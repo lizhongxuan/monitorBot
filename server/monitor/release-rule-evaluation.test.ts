@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { evaluateSourceEvent } from "../worker.ts";
+import {
+  evaluateSourceEvent,
+  parseBotVerdict,
+  writeBotVerdicts,
+  type BotJudgmentPlan,
+} from "../worker.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import {
@@ -356,5 +361,296 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       });
       expect(row?.evidenceContent.fields).toEqual(scenario.expectedFields);
     }
+  });
+
+  it("keeps an apparently passing Bot result UNKNOWN when its evidence has expired", async () => {
+    const source = await database.transaction(scope, (tx) => insertSourceEvent(tx, {
+      sourceId,
+      sourceEventId: "t09-expired-evidence-pass",
+      eventKey: "t09-expired-evidence-pass",
+      objectRef: "release-t09-expired-evidence",
+      payload: {
+        objectType: "release",
+        release: { inScope: true },
+        commit: { merged: true },
+        candidate: { association: "release-42", included: true },
+      },
+      happenedAt: new Date(),
+    }));
+    const evaluation = await evaluateSourceEvent(database, scope, {
+      id: randomUUID(),
+      payload: { sourceEventId: source.id, objectType: "release", objectRef: "release-t09-expired-evidence" },
+    } as unknown as StoredJob);
+    expect(evaluation).toMatchObject({ status: "DONE", results: [{ outcome: "PASS" }] });
+
+    const targetRow = await database.transaction(scope, async (tx) => {
+      const result = await tx.query<{
+        eventId: string;
+        evidenceId: string;
+        sourceId: string;
+        sourceEventId: string;
+        sourceObjectRef: string;
+        objectType: string;
+        objectRef: string;
+        receivedAt: Date | string;
+        evidenceContent: { ruleVersionId?: string; fields?: Record<string, unknown> };
+      }>(
+        `SELECT event_row.id AS "eventId", evidence_row.id AS "evidenceId",
+                source_row.source_id AS "sourceId", source_row.id AS "sourceEventId",
+                source_row.object_ref AS "sourceObjectRef", event_row.object_type AS "objectType",
+                event_row.object_ref AS "objectRef", source_row.received_at AS "receivedAt",
+                evidence_row.content AS "evidenceContent"
+           FROM source_events AS source_row
+           JOIN monitor_events AS event_row
+             ON event_row.organization_id = source_row.organization_id
+            AND event_row.project_id = source_row.project_id AND event_row.source_event_id = source_row.id
+           JOIN evidence AS evidence_row
+             ON evidence_row.organization_id = event_row.organization_id
+            AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id
+          WHERE source_row.organization_id = $1 AND source_row.project_id = $2
+            AND source_row.id = $3 AND event_row.rule_version_id = $4`,
+        [scope.organizationId, scope.projectId, source.id, ruleVersionId],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error("Expired evidence fixture was not persisted.");
+      await tx.query("UPDATE evidence SET stale_at = now() - interval '1 second' WHERE organization_id = $1 AND project_id = $2 AND id = $3",
+        [scope.organizationId, scope.projectId, row.evidenceId]);
+      return row;
+    });
+
+    const checkId = "synthetic-approved-pass-check";
+    const plan: BotJudgmentPlan = {
+      sourceEventId: targetRow.sourceEventId,
+      sourceId: targetRow.sourceId,
+      objectType: targetRow.objectType,
+      objectRef: targetRow.objectRef,
+      happenedAt: null,
+      receivedAt: targetRow.receivedAt instanceof Date ? targetRow.receivedAt.toISOString() : new Date(targetRow.receivedAt).toISOString(),
+      targets: [{
+        eventId: targetRow.eventId,
+        ruleId,
+        ruleVersionId,
+        ruleVersion: 1,
+        severity: "HIGH",
+        evidenceId: targetRow.evidenceId,
+        evidence: { fields: targetRow.evidenceContent.fields ?? {} },
+        checks: [{
+          checkId,
+          field: "candidate.included",
+          operator: "equals",
+          actualPresent: true,
+          actualValue: true,
+          expected: true,
+          expectedOutcome: "PASS",
+        }],
+        forcedUnknown: [],
+        deterministicOutcome: "PASS",
+        deterministicReason: "Synthetic rule says the candidate includes the change.",
+      }],
+    };
+    expect(targetRow.evidenceContent.ruleVersionId).toBe(ruleVersionId);
+    const parsed = parseBotVerdict(JSON.stringify({
+      kind: "verdict",
+      items: [{ checkId, status: "PASS", reason: "The change is included.", evidenceIds: [targetRow.evidenceId] }],
+    }), plan);
+    expect(parsed).not.toBeNull();
+
+    const results = await database.transaction(scope, (tx) => writeBotVerdicts(
+      tx, scope, plan, parsed, "synthetic-test-bot", "1",
+    ));
+    expect(results).toEqual([{ eventId: targetRow.eventId, outcome: "UNKNOWN" }]);
+    const persisted = await database.transaction(scope, async (tx) => {
+      const result = await tx.query<{
+        eventStatus: string;
+        verdictOutcome: string;
+        verdictEvidenceIds: string[];
+        reason: string;
+        ticketStatus: string;
+      }>(
+        `SELECT event_row.status AS "eventStatus", verdict_row.outcome AS "verdictOutcome",
+                verdict_row.evidence_ids AS "verdictEvidenceIds", verdict_row.reason,
+                ticket_row.status AS "ticketStatus"
+           FROM monitor_events AS event_row
+           JOIN verdicts AS verdict_row
+             ON verdict_row.organization_id = event_row.organization_id
+            AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+           JOIN tickets AS ticket_row
+             ON ticket_row.organization_id = event_row.organization_id
+            AND ticket_row.project_id = event_row.project_id AND ticket_row.event_id = event_row.id
+          WHERE event_row.organization_id = $1 AND event_row.project_id = $2 AND event_row.id = $3
+          ORDER BY verdict_row.created_at DESC LIMIT 1`,
+        [scope.organizationId, scope.projectId, targetRow.eventId],
+      );
+      return result.rows[0];
+    });
+    expect(persisted).toMatchObject({ eventStatus: "OPEN", verdictOutcome: "UNKNOWN", verdictEvidenceIds: [], ticketStatus: "OPEN" });
+    expect(persisted?.reason).toContain("已过期");
+  });
+
+  it("retains a confirmed risk when another check is UNKNOWN", async () => {
+    const objectRef = "release-t09-risk-and-unknown";
+    const source = await database.transaction(scope, (tx) => insertSourceEvent(tx, {
+      sourceId,
+      sourceEventId: "t09-risk-and-unknown",
+      eventKey: "t09-risk-and-unknown",
+      objectRef,
+      payload: {
+        objectType: "release",
+        release: { inScope: true },
+        commit: { merged: true },
+        candidate: { association: "release-42", included: false },
+      },
+      happenedAt: new Date(),
+    }));
+    await evaluateSourceEvent(database, scope, {
+      id: randomUUID(),
+      payload: { sourceEventId: source.id, objectType: "release", objectRef },
+    } as unknown as StoredJob);
+    const row = await database.transaction(scope, async (tx) => {
+      const result = await tx.query<{
+        eventId: string;
+        evidenceId: string;
+        sourceId: string;
+        sourceEventId: string;
+        receivedAt: Date | string;
+      }>(
+        `SELECT event_row.id AS "eventId", evidence_row.id AS "evidenceId",
+                source_row.source_id AS "sourceId", source_row.id AS "sourceEventId",
+                source_row.received_at AS "receivedAt"
+           FROM source_events source_row
+           JOIN monitor_events event_row
+             ON event_row.organization_id = source_row.organization_id
+            AND event_row.project_id = source_row.project_id AND event_row.source_event_id = source_row.id
+           JOIN evidence evidence_row
+             ON evidence_row.organization_id = event_row.organization_id
+            AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id
+          WHERE source_row.organization_id = $1 AND source_row.project_id = $2
+            AND source_row.id = $3 AND event_row.rule_version_id = $4`,
+        [scope.organizationId, scope.projectId, source.id, ruleVersionId],
+      );
+      if (!result.rows[0]) throw new Error("Risk/unknown fixture evidence was not persisted.");
+      return result.rows[0];
+    });
+    const plan: BotJudgmentPlan = {
+      sourceEventId: row.sourceEventId,
+      sourceId: row.sourceId,
+      objectType: "release",
+      objectRef,
+      happenedAt: null,
+      receivedAt: row.receivedAt instanceof Date ? row.receivedAt.toISOString() : new Date(row.receivedAt).toISOString(),
+      targets: [{
+        eventId: row.eventId,
+        ruleId,
+        ruleVersionId,
+        ruleVersion: 1,
+        severity: "HIGH",
+        evidenceId: row.evidenceId,
+        evidence: { fields: { "candidate.included": false } },
+        checks: [
+          { checkId: "confirmed-risk", field: "candidate.included", operator: "equals", actualPresent: true, actualValue: false, expected: true, deterministicStatus: "RISK" },
+          { checkId: "missing-data", field: "candidate.association", operator: "equals", actualPresent: false, deterministicStatus: "UNKNOWN" },
+        ],
+        forcedUnknown: [],
+        deterministicOutcome: "UNKNOWN",
+        deterministicReason: "The review contains a missing item.",
+      }],
+    };
+    const parsed = parseBotVerdict(JSON.stringify({
+      kind: "verdict",
+      items: [
+        { checkId: "confirmed-risk", status: "RISK", reason: "The change is missing.", evidenceIds: [row.evidenceId] },
+        { checkId: "missing-data", status: "UNKNOWN", reason: "Association data is missing.", evidenceIds: [row.evidenceId] },
+      ],
+    }), plan);
+    expect(parsed).not.toBeNull();
+
+    const results = await database.transaction(scope, (tx) => writeBotVerdicts(
+      tx, scope, plan, parsed, "synthetic-combined-bot", "1",
+    ));
+    expect(results).toEqual([{ eventId: row.eventId, outcome: "RISK" }]);
+    const verdict = await database.transaction(scope, async (tx) => tx.query<{ outcome: string; reason: string }>(
+      `SELECT outcome, reason FROM verdicts
+        WHERE organization_id = $1 AND project_id = $2 AND event_id = $3 AND model_id = 'synthetic-combined-bot'
+        ORDER BY created_at DESC LIMIT 1`,
+      [scope.organizationId, scope.projectId, row.eventId],
+    ));
+    expect(verdict.rows[0]?.outcome).toBe("RISK");
+    expect(verdict.rows[0]?.reason).toContain("[RISK] confirmed-risk");
+    expect(verdict.rows[0]?.reason).toContain("[UNKNOWN] missing-data");
+  });
+
+  it("merges sustained risk by object, resolves its ticket on PASS, and opens a new event after recurrence", async () => {
+    const objectRef = "release-t09-correlated-object";
+    const evaluateSample = async (sourceEventId: string, included: boolean) => {
+      const source = await database.transaction(scope, (tx) => insertSourceEvent(tx, {
+        sourceId,
+        sourceEventId,
+        eventKey: sourceEventId,
+        objectRef,
+        payload: {
+          objectType: "release",
+          release: { inScope: true },
+          commit: { merged: true },
+          candidate: { association: "release-42", included },
+        },
+        happenedAt: new Date(),
+      }));
+      const result = await evaluateSourceEvent(database, scope, {
+        id: randomUUID(),
+        payload: { sourceEventId: source.id, objectType: "release", objectRef },
+      } as unknown as StoredJob);
+      return { source, result };
+    };
+
+    const firstRisk = await evaluateSample("t09-risk-1", false);
+    const continuedRisk = await evaluateSample("t09-risk-2", false);
+    const duplicateRisk = await evaluateSourceEvent(database, scope, {
+      id: randomUUID(),
+      payload: { sourceEventId: continuedRisk.source.id, objectType: "release", objectRef },
+    } as unknown as StoredJob);
+    const recovery = await evaluateSample("t09-recovered", true);
+    const recurrence = await evaluateSample("t09-risk-after-recovery", false);
+
+    expect(firstRisk.result).toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+    expect(continuedRisk.result).toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+    expect(duplicateRisk).toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+    expect(recovery.result).toMatchObject({ status: "DONE", results: [{ outcome: "PASS" }] });
+    expect(recurrence.result).toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+
+    const persisted = await database.transaction(scope, async (tx) => {
+      const result = await tx.query<{
+        eventId: string;
+        status: string;
+        occurrenceCount: number;
+        ticketStatus: string | null;
+        verdictCount: number;
+        evidenceCount: number;
+        sourceCount: number;
+      }>(
+        `SELECT event_row.id AS "eventId", event_row.status, event_row.occurrence_count AS "occurrenceCount",
+                ticket_row.status AS "ticketStatus",
+                (SELECT count(*)::integer FROM verdicts verdict_row
+                  WHERE verdict_row.organization_id = event_row.organization_id
+                    AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id) AS "verdictCount",
+                (SELECT count(*)::integer FROM evidence evidence_row
+                  WHERE evidence_row.organization_id = event_row.organization_id
+                    AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id) AS "evidenceCount",
+                (SELECT count(*)::integer FROM monitor_event_sources source_link
+                  WHERE source_link.organization_id = event_row.organization_id
+                    AND source_link.project_id = event_row.project_id AND source_link.event_id = event_row.id) AS "sourceCount"
+           FROM monitor_events event_row
+           LEFT JOIN tickets ticket_row
+             ON ticket_row.organization_id = event_row.organization_id
+            AND ticket_row.project_id = event_row.project_id AND ticket_row.event_id = event_row.id
+          WHERE event_row.organization_id = $1 AND event_row.project_id = $2
+            AND event_row.object_ref = $3 AND event_row.rule_version_id = $4
+          ORDER BY event_row.first_seen_at, event_row.id`,
+        [scope.organizationId, scope.projectId, objectRef, ruleVersionId],
+      );
+      return result.rows;
+    });
+    expect(persisted).toHaveLength(2);
+    expect(persisted[0]).toMatchObject({ status: "RESOLVED", occurrenceCount: 3, ticketStatus: "RESOLVED", verdictCount: 3, evidenceCount: 3, sourceCount: 3 });
+    expect(persisted[1]).toMatchObject({ status: "OPEN", occurrenceCount: 1, ticketStatus: "OPEN", verdictCount: 1, evidenceCount: 1, sourceCount: 1 });
   });
 });

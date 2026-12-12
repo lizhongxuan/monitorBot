@@ -22,7 +22,7 @@ import {
   createCollectorWithVersion,
   createCollectorVersion,
   createEvidence,
-  createMonitorEvent,
+  createOrMergeMonitorEvent,
   createNotification,
   createOperation,
   createRuleWithVersion,
@@ -42,6 +42,7 @@ import {
   finishExternalSubmission,
   getOperation,
   markExternalSubmissionUnknown,
+  monitorEventCorrelationKey,
   reserveBotApiAttempt,
   rescheduleJob,
   setOperationStatus,
@@ -444,32 +445,21 @@ async function prepareBotJudgment(
     let totalChecks = 0;
     for (const [ruleIndex, { config, version, definition, ruleVersionId }] of matching.entries()) {
       const eventKey = `${String(source.id)}:${ruleVersionId}`;
-      const existing = await tx.query<{ id: string }>(
-        `SELECT id FROM monitor_events
-          WHERE organization_id = $1 AND project_id = $2 AND event_key = $3 AND rule_version_id = $4`,
-        [scope.organizationId, scope.projectId, eventKey, ruleVersionId],
-      );
-      let event: Record<string, unknown>;
-      if (existing.rows[0]) {
-        const loaded = await getMonitorEvent(tx, existing.rows[0].id);
-        if (!loaded) throw new Error("MONITOR_EVENT_NOT_VISIBLE");
-        event = loaded;
-        if (event.verdict !== null && event.verdict !== undefined) {
-          alreadyEvaluated.push(String(event.id));
-          continue;
-        }
-      } else {
-        const created = await createMonitorEvent(tx, {
-          eventKey,
-          sourceEventId: String(source.id),
-          title: `${objectType} · ${objectRef}`,
-          objectType,
-          objectRef,
-          severity: safeText(version.severity, 20) || "MEDIUM",
-          ruleVersionId,
-          ...(receivedAt ? { observedAt: receivedAt } : {}),
-        });
-        event = created.event;
+      const correlated = await createOrMergeMonitorEvent(tx, {
+        eventKey,
+        sourceEventId: String(source.id),
+        correlationKey: monitorEventCorrelationKey(objectType, objectRef),
+        title: `${objectType} · ${objectRef}`,
+        objectType,
+        objectRef,
+        severity: safeText(version.severity, 20) || "MEDIUM",
+        ruleVersionId,
+        ...(receivedAt ? { observedAt: receivedAt } : {}),
+      });
+      const event = correlated.event;
+      if (correlated.duplicate && event.verdict !== null && event.verdict !== undefined) {
+        alreadyEvaluated.push(String(event.id));
+        continue;
       }
 
       const rawChecks = Array.isArray(definition.checks) ? definition.checks : [];
@@ -547,18 +537,23 @@ async function prepareBotJudgment(
           forcedUnknown.push(deterministicReason);
         }
       }
-      if (forcedUnknown.length > 0) deterministicOutcome = "UNKNOWN";
+      if (forcedUnknown.length > 0 && deterministicOutcome !== "RISK") deterministicOutcome = "UNKNOWN";
 
       let evidenceId: string | undefined;
-      const oldEvidence = await tx.query<{ id: string; content: Record<string, unknown> }>(
-        `SELECT id, content FROM evidence
+      const oldEvidence = await tx.query<{ id: string; content: Record<string, unknown>; contentSha256: string }>(
+        `SELECT id, content, content_sha256 AS "contentSha256" FROM evidence
           WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
             AND content->>'adapter' = 'openmausbot' AND content->>'schemaVersion' = '1'
+            AND content->>'ruleVersionId' = $4
+            AND source_ref = $5 AND authorization_ref = $6
+            AND (stale_at IS NULL OR stale_at > now())
           ORDER BY created_at DESC LIMIT 1`,
-        [scope.organizationId, scope.projectId, event.id],
+        [scope.organizationId, scope.projectId, event.id, ruleVersionId,
+          source.sourceEventId, `project:${scope.projectId}`],
       );
       const stored = oldEvidence.rows[0];
-      if (stored && JSON.stringify(record(stored.content).fields) === JSON.stringify(fields)) {
+      if (stored && stableJson(record(stored.content).fields) === stableJson(fields)
+        && createHash("sha256").update(stableJson(stored.content)).digest("hex") === stored.contentSha256.trim()) {
         evidenceId = stored.id;
       } else {
         const evidence = await createEvidence(tx, {
@@ -566,7 +561,7 @@ async function prepareBotJudgment(
           sourceId: String(source.sourceId),
           sourceRef: String(source.sourceEventId),
           capturedAt: receivedAt,
-          content: { adapter: "openmausbot", schemaVersion: 1, fields },
+          content: { adapter: "openmausbot", schemaVersion: 1, ruleVersionId, fields },
           authorizationRef: `project:${scope.projectId}`,
         });
         evidenceId = String(evidence.id);
@@ -713,7 +708,76 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
   return value as BotJudgmentPlan;
 }
 
-async function writeBotVerdicts(
+function evidenceDate(value: unknown): Date | null {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value;
+  if (typeof value === "string" && Number.isFinite(Date.parse(value))) return new Date(value);
+  return null;
+}
+
+async function botEvidenceProblem(
+  tx: Parameters<typeof createVerdict>[0],
+  scope: StoreScope,
+  plan: BotJudgmentPlan,
+  target: BotPlanTarget,
+): Promise<string | null> {
+  const result = await tx.query<Record<string, unknown>>(
+    `SELECT evidence_row.id, evidence_row.source_id AS "evidenceSourceId",
+            evidence_row.source_ref AS "evidenceSourceRef", evidence_row.captured_at AS "capturedAt",
+            evidence_row.stale_at AS "staleAt", evidence_row.authorization_ref AS "authorizationRef",
+            evidence_row.content, evidence_row.content_sha256 AS "contentSha256",
+            source_row.source_id AS "sourceId", source_row.source_event_id AS "sourceEventId",
+            source_row.payload AS "sourcePayload", event_row.object_type AS "eventObjectType",
+            event_row.object_ref AS "eventObjectRef", event_row.rule_version_id AS "eventRuleVersionId",
+            rule_version.version AS "ruleVersion", rule_version.review_status AS "reviewStatus",
+            rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion"
+       FROM evidence AS evidence_row
+       JOIN monitor_events AS event_row
+         ON event_row.organization_id = evidence_row.organization_id
+        AND event_row.project_id = evidence_row.project_id AND event_row.id = evidence_row.event_id
+       JOIN source_events AS source_row
+         ON source_row.organization_id = evidence_row.organization_id
+        AND source_row.project_id = evidence_row.project_id AND source_row.id = $5
+       JOIN rule_versions AS rule_version
+         ON rule_version.organization_id = event_row.organization_id
+        AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
+       JOIN rules AS rule_config
+         ON rule_config.organization_id = rule_version.organization_id
+        AND rule_config.project_id = rule_version.project_id AND rule_config.id = rule_version.rule_id
+      WHERE evidence_row.organization_id = $1 AND evidence_row.project_id = $2
+        AND evidence_row.id = $3 AND evidence_row.event_id = $4
+      FOR SHARE OF evidence_row, event_row, source_row, rule_version, rule_config`,
+    [scope.organizationId, scope.projectId, target.evidenceId, target.eventId, plan.sourceEventId],
+  );
+  const row = result.rows[0];
+  if (!row) return "研判证据不存在或不在当前组织项目范围内，结论保持待确认。";
+  const capturedAt = evidenceDate(row.capturedAt);
+  const staleAt = row.staleAt === null ? null : evidenceDate(row.staleAt);
+  if (!capturedAt || capturedAt.getTime() > Date.now() + 60_000 || (row.staleAt !== null && (!staleAt || staleAt.getTime() <= Date.now()))) {
+    return "研判证据缺失有效采集时间或已过期，结论保持待确认。";
+  }
+  if (row.evidenceSourceId !== plan.sourceId || row.sourceId !== plan.sourceId
+    || row.evidenceSourceRef !== row.sourceEventId || row.eventObjectType !== plan.objectType
+    || row.eventObjectRef !== plan.objectRef || row.eventRuleVersionId !== target.ruleVersionId) {
+    return "研判证据与来源事件、对象或规则版本不匹配，结论保持待确认。";
+  }
+  if (row.authorizationRef !== `project:${scope.projectId}`) {
+    return "研判证据的授权范围无法核验，结论保持待确认。";
+  }
+  if (row.reviewStatus !== "APPROVED" || row.ruleStatus !== "ACTIVE"
+    || Number(row.ruleVersion) !== Number(target.ruleVersion)
+    || Number(row.approvedVersion) !== Number(target.ruleVersion)) {
+    return "研判证据关联的规则版本不再是当前已批准版本，结论保持待确认。";
+  }
+  const content = record(row.content);
+  if (content.ruleVersionId !== target.ruleVersionId || content.schemaVersion !== 1
+    || typeof content.adapter !== "string" || !row.contentSha256
+    || createHash("sha256").update(stableJson(row.content)).digest("hex") !== String(row.contentSha256).trim()) {
+    return "研判证据内容或版本校验失败，结论保持待确认。";
+  }
+  return null;
+}
+
+export async function writeBotVerdicts(
   tx: Parameters<typeof createVerdict>[0],
   scope: StoreScope,
   plan: BotJudgmentPlan,
@@ -725,8 +789,11 @@ async function writeBotVerdicts(
   const parsedById = new Map((parsed ?? []).map((item) => [item.checkId, item]));
   const results: Array<{ eventId: string; outcome: string }> = [];
   for (const target of plan.targets) {
+    const evidenceProblem = await botEvidenceProblem(tx, scope, plan, target);
     const details: Array<{ checkId: string; outcome: "PASS" | "RISK" | "UNKNOWN"; reason: string; evidenceIds: string[] }> = [];
-    if (parsed === null) {
+    if (evidenceProblem) {
+      for (const check of target.checks) details.push({ checkId: check.checkId, outcome: "UNKNOWN", reason: evidenceProblem, evidenceIds: [] });
+    } else if (parsed === null) {
       for (const check of target.checks) details.push({ checkId: check.checkId, outcome: "UNKNOWN", reason: invalidReason, evidenceIds: [target.evidenceId] });
     } else {
       for (const check of target.checks) {
@@ -738,22 +805,23 @@ async function writeBotVerdicts(
       }
     }
     for (const [index, reason] of target.forcedUnknown.entries()) {
-      details.push({ checkId: target.ruleVersionId + ":unsupported-" + (index + 1), outcome: "UNKNOWN", reason, evidenceIds: [target.evidenceId] });
+      details.push({ checkId: target.ruleVersionId + ":unsupported-" + (index + 1), outcome: "UNKNOWN", reason,
+        evidenceIds: evidenceProblem ? [] : [target.evidenceId] });
     }
     if (details.length === 0) details.push({
       checkId: target.ruleVersionId + ":no-checks", outcome: "UNKNOWN",
-      reason: "规则版本没有可用于研判的安全检查项。", evidenceIds: [target.evidenceId],
+      reason: "规则版本没有可用于研判的安全检查项。", evidenceIds: evidenceProblem ? [] : [target.evidenceId],
     });
 
     const aggregated: VerdictResult["outcome"] = details.some((item) => item.outcome === "RISK") ? "RISK"
       : details.some((item) => item.outcome === "UNKNOWN") ? "UNKNOWN" : "PASS";
-    const outcome: VerdictResult["outcome"] = parsed === null || target.forcedUnknown.length > 0
-      ? "UNKNOWN" : target.deterministicOutcome ?? aggregated;
-    const reason = [target.deterministicReason ? "[RULE] " + safeText(target.deterministicReason, 500) : "",
+    const outcome: VerdictResult["outcome"] = evidenceProblem || parsed === null ? "UNKNOWN" : aggregated;
+    const reason = [evidenceProblem ? "[EVIDENCE] " + evidenceProblem : "",
+      target.deterministicReason ? "[RULE] " + safeText(target.deterministicReason, 500) : "",
       ...details.map((item) => "[" + item.outcome + "] " + item.checkId + ": " + safeText(item.reason, 500))]
       .filter(Boolean).join("\n").slice(0, 2_000);
     const evidenceIds = [...new Set(details.flatMap((item) => item.evidenceIds))];
-    if (!evidenceIds.length) evidenceIds.push(target.evidenceId);
+    if (!evidenceProblem && !evidenceIds.length) evidenceIds.push(target.evidenceId);
 
     const ticket = outcome === "PASS" ? null : await createTicket(tx, {
       eventId: target.eventId,
@@ -764,7 +832,20 @@ async function writeBotVerdicts(
     if (outcome === "PASS") {
       await tx.query(
         `UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1
-          WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'OPEN'`,
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3
+            AND status IN ('OPEN', 'ACKNOWLEDGED', 'SILENCED')`,
+        [scope.organizationId, scope.projectId, target.eventId],
+      );
+      await tx.query(
+        `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), version = version + 1
+          WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
+            AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')`,
+        [scope.organizationId, scope.projectId, target.eventId],
+      );
+    } else {
+      await tx.query(
+        `UPDATE monitor_events SET status = 'OPEN', updated_at = now(), version = version + 1
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'RESOLVED'`,
         [scope.organizationId, scope.projectId, target.eventId],
       );
     }
@@ -778,12 +859,14 @@ async function writeBotVerdicts(
       modelId,
       modelVersion,
     });
-    await tx.query(
-      `UPDATE evidence SET ticket_id = $4, verdict_id = $5
-        WHERE organization_id = $1 AND project_id = $2 AND event_id = $3 AND id = ANY($6::uuid[])`,
-      [scope.organizationId, scope.projectId, target.eventId, ticket?.ticket.id ?? null, verdict.id, evidenceIds],
-    );
-    if (ticket && outcome !== "PASS") {
+    if (evidenceIds.length) {
+      await tx.query(
+        `UPDATE evidence SET ticket_id = $4, verdict_id = $5
+          WHERE organization_id = $1 AND project_id = $2 AND event_id = $3 AND id = ANY($6::uuid[])`,
+        [scope.organizationId, scope.projectId, target.eventId, ticket?.ticket.id ?? null, verdict.id, evidenceIds],
+      );
+    }
+    if (ticket?.inserted && outcome !== "PASS") {
       const notification = await createNotification(tx, {
         ticketId: String(ticket.ticket.id),
         notificationKey: "event:" + target.eventId + ":verdict:" + target.ruleVersionId,
@@ -792,7 +875,7 @@ async function writeBotVerdicts(
           summary: (outcome === "RISK" ? "确认风险：" : "待确认：") + plan.objectRef,
           outcome,
           reason: reason.slice(0, 700),
-          evidenceAt: plan.receivedAt,
+          ...(evidenceProblem ? {} : { evidenceAt: plan.receivedAt }),
         },
       });
       await appendOutboxEvent(tx, {
@@ -817,7 +900,8 @@ async function writeBotVerdicts(
       objectType: "event",
       objectId: target.eventId,
       outcome: "SUCCEEDED",
-      details: { ruleId: target.ruleId, ruleVersion: target.ruleVersion, outcome, modelId, modelVersion, validation: parsed === null ? "rejected" : "accepted" },
+      details: { ruleId: target.ruleId, ruleVersion: target.ruleVersion, outcome, modelId, modelVersion,
+        validation: parsed === null ? "rejected" : "accepted", evidenceValidation: evidenceProblem ? "rejected" : "accepted" },
     });
     results.push({ eventId: target.eventId, outcome });
   }
@@ -862,9 +946,10 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       if (!ruleVersionId) continue;
       const definition = record(version.definition);
       const verdict = evaluateDefinition(definition, eventPayload);
-      const event = await createMonitorEvent(tx, {
+      const event = await createOrMergeMonitorEvent(tx, {
         eventKey: `${source.id}:${ruleVersionId}`,
         sourceEventId: String(source.id),
+        correlationKey: monitorEventCorrelationKey(objectType, objectRef),
         title: `${objectType} · ${objectRef}`,
         objectType,
         objectRef,
@@ -872,12 +957,18 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         ruleVersionId,
         observedAt: receivedAt,
       });
-      if (!event.inserted) {
+      if (event.duplicate) {
         results.push({ eventId: String(event.event.id), outcome: verdict.outcome });
         continue;
       }
       if (verdict.outcome === "PASS") {
-        await tx.query(`UPDATE monitor_events SET status = 'RESOLVED' WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, event.event.id]);
+      await tx.query(`UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1 WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, event.event.id]);
+        await tx.query(
+          `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), version = version + 1
+            WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
+              AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')`,
+          [scope.organizationId, scope.projectId, event.event.id],
+        );
       }
       const ticketResult = verdict.outcome === "PASS" ? null : await createTicket(tx, {
         eventId: String(event.event.id),
@@ -905,13 +996,14 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         content: {
           adapter: "fixture-source",
           schemaVersion: 1,
+          ruleVersionId,
           summary: safeText(eventPayload.summary) || `已接收 ${objectType} 的合成来源证据。`,
           fields: verdict.fields ?? {},
         },
         authorizationRef: `project:${scope.projectId}`,
       });
       await tx.query(`UPDATE verdicts SET evidence_ids = ARRAY[$4::uuid] WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, verdictRow.id, evidence.id]);
-      if (ticketResult && verdict.outcome !== "PASS") {
+      if (ticketResult?.inserted && verdict.outcome !== "PASS") {
         const notification = await createNotification(tx, {
           ticketId: String(ticketResult.ticket.id),
           notificationKey: `event:${event.event.id}:initial`,
@@ -1717,7 +1809,7 @@ async function processBotSubmission(
           sourceEventId: plan!.sourceEventId,
           botId: config.openMausBotBotId,
           thread: submitted.thread,
-          judgmentOutcome: parsed === null ? "UNKNOWN" : "VALIDATED",
+          judgmentOutcome: parsed === null || verdicts.some((item) => item.outcome === "UNKNOWN") ? "UNKNOWN" : "VALIDATED",
           validation: parsed === null ? "rejected" : "accepted",
           results: verdicts,
           submissionAttempt,

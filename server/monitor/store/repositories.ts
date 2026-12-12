@@ -103,6 +103,7 @@ export interface CreateMonitorEventInput {
   id?: string;
   eventKey: string;
   sourceEventId?: string | null;
+  correlationKey?: string | null;
   title: string;
   objectType?: string;
   objectRef?: string;
@@ -110,6 +111,12 @@ export interface CreateMonitorEventInput {
   ruleVersionId: string;
   collectorVersionId?: string | null;
   observedAt?: Date;
+}
+
+/** Length-framed UTF-8 key keeps object type and business reference unambiguous. */
+export function monitorEventCorrelationKey(objectType: string, objectRef: string): string | null {
+  if (!objectType.trim() || !objectRef.trim()) return null;
+  return `${Buffer.byteLength(objectType)}:${objectType}${Buffer.byteLength(objectRef)}:${objectRef}`;
 }
 
 export async function reserveIdempotencyKey(
@@ -1217,16 +1224,16 @@ export async function createMonitorEvent(
 ): Promise<{ event: Record<string, unknown>; inserted: boolean }> {
   const result = await tx.query(
     `INSERT INTO monitor_events
-       (id, organization_id, project_id, event_key, source_event_id, title, object_type,
+       (id, organization_id, project_id, event_key, source_event_id, correlation_key, title, object_type,
         object_ref, severity, rule_version_id, collector_version_id, first_seen_at, last_seen_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-             COALESCE($12, now()), COALESCE($12, now()))
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+             COALESCE($13, now()), COALESCE($13, now()))
      ON CONFLICT (organization_id, project_id, event_key, rule_version_id) DO NOTHING
      RETURNING id`,
     [input.id ?? randomUUID(), tx.scope.organizationId, tx.scope.projectId, input.eventKey,
-      input.sourceEventId ?? null, input.title, input.objectType ?? "", input.objectRef ?? "",
-      input.severity ?? "MEDIUM", input.ruleVersionId, input.collectorVersionId ?? null,
-      input.observedAt ?? null],
+      input.sourceEventId ?? null, input.correlationKey ?? null, input.title,
+      input.objectType ?? "", input.objectRef ?? "", input.severity ?? "MEDIUM",
+      input.ruleVersionId, input.collectorVersionId ?? null, input.observedAt ?? null],
   );
   const inserted = result.rowCount === 1;
   let eventId = result.rows[0]?.id as string | undefined;
@@ -1244,6 +1251,84 @@ export async function createMonitorEvent(
   const detail = await getMonitorEvent(tx, eventId);
   if (!detail) throw new Error("Created monitor event is not visible in the caller's tenant scope");
   return { event: detail, inserted };
+}
+
+export async function createOrMergeMonitorEvent(
+  tx: StoreTransaction,
+  input: CreateMonitorEventInput & { sourceEventId: string; correlationKey: string | null },
+): Promise<{ event: Record<string, unknown>; inserted: boolean; duplicate: boolean }> {
+  const { organizationId, projectId } = tx.scope;
+  const lockKey = `${organizationId}:${projectId}:${input.ruleVersionId}:${input.correlationKey ?? `source:${input.sourceEventId}`}`;
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lockKey]);
+
+  const existingLink = await tx.query<{ eventId: string }>(
+    `SELECT event_id AS "eventId" FROM monitor_event_sources
+      WHERE organization_id = $1 AND project_id = $2 AND source_event_id = $3 AND rule_version_id = $4`,
+    [organizationId, projectId, input.sourceEventId, input.ruleVersionId],
+  );
+  if (existingLink.rows[0]) {
+    const event = await getMonitorEvent(tx, existingLink.rows[0].eventId);
+    if (!event) throw new Error("Linked monitor event is not visible in the caller's tenant scope");
+    return { event, inserted: false, duplicate: true };
+  }
+
+  let eventId: string | undefined;
+  let inserted = false;
+  if (input.correlationKey) {
+    const active = await tx.query<{ id: string }>(
+      `SELECT id FROM monitor_events
+        WHERE organization_id = $1 AND project_id = $2 AND correlation_key = $3
+          AND rule_version_id = $4 AND status IN ('OPEN', 'ACKNOWLEDGED', 'SILENCED')
+        ORDER BY first_seen_at, id LIMIT 1 FOR UPDATE`,
+      [organizationId, projectId, input.correlationKey, input.ruleVersionId],
+    );
+    if (active.rows[0]) {
+      const updated = await tx.query<{ id: string }>(
+        `UPDATE monitor_events
+            SET last_seen_at = GREATEST(last_seen_at, COALESCE($4, now())),
+                occurrence_count = occurrence_count + 1,
+                severity = CASE WHEN array_position(ARRAY['INFO','LOW','MEDIUM','HIGH','CRITICAL'], $5::text)
+                                      > array_position(ARRAY['INFO','LOW','MEDIUM','HIGH','CRITICAL'], severity)
+                                THEN $5 ELSE severity END,
+                updated_at = now(), version = version + 1
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3
+          RETURNING id`,
+        [organizationId, projectId, active.rows[0].id,
+          input.observedAt ?? null, input.severity ?? "MEDIUM"],
+      );
+      eventId = updated.rows[0]?.id;
+    }
+  }
+
+  if (!eventId) {
+    const created = await createMonitorEvent(tx, input);
+    eventId = String(created.event.id);
+    inserted = created.inserted;
+  }
+
+  const linked = await tx.query<{ eventId: string }>(
+    `INSERT INTO monitor_event_sources (organization_id, project_id, event_id, source_event_id, rule_version_id)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (organization_id, project_id, source_event_id, rule_version_id) DO NOTHING
+     RETURNING event_id AS "eventId"`,
+    [organizationId, projectId, eventId, input.sourceEventId, input.ruleVersionId],
+  );
+  if (!linked.rowCount) {
+    const raced = await tx.query<{ eventId: string }>(
+      `SELECT event_id AS "eventId" FROM monitor_event_sources
+        WHERE organization_id = $1 AND project_id = $2 AND source_event_id = $3 AND rule_version_id = $4`,
+      [organizationId, projectId, input.sourceEventId, input.ruleVersionId],
+    );
+    const racedId = raced.rows[0]?.eventId;
+    if (!racedId) throw new Error("Monitor event source link could not be created or found");
+    const event = await getMonitorEvent(tx, racedId);
+    if (!event) throw new Error("Linked monitor event is not visible in the caller's tenant scope");
+    return { event, inserted: false, duplicate: true };
+  }
+
+  const event = await getMonitorEvent(tx, eventId);
+  if (!event) throw new Error("Created monitor event is not visible in the caller's tenant scope");
+  return { event, inserted, duplicate: false };
 }
 
 export async function listMonitorEvents(
@@ -1398,7 +1483,8 @@ function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value && typeof value === "object") {
     const objectValue = value as Record<string, unknown>;
-    return `{${Object.keys(objectValue).sort().map((key) => `${JSON.stringify(key)}:${stableJson(objectValue[key])}`).join(",")}}`;
+    return `{${Object.keys(objectValue).sort((left, right) => left.localeCompare(right))
+      .map((key) => `${JSON.stringify(key)}:${stableJson(objectValue[key])}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
 }
