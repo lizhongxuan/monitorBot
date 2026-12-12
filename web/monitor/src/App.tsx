@@ -231,6 +231,8 @@ export function App() {
   const [operationReadError, setOperationReadError] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [eventDetails, setEventDetails] = useState<Load<EventDetail> | null>(null);
+  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
+  const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
   const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null);
   const [fixtureIdentity, setFixtureIdentity] = useState("fixture-operator");
   const [loggingIn, setLoggingIn] = useState(false);
@@ -453,30 +455,54 @@ export function App() {
           const waiting = ["DRAFT", "PENDING_REVIEW"].includes(reviewStatus);
           const canActivate = reviewStatus === "APPROVED" && item.status !== "ACTIVE";
           const kindLabel = item.kind === "rules" ? "监控规则" : "数据采集器";
+          const submitReview = (decision: "approve" | "reject") => {
+            const comment = (reviewComments[item.id] ?? "").trim();
+            if (decision === "reject" && !comment) {
+              setReviewErrors((current) => ({ ...current, [item.id]: "退回时请填写原因。" }));
+              return;
+            }
+            setReviewErrors((current) => {
+              const next = { ...current };
+              delete next[item.id];
+              return next;
+            });
+            void perform(item.id, () => monitorApi.review(item.kind, item, decision, comment),
+              decision === "reject" ? "已提交退回意见" : "已提交审核");
+          };
           return (
             <article className="review-card" key={item.kind + item.id}>
               <div className="review-topline"><span className="eyebrow">{kindLabel}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
               <div className="review-version"><span>当前版本</span><strong>v{item.currentVersion}</strong></div>
               <p>版本状态：{labelForStatus(reviewStatus)}。{waiting ? "批准前不会进入运行。" : "版本状态以服务端记录为准。"}</p>
+              {waiting && (
+                <div className="review-opinion">
+                  <label htmlFor={"review-comment-" + item.id}>审核意见 <span>（退回必填）</span></label>
+                  <textarea id={"review-comment-" + item.id} rows={2} maxLength={1000}
+                    value={reviewComments[item.id] ?? ""}
+                    aria-describedby={reviewErrors[item.id] ? "review-error-" + item.id : undefined}
+                    onChange={(event) => {
+                      setReviewComments((current) => ({ ...current, [item.id]: event.target.value }));
+                      if (event.target.value.trim()) setReviewErrors((current) => {
+                        const next = { ...current };
+                        delete next[item.id];
+                        return next;
+                      });
+                    }}
+                    placeholder="记录审核依据；批准意见可留空。" />
+                  {reviewErrors[item.id] && <small id={"review-error-" + item.id} role="alert" className="form-error">{reviewErrors[item.id]}</small>}
+                </div>
+              )}
               <div className="review-footer">
                 <span>{item.versions.length} 个版本</span>
                 {waiting && (
                   <div className="button-group">
                     <button className="button button-quiet" disabled={!canReview || busyId === item.id}
                       title={!canReview ? "规则和采集器审核仅对服务端授权的审核角色开放" : undefined}
-                      onClick={() => {
-                        const comment = window.prompt("填写退回原因");
-                        if (comment === null) return;
-                        void perform(item.id, () => monitorApi.review(item.kind, item, "reject", comment), "已提交退回意见");
-                      }}>退回</button>
+                      onClick={() => submitReview("reject")}>退回</button>
                     <button className="button button-primary" disabled={!canReview || busyId === item.id}
                       title={!canReview ? "规则和采集器审核仅对服务端授权的审核角色开放" : undefined}
-                      onClick={() => {
-                        const comment = window.prompt("填写审核意见（可留空）");
-                        if (comment === null) return;
-                        void perform(item.id, () => monitorApi.review(item.kind, item, "approve", comment), "已提交审核");
-                      }}>批准版本</button>
+                      onClick={() => submitReview("approve")}>批准版本</button>
                   </div>
                 )}
                 {canActivate && (

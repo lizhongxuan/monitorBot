@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+
+import { buildHealthResponse } from "./health.ts";
+
+function summary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    observedAt: "2026-12-13T00:00:00.000Z",
+    sourceEventCount: 4,
+    latestSourceEventAt: "2026-12-12T23:59:00.000Z",
+    queuedJobs: 0,
+    runningJobs: 0,
+    expiredLeases: 0,
+    failedJobs: 0,
+    activeOperations: 0,
+    unknownSubmissions: 0,
+    failedOperations: 0,
+    pendingNotifications: 0,
+    failedNotifications: 0,
+    unknownNotifications: 0,
+    openTickets: 0,
+    openGaps: 0,
+    ...overrides,
+  };
+}
+
+describe("monitor health response", () => {
+  it("keeps ordinary running work visible without calling it a failure", () => {
+    const health = buildHealthResponse(summary({ runningJobs: 2, activeOperations: 3 }), []);
+
+    expect(health.metrics).toMatchObject({ runningJobs: 2, activeOperations: 3 });
+    expect(health.status).toBe("unknown");
+    expect(health.issues.map((issue) => issue.id)).toEqual(["bot-connectivity"]);
+  });
+
+  it("surfaces queued work and expired leases as actionable warnings", () => {
+    const health = buildHealthResponse(summary({ queuedJobs: 5, expiredLeases: 1 }), []);
+
+    expect(health.status).toBe("warning");
+    expect(health.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "queued-jobs", status: "QUEUED", severity: "warning" }),
+      expect.objectContaining({ id: "expired-leases", status: "EXPIRED", severity: "warning" }),
+    ]));
+    expect(health.issues.find((issue) => issue.id === "queued-jobs")?.message)
+      .toContain("单凭数量不能判定为处理故障");
+  });
+
+  it("treats failed operations as errors and keeps their count distinct from failed jobs", () => {
+    const health = buildHealthResponse(summary({ failedJobs: 1, failedOperations: 2 }), []);
+
+    expect(health.status).toBe("error");
+    expect(health.metrics).toMatchObject({ failedJobs: 1, failedOperations: 2 });
+    expect(health.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "failed-jobs", status: "FAILED", severity: "error" }),
+      expect.objectContaining({ id: "failed-operations", status: "FAILED", severity: "error" }),
+    ]));
+  });
+
+  it("reports unknown external results without assuming completion", () => {
+    const health = buildHealthResponse(summary({ unknownSubmissions: 1, unknownNotifications: 2 }), []);
+
+    expect(health.status).toBe("warning");
+    expect(health.metrics).toMatchObject({ unknownBotSubmissions: 1, unknownNotifications: 2 });
+    expect(health.issues).toContainEqual(expect.objectContaining({ id: "unknown-results", status: "UNKNOWN" }));
+    expect(health.metrics.botConnectivity).toBe("UNKNOWN");
+  });
+
+  it("preserves scoped timestamps and normalizes invalid counts without claiming Bot health", () => {
+    const auditAt = "2026-12-13T00:01:00.000Z";
+    const health = buildHealthResponse(summary({ queuedJobs: Number.NaN, sourceEventCount: "8" }), [{ occurredAt: auditAt }]);
+
+    expect(health.observedAt).toBe("2026-12-13T00:00:00.000Z");
+    expect(health.metrics).toMatchObject({ sourceEvents: 8, queuedJobs: 0, lastAuditAt: auditAt, botConnectivity: "UNKNOWN" });
+    expect(health.status).toBe("unknown");
+    expect(health.issues).toContainEqual(expect.objectContaining({ id: "bot-connectivity", severity: "unknown" }));
+  });
+});

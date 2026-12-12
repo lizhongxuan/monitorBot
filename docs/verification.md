@@ -15,11 +15,12 @@
 | 验证 | 结果 |
 | --- | --- |
 | OpenMausBot 官方隔离 API 测试 | `pnpm exec vitest run server/bot-api.e2e.test.ts server/bot-api.test.ts`：2 个测试文件、26 项通过。覆盖正常回复、thread 查询/续聊、禁用/错误 key、限流、审批及受限执行。私有 Unix socket、持续多 Bot 容量、进程重启隔离未测。 |
-| 项目 PostgreSQL 存储及合同测试 | `npm test`：5 个测试文件、34 项通过。覆盖 RLS、幂等、租约和提交状态、陈旧提交恢复、跨组织 scope 的全局 Bot 滚动窗口限流、配置完整性、Bot verdict 严格解析和未知结果处理。 |
+| 项目 PostgreSQL 存储及合同测试 | `npm test`：7 个测试文件、47 项通过。覆盖 RLS、幂等、租约和提交状态、陈旧提交恢复、跨组织 scope 的全局 Bot 滚动窗口限流、通知 `PENDING/SENDING/DELIVERED/FAILED/UNKNOWN` 合同、进程中断与迟到回调保护、健康响应和 Bot verdict 严格解析。 |
 | 类型与生产前端构建 | `npm run build`（包含 `tsc --noEmit`）通过；Vite 构建成功，生成本地 `dist/web`。 |
 | 全流程及 OpenMausBot Worker loopback 集成 | `npm run e2e:openmausbot-smoke` 通过，脚本在 loopback 启动本地 API、Worker 和合成 Bot。既有业务 E2E 的需求/缺口复检、规则/采集器审核、事件 `RISK / PASS / UNKNOWN`、证据/工单/站内通知、权限隔离均通过；Bot 流程实际产生 7 次 POST 和 1 次 thread GET，验证 `202 working`、`202 needs_approval`、坏 JSON 保留 UNKNOWN、丢回执保持 `SUBMIT_UNKNOWN`。强杀正在等待 Bot 回执的 Worker、将提交记为陈旧并重启后，恢复为 `SUBMIT_UNKNOWN`，事件仍为 `UNKNOWN`，观察期内无重发；合成 API key 未进入 prompt。该脚本使用规则型 mock，不是实际 OpenMausBot 实例，也没有真实 AI 调用。 |
-| 100 人本机负载样例 | 同一集成脚本启动 `tests/monitor/load/runner.mjs`：100 个不同合成 viewer 同时读取请求列表，100/100 成功；约 1,657 reads/s，P50/P95/P99 为 50/58/58 ms，CPU 10 核，测试进程 RSS 从约 12.1 MiB 到约 51.6 MiB。只测一次短时只读 burst；阈值未定，不代表持续并发、Bot 混合负载或生产容量通过。 |
-| 浏览器工作台检查 | 内置浏览器打开 `http://127.0.0.1:5173/`，以合成管理员登录；检查规则/采集器页显示已审核版本的启用入口，实际启用一条合成规则；事件页查看到 RISK 结论、版本、证据、工单和已送达通知。完整流程由 E2E API 脚本验证，尚未逐步在浏览器里完成全部路径。 |
+| 100 人本机负载样例 | 同一集成脚本启动 `tests/monitor/load/runner.mjs`：100 个不同合成 viewer 同时读取请求列表，100/100 成功；约 1,623.5 reads/s，P50 为 51 ms、P95/P99 为 59 ms，CPU 10 核，测试进程 RSS 从约 12.1 MiB 到约 49.3 MiB。只测一次短时只读 burst；阈值未定，不代表持续并发、Bot 混合负载或生产容量通过。 |
+| 通知状态和崩溃恢复合同 | 通知合同 PostgreSQL 测试 8/8 通过：发送前写入 `SENDING` 与尝试次数；已送达/失败/未知不会因本地重启而自动重发；陈旧 `SENDING` 归为 `UNKNOWN`，迟到结果不能改写未知。只有本地 in-app adapter 接入，未验证外部 IM 的真实回执。 |
+| 健康 API 与浏览器工作台 | 新增健康响应测试 5/5 通过；健康 API 将排队、过期租约、失败操作等报告为可解释事项，Bot 连通性保持 `UNKNOWN`。内置浏览器以合成管理员完成需求试跑、规则/采集器分别审核和启用、事件详情查看、人工处置保存后刷新核对；空原因拒绝审核被阻止，通知页展示 `DELIVERED`，健康页显示队列与未知回执及阈值说明。API E2E 另覆盖缺口复检、无权写入和租户隔离。 |
 | OpenMausBot 许可 | 核心仓库许可为 Apache-2.0；`enterprise/` 是单独许可目录。本项目当前没有依赖该目录。 |
 
 ## 明确限制和未验证项

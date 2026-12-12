@@ -42,7 +42,6 @@ import {
   reserveBotApiAttempt,
   rescheduleJob,
   setOperationStatus,
-  updateNotificationStatus,
   updateMonitorRequestStatus,
   upsertGap,
 } from "./monitor/store/repositories.ts";
@@ -850,21 +849,249 @@ async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope,
   });
 }
 
-async function deliverNotification(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
-  const notificationId = safeText(record(job.payload).notificationId, 80);
-  return database.transaction(scope, async (tx) => {
-    const result = await updateNotificationStatus(tx, { id: notificationId, status: "DELIVERED", deliveryRef: "local-in-app" });
-    if (!result) return { status: "FAILED", reason: "通知记录不存在。" };
-    await appendOutboxEvent(tx, {
-      eventType: "monitor.notification.delivered",
-      aggregateType: "notification",
-      aggregateId: notificationId,
-      dedupeKey: `notification.delivered:${notificationId}`,
-      payload: { notificationId },
-    });
-    await appendAudit(tx, { action: "notification.deliver", objectType: "notification", objectId: notificationId, outcome: "SUCCEEDED", details: { channel: "in-app" } });
-    return { status: "DELIVERED" };
+export type NotificationDeliveryOutcome =
+  | { status: "DELIVERED"; deliveryRef?: string }
+  | { status: "FAILED"; errorCode: string }
+  | { status: "UNKNOWN"; errorCode: string };
+
+export interface NotificationDeliveryInput {
+  notificationId: string;
+  ticketId: string;
+  notificationKey: string;
+  channel: string;
+  summary: Record<string, unknown>;
+}
+
+export interface NotificationDeliveryAdapter {
+  send(input: NotificationDeliveryInput): Promise<NotificationDeliveryOutcome>;
+}
+
+/** The only configured adapter is local in-app delivery; external channels remain unconfigured. */
+export class InAppNotificationAdapter implements NotificationDeliveryAdapter {
+  async send(input: NotificationDeliveryInput): Promise<NotificationDeliveryOutcome> {
+    return { status: "DELIVERED", deliveryRef: `local-in-app:${input.notificationId}` };
+  }
+}
+
+function safeDeliveryErrorCode(value: unknown, fallback: string): string {
+  return typeof value === "string" && /^[A-Z][A-Z0-9_]{1,63}$/.test(value) ? value : fallback;
+}
+
+/** Normalize adapter output and treat thrown/invalid results as ambiguous to prevent resend. */
+export async function invokeNotificationAdapter(
+  adapter: NotificationDeliveryAdapter,
+  input: NotificationDeliveryInput,
+): Promise<NotificationDeliveryOutcome> {
+  try {
+    const result = record(await adapter.send(input));
+    if (result.status === "DELIVERED") {
+      return {
+        status: "DELIVERED",
+        ...(typeof result.deliveryRef === "string" && result.deliveryRef.length <= 300
+          ? { deliveryRef: result.deliveryRef } : {}),
+      };
+    }
+    if (result.status === "FAILED") return { status: "FAILED", errorCode: safeDeliveryErrorCode(result.errorCode, "DELIVERY_FAILED") };
+    if (result.status === "UNKNOWN") return { status: "UNKNOWN", errorCode: safeDeliveryErrorCode(result.errorCode, "DELIVERY_UNKNOWN") };
+    return { status: "UNKNOWN", errorCode: "INVALID_ADAPTER_RESULT" };
+  } catch {
+    return { status: "UNKNOWN", errorCode: "ADAPTER_EXCEPTION" };
+  }
+}
+
+export function notificationCanStartDelivery(status: string): boolean {
+  return status === "PENDING";
+}
+
+/** Only the current SENDING attempt may produce a final state. Terminal states never reopen. */
+export function notificationAttemptTransition(
+  currentStatus: string,
+  outcome: NotificationDeliveryOutcome,
+): { status: "DELIVERED" | "FAILED" | "UNKNOWN"; deliveryRef: string | null; errorCode: string | null } | null {
+  if (currentStatus !== "SENDING") return null;
+  if (outcome.status === "DELIVERED") {
+    return { status: "DELIVERED", deliveryRef: outcome.deliveryRef ?? null, errorCode: null };
+  }
+  if (outcome.status === "FAILED") {
+    return { status: "FAILED", deliveryRef: null, errorCode: outcome.errorCode };
+  }
+  return { status: "UNKNOWN", deliveryRef: null, errorCode: outcome.errorCode };
+}
+
+type NotificationAttempt = {
+  marker: string;
+  input: NotificationDeliveryInput;
+} | { status: "MISSING" | "DELIVERED" | "FAILED" | "UNKNOWN" | "SILENCED" | "SENDING" };
+
+async function beginNotificationDelivery(
+  tx: Parameters<typeof appendAudit>[0],
+  notificationId: string,
+): Promise<NotificationAttempt> {
+  const selected = await tx.query<{
+    id: string;
+    ticketId: string;
+    notificationKey: string;
+    channel: string;
+    summary: Record<string, unknown>;
+    status: string;
+    attemptCount: number;
+  }>(
+    `SELECT id, ticket_id AS "ticketId", notification_key AS "notificationKey",
+            channel, summary, status, attempt_count AS "attemptCount"
+       FROM notifications
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3
+      FOR UPDATE`,
+    [tx.scope.organizationId, tx.scope.projectId, notificationId],
+  );
+  const row = selected.rows[0];
+  if (!row) return { status: "MISSING" };
+  if (!notificationCanStartDelivery(row.status)) {
+    return { status: row.status as "DELIVERED" | "FAILED" | "UNKNOWN" | "SILENCED" | "SENDING" };
+  }
+
+  const marker = `attempt:${randomUUID()}`;
+  const sending = await tx.query(
+    `UPDATE notifications SET status = 'SENDING', delivery_ref = $4, last_error = NULL,
+         attempt_count = attempt_count + 1, updated_at = clock_timestamp()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'PENDING'
+      RETURNING id`,
+    [tx.scope.organizationId, tx.scope.projectId, notificationId, marker],
+  );
+  if (sending.rowCount !== 1) return { status: "SENDING" };
+  await appendAudit(tx, {
+    action: "notification.delivery.started",
+    objectType: "notification",
+    objectId: notificationId,
+    outcome: "SUCCEEDED",
+    details: { channel: row.channel, attempt: Number(row.attemptCount) + 1 },
   });
+  return {
+    marker,
+    input: {
+      notificationId: row.id,
+      ticketId: row.ticketId,
+      notificationKey: row.notificationKey,
+      channel: row.channel,
+      summary: record(row.summary),
+    },
+  };
+}
+
+async function finalizeNotificationDelivery(
+  tx: Parameters<typeof appendAudit>[0],
+  notificationId: string,
+  marker: string,
+  outcome: NotificationDeliveryOutcome,
+): Promise<Record<string, unknown>> {
+  const transition = notificationAttemptTransition("SENDING", outcome)!;
+  const updated = await tx.query(
+    `UPDATE notifications SET status = $4, delivery_ref = $5, last_error = $6,
+         sent_at = CASE WHEN $4 = 'DELIVERED' THEN clock_timestamp() ELSE sent_at END,
+         updated_at = clock_timestamp()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3
+        AND status = 'SENDING' AND delivery_ref = $7
+      RETURNING id`,
+    [tx.scope.organizationId, tx.scope.projectId, notificationId, transition.status,
+      transition.deliveryRef, transition.errorCode, marker],
+  );
+  if (updated.rowCount !== 1) return { status: "UNKNOWN", reason: "投递尝试已被恢复流程接管，晚到回执未覆盖当前状态。" };
+
+  const suffix = transition.status.toLowerCase();
+  await appendOutboxEvent(tx, {
+    eventType: `monitor.notification.${suffix}`,
+    aggregateType: "notification",
+    aggregateId: notificationId,
+    dedupeKey: `notification.${suffix}:${notificationId}`,
+    payload: { notificationId, status: transition.status },
+  });
+  await appendAudit(tx, {
+    action: `notification.delivery.${suffix}`,
+    objectType: "notification",
+    objectId: notificationId,
+    outcome: transition.status === "DELIVERED" ? "SUCCEEDED" : "FAILED",
+    details: {
+      status: transition.status,
+      ...(transition.errorCode ? { errorCode: transition.errorCode } : {}),
+    },
+  });
+  return { status: transition.status, ...(transition.errorCode ? { errorCode: transition.errorCode } : {}) };
+}
+
+async function markNotificationUnknown(
+  tx: Parameters<typeof appendAudit>[0],
+  notificationId: string,
+  errorCode: string,
+): Promise<boolean> {
+  const updated = await tx.query(
+    `UPDATE notifications SET status = 'UNKNOWN', delivery_ref = NULL, last_error = $4,
+         updated_at = clock_timestamp()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SENDING'
+      RETURNING id`,
+    [tx.scope.organizationId, tx.scope.projectId, notificationId, errorCode],
+  );
+  if (updated.rowCount !== 1) return false;
+  await appendOutboxEvent(tx, {
+    eventType: "monitor.notification.unknown",
+    aggregateType: "notification",
+    aggregateId: notificationId,
+    dedupeKey: `notification.unknown:${notificationId}`,
+    payload: { notificationId, status: "UNKNOWN" },
+  });
+  await appendAudit(tx, {
+    action: "notification.delivery.unknown",
+    objectType: "notification",
+    objectId: notificationId,
+    outcome: "FAILED",
+    details: { status: "UNKNOWN", errorCode },
+  });
+  return true;
+}
+
+export async function reconcileInterruptedNotifications(database: MonitorDatabase, scope: StoreScope, olderThanMs: number): Promise<number> {
+  return database.transaction(scope, async (tx) => {
+    const stale = await tx.query<{ id: string }>(
+      `SELECT notification.id
+         FROM notifications AS notification
+        WHERE notification.organization_id = $1 AND notification.project_id = $2
+          AND notification.status = 'SENDING'
+          AND notification.updated_at <= clock_timestamp() - make_interval(secs => $3::double precision / 1000.0)
+          AND NOT EXISTS (
+            SELECT 1 FROM jobs AS job
+             WHERE job.organization_id = notification.organization_id
+               AND job.project_id = notification.project_id
+               AND job.kind = 'notification.deliver'
+               AND job.aggregate_id = notification.id
+               AND job.status = 'RUNNING' AND job.lease_until > clock_timestamp()
+          )
+        ORDER BY notification.updated_at, notification.id
+        FOR UPDATE OF notification SKIP LOCKED`,
+      [scope.organizationId, scope.projectId, Math.max(1, olderThanMs)],
+    );
+    for (const row of stale.rows) {
+      await markNotificationUnknown(tx, row.id, "NOTIFICATION_DELIVERY_INTERRUPTED");
+    }
+    return stale.rowCount ?? stale.rows.length;
+  });
+}
+
+export async function deliverNotification(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  job: StoredJob,
+  adapter: NotificationDeliveryAdapter = new InAppNotificationAdapter(),
+): Promise<Record<string, unknown>> {
+  const notificationId = safeText(record(job.payload).notificationId, 80);
+  const attempt = await database.transaction(scope, (tx) => beginNotificationDelivery(tx, notificationId));
+  if ("status" in attempt) {
+    if (attempt.status === "SENDING") {
+      const changed = await database.transaction(scope, (tx) => markNotificationUnknown(tx, notificationId, "NOTIFICATION_ATTEMPT_RECLAIMED"));
+      return { status: "UNKNOWN", ...(changed ? { errorCode: "NOTIFICATION_ATTEMPT_RECLAIMED" } : {}) };
+    }
+    if (attempt.status === "MISSING") return { status: "FAILED", reason: "通知记录不存在。" };
+    return { status: attempt.status };
+  }
+  const outcome = await invokeNotificationAdapter(adapter, attempt.input);
+  return database.transaction(scope, (tx) => finalizeNotificationDelivery(tx, notificationId, attempt.marker, outcome));
 }
 
 async function pollCollector(database: MonitorDatabase, scope: StoreScope, job: StoredJob, pool: Pool): Promise<Record<string, unknown>> {
@@ -1516,6 +1743,7 @@ async function run(): Promise<void> {
   if (!config.localFixtureAuth) throw new Error("Worker tenant discovery is not configured; use only explicit local fixture mode until OIDC/tenant registry is implemented");
   for (const scope of scopes) {
     await reconcileInterruptedSubmissions(database, scope, 60_000);
+    await reconcileInterruptedNotifications(database, scope, 60_000);
   }
   process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} synthetic project scopes\n`);
   let stopping = false;
@@ -1526,6 +1754,7 @@ async function run(): Promise<void> {
     if (Date.now() >= nextStaleSweepAt) {
       for (const scope of scopes) {
         await reconcileInterruptedSubmissions(database, scope, 60_000);
+        await reconcileInterruptedNotifications(database, scope, 60_000);
       }
       nextStaleSweepAt = Date.now() + 60_000;
     }
