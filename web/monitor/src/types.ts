@@ -66,6 +66,7 @@ export interface ReviewedConfiguration {
   name: string;
   status: string;
   currentVersion: number;
+  approvedVersion?: number | null;
   versions: VersionSummary[];
 }
 

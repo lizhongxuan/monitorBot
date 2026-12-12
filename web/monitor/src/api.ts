@@ -152,9 +152,19 @@ export const monitorApi = {
     });
   },
 
-  activate: (kind: "rules" | "collectors", item: ReviewedConfiguration) => request<unknown>(
+  configurationAction: (
+    kind: "rules" | "collectors",
+    item: ReviewedConfiguration,
+    action: "activate" | "pause" | "rollback",
+    targetVersion?: number,
+  ) => request<unknown>(
     "/api/monitor/" + kind + "/" + encodeURIComponent(item.id) + "/actions",
-    { method: "POST", body: JSON.stringify({ requestId: crypto.randomUUID(), expectedVersion: item.currentVersion, action: "activate" }) },
+    { method: "POST", body: JSON.stringify({
+      requestId: crypto.randomUUID(),
+      expectedVersion: item.currentVersion,
+      action,
+      ...(targetVersion !== undefined ? { targetVersion } : {}),
+    }) },
   ),
 
   eventAction: (id: string, action: string, reason: string) => request<unknown>(

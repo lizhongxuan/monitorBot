@@ -233,6 +233,7 @@ export function App() {
   const [eventDetails, setEventDetails] = useState<Load<EventDetail> | null>(null);
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
+  const [rollbackTargets, setRollbackTargets] = useState<Record<string, string>>({});
   const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null);
   const [fixtureIdentity, setFixtureIdentity] = useState("fixture-operator");
   const [loggingIn, setLoggingIn] = useState(false);
@@ -453,7 +454,14 @@ export function App() {
           const version = item.versions.find((candidate) => candidate.version === item.currentVersion);
           const reviewStatus = version?.status ?? item.status;
           const waiting = ["DRAFT", "PENDING_REVIEW"].includes(reviewStatus);
-          const canActivate = reviewStatus === "APPROVED" && item.status !== "ACTIVE";
+          const canActivate = item.approvedVersion === item.currentVersion
+            && reviewStatus === "APPROVED" && item.status !== "ACTIVE";
+          const canResumeApproved = item.approvedVersion != null
+            && item.approvedVersion !== item.currentVersion && item.status !== "ACTIVE";
+          const rollbackVersions = item.versions
+            .filter((candidate) => candidate.status === "APPROVED" && candidate.version !== item.approvedVersion)
+            .sort((left, right) => right.version - left.version);
+          const selectedRollbackVersion = rollbackTargets[item.id] ?? String(rollbackVersions[0]?.version ?? "");
           const kindLabel = item.kind === "rules" ? "监控规则" : "数据采集器";
           const submitReview = (decision: "approve" | "reject") => {
             const comment = (reviewComments[item.id] ?? "").trim();
@@ -474,6 +482,7 @@ export function App() {
               <div className="review-topline"><span className="eyebrow">{kindLabel}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
               <div className="review-version"><span>当前版本</span><strong>v{item.currentVersion}</strong></div>
+              {item.approvedVersion != null && <p className="review-running-version">运行版本：v{item.approvedVersion}</p>}
               <p>版本状态：{labelForStatus(reviewStatus)}。{waiting ? "批准前不会进入运行。" : "版本状态以服务端记录为准。"}</p>
               {waiting && (
                 <div className="review-opinion">
@@ -508,10 +517,36 @@ export function App() {
                 {canActivate && (
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "启用配置仅对管理员开放；规则还要求数据能力与采集器已启用" : undefined}
-                    onClick={() => void perform(item.id, () => monitorApi.activate(item.kind, item), "启用请求已提交")}>启用</button>
+                    onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "activate"), "启用请求已提交")}>启用</button>
+                )}
+                {canResumeApproved && (
+                  <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
+                    title={!isAdmin ? "启用配置仅对管理员开放" : "重新启用当前已批准的运行版本"}
+                    onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", item.approvedVersion!), "启用已批准运行版本请求已提交")}>
+                    启用运行版本 v{item.approvedVersion}
+                  </button>
+                )}
+                {item.status === "ACTIVE" && (
+                  <button className="button button-quiet" disabled={!isAdmin || busyId === item.id}
+                    title={!isAdmin ? "暂停配置仅对管理员开放" : undefined}
+                    onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "pause"), "暂停请求已提交")}>暂停</button>
                 )}
                 <StatusPill status={item.status} />
               </div>
+              {rollbackVersions.length > 0 && (
+                <div className="review-action-row">
+                  <label htmlFor={"rollback-version-" + item.id}>恢复到已批准版本</label>
+                  <select id={"rollback-version-" + item.id} className="rollback-select"
+                    value={selectedRollbackVersion}
+                    disabled={!isAdmin || busyId === item.id}
+                    onChange={(event) => setRollbackTargets((current) => ({ ...current, [item.id]: event.target.value }))}>
+                    {rollbackVersions.map((candidate) => <option key={candidate.version} value={candidate.version}>v{candidate.version}</option>)}
+                  </select>
+                  <button className="button button-secondary" disabled={!isAdmin || busyId === item.id || !selectedRollbackVersion}
+                    title={!isAdmin ? "版本回滚仅对管理员开放" : "切换到所选已批准版本并启用"}
+                    onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", Number(selectedRollbackVersion)), "回滚并启用请求已提交")}>回滚并启用</button>
+                </div>
+              )}
             </article>
           );
         })}
