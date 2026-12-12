@@ -123,6 +123,17 @@ const collectors = (await call(admin, "GET", "/api/monitor/collectors")).data.it
 const rule = rules.find((item) => item.summary === `request-group:${groupKey}`);
 const collector = collectors.find((item) => item.name === `自动采集器 · ${groupKey.slice(0, 12)}`);
 assert(rule && collector, "Trial did not create a rule and collector draft.");
+const skillCatalog = await call(admin, "GET", "/api/monitor/capabilities");
+assert(skillCatalog.status === 200 && skillCatalog.data.items.some((item) => item.sourceType === "SKILL" && item.skillRef === "fixture://release-risk-review"),
+  "Authorized users could not see the registered Skill reference.");
+const invalidSkillVersion = await call(admin, "POST", `/api/monitor/rules/${rule.id}/versions`, {
+  requestId: `e2e-invalid-skill-${runId}`,
+  expectedVersion: rule.currentVersion,
+  name: rule.name,
+  definition: rule.versions.find((item) => item.version === rule.currentVersion)?.definition ?? {},
+  skillRef: `fixture://not-registered-${runId}`,
+});
+assert(invalidSkillVersion.status === 422, "Unregistered Skill reference was accepted.");
 
 for (const [kind, item] of [["rules", rule], ["collectors", collector]]) {
   const version = item.currentVersion;
@@ -194,6 +205,15 @@ assert(passDetail.status === 200 && !passDetail.data.ticket && passDetail.data.e
 assert(unknownDetail.status === 200 && unknownDetail.data.ticket && unknownDetail.data.evidence.length > 0, "UNKNOWN case lost its ticket or evidence.");
 
 const viewer = await login("fixture-viewer");
+const viewerRules = await call(viewer, "GET", "/api/monitor/rules");
+const viewerCollectors = await call(viewer, "GET", "/api/monitor/collectors");
+const viewerCapabilities = await call(viewer, "GET", "/api/monitor/capabilities");
+assert(viewerRules.status === 200 && viewerRules.data.items.every((item) => item.versions.every((version) => !Object.hasOwn(version, "skillRef") && !Object.hasOwn(version, "notificationPolicy"))),
+  "Viewer received private rule references or notification policies.");
+assert(viewerCollectors.status === 200 && viewerCollectors.data.items.every((item) => item.versions.every((version) => !Object.hasOwn(version, "credentialRef"))),
+  "Viewer received a collector credential reference.");
+assert(viewerCapabilities.status === 200 && viewerCapabilities.data.items.every((item) => !Object.hasOwn(item, "skillRef")),
+  "Viewer received a Skill source reference.");
 const denied = await call(viewer, "POST", "/api/monitor/requests", { ...requestBody, requestId: `e2e-viewer-${runId}` });
 assert(denied.status === 403, "Viewer write was not denied.");
 const otherOrg = await login("fixture-other-org");
@@ -220,7 +240,9 @@ console.log(JSON.stringify({
   evidenceCount: detail.data.evidence.length,
   ticketCreated: Boolean(detail.data.ticket),
   notification: detail.data.notifications.find((item) => item.status === "DELIVERED")?.status,
+  unregisteredSkillVersion: invalidSkillVersion.status,
   viewerWrite: denied.status,
+  viewerSensitiveFieldsRedacted: true,
   crossTenantCapabilityCount: crossTenant.data.items.length,
   fixtureObjectType: objectType,
   fixtureCapabilityId: capability.data.id,

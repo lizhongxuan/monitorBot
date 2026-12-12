@@ -25,6 +25,7 @@ export {
   getMonitorRequest,
   getOperation,
   getTicket,
+  hasRegisteredActiveSkill,
   insertSourceEvent,
   listAudit,
   listCapabilities,

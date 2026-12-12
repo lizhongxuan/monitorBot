@@ -22,8 +22,8 @@ interface CapabilityBody {
   credentialRef?: string;
 }
 
-function publicCapability(row: Record<string, unknown>): Record<string, unknown> {
-  const { credentialRef: _credentialRef, sourceRef: _sourceRef, ...safe } = row;
+function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolean): Record<string, unknown> {
+  const { credentialRef: _credentialRef, sourceRef, ...safe } = row;
   const status = row.status === "ACTIVE" ? "AVAILABLE" : row.status;
   const storedScope = row.scope;
   const scope = typeof storedScope === "string"
@@ -31,7 +31,12 @@ function publicCapability(row: Record<string, unknown>): Record<string, unknown>
     : storedScope && typeof storedScope === "object" && "description" in storedScope
       ? String((storedScope as Record<string, unknown>).description ?? "")
       : "";
-  return { ...safe, scope, status };
+  return {
+    ...safe,
+    ...(canViewSkillRefs && row.sourceType === "SKILL" && typeof sourceRef === "string" ? { skillRef: sourceRef } : {}),
+    scope,
+    status,
+  };
 }
 
 function publicGap(row: Record<string, unknown>): Record<string, unknown> {
@@ -78,12 +83,13 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
     },
   }, async (request) => {
     const actor = requestActor(request);
+    const canViewSkillRefs = actor.roles.some((role) => ["admin", "operator", "reviewer"].includes(role));
     const items = await deps.database.transaction(actorScope(actor), (tx) => listCapabilities(tx, {
       limit: 200,
       ...(request.query.domain ? { domain: request.query.domain } : {}),
       ...(request.query.objectType ? { objectType: request.query.objectType } : {}),
     }));
-    return { items: items.map(publicCapability) };
+    return { items: items.map((item) => publicCapability(item, canViewSkillRefs)) };
   });
 
   app.post<{ Body: CapabilityBody }>("/api/monitor/capabilities", {
@@ -117,7 +123,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
         ...(body.credentialRef !== undefined ? { credentialRef: body.credentialRef } : {}),
         status: body.status === "UNAVAILABLE" ? "UNAVAILABLE" : "ACTIVE",
       });
-      const item = publicCapability(row);
+      const item = publicCapability(row, true);
       await appendAudit(tx, actor, { action: "capability.create", objectType: "capability", objectId: String(row.id), outcome: "SUCCEEDED", details: { requestId: body.requestId } });
       return { status: 201, body: item };
     }));

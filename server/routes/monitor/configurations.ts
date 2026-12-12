@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import { redactVersionFields } from "./configuration-redaction.ts";
 import {
   createCollectorVersion,
   createCollectorWithVersion,
   createRuleVersion,
   createRuleWithVersion,
+  hasRegisteredActiveSkill,
   enqueueJob,
   listCollectors,
   listRules,
@@ -60,7 +62,11 @@ const versionParams = {
 export async function registerConfigurationRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
   app.get("/api/monitor/rules", async (request) => {
     const actor = requestActor(request);
-    return { items: await deps.database.transaction(storeScope(actor), (tx) => listRules(tx)) };
+    const items = await deps.database.transaction(storeScope(actor), (tx) => listRules(tx));
+    const canInspectReviewDetails = actor.roles.some((role) => ["admin", "operator", "reviewer"].includes(role));
+    return {
+      items: canInspectReviewDetails ? items : items.map((item) => redactVersionFields(item, ["skillRef", "notificationPolicy"])),
+    };
   });
   app.post<{ Body: ConfigurationBody }>("/api/monitor/rules", { schema: { body: bodySchema() } }, async (request, reply) => {
     const actor = requestActor(request);
@@ -69,11 +75,15 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.rule.create", requestId: body.requestId, body,
     }, async () => {
+      const skillRef = body.skillRef?.trim();
+      if (skillRef && !(await hasRegisteredActiveSkill(tx, skillRef))) {
+        return { status: 422, body: errorBody("SKILL_REFERENCE_UNAVAILABLE", "关联 Skill 未登记或当前项目不可用") };
+      }
       const item = await createRuleWithVersion(tx, {
         id: randomUUID(), name: body.name.trim(), summary: body.summary?.trim() ?? "",
         content: {
           version: 1, definition: body.definition, severity: body.severity ?? "MEDIUM",
-          ...(body.skillRef !== undefined ? { skillRef: body.skillRef } : {}),
+          ...(skillRef ? { skillRef } : {}),
           ...(body.notificationPolicy !== undefined ? { notificationPolicy: body.notificationPolicy } : {}),
         },
       });
@@ -91,9 +101,13 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.rule.version", requestId: body.requestId, body: { ...body, ruleId: request.params.id },
     }, async () => {
+      const skillRef = body.skillRef?.trim();
+      if (skillRef && !(await hasRegisteredActiveSkill(tx, skillRef))) {
+        return { status: 422, body: errorBody("SKILL_REFERENCE_UNAVAILABLE", "关联 Skill 未登记或当前项目不可用") };
+      }
       const version = await createRuleVersion(tx, {
         ruleId: request.params.id, expectedCurrentVersion: body.expectedVersion,
-        content: { version: body.expectedVersion + 1, definition: body.definition, severity: body.severity ?? "MEDIUM", ...(body.skillRef !== undefined ? { skillRef: body.skillRef } : {}), ...(body.notificationPolicy !== undefined ? { notificationPolicy: body.notificationPolicy } : {}) },
+        content: { version: body.expectedVersion + 1, definition: body.definition, severity: body.severity ?? "MEDIUM", ...(skillRef ? { skillRef } : {}), ...(body.notificationPolicy !== undefined ? { notificationPolicy: body.notificationPolicy } : {}) },
       });
       if (!version) return { status: 409, body: errorBody("VERSION_CONFLICT", "规则版本已变化或不可见") };
       await appendAudit(tx, actor, { action: "rule.version.create", objectType: "rule", objectId: request.params.id, outcome: "SUCCEEDED", details: { version: version.version } });
@@ -171,7 +185,11 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
 
   app.get("/api/monitor/collectors", async (request) => {
     const actor = requestActor(request);
-    return { items: await deps.database.transaction(storeScope(actor), (tx) => listCollectors(tx)) };
+    const items = await deps.database.transaction(storeScope(actor), (tx) => listCollectors(tx));
+    const canManage = actor.roles.includes("admin") || actor.roles.includes("operator");
+    return {
+      items: canManage ? items : items.map((item) => redactVersionFields(item, ["credentialRef"])),
+    };
   });
   app.post<{ Body: ConfigurationBody }>("/api/monitor/collectors", { schema: { body: bodySchema() } }, async (request, reply) => {
     const actor = requestActor(request);

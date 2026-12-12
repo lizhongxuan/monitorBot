@@ -807,6 +807,18 @@ export async function listCapabilities(
   return result.rows;
 }
 
+export async function hasRegisteredActiveSkill(tx: StoreTransaction, skillRef: string): Promise<boolean> {
+  const result = await tx.query<{ registered: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM capabilities
+        WHERE organization_id = $1 AND project_id = $2
+          AND upper(source_type) = 'SKILL' AND source_ref = $3 AND status = 'ACTIVE'
+     ) AS registered`,
+    [tx.scope.organizationId, tx.scope.projectId, skillRef],
+  );
+  return result.rows[0]?.registered === true;
+}
+
 export async function upsertCapability(
   tx: StoreTransaction,
   input: UpsertCapabilityInput,
@@ -891,6 +903,7 @@ export async function listRules(tx: StoreTransaction, limitInput = 100): Promise
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,
               'severity', version_row.severity, 'definition', version_row.definition,
+              'skillRef', version_row.skill_ref, 'notificationPolicy', version_row.notification_policy,
               'createdAt', version_row.created_at, 'reviewedBy', version_row.reviewed_by,
               'reviewComment', version_row.review_comment
             ) ORDER BY version_row.version) FILTER (WHERE version_row.id IS NOT NULL), '[]'::jsonb) AS versions
@@ -1035,6 +1048,7 @@ export async function listCollectors(tx: StoreTransaction, limitInput = 100): Pr
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,
               'definition', version_row.definition, 'cadenceSeconds', version_row.cadence_seconds,
+              'credentialRef', version_row.credential_ref,
               'createdAt', version_row.created_at
             ) ORDER BY version_row.version) FILTER (WHERE version_row.id IS NOT NULL), '[]'::jsonb) AS versions
        FROM collectors AS config LEFT JOIN collector_versions AS version_row

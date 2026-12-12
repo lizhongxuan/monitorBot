@@ -255,6 +255,31 @@ td small { margin-top: 4px; color: #9aa4b0; font-size: 9px; }
 .review-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #9ba4af; font-size: 9px; }
 .review-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #f0f2f5; }
 .review-action-row label { color: #647183; font-size: 9px; font-weight: 600; }
+.configuration-version-editor { margin-top: 11px; padding-top: 10px; border-top: 1px solid #f0f2f5; }
+.configuration-editor-panel { display: grid; gap: 10px; }
+.configuration-editor-heading, .configuration-diff-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.configuration-editor-heading h4 { margin: 4px 0 0; color: #334156; font-size: 12px; }
+.configuration-editor-field { display: grid; gap: 5px; color: #647183; font-size: 10px; font-weight: 600; }
+.configuration-editor-field select, .configuration-editor-field input, .configuration-editor-field textarea { width: 100%; border: 1px solid #dce2e9; border-radius: 5px; background: #fff; color: #344257; font: inherit; font-size: 10px; }
+.configuration-editor-field select, .configuration-editor-field input { min-height: 31px; padding: 6px 8px; }
+.configuration-editor-field textarea { box-sizing: border-box; padding: 9px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; line-height: 1.55; }
+.configuration-editor-field :focus { outline: 2px solid rgba(44, 107, 201, .18); border-color: #7fa7de; }
+.configuration-diff { min-width: 0; border: 1px solid #e8edf3; border-radius: 6px; background: #fafbfd; padding: 9px; }
+.configuration-diff-heading h5 { margin: 0; color: #526176; font-size: 10px; }
+.configuration-diff-heading > span { color: #8793a2; font-size: 9px; }
+.configuration-diff-empty { margin: 9px 0 2px; color: #8d98a6; font-size: 10px; }
+.configuration-diff-list { display: grid; gap: 9px; margin: 10px 0 0; padding: 0; list-style: none; }
+.configuration-diff-list li { min-width: 0; border-top: 1px solid #e9edf2; padding-top: 8px; }
+.configuration-diff-path { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.configuration-diff-path code { min-width: 0; overflow-wrap: anywhere; color: #526176; font-size: 9px; }
+.diff-kind { flex: none; border-radius: 10px; padding: 2px 7px; background: #edf1f5; color: #617085; font-size: 8px; }
+.diff-kind-added { background: #eaf6ef; color: #35724b; }
+.diff-kind-removed { background: #fceeee; color: #a84c4c; }
+.diff-kind-changed { background: #fff4df; color: #886727; }
+.configuration-diff-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.configuration-diff-values pre { max-height: 140px; overflow: auto; margin: 0; border-radius: 4px; padding: 7px; background: #f1f3f6; color: #58667a; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 9px; line-height: 1.45; }
+.configuration-diff-values pre:last-child { background: #edf5ff; color: #405b7d; }
+.configuration-editor-actions { display: flex; justify-content: flex-end; }
 .rollback-select { min-width: 70px; padding: 6px 8px; border: 1px solid #dce2e9; border-radius: 5px; color: #526176; background: #fff; font-size: 10px; }
 .notice-strip { padding: 10px 13px; border: 1px solid #dce9f7; background: #f5f9fe; }
 .notice-strip > span { display: grid; place-items: center; flex: 0 0 17px; height: 17px; border-radius: 50%; color: #3a70b4; background: #e1edfb; font-size: 10px; font-weight: 700; }
@@ -378,6 +403,8 @@ td small { margin-top: 4px; color: #9aa4b0; font-size: 9px; }
   .stat-copy small { font-size: 8px; }
   .panel { padding: 14px 12px; }
   .review-grid { grid-template-columns: 1fr; }
+  .configuration-diff-values { grid-template-columns: 1fr; }
+  .configuration-editor-actions .button { width: 100%; }
   .review-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .form-row-two, .form-row-three { grid-template-columns: 1fr; }
   .request-row, .gap-row, .event-row { align-items: flex-start; flex-wrap: wrap; }

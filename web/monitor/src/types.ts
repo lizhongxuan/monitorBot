@@ -42,6 +42,7 @@ export interface Capability {
   freshnessSeconds: number | null;
   status: string;
   sourceType: string;
+  skillRef?: string;
   version?: number;
 }
 
@@ -56,10 +57,28 @@ export interface Gap {
 }
 
 export interface VersionSummary {
+  id?: string;
   version: number;
   status: string;
   createdAt: string;
+  definition?: Record<string, unknown>;
+  severity?: string;
+  skillRef?: string | null;
+  notificationPolicy?: Record<string, unknown>;
+  credentialRef?: string | null;
+  cadenceSeconds?: number | null;
 }
+
+export interface ConfigurationVersionDraft {
+  definition: Record<string, unknown>;
+  severity?: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  skillRef?: string;
+  notificationPolicy?: Record<string, unknown>;
+  credentialRef?: string;
+  cadenceSeconds?: number;
+}
+
+export type ConfigurationKind = "rules" | "collectors";
 
 export interface ReviewedConfiguration {
   id: string;

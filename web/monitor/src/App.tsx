@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { monitorApi } from "./api";
 import type {
   AuthOptions,
   Capability,
+  ConfigurationVersionDraft,
   EventDetail,
   Gap,
   Health,
@@ -316,7 +318,7 @@ export function App() {
     );
   }
 
-  async function perform(id: string, action: () => Promise<unknown>, success: string) {
+  async function perform(id: string, action: () => Promise<unknown>, success: string): Promise<boolean> {
     setBusyId(id);
     setNotice(null);
     try {
@@ -332,8 +334,10 @@ export function App() {
         setNotice({ kind: "success", text: success });
       }
       await refresh();
+      return true;
     } catch (error) {
       setNotice({ kind: "error", text: errorText(error) });
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -425,7 +429,7 @@ export function App() {
           <tbody>
             {resource.value.map((item) => (
               <tr key={item.id}>
-                <td><strong>{item.name}</strong><small>{item.tags.join(" · ") || item.id}</small></td>
+                <td><strong>{item.name}</strong><small>{item.tags.join(" · ") || item.id}</small>{item.skillRef && <small>Skill 引用：<code>{item.skillRef}</code></small>}</td>
                 <td>{item.domain}<small>{item.objectType}</small></td>
                 <td>{item.scope || "未提供"}</td>
                 <td>{item.sourceType || "未提供"}</td>
@@ -547,6 +551,18 @@ export function App() {
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", Number(selectedRollbackVersion)), "回滚并启用请求已提交")}>回滚并启用</button>
                 </div>
               )}
+              <ConfigurationVersionEditor
+                key={item.kind + item.id + item.currentVersion}
+                kind={item.kind}
+                item={item}
+                canEdit={canOperate}
+                busy={busyId === item.id}
+                onSave={(draft: ConfigurationVersionDraft) => perform(
+                  item.id,
+                  () => monitorApi.createConfigurationVersion(item.kind, item, draft),
+                  "新版本已保存，等待独立审核",
+                )}
+              />
             </article>
           );
         })}

@@ -2,6 +2,8 @@ import type {
   ApiList,
   AuthOptions,
   Capability,
+  ConfigurationKind,
+  ConfigurationVersionDraft,
   EventDetail,
   Gap,
   Health,
@@ -151,6 +153,25 @@ export const monitorApi = {
       }),
     });
   },
+
+  createConfigurationVersion: (
+    kind: ConfigurationKind,
+    item: ReviewedConfiguration,
+    draft: ConfigurationVersionDraft,
+  ) => request<unknown>("/api/monitor/" + kind + "/" + encodeURIComponent(item.id) + "/versions", {
+    method: "POST",
+    body: JSON.stringify({
+      requestId: crypto.randomUUID(),
+      expectedVersion: item.currentVersion,
+      name: item.name,
+      definition: draft.definition,
+      ...(draft.severity !== undefined ? { severity: draft.severity } : {}),
+      ...(draft.skillRef !== undefined ? { skillRef: draft.skillRef } : {}),
+      ...(draft.notificationPolicy !== undefined ? { notificationPolicy: draft.notificationPolicy } : {}),
+      ...(draft.credentialRef !== undefined ? { credentialRef: draft.credentialRef } : {}),
+      ...(draft.cadenceSeconds !== undefined ? { cadenceSeconds: draft.cadenceSeconds } : {}),
+    }),
+  }),
 
   configurationAction: (
     kind: "rules" | "collectors",

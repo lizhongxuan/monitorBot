@@ -23,6 +23,7 @@ import {
   createNotification,
   enqueueJob,
   getHealthSummary,
+  hasRegisteredActiveSkill,
   getOperation,
   insertSourceEvent,
   listAudit,
@@ -343,6 +344,30 @@ describe("monitor store scope", () => {
     expect(summaries.notifications.some((row) => row.id === result.notification.notification.id)).toBe(true);
     expect(summaries.audit.some((row) => row.objectId === result.event.event.id)).toBe(true);
     expect(Number(summaries.health.openTickets)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("accepts only active Skill references registered in the current project", async () => {
+    const activeRef = `fixture://skill/${randomUUID()}`;
+    const inactiveRef = `fixture://skill/${randomUUID()}`;
+    const otherProjectRef = `fixture://skill/${randomUUID()}`;
+    await database.transaction(scopeA, async (tx) => {
+      await upsertCapability(tx, {
+        id: randomUUID(), name: "Registered Skill", sourceType: "SKILL", sourceRef: activeRef, status: "ACTIVE",
+      });
+      await upsertCapability(tx, {
+        id: randomUUID(), name: "Inactive Skill", sourceType: "SKILL", sourceRef: inactiveRef, status: "DISABLED",
+      });
+    });
+    await database.transaction(scopeB, async (tx) => {
+      await upsertCapability(tx, {
+        id: randomUUID(), name: "Other project Skill", sourceType: "SKILL", sourceRef: otherProjectRef, status: "ACTIVE",
+      });
+    });
+
+    expect(await database.transaction(scopeA, (tx) => hasRegisteredActiveSkill(tx, activeRef))).toBe(true);
+    expect(await database.transaction(scopeA, (tx) => hasRegisteredActiveSkill(tx, inactiveRef))).toBe(false);
+    expect(await database.transaction(scopeA, (tx) => hasRegisteredActiveSkill(tx, otherProjectRef))).toBe(false);
+    expect(await database.transaction(scopeB, (tx) => hasRegisteredActiveSkill(tx, otherProjectRef))).toBe(true);
   });
 
   it("keeps business writes and their outbox intent in one rollback boundary", async () => {
