@@ -75,6 +75,10 @@ export function buildHealthResponse(
     openGaps: count(summary, "openGaps"),
     // The API process has no verified Bot health probe; do not infer connectivity from configuration.
     botConnectivity: "UNKNOWN" as const,
+    // Source and credential probes, plus business freshness thresholds, are not configured yet.
+    sourceConnectivity: "UNKNOWN" as const,
+    credentialValidity: "UNKNOWN" as const,
+    sourceFreshness: "UNKNOWN" as const,
     lastAuditAt: recentAudit[0]?.occurredAt ?? null,
   };
 
@@ -116,6 +120,11 @@ export function buildHealthResponse(
   issues.push({
     id: "bot-connectivity", title: "OpenMausBot 连接",
     message: "当前 API 进程没有执行 Bot 健康探测；连接状态未知。", severity: "unknown", status: "UNKNOWN",
+  });
+  issues.push({
+    id: "source-readiness", title: "数据源、凭证和新鲜度",
+    message: "当前未执行企业数据源/凭证探测，且没有新鲜度阈值；三项状态均保持未知。",
+    severity: "unknown", status: "UNKNOWN",
   });
 
   const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;

@@ -29,7 +29,7 @@ describe("monitor health response", () => {
 
     expect(health.metrics).toMatchObject({ runningJobs: 2, activeOperations: 3 });
     expect(health.status).toBe("unknown");
-    expect(health.issues.map((issue) => issue.id)).toEqual(["bot-connectivity"]);
+    expect(health.issues.map((issue) => issue.id)).toEqual(["bot-connectivity", "source-readiness"]);
   });
 
   it("surfaces queued work and expired leases as actionable warnings", () => {
@@ -45,14 +45,31 @@ describe("monitor health response", () => {
   });
 
   it("treats failed operations as errors and keeps their count distinct from failed jobs", () => {
-    const health = buildHealthResponse(summary({ failedJobs: 1, failedOperations: 2 }), []);
+    const health = buildHealthResponse(summary({ failedJobs: 1, failedOperations: 2, failedNotifications: 1 }), []);
 
     expect(health.status).toBe("error");
-    expect(health.metrics).toMatchObject({ failedJobs: 1, failedOperations: 2 });
+    expect(health.metrics).toMatchObject({ failedJobs: 1, failedOperations: 2, failedNotifications: 1 });
     expect(health.issues).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "failed-jobs", status: "FAILED", severity: "error" }),
       expect.objectContaining({ id: "failed-operations", status: "FAILED", severity: "error" }),
+      expect.objectContaining({ id: "failed-notifications", status: "FAILED", severity: "error" }),
     ]));
+  });
+
+  it("reports unprobed source, credential, and freshness state as unknown", () => {
+    const health = buildHealthResponse(summary(), []);
+
+    expect(health.metrics).toMatchObject({
+      sourceConnectivity: "UNKNOWN",
+      credentialValidity: "UNKNOWN",
+      sourceFreshness: "UNKNOWN",
+    });
+    expect(health.issues).toContainEqual(expect.objectContaining({
+      id: "source-readiness",
+      severity: "unknown",
+      status: "UNKNOWN",
+      message: expect.stringContaining("均保持未知"),
+    }));
   });
 
   it("reports unknown external results without assuming completion", () => {

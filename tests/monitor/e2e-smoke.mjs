@@ -236,12 +236,20 @@ assert(crossTenant.status === 200 && crossTenant.data.items.length === 0, "Cross
 const otherOrgNotifications = await call(otherOrg, "GET", "/api/monitor/notifications");
 const otherOrgEventDetail = await call(otherOrg, "GET", `/api/monitor/events/${event.id}`);
 const otherOrgHealth = await call(otherOrg, "GET", "/api/monitor/health");
+const adminHealth = await call(admin, "GET", "/api/monitor/health");
 assert(otherOrgNotifications.status === 200 && otherOrgNotifications.data.items.length === 0
   && otherOrgEventDetail.status === 404, "Notification list or detail leaked across organizations.");
 assert(otherOrgHealth.status === 200 && otherOrgHealth.data.metrics.sourceEvents === 0
   && otherOrgHealth.data.metrics.failedNotifications === 0
   && otherOrgHealth.data.metrics.unknownNotifications === 0,
   "Health metrics leaked across organizations.");
+assert(adminHealth.status === 200
+  && adminHealth.data.metrics.botConnectivity === "UNKNOWN"
+  && adminHealth.data.metrics.sourceConnectivity === "UNKNOWN"
+  && adminHealth.data.metrics.credentialValidity === "UNKNOWN"
+  && adminHealth.data.metrics.sourceFreshness === "UNKNOWN"
+  && adminHealth.data.issues.some((issue) => issue.id === "source-readiness"),
+  "Unprobed Bot/source/credential status was not reported explicitly as unknown.");
 
 console.log(JSON.stringify({
   fixtureOnly: true,

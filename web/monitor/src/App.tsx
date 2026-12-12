@@ -148,6 +148,9 @@ function healthMetricLabel(key: string): string {
     openTickets: "未关闭工单",
     openGaps: "待补齐缺口",
     botConnectivity: "OpenMausBot 连接",
+    sourceConnectivity: "数据源连接",
+    credentialValidity: "凭证有效性",
+    sourceFreshness: "数据新鲜度",
     lastAuditAt: "最近审计时间",
   };
   return labels[key] ?? key;
@@ -156,6 +159,8 @@ function healthMetricLabel(key: string): string {
 function healthMetricValue(key: string, value: unknown): string {
   if (value == null) return key === "latestSourceEventAt" || key === "lastAuditAt" ? "暂无记录" : "未知";
   if (key === "botConnectivity" && value === "UNKNOWN") return "未知（未探测）";
+  if ((key === "sourceConnectivity" || key === "credentialValidity") && value === "UNKNOWN") return "未知（未探测）";
+  if (key === "sourceFreshness" && value === "UNKNOWN") return "未知（阈值未配置）";
   if (key === "latestSourceEventAt" || key === "lastAuditAt") {
     return typeof value === "string" && Number.isFinite(Date.parse(value)) ? formatDate(value) : "未知";
   }
