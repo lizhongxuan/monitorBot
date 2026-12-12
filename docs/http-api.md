@@ -30,3 +30,31 @@
 | GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
 
 普通用户具体操作和企业角色映射尚待确认。当前本地 fixture 会明确标记为合成身份；不得将该模式用于生产。
+
+## 规则和来源合同
+
+规则版本只允许数据型检查项，不接受脚本或可执行代码。单条件检查可用 `field`、`operator`、`value`、`outcome` 和可选 `reason`；组合条件使用 `allOf`，要求列表中的每个条件都成立：
+
+```json
+{
+  "objectType": "release",
+  "checks": [
+    {
+      "id": "merged-but-not-in-candidate",
+      "allOf": [
+        { "field": "release.inScope", "operator": "equals", "value": true },
+        { "field": "commit.merged", "operator": "equals", "value": true },
+        { "field": "candidate.association", "operator": "equals", "value": "release-42" },
+        { "field": "candidate.included", "operator": "equals", "value": false }
+      ],
+      "outcome": "RISK",
+      "reason": "应发范围内已合并的提交未进入候选版本。"
+    }
+  ],
+  "defaultOutcome": "UNKNOWN"
+}
+```
+
+字段缺失、关联含糊或检查项无效保持 `UNKNOWN`。如规则需要“没有命中风险即 PASS”，须在经审核的规则版本中显式设置 `defaultOutcome: "PASS"`。运行时记录本次检查实际读取的字段及缺失/歧义标记，并关联证据与规则版本。
+
+`SourceAdapter` 的内存合成实现仅服务隔离测试。它校验来源范围、新鲜度和稳定事件 ID，并使用有上限的分页游标；重复轮询同一源事件不重复建任务。游标目前只在单次读取中推进，尚未和事件入库组成可恢复的持久事务。当前 Worker 只读取 `fixture://` 能力，未配置的真实来源返回 `UNKNOWN`。该 fixture 不能证明企业源授权、重启后续采或真实数据新鲜度。

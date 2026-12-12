@@ -15,10 +15,12 @@
 | 验证 | 结果 |
 | --- | --- |
 | OpenMausBot 官方隔离 API 测试 | `pnpm exec vitest run server/bot-api.e2e.test.ts server/bot-api.test.ts`：2 个测试文件、26 项通过。覆盖正常回复、thread 查询/续聊、禁用/错误 key、限流、审批及受限执行。私有 Unix socket、持续多 Bot 容量、进程重启隔离未测。 |
-| 项目 PostgreSQL 存储及合同测试 | `npm test`：7 个测试文件、47 项通过。覆盖 RLS、幂等、租约和提交状态、陈旧提交恢复、跨组织 scope 的全局 Bot 滚动窗口限流、通知 `PENDING/SENDING/DELIVERED/FAILED/UNKNOWN` 合同、进程中断与迟到回调保护、健康响应和 Bot verdict 严格解析。 |
+| 项目测试套件 | `npm test`：11 个测试文件、77 项通过。覆盖 RLS、幂等、租约和提交恢复、Bot 限流/严格 verdict、通知中断状态、健康响应、安全规则解释器、来源 fixture 和数据库集成。 |
 | 类型与生产前端构建 | `npm run build`（包含 `tsc --noEmit`）通过；Vite 构建成功，生成本地 `dist/web`。 |
 | 全流程及 OpenMausBot Worker loopback 集成 | `npm run e2e:openmausbot-smoke` 通过，脚本在 loopback 启动本地 API、Worker 和合成 Bot。既有业务 E2E 的需求/缺口复检、规则/采集器审核、事件 `RISK / PASS / UNKNOWN`、证据/工单/站内通知、权限隔离均通过；Bot 流程实际产生 7 次 POST 和 1 次 thread GET，验证 `202 working`、`202 needs_approval`、坏 JSON 保留 UNKNOWN、丢回执保持 `SUBMIT_UNKNOWN`。强杀正在等待 Bot 回执的 Worker、将提交记为陈旧并重启后，恢复为 `SUBMIT_UNKNOWN`，事件仍为 `UNKNOWN`，观察期内无重发；合成 API key 未进入 prompt。该脚本使用规则型 mock，不是实际 OpenMausBot 实例，也没有真实 AI 调用。 |
-| 100 人本机负载样例 | 同一集成脚本启动 `tests/monitor/load/runner.mjs`：100 个不同合成 viewer 同时读取请求列表，100/100 成功；约 1,623.5 reads/s，P50 为 51 ms、P95/P99 为 59 ms，CPU 10 核，测试进程 RSS 从约 12.1 MiB 到约 49.3 MiB。只测一次短时只读 burst；阈值未定，不代表持续并发、Bot 混合负载或生产容量通过。 |
+| 100 人本机负载样例 | 最近一次 `npm run e2e:openmausbot-smoke`：100 个不同合成 viewer 同时读取请求列表，100/100 成功；约 1,814.1 reads/s，P50 为 45 ms、P95/P99 为 53 ms，CPU 10 核，测试进程 RSS 从约 12.7 MiB 到约 51.9 MiB。只测一次短时只读 burst；阈值未定，不代表持续并发、Bot 混合负载或生产容量通过。 |
+| T04 合成来源适配和采集分页 | SourceAdapter 单测 7/7；PostgreSQL 18 集成 1/1。`fixture://` 采集器分页读取 27 条样本，首次产生 27 条源事件/评估任务，第二次轮询产生 0 条；缺失的 `happenedAt` 保持 SQL `NULL`。适配器只在内存运行；外部来源授权、持久游标恢复和真实数据新鲜度仍未验证。 |
+| T13 规则场景回放 | 安全规则评估器单测 21/21；Worker/PostgreSQL 集成 1/1。六类合成发版样本得到：应发范围内已合并但缺席候选为 RISK、已进入候选为 PASS、候选关联缺失/歧义为 UNKNOWN、范围外/未合并为 PASS；逐条核对事件、判定、批准规则版本和证据快照关联。尚无已标注历史业务样本、真实模型精度数据、第二业务域或实际适配器替换验收。 |
 | 通知状态和崩溃恢复合同 | 通知合同 PostgreSQL 测试 8/8 通过：发送前写入 `SENDING` 与尝试次数；已送达/失败/未知不会因本地重启而自动重发；陈旧 `SENDING` 归为 `UNKNOWN`，迟到结果不能改写未知。只有本地 in-app adapter 接入，未验证外部 IM 的真实回执。 |
 | 健康 API 与浏览器工作台 | 新增健康响应测试 5/5 通过；健康 API 将排队、过期租约、失败操作等报告为可解释事项，Bot 连通性保持 `UNKNOWN`。内置浏览器以合成管理员完成需求试跑、规则/采集器分别审核和启用、事件详情查看、人工处置保存后刷新核对；空原因拒绝审核被阻止，通知页展示 `DELIVERED`，健康页显示队列与未知回执及阈值说明。API E2E 另覆盖缺口复检、无权写入和租户隔离。 |
 | 配置暂停、版本回滚与恢复 | `npm run build` 通过。内置浏览器用临时合成采集器完成 v2 暂停、回滚并启用 v1、再次暂停、重新启用已批准运行版本；每一步由页面刷新后的服务端状态确认，最终显示运行版本 `v1` 且状态运行中。临时数据位于本地一次性 PostgreSQL 容器，容器已停止并随容器清理。版本编辑和差异预览仍未验收。 |
@@ -28,6 +30,7 @@
 
 - Worker 已支持通过完整配置调用 OpenMausBot，POST 前持久化 `SUBMITTING`，并执行严格 JSON 合同解析、每 Bot 全局滚动窗口限流及中断恢复。本轮只连接 loopback mock；真实 OpenMausBot Bot ID/API key 未配置，不能声称真实 Bot 实例接入或真实 AI 研判完成。
 - 未发起真实模型调用；E2E 的判断由合成规则样本和 mock Bot 生成，不能用于模型准确率结论。用户提供的 DeepSeek key 未写入文件、日志或提交。
+- T04 的采集游标只在一次内存读取中推进；源事件入库去重可重复轮询，但尚无与源端游标同事务的持久续采机制。真实来源暂未配置，非 `fixture://` 能力会返回 UNKNOWN。
 - 生产启动仍被禁用；OIDC、企业凭证服务、普通用户操作映射、真实数据源/通知、健康故障模拟、持续混合并发、过载保护和跨组织公平性未验收。
 - 100 人测量只代表本机一轮 GET 读请求；业务负载、持续时长、错误率/延迟阈值、目标部署容量和真实 Bot 限流参数待确认。
 

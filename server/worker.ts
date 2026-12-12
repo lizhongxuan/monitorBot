@@ -7,6 +7,9 @@ import { loadConfig } from "./config.ts";
 import { createPool, verifyPostgres18 } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
+import { FixtureSourceAdapter } from "./monitor/adapters/source/fixture.ts";
+import { SourceAdapterError, type SourceEventRecord } from "./monitor/adapters/source/contract.ts";
+import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 import { fixtureIdentities } from "./monitor/auth.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
@@ -79,7 +82,7 @@ function getPath(value: unknown, path: unknown): unknown {
   return current;
 }
 
-type VerdictResult = { outcome: "PASS" | "RISK" | "UNKNOWN"; reason: string };
+type VerdictResult = { outcome: "PASS" | "RISK" | "UNKNOWN"; reason: string; fields?: Record<string, unknown> };
 
 const BOT_API_LIMIT = 10;
 const BOT_API_WINDOW_MS = 60_000;
@@ -91,10 +94,12 @@ export interface BotPlanCheck {
   checkId: string;
   field: string;
   operator: "exists" | "equals" | "not_equals" | "contains";
+  allOf?: Array<{ field: string; operator: "exists" | "equals" | "not_equals" | "contains"; value?: unknown }>;
   actualPresent: boolean;
   actualValue?: unknown;
   expected?: unknown;
   expectedOutcome?: "PASS" | "RISK" | "UNKNOWN";
+  deterministicStatus?: ParsedBotCheck["status"];
   ruleReason?: string;
 }
 
@@ -108,6 +113,8 @@ export interface BotPlanTarget {
   evidence: { fields: Record<string, unknown> };
   checks: BotPlanCheck[];
   forcedUnknown: string[];
+  deterministicOutcome?: "PASS" | "RISK" | "UNKNOWN";
+  deterministicReason?: string;
 }
 
 export interface BotJudgmentPlan {
@@ -115,7 +122,8 @@ export interface BotJudgmentPlan {
   sourceId: string;
   objectType: string;
   objectRef: string;
-  happenedAt: string;
+  happenedAt: string | null;
+  receivedAt: string;
   targets: BotPlanTarget[];
 }
 
@@ -171,8 +179,10 @@ function botPrompt(plan: BotJudgmentPlan): string {
     ruleVersion: target.ruleVersion,
     field: check.field,
     operator: check.operator,
+    ...(check.allOf ? { allOf: check.allOf } : {}),
     ...(check.expected === undefined ? {} : { expected: check.expected }),
     ...(check.expectedOutcome === undefined ? {} : { expectedOutcome: check.expectedOutcome }),
+    ...(check.deterministicStatus === undefined ? {} : { deterministicStatus: check.deterministicStatus }),
     ...(check.ruleReason ? { ruleReason: check.ruleReason } : {}),
   })));
   const evidence = plan.targets.map((target) => ({ evidenceId: target.evidenceId, ruleVersionId: target.ruleVersionId, fields: target.evidence.fields }));
@@ -183,6 +193,7 @@ function botPrompt(plan: BotJudgmentPlan): string {
       objectType: plan.objectType,
       objectRef: plan.objectRef,
       happenedAt: plan.happenedAt,
+      receivedAt: plan.receivedAt,
     },
     checks,
     evidence,
@@ -195,31 +206,28 @@ function botPrompt(plan: BotJudgmentPlan): string {
 }
 
 function evaluateDefinition(definition: unknown, payload: Record<string, unknown>): VerdictResult {
-  const checks = record(definition).checks;
-  if (!Array.isArray(checks) || checks.length === 0) return { outcome: "UNKNOWN", reason: "规则版本没有可执行的受限检查项。" };
-  const results: VerdictResult[] = [];
-  for (const raw of checks.slice(0, 100)) {
+  const rawChecks = record(definition).checks;
+  const hasSensitivePath = Array.isArray(rawChecks) && rawChecks.some((raw) => {
     const check = record(raw);
-    const actual = getPath(payload, check.field);
-    const expected = check.value;
-    let matched: boolean | undefined;
-    switch (check.operator) {
-      case "exists": matched = actual !== undefined && actual !== null; break;
-      case "equals": matched = actual === expected; break;
-      case "not_equals": matched = actual !== expected; break;
-      case "contains": matched = Array.isArray(actual) ? actual.includes(expected) : typeof actual === "string" && typeof expected === "string" ? actual.includes(expected) : undefined; break;
-      default: matched = undefined;
-    }
-    if (matched === undefined) {
-      results.push({ outcome: "UNKNOWN", reason: safeText(check.reason) || "检查项缺少可判定字段或使用了不支持的操作符。" });
-    } else if (matched && (check.outcome === "PASS" || check.outcome === "RISK" || check.outcome === "UNKNOWN")) {
-      results.push({ outcome: check.outcome, reason: safeText(check.reason) || "命中规则检查项。" });
-    }
+    if (typeof check.field === "string" && isSensitivePath(check.field)) return true;
+    return Array.isArray(check.allOf) && check.allOf.some((predicate) => {
+      const field = record(predicate).field;
+      return typeof field === "string" && isSensitivePath(field);
+    });
+  });
+  if (hasSensitivePath) return { outcome: "UNKNOWN", reason: "规则引用了受保护的敏感字段。", fields: {} };
+  try {
+    const result = evaluateRuleDefinition(definition, payload);
+    const fields = Object.fromEntries(Object.entries(result.fields).map(([field, value]) => [
+      field,
+      value.missing
+        ? { missing: true, ...("ambiguous" in value && value.ambiguous ? { ambiguous: true } : {}) }
+        : safeBotJson(value.value),
+    ]));
+    return { outcome: result.outcome, reason: result.reason, fields };
+  } catch {
+    return { outcome: "UNKNOWN", reason: "规则版本无效或超过安全边界，不能判断。", fields: {} };
   }
-  if (results.some((result) => result.outcome === "RISK")) return results.find((result) => result.outcome === "RISK")!;
-  if (results.some((result) => result.outcome === "UNKNOWN")) return results.find((result) => result.outcome === "UNKNOWN")!;
-  if (results.some((result) => result.outcome === "PASS")) return results.find((result) => result.outcome === "PASS")!;
-  return { outcome: "UNKNOWN", reason: "没有检查项与当前证据匹配。" };
 }
 
 function requestGroupKey(row: Record<string, unknown>): string | null {
@@ -395,7 +403,7 @@ async function prepareBotJudgment(
   return database.transaction(scope, async (tx) => {
     const sourceResult = await tx.query<Record<string, unknown>>(
       `SELECT id, source_id AS "sourceId", source_event_id AS "sourceEventId", object_ref AS "objectRef",
-              payload, happened_at AS "happenedAt"
+              payload, happened_at AS "happenedAt", received_at AS "receivedAt"
          FROM source_events WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
       [scope.organizationId, scope.projectId, sourceEventId],
     );
@@ -408,7 +416,14 @@ async function prepareBotJudgment(
     const happenedAt = source.happenedAt instanceof Date
       ? source.happenedAt.toISOString()
       : typeof source.happenedAt === "string" && Number.isFinite(Date.parse(source.happenedAt))
-        ? new Date(source.happenedAt).toISOString() : new Date().toISOString();
+        ? new Date(source.happenedAt).toISOString() : null;
+    const receivedAt = source.receivedAt instanceof Date
+      ? source.receivedAt
+      : typeof source.receivedAt === "string" && Number.isFinite(Date.parse(source.receivedAt))
+        ? new Date(source.receivedAt) : null;
+    if (!receivedAt) {
+      return { kind: "skip", result: { status: "UNKNOWN", reason: "来源接收时间缺失，不能建立可追溯证据。" } };
+    }
 
     const rules = await listRules(tx);
     const matching = rules.flatMap((config) => {
@@ -452,48 +467,87 @@ async function prepareBotJudgment(
           objectRef,
           severity: safeText(version.severity, 20) || "MEDIUM",
           ruleVersionId,
-          ...(source.happenedAt instanceof Date ? { observedAt: source.happenedAt } : {}),
+          ...(receivedAt ? { observedAt: receivedAt } : {}),
         });
         event = created.event;
       }
 
-      const rawChecks = Array.isArray(definition.checks) ? definition.checks.slice(0, 100) : [];
+      const rawChecks = Array.isArray(definition.checks) ? definition.checks : [];
       const checks: BotPlanCheck[] = [];
       const forcedUnknown: string[] = [];
       const fields: Record<string, unknown> = {};
-      const checkIds = new Set<string>();
-      for (const raw of rawChecks) {
+      let deterministicOutcome: BotPlanTarget["deterministicOutcome"] = "UNKNOWN";
+      let deterministicReason = "规则版本没有可执行的安全检查项。";
+      const rulePredicateCount = rawChecks.reduce((count, raw) => {
         const check = record(raw);
-        const rawId = safeText(check.id, 80);
-        const field = typeof check.field === "string" ? check.field : "";
-        const supportedOperator = check.operator === "exists" || check.operator === "equals"
-          || check.operator === "not_equals" || check.operator === "contains";
-        if (!/^[A-Za-z0-9_.-]{1,80}$/.test(rawId) || checkIds.has(rawId)
-          || !field || field.length > 200 || field.split(".").some((part) => ["__proto__", "prototype", "constructor"].includes(part))
-          || isSensitivePath(field) || !supportedOperator || totalChecks >= 100 || ruleIndex >= 50) {
-          forcedUnknown.push("规则包含缺失、不受支持或超过安全限额的检查项，不能判为通过。");
-          continue;
-        }
-        checkIds.add(rawId);
-        totalChecks += 1;
-        const checkId = botCheckId(ruleVersionId, rawId);
-        const actual = getPath(payload, field);
-        const planned: BotPlanCheck = {
-          checkId,
-          field,
-          operator: check.operator as BotPlanCheck["operator"],
-          actualPresent: actual !== undefined,
-          ...(actual === undefined ? {} : { actualValue: safeBotJson(actual) }),
-          ...(check.value === undefined ? {} : { expected: safeBotJson(check.value) }),
-          ...(check.outcome === "PASS" || check.outcome === "RISK" || check.outcome === "UNKNOWN" ? { expectedOutcome: check.outcome } : {}),
-          ...(safeText(check.reason, 500) ? { ruleReason: safeText(check.reason, 500) } : {}),
-        };
-        checks.push(planned);
-        if (!(field in fields)) {
-          fields[field] = actual === undefined ? { missing: true } : safeBotJson(actual);
+        return count + (Array.isArray(check.allOf) ? check.allOf.length : 1);
+      }, 0);
+      const sensitiveCheck = rawChecks.some((raw) => {
+        const check = record(raw);
+        if (typeof check.field === "string" && isSensitivePath(check.field)) return true;
+        return Array.isArray(check.allOf) && check.allOf.some((predicate) => {
+          const field = record(predicate).field;
+          return typeof field === "string" && isSensitivePath(field);
+        });
+      });
+      if (rawChecks.length === 0) {
+        forcedUnknown.push("已批准规则版本没有可执行的检查项，不能判为通过。");
+      } else if (ruleIndex >= 50 || totalChecks + rulePredicateCount > 100) {
+        forcedUnknown.push("规则超过单次 Bot 研判的检查数量安全上限，不能判为通过。");
+      } else if (sensitiveCheck) {
+        forcedUnknown.push("规则引用了受保护的敏感字段，不能将其发送给 Bot 或据此判为通过。");
+      } else {
+        try {
+          totalChecks += rulePredicateCount;
+          const evaluation = evaluateRuleDefinition(definition, payload);
+          deterministicOutcome = evaluation.outcome;
+          deterministicReason = evaluation.reason;
+          for (const [field, value] of Object.entries(evaluation.fields)) {
+            fields[field] = value.missing
+              ? { missing: true, ...("ambiguous" in value && value.ambiguous ? { ambiguous: true } : {}) }
+              : safeBotJson(value.value);
+          }
+          const rawById = new Map(rawChecks.map((raw) => [String(record(raw).id), record(raw)]));
+          for (const item of evaluation.checks) {
+            const raw = rawById.get(item.id);
+            if (!raw) {
+              forcedUnknown.push("规则评估结果无法关联原始检查项，不能判为通过。");
+              continue;
+            }
+            const compound = Array.isArray(raw.allOf);
+            const predicates = compound ? raw.allOf as unknown[] : [];
+            const field = compound ? "$allOf" : String(raw.field ?? "");
+            const used = compound ? undefined : evaluation.fields[field];
+            const status: ParsedBotCheck["status"] = item.outcome === "NO_MATCH" ? "NOT_APPLICABLE" : item.outcome;
+            checks.push({
+              checkId: botCheckId(ruleVersionId, item.id),
+              field,
+              operator: compound ? "exists" : raw.operator as BotPlanCheck["operator"],
+              ...(compound ? { allOf: predicates.map((predicate) => {
+                const value = record(predicate);
+                return {
+                  field: String(value.field ?? ""),
+                  operator: value.operator as BotPlanCheck["operator"],
+                  ...(value.value === undefined ? {} : { value: safeBotJson(value.value) }),
+                };
+              }) } : {}),
+              actualPresent: compound ? true : Boolean(used && !used.missing),
+              ...(compound ? { actualValue: status }
+                : used && !used.missing ? { actualValue: safeBotJson(used.value) } : {}),
+              ...(!compound && raw.value !== undefined ? { expected: safeBotJson(raw.value) } : {}),
+              deterministicStatus: status,
+              ruleReason: item.reason,
+            });
+          }
+        } catch {
+          deterministicOutcome = "UNKNOWN";
+          deterministicReason = "规则版本无效或超过安全边界，结论保持待确认。";
+          fields && Object.keys(fields).forEach((key) => delete fields[key]);
+          checks.length = 0;
+          forcedUnknown.push(deterministicReason);
         }
       }
-      if (rawChecks.length === 0) forcedUnknown.push("已批准规则版本没有可执行的检查项，不能判为通过。");
+      if (forcedUnknown.length > 0) deterministicOutcome = "UNKNOWN";
 
       let evidenceId: string | undefined;
       const oldEvidence = await tx.query<{ id: string; content: Record<string, unknown> }>(
@@ -511,7 +565,7 @@ async function prepareBotJudgment(
           eventId: String(event.id),
           sourceId: String(source.sourceId),
           sourceRef: String(source.sourceEventId),
-          capturedAt: source.happenedAt instanceof Date ? source.happenedAt : new Date(happenedAt),
+          capturedAt: receivedAt,
           content: { adapter: "openmausbot", schemaVersion: 1, fields },
           authorizationRef: `project:${scope.projectId}`,
         });
@@ -528,6 +582,8 @@ async function prepareBotJudgment(
         evidence: { fields },
         checks,
         forcedUnknown,
+        deterministicOutcome,
+        deterministicReason,
       });
     }
     if (targets.length === 0) {
@@ -542,7 +598,8 @@ async function prepareBotJudgment(
     });
     return {
       kind: "ready",
-      plan: { sourceEventId, sourceId: String(source.sourceId), objectType, objectRef, happenedAt, targets },
+      plan: { sourceEventId, sourceId: String(source.sourceId), objectType, objectRef, happenedAt,
+        receivedAt: receivedAt.toISOString(), targets },
     };
   });
 }
@@ -595,6 +652,7 @@ function stableJson(value: unknown): string {
 }
 
 function authoritativeRuleOutcome(check: BotPlanCheck): ParsedBotCheck["status"] {
+  if (check.deterministicStatus) return check.deterministicStatus;
   if (!check.actualPresent) return "UNKNOWN";
   const actual = check.actualValue;
   let matched: boolean | undefined;
@@ -618,18 +676,38 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
   const plan = record(value);
   if (typeof plan.sourceEventId !== "string" || typeof plan.sourceId !== "string"
     || typeof plan.objectType !== "string" || typeof plan.objectRef !== "string"
-    || typeof plan.happenedAt !== "string" || !Array.isArray(plan.targets) || plan.targets.length > 100) return null;
+    || (plan.happenedAt !== null && typeof plan.happenedAt !== "string")
+    || (typeof plan.happenedAt === "string" && !Number.isFinite(Date.parse(plan.happenedAt)))
+    || typeof plan.receivedAt !== "string" || !Number.isFinite(Date.parse(plan.receivedAt))
+    || !Array.isArray(plan.targets) || plan.targets.length > 100) return null;
   for (const rawTarget of plan.targets) {
     const target = record(rawTarget);
     if (typeof target.eventId !== "string" || typeof target.ruleId !== "string"
       || typeof target.ruleVersionId !== "string" || typeof target.evidenceId !== "string"
       || !Number.isInteger(target.ruleVersion) || typeof target.severity !== "string"
       || !Array.isArray(target.checks) || !Array.isArray(target.forcedUnknown)) return null;
+    if (target.deterministicOutcome !== undefined
+      && target.deterministicOutcome !== "PASS" && target.deterministicOutcome !== "RISK" && target.deterministicOutcome !== "UNKNOWN") return null;
+    if (target.deterministicReason !== undefined
+      && (typeof target.deterministicReason !== "string" || target.deterministicReason.length > 500)) return null;
+    if ((target.checks as unknown[]).length > 100
+      || (target.forcedUnknown as unknown[]).some((reason) => typeof reason !== "string" || reason.length > 500)) return null;
     for (const rawCheck of target.checks) {
       const check = record(rawCheck);
       if (typeof check.checkId !== "string" || typeof check.field !== "string"
         || typeof check.actualPresent !== "boolean"
         || (check.operator !== "exists" && check.operator !== "equals" && check.operator !== "not_equals" && check.operator !== "contains")) return null;
+      if (check.deterministicStatus !== undefined && check.deterministicStatus !== "PASS"
+        && check.deterministicStatus !== "RISK" && check.deterministicStatus !== "UNKNOWN"
+        && check.deterministicStatus !== "NOT_APPLICABLE") return null;
+      if (check.allOf !== undefined && (!Array.isArray(check.allOf) || check.allOf.length < 1 || check.allOf.length > 100
+        || check.allOf.some((predicate) => {
+          const item = record(predicate);
+          const field = item.field;
+          return typeof field !== "string" || !field || field.length > 200 || isSensitivePath(field)
+            || field.split(".").some((part) => !part || ["__proto__", "prototype", "constructor"].includes(part))
+            || (item.operator !== "exists" && item.operator !== "equals" && item.operator !== "not_equals" && item.operator !== "contains");
+        }))) return null;
     }
   }
   return value as BotJudgmentPlan;
@@ -667,9 +745,13 @@ async function writeBotVerdicts(
       reason: "规则版本没有可用于研判的安全检查项。", evidenceIds: [target.evidenceId],
     });
 
-    const outcome: VerdictResult["outcome"] = details.some((item) => item.outcome === "RISK") ? "RISK"
+    const aggregated: VerdictResult["outcome"] = details.some((item) => item.outcome === "RISK") ? "RISK"
       : details.some((item) => item.outcome === "UNKNOWN") ? "UNKNOWN" : "PASS";
-    const reason = details.map((item) => "[" + item.outcome + "] " + item.checkId + ": " + safeText(item.reason, 500)).join("\n").slice(0, 2_000);
+    const outcome: VerdictResult["outcome"] = parsed === null || target.forcedUnknown.length > 0
+      ? "UNKNOWN" : target.deterministicOutcome ?? aggregated;
+    const reason = [target.deterministicReason ? "[RULE] " + safeText(target.deterministicReason, 500) : "",
+      ...details.map((item) => "[" + item.outcome + "] " + item.checkId + ": " + safeText(item.reason, 500))]
+      .filter(Boolean).join("\n").slice(0, 2_000);
     const evidenceIds = [...new Set(details.flatMap((item) => item.evidenceIds))];
     if (!evidenceIds.length) evidenceIds.push(target.evidenceId);
 
@@ -710,7 +792,7 @@ async function writeBotVerdicts(
           summary: (outcome === "RISK" ? "确认风险：" : "待确认：") + plan.objectRef,
           outcome,
           reason: reason.slice(0, 700),
-          evidenceAt: plan.happenedAt,
+          evidenceAt: plan.receivedAt,
         },
       });
       await appendOutboxEvent(tx, {
@@ -742,19 +824,25 @@ async function writeBotVerdicts(
   return results;
 }
 
-async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
+export async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
   const payload = record(job.payload);
   const sourceEventId = safeText(payload.sourceEventId, 80);
   const objectType = safeText(payload.objectType, 120);
   const objectRef = safeText(payload.objectRef, 500);
   return database.transaction(scope, async (tx) => {
     const sourceResult = await tx.query<Record<string, unknown>>(
-      `SELECT id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload, happened_at AS "happenedAt"
+      `SELECT id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload,
+              happened_at AS "happenedAt", received_at AS "receivedAt"
          FROM source_events WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
       [scope.organizationId, scope.projectId, sourceEventId],
     );
     const source = sourceResult.rows[0];
     if (!source) return { status: "FAILED", reason: "来源事件不存在。" };
+    const receivedAt = source.receivedAt instanceof Date
+      ? source.receivedAt
+      : typeof source.receivedAt === "string" && Number.isFinite(Date.parse(source.receivedAt))
+        ? new Date(source.receivedAt) : null;
+    if (!receivedAt) return { status: "UNKNOWN", reason: "来源接收时间缺失，不能建立可追溯证据。" };
     const eventPayload = record(source.payload);
     const rules = await listRules(tx);
     const activeRules = rules.filter((item) => item.status === "ACTIVE" && Array.isArray(item.versions));
@@ -782,7 +870,7 @@ async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope,
         objectRef,
         severity: safeText(version.severity, 20) || "MEDIUM",
         ruleVersionId,
-        ...(source.happenedAt instanceof Date ? { observedAt: source.happenedAt } : {}),
+        observedAt: receivedAt,
       });
       if (!event.inserted) {
         results.push({ eventId: String(event.event.id), outcome: verdict.outcome });
@@ -813,8 +901,13 @@ async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope,
         verdictId: String(verdictRow.id),
         sourceId: String(source.sourceId),
         sourceRef: String(source.sourceEventId),
-        capturedAt: source.happenedAt instanceof Date ? source.happenedAt : new Date(),
-        content: { summary: safeText(eventPayload.summary) || `已接收 ${objectType} 的合成来源证据。`, fields: Object.keys(eventPayload).filter((key) => !["__proto__", "prototype", "constructor"].includes(key)).slice(0, 40) },
+        capturedAt: receivedAt,
+        content: {
+          adapter: "fixture-source",
+          schemaVersion: 1,
+          summary: safeText(eventPayload.summary) || `已接收 ${objectType} 的合成来源证据。`,
+          fields: verdict.fields ?? {},
+        },
         authorizationRef: `project:${scope.projectId}`,
       });
       await tx.query(`UPDATE verdicts SET evidence_ids = ARRAY[$4::uuid] WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, verdictRow.id, evidence.id]);
@@ -823,7 +916,7 @@ async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope,
           ticketId: String(ticketResult.ticket.id),
           notificationKey: `event:${event.event.id}:initial`,
           channel: "in-app",
-          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "待确认"}：${objectRef}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: new Date().toISOString() },
+          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "待确认"}：${objectRef}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
         });
         await appendOutboxEvent(tx, {
           eventType: "monitor.notification.created",
@@ -1094,15 +1187,35 @@ export async function deliverNotification(
   return database.transaction(scope, (tx) => finalizeNotificationDelivery(tx, notificationId, attempt.marker, outcome));
 }
 
-async function pollCollector(database: MonitorDatabase, scope: StoreScope, job: StoredJob, pool: Pool): Promise<Record<string, unknown>> {
+const SOURCE_PAGE_SIZE = 25;
+const SOURCE_MAX_PAGES = 40;
+const SOURCE_MAX_RECORDS = 1_000;
+
+function normalizeSourceTimestamp(value: string | null): Date | null {
+  return value && Number.isFinite(Date.parse(value)) ? new Date(value) : null;
+}
+
+function sourceEventPayload(event: SourceEventRecord, trustedObjectType: string): Record<string, unknown> {
+  return { ...event.payload, objectType: trustedObjectType };
+}
+
+export async function pollCollector(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
   const collectorId = safeText(record(job.payload).collectorId, 80);
   return database.transaction(scope, async (tx) => {
     const result = await tx.query<Record<string, unknown>>(
       `SELECT collector.id, collector.status, collector.approved_version AS "approvedVersion",
-              version_row.id AS "versionId", version_row.version, version_row.definition, version_row.cadence_seconds AS "cadenceSeconds"
+              version_row.id AS "versionId", version_row.version, version_row.definition,
+              version_row.cadence_seconds AS "cadenceSeconds",
+              capability.id::text AS "capabilityId", capability.source_ref AS "sourceRef",
+              capability.source_type AS "sourceType", capability.object_type AS "capabilityObjectType",
+              capability.scope AS "capabilityScope", capability.refresh_seconds AS "freshnessSeconds",
+              capability.status AS "capabilityStatus"
          FROM collectors collector JOIN collector_versions version_row
            ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
           AND version_row.collector_id = collector.id AND version_row.version = collector.approved_version
+         LEFT JOIN capabilities capability
+           ON capability.organization_id = collector.organization_id AND capability.project_id = collector.project_id
+          AND capability.id::text = version_row.definition->>'capabilityId'
         WHERE collector.organization_id = $1 AND collector.project_id = $2 AND collector.id = $3
           AND collector.status = 'ACTIVE' AND version_row.review_status = 'APPROVED'`,
       [scope.organizationId, scope.projectId, collectorId],
@@ -1110,25 +1223,90 @@ async function pollCollector(database: MonitorDatabase, scope: StoreScope, job: 
     const collector = result.rows[0];
     if (!collector) return { status: "SKIPPED", reason: "采集器未启用或版本未批准。" };
     const definition = record(collector.definition);
-    const sampleEvents = Array.isArray(definition.sampleEvents) ? definition.sampleEvents.slice(0, 100) : [];
+    const capabilityId = safeText(collector.capabilityId, 80);
+    const capabilityScope = record(collector.capabilityScope);
+    const objectType = safeText(definition.objectType, 120);
+    const observedAt = new Date();
+    let events: SourceEventRecord[] = [];
+    let sourceUnknownReason: string | null = null;
+
+    if (!capabilityId || collector.capabilityStatus !== "ACTIVE"
+      || collector.sourceType !== "DATA_SOURCE" || !String(collector.sourceRef ?? "").startsWith("fixture://")
+      || !objectType || collector.capabilityObjectType !== objectType) {
+      sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
+    } else if (definition.sampleEvents !== undefined && !Array.isArray(definition.sampleEvents)) {
+      sourceUnknownReason = "合成采集器样本必须是数组。";
+    } else if ((definition.sampleEvents as unknown[] | undefined)?.length! > SOURCE_MAX_RECORDS) {
+      sourceUnknownReason = `合成采集器样本超过 ${SOURCE_MAX_RECORDS} 条上限。`;
+    } else {
+      try {
+        const sampleEvents = (definition.sampleEvents as unknown[] | undefined) ?? [];
+        const adapter = new FixtureSourceAdapter({
+          sourceId: capabilityId,
+          scope: capabilityScope,
+          records: sampleEvents,
+          observedAt: observedAt.toISOString(),
+          freshnessSeconds: Number.isInteger(collector.freshnessSeconds) && Number(collector.freshnessSeconds) > 0
+            ? Number(collector.freshnessSeconds) : null,
+        });
+        const verification = await adapter.verify({ sourceId: capabilityId, scope: capabilityScope, now: observedAt });
+        if (verification.status !== "READY") {
+          sourceUnknownReason = verification.reason ?? `合成数据源状态为 ${verification.status}。`;
+        } else {
+          let cursor: string | null = null;
+          const seenCursors = new Set<string>();
+          for (let pageIndex = 0; pageIndex < SOURCE_MAX_PAGES; pageIndex += 1) {
+            const page = await adapter.readPage({
+              sourceId: capabilityId,
+              scope: capabilityScope,
+              now: observedAt,
+              cursor,
+              limit: SOURCE_PAGE_SIZE,
+            });
+            if (page.sourceId !== capabilityId || !page.observedAt || page.records.length > SOURCE_PAGE_SIZE) {
+              throw new SourceAdapterError("SOURCE_RECORD_INVALID", "Source page violated the adapter contract.");
+            }
+            for (const event of page.records) {
+              if (event.objectType && event.objectType !== objectType) {
+                throw new SourceAdapterError("SOURCE_SCOPE_MISMATCH", "Source event object type is outside the registered capability.");
+              }
+              events.push({ ...event, objectType });
+            }
+            if (events.length > SOURCE_MAX_RECORDS) {
+              throw new SourceAdapterError("SOURCE_RECORD_INVALID", `Source pages exceeded ${SOURCE_MAX_RECORDS} records.`);
+            }
+            if (page.nextCursor === null) break;
+            if (seenCursors.has(page.nextCursor) || page.nextCursor === cursor || pageIndex === SOURCE_MAX_PAGES - 1) {
+              throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination did not advance within the configured limit.");
+            }
+            seenCursors.add(page.nextCursor);
+            cursor = page.nextCursor;
+          }
+        }
+      } catch (error) {
+        sourceUnknownReason = error instanceof SourceAdapterError
+          ? `${error.code}: ${error.message}` : "Synthetic source could not be read safely.";
+      }
+    }
+
     let emitted = 0;
-    for (const [index, rawEvent] of sampleEvents.entries()) {
-      const sample = record(rawEvent);
-      const sourceId = safeText(definition.capabilityId, 80);
-      if (!sourceId) continue;
-      const eventKey = `${collector.id}:${collector.version}:${Math.floor(Date.now() / 1000)}:${index}`;
+    if (!sourceUnknownReason) for (const event of events) {
+      const sourceId = capabilityId;
+      const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
+      const eventKey = `${collector.id}:${collector.version}:${event.sourceEventId}`;
       const inserted = await insertSourceEvent(tx, {
         sourceId,
-        sourceEventId: eventKey,
+        sourceEventId: event.sourceEventId,
         eventKey,
-        objectRef: safeText(sample.objectRef, 500) || `sample-${index}`,
-        payload: { ...sample, objectType: definition.objectType },
+        objectRef: event.objectRef ?? "",
+        ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
+        payload: sourceEventPayload(event, objectType),
       });
       if (!inserted.inserted) continue;
       const operation = await createOperation(tx, { operationType: "source.event.evaluate", input: { sourceEventId: inserted.id } });
       await enqueueJob(tx, {
         id: randomUUID(), operationId: operation.id, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: inserted.id,
-        dedupeKey: `source.event.evaluate:${inserted.id}`, payload: { sourceEventId: inserted.id, sourceId, objectType: definition.objectType, objectRef: sample.objectRef }, priority: 20,
+        dedupeKey: `source.event.evaluate:${inserted.id}`, payload: { sourceEventId: inserted.id, sourceId, objectType, objectRef: event.objectRef ?? "" }, priority: 20,
       });
       emitted += 1;
     }
@@ -1139,8 +1317,16 @@ async function pollCollector(database: MonitorDatabase, scope: StoreScope, job: 
       dedupeKey: `collector.poll:${collectorId}:${collector.version}:${nextRunAt.toISOString()}`,
       payload: { collectorId, scheduledFor: nextRunAt.toISOString() }, priority: 1, availableAt: nextRunAt,
     });
-    await appendAudit(tx, { action: "collector.poll", objectType: "collector", objectId: collectorId, outcome: "SUCCEEDED", details: { emitted } });
-    return { status: "DONE", emitted, nextRunAt: nextRunAt.toISOString() };
+    await appendAudit(tx, {
+      action: "collector.poll",
+      objectType: "collector",
+      objectId: collectorId,
+      outcome: sourceUnknownReason ? "FAILED" : "SUCCEEDED",
+      details: { emitted, read: events.length, ...(sourceUnknownReason ? { error: sourceUnknownReason } : {}) },
+    });
+    return sourceUnknownReason
+      ? { status: "UNKNOWN", reason: sourceUnknownReason, emitted: 0, nextRunAt: nextRunAt.toISOString() }
+      : { status: "DONE", emitted, read: events.length, nextRunAt: nextRunAt.toISOString() };
   });
 }
 
@@ -1716,7 +1902,7 @@ async function processJob(
     return;
   }
   if (job.kind === "collector.poll") {
-    const result = await pollCollector(database, scope, job, pool);
+    const result = await pollCollector(database, scope, job);
     const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
     if (!done) throw new Error("LEASE_LOST");
     return;

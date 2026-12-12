@@ -39,6 +39,7 @@ function sameJson(left, right) {
 }
 
 function evaluateCheck(check, evidence) {
+  if (check.deterministicStatus) return check.deterministicStatus;
   const actual = evidence?.fields?.[check.field];
   if (actual && typeof actual === "object" && actual.missing === true && Object.keys(actual).length === 1) return "UNKNOWN";
   let matched;

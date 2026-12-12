@@ -8,6 +8,7 @@ function plan(actual: unknown, actualPresent = true): BotJudgmentPlan {
     objectType: "release",
     objectRef: "release-fixture",
     happenedAt: "2026-12-13T00:00:00.000Z",
+    receivedAt: "2026-12-13T00:00:01.000Z",
     targets: [{
       eventId: "event-fixture",
       ruleId: "rule-fixture",
