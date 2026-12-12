@@ -3,6 +3,8 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { pollCollector } from "../worker.ts";
+import { FixtureSourceAdapter } from "./adapters/source/fixture.ts";
+import type { SourceAdapter } from "./adapters/source/contract.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import {
@@ -36,6 +38,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
   };
   const capabilityId = randomUUID();
   let collectorId: string;
+  let recoveryCollectorId: string;
+  let scopedDatabaseUrl: string;
   let pool: Pool;
   let database: MonitorDatabase;
 
@@ -53,6 +57,7 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
     await adminPool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO monitorbot_source_poll_test_app");
     const scopedUrl = new URL(databaseUrl!);
     scopedUrl.searchParams.set("options", "-c role=monitorbot_source_poll_test_app");
+    scopedDatabaseUrl = scopedUrl.toString();
     pool = new Pool({ connectionString: scopedUrl.toString(), max: 4, application_name: "monitorbot-source-poll-tests" });
     database = new MonitorDatabase(pool);
 
@@ -109,6 +114,40 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         action: "activate",
       });
       if (!activated) throw new Error("Could not activate synthetic collector.");
+
+      const recoveryCollector = await createCollectorWithVersion(tx, {
+        id: randomUUID(),
+        name: "Synthetic cursor recovery collector",
+        sourceType: "DATA_SOURCE",
+        content: {
+          version: 1,
+          cadenceSeconds: 3_600,
+          definition: {
+            capabilityId,
+            objectType: "release",
+            sampleEvents: Array.from({ length: 27 }, (_, index) => ({
+              sourceEventId: `recovery-event-${String(index + 1).padStart(3, "0")}`,
+              objectType: "release",
+              objectRef: `recovery-release-${index + 1}`,
+              riskFlag: index % 2 === 0,
+            })),
+          },
+        },
+      });
+      recoveryCollectorId = String(recoveryCollector.id);
+      const recoveryApproved = await reviewCollectorVersion(tx, {
+        collectorId: recoveryCollectorId,
+        version: 1,
+        decision: "approve",
+        comment: "Synthetic cursor recovery fixture.",
+      });
+      if (!recoveryApproved) throw new Error("Could not approve synthetic recovery collector version.");
+      const recoveryActivated = await setCollectorAction(tx, {
+        collectorId: recoveryCollectorId,
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      if (!recoveryActivated) throw new Error("Could not activate synthetic recovery collector.");
     });
   });
 
@@ -153,5 +192,78 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       evaluationJobs: 27,
       evaluationOperations: 27,
     });
+  });
+
+  it("commits each page with its cursor and resumes after an adapter failure using a new worker database session", async () => {
+    const job = { id: randomUUID(), payload: { collectorId: recoveryCollectorId } } as unknown as StoredJob;
+    let failed = false;
+    let savedNextCursor: string | null = null;
+
+    const interrupted = await pollCollector(database, scope, job, {
+      createAdapter: (options): SourceAdapter => {
+        const fixture = new FixtureSourceAdapter(options);
+        return {
+          verify: (input) => fixture.verify(input),
+          readPage: async (input) => {
+            if (input.cursor && !failed) {
+              failed = true;
+              throw new Error("synthetic connection reset");
+            }
+            const page = await fixture.readPage(input);
+            if (input.cursor === null) savedNextCursor = page.nextCursor;
+            return page;
+          },
+        };
+      },
+    });
+    expect(interrupted).toMatchObject({ status: "UNKNOWN", emitted: 25, read: 25, pages: 1 });
+    expect(savedNextCursor).toBeTruthy();
+
+    const checkpoint = await database.transaction(scope, async (tx) => tx.query<{
+      cursor: string | null;
+      lastErrorCode: string | null;
+      lastPageAt: Date | string | null;
+    }>(
+      `SELECT cursor, last_error_code AS "lastErrorCode", last_page_at AS "lastPageAt"
+         FROM collector_poll_cursors
+        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+          AND collector_version = 1 AND capability_id = $4`,
+      [scope.organizationId, scope.projectId, recoveryCollectorId, capabilityId],
+    ));
+    expect(checkpoint.rows).toHaveLength(1);
+    expect(checkpoint.rows[0]).toMatchObject({ cursor: savedNextCursor, lastErrorCode: "SOURCE_UNAVAILABLE" });
+    expect(checkpoint.rows[0]?.lastPageAt).toBeTruthy();
+
+    const restartedPool = new Pool({ connectionString: scopedDatabaseUrl, max: 2, application_name: "monitorbot-source-poll-restart" });
+    const restartedDatabase = new MonitorDatabase(restartedPool);
+    try {
+      const resumed = await pollCollector(restartedDatabase, scope, job);
+      expect(resumed).toMatchObject({ status: "DONE", emitted: 2, read: 2, pages: 1 });
+      const result = await restartedDatabase.transaction(scope, async (tx) => tx.query<{
+        cursor: string | null;
+        lastErrorCode: string | null;
+        lastSuccessAt: Date | string | null;
+        sourceEvents: number;
+        evaluationJobs: number;
+      }>(
+        `SELECT state.cursor, state.last_error_code AS "lastErrorCode", state.last_success_at AS "lastSuccessAt",
+                (SELECT count(*)::integer FROM source_events
+                  WHERE organization_id = $1 AND project_id = $2 AND source_id = $4::text
+                    AND source_event_id LIKE 'recovery-event-%') AS "sourceEvents",
+                (SELECT count(*)::integer FROM jobs
+                  WHERE organization_id = $1 AND project_id = $2 AND kind = 'source.event.evaluate'
+                    AND payload->>'sourceId' = $4::text
+                    AND payload->>'objectRef' LIKE 'recovery-release-%') AS "evaluationJobs"
+           FROM collector_poll_cursors state
+          WHERE state.organization_id = $1 AND state.project_id = $2 AND state.collector_id = $3
+            AND state.collector_version = 1 AND state.capability_id = $4::uuid`,
+        [scope.organizationId, scope.projectId, recoveryCollectorId, capabilityId],
+      ));
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0]).toMatchObject({ cursor: null, lastErrorCode: null, sourceEvents: 27, evaluationJobs: 27 });
+      expect(result.rows[0]?.lastSuccessAt).toBeTruthy();
+    } finally {
+      await restartedDatabase.close();
+    }
   });
 });

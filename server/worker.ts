@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
@@ -7,8 +7,8 @@ import { loadConfig } from "./config.ts";
 import { createPool, verifyPostgres18 } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
-import { FixtureSourceAdapter } from "./monitor/adapters/source/fixture.ts";
-import { SourceAdapterError, type SourceEventRecord } from "./monitor/adapters/source/contract.ts";
+import { FixtureSourceAdapter, type FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
+import { SourceAdapterError, type SourceAdapter, type SourceEventRecord } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 import { fixtureIdentities } from "./monitor/auth.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
@@ -1190,6 +1190,7 @@ export async function deliverNotification(
 const SOURCE_PAGE_SIZE = 25;
 const SOURCE_MAX_PAGES = 40;
 const SOURCE_MAX_RECORDS = 1_000;
+const SOURCE_CURSOR_MAX_CHARS = 4_096;
 
 function normalizeSourceTimestamp(value: string | null): Date | null {
   return value && Number.isFinite(Date.parse(value)) ? new Date(value) : null;
@@ -1199,12 +1200,189 @@ function sourceEventPayload(event: SourceEventRecord, trustedObjectType: string)
   return { ...event.payload, objectType: trustedObjectType };
 }
 
-export async function pollCollector(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
-  const collectorId = safeText(record(job.payload).collectorId, 80);
+export interface CollectorPollOptions {
+  /** Allows isolated tests to inject a deterministic adapter failure. Production uses the registered fixture adapter. */
+  createAdapter?: (options: FixtureSourceAdapterOptions) => SourceAdapter;
+}
+
+interface CollectorPollConfiguration {
+  collectorId: string;
+  version: number;
+  definition: Record<string, unknown>;
+  cadenceSeconds: number;
+  capabilityId: string;
+  sourceRef: string;
+  sourceType: string;
+  capabilityObjectType: string;
+  capabilityScope: Record<string, unknown>;
+  capabilityStatus: string;
+  freshnessSeconds: number | null;
+}
+
+interface CollectorCursorIdentity extends CollectorPollConfiguration {
+  sourceFingerprint: string;
+}
+
+function stableSourceJson(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value)!;
+  if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value)!;
+  if (Array.isArray(value)) return `[${value.map(stableSourceJson).join(",")}]`;
+  if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new SourceAdapterError("SOURCE_CONFIGURATION_INVALID", "Source configuration is not a JSON object.");
+  }
+  const sourceRecord = value as Record<string, unknown>;
+  return `{${Object.keys(sourceRecord).sort().map((key) => `${JSON.stringify(key)}:${stableSourceJson(sourceRecord[key])}`).join(",")}}`;
+}
+
+function collectorCursorValues(scope: StoreScope, identity: CollectorCursorIdentity): unknown[] {
+  return [scope.organizationId, scope.projectId, identity.collectorId, identity.version,
+    identity.capabilityId, identity.sourceFingerprint];
+}
+
+function sourceError(error: unknown): SourceAdapterError {
+  if (error instanceof SourceAdapterError) return error;
+  return new SourceAdapterError("SOURCE_UNAVAILABLE", "Source adapter failed safely.");
+}
+
+async function saveCollectorPage(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  identity: CollectorCursorIdentity,
+  adapter: SourceAdapter,
+  objectType: string,
+  observedAt: Date,
+  seenCursors: ReadonlySet<string>,
+  totalRead: number,
+): Promise<{ cursor: string | null; read: number; emitted: number; observedAt: string | null }> {
   return database.transaction(scope, async (tx) => {
+    const values = collectorCursorValues(scope, identity);
+    const state = await tx.query<{ cursor: string | null }>(
+      `SELECT cursor FROM collector_poll_cursors
+        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+          AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6
+        FOR UPDATE`,
+      values,
+    );
+    const currentCursor = state.rows[0]?.cursor;
+    if (state.rowCount !== 1) throw new Error("COLLECTOR_CURSOR_STATE_MISSING");
+
+    const stillActive = await tx.query(
+      `SELECT collector.id
+         FROM collectors collector
+         JOIN collector_versions version_row
+           ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
+          AND version_row.collector_id = collector.id AND version_row.version = $4
+         JOIN capabilities capability
+           ON capability.organization_id = collector.organization_id AND capability.project_id = collector.project_id
+          AND capability.id = $5
+        WHERE collector.organization_id = $1 AND collector.project_id = $2 AND collector.id = $3
+          AND collector.status = 'ACTIVE' AND collector.approved_version = $4
+          AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
+          AND capability.source_ref = $6 AND capability.source_type = $7
+          AND capability.object_type = $8 AND capability.scope = $9::jsonb
+        FOR SHARE OF collector, version_row, capability`,
+      [...values.slice(0, 5), identity.sourceRef, identity.sourceType,
+        identity.capabilityObjectType, JSON.stringify(identity.capabilityScope)],
+    );
+    if (stillActive.rowCount !== 1) throw new SourceAdapterError("SOURCE_NOT_READY", "Collector configuration changed while polling.");
+
+    let page;
+    try {
+      page = await adapter.readPage({
+        sourceId: identity.capabilityId,
+        scope: identity.capabilityScope,
+        now: observedAt,
+        cursor: currentCursor ?? null,
+        limit: SOURCE_PAGE_SIZE,
+      });
+    } catch (error) {
+      throw sourceError(error);
+    }
+    if (!page || typeof page !== "object" || page.sourceId !== identity.capabilityId
+      || typeof page.observedAt !== "string" || !Number.isFinite(Date.parse(page.observedAt))
+      || !Array.isArray(page.records) || page.records.length > SOURCE_PAGE_SIZE) {
+      throw new SourceAdapterError("SOURCE_RECORD_INVALID", "Source page violated the adapter contract.");
+    }
+    if (page.nextCursor !== null && (typeof page.nextCursor !== "string"
+      || page.nextCursor.length === 0 || page.nextCursor.length > SOURCE_CURSOR_MAX_CHARS
+      || /[\u0000-\u001f\u007f]/.test(page.nextCursor))) {
+      throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source cursor violated the adapter contract.");
+    }
+    if (page.nextCursor !== null && (page.nextCursor === currentCursor || seenCursors.has(page.nextCursor))) {
+      throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination did not advance.");
+    }
+    if (totalRead + page.records.length > SOURCE_MAX_RECORDS) {
+      throw new SourceAdapterError("SOURCE_RECORD_INVALID", `Source pages exceeded ${SOURCE_MAX_RECORDS} records in one poll.`);
+    }
+    const records = page.records.map((event) => {
+      if (event.objectType && event.objectType !== objectType) {
+        throw new SourceAdapterError("SOURCE_SCOPE_MISMATCH", "Source event object type is outside the registered capability.");
+      }
+      return { ...event, objectType };
+    });
+
+    let emitted = 0;
+    for (const event of records) {
+      const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
+      const eventKey = `${identity.collectorId}:${identity.version}:${event.sourceEventId}`;
+      const inserted = await insertSourceEvent(tx, {
+        sourceId: identity.capabilityId,
+        sourceEventId: event.sourceEventId,
+        eventKey,
+        objectRef: event.objectRef ?? "",
+        ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
+        payload: sourceEventPayload(event, objectType),
+      });
+      if (!inserted.inserted) continue;
+      const operation = await createOperation(tx, { operationType: "source.event.evaluate", input: { sourceEventId: inserted.id } });
+      await enqueueJob(tx, {
+        id: randomUUID(), operationId: operation.id, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: inserted.id,
+        dedupeKey: `source.event.evaluate:${inserted.id}`,
+        payload: { sourceEventId: inserted.id, sourceId: identity.capabilityId, objectType, objectRef: event.objectRef ?? "" },
+        priority: 20,
+      });
+      emitted += 1;
+    }
+
+    await tx.query(
+      `UPDATE collector_poll_cursors
+          SET cursor = $7, last_page_at = now(), last_source_observed_at = $8::timestamptz,
+              last_success_at = CASE WHEN $7::text IS NULL THEN now() ELSE last_success_at END,
+              last_error_code = NULL, updated_at = now()
+        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+          AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
+      [...values, page.nextCursor, page.observedAt],
+    );
+    return { cursor: page.nextCursor, read: page.records.length, emitted, observedAt: page.observedAt };
+  });
+}
+
+async function recordCollectorPollError(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  identity: CollectorCursorIdentity,
+  errorCode: string,
+): Promise<void> {
+  await database.transaction(scope, async (tx) => {
+    await tx.query(
+      `UPDATE collector_poll_cursors SET last_error_code = $7, updated_at = now()
+        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+          AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
+      [...collectorCursorValues(scope, identity), errorCode.slice(0, 80)],
+    );
+  });
+}
+
+export async function pollCollector(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  job: StoredJob,
+  options: CollectorPollOptions = {},
+): Promise<Record<string, unknown>> {
+  const collectorId = safeText(record(job.payload).collectorId, 80);
+  const configuration = await database.transaction(scope, async (tx): Promise<CollectorPollConfiguration | null> => {
     const result = await tx.query<Record<string, unknown>>(
-      `SELECT collector.id, collector.status, collector.approved_version AS "approvedVersion",
-              version_row.id AS "versionId", version_row.version, version_row.definition,
+      `SELECT collector.id, version_row.version, version_row.definition,
               version_row.cadence_seconds AS "cadenceSeconds",
               capability.id::text AS "capabilityId", capability.source_ref AS "sourceRef",
               capability.source_type AS "sourceType", capability.object_type AS "capabilityObjectType",
@@ -1220,101 +1398,127 @@ export async function pollCollector(database: MonitorDatabase, scope: StoreScope
           AND collector.status = 'ACTIVE' AND version_row.review_status = 'APPROVED'`,
       [scope.organizationId, scope.projectId, collectorId],
     );
-    const collector = result.rows[0];
-    if (!collector) return { status: "SKIPPED", reason: "采集器未启用或版本未批准。" };
-    const definition = record(collector.definition);
-    const capabilityId = safeText(collector.capabilityId, 80);
-    const capabilityScope = record(collector.capabilityScope);
-    const objectType = safeText(definition.objectType, 120);
-    const observedAt = new Date();
-    let events: SourceEventRecord[] = [];
-    let sourceUnknownReason: string | null = null;
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      collectorId,
+      version: Number(row.version),
+      definition: record(row.definition),
+      cadenceSeconds: Number(row.cadenceSeconds ?? 60),
+      capabilityId: safeText(row.capabilityId, 80),
+      sourceRef: safeText(row.sourceRef, 500),
+      sourceType: safeText(row.sourceType, 40),
+      capabilityObjectType: safeText(row.capabilityObjectType, 120),
+      capabilityScope: record(row.capabilityScope),
+      capabilityStatus: safeText(row.capabilityStatus, 40),
+      freshnessSeconds: Number.isInteger(row.freshnessSeconds) ? Number(row.freshnessSeconds) : null,
+    };
+  });
+  if (!configuration) return { status: "SKIPPED", reason: "采集器未启用或版本未批准。" };
 
-    if (!capabilityId || collector.capabilityStatus !== "ACTIVE"
-      || collector.sourceType !== "DATA_SOURCE" || !String(collector.sourceRef ?? "").startsWith("fixture://")
-      || !objectType || collector.capabilityObjectType !== objectType) {
-      sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
-    } else if (definition.sampleEvents !== undefined && !Array.isArray(definition.sampleEvents)) {
-      sourceUnknownReason = "合成采集器样本必须是数组。";
-    } else if ((definition.sampleEvents as unknown[] | undefined)?.length! > SOURCE_MAX_RECORDS) {
-      sourceUnknownReason = `合成采集器样本超过 ${SOURCE_MAX_RECORDS} 条上限。`;
-    } else {
-      try {
-        const sampleEvents = (definition.sampleEvents as unknown[] | undefined) ?? [];
-        const adapter = new FixtureSourceAdapter({
-          sourceId: capabilityId,
-          scope: capabilityScope,
-          records: sampleEvents,
-          observedAt: observedAt.toISOString(),
-          freshnessSeconds: Number.isInteger(collector.freshnessSeconds) && Number(collector.freshnessSeconds) > 0
-            ? Number(collector.freshnessSeconds) : null,
-        });
-        const verification = await adapter.verify({ sourceId: capabilityId, scope: capabilityScope, now: observedAt });
-        if (verification.status !== "READY") {
-          sourceUnknownReason = verification.reason ?? `合成数据源状态为 ${verification.status}。`;
-        } else {
-          let cursor: string | null = null;
-          const seenCursors = new Set<string>();
-          for (let pageIndex = 0; pageIndex < SOURCE_MAX_PAGES; pageIndex += 1) {
-            const page = await adapter.readPage({
-              sourceId: capabilityId,
-              scope: capabilityScope,
-              now: observedAt,
-              cursor,
-              limit: SOURCE_PAGE_SIZE,
-            });
-            if (page.sourceId !== capabilityId || !page.observedAt || page.records.length > SOURCE_PAGE_SIZE) {
-              throw new SourceAdapterError("SOURCE_RECORD_INVALID", "Source page violated the adapter contract.");
-            }
-            for (const event of page.records) {
-              if (event.objectType && event.objectType !== objectType) {
-                throw new SourceAdapterError("SOURCE_SCOPE_MISMATCH", "Source event object type is outside the registered capability.");
-              }
-              events.push({ ...event, objectType });
-            }
-            if (events.length > SOURCE_MAX_RECORDS) {
-              throw new SourceAdapterError("SOURCE_RECORD_INVALID", `Source pages exceeded ${SOURCE_MAX_RECORDS} records.`);
-            }
-            if (page.nextCursor === null) break;
-            if (seenCursors.has(page.nextCursor) || page.nextCursor === cursor || pageIndex === SOURCE_MAX_PAGES - 1) {
-              throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination did not advance within the configured limit.");
-            }
-            seenCursors.add(page.nextCursor);
-            cursor = page.nextCursor;
-          }
-        }
-      } catch (error) {
-        sourceUnknownReason = error instanceof SourceAdapterError
-          ? `${error.code}: ${error.message}` : "Synthetic source could not be read safely.";
+  const definition = configuration.definition;
+  const objectType = safeText(definition.objectType, 120);
+  const sampleEvents = definition.sampleEvents;
+  let sourceUnknownReason: string | null = null;
+  let errorCode: string | null = null;
+  let identity: CollectorCursorIdentity | null = null;
+  let adapter: SourceAdapter | null = null;
+  const startedAt = new Date();
+  let totalRead = 0;
+  let emitted = 0;
+  let pages = 0;
+  let lastObservedAt: string | null = null;
+
+  if (!configuration.capabilityId || configuration.capabilityStatus !== "ACTIVE"
+    || configuration.sourceType !== "DATA_SOURCE" || !configuration.sourceRef.startsWith("fixture://")
+    || !objectType || configuration.capabilityObjectType !== objectType) {
+    sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
+    errorCode = "SOURCE_NOT_READY";
+  } else if (sampleEvents !== undefined && !Array.isArray(sampleEvents)) {
+    sourceUnknownReason = "合成采集器样本必须是数组。";
+    errorCode = "SOURCE_CONFIGURATION_INVALID";
+  } else if ((sampleEvents as unknown[] | undefined)?.length! > SOURCE_MAX_RECORDS) {
+    sourceUnknownReason = `合成采集器样本超过 ${SOURCE_MAX_RECORDS} 条上限。`;
+    errorCode = "SOURCE_RECORD_INVALID";
+  } else {
+    try {
+      const sourceFingerprint = createHash("sha256").update(stableSourceJson({
+        sourceType: configuration.sourceType,
+        sourceRef: configuration.sourceRef,
+        objectType,
+        scope: configuration.capabilityScope,
+      })).digest("hex");
+      identity = { ...configuration, sourceFingerprint };
+      const adapterOptions: FixtureSourceAdapterOptions = {
+        sourceId: configuration.capabilityId,
+        scope: configuration.capabilityScope,
+        records: (sampleEvents as unknown[] | undefined) ?? [],
+        observedAt: startedAt.toISOString(),
+        freshnessSeconds: configuration.freshnessSeconds && configuration.freshnessSeconds > 0
+          ? configuration.freshnessSeconds : null,
+      };
+      adapter = options.createAdapter?.(adapterOptions) ?? new FixtureSourceAdapter(adapterOptions);
+      const verification = await adapter.verify({
+        sourceId: configuration.capabilityId,
+        scope: configuration.capabilityScope,
+        now: startedAt,
+      });
+      if (verification.status !== "READY") {
+        throw new SourceAdapterError("SOURCE_NOT_READY", verification.reason ?? `Source status is ${verification.status}.`);
       }
+    } catch (error) {
+      const sourceFailure = sourceError(error);
+      sourceUnknownReason = `${sourceFailure.code}: ${sourceFailure.message}`;
+      errorCode = sourceFailure.code;
     }
+    if (!sourceUnknownReason && identity) {
+      const cursorIdentity = identity;
+      await database.transaction(scope, async (tx) => {
+        await tx.query(
+          `INSERT INTO collector_poll_cursors
+             (organization_id, project_id, collector_id, collector_version, capability_id, source_fingerprint)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (organization_id, project_id, collector_id, collector_version, capability_id, source_fingerprint) DO NOTHING`,
+          collectorCursorValues(scope, cursorIdentity),
+        );
+      });
+    }
+  }
 
-    let emitted = 0;
-    if (!sourceUnknownReason) for (const event of events) {
-      const sourceId = capabilityId;
-      const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
-      const eventKey = `${collector.id}:${collector.version}:${event.sourceEventId}`;
-      const inserted = await insertSourceEvent(tx, {
-        sourceId,
-        sourceEventId: event.sourceEventId,
-        eventKey,
-        objectRef: event.objectRef ?? "",
-        ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
-        payload: sourceEventPayload(event, objectType),
-      });
-      if (!inserted.inserted) continue;
-      const operation = await createOperation(tx, { operationType: "source.event.evaluate", input: { sourceEventId: inserted.id } });
-      await enqueueJob(tx, {
-        id: randomUUID(), operationId: operation.id, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: inserted.id,
-        dedupeKey: `source.event.evaluate:${inserted.id}`, payload: { sourceEventId: inserted.id, sourceId, objectType, objectRef: event.objectRef ?? "" }, priority: 20,
-      });
-      emitted += 1;
+  if (!sourceUnknownReason && identity && adapter) {
+    const seenCursors = new Set<string>();
+    try {
+      for (let pageIndex = 0; pageIndex < SOURCE_MAX_PAGES; pageIndex += 1) {
+        const result = await saveCollectorPage(
+          database, scope, identity, adapter, objectType, startedAt, seenCursors, totalRead,
+        );
+        totalRead += result.read;
+        emitted += result.emitted;
+        pages += 1;
+        lastObservedAt = result.observedAt;
+        if (result.cursor === null) break;
+        if (seenCursors.has(result.cursor)) {
+          throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination repeated a saved cursor.");
+        }
+        seenCursors.add(result.cursor);
+        if (pageIndex === SOURCE_MAX_PAGES - 1) {
+          throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination exceeded the configured page limit; saved cursor will resume next poll.");
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof SourceAdapterError)) throw error;
+      sourceUnknownReason = `${error.code}: ${error.message}`;
+      errorCode = error.code;
+      await recordCollectorPollError(database, scope, identity, error.code);
     }
-    const cadenceSeconds = Math.max(10, Math.min(86_400, Number(collector.cadenceSeconds ?? 60)));
-    const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
+  }
+
+  const cadenceSeconds = Math.max(10, Math.min(86_400, configuration.cadenceSeconds || 60));
+  const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
+  await database.transaction(scope, async (tx) => {
     await enqueueJob(tx, {
       id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: collectorId,
-      dedupeKey: `collector.poll:${collectorId}:${collector.version}:${nextRunAt.toISOString()}`,
+      dedupeKey: `collector.poll:${collectorId}:${configuration.version}:${nextRunAt.toISOString()}`,
       payload: { collectorId, scheduledFor: nextRunAt.toISOString() }, priority: 1, availableAt: nextRunAt,
     });
     await appendAudit(tx, {
@@ -1322,12 +1526,20 @@ export async function pollCollector(database: MonitorDatabase, scope: StoreScope
       objectType: "collector",
       objectId: collectorId,
       outcome: sourceUnknownReason ? "FAILED" : "SUCCEEDED",
-      details: { emitted, read: events.length, ...(sourceUnknownReason ? { error: sourceUnknownReason } : {}) },
+      details: {
+        startedAt: startedAt.toISOString(),
+        completedAt: new Date().toISOString(),
+        pages,
+        emitted,
+        read: totalRead,
+        lastSourceObservedAt: lastObservedAt,
+        ...(sourceUnknownReason ? { error: sourceUnknownReason, errorCode } : {}),
+      },
     });
-    return sourceUnknownReason
-      ? { status: "UNKNOWN", reason: sourceUnknownReason, emitted: 0, nextRunAt: nextRunAt.toISOString() }
-      : { status: "DONE", emitted, read: events.length, nextRunAt: nextRunAt.toISOString() };
   });
+  return sourceUnknownReason
+    ? { status: "UNKNOWN", reason: sourceUnknownReason, emitted, read: totalRead, pages, nextRunAt: nextRunAt.toISOString() }
+    : { status: "DONE", emitted, read: totalRead, pages, nextRunAt: nextRunAt.toISOString() };
 }
 
 async function updateOperationCAS(
