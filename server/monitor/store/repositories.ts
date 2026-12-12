@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type {
   ClaimJobsOptions,
+  BotApiAttemptReservation,
   EnqueueJobInput,
+  ExternalSubmissionOperationStatus,
   IdempotencyIdentity,
   IdempotencyReservation,
   OperationStatus,
@@ -458,6 +460,238 @@ export async function markSubmissionUnknown(
     );
   }
   return true;
+}
+
+interface LockedSubmissionJob {
+  operation_id: string | null;
+}
+
+async function lockSubmittingJob(tx: StoreTransaction, jobId: string): Promise<LockedSubmissionJob | null> {
+  const job = await tx.query<LockedSubmissionJob>(
+    `SELECT operation_id FROM jobs
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3
+        AND status = 'SUBMITTING' AND lease_owner IS NULL AND lease_token IS NULL AND lease_until IS NULL
+      FOR UPDATE`,
+    [tx.scope.organizationId, tx.scope.projectId, jobId],
+  );
+  return job.rows[0] ?? null;
+}
+
+async function lockSubmittingOperation(tx: StoreTransaction, operationId: string | null): Promise<boolean> {
+  if (!operationId) return true;
+  const operation = await tx.query<{ status: OperationStatus }>(
+    `SELECT status FROM operations
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3
+      FOR UPDATE`,
+    [tx.scope.organizationId, tx.scope.projectId, operationId],
+  );
+  return operation.rows[0]?.status === "SUBMITTING";
+}
+
+/** Persist the irreversible boundary before calling the external Bot API. */
+export async function beginExternalSubmission(
+  tx: StoreTransaction,
+  input: { jobId: string; leaseToken: string },
+): Promise<boolean> {
+  const locked = await tx.query<LockedSubmissionJob>(
+    `SELECT operation_id FROM jobs
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3
+        AND status = 'RUNNING' AND lease_token = $4 AND lease_until > now()
+      FOR UPDATE`,
+    [tx.scope.organizationId, tx.scope.projectId, input.jobId, input.leaseToken],
+  );
+  const job = locked.rows[0];
+  if (!job) return false;
+
+  if (job.operation_id) {
+    const operation = await tx.query<{ status: OperationStatus }>(
+      `SELECT status FROM operations
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3
+        FOR UPDATE`,
+      [tx.scope.organizationId, tx.scope.projectId, job.operation_id],
+    );
+    if (!operation.rows[0] || !["QUEUED", "RUNNING"].includes(operation.rows[0].status)) return false;
+  }
+
+  const updated = await tx.query(
+    `UPDATE jobs SET status = 'SUBMITTING', lease_owner = NULL, lease_token = NULL, lease_until = NULL,
+         version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3
+        AND status = 'RUNNING' AND lease_token = $4 AND lease_until > now()`,
+    [tx.scope.organizationId, tx.scope.projectId, input.jobId, input.leaseToken],
+  );
+  if (updated.rowCount !== 1) return false;
+  if (job.operation_id) {
+    const operation = await tx.query(
+      `UPDATE operations SET status = 'SUBMITTING', error = NULL, version = version + 1,
+           updated_at = now(), completed_at = NULL
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3
+          AND status IN ('QUEUED', 'RUNNING')`,
+      [tx.scope.organizationId, tx.scope.projectId, job.operation_id],
+    );
+    if (operation.rowCount !== 1) throw new Error("Submission operation changed after it was locked");
+  }
+  return true;
+}
+
+/** Record a definitive external submission result and release the send step. */
+export async function finishExternalSubmission(
+  tx: StoreTransaction,
+  input: {
+    jobId: string;
+    operationStatus: ExternalSubmissionOperationStatus;
+    result?: unknown;
+    error?: unknown;
+  },
+): Promise<boolean> {
+  const job = await lockSubmittingJob(tx, input.jobId);
+  if (!job || !(await lockSubmittingOperation(tx, job.operation_id))) return false;
+
+  const finished = await tx.query(
+    `UPDATE jobs SET status = 'DONE', last_error = NULL,
+         version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SUBMITTING'
+        AND lease_owner IS NULL AND lease_token IS NULL AND lease_until IS NULL`,
+    [tx.scope.organizationId, tx.scope.projectId, input.jobId],
+  );
+  if (finished.rowCount !== 1) return false;
+
+  if (job.operation_id) {
+    const operation = await tx.query(
+      `UPDATE operations SET status = $4,
+           result = CASE WHEN $5 THEN $6::jsonb ELSE result END,
+           error = $7::jsonb, version = version + 1, updated_at = now(),
+           completed_at = CASE WHEN $4 IN ('DONE', 'FAILED') THEN now() ELSE NULL END
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SUBMITTING'`,
+      [tx.scope.organizationId, tx.scope.projectId, job.operation_id, input.operationStatus,
+        input.result !== undefined, input.result === undefined ? null : JSON.stringify(input.result),
+        input.error === undefined ? null : JSON.stringify(input.error)],
+    );
+    if (operation.rowCount !== 1) throw new Error("Submission operation changed after it was locked");
+  }
+  return true;
+}
+
+/** Preserve ambiguous sends for reconciliation; it is deliberately never re-queued. */
+export async function markExternalSubmissionUnknown(
+  tx: StoreTransaction,
+  input: { jobId: string; detail: unknown },
+): Promise<boolean> {
+  const job = await lockSubmittingJob(tx, input.jobId);
+  if (!job || !(await lockSubmittingOperation(tx, job.operation_id))) return false;
+  const detail = JSON.stringify(input.detail ?? { code: "SUBMIT_UNKNOWN" });
+
+  const updated = await tx.query(
+    `UPDATE jobs SET status = 'SUBMIT_UNKNOWN', last_error = $4::jsonb,
+         version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SUBMITTING'
+        AND lease_owner IS NULL AND lease_token IS NULL AND lease_until IS NULL`,
+    [tx.scope.organizationId, tx.scope.projectId, input.jobId, detail],
+  );
+  if (updated.rowCount !== 1) return false;
+  if (job.operation_id) {
+    const operation = await tx.query(
+      `UPDATE operations SET status = 'SUBMIT_UNKNOWN', error = $4::jsonb,
+           version = version + 1, updated_at = now(), completed_at = NULL
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SUBMITTING'`,
+      [tx.scope.organizationId, tx.scope.projectId, job.operation_id, detail],
+    );
+    if (operation.rowCount !== 1) throw new Error("Submission operation changed after it was locked");
+  }
+  return true;
+}
+
+/** Convert sends interrupted between durable SUBMITTING and response persistence to UNKNOWN. */
+export async function markStaleExternalSubmissionsUnknown(
+  tx: StoreTransaction,
+  input: { olderThanMs: number },
+): Promise<number> {
+  const olderThanMs = Math.max(1, Math.trunc(input.olderThanMs));
+  const stale = await tx.query<{ operation_id: string | null }>(
+    `WITH candidates AS (
+       SELECT id FROM jobs
+        WHERE organization_id = $1 AND project_id = $2 AND status = 'SUBMITTING'
+          AND updated_at <= clock_timestamp() - make_interval(secs => $3::double precision / 1000.0)
+        ORDER BY updated_at, id
+        FOR UPDATE SKIP LOCKED
+     )
+     UPDATE jobs AS job SET status = 'SUBMIT_UNKNOWN',
+       last_error = '{"code":"SUBMISSION_INTERRUPTED"}'::jsonb,
+       version = job.version + 1, updated_at = clock_timestamp()
+       FROM candidates WHERE job.id = candidates.id
+     RETURNING job.operation_id`,
+    [tx.scope.organizationId, tx.scope.projectId, olderThanMs],
+  );
+  if (stale.rowCount === 0) return 0;
+
+  const operationIds = [...new Set(stale.rows.flatMap((row) => row.operation_id ? [row.operation_id] : []))];
+  for (const operationId of operationIds) {
+    const operation = await tx.query(
+      `UPDATE operations SET status = 'SUBMIT_UNKNOWN',
+           error = '{"code":"SUBMISSION_INTERRUPTED"}'::jsonb,
+           version = version + 1, updated_at = clock_timestamp(), completed_at = NULL
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SUBMITTING'`,
+      [tx.scope.organizationId, tx.scope.projectId, operationId],
+    );
+    if (operation.rowCount !== 1) throw new Error("Stale submission operation changed while being reconciled");
+  }
+  return stale.rowCount ?? stale.rows.length;
+}
+
+/** Reserve a per-bot rolling-window slot in audit_log while serializing competing workers. */
+export async function reserveBotApiAttempt(
+  tx: StoreTransaction,
+  input: { botId: string; limit: number; windowMs: number },
+): Promise<BotApiAttemptReservation> {
+  if (!input.botId || input.botId.length > 512) throw new Error("botId is required and must be at most 512 characters");
+  if (!Number.isInteger(input.limit) || input.limit < 1) throw new Error("limit must be a positive integer");
+  if (!Number.isInteger(input.windowMs) || input.windowMs < 1 || input.windowMs > 86_400_000) throw new Error("windowMs must be between 1ms and 24h");
+
+  const lockKey = `monitorbot:bot-api:${input.botId}`;
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lockKey]);
+
+  await tx.query(
+    `DELETE FROM bot_api_attempts
+      WHERE bot_key = $1
+        AND reserved_at <= clock_timestamp() - make_interval(secs => $2::double precision / 1000.0)`,
+    [input.botId, input.windowMs],
+  );
+  const usage = await tx.query<{ reservations: number; retry_after_ms: number }>(
+    `SELECT count(*)::integer AS reservations,
+            COALESCE(GREATEST(1, CEIL(EXTRACT(EPOCH FROM (
+              min(reserved_at) + make_interval(secs => $2::double precision / 1000.0) - clock_timestamp()
+            )) * 1000))::integer, 0) AS retry_after_ms
+       FROM bot_api_attempts
+      WHERE bot_key = $1
+        AND reserved_at > clock_timestamp() - make_interval(secs => $2::double precision / 1000.0)`,
+    [input.botId, input.windowMs],
+  );
+  const row = usage.rows[0];
+  const reservations = Number(row?.reservations ?? 0);
+  if (reservations >= input.limit) {
+    const retryAfterMs = Math.max(1, Number(row?.retry_after_ms ?? input.windowMs));
+    await appendAudit(tx, {
+      action: "bot_api.attempt_rate_limited",
+      objectType: "bot-api",
+      objectId: input.botId,
+      outcome: "DENIED",
+      details: { botId: input.botId, limit: input.limit, windowMs: input.windowMs, retryAfterMs },
+    });
+    return { reserved: false, retryAfterMs };
+  }
+
+  await tx.query(
+    "INSERT INTO bot_api_attempts (id, bot_key) VALUES ($1, $2)",
+    [randomUUID(), input.botId],
+  );
+  await appendAudit(tx, {
+    action: "bot_api.attempt_reserved",
+    objectType: "bot-api",
+    objectId: input.botId,
+    outcome: "ALLOWED",
+    details: { botId: input.botId, limit: input.limit, windowMs: input.windowMs },
+  });
+  return { reserved: true, retryAfterMs: 0 };
 }
 
 export async function appendOutboxEvent(tx: StoreTransaction, input: OutboxInput): Promise<{ id: string; inserted: boolean }> {

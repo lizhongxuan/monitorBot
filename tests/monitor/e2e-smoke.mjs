@@ -222,4 +222,6 @@ console.log(JSON.stringify({
   notification: detail.data.notifications.find((item) => item.status === "DELIVERED")?.status,
   viewerWrite: denied.status,
   crossTenantCapabilityCount: crossTenant.data.items.length,
+  fixtureObjectType: objectType,
+  fixtureCapabilityId: capability.data.id,
 }));

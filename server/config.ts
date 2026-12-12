@@ -9,6 +9,8 @@ export interface AppConfig {
   localFixtureAuth: boolean;
   openMausBotBaseUrl?: string;
   openMausBotBotId?: string;
+  /** Runtime-only secret: obtained from the process environment, never logged or persisted. */
+  openMausBotApiKey?: string;
 }
 
 function boolean(value: string | undefined): boolean {
@@ -38,6 +40,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
 
+  const openMausBotBaseUrl = env.OPENMAUSBOT_BASE_URL?.trim() ?? "";
+  const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
+  const openMausBotApiKey = env.OPENMAUSBOT_API_KEY ?? "";
+  const configuredBotFields = [openMausBotBaseUrl, openMausBotBotId, openMausBotApiKey].filter(Boolean).length;
+  if (configuredBotFields !== 0 && configuredBotFields !== 3) {
+    throw new Error("OPENMAUSBOT_BASE_URL, OPENMAUSBOT_BOT_ID, and OPENMAUSBOT_API_KEY must be configured together");
+  }
+  if (/[\r\n]/.test(openMausBotApiKey)) throw new Error("OPENMAUSBOT_API_KEY contains invalid line breaks");
+
   return {
     nodeEnv,
     host,
@@ -45,7 +56,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
-    ...(env.OPENMAUSBOT_BASE_URL ? { openMausBotBaseUrl: env.OPENMAUSBOT_BASE_URL } : {}),
-    ...(env.OPENMAUSBOT_BOT_ID ? { openMausBotBotId: env.OPENMAUSBOT_BOT_ID } : {}),
+    ...(configuredBotFields === 3 ? { openMausBotBaseUrl, openMausBotBotId, openMausBotApiKey } : {}),
   };
 }

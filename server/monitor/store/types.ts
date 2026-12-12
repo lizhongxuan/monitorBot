@@ -24,6 +24,16 @@ export type OperationStatus =
   | "DONE"
   | "FAILED";
 
+export type ExternalSubmissionOperationStatus = Extract<
+  OperationStatus,
+  "RUNNING" | "WAITING_APPROVAL" | "DONE" | "FAILED"
+>;
+
+export interface BotApiAttemptReservation {
+  reserved: boolean;
+  retryAfterMs: number;
+}
+
 export interface StoredJob {
   id: string;
   organization_id: string;

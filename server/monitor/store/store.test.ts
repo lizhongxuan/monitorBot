@@ -43,6 +43,13 @@ import {
   upsertGap,
   type StoreScope,
 } from "./index.ts";
+import {
+  beginExternalSubmission,
+  finishExternalSubmission,
+  markExternalSubmissionUnknown,
+  markStaleExternalSubmissionsUnknown,
+  reserveBotApiAttempt,
+} from "./repositories.ts";
 
 function isDisposableLoopbackUrl(value: string | undefined): value is string {
   if (!value) return false;
@@ -391,5 +398,190 @@ describe("monitor store scope", () => {
     });
     expect(exhausted.secondClaims).toHaveLength(0);
     expect(exhausted.operation?.status).toBe("FAILED");
+  });
+
+  it("durably transitions external submission before and after the HTTP call", async () => {
+    const operationId = randomUUID();
+    const jobId = randomUUID();
+    const lease = await database.transaction(scopeA, async (tx) => {
+      await createOperation(tx, { id: operationId, operationType: "fixture.external.accepted" });
+      await enqueueJob(tx, { id: jobId, operationId, kind: "fixture.external.accepted", aggregateType: "fixture" });
+      const [claimed] = await claimJobs(tx, { workerId: "worker-submit", limit: 1, leaseMs: 60_000, kinds: ["fixture.external.accepted"] });
+      if (!claimed?.lease_token) throw new Error("Expected an external submission lease");
+      return claimed.lease_token;
+    });
+
+    await database.transaction(scopeA, async (tx) => {
+      expect(await beginExternalSubmission(tx, { jobId, leaseToken: "00000000-0000-4000-8000-000000000000" })).toBe(false);
+      expect(await beginExternalSubmission(tx, { jobId, leaseToken: lease })).toBe(true);
+      expect(await beginExternalSubmission(tx, { jobId, leaseToken: lease })).toBe(false);
+      const state = await tx.query<{ job_status: string; operation_status: string; lease_token: string | null }>(
+        `SELECT job.status AS job_status, operation.status AS operation_status, job.lease_token
+           FROM jobs AS job JOIN operations AS operation
+             ON operation.organization_id = job.organization_id AND operation.project_id = job.project_id
+            AND operation.id = job.operation_id
+          WHERE job.organization_id = $1 AND job.project_id = $2 AND job.id = $3`,
+        [scopeA.organizationId, scopeA.projectId, jobId],
+      );
+      expect(state.rows[0]).toMatchObject({ job_status: "SUBMITTING", operation_status: "SUBMITTING", lease_token: null });
+      expect(await claimJobs(tx, { workerId: "worker-other", limit: 1, leaseMs: 60_000, kinds: ["fixture.external.accepted"] })).toHaveLength(0);
+    });
+
+    await database.transaction(scopeA, async (tx) => {
+      expect(await finishExternalSubmission(tx, {
+        jobId, operationStatus: "RUNNING", result: { thread: "synthetic-thread", status: "working" },
+      })).toBe(true);
+      expect(await finishExternalSubmission(tx, { jobId, operationStatus: "DONE" })).toBe(false);
+      expect(await markExternalSubmissionUnknown(tx, { jobId, detail: { code: "late" } })).toBe(false);
+      const result = await tx.query<{ job_status: string; operation_status: string; operation_result: unknown; completed_at: Date | null }>(
+        `SELECT job.status AS job_status, operation.status AS operation_status,
+                operation.result AS operation_result, operation.completed_at
+           FROM jobs AS job JOIN operations AS operation
+             ON operation.organization_id = job.organization_id AND operation.project_id = job.project_id
+            AND operation.id = job.operation_id
+          WHERE job.organization_id = $1 AND job.project_id = $2 AND job.id = $3`,
+        [scopeA.organizationId, scopeA.projectId, jobId],
+      );
+      expect(result.rows[0]).toMatchObject({ job_status: "DONE", operation_status: "RUNNING", completed_at: null });
+      expect(result.rows[0]?.operation_result).toEqual({ thread: "synthetic-thread", status: "working" });
+    });
+  });
+
+  it("records approval, terminal failure, and ambiguous results without automatic retry", async () => {
+    const fixtures = await database.transaction(scopeA, async (tx) => {
+      const result: Array<{ jobId: string; operationId: string; token: string }> = [];
+      for (const [kind, operationType] of [
+        ["fixture.external.approval", "fixture.external.approval"],
+        ["fixture.external.failure", "fixture.external.failure"],
+        ["fixture.external.unknown", "fixture.external.unknown"],
+      ] as const) {
+        const operationId = randomUUID();
+        const jobId = randomUUID();
+        await createOperation(tx, { id: operationId, operationType });
+        await enqueueJob(tx, { id: jobId, operationId, kind, aggregateType: "fixture" });
+        const [claimed] = await claimJobs(tx, { workerId: "worker-submit", limit: 1, leaseMs: 60_000, kinds: [kind] });
+        if (!claimed?.lease_token) throw new Error(`Expected a lease for ${kind}`);
+        expect(await beginExternalSubmission(tx, { jobId, leaseToken: claimed.lease_token })).toBe(true);
+        result.push({ jobId, operationId, token: claimed.lease_token });
+      }
+      return result;
+    });
+
+    await database.transaction(scopeA, async (tx) => {
+      expect(await finishExternalSubmission(tx, {
+        jobId: fixtures[0]!.jobId, operationStatus: "WAITING_APPROVAL",
+        result: { status: "needs_approval" },
+      })).toBe(true);
+      expect(await finishExternalSubmission(tx, {
+        jobId: fixtures[1]!.jobId, operationStatus: "FAILED", error: { code: "BOT_UNAVAILABLE" },
+      })).toBe(true);
+      expect(await markExternalSubmissionUnknown(tx, {
+        jobId: fixtures[2]!.jobId, detail: { code: "RESPONSE_LOST", attemptId: "synthetic-attempt" },
+      })).toBe(true);
+      expect(await markExternalSubmissionUnknown(tx, {
+        jobId: fixtures[2]!.jobId, detail: { code: "again" },
+      })).toBe(false);
+      expect(await finishExternalSubmission(tx, {
+        jobId: fixtures[2]!.jobId, operationStatus: "DONE",
+      })).toBe(false);
+      expect(await claimJobs(tx, { workerId: "worker-no-retry", limit: 10, leaseMs: 60_000,
+        kinds: ["fixture.external.approval", "fixture.external.failure", "fixture.external.unknown"] })).toHaveLength(0);
+    });
+
+    const statuses = await database.transaction(scopeA, async (tx) => {
+      const rows = [];
+      for (const fixture of fixtures) {
+        const row = await tx.query(
+          `SELECT job.status AS job_status, job.last_error, operation.status AS operation_status,
+                  operation.error AS operation_error, operation.completed_at
+             FROM jobs AS job JOIN operations AS operation
+               ON operation.organization_id = job.organization_id AND operation.project_id = job.project_id
+              AND operation.id = job.operation_id
+            WHERE job.organization_id = $1 AND job.project_id = $2 AND job.id = $3`,
+          [scopeA.organizationId, scopeA.projectId, fixture.jobId],
+        );
+        rows.push(row.rows[0]);
+      }
+      return rows;
+    });
+    expect(statuses[0]).toMatchObject({ job_status: "DONE", operation_status: "WAITING_APPROVAL", completed_at: null });
+    expect(statuses[1]).toMatchObject({ job_status: "DONE", operation_status: "FAILED" });
+    expect(statuses[1]?.completed_at).not.toBeNull();
+    expect(statuses[2]).toMatchObject({
+      job_status: "SUBMIT_UNKNOWN", operation_status: "SUBMIT_UNKNOWN",
+      last_error: { code: "RESPONSE_LOST", attemptId: "synthetic-attempt" },
+      operation_error: { code: "RESPONSE_LOST", attemptId: "synthetic-attempt" },
+    });
+    expect(statuses[2]?.completed_at).toBeNull();
+  });
+
+  it("marks only stale submitting rows unknown after a worker interruption", async () => {
+    const fixtures = await database.transaction(scopeA, async (tx) => {
+      const result: Array<{ jobId: string; operationId: string }> = [];
+      for (const kind of ["fixture.external.stale", "fixture.external.fresh"]) {
+        const operationId = randomUUID();
+        const jobId = randomUUID();
+        await createOperation(tx, { id: operationId, operationType: kind });
+        await enqueueJob(tx, { id: jobId, operationId, kind, aggregateType: "fixture" });
+        const [claimed] = await claimJobs(tx, { workerId: "worker-crashed", limit: 1, leaseMs: 60_000, kinds: [kind] });
+        if (!claimed?.lease_token) throw new Error(`Expected a lease for ${kind}`);
+        expect(await beginExternalSubmission(tx, { jobId, leaseToken: claimed.lease_token })).toBe(true);
+        result.push({ jobId, operationId });
+      }
+      await tx.query("UPDATE jobs SET updated_at = clock_timestamp() - interval '10 minutes' WHERE id = $1", [result[0]!.jobId]);
+      return result;
+    });
+
+    const changed = await database.transaction(scopeA, (tx) =>
+      markStaleExternalSubmissionsUnknown(tx, { olderThanMs: 5 * 60_000 }));
+    expect(changed).toBe(1);
+    const secondPass = await database.transaction(scopeA, (tx) =>
+      markStaleExternalSubmissionsUnknown(tx, { olderThanMs: 5 * 60_000 }));
+    expect(secondPass).toBe(0);
+
+    const rows = await database.transaction(scopeA, async (tx) => {
+      const output = [];
+      for (const fixture of fixtures) {
+        output.push(await tx.query(
+          `SELECT job.status AS job_status, operation.status AS operation_status,
+                  job.last_error, operation.error AS operation_error
+             FROM jobs AS job JOIN operations AS operation
+               ON operation.organization_id = job.organization_id AND operation.project_id = job.project_id
+              AND operation.id = job.operation_id
+            WHERE job.organization_id = $1 AND job.project_id = $2 AND job.id = $3`,
+          [scopeA.organizationId, scopeA.projectId, fixture.jobId],
+        ));
+      }
+      expect(await claimJobs(tx, { workerId: "worker-no-retry", limit: 10, leaseMs: 60_000,
+        kinds: ["fixture.external.stale", "fixture.external.fresh"] })).toHaveLength(0);
+      return output.map((item) => item.rows[0]);
+    });
+    expect(rows[0]).toMatchObject({
+      job_status: "SUBMIT_UNKNOWN", operation_status: "SUBMIT_UNKNOWN",
+      last_error: { code: "SUBMISSION_INTERRUPTED" }, operation_error: { code: "SUBMISSION_INTERRUPTED" },
+    });
+    expect(rows[1]).toMatchObject({ job_status: "SUBMITTING", operation_status: "SUBMITTING" });
+  });
+
+  it("serializes rolling-window reservations across concurrent workers per bot", async () => {
+    const botId = `synthetic-bot-${randomUUID()}`;
+    const reservations = await Promise.all(Array.from({ length: 9 }, (_, index) =>
+      database.transaction(index % 2 === 0 ? scopeA : scopeB,
+        (tx) => reserveBotApiAttempt(tx, { botId, limit: 3, windowMs: 60_000 }))));
+    expect(reservations.filter((reservation) => reservation.reserved)).toHaveLength(3);
+    expect(reservations.filter((reservation) => !reservation.reserved)).toHaveLength(6);
+    expect(reservations.filter((reservation) => !reservation.reserved).every((reservation) => reservation.retryAfterMs > 0)).toBe(true);
+
+    const audit = await database.transaction(scopeA, (tx) => tx.query<{ action: string; details: Record<string, unknown> }>(
+      `SELECT action, details FROM audit_log WHERE organization_id = $1 AND project_id = $2
+        AND object_type = 'bot-api' AND object_id = $3`,
+      [scopeA.organizationId, scopeA.projectId, botId],
+    ));
+    const reservationsInDatabase = await database.transaction(scopeB, (tx) => tx.query<{ count: number }>(
+      "SELECT count(*)::integer AS count FROM bot_api_attempts WHERE bot_key = $1", [botId],
+    ));
+    expect(reservationsInDatabase.rows[0]?.count).toBe(3);
+    expect(audit.rows.every((row) => ["bot_api.attempt_reserved", "bot_api.attempt_rate_limited"].includes(row.action))).toBe(true);
+    expect(audit.rows.every((row) => !JSON.stringify(row.details).toLowerCase().includes("apikey"))).toBe(true);
   });
 });
