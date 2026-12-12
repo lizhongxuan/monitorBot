@@ -1,0 +1,395 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Pool } from "pg";
+import { MonitorDatabase, validateScope } from "./database.ts";
+import { applyMigrations } from "./migrations.ts";
+import {
+  appendOutboxEvent,
+  appendAudit,
+  applyTicketAction,
+  claimJobs,
+  completeIdempotencyKey,
+  completeJob,
+  createMonitorEvent,
+  createMonitorRequest,
+  createOperation,
+  createRuleWithVersion,
+  createRuleVersion,
+  createCollectorWithVersion,
+  createCollectorVersion,
+  createTicket,
+  createVerdict,
+  createEvidence,
+  createNotification,
+  enqueueJob,
+  getHealthSummary,
+  getOperation,
+  insertSourceEvent,
+  listAudit,
+  listCapabilities,
+  listCollectors,
+  listEvidence,
+  listGaps,
+  listMonitorRequests,
+  listNotifications,
+  listRules,
+  reserveIdempotencyKey,
+  reviewCollectorVersion,
+  reviewRuleVersion,
+  setCollectorAction,
+  setRuleAction,
+  updateNotificationStatus,
+  upsertCapability,
+  upsertGap,
+  type StoreScope,
+} from "./index.ts";
+
+function isDisposableLoopbackUrl(value: string | undefined): value is string {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname) && url.port === "55432";
+  } catch {
+    return false;
+  }
+}
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
+
+describe("monitor store scope", () => {
+  it("rejects a missing or malformed tenant scope before checkout", () => {
+    expect(() => validateScope({ organizationId: "org", projectId: randomUUID(), userId: "u" })).toThrow();
+  });
+});
+
+(hasDisposableDatabase ? describe : describe.skip)("monitor store PostgreSQL fixture", () => {
+  const adminPool = new Pool({ connectionString: databaseUrl, max: 2, application_name: "monitorbot-store-test-admin" });
+  let pool: Pool;
+  let database: MonitorDatabase;
+  const scopeA: StoreScope = { organizationId: randomUUID(), projectId: randomUUID(), userId: "fixture-user-a" };
+  const scopeB: StoreScope = { organizationId: randomUUID(), projectId: randomUUID(), userId: "fixture-user-b" };
+
+  async function seedScope(scope: StoreScope): Promise<void> {
+    await database.transaction(scope, async (tx) => {
+      await tx.query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)",
+        [scope.organizationId, "Synthetic organization", `synthetic-${scope.organizationId}`]);
+      await tx.query("INSERT INTO projects (id, organization_id, name) VALUES ($1, $2, $3)",
+        [scope.projectId, scope.organizationId, `Synthetic project ${scope.projectId}`]);
+      await tx.query("INSERT INTO project_memberships (organization_id, project_id, user_id, role) VALUES ($1, $2, $3, 'ADMIN')",
+        [scope.organizationId, scope.projectId, scope.userId]);
+    });
+  }
+
+  beforeAll(async () => {
+    const version = await adminPool.query<{ version: string }>("SELECT current_setting('server_version_num') AS version");
+    expect(Number(version.rows[0]?.version)).toBeGreaterThanOrEqual(180000);
+    const migrations = await applyMigrations(adminPool);
+    expect(migrations.applied.length + migrations.alreadyApplied.length).toBeGreaterThan(0);
+    await adminPool.query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'monitorbot_store_test_app') THEN
+        CREATE ROLE monitorbot_store_test_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+      END IF;
+    END $$`);
+    await adminPool.query("GRANT USAGE ON SCHEMA public TO monitorbot_store_test_app");
+    await adminPool.query("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO monitorbot_store_test_app");
+    const scopedUrl = new URL(databaseUrl!);
+    scopedUrl.searchParams.set("options", "-c role=monitorbot_store_test_app");
+    pool = new Pool({ connectionString: scopedUrl.toString(), max: 6, application_name: "monitorbot-store-tests" });
+    database = new MonitorDatabase(pool);
+    const role = await pool.query<{ current_user: string; session_user: string }>(
+      "SELECT current_user, session_user",
+    );
+    expect(role.rows[0]?.current_user).toBe("monitorbot_store_test_app");
+    await seedScope(scopeA);
+    await seedScope(scopeB);
+  });
+
+  afterAll(async () => {
+    if (database) await database.close();
+    await adminPool.end();
+  });
+
+  it("keeps requests isolated by org and project and rejects cross-scope inserts", async () => {
+    const requestA = await database.transaction(scopeA, (tx) => createMonitorRequest(tx, {
+      title: "Synthetic request A", description: "Fixture only", objectType: "build",
+    }));
+    await database.transaction(scopeB, (tx) => createMonitorRequest(tx, {
+      title: "Synthetic request B", description: "Fixture only", objectType: "build",
+    }));
+
+    const visibleA = await database.transaction(scopeA, (tx) => listMonitorRequests(tx));
+    expect(visibleA.map((row) => row.id)).toContain(requestA.id);
+    expect(visibleA.some((row) => row.title === "Synthetic request B")).toBe(false);
+
+    await expect(database.transaction(scopeA, (tx) => createMonitorRequest(tx, {
+      title: "Cross-scope insert", description: "Must be rejected",
+      id: randomUUID(),
+    }).then(async () => {
+      await tx.query("UPDATE monitor_requests SET organization_id = $1, project_id = $2 WHERE title = $3",
+        [scopeB.organizationId, scopeB.projectId, "Cross-scope insert"]);
+    }))).rejects.toThrow();
+  });
+
+  it("replays same idempotency payload and conflicts on changed payload", async () => {
+    const identity = { operationType: "request.create", requestId: randomUUID(), requestSha256: "a".repeat(64) };
+    const first = await database.transaction(scopeA, async (tx) => {
+      const reserved = await reserveIdempotencyKey(tx, identity);
+      await completeIdempotencyKey(tx, identity, { status: 201, body: { id: "synthetic-result" }, resourceType: "request" });
+      return reserved;
+    });
+    expect(first.kind).toBe("NEW");
+
+    const replay = await database.transaction(scopeA, (tx) => reserveIdempotencyKey(tx, identity));
+    expect(replay).toMatchObject({ kind: "REPLAY", responseStatus: 201, responseBody: { id: "synthetic-result" } });
+
+    const conflict = await database.transaction(scopeA, (tx) => reserveIdempotencyKey(tx, {
+      ...identity, requestSha256: "b".repeat(64),
+    }));
+    expect(conflict.kind).toBe("CONFLICT");
+  });
+
+  it("reclaims expired work but rejects a stale lease token", async () => {
+    const operationId = randomUUID();
+    const jobId = randomUUID();
+    const first = await database.transaction(scopeA, async (tx) => {
+      const operation = await createOperation(tx, { id: operationId, operationType: "fixture.run" });
+      await enqueueJob(tx, { id: jobId, operationId, kind: "fixture.run", aggregateType: "fixture", payload: { synthetic: true } });
+      const [job] = await claimJobs(tx, { workerId: "worker-a", limit: 1, leaseMs: 60_000 });
+      if (!job) throw new Error("Expected fixture job to be claimed");
+      await tx.query("UPDATE jobs SET lease_until = now() - interval '1 second' WHERE id = $1", [job.id]);
+      const [reclaimed] = await claimJobs(tx, { workerId: "worker-b", limit: 1, leaseMs: 60_000 });
+      if (!reclaimed) throw new Error("Expected expired fixture job to be reclaimed");
+      return { oldToken: job.lease_token, currentToken: reclaimed.lease_token, operationId: operation.id, jobId: job.id };
+    });
+
+    await database.transaction(scopeA, async (tx) => {
+      expect(await completeJob(tx, { jobId: first.jobId, leaseToken: first.oldToken! })).toBe(false);
+      expect(await completeJob(tx, { jobId: first.jobId, leaseToken: first.currentToken! })).toBe(true);
+      const operation = await getOperation(tx, first.operationId);
+      expect(operation?.status).toBe("DONE");
+    });
+  });
+
+  it("deduplicates source and monitor events, then records ticket actions", async () => {
+    const scenario = await database.transaction(scopeA, async (tx) => {
+      const rule = await createRuleWithVersion(tx, {
+        name: "Synthetic rule",
+        content: { version: 1, definition: { condition: "fixture-only" } },
+      });
+      const version = (rule.versions as Array<{ id: string }>)[0];
+      if (!version) throw new Error("Expected seeded rule version");
+      const source = await insertSourceEvent(tx, {
+        sourceId: "fixture-source", sourceEventId: randomUUID(), eventKey: "fixture-key",
+        payload: { synthetic: true },
+      });
+      const duplicateSource = await insertSourceEvent(tx, {
+        sourceId: "fixture-source", sourceEventId: source.sourceEventId,
+        eventKey: "fixture-key", payload: { synthetic: true },
+      });
+      const eventInput = {
+        eventKey: "fixture-event", sourceEventId: source.id,
+        title: "Synthetic event", objectType: "build", ruleVersionId: version.id,
+      };
+      const event1 = await createMonitorEvent(tx, eventInput);
+      const event2 = await createMonitorEvent(tx, eventInput);
+      const ticket = await createTicket(tx, {
+        eventId: String(event1.event.id), title: "Synthetic ticket", severity: "LOW",
+      });
+      const action = await applyTicketAction(tx, {
+        ticketId: String(ticket.ticket.id), action: "ACKNOWLEDGE", expectedVersion: 1,
+      });
+      return { source, duplicateSource, event1, event2, action };
+    });
+
+    expect(scenario.duplicateSource.inserted).toBe(false);
+    expect(scenario.duplicateSource.id).toBe(scenario.source.id);
+    expect(scenario.event1.inserted).toBe(true);
+    expect(scenario.event2.inserted).toBe(false);
+    expect(scenario.event2.event.occurrenceCount).toBe(2);
+    expect(scenario.action?.status).toBe("ACKNOWLEDGED");
+    await expect(database.transaction(scopeA, (tx) => insertSourceEvent(tx, {
+      sourceId: "fixture-source", sourceEventId: scenario.source.sourceEventId,
+      eventKey: "different-key", payload: { synthetic: false },
+    }))).rejects.toThrow("Source event id was reused with different content");
+  });
+
+  it("persists versions, reviews, evidence, notifications, audit, and health", async () => {
+    const result = await database.transaction(scopeA, async (tx) => {
+      const capability = await upsertCapability(tx, {
+        id: randomUUID(), name: "Synthetic source", sourceType: "DATA_SOURCE",
+        businessDomain: "release", objectType: "build", tags: ["fixture"],
+      });
+      const gap = await upsertGap(tx, {
+        gapKey: `gap-${randomUUID()}`, kind: "PERMISSION", title: "Synthetic gap",
+        reason: "Fixture only", relatedRequestIds: [],
+      });
+      const rule = await createRuleWithVersion(tx, {
+        name: "Synthetic approved rule",
+        content: { version: 1, definition: { threshold: 1 } },
+      });
+      const ruleVersion = (rule.versions as Array<{ id: string }>)[0];
+      if (!ruleVersion) throw new Error("Expected rule version");
+      const ruleReview = await reviewRuleVersion(tx, {
+        ruleId: String(rule.id), version: 1, decision: "approve", comment: "Fixture approval",
+      });
+      const activatedRule = await setRuleAction(tx, {
+        ruleId: String(rule.id), expectedCurrentVersion: 1, action: "activate",
+      });
+      const ruleDraft = await createRuleVersion(tx, {
+        ruleId: String(rule.id), expectedCurrentVersion: 1,
+        content: { version: 2, definition: { threshold: 2 } },
+      });
+      const prematureRuleActivation = await setRuleAction(tx, {
+        ruleId: String(rule.id), expectedCurrentVersion: 2, action: "activate",
+      });
+      const collector = await createCollectorWithVersion(tx, {
+        name: "Synthetic collector", sourceType: "FIXTURE",
+        content: { version: 1, definition: { rows: [] }, cadenceSeconds: 60 },
+      });
+      const collectorReview = await reviewCollectorVersion(tx, {
+        collectorId: String(collector.id), version: 1, decision: "approve",
+      });
+      const activatedCollector = await setCollectorAction(tx, {
+        collectorId: String(collector.id), expectedCurrentVersion: 1, action: "activate",
+      });
+      const collectorDraft = await createCollectorVersion(tx, {
+        collectorId: String(collector.id), expectedCurrentVersion: 1,
+        content: { version: 2, definition: { rows: ["new fixture"] }, cadenceSeconds: 60 },
+      });
+      const prematureCollectorActivation = await setCollectorAction(tx, {
+        collectorId: String(collector.id), expectedCurrentVersion: 2, action: "activate",
+      });
+      const source = await insertSourceEvent(tx, {
+        sourceId: "fixture-source", sourceEventId: randomUUID(), eventKey: "risk-fixture",
+        payload: { synthetic: true },
+      });
+      const event = await createMonitorEvent(tx, {
+        eventKey: `risk-${randomUUID()}`, sourceEventId: source.id,
+        title: "Synthetic risk", severity: "HIGH", ruleVersionId: ruleVersion.id,
+      });
+      const ticket = await createTicket(tx, {
+        eventId: String(event.event.id), title: "Synthetic ticket", severity: "HIGH",
+      });
+      const verdict = await createVerdict(tx, {
+        eventId: String(event.event.id), ticketId: String(ticket.ticket.id),
+        ruleVersionId: ruleVersion.id, outcome: "RISK", reason: "Fixture rule matched",
+        modelId: "synthetic", modelVersion: "fixture-v1",
+      });
+      const evidence = await createEvidence(tx, {
+        eventId: String(event.event.id), ticketId: String(ticket.ticket.id),
+        verdictId: String(verdict.id), sourceId: "fixture-source", capturedAt: new Date(),
+        content: { synthetic: true, value: 42 }, authorizationRef: "fixture-authorized",
+      });
+      const notification = await createNotification(tx, {
+        ticketId: String(ticket.ticket.id), notificationKey: `notice-${randomUUID()}`,
+        channel: "in-app", summary: { synthetic: true, title: "Synthetic risk" },
+      });
+      await appendOutboxEvent(tx, {
+        eventType: "notification.created", aggregateType: "notification",
+        aggregateId: String(notification.notification.id), dedupeKey: `outbox-${randomUUID()}`,
+        payload: { synthetic: true },
+      });
+      const delivered = await updateNotificationStatus(tx, {
+        id: String(notification.notification.id), status: "DELIVERED", deliveryRef: "fixture-receipt",
+      });
+      await appendAudit(tx, {
+        action: "fixture.verify", objectType: "event", objectId: String(event.event.id),
+        outcome: "SUCCEEDED", details: { synthetic: true },
+      });
+      return {
+        capability, gap, rule, ruleReview, activatedRule, ruleDraft, prematureRuleActivation,
+        collector, collectorReview, activatedCollector, collectorDraft,
+        prematureCollectorActivation, event, verdict, evidence, notification, delivered,
+      };
+    });
+
+    expect(result.capability.status).toBe("ACTIVE");
+    expect(result.gap.status).toBe("OPEN");
+    expect(result.ruleReview?.reviewStatus).toBe("APPROVED");
+    expect(result.activatedRule?.status).toBe("ACTIVE");
+    expect(result.ruleDraft?.version).toBe(2);
+    expect(result.prematureRuleActivation).toBeNull();
+    expect(result.collectorReview?.reviewStatus).toBe("APPROVED");
+    expect(result.activatedCollector?.status).toBe("ACTIVE");
+    expect(result.collectorDraft?.version).toBe(2);
+    expect(result.prematureCollectorActivation).toBeNull();
+    expect(result.verdict.outcome).toBe("RISK");
+    expect(result.evidence.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.delivered?.status).toBe("DELIVERED");
+
+    const summaries = await database.transaction(scopeA, async (tx) => ({
+      capabilities: await listCapabilities(tx),
+      gaps: await listGaps(tx),
+      rules: await listRules(tx),
+      collectors: await listCollectors(tx),
+      evidence: await listEvidence(tx, { eventId: String(result.event.event.id) }),
+      notifications: await listNotifications(tx),
+      audit: await listAudit(tx),
+      health: await getHealthSummary(tx),
+    }));
+    expect(summaries.capabilities.some((row) => row.id === result.capability.id)).toBe(true);
+    expect(summaries.gaps.some((row) => row.id === result.gap.id)).toBe(true);
+    expect(summaries.rules.some((row) => row.id === result.rule.id)).toBe(true);
+    expect(summaries.collectors.some((row) => row.id === result.collector.id)).toBe(true);
+    expect(summaries.evidence).toHaveLength(1);
+    expect(summaries.notifications.some((row) => row.id === result.notification.notification.id)).toBe(true);
+    expect(summaries.audit.some((row) => row.objectId === result.event.event.id)).toBe(true);
+    expect(Number(summaries.health.openTickets)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps business writes and their outbox intent in one rollback boundary", async () => {
+    const key = randomUUID();
+    await expect(database.transaction(scopeA, async (tx) => {
+      await createMonitorRequest(tx, { id: key, title: "Rollback fixture", description: "synthetic" });
+      await appendOutboxEvent(tx, {
+        eventType: "fixture.created", aggregateType: "request", aggregateId: key,
+        dedupeKey: `rollback-${key}`, payload: { synthetic: true },
+      });
+      throw new Error("synthetic rollback");
+    })).rejects.toThrow("synthetic rollback");
+
+    const exists = await database.transaction(scopeA, (tx) =>
+      tx.query("SELECT 1 FROM monitor_requests WHERE id = $1", [key]));
+    expect(exists.rowCount).toBe(0);
+  });
+
+  it("claims jobs concurrently without overlap and fails exhausted leases", async () => {
+    const operationId = randomUUID();
+    const jobIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    await database.transaction(scopeA, async (tx) => {
+      await createOperation(tx, { id: operationId, operationType: "fixture.parallel" });
+      for (const id of jobIds) {
+        await enqueueJob(tx, {
+          id, operationId, kind: "fixture.parallel", aggregateType: "fixture",
+          dedupeKey: id, payload: { id },
+        });
+      }
+    });
+    const [left, right] = await Promise.all([
+      database.transaction(scopeA, (tx) => claimJobs(tx, { workerId: "worker-left", limit: 2, leaseMs: 60_000 })),
+      database.transaction(scopeA, (tx) => claimJobs(tx, { workerId: "worker-right", limit: 2, leaseMs: 60_000 })),
+    ]);
+    const claimed = [...left, ...right];
+    expect(claimed).toHaveLength(4);
+    expect(new Set(claimed.map((job) => job.id)).size).toBe(4);
+
+    const terminalOperationId = randomUUID();
+    const terminalJobId = randomUUID();
+    const exhausted = await database.transaction(scopeA, async (tx) => {
+      await createOperation(tx, { id: terminalOperationId, operationType: "fixture.exhaust" });
+      await enqueueJob(tx, {
+        id: terminalJobId, operationId: terminalOperationId, kind: "fixture.exhaust",
+        aggregateType: "fixture", maxAttempts: 1,
+      });
+      const [firstClaim] = await claimJobs(tx, { workerId: "worker-first", limit: 1, leaseMs: 60_000, kinds: ["fixture.exhaust"] });
+      if (!firstClaim) throw new Error("Expected attempt 1");
+      await tx.query("UPDATE jobs SET lease_until = now() - interval '1 second' WHERE id = $1", [terminalJobId]);
+      const secondClaims = await claimJobs(tx, { workerId: "worker-second", limit: 1, leaseMs: 60_000, kinds: ["fixture.exhaust"] });
+      const operation = await getOperation(tx, terminalOperationId);
+      return { secondClaims, operation };
+    });
+    expect(exhausted.secondClaims).toHaveLength(0);
+    expect(exhausted.operation?.status).toBe("FAILED");
+  });
+});

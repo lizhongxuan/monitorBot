@@ -1,0 +1,225 @@
+import { createHash } from "node:crypto";
+
+const base = new URL(process.env.MONITOR_BASE_URL ?? "http://127.0.0.1:4170");
+if (base.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) {
+  throw new Error("End-to-end smoke test only supports a local loopback HTTP server.");
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function login(identityId) {
+  const response = await fetch(new URL("/api/monitor/fixture-login", base), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ identityId }),
+  });
+  const body = await response.json();
+  const cookie = response.headers.getSetCookie?.()[0]?.split(";")[0];
+  assert(response.ok && body.csrfToken && cookie, `Fixture login failed (${response.status}).`);
+  return { cookie, csrfToken: body.csrfToken };
+}
+
+async function call(auth, method, path, body) {
+  const response = await fetch(new URL(path, base), {
+    method,
+    headers: {
+      ...(auth ? { cookie: auth.cookie } : {}),
+      ...(auth && !["GET", "HEAD", "OPTIONS"].includes(method) ? { "x-csrf-token": auth.csrfToken } : {}),
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = response.status === 204 ? null : await response.json();
+  return { status: response.status, data };
+}
+
+async function waitForOperation(auth, operationId) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const result = await call(auth, "GET", `/api/monitor/operations/${operationId}`);
+    assert(result.status === 200, `Operation lookup failed (${result.status}).`);
+    if (["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(result.data.status)) return result.data;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error("Worker did not finish the operation within 10 seconds.");
+}
+
+const options = await (await fetch(new URL("/api/monitor/auth/options", base))).json();
+assert(options.fixtureLoginEnabled, "Local fixture authentication is not enabled; refusing to continue.");
+const admin = await login("fixture-admin");
+const runId = crypto.randomUUID();
+const objectType = `release_${runId.slice(0, 8)}`;
+const desiredRisk = `riskFlag=true · ${runId}`;
+const groupKeyInput = {
+  objectType,
+  scope: "fixture project",
+  timeWindow: { from: "2026-12-01", to: "2026-12-31" },
+  desiredRisk,
+};
+const stable = (value) => Array.isArray(value) ? `[${value.map(stable).join(",")}]`
+  : value && typeof value === "object"
+    ? `{${Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, child]) => `${JSON.stringify(key)}:${stable(child)}`).join(",")}}`
+    : JSON.stringify(value) ?? "null";
+const groupKey = createHash("sha256").update(stable(groupKeyInput)).digest("hex");
+const requestBody = {
+  requestId: `e2e-request-${runId}`,
+  title: "隔离闭环验收",
+  description: "仅使用合成数据验证需求、审批、风险事件与证据通知链路。",
+  objectType,
+  scope: "fixture project",
+  timeWindow: { from: "2026-12-01", to: "2026-12-31" },
+  desiredRisk,
+};
+const created = await call(admin, "POST", "/api/monitor/requests", requestBody);
+assert(created.status === 201, `Request create failed (${created.status}).`);
+const replay = await call(admin, "POST", "/api/monitor/requests", requestBody);
+assert(replay.status === 201 && replay.data.id === created.data.id, "Same requestId was not replayed.");
+const conflict = await call(admin, "POST", "/api/monitor/requests", { ...requestBody, title: "Changed payload" });
+assert(conflict.status === 409, "Changed payload reused an idempotency key.");
+const secondRequest = await call(admin, "POST", "/api/monitor/requests", {
+  ...requestBody,
+  requestId: `e2e-second-request-${runId}`,
+  title: "同范围的第二条监控需求",
+  description: "单独留存的第二条原始需求，与第一条共享试跑范围。",
+});
+assert(secondRequest.status === 201 && secondRequest.data.id !== created.data.id, "Second source request was not retained separately.");
+
+const trial = await call(admin, "POST", `/api/monitor/requests/${created.data.id}/trials`, { requestId: `e2e-trial-${runId}` });
+assert(trial.status === 202, `Trial submit failed (${trial.status}).`);
+const missingCapabilityTrial = await waitForOperation(admin, trial.data.operationId);
+assert(missingCapabilityTrial.status === "DONE" && missingCapabilityTrial.result?.status === "GAPS", "Missing capability did not produce a gap result.");
+const gapList = (await call(admin, "GET", "/api/monitor/gaps")).data.items;
+const gap = gapList.find((item) => item.requestIds.includes(created.data.id) && item.requestIds.includes(secondRequest.data.id));
+assert(gap?.status === "OPEN", "One shared open gap was not linked to both raw requests.");
+
+const capability = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-capability-${runId}`,
+  name: `合成数据源 ${runId.slice(0, 8)}`,
+  domain: "release verification",
+  objectType,
+  tags: ["synthetic", "e2e"],
+  scope: "fixture project",
+  freshnessSeconds: 60,
+  sourceType: "sample",
+});
+assert(capability.status === 201, `Synthetic capability creation failed (${capability.status}).`);
+const recheck = await call(admin, "POST", `/api/monitor/gaps/${gap.id}/rechecks`, {
+  requestId: `e2e-gap-recheck-${runId}`, expectedVersion: gap.version,
+});
+assert(recheck.status === 202, `Gap recheck submit failed (${recheck.status}).`);
+const recheckResult = await waitForOperation(admin, recheck.data.operationId);
+assert(recheckResult.status === "DONE" && recheckResult.result?.status === "RESOLVED", "Gap did not resolve after adding the matching capability.");
+const refreshedRequest = await call(admin, "GET", `/api/monitor/requests/${secondRequest.data.id}`);
+assert(refreshedRequest.status === 200 && refreshedRequest.data.request.status === "READY", "The related request was not re-evaluated after recheck.");
+
+const resolvedTrial = await call(admin, "POST", `/api/monitor/requests/${created.data.id}/trials`, { requestId: `e2e-resolved-trial-${runId}` });
+assert(resolvedTrial.status === 202, `Resolved trial submit failed (${resolvedTrial.status}).`);
+const trialResult = await waitForOperation(admin, resolvedTrial.data.operationId);
+assert(trialResult.status === "DONE" && trialResult.result?.status === "READY", "Resolved trial did not produce a ready result.");
+
+const rules = (await call(admin, "GET", "/api/monitor/rules")).data.items;
+const collectors = (await call(admin, "GET", "/api/monitor/collectors")).data.items;
+const rule = rules.find((item) => item.summary === `request-group:${groupKey}`);
+const collector = collectors.find((item) => item.name === `自动采集器 · ${groupKey.slice(0, 12)}`);
+assert(rule && collector, "Trial did not create a rule and collector draft.");
+
+for (const [kind, item] of [["rules", rule], ["collectors", collector]]) {
+  const version = item.currentVersion;
+  const review = await call(admin, "POST", `/api/monitor/${kind}/${item.id}/versions/${version}/reviews`, {
+    requestId: `e2e-review-${kind}-${runId}`, expectedVersion: version, decision: "approve",
+  });
+  assert(review.status === 200, `${kind} approval failed (${review.status}).`);
+}
+
+const activateRule = () => call(admin, "POST", `/api/monitor/rules/${rule.id}/actions`, {
+  requestId: `e2e-rule-activate-${crypto.randomUUID()}`, expectedVersion: rule.currentVersion, action: "activate",
+});
+const prematureActivation = await activateRule();
+assert(prematureActivation.status === 409, "Rule dependency check did not block early activation.");
+const collectorActivation = await call(admin, "POST", `/api/monitor/collectors/${collector.id}/actions`, {
+  requestId: `e2e-collector-activate-${runId}`, expectedVersion: collector.currentVersion, action: "activate",
+});
+assert(collectorActivation.status === 200, `Collector activation failed (${collectorActivation.status}): ${JSON.stringify(collectorActivation.data)}.`);
+const ruleActivation = await activateRule();
+assert(ruleActivation.status === 200, `Rule activation failed (${ruleActivation.status}).`);
+
+const objectRef = `release-${runId.slice(0, 12)}`;
+const sourceEvent = await call(admin, "POST", `/api/monitor/sources/${capability.data.id}/events`, {
+  requestId: `e2e-event-${runId}`,
+  sourceEventId: `synthetic-${runId}`,
+  objectType,
+  objectRef,
+  payload: { riskFlag: true, objectType: "forged_object_type", summary: "Synthetic risk fixture for local verification." },
+});
+assert(sourceEvent.status === 202, `Synthetic source event failed (${sourceEvent.status}).`);
+const mismatchedSourceEvent = await call(admin, "POST", `/api/monitor/sources/${capability.data.id}/events`, {
+  requestId: `e2e-mismatched-event-${runId}`,
+  sourceEventId: `mismatched-${runId}`,
+  objectType: "another_object_type",
+  objectRef: `mismatched-${runId}`,
+  payload: { riskFlag: true },
+});
+assert(mismatchedSourceEvent.status === 403, "A capability accepted an event for an unrelated object type.");
+const eventResult = await waitForOperation(admin, sourceEvent.data.operationId);
+assert(eventResult.status === "DONE", "Synthetic event worker did not complete.");
+async function sendVerdictCase(label, payload) {
+  const submitted = await call(admin, "POST", `/api/monitor/sources/${capability.data.id}/events`, {
+    requestId: `e2e-${label}-${runId}`,
+    sourceEventId: `synthetic-${label}-${runId}`,
+    objectType,
+    objectRef: `${label}-${runId.slice(0, 8)}`,
+    payload,
+  });
+  assert(submitted.status === 202, `${label} source event failed (${submitted.status}).`);
+  const operation = await waitForOperation(admin, submitted.data.operationId);
+  assert(operation.status === "DONE", `${label} event worker did not complete.`);
+  return `${label}-${runId.slice(0, 8)}`;
+}
+const passObjectRef = await sendVerdictCase("pass", { riskFlag: false, summary: "Synthetic no-risk fixture." });
+const unknownObjectRef = await sendVerdictCase("unknown", { summary: "Synthetic evidence without a risk flag." });
+const events = (await call(admin, "GET", "/api/monitor/events")).data.items;
+const event = events.find((item) => item.title.includes(objectRef));
+const passEventRecord = events.find((item) => item.title.includes(passObjectRef));
+const unknownEventRecord = events.find((item) => item.title.includes(unknownObjectRef));
+assert(event?.verdict === "RISK" && event.objectType === objectType && event.evidenceCount > 0, "Risk verdict, trusted object type, or evidence is missing.");
+assert(passEventRecord?.verdict === "PASS" && passEventRecord.status === "RESOLVED", "Clear no-risk sample did not resolve as PASS.");
+assert(unknownEventRecord?.verdict === "UNKNOWN", "Missing-field sample did not remain UNKNOWN.");
+const detail = await call(admin, "GET", `/api/monitor/events/${event.id}`);
+assert(detail.status === 200 && detail.data.ticket && detail.data.evidence.length > 0
+  && detail.data.notifications.some((item) => item.status === "DELIVERED"), "Ticket, evidence, or in-app receipt is missing.");
+const passDetail = await call(admin, "GET", `/api/monitor/events/${passEventRecord.id}`);
+const unknownDetail = await call(admin, "GET", `/api/monitor/events/${unknownEventRecord.id}`);
+assert(passDetail.status === 200 && !passDetail.data.ticket && passDetail.data.evidence.length > 0, "PASS evidence lifecycle is incomplete.");
+assert(unknownDetail.status === 200 && unknownDetail.data.ticket && unknownDetail.data.evidence.length > 0, "UNKNOWN case lost its ticket or evidence.");
+
+const viewer = await login("fixture-viewer");
+const denied = await call(viewer, "POST", "/api/monitor/requests", { ...requestBody, requestId: `e2e-viewer-${runId}` });
+assert(denied.status === 403, "Viewer write was not denied.");
+const otherOrg = await login("fixture-other-org");
+const crossTenant = await call(otherOrg, "GET", "/api/monitor/capabilities");
+assert(crossTenant.status === 200 && crossTenant.data.items.length === 0, "Cross-tenant capability visibility leaked.");
+
+console.log(JSON.stringify({
+  fixtureOnly: true,
+  request: created.status,
+  secondRawRequest: secondRequest.status,
+  idempotentReplay: replay.status,
+  idempotencyConflict: conflict.status,
+  missingCapability: missingCapabilityTrial.result.status,
+  sharedGapRequests: gap.requestIds.length,
+  recheck: recheckResult.result.status,
+  resolvedTrial: trialResult.result.status,
+  review: "rule and collector approved independently",
+  activationDependency: prematureActivation.status,
+  collectorActivation: collectorActivation.status,
+  ruleActivation: ruleActivation.status,
+  eventVerdict: event.verdict,
+  replayVerdicts: [event.verdict, passEventRecord.verdict, unknownEventRecord.verdict],
+  mismatchedSourceType: mismatchedSourceEvent.status,
+  evidenceCount: detail.data.evidence.length,
+  ticketCreated: Boolean(detail.data.ticket),
+  notification: detail.data.notifications.find((item) => item.status === "DELIVERED")?.status,
+  viewerWrite: denied.status,
+  crossTenantCapabilityCount: crossTenant.data.items.length,
+}));

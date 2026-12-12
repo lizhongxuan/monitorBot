@@ -1,0 +1,169 @@
+export type Role = "admin" | "reviewer" | "operator" | "viewer";
+
+export interface Actor {
+  userId: string;
+  displayName: string;
+  organizationId: string;
+  projectId: string;
+  roles: Role[];
+  authMode: "fixture" | "oidc";
+}
+
+export interface Session {
+  actor: Actor;
+  csrfToken?: string;
+}
+
+export interface AuthOptions {
+  fixtureLoginEnabled: boolean;
+  identities: Array<{ id: string; displayName: string; roles: Role[] }>;
+}
+
+export type RequestStatus = "RECEIVED" | "TRIALING" | "GAPS" | "READY";
+
+export interface MonitorRequest {
+  id: string;
+  title: string;
+  description: string;
+  objectType: string;
+  scope: string;
+  timeWindow: { from: string; to: string };
+  status: RequestStatus;
+  createdAt: string;
+}
+
+export interface Capability {
+  id: string;
+  name: string;
+  domain: string;
+  objectType: string;
+  tags: string[];
+  scope: string;
+  freshnessSeconds: number | null;
+  status: string;
+  sourceType: string;
+  version?: number;
+}
+
+export interface Gap {
+  id: string;
+  title: string;
+  reason: string;
+  impact: string;
+  recommendation: string;
+  status: "OPEN" | "RESOLVED";
+  requestIds: string[];
+}
+
+export interface VersionSummary {
+  version: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface ReviewedConfiguration {
+  id: string;
+  name: string;
+  status: string;
+  currentVersion: number;
+  versions: VersionSummary[];
+}
+
+export interface MonitorEvent {
+  id: string;
+  title: string;
+  objectType: string;
+  severity: string;
+  verdict: "PASS" | "RISK" | "UNKNOWN";
+  status: string;
+  observedAt: string;
+  ruleVersion: string | number | null;
+  evidenceCount: number;
+}
+
+export interface EventEvidence {
+  id: string;
+  title: string;
+  source: string;
+  observedAt: string;
+  version: string | number | null;
+  excerpt: string | null;
+}
+
+export interface EventVerdict {
+  status: "PASS" | "RISK" | "UNKNOWN";
+  reason: string;
+  ruleVersion: string | number | null;
+  evidenceIds: string[];
+  createdAt: string;
+}
+
+export interface EventAction {
+  id: string;
+  action: string;
+  reason: string;
+  actorName: string;
+  createdAt: string;
+}
+
+export interface Ticket {
+  id: string;
+  status: string;
+  title?: string;
+  assignee?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EventDetail {
+  event: MonitorEvent;
+  verdicts: EventVerdict[];
+  evidence: EventEvidence[];
+  ticket: Ticket | null;
+  notifications: Notification[];
+  actions: EventAction[];
+}
+
+export interface HealthMetric {
+  label?: string;
+  value?: string | number | null;
+  unit?: string;
+  status?: "healthy" | "warning" | "error" | "unknown" | string;
+  details?: string;
+}
+
+export interface Health {
+  status: string;
+  metrics: Record<string, HealthMetric | string | number | null>;
+  issues: Array<{
+    id?: string;
+    title?: string;
+    message?: string;
+    severity?: string;
+    status?: string;
+  }>;
+}
+
+export interface Notification {
+  id: string;
+  eventId: string;
+  title: string;
+  status: "PENDING" | "DELIVERED" | "FAILED" | "UNKNOWN";
+  createdAt: string;
+}
+
+export interface Operation {
+  operationId: string;
+  status: "QUEUED" | "RUNNING" | "SUBMITTING" | "WAITING_APPROVAL" | "SUBMIT_UNKNOWN" | "DONE" | "FAILED";
+  result?: unknown;
+  failureReason?: string;
+  updatedAt?: string;
+}
+
+export interface ApiList<T> {
+  items: T[];
+}
+
+export interface ApiError extends Error {
+  status?: number;
+}

@@ -1,0 +1,104 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { FastifyReply, FastifyRequest } from "fastify";
+
+import { actorFromRequest, hasRole } from "../../monitor/auth.ts";
+import type { Actor, Role } from "../../monitor/domain.ts";
+import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import { completeIdempotencyKey, reserveIdempotencyKey } from "../../monitor/store/repositories.ts";
+import type { StoreScope, StoreTransaction } from "../../monitor/store/types.ts";
+
+export interface HttpResult {
+  status: number;
+  body: unknown;
+}
+
+export function storeScope(actor: Actor): StoreScope {
+  return { organizationId: actor.organizationId, projectId: actor.projectId, userId: actor.userId };
+}
+
+export function requestActor(request: FastifyRequest): Actor {
+  return actorFromRequest(request);
+}
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([key, child]) => `${JSON.stringify(key)}:${stable(child)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+export function requestDigest(value: unknown): string {
+  return createHash("sha256").update(stable(value)).digest("hex");
+}
+
+export async function idempotent(
+  tx: StoreTransaction,
+  input: { operationType: string; requestId: string; body: unknown },
+  action: () => Promise<HttpResult>,
+): Promise<HttpResult> {
+  const identity = {
+    operationType: input.operationType,
+    requestId: input.requestId,
+    requestSha256: requestDigest(input.body),
+  };
+  const reservation = await reserveIdempotencyKey(tx, identity);
+  if (reservation.kind === "CONFLICT") return { status: 409, body: errorBody("IDEMPOTENCY_CONFLICT", "requestId 已用于不同内容") };
+  if (reservation.kind === "IN_PROGRESS") return { status: 409, body: errorBody("OPERATION_IN_PROGRESS", "相同 requestId 的操作仍在处理") };
+  if (reservation.kind === "REPLAY") return { status: reservation.responseStatus, body: reservation.responseBody };
+  const result = await action();
+  await completeIdempotencyKey(tx, identity, {
+    status: result.status,
+    body: result.body,
+    resourceType: "operation",
+  });
+  return result;
+}
+
+export function errorBody(code: string, message: string, requestId?: string): { error: { code: string; message: string; requestId?: string } } {
+  return { error: { code, message, ...(requestId ? { requestId } : {}) } };
+}
+
+export async function appendAudit(
+  tx: StoreTransaction,
+  actor: Actor,
+  input: { action: string; objectType: string; objectId: string; outcome: "ALLOWED" | "DENIED" | "SUCCEEDED" | "FAILED"; details?: Record<string, unknown> },
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO audit_log
+      (id, organization_id, project_id, user_id, action, object_type, object_id, outcome, authorization_ref, details)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
+    [randomUUID(), actor.organizationId, actor.projectId, actor.userId,
+      input.action, input.objectType, input.objectId, input.outcome,
+      `fixture-or-session:${actor.roles.join(",")}`, JSON.stringify(input.details ?? {})],
+  );
+}
+
+export async function denyRole(
+  database: MonitorDatabase,
+  actor: Actor,
+  reply: FastifyReply,
+  input: { action: string; objectType: string; objectId?: string },
+): Promise<FastifyReply> {
+  await database.transaction(storeScope(actor), (tx) => appendAudit(tx, actor, {
+    action: input.action,
+    objectType: input.objectType,
+    objectId: input.objectId ?? "collection",
+    outcome: "DENIED",
+    details: { reason: "role_not_permitted" },
+  }));
+  return reply.code(403).send(errorBody("FORBIDDEN", "当前角色无权执行此操作"));
+}
+
+export function requireRoles(actor: Actor, ...allowed: Role[]): boolean {
+  return hasRole(actor, ...allowed);
+}
+
+export function response(reply: FastifyReply, result: HttpResult): FastifyReply {
+  return reply.code(result.status).send(result.body);
+}
+
+export function objectBody(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}

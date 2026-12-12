@@ -1,0 +1,240 @@
+import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+
+import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import { createOperation, enqueueJob, insertSourceEvent, listCapabilities } from "../../monitor/store/repositories.ts";
+import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, requestDigest, storeScope } from "./shared.ts";
+
+interface SourceEventBody {
+  requestId: string;
+  sourceEventId: string;
+  objectType: string;
+  objectRef: string;
+  happenedAt?: string;
+  payload: Record<string, unknown>;
+}
+
+interface EventActionBody {
+  requestId: string;
+  action: "review" | "action" | "silence" | "recover";
+  reason: string;
+}
+
+function exposeVerdict(value: unknown): "PASS" | "RISK" | "UNKNOWN" {
+  return value === "PASS" || value === "RISK" ? value : "UNKNOWN";
+}
+
+function safeExcerpt(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const summary = (value as Record<string, unknown>).summary;
+  if (typeof summary !== "string") return null;
+  return summary.slice(0, 500);
+}
+
+export async function registerEventRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
+  app.post<{ Params: { id: string }; Body: SourceEventBody }>("/api/monitor/sources/:id/events", {
+    schema: {
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
+      body: {
+        type: "object", additionalProperties: false, required: ["requestId", "sourceEventId", "objectType", "objectRef", "payload"],
+        properties: {
+          requestId: { type: "string", minLength: 8, maxLength: 200 },
+          sourceEventId: { type: "string", minLength: 1, maxLength: 200 },
+          objectType: { type: "string", minLength: 1, maxLength: 120 },
+          objectRef: { type: "string", minLength: 1, maxLength: 500 },
+          happenedAt: { type: "string", maxLength: 80 },
+          payload: { type: "object", additionalProperties: true },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "source.event.receive", objectType: "source", objectId: request.params.id });
+    const body = request.body;
+    const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
+      operationType: "monitor.source.event", requestId: body.requestId, body: { ...body, sourceId: request.params.id },
+    }, async () => {
+      const capabilities = await listCapabilities(tx, { limit: 200 });
+      const source = capabilities.find((candidate) => candidate.id === request.params.id);
+      if (!source || source.status !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(String(source.sourceType))
+        || (source.objectType && source.objectType !== body.objectType)) {
+        return { status: 403, body: errorBody("SOURCE_NOT_AUTHORIZED", "数据源未登记、未启用或超出当前范围") };
+      }
+      const event = await insertSourceEvent(tx, {
+        sourceId: request.params.id,
+        sourceEventId: body.sourceEventId,
+        eventKey: requestDigest({ sourceId: request.params.id, objectRef: body.objectRef, payload: body.payload }),
+        objectRef: body.objectRef,
+        ...(body.happenedAt ? { happenedAt: new Date(body.happenedAt) } : {}),
+        payload: { ...body.payload, objectType: body.objectType },
+      });
+      if (!event.inserted) {
+        await appendAudit(tx, actor, { action: "source.event.duplicate", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { duplicate: true } });
+        return { status: 202, body: { sourceEventId: event.id, duplicate: true, status: "RECEIVED" } };
+      }
+      const operationId = randomUUID();
+      const operation = await createOperation(tx, {
+        id: operationId,
+        operationType: "source.event.evaluate",
+        input: { sourceEventId: event.id, sourceId: request.params.id },
+      });
+      await enqueueJob(tx, {
+        id: randomUUID(), operationId, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: event.id,
+        dedupeKey: `source.event.evaluate:${event.id}`,
+        payload: { sourceEventId: event.id, sourceId: request.params.id, objectType: body.objectType, objectRef: body.objectRef },
+        priority: 20,
+      });
+      await appendAudit(tx, actor, { action: "source.event.receive", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { operationId } });
+      return { status: 202, body: { sourceEventId: event.id, operationId: operation.id, status: operation.status } };
+    }));
+    return response(reply, result);
+  });
+
+  app.get("/api/monitor/events", async (request) => {
+    const actor = requestActor(request);
+    const items = await deps.database.transaction(storeScope(actor), async (tx) => {
+      const result = await tx.query<Record<string, unknown>>(
+        `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
+                event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
+                event_row.status, event_row.last_seen_at AS "observedAt",
+                rule_version.version AS "ruleVersion", COUNT(DISTINCT evidence_row.id)::int AS "evidenceCount"
+           FROM monitor_events event_row
+           JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
+             AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
+           LEFT JOIN LATERAL (
+             SELECT outcome FROM verdicts v WHERE v.organization_id = event_row.organization_id
+               AND v.project_id = event_row.project_id AND v.event_id = event_row.id
+             ORDER BY v.created_at DESC LIMIT 1
+           ) verdict ON true
+           LEFT JOIN evidence evidence_row ON evidence_row.organization_id = event_row.organization_id
+             AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id
+          WHERE event_row.organization_id = $1 AND event_row.project_id = $2
+          GROUP BY event_row.id, rule_version.version, verdict.outcome
+          ORDER BY event_row.last_seen_at DESC LIMIT 200`,
+        [actor.organizationId, actor.projectId],
+      );
+      return result.rows.map((row) => ({ ...row, verdict: exposeVerdict(row.verdict) }));
+    });
+    return { items };
+  });
+
+  app.get<{ Params: { id: string } }>("/api/monitor/events/:id", {
+    schema: {
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    const data = await deps.database.transaction(storeScope(actor), async (tx) => {
+      const found = await tx.query<Record<string, unknown>>(
+        `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
+                event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
+                event_row.status, event_row.last_seen_at AS "observedAt",
+                rule_version.version AS "ruleVersion", event_row.version
+           FROM monitor_events event_row
+           JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
+             AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
+           LEFT JOIN LATERAL (SELECT outcome FROM verdicts v WHERE v.organization_id = event_row.organization_id
+             AND v.project_id = event_row.project_id AND v.event_id = event_row.id ORDER BY v.created_at DESC LIMIT 1) verdict ON true
+          WHERE event_row.organization_id = $1 AND event_row.project_id = $2 AND event_row.id = $3`,
+        [actor.organizationId, actor.projectId, request.params.id],
+      );
+      const event = found.rows[0];
+      if (!event) return null;
+      const verdictRows = await tx.query<Record<string, unknown>>(
+          `SELECT v.outcome AS status, v.reason, rule_version.version AS "ruleVersion",
+                  v.evidence_ids AS "evidenceIds", v.created_at AS "createdAt"
+             FROM verdicts v LEFT JOIN rule_versions rule_version ON rule_version.organization_id = v.organization_id
+               AND rule_version.project_id = v.project_id AND rule_version.id = v.rule_version_id
+            WHERE v.organization_id = $1 AND v.project_id = $2 AND v.event_id = $3
+            ORDER BY v.created_at DESC`, [actor.organizationId, actor.projectId, request.params.id]);
+      const evidenceRows = await tx.query<Record<string, unknown>>(
+          `SELECT id, source_id AS source, source_ref AS "sourceRef", observed_at AS "observedAt",
+                  captured_at AS "capturedAt", content, content_sha256 AS "contentHash"
+             FROM evidence WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
+            ORDER BY observed_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, request.params.id]);
+      const ticketRows = await tx.query<Record<string, unknown>>(
+          `SELECT id, title, status, assignee_user_id AS assignee, version, opened_at AS "createdAt", updated_at AS "updatedAt"
+             FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
+            ORDER BY created_at DESC LIMIT 1`, [actor.organizationId, actor.projectId, request.params.id]);
+      const ticket = ticketRows.rows[0] ?? null;
+      let notifications: Record<string, unknown>[] = [];
+      let actions: Record<string, unknown>[] = [];
+      if (ticket) {
+        const notices = await tx.query<Record<string, unknown>>(
+            `SELECT id, ticket_id AS "ticketId", summary, status, created_at AS "createdAt", sent_at AS "sentAt"
+               FROM notifications WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3
+              ORDER BY created_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, ticket.id]);
+        const ticketActions = await tx.query<Record<string, unknown>>(
+            `SELECT id, action, comment AS reason, user_id AS "actorName", created_at AS "createdAt"
+               FROM ticket_actions WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3
+              ORDER BY created_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, ticket.id]);
+        notifications = notices.rows.map((row) => ({
+          id: row.id, eventId: request.params.id,
+          title: safeExcerpt(row.summary) ?? "监控事件通知",
+          status: row.status === "SENDING" || row.status === "SILENCED" ? "PENDING" : row.status,
+          createdAt: row.createdAt,
+        }));
+        actions = ticketActions.rows;
+      }
+      const evidence = evidenceRows.rows.map((row) => ({
+        id: row.id,
+        title: `证据 ${String(row.contentHash ?? "").slice(0, 12)}`,
+        source: row.source,
+        observedAt: row.observedAt,
+        version: null,
+        excerpt: safeExcerpt(row.content),
+      }));
+      return {
+        event: { ...event, verdict: exposeVerdict(event.verdict), evidenceCount: evidence.length },
+        verdicts: verdictRows.rows,
+        evidence,
+        ticket,
+        notifications,
+        actions,
+      };
+    });
+    if (!data) return reply.code(404).send(errorBody("NOT_FOUND", "事件不存在或不可见", request.id));
+    return data;
+  });
+
+  app.post<{ Params: { id: string }; Body: EventActionBody }>("/api/monitor/events/:id/actions", {
+    schema: {
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
+      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 } } },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "event.action", objectType: "event", objectId: request.params.id });
+    const body = request.body;
+    const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
+      operationType: "monitor.event.action", requestId: body.requestId, body: { ...body, eventId: request.params.id },
+    }, async () => {
+      const event = await tx.query<{ id: string }>(
+        `SELECT id FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,
+        [actor.organizationId, actor.projectId, request.params.id],
+      );
+      if (!event.rowCount) return { status: 404, body: errorBody("NOT_FOUND", "事件不存在或不可见") };
+      const ticketResult = await tx.query<{ id: string; version: number }>(
+        `SELECT id, version FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
+          ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [actor.organizationId, actor.projectId, request.params.id]);
+      const ticket = ticketResult.rows[0];
+      if (!ticket) return { status: 409, body: errorBody("TICKET_MISSING", "事件尚无工单，不能记录处置") };
+      const actionMap = { review: "ACKNOWLEDGE", action: "START", silence: "SILENCE", recover: "RESOLVE" } as const;
+      const statusMap = { review: "ACKNOWLEDGED", action: "IN_PROGRESS", silence: "SILENCED", recover: "RESOLVED" } as const;
+      await tx.query(
+        `UPDATE tickets SET status = $4, version = version + 1, updated_at = now(), resolved_at = CASE WHEN $4 = 'RESOLVED' THEN now() ELSE resolved_at END
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND version = $5`,
+        [actor.organizationId, actor.projectId, ticket.id, statusMap[body.action], ticket.version],
+      );
+      const actionId = randomUUID();
+      await tx.query(
+        `INSERT INTO ticket_actions (id, organization_id, project_id, ticket_id, user_id, action, comment, expected_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [actionId, actor.organizationId, actor.projectId, ticket.id, actor.userId, actionMap[body.action], body.reason.trim(), ticket.version],
+      );
+      await appendAudit(tx, actor, { action: `event.${body.action}`, objectType: "event", objectId: request.params.id, outcome: "SUCCEEDED", details: { ticketId: ticket.id, actionId } });
+      return { status: 201, body: { id: actionId, ticketId: ticket.id, status: statusMap[body.action] } };
+    }));
+    return response(reply, result);
+  });
+}

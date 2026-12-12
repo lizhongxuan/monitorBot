@@ -1,0 +1,40 @@
+{
+  "name": "enterprise-monitor-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch --experimental-strip-types server/main.ts",
+    "dev:web": "vite --host 127.0.0.1",
+    "worker": "node --env-file-if-exists=.env --experimental-strip-types server/worker.ts",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run --root .",
+    "load:smoke": "node --env-file-if-exists=.env tests/monitor/load/runner.mjs",
+    "e2e:smoke": "node --env-file-if-exists=.env tests/monitor/e2e-smoke.mjs",
+    "db:migrate": "node --env-file-if-exists=.env --experimental-strip-types server/migrate.ts",
+    "start": "node --env-file-if-exists=.env --experimental-strip-types server/main.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@fastify/static": "11.0.0",
+    "fastify": "5.12.9",
+    "openid-client": "6.9.1",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

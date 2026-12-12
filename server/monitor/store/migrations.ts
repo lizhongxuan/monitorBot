@@ -1,0 +1,63 @@
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Pool } from "pg";
+
+export interface MigrationResult {
+  applied: string[];
+  alreadyApplied: string[];
+}
+
+const DEFAULT_DIRECTORY = resolve(dirname(fileURLToPath(import.meta.url)), "../../../migrations");
+
+export async function applyMigrations(pool: Pool, directory = DEFAULT_DIRECTORY): Promise<MigrationResult> {
+  const files = (await readdir(directory))
+    .filter((name) => /^\d{3,}_[a-z0-9_]+\.sql$/.test(name))
+    .sort();
+  const applied: string[] = [];
+  const alreadyApplied: string[] = [];
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1, $2)", [918273, 1]);
+    await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      version text PRIMARY KEY,
+      checksum char(64) NOT NULL,
+      applied_at timestamptz NOT NULL DEFAULT now()
+    )`);
+
+    for (const file of files) {
+      const sql = await readFile(resolve(directory, file), "utf8");
+      const checksum = createHash("sha256").update(sql).digest("hex");
+      const previous = await client.query<{ checksum: string }>(
+        "SELECT checksum FROM schema_migrations WHERE version = $1",
+        [file],
+      );
+      if (previous.rowCount) {
+        if (previous.rows[0]?.checksum.trim() !== checksum) {
+          throw new Error(`Applied migration ${file} has changed; add a new migration instead`);
+        }
+        alreadyApplied.push(file);
+        continue;
+      }
+
+      await client.query(sql);
+      await client.query("INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)", [file, checksum]);
+      applied.push(file);
+    }
+
+    await client.query("COMMIT");
+    return { applied, alreadyApplied };
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Preserve the migration error.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
