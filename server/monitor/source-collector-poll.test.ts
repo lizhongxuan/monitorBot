@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,7 +10,10 @@ import type { SourceAdapter } from "./adapters/source/contract.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import {
+  claimJobs,
+  completeJob,
   createCollectorWithVersion,
+  enqueueJob,
   reviewCollectorVersion,
   setCollectorAction,
   upsertCapability,
@@ -29,6 +34,60 @@ function isDisposableLoopbackUrl(value: string | undefined): value is string {
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
 
+function waitForChildOutput(
+  child: ReturnType<typeof spawn>,
+  marker: string,
+  timeoutMs = 10_000,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let stdout = "";
+    let stderr = "";
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off("data", onStdout);
+      child.stderr?.off("data", onStderr);
+      child.off("exit", onExit);
+      child.off("error", onError);
+    };
+    const onStdout = (chunk: Buffer | string) => {
+      stdout += String(chunk);
+      if (stdout.includes(marker)) {
+        cleanup();
+        resolve(stdout);
+      }
+    };
+    const onStderr = (chunk: Buffer | string) => { stderr += String(chunk); };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(new Error(`Poll child exited before ${marker} (code=${code}, signal=${signal}): ${stderr || stdout}`));
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`Timed out waiting for ${marker}: ${stderr || stdout}`));
+    }, timeoutMs);
+    child.stdout?.on("data", onStdout);
+    child.stderr?.on("data", onStderr);
+    child.once("exit", onExit);
+    child.once("error", onError);
+  });
+}
+
+async function killChild(child: ReturnType<typeof spawn>): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGKILL");
+  await exited;
+}
+
+async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[number | null, NodeJS.Signals | null]> {
+  if (child.exitCode !== null || child.signalCode !== null) return [child.exitCode, child.signalCode];
+  return await once(child, "exit") as [number | null, NodeJS.Signals | null];
+}
+
 (hasDisposableDatabase ? describe : describe.skip)("source collector polling PostgreSQL integration", () => {
   const adminPool = new Pool({ connectionString: databaseUrl, max: 2, application_name: "monitorbot-source-poll-test-admin" });
   const scope: StoreScope = {
@@ -39,6 +98,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
   const capabilityId = randomUUID();
   let collectorId: string;
   let recoveryCollectorId: string;
+  let processRestartCollectorId: string;
+  let processRestartJobId: string;
   let scopedDatabaseUrl: string;
   let pool: Pool;
   let database: MonitorDatabase;
@@ -148,6 +209,52 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         action: "activate",
       });
       if (!recoveryActivated) throw new Error("Could not activate synthetic recovery collector.");
+
+      const processRestartCollector = await createCollectorWithVersion(tx, {
+        id: randomUUID(),
+        name: "Synthetic poll process restart collector",
+        sourceType: "DATA_SOURCE",
+        content: {
+          version: 1,
+          cadenceSeconds: 3_600,
+          definition: {
+            capabilityId,
+            objectType: "release",
+            sampleEvents: Array.from({ length: 27 }, (_, index) => ({
+              sourceEventId: `process-crash-event-${String(index + 1).padStart(3, "0")}`,
+              objectType: "release",
+              objectRef: `process-crash-release-${index + 1}`,
+              riskFlag: index % 2 === 0,
+            })),
+          },
+        },
+      });
+      processRestartCollectorId = String(processRestartCollector.id);
+      const processRestartApproved = await reviewCollectorVersion(tx, {
+        collectorId: processRestartCollectorId,
+        version: 1,
+        decision: "approve",
+        comment: "Synthetic poll process restart fixture.",
+      });
+      if (!processRestartApproved) throw new Error("Could not approve synthetic process restart collector.");
+      const processRestartActivated = await setCollectorAction(tx, {
+        collectorId: processRestartCollectorId,
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      if (!processRestartActivated) throw new Error("Could not activate synthetic process restart collector.");
+
+      processRestartJobId = randomUUID();
+      await enqueueJob(tx, {
+        id: processRestartJobId,
+        kind: "collector.poll",
+        aggregateType: "collector",
+        aggregateId: processRestartCollectorId,
+        dedupeKey: `source-poll-process-restart:${processRestartJobId}`,
+        payload: { collectorId: processRestartCollectorId },
+        priority: 1000,
+        maxAttempts: 3,
+      });
     });
   });
 
@@ -266,4 +373,142 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       await restartedDatabase.close();
     }
   });
+
+  it("reclaims a leased collector poll and resumes committed pages after an OS process is killed", async () => {
+    const childEnv = {
+      ...process.env,
+      MONITOR_POLL_CHILD_DATABASE_URL: scopedDatabaseUrl,
+    };
+    const args = [
+      "--experimental-strip-types",
+      "tests/monitor/source-poll-worker-child.ts",
+      "block-after-first-page",
+      processRestartJobId,
+      JSON.stringify(scope),
+    ];
+    const interrupted = spawn(process.execPath, args, {
+      cwd: process.cwd(), env: childEnv, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let resumer: ReturnType<typeof spawn> | undefined;
+    try {
+      await waitForChildOutput(interrupted, "PAGE_BLOCKED");
+      const interruptedExit = once(interrupted, "exit");
+      interrupted.kill("SIGKILL");
+      const [interruptedCode, interruptedSignal] = await interruptedExit as [number | null, NodeJS.Signals | null];
+      expect(interruptedCode).toBeNull();
+      expect(interruptedSignal).toBe("SIGKILL");
+
+      const interruptedJob = await database.transaction(scope, async (tx) => tx.query<{
+        status: string;
+        attempts: number;
+        leaseToken: string | null;
+        leaseUntil: Date | string | null;
+      }>(
+        `SELECT status, attempts, lease_token AS "leaseToken", lease_until AS "leaseUntil"
+           FROM jobs WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [scope.organizationId, scope.projectId, processRestartJobId],
+      ));
+      expect(interruptedJob.rows).toHaveLength(1);
+      expect(interruptedJob.rows[0]).toMatchObject({
+        status: "RUNNING",
+        attempts: 1,
+        leaseToken: expect.any(String),
+        leaseUntil: expect.anything(),
+      });
+
+      const checkpoint = await database.transaction(scope, async (tx) => tx.query<{
+        cursor: string | null;
+        lastErrorCode: string | null;
+        sourceEvents: number;
+        evaluationJobs: number;
+      }>(
+        `SELECT state.cursor, state.last_error_code AS "lastErrorCode",
+                (SELECT count(*)::integer FROM source_events
+                  WHERE organization_id = $1 AND project_id = $2 AND source_id = $4::text
+                    AND source_event_id LIKE 'process-crash-event-%') AS "sourceEvents",
+                (SELECT count(*)::integer FROM jobs
+                  WHERE organization_id = $1 AND project_id = $2 AND kind = 'source.event.evaluate'
+                    AND payload->>'sourceId' = $4::text
+                    AND payload->>'objectRef' LIKE 'process-crash-release-%') AS "evaluationJobs"
+           FROM collector_poll_cursors state
+          WHERE state.organization_id = $1 AND state.project_id = $2 AND state.collector_id = $3
+            AND state.collector_version = 1 AND state.capability_id = $4::uuid`,
+        [scope.organizationId, scope.projectId, processRestartCollectorId, capabilityId],
+      ));
+      expect(checkpoint.rows).toHaveLength(1);
+      expect(checkpoint.rows[0]).toMatchObject({
+        cursor: expect.any(String),
+        lastErrorCode: null,
+        sourceEvents: 25,
+        evaluationJobs: 25,
+      });
+
+      const expiredLease = await database.transaction(scope, async (tx) => tx.query(
+        `UPDATE jobs SET lease_until = now() - interval '1 second', updated_at = now()
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3
+            AND status = 'RUNNING' AND attempts = 1`,
+        [scope.organizationId, scope.projectId, processRestartJobId],
+      ));
+      expect(expiredLease.rowCount).toBe(1);
+
+      resumer = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "tests/monitor/source-poll-worker-child.ts",
+        "resume",
+        processRestartJobId,
+        JSON.stringify(scope),
+      ], { cwd: process.cwd(), env: childEnv, stdio: ["ignore", "pipe", "pipe"] });
+      const resumeOutput = await waitForChildOutput(resumer, "RESULT ");
+      const resultLine = resumeOutput.split("\n").find((line) => line.startsWith("RESULT "));
+      if (!resultLine) throw new Error(`Poll child did not return its result: ${resumeOutput}`);
+      const result = JSON.parse(resultLine.slice("RESULT ".length)) as Record<string, unknown>;
+      expect(result).toMatchObject({
+        poll: { status: "DONE", emitted: 2, read: 2, pages: 1 },
+        completed: true,
+        attempts: 2,
+      });
+      const [resumeCode, resumeSignal] = await waitForChildExit(resumer);
+      expect(resumeCode).toBe(0);
+      expect(resumeSignal).toBeNull();
+
+      const completed = await database.transaction(scope, async (tx) => tx.query<{
+        cursor: string | null;
+        lastErrorCode: string | null;
+        lastSuccessAt: Date | string | null;
+        sourceEvents: number;
+        evaluationJobs: number;
+        jobStatus: string;
+        jobAttempts: number;
+      }>(
+        `SELECT state.cursor, state.last_error_code AS "lastErrorCode",
+                state.last_success_at AS "lastSuccessAt",
+                (SELECT count(*)::integer FROM source_events
+                  WHERE organization_id = $1 AND project_id = $2 AND source_id = $4::text
+                    AND source_event_id LIKE 'process-crash-event-%') AS "sourceEvents",
+                (SELECT count(*)::integer FROM jobs
+                  WHERE organization_id = $1 AND project_id = $2 AND kind = 'source.event.evaluate'
+                    AND payload->>'sourceId' = $4::text
+                    AND payload->>'objectRef' LIKE 'process-crash-release-%') AS "evaluationJobs",
+                (SELECT status FROM jobs WHERE organization_id = $1 AND project_id = $2 AND id = $5) AS "jobStatus",
+                (SELECT attempts FROM jobs WHERE organization_id = $1 AND project_id = $2 AND id = $5) AS "jobAttempts"
+           FROM collector_poll_cursors state
+          WHERE state.organization_id = $1 AND state.project_id = $2 AND state.collector_id = $3
+            AND state.collector_version = 1 AND state.capability_id = $4::uuid`,
+        [scope.organizationId, scope.projectId, processRestartCollectorId, capabilityId, processRestartJobId],
+      ));
+      expect(completed.rows).toHaveLength(1);
+      expect(completed.rows[0]).toMatchObject({
+        cursor: null,
+        lastErrorCode: null,
+        sourceEvents: 27,
+        evaluationJobs: 27,
+        jobStatus: "DONE",
+        jobAttempts: 2,
+      });
+      expect(completed.rows[0]?.lastSuccessAt).toBeTruthy();
+    } finally {
+      if (interrupted.exitCode === null && interrupted.signalCode === null) await killChild(interrupted);
+      if (resumer && resumer.exitCode === null && resumer.signalCode === null) await killChild(resumer);
+    }
+  }, 25_000);
 });
