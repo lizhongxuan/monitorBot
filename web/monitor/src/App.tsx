@@ -131,6 +131,38 @@ function toneForStatus(status?: string): string {
   return "neutral";
 }
 
+function healthMetricLabel(key: string): string {
+  const labels: Record<string, string> = {
+    sourceEvents: "来源事件数",
+    latestSourceEventAt: "最近来源时间",
+    queuedJobs: "等待任务",
+    runningJobs: "运行中任务",
+    expiredLeases: "过期租约",
+    failedJobs: "失败任务",
+    activeOperations: "进行中操作",
+    unknownBotSubmissions: "Bot 结果未知",
+    failedOperations: "失败操作",
+    pendingNotifications: "待发送通知",
+    failedNotifications: "失败通知",
+    unknownNotifications: "通知回执未知",
+    openTickets: "未关闭工单",
+    openGaps: "待补齐缺口",
+    botConnectivity: "OpenMausBot 连接",
+    lastAuditAt: "最近审计时间",
+  };
+  return labels[key] ?? key;
+}
+
+function healthMetricValue(key: string, value: unknown): string {
+  if (value == null) return key === "latestSourceEventAt" || key === "lastAuditAt" ? "暂无记录" : "未知";
+  if (key === "botConnectivity" && value === "UNKNOWN") return "未知（未探测）";
+  if (key === "latestSourceEventAt" || key === "lastAuditAt") {
+    return typeof value === "string" && Number.isFinite(Date.parse(value)) ? formatDate(value) : "未知";
+  }
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "未知";
+  return String(value);
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "操作失败，请稍后重试。";
 }
@@ -657,10 +689,10 @@ export function App() {
           <div className="metric-grid">
             {metrics.map(([key, raw]) => {
               const metric = raw && typeof raw === "object" ? raw as { label?: string; value?: unknown; unit?: string; status?: string; details?: string } : { value: raw };
-              const value = metric.value == null ? "未知" : String(metric.value) + (metric.unit ? " " + metric.unit : "");
+              const value = healthMetricValue(key, metric.value) + (metric.unit ? " " + metric.unit : "");
               return (
                 <article className="metric-card" key={key}>
-                  <span>{metric.label ?? key}</span><strong>{value}</strong>
+                  <span>{metric.label ?? healthMetricLabel(key)}</span><strong>{value}</strong>
                   {metric.status && <StatusPill status={metric.status} />}
                   {metric.details && <small>{metric.details}</small>}
                 </article>

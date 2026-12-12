@@ -232,8 +232,13 @@ const crossTenant = await call(otherOrg, "GET", "/api/monitor/capabilities");
 assert(crossTenant.status === 200 && crossTenant.data.items.length === 0, "Cross-tenant capability visibility leaked.");
 const otherOrgNotifications = await call(otherOrg, "GET", "/api/monitor/notifications");
 const otherOrgEventDetail = await call(otherOrg, "GET", `/api/monitor/events/${event.id}`);
+const otherOrgHealth = await call(otherOrg, "GET", "/api/monitor/health");
 assert(otherOrgNotifications.status === 200 && otherOrgNotifications.data.items.length === 0
   && otherOrgEventDetail.status === 404, "Notification list or detail leaked across organizations.");
+assert(otherOrgHealth.status === 200 && otherOrgHealth.data.metrics.sourceEvents === 0
+  && otherOrgHealth.data.metrics.failedNotifications === 0
+  && otherOrgHealth.data.metrics.unknownNotifications === 0,
+  "Health metrics leaked across organizations.");
 
 console.log(JSON.stringify({
   fixtureOnly: true,
@@ -259,6 +264,7 @@ console.log(JSON.stringify({
   viewerWrite: denied.status,
   viewerSensitiveFieldsRedacted: true,
   crossTenantCapabilityCount: crossTenant.data.items.length,
+  crossTenantHealthSourceEvents: otherOrgHealth.data.metrics.sourceEvents,
   fixtureObjectType: objectType,
   fixtureCapabilityId: capability.data.id,
 }));
