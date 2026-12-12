@@ -4,13 +4,46 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { getHealthSummary, listAudit, listNotifications } from "../../monitor/store/repositories.ts";
 import { requestActor, storeScope } from "./shared.ts";
 
-function textSummary(value: unknown): string {
+function summaryRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  return {};
+}
+
+function textSummary(value: unknown, fallback = "监控通知"): string {
   if (typeof value === "string") return value.slice(0, 500);
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const summary = (value as Record<string, unknown>).summary;
-    if (typeof summary === "string") return summary.slice(0, 500);
-  }
-  return "监控通知";
+  const summary = summaryRecord(value).summary;
+  return typeof summary === "string" ? summary.slice(0, 500) : fallback.slice(0, 500);
+}
+
+function safeNotificationText(value: unknown, maxLength = 700): string | null {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, maxLength) : null;
+}
+
+function notificationTime(value: unknown): string | null {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+  if (typeof value === "string" && Number.isFinite(Date.parse(value))) return new Date(value).toISOString();
+  return null;
+}
+
+export function buildNotificationListItem(row: Record<string, unknown>) {
+  const summary = summaryRecord(row.summary);
+  const eventId = safeNotificationText(row.eventId, 80);
+  const severity = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(String(row.severity))
+    ? String(row.severity) : "UNKNOWN";
+  const status = row.status === "SENDING" ? "PENDING" : String(row.status ?? "UNKNOWN");
+  return {
+    id: String(row.id ?? ""),
+    eventId: eventId ?? "",
+    title: textSummary(summary, safeNotificationText(row.eventTitle, 500) ?? "监控通知"),
+    objectType: safeNotificationText(row.objectType, 120) ?? "",
+    objectRef: safeNotificationText(row.objectRef, 500) ?? "",
+    severity,
+    reason: safeNotificationText(summary.reason, 700) ?? safeNotificationText(row.verdictReason, 700),
+    evidenceAt: notificationTime(summary.evidenceAt),
+    detailsAvailable: Boolean(eventId),
+    status,
+    createdAt: notificationTime(row.createdAt),
+  };
 }
 
 type HealthIssue = { id: string; title: string; message: string; severity: "error" | "warning" | "unknown"; status: string };
@@ -96,15 +129,7 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
   app.get("/api/monitor/notifications", async (request) => {
     const actor = requestActor(request);
     const rows = await deps.database.transaction(storeScope(actor), (tx) => listNotifications(tx, { limit: 200 }));
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        eventId: row.eventId,
-        title: textSummary(row.summary),
-        status: row.status === "SENDING" || row.status === "SILENCED" ? "PENDING" : row.status,
-        createdAt: row.createdAt,
-      })),
-    };
+    return { items: rows.map(buildNotificationListItem) };
   });
 
   app.get("/api/monitor/health", async (request) => {

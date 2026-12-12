@@ -199,12 +199,23 @@ assert(unknownEventRecord?.verdict === "UNKNOWN", "Missing-field sample did not 
 const detail = await call(admin, "GET", `/api/monitor/events/${event.id}`);
 assert(detail.status === 200 && detail.data.ticket && detail.data.evidence.length > 0
   && detail.data.notifications.some((item) => item.status === "DELIVERED"), "Ticket, evidence, or in-app receipt is missing.");
+const notificationList = await call(admin, "GET", "/api/monitor/notifications");
+const riskNotification = notificationList.data.items.find((item) => item.eventId === event.id);
+assert(notificationList.status === 200 && riskNotification?.title && riskNotification.objectType === objectType
+  && riskNotification.objectRef === objectRef && riskNotification.severity === "HIGH"
+  && riskNotification.reason && riskNotification.evidenceAt && riskNotification.detailsAvailable === true,
+  "Notification is missing event context, evidence time, or its authorized detail target.");
 const passDetail = await call(admin, "GET", `/api/monitor/events/${passEventRecord.id}`);
 const unknownDetail = await call(admin, "GET", `/api/monitor/events/${unknownEventRecord.id}`);
 assert(passDetail.status === 200 && !passDetail.data.ticket && passDetail.data.evidence.length > 0, "PASS evidence lifecycle is incomplete.");
 assert(unknownDetail.status === 200 && unknownDetail.data.ticket && unknownDetail.data.evidence.length > 0, "UNKNOWN case lost its ticket or evidence.");
 
 const viewer = await login("fixture-viewer");
+const viewerNotifications = await call(viewer, "GET", "/api/monitor/notifications");
+const viewerEventDetail = await call(viewer, "GET", `/api/monitor/events/${event.id}`);
+assert(viewerNotifications.status === 200 && viewerNotifications.data.items.some((item) => item.eventId === event.id)
+  && viewerEventDetail.status === 200,
+  "Authorized project viewer could not use the notification's scoped event detail.");
 const viewerRules = await call(viewer, "GET", "/api/monitor/rules");
 const viewerCollectors = await call(viewer, "GET", "/api/monitor/collectors");
 const viewerCapabilities = await call(viewer, "GET", "/api/monitor/capabilities");
@@ -219,6 +230,10 @@ assert(denied.status === 403, "Viewer write was not denied.");
 const otherOrg = await login("fixture-other-org");
 const crossTenant = await call(otherOrg, "GET", "/api/monitor/capabilities");
 assert(crossTenant.status === 200 && crossTenant.data.items.length === 0, "Cross-tenant capability visibility leaked.");
+const otherOrgNotifications = await call(otherOrg, "GET", "/api/monitor/notifications");
+const otherOrgEventDetail = await call(otherOrg, "GET", `/api/monitor/events/${event.id}`);
+assert(otherOrgNotifications.status === 200 && otherOrgNotifications.data.items.length === 0
+  && otherOrgEventDetail.status === 404, "Notification list or detail leaked across organizations.");
 
 console.log(JSON.stringify({
   fixtureOnly: true,

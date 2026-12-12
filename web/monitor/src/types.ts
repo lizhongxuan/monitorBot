@@ -168,7 +168,13 @@ export interface Notification {
   id: string;
   eventId: string;
   title: string;
-  status: "PENDING" | "DELIVERED" | "FAILED" | "UNKNOWN";
+  objectType: string;
+  objectRef: string;
+  severity: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | "UNKNOWN";
+  reason?: string | null;
+  evidenceAt?: string | null;
+  detailsAvailable: boolean;
+  status: "PENDING" | "DELIVERED" | "FAILED" | "UNKNOWN" | "SILENCED";
   createdAt: string;
 }
 

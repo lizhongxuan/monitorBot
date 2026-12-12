@@ -111,6 +111,7 @@ function labelForStatus(status?: string): string {
     PENDING: "待发送",
     DELIVERED: "已送达",
     FAILED: "发送失败",
+    SILENCED: "已静默",
     QUEUED: "排队中",
     RUNNING: "处理中",
     SUBMITTING: "正在提交",
@@ -620,13 +621,16 @@ export function App() {
     return (
       <div className="table-wrap">
         <table>
-          <thead><tr><th>通知内容</th><th>关联事件</th><th>状态</th><th>创建时间</th></tr></thead>
+          <thead><tr><th>通知与对象</th><th>判断理由</th><th>证据时间</th><th>送达状态</th><th>详情</th></tr></thead>
           <tbody>{resource.value.map((item) => (
             <tr key={item.id}>
-              <td><strong>{item.title}</strong><small>{item.id}</small></td>
-              <td>{item.eventId || "未关联"}</td>
+              <td><strong>{item.title}</strong><small>{item.objectType || "对象未知"} · {item.objectRef || "引用未知"} · 级别 {item.severity}</small><small>创建于 {formatDate(item.createdAt)}</small></td>
+              <td>{item.reason || "未提供判断理由"}</td>
+              <td>{item.evidenceAt ? formatDate(item.evidenceAt) : "未知"}</td>
               <td><StatusPill status={item.status} /></td>
-              <td>{formatDate(item.createdAt)}</td>
+              <td>{item.detailsAvailable
+                ? <button className="button button-quiet" onClick={() => void openEventDetails(item.eventId)}>查看授权详情</button>
+                : <span>无可访问详情</span>}</td>
             </tr>
           ))}</tbody>
         </table>

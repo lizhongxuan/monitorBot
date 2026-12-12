@@ -1601,6 +1601,9 @@ export async function listNotifications(
   const result = await tx.query(
     `SELECT notification_row.id, notification_row.organization_id AS "organizationId",
             notification_row.project_id AS "projectId", ticket_row.event_id AS "eventId",
+            event_row.title AS "eventTitle", event_row.object_type AS "objectType",
+            event_row.object_ref AS "objectRef", event_row.severity,
+            latest_verdict.reason AS "verdictReason",
             notification_row.ticket_id AS "ticketId", notification_row.notification_key AS "notificationKey",
             notification_row.channel, notification_row.status, notification_row.summary,
             notification_row.delivery_ref AS "deliveryRef", notification_row.attempt_count AS "attemptCount",
@@ -1609,6 +1612,15 @@ export async function listNotifications(
        FROM notifications AS notification_row JOIN tickets AS ticket_row
          ON ticket_row.organization_id = notification_row.organization_id
         AND ticket_row.project_id = notification_row.project_id AND ticket_row.id = notification_row.ticket_id
+       JOIN monitor_events AS event_row
+         ON event_row.organization_id = ticket_row.organization_id
+        AND event_row.project_id = ticket_row.project_id AND event_row.id = ticket_row.event_id
+       LEFT JOIN LATERAL (
+         SELECT reason FROM verdicts AS verdict_row
+          WHERE verdict_row.organization_id = event_row.organization_id
+            AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+          ORDER BY verdict_row.created_at DESC, verdict_row.id DESC LIMIT 1
+       ) AS latest_verdict ON true
       WHERE notification_row.organization_id = $1 AND notification_row.project_id = $2
         AND ($3::text IS NULL OR notification_row.status = $3)
       ORDER BY notification_row.created_at DESC, notification_row.id LIMIT $4`,

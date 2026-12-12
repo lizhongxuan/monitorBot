@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildHealthResponse } from "./health.ts";
+import { buildHealthResponse, buildNotificationListItem } from "./health.ts";
 
 function summary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -72,5 +72,44 @@ describe("monitor health response", () => {
     expect(health.metrics).toMatchObject({ sourceEvents: 8, queuedJobs: 0, lastAuditAt: auditAt, botConnectivity: "UNKNOWN" });
     expect(health.status).toBe("unknown");
     expect(health.issues).toContainEqual(expect.objectContaining({ id: "bot-connectivity", severity: "unknown" }));
+  });
+});
+
+describe("notification list response", () => {
+  const baseNotification = {
+    id: "notification-1",
+    eventId: "event-1",
+    eventTitle: "Release event",
+    objectType: "release",
+    objectRef: "release-42",
+    severity: "HIGH",
+    verdictReason: "The release is missing one change.",
+    summary: { summary: "Confirmed risk", reason: "Candidate is missing the change.", evidenceAt: "2026-12-13T00:00:00.000Z" },
+    createdAt: "2026-12-13T00:01:00.000Z",
+  };
+
+  it("returns event context and an authorized detail target with bounded reason and valid timestamps", () => {
+    expect(buildNotificationListItem({ ...baseNotification, status: "DELIVERED" })).toEqual({
+      id: "notification-1",
+      eventId: "event-1",
+      title: "Confirmed risk",
+      objectType: "release",
+      objectRef: "release-42",
+      severity: "HIGH",
+      reason: "Candidate is missing the change.",
+      evidenceAt: "2026-12-13T00:00:00.000Z",
+      detailsAvailable: true,
+      status: "DELIVERED",
+      createdAt: "2026-12-13T00:01:00.000Z",
+    });
+    expect(buildNotificationListItem({ ...baseNotification, eventId: null, status: "FAILED", createdAt: "invalid" }))
+      .toMatchObject({ detailsAvailable: false, eventId: "", status: "FAILED", createdAt: null });
+  });
+
+  it("keeps sending, unknown, failed, and silenced statuses distinct", () => {
+    expect(buildNotificationListItem({ ...baseNotification, status: "SENDING" }).status).toBe("PENDING");
+    expect(buildNotificationListItem({ ...baseNotification, status: "FAILED" }).status).toBe("FAILED");
+    expect(buildNotificationListItem({ ...baseNotification, status: "UNKNOWN" }).status).toBe("UNKNOWN");
+    expect(buildNotificationListItem({ ...baseNotification, status: "SILENCED" }).status).toBe("SILENCED");
   });
 });
