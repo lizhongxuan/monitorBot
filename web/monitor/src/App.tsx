@@ -386,6 +386,19 @@ export function App() {
     }
   }
 
+  async function logout() {
+    try {
+      await monitorApi.logout();
+      setOperation(null);
+      setOperationReadError(null);
+      setSelectedEventId(null);
+      setEventDetails(null);
+      await refresh();
+    } catch (error) {
+      setNotice({ kind: "error", text: errorText(error) });
+    }
+  }
+
   const requestList = data.requests.state === "ready" ? data.requests.value : [];
   const gapList = data.gaps.state === "ready" ? data.gaps.value : [];
   const eventList = data.events.state === "ready" ? data.events.value : [];
@@ -864,6 +877,7 @@ export function App() {
                 <strong>{actor?.displayName ?? "身份未确认"}</strong>
                 <small>{actor ? roleLabel({ actor }) : data.session.state === "error" ? "会话读取失败" : "正在读取会话"}</small>
               </div>
+              {actor && <button className="text-button" onClick={() => void logout()}>退出</button>}
               <span className="chevron">⌄</span>
             </div>
           </div>

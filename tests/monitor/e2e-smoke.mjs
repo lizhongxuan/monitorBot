@@ -227,6 +227,9 @@ assert(viewerCapabilities.status === 200 && viewerCapabilities.data.items.every(
   "Viewer received a Skill source reference.");
 const denied = await call(viewer, "POST", "/api/monitor/requests", { ...requestBody, requestId: `e2e-viewer-${runId}` });
 assert(denied.status === 403, "Viewer write was not denied.");
+const logout = await call(viewer, "POST", "/api/monitor/logout");
+const anonymousSession = await call(null, "GET", "/api/monitor/session");
+assert(logout.status === 204 && anonymousSession.status === 401, "Logout did not clear the local session.");
 const otherOrg = await login("fixture-other-org");
 const crossTenant = await call(otherOrg, "GET", "/api/monitor/capabilities");
 assert(crossTenant.status === 200 && crossTenant.data.items.length === 0, "Cross-tenant capability visibility leaked.");
@@ -262,6 +265,8 @@ console.log(JSON.stringify({
   notification: detail.data.notifications.find((item) => item.status === "DELIVERED")?.status,
   unregisteredSkillVersion: invalidSkillVersion.status,
   viewerWrite: denied.status,
+  logout: logout.status,
+  anonymousAfterLogout: anonymousSession.status,
   viewerSensitiveFieldsRedacted: true,
   crossTenantCapabilityCount: crossTenant.data.items.length,
   crossTenantHealthSourceEvents: otherOrgHealth.data.metrics.sourceEvents,

@@ -94,6 +94,10 @@ export const monitorApi = {
     csrfToken = session.csrfToken;
     return session;
   },
+  logout: async () => {
+    await request<void>("/api/monitor/logout", { method: "POST" });
+    csrfToken = undefined;
+  },
   requests: () => collection<MonitorRequest>("/api/monitor/requests"),
   capabilities: () => collection<Capability>("/api/monitor/capabilities"),
   gaps: () => collection<Gap>("/api/monitor/gaps"),
