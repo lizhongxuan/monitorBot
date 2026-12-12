@@ -31,6 +31,14 @@
 
 普通用户具体操作和企业角色映射尚待确认。当前本地 fixture 会明确标记为合成身份；不得将该模式用于生产。
 
+## 采集器连接参数
+
+采集器 `definition` 只接受 `capabilityId`、`objectType`、`origin`、`timeWindow`、`sampleEvents`、`parameters`。传入 `parameters` 时必须引用当前组织/项目登记的数据能力，并符合该能力的 `input_contract`；其他根字段（例如 `script`）会被拒绝。服务端不会把配置内容当代码执行。
+
+`input_contract` 是受限的数据合同：根类型必须是 `object`；类型仅支持 `object`、`array`、`string`、`number`、`integer` 和 `boolean`。可用关键字为 `type`、`required`、`properties`、`items`、`enum`、`minLength`、`maxLength`、`minimum`、`maximum`、`maxItems`。不支持 `pattern`、`$ref`、`default`、`additionalProperties` 或其他 JSON Schema 关键字；对象属性默认严格，未声明的参数会被拒绝。合同深度最多 8、最多 256 个 schema 节点、每个对象最多 100 个属性、数组最多 100 项、字符串最多 4096 个字符。
+
+接口返回校验错误码和安全路径，不包含提交的参数值或未知字段名称。当前实现的 `fixture://` 适配器不消费连接参数：参数符合合同的草稿可以保存并进入审核，但非空 `parameters` 在启用时返回 `409 CONNECTOR_PARAMETERS_UNSUPPORTED`。只有适配器实现并验证了参数读取之后，才能启用对应连接器。
+
 ## 来源推送认证
 
 机器来源凭证由 `MONITOR_SOURCE_PUSH_CREDENTIALS_JSON` 映射到单独的密钥环境变量；映射仅保存来源 ID、组织/项目 ID、已登记的 `credentialRef` 和 `tokenEnv`。配置加载器拒绝把 token 直接写进 JSON。密钥须为 32–128 位 URL-safe 字符串，由本地环境或部署 Secret 注入，不写入数据库、仓库、日志或 API 响应。例如：

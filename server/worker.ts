@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 
@@ -10,6 +11,7 @@ import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openm
 import { FixtureSourceAdapter, type FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
+import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
 import { fixtureIdentities } from "./monitor/auth.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
@@ -235,6 +237,59 @@ function requestGroupKey(row: Record<string, unknown>): string | null {
   return typeof row.groupKey === "string" ? row.groupKey : null;
 }
 
+interface CapabilityReadiness {
+  capability: Record<string, unknown> | null;
+  blocker: "MISSING_SOURCE" | "ADAPTER_UNAVAILABLE" | "CONNECTOR_PARAMETERS_REQUIRED" | null;
+  matching: Record<string, unknown>[];
+}
+
+function matchingRequestCapabilities(
+  capabilities: Record<string, unknown>[],
+  request: Record<string, unknown> | undefined,
+): Record<string, unknown>[] {
+  if (!request || typeof request.objectType !== "string" || !request.objectType.trim()) return [];
+  const requestScope = record(request.scope);
+  if (!Object.keys(requestScope).length) return [];
+  return capabilities.filter((capability) => capability.status === "ACTIVE"
+    && capability.objectType === request.objectType
+    && Object.keys(record(capability.scope)).length > 0
+    && isDeepStrictEqual(record(capability.scope), requestScope));
+}
+
+function assessCapabilityReadiness(matching: Record<string, unknown>[]): CapabilityReadiness {
+  const fixtureSources = matching.filter((capability) => capability.sourceType === "DATA_SOURCE"
+    && typeof capability.sourceRef === "string" && capability.sourceRef.startsWith("fixture://"));
+  for (const capability of fixtureSources) {
+    const inputContract = capability.inputContract ?? {};
+    if (validateInputContract(inputContract).ok && validateConnectorParameters(inputContract, {}).ok) {
+      return { capability, blocker: null, matching };
+    }
+  }
+  const blocker = fixtureSources.length > 0 ? "CONNECTOR_PARAMETERS_REQUIRED"
+    : matching.some((capability) => capability.sourceType === "DATA_SOURCE" || capability.sourceType === "API")
+      ? "ADAPTER_UNAVAILABLE" : "MISSING_SOURCE";
+  return { capability: null, blocker, matching };
+}
+
+function capabilityBlockerText(blocker: CapabilityReadiness["blocker"]): { reason: string; recommendation: string } {
+  if (blocker === "CONNECTOR_PARAMETERS_REQUIRED") {
+    return {
+      reason: "已登记的数据源连接器参数合同无效或含有未提供的必填参数，不能按默认值判定可用。",
+      recommendation: "由管理员补齐并校验连接器参数合同，再按原范围复检。",
+    };
+  }
+  if (blocker === "ADAPTER_UNAVAILABLE") {
+    return {
+      reason: "已登记的数据源当前没有可用的读取适配器；本地仅支持 fixture:// 合成来源。",
+      recommendation: "配置并验证该连接器的读取适配器和受限参数，再按原范围复检。",
+    };
+  }
+  return {
+    reason: "能力目录中没有与需求对象和范围匹配的已启用数据源。",
+    recommendation: "由管理员登记并验证最小范围的数据源或样本能力，再按原范围复检。",
+  };
+}
+
 async function trialRequest(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
   const requestId = safeText(record(job.payload).requestId, 80);
   return database.transaction(scope, async (tx) => {
@@ -245,26 +300,25 @@ async function trialRequest(database: MonitorDatabase, scope: StoreScope, job: S
       .filter((item) => item.groupKey === groupKey);
     const requestIds = related.map((item) => String(item.id));
     const capabilities = await listCapabilities(tx, { limit: 200, objectType: String(request.objectType ?? "") });
-    const scopeDescription = record(request.scope).description;
-    const available = capabilities.find((capability) => {
-      if (capability.status !== "ACTIVE") return false;
-      if (capability.objectType && capability.objectType !== request.objectType) return false;
-      const capScope = record(capability.scope).description;
-      return !scopeDescription || !capScope || capScope === scopeDescription;
-    });
+    const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
+    const available = readiness.capability;
     const groupId = groupKey ?? String(request.id);
     const gapKey = `request-capability:${groupId}`;
     const gaps: string[] = [];
     if (!available) {
+      const blockerText = capabilityBlockerText(readiness.blocker);
       const gap = await upsertGap(tx, {
         gapKey,
         kind: "PERMISSION",
         title: `缺少 ${String(request.objectType)} 数据能力`,
-        reason: "能力目录中没有与需求对象和范围匹配的已启用数据源。",
+        reason: blockerText.reason,
         impact: "无法验证需求中的监控目标；不能把缺少数据解释为没有风险。",
-        recommendation: "由管理员登记并验证最小范围的数据源或样本能力，再按原范围复检。",
+        recommendation: blockerText.recommendation,
         relatedRequestIds: requestIds,
-        evidence: [{ kind: "capability_lookup", objectType: request.objectType, scope: request.scope }],
+        evidence: [{ kind: "capability_lookup", objectType: request.objectType, scope: request.scope,
+          blocker: readiness.blocker,
+          matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
+          supportedSourceRefSchemes: ["fixture://"] }],
       });
       gaps.push(String(gap.id));
     } else {
@@ -373,21 +427,22 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
     const requests = await listMonitorRequests(tx, { limit: 200 });
     const request = requests.find((candidate) => requestIds.includes(String(candidate.id)));
     const capabilities = await listCapabilities(tx, { limit: 200, objectType: String(request?.objectType ?? "") });
-    const scopeDescription = record(request?.scope).description;
-    const available = capabilities.some((capability) => capability.status === "ACTIVE"
-      && (!capability.objectType || capability.objectType === request?.objectType)
-      && (!scopeDescription || !record(capability.scope).description || record(capability.scope).description === scopeDescription));
+    const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
+    const available = readiness.capability !== null;
+    const blockerText = capabilityBlockerText(readiness.blocker);
     const updated = await upsertGap(tx, {
       id: gapId, gapKey: String(gap.gapKey), kind: String(gap.kind), title: String(gap.title),
-      reason: available ? "复检通过：范围内已发现启用的数据能力。" : String(gap.reason),
+      reason: available ? "复检通过：范围内存在可读取、参数已校验的数据能力。" : blockerText.reason,
       impact: String(gap.impact ?? ""), recommendation: String(gap.recommendation ?? ""),
-      relatedRequestIds: requestIds, evidence: [{ kind: "capability_recheck", available, checkedAt: new Date().toISOString() }],
+      relatedRequestIds: requestIds, evidence: [{ kind: "capability_recheck", available, blocker: readiness.blocker,
+        matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
+        checkedAt: new Date().toISOString() }],
       status: available ? "RESOLVED" : "OPEN",
     });
-    if (available) {
-      for (const candidate of requests.filter((item) => requestIds.includes(String(item.id)))) {
-        await updateMonitorRequestStatus(tx, { id: String(candidate.id), status: "READY", expectedVersion: Number(candidate.version) });
-      }
+    for (const candidate of requests.filter((item) => requestIds.includes(String(item.id)))) {
+      await updateMonitorRequestStatus(tx, {
+        id: String(candidate.id), status: available ? "READY" : "NEEDS_CLARIFICATION", expectedVersion: Number(candidate.version),
+      });
     }
     await appendAudit(tx, { action: "gap.recheck.complete", objectType: "gap", objectId: gapId, outcome: "SUCCEEDED", details: { available, status: updated.status } });
     return { status: updated.status, available };

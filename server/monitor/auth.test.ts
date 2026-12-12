@@ -68,8 +68,10 @@ describe("local fixture session", () => {
     try {
       const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-viewer" } });
       const cookieValue = String(login.headers["set-cookie"]).split(";")[0] ?? "";
-      const [name, value] = cookieValue.split("=");
-      const changed = `${name}=${value?.slice(0, -1)}x`;
+      const [name, value = ""] = cookieValue.split("=");
+      const [payload, encodedSignature = ""] = value.split(".");
+      const replacement = encodedSignature[0] === "A" ? "B" : "A";
+      const changed = `${name}=${payload}.${replacement}${encodedSignature.slice(1)}`;
       const response = await app.inject({ method: "GET", url: "/api/monitor/session", headers: { cookie: changed } });
       expect(response.statusCode).toBe(401);
     } finally {

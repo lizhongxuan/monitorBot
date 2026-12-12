@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import { validateInputContract } from "../../monitor/connector-parameters.ts";
 import { createOperation, enqueueJob, listCapabilities, listGaps, upsertCapability, upsertGap } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
@@ -103,6 +104,12 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
     const actor = requestActor(request);
     if (!requireRoles(actor, "admin")) return denyRole(deps.database, actor, reply, { action: "capability.create", objectType: "capability" });
     const body = request.body;
+    if (body.inputContract !== undefined) {
+      const contract = validateInputContract(body.inputContract);
+      if (!contract.ok) {
+        return reply.code(422).send(errorBody("CONNECTOR_CONTRACT_INVALID", "数据连接器 inputContract 不符合支持的安全结构"));
+      }
+    }
     const result = await deps.database.transaction(actorScope(actor), async (tx) => idempotent(tx, {
       operationType: "monitor.capability.create",
       requestId: body.requestId,

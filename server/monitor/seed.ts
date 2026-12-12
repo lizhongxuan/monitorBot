@@ -68,13 +68,15 @@ export async function seedLocalFixture(pool: Pool): Promise<void> {
        VALUES
         ($1, $2, $3, '合成发版事件样本', '研发发布', 'release', ARRAY['fixture','release'],
          'DATA_SOURCE', 'fixture://release-events', '{"project":"synthetic"}'::jsonb,
-         '{"from":"ISO8601","to":"ISO8601"}'::jsonb,
+         '{"type":"object","properties":{"from":{"type":"string","maxLength":80},"to":{"type":"string","maxLength":80}}}'::jsonb,
          '{"items":"array","cursor":"string|null"}'::jsonb, 60, 1, 'ACTIVE', $4),
         ($5, $2, $3, '合成风险复核指引', '研发发布', 'release', ARRAY['fixture','skill'],
          'SKILL', 'fixture://release-risk-review', '{"project":"synthetic"}'::jsonb,
          '{"event":"object","evidence":"array"}'::jsonb,
          '{"verdict":"PASS|RISK|UNKNOWN","evidence":"array"}'::jsonb, NULL, 1, 'ACTIVE', $4)
-       ON CONFLICT (organization_id, project_id, id) DO NOTHING`,
+       ON CONFLICT (organization_id, project_id, id) DO UPDATE
+         SET input_contract = EXCLUDED.input_contract
+         WHERE capabilities.source_ref = EXCLUDED.source_ref`,
       [capabilityIds[0], admin.organizationId, admin.projectId, admin.id, capabilityIds[1]],
     );
   });

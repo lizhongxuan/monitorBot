@@ -90,8 +90,79 @@ assert(trial.status === 202, `Trial submit failed (${trial.status}).`);
 const missingCapabilityTrial = await waitForOperation(admin, trial.data.operationId);
 assert(missingCapabilityTrial.status === "DONE" && missingCapabilityTrial.result?.status === "GAPS", "Missing capability did not produce a gap result.");
 const gapList = (await call(admin, "GET", "/api/monitor/gaps")).data.items;
-const gap = gapList.find((item) => item.requestIds.includes(created.data.id) && item.requestIds.includes(secondRequest.data.id));
+let gap = gapList.find((item) => item.requestIds.includes(created.data.id) && item.requestIds.includes(secondRequest.data.id));
 assert(gap?.status === "OPEN", "One shared open gap was not linked to both raw requests.");
+
+const invalidInputContract = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-invalid-input-contract-${runId}`,
+  name: `无效输入合同 ${runId.slice(0, 8)}`,
+  objectType,
+  scope: "fixture project",
+  sourceType: "sample",
+  inputContract: { type: "object", properties: { query: { type: "string", pattern: ".*" } } },
+});
+assert(invalidInputContract.status === 422, "An unsupported connector inputContract keyword was accepted.");
+
+const toolCapability = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-tool-capability-${runId}`,
+  name: `合成工具能力 ${runId.slice(0, 8)}`,
+  domain: "release verification",
+  objectType,
+  scope: "fixture project",
+  sourceType: "TOOL",
+  sourceRef: "fixture://not-a-data-source",
+});
+assert(toolCapability.status === 201, "Synthetic tool capability could not be registered.");
+const toolRecheck = await call(admin, "POST", `/api/monitor/gaps/${gap.id}/rechecks`, {
+  requestId: `e2e-tool-recheck-${runId}`, expectedVersion: gap.version,
+});
+assert(toolRecheck.status === 202, `Tool capability recheck submit failed (${toolRecheck.status}).`);
+const toolRecheckResult = await waitForOperation(admin, toolRecheck.data.operationId);
+assert(toolRecheckResult.status === "DONE" && toolRecheckResult.result?.status === "OPEN"
+  && toolRecheckResult.result?.available === false,
+  "A tool capability was incorrectly treated as a data source.");
+gap = (await call(admin, "GET", "/api/monitor/gaps")).data.items.find((item) => item.id === gap.id);
+
+const unsupportedCapability = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-unsupported-capability-${runId}`,
+  name: `未实现读取适配器 ${runId.slice(0, 8)}`,
+  domain: "release verification",
+  objectType,
+  scope: "fixture project",
+  sourceType: "DATA_SOURCE",
+  sourceRef: "https://source.invalid/releases",
+});
+assert(unsupportedCapability.status === 201, "Unsupported source fixture could not be registered.");
+const unsupportedCollector = await call(admin, "POST", "/api/monitor/collectors", {
+  requestId: `e2e-unsupported-collector-${runId}`,
+  name: `未实现来源采集器 ${runId.slice(0, 8)}`,
+  definition: { capabilityId: unsupportedCapability.data.id, objectType, sampleEvents: [] },
+});
+assert(unsupportedCollector.status === 201, "Registered source collector draft was not retained.");
+const unsupportedCollectorReview = await call(admin, "POST",
+  `/api/monitor/collectors/${unsupportedCollector.data.id}/versions/1/reviews`, {
+    requestId: `e2e-unsupported-collector-review-${runId}`, expectedVersion: 1, decision: "approve",
+  });
+assert(unsupportedCollectorReview.status === 200, "Unsupported source collector draft could not be reviewed.");
+const unsupportedCollectorActivation = await call(admin, "POST",
+  `/api/monitor/collectors/${unsupportedCollector.data.id}/actions`, {
+    requestId: `e2e-unsupported-collector-activate-${runId}`, expectedVersion: 1, action: "activate",
+  });
+assert(unsupportedCollectorActivation.status === 409
+  && unsupportedCollectorActivation.data.error?.code === "SOURCE_ADAPTER_UNAVAILABLE",
+  "A collector without a registered read adapter was activated.");
+const unsupportedRecheck = await call(admin, "POST", `/api/monitor/gaps/${gap.id}/rechecks`, {
+  requestId: `e2e-unsupported-source-recheck-${runId}`, expectedVersion: gap.version,
+});
+assert(unsupportedRecheck.status === 202, `Unsupported source recheck submit failed (${unsupportedRecheck.status}).`);
+const unsupportedRecheckResult = await waitForOperation(admin, unsupportedRecheck.data.operationId);
+assert(unsupportedRecheckResult.status === "DONE" && unsupportedRecheckResult.result?.status === "OPEN"
+  && unsupportedRecheckResult.result?.available === false,
+  "An unimplemented source was reported as ready.");
+const stillOpenGap = (await call(admin, "GET", "/api/monitor/gaps")).data.items.find((item) => item.id === gap.id);
+assert(stillOpenGap?.status === "OPEN" && stillOpenGap.reason.includes("读取适配器"),
+  "The unsupported source did not leave an actionable open gap.");
+gap = stillOpenGap;
 
 const capability = await call(admin, "POST", "/api/monitor/capabilities", {
   requestId: `e2e-capability-${runId}`,
@@ -102,6 +173,7 @@ const capability = await call(admin, "POST", "/api/monitor/capabilities", {
   scope: "fixture project",
   freshnessSeconds: 60,
   sourceType: "sample",
+  sourceRef: "fixture://e2e-release-events",
 });
 assert(capability.status === 201, `Synthetic capability creation failed (${capability.status}).`);
 const recheck = await call(admin, "POST", `/api/monitor/gaps/${gap.id}/rechecks`, {
@@ -117,6 +189,64 @@ const resolvedTrial = await call(admin, "POST", `/api/monitor/requests/${created
 assert(resolvedTrial.status === 202, `Resolved trial submit failed (${resolvedTrial.status}).`);
 const trialResult = await waitForOperation(admin, resolvedTrial.data.operationId);
 assert(trialResult.status === "DONE" && trialResult.result?.status === "READY", "Resolved trial did not produce a ready result.");
+
+const structuredScopeObjectType = `structured_scope_${runId.slice(0, 8)}`;
+const structuredScope = { description: "fixture project", department: "engineering" };
+const structuredScopeRequest = await call(admin, "POST", "/api/monitor/requests", {
+  requestId: `e2e-structured-scope-request-${runId}`,
+  title: "Structured scope exact-match check",
+  description: "A matching description with a different department must not close the gap.",
+  objectType: structuredScopeObjectType,
+  scope: structuredScope,
+  timeWindow: { from: "2026-12-01", to: "2026-12-31" },
+});
+assert(structuredScopeRequest.status === 201, "Structured-scope request was rejected.");
+const structuredScopeTrial = await call(admin, "POST",
+  `/api/monitor/requests/${structuredScopeRequest.data.id}/trials`, {
+    requestId: `e2e-structured-scope-trial-${runId}`,
+  });
+assert(structuredScopeTrial.status === 202, "Structured-scope trial was not accepted.");
+await waitForOperation(admin, structuredScopeTrial.data.operationId);
+let structuredScopeGap = (await call(admin, "GET", "/api/monitor/gaps")).data.items
+  .find((item) => item.requestIds.includes(structuredScopeRequest.data.id));
+assert(structuredScopeGap?.status === "OPEN", "Structured-scope request did not retain its initial gap.");
+const wrongDepartmentCapability = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-wrong-department-capability-${runId}`,
+  name: "Synthetic source for another department",
+  objectType: structuredScopeObjectType,
+  scope: { ...structuredScope, department: "finance" },
+  sourceType: "sample",
+  sourceRef: "fixture://wrong-department",
+});
+assert(wrongDepartmentCapability.status === 201, "Wrong-department capability fixture was rejected.");
+const wrongDepartmentRecheck = await call(admin, "POST",
+  `/api/monitor/gaps/${structuredScopeGap.id}/rechecks`, {
+    requestId: `e2e-wrong-department-recheck-${runId}`, expectedVersion: structuredScopeGap.version,
+  });
+assert(wrongDepartmentRecheck.status === 202, "Wrong-department recheck was not accepted.");
+const wrongDepartmentResult = await waitForOperation(admin, wrongDepartmentRecheck.data.operationId);
+assert(wrongDepartmentResult.status === "DONE" && wrongDepartmentResult.result?.status === "OPEN"
+  && wrongDepartmentResult.result?.available === false,
+  "A source from a different structured scope incorrectly closed the gap.");
+structuredScopeGap = (await call(admin, "GET", "/api/monitor/gaps")).data.items
+  .find((item) => item.id === structuredScopeGap.id);
+const matchingScopeCapability = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-matching-structured-scope-capability-${runId}`,
+  name: "Synthetic source for the exact department scope",
+  objectType: structuredScopeObjectType,
+  scope: structuredScope,
+  sourceType: "sample",
+  sourceRef: "fixture://matching-department",
+});
+assert(matchingScopeCapability.status === 201, "Matching structured-scope capability fixture was rejected.");
+const matchingScopeRecheck = await call(admin, "POST",
+  `/api/monitor/gaps/${structuredScopeGap.id}/rechecks`, {
+    requestId: `e2e-matching-structured-scope-recheck-${runId}`, expectedVersion: structuredScopeGap.version,
+  });
+assert(matchingScopeRecheck.status === 202, "Matching structured-scope recheck was not accepted.");
+const matchingScopeResult = await waitForOperation(admin, matchingScopeRecheck.data.operationId);
+assert(matchingScopeResult.status === "DONE" && matchingScopeResult.result?.status === "RESOLVED",
+  "An exact structured-scope capability did not resolve the gap.");
 
 const rules = (await call(admin, "GET", "/api/monitor/rules")).data.items;
 const collectors = (await call(admin, "GET", "/api/monitor/collectors")).data.items;
@@ -134,6 +264,23 @@ const invalidSkillVersion = await call(admin, "POST", `/api/monitor/rules/${rule
   skillRef: `fixture://not-registered-${runId}`,
 });
 assert(invalidSkillVersion.status === 422, "Unregistered Skill reference was accepted.");
+const currentCollectorDefinition = collector.versions.find((item) => item.version === collector.currentVersion)?.definition ?? {};
+const invalidCollectorParameters = await call(admin, "POST", `/api/monitor/collectors/${collector.id}/versions`, {
+  requestId: `e2e-invalid-collector-parameters-${runId}`,
+  name: collector.name,
+  expectedVersion: collector.currentVersion,
+  definition: { ...currentCollectorDefinition, parameters: { extra: "synthetic-must-not-echo" } },
+});
+assert(invalidCollectorParameters.status === 422
+  && !JSON.stringify(invalidCollectorParameters.data).includes("synthetic-must-not-echo"),
+  `Unregistered connector parameters were accepted or echoed in the error (status ${invalidCollectorParameters.status}, code ${invalidCollectorParameters.data?.error?.code ?? "none"}).`);
+const executableCollectorDefinition = await call(admin, "POST", `/api/monitor/collectors/${collector.id}/versions`, {
+  requestId: `e2e-executable-collector-definition-${runId}`,
+  name: collector.name,
+  expectedVersion: collector.currentVersion,
+  definition: { ...currentCollectorDefinition, script: "return true" },
+});
+assert(executableCollectorDefinition.status === 422, "An unregistered executable collector definition field was accepted.");
 
 for (const [kind, item] of [["rules", rule], ["collectors", collector]]) {
   const version = item.currentVersion;
@@ -251,6 +398,66 @@ assert(adminHealth.status === 200
   && adminHealth.data.issues.some((issue) => issue.id === "source-readiness"),
   "Unprobed Bot/source/credential status was not reported explicitly as unknown.");
 
+const parameterizedObjectType = `parameterized_${runId.slice(0, 8)}`;
+const parameterizedRequest = await call(admin, "POST", "/api/monitor/requests", {
+  requestId: `e2e-required-parameter-request-${runId}`,
+  title: "Connector parameter readiness check",
+  description: "A synthetic connector requiring a parameter must not be considered ready without it.",
+  objectType: parameterizedObjectType,
+  scope: "fixture project",
+  timeWindow: { from: "2026-12-01", to: "2026-12-31" },
+  desiredRisk: "Synthetic readiness test",
+});
+assert(parameterizedRequest.status === 201, "Required-parameter trial request could not be created.");
+const parameterizedCapability = await call(admin, "POST", "/api/monitor/capabilities", {
+  requestId: `e2e-required-parameter-capability-${runId}`,
+  name: "合成必填参数数据源",
+  objectType: parameterizedObjectType,
+  scope: "fixture project",
+  sourceType: "sample",
+  sourceRef: "fixture://required-parameters",
+  inputContract: {
+    type: "object",
+    required: ["workspace"],
+    properties: { workspace: { type: "string", minLength: 1, maxLength: 80 } },
+  },
+});
+assert(parameterizedCapability.status === 201, "Valid connector input contract was rejected.");
+const parameterizedCollector = await call(admin, "POST", "/api/monitor/collectors", {
+  requestId: `e2e-parameterized-collector-${runId}`,
+  name: "合成参数化采集器",
+  definition: {
+    capabilityId: parameterizedCapability.data.id,
+    objectType: parameterizedObjectType,
+    parameters: { workspace: "fixture-project" },
+    sampleEvents: [],
+  },
+});
+assert(parameterizedCollector.status === 201, "Parameters matching the registered input contract were rejected at draft time.");
+const parameterizedCollectorReview = await call(admin, "POST",
+  `/api/monitor/collectors/${parameterizedCollector.data.id}/versions/1/reviews`, {
+    requestId: `e2e-parameterized-collector-review-${runId}`, expectedVersion: 1, decision: "approve",
+  });
+assert(parameterizedCollectorReview.status === 200, "Valid parameterized collector draft could not be reviewed.");
+const parameterizedCollectorActivation = await call(admin, "POST",
+  `/api/monitor/collectors/${parameterizedCollector.data.id}/actions`, {
+    requestId: `e2e-parameterized-collector-activate-${runId}`, expectedVersion: 1, action: "activate",
+  });
+assert(parameterizedCollectorActivation.status === 409
+  && parameterizedCollectorActivation.data.error?.code === "CONNECTOR_PARAMETERS_UNSUPPORTED",
+  "The fixture adapter silently ignored registered connector parameters.");
+const parameterizedTrial = await call(admin, "POST", `/api/monitor/requests/${parameterizedRequest.data.id}/trials`, {
+  requestId: `e2e-required-parameter-trial-${runId}`,
+});
+assert(parameterizedTrial.status === 202, "Required-parameter trial could not be submitted.");
+const parameterizedTrialResult = await waitForOperation(admin, parameterizedTrial.data.operationId);
+assert(parameterizedTrialResult.status === "DONE" && parameterizedTrialResult.result?.status === "GAPS",
+  "A data source with an unsupplied required connector parameter was reported ready.");
+const parameterizedGap = (await call(admin, "GET", "/api/monitor/gaps")).data.items
+  .find((item) => item.requestIds.includes(parameterizedRequest.data.id));
+assert(parameterizedGap?.status === "OPEN" && parameterizedGap.reason.includes("必填参数"),
+  "The missing connector parameter was not preserved as an actionable gap.");
+
 console.log(JSON.stringify({
   fixtureOnly: true,
   request: created.status,
@@ -260,6 +467,15 @@ console.log(JSON.stringify({
   missingCapability: missingCapabilityTrial.result.status,
   sharedGapRequests: gap.requestIds.length,
   recheck: recheckResult.result.status,
+  rejectedToolAsDataSource: toolRecheckResult.result.status,
+  unsupportedSourceAdapter: unsupportedRecheckResult.result.status,
+  unsupportedCollectorActivation: unsupportedCollectorActivation.status,
+  invalidInputContract: invalidInputContract.status,
+  invalidCollectorParameters: invalidCollectorParameters.status,
+  requiredParameterTrial: parameterizedTrialResult.result.status,
+  unsupportedFixtureParameters: parameterizedCollectorActivation.status,
+  structuredScopeMismatch: wrongDepartmentResult.result.status,
+  structuredScopeMatch: matchingScopeResult.result.status,
   resolvedTrial: trialResult.result.status,
   review: "rule and collector approved independently",
   activationDependency: prematureActivation.status,

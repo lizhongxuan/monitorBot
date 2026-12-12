@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
+import { FixtureSourceAdapter } from "../../monitor/adapters/source/fixture.ts";
+import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { redactVersionFields } from "./configuration-redaction.ts";
 import {
   createCollectorVersion,
@@ -30,6 +33,84 @@ interface ConfigurationBody {
   cadenceSeconds?: number;
   notificationPolicy?: Record<string, unknown>;
   credentialRef?: string;
+}
+
+const COLLECTOR_DEFINITION_KEYS = new Set([
+  "capabilityId", "objectType", "origin", "timeWindow", "sampleEvents", "parameters",
+]);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function collectorDefinitionError(value: unknown, requireBinding = false): string | null {
+  if (!isPlainRecord(value)) return "采集器 definition 必须是 JSON 对象";
+  if (Object.keys(value).some((key) => !COLLECTOR_DEFINITION_KEYS.has(key))) {
+    return "采集器 definition 含有未登记的字段；连接参数必须放在 parameters 中";
+  }
+  if (value.capabilityId !== undefined
+    && (typeof value.capabilityId !== "string" || !UUID_PATTERN.test(value.capabilityId))) {
+    return "采集器 capabilityId 格式无效";
+  }
+  if (requireBinding && typeof value.capabilityId !== "string") return "采集器未绑定已登记的数据能力";
+  if (value.objectType !== undefined
+    && (typeof value.objectType !== "string" || !value.objectType.trim()
+      || value.objectType !== value.objectType.trim() || value.objectType.length > 120)) {
+    return "采集器 objectType 无效";
+  }
+  if (requireBinding && (typeof value.objectType !== "string" || !value.objectType.trim())) {
+    return "采集器未绑定对象类型";
+  }
+  if (value.origin !== undefined
+    && (typeof value.origin !== "string" || value.origin.length > 80 || /[\u0000-\u001f\u007f]/.test(value.origin))) {
+    return "采集器 origin 无效";
+  }
+  if (value.timeWindow !== undefined) {
+    if (!isPlainRecord(value.timeWindow)
+      || Object.keys(value.timeWindow).some((key) => key !== "from" && key !== "to")
+      || typeof value.timeWindow.from !== "string" || typeof value.timeWindow.to !== "string"
+      || !Number.isFinite(Date.parse(value.timeWindow.from)) || !Number.isFinite(Date.parse(value.timeWindow.to))
+      || Date.parse(value.timeWindow.from) > Date.parse(value.timeWindow.to)) {
+      return "采集器 timeWindow 必须包含有效且有序的 from/to 时间";
+    }
+  }
+  if (value.sampleEvents !== undefined
+    && (!Array.isArray(value.sampleEvents) || value.sampleEvents.length > 500)) {
+    return "采集器 sampleEvents 必须是最多 500 条的数组";
+  }
+  if (value.parameters !== undefined && !isPlainRecord(value.parameters)) {
+    return "采集器 parameters 必须是 JSON 对象";
+  }
+  return null;
+}
+
+async function collectorDraftError(
+  tx: StoreTransaction,
+  definition: Record<string, unknown>,
+): Promise<{ code: string; message: string } | null> {
+  const shapeError = collectorDefinitionError(definition);
+  if (shapeError) return { code: "COLLECTOR_DEFINITION_INVALID", message: shapeError };
+  const capabilityId = definition.capabilityId;
+  if (typeof capabilityId !== "string") {
+    return definition.parameters && Object.keys(definition.parameters as Record<string, unknown>).length > 0
+      ? { code: "CAPABILITY_REFERENCE_REQUIRED", message: "设置 connector parameters 前必须绑定已登记的数据能力" }
+      : null;
+  }
+  const capability = await tx.query<{ inputContract: Record<string, unknown> }>(
+    `SELECT input_contract AS "inputContract" FROM capabilities
+      WHERE organization_id = $1 AND project_id = $2 AND id::text = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, capabilityId],
+  );
+  const row = capability.rows[0];
+  if (!row) return { code: "CAPABILITY_REFERENCE_UNAVAILABLE", message: "采集器只能绑定当前项目已登记的数据能力" };
+  const contract = validateInputContract(row.inputContract);
+  if (!contract.ok) return { code: "CONNECTOR_CONTRACT_INVALID", message: "已登记的数据能力 inputContract 未通过安全结构校验" };
+  const parameters = validateConnectorParameters(row.inputContract, definition.parameters ?? {});
+  if (!parameters.ok) return { code: "CONNECTOR_PARAMETERS_INVALID", message: "采集器 parameters 不符合已登记的 inputContract" };
+  return null;
 }
 
 function bodySchema(extra: Record<string, unknown> = {}) {
@@ -195,9 +276,16 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const actor = requestActor(request);
     if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "collector.create", objectType: "collector" });
     const body = request.body;
+    if (body.sourceType !== undefined && body.sourceType !== "DATA_SOURCE") {
+      return reply.code(422).send(errorBody("COLLECTOR_TYPE_UNSUPPORTED", "当前仅实现 DATA_SOURCE 轮询采集器"));
+    }
+    const shapeError = collectorDefinitionError(body.definition);
+    if (shapeError) return reply.code(422).send(errorBody("COLLECTOR_DEFINITION_INVALID", shapeError));
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.collector.create", requestId: body.requestId, body,
     }, async () => {
+      const validationError = await collectorDraftError(tx, body.definition);
+      if (validationError) return { status: 422, body: errorBody(validationError.code, validationError.message) };
       const item = await createCollectorWithVersion(tx, {
         id: randomUUID(), name: body.name.trim(), sourceType: body.sourceType ?? "DATA_SOURCE",
         content: { version: 1, definition: body.definition, ...(body.credentialRef !== undefined ? { credentialRef: body.credentialRef } : {}), ...(body.cadenceSeconds !== undefined ? { cadenceSeconds: body.cadenceSeconds } : {}) },
@@ -213,9 +301,16 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const actor = requestActor(request);
     if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "collector.version.create", objectType: "collector", objectId: request.params.id });
     const body = request.body;
+    if (body.sourceType !== undefined && body.sourceType !== "DATA_SOURCE") {
+      return reply.code(422).send(errorBody("COLLECTOR_TYPE_UNSUPPORTED", "当前仅实现 DATA_SOURCE 轮询采集器"));
+    }
+    const shapeError = collectorDefinitionError(body.definition);
+    if (shapeError) return reply.code(422).send(errorBody("COLLECTOR_DEFINITION_INVALID", shapeError));
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.collector.version", requestId: body.requestId, body: { ...body, collectorId: request.params.id },
     }, async () => {
+      const validationError = await collectorDraftError(tx, body.definition);
+      if (validationError) return { status: 422, body: errorBody(validationError.code, validationError.message) };
       const version = await createCollectorVersion(tx, {
         collectorId: request.params.id, expectedCurrentVersion: body.expectedVersion,
         content: { version: body.expectedVersion + 1, definition: body.definition, ...(body.credentialRef !== undefined ? { credentialRef: body.credentialRef } : {}), ...(body.cadenceSeconds !== undefined ? { cadenceSeconds: body.cadenceSeconds } : {}) },
@@ -259,21 +354,71 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       const action = body.action === "enable" ? "activate" : body.action;
       if (action === "activate" || action === "rollback") {
         const targetVersion = action === "rollback" ? body.targetVersion : body.expectedVersion;
-        const selected = await tx.query<{ definition: Record<string, unknown> }>(
-          `SELECT definition FROM collector_versions
-            WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
-              AND version = $4 AND review_status = 'APPROVED'`,
+        const selected = await tx.query<{
+          definition: Record<string, unknown>;
+          collectorCredentialRef: string | null;
+          capabilityId: string;
+          sourceType: string;
+          sourceRef: string | null;
+          objectType: string | null;
+          scope: Record<string, unknown>;
+          inputContract: Record<string, unknown>;
+          status: string;
+          freshnessSeconds: number | null;
+        }>(
+          `SELECT version_row.definition, version_row.credential_ref AS "collectorCredentialRef",
+                  capability.id::text AS "capabilityId", capability.source_type AS "sourceType",
+                  capability.source_ref AS "sourceRef", capability.object_type AS "objectType",
+                  capability.scope, capability.input_contract AS "inputContract", capability.status,
+                  capability.refresh_seconds AS "freshnessSeconds"
+             FROM collector_versions version_row
+             JOIN capabilities capability
+               ON capability.organization_id = version_row.organization_id
+              AND capability.project_id = version_row.project_id
+              AND capability.id::text = version_row.definition->>'capabilityId'
+            WHERE version_row.organization_id = $1 AND version_row.project_id = $2
+              AND version_row.collector_id = $3 AND version_row.version = $4
+              AND version_row.review_status = 'APPROVED'
+            FOR SHARE OF version_row, capability`,
           [tx.scope.organizationId, tx.scope.projectId, request.params.id, targetVersion ?? null],
         );
-        const capabilityId = typeof selected.rows[0]?.definition?.capabilityId === "string"
-          ? selected.rows[0].definition.capabilityId : "";
-        if (!capabilityId) return { status: 409, body: errorBody("ACTION_REJECTED", "采集器版本尚未绑定已登记的数据能力") };
-        const capability = await tx.query(
-          `SELECT 1 FROM capabilities WHERE organization_id = $1 AND project_id = $2
-             AND id::text = $3 AND status = 'ACTIVE'`,
-          [tx.scope.organizationId, tx.scope.projectId, capabilityId],
-        );
-        if (!capability.rowCount) return { status: 409, body: errorBody("ACTION_REJECTED", "采集器绑定的数据能力不存在或未启用") };
+        const binding = selected.rows[0];
+        if (!binding) return { status: 409, body: errorBody("ACTION_REJECTED", "采集器版本未批准或未绑定当前项目的数据能力") };
+        const definitionError = collectorDefinitionError(binding.definition, true);
+        if (definitionError) return { status: 409, body: errorBody("ACTION_REJECTED", definitionError) };
+        if (binding.status !== "ACTIVE") {
+          return { status: 409, body: errorBody("ACTION_REJECTED", "采集器绑定的数据能力未启用") };
+        }
+        if (binding.sourceType !== "DATA_SOURCE") {
+          return { status: 409, body: errorBody("SOURCE_TYPE_UNSUPPORTED", "当前采集器只支持 DATA_SOURCE 能力") };
+        }
+        if (!binding.sourceRef?.startsWith("fixture://")) {
+          return { status: 409, body: errorBody("SOURCE_ADAPTER_UNAVAILABLE", "该数据源没有已实现的读取适配器；当前只支持 fixture:// 合成来源") };
+        }
+        if (binding.objectType !== binding.definition.objectType) {
+          return { status: 409, body: errorBody("SOURCE_OBJECT_MISMATCH", "采集器对象类型必须与登记的数据能力一致") };
+        }
+        if (binding.collectorCredentialRef) {
+          return { status: 409, body: errorBody("SOURCE_CREDENTIAL_UNSUPPORTED", "当前合成来源适配器不使用采集器凭证引用") };
+        }
+        if (!validateInputContract(binding.inputContract).ok
+          || !validateConnectorParameters(binding.inputContract, binding.definition.parameters ?? {}).ok) {
+          return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_INVALID", "采集器参数或数据能力 inputContract 未通过安全校验") };
+        }
+        if (Object.keys(isPlainRecord(binding.definition.parameters) ? binding.definition.parameters : {}).length > 0) {
+          return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_UNSUPPORTED", "当前 fixture:// 读取适配器不消费连接器参数") };
+        }
+        try {
+          new FixtureSourceAdapter({
+            sourceId: binding.capabilityId,
+            scope: binding.scope,
+            records: Array.isArray(binding.definition.sampleEvents) ? binding.definition.sampleEvents : [],
+            observedAt: new Date().toISOString(),
+            freshnessSeconds: binding.freshnessSeconds,
+          });
+        } catch {
+          return { status: 409, body: errorBody("COLLECTOR_SAMPLE_INVALID", "采集器合成样本或已登记数据范围未通过校验") };
+        }
       }
       const row = await setCollectorAction(tx, { collectorId: request.params.id, expectedCurrentVersion: body.expectedVersion, action, ...(body.targetVersion !== undefined ? { targetVersion: body.targetVersion } : {}) });
       if (!row) return { status: 409, body: errorBody("ACTION_REJECTED", "采集器未审批、版本冲突或目标版本不可运行") };
