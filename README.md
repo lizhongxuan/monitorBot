@@ -51,6 +51,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 ## 重要边界
 
 - 本地 fixture 仅使用合成用户、样本与通知。
+- 来源事件入口支持来源专属 Bearer 凭证：租户范围和 `credentialRef` 在服务器端配置，密钥从独立环境变量载入；非回环来源必须使用 HTTPS。[配置合同与限制](docs/http-api.md#来源推送认证)。当前仅用合成凭证验证，没有连接真实来源或密钥管理服务。
 - OpenMausBot 客户端已接入 Worker：完整配置 Bot URL、Bot ID、API key 后执行受限研判。loopback mock 已验证提交前持久化、限流、线程查询、审批、坏 JSON、丢回执及 Worker 重启恢复；没有配置真实 Bot 凭证，也没有连接真实实例或调用真实模型。不修改底座源代码，不配置 `Acts as me`。
 - 尚未配置企业 OIDC 时，不创建可用于生产的登录路径。
 - AI 输出只能形成待审核草稿；不能生成或执行任意代码，也不能自行扩大数据权限。

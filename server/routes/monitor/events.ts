@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
+import type { AppConfig, SourcePushCredential } from "../../config.ts";
+import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
-import { createOperation, enqueueJob, insertSourceEvent, listCapabilities } from "../../monitor/store/repositories.ts";
+import { createOperation, enqueueJob, insertSourceEvent } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, requestDigest, storeScope } from "./shared.ts";
 
 interface SourceEventBody {
@@ -31,7 +33,19 @@ function safeExcerpt(value: unknown): string | null {
   return summary.slice(0, 500);
 }
 
-export async function registerEventRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
+function isLoopbackAddress(value: string): boolean {
+  const address = value.toLowerCase();
+  return address === "127.0.0.1" || address === "::1" || address.startsWith("::ffff:127.");
+}
+
+function bearerMatches(value: string | undefined, expected: string): boolean {
+  if (!value?.startsWith("Bearer ")) return false;
+  const supplied = Buffer.from(value.slice("Bearer ".length));
+  const configured = Buffer.from(expected);
+  return supplied.length === configured.length && timingSafeEqual(supplied, configured);
+}
+
+export async function registerEventRoutes(app: FastifyInstance, deps: { config: AppConfig; database: MonitorDatabase }): Promise<void> {
   app.post<{ Params: { id: string }; Body: SourceEventBody }>("/api/monitor/sources/:id/events", {
     schema: {
       params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
@@ -42,21 +56,65 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { database
           sourceEventId: { type: "string", minLength: 1, maxLength: 200 },
           objectType: { type: "string", minLength: 1, maxLength: 120 },
           objectRef: { type: "string", minLength: 1, maxLength: 500 },
-          happenedAt: { type: "string", maxLength: 80 },
+          happenedAt: { type: "string", format: "date-time", maxLength: 80 },
           payload: { type: "object", additionalProperties: true },
         },
       },
     },
   }, async (request, reply) => {
-    const actor = requestActor(request);
-    if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "source.event.receive", objectType: "source", objectId: request.params.id });
+    const authorization = request.headers.authorization;
+    const usesSourceCredential = typeof authorization === "string" && authorization.startsWith("Bearer ");
+    if (usesSourceCredential) reply.header("Cache-Control", "no-store");
+    let actor: Actor;
+    let sourceCredential: SourcePushCredential | undefined;
+    let authorizationRef: string | undefined;
+    if (usesSourceCredential) {
+      sourceCredential = deps.config.sourcePushCredentials?.find((item) => item.sourceId === request.params.id);
+      if (!sourceCredential || !bearerMatches(authorization, sourceCredential.token)) {
+        return reply.code(401).send(errorBody("SOURCE_AUTHENTICATION_FAILED", "数据源身份验证失败"));
+      }
+      if (request.protocol !== "https" && !isLoopbackAddress(request.ip)) {
+        return reply.code(403).send(errorBody("SOURCE_TLS_REQUIRED", "数据源推送需要 HTTPS"));
+      }
+      actor = {
+        userId: `source:${sourceCredential.sourceId}`,
+        displayName: `数据源 ${sourceCredential.sourceId}`,
+        organizationId: sourceCredential.organizationId,
+        projectId: sourceCredential.projectId,
+        roles: ["operator"],
+        authMode: "source",
+        csrfToken: "",
+      };
+      authorizationRef = `source-credential:${sourceCredential.credentialRef}`;
+    } else {
+      actor = requestActor(request);
+      if (!requireRoles(actor, "admin", "operator")) {
+        return denyRole(deps.database, actor, reply, { action: "source.event.receive", objectType: "source", objectId: request.params.id });
+      }
+    }
     const body = request.body;
+    if (body.happenedAt && !Number.isFinite(Date.parse(body.happenedAt))) {
+      return reply.code(400).send(errorBody("SOURCE_TIMESTAMP_INVALID", "sourceEvent 的 happenedAt 必须是有效时间"));
+    }
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.source.event", requestId: body.requestId, body: { ...body, sourceId: request.params.id },
     }, async () => {
-      const capabilities = await listCapabilities(tx, { limit: 200 });
-      const source = capabilities.find((candidate) => candidate.id === request.params.id);
-      if (!source || source.status !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(String(source.sourceType))
+      const sourceResult = await tx.query<{
+        id: string;
+        sourceType: string;
+        objectType: string;
+        credentialRef: string | null;
+        status: string;
+      }>(
+        `SELECT id::text, source_type AS "sourceType", object_type AS "objectType",
+                credential_ref AS "credentialRef", status
+           FROM capabilities
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [actor.organizationId, actor.projectId, request.params.id],
+      );
+      const source = sourceResult.rows[0];
+      if (!source || source.status !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(source.sourceType)
+        || (sourceCredential && source.credentialRef !== sourceCredential.credentialRef)
         || (source.objectType && source.objectType !== body.objectType)) {
         return { status: 403, body: errorBody("SOURCE_NOT_AUTHORIZED", "数据源未登记、未启用或超出当前范围") };
       }
@@ -69,7 +127,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { database
         payload: { ...body.payload, objectType: body.objectType },
       });
       if (!event.inserted) {
-        await appendAudit(tx, actor, { action: "source.event.duplicate", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { duplicate: true } });
+        await appendAudit(tx, actor, { action: "source.event.duplicate", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { duplicate: true }, ...(authorizationRef ? { authorizationRef } : {}) });
         return { status: 202, body: { sourceEventId: event.id, duplicate: true, status: "RECEIVED" } };
       }
       const operationId = randomUUID();
@@ -84,7 +142,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { database
         payload: { sourceEventId: event.id, sourceId: request.params.id, objectType: body.objectType, objectRef: body.objectRef },
         priority: 20,
       });
-      await appendAudit(tx, actor, { action: "source.event.receive", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { operationId } });
+      await appendAudit(tx, actor, { action: "source.event.receive", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { operationId }, ...(authorizationRef ? { authorizationRef } : {}) });
       return { status: 202, body: { sourceEventId: event.id, operationId: operation.id, status: operation.status } };
     }));
     return response(reply, result);

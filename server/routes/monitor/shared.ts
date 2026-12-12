@@ -63,7 +63,7 @@ export function errorBody(code: string, message: string, requestId?: string): { 
 export async function appendAudit(
   tx: StoreTransaction,
   actor: Actor,
-  input: { action: string; objectType: string; objectId: string; outcome: "ALLOWED" | "DENIED" | "SUCCEEDED" | "FAILED"; details?: Record<string, unknown> },
+  input: { action: string; objectType: string; objectId: string; outcome: "ALLOWED" | "DENIED" | "SUCCEEDED" | "FAILED"; details?: Record<string, unknown>; authorizationRef?: string },
 ): Promise<void> {
   await tx.query(
     `INSERT INTO audit_log
@@ -71,7 +71,7 @@ export async function appendAudit(
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
     [randomUUID(), actor.organizationId, actor.projectId, actor.userId,
       input.action, input.objectType, input.objectId, input.outcome,
-      `fixture-or-session:${actor.roles.join(",")}`, JSON.stringify(input.details ?? {})],
+      input.authorizationRef ?? `fixture-or-session:${actor.roles.join(",")}`, JSON.stringify(input.details ?? {})],
   );
 }
 

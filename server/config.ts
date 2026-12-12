@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 
 export interface AppConfig {
   nodeEnv: "development" | "test" | "production";
@@ -7,10 +8,82 @@ export interface AppConfig {
   databaseUrl: string;
   sessionSecret: string;
   localFixtureAuth: boolean;
+  trustedProxies?: string[];
+  sourcePushCredentials?: SourcePushCredential[];
   openMausBotBaseUrl?: string;
   openMausBotBotId?: string;
   /** Runtime-only secret: obtained from the process environment, never logged or persisted. */
   openMausBotApiKey?: string;
+}
+
+export interface SourcePushCredential {
+  sourceId: string;
+  organizationId: string;
+  projectId: string;
+  credentialRef: string;
+  /** Runtime-only secret resolved from the named environment variable. */
+  token: string;
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function trustedProxies(env: NodeJS.ProcessEnv): string[] {
+  const raw = env.MONITOR_TRUSTED_PROXIES;
+  if (!raw) return [];
+  const entries = raw.split(",").map((entry) => entry.trim());
+  if (entries.length > 50 || entries.some((entry) => {
+    const [address, prefix, extra] = entry.split("/");
+    const version = isIP(address ?? "");
+    if (!version || extra !== undefined) return true;
+    if (prefix === undefined) return false;
+    if (!/^(0|[1-9]\d*)$/.test(prefix)) return true;
+    const bits = Number(prefix);
+    return bits < (version === 4 ? 16 : 48) || bits > (version === 4 ? 32 : 128);
+  }) || new Set(entries).size !== entries.length) {
+    throw new Error("MONITOR_TRUSTED_PROXIES must be a comma-separated list of unique IP addresses or CIDR ranges");
+  }
+  return entries;
+}
+
+function sourcePushCredentials(env: NodeJS.ProcessEnv): SourcePushCredential[] {
+  const raw = env.MONITOR_SOURCE_PUSH_CREDENTIALS_JSON;
+  if (!raw) return [];
+  if (raw.length > 64_000) throw new Error("MONITOR_SOURCE_PUSH_CREDENTIALS_JSON exceeds its size limit");
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("MONITOR_SOURCE_PUSH_CREDENTIALS_JSON must contain valid JSON");
+  }
+  if (!Array.isArray(parsed) || parsed.length > 100) {
+    throw new Error("MONITOR_SOURCE_PUSH_CREDENTIALS_JSON must be an array of at most 100 credentials");
+  }
+
+  const seenSources = new Set<string>();
+  return parsed.map((value): SourcePushCredential => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error("Each source push credential must be an object");
+    }
+    const item = value as Record<string, unknown>;
+    const { sourceId, organizationId, projectId, credentialRef, tokenEnv } = item;
+    if (Object.keys(item).some((key) => !["sourceId", "organizationId", "projectId", "credentialRef", "tokenEnv"].includes(key))
+      || typeof sourceId !== "string" || !UUID_PATTERN.test(sourceId)
+      || typeof organizationId !== "string" || !UUID_PATTERN.test(organizationId)
+      || typeof projectId !== "string" || !UUID_PATTERN.test(projectId)
+      || typeof credentialRef !== "string" || !credentialRef.trim() || credentialRef.trim() !== credentialRef || credentialRef.length > 255
+      || /[\u0000-\u001f\u007f]/.test(credentialRef)
+      || typeof tokenEnv !== "string" || !/^MONITOR_SOURCE_[A-Z0-9_]+_TOKEN$/.test(tokenEnv)
+      || seenSources.has(sourceId)) {
+      throw new Error("Source push credential metadata is invalid or duplicated");
+    }
+    const token = env[tokenEnv];
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+      throw new Error(`Source push token environment variable ${tokenEnv} must contain a 32–128 character URL-safe token`);
+    }
+    seenSources.add(sourceId);
+    return { sourceId, organizationId, projectId, credentialRef, token };
+  });
 }
 
 function boolean(value: string | undefined): boolean {
@@ -56,6 +129,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
+    trustedProxies: trustedProxies(env),
+    sourcePushCredentials: sourcePushCredentials(env),
     ...(configuredBotFields === 3 ? { openMausBotBaseUrl, openMausBotBotId, openMausBotApiKey } : {}),
   };
 }

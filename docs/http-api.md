@@ -1,6 +1,6 @@
 # HTTP API 合同（首版）
 
-`/api/monitor` 是本项目接口，不属于 OpenMausBot。所有身份来自服务端验证的会话；客户端不得提交 `userId`、组织或授权范围作为身份依据。所有读取和写入按组织/项目范围校验。JSON 错误使用 `{ "error": { "code", "message", "requestId" } }`。
+`/api/monitor` 是本项目接口，不属于 OpenMausBot。交互用户身份来自服务端验证的会话；来源推送仅使用服务端配置的机器凭证。客户端不得提交 `userId`、组织或授权范围作为身份依据。所有读取和写入按组织/项目范围校验。JSON 错误使用 `{ "error": { "code", "message", "requestId" } }`。
 
 异步操作仅在持久化后返回 `202 { operationId, status: "QUEUED" }`。重复的 `requestId` 且内容一致返回原资源；相同 ID 不同内容返回 `409`。状态未知不得显示成功。
 
@@ -22,7 +22,7 @@
 | POST | `/api/monitor/collectors/:id/versions` | 创建不可变采集器版本。 |
 | POST | `/api/monitor/collectors/:id/versions/:version/reviews` | 管理员审核采集器版本。 |
 | POST | `/api/monitor/collectors/:id/actions` | 启用、暂停或回退。 |
-| POST | `/api/monitor/sources/:id/events` | 验证来源后接收事件；按来源和事件 ID 去重。 |
+| POST | `/api/monitor/sources/:id/events` | 管理员/操作员会话或来源专属 Bearer 凭证接收事件；按请求 ID 和来源事件 ID 幂等去重，成功后持久化评估任务。 |
 | GET | `/api/monitor/events` | 查询事件及可见告警。 |
 | GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线。 |
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
@@ -30,6 +30,24 @@
 | GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
 
 普通用户具体操作和企业角色映射尚待确认。当前本地 fixture 会明确标记为合成身份；不得将该模式用于生产。
+
+## 来源推送认证
+
+机器来源凭证由 `MONITOR_SOURCE_PUSH_CREDENTIALS_JSON` 映射到单独的密钥环境变量；映射仅保存来源 ID、组织/项目 ID、已登记的 `credentialRef` 和 `tokenEnv`。配置加载器拒绝把 token 直接写进 JSON。密钥须为 32–128 位 URL-safe 字符串，由本地环境或部署 Secret 注入，不写入数据库、仓库、日志或 API 响应。例如：
+
+```json
+[
+  {
+    "sourceId": "00000000-0000-4000-8000-000000000501",
+    "organizationId": "00000000-0000-4000-8000-000000000001",
+    "projectId": "00000000-0000-4000-8000-000000000101",
+    "credentialRef": "vault/monitor/release-events",
+    "tokenEnv": "MONITOR_SOURCE_RELEASE_EVENTS_TOKEN"
+  }
+]
+```
+
+调用时使用 `Authorization: Bearer <token>`。非回环请求必须通过 HTTPS。若 TLS 在反向代理终止，用 `MONITOR_TRUSTED_PROXIES` 配置服务端明确允许的代理 IP/CIDR（CIDR 不得宽于 IPv4 `/16` 或 IPv6 `/48`）；只有这些代理可以提供 `X-Forwarded-*`，未配置时服务不信任转发头。代理必须覆盖而非透传客户端提供的转发头，且 API 不得绕过代理直接暴露。服务端只在映射的组织/项目内查找来源，并要求能力为启用的 `DATA_SOURCE`/`API`、对象类型匹配且数据库中的凭证引用等于配置引用；事件以 `source:<sourceId>` 身份写审计。相同 `requestId` 重放返回原结果；新请求 ID 携带相同来源事件 ID 也不会重复建任务。该配置是进程环境凭证注入，不等同于企业密钥管理服务；生产模式仍未开放，也未连接真实来源。
 
 ## 规则和来源合同
 

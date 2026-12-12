@@ -135,6 +135,11 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
 
     const payload = deserialize(config.sessionSecret, request.cookies[COOKIE_NAME]);
     if (!payload) {
+      const sourcePushRequest = request.method === "POST"
+        && /^\/api\/monitor\/sources\/[0-9a-fA-F-]{36}\/events(?:\?|$)/.test(request.url)
+        && typeof request.headers.authorization === "string"
+        && request.headers.authorization.startsWith("Bearer ");
+      if (sourcePushRequest) return;
       reply.header("Cache-Control", "no-store");
       return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "请先登录", requestId: request.id } });
     }

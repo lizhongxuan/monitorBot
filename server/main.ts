@@ -24,7 +24,7 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
   const { config, database } = options;
   const app = fastify({
     logger: false,
-    trustProxy: false,
+    trustProxy: config.trustedProxies?.length ? config.trustedProxies : false,
     bodyLimit: 256 * 1024,
   });
   await app.register(cookie);

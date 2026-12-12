@@ -47,4 +47,66 @@ describe("OpenMausBot runtime configuration", () => {
       OPENMAUSBOT_API_KEY: "line1\nline2",
     }))).toThrow(/line breaks/);
   });
+
+  it("accepts only explicit proxy IP addresses and CIDR ranges", () => {
+    const config = loadConfig(fixture({ MONITOR_TRUSTED_PROXIES: "127.0.0.1,10.20.0.0/16,2001:db8::/48" }));
+    expect(config.trustedProxies).toEqual(["127.0.0.1", "10.20.0.0/16", "2001:db8::/48"]);
+    expect(() => loadConfig(fixture({ MONITOR_TRUSTED_PROXIES: "0.0.0.0/33" })))
+      .toThrow(/MONITOR_TRUSTED_PROXIES/);
+    expect(() => loadConfig(fixture({ MONITOR_TRUSTED_PROXIES: "0.0.0.0/0" })))
+      .toThrow(/MONITOR_TRUSTED_PROXIES/);
+    expect(() => loadConfig(fixture({ MONITOR_TRUSTED_PROXIES: "10.0.0.0/8" })))
+      .toThrow(/MONITOR_TRUSTED_PROXIES/);
+    expect(() => loadConfig(fixture({ MONITOR_TRUSTED_PROXIES: "127.0.0.1,127.0.0.1" })))
+      .toThrow(/MONITOR_TRUSTED_PROXIES/);
+  });
+
+  it("loads source push secrets only from a separately named environment variable", () => {
+    const source = {
+      sourceId: "00000000-0000-4000-8000-000000000501",
+      organizationId: "00000000-0000-4000-8000-000000000001",
+      projectId: "00000000-0000-4000-8000-000000000101",
+      credentialRef: "secret-store/monitor/release-events",
+      tokenEnv: "MONITOR_SOURCE_RELEASE_EVENTS_TOKEN",
+    };
+    const config = loadConfig(fixture({
+      MONITOR_SOURCE_PUSH_CREDENTIALS_JSON: JSON.stringify([source]),
+      MONITOR_SOURCE_RELEASE_EVENTS_TOKEN: "synthetic-source-token-material-0123456789",
+    }));
+    expect(config.sourcePushCredentials).toEqual([{
+      sourceId: source.sourceId,
+      organizationId: source.organizationId,
+      projectId: source.projectId,
+      credentialRef: source.credentialRef,
+      token: "synthetic-source-token-material-0123456789",
+    }]);
+  });
+
+  it("rejects malformed source credential mappings without exposing token values", () => {
+    expect(() => loadConfig(fixture({
+      MONITOR_SOURCE_PUSH_CREDENTIALS_JSON: "not-json",
+    }))).toThrow(/valid JSON/);
+    expect(() => loadConfig(fixture({
+      MONITOR_SOURCE_PUSH_CREDENTIALS_JSON: JSON.stringify([{
+        sourceId: "00000000-0000-4000-8000-000000000501",
+        organizationId: "00000000-0000-4000-8000-000000000001",
+        projectId: "00000000-0000-4000-8000-000000000101",
+        credentialRef: "secret-store/monitor/release-events",
+        tokenEnv: "MONITOR_SOURCE_RELEASE_EVENTS_TOKEN",
+      }]),
+      MONITOR_SOURCE_RELEASE_EVENTS_TOKEN: "too-short",
+    }))).toThrow(/32–128 character/);
+    const inlineToken = "synthetic-inline-token-that-must-never-be-accepted";
+    expect(() => loadConfig(fixture({
+      MONITOR_SOURCE_PUSH_CREDENTIALS_JSON: JSON.stringify([{
+        sourceId: "00000000-0000-4000-8000-000000000501",
+        organizationId: "00000000-0000-4000-8000-000000000001",
+        projectId: "00000000-0000-4000-8000-000000000101",
+        credentialRef: "secret-store/monitor/release-events",
+        tokenEnv: "MONITOR_SOURCE_RELEASE_EVENTS_TOKEN",
+        token: inlineToken,
+      }]),
+      MONITOR_SOURCE_RELEASE_EVENTS_TOKEN: "synthetic-source-token-material-0123456789",
+    }))).toThrow(/invalid or duplicated/);
+  });
 });
