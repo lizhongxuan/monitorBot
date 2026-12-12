@@ -14,12 +14,39 @@
 - `npm run dev` 启动 API
 - 另一终端运行 `npm run dev:web` 启动工作台
 - 需要后台任务时再开一个终端运行 `npm run worker`
-- 生产前端构建后，可用 `npm run start` 启动 API 并托管 `dist/web`
-- `npm run e2e:openmausbot-smoke` 会在 loopback 启动 API、Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查及 100 个合成只读身份的并发读取；不需要先手工启动服务。
+- `npm run build` 生成 `dist/web`；本地 `.env` 下可用 `npm run start` 预览该静态构建。生产模式当前由配置显式禁用，不能据此部署生产环境。
+- 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查及 100 个合成只读身份的并发读取；不需要先手工启动这些应用进程。
 - 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动本地 API 和 Worker；两者都只允许 loopback 地址。
 - 有 `.env` 和隔离 PostgreSQL 时，`npm test` 运行包含 PostgreSQL 的全部集成测试；`npm run build` 进行类型检查和生产前端构建。
 
 API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 开发服务只代理到 loopback API；生产构建由 API 静态托管。
+
+## 本地演示流程
+
+1. 先按上方步骤启动 PostgreSQL、API（`127.0.0.1:4170`）和 Worker；另一个终端运行 `npm run dev:web`，按 Vite 输出打开本地页面（默认 `http://127.0.0.1:5173`）。
+2. 选择“合成管理员”进入演示。登记需求并试跑，查看缺口；创建规则和采集器草稿，审核版本后启用。
+3. 查看生成的事件与通知，打开事件详情核对结论、证据快照、来源和规则版本；用工作台的事件操作记录人工复核或处置。
+4. 点击“退出”清除当前会话，再选择合成只读用户，确认查询可用、管理写入被拒绝；使用另一组织身份确认组织隔离。
+5. 复现前述完整验证可直接运行 `npm run e2e:openmausbot-smoke`。该命令仅访问 loopback，使用合成身份、样本和 Bot mock。
+
+本地角色仅用于演示权限边界：
+
+| 合成角色 | 当前允许的主要操作 |
+| --- | --- |
+| 管理员 | 管理能力、配置规则/采集器、审核版本及启停配置；可查看和处置项目数据 |
+| 处理员 | 登记/试跑需求、复检缺口、创建规则/采集器版本和记录事件处置；部分敏感引用可见 |
+| 审核员 | 审核或退回规则/采集器版本，读取审核所需配置 |
+| 只读用户 | 查看授权范围内的数据；写操作由服务端拒绝，部分凭证/策略引用会脱敏 |
+
+以上是当前本地角色，不等于企业部门、岗位或普通用户授权矩阵。正式权限仍需业务确认并接入企业身份源。
+
+## 本地恢复与排查
+
+- 页面提示会话无法确认时，先确认 API 和 PostgreSQL 可达，再点“重试服务连接”；合成登录只在 loopback 且显式启用 `LOCAL_FIXTURE_AUTH` 时开放。
+- 操作长期处于 `QUEUED` 时，确认 `npm run worker` 正在运行，并查看 API/Worker 输出及 `/readyz`。数据库迁移使用 `npm run db:migrate`。
+- Bot 操作显示 `SUBMIT_UNKNOWN` 时，表示提交或回执状态不能确认。先查看 operation、事件和证据记录；系统不会把未知改成成功，也不会自动重发含糊提交。
+- 通知状态为 `UNKNOWN` 时不要按“已送达”处理。通知合同会避免对未知或终态结果自动重发；人工处理策略和外部回执仍待正式通道接入后确定。
+- 本机验证结束后停止 API、Worker、Vite，再停止一次性数据库容器（例如 `docker stop monitorbot-pg18`）。测试脚本启动的临时 Bot mock 会由脚本自行清理。
 
 ## 重要边界
 
