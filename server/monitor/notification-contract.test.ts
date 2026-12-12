@@ -17,9 +17,11 @@ import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import {
   createMonitorEvent,
+  createEvidence,
   createNotification,
   createRuleWithVersion,
   createTicket,
+  createVerdict,
   enqueueJob,
   insertSourceEvent,
   type StoreScope,
@@ -138,7 +140,13 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
     await adminPool.end();
   });
 
-  async function createFixtureNotification(label: string): Promise<{ notificationId: string; job: StoredJob }> {
+  async function createFixtureNotification(label: string): Promise<{
+    notificationId: string;
+    eventId: string;
+    evidenceId: string;
+    verdictId: string;
+    job: StoredJob;
+  }> {
     return database.transaction(scope, async (tx) => {
       const rule = await createRuleWithVersion(tx, {
         name: `Synthetic notification rule ${label}`,
@@ -164,6 +172,32 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         title: `Synthetic notification ticket ${label}`,
         severity: "HIGH",
       });
+      const verdictId = randomUUID();
+      const evidenceId = randomUUID();
+      await createVerdict(tx, {
+        id: verdictId,
+        eventId: String(event.event.id),
+        ticketId: String(ticket.ticket.id),
+        ruleVersionId: ruleVersion.id,
+        outcome: "RISK",
+        reason: `Synthetic ${label} risk sample.`,
+        evidenceIds: [evidenceId],
+      });
+      await createEvidence(tx, {
+        id: evidenceId,
+        eventId: String(event.event.id),
+        ticketId: String(ticket.ticket.id),
+        verdictId,
+        sourceId: "notification-fixture-source",
+        sourceRef: source.sourceEventId,
+        capturedAt: new Date(),
+        content: {
+          adapter: "fixture-source",
+          schemaVersion: 1,
+          fields: { "fixture.risk": true },
+        },
+        authorizationRef: "fixture://notification-contract",
+      });
       const notification = await createNotification(tx, {
         ticketId: String(ticket.ticket.id),
         notificationKey: `notification-${label}-${randomUUID()}`,
@@ -187,6 +221,9 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       );
       return {
         notificationId: String(notification.notification.id),
+        eventId: String(event.event.id),
+        evidenceId,
+        verdictId,
         job: { id: jobId, payload: { notificationId: notification.notification.id } } as unknown as StoredJob,
       };
     });
@@ -250,5 +287,73 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
     expect(saved.rows[0]).toMatchObject({ status: "FAILED", attempt_count: 1, last_error: "CHANNEL_REJECTED" });
     await expect(deliverNotification(database, scope, fixture.job, adapter)).resolves.toEqual({ status: "FAILED" });
     expect(sends).toBe(1);
+  });
+
+  it("keeps the same risk evidence chain when a notification channel adapter is replaced", async () => {
+    const fixture = await createFixtureNotification("replacement-channel");
+    let receivedChannel = "";
+    const replacementAdapter: NotificationDeliveryAdapter = {
+      async send(input) {
+        receivedChannel = input.channel;
+        return { status: "DELIVERED", deliveryRef: "fixture-replacement:receipt-1" };
+      },
+    };
+
+    await expect(deliverNotification(database, scope, fixture.job, replacementAdapter)).resolves.toEqual({
+      status: "DELIVERED",
+    });
+
+    const saved = await database.transaction(scope, async (tx) => tx.query<{
+      status: string;
+      channel: string;
+      deliveryRef: string | null;
+      eventId: string;
+      verdictId: string;
+      outcome: string;
+      verdictEvidenceIds: string[];
+      evidenceId: string;
+      evidenceEventId: string;
+      evidenceVerdictId: string;
+      evidenceContent: { adapter?: unknown; schemaVersion?: unknown; fields?: Record<string, unknown> };
+    }>(
+      `SELECT notification.status, notification.channel,
+              notification.delivery_ref AS "deliveryRef", ticket.event_id AS "eventId",
+              verdict.id AS "verdictId", verdict.outcome, verdict.evidence_ids AS "verdictEvidenceIds",
+              evidence.id AS "evidenceId", evidence.event_id AS "evidenceEventId",
+              evidence.verdict_id AS "evidenceVerdictId", evidence.content AS "evidenceContent"
+         FROM notifications AS notification
+         JOIN tickets AS ticket
+           ON ticket.organization_id = notification.organization_id
+          AND ticket.project_id = notification.project_id AND ticket.id = notification.ticket_id
+         JOIN verdicts AS verdict
+           ON verdict.organization_id = ticket.organization_id
+          AND verdict.project_id = ticket.project_id AND verdict.event_id = ticket.event_id
+         JOIN evidence
+           ON evidence.organization_id = verdict.organization_id
+          AND evidence.project_id = verdict.project_id AND evidence.event_id = verdict.event_id
+          AND evidence.verdict_id = verdict.id
+        WHERE notification.organization_id = $1 AND notification.project_id = $2
+          AND notification.id = $3 AND verdict.id = $4 AND evidence.id = $5`,
+      [scope.organizationId, scope.projectId, fixture.notificationId, fixture.verdictId, fixture.evidenceId],
+    ));
+    expect(receivedChannel).toBe("fixture-external");
+    expect(saved.rows).toHaveLength(1);
+    expect(saved.rows[0]).toMatchObject({
+      status: "DELIVERED",
+      channel: "fixture-external",
+      deliveryRef: "fixture-replacement:receipt-1",
+      eventId: fixture.eventId,
+      verdictId: fixture.verdictId,
+      outcome: "RISK",
+      verdictEvidenceIds: [fixture.evidenceId],
+      evidenceId: fixture.evidenceId,
+      evidenceEventId: fixture.eventId,
+      evidenceVerdictId: fixture.verdictId,
+      evidenceContent: {
+        adapter: "fixture-source",
+        schemaVersion: 1,
+        fields: { "fixture.risk": true },
+      },
+    });
   });
 });

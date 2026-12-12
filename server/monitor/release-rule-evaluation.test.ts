@@ -143,6 +143,50 @@ const releaseRuleDefinition = {
   defaultOutcome: "PASS",
 };
 
+const invoiceRuleDefinition = {
+  objectType: "invoice",
+  checks: [
+    {
+      id: "invoice-overdue",
+      field: "invoice.status",
+      operator: "equals",
+      value: "overdue",
+      outcome: "RISK",
+      reason: "发票已逾期且尚未付款。",
+    },
+    {
+      id: "invoice-paid",
+      field: "invoice.status",
+      operator: "equals",
+      value: "paid",
+      outcome: "PASS",
+      reason: "发票已付款。",
+    },
+  ],
+  defaultOutcome: "UNKNOWN",
+};
+
+const invoiceScenarios: Scenario[] = [
+  {
+    sourceEventId: "invoice-overdue",
+    expectedOutcome: "RISK",
+    payload: { invoice: { status: "overdue", number: "INV-1001" } },
+    expectedFields: { "invoice.status": "overdue" },
+  },
+  {
+    sourceEventId: "invoice-paid",
+    expectedOutcome: "PASS",
+    payload: { invoice: { status: "paid", number: "INV-1002" } },
+    expectedFields: { "invoice.status": "paid" },
+  },
+  {
+    sourceEventId: "invoice-status-missing",
+    expectedOutcome: "UNKNOWN",
+    payload: { invoice: { number: "INV-1003" } },
+    expectedFields: { "invoice.status": { missing: true } },
+  },
+];
+
 function isDisposableLoopbackUrl(value: string | undefined): value is string {
   if (!value) return false;
   try {
@@ -172,6 +216,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
   let database: MonitorDatabase;
   let ruleId: string;
   let ruleVersionId: string;
+  let invoiceRuleId: string;
+  let invoiceRuleVersionId: string;
 
   beforeAll(async () => {
     const version = await adminPool.query<{ version: string }>(
@@ -240,11 +286,43 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       });
       if (!activated) throw new Error("Could not activate the synthetic release rule.");
 
+      const invoiceRule = await createRuleWithVersion(tx, {
+        name: "Synthetic invoice payment rule",
+        summary: "Second synthetic domain for shared event/evidence contract replay.",
+        content: { version: 1, definition: invoiceRuleDefinition, severity: "HIGH" },
+      });
+      invoiceRuleId = String(invoiceRule.id);
+      const initialInvoiceVersion = (invoiceRule.versions as Array<{ id: string }>)[0];
+      if (!initialInvoiceVersion) throw new Error("Expected the synthetic invoice rule version to be created.");
+      invoiceRuleVersionId = String(initialInvoiceVersion.id);
+      const invoiceApproved = await reviewRuleVersion(tx, {
+        ruleId: invoiceRuleId,
+        version: 1,
+        decision: "approve",
+        comment: "Approved synthetic invoice fixture.",
+      });
+      if (!invoiceApproved) throw new Error("Could not approve the synthetic invoice rule.");
+      const invoiceActivated = await setRuleAction(tx, {
+        ruleId: invoiceRuleId,
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      if (!invoiceActivated) throw new Error("Could not activate the synthetic invoice rule.");
+
       for (const scenario of scenarios) {
         await insertSourceEvent(tx, {
           sourceId,
           sourceEventId: scenario.sourceEventId,
           eventKey: `synthetic-release:${scenario.sourceEventId}`,
+          objectRef: `fixture-${scenario.sourceEventId}`,
+          payload: scenario.payload,
+        });
+      }
+      for (const scenario of invoiceScenarios) {
+        await insertSourceEvent(tx, {
+          sourceId: "synthetic-invoice-billing",
+          sourceEventId: scenario.sourceEventId,
+          eventKey: `synthetic-invoice:${scenario.sourceEventId}`,
           objectRef: `fixture-${scenario.sourceEventId}`,
           payload: scenario.payload,
         });
@@ -360,6 +438,99 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         fields: scenario.expectedFields,
       });
       expect(row?.evidenceContent.fields).toEqual(scenario.expectedFields);
+    }
+  });
+
+  it("reuses the approved event and evidence contract for a second synthetic business domain", async () => {
+    for (const scenario of invoiceScenarios) {
+      const sourceEvent = await database.transaction(scope, async (tx) => {
+        const result = await tx.query<{ id: string }>(
+          "SELECT id FROM source_events WHERE source_id = $1 AND source_event_id = $2",
+          ["synthetic-invoice-billing", scenario.sourceEventId],
+        );
+        return result.rows[0];
+      });
+      if (!sourceEvent) throw new Error(`Missing synthetic invoice event ${scenario.sourceEventId}.`);
+
+      const result = await evaluateSourceEvent(database, scope, {
+        id: randomUUID(),
+        payload: {
+          sourceEventId: sourceEvent.id,
+          objectType: "invoice",
+          objectRef: `fixture-${scenario.sourceEventId}`,
+        },
+      } as unknown as StoredJob);
+      expect(result).toMatchObject({ status: "DONE", results: [{ outcome: scenario.expectedOutcome }] });
+    }
+
+    const persisted = await database.transaction(scope, async (tx) => {
+      const result = await tx.query<{
+        sourceEventId: string;
+        objectType: string;
+        outcome: string;
+        eventRuleVersionId: string;
+        verdictRuleVersionId: string;
+        verdictEvidenceIds: string[];
+        evidenceId: string;
+        evidenceEventId: string;
+        evidenceVerdictId: string;
+        evidenceContent: { adapter?: unknown; schemaVersion?: unknown; fields?: Record<string, unknown> };
+        ticketId: string | null;
+        ruleId: string;
+        ruleReviewStatus: string;
+      }>(
+        `SELECT source.source_event_id AS "sourceEventId", event_row.object_type AS "objectType",
+                verdict_row.outcome, event_row.rule_version_id AS "eventRuleVersionId",
+                verdict_row.rule_version_id AS "verdictRuleVersionId", verdict_row.evidence_ids AS "verdictEvidenceIds",
+                evidence_row.id AS "evidenceId", evidence_row.event_id AS "evidenceEventId",
+                evidence_row.verdict_id AS "evidenceVerdictId", evidence_row.content AS "evidenceContent",
+                ticket_row.id AS "ticketId", version_row.rule_id AS "ruleId",
+                version_row.review_status AS "ruleReviewStatus"
+           FROM source_events AS source
+           JOIN monitor_events AS event_row
+             ON event_row.organization_id = source.organization_id
+            AND event_row.project_id = source.project_id AND event_row.source_event_id = source.id
+           JOIN verdicts AS verdict_row
+             ON verdict_row.organization_id = event_row.organization_id
+            AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+           JOIN evidence AS evidence_row
+             ON evidence_row.organization_id = verdict_row.organization_id
+            AND evidence_row.project_id = verdict_row.project_id AND evidence_row.event_id = verdict_row.event_id
+            AND evidence_row.verdict_id = verdict_row.id
+           JOIN rule_versions AS version_row
+             ON version_row.organization_id = verdict_row.organization_id
+            AND version_row.project_id = verdict_row.project_id AND version_row.id = verdict_row.rule_version_id
+           LEFT JOIN tickets AS ticket_row
+             ON ticket_row.organization_id = event_row.organization_id
+            AND ticket_row.project_id = event_row.project_id AND ticket_row.event_id = event_row.id
+          WHERE source.organization_id = $1 AND source.project_id = $2
+            AND source.source_id = $3 AND source.source_event_id = ANY($4::text[])
+          ORDER BY source.source_event_id`,
+        [scope.organizationId, scope.projectId, "synthetic-invoice-billing", invoiceScenarios.map((scenario) => scenario.sourceEventId)],
+      );
+      return result.rows;
+    });
+
+    expect(persisted).toHaveLength(invoiceScenarios.length);
+    for (const scenario of invoiceScenarios) {
+      const row = persisted.find((item) => item.sourceEventId === scenario.sourceEventId);
+      expect(row).toMatchObject({
+        objectType: "invoice",
+        outcome: scenario.expectedOutcome,
+        eventRuleVersionId: invoiceRuleVersionId,
+        verdictRuleVersionId: invoiceRuleVersionId,
+        ruleId: invoiceRuleId,
+        ruleReviewStatus: "APPROVED",
+        evidenceContent: {
+          adapter: "fixture-source",
+          schemaVersion: 1,
+          fields: scenario.expectedFields,
+        },
+      });
+      expect(row?.evidenceEventId).toBeDefined();
+      expect(row?.evidenceVerdictId).toBeDefined();
+      expect(row?.verdictEvidenceIds).toContain(row?.evidenceId);
+      expect(Boolean(row?.ticketId)).toBe(scenario.expectedOutcome !== "PASS");
     }
   });
 
