@@ -9,8 +9,10 @@ import type {
   Health,
   MonitorEvent,
   MonitorRequest,
+  MonitorRequestDetail,
   Notification,
   Operation,
+  RequestClarificationResult,
   ReviewedConfiguration,
   Session,
 } from "./types";
@@ -143,6 +145,9 @@ export const monitorApi = {
     csrfToken = undefined;
   },
   requests: (options?: MonitorRequestOptions) => collection<MonitorRequest>("/api/monitor/requests", options),
+  requestDetails: (id: string, options?: MonitorRequestOptions) => request<MonitorRequestDetail>(
+    "/api/monitor/requests/" + encodeURIComponent(id), options,
+  ),
   capabilities: (options?: MonitorRequestOptions) => collection<Capability>("/api/monitor/capabilities", options),
   gaps: (options?: MonitorRequestOptions) => collection<Gap>("/api/monitor/gaps", options),
   rules: (options?: MonitorRequestOptions) => collection<ReviewedConfiguration>("/api/monitor/rules", options),
@@ -183,6 +188,11 @@ export const monitorApi = {
   runTrial: (id: string, requestId: string, options?: MonitorRequestOptions) => request<Operation>(
     "/api/monitor/requests/" + encodeURIComponent(id) + "/trials",
     { ...options, method: "POST", body: JSON.stringify({ requestId }) },
+  ),
+
+  clarifyRequest: (id: string, requestId: string, answer: string, options?: MonitorRequestOptions) => request<RequestClarificationResult>(
+    "/api/monitor/requests/" + encodeURIComponent(id) + "/clarifications",
+    { ...options, method: "POST", body: JSON.stringify({ requestId, answer }) },
   ),
 
   recheckGap: (id: string, requestId: string, options?: MonitorRequestOptions) => request<Operation>(

@@ -15,6 +15,7 @@ import {
   insertSourceEvent,
   reviewRuleVersion,
   setRuleAction,
+  upsertCapability,
   type StoreScope,
   type StoredJob,
 } from "./store/index.ts";
@@ -211,7 +212,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
     projectId: randomUUID(),
     userId: "release-rule-fixture-admin",
   };
-  const sourceId = "synthetic-release-candidate";
+  const sourceId = randomUUID();
+  const invoiceSourceId = randomUUID();
   let pool: Pool;
   let database: MonitorDatabase;
   let ruleId: string;
@@ -261,6 +263,22 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         "INSERT INTO project_memberships (organization_id, project_id, user_id, role) VALUES ($1, $2, $3, 'ADMIN')",
         [scope.organizationId, scope.projectId, scope.userId],
       );
+      await upsertCapability(tx, {
+        id: sourceId,
+        name: "Synthetic release source",
+        objectType: "release",
+        sourceType: "DATA_SOURCE",
+        sourceRef: "fixture://release-source",
+        freshnessSeconds: 3_600,
+      });
+      await upsertCapability(tx, {
+        id: invoiceSourceId,
+        name: "Synthetic invoice source",
+        objectType: "invoice",
+        sourceType: "DATA_SOURCE",
+        sourceRef: "fixture://invoice-source",
+        freshnessSeconds: 3_600,
+      });
 
       const rule = await createRuleWithVersion(tx, {
         name: "Synthetic release candidate rule",
@@ -320,7 +338,7 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       }
       for (const scenario of invoiceScenarios) {
         await insertSourceEvent(tx, {
-          sourceId: "synthetic-invoice-billing",
+          sourceId: invoiceSourceId,
           sourceEventId: scenario.sourceEventId,
           eventKey: `synthetic-invoice:${scenario.sourceEventId}`,
           objectRef: `fixture-${scenario.sourceEventId}`,
@@ -374,6 +392,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         evidenceVerdictId: string;
         evidenceSourceId: string;
         evidenceSourceRef: string;
+        evidenceCapturedAt: Date | string;
+        evidenceStaleAt: Date | string | null;
         evidenceContent: { adapter?: unknown; schemaVersion?: unknown; fields?: Record<string, unknown> };
         ruleId: string;
         ruleVersion: number;
@@ -386,7 +406,9 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
                 verdict_row.evidence_ids AS "verdictEvidenceIds",
                 evidence_row.id AS "evidenceId", evidence_row.event_id AS "evidenceEventId",
                 evidence_row.verdict_id AS "evidenceVerdictId", evidence_row.source_id AS "evidenceSourceId",
-                evidence_row.source_ref AS "evidenceSourceRef", evidence_row.content AS "evidenceContent",
+                evidence_row.source_ref AS "evidenceSourceRef",
+                evidence_row.captured_at AS "evidenceCapturedAt", evidence_row.stale_at AS "evidenceStaleAt",
+                evidence_row.content AS "evidenceContent",
                 version_row.rule_id AS "ruleId", version_row.version AS "ruleVersion",
                 version_row.review_status AS "ruleReviewStatus"
            FROM source_events AS source
@@ -432,6 +454,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       expect(row?.evidenceEventId).toBe(row?.eventId);
       expect(row?.evidenceVerdictId).toBe(row?.verdictId);
       expect(row?.verdictEvidenceIds).toContain(row?.evidenceId);
+      expect(row?.evidenceStaleAt).not.toBeNull();
+      expect(new Date(row!.evidenceStaleAt!).getTime() - new Date(row!.evidenceCapturedAt).getTime()).toBe(3_600_000);
       expect(row?.evidenceContent).toMatchObject({
         adapter: "fixture-source",
         schemaVersion: 1,
@@ -446,7 +470,7 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       const sourceEvent = await database.transaction(scope, async (tx) => {
         const result = await tx.query<{ id: string }>(
           "SELECT id FROM source_events WHERE source_id = $1 AND source_event_id = $2",
-          ["synthetic-invoice-billing", scenario.sourceEventId],
+          [invoiceSourceId, scenario.sourceEventId],
         );
         return result.rows[0];
       });
@@ -506,7 +530,7 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
           WHERE source.organization_id = $1 AND source.project_id = $2
             AND source.source_id = $3 AND source.source_event_id = ANY($4::text[])
           ORDER BY source.source_event_id`,
-        [scope.organizationId, scope.projectId, "synthetic-invoice-billing", invoiceScenarios.map((scenario) => scenario.sourceEventId)],
+        [scope.organizationId, scope.projectId, invoiceSourceId, invoiceScenarios.map((scenario) => scenario.sourceEventId)],
       );
       return result.rows;
     });

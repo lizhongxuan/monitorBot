@@ -809,7 +809,7 @@ export async function appendOutboxEvent(tx: StoreTransaction, input: OutboxInput
 const REQUEST_COLUMNS = `id, organization_id AS "organizationId", project_id AS "projectId",
   submitted_by AS "createdBy", title, description, business_domain AS "businessDomain",
   object_type AS "objectType", scope, time_window AS "timeWindow", desired_risk AS "desiredRisk",
-  desired_latency AS "desiredLatency", source, status, group_key AS "groupKey", version,
+  desired_latency AS "desiredLatency", source, status, group_key AS "groupKey", clarifications, version,
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 export async function createMonitorRequest(
@@ -865,6 +865,26 @@ export async function updateMonitorRequestStatus(
       WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND version = $5
       RETURNING ${REQUEST_COLUMNS}`,
     [tx.scope.organizationId, tx.scope.projectId, input.id, input.status, input.expectedVersion],
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function recordMonitorRequestClarification(
+  tx: StoreTransaction,
+  input: { id: string; expectedVersion: number; clarificationId: string; answer: string },
+): Promise<Record<string, unknown> | null> {
+  const result = await tx.query(
+    `UPDATE monitor_requests
+        SET description = concat_ws(E'\\n\\n', NULLIF(description, ''), '用户补充：' || $6),
+            clarifications = clarifications || jsonb_build_array(jsonb_build_object(
+              'id', $5::text, 'answer', $6::text, 'submittedBy', $7::text,
+              'submittedAt', now(), 'previousDescription', description)),
+            status = 'TRIAGED', version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND version = $4
+        AND status IN ('GAPS', 'NEEDS_CLARIFICATION')
+      RETURNING ${REQUEST_COLUMNS}`,
+    [tx.scope.organizationId, tx.scope.projectId, input.id, input.expectedVersion,
+      input.clarificationId, input.answer, tx.scope.userId],
   );
   return result.rows[0] ?? null;
 }
@@ -1765,6 +1785,31 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
     `SELECT now() AS "observedAt",
        (SELECT count(*) FROM source_events WHERE organization_id = $1 AND project_id = $2)::integer AS "sourceEventCount",
        (SELECT max(received_at) FROM source_events WHERE organization_id = $1 AND project_id = $2) AS "latestSourceEventAt",
+       (SELECT count(*) FROM capabilities WHERE organization_id = $1 AND project_id = $2
+          AND source_type = 'DATA_SOURCE' AND status = 'ACTIVE')::integer AS "activeDataSources",
+       (SELECT count(*) FROM capabilities capability WHERE capability.organization_id = $1 AND capability.project_id = $2
+          AND capability.source_type = 'DATA_SOURCE' AND capability.status = 'ACTIVE'
+          AND capability.refresh_seconds IS NOT NULL
+          AND (SELECT max(source_event.received_at) FROM source_events source_event
+                WHERE source_event.organization_id = capability.organization_id
+                  AND source_event.project_id = capability.project_id
+                  AND source_event.source_id = capability.id::text)
+              >= now() - capability.refresh_seconds * interval '1 second')::integer AS "freshDataSources",
+       (SELECT count(*) FROM capabilities capability WHERE capability.organization_id = $1 AND capability.project_id = $2
+          AND capability.source_type = 'DATA_SOURCE' AND capability.status = 'ACTIVE'
+          AND capability.refresh_seconds IS NOT NULL
+          AND (SELECT max(source_event.received_at) FROM source_events source_event
+                WHERE source_event.organization_id = capability.organization_id
+                  AND source_event.project_id = capability.project_id
+                  AND source_event.source_id = capability.id::text)
+              < now() - capability.refresh_seconds * interval '1 second')::integer AS "staleDataSources",
+       (SELECT count(*) FROM capabilities capability WHERE capability.organization_id = $1 AND capability.project_id = $2
+          AND capability.source_type = 'DATA_SOURCE' AND capability.status = 'ACTIVE'
+          AND (capability.refresh_seconds IS NULL
+            OR NOT EXISTS (SELECT 1 FROM source_events source_event
+                WHERE source_event.organization_id = capability.organization_id
+                  AND source_event.project_id = capability.project_id
+                  AND source_event.source_id = capability.id::text)))::integer AS "unknownFreshnessDataSources",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'QUEUED')::integer AS "queuedJobs",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'RUNNING')::integer AS "runningJobs",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'RUNNING' AND lease_until <= now())::integer AS "expiredLeases",

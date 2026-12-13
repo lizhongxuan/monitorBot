@@ -11,6 +11,7 @@ import type {
   Health,
   MonitorEvent,
   MonitorRequest,
+  MonitorRequestDetail,
   Notification,
   Operation,
   ReviewedConfiguration,
@@ -234,6 +235,93 @@ function Panel({
   );
 }
 
+function RequestClarificationPanel({
+  requestId,
+  canOperate,
+  canSubmit,
+  busy,
+  onSubmit,
+}: {
+  requestId: string;
+  canOperate: boolean;
+  canSubmit: boolean;
+  busy: boolean;
+  onSubmit: (answer: string) => Promise<boolean>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [details, setDetails] = useState<Load<MonitorRequestDetail> | null>(null);
+  const [answer, setAnswer] = useState("");
+
+  useEffect(() => {
+    if (!expanded) return;
+    let current = true;
+    setDetails({ state: "loading" });
+    void monitorApi.requestDetails(requestId)
+      .then((value) => { if (current) setDetails({ state: "ready", value }); })
+      .catch((error) => { if (current) setDetails({ state: "error", error: errorText(error) }); });
+    return () => { current = false; };
+  }, [requestId, expanded]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const value = answer.trim();
+    if (!value || busy) return;
+    if (await onSubmit(value)) {
+      setAnswer("");
+      setExpanded(false);
+    }
+  }
+
+  const clarifications = details?.state === "ready"
+    ? [...(details.value.request.clarifications ?? [])].slice(-5).reverse()
+    : [];
+  return (
+    <div className="request-clarification">
+      <button type="button" className="text-button" onClick={() => setExpanded((value) => !value)}>
+        {expanded ? "收起答复" : "查看答复记录"}
+      </button>
+      {expanded && (
+        <div className="request-form">
+          {details?.state === "loading" && <p>正在读取答复记录…</p>}
+          {details?.state === "error" && <p role="alert" className="form-error">{details.error}</p>}
+          {details?.state === "ready" && (clarifications.length > 0
+            ? <div className="record-list">
+                {clarifications.map((item) => (
+                  <article className="request-row" key={item.id}>
+                    <div className="record-main">
+                      <p>{item.answer}</p>
+                      <div className="meta-line">
+                        <span><b>提交者</b>{item.submittedBy || "未知"}</span>
+                        <span><b>时间</b>{formatDate(item.submittedAt)}</span>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            : <p>还没有补充答复。</p>)}
+          {canSubmit && (
+            <form className="request-form" onSubmit={(event) => void submit(event)}>
+              <label>补充答复<textarea
+                value={answer}
+                onChange={(event) => setAnswer(event.target.value)}
+                required
+                maxLength={4_000}
+                rows={3}
+                placeholder="回答当前缺口或补充监控口径；提交后系统会自动复检。"
+              /></label>
+              <button className="button button-primary" type="submit" disabled={busy || !answer.trim()}>
+                {busy ? "提交中…" : "提交答复并复检"}
+              </button>
+            </form>
+          )}
+          {!canOperate && <p>当前身份为只读，可查看答复记录。</p>}
+          {canOperate && !canSubmit && <p>仅待澄清需求可以提交补充答复。</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StatCard({
   label,
   value,
@@ -431,6 +519,17 @@ export function App() {
                 <span><b>范围</b>{item.scope || "未提供"}</span>
                 <span><b>登记</b>{formatDate(item.createdAt)}</span>
               </div>
+              <RequestClarificationPanel
+                requestId={item.id}
+                canOperate={canOperate}
+                canSubmit={canOperate && item.status === "GAPS"}
+                busy={busyId === "clarification-" + item.id}
+                onSubmit={(answer) => perform(
+                  "clarification-" + item.id,
+                  () => monitorApi.clarifyRequest(item.id, crypto.randomUUID(), answer),
+                  "补充答复已提交",
+                )}
+              />
             </div>
             <div className="row-actions">
               <button

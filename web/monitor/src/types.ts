@@ -21,6 +21,13 @@ export interface AuthOptions {
 
 export type RequestStatus = "RECEIVED" | "TRIALING" | "GAPS" | "READY";
 
+export interface RequestClarification {
+  id: string;
+  answer: string;
+  submittedBy: string;
+  submittedAt: string;
+}
+
 export interface MonitorRequest {
   id: string;
   title: string;
@@ -30,6 +37,20 @@ export interface MonitorRequest {
   timeWindow: { from: string; to: string };
   status: RequestStatus;
   createdAt: string;
+  clarifications?: RequestClarification[];
+}
+
+export interface MonitorRequestDetail {
+  request: MonitorRequest;
+  gaps: Gap[];
+}
+
+export interface RequestClarificationResult {
+  requestId: string;
+  clarificationId: string;
+  operationId: string;
+  status: string;
+  requestVersion: number;
 }
 
 export interface Capability {

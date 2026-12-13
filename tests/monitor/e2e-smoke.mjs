@@ -89,6 +89,26 @@ const trial = await call(admin, "POST", `/api/monitor/requests/${created.data.id
 assert(trial.status === 202, `Trial submit failed (${trial.status}).`);
 const missingCapabilityTrial = await waitForOperation(admin, trial.data.operationId);
 assert(missingCapabilityTrial.status === "DONE" && missingCapabilityTrial.result?.status === "GAPS", "Missing capability did not produce a gap result.");
+const clarificationBody = {
+  requestId: `e2e-clarification-${runId}`,
+  answer: "只监控当前项目，并在缺少候选版本关联时保留为待确认。",
+};
+const clarification = await call(admin, "POST", `/api/monitor/requests/${created.data.id}/clarifications`, clarificationBody);
+assert(clarification.status === 202, `Clarification submit failed (${clarification.status}).`);
+const clarificationReplay = await call(admin, "POST", `/api/monitor/requests/${created.data.id}/clarifications`, clarificationBody);
+assert(clarificationReplay.status === 202
+  && clarificationReplay.data.clarificationId === clarification.data.clarificationId
+  && clarificationReplay.data.operationId === clarification.data.operationId,
+  "Clarification replay did not return the original recheck.");
+const clarificationTrial = await waitForOperation(admin, clarification.data.operationId);
+assert(clarificationTrial.status === "DONE" && clarificationTrial.result?.status === "GAPS",
+  "Clarification did not preserve the open gap when its data was still missing.");
+const clarifiedRequest = await call(admin, "GET", `/api/monitor/requests/${created.data.id}`);
+assert(clarifiedRequest.status === 200
+  && clarifiedRequest.data.request.clarifications.length === 1
+  && clarifiedRequest.data.request.clarifications[0].answer === clarificationBody.answer
+  && clarifiedRequest.data.request.description.includes(clarificationBody.answer),
+  "Clarification history or its request context was not persisted.");
 const gapList = (await call(admin, "GET", "/api/monitor/gaps")).data.items;
 let gap = gapList.find((item) => item.requestIds.includes(created.data.id) && item.requestIds.includes(secondRequest.data.id));
 assert(gap?.status === "OPEN", "One shared open gap was not linked to both raw requests.");
@@ -397,6 +417,10 @@ assert(viewerCapabilities.status === 200 && viewerCapabilities.data.items.every(
   "Viewer received a Skill source reference.");
 const denied = await call(viewer, "POST", "/api/monitor/requests", { ...requestBody, requestId: `e2e-viewer-${runId}` });
 assert(denied.status === 403, "Viewer write was not denied.");
+const deniedClarification = await call(viewer, "POST", `/api/monitor/requests/${created.data.id}/clarifications`, {
+  requestId: `e2e-viewer-clarification-${runId}`, answer: "viewer must not write",
+});
+assert(deniedClarification.status === 403, "Viewer clarification write was not denied.");
 const logout = await call(viewer, "POST", "/api/monitor/logout");
 const anonymousSession = await call(null, "GET", "/api/monitor/session");
 assert(logout.status === 204 && anonymousSession.status === 401, "Logout did not clear the local session.");
@@ -407,9 +431,16 @@ const otherOrgNotifications = await call(otherOrg, "GET", "/api/monitor/notifica
 const otherOrgEventDetail = await call(otherOrg, "GET", `/api/monitor/events/${event.id}`);
 const otherOrgHealth = await call(otherOrg, "GET", "/api/monitor/health");
 const adminHealth = await call(admin, "GET", "/api/monitor/health");
+const healthMetrics = adminHealth.data.metrics;
+const expectedFreshness = healthMetrics.staleDataSources > 0 ? "STALE"
+  : healthMetrics.activeDataSources > 0 && healthMetrics.unknownFreshnessDataSources === 0 ? "FRESH" : "UNKNOWN";
 assert(otherOrgNotifications.status === 200 && otherOrgNotifications.data.items.length === 0
   && otherOrgEventDetail.status === 404, "Notification list or detail leaked across organizations.");
 assert(otherOrgHealth.status === 200 && otherOrgHealth.data.metrics.sourceEvents === 0
+  && otherOrgHealth.data.metrics.activeDataSources === 0
+  && otherOrgHealth.data.metrics.freshDataSources === 0
+  && otherOrgHealth.data.metrics.staleDataSources === 0
+  && otherOrgHealth.data.metrics.unknownFreshnessDataSources === 0
   && otherOrgHealth.data.metrics.failedNotifications === 0
   && otherOrgHealth.data.metrics.unknownNotifications === 0,
   "Health metrics leaked across organizations.");
@@ -417,9 +448,13 @@ assert(adminHealth.status === 200
   && adminHealth.data.metrics.botConnectivity === "UNKNOWN"
   && adminHealth.data.metrics.sourceConnectivity === "UNKNOWN"
   && adminHealth.data.metrics.credentialValidity === "UNKNOWN"
-  && adminHealth.data.metrics.sourceFreshness === "UNKNOWN"
   && adminHealth.data.issues.some((issue) => issue.id === "source-readiness"),
   "Unprobed Bot/source/credential status was not reported explicitly as unknown.");
+assert(healthMetrics.sourceFreshness === expectedFreshness
+  && healthMetrics.freshDataSources + healthMetrics.staleDataSources + healthMetrics.unknownFreshnessDataSources
+    === healthMetrics.activeDataSources
+  && (healthMetrics.staleDataSources === 0 || adminHealth.data.issues.some((issue) => issue.id === "stale-data-sources")),
+  `Freshness status did not match registered source thresholds: ${JSON.stringify(healthMetrics)}.`);
 
 const parameterizedObjectType = `parameterized_${runId.slice(0, 8)}`;
 const parameterizedRequest = await call(admin, "POST", "/api/monitor/requests", {
@@ -487,6 +522,7 @@ console.log(JSON.stringify({
   botDraftRuleId: trialResult.result?.ruleId ?? null,
   botDraftRuleVersion: trialResult.result?.ruleVersion ?? null,
   request: created.status,
+  clarification: clarificationTrial.result.status,
   secondRawRequest: secondRequest.status,
   idempotentReplay: replay.status,
   idempotencyConflict: conflict.status,

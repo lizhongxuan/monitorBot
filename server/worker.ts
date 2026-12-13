@@ -1311,9 +1311,17 @@ async function prepareBotJudgment(
   const sourceEventId = safeText(jobPayload.sourceEventId, 80);
   return database.transaction(scope, async (tx) => {
     const sourceResult = await tx.query<Record<string, unknown>>(
-      `SELECT id, source_id AS "sourceId", source_event_id AS "sourceEventId", object_ref AS "objectRef",
-              payload, happened_at AS "happenedAt", received_at AS "receivedAt"
-         FROM source_events WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+      `SELECT source_events.id AS id, source_events.source_id AS "sourceId",
+              source_events.source_event_id AS "sourceEventId", source_events.object_ref AS "objectRef",
+              source_events.payload AS payload, source_events.happened_at AS "happenedAt",
+              source_events.received_at AS "receivedAt",
+              capability.refresh_seconds AS "freshnessSeconds"
+         FROM source_events
+         LEFT JOIN capabilities AS capability
+           ON capability.organization_id = source_events.organization_id
+          AND capability.project_id = source_events.project_id
+          AND capability.id::text = source_events.source_id
+        WHERE source_events.organization_id = $1 AND source_events.project_id = $2 AND source_events.id = $3`,
       [scope.organizationId, scope.projectId, sourceEventId],
     );
     const source = sourceResult.rows[0];
@@ -1333,6 +1341,7 @@ async function prepareBotJudgment(
     if (!receivedAt) {
       return { kind: "skip", result: { status: "UNKNOWN", reason: "来源接收时间缺失，不能建立可追溯证据。" } };
     }
+    const staleAt = evidenceStaleAt(receivedAt, source.freshnessSeconds);
 
     const rules = await listRules(tx);
     const matching = rules.flatMap((config) => {
@@ -1469,6 +1478,7 @@ async function prepareBotJudgment(
           sourceId: String(source.sourceId),
           sourceRef: String(source.sourceEventId),
           capturedAt: receivedAt,
+          ...(staleAt ? { staleAt } : {}),
           content: { adapter: "openmausbot", schemaVersion: 1, ruleVersionId, fields },
           authorizationRef: `project:${scope.projectId}`,
         });
@@ -1890,9 +1900,16 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
   const objectRef = safeText(payload.objectRef, 500);
   return database.transaction(scope, async (tx) => {
     const sourceResult = await tx.query<Record<string, unknown>>(
-      `SELECT id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload,
-              happened_at AS "happenedAt", received_at AS "receivedAt"
-         FROM source_events WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+      `SELECT source_events.id AS id, source_events.source_id AS "sourceId",
+              source_events.source_event_id AS "sourceEventId", source_events.payload AS payload,
+              source_events.happened_at AS "happenedAt", source_events.received_at AS "receivedAt",
+              capability.refresh_seconds AS "freshnessSeconds"
+         FROM source_events
+         LEFT JOIN capabilities AS capability
+           ON capability.organization_id = source_events.organization_id
+          AND capability.project_id = source_events.project_id
+          AND capability.id::text = source_events.source_id
+        WHERE source_events.organization_id = $1 AND source_events.project_id = $2 AND source_events.id = $3`,
       [scope.organizationId, scope.projectId, sourceEventId],
     );
     const source = sourceResult.rows[0];
@@ -1902,6 +1919,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       : typeof source.receivedAt === "string" && Number.isFinite(Date.parse(source.receivedAt))
         ? new Date(source.receivedAt) : null;
     if (!receivedAt) return { status: "UNKNOWN", reason: "来源接收时间缺失，不能建立可追溯证据。" };
+    const staleAt = evidenceStaleAt(receivedAt, source.freshnessSeconds);
     const eventPayload = record(source.payload);
     const rules = await listRules(tx);
     const activeRules = rules.filter((item) => item.status === "ACTIVE" && Array.isArray(item.versions));
@@ -1968,6 +1986,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         sourceId: String(source.sourceId),
         sourceRef: String(source.sourceEventId),
         capturedAt: receivedAt,
+        ...(staleAt ? { staleAt } : {}),
         content: {
           adapter: "fixture-source",
           schemaVersion: 1,
@@ -2265,6 +2284,13 @@ function normalizeSourceTimestamp(value: string | null): Date | null {
 
 function sourceEventPayload(event: SourceEventRecord, trustedObjectType: string): Record<string, unknown> {
   return { ...event.payload, objectType: trustedObjectType };
+}
+
+function evidenceStaleAt(capturedAt: Date, freshnessSeconds: unknown): Date | undefined {
+  const seconds = typeof freshnessSeconds === "number" ? freshnessSeconds : Number(freshnessSeconds);
+  if (!Number.isInteger(seconds) || seconds <= 0) return undefined;
+  const staleAt = new Date(capturedAt.getTime() + seconds * 1_000);
+  return Number.isFinite(staleAt.getTime()) ? staleAt : undefined;
 }
 
 export interface CollectorPollOptions {

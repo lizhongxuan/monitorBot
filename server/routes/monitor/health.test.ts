@@ -7,6 +7,10 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
     observedAt: "2026-12-13T00:00:00.000Z",
     sourceEventCount: 4,
     latestSourceEventAt: "2026-12-12T23:59:00.000Z",
+    activeDataSources: 0,
+    freshDataSources: 0,
+    staleDataSources: 0,
+    unknownFreshnessDataSources: 0,
     queuedJobs: 0,
     runningJobs: 0,
     expiredLeases: 0,
@@ -68,8 +72,38 @@ describe("monitor health response", () => {
       id: "source-readiness",
       severity: "unknown",
       status: "UNKNOWN",
-      message: expect.stringContaining("均保持未知"),
+      message: expect.stringContaining("连接与凭证状态保持未知"),
     }));
+  });
+
+  it("computes source freshness from each configured refresh period", () => {
+    const fresh = buildHealthResponse(summary({
+      activeDataSources: 2,
+      freshDataSources: 2,
+    }), []);
+    expect(fresh.metrics).toMatchObject({ sourceFreshness: "FRESH", freshDataSources: 2, staleDataSources: 0 });
+    expect(fresh.issues).not.toContainEqual(expect.objectContaining({ id: "stale-data-sources" }));
+
+    const stale = buildHealthResponse(summary({
+      activeDataSources: 2,
+      freshDataSources: 1,
+      staleDataSources: 1,
+    }), []);
+    expect(stale.metrics.sourceFreshness).toBe("STALE");
+    expect(stale.status).toBe("warning");
+    expect(stale.issues).toContainEqual(expect.objectContaining({
+      id: "stale-data-sources",
+      status: "STALE",
+      severity: "warning",
+    }));
+
+    const unknown = buildHealthResponse(summary({
+      activeDataSources: 2,
+      freshDataSources: 1,
+      unknownFreshnessDataSources: 1,
+    }), []);
+    expect(unknown.metrics.sourceFreshness).toBe("UNKNOWN");
+    expect(unknown.issues).toContainEqual(expect.objectContaining({ id: "unknown-data-freshness", status: "UNKNOWN" }));
   });
 
   it("reports unknown external results without assuming completion", () => {

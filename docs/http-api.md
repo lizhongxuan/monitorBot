@@ -10,6 +10,7 @@
 | GET/POST | `/api/monitor/requests` | 查询/登记需求。写入接受 `requestId`、描述、对象、范围、时间窗口及期望风险/时效。 |
 | GET | `/api/monitor/requests/:id` | 获取需求、试跑状态和关联缺口。 |
 | POST | `/api/monitor/requests/:id/trials` | 使用获准的能力/样本试跑，持久化 operation。 |
+| POST | `/api/monitor/requests/:id/clarifications` | 对待澄清需求追加答复并自动复试；记录答复人、时间和前序描述，返回 operation ID；相同 requestId 幂等。 |
 | GET | `/api/monitor/operations/:id` | 查 `QUEUED/RUNNING/SUBMITTING/WAITING_APPROVAL/SUBMIT_UNKNOWN/DONE/FAILED`。 |
 | GET/POST/PATCH | `/api/monitor/capabilities` | 查阅或管理员维护能力目录；凭证只保存引用。 |
 | GET | `/api/monitor/gaps` | 查阅缺口。 |
@@ -26,7 +27,7 @@
 | GET | `/api/monitor/events` | 查询事件及可见告警。 |
 | GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线。 |
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
-| GET | `/api/monitor/health` | 返回当前操作者可见的采集、积压、Bot、处理和送达健康。 |
+| GET | `/api/monitor/health` | 返回当前操作者可见的采集、积压、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。 |
 | GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
 
 普通用户具体操作和企业角色映射尚待确认。当前本地 fixture 会明确标记为合成身份；不得将该模式用于生产。
@@ -84,3 +85,5 @@
 字段缺失、关联含糊或检查项无效保持 `UNKNOWN`。如规则需要“没有命中风险即 PASS”，须在经审核的规则版本中显式设置 `defaultOutcome: "PASS"`。运行时记录本次检查实际读取的字段及缺失/歧义标记，并关联证据与规则版本。
 
 `SourceAdapter` 的内存合成实现仅服务隔离测试。它校验来源范围、新鲜度和稳定事件 ID，并使用有上限的分页游标；重复轮询同一源事件不重复建任务。Worker 将每页事件、评估任务和游标保存在同一 PostgreSQL 事务中；本地集成测试验证使用新数据库会话从已提交游标继续读取，并在轮询子进程被 SIGKILL 后由新进程重新领取到期任务、续采和完成。测试调用生产 `claimJobs` / `completeJob` 仓储操作及轮询函数，没有启动常驻 Worker 主循环。企业源授权、回填语义和真实数据新鲜度仍未验证。当前 Worker 只读取 `fixture://` 能力，未配置的真实来源返回 `UNKNOWN`；fixture 不能证明企业数据源可用。
+
+事件证据的 `stale_at` 使用登记能力的 `refresh_seconds` 从捕获时间推导；没有刷新周期时不推测过期时间。健康页也不会把缺少周期或成功样本的来源判为新鲜。真实适配器需确认其观测时间与刷新周期语义。

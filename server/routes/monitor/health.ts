@@ -58,9 +58,19 @@ export function buildHealthResponse(
   summary: Record<string, unknown>,
   recentAudit: Record<string, unknown>[],
 ) {
+  const activeDataSources = count(summary, "activeDataSources");
+  const freshDataSources = count(summary, "freshDataSources");
+  const staleDataSources = count(summary, "staleDataSources");
+  const unknownFreshnessDataSources = count(summary, "unknownFreshnessDataSources");
+  const sourceFreshness = staleDataSources > 0 ? "STALE"
+    : activeDataSources > 0 && unknownFreshnessDataSources === 0 ? "FRESH" : "UNKNOWN";
   const metrics = {
     sourceEvents: count(summary, "sourceEventCount"),
     latestSourceEventAt: summary.latestSourceEventAt ?? null,
+    activeDataSources,
+    freshDataSources,
+    staleDataSources,
+    unknownFreshnessDataSources,
     queuedJobs: count(summary, "queuedJobs"),
     runningJobs: count(summary, "runningJobs"),
     expiredLeases: count(summary, "expiredLeases"),
@@ -75,10 +85,10 @@ export function buildHealthResponse(
     openGaps: count(summary, "openGaps"),
     // The API process has no verified Bot health probe; do not infer connectivity from configuration.
     botConnectivity: "UNKNOWN" as const,
-    // Source and credential probes, plus business freshness thresholds, are not configured yet.
+    // Connectivity and credentials need explicit probes; freshness uses each active source's configured refresh period.
     sourceConnectivity: "UNKNOWN" as const,
     credentialValidity: "UNKNOWN" as const,
-    sourceFreshness: "UNKNOWN" as const,
+    sourceFreshness,
     lastAuditAt: recentAudit[0]?.occurredAt ?? null,
   };
 
@@ -97,6 +107,16 @@ export function buildHealthResponse(
     id: "failed-notifications", title: "通知发送失败",
     message: `${metrics.failedNotifications} 项站内通知发送失败，需检查投递任务和错误记录。`,
     severity: "error", status: "FAILED",
+  });
+  if (staleDataSources > 0) issues.push({
+    id: "stale-data-sources", title: "来源数据已过刷新周期",
+    message: `${staleDataSources} 个已启用来源超过登记的刷新周期；检查采集器、来源连接和最近成功时间。`,
+    severity: "warning", status: "STALE",
+  });
+  if (activeDataSources > 0 && unknownFreshnessDataSources > 0) issues.push({
+    id: "unknown-data-freshness", title: "来源新鲜度未能判定",
+    message: `${unknownFreshnessDataSources} 个已启用来源没有刷新周期或尚无成功样本；补充刷新周期并完成首次采集。`,
+    severity: "unknown", status: "UNKNOWN",
   });
   if (metrics.expiredLeases > 0) issues.push({
     id: "expired-leases", title: "后台任务租约已过期",
@@ -123,13 +143,13 @@ export function buildHealthResponse(
   });
   issues.push({
     id: "source-readiness", title: "数据源、凭证和新鲜度",
-    message: "当前未执行企业数据源/凭证探测，且没有新鲜度阈值；三项状态均保持未知。",
+    message: "当前未执行企业数据源连接和凭证有效性探测；连接与凭证状态保持未知，新鲜度按登记的刷新周期单独计算。",
     severity: "unknown", status: "UNKNOWN",
   });
 
   const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;
   const warningCount = metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
-    + metrics.unknownBotSubmissions + metrics.unknownNotifications;
+    + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources;
   const status = failedCount > 0 ? "error" : warningCount > 0 ? "warning" : "unknown";
   return { status, observedAt: summary.observedAt ?? null, metrics, issues };
 }

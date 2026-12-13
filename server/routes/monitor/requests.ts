@@ -11,6 +11,7 @@ import {
   getOperation,
   listGaps,
   listMonitorRequests,
+  recordMonitorRequestClarification,
   updateMonitorRequestStatus,
 } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requestDigest, requireRoles, response, storeScope } from "./shared.ts";
@@ -35,6 +36,19 @@ function publicRequest(row: Record<string, unknown>): Record<string, unknown> {
     : storedScope && typeof storedScope === "object" && "description" in storedScope
       ? String((storedScope as Record<string, unknown>).description ?? "")
       : "";
+  const clarifications = Array.isArray(row.clarifications)
+    ? row.clarifications.slice(-50).flatMap((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const clarification = item as Record<string, unknown>;
+      if (typeof clarification.id !== "string" || typeof clarification.answer !== "string") return [];
+      return [{
+        id: clarification.id,
+        answer: clarification.answer.slice(0, 20_000),
+        submittedBy: typeof clarification.submittedBy === "string" ? clarification.submittedBy.slice(0, 200) : "",
+        submittedAt: clarification.submittedAt ?? null,
+      }];
+    })
+    : [];
   return {
     id: row.id,
     title: row.title,
@@ -45,6 +59,7 @@ function publicRequest(row: Record<string, unknown>): Record<string, unknown> {
     timeWindow: row.timeWindow,
     status,
     version: row.version,
+    clarifications,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
   };
@@ -166,6 +181,70 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       });
       await appendAudit(tx, actor, { action: "request.trial", objectType: "request", objectId: request.params.id, outcome: "SUCCEEDED", details: { operationId } });
       return { status: 202, body: { operationId: operation.id, status: operation.status } };
+    }));
+    return response(reply, result);
+  });
+
+  app.post<{ Params: { id: string }; Body: { requestId: string; answer: string } }>("/api/monitor/requests/:id/clarifications", {
+    schema: {
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+      body: {
+        type: "object", additionalProperties: false, required: ["requestId", "answer"],
+        properties: {
+          requestId: { type: "string", minLength: 8, maxLength: 200 },
+          answer: { type: "string", minLength: 1, maxLength: 20_000 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, {
+      action: "request.clarify", objectType: "request", objectId: request.params.id,
+    });
+    const body = request.body;
+    if (!body.answer.trim()) return reply.code(400).send(errorBody("ANSWER_REQUIRED", "补充内容不能为空", request.id));
+    const result = await deps.database.transaction(storeScope(actor), async (tx) => idempotent(tx, {
+      operationType: "monitor.request.clarify",
+      requestId: body.requestId,
+      body: { requestId: body.requestId, requestIdResource: request.params.id, answer: body.answer },
+    }, async () => {
+      const current = await getMonitorRequest(tx, request.params.id);
+      if (!current) return { status: 404, body: errorBody("NOT_FOUND", "需求不存在或不可见") };
+      if (!(["GAPS", "NEEDS_CLARIFICATION"].includes(String(current.status)))) {
+        return { status: 409, body: errorBody("NOT_WAITING_FOR_CLARIFICATION", "当前需求没有待补充的缺口") };
+      }
+      const clarificationId = randomUUID();
+      const updated = await recordMonitorRequestClarification(tx, {
+        id: request.params.id,
+        expectedVersion: Number(current.version),
+        clarificationId,
+        answer: body.answer.trim(),
+      });
+      if (!updated) return { status: 409, body: errorBody("VERSION_CONFLICT", "需求已被其他操作更新") };
+      const requestVersion = Number(updated.version);
+      const operationId = randomUUID();
+      const operation = await createOperation(tx, {
+        id: operationId,
+        operationType: "request.trial",
+        input: { requestId: request.params.id, requestVersion, clarificationId },
+      });
+      await enqueueJob(tx, {
+        id: randomUUID(),
+        operationId,
+        kind: "request.trial",
+        aggregateType: "request",
+        aggregateId: request.params.id,
+        dedupeKey: `request.trial:${request.params.id}:${requestVersion}`,
+        payload: { requestId: request.params.id, organizationId: actor.organizationId, projectId: actor.projectId },
+        priority: 10,
+      });
+      await appendAudit(tx, actor, {
+        action: "request.clarify", objectType: "request", objectId: request.params.id, outcome: "SUCCEEDED",
+        details: { clarificationId, operationId, requestVersion },
+      });
+      return { status: 202, body: {
+        requestId: request.params.id, clarificationId, operationId, status: operation.status, requestVersion,
+      } };
     }));
     return response(reply, result);
   });
