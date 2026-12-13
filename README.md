@@ -16,7 +16,7 @@
 - 需要后台任务时再开一个终端运行 `npm run worker`
 - `npm run build` 生成 `dist/web`；本地 `.env` 下可用 `npm run start` 预览该静态构建。生产模式当前由配置显式禁用，不能据此部署生产环境。
 - 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查，以及 100 个只读用户与 4 个合成监控任务的并发样例；不需要先手工启动这些应用进程。
-- 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动 loopback API；负载脚本默认只测只读工作流，不要求 Worker。设置 `MONITOR_LOAD_MODE=mixed` 时还需要 Worker、已启用规则和对应合成数据源；新数据库先运行 `npm run e2e:openmausbot-smoke` 创建所需样本。所有负载脚本只支持 loopback 地址。
+- 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动 loopback API；负载脚本默认只测只读工作流，不要求 Worker。设置 `MONITOR_LOAD_MODE=mixed` 时还需要 Worker、已启用规则和对应合成数据源；新数据库先运行 `npm run e2e:openmausbot-smoke` 创建所需样本。`MONITOR_LOAD_DURATION_MS` 默认 `0`，即每个 viewer 只跑一轮；设为 1–120000 后，每个身份会按 `MONITOR_LOAD_VIEWER_INTERVAL_MS`（默认 1000ms）重复查看事件和证据。混合模式下，监控任务默认按窗口长度均匀提交，间隔可由 `MONITOR_LOAD_TASK_INTERVAL_MS` 覆盖。可用 `MONITOR_LOAD_DURATION_MS=30000 npm run e2e:openmausbot-smoke` 做 30 秒本机混合观察；这仍是合成负载，不代表业务 SLO。所有负载脚本只支持 loopback 地址。
 - 有 `.env` 和隔离 PostgreSQL 时，`npm test` 运行包含 PostgreSQL 的全部集成测试；`npm run build` 进行类型检查和生产前端构建。
 
 API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 开发服务只代理到 loopback API；生产构建由 API 静态托管。
@@ -53,6 +53,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 - 本地 fixture 仅使用合成用户、样本与通知。
 - 来源事件入口支持来源专属 Bearer 凭证：租户范围和 `credentialRef` 在服务器端配置，密钥从独立环境变量载入；非回环来源必须使用 HTTPS。[配置合同与限制](docs/http-api.md#来源推送认证)。当前仅用合成凭证验证，没有连接真实来源或密钥管理服务。
+- 来源事件入口按项目限制未完成研判数量，默认最多 1000 项；可用 `MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT` 调整。达到上限时返回 `429 SOURCE_EVENT_CAPACITY_REACHED` 与 `Retry-After: 5`，拒绝请求不会留下部分事件/任务记录，客户端可稍后用相同 requestId 重试。
 - OpenMausBot 客户端已接入 Worker：完整配置 Bot URL、Bot ID、API key 后执行受限研判。loopback mock 已验证提交前持久化、限流、线程查询、审批、坏 JSON、丢回执及 Worker 重启恢复；没有配置真实 Bot 凭证，也没有连接真实实例或调用真实模型。不修改底座源代码，不配置 `Acts as me`。
 - 尚未配置企业 OIDC 时，不创建可用于生产的登录路径。
 - AI 输出只能形成待审核草稿；不能生成或执行任意代码，也不能自行扩大数据权限。

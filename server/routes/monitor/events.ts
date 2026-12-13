@@ -4,7 +4,13 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig, SourcePushCredential } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
-import { createOperation, enqueueJob, insertSourceEvent } from "../../monitor/store/repositories.ts";
+import {
+  assertSourceEventCapacity,
+  createOperation,
+  enqueueJob,
+  insertSourceEvent,
+  SourceEventCapacityExceededError,
+} from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, requestDigest, storeScope } from "./shared.ts";
 
 interface SourceEventBody {
@@ -96,56 +102,74 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
     if (body.happenedAt && !Number.isFinite(Date.parse(body.happenedAt))) {
       return reply.code(400).send(errorBody("SOURCE_TIMESTAMP_INVALID", "sourceEvent 的 happenedAt 必须是有效时间"));
     }
-    const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
-      operationType: "monitor.source.event", requestId: body.requestId, body: { ...body, sourceId: request.params.id },
-    }, async () => {
-      const sourceResult = await tx.query<{
-        id: string;
-        sourceType: string;
-        objectType: string;
-        credentialRef: string | null;
-        status: string;
-      }>(
-        `SELECT id::text, source_type AS "sourceType", object_type AS "objectType",
-                credential_ref AS "credentialRef", status
-           FROM capabilities
-          WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
-        [actor.organizationId, actor.projectId, request.params.id],
-      );
-      const source = sourceResult.rows[0];
-      if (!source || source.status !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(source.sourceType)
-        || (sourceCredential && source.credentialRef !== sourceCredential.credentialRef)
-        || (source.objectType && source.objectType !== body.objectType)) {
-        return { status: 403, body: errorBody("SOURCE_NOT_AUTHORIZED", "数据源未登记、未启用或超出当前范围") };
-      }
-      const event = await insertSourceEvent(tx, {
-        sourceId: request.params.id,
-        sourceEventId: body.sourceEventId,
-        eventKey: requestDigest({ sourceId: request.params.id, objectRef: body.objectRef, payload: body.payload }),
-        objectRef: body.objectRef,
-        ...(body.happenedAt ? { happenedAt: new Date(body.happenedAt) } : {}),
-        payload: { ...body.payload, objectType: body.objectType },
+    try {
+      const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
+        operationType: "monitor.source.event", requestId: body.requestId, body: { ...body, sourceId: request.params.id },
+      }, async () => {
+        const sourceResult = await tx.query<{
+          id: string;
+          sourceType: string;
+          objectType: string;
+          credentialRef: string | null;
+          status: string;
+        }>(
+          `SELECT id::text, source_type AS "sourceType", object_type AS "objectType",
+                  credential_ref AS "credentialRef", status
+             FROM capabilities
+            WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+          [actor.organizationId, actor.projectId, request.params.id],
+        );
+        const source = sourceResult.rows[0];
+        if (!source || source.status !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(source.sourceType)
+          || (sourceCredential && source.credentialRef !== sourceCredential.credentialRef)
+          || (source.objectType && source.objectType !== body.objectType)) {
+          return { status: 403, body: errorBody("SOURCE_NOT_AUTHORIZED", "数据源未登记、未启用或超出当前范围") };
+        }
+        const event = await insertSourceEvent(tx, {
+          sourceId: request.params.id,
+          sourceEventId: body.sourceEventId,
+          eventKey: requestDigest({ sourceId: request.params.id, objectRef: body.objectRef, payload: body.payload }),
+          objectRef: body.objectRef,
+          ...(body.happenedAt ? { happenedAt: new Date(body.happenedAt) } : {}),
+          payload: { ...body.payload, objectType: body.objectType },
+        });
+        if (!event.inserted) {
+          await appendAudit(tx, actor, { action: "source.event.duplicate", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { duplicate: true }, ...(authorizationRef ? { authorizationRef } : {}) });
+          return { status: 202, body: { sourceEventId: event.id, duplicate: true, status: "RECEIVED" } };
+        }
+        await assertSourceEventCapacity(tx, deps.config.maxOutstandingSourceEvents ?? 1_000);
+        const operationId = randomUUID();
+        const operation = await createOperation(tx, {
+          id: operationId,
+          operationType: "source.event.evaluate",
+          input: { sourceEventId: event.id, sourceId: request.params.id },
+        });
+        await enqueueJob(tx, {
+          id: randomUUID(), operationId, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: event.id,
+          dedupeKey: `source.event.evaluate:${event.id}`,
+          payload: { sourceEventId: event.id, sourceId: request.params.id, objectType: body.objectType, objectRef: body.objectRef },
+          priority: 20,
+        });
+        await appendAudit(tx, actor, { action: "source.event.receive", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { operationId }, ...(authorizationRef ? { authorizationRef } : {}) });
+        return { status: 202, body: { sourceEventId: event.id, operationId: operation.id, status: operation.status } };
+      }));
+      return response(reply, result);
+    } catch (error) {
+      if (!(error instanceof SourceEventCapacityExceededError)) throw error;
+      await deps.database.transaction(storeScope(actor), (tx) => appendAudit(tx, actor, {
+        action: "source.event.capacity_rejected",
+        objectType: "source",
+        objectId: request.params.id,
+        outcome: "DENIED",
+        details: { reason: "project_capacity_reached", limit: error.limit },
+        ...(authorizationRef ? { authorizationRef } : {}),
+      }));
+      reply.header("Retry-After", "5");
+      return reply.code(429).send({
+        ...errorBody("SOURCE_EVENT_CAPACITY_REACHED", "当前项目有较多监控任务尚未完成，请稍后重试"),
+        retryAfterSeconds: 5,
       });
-      if (!event.inserted) {
-        await appendAudit(tx, actor, { action: "source.event.duplicate", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { duplicate: true }, ...(authorizationRef ? { authorizationRef } : {}) });
-        return { status: 202, body: { sourceEventId: event.id, duplicate: true, status: "RECEIVED" } };
-      }
-      const operationId = randomUUID();
-      const operation = await createOperation(tx, {
-        id: operationId,
-        operationType: "source.event.evaluate",
-        input: { sourceEventId: event.id, sourceId: request.params.id },
-      });
-      await enqueueJob(tx, {
-        id: randomUUID(), operationId, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: event.id,
-        dedupeKey: `source.event.evaluate:${event.id}`,
-        payload: { sourceEventId: event.id, sourceId: request.params.id, objectType: body.objectType, objectRef: body.objectRef },
-        priority: 20,
-      });
-      await appendAudit(tx, actor, { action: "source.event.receive", objectType: "source_event", objectId: event.id, outcome: "SUCCEEDED", details: { operationId }, ...(authorizationRef ? { authorizationRef } : {}) });
-      return { status: 202, body: { sourceEventId: event.id, operationId: operation.id, status: operation.status } };
-    }));
-    return response(reply, result);
+    }
   });
 
   app.get("/api/monitor/events", async (request) => {

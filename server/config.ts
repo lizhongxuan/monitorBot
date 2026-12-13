@@ -8,6 +8,8 @@ export interface AppConfig {
   databaseUrl: string;
   sessionSecret: string;
   localFixtureAuth: boolean;
+  /** Maximum unfinished source-event evaluations accepted for one project. */
+  maxOutstandingSourceEvents?: number;
   trustedProxies?: string[];
   sourcePushCredentials?: SourcePushCredential[];
   openMausBotBaseUrl?: string;
@@ -90,6 +92,15 @@ function boolean(value: string | undefined): boolean {
   return value === "1" || value === "true";
 }
 
+function maxOutstandingSourceEvents(env: NodeJS.ProcessEnv): number {
+  const raw = env.MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT ?? "1000";
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 100_000) {
+    throw new Error("MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT must be an integer from 1 to 100000");
+  }
+  return value;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nodeEnv = env.NODE_ENV ?? "development";
   if (nodeEnv !== "development" && nodeEnv !== "test" && nodeEnv !== "production") {
@@ -129,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
+    maxOutstandingSourceEvents: maxOutstandingSourceEvents(env),
     trustedProxies: trustedProxies(env),
     sourcePushCredentials: sourcePushCredentials(env),
     ...(configuredBotFields === 3 ? { openMausBotBaseUrl, openMausBotBotId, openMausBotApiKey } : {}),

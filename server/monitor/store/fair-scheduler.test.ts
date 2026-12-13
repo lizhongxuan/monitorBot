@@ -138,6 +138,60 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
     }
   });
 
+  it("does not let a busy organization starve a lightly loaded organization", async () => {
+    const schedulerKey = `test-no-starvation-${randomUUID()}`;
+    const kind = `fair.starvation.${randomUUID()}`;
+    const scopes = [orgA1, orgB];
+    const noisyJobIds: string[] = [];
+    for (let index = 0; index < 12; index += 1) {
+      const operationId = randomUUID();
+      const jobId = randomUUID();
+      noisyJobIds.push(jobId);
+      await database.transaction(orgA1, async (tx) => {
+        await createOperation(tx, { id: operationId, operationType: kind });
+        await enqueueJob(tx, { id: jobId, operationId, kind, aggregateType: "fair-starvation-test" });
+      });
+    }
+    const quietOperationId = randomUUID();
+    const quietJobId = randomUUID();
+    await database.transaction(orgB, async (tx) => {
+      await createOperation(tx, { id: quietOperationId, operationType: kind });
+      await enqueueJob(tx, { id: quietJobId, operationId: quietOperationId, kind, aggregateType: "fair-starvation-test" });
+    });
+
+    const turn = () => database.transaction(orgA1, (tx) => claimFairScopeTurn(tx, { schedulerKey, scopes }));
+    const firstScope = await turn();
+    const [firstJob] = await database.transaction(firstScope, (tx) => claimJobs(tx, {
+      workerId: `fair-starvation-test:${randomUUID()}`, limit: 1, leaseMs: 60_000, kinds: [kind],
+    }));
+    expect(firstScope.organizationId).toBe(orgA1.organizationId);
+    expect(firstJob?.organization_id).toBe(orgA1.organizationId);
+    expect(noisyJobIds).toContain(firstJob?.id);
+    expect(await database.transaction(firstScope, (tx) => completeJob(tx, {
+      jobId: firstJob!.id, leaseToken: firstJob!.lease_token!,
+    }))).toBe(true);
+
+    const secondScope = await turn();
+    const [secondJob] = await database.transaction(secondScope, (tx) => claimJobs(tx, {
+      workerId: `fair-starvation-test:${randomUUID()}`, limit: 1, leaseMs: 60_000, kinds: [kind],
+    }));
+    expect(secondScope.organizationId).toBe(orgB.organizationId);
+    expect(secondJob?.organization_id).toBe(orgB.organizationId);
+    expect(secondJob?.id).toBe(quietJobId);
+    expect(await database.transaction(secondScope, (tx) => completeJob(tx, {
+      jobId: secondJob!.id, leaseToken: secondJob!.lease_token!,
+    }))).toBe(true);
+
+    for (const scope of scopes) {
+      await database.transaction(scope, async (tx) => {
+        await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND kind = $3",
+          [scope.organizationId, scope.projectId, kind]);
+        await tx.query("DELETE FROM operations WHERE organization_id = $1 AND project_id = $2 AND operation_type = $3",
+          [scope.organizationId, scope.projectId, kind]);
+      });
+    }
+  });
+
   it("rejects empty or invalid candidate scopes", async () => {
     const schedulerKey = `test-invalid-${randomUUID()}`;
     await expect(database.transaction(orgA1, (tx) => claimFairScopeTurn(tx, { schedulerKey, scopes: [] }))).rejects.toThrow("At least one trusted scheduler scope");

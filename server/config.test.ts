@@ -82,6 +82,15 @@ describe("OpenMausBot runtime configuration", () => {
     }]);
   });
 
+  it("bounds the per-project unfinished source-event capacity", () => {
+    expect(loadConfig(fixture()).maxOutstandingSourceEvents).toBe(1_000);
+    expect(loadConfig(fixture({ MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT: "25" })).maxOutstandingSourceEvents).toBe(25);
+    for (const value of ["0", "100001", "1.5", "unlimited"]) {
+      expect(() => loadConfig(fixture({ MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT: value })))
+        .toThrow(/MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT/);
+    }
+  });
+
   it("rejects malformed source credential mappings without exposing token values", () => {
     expect(() => loadConfig(fixture({
       MONITOR_SOURCE_PUSH_CREDENTIALS_JSON: "not-json",

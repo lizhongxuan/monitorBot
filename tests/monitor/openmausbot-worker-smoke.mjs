@@ -172,10 +172,14 @@ async function runScript(scriptPath, baseUrl, extraEnv = {}) {
   let stderr = "";
   child.stdout.on("data", (chunk) => { stdout += String(chunk); });
   child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-  const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
-  const [code] = await once(child, "exit");
+  const configuredLoadDuration = Number(extraEnv.MONITOR_LOAD_DURATION_MS ?? process.env.MONITOR_LOAD_DURATION_MS ?? 0);
+  const timeoutMs = Number.isInteger(configuredLoadDuration) && configuredLoadDuration > 0
+    ? Math.min(180_000, Math.max(30_000, configuredLoadDuration + 30_000))
+    : 30_000;
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  const [code, signal] = await once(child, "exit");
   clearTimeout(timer);
-  if (code !== 0) throw new Error(`${scriptPath} failed: ${stderr || stdout}`);
+  if (code !== 0) throw new Error(`${scriptPath} failed (${signal ?? code}): ${stderr || stdout || "no output"}`);
   return JSON.parse(stdout.trim());
 }
 
@@ -719,6 +723,15 @@ async function main() {
     assert(load.mode === "mixed" && load.monitoringTasks.completed === load.monitoringTasks.requested
       && load.monitoringTasks.unsettledAtEnd === 0,
     "Mixed-load monitoring tasks did not all reach a terminal result.");
+    const requestedViewerDuration = Number(process.env.MONITOR_LOAD_DURATION_MS ?? 0);
+    if (requestedViewerDuration > 0) {
+      assert(load.requestedViewerDurationMs === requestedViewerDuration
+        && load.actualViewerDurationMs >= requestedViewerDuration
+        && load.viewerIterationsPerIdentity?.min >= 1
+        && load.monitoringTasks.arrivalWindowMs >= requestedViewerDuration - load.monitoringTasks.submissionIntervalMs
+        && load.failedViewerWorkflows === 0,
+      "The configured mixed soak did not span its duration or complete every viewer identity without failures.");
+    }
     console.log(JSON.stringify({
       fixtureOnly: true,
       result,

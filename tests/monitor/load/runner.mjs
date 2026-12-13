@@ -23,12 +23,15 @@ function boundedInteger(name, fallback, minimum, maximum) {
 }
 
 const count = 100;
+const viewerDurationMs = boundedInteger("MONITOR_LOAD_DURATION_MS", 0, 0, 120_000);
+const viewerIntervalMs = boundedInteger("MONITOR_LOAD_VIEWER_INTERVAL_MS", 1_000, 250, 5_000);
 const monitoringTaskCount = mode === "mixed" ? boundedInteger("MONITOR_LOAD_TASKS", 4, 1, 20) : 0;
-const taskIntervalMs = boundedInteger("MONITOR_LOAD_TASK_INTERVAL_MS", 100, 0, 5_000);
+const defaultTaskIntervalMs = viewerDurationMs > 0 && mode === "mixed"
+  ? Math.max(1, Math.floor(viewerDurationMs / monitoringTaskCount)) : 100;
+const taskIntervalMs = boundedInteger("MONITOR_LOAD_TASK_INTERVAL_MS", defaultTaskIntervalMs, 0, 120_000);
 const operationTimeoutMs = boundedInteger("MONITOR_LOAD_OPERATION_TIMEOUT_MS", 10_000, 500, 25_000);
 const configuredBotCount = process.env.MONITOR_LOAD_BOT_COUNT === undefined
   ? null : boundedInteger("MONITOR_LOAD_BOT_COUNT", 0, 0, 100);
-const memoryBefore = process.memoryUsage().rss;
 const runId = randomUUID();
 
 function assert(condition, message) {
@@ -39,6 +42,7 @@ function percentileSummary(values) {
   const sorted = [...values].sort((left, right) => left - right);
   const percentile = (p) => sorted.length ? Math.round(sorted[Math.ceil(p * sorted.length) - 1] ?? 0) : null;
   return {
+    min: sorted.length ? Math.round(sorted[0] ?? 0) : null,
     p50: percentile(0.5),
     p95: percentile(0.95),
     p99: percentile(0.99),
@@ -113,41 +117,54 @@ let visibleEvidenceCount = 0;
 let viewerReadCalls = 0;
 
 async function runViewerWorkflows() {
+  const viewerStartedAt = performance.now();
+  const deadline = viewerDurationMs > 0 ? viewerStartedAt + viewerDurationMs : null;
+  const iterationsPerIdentity = [];
   await Promise.all(sessions.map(async (session) => {
-    const workflowStartedAt = performance.now();
-    try {
-      viewerReadCalls += 1;
-      const listResponse = await fetch(new URL("/api/monitor/events", base), { headers: { cookie: session.cookie } });
-      const list = await listResponse.json();
-      if (!listResponse.ok || !Array.isArray(list.items)) {
-        viewerFailures.push({ identityId: session.identityId, status: listResponse.status });
+    let iteration = 0;
+    do {
+      iteration += 1;
+      const workflowStartedAt = performance.now();
+      try {
+        viewerReadCalls += 1;
+        const listResponse = await fetch(new URL("/api/monitor/events", base), { headers: { cookie: session.cookie } });
+        const list = await listResponse.json();
+        if (!listResponse.ok || !Array.isArray(list.items)) {
+          viewerFailures.push({ identityId: session.identityId, iteration, status: listResponse.status });
+          viewerLatencies.push(performance.now() - workflowStartedAt);
+        } else {
+          visibleEventCount += list.items.length;
+          const event = list.items.find((item) => typeof item.id === "string" && Number(item.evidenceCount) > 0);
+          if (!event) {
+            viewerFailures.push({ identityId: session.identityId, iteration, status: "no_event_with_evidence" });
+            viewerLatencies.push(performance.now() - workflowStartedAt);
+          } else {
+            viewerReadCalls += 1;
+            const detailResponse = await fetch(new URL(`/api/monitor/events/${encodeURIComponent(event.id)}`, base), {
+              headers: { cookie: session.cookie },
+            });
+            const detail = await detailResponse.json();
+            if (!detailResponse.ok || !Array.isArray(detail.evidence) || detail.evidence.length === 0) {
+              viewerFailures.push({ identityId: session.identityId, iteration,
+                status: detailResponse.ok ? "evidence_missing" : detailResponse.status });
+            } else {
+              visibleEvidenceCount += detail.evidence.length;
+            }
+            viewerLatencies.push(performance.now() - workflowStartedAt);
+          }
+        }
+      } catch {
         viewerLatencies.push(performance.now() - workflowStartedAt);
-        return;
+        viewerFailures.push({ identityId: session.identityId, iteration, status: "connection_error" });
       }
-      visibleEventCount += list.items.length;
-      const event = list.items.find((item) => typeof item.id === "string" && Number(item.evidenceCount) > 0);
-      if (!event) {
-        viewerFailures.push({ identityId: session.identityId, status: "no_event_with_evidence" });
-        viewerLatencies.push(performance.now() - workflowStartedAt);
-        return;
-      }
-      viewerReadCalls += 1;
-      const detailResponse = await fetch(new URL(`/api/monitor/events/${encodeURIComponent(event.id)}`, base), {
-        headers: { cookie: session.cookie },
-      });
-      const detail = await detailResponse.json();
-      if (!detailResponse.ok || !Array.isArray(detail.evidence) || detail.evidence.length === 0) {
-        viewerFailures.push({ identityId: session.identityId, status: detailResponse.ok ? "evidence_missing" : detailResponse.status });
-        viewerLatencies.push(performance.now() - workflowStartedAt);
-        return;
-      }
-      visibleEvidenceCount += detail.evidence.length;
-      viewerLatencies.push(performance.now() - workflowStartedAt);
-    } catch {
-      viewerLatencies.push(performance.now() - workflowStartedAt);
-      viewerFailures.push({ identityId: session.identityId, status: "connection_error" });
-    }
+      const remaining = deadline === null ? 0 : deadline - performance.now();
+      if (deadline === null || remaining <= 0) break;
+      const waitMs = Math.min(Math.max(0, viewerIntervalMs - (performance.now() - workflowStartedAt)), remaining);
+      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    } while (deadline !== null && performance.now() < deadline);
+    iterationsPerIdentity.push(iteration);
   }));
+  return { elapsedMs: performance.now() - viewerStartedAt, iterationsPerIdentity };
 }
 
 async function runMonitoringTasks() {
@@ -177,9 +194,47 @@ async function runMonitoringTasks() {
   const submissionLatencies = [];
   const taskLatencies = [];
   const submissionStartedAt = [];
+  const statuses = new Map();
+  const pending = new Set();
   let submitAttempts = 0;
   let pollCalls = 0;
   const submitStartedAt = performance.now();
+
+  async function pollOperation(item) {
+    const deadline = Date.now() + operationTimeoutMs;
+    pending.add(item.operationId);
+    while (Date.now() < deadline) {
+      pollCalls += 1;
+      try {
+        const { response, data } = await jsonRequest(`/api/monitor/operations/${encodeURIComponent(item.operationId)}`, {
+          headers: { cookie: admin.cookie },
+        });
+        if (!response.ok || typeof data?.status !== "string") {
+          statuses.set(item.operationId, `HTTP_${response.status}`);
+          failures.push({ operationId: item.operationId, status: response.status,
+            code: data?.error?.code ?? "operation_lookup_failed" });
+          pending.delete(item.operationId);
+          return;
+        }
+        statuses.set(item.operationId, data.status);
+        if (["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(data.status)) {
+          pending.delete(item.operationId);
+          taskLatencies.push(performance.now() - item.submittedAt);
+          if (data.status === "FAILED") failures.push({ operationId: item.operationId, status: data.status,
+            code: data.error?.code ?? "operation_failed" });
+          return;
+        }
+      } catch {
+        statuses.set(item.operationId, "connection_error");
+        failures.push({ operationId: item.operationId, status: "connection_error" });
+        pending.delete(item.operationId);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    statuses.set(item.operationId, "UNSETTLED");
+  }
+
   await Promise.all(Array.from({ length: monitoringTaskCount }, async (_, index) => {
     const dueAt = submitStartedAt + index * taskIntervalMs;
     const remainingDelay = dueAt - performance.now();
@@ -207,7 +262,9 @@ async function runMonitoringTasks() {
         return;
       }
       submissionLatencies.push(performance.now() - requestStartedAt);
-      accepted.push({ objectRef, operationId: data.operationId, submittedAt });
+      const item = { objectRef, operationId: data.operationId, submittedAt };
+      accepted.push(item);
+      await pollOperation(item);
     } catch {
       submissionLatencies.push(performance.now() - requestStartedAt);
       failures.push({ objectRef, status: "connection_error" });
@@ -216,39 +273,6 @@ async function runMonitoringTasks() {
   const firstSubmissionAt = Math.min(...submissionStartedAt);
   const lastSubmissionAt = Math.max(...submissionStartedAt);
   const submitWindowMs = Math.max(1, lastSubmissionAt - firstSubmissionAt + taskIntervalMs);
-
-  const deadline = Date.now() + operationTimeoutMs;
-  const statuses = new Map();
-  const pending = new Set(accepted.map((item) => item.operationId));
-  while (pending.size > 0 && Date.now() < deadline) {
-    await Promise.all([...pending].map(async (operationId) => {
-      pollCalls += 1;
-      try {
-        const { response, data } = await jsonRequest(`/api/monitor/operations/${encodeURIComponent(operationId)}`, {
-          headers: { cookie: admin.cookie },
-        });
-        if (!response.ok || typeof data?.status !== "string") {
-          statuses.set(operationId, `HTTP_${response.status}`);
-          failures.push({ operationId, status: response.status, code: data?.error?.code ?? "operation_lookup_failed" });
-          pending.delete(operationId);
-          return;
-        }
-        statuses.set(operationId, data.status);
-        if (["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(data.status)) {
-          pending.delete(operationId);
-          const item = accepted.find((candidate) => candidate.operationId === operationId);
-          if (item) taskLatencies.push(performance.now() - item.submittedAt);
-          if (data.status === "FAILED") failures.push({ operationId, status: data.status, code: data.error?.code ?? "operation_failed" });
-        }
-      } catch {
-        statuses.set(operationId, "connection_error");
-        failures.push({ operationId, status: "connection_error" });
-        pending.delete(operationId);
-      }
-    }));
-    if (pending.size > 0) await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-
   const unknown = [...statuses.values()].filter((status) => status === "SUBMIT_UNKNOWN").length;
   return {
     requested: monitoringTaskCount,
@@ -265,17 +289,23 @@ async function runMonitoringTasks() {
   };
 }
 
+const memoryBefore = process.memoryUsage().rss;
+const processCpuBefore = process.cpuUsage();
+const rssSamples = [memoryBefore];
+const memorySampler = setInterval(() => rssSamples.push(process.memoryUsage().rss), 1_000);
+memorySampler.unref();
 const startedAt = performance.now();
-const [viewerElapsedMs, monitoringResult] = await Promise.all([
-  (async () => {
-    const viewerStartedAt = performance.now();
-    await runViewerWorkflows();
-    return performance.now() - viewerStartedAt;
-  })(),
+const [viewerResult, monitoringResult] = await Promise.all([
+  runViewerWorkflows(),
   runMonitoringTasks(),
 ]);
+const viewerElapsedMs = viewerResult.elapsedMs;
 const elapsedMs = performance.now() - startedAt;
+clearInterval(memorySampler);
 const memoryAfter = process.memoryUsage().rss;
+rssSamples.push(memoryAfter);
+const processCpuUsage = process.cpuUsage(processCpuBefore);
+const processCpuTimeMs = (processCpuUsage.user + processCpuUsage.system) / 1_000;
 const totalFailures = viewerFailures.length + monitoringResult.failures.length;
 const combinedLatencies = [...viewerLatencies, ...monitoringResult.taskLatencies];
 const acceptedTaskCount = monitoringResult.accepted.length;
@@ -285,10 +315,15 @@ const taskArrivalRate = monitoringResult.submitWindowMs > 0
 const acceptedTaskArrivalRate = monitoringResult.submitWindowMs > 0
   ? Number((acceptedTaskCount / (monitoringResult.submitWindowMs / 1000)).toFixed(2)) : 0;
 const result = {
-  test: mode === "mixed" ? "synthetic mixed viewer and monitoring-task burst" : "synthetic fixture event and evidence read burst",
+  test: mode === "mixed" ? "synthetic mixed viewer and monitoring-task run"
+    : viewerDurationMs > 0 ? "synthetic sustained event and evidence read run" : "synthetic fixture event and evidence read burst",
   mode,
   fixtureOnly: true,
   identities: uniqueUsers.size,
+  requestedViewerDurationMs: viewerDurationMs,
+  viewerIntervalMs,
+  actualViewerDurationMs: Math.round(viewerElapsedMs),
+  viewerIterationsPerIdentity: percentileSummary(viewerResult.iterationsPerIdentity),
   completedViewerWorkflows: viewerLatencies.length - viewerFailures.length,
   attemptedViewerWorkflows: viewerLatencies.length,
   viewerReadCalls,
@@ -296,6 +331,7 @@ const result = {
   viewerFailures,
   monitoringTasks: {
     requested: monitoringResult.requested,
+    submissionIntervalMs: taskIntervalMs,
     accepted: acceptedTaskCount,
     target: monitoringTarget ? {
       ruleId: monitoringTarget.rule.id,
@@ -317,19 +353,24 @@ const result = {
     unsettledAtEnd: monitoringResult.unsettled,
     statuses: monitoringResult.statuses,
     failures: monitoringResult.failures,
-    operationLatencyMs: percentileSummary(monitoringResult.taskLatencies),
+    operationObservedLatencyMs: percentileSummary(monitoringResult.taskLatencies),
   },
   combinedWorkflowCount: combinedLatencies.length,
   failedWorkflows: totalFailures,
   totalElapsedMs: Math.round(elapsedMs),
   combinedThroughputPerSecond: Number((combinedLatencies.length / (elapsedMs / 1000)).toFixed(1)),
   viewerThroughputPerSecond: Number((viewerLatencies.length / (viewerElapsedMs / 1000)).toFixed(1)),
+  viewerApiRequestsPerSecond: Number((viewerReadCalls / (viewerElapsedMs / 1000)).toFixed(1)),
   latencyMs: percentileSummary(combinedLatencies),
   viewerLatencyMs: percentileSummary(viewerLatencies),
   totalVisibleEventRows: visibleEventCount,
   totalVisibleEvidenceRecords: visibleEvidenceCount,
   processRssBytesBefore: memoryBefore,
+  processRssBytesPeakSampled: Math.max(...rssSamples),
   processRssBytesAfter: memoryAfter,
+  processCpuTimeMs: Math.round(processCpuTimeMs),
+  processCpuUtilizationOfOneCorePercent: Number((processCpuTimeMs / elapsedMs * 100).toFixed(1)),
+  processCpuUtilizationOfHostPercent: Number((processCpuTimeMs / elapsedMs / os.cpus().length * 100).toFixed(2)),
   cpuCount: os.cpus().length,
   loadAverage: os.loadavg(),
   thresholds: "not configured; measurement only",

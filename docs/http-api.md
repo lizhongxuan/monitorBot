@@ -58,6 +58,8 @@
 
 调用时使用 `Authorization: Bearer <token>`。非回环请求必须通过 HTTPS。若 TLS 在反向代理终止，用 `MONITOR_TRUSTED_PROXIES` 配置服务端明确允许的代理 IP/CIDR（CIDR 不得宽于 IPv4 `/16` 或 IPv6 `/48`）；只有这些代理可以提供 `X-Forwarded-*`，未配置时服务不信任转发头。代理必须覆盖而非透传客户端提供的转发头，且 API 不得绕过代理直接暴露。服务端只在映射的组织/项目内查找来源，并要求能力为启用的 `DATA_SOURCE`/`API`、对象类型匹配且数据库中的凭证引用等于配置引用；事件以 `source:<sourceId>` 身份写审计。相同 `requestId` 重放返回原结果；新请求 ID 携带相同来源事件 ID 也不会重复建任务。该配置是进程环境凭证注入，不等同于企业密钥管理服务；生产模式仍未开放，也未连接真实来源。
 
+每项目未完成的 `source.event.evaluate` 操作有容量上限，由 `MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT` 配置，默认 `1000`，允许范围 `1–100000`。并发新事件在项目事务锁下检查容量；超限返回 HTTP `429`、错误码 `SOURCE_EVENT_CAPACITY_REACHED` 和 `Retry-After: 5`。拒绝时本次事件、operation、job 和幂等记录一并回滚，仅保留一条不含事件正文/凭证的拒绝审计；容量释放后可用原 `requestId` 重试。来源事件去重和幂等重放仍优先返回原结果。
+
 ## 规则和来源合同
 
 规则版本只允许数据型检查项，不接受脚本或可执行代码。单条件检查可用 `field`、`operator`、`value`、`outcome` 和可选 `reason`；组合条件使用 `allOf`，要求列表中的每个条件都成立：

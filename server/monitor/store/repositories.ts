@@ -237,6 +237,39 @@ export async function createOperation(
   return row;
 }
 
+export class SourceEventCapacityExceededError extends Error {
+  readonly limit: number;
+
+  constructor(limit: number) {
+    super("SOURCE_EVENT_CAPACITY_REACHED");
+    this.name = "SourceEventCapacityExceededError";
+    this.limit = limit;
+  }
+}
+
+/**
+ * Serialize admission for new source events within one project, so concurrent
+ * pushes cannot exceed the configured number of unfinished evaluations.
+ * Call after inserting a new source event and before creating its operation;
+ * the surrounding transaction rolls that event back when capacity is full.
+ */
+export async function assertSourceEventCapacity(tx: StoreTransaction, limit: number): Promise<void> {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100_000) {
+    throw new Error("Source event capacity must be an integer from 1 to 100000");
+  }
+  const scopeKey = `monitor-source-event-capacity:${tx.scope.organizationId}:${tx.scope.projectId}`;
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [scopeKey]);
+  const result = await tx.query<{ count: number }>(
+    `SELECT count(*)::integer AS count
+       FROM operations
+      WHERE organization_id = $1 AND project_id = $2
+        AND operation_type = 'source.event.evaluate'
+        AND status NOT IN ('DONE', 'FAILED')`,
+    [tx.scope.organizationId, tx.scope.projectId],
+  );
+  if ((result.rows[0]?.count ?? 0) >= limit) throw new SourceEventCapacityExceededError(limit);
+}
+
 export async function getOperation(tx: StoreTransaction, operationId: string): Promise<Record<string, unknown> | null> {
   const result = await tx.query<Record<string, unknown>>(
     `SELECT id, operation_type, status, input, result, error, progress, version,

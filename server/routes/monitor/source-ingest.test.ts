@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
+import { claimJobs, completeJob } from "../../monitor/store/repositories.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 
 function isDisposableLoopbackUrl(value: string | undefined): value is string {
@@ -25,12 +26,17 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
   const projectId = randomUUID();
   const sourceId = randomUUID();
   const mismatchedCredentialSourceId = randomUUID();
+  const capacityOrganizationId = randomUUID();
+  const capacityProjectId = randomUUID();
+  const capacitySourceId = randomUUID();
   const credentialRef = "secret-store/monitor/source-ingest-test";
   const sourceToken = "synthetic-source-token-material-0123456789";
   const mismatchedSourceToken = "synthetic-other-source-token-0123456789";
+  const capacitySourceToken = "synthetic-capacity-source-token-0123456789";
   const adminPool = new Pool({ connectionString: databaseUrl, max: 2, application_name: "monitorbot-source-ingest-admin" });
   const database = new MonitorDatabase(new Pool({ connectionString: databaseUrl, max: 4, application_name: "monitorbot-source-ingest-test" }));
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
+  let capacityApp: Awaited<ReturnType<typeof createMonitorApp>>;
 
   beforeAll(async () => {
     const migrationResult = await applyMigrations(adminPool);
@@ -55,6 +61,22 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         );
       }
     });
+    const capacityScope = { organizationId: capacityOrganizationId, projectId: capacityProjectId, userId: "source-capacity-test" };
+    await database.transaction(capacityScope, async (tx) => {
+      await tx.query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)",
+        [capacityOrganizationId, "Source capacity organization", `source-capacity-${capacityOrganizationId}`]);
+      await tx.query("INSERT INTO projects (id, organization_id, name) VALUES ($1, $2, $3)",
+        [capacityProjectId, capacityOrganizationId, "Source capacity project"]);
+      await tx.query(
+        `INSERT INTO capabilities
+           (id, organization_id, project_id, name, business_domain, object_type, source_type,
+            source_ref, scope, refresh_seconds, credential_ref, status, created_by)
+         VALUES ($1, $2, $3, 'Capacity test source', 'release monitoring', 'release', 'API',
+                 $4, '{"project":"synthetic"}'::jsonb, 3600, 'secret-store/monitor/capacity-test', 'ACTIVE', $5)`,
+        [capacitySourceId, capacityOrganizationId, capacityProjectId,
+          `https://source.invalid/${capacitySourceId}`, capacityScope.userId],
+      );
+    });
 
     const config: AppConfig = {
       nodeEnv: "test",
@@ -73,13 +95,26 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
           credentialRef: "secret-store/monitor/configured-reference",
           token: mismatchedSourceToken,
         },
+        {
+          sourceId: capacitySourceId,
+          organizationId: capacityOrganizationId,
+          projectId: capacityProjectId,
+          credentialRef: "secret-store/monitor/capacity-test",
+          token: capacitySourceToken,
+        },
       ],
     };
     app = await createMonitorApp({ config, database, webRoot: "/nonexistent-monitorbot-test-web-root" });
+    capacityApp = await createMonitorApp({
+      config: { ...config, maxOutstandingSourceEvents: 1 },
+      database,
+      webRoot: "/nonexistent-monitorbot-capacity-test-web-root",
+    });
   });
 
   afterAll(async () => {
     if (app) await app.close();
+    if (capacityApp) await capacityApp.close();
     await database.close();
     await adminPool.end();
   });
@@ -173,6 +208,65 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       userId: `source:${sourceId}`,
       authorizationRef: `source-credential:${credentialRef}`,
     }]);
+  });
+
+  it("rejects concurrent source events at project capacity without partial records, then accepts a retry after work completes", async () => {
+    const bodies = [1, 2].map((index) => ({
+      requestId: `capacity-request-${randomUUID()}`,
+      sourceEventId: `capacity-event-${randomUUID()}`,
+      objectType: "release",
+      objectRef: `release/capacity-${index}`,
+      payload: { commit: `capacity-${index}` },
+    }));
+    const headers = { authorization: `Bearer ${capacitySourceToken}` };
+    const responses = await Promise.all(bodies.map((payload) => capacityApp.inject({
+      method: "POST",
+      url: `/api/monitor/sources/${capacitySourceId}/events`,
+      headers,
+      payload,
+    })));
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([202, 429]);
+    const rejectedIndex = responses.findIndex((response) => response.statusCode === 429);
+    const acceptedIndex = 1 - rejectedIndex;
+    const rejectedResponse = responses[rejectedIndex]!;
+    const acceptedResponse = responses[acceptedIndex]!;
+    expect(rejectedResponse.headers["retry-after"]).toBe("5");
+    expect(rejectedResponse.json()).toMatchObject({
+      error: { code: "SOURCE_EVENT_CAPACITY_REACHED" },
+      retryAfterSeconds: 5,
+    });
+    const scope = { organizationId: capacityOrganizationId, projectId: capacityProjectId, userId: "source-capacity-test" };
+    const state = await database.transaction(scope, async (tx) => {
+      const persisted = await tx.query<{ events: number; operations: number; jobs: number; idempotency: number; rejections: number }>(
+        `SELECT
+           (SELECT count(*) FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_event_id = ANY($3::text[]))::integer AS events,
+           (SELECT count(*) FROM operations WHERE organization_id = $1 AND project_id = $2 AND operation_type = 'source.event.evaluate')::integer AS operations,
+           (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND kind = 'source.event.evaluate')::integer AS jobs,
+           (SELECT count(*) FROM idempotency_keys WHERE organization_id = $1 AND project_id = $2 AND request_id = ANY($4::text[]))::integer AS idempotency,
+           (SELECT count(*) FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND action = 'source.event.capacity_rejected')::integer AS rejections`,
+        [capacityOrganizationId, capacityProjectId, bodies.map((body) => body.sourceEventId), bodies.map((body) => body.requestId)],
+      );
+      return persisted.rows[0];
+    });
+    expect(state).toEqual({ events: 1, operations: 1, jobs: 1, idempotency: 1, rejections: 1 });
+
+    const acceptedOperation = acceptedResponse.json<{ operationId: string }>().operationId;
+    const queued = await database.transaction(scope, (tx) => claimJobs(tx, {
+      workerId: "source-capacity-test-worker", limit: 1, leaseMs: 60_000, kinds: ["source.event.evaluate"],
+    }));
+    expect(queued[0]?.operation_id).toBe(acceptedOperation);
+    expect(await database.transaction(scope, (tx) => completeJob(tx, {
+      jobId: queued[0]!.id, leaseToken: queued[0]!.lease_token!, result: { fixture: true },
+    }))).toBe(true);
+
+    const retry = await capacityApp.inject({
+      method: "POST",
+      url: `/api/monitor/sources/${capacitySourceId}/events`,
+      headers,
+      payload: bodies[rejectedIndex]!,
+    });
+    expect(retry.statusCode).toBe(202);
+    expect(retry.json()).toMatchObject({ status: "QUEUED" });
   });
 
   it("rejects a configured token when its credential reference does not match the capability", async () => {
