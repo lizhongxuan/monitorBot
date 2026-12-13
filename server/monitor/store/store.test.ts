@@ -409,6 +409,15 @@ describe("monitor store scope", () => {
         action: "bot_api.attempt_rate_limited", objectType: "bot-api", objectId: "synthetic-bot",
         outcome: "DENIED", details: { synthetic: true },
       });
+
+      const botFailure = await createOperation(tx, { operationType: "source.event.evaluate", input: { synthetic: true } });
+      await tx.query(
+        `UPDATE operations SET status = 'FAILED', result = $4::jsonb, error = $5::jsonb,
+             updated_at = clock_timestamp() - interval '1 second'
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [scopeC.organizationId, scopeC.projectId, botFailure.id,
+          JSON.stringify({ botId: "synthetic-health-bot" }), JSON.stringify({ code: "BOT_BOT_FAILED" })],
+      );
     });
 
     const ownSummary = await database.transaction(scopeC, getHealthSummary);
@@ -422,13 +431,27 @@ describe("monitor store scope", () => {
     expect(Number(ownSummary.oldestReadyJobWaitSeconds)).toBeGreaterThanOrEqual(90);
     expect(Number(ownSummary.botRateLimitedJobs)).toBe(1);
     expect(Number(ownSummary.botRateLimitEvents24h)).toBe(1);
+    expect(Number(ownSummary.currentUnavailableBots)).toBe(1);
     expect(Date.parse(String(ownSummary.botNextRetryAt))).toBeGreaterThan(Date.now());
     expect(Number(ownSummary.affectedRules)).toBe(1);
     expect(Number(otherSummary.collectorPollJobs24h)).toBe(0);
     expect(Number(otherSummary.currentCollectorPollFailures)).toBe(0);
     expect(Number(otherSummary.botRateLimitedJobs)).toBe(0);
     expect(Number(otherSummary.botRateLimitEvents24h)).toBe(0);
+    expect(Number(otherSummary.currentUnavailableBots)).toBe(0);
     expect(Number(otherSummary.affectedRules)).toBe(0);
+
+    const recoveredSummary = await database.transaction(scopeC, async (tx) => {
+      const botRecovery = await createOperation(tx, { operationType: "source.event.evaluate", input: { synthetic: true } });
+      await tx.query(
+        `UPDATE operations SET status = 'DONE', result = $4::jsonb, error = NULL,
+             updated_at = clock_timestamp()
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [scopeC.organizationId, scopeC.projectId, botRecovery.id, JSON.stringify({ botId: "synthetic-health-bot" })],
+      );
+      return getHealthSummary(tx);
+    });
+    expect(Number(recoveredSummary.currentUnavailableBots)).toBe(0);
   });
 
   it("accepts only active Skill references registered in the current project", async () => {

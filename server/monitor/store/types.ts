@@ -81,6 +81,7 @@ export interface EnqueueJobInput {
   priority?: number;
   availableAt?: Date;
   maxAttempts?: number;
+  lastError?: unknown;
 }
 
 export interface ClaimJobsOptions {

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
+import { isAbsolute } from "node:path";
 
 export interface AppConfig {
   nodeEnv: "development" | "test" | "production";
@@ -17,6 +18,7 @@ export interface AppConfig {
   trustedProxies?: string[];
   sourcePushCredentials?: SourcePushCredential[];
   openMausBotBaseUrl?: string;
+  openMausBotSocketPath?: string;
   openMausBotBotId?: string;
   /** Runtime-only secret: obtained from the process environment, never logged or persisted. */
   openMausBotApiKey?: string;
@@ -210,11 +212,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const botApiRatePolicyConfig = botApiRatePolicy(env);
 
   const openMausBotBaseUrl = env.OPENMAUSBOT_BASE_URL?.trim() ?? "";
+  const openMausBotSocketPath = env.OPENMAUSBOT_UNIX_SOCKET_PATH?.trim() ?? "";
   const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
   const openMausBotApiKey = env.OPENMAUSBOT_API_KEY ?? "";
-  const configuredBotFields = [openMausBotBaseUrl, openMausBotBotId, openMausBotApiKey].filter(Boolean).length;
-  if (configuredBotFields !== 0 && configuredBotFields !== 3) {
-    throw new Error("OPENMAUSBOT_BASE_URL, OPENMAUSBOT_BOT_ID, and OPENMAUSBOT_API_KEY must be configured together");
+  const hasBotConfiguration = [openMausBotBaseUrl, openMausBotSocketPath, openMausBotBotId, openMausBotApiKey].some(Boolean);
+  if (hasBotConfiguration && (
+    Boolean(openMausBotBaseUrl) === Boolean(openMausBotSocketPath)
+    || !openMausBotBotId
+    || !openMausBotApiKey
+  )) {
+    throw new Error("Configure exactly one OpenMausBot transport (BASE_URL or UNIX_SOCKET_PATH), BOT_ID, and API_KEY together");
+  }
+  if (openMausBotSocketPath && (
+    !isAbsolute(openMausBotSocketPath)
+    || /[\u0000\r\n]/.test(openMausBotSocketPath)
+    || Buffer.byteLength(openMausBotSocketPath) > 103
+  )) {
+    throw new Error("OPENMAUSBOT_UNIX_SOCKET_PATH must be an absolute local socket path of at most 103 bytes");
   }
   if (/[\r\n]/.test(openMausBotApiKey)) throw new Error("OPENMAUSBOT_API_KEY contains invalid line breaks");
 
@@ -231,6 +245,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     maxOutstandingSourceEvents: maxOutstandingSourceEvents(env),
     trustedProxies: trustedProxies(env),
     sourcePushCredentials: sourcePushCredentials(env),
-    ...(configuredBotFields === 3 ? { openMausBotBaseUrl, openMausBotBotId, openMausBotApiKey } : {}),
+    ...(openMausBotBaseUrl ? { openMausBotBaseUrl } : {}),
+    ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
+    ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),
   };
 }

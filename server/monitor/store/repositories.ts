@@ -15,6 +15,7 @@ import type {
 export interface InsertSourceEventInput {
   id?: string;
   sourceId: string;
+  capabilityVersion?: number | null;
   sourceEventId: string;
   eventKey: string;
   objectRef?: string;
@@ -188,15 +189,28 @@ export async function insertSourceEvent(
   input: InsertSourceEventInput,
 ): Promise<InsertSourceEventResult> {
   const id = input.id ?? randomUUID();
+  let capabilityVersion = input.capabilityVersion;
+  if (capabilityVersion === undefined) {
+    const capability = await tx.query<{ version: number }>(
+      `SELECT version FROM capabilities
+        WHERE organization_id = $1 AND project_id = $2 AND id::text = $3
+        FOR SHARE`,
+      [tx.scope.organizationId, tx.scope.projectId, input.sourceId],
+    );
+    capabilityVersion = capability.rowCount === 1 ? Number(capability.rows[0]?.version) : null;
+  }
+  if (capabilityVersion !== null && (!Number.isSafeInteger(capabilityVersion) || capabilityVersion < 1)) {
+    throw new Error("SOURCE_CAPABILITY_VERSION_INVALID");
+  }
   const result = await tx.query<InsertSourceEventResult>(
     `INSERT INTO source_events
        (id, organization_id, project_id, source_id, source_event_id, event_key,
-        object_ref, happened_at, payload)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+        object_ref, happened_at, payload, capability_version)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
      ON CONFLICT (organization_id, project_id, source_id, source_event_id) DO NOTHING
      RETURNING id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload`,
     [id, tx.scope.organizationId, tx.scope.projectId, input.sourceId, input.sourceEventId,
-      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload)],
+      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload), capabilityVersion],
   );
   const row = result.rows[0];
   if (row) return { ...row, inserted: true };
@@ -320,14 +334,14 @@ export async function enqueueJob(tx: StoreTransaction, input: EnqueueJobInput): 
   const result = await tx.query<StoredJob>(
     `INSERT INTO jobs
        (id, organization_id, project_id, operation_id, kind, aggregate_type, aggregate_id,
-        dedupe_key, payload, priority, available_at, max_attempts)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, COALESCE($11, now()), $12)
+        dedupe_key, payload, priority, available_at, max_attempts, last_error)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, COALESCE($11, now()), $12, $13::jsonb)
      ON CONFLICT (organization_id, project_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
      RETURNING *`,
     [id, tx.scope.organizationId, tx.scope.projectId, input.operationId ?? null,
       input.kind, input.aggregateType, input.aggregateId ?? null, input.dedupeKey ?? null,
       JSON.stringify(input.payload ?? {}), input.priority ?? 0, input.availableAt ?? null,
-      input.maxAttempts ?? 8],
+      input.maxAttempts ?? 8, input.lastError === undefined ? null : JSON.stringify(input.lastError)],
   );
   if (result.rows[0]) return { job: result.rows[0], inserted: true };
 
@@ -1865,6 +1879,23 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
            ORDER BY object_id, occurred_at DESC, id DESC
         ) AS latest_collector_poll
         WHERE outcome = 'FAILED') AS "currentCollectorPollFailures",
+       (SELECT count(*)::integer FROM (
+          SELECT DISTINCT ON (object_id) object_id, outcome, details->>'errorCode' AS error_code
+            FROM audit_log
+           WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+             AND outcome IN ('SUCCEEDED', 'FAILED')
+           ORDER BY object_id, occurred_at DESC, id DESC
+        ) AS latest_credential_poll
+        WHERE outcome = 'FAILED' AND error_code = 'SOURCE_CREDENTIAL_INVALID') AS "currentInvalidSourceCredentials",
+       (SELECT count(*)::integer FROM (
+          SELECT DISTINCT ON (result->>'botId') result->>'botId' AS bot_id, status, error->>'code' AS error_code
+            FROM operations
+           WHERE organization_id = $1 AND project_id = $2
+             AND NULLIF(result->>'botId', '') IS NOT NULL
+             AND status IN ('DONE', 'FAILED', 'SUBMIT_UNKNOWN')
+           ORDER BY result->>'botId', updated_at DESC, id DESC
+        ) AS latest_bot_operation
+        WHERE error_code IN ('BOT_BOT_FAILED', 'BOT_UNAVAILABLE')) AS "currentUnavailableBots",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'QUEUED')::integer AS "queuedJobs",
        COALESCE((SELECT floor(GREATEST(0, EXTRACT(EPOCH FROM (now() - min(created_at)))))::integer
           FROM jobs WHERE organization_id = $1 AND project_id = $2

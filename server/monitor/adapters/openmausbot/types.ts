@@ -19,7 +19,9 @@ export type BotInspectResult =
 
 export interface OpenMausBotAdapterOptions {
   /** OpenMausBot origin, such as https://bot.internal or http://127.0.0.1:19990. */
-  baseUrl: string;
+  baseUrl?: string;
+  /** Optional private local HTTP socket. Exactly one of baseUrl/socketPath is required. */
+  socketPath?: string;
   botId: string;
   /** Resolve the per-bot Bot API key at call time; never log or persist it here. */
   keyProvider: () => string | Promise<string>;

@@ -6,6 +6,7 @@ import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import {
   assertSourceEventCapacity,
+  appendOutboxEvent,
   createOperation,
   enqueueJob,
   insertSourceEvent,
@@ -112,11 +113,13 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           objectType: string;
           credentialRef: string | null;
           status: string;
+          version: number;
         }>(
           `SELECT id::text, source_type AS "sourceType", object_type AS "objectType",
-                  credential_ref AS "credentialRef", status
+                  credential_ref AS "credentialRef", status, version
              FROM capabilities
-            WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+            WHERE organization_id = $1 AND project_id = $2 AND id = $3
+            FOR SHARE`,
           [actor.organizationId, actor.projectId, request.params.id],
         );
         const source = sourceResult.rows[0];
@@ -127,6 +130,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         }
         const event = await insertSourceEvent(tx, {
           sourceId: request.params.id,
+          capabilityVersion: Number(source.version),
           sourceEventId: body.sourceEventId,
           eventKey: requestDigest({ sourceId: request.params.id, objectRef: body.objectRef, payload: body.payload }),
           objectRef: body.objectRef,
@@ -253,7 +257,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         notifications = notices.rows.map((row) => ({
           id: row.id, eventId: request.params.id,
           title: safeExcerpt(row.summary) ?? "监控事件通知",
-          status: row.status === "SENDING" || row.status === "SILENCED" ? "PENDING" : row.status,
+          status: row.status === "SENDING" ? "PENDING" : row.status,
           createdAt: row.createdAt,
         }));
         actions = ticketActions.rows;
@@ -314,7 +318,46 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [actionId, actor.organizationId, actor.projectId, ticket.id, actor.userId, actionMap[body.action], body.reason.trim(), ticket.version],
       );
-      await appendAudit(tx, actor, { action: `event.${body.action}`, objectType: "event", objectId: request.params.id, outcome: "SUCCEEDED", details: { ticketId: ticket.id, actionId } });
+      if (body.action !== "action") {
+        await tx.query(
+          `UPDATE monitor_events SET status = $4, version = version + 1, updated_at = now()
+            WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+          [actor.organizationId, actor.projectId, request.params.id, statusMap[body.action]],
+        );
+      }
+      let silencedNotificationCount = 0;
+      if (body.action === "silence") {
+        const silenced = await tx.query<{ id: string }>(
+          `UPDATE notifications SET status = 'SILENCED', delivery_ref = NULL, last_error = NULL, updated_at = now()
+            WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3 AND status = 'PENDING'
+            RETURNING id`,
+          [actor.organizationId, actor.projectId, ticket.id],
+        );
+        silencedNotificationCount = silenced.rowCount ?? silenced.rows.length;
+        for (const notification of silenced.rows) {
+          await appendOutboxEvent(tx, {
+            eventType: "monitor.notification.silenced",
+            aggregateType: "notification",
+            aggregateId: notification.id,
+            dedupeKey: `notification.silenced:${notification.id}`,
+            payload: { notificationId: notification.id, status: "SILENCED" },
+          });
+          await appendAudit(tx, actor, {
+            action: "notification.delivery.silenced",
+            objectType: "notification",
+            objectId: notification.id,
+            outcome: "SUCCEEDED",
+            details: { cause: "event.silence" },
+          });
+        }
+      }
+      await appendAudit(tx, actor, {
+        action: `event.${body.action}`,
+        objectType: "event",
+        objectId: request.params.id,
+        outcome: "SUCCEEDED",
+        details: { ticketId: ticket.id, actionId, ...(body.action === "silence" ? { silencedNotificationCount } : {}) },
+      });
       return { status: 201, body: { id: actionId, ticketId: ticket.id, status: statusMap[body.action] } };
     }));
     return response(reply, result);

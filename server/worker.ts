@@ -14,10 +14,10 @@ import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-us
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
-import { fixtureIdentities } from "./monitor/auth.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
+import { resolveWorkerScopes } from "./worker-scopes.ts";
 import {
   appendAudit,
   appendOutboxEvent,
@@ -59,16 +59,6 @@ import type { StoreScope, StoredJob, StoreTransaction } from "./monitor/store/ty
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
 const leaseMs = 30_000;
-
-function fixtureScopes(): StoreScope[] {
-  const seen = new Set<string>();
-  return fixtureIdentities.flatMap((identity) => {
-    const key = `${identity.organizationId}:${identity.projectId}`;
-    if (seen.has(key)) return [];
-    seen.add(key);
-    return [{ organizationId: identity.organizationId, projectId: identity.projectId, userId: "system:monitor-worker" }];
-  });
-}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -227,8 +217,12 @@ function botApprovalPollDelayMs(attempt: number, seed = ""): number {
 }
 
 function botApiRateKey(config: ReturnType<typeof loadConfig>): string {
-  if (!config.openMausBotBaseUrl || !config.openMausBotBotId) throw new Error("BOT_CONFIGURATION_REQUIRED");
-  return `${new URL(config.openMausBotBaseUrl).origin}/bots/${encodeURIComponent(config.openMausBotBotId)}`;
+  if (!config.openMausBotBotId) throw new Error("BOT_CONFIGURATION_REQUIRED");
+  const target = config.openMausBotBaseUrl
+    ? new URL(config.openMausBotBaseUrl).origin
+    : config.openMausBotSocketPath ? `unix:${config.openMausBotSocketPath}` : undefined;
+  if (!target) throw new Error("BOT_CONFIGURATION_REQUIRED");
+  return `${target}/bots/${encodeURIComponent(config.openMausBotBotId)}`;
 }
 
 function botPrompt(plan: BotJudgmentPlan): string {
@@ -1412,7 +1406,10 @@ async function processRequestDraftInspect(
     ? undefined : "Bot 草稿线程无法核验；未创建规则。" };
   if (!(await finishRequestDraftOperation(database, scope, draftJob, {
     mode: "inspection", status, result,
-    ...(status === "WAITING_APPROVAL" ? {} : { error: { code: "BOT_DRAFT_INSPECTION_UNKNOWN" } }),
+    ...(status === "WAITING_APPROVAL" ? {} : {
+      error: { code: inspected.status === "failed" && inspected.code === "bot_failed"
+        ? "BOT_BOT_FAILED" : "BOT_DRAFT_INSPECTION_UNKNOWN" },
+    }),
   }))) throw new Error("BOT_DRAFT_OPERATION_CHANGED");
 }
 
@@ -1495,7 +1492,7 @@ async function prepareBotJudgment(
         Number(item.version) === Number(config.approvedVersion) && item.status === "APPROVED");
       if (!version) return [];
       const definition = record(version.definition);
-      if (definition.objectType && definition.objectType !== objectType) return [];
+      if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) return [];
       const ruleVersionId = safeText(version.id, 80);
       if (!ruleVersionId) return [];
       return [{ config, version, definition, ruleVersionId }];
@@ -1835,10 +1832,12 @@ async function botSingleEvidenceProblem(
             evidence_row.stale_at AS "staleAt", evidence_row.authorization_ref AS "authorizationRef",
             evidence_row.content, evidence_row.content_sha256 AS "contentSha256",
             source_row.source_id AS "sourceId", source_row.source_event_id AS "sourceEventId",
-            source_row.payload AS "sourcePayload", event_row.object_type AS "eventObjectType",
+            source_row.payload AS "sourcePayload", source_row.capability_version AS "capturedCapabilityVersion",
+            capability.version AS "currentCapabilityVersion", event_row.object_type AS "eventObjectType",
             event_row.object_ref AS "eventObjectRef", event_row.rule_version_id AS "eventRuleVersionId",
             rule_version.version AS "ruleVersion", rule_version.review_status AS "reviewStatus",
-            rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion"
+            rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion",
+            capability.status AS "capabilityStatus", capability.source_type AS "capabilitySourceType"
        FROM evidence AS evidence_row
        JOIN monitor_events AS event_row
          ON event_row.organization_id = evidence_row.organization_id
@@ -1846,6 +1845,9 @@ async function botSingleEvidenceProblem(
        JOIN source_events AS source_row
          ON source_row.organization_id = evidence_row.organization_id
         AND source_row.project_id = evidence_row.project_id AND source_row.id = $5
+       JOIN capabilities AS capability
+         ON capability.organization_id = source_row.organization_id
+        AND capability.project_id = source_row.project_id AND capability.id::text = source_row.source_id
        JOIN rule_versions AS rule_version
          ON rule_version.organization_id = event_row.organization_id
         AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
@@ -1854,7 +1856,7 @@ async function botSingleEvidenceProblem(
         AND rule_config.project_id = rule_version.project_id AND rule_config.id = rule_version.rule_id
       WHERE evidence_row.organization_id = $1 AND evidence_row.project_id = $2
         AND evidence_row.id = $3 AND evidence_row.event_id = $4
-      FOR SHARE OF evidence_row, event_row, source_row, rule_version, rule_config`,
+      FOR SHARE OF evidence_row, event_row, source_row, capability, rule_version, rule_config`,
     [scope.organizationId, scope.projectId, target.evidenceId, target.eventId, plan.sourceEventId],
   );
   const row = result.rows[0];
@@ -1863,6 +1865,13 @@ async function botSingleEvidenceProblem(
   const staleAt = row.staleAt === null ? null : evidenceDate(row.staleAt);
   if (!capturedAt || capturedAt.getTime() > Date.now() + 60_000 || (row.staleAt !== null && (!staleAt || staleAt.getTime() <= Date.now()))) {
     return "研判证据缺失有效采集时间或已过期，结论保持待确认。";
+  }
+  if (row.capabilityStatus !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(String(row.capabilitySourceType))) {
+    return "研判来源当前不可用或授权已撤销，结论保持待确认。";
+  }
+  if (!Number.isSafeInteger(Number(row.capturedCapabilityVersion))
+    || Number(row.capturedCapabilityVersion) !== Number(row.currentCapabilityVersion)) {
+    return "研判来源授权配置已变化，结论保持待确认。";
   }
   const content = record(row.content);
   const supplemental = content.kind === "supplemental_read";
@@ -2074,7 +2083,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       const chosen = versions.map(record).find((version) => Number(version.version) === Number(config.approvedVersion) && version.status === "APPROVED");
       if (!chosen) continue;
       const definition = record(chosen.definition);
-      if (!definition.objectType || definition.objectType === objectType) matching.push({ config, version: chosen });
+      if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) continue;
+      matching.push({ config, version: chosen });
     }
     if (!matching.length) return { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源事件已保留。" };
 
@@ -2454,6 +2464,7 @@ interface CollectorPollConfiguration {
   capabilityObjectType: string;
   capabilityScope: Record<string, unknown>;
   capabilityStatus: string;
+  capabilityVersion: number;
   freshnessSeconds: number | null;
 }
 
@@ -2478,7 +2489,12 @@ function collectorCursorValues(scope: StoreScope, identity: CollectorCursorIdent
 }
 
 function sourceError(error: unknown): SourceAdapterError {
-  if (error instanceof SourceAdapterError) return error;
+  if (error instanceof SourceAdapterError) {
+    if (error.code === "SOURCE_CREDENTIAL_INVALID") {
+      return new SourceAdapterError(error.code, "Source credentials were rejected.");
+    }
+    return error;
+  }
   return new SourceAdapterError("SOURCE_UNAVAILABLE", "Source adapter failed safely.");
 }
 
@@ -2518,9 +2534,10 @@ async function saveCollectorPage(
           AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
           AND capability.source_ref = $6 AND capability.source_type = $7
           AND capability.object_type = $8 AND capability.scope = $9::jsonb
+          AND capability.version = $10
         FOR SHARE OF collector, version_row, capability`,
       [...values.slice(0, 5), identity.sourceRef, identity.sourceType,
-        identity.capabilityObjectType, JSON.stringify(identity.capabilityScope)],
+        identity.capabilityObjectType, JSON.stringify(identity.capabilityScope), identity.capabilityVersion],
     );
     if (stillActive.rowCount !== 1) throw new SourceAdapterError("SOURCE_NOT_READY", "Collector configuration changed while polling.");
 
@@ -2565,6 +2582,7 @@ async function saveCollectorPage(
       const eventKey = `${identity.collectorId}:${identity.version}:${event.sourceEventId}`;
       const inserted = await insertSourceEvent(tx, {
         sourceId: identity.capabilityId,
+        capabilityVersion: identity.capabilityVersion,
         sourceEventId: event.sourceEventId,
         eventKey,
         objectRef: event.objectRef ?? "",
@@ -2625,7 +2643,7 @@ export async function pollCollector(
               capability.id::text AS "capabilityId", capability.source_ref AS "sourceRef",
               capability.source_type AS "sourceType", capability.object_type AS "capabilityObjectType",
               capability.scope AS "capabilityScope", capability.refresh_seconds AS "freshnessSeconds",
-              capability.status AS "capabilityStatus"
+              capability.status AS "capabilityStatus", capability.version AS "capabilityVersion"
          FROM collectors collector JOIN collector_versions version_row
            ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
           AND version_row.collector_id = collector.id AND version_row.version = collector.approved_version
@@ -2649,6 +2667,7 @@ export async function pollCollector(
       capabilityObjectType: safeText(row.capabilityObjectType, 120),
       capabilityScope: record(row.capabilityScope),
       capabilityStatus: safeText(row.capabilityStatus, 40),
+      capabilityVersion: Number(row.capabilityVersion),
       freshnessSeconds: Number.isInteger(row.freshnessSeconds) ? Number(row.freshnessSeconds) : null,
     };
   });
@@ -2669,6 +2688,7 @@ export async function pollCollector(
 
   if (!configuration.capabilityId || configuration.capabilityStatus !== "ACTIVE"
     || configuration.sourceType !== "DATA_SOURCE" || !configuration.sourceRef.startsWith("fixture://")
+    || !Number.isSafeInteger(configuration.capabilityVersion) || configuration.capabilityVersion < 1
     || !objectType || configuration.capabilityObjectType !== objectType) {
     sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
     errorCode = "SOURCE_NOT_READY";
@@ -2683,6 +2703,7 @@ export async function pollCollector(
       const sourceFingerprint = createHash("sha256").update(stableSourceJson({
         sourceType: configuration.sourceType,
         sourceRef: configuration.sourceRef,
+        capabilityVersion: configuration.capabilityVersion,
         objectType,
         scope: configuration.capabilityScope,
       })).digest("hex");
@@ -3472,7 +3493,27 @@ async function processBotSubmission(
           priority: 25,
           availableAt: new Date(Date.now() + delayMs),
           maxAttempts: BOT_SUBMISSION_MAX_ATTEMPTS,
+          ...(submitted.status === "rate_limited"
+            ? { lastError: { code: "BOT_API_RATE_LIMITED", retryAfterMs: delayMs, source: "upstream" } }
+            : {}),
         });
+        if (submitted.status === "rate_limited") {
+          await appendAudit(tx, {
+            action: "bot_api.attempt_rate_limited",
+            objectType: "bot-api",
+            objectId: config.openMausBotBotId ?? "configured-bot",
+            outcome: "DENIED",
+            details: {
+              source: "upstream",
+              operationId: job.operation_id,
+              jobId: job.id,
+              sourceEventId: plan!.sourceEventId,
+              submissionAttempt,
+              retryAfterSeconds: submitted.retryAfterSeconds ?? null,
+              retryAfterMs: delayMs,
+            },
+          });
+        }
         const finished = await finishExternalSubmission(tx, {
           jobId: job.id,
           operationStatus: "RUNNING",
@@ -3507,7 +3548,7 @@ async function processBotSubmission(
       jobId: job.id,
       operationStatus: "FAILED",
       result: { ...priorOperationResult, status: "FAILED", sourceEventId: plan!.sourceEventId,
-        submissionAttempt, dataRound, ...(continuationThread ? { thread: continuationThread } : {}),
+        botId: config.openMausBotBotId, submissionAttempt, dataRound, ...(continuationThread ? { thread: continuationThread } : {}),
         attemptId, judgmentOutcome: "UNKNOWN", judgmentPlan: plan },
       error: { code: "BOT_" + String(failureCode).toUpperCase() },
     });
@@ -3616,7 +3657,9 @@ async function processInspectJob(
           : result.status === "not_found" ? "底座不再提供已持久化线程的查询结果。"
             : "Bot 线程无法核验，结论保持未知。";
     const unknown = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: detail };
-    await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", unknown, { code: "BOT_INSPECTION_UNKNOWN" }, plan,
+    const errorCode = result.status === "failed" && result.code === "bot_failed"
+      ? "BOT_BOT_FAILED" : "BOT_INSPECTION_UNKNOWN";
+    await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", unknown, { code: errorCode }, plan,
       "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), detail);
     return;
   }
@@ -3828,9 +3871,11 @@ async function processJob(
 
 async function run(): Promise<void> {
   const config = loadConfig();
-  const botAdapter = config.openMausBotBaseUrl && config.openMausBotBotId && config.openMausBotApiKey
+  const hasBotTransport = Boolean(config.openMausBotBaseUrl || config.openMausBotSocketPath);
+  const botAdapter = hasBotTransport && config.openMausBotBotId && config.openMausBotApiKey
     ? new OpenMausBotAdapter({
-      baseUrl: config.openMausBotBaseUrl,
+      ...(config.openMausBotBaseUrl ? { baseUrl: config.openMausBotBaseUrl } : {}),
+      ...(config.openMausBotSocketPath ? { socketPath: config.openMausBotSocketPath } : {}),
       botId: config.openMausBotBotId,
       keyProvider: () => config.openMausBotApiKey!,
     })
@@ -3839,13 +3884,12 @@ async function run(): Promise<void> {
   const database = new MonitorDatabase(pool);
   await verifyPostgres18(pool);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
-  const scopes = fixtureScopes();
-  if (!config.localFixtureAuth) throw new Error("Worker tenant discovery is not configured; use only explicit local fixture mode until OIDC/tenant registry is implemented");
+  const scopes = resolveWorkerScopes(config);
   for (const scope of scopes) {
     await reconcileInterruptedSubmissions(database, scope, 60_000);
     await reconcileInterruptedNotifications(database, scope, 60_000);
   }
-  process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} synthetic project scopes\n`);
+  process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} configured project scopes\n`);
   let stopping = false;
   let nextStaleSweepAt = Date.now() + 60_000;
   const schedulerKey = process.env.MONITOR_WORKER_SCHEDULER_KEY ?? "monitor-worker-default";

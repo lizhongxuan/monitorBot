@@ -3,18 +3,32 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Pool } from "pg";
 
 const botId = `monitorbot-fixture-bot-${randomUUID().slice(0, 8)}`;
 const approvalBotId = `monitorbot-approval-fixture-bot-${randomUUID().slice(0, 8)}`;
 const needsDataBotId = `monitorbot-needs-data-fixture-bot-${randomUUID().slice(0, 8)}`;
+const simulatedUserBotId = `monitorbot-simulated-user-fixture-bot-${randomUUID().slice(0, 8)}`;
 const apiKey = "synthetic-monitorbot-fixture-key";
+const mixedLoadBotResponseDelayMs = Number(process.env.MONITOR_LOAD_BOT_RESPONSE_DELAY_MS ?? 0);
+const mixedLoadWorkerPollMs = Number(process.env.MONITOR_LOAD_WORKER_POLL_MS ?? 500);
 const threads = new Map();
 const apiCalls = [];
+const rateLimitedSimulatedObjectRefs = new Set();
+const botUnavailableFailedObjectRefs = new Set();
 const processes = [];
+const mixedLoadBotIds = new Set();
+const mixedLoadWorkers = [];
 let server;
+let socketServer;
+let socketPath;
 let pendingCrashResponse;
 let pendingNeedsDataResponse;
+let pendingRuleVersionChangeResponse;
+let pendingSourceRevocationResponse;
 let needsDataCapabilityId;
 let approveNextRuleDraft = false;
 const approvedThreads = new Set();
@@ -184,15 +198,23 @@ async function runScript(scriptPath, baseUrl, extraEnv = {}) {
 }
 
 async function main() {
+  const mixedLoadBotCount = Number(process.env.MONITOR_LOAD_BOT_COUNT ?? 1);
+  assert(Number.isInteger(mixedLoadBotCount) && mixedLoadBotCount >= 1 && mixedLoadBotCount <= 20,
+    "MONITOR_LOAD_BOT_COUNT must be an integer from 1 to 20 for the integrated worker harness.");
+  assert(Number.isInteger(mixedLoadBotResponseDelayMs) && mixedLoadBotResponseDelayMs >= 0 && mixedLoadBotResponseDelayMs <= 5_000,
+    "MONITOR_LOAD_BOT_RESPONSE_DELAY_MS must be an integer from 0 to 5000.");
+  assert(Number.isInteger(mixedLoadWorkerPollMs) && mixedLoadWorkerPollMs >= 10 && mixedLoadWorkerPollMs <= 5_000,
+    "MONITOR_LOAD_WORKER_POLL_MS must be an integer from 10 to 5000.");
   const localUrl = new URL(process.env.DATABASE_URL ?? "");
   assert(localUrl.protocol === "postgres:" && ["127.0.0.1", "localhost", "[::1]"].includes(localUrl.hostname),
     "This integration smoke test requires a loopback PostgreSQL database.");
 
-  server = createHttpServer(async (request, response) => {
+  const botApiHandler = async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = /^\/hooks\/api\/bots\/([^/]+)\/messages$/.exec(url.pathname);
     const requestBotId = route ? decodeURIComponent(route[1]) : "";
-    if (!new Set([botId, approvalBotId, needsDataBotId]).has(requestBotId)) {
+    if (!new Set([botId, approvalBotId, needsDataBotId, simulatedUserBotId]).has(requestBotId)
+      && !mixedLoadBotIds.has(requestBotId)) {
       send(response, 404, { error: "not found" });
       return;
     }
@@ -214,8 +236,23 @@ async function main() {
       let reply = isConfigDraft ? fixtureRequestConfigDraftReply(input) : fixtureReply(body.message);
       const requireDraftApproval = isConfigDraft && approveNextRuleDraft;
       if (isConfigDraft) approveNextRuleDraft = false;
-      apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
+      apiCalls.push({ method: "POST", botId: requestBotId, authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
         requireDraftApproval, promptInput: input });
+      if (objectRef.startsWith("bot-unavailable-") && !botUnavailableFailedObjectRefs.has(objectRef)) {
+        botUnavailableFailedObjectRefs.add(objectRef);
+        apiCalls.at(-1).httpStatus = 502;
+        send(response, 502, { error: "synthetic Bot unavailable" });
+        return;
+      }
+      if (requestBotId === simulatedUserBotId && objectRef.startsWith("sim-user/")
+        && rateLimitedSimulatedObjectRefs.size === 0) {
+        rateLimitedSimulatedObjectRefs.add(objectRef);
+        apiCalls.at(-1).httpStatus = 429;
+        response.writeHead(429, { "content-type": "application/json", "retry-after": "3" });
+        response.end(JSON.stringify({ error: "synthetic upstream rate limit" }));
+        return;
+      }
+      apiCalls.at(-1).httpStatus = 200;
       if (isConfigDraft) {
         assert(!bodyThread, "A first request-config draft POST unexpectedly supplied a thread.");
         threads.set(thread, { thread, reply, requireApproval: requireDraftApproval });
@@ -277,6 +314,29 @@ async function main() {
         });
         return;
       }
+      if (String(input.sourceEvent.objectRef).startsWith("rule-version-change-")) {
+        await new Promise((resolve) => {
+          pendingRuleVersionChangeResponse = () => {
+            try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
+            pendingRuleVersionChangeResponse = undefined;
+            resolve();
+          };
+        });
+        return;
+      }
+      if (String(input.sourceEvent.objectRef).startsWith("source-auth-")) {
+        await new Promise((resolve) => {
+          pendingSourceRevocationResponse = () => {
+            try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
+            pendingSourceRevocationResponse = undefined;
+            resolve();
+          };
+        });
+        return;
+      }
+      if (mixedLoadBotIds.has(requestBotId) && mixedLoadBotResponseDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, mixedLoadBotResponseDelayMs));
+      }
       if (String(input.sourceEvent.objectRef).startsWith("approval-")) {
         threads.set(thread, { thread, reply, requireApproval: true });
         send(response, 202, { thread, status: "needs_approval" });
@@ -297,23 +357,29 @@ async function main() {
       const thread = url.searchParams.get("thread") ?? "";
       const result = threads.get(thread);
       if (!result) {
-        apiCalls.push({ method: "GET", authorized: true, thread, status: "not_found" });
+        apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "not_found" });
         send(response, 404, { error: "thread not found" });
         return;
       }
       if (result.requireApproval && !approvedThreads.has(thread)) {
-        apiCalls.push({ method: "GET", authorized: true, thread, status: "needs_approval" });
+        apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "needs_approval" });
         send(response, 202, { thread, status: "needs_approval" });
         return;
       }
-      apiCalls.push({ method: "GET", authorized: true, thread, status: "completed" });
+      apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "completed" });
       send(response, 200, result);
       return;
     }
     send(response, 405, { error: "method not allowed" });
-  });
+  };
+  server = createHttpServer(botApiHandler);
+  socketServer = createHttpServer(botApiHandler);
+  socketPath = join(tmpdir(), `monitorbot-${randomUUID().slice(0, 8)}.sock`);
+  const serverListening = once(server, "listening");
+  const socketListening = once(socketServer, "listening");
   server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  socketServer.listen(socketPath);
+  await Promise.all([serverListening, socketListening]);
   const botAddress = server.address();
   assert(botAddress && typeof botAddress !== "string", "Mock Bot server did not bind to loopback.");
   const botBaseUrl = `http://127.0.0.1:${botAddress.port}`;
@@ -321,10 +387,15 @@ async function main() {
   const botDisabledEnv = {
     ...process.env,
     OPENMAUSBOT_BASE_URL: "",
+    OPENMAUSBOT_UNIX_SOCKET_PATH: "",
     OPENMAUSBOT_BOT_ID: "",
     OPENMAUSBOT_API_KEY: "",
   };
-  const workerBaseEnv = { ...process.env, MONITOR_BOT_APPROVAL_POLL_MS: "1000" };
+  const workerBaseEnv = {
+    ...process.env,
+    MONITOR_BOT_APPROVAL_POLL_MS: "1000",
+    MONITOR_BOT_API_RATE_LIMIT: process.env.MONITOR_BOT_API_RATE_LIMIT ?? "500",
+  };
 
   await new Promise((resolve, reject) => {
     const migrate = spawn(process.execPath, ["--experimental-strip-types", "server/migrate.ts"], {
@@ -345,12 +416,14 @@ async function main() {
     try { return (await fetch(`${baseUrl}/healthz`)).ok; } catch { return false; }
   }, "Monitor API healthz", [api]);
 
-  let worker = launch(["--experimental-strip-types", "server/worker.ts"], {
+  const botWorkerEnv = (targetBotId, transport = "http") => ({
     ...workerBaseEnv,
-    OPENMAUSBOT_BASE_URL: botBaseUrl,
-    OPENMAUSBOT_BOT_ID: botId,
+    OPENMAUSBOT_BASE_URL: transport === "http" ? botBaseUrl : "",
+    OPENMAUSBOT_UNIX_SOCKET_PATH: transport === "unix" ? socketPath : "",
+    OPENMAUSBOT_BOT_ID: targetBotId,
     OPENMAUSBOT_API_KEY: apiKey,
-  }, "Monitor worker");
+  });
+  let worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(botId, "unix"), "Monitor worker");
   await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
     "Monitor worker startup", [api, worker]);
 
@@ -367,12 +440,7 @@ async function main() {
     const authHeaders = { cookie, "x-csrf-token": session.csrfToken, "content-type": "application/json" };
 
     await stop(worker);
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: approvalBotId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Approval monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(approvalBotId), "Approval monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "approval Monitor worker startup", [api, worker]);
 
@@ -406,6 +474,94 @@ async function main() {
       }
       throw new Error(`Timed out waiting for operation ${operationId} to reach ${statuses.join("/")}.`);
     }
+
+    const botUnavailableEvent = await createEvent("bot-unavailable");
+    const botUnavailableOperation = await operationUntil(botUnavailableEvent.operationId, ["FAILED"]);
+    assert(botUnavailableOperation.error?.code === "BOT_BOT_FAILED",
+      "An explicit Bot 502 response was not persisted as a definitive Bot service failure.");
+    const botUnavailableHealthResponse = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
+    const botUnavailableHealth = await botUnavailableHealthResponse.json();
+    assert(botUnavailableHealthResponse.ok && botUnavailableHealth.metrics.botConnectivity === "UNAVAILABLE"
+      && botUnavailableHealth.metrics.currentUnavailableBots === 1
+      && botUnavailableHealth.issues.some((issue) => issue.id === "bot-connectivity" && issue.status === "UNAVAILABLE"),
+    "Health did not report the explicit Bot service failure.");
+
+    const retryViewerLogin = await fetch(`${baseUrl}/api/monitor/fixture-login`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identityId: "fixture-viewer" }),
+    });
+    const retryViewerSession = await retryViewerLogin.json();
+    const retryViewerCookie = retryViewerLogin.headers.getSetCookie?.()[0]?.split(";")[0];
+    assert(retryViewerLogin.ok && retryViewerSession.csrfToken && retryViewerCookie, "Could not create the synthetic viewer session for retry authorization checks.");
+    const retryPath = `${baseUrl}/api/monitor/operations/${botUnavailableEvent.operationId}/retries`;
+    const retryRequestId = `bot-manual-retry-${randomUUID()}`;
+    const retryPayload = {
+      requestId: retryRequestId,
+      expectedVersion: botUnavailableOperation.version,
+      confirmResubmission: true,
+    };
+    const viewerRetry = await fetch(retryPath, {
+      method: "POST",
+      headers: { cookie: retryViewerCookie, "x-csrf-token": retryViewerSession.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify(retryPayload),
+    });
+    assert(viewerRetry.status === 403, "A read-only viewer was allowed to manually retry a Bot submission.");
+
+    const unconfirmedRetry = await fetch(retryPath, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ ...retryPayload, requestId: `${retryRequestId}-unconfirmed`, confirmResubmission: false }),
+    });
+    assert(unconfirmedRetry.status === 400, "A Bot retry was accepted without explicit resubmission confirmation.");
+
+    const staleRetry = await fetch(retryPath, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ ...retryPayload, requestId: `${retryRequestId}-stale`, expectedVersion: botUnavailableOperation.version + 1 }),
+    });
+    const staleRetryBody = await staleRetry.json();
+    assert(staleRetry.status === 409 && staleRetryBody.error?.code === "VERSION_CONFLICT",
+      "The Bot retry endpoint did not reject a stale operation version.");
+
+    const retryResponse = await fetch(retryPath, {
+      method: "POST", headers: authHeaders, body: JSON.stringify(retryPayload),
+    });
+    const retry = await retryResponse.json();
+    assert(retryResponse.status === 202 && retry.operationId === botUnavailableEvent.operationId
+      && retry.status === "QUEUED" && retry.version === botUnavailableOperation.version + 1,
+    "The administrator could not queue an explicitly confirmed retry for the failed Bot operation.");
+    const retryReplayResponse = await fetch(retryPath, {
+      method: "POST", headers: authHeaders, body: JSON.stringify(retryPayload),
+    });
+    const retryReplay = await retryReplayResponse.json();
+    assert(retryReplayResponse.status === 202 && retryReplay.operationId === retry.operationId
+      && retryReplay.version === retry.version,
+    "Replaying the same manual retry request did not return its original idempotent response.");
+
+    const botRetryOperation = await operationUntil(botUnavailableEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    const failedObjectCalls = apiCalls.filter((item) => item.method === "POST" && item.objectRef === botUnavailableEvent.objectRef);
+    assert(botRetryOperation.status === "DONE" && failedObjectCalls.length === 2
+      && failedObjectCalls[0]?.httpStatus === 502 && failedObjectCalls[1]?.httpStatus === 200
+      && botRetryOperation.result?.manualRetryHistory?.some((item) => item.requestId === retryRequestId
+        && item.previousErrorCode === "BOT_BOT_FAILED"),
+    "The same failed operation did not recover exactly once after the administrator's manual retry.");
+    const retryAudit = await database.query(
+      `SELECT user_id, details FROM audit_log
+        WHERE action = 'operation.bot_manual_retry' AND outcome = 'SUCCEEDED' AND object_id = $1
+          AND details->>'requestId' = $2
+          AND organization_id = (SELECT organization_id FROM operations WHERE id::text = $1)
+          AND project_id = (SELECT project_id FROM operations WHERE id::text = $1)
+        ORDER BY occurred_at DESC LIMIT 1`,
+      [botUnavailableEvent.operationId, retryRequestId],
+    );
+    assert(retryAudit.rows[0]?.user_id === "fixture-admin"
+      && retryAudit.rows[0]?.details?.requestId === retryRequestId
+      && retryAudit.rows[0]?.details?.confirmResubmission === true,
+    "The manual Bot retry was missing its administrator audit record.");
+    const botRecoveryHealthResponse = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
+    const botRecoveryHealth = await botRecoveryHealthResponse.json();
+    assert(botRecoveryHealthResponse.ok && botRecoveryHealth.metrics.currentUnavailableBots === 0
+      && botRecoveryHealth.metrics.botConnectivity === "UNKNOWN"
+      && !botRecoveryHealth.issues.some((issue) => issue.id === "bot-connectivity" && issue.status === "UNAVAILABLE"),
+    "A later successful Bot call did not clear the current unavailable state.");
 
     assert(result.requestId && result.botDraftRuleId && Number.isInteger(result.botDraftRuleVersion)
       && result.botDraftCollectorId && Number.isInteger(result.botDraftCollectorVersion),
@@ -466,8 +622,139 @@ async function main() {
     const approvalOperation = await operationUntil(approvalEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
     assert(approvalOperation.status === "DONE" && approvalOperation.result?.judgmentOutcome === "VALIDATED",
       "The event did not resume and validate after Bot-side approval.");
+
+    const pendingRuleVersion = result.botDraftRuleVersion + 1;
+    const approveSecondRuleVersion = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions/${pendingRuleVersion}/reviews`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-rule-version-approve-${randomUUID()}`, expectedVersion: pendingRuleVersion, decision: "approve" }),
+    });
+    assert(approveSecondRuleVersion.status === 200,
+      `Could not approve the pending rule version used for the stale-response test (${approveSecondRuleVersion.status}).`);
+    const ruleVersionEvent = await createEvent("rule-version-change");
+    await waitFor(() => typeof pendingRuleVersionChangeResponse === "function",
+      "Bot response to pause while its approved rule version changes", [api, worker]);
+    const rulesBeforeVersionChangeResponse = await (await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } })).json();
+    const activeRule = rulesBeforeVersionChangeResponse.items?.find((item) => item.id === result.botDraftRuleId);
+    const approvedRuleVersion = activeRule?.versions?.find((item) => item.version === pendingRuleVersion);
+    assert(activeRule?.status === "ACTIVE" && activeRule.approvedVersion === pendingRuleVersion
+      && approvedRuleVersion?.status === "APPROVED" && approvedRuleVersion.definition,
+    "The expected rule version was not active before the delayed Bot response.");
+    const newerRuleVersionResponse = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({
+        requestId: `t07-rule-version-create-${randomUUID()}`,
+        expectedVersion: pendingRuleVersion,
+        name: activeRule.name,
+        summary: "Version change during a pending Bot response.",
+        severity: "HIGH",
+        definition: approvedRuleVersion.definition,
+      }),
+    });
+    const newerRuleVersion = await newerRuleVersionResponse.json();
+    const nextRuleVersion = pendingRuleVersion + 1;
+    assert(newerRuleVersionResponse.status === 201 && newerRuleVersion.version === nextRuleVersion,
+      `Could not create the replacement rule version (${newerRuleVersionResponse.status}).`);
+    const approveNewerRuleVersion = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions/${nextRuleVersion}/reviews`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-rule-version-review-${randomUUID()}`, expectedVersion: nextRuleVersion, decision: "approve" }),
+    });
+    assert(approveNewerRuleVersion.status === 200,
+      `Could not approve the replacement rule version (${approveNewerRuleVersion.status}).`);
+    pendingRuleVersionChangeResponse();
+    const staleRuleVersionOperation = await operationUntil(ruleVersionEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    assert(staleRuleVersionOperation.status === "DONE" && staleRuleVersionOperation.result?.judgmentOutcome === "UNKNOWN",
+      "A delayed Bot verdict was accepted after its approved rule version changed.");
+    const staleRuleVersionVerdict = await database.query(
+      `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds",
+              rule_version.version AS "ruleVersion"
+         FROM monitor_events event_row
+         JOIN rule_versions rule_version
+           ON rule_version.organization_id = event_row.organization_id
+          AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
+         JOIN verdicts verdict_row
+           ON verdict_row.organization_id = event_row.organization_id
+          AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+        WHERE event_row.object_ref = $1 AND rule_version.rule_id = $2
+        ORDER BY verdict_row.created_at DESC LIMIT 1`,
+      [ruleVersionEvent.objectRef, result.botDraftRuleId],
+    );
+    assert(staleRuleVersionVerdict.rows[0]?.ruleVersion === pendingRuleVersion
+      && staleRuleVersionVerdict.rows[0]?.outcome === "UNKNOWN"
+      && staleRuleVersionVerdict.rows[0]?.evidenceIds?.length === 0,
+    "The stale Bot reply retained a non-UNKNOWN verdict or evidence reference.");
+
+    const sourceRevocationEvent = await createEvent("source-auth-revoked");
+    await waitFor(() => typeof pendingSourceRevocationResponse === "function",
+      "Bot response to pause while its source authorization is revoked", [api, worker]);
+    const revokedSource = await database.query(
+      `UPDATE capabilities SET status = 'UNAVAILABLE', version = version + 1, updated_at = now()
+        WHERE id = $1 AND status = 'ACTIVE' RETURNING id`, [result.fixtureCapabilityId],
+    );
+    assert(revokedSource.rowCount === 1, "The source capability was not active before the revocation race.");
+    pendingSourceRevocationResponse();
+    const revokedSourceOperation = await operationUntil(sourceRevocationEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    const revokedSourceVerdict = await database.query(
+      `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds"
+         FROM monitor_events event_row
+         JOIN verdicts verdict_row
+           ON verdict_row.organization_id = event_row.organization_id
+          AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+        WHERE event_row.object_ref = $1
+        ORDER BY verdict_row.created_at DESC LIMIT 1`,
+      [sourceRevocationEvent.objectRef],
+    );
+    assert(revokedSourceOperation.status === "DONE" && revokedSourceOperation.result?.judgmentOutcome === "UNKNOWN"
+      && revokedSourceVerdict.rows[0]?.outcome === "UNKNOWN"
+      && revokedSourceVerdict.rows[0]?.evidenceIds?.length === 0,
+    "A delayed Bot verdict was accepted after its source capability became unavailable.");
+    const restoredSource = await database.query(
+      `UPDATE capabilities SET status = 'ACTIVE', version = version + 1, updated_at = now()
+        WHERE id = $1 AND status = 'UNAVAILABLE' RETURNING id`, [result.fixtureCapabilityId],
+    );
+    assert(restoredSource.rowCount === 1, "The fixture source capability was not restored after the revocation race.");
+
+    const sourceVersionChangeEvent = await createEvent("source-auth-version-change");
+    await waitFor(() => typeof pendingSourceRevocationResponse === "function",
+      "Bot response to pause while its source credential reference changes", [api, worker]);
+    const rotatedCredential = await database.query(
+      `UPDATE capabilities SET credential_ref = $2, version = version + 1, updated_at = now()
+        WHERE id = $1 AND status = 'ACTIVE' AND credential_ref IS NULL RETURNING id`,
+      [result.fixtureCapabilityId, "secret-store/fixture-rotated-during-request"],
+    );
+    assert(rotatedCredential.rowCount === 1, "The fixture source credential reference was not empty before rotation.");
+    pendingSourceRevocationResponse();
+    const changedSourceVersionOperation = await operationUntil(sourceVersionChangeEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    const changedSourceVersionVerdict = await database.query(
+      `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds"
+         FROM monitor_events event_row
+         JOIN verdicts verdict_row
+           ON verdict_row.organization_id = event_row.organization_id
+          AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+        WHERE event_row.object_ref = $1
+        ORDER BY verdict_row.created_at DESC LIMIT 1`,
+      [sourceVersionChangeEvent.objectRef],
+    );
+    assert(changedSourceVersionOperation.status === "DONE"
+      && changedSourceVersionOperation.result?.judgmentOutcome === "UNKNOWN"
+      && changedSourceVersionVerdict.rows[0]?.outcome === "UNKNOWN"
+      && changedSourceVersionVerdict.rows[0]?.evidenceIds?.length === 0,
+    "A delayed Bot verdict was accepted after the source credential reference changed.");
+    const restoredCredential = await database.query(
+      `UPDATE capabilities SET credential_ref = NULL, version = version + 1, updated_at = now()
+        WHERE id = $1 AND credential_ref = $2 RETURNING id`,
+      [result.fixtureCapabilityId, "secret-store/fixture-rotated-during-request"],
+    );
+    assert(restoredCredential.rowCount === 1, "The fixture source credential reference was not restored after rotation.");
+
     const lostEvent = await createEvent("lost");
     const lostOperation = await operationUntil(lostEvent.operationId, ["SUBMIT_UNKNOWN"]);
+    const ambiguousRetryResponse = await fetch(`${baseUrl}/api/monitor/operations/${lostOperation.operationId}/retries`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `bot-ambiguous-retry-${randomUUID()}`, expectedVersion: lostOperation.version, confirmResubmission: true }),
+    });
+    const ambiguousRetry = await ambiguousRetryResponse.json();
+    assert(ambiguousRetryResponse.status === 409 && ambiguousRetry.error?.code === "BOT_RETRY_NOT_ELIGIBLE",
+      "An ambiguous Bot submission was incorrectly made eligible for manual retry.");
     const invalidEvent = await createEvent("invalid");
     const invalidOperation = await operationUntil(invalidEvent.operationId, ["DONE"]);
     const extraEvents = (await (await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } })).json()).items;
@@ -485,12 +772,7 @@ async function main() {
     assert(aged.rowCount === 1, "The accepted Bot request was not durably marked SUBMITTING before the simulated crash.");
     worker.child.kill("SIGKILL");
     await once(worker.child, "exit");
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: botId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Recovered monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(botId), "Recovered monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "recovered Monitor worker startup", [api, worker]);
     const crashOperation = await operationUntil(crashEvent.operationId, ["SUBMIT_UNKNOWN"]);
@@ -499,12 +781,7 @@ async function main() {
     assert(recoveredEvent?.verdict === "UNKNOWN", "Worker restart did not persist UNKNOWN for the interrupted Bot result.");
 
     await stop(worker);
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: needsDataBotId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Needs data monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(needsDataBotId), "Needs data monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "needs_data Monitor worker startup", [api, worker]);
 
@@ -692,13 +969,16 @@ async function main() {
     const postCountAfterWait = apiCalls.filter((item) => item.method === "POST" && item.authorized).length;
     assert(postCountAfterWait === postCountAfterUnknown, "An ambiguous or interrupted Bot POST was automatically resent.");
 
-    const posts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
+    const allPosts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
+    const botHealthPosts = allPosts.filter((item) => item.objectRef?.startsWith("bot-unavailable-")
+      || item.objectRef?.startsWith("bot-recovered-"));
+    const posts = allPosts.filter((item) => !botHealthPosts.includes(item));
     const gets = apiCalls.filter((item) => item.method === "GET" && item.authorized);
     const draftPosts = posts.filter((item) => item.promptInput?.contract === "monitor.request-config-draft.v1");
     const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
     const verifiedThreads = new Set([asyncThread, waitingApprovalOperation.result.thread, repeatedDraftPost.thread]);
     const flowGets = gets.filter((item) => verifiedThreads.has(item.thread));
-    assert(posts.length === 12, `Expected twelve Bot POSTs including two rule drafts; observed ${posts.length}.`);
+    assert(posts.length === 15, `Expected fifteen Bot POSTs including two rule drafts, a stale-version check, and two source-authorization checks; observed ${posts.length}.`);
     assert(draftPosts.length === 2, `Expected two request-config draft POSTs; observed ${draftPosts.length}.`);
     assert(flowGets.length === 5
       && flowGets.filter((item) => item.thread === asyncThread && item.status === "completed").length === 1
@@ -706,20 +986,346 @@ async function main() {
       && flowGets.filter((item) => item.thread === repeatedDraftPost.thread).map((item) => item.status).join(",") === "needs_approval,completed",
     `Expected five verified thread inspections (working plus two approval flows); observed ${flowGets.length}.`);
     assert(apiCalls.every((item) => item.authorized), "A Bot API request did not use the configured fixture key.");
+
+    // Exercise the simulated source through the real API and resident Worker. Stop
+    // the worker while both configs are prepared so the activation poll cannot
+    // race rule approval; then let its normal polling loop drain the full chain.
+    await stop(worker);
+    const simulatedUserId = `worker-smoke-${randomUUID().slice(0, 8)}`;
+    async function postAdmin(path, body, expectedStatus, label) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST", headers: authHeaders, body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      assert(response.status === expectedStatus,
+        `${label} failed (${response.status}): ${data.error?.code ?? "unexpected response"}.`);
+      return data;
+    }
+
+    const simulatedOutputContract = {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        eventType: { type: "string" },
+        riskScore: { type: "integer" },
+        synthetic: { type: "boolean" },
+      },
+      required: ["userId", "eventType", "riskScore", "synthetic"],
+    };
+    const simulatedCapability = await postAdmin("/api/monitor/capabilities", {
+      requestId: `sim-user-capability-${randomUUID()}`,
+      name: "Worker smoke simulated user activity",
+      domain: "local simulation",
+      objectType: "user_activity",
+      scope: { userId: simulatedUserId },
+      freshnessSeconds: 86_400,
+      sourceType: "DATA_SOURCE",
+      sourceRef: `fixture://simulated-user/${simulatedUserId}`,
+      inputContract: { type: "object", properties: {} },
+      outputContract: simulatedOutputContract,
+    }, 201, "Simulated user capability creation");
+
+    const unrelatedUserId = `${simulatedUserId}-other`;
+    const unrelatedCapability = await postAdmin("/api/monitor/capabilities", {
+      requestId: `sim-user-other-capability-${randomUUID()}`,
+      name: "Unrelated user activity capability",
+      domain: "local simulation",
+      objectType: "user_activity",
+      scope: { userId: unrelatedUserId },
+      freshnessSeconds: 86_400,
+      sourceType: "DATA_SOURCE",
+      sourceRef: `fixture://simulated-user/${unrelatedUserId}`,
+      inputContract: { type: "object", properties: {} },
+      outputContract: simulatedOutputContract,
+    }, 201, "Unrelated user activity capability creation");
+    const unrelatedCollector = await postAdmin("/api/monitor/collectors", {
+      requestId: `sim-user-other-collector-${randomUUID()}`,
+      name: "Unrelated user activity collector",
+      sourceType: "DATA_SOURCE",
+      cadenceSeconds: 86_400,
+      definition: {
+        capabilityId: unrelatedCapability.id,
+        objectType: "user_activity",
+        parameters: {},
+      },
+    }, 201, "Unrelated capability collector creation");
+    await postAdmin(`/api/monitor/collectors/${unrelatedCollector.id}/versions/1/reviews`, {
+      requestId: `sim-user-other-collector-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Approved cross-capability isolation fixture.",
+    }, 200, "Unrelated capability collector approval");
+    await postAdmin(`/api/monitor/collectors/${unrelatedCollector.id}/actions`, {
+      requestId: `sim-user-other-collector-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Unrelated capability collector activation");
+    const unrelatedRule = await postAdmin("/api/monitor/rules", {
+      requestId: `sim-user-other-rule-${randomUUID()}`,
+      name: "Unrelated capability activity rule",
+      summary: "Confirms same-object-type rules stay bound to their own capability.",
+      severity: "HIGH",
+      definition: {
+        capabilityId: unrelatedCapability.id,
+        objectType: "user_activity",
+        checks: [{
+          id: "other-capability-synthetic-activity",
+          field: "synthetic",
+          operator: "equals",
+          value: true,
+          outcome: "RISK",
+          reason: "This rule belongs only to its own capability.",
+        }],
+      },
+    }, 201, "Unrelated capability rule creation");
+    await postAdmin(`/api/monitor/rules/${unrelatedRule.id}/versions/1/reviews`, {
+      requestId: `sim-user-other-rule-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Approved cross-capability isolation fixture.",
+    }, 200, "Unrelated capability rule approval");
+    await postAdmin(`/api/monitor/rules/${unrelatedRule.id}/actions`, {
+      requestId: `sim-user-other-rule-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Unrelated capability rule activation");
+    await postAdmin(`/api/monitor/collectors/${unrelatedCollector.id}/actions`, {
+      requestId: `sim-user-other-collector-pause-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "pause",
+    }, 200, "Unrelated capability collector pause");
+    // Keep this approved rule active for the scope-isolation check without
+    // running its one-shot activation poll in the simulated Bot workflow.
+    await database.query(
+      "DELETE FROM jobs WHERE kind = 'collector.poll' AND aggregate_id = $1 AND status = 'QUEUED'",
+      [unrelatedCollector.id],
+    );
+
+    const simulatedCollector = await postAdmin("/api/monitor/collectors", {
+      requestId: `sim-user-collector-${randomUUID()}`,
+      name: "Worker smoke simulated user collector",
+      sourceType: "DATA_SOURCE",
+      cadenceSeconds: 86_400,
+      definition: {
+        capabilityId: simulatedCapability.id,
+        objectType: "user_activity",
+        parameters: {},
+      },
+    }, 201, "Simulated user collector creation");
+    await postAdmin(`/api/monitor/collectors/${simulatedCollector.id}/versions/1/reviews`, {
+      requestId: `sim-user-collector-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Local resident Worker integration fixture.",
+    }, 200, "Simulated user collector approval");
+
+    const simulatedRule = await postAdmin("/api/monitor/rules", {
+      requestId: `sim-user-rule-${randomUUID()}`,
+      name: "Worker smoke synthetic activity rule",
+      summary: "Routes generated user activity through the local Bot and evidence path.",
+      severity: "HIGH",
+      definition: {
+        capabilityId: simulatedCapability.id,
+        objectType: "user_activity",
+        checks: [{
+          id: "synthetic-user-activity",
+          field: "synthetic",
+          operator: "equals",
+          value: true,
+          outcome: "RISK",
+          reason: "Synthetic user activity fixture entered the risk path.",
+        }],
+      },
+    }, 201, "Simulated user rule creation");
+    await postAdmin(`/api/monitor/rules/${simulatedRule.id}/versions/1/reviews`, {
+      requestId: `sim-user-rule-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Local resident Worker integration fixture.",
+    }, 200, "Simulated user rule approval");
+
+    await postAdmin(`/api/monitor/collectors/${simulatedCollector.id}/actions`, {
+      requestId: `sim-user-collector-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Simulated user collector activation");
+    await postAdmin(`/api/monitor/rules/${simulatedRule.id}/actions`, {
+      requestId: `sim-user-rule-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Simulated user rule activation");
+
+    const simulatedBotCallStart = apiCalls.length;
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(simulatedUserBotId), "Simulated user monitor worker");
+    await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
+      "simulated user Monitor worker startup", [api, worker]);
+
+    let throttledHealth;
+    await waitFor(async () => {
+      const response = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
+      throttledHealth = await response.json();
+      return response.ok && throttledHealth.metrics?.botRateLimitedJobs >= 1
+        && throttledHealth.metrics?.botRateLimitEvents24h >= 1
+        && throttledHealth.issues?.some((issue) => issue.id === "bot-rate-limited");
+    }, "upstream Bot rate limit to appear in scoped health", [api, worker], 5_000);
+    const throttledRetry = await database.query(
+      `SELECT operation.id AS "operationId", operation.status AS "operationStatus",
+              operation.result->>'status' AS "resultStatus", operation.error->>'code' AS "operationError",
+              retry.status AS "retryStatus", retry.last_error->>'code' AS "retryError",
+              retry.last_error->>'source' AS "retrySource"
+         FROM jobs AS retry
+         JOIN operations AS operation
+           ON operation.organization_id = retry.organization_id
+          AND operation.project_id = retry.project_id AND operation.id = retry.operation_id
+        WHERE retry.kind = 'source.event.bot_submit' AND retry.status = 'QUEUED'
+          AND retry.last_error->>'code' = 'BOT_API_RATE_LIMITED'
+          AND retry.last_error->>'source' = 'upstream'
+        ORDER BY retry.created_at DESC LIMIT 1`,
+    );
+    assert(throttledRetry.rows.length === 1
+      && throttledRetry.rows[0].operationStatus === "RUNNING"
+      && throttledRetry.rows[0].resultStatus === "RETRY_QUEUED"
+      && throttledRetry.rows[0].operationError === "BOT_RATE_LIMITED"
+      && throttledRetry.rows[0].retryError === "BOT_API_RATE_LIMITED"
+      && throttledRetry.rows[0].retrySource === "upstream",
+    "The upstream rate-limited Bot submission was not durably queued for retry.");
+
+    const simulatedCountsQuery = `SELECT
+      (SELECT count(*)::integer FROM source_events
+        WHERE source_id = $1 AND payload->>'userId' = $2 AND payload->>'synthetic' = 'true') AS "sourceEvents",
+      (SELECT count(*)::integer FROM monitor_events WHERE source_event_id IN
+        (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2)) AS events,
+      (SELECT count(*)::integer FROM verdicts WHERE outcome = 'RISK' AND event_id IN
+        (SELECT id FROM monitor_events WHERE source_event_id IN
+          (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2))) AS "riskVerdicts",
+      (SELECT count(*)::integer FROM evidence WHERE event_id IN
+        (SELECT id FROM monitor_events WHERE source_event_id IN
+          (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2))) AS evidence,
+      (SELECT count(*)::integer FROM tickets WHERE event_id IN
+        (SELECT id FROM monitor_events WHERE source_event_id IN
+          (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2))) AS tickets,
+      (SELECT count(*)::integer FROM notifications WHERE channel = 'in-app' AND status = 'DELIVERED'
+        AND ticket_id IN (SELECT id FROM tickets WHERE event_id IN
+          (SELECT id FROM monitor_events WHERE source_event_id IN
+            (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2)))) AS "deliveredNotifications",
+      (SELECT count(*)::integer FROM jobs WHERE kind = 'source.event.evaluate' AND status = 'DONE'
+        AND payload->>'sourceId' = $1) AS "completedEvaluationJobs"`;
+    let simulatedWorkflowCounts;
+    await waitFor(async () => {
+      const rows = await database.query(simulatedCountsQuery, [simulatedCapability.id, simulatedUserId]);
+      simulatedWorkflowCounts = rows.rows[0];
+      return Object.values(simulatedWorkflowCounts).every((count) => count === 5);
+    }, "simulated user events, Bot verdicts, evidence, tickets, and notifications", [api, worker], 30_000);
+
+    const simulatedBotCalls = apiCalls.slice(simulatedBotCallStart).filter((item) =>
+      item.method === "POST" && item.objectRef?.startsWith(`sim-user/${simulatedUserId}/`));
+    const simulatedPostCounts = new Map();
+    for (const call of simulatedBotCalls) simulatedPostCounts.set(call.objectRef, (simulatedPostCounts.get(call.objectRef) ?? 0) + 1);
+    assert(simulatedBotCalls.length === 6 && simulatedBotCalls.every((item) => item.authorized)
+      && simulatedPostCounts.size === 5 && [...simulatedPostCounts.values()].filter((count) => count === 2).length === 1
+      && simulatedBotCalls.filter((item) => item.httpStatus === 429).length === 1,
+    `Expected five simulated events plus one rate-limited retry; observed ${simulatedBotCalls.length} Bot POSTs.`);
+    const resumedOperation = await database.query(
+      "SELECT status, result->>'status' AS result_status FROM operations WHERE id = $1",
+      [throttledRetry.rows[0].operationId],
+    );
+    assert(resumedOperation.rows[0]?.status === "DONE" && resumedOperation.rows[0]?.result_status === "DONE",
+      "The Bot rate-limited operation did not resume and finish after the retry window.");
+
+    const adminEventsResponse = await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } });
+    const adminEvents = await adminEventsResponse.json();
+    const simulatedAdminEvents = adminEvents.items.filter((item) =>
+      item.objectType === "user_activity" && item.title.includes(`sim-user/${simulatedUserId}/`));
+    assert(simulatedAdminEvents.length === 5 && simulatedAdminEvents.every((item) =>
+      item.verdict === "RISK" && item.evidenceCount > 0),
+    "The admin event API did not expose all simulated RISK events with evidence.");
+    const simulatedDetailResponse = await fetch(`${baseUrl}/api/monitor/events/${simulatedAdminEvents[0].id}`, {
+      headers: { cookie },
+    });
+    const simulatedDetail = await simulatedDetailResponse.json();
+    assert(simulatedDetailResponse.ok && simulatedDetail.event?.verdict === "RISK"
+      && simulatedDetail.evidence.length > 0
+      && simulatedDetail.notifications.some((item) => item.status === "DELIVERED"),
+    "The admin event detail API did not expose its verdict, evidence, and delivered notification.");
+
+    const viewerLogin = await fetch(`${baseUrl}/api/monitor/fixture-login`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identityId: "fixture-viewer" }),
+    });
+    const viewerSession = await viewerLogin.json();
+    const viewerCookie = viewerLogin.headers.getSetCookie?.()[0]?.split(";")[0];
+    assert(viewerLogin.ok && viewerSession.csrfToken && viewerCookie,
+      "Could not create the synthetic viewer session for simulated-event visibility.");
+    const viewerEventsResponse = await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie: viewerCookie } });
+    const viewerEvents = await viewerEventsResponse.json();
+    const simulatedViewerEvents = viewerEvents.items.filter((item) =>
+      item.objectType === "user_activity" && item.title.includes(`sim-user/${simulatedUserId}/`));
+    assert(simulatedViewerEvents.length === 5 && simulatedViewerEvents.every((item) => item.verdict === "RISK"),
+      "The authorized viewer could not read the simulated risk event list.");
+    const viewerDetailResponse = await fetch(`${baseUrl}/api/monitor/events/${simulatedViewerEvents[0].id}`, {
+      headers: { cookie: viewerCookie },
+    });
+    const viewerDetail = await viewerDetailResponse.json();
+    assert(viewerDetailResponse.ok && viewerDetail.event?.verdict === "RISK"
+      && viewerDetail.evidence.length > 0,
+    "The authorized viewer could not read evidence for a simulated risk event.");
+    const simulatedSourceWorkflow = {
+      ...simulatedWorkflowCounts,
+      mockBotPosts: simulatedBotCalls.length,
+      upstreamRateLimitedPosts: simulatedBotCalls.filter((item) => item.httpStatus === 429).length,
+      recoveredRateLimitedOperations: resumedOperation.rows[0]?.status === "DONE" ? 1 : 0,
+      healthObservedRateLimitedJobs: throttledHealth.metrics.botRateLimitedJobs,
+      healthObservedRateLimitEvents24h: throttledHealth.metrics.botRateLimitEvents24h,
+      adminVisibleEvents: simulatedAdminEvents.length,
+      viewerVisibleEvents: simulatedViewerEvents.length,
+      viewerVisibleEvidence: viewerDetail.evidence.length,
+    };
+
+    await stop(worker);
+    const requireAllLoadBots = process.env.MONITOR_LOAD_REQUIRE_ALL_BOTS === "true";
+    const requestedLoadTasks = Number(process.env.MONITOR_LOAD_TASKS ?? 4);
+    if (requireAllLoadBots) {
+      assert(Number.isInteger(requestedLoadTasks) && requestedLoadTasks >= mixedLoadBotCount,
+        "MONITOR_LOAD_TASKS must be at least MONITOR_LOAD_BOT_COUNT when requiring every Bot instance to receive work.");
+    }
+    for (let index = 0; index < mixedLoadBotCount; index += 1) {
+      const loadBotId = `monitorbot-load-${randomUUID().slice(0, 8)}-${index + 1}`;
+      mixedLoadBotIds.add(loadBotId);
+      const loadWorker = launch(["--experimental-strip-types", "server/worker.ts"], {
+        ...botWorkerEnv(loadBotId), WORKER_POLL_MS: String(mixedLoadWorkerPollMs),
+      },
+        `Mixed-load Bot worker ${index + 1}/${mixedLoadBotCount}`);
+      mixedLoadWorkers.push(loadWorker);
+      await waitFor(() => loadWorker.stdout.includes("monitor worker ") && loadWorker.stdout.includes(" started "),
+        `mixed-load Bot worker ${index + 1} startup`, [api, loadWorker]);
+    }
+
     const mixedLoadCallStart = apiCalls.length;
     load = await runScript("tests/monitor/load/runner.mjs", baseUrl, {
       MONITOR_LOAD_MODE: "mixed",
-      MONITOR_LOAD_BOT_COUNT: "1",
+      MONITOR_LOAD_BOT_COUNT: String(mixedLoadBotCount),
     });
     const mixedLoadBotCalls = apiCalls.slice(mixedLoadCallStart);
+    const usedLoadBotIds = [...new Set(mixedLoadBotCalls
+      .filter((item) => item.method === "POST" && item.botId)
+      .map((item) => item.botId))].sort();
     load.botApiPostAttempts = mixedLoadBotCalls.filter((item) => item.method === "POST").length;
     load.botApiThreadGetCalls = mixedLoadBotCalls.filter((item) => item.method === "GET").length;
+    load.monitoringTasks.botInstancesConfigured = mixedLoadBotCount;
+    load.monitoringTasks.botInstancesUsed = usedLoadBotIds.length;
+    load.monitoringTasks.botIdsUsed = usedLoadBotIds;
+    load.monitoringTasks.workerPollIntervalMs = mixedLoadWorkerPollMs;
     load.monitoringTasks.botSubmitAttempts = load.botApiPostAttempts;
     load.monitoringTasks.botAttemptsPerAcceptedTask = load.monitoringTasks.accepted
       ? Number((load.botApiPostAttempts / load.monitoringTasks.accepted).toFixed(2))
       : null;
     load.monitoringTasks.botSendAttemptsPerTask = load.monitoringTasks.botAttemptsPerAcceptedTask;
     assert(mixedLoadBotCalls.every((item) => item.authorized), "A mixed-load Bot request did not use the synthetic fixture key.");
+    assert(usedLoadBotIds.every((id) => mixedLoadBotIds.has(id)), "A mixed-load Bot request reached an unconfigured mock instance.");
+    if (requireAllLoadBots) {
+      assert(usedLoadBotIds.length === mixedLoadBotCount,
+        `Expected work to reach all ${mixedLoadBotCount} configured mock Bots; observed ${usedLoadBotIds.length}.`);
+    }
     const observationOnly = process.env.MONITOR_LOAD_OBSERVATION_ONLY === "true";
     if (observationOnly) {
       assert(load.observationOnly === true && load.acceptancePassed === false
@@ -751,6 +1357,7 @@ async function main() {
       result,
       load,
       botPostCalls: posts.length,
+      botHealthFixturePosts: botHealthPosts.length,
       botConfigDraftCalls: draftPosts.length,
       botThreadGetCalls: flowGets.length,
       otherPersistedThreadChecks: gets.length - flowGets.length,
@@ -759,30 +1366,51 @@ async function main() {
       draftApprovalResumed: repeatedDraftOperation.status === "DONE",
       approvalStatus: approvalOperation.status,
       approvalResumedAfterBotApproval: approvalOperation.result?.judgmentOutcome === "VALIDATED",
+      staleRuleVersionStatus: staleRuleVersionOperation.result?.judgmentOutcome,
+      staleRuleVersionEvidenceCount: staleRuleVersionVerdict.rows[0]?.evidenceIds?.length,
+      revokedSourceStatus: revokedSourceOperation.result?.judgmentOutcome,
+      revokedSourceEvidenceCount: revokedSourceVerdict.rows[0]?.evidenceIds?.length,
+      changedSourceAuthorizationStatus: changedSourceVersionOperation.result?.judgmentOutcome,
+      changedSourceAuthorizationEvidenceCount: changedSourceVersionVerdict.rows[0]?.evidenceIds?.length,
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
+      botHealthAfterExplicitFailure: botUnavailableHealth.metrics.botConnectivity,
+      healthObservedUnavailableBots: botUnavailableHealth.metrics.currentUnavailableBots,
+      botHealthAfterSuccessfulCall: botRecoveryHealth.metrics.botConnectivity,
+      healthObservedUnavailableBotsAfterSuccess: botRecoveryHealth.metrics.currentUnavailableBots,
       interruptedStatus: crashOperation.status,
       needsDataStatus: needsDataOperation.status,
       needsDataJudgment: needsDataOperation.result?.judgmentOutcome,
       needsDataThreadReused: needsDataCalls.slice(1).every((call) => call.bodyThread === needsDataCalls[0].thread),
       supplementalEvidenceAdded: finalNeedsDataEvent.evidenceCount > evidenceCountBeforeSupplementalRead,
+      simulatedSourceWorkflow,
       ambiguousOrInterruptedPostResent: false,
       apiKeyInPrompt: false,
     }));
   } finally {
     pendingCrashResponse?.();
     pendingNeedsDataResponse?.();
+    pendingRuleVersionChangeResponse?.();
+    pendingSourceRevocationResponse?.();
     await database.end();
+    await Promise.all(mixedLoadWorkers.map((handle) => stop(handle)));
+    mixedLoadWorkers.length = 0;
     await stop(worker);
     await stop(api);
     if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
+    if (socketServer?.listening) await new Promise((resolve) => socketServer.close(() => resolve()));
+    if (socketPath) await unlink(socketPath).catch(() => undefined);
   }
 }
 
 main().catch(async (error) => {
   pendingCrashResponse?.();
+  pendingRuleVersionChangeResponse?.();
+  pendingSourceRevocationResponse?.();
   for (const handle of processes.slice().reverse()) await stop(handle);
   if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
+  if (socketServer?.listening) await new Promise((resolve) => socketServer.close(() => resolve()));
+  if (socketPath) await unlink(socketPath).catch(() => undefined);
   process.stderr.write(`${error instanceof Error ? error.message : "unknown error"}\n`);
   process.exitCode = 1;
 });

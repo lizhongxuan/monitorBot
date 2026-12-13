@@ -16,11 +16,13 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
     failedCollectorPollJobs24h: 0,
     collectorSuccessRate24h: null,
     currentCollectorPollFailures: 0,
+    currentInvalidSourceCredentials: 0,
     queuedJobs: 0,
     oldestReadyJobWaitSeconds: 0,
     botRateLimitedJobs: 0,
     botRateLimitEvents24h: 0,
     botNextRetryAt: null,
+    currentUnavailableBots: 0,
     runningJobs: 0,
     expiredLeases: 0,
     failedJobs: 0,
@@ -143,6 +145,32 @@ describe("monitor health response", () => {
       severity: "unknown",
       status: "UNKNOWN",
       message: expect.stringContaining("连接与凭证状态保持未知"),
+    }));
+  });
+
+  it("reports only explicit current source credential failures as invalid", () => {
+    const health = buildHealthResponse(summary({ currentInvalidSourceCredentials: 2 }), []);
+
+    expect(health.status).toBe("warning");
+    expect(health.metrics).toMatchObject({ currentInvalidSourceCredentials: 2, credentialValidity: "INVALID" });
+    expect(health.issues).toContainEqual(expect.objectContaining({
+      id: "source-credentials-invalid",
+      severity: "warning",
+      status: "INVALID",
+      message: expect.stringContaining("2 个采集器最近一次轮询明确因凭证无效失败"),
+    }));
+  });
+
+  it("reports only persisted explicit Bot service failures as unavailable", () => {
+    const health = buildHealthResponse(summary({ currentUnavailableBots: 2 }), []);
+
+    expect(health.status).toBe("warning");
+    expect(health.metrics).toMatchObject({ currentUnavailableBots: 2, botConnectivity: "UNAVAILABLE" });
+    expect(health.issues).toContainEqual(expect.objectContaining({
+      id: "bot-connectivity",
+      severity: "warning",
+      status: "UNAVAILABLE",
+      message: expect.stringContaining("明确失败的操作保持 FAILED，不会自动重发"),
     }));
   });
 

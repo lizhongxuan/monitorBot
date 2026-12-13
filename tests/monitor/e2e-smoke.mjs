@@ -50,12 +50,16 @@ assert(options.fixtureLoginEnabled, "Local fixture authentication is not enabled
 const admin = await login("fixture-admin");
 const runId = crypto.randomUUID();
 const objectType = `release_${runId.slice(0, 8)}`;
+const businessDomain = `release-monitoring-${runId}`;
+const desiredLatency = "5 minutes";
 const desiredRisk = `riskFlag=true · ${runId}`;
 const groupKeyInput = {
+  businessDomain,
   objectType,
   scope: "fixture project",
   timeWindow: { from: "2026-12-01", to: "2026-12-31" },
   desiredRisk,
+  desiredLatency,
 };
 const stable = (value) => Array.isArray(value) ? `[${value.map(stable).join(",")}]`
   : value && typeof value === "object"
@@ -66,10 +70,12 @@ const requestBody = {
   requestId: `e2e-request-${runId}`,
   title: "隔离闭环验收",
   description: "仅使用合成数据验证需求、审批、风险事件与证据通知链路。",
+  businessDomain,
   objectType,
   scope: "fixture project",
   timeWindow: { from: "2026-12-01", to: "2026-12-31" },
   desiredRisk,
+  desiredLatency,
 };
 const created = await call(admin, "POST", "/api/monitor/requests", requestBody);
 assert(created.status === 201, `Request create failed (${created.status}).`);
@@ -112,6 +118,37 @@ assert(clarifiedRequest.status === 200
 const gapList = (await call(admin, "GET", "/api/monitor/gaps")).data.items;
 let gap = gapList.find((item) => item.requestIds.includes(created.data.id) && item.requestIds.includes(secondRequest.data.id));
 assert(gap?.status === "OPEN", "One shared open gap was not linked to both raw requests.");
+
+const groupedRequestVariants = [
+  { businessDomain: `domain-a-${runId}`, desiredLatency: "5 minutes" },
+  { businessDomain: `domain-b-${runId}`, desiredLatency: "5 minutes" },
+  { businessDomain: `domain-a-${runId}`, desiredLatency: "1 minute" },
+];
+const groupedRequestIds = [];
+for (const [index, variant] of groupedRequestVariants.entries()) {
+  const groupedRequest = await call(admin, "POST", "/api/monitor/requests", {
+    ...requestBody,
+    requestId: `e2e-group-variant-${index}-${runId}`,
+    title: `需求合并口径样例 ${index + 1}`,
+    businessDomain: variant.businessDomain,
+    desiredLatency: variant.desiredLatency,
+  });
+  assert(groupedRequest.status === 201, "A request with a grouping variant was rejected.");
+  groupedRequestIds.push(groupedRequest.data.id);
+  const groupedTrial = await call(admin, "POST", `/api/monitor/requests/${groupedRequest.data.id}/trials`, {
+    requestId: `e2e-group-variant-trial-${index}-${runId}`,
+  });
+  assert(groupedTrial.status === 202, "A grouping-variant trial was not accepted.");
+  const groupedResult = await waitForOperation(admin, groupedTrial.data.operationId);
+  assert(groupedResult.status === "DONE" && groupedResult.result?.status === "GAPS",
+    "A missing capability did not retain the request-group gap.");
+}
+const groupedGaps = (await call(admin, "GET", "/api/monitor/gaps")).data.items
+  .filter((item) => groupedRequestIds.some((id) => item.requestIds.includes(id)));
+assert(groupedGaps.length === 3
+  && groupedRequestIds.every((id) => groupedGaps.filter((item) => item.requestIds.includes(id)).length === 1)
+  && new Set(groupedGaps.map((item) => item.id)).size === 3,
+"Requests with different business domains or latency expectations were merged into one gap.");
 
 const invalidInputContract = await call(admin, "POST", "/api/monitor/capabilities", {
   requestId: `e2e-invalid-input-contract-${runId}`,

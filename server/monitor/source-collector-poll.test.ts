@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { deliverNotification, evaluateSourceEvent, pollCollector } from "../worker.ts";
 import { FixtureSourceAdapter } from "./adapters/source/fixture.ts";
-import type { SourceAdapter } from "./adapters/source/contract.ts";
+import { SourceAdapterError, type SourceAdapter } from "./adapters/source/contract.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import { buildHealthResponse } from "../routes/monitor/health.ts";
@@ -103,6 +103,7 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
   const capabilityId = randomUUID();
   let collectorId: string;
   let recoveryCollectorId: string;
+  let credentialFailureCollectorId: string;
   let processRestartCollectorId: string;
   let processRestartJobId: string;
   let scopedDatabaseUrl: string;
@@ -214,6 +215,40 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
         action: "activate",
       });
       if (!recoveryActivated) throw new Error("Could not activate synthetic recovery collector.");
+
+      const credentialFailureCollector = await createCollectorWithVersion(tx, {
+        id: randomUUID(),
+        name: "Synthetic credential failure collector",
+        sourceType: "DATA_SOURCE",
+        content: {
+          version: 1,
+          cadenceSeconds: 3_600,
+          definition: {
+            capabilityId,
+            objectType: "release",
+            sampleEvents: [{
+              sourceEventId: "credential-recovery-event",
+              objectType: "release",
+              objectRef: "credential-recovery-release",
+              riskFlag: true,
+            }],
+          },
+        },
+      });
+      credentialFailureCollectorId = String(credentialFailureCollector.id);
+      const credentialFailureApproved = await reviewCollectorVersion(tx, {
+        collectorId: credentialFailureCollectorId,
+        version: 1,
+        decision: "approve",
+        comment: "Synthetic credential failure fixture.",
+      });
+      if (!credentialFailureApproved) throw new Error("Could not approve credential failure fixture.");
+      const credentialFailureActivated = await setCollectorAction(tx, {
+        collectorId: credentialFailureCollectorId,
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      if (!credentialFailureActivated) throw new Error("Could not activate credential failure fixture.");
 
       const processRestartCollector = await createCollectorWithVersion(tx, {
         id: randomUUID(),
@@ -399,6 +434,52 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
     } finally {
       await restartedDatabase.close();
     }
+  });
+
+  it("reports an explicit invalid credential and clears the current issue after a successful poll", async () => {
+    const job = { id: randomUUID(), payload: { collectorId: credentialFailureCollectorId } } as unknown as StoredJob;
+    const failed = await pollCollector(database, scope, job, {
+      createAdapter: () => ({
+        async verify() {
+          throw new SourceAdapterError("SOURCE_CREDENTIAL_INVALID", "Synthetic secret rejection: bearer synthetic-secret.");
+        },
+        async readPage() {
+          throw new Error("The source must reject credentials before reading records.");
+        },
+      }),
+    });
+    expect(failed).toMatchObject({ status: "UNKNOWN", reason: "SOURCE_CREDENTIAL_INVALID: Source credentials were rejected." });
+    expect(JSON.stringify(failed)).not.toContain("synthetic-secret");
+
+    const failedHealth = buildHealthResponse(await database.transaction(scope, getHealthSummary), []);
+    expect(failedHealth.metrics).toMatchObject({
+      currentInvalidSourceCredentials: 1,
+      credentialValidity: "INVALID",
+      currentCollectorPollFailures: 1,
+    });
+    expect(failedHealth.issues).toContainEqual(expect.objectContaining({
+      id: "source-credentials-invalid",
+      status: "INVALID",
+    }));
+
+    const audit = await database.transaction(scope, async (tx) => tx.query<{ errorCode: string | null; error: string | null }>(
+      `SELECT details->>'errorCode' AS "errorCode", details->>'error' AS error
+         FROM audit_log WHERE organization_id = $1 AND project_id = $2
+          AND action = 'collector.poll' AND object_id = $3 ORDER BY occurred_at DESC LIMIT 1`,
+      [scope.organizationId, scope.projectId, credentialFailureCollectorId],
+    ));
+    expect(audit.rows[0]).toMatchObject({ errorCode: "SOURCE_CREDENTIAL_INVALID" });
+    expect(JSON.stringify(audit.rows[0])).not.toContain("synthetic-secret");
+
+    const recovered = await pollCollector(database, scope, job);
+    expect(recovered).toMatchObject({ status: "DONE", emitted: 1 });
+    const recoveredHealth = buildHealthResponse(await database.transaction(scope, getHealthSummary), []);
+    expect(recoveredHealth.metrics).toMatchObject({
+      currentInvalidSourceCredentials: 0,
+      credentialValidity: "UNKNOWN",
+      currentCollectorPollFailures: 0,
+    });
+    expect(recoveredHealth.issues).not.toContainEqual(expect.objectContaining({ id: "source-credentials-invalid" }));
   });
 
   it("reclaims a leased collector poll and resumes committed pages after an OS process is killed", async () => {
@@ -600,6 +681,7 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
         content: {
           version: 1,
           definition: {
+            capabilityId: simulatedCapabilityId,
             objectType: "user_activity",
             checks: [{
               id: "synthetic-user-activity",
