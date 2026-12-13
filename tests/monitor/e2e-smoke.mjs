@@ -281,9 +281,18 @@ const botDraftRule = trialResult.result?.draftStatus === "PENDING_REVIEW"
   ? rules.find((item) => item.id === trialResult.result.ruleId) : undefined;
 if (trialResult.result?.botId) {
   assert(trialResult.result.draftStatus === "PENDING_REVIEW" && trialResult.result.validation === "accepted"
-    && trialResult.result.entityStatus === "DRAFT" && botDraftRule?.status === "DRAFT"
+    && trialResult.result.ruleEntityStatus === "DRAFT" && botDraftRule?.status === "DRAFT"
     && botDraftRule.versions.some((version) => version.version === trialResult.result.ruleVersion && version.status === "PENDING_REVIEW"),
     "A valid Bot rule draft was not saved only as DRAFT/PENDING_REVIEW.");
+  const botDraftCollector = collectors.find((item) => item.id === trialResult.result.collectorId);
+  assert(trialResult.result.collectorDraftStatus === "PENDING_REVIEW"
+    && trialResult.result.collectorEntityStatus === "DRAFT"
+    && botDraftCollector?.status === "DRAFT"
+    && botDraftCollector.currentVersion === trialResult.result.collectorVersion
+    && botDraftCollector.versions.some((version) => version.version === trialResult.result.collectorVersion
+      && version.status === "PENDING_REVIEW" && version.cadenceSeconds === 60
+      && JSON.stringify(version.definition.parameters ?? {}) === "{}"),
+  "A valid Bot collector draft was not saved as a separate DRAFT/PENDING_REVIEW version.");
 }
 const rule = botDraftRule ?? rules.find((item) => item.summary === `request-group:${groupKey}`);
 const collector = collectors.find((item) => item.name === `自动采集器 · ${groupKey.slice(0, 12)}`);
@@ -535,6 +544,8 @@ console.log(JSON.stringify({
   requestId: created.data.id,
   botDraftRuleId: trialResult.result?.ruleId ?? null,
   botDraftRuleVersion: trialResult.result?.ruleVersion ?? null,
+  botDraftCollectorId: trialResult.result?.collectorId ?? null,
+  botDraftCollectorVersion: trialResult.result?.collectorVersion ?? null,
   request: created.status,
   clarification: clarificationTrial.result.status,
   secondRawRequest: secondRequest.status,

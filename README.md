@@ -15,8 +15,8 @@
 - 另一终端运行 `npm run dev:web` 启动工作台
 - 需要后台任务时再开一个终端运行 `npm run worker`
 - `npm run build` 生成 `dist/web`；本地 `.env` 下可用 `npm run start` 预览该静态构建。生产模式当前由配置显式禁用，不能据此部署生产环境。
-- 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查及 100 个合成只读身份的并发读取；不需要先手工启动这些应用进程。
-- 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动本地 API 和 Worker；两者都只允许 loopback 地址。`load:smoke` 还需要已有带证据的合成事件；新数据库先运行 `npm run e2e:smoke` 生成样本。
+- 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查，以及 100 个只读用户与 4 个合成监控任务的并发样例；不需要先手工启动这些应用进程。
+- 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动 loopback API；负载脚本默认只测只读工作流，不要求 Worker。设置 `MONITOR_LOAD_MODE=mixed` 时还需要 Worker、已启用规则和对应合成数据源；新数据库先运行 `npm run e2e:openmausbot-smoke` 创建所需样本。所有负载脚本只支持 loopback 地址。
 - 有 `.env` 和隔离 PostgreSQL 时，`npm test` 运行包含 PostgreSQL 的全部集成测试；`npm run build` 进行类型检查和生产前端构建。
 
 API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 开发服务只代理到 loopback API；生产构建由 API 静态托管。

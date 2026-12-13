@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { finalizedBotRuleDraftResult, fixtureObjectObservedAt, parseBotNeedsData, parseBotRuleDraft, parseBotVerdict, type BotJudgmentPlan, type BotRuleDraftPlan } from "../worker.ts";
+import { finalizedBotRequestConfigDraftResult, fixtureObjectObservedAt, parseBotNeedsData, parseBotRequestConfigDraft, parseBotVerdict, type BotJudgmentPlan, type BotRequestConfigDraftPlan } from "../worker.ts";
 import { FixtureSourceAdapter } from "../monitor/adapters/source/fixture.ts";
 
 function plan(actual: unknown, actualPresent = true): BotJudgmentPlan {
@@ -140,8 +140,8 @@ describe("OpenMausBot supplemental data contract", () => {
   });
 });
 
-describe("OpenMausBot rule draft contract", () => {
-  const draftPlan: BotRuleDraftPlan = {
+describe("OpenMausBot request config draft contract", () => {
+  const draftPlan: BotRequestConfigDraftPlan = {
     operationId: "operation-fixture",
     requestId: "request-fixture",
     requestVersion: 1,
@@ -149,6 +149,10 @@ describe("OpenMausBot rule draft contract", () => {
     objectType: "release",
     capabilityId: "source-fixture",
     capabilityVersion: 2,
+    collectorId: "collector-fixture",
+    collectorVersion: 1,
+    collectorSourceRef: "fixture://release-events",
+    inputContract: { type: "object", properties: { query: { type: "string" } } },
     allowedFields: ["riskFlag", "supplementalNote", "paid", "daysPastDue"],
     allowedFieldTypes: { riskFlag: "boolean", supplementalNote: "string", paid: "boolean", daysPastDue: "integer" },
     title: "Release risk monitor",
@@ -166,49 +170,63 @@ describe("OpenMausBot rule draft contract", () => {
   };
   const draft = (overrides: Record<string, unknown> = {}) => JSON.stringify({
     kind: "draft",
-    contract: "monitor.rule-draft.v1",
+    contract: "monitor.request-config-draft.v1",
     objectType: "release",
     capabilityId: "source-fixture",
     severity: "HIGH",
     checks: [check],
+    collector: { cadenceSeconds: 60, parameters: {} },
     ...overrides,
   });
 
-  it("accepts a rule draft bound to the request object and authorized capability fields", () => {
-    expect(parseBotRuleDraft(draft(), draftPlan)).toEqual({
+  it("accepts both drafts bound to the request object and authorized capability", () => {
+    expect(parseBotRequestConfigDraft(draft(), draftPlan)).toEqual({
       objectType: "release",
       capabilityId: "source-fixture",
       severity: "HIGH",
       definition: { checks: [check] },
+      collector: { cadenceSeconds: 60, parameters: {} },
     });
   });
 
   it("rejects a different object type, capability, or field", () => {
-    expect(parseBotRuleDraft(draft({ objectType: "invoice" }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ capabilityId: "other-capability" }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "privateToken" }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ objectType: "invoice" }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ capabilityId: "other-capability" }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, field: "privateToken" }] }), draftPlan)).toBeNull();
   });
 
-  it("rejects collector fields or parameters and all unsupported extra keys", () => {
-    expect(parseBotRuleDraft(draft({ fields: ["riskFlag"] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ parameters: { query: "anything" } }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ script: "return true" }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, parameters: {} }] }), draftPlan)).toBeNull();
+  it("rejects connector parameters unsupported by fixture and all executable or extra fields", () => {
+    expect(parseBotRequestConfigDraft(draft({ fields: ["riskFlag"] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ parameters: { query: "anything" } }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ script: "return true" }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ collector: { cadenceSeconds: 60, parameters: { query: "anything" } } }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ collector: { cadenceSeconds: 60, parameters: {}, credentialRef: "secret" } }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ collector: { cadenceSeconds: 60, parameters: {}, sampleEvents: [] } }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, parameters: {} }] }), draftPlan)).toBeNull();
+  });
+
+  it("bounds cadence and validates parameters against the registered input contract", () => {
+    expect(parseBotRequestConfigDraft(draft({ collector: { cadenceSeconds: 9, parameters: {} } }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ collector: { cadenceSeconds: 86_401, parameters: {} } }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft(), {
+      ...draftPlan,
+      inputContract: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+    })).toBeNull();
   });
 
   it("rejects malformed data-only rule definitions", () => {
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, operator: "execute" }] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft("not-json", draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft(), { ...draftPlan, allowedFields: [] })).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, operator: "execute" }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft("not-json", draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft(), { ...draftPlan, allowedFields: [] })).toBeNull();
   });
 
   it("rejects predicates whose values or operators do not match the authorized output field type", () => {
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, value: "true" }] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, operator: "contains" }] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "riskFlag", operator: "greater_than", value: 30 }] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "daysPastDue", operator: "greater_than", value: "30" }] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "supplementalNote", value: true }] }), draftPlan)).toBeNull();
-    expect(parseBotRuleDraft(draft({ checks: [{ ...check, operator: "exists", value: true }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, value: "true" }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, operator: "contains" }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, field: "riskFlag", operator: "greater_than", value: 30 }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, field: "daysPastDue", operator: "greater_than", value: "30" }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, field: "supplementalNote", value: true }] }), draftPlan)).toBeNull();
+    expect(parseBotRequestConfigDraft(draft({ checks: [{ ...check, operator: "exists", value: true }] }), draftPlan)).toBeNull();
   });
 
   it("accepts a typed numeric threshold joined with a boolean condition", () => {
@@ -221,20 +239,21 @@ describe("OpenMausBot rule draft contract", () => {
       outcome: "RISK",
       reason: "Unpaid invoice is more than 30 days overdue.",
     }];
-    expect(parseBotRuleDraft(draft({ objectType: "release", checks }), draftPlan)).toEqual({
+    expect(parseBotRequestConfigDraft(draft({ objectType: "release", checks }), draftPlan)).toEqual({
       objectType: "release",
       capabilityId: "source-fixture",
       severity: "HIGH",
       definition: { checks },
+      collector: { cadenceSeconds: 60, parameters: {} },
     });
   });
 
-  it("keeps trial readiness in the result while recording the draft review state", () => {
-    const result = finalizedBotRuleDraftResult({
+  it("keeps trial readiness and exposes both independently reviewable versions", () => {
+    const result = finalizedBotRequestConfigDraftResult({
       status: "SUBMITTING",
       readinessStatus: "READY",
       collectorId: "collector-fixture",
-      botRuleDraftPlan: draftPlan,
+      botRequestConfigDraftPlan: draftPlan,
     }, {
       thread: "thread-fixture",
       botId: "fixture-bot",
@@ -242,13 +261,27 @@ describe("OpenMausBot rule draft contract", () => {
       attemptId: "attempt-fixture",
       validation: "accepted",
       draftStatus: "PENDING_REVIEW",
+      collectorDraftStatus: "PENDING_REVIEW",
       ruleId: "rule-fixture",
       ruleVersion: 1,
-      entityStatus: "DRAFT",
+      ruleEntityStatus: "DRAFT",
+      collectorId: "collector-fixture",
+      collectorVersion: 2,
+      collectorEntityStatus: "DRAFT",
     });
 
-    expect(result).toMatchObject({ status: "READY", draftStatus: "PENDING_REVIEW", entityStatus: "DRAFT" });
-    expect(result).not.toHaveProperty("botRuleDraftPlan");
+    expect(result).toMatchObject({
+      status: "READY",
+      draftStatus: "PENDING_REVIEW",
+      ruleEntityStatus: "DRAFT",
+      ruleId: "rule-fixture",
+      ruleVersion: 1,
+      collectorDraftStatus: "PENDING_REVIEW",
+      collectorEntityStatus: "DRAFT",
+      collectorId: "collector-fixture",
+      collectorVersion: 2,
+    });
+    expect(result).not.toHaveProperty("botRequestConfigDraftPlan");
   });
 });
 

@@ -84,17 +84,20 @@ function fixtureReply(message) {
   return JSON.stringify({ kind: "verdict", items });
 }
 
-function fixtureRuleDraftReply(input) {
+function fixtureRequestConfigDraftReply(input) {
   const request = input.request ?? {};
   const capability = input.authorizedCapability ?? {};
-  assert(capability.allowedFields?.includes("riskFlag"), "The rule-draft prompt omitted the authorized riskFlag field.");
-  assert(capability.fieldTypes?.riskFlag === "boolean", "The rule-draft prompt omitted the output field type.");
+  assert(capability.allowedFields?.includes("riskFlag"), "The request-config prompt omitted the authorized riskFlag field.");
+  assert(capability.fieldTypes?.riskFlag === "boolean", "The request-config prompt omitted the output field type.");
+  assert(input.authorizedCollector?.parametersMustBeEmpty === true,
+    "The collector-draft prompt did not constrain the fixture parameters to an empty object.");
   return JSON.stringify({
     kind: "draft",
-    contract: "monitor.rule-draft.v1",
+    contract: "monitor.request-config-draft.v1",
     objectType: request.objectType,
     capabilityId: capability.id,
     severity: "HIGH",
+    collector: { cadenceSeconds: 60, parameters: {} },
     checks: [
       {
         id: "risk-flag-true",
@@ -159,10 +162,10 @@ async function stop(handle) {
   }
 }
 
-async function runScript(scriptPath, baseUrl) {
+async function runScript(scriptPath, baseUrl, extraEnv = {}) {
   const child = spawn(process.execPath, [scriptPath], {
     cwd: process.cwd(),
-    env: { ...process.env, MONITOR_BASE_URL: baseUrl },
+    env: { ...process.env, ...extraEnv, MONITOR_BASE_URL: baseUrl },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
@@ -199,18 +202,18 @@ async function main() {
       assert(typeof body.message === "string" && body.message.length > 0, "Bot request message was empty.");
       assert(!body.message.includes(apiKey), "Bot API key leaked into the message prompt.");
       const input = JSON.parse(body.message.slice(body.message.lastIndexOf("INPUT_JSON=") + "INPUT_JSON=".length));
-      const isRuleDraft = input.contract === "monitor.rule-draft.v1";
-      const objectRef = isRuleDraft ? `request-draft-${String(input.request?.id ?? "missing")}`
+      const isConfigDraft = input.contract === "monitor.request-config-draft.v1";
+      const objectRef = isConfigDraft ? `request-draft-${String(input.request?.id ?? "missing")}`
         : String(input.sourceEvent?.objectRef ?? "missing-object");
       const bodyThread = typeof body.thread === "string" ? body.thread : undefined;
       const thread = bodyThread ?? `fixture-thread-${apiCalls.length + 1}`;
-      let reply = isRuleDraft ? fixtureRuleDraftReply(input) : fixtureReply(body.message);
-      const requireDraftApproval = isRuleDraft && approveNextRuleDraft;
-      if (isRuleDraft) approveNextRuleDraft = false;
+      let reply = isConfigDraft ? fixtureRequestConfigDraftReply(input) : fixtureReply(body.message);
+      const requireDraftApproval = isConfigDraft && approveNextRuleDraft;
+      if (isConfigDraft) approveNextRuleDraft = false;
       apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
         requireDraftApproval, promptInput: input });
-      if (isRuleDraft) {
-        assert(!bodyThread, "A first rule-draft POST unexpectedly supplied a thread.");
+      if (isConfigDraft) {
+        assert(!bodyThread, "A first request-config draft POST unexpectedly supplied a thread.");
         threads.set(thread, { thread, reply, requireApproval: requireDraftApproval });
         if (requireDraftApproval) {
           send(response, 202, { thread, status: "needs_approval" });
@@ -349,7 +352,7 @@ async function main() {
 
   try {
     const result = await runScript("tests/monitor/e2e-smoke.mjs", baseUrl);
-    const load = await runScript("tests/monitor/load/runner.mjs", baseUrl);
+    let load;
     const authResponse = await fetch(`${baseUrl}/api/monitor/fixture-login`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ identityId: "fixture-admin" }),
@@ -400,8 +403,9 @@ async function main() {
       throw new Error(`Timed out waiting for operation ${operationId} to reach ${statuses.join("/")}.`);
     }
 
-    assert(result.requestId && result.botDraftRuleId && Number.isInteger(result.botDraftRuleVersion),
-      "The main E2E did not return the request and first Bot draft references.");
+    assert(result.requestId && result.botDraftRuleId && Number.isInteger(result.botDraftRuleVersion)
+      && result.botDraftCollectorId && Number.isInteger(result.botDraftCollectorVersion),
+    "The main E2E did not return the request plus first Bot rule/collector draft references.");
     approveNextRuleDraft = true;
     const repeatTrialResponse = await fetch(`${baseUrl}/api/monitor/requests/${result.requestId}/trials`, {
       method: "POST", headers: authHeaders,
@@ -410,21 +414,25 @@ async function main() {
     const repeatTrial = await repeatTrialResponse.json();
     assert(repeatTrialResponse.status === 202 && repeatTrial.operationId, "A repeated request trial was not accepted.");
     await waitFor(() => apiCalls.some((item) => item.method === "POST" && item.requireDraftApproval),
-      "repeated Bot rule-draft submission", [api, worker]);
+      "repeated Bot request-config draft submission", [api, worker]);
     const repeatedDraftPost = apiCalls.find((item) => item.method === "POST" && item.requireDraftApproval);
     assert(repeatedDraftPost?.thread, "The repeated Bot rule draft did not return an approval thread.");
     const waitingDraftOperation = await operationUntil(repeatTrial.operationId, ["WAITING_APPROVAL"]);
     assert(waitingDraftOperation.result?.thread === repeatedDraftPost.thread,
       "The needs_approval state did not retain its Bot thread.");
     await waitFor(() => apiCalls.some((item) => item.method === "GET" && item.thread === repeatedDraftPost.thread
-      && item.status === "needs_approval"), "Bot rule-draft approval thread inspection", [api, worker]);
+      && item.status === "needs_approval"), "Bot request-config draft approval thread inspection", [api, worker]);
     approvedThreads.add(repeatedDraftPost.thread);
     const repeatedDraftOperation = await operationUntil(repeatTrial.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
     assert(repeatedDraftOperation.status === "DONE" && repeatedDraftOperation.result?.draftStatus === "PENDING_REVIEW"
+      && repeatedDraftOperation.result?.collectorDraftStatus === "PENDING_REVIEW"
       && repeatedDraftOperation.result?.ruleId === result.botDraftRuleId
       && repeatedDraftOperation.result?.ruleVersion === result.botDraftRuleVersion + 1
-      && repeatedDraftOperation.result?.entityStatus === "ACTIVE",
-    "An approved Bot thread did not append a pending version to the existing active rule.");
+      && repeatedDraftOperation.result?.ruleEntityStatus === "ACTIVE"
+      && repeatedDraftOperation.result?.collectorId === result.botDraftCollectorId
+      && repeatedDraftOperation.result?.collectorVersion === result.botDraftCollectorVersion + 1
+      && repeatedDraftOperation.result?.collectorEntityStatus === "ACTIVE",
+    "An approved Bot thread did not append pending versions to the existing active rule and collector.");
     const reviewedRulesResponse = await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } });
     const reviewedRules = await reviewedRulesResponse.json();
     const repeatedDraftRule = reviewedRules.items?.find((item) => item.id === result.botDraftRuleId);
@@ -434,6 +442,15 @@ async function main() {
       && repeatedDraftRule.versions.some((version) => version.version === result.botDraftRuleVersion + 1
         && version.status === "PENDING_REVIEW"),
     "A repeated trial did not preserve the active version while creating a pending next version.");
+    const reviewedCollectorsResponse = await fetch(`${baseUrl}/api/monitor/collectors`, { headers: { cookie } });
+    const reviewedCollectors = await reviewedCollectorsResponse.json();
+    const repeatedDraftCollector = reviewedCollectors.items?.find((item) => item.id === result.botDraftCollectorId);
+    assert(reviewedCollectorsResponse.ok && repeatedDraftCollector?.status === "ACTIVE"
+      && repeatedDraftCollector.currentVersion === result.botDraftCollectorVersion + 1
+      && repeatedDraftCollector.approvedVersion === result.botDraftCollectorVersion
+      && repeatedDraftCollector.versions.some((version) => version.version === result.botDraftCollectorVersion + 1
+        && version.status === "PENDING_REVIEW" && version.cadenceSeconds === 60),
+    "A repeated trial did not preserve the active collector while creating a pending next version.");
 
     const approvalEvent = await createEvent("approval");
     const waitingApprovalOperation = await operationUntil(approvalEvent.operationId, ["WAITING_APPROVAL"]);
@@ -673,27 +690,45 @@ async function main() {
 
     const posts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
     const gets = apiCalls.filter((item) => item.method === "GET" && item.authorized);
-    const draftPosts = posts.filter((item) => item.promptInput?.contract === "monitor.rule-draft.v1");
+    const draftPosts = posts.filter((item) => item.promptInput?.contract === "monitor.request-config-draft.v1");
     const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
     const verifiedThreads = new Set([asyncThread, waitingApprovalOperation.result.thread, repeatedDraftPost.thread]);
     const flowGets = gets.filter((item) => verifiedThreads.has(item.thread));
     assert(posts.length === 12, `Expected twelve Bot POSTs including two rule drafts; observed ${posts.length}.`);
-    assert(draftPosts.length === 2, `Expected two rule-draft POSTs; observed ${draftPosts.length}.`);
+    assert(draftPosts.length === 2, `Expected two request-config draft POSTs; observed ${draftPosts.length}.`);
     assert(flowGets.length === 5
       && flowGets.filter((item) => item.thread === asyncThread && item.status === "completed").length === 1
       && flowGets.filter((item) => item.thread === waitingApprovalOperation.result.thread).map((item) => item.status).join(",") === "needs_approval,completed"
       && flowGets.filter((item) => item.thread === repeatedDraftPost.thread).map((item) => item.status).join(",") === "needs_approval,completed",
     `Expected five verified thread inspections (working plus two approval flows); observed ${flowGets.length}.`);
     assert(apiCalls.every((item) => item.authorized), "A Bot API request did not use the configured fixture key.");
+    const mixedLoadCallStart = apiCalls.length;
+    load = await runScript("tests/monitor/load/runner.mjs", baseUrl, {
+      MONITOR_LOAD_MODE: "mixed",
+      MONITOR_LOAD_BOT_COUNT: "1",
+    });
+    const mixedLoadBotCalls = apiCalls.slice(mixedLoadCallStart);
+    load.botApiPostAttempts = mixedLoadBotCalls.filter((item) => item.method === "POST").length;
+    load.botApiThreadGetCalls = mixedLoadBotCalls.filter((item) => item.method === "GET").length;
+    load.monitoringTasks.botSubmitAttempts = load.botApiPostAttempts;
+    load.monitoringTasks.botAttemptsPerAcceptedTask = load.monitoringTasks.accepted
+      ? Number((load.botApiPostAttempts / load.monitoringTasks.accepted).toFixed(2))
+      : null;
+    load.monitoringTasks.botSendAttemptsPerTask = load.monitoringTasks.botAttemptsPerAcceptedTask;
+    assert(mixedLoadBotCalls.every((item) => item.authorized), "A mixed-load Bot request did not use the synthetic fixture key.");
+    assert(load.mode === "mixed" && load.monitoringTasks.completed === load.monitoringTasks.requested
+      && load.monitoringTasks.unsettledAtEnd === 0,
+    "Mixed-load monitoring tasks did not all reach a terminal result.");
     console.log(JSON.stringify({
       fixtureOnly: true,
       result,
       load,
       botPostCalls: posts.length,
-      botRuleDraftCalls: draftPosts.length,
+      botConfigDraftCalls: draftPosts.length,
       botThreadGetCalls: flowGets.length,
       otherPersistedThreadChecks: gets.length - flowGets.length,
       repeatedDraftVersion: repeatedDraftOperation.result?.ruleVersion,
+      repeatedCollectorDraftVersion: repeatedDraftOperation.result?.collectorVersion,
       draftApprovalResumed: repeatedDraftOperation.status === "DONE",
       approvalStatus: approvalOperation.status,
       approvalResumedAfterBotApproval: approvalOperation.result?.judgmentOutcome === "VALIDATED",
