@@ -36,8 +36,10 @@ const superAdminScope = {
   const requestIds = new Set<string>();
   const requestResourceIds: string[] = [];
   let createdCapabilityId: string | undefined;
+  let simulatedCapabilityId: string | undefined;
   let createdRuleId: string | undefined;
   let createdCollectorId: string | undefined;
+  let simulatedCollectorId: string | undefined;
   let createdEventId: string | undefined;
   let createdTicketId: string | undefined;
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
@@ -85,6 +87,12 @@ const superAdminScope = {
           await tx.query("DELETE FROM collector_versions WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
           await tx.query("DELETE FROM collectors WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
         }
+        if (simulatedCollectorId) {
+          await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, simulatedCollectorId]);
+          await tx.query("DELETE FROM collector_poll_cursors WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, simulatedCollectorId]);
+          await tx.query("DELETE FROM collector_versions WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, simulatedCollectorId]);
+          await tx.query("DELETE FROM collectors WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, simulatedCollectorId]);
+        }
         if (createdRuleId) {
           await tx.query("DELETE FROM rule_versions WHERE organization_id = $1 AND project_id = $2 AND rule_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdRuleId]);
           await tx.query("DELETE FROM rules WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdRuleId]);
@@ -92,7 +100,7 @@ const superAdminScope = {
         if (requestResourceIds.length > 0) {
           await tx.query("DELETE FROM monitor_requests WHERE organization_id = $1 AND project_id = $2 AND id = ANY($3::uuid[])", [superAdminScope.organizationId, superAdminScope.projectId, requestResourceIds]);
         }
-        const objectIds = [createdCapabilityId, createdRuleId, createdCollectorId, createdEventId, ...requestResourceIds].filter((id): id is string => Boolean(id));
+        const objectIds = [createdCapabilityId, simulatedCapabilityId, createdRuleId, createdCollectorId, simulatedCollectorId, createdEventId, ...requestResourceIds].filter((id): id is string => Boolean(id));
         if (objectIds.length > 0) {
           await tx.query("DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND object_id = ANY($4::text[])", [superAdminScope.organizationId, superAdminScope.projectId, superAdminScope.userId, objectIds]);
         }
@@ -101,6 +109,9 @@ const superAdminScope = {
         }
         if (createdCapabilityId) {
           await tx.query("DELETE FROM capabilities WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCapabilityId]);
+        }
+        if (simulatedCapabilityId) {
+          await tx.query("DELETE FROM capabilities WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, simulatedCapabilityId]);
         }
       });
       await database.transaction({ organizationId, projectId, userId: "fixture-other-org" }, (tx) => tx.query(
@@ -134,6 +145,55 @@ const superAdminScope = {
     const items = listed.json<{ items: Array<{ id: string }> }>().items;
     expect(items.some((item) => item.id === createdCapabilityId)).toBe(true);
     expect(items.some((item) => item.id === otherCapabilityId)).toBe(false);
+
+    const simulatedRequestId = nextRequestId("simulated-user-collector");
+    const simulatedPayload = { requestId: simulatedRequestId, userId: "demo-test-user", cadenceSeconds: 60 };
+    const simulated = await app.inject({
+      method: "POST",
+      url: "/api/monitor/simulated-user-collectors",
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: simulatedPayload,
+    });
+    expect(simulated.statusCode).toBe(201);
+    const simulatedBody = simulated.json<{
+      capability: { id: string; objectType: string };
+      collector: { id: string; status: string; currentVersion: number };
+      reviewRequired: boolean;
+    }>();
+    simulatedCapabilityId = simulatedBody.capability.id;
+    simulatedCollectorId = simulatedBody.collector.id;
+    expect(simulatedBody).toMatchObject({
+      capability: { objectType: "user_activity" },
+      collector: { status: "DRAFT", currentVersion: 1 },
+      reviewRequired: true,
+    });
+
+    const replay = await app.inject({
+      method: "POST",
+      url: "/api/monitor/simulated-user-collectors",
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: simulatedPayload,
+    });
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(simulatedBody);
+    const persisted = await database.transaction(superAdminScope, async (tx) => {
+      const capability = await tx.query<{ sourceRef: string; scope: { userId: string } }>(
+        `SELECT source_ref AS "sourceRef", scope FROM capabilities
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [superAdminScope.organizationId, superAdminScope.projectId, simulatedCapabilityId],
+      );
+      const collector = await tx.query<{ definition: Record<string, unknown>; cadenceSeconds: number }>(
+        `SELECT definition, cadence_seconds AS "cadenceSeconds" FROM collector_versions
+          WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3 AND version = 1`,
+        [superAdminScope.organizationId, superAdminScope.projectId, simulatedCollectorId],
+      );
+      return { capability: capability.rows[0], collector: collector.rows[0] };
+    });
+    expect(persisted.capability).toMatchObject({ sourceRef: "fixture://simulated-user/demo-test-user", scope: { userId: "demo-test-user" } });
+    expect(persisted.collector).toMatchObject({
+      definition: { capabilityId: simulatedCapabilityId, objectType: "user_activity", sampleEvents: [], parameters: {} },
+      cadenceSeconds: 60,
+    });
 
     const audit = await database.transaction(superAdminScope, (tx) => tx.query<{ authorization_ref: string }>(
       `SELECT authorization_ref FROM audit_log
@@ -278,5 +338,12 @@ const superAdminScope = {
       payload: { requestId: `viewer-denied-${randomUUID()}`, name: "Viewer should not create", sourceType: "API" },
     });
     expect(denied.statusCode).toBe(403);
+    const simulatedDenied = await app.inject({
+      method: "POST",
+      url: "/api/monitor/simulated-user-collectors",
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("viewer-simulated-denied"), userId: "demo-viewer" },
+    });
+    expect(simulatedDenied.statusCode).toBe(403);
   });
 });

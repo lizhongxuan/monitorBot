@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import { createRegisteredSourceAdapter, isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
-import { isSimulatedUserSourceRef } from "../../monitor/adapters/source/simulated-user.ts";
+import {
+  isSimulatedUserSourceRef,
+  parseSimulatedUserSourceRef,
+  SIMULATED_USER_OBJECT_TYPE,
+  SIMULATED_USER_SOURCE_BASE,
+} from "../../monitor/adapters/source/simulated-user.ts";
 import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
@@ -21,6 +26,7 @@ import {
   reviewRuleVersion,
   setCollectorAction,
   setRuleAction,
+  upsertCapability,
 } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
@@ -273,6 +279,81 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     return {
       items: canManage ? items : items.map((item) => redactVersionFields(item, ["credentialRef"])),
     };
+  });
+  app.post<{ Body: { requestId: string; userId: string; cadenceSeconds?: number } }>("/api/monitor/simulated-user-collectors", {
+    schema: {
+      body: {
+        type: "object", additionalProperties: false, required: ["requestId", "userId"],
+        properties: {
+          requestId: { type: "string", minLength: 8, maxLength: 200 },
+          userId: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" },
+          cadenceSeconds: { type: "integer", minimum: 10, maximum: 86_400 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    if (!requireRoles(actor, "admin")) return denyRole(deps.database, actor, reply, { action: "simulated_user_collector.create", objectType: "collector" });
+    if (!isLocalSyntheticSourceEnvironment()) {
+      return reply.code(409).send(errorBody("SIMULATED_SOURCE_NOT_AVAILABLE", "模拟用户数据源仅能在 development/test 环境创建"));
+    }
+    const { userId } = request.body;
+    const sourceRef = `${SIMULATED_USER_SOURCE_BASE}/${userId}`;
+    if (parseSimulatedUserSourceRef(sourceRef) !== userId) {
+      return reply.code(422).send(errorBody("SIMULATED_USER_ID_INVALID", "模拟用户 ID 格式无效"));
+    }
+    const cadenceSeconds = request.body.cadenceSeconds ?? 60;
+    const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
+      operationType: "monitor.simulated_user_collector.create",
+      requestId: request.body.requestId,
+      body: request.body,
+    }, async () => {
+      const capabilityId = randomUUID();
+      const capabilityName = `模拟用户 ${userId} 活动`;
+      const capability = await upsertCapability(tx, {
+        id: capabilityId,
+        name: capabilityName,
+        businessDomain: "monitorbot-synthetic",
+        objectType: SIMULATED_USER_OBJECT_TYPE,
+        tags: ["synthetic", "simulated-user"],
+        sourceType: "DATA_SOURCE",
+        sourceRef,
+        scope: { userId },
+        freshnessSeconds: 300,
+        status: "ACTIVE",
+      });
+      const definition = {
+        capabilityId: String(capability.id),
+        objectType: SIMULATED_USER_OBJECT_TYPE,
+        sampleEvents: [],
+        parameters: {},
+      };
+      const collectorId = randomUUID();
+      const collectorName = `模拟用户 ${userId} 采集器`;
+      const collector = await createCollectorWithVersion(tx, {
+        id: collectorId,
+        name: collectorName,
+        sourceType: "DATA_SOURCE",
+        content: { version: 1, definition, cadenceSeconds },
+      });
+      await appendAudit(tx, actor, {
+        action: "capability.create", objectType: "capability", objectId: capabilityId,
+        outcome: "SUCCEEDED", details: { requestId: request.body.requestId, synthetic: true },
+      });
+      await appendAudit(tx, actor, {
+        action: "collector.create", objectType: "collector", objectId: collectorId,
+        outcome: "SUCCEEDED", details: { requestId: request.body.requestId, capabilityId, synthetic: true },
+      });
+      return {
+        status: 201,
+        body: {
+          capability: { id: capabilityId, name: capabilityName, objectType: SIMULATED_USER_OBJECT_TYPE },
+          collector: { id: collectorId, name: collectorName, status: "DRAFT", currentVersion: 1 },
+          reviewRequired: true,
+        },
+      };
+    }));
+    return response(reply, result);
   });
   app.post<{ Body: ConfigurationBody }>("/api/monitor/collectors", { schema: { body: bodySchema() } }, async (request, reply) => {
     const actor = requestActor(request);

@@ -964,6 +964,14 @@ export function App() {
   else if (view === "capabilities") {
     pageContent = (
       <>
+        {isAdmin && <SimulatedUserCollectorForm
+          busy={busyId === "simulated-user-collector"}
+          onSubmit={(payload) => perform(
+            "simulated-user-collector",
+            () => monitorApi.createSimulatedUserCollector(payload),
+            "模拟数据源和采集器草稿已创建；请在审核队列批准并启用采集器",
+          )}
+        />}
         {isAdmin && <CapabilityForm busy={busyId === "new-capability"} onSubmit={(payload) => void perform("new-capability", () => monitorApi.createCapability(payload), "能力已登记")} />}
         {!isAdmin && <div className="notice-strip"><span>i</span><p>当前身份可浏览授权范围内的目录。新增能力需要管理员权限，服务端仍会再次校验。</p></div>}
         <Panel title="能力目录" description="显示当前身份可见的数据源、工具和 Skill">{renderCapabilityList(data.capabilities)}</Panel>
@@ -1203,6 +1211,51 @@ function CapabilityForm({
         <div className="form-submit">
           <p>新增目录项会记录操作者与授权依据；后续接入还需通过服务端验证。</p>
           <button className="button button-primary" type="submit" disabled={busy}>{busy ? "登记中…" : "保存能力"}</button>
+        </div>
+      </form>
+    </Panel>
+  );
+}
+
+function SimulatedUserCollectorForm({
+  busy,
+  onSubmit,
+}: {
+  busy: boolean;
+  onSubmit: (payload: { requestId: string; userId: string; cadenceSeconds: number }) => Promise<boolean>;
+}) {
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const succeeded = await onSubmit({
+      requestId,
+      userId: String(values.get("userId") ?? "").trim(),
+      cadenceSeconds: Number(values.get("cadenceSeconds")),
+    });
+    if (succeeded) {
+      form.reset();
+      setRequestId(crypto.randomUUID());
+    }
+  }
+
+  return (
+    <Panel title="快速创建模拟用户采集器" description="创建一个按用户隔离的合成数据源和待审核采集器，不连接真实业务系统">
+      <form className="request-form" onSubmit={(event) => void submit(event)}>
+        <div className="form-row">
+          <label>模拟连接用户 ID
+            <input name="userId" required maxLength={64} pattern="[a-z0-9][a-z0-9._-]{0,63}"
+              placeholder="例如 demo-alice" title="使用小写字母、数字、点、下划线或连字符；最长 64 位" />
+          </label>
+          <label>采集周期（秒）
+            <input name="cadenceSeconds" type="number" min={10} max={86400} step={1} required defaultValue={60} />
+          </label>
+        </div>
+        <div className="form-submit">
+          <p>每轮为该用户生成 5 条带 `synthetic` 标记的随机活动。仅 development/test 可用；创建后需在审核队列批准并启用。</p>
+          <button className="button button-primary" type="submit" disabled={busy}>{busy ? "创建中…" : "创建模拟采集器"}</button>
         </div>
       </form>
     </Panel>

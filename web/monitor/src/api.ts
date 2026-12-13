@@ -185,6 +185,17 @@ export const monitorApi = {
     body: JSON.stringify(payload),
   }),
 
+  createSimulatedUserCollector: (payload: { requestId: string; userId: string; cadenceSeconds: number }, options?: MonitorRequestOptions) =>
+    request<{
+      capability: { id: string; name: string; objectType: string };
+      collector: { id: string; name: string; status: string; currentVersion: number };
+      reviewRequired: boolean;
+    }>("/api/monitor/simulated-user-collectors", {
+      ...options,
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   runTrial: (id: string, requestId: string, options?: MonitorRequestOptions) => request<Operation>(
     "/api/monitor/requests/" + encodeURIComponent(id) + "/trials",
     { ...options, method: "POST", body: JSON.stringify({ requestId }) },
