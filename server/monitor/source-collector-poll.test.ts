@@ -535,4 +535,86 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
       if (resumer && resumer.exitCode === null && resumer.signalCode === null) await killChild(resumer);
     }
   }, 25_000);
+
+  it("polls random synthetic user activity through the approved collector and deduplicates the same window", async () => {
+    const simulatedCapabilityId = randomUUID();
+    const simulatedUserId = "demo-alice";
+    const simulatedCollector = await database.transaction(scope, async (tx) => {
+      await upsertCapability(tx, {
+        id: simulatedCapabilityId,
+        name: "Simulated user activity",
+        businessDomain: "user monitoring demo",
+        objectType: "user_activity",
+        sourceType: "DATA_SOURCE",
+        sourceRef: `fixture://simulated-user/${simulatedUserId}`,
+        scope: { userId: simulatedUserId },
+        outputContract: {
+          type: "object",
+          properties: {
+            userId: { type: "string" },
+            eventType: { type: "string" },
+            riskScore: { type: "integer" },
+            synthetic: { type: "boolean" },
+          },
+          required: ["userId", "eventType", "riskScore", "synthetic"],
+        },
+        freshnessSeconds: 86_400,
+        status: "ACTIVE",
+      });
+      const collector = await createCollectorWithVersion(tx, {
+        id: randomUUID(),
+        name: "Simulated user activity collector",
+        sourceType: "DATA_SOURCE",
+        content: {
+          version: 1,
+          cadenceSeconds: 86_400,
+          definition: {
+            capabilityId: simulatedCapabilityId,
+            objectType: "user_activity",
+            parameters: {},
+          },
+        },
+      });
+      const collectorId = String(collector.id);
+      const approved = await reviewCollectorVersion(tx, {
+        collectorId,
+        version: 1,
+        decision: "approve",
+        comment: "Local synthetic source integration test.",
+      });
+      expect(approved).toBeTruthy();
+      const activated = await setCollectorAction(tx, {
+        collectorId,
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      expect(activated).toBeTruthy();
+      return collectorId;
+    });
+
+    const job = { id: randomUUID(), payload: { collectorId: simulatedCollector } } as unknown as StoredJob;
+    const first = await pollCollector(database, scope, job);
+    const second = await pollCollector(database, scope, job);
+    expect(first).toMatchObject({ status: "DONE", emitted: 5, read: 5, pages: 1 });
+    expect(second).toMatchObject({ status: "DONE", emitted: 0, read: 5, pages: 1 });
+
+    const stored = await database.transaction(scope, async (tx) => tx.query<{
+      events: number;
+      syntheticEvents: number;
+      users: number;
+      riskScores: number;
+      evaluationJobs: number;
+    }>(
+      `SELECT count(*)::integer AS events,
+              count(*) FILTER (WHERE payload->>'synthetic' = 'true')::integer AS "syntheticEvents",
+              count(DISTINCT payload->>'userId')::integer AS users,
+              count(*) FILTER (WHERE (payload->>'riskScore')::integer BETWEEN 0 AND 100)::integer AS "riskScores",
+              (SELECT count(*)::integer FROM jobs
+                WHERE organization_id = $1 AND project_id = $2 AND kind = 'source.event.evaluate'
+                  AND payload->>'sourceId' = $3) AS "evaluationJobs"
+         FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3`,
+      [scope.organizationId, scope.projectId, simulatedCapabilityId],
+    ));
+    expect(stored.rows[0]).toEqual({ events: 5, syntheticEvents: 5, users: 1, riskScores: 5, evaluationJobs: 5 });
+  });
 });

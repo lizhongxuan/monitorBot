@@ -29,6 +29,8 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 4. 点击“退出”清除当前会话，再选择合成只读用户，确认查询可用、管理写入被拒绝；使用另一组织身份确认组织隔离。
 5. 复现前述完整验证可直接运行 `npm run e2e:openmausbot-smoke`。该命令仅访问 loopback，使用合成身份、样本和 Bot mock。
 
+需要持续生成用户活动样本时，可按[本地模拟用户连接说明](docs/http-api.md#本地模拟用户连接)登记 `fixture://simulated-user/<用户标识>` 能力并启用采集器。每周期生成 5 条合成活动，仅用于 development/test 环境；生产环境拒绝启用。
+
 本地角色仅用于演示权限边界：
 
 | 合成角色 | 当前允许的主要操作 |

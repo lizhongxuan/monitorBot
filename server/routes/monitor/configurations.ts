@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
-import { FixtureSourceAdapter } from "../../monitor/adapters/source/fixture.ts";
+import { createRegisteredSourceAdapter, isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
+import { isSimulatedUserSourceRef } from "../../monitor/adapters/source/simulated-user.ts";
 import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
@@ -396,6 +397,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         if (!binding.sourceRef?.startsWith("fixture://")) {
           return { status: 409, body: errorBody("SOURCE_ADAPTER_UNAVAILABLE", "该数据源没有已实现的读取适配器；当前只支持 fixture:// 合成来源") };
         }
+        if (isSimulatedUserSourceRef(binding.sourceRef) && !isLocalSyntheticSourceEnvironment()) {
+          return { status: 409, body: errorBody("SOURCE_ADAPTER_UNAVAILABLE", "模拟用户数据源仅能在 development/test 环境启用") };
+        }
         if (binding.objectType !== binding.definition.objectType) {
           return { status: 409, body: errorBody("SOURCE_OBJECT_MISMATCH", "采集器对象类型必须与登记的数据能力一致") };
         }
@@ -410,10 +414,12 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
           return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_UNSUPPORTED", "当前 fixture:// 读取适配器不消费连接器参数") };
         }
         try {
-          new FixtureSourceAdapter({
+          createRegisteredSourceAdapter({
             sourceId: binding.capabilityId,
+            sourceRef: binding.sourceRef,
+            objectType: String(binding.definition.objectType),
             scope: binding.scope,
-            records: Array.isArray(binding.definition.sampleEvents) ? binding.definition.sampleEvents : [],
+            sampleEvents: Array.isArray(binding.definition.sampleEvents) ? binding.definition.sampleEvents : [],
             observedAt: new Date().toISOString(),
             freshnessSeconds: binding.freshnessSeconds,
           });

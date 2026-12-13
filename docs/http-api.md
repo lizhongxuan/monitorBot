@@ -44,6 +44,41 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 接口返回校验错误码和安全路径，不包含提交的参数值或未知字段名称。当前实现的 `fixture://` 适配器不消费连接参数：参数符合合同的草稿可以保存并进入审核，但非空 `parameters` 在启用时返回 `409 CONNECTOR_PARAMETERS_UNSUPPORTED`。只有适配器实现并验证了参数读取之后，才能启用对应连接器。
 
+## 本地模拟用户连接
+
+开发和测试环境可用 `fixture://simulated-user/<用户标识>` 创建一个纯进程内模拟来源，不访问网络或真实账号。`scope.userId` 必须与来源中的标识相同；`objectType` 固定为 `user_activity`。每次采集生成 5 条模拟活动，包含 `userId`、`displayName`、`department`、`eventType`、`result`、`riskScore` 和 `synthetic: true`。同一用户在同一采集周期内得到稳定事件 ID，重试不会重复入库；下一周期生成新的样本。生产环境拒绝启用该来源。
+
+先用超级管理员登记能力（`outputContract` 只开放希望规则和 Bot 读取的字段）：
+
+```json
+{
+  "requestId": "sim-user-alice-capability-v1",
+  "name": "演示用户 Alice 活动",
+  "domain": "user-monitoring-demo",
+  "objectType": "user_activity",
+  "scope": { "userId": "demo-alice" },
+  "freshnessSeconds": 120,
+  "sourceType": "DATA_SOURCE",
+  "sourceRef": "fixture://simulated-user/demo-alice",
+  "inputContract": { "type": "object", "properties": {} },
+  "outputContract": {
+    "type": "object",
+    "properties": {
+      "userId": { "type": "string" },
+      "displayName": { "type": "string" },
+      "department": { "type": "string" },
+      "eventType": { "type": "string" },
+      "result": { "type": "string" },
+      "riskScore": { "type": "integer" },
+      "synthetic": { "type": "boolean" }
+    },
+    "required": ["userId", "eventType", "result", "riskScore", "synthetic"]
+  }
+}
+```
+
+取响应中的 capability `id`，创建采集器草稿，再沿用现有“审核通过 → 启用”流程。采集周期可设为 60 秒，`definition` 使用 `{"capabilityId":"<能力ID>","objectType":"user_activity","parameters":{}}`，不要设置 `sampleEvents`。启用后，Worker 会把样本写入正常的来源事件、规则评估、证据和健康状态链路；要产生风险事件，还需另行创建并启用引用该能力的规则。
+
 ## 来源推送认证
 
 机器来源凭证由 `MONITOR_SOURCE_PUSH_CREDENTIALS_JSON` 映射到单独的密钥环境变量；映射仅保存来源 ID、组织/项目 ID、已登记的 `credentialRef` 和 `tokenEnv`。配置加载器拒绝把 token 直接写进 JSON。密钥须为 32–128 位 URL-safe 字符串，由本地环境或部署 Secret 注入，不写入数据库、仓库、日志或 API 响应。例如：
@@ -90,6 +125,6 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 字段缺失、关联含糊或检查项无效保持 `UNKNOWN`。如规则需要“没有命中风险即 PASS”，须在经审核的规则版本中显式设置 `defaultOutcome: "PASS"`。运行时记录本次检查实际读取的字段及缺失/歧义标记，并关联证据与规则版本。
 
-`SourceAdapter` 的内存合成实现仅服务隔离测试。它校验来源范围、新鲜度和稳定事件 ID，并使用有上限的分页游标；重复轮询同一源事件不重复建任务。Worker 将每页事件、评估任务和游标保存在同一 PostgreSQL 事务中；本地集成测试验证使用新数据库会话从已提交游标继续读取，并在轮询子进程被 SIGKILL 后由新进程重新领取到期任务、续采和完成。测试调用生产 `claimJobs` / `completeJob` 仓储操作及轮询函数，没有启动常驻 Worker 主循环。企业源授权、回填语义和真实数据新鲜度仍未验证。当前 Worker 只读取 `fixture://` 能力，未配置的真实来源返回 `UNKNOWN`；fixture 不能证明企业数据源可用。
+静态 `fixture://` 与本地模拟用户适配器都严格检查授权范围、新鲜度和稳定事件 ID，并使用有上限的分页游标；重复轮询同一源事件不重复建任务。Worker 将每页事件、评估任务和游标保存在同一 PostgreSQL 事务中；本地集成测试验证使用新数据库会话从已提交游标继续读取，并在轮询子进程被 SIGKILL 后由新进程重新领取到期任务、续采和完成。测试调用生产 `claimJobs` / `completeJob` 仓储操作及轮询函数，没有启动常驻 Worker 主循环。模拟用户适配器仅限 development/test 环境；它不代表真实用户连接。企业源授权、回填语义和真实数据新鲜度仍未验证。未配置适配器的真实来源返回 `UNKNOWN`；fixture 不能证明企业数据源可用。
 
 事件证据的 `stale_at` 使用登记能力的 `refresh_seconds` 从捕获时间推导；没有刷新周期时不推测过期时间。健康页也不会把缺少周期或成功样本的来源判为新鲜。真实适配器需确认其观测时间与刷新周期语义。

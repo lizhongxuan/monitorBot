@@ -1,0 +1,54 @@
+import { SourceAdapterError, type JsonRecord, type SourceAdapter } from "./contract.ts";
+import { FixtureSourceAdapter } from "./fixture.ts";
+import {
+  isSimulatedUserSourceRef,
+  SimulatedUserSourceAdapter,
+} from "./simulated-user.ts";
+
+export interface RegisteredSourceAdapterOptions {
+  sourceId: string;
+  sourceRef: string;
+  objectType: string;
+  scope: JsonRecord;
+  sampleEvents?: unknown[];
+  observedAt: string | null;
+  freshnessSeconds: number | null;
+  cadenceSeconds?: number;
+}
+
+export function isLocalSyntheticSourceEnvironment(environment = process.env.NODE_ENV): boolean {
+  return environment === "development" || environment === "test";
+}
+
+export function createRegisteredSourceAdapter(
+  options: RegisteredSourceAdapterOptions,
+  environment = process.env.NODE_ENV,
+): SourceAdapter {
+  if (isSimulatedUserSourceRef(options.sourceRef)) {
+    if (!isLocalSyntheticSourceEnvironment(environment)) {
+      throw new SourceAdapterError("SOURCE_NOT_READY", "The simulated user source is available only in development and test environments.");
+    }
+    if (options.sampleEvents && options.sampleEvents.length > 0) {
+      throw new SourceAdapterError("SOURCE_CONFIGURATION_INVALID", "The simulated user source generates its own events; sampleEvents must be empty.");
+    }
+    return new SimulatedUserSourceAdapter({
+      sourceId: options.sourceId,
+      sourceRef: options.sourceRef,
+      objectType: options.objectType,
+      scope: options.scope,
+      observedAt: options.observedAt,
+      freshnessSeconds: options.freshnessSeconds,
+      ...(options.cadenceSeconds === undefined ? {} : { cadenceSeconds: options.cadenceSeconds }),
+    });
+  }
+  if (!options.sourceRef.startsWith("fixture://")) {
+    throw new SourceAdapterError("SOURCE_NOT_READY", "No source adapter is registered for this source reference.");
+  }
+  return new FixtureSourceAdapter({
+    sourceId: options.sourceId,
+    scope: options.scope,
+    records: options.sampleEvents ?? [],
+    observedAt: options.observedAt,
+    freshnessSeconds: options.freshnessSeconds,
+  });
+}

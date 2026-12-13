@@ -8,7 +8,9 @@ import { loadConfig } from "./config.ts";
 import { createPool, verifyPostgres18 } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
-import { FixtureSourceAdapter, type FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
+import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
+import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory.ts";
+import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
@@ -2693,7 +2695,21 @@ export async function pollCollector(
         freshnessSeconds: configuration.freshnessSeconds && configuration.freshnessSeconds > 0
           ? configuration.freshnessSeconds : null,
       };
-      adapter = options.createAdapter?.(adapterOptions) ?? new FixtureSourceAdapter(adapterOptions);
+      const sourceAdapterOptions = {
+        sourceId: configuration.capabilityId,
+        sourceRef: configuration.sourceRef,
+        objectType,
+        scope: configuration.capabilityScope,
+        ...(Array.isArray(sampleEvents) ? { sampleEvents } : {}),
+        observedAt: startedAt.toISOString(),
+        freshnessSeconds: configuration.freshnessSeconds && configuration.freshnessSeconds > 0
+          ? configuration.freshnessSeconds : null,
+        cadenceSeconds: configuration.cadenceSeconds,
+      };
+      const registeredAdapter = createRegisteredSourceAdapter(sourceAdapterOptions);
+      adapter = isSimulatedUserSourceRef(configuration.sourceRef)
+        ? registeredAdapter
+        : options.createAdapter?.(adapterOptions) ?? registeredAdapter;
       const verification = await adapter.verify({
         sourceId: configuration.capabilityId,
         scope: configuration.capabilityScope,
@@ -2948,16 +2964,21 @@ async function readAuthorizedSupplementalData(
   const projectionSchema = outputProjectionSchema(context.outputContract, request.fields);
   if (!projectionSchema) return { status: "UNKNOWN", code: "BOT_DATA_OUTPUT_CONTRACT_INVALID" };
   const now = new Date();
-  const sourceObservedAt = fixtureObjectObservedAt(context.sampleEvents, plan.objectType, request.objectRef);
+  const sourceObservedAt = isSimulatedUserSourceRef(context.sourceRef)
+    ? now.toISOString()
+    : fixtureObjectObservedAt(context.sampleEvents, plan.objectType, request.objectRef);
   let result: SourceObjectReadResult;
   try {
-    const adapter = new FixtureSourceAdapter({
+    const adapter = createRegisteredSourceAdapter({
       sourceId: context.capabilityId,
+      sourceRef: context.sourceRef,
+      objectType: plan.objectType,
       scope: context.scope,
-      records: context.sampleEvents,
+      sampleEvents: context.sampleEvents,
       observedAt: sourceObservedAt,
       freshnessSeconds: context.freshnessSeconds,
     });
+    if (!adapter.readObject) return { status: "UNKNOWN", code: "SOURCE_OBJECT_READ_UNAVAILABLE" };
     result = await adapter.readObject({
       sourceId: context.capabilityId,
       scope: context.scope,
