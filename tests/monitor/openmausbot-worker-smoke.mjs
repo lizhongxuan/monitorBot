@@ -18,6 +18,7 @@ const processes = [];
 let server;
 let pendingCrashResponse;
 let pendingNeedsDataResponse;
+let pendingRuleVersionChangeResponse;
 let needsDataCapabilityId;
 let approveNextRuleDraft = false;
 const approvedThreads = new Set();
@@ -290,6 +291,16 @@ async function main() {
         await new Promise((resolve) => {
           pendingCrashResponse = () => {
             try { send(response, 200, { reply, thread }); } catch { /* The worker process was intentionally terminated. */ }
+            resolve();
+          };
+        });
+        return;
+      }
+      if (String(input.sourceEvent.objectRef).startsWith("rule-version-change-")) {
+        await new Promise((resolve) => {
+          pendingRuleVersionChangeResponse = () => {
+            try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
+            pendingRuleVersionChangeResponse = undefined;
             resolve();
           };
         });
@@ -576,6 +587,67 @@ async function main() {
     const approvalOperation = await operationUntil(approvalEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
     assert(approvalOperation.status === "DONE" && approvalOperation.result?.judgmentOutcome === "VALIDATED",
       "The event did not resume and validate after Bot-side approval.");
+
+    const pendingRuleVersion = result.botDraftRuleVersion + 1;
+    const approveSecondRuleVersion = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions/${pendingRuleVersion}/reviews`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-rule-version-approve-${randomUUID()}`, expectedVersion: pendingRuleVersion, decision: "approve" }),
+    });
+    assert(approveSecondRuleVersion.status === 200,
+      `Could not approve the pending rule version used for the stale-response test (${approveSecondRuleVersion.status}).`);
+    const ruleVersionEvent = await createEvent("rule-version-change");
+    await waitFor(() => typeof pendingRuleVersionChangeResponse === "function",
+      "Bot response to pause while its approved rule version changes", [api, worker]);
+    const rulesBeforeVersionChangeResponse = await (await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } })).json();
+    const activeRule = rulesBeforeVersionChangeResponse.items?.find((item) => item.id === result.botDraftRuleId);
+    const approvedRuleVersion = activeRule?.versions?.find((item) => item.version === pendingRuleVersion);
+    assert(activeRule?.status === "ACTIVE" && activeRule.approvedVersion === pendingRuleVersion
+      && approvedRuleVersion?.status === "APPROVED" && approvedRuleVersion.definition,
+    "The expected rule version was not active before the delayed Bot response.");
+    const newerRuleVersionResponse = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({
+        requestId: `t07-rule-version-create-${randomUUID()}`,
+        expectedVersion: pendingRuleVersion,
+        name: activeRule.name,
+        summary: "Version change during a pending Bot response.",
+        severity: "HIGH",
+        definition: approvedRuleVersion.definition,
+      }),
+    });
+    const newerRuleVersion = await newerRuleVersionResponse.json();
+    const nextRuleVersion = pendingRuleVersion + 1;
+    assert(newerRuleVersionResponse.status === 201 && newerRuleVersion.version === nextRuleVersion,
+      `Could not create the replacement rule version (${newerRuleVersionResponse.status}).`);
+    const approveNewerRuleVersion = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions/${nextRuleVersion}/reviews`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-rule-version-review-${randomUUID()}`, expectedVersion: nextRuleVersion, decision: "approve" }),
+    });
+    assert(approveNewerRuleVersion.status === 200,
+      `Could not approve the replacement rule version (${approveNewerRuleVersion.status}).`);
+    pendingRuleVersionChangeResponse();
+    const staleRuleVersionOperation = await operationUntil(ruleVersionEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    assert(staleRuleVersionOperation.status === "DONE" && staleRuleVersionOperation.result?.judgmentOutcome === "UNKNOWN",
+      "A delayed Bot verdict was accepted after its approved rule version changed.");
+    const staleRuleVersionVerdict = await database.query(
+      `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds",
+              rule_version.version AS "ruleVersion"
+         FROM monitor_events event_row
+         JOIN rule_versions rule_version
+           ON rule_version.organization_id = event_row.organization_id
+          AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
+         JOIN verdicts verdict_row
+           ON verdict_row.organization_id = event_row.organization_id
+          AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+        WHERE event_row.object_ref = $1 AND rule_version.rule_id = $2
+        ORDER BY verdict_row.created_at DESC LIMIT 1`,
+      [ruleVersionEvent.objectRef, result.botDraftRuleId],
+    );
+    assert(staleRuleVersionVerdict.rows[0]?.ruleVersion === pendingRuleVersion
+      && staleRuleVersionVerdict.rows[0]?.outcome === "UNKNOWN"
+      && staleRuleVersionVerdict.rows[0]?.evidenceIds?.length === 0,
+    "The stale Bot reply retained a non-UNKNOWN verdict or evidence reference.");
+
     const lostEvent = await createEvent("lost");
     const lostOperation = await operationUntil(lostEvent.operationId, ["SUBMIT_UNKNOWN"]);
     const ambiguousRetryResponse = await fetch(`${baseUrl}/api/monitor/operations/${lostOperation.operationId}/retries`, {
@@ -818,7 +890,7 @@ async function main() {
     const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
     const verifiedThreads = new Set([asyncThread, waitingApprovalOperation.result.thread, repeatedDraftPost.thread]);
     const flowGets = gets.filter((item) => verifiedThreads.has(item.thread));
-    assert(posts.length === 12, `Expected twelve Bot POSTs including two rule drafts; observed ${posts.length}.`);
+    assert(posts.length === 13, `Expected thirteen Bot POSTs including two rule drafts and a stale-version check; observed ${posts.length}.`);
     assert(draftPosts.length === 2, `Expected two request-config draft POSTs; observed ${draftPosts.length}.`);
     assert(flowGets.length === 5
       && flowGets.filter((item) => item.thread === asyncThread && item.status === "completed").length === 1
@@ -1103,6 +1175,8 @@ async function main() {
       draftApprovalResumed: repeatedDraftOperation.status === "DONE",
       approvalStatus: approvalOperation.status,
       approvalResumedAfterBotApproval: approvalOperation.result?.judgmentOutcome === "VALIDATED",
+      staleRuleVersionStatus: staleRuleVersionOperation.result?.judgmentOutcome,
+      staleRuleVersionEvidenceCount: staleRuleVersionVerdict.rows[0]?.evidenceIds?.length,
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
       botHealthAfterExplicitFailure: botUnavailableHealth.metrics.botConnectivity,
@@ -1121,6 +1195,7 @@ async function main() {
   } finally {
     pendingCrashResponse?.();
     pendingNeedsDataResponse?.();
+    pendingRuleVersionChangeResponse?.();
     await database.end();
     await stop(worker);
     await stop(api);
@@ -1130,6 +1205,7 @@ async function main() {
 
 main().catch(async (error) => {
   pendingCrashResponse?.();
+  pendingRuleVersionChangeResponse?.();
   for (const handle of processes.slice().reverse()) await stop(handle);
   if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
   process.stderr.write(`${error instanceof Error ? error.message : "unknown error"}\n`);
