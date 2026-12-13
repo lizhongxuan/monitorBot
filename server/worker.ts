@@ -14,10 +14,10 @@ import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-us
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
-import { fixtureIdentities } from "./monitor/auth.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
+import { resolveWorkerScopes } from "./worker-scopes.ts";
 import {
   appendAudit,
   appendOutboxEvent,
@@ -59,16 +59,6 @@ import type { StoreScope, StoredJob, StoreTransaction } from "./monitor/store/ty
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
 const leaseMs = 30_000;
-
-function fixtureScopes(): StoreScope[] {
-  const seen = new Set<string>();
-  return fixtureIdentities.flatMap((identity) => {
-    const key = `${identity.organizationId}:${identity.projectId}`;
-    if (seen.has(key)) return [];
-    seen.add(key);
-    return [{ organizationId: identity.organizationId, projectId: identity.projectId, userId: "system:monitor-worker" }];
-  });
-}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -3869,13 +3859,12 @@ async function run(): Promise<void> {
   const database = new MonitorDatabase(pool);
   await verifyPostgres18(pool);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
-  const scopes = fixtureScopes();
-  if (!config.localFixtureAuth) throw new Error("Worker tenant discovery is not configured; use only explicit local fixture mode until OIDC/tenant registry is implemented");
+  const scopes = resolveWorkerScopes(config);
   for (const scope of scopes) {
     await reconcileInterruptedSubmissions(database, scope, 60_000);
     await reconcileInterruptedNotifications(database, scope, 60_000);
   }
-  process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} synthetic project scopes\n`);
+  process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} configured project scopes\n`);
   let stopping = false;
   let nextStaleSweepAt = Date.now() + 60_000;
   const schedulerKey = process.env.MONITOR_WORKER_SCHEDULER_KEY ?? "monitor-worker-default";

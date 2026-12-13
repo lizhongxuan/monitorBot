@@ -105,10 +105,12 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "request.create", objectType: "request" });
     const body = request.body;
     const groupKey = requestDigest({
+      businessDomain: body.businessDomain?.trim() ?? "",
       objectType: body.objectType,
       scope: body.scope,
       timeWindow: body.timeWindow,
       desiredRisk: body.desiredRisk ?? "",
+      desiredLatency: body.desiredLatency?.trim() ?? "",
     });
 
     const result = await deps.database.transaction(operationScope(actor), async (tx) => idempotent(tx, {

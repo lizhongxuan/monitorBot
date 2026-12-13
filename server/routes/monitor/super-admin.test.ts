@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
+import { createMonitorEvent, createTicket } from "../../monitor/store/repositories.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 
@@ -32,8 +33,20 @@ const superAdminScope = {
   const adminPool = new Pool({ connectionString: databaseUrl, max: 2, application_name: "monitorbot-super-admin-test-admin" });
   const database = new MonitorDatabase(new Pool({ connectionString: databaseUrl, max: 4, application_name: "monitorbot-super-admin-test" }));
   const otherCapabilityId = randomUUID();
+  const requestIds = new Set<string>();
+  const requestResourceIds: string[] = [];
   let createdCapabilityId: string | undefined;
+  let createdRuleId: string | undefined;
+  let createdCollectorId: string | undefined;
+  let createdEventId: string | undefined;
+  let createdTicketId: string | undefined;
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
+
+  function nextRequestId(label: string): string {
+    const requestId = `super-admin-${label}-${randomUUID()}`;
+    requestIds.add(requestId);
+    return requestId;
+  }
 
   beforeAll(async () => {
     await applyMigrations(adminPool);
@@ -59,21 +72,42 @@ const superAdminScope = {
 
   afterAll(async () => {
     if (app) await app.close();
-    if (createdCapabilityId) {
-      await database.transaction(superAdminScope, (tx) => tx.query(
+    if (database) {
+      await database.transaction(superAdminScope, async (tx) => {
+        if (createdEventId) {
+          await tx.query("DELETE FROM ticket_actions WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
+          await tx.query("DELETE FROM tickets WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
+          await tx.query("DELETE FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdEventId]);
+        }
+        if (createdCollectorId) {
+          await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
+          await tx.query("DELETE FROM collector_poll_cursors WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
+          await tx.query("DELETE FROM collector_versions WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
+          await tx.query("DELETE FROM collectors WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
+        }
+        if (createdRuleId) {
+          await tx.query("DELETE FROM rule_versions WHERE organization_id = $1 AND project_id = $2 AND rule_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdRuleId]);
+          await tx.query("DELETE FROM rules WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdRuleId]);
+        }
+        if (requestResourceIds.length > 0) {
+          await tx.query("DELETE FROM monitor_requests WHERE organization_id = $1 AND project_id = $2 AND id = ANY($3::uuid[])", [superAdminScope.organizationId, superAdminScope.projectId, requestResourceIds]);
+        }
+        const objectIds = [createdCapabilityId, createdRuleId, createdCollectorId, createdEventId, ...requestResourceIds].filter((id): id is string => Boolean(id));
+        if (objectIds.length > 0) {
+          await tx.query("DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND object_id = ANY($4::text[])", [superAdminScope.organizationId, superAdminScope.projectId, superAdminScope.userId, objectIds]);
+        }
+        if (requestIds.size > 0) {
+          await tx.query("DELETE FROM idempotency_keys WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND request_id = ANY($4::text[])", [superAdminScope.organizationId, superAdminScope.projectId, superAdminScope.userId, [...requestIds]]);
+        }
+        if (createdCapabilityId) {
+          await tx.query("DELETE FROM capabilities WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCapabilityId]);
+        }
+      });
+      await database.transaction({ organizationId, projectId, userId: "fixture-other-org" }, (tx) => tx.query(
         "DELETE FROM capabilities WHERE organization_id = $1 AND project_id = $2 AND id = $3",
-        [superAdminScope.organizationId, superAdminScope.projectId, createdCapabilityId],
-      ));
-      await database.transaction(superAdminScope, (tx) => tx.query(
-        `DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND user_id = $3
-           AND action = 'capability.create' AND object_id = $4`,
-        [superAdminScope.organizationId, superAdminScope.projectId, superAdminScope.userId, createdCapabilityId],
+        [organizationId, projectId, otherCapabilityId],
       ));
     }
-    if (database) await database.transaction({ organizationId, projectId, userId: "fixture-other-org" }, (tx) => tx.query(
-      "DELETE FROM capabilities WHERE organization_id = $1 AND project_id = $2 AND id = $3",
-      [organizationId, projectId, otherCapabilityId],
-    ));
     await database.close();
     await adminPool.end();
   });
@@ -91,7 +125,7 @@ const superAdminScope = {
       method: "POST",
       url: "/api/monitor/capabilities",
       headers: { cookie, "x-csrf-token": session.csrfToken },
-      payload: { requestId: `super-admin-${randomUUID()}`, name: "Super admin test capability", sourceType: "API" },
+      payload: { requestId: nextRequestId("capability"), name: "Super admin test capability", sourceType: "API" },
     });
     expect(created.statusCode).toBe(201);
     createdCapabilityId = created.json<{ id: string }>().id;
@@ -107,6 +141,129 @@ const superAdminScope = {
       [superAdminScope.organizationId, superAdminScope.projectId, superAdminScope.userId, createdCapabilityId],
     ));
     expect(audit.rows[0]?.authorization_ref).toBe("fixture-or-session:super_admin");
+
+    const submittedRequest = await app.inject({
+      method: "POST",
+      url: "/api/monitor/requests",
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: {
+        requestId: nextRequestId("request"),
+        title: "Super admin test request",
+        description: "Synthetic request created to verify administrative access.",
+        objectType: "release",
+        scope: "synthetic project",
+        timeWindow: { from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" },
+      },
+    });
+    expect(submittedRequest.statusCode).toBe(201);
+    const requestId = submittedRequest.json<{ id: string }>().id;
+    requestResourceIds.push(requestId);
+    const visibleRequest = await app.inject({ method: "GET", url: `/api/monitor/requests/${requestId}`, headers: { cookie } });
+    expect(visibleRequest.statusCode).toBe(200);
+
+    const collector = await app.inject({
+      method: "POST",
+      url: "/api/monitor/collectors",
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: {
+        requestId: nextRequestId("collector"),
+        name: "Super admin synthetic collector",
+        sourceType: "DATA_SOURCE",
+        cadenceSeconds: 60,
+        definition: { capabilityId: "10000000-0000-4000-8000-000000000001", objectType: "release", sampleEvents: [] },
+      },
+    });
+    expect(collector.statusCode).toBe(201);
+    const collectorBody = collector.json<{ id: string; versions: Array<{ id: string; version: number }> }>();
+    createdCollectorId = collectorBody.id;
+    const collectorVersion = collectorBody.versions[0];
+    expect(collectorVersion).toBeDefined();
+
+    const collectorReview = await app.inject({
+      method: "POST",
+      url: `/api/monitor/collectors/${createdCollectorId}/versions/${collectorVersion!.version}/reviews`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("collector-review"), expectedVersion: collectorVersion!.version, decision: "approve" },
+    });
+    expect(collectorReview.statusCode).toBe(200);
+    expect(collectorReview.json()).toMatchObject({ reviewStatus: "APPROVED" });
+
+    const collectorActivation = await app.inject({
+      method: "POST",
+      url: `/api/monitor/collectors/${createdCollectorId}/actions`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("collector-activate"), expectedVersion: collectorVersion!.version, action: "activate" },
+    });
+    expect(collectorActivation.statusCode).toBe(200);
+    expect(collectorActivation.json()).toMatchObject({ status: "ACTIVE" });
+
+    const rule = await app.inject({
+      method: "POST",
+      url: "/api/monitor/rules",
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: {
+        requestId: nextRequestId("rule"),
+        name: "Super admin synthetic rule",
+        definition: {
+          capabilityId: "10000000-0000-4000-8000-000000000001",
+          objectType: "super_admin_test_event",
+          checks: [{ id: "super-admin-isolated", field: "synthetic", operator: "equals", value: true, outcome: "PASS" }],
+        },
+        severity: "HIGH",
+      },
+    });
+    expect(rule.statusCode).toBe(201);
+    const ruleBody = rule.json<{ id: string; versions: Array<{ id: string; version: number }> }>();
+    createdRuleId = ruleBody.id;
+    const ruleVersion = ruleBody.versions[0];
+    expect(ruleVersion).toBeDefined();
+
+    const ruleReview = await app.inject({
+      method: "POST",
+      url: `/api/monitor/rules/${createdRuleId}/versions/${ruleVersion!.version}/reviews`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("rule-review"), expectedVersion: ruleVersion!.version, decision: "approve" },
+    });
+    expect(ruleReview.statusCode).toBe(200);
+    expect(ruleReview.json()).toMatchObject({ reviewStatus: "APPROVED" });
+
+    const ruleActivation = await app.inject({
+      method: "POST",
+      url: `/api/monitor/rules/${createdRuleId}/actions`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("rule-activate"), expectedVersion: ruleVersion!.version, action: "activate" },
+    });
+    expect(ruleActivation.statusCode).toBe(200);
+    expect(ruleActivation.json()).toMatchObject({ status: "ACTIVE" });
+
+    const event = await database.transaction(superAdminScope, async (tx) => {
+      const createdEvent = await createMonitorEvent(tx, {
+        eventKey: `super-admin-test-${randomUUID()}`,
+        title: "Super admin synthetic event",
+        objectType: "super_admin_test_event",
+        objectRef: "release-123",
+        severity: "HIGH",
+        ruleVersionId: ruleVersion!.id,
+        collectorVersionId: collectorVersion!.id,
+      });
+      const createdTicket = await createTicket(tx, {
+        eventId: String(createdEvent.event.id),
+        title: "Super admin synthetic ticket",
+        severity: "HIGH",
+      });
+      return { eventId: String(createdEvent.event.id), ticketId: String(createdTicket.ticket.id) };
+    });
+    createdEventId = event.eventId;
+    createdTicketId = event.ticketId;
+
+    const eventAction = await app.inject({
+      method: "POST",
+      url: `/api/monitor/events/${createdEventId}/actions`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("event-review"), action: "review", reason: "Verified by the super administrator integration test." },
+    });
+    expect(eventAction.statusCode).toBe(201);
+    expect(eventAction.json()).toMatchObject({ ticketId: createdTicketId, status: "ACKNOWLEDGED" });
   });
 
   it("does not grant the super administrator role to viewers", async () => {
