@@ -720,9 +720,23 @@ async function main() {
       : null;
     load.monitoringTasks.botSendAttemptsPerTask = load.monitoringTasks.botAttemptsPerAcceptedTask;
     assert(mixedLoadBotCalls.every((item) => item.authorized), "A mixed-load Bot request did not use the synthetic fixture key.");
-    assert(load.mode === "mixed" && load.monitoringTasks.completed === load.monitoringTasks.requested
-      && load.monitoringTasks.unsettledAtEnd === 0,
-    "Mixed-load monitoring tasks did not all reach a terminal result.");
+    const observationOnly = process.env.MONITOR_LOAD_OBSERVATION_ONLY === "true";
+    if (observationOnly) {
+      assert(load.observationOnly === true && load.acceptancePassed === false
+        && load.monitoringTasks.failures.length === 0
+        && load.monitoringTasks.unknownResults === 0,
+      "Observation-only mode must report measurements without claiming acceptance or hiding request failures.");
+    } else {
+      assert(load.mode === "mixed" && load.monitoringTasks.completed === load.monitoringTasks.requested
+        && load.monitoringTasks.unsettledAtEnd === 0,
+      "Mixed-load monitoring tasks did not all reach a terminal result.");
+    }
+    if (Number(process.env.MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS ?? 0) > 0) {
+      assert(load.monitoringTasks.healthObservation?.enabled
+        && load.monitoringTasks.healthObservation.sampleCount > 0
+        && load.monitoringTasks.healthObservation.sampleFailures === 0,
+      "The configured mixed-load health sampler did not collect valid queue observations.");
+    }
     const requestedViewerDuration = Number(process.env.MONITOR_LOAD_DURATION_MS ?? 0);
     if (requestedViewerDuration > 0) {
       assert(load.requestedViewerDurationMs === requestedViewerDuration

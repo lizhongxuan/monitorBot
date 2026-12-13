@@ -25,11 +25,14 @@ function boundedInteger(name, fallback, minimum, maximum) {
 const count = 100;
 const viewerDurationMs = boundedInteger("MONITOR_LOAD_DURATION_MS", 0, 0, 120_000);
 const viewerIntervalMs = boundedInteger("MONITOR_LOAD_VIEWER_INTERVAL_MS", 1_000, 250, 5_000);
-const monitoringTaskCount = mode === "mixed" ? boundedInteger("MONITOR_LOAD_TASKS", 4, 1, 20) : 0;
+const monitoringTaskCount = mode === "mixed" ? boundedInteger("MONITOR_LOAD_TASKS", 4, 1, 100) : 0;
 const defaultTaskIntervalMs = viewerDurationMs > 0 && mode === "mixed"
   ? Math.max(1, Math.floor(viewerDurationMs / monitoringTaskCount)) : 100;
 const taskIntervalMs = boundedInteger("MONITOR_LOAD_TASK_INTERVAL_MS", defaultTaskIntervalMs, 0, 120_000);
+const healthSampleIntervalMs = mode === "mixed"
+  ? boundedInteger("MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS", 0, 0, 5_000) : 0;
 const operationTimeoutMs = boundedInteger("MONITOR_LOAD_OPERATION_TIMEOUT_MS", 10_000, 500, 25_000);
+const observationOnly = process.env.MONITOR_LOAD_OBSERVATION_ONLY === "true";
 const configuredBotCount = process.env.MONITOR_LOAD_BOT_COUNT === undefined
   ? null : boundedInteger("MONITOR_LOAD_BOT_COUNT", 0, 0, 100);
 const runId = randomUUID();
@@ -181,6 +184,7 @@ async function runMonitoringTasks() {
       pollCalls: 0,
       submissionLatencies: [],
       taskLatencies: [],
+      healthObservation: { enabled: false, sampleCount: 0, sampleFailures: 0 },
     };
   }
 
@@ -198,7 +202,35 @@ async function runMonitoringTasks() {
   const pending = new Set();
   let submitAttempts = 0;
   let pollCalls = 0;
+  let healthSampling = healthSampleIntervalMs > 0;
+  let healthSampleFailures = 0;
+  const healthSamples = [];
   const submitStartedAt = performance.now();
+
+  const healthSampler = (async () => {
+    while (healthSampling) {
+      try {
+        const { response, data } = await jsonRequest("/api/monitor/health", {
+          headers: { cookie: admin.cookie },
+        });
+        const metrics = data?.metrics;
+        if (!response.ok || !metrics || typeof metrics !== "object") {
+          healthSampleFailures += 1;
+        } else {
+          healthSamples.push({
+            queuedJobs: Number(metrics.queuedJobs ?? 0),
+            runningJobs: Number(metrics.runningJobs ?? 0),
+            activeOperations: Number(metrics.activeOperations ?? 0),
+            oldestReadyJobWaitSeconds: Number(metrics.oldestReadyJobWaitSeconds ?? 0),
+            botRateLimitedJobs: Number(metrics.botRateLimitedJobs ?? 0),
+          });
+        }
+      } catch {
+        healthSampleFailures += 1;
+      }
+      if (healthSampling) await new Promise((resolve) => setTimeout(resolve, healthSampleIntervalMs));
+    }
+  })();
 
   async function pollOperation(item) {
     const deadline = Date.now() + operationTimeoutMs;
@@ -270,10 +302,14 @@ async function runMonitoringTasks() {
       failures.push({ objectRef, status: "connection_error" });
     }
   }));
+  healthSampling = false;
+  await healthSampler;
   const firstSubmissionAt = Math.min(...submissionStartedAt);
   const lastSubmissionAt = Math.max(...submissionStartedAt);
   const submitWindowMs = Math.max(1, lastSubmissionAt - firstSubmissionAt + taskIntervalMs);
   const unknown = [...statuses.values()].filter((status) => status === "SUBMIT_UNKNOWN").length;
+  const healthMetricMax = (name) => healthSamples.length
+    ? Math.max(...healthSamples.map((sample) => sample[name])) : 0;
   return {
     requested: monitoringTaskCount,
     accepted,
@@ -286,6 +322,17 @@ async function runMonitoringTasks() {
     pollCalls,
     submissionLatencies,
     taskLatencies,
+    healthObservation: {
+      enabled: healthSampleIntervalMs > 0,
+      intervalMs: healthSampleIntervalMs,
+      sampleCount: healthSamples.length,
+      sampleFailures: healthSampleFailures,
+      maxQueuedJobs: healthMetricMax("queuedJobs"),
+      maxRunningJobs: healthMetricMax("runningJobs"),
+      maxActiveOperations: healthMetricMax("activeOperations"),
+      maxOldestReadyJobWaitSeconds: healthMetricMax("oldestReadyJobWaitSeconds"),
+      maxBotRateLimitedJobs: healthMetricMax("botRateLimitedJobs"),
+    },
   };
 }
 
@@ -310,6 +357,9 @@ const totalFailures = viewerFailures.length + monitoringResult.failures.length;
 const combinedLatencies = [...viewerLatencies, ...monitoringResult.taskLatencies];
 const acceptedTaskCount = monitoringResult.accepted.length;
 const successfulTaskCount = monitoringResult.statuses.filter((item) => item.status === "DONE").length;
+const acceptancePassed = totalFailures === 0 && monitoringResult.unknown === 0
+  && monitoringResult.unsettled === 0
+  && (mode !== "mixed" || successfulTaskCount === monitoringTaskCount);
 const taskArrivalRate = monitoringResult.submitWindowMs > 0
   ? Number((monitoringResult.submitAttempts / (monitoringResult.submitWindowMs / 1000)).toFixed(2)) : 0;
 const acceptedTaskArrivalRate = monitoringResult.submitWindowMs > 0
@@ -319,6 +369,8 @@ const result = {
     : viewerDurationMs > 0 ? "synthetic sustained event and evidence read run" : "synthetic fixture event and evidence read burst",
   mode,
   fixtureOnly: true,
+  observationOnly,
+  acceptancePassed: observationOnly ? false : acceptancePassed,
   identities: uniqueUsers.size,
   requestedViewerDurationMs: viewerDurationMs,
   viewerIntervalMs,
@@ -354,6 +406,7 @@ const result = {
     statuses: monitoringResult.statuses,
     failures: monitoringResult.failures,
     operationObservedLatencyMs: percentileSummary(monitoringResult.taskLatencies),
+    healthObservation: monitoringResult.healthObservation,
   },
   combinedWorkflowCount: combinedLatencies.length,
   failedWorkflows: totalFailures,
@@ -376,4 +429,7 @@ const result = {
   thresholds: "not configured; measurement only",
 };
 console.log(JSON.stringify(result));
-if (totalFailures || monitoringResult.unsettled > 0 || (mode === "mixed" && successfulTaskCount !== monitoringTaskCount)) process.exitCode = 1;
+if (totalFailures || monitoringResult.unknown > 0
+  || (!observationOnly && (monitoringResult.unsettled > 0 || (mode === "mixed" && successfulTaskCount !== monitoringTaskCount)))) {
+  process.exitCode = 1;
+}

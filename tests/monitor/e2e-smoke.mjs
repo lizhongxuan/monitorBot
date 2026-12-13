@@ -297,7 +297,7 @@ if (trialResult.result?.botId) {
 const rule = botDraftRule ?? rules.find((item) => item.summary === `request-group:${groupKey}`);
 const collector = collectors.find((item) => item.name === `自动采集器 · ${groupKey.slice(0, 12)}`);
 assert(rule && collector, "Trial did not create a rule and collector draft.");
-const skillCatalog = await call(admin, "GET", "/api/monitor/capabilities");
+const skillCatalog = await call(admin, "GET", `/api/monitor/capabilities?domain=${encodeURIComponent("研发发布")}`);
 assert(skillCatalog.status === 200 && skillCatalog.data.items.some((item) => item.sourceType === "SKILL" && item.skillRef === "fixture://release-risk-review"),
   "Authorized users could not see the registered Skill reference.");
 const invalidSkillVersion = await call(admin, "POST", `/api/monitor/rules/${rule.id}/versions`, {
