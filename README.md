@@ -1,6 +1,6 @@
 # 企业监控 Bot
 
-独立的内部监控服务项目。当前只实现本地隔离演示；真实身份源、业务数据源、通知通道和生产环境尚未接入。
+独立的内部监控服务项目。已实现本地隔离演示和通用 OIDC 登录路径；真实企业身份源、业务数据源、通知通道和生产验收尚未完成。
 
 ## 本地开发
 
@@ -14,7 +14,7 @@
 - `npm run dev` 启动 API
 - 另一终端运行 `npm run dev:web` 启动工作台
 - 需要后台任务时再开一个终端运行 `npm run worker`
-- `npm run build` 生成 `dist/web`；本地 `.env` 下可用 `npm run start` 预览该静态构建。生产模式当前由配置显式禁用，不能据此部署生产环境。
+- `npm run build` 生成 `dist/web`；本地 `.env` 下可用 `npm run start` 预览该静态构建。生产启动要求配置完整的 OIDC、HTTPS 回调、会话密钥及工作区 ID；实际企业身份源仍需单独接入验收。
 - 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查，以及 100 个只读用户与 4 个合成监控任务的并发样例；不需要先手工启动这些应用进程。
 - 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动 loopback API；负载脚本默认只测只读工作流，不要求 Worker。设置 `MONITOR_LOAD_MODE=mixed` 时还需要 Worker、已启用规则和对应合成数据源；新数据库先运行 `npm run e2e:openmausbot-smoke` 创建所需样本。`MONITOR_LOAD_DURATION_MS` 默认 `0`，即每个 viewer 只跑一轮；设为 1–120000 后，每个身份会按 `MONITOR_LOAD_VIEWER_INTERVAL_MS`（默认 1000ms）重复查看事件和证据。混合模式下最多提交 100 个合成监控任务，默认按观察窗口均匀提交，间隔可由 `MONITOR_LOAD_TASK_INTERVAL_MS` 覆盖；`MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS` 可按间隔采样项目队列和运行任务指标。可用 `MONITOR_LOAD_DURATION_MS=30000 npm run e2e:openmausbot-smoke` 做 30 秒本机混合观察；高频测量可用 `MONITOR_LOAD_OBSERVATION_ONLY=true MONITOR_LOAD_DURATION_MS=10000 MONITOR_LOAD_TASKS=50 MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS=250 npm run e2e:openmausbot-smoke`。观察模式会明确输出 `acceptancePassed:false`，允许任务在观测窗口后仍排队；请求错误、结果未知或健康采样失败仍会使命令失败。普通验收模式要求任务全部收敛。MonitorBot 本地 Bot API 保护策略默认每 Bot 60 秒 10 次调用，可通过 `MONITOR_BOT_API_RATE_LIMIT` 和 `MONITOR_BOT_API_RATE_WINDOW_MS` 调整；这只是本项目默认值，不代表 OpenMausBot 官方配额。所有负载脚本只支持 loopback 地址。
 - 有 `.env` 和隔离 PostgreSQL 时，`npm test` 运行包含 PostgreSQL 的全部集成测试；`npm run build` 进行类型检查和生产前端构建。
@@ -39,7 +39,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 | 审核员 | 审核或退回规则/采集器版本，读取审核所需配置 |
 | 只读用户 | 首期只读查看授权范围内的事件、证据和通知摘要；审核、处置及配置写入由服务端拒绝 |
 
-以上是当前本地角色，不等于企业部门、岗位或普通用户授权矩阵。部门隔离后续再设计；正式权限仍需业务确认并接入企业身份源。
+OIDC 首期按一个配置工作区映射：超级管理员 subject 白名单映射为工作区 `super_admin`，其他新身份默认只读；保持组织/项目 RLS，部门隔离后续设计。此映射不代表企业部门或岗位权限矩阵。
 
 ## 本地恢复与排查
 
@@ -55,10 +55,10 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 - 来源事件入口支持来源专属 Bearer 凭证：租户范围和 `credentialRef` 在服务器端配置，密钥从独立环境变量载入；非回环来源必须使用 HTTPS。[配置合同与限制](docs/http-api.md#来源推送认证)。当前仅用合成凭证验证，没有连接真实来源或密钥管理服务。
 - 来源事件入口按项目限制未完成研判数量，默认最多 1000 项；可用 `MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT` 调整。达到上限时返回 `429 SOURCE_EVENT_CAPACITY_REACHED` 与 `Retry-After: 5`，拒绝请求不会留下部分事件/任务记录，客户端可稍后用相同 requestId 重试。
 - OpenMausBot 客户端已接入 Worker：完整配置 Bot URL、Bot ID、API key 后执行受限研判。loopback mock 已验证提交前持久化、限流、线程查询、审批、坏 JSON、丢回执及 Worker 重启恢复；没有配置真实 Bot 凭证，也没有连接真实实例或调用真实模型。不修改底座源代码，不配置 `Acts as me`。
-- 尚未配置企业 OIDC 时，不创建可用于生产的登录路径。
+- OIDC 使用授权码 + PKCE、state/nonce、签名 HttpOnly Cookie 和 CSRF 校验。未配置 OIDC 时，生产配置拒绝启动；fixture 登录仅供 loopback 本地演示。
 - AI 输出只能形成待审核草稿；不能生成或执行任意代码，也不能自行扩大数据权限。
 - 事件、判断、证据、通知和操作状态都应保留来源与版本。外部回执未知时显示未知，不盲目重试。
-- 未配置 Bot 凭证时，仅开发态 loopback fixture 使用确定性规则评估；生产模式会拒绝启动。企业 OIDC、真实数据源/通知和真实 OpenMausBot Bot ID/API key 尚未配置。
+- 未配置 Bot 凭证时，仅开发态 loopback fixture 使用确定性规则评估。真实企业 OIDC、真实数据源/通知和真实 OpenMausBot Bot ID/API key 尚未配置；虽然生产启动现在要求 OIDC 配置，但部署前仍需用实际 IdP 与数据库完成集成验收。
 
 ## 文档
 

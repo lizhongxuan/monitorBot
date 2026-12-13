@@ -13,6 +13,20 @@ function fixture(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   };
 }
 
+function oidcFixture(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return fixture({
+    LOCAL_FIXTURE_AUTH: "false",
+    MONITOR_OIDC_ISSUER: "https://login.example.internal",
+    MONITOR_OIDC_CLIENT_ID: "monitorbot-client",
+    MONITOR_OIDC_CLIENT_SECRET: "synthetic-oidc-client-secret",
+    MONITOR_OIDC_REDIRECT_URI: "https://monitor.example.internal/api/monitor/auth/oidc/callback",
+    MONITOR_OIDC_SUPER_ADMIN_SUBJECTS: "super-admin-subject",
+    MONITOR_OIDC_WORKSPACE_ORGANIZATION_ID: "00000000-0000-4000-8000-000000000001",
+    MONITOR_OIDC_WORKSPACE_PROJECT_ID: "00000000-0000-4000-8000-000000000101",
+    ...overrides,
+  });
+}
+
 describe("OpenMausBot runtime configuration", () => {
   it("allows the local deterministic fixture only when Bot credentials are absent", () => {
     const config = loadConfig(fixture());
@@ -20,6 +34,48 @@ describe("OpenMausBot runtime configuration", () => {
     expect(config.openMausBotBaseUrl).toBeUndefined();
     expect(config.openMausBotBotId).toBeUndefined();
     expect(config.openMausBotApiKey).toBeUndefined();
+  });
+
+  it("loads a complete OIDC config and keeps fixture auth disabled", () => {
+    const config = loadConfig(oidcFixture());
+    expect(config.localFixtureAuth).toBe(false);
+    expect(config.oidc).toMatchObject({
+      issuer: "https://login.example.internal/",
+      clientId: "monitorbot-client",
+      redirectUri: "https://monitor.example.internal/api/monitor/auth/oidc/callback",
+      superAdminSubjects: ["super-admin-subject"],
+      organizationId: "00000000-0000-4000-8000-000000000001",
+      projectId: "00000000-0000-4000-8000-000000000101",
+    });
+    expect(config.oidc?.clientSecret).toBe("synthetic-oidc-client-secret");
+  });
+
+  it("requires all OIDC fields together and a unique super-admin subject list", () => {
+    expect(() => loadConfig(fixture({ MONITOR_OIDC_ISSUER: "https://login.example.internal" })))
+      .toThrow(/must be configured together/);
+    expect(() => loadConfig(oidcFixture({ MONITOR_OIDC_SUPER_ADMIN_SUBJECTS: "user-a,user-a" })))
+      .toThrow(/unique subject IDs/);
+    expect(() => loadConfig(oidcFixture({ MONITOR_OIDC_REDIRECT_URI: "https://monitor.example.internal/callback" })))
+      .toThrow(/fixed OIDC callback path/);
+    expect(() => loadConfig(oidcFixture({ MONITOR_OIDC_WORKSPACE_PROJECT_ID: "not-a-uuid" })))
+      .toThrow(/workspace organization and project IDs/);
+    expect(() => loadConfig(oidcFixture({ LOCAL_FIXTURE_AUTH: "true" })))
+      .toThrow(/cannot be enabled together/);
+  });
+
+  it("requires HTTPS OIDC endpoints in production and allows a complete production config", () => {
+    expect(() => loadConfig(oidcFixture({
+      NODE_ENV: "production",
+      MONITOR_OIDC_ISSUER: "http://127.0.0.1:4399",
+    })))
+      .toThrow(/must be a trusted HTTPS issuer/);
+    const config = loadConfig(oidcFixture({
+      NODE_ENV: "production",
+      MONITOR_OIDC_ISSUER: "https://login.example.internal",
+      SESSION_SECRET: "synthetic-production-session-secret-0123456789",
+    }));
+    expect(config.nodeEnv).toBe("production");
+    expect(config.oidc?.issuer).toBe("https://login.example.internal/");
   });
 
   it("rejects partial Bot configuration so it cannot silently fall back", () => {

@@ -450,27 +450,33 @@ export function App() {
   const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
   const activeNav = navItems.find((item) => item.id === view) ?? navItems[0]!;
 
-  if (data.session.state === "error" && authOptions?.fixtureLoginEnabled) {
+  if (data.session.state === "error" && (authOptions?.fixtureLoginEnabled || authOptions?.oidcLoginEnabled)) {
+    const authError = new URLSearchParams(window.location.search).get("auth");
     return (
       <main className="fixture-login" aria-labelledby="fixture-login-title">
         <section className="fixture-login-card">
           <div className="brand-mark"><span />M</div>
-          <p className="eyebrow">仅本机隔离演示</p>
-          <h1 id="fixture-login-title">选择合成身份</h1>
-          <p>此登录只在显式启用 `LOCAL_FIXTURE_AUTH` 的 loopback 环境可用。身份和样本均为合成数据，不用于生产。</p>
-          <label>演示角色
+          <p className="eyebrow">{authOptions?.oidcLoginEnabled ? "企业工作区" : "仅本机隔离演示"}</p>
+          <h1 id="fixture-login-title">{authOptions?.oidcLoginEnabled ? "使用企业账号登录" : "选择合成身份"}</h1>
+          <p>{authOptions?.oidcLoginEnabled
+            ? "登录身份默认只读；工作区超级管理员由服务端 subject 白名单授权。"
+            : "此登录只在显式启用 `LOCAL_FIXTURE_AUTH` 的 loopback 环境可用。身份和样本均为合成数据，不用于生产。"}</p>
+          {authError === "failed" && <p role="alert" className="form-error">企业身份验证未完成，请重试。</p>}
+          {authError === "not-authorized" && <p role="alert" className="form-error">当前账号已撤销工作区访问权限，请联系超级管理员。</p>}
+          {authOptions?.fixtureLoginEnabled && <label>演示角色
             <select value={fixtureIdentity} onChange={(event) => setFixtureIdentity(event.target.value)} disabled={loggingIn}>
               {authOptions.identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.displayName} · {identity.roles.map((role) => ({
                 super_admin: "超级管理员", admin: "管理员", reviewer: "审核员", operator: "运营人员", viewer: "只读用户",
               }[role] ?? role)).join("/")}</option>)}
             </select>
-          </label>
+          </label>}
           {loginError && <p role="alert" className="form-error">{loginError}</p>}
-          <button className="button button-primary" disabled={loggingIn || !fixtureIdentity} onClick={() => {
+          {authOptions?.oidcLoginEnabled && <a className="button button-primary" href="/api/monitor/auth/oidc/start">用企业账号继续</a>}
+          {authOptions?.fixtureLoginEnabled && <button className="button button-primary" disabled={loggingIn || !fixtureIdentity} onClick={() => {
             setLoggingIn(true);
             setLoginError(null);
             void monitorApi.fixtureLogin(fixtureIdentity).then(() => refresh()).catch((error) => setLoginError(errorText(error))).finally(() => setLoggingIn(false));
-          }}>{loggingIn ? "进入中…" : "进入本地演示"}</button>
+          }}>{loggingIn ? "进入中…" : "进入本地演示"}</button>}
           <button className="text-button" onClick={() => void refresh()} disabled={refreshing}>重试服务连接</button>
         </section>
       </main>

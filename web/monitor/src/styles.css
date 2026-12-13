@@ -210,7 +210,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .meta-line span { display: flex; align-items: baseline; gap: 5px; }
 .meta-line b { color: #a4adb8; font-size: 9px; font-weight: 500; }
 .row-actions { flex: 0 0 auto; }
-.button { display: inline-flex; align-items: center; justify-content: center; min-height: 31px; padding: 0 11px; border: 1px solid transparent; border-radius: 5px; font-size: 10px; font-weight: 600; transition: background .15s, border-color .15s, color .15s; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 31px; padding: 0 11px; border: 1px solid transparent; border-radius: 5px; font-size: 10px; font-weight: 600; text-decoration: none; transition: background .15s, border-color .15s, color .15s; }
 .button-primary { color: #fff; background: #2c6bc9; box-shadow: 0 1px 2px rgba(28, 82, 160, .16); }
 .button-primary:hover:not(:disabled) { background: #225ba9; }
 .button-secondary { color: #47678f; border-color: #d9e3ef; background: #f8fbff; }

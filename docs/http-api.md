@@ -7,6 +7,10 @@
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET | `/api/monitor/session` | 返回后端验证的操作者、角色和可见组织；未配置可信身份时拒绝。 |
+| GET | `/api/monitor/auth/options` | 返回是否启用本地合成登录或 OIDC 登录；不返回身份提供方凭据。 |
+| GET | `/api/monitor/auth/oidc/start` | 按配置的 OIDC issuer 开始授权码 + PKCE 登录。 |
+| GET | `/api/monitor/auth/oidc/callback` | 验证 state、nonce、PKCE 和 ID Token 后创建工作区会话。 |
+| POST | `/api/monitor/logout` | CSRF 校验后清理会话 Cookie。 |
 | GET/POST | `/api/monitor/requests` | 查询/登记需求。写入接受 `requestId`、描述、对象、范围、时间窗口及期望风险/时效。 |
 | GET | `/api/monitor/requests/:id` | 获取需求、试跑状态和关联缺口。 |
 | POST | `/api/monitor/requests/:id/trials` | 使用获准的能力/样本试跑，持久化 operation。 |
@@ -30,7 +34,7 @@
 | GET | `/api/monitor/health` | 返回当前操作者可见的采集、积压、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。 |
 | GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
 
-普通用户具体操作和企业角色映射尚待确认。当前本地 fixture 会明确标记为合成身份；不得将该模式用于生产。
+OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为工作区 `super_admin`，其他有效 subject 默认创建为 `viewer`。每个 API 请求仍检查活动成员关系；已撤销成员不会在登录时自动恢复。OIDC 使用授权码 + PKCE、短时签名 HttpOnly state/nonce/verifier Cookie、ID Token 验签及 nonce 校验；生产要求 HTTPS 并使用 Secure Cookie。部门隔离暂未建模。当前仅本地 OIDC Provider fixture 验证流程，企业 IdP、真实账号和生产配置仍需另验。本地 fixture 身份及样本均为合成数据，不得用于生产。
 
 ## 采集器连接参数
 

@@ -16,6 +16,7 @@ export interface Session {
 
 export interface AuthOptions {
   fixtureLoginEnabled: boolean;
+  oidcLoginEnabled: boolean;
   identities: Array<{ id: string; displayName: string; roles: Role[] }>;
 }
 

@@ -59,7 +59,7 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
     return { status: "ready", databaseTime: health.databaseTime };
   });
 
-  await registerAuthRoutes(app, config);
+  await registerAuthRoutes(app, config, database);
   await registerMonitorRoutes(app, { config, database });
 
   const webRoot = options.webRoot ?? resolve(process.cwd(), "dist/web");

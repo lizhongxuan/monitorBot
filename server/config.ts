@@ -8,6 +8,7 @@ export interface AppConfig {
   databaseUrl: string;
   sessionSecret: string;
   localFixtureAuth: boolean;
+  oidc?: OidcConfig;
   /** MonitorBot's local safety limit per Bot ID; this is not an OpenMausBot quota. */
   botApiRateLimit: number;
   botApiRateWindowMs: number;
@@ -21,6 +22,16 @@ export interface AppConfig {
   openMausBotApiKey?: string;
 }
 
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  superAdminSubjects: string[];
+  organizationId: string;
+  projectId: string;
+}
+
 export interface SourcePushCredential {
   sourceId: string;
   organizationId: string;
@@ -31,6 +42,7 @@ export interface SourcePushCredential {
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OIDC_SCOPE_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function trustedProxies(env: NodeJS.ProcessEnv): string[] {
   const raw = env.MONITOR_TRUSTED_PROXIES;
@@ -116,17 +128,74 @@ function botApiRatePolicy(env: NodeJS.ProcessEnv): { limit: number; windowMs: nu
   return { limit, windowMs };
 }
 
+function oidcConfig(env: NodeJS.ProcessEnv, nodeEnv: AppConfig["nodeEnv"]): OidcConfig | undefined {
+  const raw = {
+    issuer: env.MONITOR_OIDC_ISSUER?.trim() ?? "",
+    clientId: env.MONITOR_OIDC_CLIENT_ID?.trim() ?? "",
+    clientSecret: env.MONITOR_OIDC_CLIENT_SECRET ?? "",
+    redirectUri: env.MONITOR_OIDC_REDIRECT_URI?.trim() ?? "",
+    superAdminSubjects: env.MONITOR_OIDC_SUPER_ADMIN_SUBJECTS?.trim() ?? "",
+    organizationId: env.MONITOR_OIDC_WORKSPACE_ORGANIZATION_ID?.trim() ?? "",
+    projectId: env.MONITOR_OIDC_WORKSPACE_PROJECT_ID?.trim() ?? "",
+  };
+  const values = Object.values(raw);
+  if (values.every((value) => !value)) return undefined;
+  if (values.some((value) => !value)) {
+    throw new Error("OIDC issuer, client credentials, redirect URI, super-admin subjects, and workspace IDs must be configured together");
+  }
+
+  const issuer = new URL(raw.issuer);
+  const redirectUri = new URL(raw.redirectUri);
+  const isLoopback = (url: URL) => ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  const validProtocol = (url: URL) => url.protocol === "https:"
+    || (nodeEnv !== "production" && url.protocol === "http:" && isLoopback(url));
+  if (issuer.username || issuer.password || issuer.search || issuer.hash
+    || !validProtocol(issuer) || issuer.origin === "null") {
+    throw new Error("MONITOR_OIDC_ISSUER must be a trusted HTTPS issuer (or loopback HTTP outside production)");
+  }
+  if (redirectUri.username || redirectUri.password || redirectUri.search || redirectUri.hash
+    || !validProtocol(redirectUri) || redirectUri.pathname !== "/api/monitor/auth/oidc/callback") {
+    throw new Error("MONITOR_OIDC_REDIRECT_URI must use HTTPS (or loopback HTTP outside production) and the fixed OIDC callback path");
+  }
+  if (raw.clientId.length > 256 || /[\u0000-\u0020\u007f]/.test(raw.clientId)
+    || !raw.clientSecret.trim() || raw.clientSecret.length > 2048 || /[\r\n]/.test(raw.clientSecret)) {
+    throw new Error("OIDC client credentials are invalid");
+  }
+  if (!OIDC_SCOPE_UUID_PATTERN.test(raw.organizationId) || !OIDC_SCOPE_UUID_PATTERN.test(raw.projectId)) {
+    throw new Error("OIDC workspace organization and project IDs must be UUIDs");
+  }
+  const superAdminSubjects = raw.superAdminSubjects.split(",").map((subject) => subject.trim());
+  if (superAdminSubjects.length > 100 || superAdminSubjects.some((subject) => !subject || subject.length > 512 || /[\u0000-\u001f\u007f]/.test(subject))
+    || new Set(superAdminSubjects).size !== superAdminSubjects.length) {
+    throw new Error("MONITOR_OIDC_SUPER_ADMIN_SUBJECTS must contain 1–100 unique subject IDs, each at most 512 characters");
+  }
+
+  return {
+    issuer: issuer.href,
+    clientId: raw.clientId,
+    clientSecret: raw.clientSecret,
+    redirectUri: redirectUri.href,
+    superAdminSubjects,
+    organizationId: raw.organizationId,
+    projectId: raw.projectId,
+  };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nodeEnv = env.NODE_ENV ?? "development";
   if (nodeEnv !== "development" && nodeEnv !== "test" && nodeEnv !== "production") {
     throw new Error("NODE_ENV must be development, test, or production");
   }
   const localFixtureAuth = boolean(env.LOCAL_FIXTURE_AUTH);
+  const oidc = oidcConfig(env, nodeEnv);
   if (nodeEnv === "production" && localFixtureAuth) {
     throw new Error("LOCAL_FIXTURE_AUTH must be disabled in production");
   }
-  if (nodeEnv === "production") {
-    throw new Error("Production mode remains disabled until trusted OIDC session handling is implemented and verified");
+  if (nodeEnv === "production" && !oidc) {
+    throw new Error("Production mode requires trusted OIDC configuration and LOCAL_FIXTURE_AUTH=false");
+  }
+  if (localFixtureAuth && oidc) {
+    throw new Error("LOCAL_FIXTURE_AUTH and OIDC cannot be enabled together");
   }
   const host = env.HOST ?? "127.0.0.1";
   if (localFixtureAuth && !["127.0.0.1", "localhost", "::1"].includes(host)) {
@@ -156,6 +225,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
+    ...(oidc ? { oidc } : {}),
     botApiRateLimit: botApiRatePolicyConfig.limit,
     botApiRateWindowMs: botApiRatePolicyConfig.windowMs,
     maxOutstandingSourceEvents: maxOutstandingSourceEvents(env),
