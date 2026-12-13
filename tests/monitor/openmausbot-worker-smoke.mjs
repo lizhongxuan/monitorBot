@@ -13,11 +13,15 @@ const approvalBotId = `monitorbot-approval-fixture-bot-${randomUUID().slice(0, 8
 const needsDataBotId = `monitorbot-needs-data-fixture-bot-${randomUUID().slice(0, 8)}`;
 const simulatedUserBotId = `monitorbot-simulated-user-fixture-bot-${randomUUID().slice(0, 8)}`;
 const apiKey = "synthetic-monitorbot-fixture-key";
+const mixedLoadBotResponseDelayMs = Number(process.env.MONITOR_LOAD_BOT_RESPONSE_DELAY_MS ?? 0);
+const mixedLoadWorkerPollMs = Number(process.env.MONITOR_LOAD_WORKER_POLL_MS ?? 500);
 const threads = new Map();
 const apiCalls = [];
 const rateLimitedSimulatedObjectRefs = new Set();
 const botUnavailableFailedObjectRefs = new Set();
 const processes = [];
+const mixedLoadBotIds = new Set();
+const mixedLoadWorkers = [];
 let server;
 let socketServer;
 let socketPath;
@@ -194,6 +198,13 @@ async function runScript(scriptPath, baseUrl, extraEnv = {}) {
 }
 
 async function main() {
+  const mixedLoadBotCount = Number(process.env.MONITOR_LOAD_BOT_COUNT ?? 1);
+  assert(Number.isInteger(mixedLoadBotCount) && mixedLoadBotCount >= 1 && mixedLoadBotCount <= 20,
+    "MONITOR_LOAD_BOT_COUNT must be an integer from 1 to 20 for the integrated worker harness.");
+  assert(Number.isInteger(mixedLoadBotResponseDelayMs) && mixedLoadBotResponseDelayMs >= 0 && mixedLoadBotResponseDelayMs <= 5_000,
+    "MONITOR_LOAD_BOT_RESPONSE_DELAY_MS must be an integer from 0 to 5000.");
+  assert(Number.isInteger(mixedLoadWorkerPollMs) && mixedLoadWorkerPollMs >= 10 && mixedLoadWorkerPollMs <= 5_000,
+    "MONITOR_LOAD_WORKER_POLL_MS must be an integer from 10 to 5000.");
   const localUrl = new URL(process.env.DATABASE_URL ?? "");
   assert(localUrl.protocol === "postgres:" && ["127.0.0.1", "localhost", "[::1]"].includes(localUrl.hostname),
     "This integration smoke test requires a loopback PostgreSQL database.");
@@ -202,7 +213,8 @@ async function main() {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = /^\/hooks\/api\/bots\/([^/]+)\/messages$/.exec(url.pathname);
     const requestBotId = route ? decodeURIComponent(route[1]) : "";
-    if (!new Set([botId, approvalBotId, needsDataBotId, simulatedUserBotId]).has(requestBotId)) {
+    if (!new Set([botId, approvalBotId, needsDataBotId, simulatedUserBotId]).has(requestBotId)
+      && !mixedLoadBotIds.has(requestBotId)) {
       send(response, 404, { error: "not found" });
       return;
     }
@@ -224,7 +236,7 @@ async function main() {
       let reply = isConfigDraft ? fixtureRequestConfigDraftReply(input) : fixtureReply(body.message);
       const requireDraftApproval = isConfigDraft && approveNextRuleDraft;
       if (isConfigDraft) approveNextRuleDraft = false;
-      apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
+      apiCalls.push({ method: "POST", botId: requestBotId, authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
         requireDraftApproval, promptInput: input });
       if (objectRef.startsWith("bot-unavailable-") && !botUnavailableFailedObjectRefs.has(objectRef)) {
         botUnavailableFailedObjectRefs.add(objectRef);
@@ -322,6 +334,9 @@ async function main() {
         });
         return;
       }
+      if (mixedLoadBotIds.has(requestBotId) && mixedLoadBotResponseDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, mixedLoadBotResponseDelayMs));
+      }
       if (String(input.sourceEvent.objectRef).startsWith("approval-")) {
         threads.set(thread, { thread, reply, requireApproval: true });
         send(response, 202, { thread, status: "needs_approval" });
@@ -342,16 +357,16 @@ async function main() {
       const thread = url.searchParams.get("thread") ?? "";
       const result = threads.get(thread);
       if (!result) {
-        apiCalls.push({ method: "GET", authorized: true, thread, status: "not_found" });
+        apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "not_found" });
         send(response, 404, { error: "thread not found" });
         return;
       }
       if (result.requireApproval && !approvedThreads.has(thread)) {
-        apiCalls.push({ method: "GET", authorized: true, thread, status: "needs_approval" });
+        apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "needs_approval" });
         send(response, 202, { thread, status: "needs_approval" });
         return;
       }
-      apiCalls.push({ method: "GET", authorized: true, thread, status: "completed" });
+      apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "completed" });
       send(response, 200, result);
       return;
     }
@@ -1266,20 +1281,51 @@ async function main() {
       viewerVisibleEvidence: viewerDetail.evidence.length,
     };
 
+    await stop(worker);
+    const requireAllLoadBots = process.env.MONITOR_LOAD_REQUIRE_ALL_BOTS === "true";
+    const requestedLoadTasks = Number(process.env.MONITOR_LOAD_TASKS ?? 4);
+    if (requireAllLoadBots) {
+      assert(Number.isInteger(requestedLoadTasks) && requestedLoadTasks >= mixedLoadBotCount,
+        "MONITOR_LOAD_TASKS must be at least MONITOR_LOAD_BOT_COUNT when requiring every Bot instance to receive work.");
+    }
+    for (let index = 0; index < mixedLoadBotCount; index += 1) {
+      const loadBotId = `monitorbot-load-${randomUUID().slice(0, 8)}-${index + 1}`;
+      mixedLoadBotIds.add(loadBotId);
+      const loadWorker = launch(["--experimental-strip-types", "server/worker.ts"], {
+        ...botWorkerEnv(loadBotId), WORKER_POLL_MS: String(mixedLoadWorkerPollMs),
+      },
+        `Mixed-load Bot worker ${index + 1}/${mixedLoadBotCount}`);
+      mixedLoadWorkers.push(loadWorker);
+      await waitFor(() => loadWorker.stdout.includes("monitor worker ") && loadWorker.stdout.includes(" started "),
+        `mixed-load Bot worker ${index + 1} startup`, [api, loadWorker]);
+    }
+
     const mixedLoadCallStart = apiCalls.length;
     load = await runScript("tests/monitor/load/runner.mjs", baseUrl, {
       MONITOR_LOAD_MODE: "mixed",
-      MONITOR_LOAD_BOT_COUNT: "1",
+      MONITOR_LOAD_BOT_COUNT: String(mixedLoadBotCount),
     });
     const mixedLoadBotCalls = apiCalls.slice(mixedLoadCallStart);
+    const usedLoadBotIds = [...new Set(mixedLoadBotCalls
+      .filter((item) => item.method === "POST" && item.botId)
+      .map((item) => item.botId))].sort();
     load.botApiPostAttempts = mixedLoadBotCalls.filter((item) => item.method === "POST").length;
     load.botApiThreadGetCalls = mixedLoadBotCalls.filter((item) => item.method === "GET").length;
+    load.monitoringTasks.botInstancesConfigured = mixedLoadBotCount;
+    load.monitoringTasks.botInstancesUsed = usedLoadBotIds.length;
+    load.monitoringTasks.botIdsUsed = usedLoadBotIds;
+    load.monitoringTasks.workerPollIntervalMs = mixedLoadWorkerPollMs;
     load.monitoringTasks.botSubmitAttempts = load.botApiPostAttempts;
     load.monitoringTasks.botAttemptsPerAcceptedTask = load.monitoringTasks.accepted
       ? Number((load.botApiPostAttempts / load.monitoringTasks.accepted).toFixed(2))
       : null;
     load.monitoringTasks.botSendAttemptsPerTask = load.monitoringTasks.botAttemptsPerAcceptedTask;
     assert(mixedLoadBotCalls.every((item) => item.authorized), "A mixed-load Bot request did not use the synthetic fixture key.");
+    assert(usedLoadBotIds.every((id) => mixedLoadBotIds.has(id)), "A mixed-load Bot request reached an unconfigured mock instance.");
+    if (requireAllLoadBots) {
+      assert(usedLoadBotIds.length === mixedLoadBotCount,
+        `Expected work to reach all ${mixedLoadBotCount} configured mock Bots; observed ${usedLoadBotIds.length}.`);
+    }
     const observationOnly = process.env.MONITOR_LOAD_OBSERVATION_ONLY === "true";
     if (observationOnly) {
       assert(load.observationOnly === true && load.acceptancePassed === false
@@ -1347,6 +1393,8 @@ async function main() {
     pendingRuleVersionChangeResponse?.();
     pendingSourceRevocationResponse?.();
     await database.end();
+    await Promise.all(mixedLoadWorkers.map((handle) => stop(handle)));
+    mixedLoadWorkers.length = 0;
     await stop(worker);
     await stop(api);
     if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
