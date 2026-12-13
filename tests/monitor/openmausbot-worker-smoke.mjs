@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 
 const botId = "monitorbot-fixture-bot";
+const needsDataBotId = "monitorbot-needs-data-fixture-bot";
 const apiKey = "synthetic-monitorbot-fixture-key";
 const threads = new Map();
 const apiCalls = [];
@@ -15,6 +16,7 @@ let pendingCrashResponse;
 let pendingNeedsDataResponse;
 let needsDataCapabilityId;
 const needsDataThreads = new Map();
+const needsDataRounds = new Map();
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -68,12 +70,12 @@ function fixtureReply(message) {
   const input = JSON.parse(message.slice(offset + marker.length));
   assert(input.contract === "monitor.verdict.v1", "Bot prompt used an unexpected contract.");
   const items = input.checks.map((check) => {
-    const evidence = input.evidence.find((item) => item.ruleVersionId === check.ruleVersionId);
+    const evidence = input.evidence.filter((item) => item.ruleVersionId === check.ruleVersionId);
     return {
       checkId: check.checkId,
-      status: evaluateCheck(check, evidence),
+      status: evaluateCheck(check, evidence[0]),
       reason: "Synthetic fixture evaluated the approved condition.",
-      evidenceIds: evidence ? [evidence.evidenceId] : [],
+      evidenceIds: evidence.map((item) => item.evidenceId),
     };
   });
   return JSON.stringify({ kind: "verdict", items });
@@ -146,7 +148,9 @@ async function main() {
 
   server = createHttpServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    if (url.pathname !== `/hooks/api/bots/${encodeURIComponent(botId)}/messages`) {
+    const route = /^\/hooks\/api\/bots\/([^/]+)\/messages$/.exec(url.pathname);
+    const requestBotId = route ? decodeURIComponent(route[1]) : "";
+    if (!new Set([botId, needsDataBotId]).has(requestBotId)) {
       send(response, 404, { error: "not found" });
       return;
     }
@@ -168,6 +172,7 @@ async function main() {
       if (objectRef.startsWith("needs-data-") && !bodyThread) {
         assert(needsDataCapabilityId, "The needs_data fixture capability was not configured before Bot submission.");
         needsDataThreads.set(objectRef, thread);
+        needsDataRounds.set(objectRef, 1);
         reply = JSON.stringify({
           kind: "needs_data",
           capabilityId: needsDataCapabilityId,
@@ -187,7 +192,19 @@ async function main() {
       }
       if (objectRef.startsWith("needs-data-") && bodyThread) {
         assert(needsDataThreads.get(objectRef) === bodyThread, "The follow-up Bot POST did not reuse the original thread.");
-        reply = fixtureReply(body.message);
+        const round = needsDataRounds.get(objectRef);
+        if (round === 1) {
+          needsDataRounds.set(objectRef, 2);
+          reply = JSON.stringify({
+            kind: "needs_data",
+            capabilityId: needsDataCapabilityId,
+            objectRef,
+            fields: ["supplementalStatus"],
+            parameters: {},
+          });
+        } else {
+          reply = fixtureReply(body.message);
+        }
       }
       threads.set(thread, { thread, reply });
       if (String(input.sourceEvent.objectRef).startsWith("lost-")) {
@@ -349,12 +366,24 @@ async function main() {
     const recoveredEvent = recoveredEvents.find((item) => item.title.includes(crashEvent.objectRef));
     assert(recoveredEvent?.verdict === "UNKNOWN", "Worker restart did not persist UNKNOWN for the interrupted Bot result.");
 
+    await stop(worker);
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
+      ...process.env,
+      OPENMAUSBOT_BASE_URL: botBaseUrl,
+      OPENMAUSBOT_BOT_ID: needsDataBotId,
+      OPENMAUSBOT_API_KEY: apiKey,
+    }, "Needs data monitor worker");
+    await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
+      "needs_data Monitor worker startup", [api, worker]);
+
     const needsDataObjectType = `needs_data_${randomUUID().slice(0, 8)}`;
     const needsDataObjectRef = `needs-data-${randomUUID()}`;
     const supplementalNote = `supplemental-note-${randomUUID()}`;
+    const supplementalStatus = "supplemental-status-" + randomUUID();
     const needsDataPayload = {
       riskFlag: true,
       supplementalNote,
+      supplementalStatus,
       summary: "Synthetic supplemental read fixture.",
     };
     const capabilityResponse = await fetch(`${baseUrl}/api/monitor/capabilities`, {
@@ -372,8 +401,12 @@ async function main() {
         inputContract: { type: "object", properties: {} },
         outputContract: {
           type: "object",
-          required: ["riskFlag", "supplementalNote"],
-          properties: { riskFlag: { type: "boolean" }, supplementalNote: { type: "string" } },
+          required: ["riskFlag", "supplementalNote", "supplementalStatus"],
+          properties: {
+            riskFlag: { type: "boolean" },
+            supplementalNote: { type: "string" },
+            supplementalStatus: { type: "string" },
+          },
         },
       }),
     });
@@ -396,7 +429,8 @@ async function main() {
             sourceEventId: `needs-data-sample-${randomUUID()}`,
             objectType: needsDataObjectType,
             objectRef: needsDataObjectRef,
-            happenedAt: new Date().toISOString(),
+            happenedAt: new Date(Date.now() - 60 * 60 * 1_000).toISOString(),
+            sourceObservedAt: new Date().toISOString(),
             payload: needsDataPayload,
           }],
         },
@@ -494,16 +528,32 @@ async function main() {
     assert(needsDataOperation.status === "DONE" && needsDataOperation.result?.judgmentOutcome === "VALIDATED",
       "A successful supplemental read did not finish with a validated Bot verdict.");
     const needsDataCalls = apiCalls.filter((item) => item.method === "POST" && item.objectRef === needsDataObjectRef);
-    assert(needsDataCalls.length === 2, `Expected two needs_data POSTs; observed ${needsDataCalls.length}.`);
-    assert(needsDataCalls[0].bodyThread === undefined && needsDataCalls[1].bodyThread === needsDataCalls[0].thread
-      && needsDataCalls[1].thread === needsDataCalls[0].thread,
+    assert(needsDataCalls.length === 3, "Expected three needs_data POSTs across two data rounds.");
+    assert(needsDataCalls[0].bodyThread === undefined
+      && needsDataCalls[1].bodyThread === needsDataCalls[0].thread
+      && needsDataCalls[2].bodyThread === needsDataCalls[0].thread
+      && needsDataCalls[1].thread === needsDataCalls[0].thread
+      && needsDataCalls[2].thread === needsDataCalls[0].thread,
     "The needs_data continuation did not POST on the original Bot thread.");
     assert(needsDataCalls[1].promptInput.evidence.some((item) => item.fields?.supplementalNote === supplementalNote),
-      "The supplementalNote was missing from the follow-up Bot prompt evidence.");
+      "The first supplemental field was missing from the second Bot prompt.");
+    const finalPromptEvidence = needsDataCalls[2].promptInput.evidence;
+    assert(finalPromptEvidence.length === 3
+      && finalPromptEvidence.some((item) => item.fields?.supplementalNote === supplementalNote)
+      && finalPromptEvidence.some((item) => item.fields?.supplementalStatus === supplementalStatus),
+    "The second follow-up prompt did not retain both supplemental evidence records.");
+    assert(needsDataOperation.result?.supplementalEvidenceIds?.length === 2,
+      "The operation result did not retain both supplemental evidence references.");
     const finalEventItems = (await (await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } })).json()).items;
     const finalNeedsDataEvent = finalEventItems.find((item) => item.objectType === needsDataObjectType && item.title.includes(needsDataObjectRef));
     assert(finalNeedsDataEvent && finalNeedsDataEvent.evidenceCount > evidenceCountBeforeSupplementalRead,
       "The supplemental read did not add evidence to the needs_data event.");
+    const verdictEvidence = await database.query(
+      "SELECT evidence_ids AS \"evidenceIds\" FROM verdicts WHERE event_id = $1 ORDER BY created_at DESC LIMIT 1",
+      [finalNeedsDataEvent.id],
+    );
+    assert(verdictEvidence.rows[0]?.evidenceIds?.length === 3,
+      "The final verdict did not retain references to the original evidence and both supplemental rounds.");
 
     const postCountAfterUnknown = apiCalls.filter((item) => item.method === "POST" && item.authorized).length;
     await new Promise((resolve) => setTimeout(resolve, 1_500));
@@ -512,7 +562,7 @@ async function main() {
 
     const posts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
     const gets = apiCalls.filter((item) => item.method === "GET" && item.authorized);
-    assert(posts.length === 9, `Expected nine Bot POSTs; observed ${posts.length}.`);
+    assert(posts.length === 10, "Expected ten Bot POSTs.");
     assert(gets.length === 1, `Expected one async thread GET; observed ${gets.length}.`);
     assert(apiCalls.every((item) => item.authorized), "A Bot API request did not use the configured fixture key.");
     console.log(JSON.stringify({
@@ -527,7 +577,7 @@ async function main() {
       interruptedStatus: crashOperation.status,
       needsDataStatus: needsDataOperation.status,
       needsDataJudgment: needsDataOperation.result?.judgmentOutcome,
-      needsDataThreadReused: needsDataCalls[1].bodyThread === needsDataCalls[0].thread,
+      needsDataThreadReused: needsDataCalls.slice(1).every((call) => call.bodyThread === needsDataCalls[0].thread),
       supplementalEvidenceAdded: finalNeedsDataEvent.evidenceCount > evidenceCountBeforeSupplementalRead,
       ambiguousOrInterruptedPostResent: false,
       apiKeyInPrompt: false,

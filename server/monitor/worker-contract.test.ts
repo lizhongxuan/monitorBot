@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseBotNeedsData, parseBotVerdict, type BotJudgmentPlan } from "../worker.ts";
+import { fixtureObjectObservedAt, parseBotNeedsData, parseBotVerdict, type BotJudgmentPlan } from "../worker.ts";
+import { FixtureSourceAdapter } from "../monitor/adapters/source/fixture.ts";
 
 function plan(actual: unknown, actualPresent = true): BotJudgmentPlan {
   return {
@@ -73,6 +74,35 @@ describe("OpenMausBot verdict contract", () => {
     expect(parseBotVerdict("not-json", plan(true))).toBeNull();
     expect(parseBotVerdict(JSON.stringify({ kind: "verdict", items: [], extra: true }), plan(true))).toBeNull();
   });
+
+  it("allows a verdict to cite evidence from multiple supplemental rounds", () => {
+    const current = plan(true);
+    const multiRoundPlan: BotJudgmentPlan = {
+      ...current,
+      targets: current.targets.map((target) => ({
+        ...target,
+        evidenceId: "supplemental-round-2",
+        supportingEvidence: [
+          { evidenceId: "evidence-fixture", fields: { riskFlag: true } },
+          { evidenceId: "supplemental-round-1", fields: { supplementalNote: "first" } },
+          { evidenceId: "supplemental-round-2", fields: { supplementalStatus: "second" } },
+        ],
+      })),
+    };
+    const multiRoundReply = JSON.stringify({
+      kind: "verdict",
+      items: [{
+        checkId: "rule-version-fixture:risk",
+        status: "RISK",
+        reason: "Fixture response cites both supplemental reads.",
+        evidenceIds: ["evidence-fixture", "supplemental-round-1", "supplemental-round-2"],
+      }],
+    });
+    expect(parseBotVerdict(multiRoundReply, multiRoundPlan)?.[0]?.evidenceIds).toEqual([
+      "evidence-fixture", "supplemental-round-1", "supplemental-round-2",
+    ]);
+    expect(parseBotVerdict(multiRoundReply.replace("supplemental-round-1", "fabricated"), multiRoundPlan)).toBeNull();
+  });
 });
 
 describe("OpenMausBot supplemental data contract", () => {
@@ -107,5 +137,54 @@ describe("OpenMausBot supplemental data contract", () => {
       ...plan(true), allowedDataFields: ["privateToken"],
     })).toBeNull();
     expect(parseBotNeedsData(request({ fields: Array(21).fill("supplementalNote") }), plan(true))).toBeNull();
+  });
+});
+
+describe("fixture source observation time", () => {
+  const now = new Date();
+  const stale = new Date(now.getTime() - 120_000).toISOString();
+  const fresh = now.toISOString();
+
+  it("uses source observation time independently of the event timestamp", () => {
+    expect(fixtureObjectObservedAt([{
+      objectType: "release", objectRef: "r1", happenedAt: fresh, sourceObservedAt: stale,
+    }], "release", "r1")).toBe(stale);
+    expect(fixtureObjectObservedAt([{
+      objectType: "release", objectRef: "r1", happenedAt: stale, sourceObservedAt: fresh,
+    }], "release", "r1")).toBe(fresh);
+  });
+
+  it("fails closed when observation time is missing, invalid, or ambiguous", () => {
+    expect(fixtureObjectObservedAt([{ objectType: "release", objectRef: "r1", happenedAt: fresh }], "release", "r1")).toBeNull();
+    expect(fixtureObjectObservedAt([{
+      objectType: "release", objectRef: "r1", sourceObservedAt: "not-a-date",
+    }], "release", "r1")).toBeNull();
+    expect(fixtureObjectObservedAt([
+      { objectType: "release", objectRef: "r1", sourceObservedAt: fresh },
+      { objectType: "release", objectRef: "r1", sourceObservedAt: fresh },
+    ], "release", "r1")).toBeNull();
+  });
+
+  it("classifies freshness from source observation time rather than event time", async () => {
+    async function read(happenedAt: string, sourceObservedAt: string) {
+      const sample = { sourceEventId: "sample", objectType: "release", objectRef: "r1", happenedAt, sourceObservedAt, payload: { riskFlag: true } };
+      const observedAt = fixtureObjectObservedAt([sample], "release", "r1");
+      const adapter = new FixtureSourceAdapter({
+        sourceId: "source-fixture", scope: { project: "p" }, records: [sample], observedAt, freshnessSeconds: 60,
+      });
+      return adapter.readObject({
+        sourceId: "source-fixture",
+        scope: { project: "p" },
+        now,
+        objectType: "release",
+        objectRef: "r1",
+        fields: ["riskFlag"],
+      });
+    }
+
+    const freshEventWithStaleObservation = await read(fresh, stale);
+    expect(freshEventWithStaleObservation.verificationStatus).toBe("STALE");
+    const staleEventWithFreshObservation = await read(stale, fresh);
+    expect(staleEventWithFreshObservation.verificationStatus).toBe("READY");
   });
 });

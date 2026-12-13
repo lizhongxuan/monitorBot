@@ -98,7 +98,14 @@ function normalizeSourceEvent(value: unknown): SourceEventRecord {
     if (!isRecord(value.payload)) throw new SourceAdapterError("SOURCE_RECORD_INVALID", "payload must be a JSON object when provided.");
     payload = cloneJson(value.payload);
   } else {
-    const { sourceEventId: _sourceEventId, objectType: _objectType, objectRef: _objectRef, happenedAt: _happenedAt, ...data } = value;
+    const {
+      sourceEventId: _sourceEventId,
+      objectType: _objectType,
+      objectRef: _objectRef,
+      happenedAt: _happenedAt,
+      sourceObservedAt: _sourceObservedAt,
+      ...data
+    } = value;
     payload = cloneJson(data);
   }
   if (Object.keys(payload).length === 0) {

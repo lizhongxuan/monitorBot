@@ -117,6 +117,7 @@ export interface BotPlanTarget {
   severity: string;
   evidenceId: string;
   evidence: { fields: Record<string, unknown> };
+  supportingEvidence?: Array<{ evidenceId: string; fields: Record<string, unknown> }>;
   checks: BotPlanCheck[];
   forcedUnknown: string[];
   deterministicOutcome?: "PASS" | "RISK" | "UNKNOWN";
@@ -139,6 +140,10 @@ export interface BotNeedsDataRequest {
   objectRef: string;
   fields: string[];
   parameters: Record<string, unknown>;
+}
+
+function supportingEvidenceForTarget(target: BotPlanTarget): Array<{ evidenceId: string; fields: Record<string, unknown> }> {
+  return target.supportingEvidence ?? [{ evidenceId: target.evidenceId, fields: target.evidence.fields }];
 }
 
 export interface ParsedBotCheck {
@@ -199,7 +204,11 @@ function botPrompt(plan: BotJudgmentPlan): string {
     ...(check.deterministicStatus === undefined ? {} : { deterministicStatus: check.deterministicStatus }),
     ...(check.ruleReason ? { ruleReason: check.ruleReason } : {}),
   })));
-  const evidence = plan.targets.map((target) => ({ evidenceId: target.evidenceId, ruleVersionId: target.ruleVersionId, fields: target.evidence.fields }));
+  const evidence = plan.targets.flatMap((target) => supportingEvidenceForTarget(target).map((item) => ({
+    evidenceId: item.evidenceId,
+    ruleVersionId: target.ruleVersionId,
+    fields: item.fields,
+  })));
   const request = {
     contract: "monitor.verdict.v1",
     sourceEvent: {
@@ -755,6 +764,7 @@ async function prepareBotJudgment(
         severity: safeText(version.severity, 20) || "MEDIUM",
         evidenceId,
         evidence: { fields },
+        supportingEvidence: [{ evidenceId, fields }],
         checks,
         forcedUnknown,
         deterministicOutcome,
@@ -792,11 +802,11 @@ export function parseBotVerdict(reply: string, plan: BotJudgmentPlan): ParsedBot
   try { parsed = JSON.parse(reply); } catch { return null; }
   const root = record(parsed);
   if (root.kind !== "verdict" || Object.keys(root).sort().join(",") !== "items,kind" || !Array.isArray(root.items)) return null;
-  const expected = new Map<string, { evidenceId: string; check: BotPlanCheck }>();
+  const expected = new Map<string, { evidenceIds: string[]; check: BotPlanCheck }>();
   for (const target of plan.targets) {
     for (const check of target.checks) {
       if (expected.has(check.checkId)) return null;
-      expected.set(check.checkId, { evidenceId: target.evidenceId, check });
+      expected.set(check.checkId, { evidenceIds: supportingEvidenceForTarget(target).map((item) => item.evidenceId), check });
     }
   }
   if (root.items.length !== expected.size) return null;
@@ -812,7 +822,7 @@ export function parseBotVerdict(reply: string, plan: BotJudgmentPlan): ParsedBot
     const contract = expected.get(item.checkId)!;
     const evidenceIds: string[] = [];
     for (const evidenceId of item.evidenceIds) {
-      if (typeof evidenceId !== "string" || evidenceId !== contract.evidenceId || evidenceIds.includes(evidenceId)) return null;
+      if (typeof evidenceId !== "string" || !contract.evidenceIds.includes(evidenceId) || evidenceIds.includes(evidenceId)) return null;
       evidenceIds.push(evidenceId);
     }
     if (item.status !== "UNKNOWN" && evidenceIds.length === 0) return null;
@@ -867,12 +877,31 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
     || allowedDataFields.some((field) => typeof field !== "string" || field.length > 200 || isSensitivePath(field)
       || field.split(".").some((part) => !safeOutputFieldSegment(part)))
     || new Set(allowedDataFields).size !== allowedDataFields.length) return null;
+  const normalizedTargets: BotPlanTarget[] = [];
   for (const rawTarget of plan.targets) {
     const target = record(rawTarget);
     if (typeof target.eventId !== "string" || typeof target.ruleId !== "string"
       || typeof target.ruleVersionId !== "string" || typeof target.evidenceId !== "string"
       || !Number.isInteger(target.ruleVersion) || typeof target.severity !== "string"
       || !Array.isArray(target.checks) || !Array.isArray(target.forcedUnknown)) return null;
+    const evidence = record(target.evidence);
+    if (!evidence.fields || typeof evidence.fields !== "object" || Array.isArray(evidence.fields)) return null;
+    const rawSupportingEvidence = target.supportingEvidence === undefined
+      ? [{ evidenceId: target.evidenceId, fields: evidence.fields }]
+      : target.supportingEvidence;
+    if (!Array.isArray(rawSupportingEvidence) || rawSupportingEvidence.length < 1
+      || rawSupportingEvidence.length > BOT_DATA_ROUND_MAX + 1) return null;
+    const supportingEvidence: Array<{ evidenceId: string; fields: Record<string, unknown> }> = [];
+    for (const rawEvidence of rawSupportingEvidence) {
+      const item = record(rawEvidence);
+      const fields = item.fields;
+      if (Object.keys(item).sort().join(",") !== "evidenceId,fields"
+        || typeof item.evidenceId !== "string" || !item.evidenceId || item.evidenceId.length > 80
+        || !fields || typeof fields !== "object" || Array.isArray(fields)) return null;
+      supportingEvidence.push({ evidenceId: item.evidenceId, fields: record(fields) });
+    }
+    if (new Set(supportingEvidence.map((item) => item.evidenceId)).size !== supportingEvidence.length
+      || supportingEvidence.at(-1)?.evidenceId !== target.evidenceId) return null;
     if (target.deterministicOutcome !== undefined
       && target.deterministicOutcome !== "PASS" && target.deterministicOutcome !== "RISK" && target.deterministicOutcome !== "UNKNOWN") return null;
     if (target.deterministicReason !== undefined
@@ -896,8 +925,9 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
             || (item.operator !== "exists" && item.operator !== "equals" && item.operator !== "not_equals" && item.operator !== "contains");
         }))) return null;
     }
+    normalizedTargets.push({ ...(rawTarget as BotPlanTarget), supportingEvidence });
   }
-  return { ...(value as BotJudgmentPlan), allowedDataFields: allowedDataFields as string[] };
+  return { ...(value as BotJudgmentPlan), allowedDataFields: allowedDataFields as string[], targets: normalizedTargets };
 }
 
 function evidenceDate(value: unknown): Date | null {
@@ -907,6 +937,19 @@ function evidenceDate(value: unknown): Date | null {
 }
 
 async function botEvidenceProblem(
+  tx: Parameters<typeof createVerdict>[0],
+  scope: StoreScope,
+  plan: BotJudgmentPlan,
+  target: BotPlanTarget,
+): Promise<string | null> {
+  for (const evidence of supportingEvidenceForTarget(target)) {
+    const problem = await botSingleEvidenceProblem(tx, scope, plan, { ...target, evidenceId: evidence.evidenceId });
+    if (problem) return problem;
+  }
+  return null;
+}
+
+async function botSingleEvidenceProblem(
   tx: Parameters<typeof createVerdict>[0],
   scope: StoreScope,
   plan: BotJudgmentPlan,
@@ -1911,6 +1954,18 @@ interface AuthorizedFixtureDataSource {
 
 type BotSourceIdentity = Pick<BotJudgmentPlan, "sourceEventId" | "sourceId" | "objectType" | "objectRef">;
 
+/** A source object's event time does not prove when its current contents were observed. */
+export function fixtureObjectObservedAt(sampleEvents: readonly unknown[], objectType: string, objectRef: string): string | null {
+  const matches = sampleEvents.filter((sample) => {
+    const event = record(sample);
+    return event.objectType === objectType && event.objectRef === objectRef;
+  });
+  if (matches.length !== 1) return null;
+  const observedAt = record(matches[0]).sourceObservedAt;
+  return typeof observedAt === "string" && Number.isFinite(Date.parse(observedAt))
+    ? new Date(observedAt).toISOString() : null;
+}
+
 async function loadAuthorizedFixtureDataSource(
   tx: StoreTransaction,
   identity: BotSourceIdentity,
@@ -2005,13 +2060,7 @@ async function readAuthorizedSupplementalData(
   const projectionSchema = outputProjectionSchema(context.outputContract, request.fields);
   if (!projectionSchema) return { status: "UNKNOWN", code: "BOT_DATA_OUTPUT_CONTRACT_INVALID" };
   const now = new Date();
-  const matchingSamples = context.sampleEvents.filter((sample) => {
-    const event = record(sample);
-    return event.objectType === plan.objectType && event.objectRef === request.objectRef;
-  });
-  const rawObservedAt = matchingSamples.length === 1 ? record(matchingSamples[0]).happenedAt : null;
-  const sourceObservedAt = typeof rawObservedAt === "string" && Number.isFinite(Date.parse(rawObservedAt))
-    ? new Date(rawObservedAt).toISOString() : null;
+  const sourceObservedAt = fixtureObjectObservedAt(context.sampleEvents, plan.objectType, request.objectRef);
   let result: SourceObjectReadResult;
   try {
     const adapter = new FixtureSourceAdapter({
@@ -2145,7 +2194,6 @@ async function processBotNeedsDataReply(
     const capturedAt = read.observedAt;
     const staleAt = new Date(capturedAt.getTime() + read.context.freshnessSeconds * 1_000);
     const targets: BotPlanTarget[] = [];
-    const supplementalEvidenceIds: string[] = [];
     for (const target of plan.targets) {
       const fields = mergeEvidenceFields(target.evidence.fields, read.fields);
       const evidence = await createEvidence(tx, {
@@ -2172,8 +2220,11 @@ async function processBotNeedsDataReply(
         authorizationRef: `project:${scope.projectId};capability:${read.context.capabilityId}@${read.context.capabilityVersion};collector:${read.context.collectorId}@${read.context.collectorVersion}`,
       });
       const evidenceId = String(evidence.id);
-      supplementalEvidenceIds.push(evidenceId);
-      targets.push({ ...target, evidenceId, evidence: { fields } });
+      const supportingEvidence = [
+        ...supportingEvidenceForTarget(target),
+        { evidenceId, fields: read.fields },
+      ];
+      targets.push({ ...target, evidenceId, evidence: { fields }, supportingEvidence });
     }
     const updatedPlan: BotJudgmentPlan = { ...plan, targets };
     const nextSubmissionAttempt = input.submissionAttempt + 1;
@@ -2186,7 +2237,8 @@ async function processBotNeedsDataReply(
       dataRound: nextDataRound,
       submissionAttempt: input.submissionAttempt,
       nextSubmissionAttempt,
-      supplementalEvidenceIds,
+      supplementalEvidenceIds: targets.flatMap((target) => supportingEvidenceForTarget(target).slice(1)
+        .map((evidence) => evidence.evidenceId)),
       judgmentPlan: updatedPlan,
     };
     const successor = await enqueueJob(tx, {
