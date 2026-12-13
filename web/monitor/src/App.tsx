@@ -148,6 +148,7 @@ function healthMetricLabel(key: string): string {
     successfulCollectorPollJobs24h: "近 24 小时成功轮询",
     failedCollectorPollJobs24h: "近 24 小时失败轮询",
     currentCollectorPollFailures: "最近一次轮询失败的采集器",
+    currentInvalidSourceCredentials: "当前凭证无效的采集器",
     collectorSuccessRate24h: "近 24 小时采集成功率",
     queuedJobs: "等待任务",
     oldestReadyJobWaitSeconds: "可执行队列最长等待",
@@ -188,6 +189,7 @@ function healthMetricValue(key: string, value: unknown): string {
   if (value == null) return key === "latestSourceEventAt" || key === "lastAuditAt" ? "暂无记录" : "未知";
   if (key === "botConnectivity" && value === "UNKNOWN") return "未知（未探测）";
   if ((key === "sourceConnectivity" || key === "credentialValidity") && value === "UNKNOWN") return "未知（未探测）";
+  if (key === "credentialValidity" && value === "INVALID") return "发现无效凭证";
   if (key === "sourceFreshness") {
     if (value === "FRESH") return "新鲜";
     if (value === "STALE") return "已过刷新周期";

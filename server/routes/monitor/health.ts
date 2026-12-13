@@ -69,6 +69,7 @@ export function buildHealthResponse(
   const freshDataSources = count(summary, "freshDataSources");
   const staleDataSources = count(summary, "staleDataSources");
   const unknownFreshnessDataSources = count(summary, "unknownFreshnessDataSources");
+  const currentInvalidSourceCredentials = count(summary, "currentInvalidSourceCredentials");
   const sourceFreshness = staleDataSources > 0 ? "STALE"
     : activeDataSources > 0 && unknownFreshnessDataSources === 0 ? "FRESH" : "UNKNOWN";
   const metrics = {
@@ -82,6 +83,7 @@ export function buildHealthResponse(
     successfulCollectorPollJobs24h: count(summary, "successfulCollectorPollJobs24h"),
     failedCollectorPollJobs24h: count(summary, "failedCollectorPollJobs24h"),
     currentCollectorPollFailures: count(summary, "currentCollectorPollFailures"),
+    currentInvalidSourceCredentials,
     collectorSuccessRate24h: percentage(summary, "collectorSuccessRate24h"),
     queuedJobs: count(summary, "queuedJobs"),
     oldestReadyJobWaitSeconds: count(summary, "oldestReadyJobWaitSeconds"),
@@ -104,7 +106,7 @@ export function buildHealthResponse(
     botConnectivity: "UNKNOWN" as const,
     // Connectivity and credentials need explicit probes; freshness uses each active source's configured refresh period.
     sourceConnectivity: "UNKNOWN" as const,
-    credentialValidity: "UNKNOWN" as const,
+    credentialValidity: currentInvalidSourceCredentials > 0 ? "INVALID" as const : "UNKNOWN" as const,
     sourceFreshness,
     lastAuditAt: recentAudit[0]?.occurredAt ?? null,
   };
@@ -129,6 +131,11 @@ export function buildHealthResponse(
     id: "collector-poll-failures", title: "采集器最近一次轮询失败",
     message: `${metrics.currentCollectorPollFailures} 个采集器最近一次轮询未能完整读取；已提交的分页游标和样本会保留，后续轮询将继续尝试。检查来源连通性、凭证和采集器配置。`,
     severity: "warning", status: "SOURCE_UNAVAILABLE",
+  });
+  if (currentInvalidSourceCredentials > 0) issues.push({
+    id: "source-credentials-invalid", title: "数据源凭证无效",
+    message: `${currentInvalidSourceCredentials} 个采集器最近一次轮询明确因凭证无效失败；修复对应来源凭证后，后续轮询会继续采集。`,
+    severity: "warning", status: "INVALID",
   });
   if (staleDataSources > 0) issues.push({
     id: "stale-data-sources", title: "来源数据已过刷新周期",
@@ -170,13 +177,16 @@ export function buildHealthResponse(
   });
   issues.push({
     id: "source-readiness", title: "数据源、凭证和新鲜度",
-    message: "当前未执行企业数据源连接和凭证有效性探测；连接与凭证状态保持未知，新鲜度按登记的刷新周期单独计算。",
+    message: currentInvalidSourceCredentials > 0
+      ? `当前未执行完整的数据源连接探测；已发现 ${currentInvalidSourceCredentials} 个来源凭证无效，其他凭证状态仍未知，新鲜度按登记的刷新周期单独计算。`
+      : "当前未执行企业数据源连接和凭证有效性探测；连接与凭证状态保持未知，新鲜度按登记的刷新周期单独计算。",
     severity: "unknown", status: "UNKNOWN",
   });
 
   const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;
   const warningCount = metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
-    + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources + metrics.botRateLimitedJobs;
+    + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources
+    + metrics.botRateLimitedJobs + currentInvalidSourceCredentials;
   const status = failedCount > 0 ? "error"
     : warningCount + metrics.currentCollectorPollFailures > 0 ? "warning" : "unknown";
   return { status, observedAt: summary.observedAt ?? null, metrics, issues };

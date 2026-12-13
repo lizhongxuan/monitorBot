@@ -2478,7 +2478,12 @@ function collectorCursorValues(scope: StoreScope, identity: CollectorCursorIdent
 }
 
 function sourceError(error: unknown): SourceAdapterError {
-  if (error instanceof SourceAdapterError) return error;
+  if (error instanceof SourceAdapterError) {
+    if (error.code === "SOURCE_CREDENTIAL_INVALID") {
+      return new SourceAdapterError(error.code, "Source credentials were rejected.");
+    }
+    return error;
+  }
   return new SourceAdapterError("SOURCE_UNAVAILABLE", "Source adapter failed safely.");
 }
 
