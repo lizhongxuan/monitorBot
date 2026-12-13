@@ -13,6 +13,7 @@ const apiKey = "synthetic-monitorbot-fixture-key";
 const threads = new Map();
 const apiCalls = [];
 const rateLimitedSimulatedObjectRefs = new Set();
+const botUnavailableFailedObjectRefs = new Set();
 const processes = [];
 let server;
 let pendingCrashResponse;
@@ -218,7 +219,8 @@ async function main() {
       if (isConfigDraft) approveNextRuleDraft = false;
       apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
         requireDraftApproval, promptInput: input });
-      if (objectRef.startsWith("bot-unavailable-")) {
+      if (objectRef.startsWith("bot-unavailable-") && !botUnavailableFailedObjectRefs.has(objectRef)) {
+        botUnavailableFailedObjectRefs.add(objectRef);
         apiCalls.at(-1).httpStatus = 502;
         send(response, 502, { error: "synthetic Bot unavailable" });
         return;
@@ -437,9 +439,77 @@ async function main() {
       && botUnavailableHealth.metrics.currentUnavailableBots === 1
       && botUnavailableHealth.issues.some((issue) => issue.id === "bot-connectivity" && issue.status === "UNAVAILABLE"),
     "Health did not report the explicit Bot service failure.");
-    const botRecoveryEvent = await createEvent("bot-recovered");
-    const botRecoveryOperation = await operationUntil(botRecoveryEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
-    assert(botRecoveryOperation.status === "DONE", "A synthetic Bot call did not recover after the service returned.");
+
+    const retryViewerLogin = await fetch(`${baseUrl}/api/monitor/fixture-login`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identityId: "fixture-viewer" }),
+    });
+    const retryViewerSession = await retryViewerLogin.json();
+    const retryViewerCookie = retryViewerLogin.headers.getSetCookie?.()[0]?.split(";")[0];
+    assert(retryViewerLogin.ok && retryViewerSession.csrfToken && retryViewerCookie, "Could not create the synthetic viewer session for retry authorization checks.");
+    const retryPath = `${baseUrl}/api/monitor/operations/${botUnavailableEvent.operationId}/retries`;
+    const retryRequestId = `bot-manual-retry-${randomUUID()}`;
+    const retryPayload = {
+      requestId: retryRequestId,
+      expectedVersion: botUnavailableOperation.version,
+      confirmResubmission: true,
+    };
+    const viewerRetry = await fetch(retryPath, {
+      method: "POST",
+      headers: { cookie: retryViewerCookie, "x-csrf-token": retryViewerSession.csrfToken, "content-type": "application/json" },
+      body: JSON.stringify(retryPayload),
+    });
+    assert(viewerRetry.status === 403, "A read-only viewer was allowed to manually retry a Bot submission.");
+
+    const unconfirmedRetry = await fetch(retryPath, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ ...retryPayload, requestId: `${retryRequestId}-unconfirmed`, confirmResubmission: false }),
+    });
+    assert(unconfirmedRetry.status === 400, "A Bot retry was accepted without explicit resubmission confirmation.");
+
+    const staleRetry = await fetch(retryPath, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ ...retryPayload, requestId: `${retryRequestId}-stale`, expectedVersion: botUnavailableOperation.version + 1 }),
+    });
+    const staleRetryBody = await staleRetry.json();
+    assert(staleRetry.status === 409 && staleRetryBody.error?.code === "VERSION_CONFLICT",
+      "The Bot retry endpoint did not reject a stale operation version.");
+
+    const retryResponse = await fetch(retryPath, {
+      method: "POST", headers: authHeaders, body: JSON.stringify(retryPayload),
+    });
+    const retry = await retryResponse.json();
+    assert(retryResponse.status === 202 && retry.operationId === botUnavailableEvent.operationId
+      && retry.status === "QUEUED" && retry.version === botUnavailableOperation.version + 1,
+    "The administrator could not queue an explicitly confirmed retry for the failed Bot operation.");
+    const retryReplayResponse = await fetch(retryPath, {
+      method: "POST", headers: authHeaders, body: JSON.stringify(retryPayload),
+    });
+    const retryReplay = await retryReplayResponse.json();
+    assert(retryReplayResponse.status === 202 && retryReplay.operationId === retry.operationId
+      && retryReplay.version === retry.version,
+    "Replaying the same manual retry request did not return its original idempotent response.");
+
+    const botRetryOperation = await operationUntil(botUnavailableEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    const failedObjectCalls = apiCalls.filter((item) => item.method === "POST" && item.objectRef === botUnavailableEvent.objectRef);
+    assert(botRetryOperation.status === "DONE" && failedObjectCalls.length === 2
+      && failedObjectCalls[0]?.httpStatus === 502 && failedObjectCalls[1]?.httpStatus === 200
+      && botRetryOperation.result?.manualRetryHistory?.some((item) => item.requestId === retryRequestId
+        && item.previousErrorCode === "BOT_BOT_FAILED"),
+    "The same failed operation did not recover exactly once after the administrator's manual retry.");
+    const retryAudit = await database.query(
+      `SELECT user_id, details FROM audit_log
+        WHERE action = 'operation.bot_manual_retry' AND outcome = 'SUCCEEDED' AND object_id = $1
+          AND details->>'requestId' = $2
+          AND organization_id = (SELECT organization_id FROM operations WHERE id::text = $1)
+          AND project_id = (SELECT project_id FROM operations WHERE id::text = $1)
+        ORDER BY occurred_at DESC LIMIT 1`,
+      [botUnavailableEvent.operationId, retryRequestId],
+    );
+    assert(retryAudit.rows[0]?.user_id === "fixture-admin"
+      && retryAudit.rows[0]?.details?.requestId === retryRequestId
+      && retryAudit.rows[0]?.details?.confirmResubmission === true,
+    "The manual Bot retry was missing its administrator audit record.");
     const botRecoveryHealthResponse = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
     const botRecoveryHealth = await botRecoveryHealthResponse.json();
     assert(botRecoveryHealthResponse.ok && botRecoveryHealth.metrics.currentUnavailableBots === 0
@@ -508,6 +578,13 @@ async function main() {
       "The event did not resume and validate after Bot-side approval.");
     const lostEvent = await createEvent("lost");
     const lostOperation = await operationUntil(lostEvent.operationId, ["SUBMIT_UNKNOWN"]);
+    const ambiguousRetryResponse = await fetch(`${baseUrl}/api/monitor/operations/${lostOperation.operationId}/retries`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `bot-ambiguous-retry-${randomUUID()}`, expectedVersion: lostOperation.version, confirmResubmission: true }),
+    });
+    const ambiguousRetry = await ambiguousRetryResponse.json();
+    assert(ambiguousRetryResponse.status === 409 && ambiguousRetry.error?.code === "BOT_RETRY_NOT_ELIGIBLE",
+      "An ambiguous Bot submission was incorrectly made eligible for manual retry.");
     const invalidEvent = await createEvent("invalid");
     const invalidOperation = await operationUntil(invalidEvent.operationId, ["DONE"]);
     const extraEvents = (await (await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } })).json()).items;

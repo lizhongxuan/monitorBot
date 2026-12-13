@@ -48,6 +48,7 @@ OIDC 首期按一个配置工作区映射：超级管理员 subject 白名单映
 - 页面提示会话无法确认时，先确认 API 和 PostgreSQL 可达，再点“重试服务连接”；合成登录只在 loopback 且显式启用 `LOCAL_FIXTURE_AUTH` 时开放。
 - 操作长期处于 `QUEUED` 时，确认 `npm run worker` 正在运行，并查看 API/Worker 输出及 `/readyz`。健康页出现“Bot 请求等待限流窗口”时，Worker 会保留任务并按 `Retry-After` 重试；数据库迁移使用 `npm run db:migrate`。
 - Bot 操作显示 `SUBMIT_UNKNOWN` 时，表示提交或回执状态不能确认。先查看 operation、事件和证据记录；系统不会把未知改成成功，也不会自动重发含糊提交。
+- Bot 明确返回不可用并将来源事件操作记为 `FAILED` 时，管理员确认来源仍有效后可调用 `POST /api/monitor/operations/:id/retries`，提交当前 `expectedVersion` 和 `confirmResubmission: true`；只读身份、其他失败原因和 `SUBMIT_UNKNOWN` 都不能重试。详见[HTTP API 合同](docs/http-api.md#bot-明确失败后的管理员人工重试)。
 - 通知状态为 `UNKNOWN` 时不要按“已送达”处理。通知合同会避免对未知或终态结果自动重发；人工处理策略和外部回执仍待正式通道接入后确定。
 - 本机验证结束后停止 API、Worker、Vite，再停止一次性数据库容器（例如 `docker stop monitorbot-pg18`）。测试脚本启动的临时 Bot mock 会由脚本自行清理。
 

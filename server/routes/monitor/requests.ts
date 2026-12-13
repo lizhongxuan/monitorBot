@@ -12,9 +12,10 @@ import {
   listGaps,
   listMonitorRequests,
   recordMonitorRequestClarification,
+  setOperationStatus,
   updateMonitorRequestStatus,
 } from "../../monitor/store/repositories.ts";
-import { appendAudit, denyRole, errorBody, idempotent, requestActor, requestDigest, requireRoles, response, storeScope } from "./shared.ts";
+import { appendAudit, denyRole, errorBody, idempotent, objectBody, requestActor, requestDigest, requireRoles, response, storeScope } from "./shared.ts";
 
 interface RequestBody {
   requestId: string;
@@ -268,5 +269,155 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       updatedAt: row.updated_at,
       completedAt: row.completed_at,
     };
+  });
+
+  app.post<{ Params: { id: string }; Body: { requestId: string; expectedVersion: number; confirmResubmission: true } }>("/api/monitor/operations/:id/retries", {
+    schema: {
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+      body: {
+        type: "object", additionalProperties: false,
+        required: ["requestId", "expectedVersion", "confirmResubmission"],
+        properties: {
+          requestId: { type: "string", minLength: 8, maxLength: 200 },
+          expectedVersion: { type: "integer", minimum: 1 },
+          confirmResubmission: { const: true },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    if (!requireRoles(actor, "admin")) {
+      return denyRole(deps.database, actor, reply, {
+        action: "operation.bot_manual_retry", objectType: "operation", objectId: request.params.id,
+      });
+    }
+    const body = request.body;
+    const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
+      operationType: "monitor.operation.bot_manual_retry",
+      requestId: body.requestId,
+      body: { ...body, operationId: request.params.id },
+    }, async () => {
+      const selected = await tx.query<{
+        operationType: string;
+        status: string;
+        input: unknown;
+        result: unknown;
+        error: unknown;
+        version: number;
+      }>(
+        `SELECT operation_type AS "operationType", status, input, result, error, version
+           FROM operations
+          WHERE organization_id = $1 AND project_id = $2 AND id = $3
+          FOR UPDATE`,
+        [actor.organizationId, actor.projectId, request.params.id],
+      );
+      const operation = selected.rows[0];
+      if (!operation) return { status: 404, body: errorBody("NOT_FOUND", "操作不存在或不可见") };
+      if (Number(operation.version) !== body.expectedVersion) {
+        return { status: 409, body: errorBody("VERSION_CONFLICT", "操作状态已变化，请刷新后再试") };
+      }
+      const previousError = objectBody(operation.error) ? operation.error : {};
+      const previousErrorCode = previousError.code;
+      if (operation.operationType !== "source.event.evaluate" || operation.status !== "FAILED"
+        || !["BOT_BOT_FAILED", "BOT_UNAVAILABLE"].includes(String(previousErrorCode))) {
+        return { status: 409, body: errorBody("BOT_RETRY_NOT_ELIGIBLE", "仅明确失败的 Bot 请求允许管理员人工重试") };
+      }
+
+      const input = objectBody(operation.input) ? operation.input : {};
+      const savedResult = objectBody(operation.result) ? operation.result : {};
+      const plan = objectBody(savedResult.judgmentPlan) ? savedResult.judgmentPlan : {};
+      const sourceEventId = typeof savedResult.sourceEventId === "string" ? savedResult.sourceEventId : "";
+      const sourceId = typeof plan.sourceId === "string" ? plan.sourceId : "";
+      const objectType = typeof plan.objectType === "string" ? plan.objectType : "";
+      const objectRef = typeof plan.objectRef === "string" ? plan.objectRef : "";
+      if (!sourceEventId || input.sourceEventId !== sourceEventId || plan.sourceEventId !== sourceEventId
+        || !sourceId || !objectType || !objectRef || !Array.isArray(plan.targets) || plan.targets.length === 0) {
+        return { status: 409, body: errorBody("BOT_RETRY_CONTEXT_MISSING", "操作缺少可复核的来源事件和已保存研判计划") };
+      }
+
+      const source = await tx.query<{ id: string }>(
+        `SELECT source_row.id::text AS id
+           FROM source_events source_row
+           JOIN capabilities capability
+             ON capability.organization_id = source_row.organization_id
+            AND capability.project_id = source_row.project_id
+            AND capability.id::text = source_row.source_id
+          WHERE source_row.organization_id = $1 AND source_row.project_id = $2
+            AND source_row.id = $3 AND source_row.source_id = $4
+            AND source_row.object_ref = $5
+            AND source_row.payload->>'objectType' = $6
+            AND capability.status = 'ACTIVE'
+            AND capability.source_type IN ('DATA_SOURCE', 'API')
+            AND capability.object_type = $6
+          FOR SHARE OF source_row, capability`,
+        [actor.organizationId, actor.projectId, sourceEventId, sourceId, objectRef, objectType],
+      );
+      if (!source.rowCount) {
+        return { status: 409, body: errorBody("BOT_RETRY_SOURCE_INACTIVE", "来源已停用或事件不再匹配，不能重发") };
+      }
+
+      const pending = await tx.query(
+        `SELECT 1 FROM jobs
+          WHERE organization_id = $1 AND project_id = $2 AND operation_id = $3
+            AND kind = 'source.event.bot_submit' AND status IN ('QUEUED', 'RUNNING')
+          LIMIT 1`,
+        [actor.organizationId, actor.projectId, request.params.id],
+      );
+      if (pending.rowCount) {
+        return { status: 409, body: errorBody("BOT_RETRY_ALREADY_QUEUED", "该操作已有 Bot 提交任务正在处理") };
+      }
+
+      const manualRetryHistory = Array.isArray(savedResult.manualRetryHistory)
+        ? savedResult.manualRetryHistory.filter(objectBody).slice(-19) : [];
+      const retryAt = new Date().toISOString();
+      const nextResult = {
+        ...savedResult,
+        status: "QUEUED",
+        submissionAttempt: 1,
+        manualRetryRequestId: body.requestId,
+        manualRetryHistory: [...manualRetryHistory, {
+          requestId: body.requestId,
+          requestedAt: retryAt,
+          requestedBy: actor.userId,
+          previousErrorCode,
+        }],
+      };
+      const updated = await setOperationStatus(tx, {
+        operationId: request.params.id,
+        status: "QUEUED",
+        expectedVersion: body.expectedVersion,
+        result: nextResult,
+        error: null,
+        progress: { phase: "queued", source: "administrator_manual_retry", requestedAt: retryAt },
+      });
+      if (!updated) return { status: 409, body: errorBody("VERSION_CONFLICT", "操作状态已变化，请刷新后再试") };
+
+      const queued = await enqueueJob(tx, {
+        id: randomUUID(),
+        operationId: request.params.id,
+        kind: "source.event.bot_submit",
+        aggregateType: "source_event",
+        aggregateId: sourceEventId,
+        dedupeKey: `bot.submit:${request.params.id}:manual:${body.requestId}`,
+        payload: { sourceEventId, submissionAttempt: 1, dataRound: 0, manualRetry: true },
+        priority: 25,
+      });
+      if (!queued.inserted) throw new Error("BOT_MANUAL_RETRY_JOB_CONFLICT");
+      const version = body.expectedVersion + 1;
+      await appendAudit(tx, actor, {
+        action: "operation.bot_manual_retry",
+        objectType: "operation",
+        objectId: request.params.id,
+        outcome: "SUCCEEDED",
+        details: {
+          sourceEventId,
+          previousErrorCode,
+          requestId: body.requestId,
+          confirmResubmission: true,
+        },
+      });
+      return { status: 202, body: { operationId: request.params.id, status: "QUEUED", version } };
+    }));
+    return response(reply, result);
   });
 }

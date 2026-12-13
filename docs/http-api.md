@@ -16,6 +16,7 @@
 | POST | `/api/monitor/requests/:id/trials` | 使用获准的能力/样本试跑，持久化 operation。 |
 | POST | `/api/monitor/requests/:id/clarifications` | 对待澄清需求追加答复并自动复试；记录答复人、时间和前序描述，返回 operation ID；相同 requestId 幂等。 |
 | GET | `/api/monitor/operations/:id` | 查 `QUEUED/RUNNING/SUBMITTING/WAITING_APPROVAL/SUBMIT_UNKNOWN/DONE/FAILED`。 |
+| POST | `/api/monitor/operations/:id/retries` | 管理员明确确认后，人工重试仍处于活动来源范围内、错误码为 `BOT_BOT_FAILED` 或 `BOT_UNAVAILABLE` 的失败操作；要求 `expectedVersion`，按 `requestId` 幂等。 |
 | GET/POST/PATCH | `/api/monitor/capabilities` | 查阅或管理员维护能力目录；凭证只保存引用。 |
 | GET | `/api/monitor/gaps` | 查阅缺口。 |
 | POST | `/api/monitor/gaps/:id/rechecks` | 以原身份和范围复检，结果持久化。 |
@@ -33,6 +34,20 @@
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
 | GET | `/api/monitor/health` | 返回当前操作者可见的采集、积压、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。 |
 | GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
+
+### Bot 明确失败后的管理员人工重试
+
+仅 `source.event.evaluate` 且状态为 `FAILED` 的操作可以申请重试；来源必须仍然启用，且保存的来源事件与研判计划必须匹配。调用方提交当前 operation 的 `version`，并明确设置 `confirmResubmission: true`。例如：
+
+```json
+{
+  "requestId": "bot-manual-retry-<唯一请求标识>",
+  "expectedVersion": 4,
+  "confirmResubmission": true
+}
+```
+
+系统只接受错误码 `BOT_BOT_FAILED` 或 `BOT_UNAVAILABLE`，以同一 operation 新建一次 Bot 提交任务并记录管理员审计。只读用户无权调用；版本过期返回 `409`；`SUBMIT_UNKNOWN`、来源已停用和其他失败原因均不可重试。系统不会在失败后自动重新提交。
 
 OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为工作区 `super_admin`，其他有效 subject 默认创建为 `viewer`。每个 API 请求仍检查活动成员关系；已撤销成员不会在登录时自动恢复。OIDC 使用授权码 + PKCE、短时签名 HttpOnly state/nonce/verifier Cookie、ID Token 验签及 nonce 校验；生产要求 HTTPS 并使用 Secure Cookie。部门隔离暂未建模。当前仅本地 OIDC Provider fixture 验证流程，企业 IdP、真实账号和生产配置仍需另验。本地 fixture 身份及样本均为合成数据，不得用于生产。
 
