@@ -22,6 +22,23 @@ export interface SourceVerification {
   reason: string | null;
 }
 
+export interface SourceObjectReadInput extends SourceVerificationInput {
+  objectType: string;
+  objectRef: string;
+  fields: string[];
+}
+
+export type SourceObjectReadStatus = "READY" | "NOT_FOUND" | "UNKNOWN";
+
+export interface SourceObjectReadResult extends Omit<SourceVerification, "status"> {
+  status: SourceObjectReadStatus;
+  /** Original authorization/freshness result; a non-READY result maps to read status UNKNOWN. */
+  verificationStatus: SourceVerificationStatus;
+  /** Nested projection of requested values only; omitted paths are listed separately. */
+  fields: JsonRecord;
+  missingFields: string[];
+}
+
 export interface SourceEventRecord {
   sourceEventId: string;
   objectType: string | null;
@@ -45,6 +62,7 @@ export interface SourcePage {
 export interface SourceAdapter {
   verify(input: SourceVerificationInput): Promise<SourceVerification>;
   readPage(input: SourcePageInput): Promise<SourcePage>;
+  readObject?(input: SourceObjectReadInput): Promise<SourceObjectReadResult>;
 }
 
 export type SourceAdapterErrorCode =
@@ -55,7 +73,10 @@ export type SourceAdapterErrorCode =
   | "SOURCE_STALE"
   | "SOURCE_NOT_READY"
   | "SOURCE_CURSOR_INVALID"
-  | "SOURCE_PAGE_SIZE_INVALID";
+  | "SOURCE_PAGE_SIZE_INVALID"
+  | "SOURCE_OBJECT_QUERY_INVALID"
+  | "SOURCE_FIELD_LIMIT_INVALID"
+  | "SOURCE_FIELD_PATH_INVALID";
 
 export class SourceAdapterError extends Error {
   readonly code: SourceAdapterErrorCode;

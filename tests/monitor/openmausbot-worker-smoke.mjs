@@ -12,6 +12,9 @@ const apiCalls = [];
 const processes = [];
 let server;
 let pendingCrashResponse;
+let pendingNeedsDataResponse;
+let needsDataCapabilityId;
+const needsDataThreads = new Map();
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -156,12 +159,37 @@ async function main() {
       const body = await bodyJson(request);
       assert(typeof body.message === "string" && body.message.length > 0, "Bot request message was empty.");
       assert(!body.message.includes(apiKey), "Bot API key leaked into the message prompt.");
-      const reply = fixtureReply(body.message);
-      const thread = `fixture-thread-${apiCalls.length + 1}`;
-      const threadResult = { thread, reply };
-      threads.set(thread, threadResult);
       const input = JSON.parse(body.message.slice(body.message.lastIndexOf("INPUT_JSON=") + "INPUT_JSON=".length));
-      apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef: input.sourceEvent.objectRef });
+      const objectRef = String(input.sourceEvent.objectRef);
+      const bodyThread = typeof body.thread === "string" ? body.thread : undefined;
+      const thread = bodyThread ?? `fixture-thread-${apiCalls.length + 1}`;
+      let reply = fixtureReply(body.message);
+      apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread, promptInput: input });
+      if (objectRef.startsWith("needs-data-") && !bodyThread) {
+        assert(needsDataCapabilityId, "The needs_data fixture capability was not configured before Bot submission.");
+        needsDataThreads.set(objectRef, thread);
+        reply = JSON.stringify({
+          kind: "needs_data",
+          capabilityId: needsDataCapabilityId,
+          objectRef,
+          fields: ["supplementalNote"],
+          parameters: {},
+        });
+        threads.set(thread, { thread, reply });
+        await new Promise((resolve) => {
+          pendingNeedsDataResponse = () => {
+            try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
+            pendingNeedsDataResponse = undefined;
+            resolve();
+          };
+        });
+        return;
+      }
+      if (objectRef.startsWith("needs-data-") && bodyThread) {
+        assert(needsDataThreads.get(objectRef) === bodyThread, "The follow-up Bot POST did not reuse the original thread.");
+        reply = fixtureReply(body.message);
+      }
+      threads.set(thread, { thread, reply });
       if (String(input.sourceEvent.objectRef).startsWith("lost-")) {
         response.socket?.destroy();
         return;
@@ -321,6 +349,162 @@ async function main() {
     const recoveredEvent = recoveredEvents.find((item) => item.title.includes(crashEvent.objectRef));
     assert(recoveredEvent?.verdict === "UNKNOWN", "Worker restart did not persist UNKNOWN for the interrupted Bot result.");
 
+    const needsDataObjectType = `needs_data_${randomUUID().slice(0, 8)}`;
+    const needsDataObjectRef = `needs-data-${randomUUID()}`;
+    const supplementalNote = `supplemental-note-${randomUUID()}`;
+    const needsDataPayload = {
+      riskFlag: true,
+      supplementalNote,
+      summary: "Synthetic supplemental read fixture.",
+    };
+    const capabilityResponse = await fetch(`${baseUrl}/api/monitor/capabilities`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        requestId: `t07-needs-data-capability-${randomUUID()}`,
+        name: `Needs data source ${randomUUID().slice(0, 8)}`,
+        domain: "release verification",
+        objectType: needsDataObjectType,
+        scope: "fixture project",
+        freshnessSeconds: 60,
+        sourceType: "DATA_SOURCE",
+        sourceRef: `fixture://t07-needs-data-${randomUUID()}`,
+        inputContract: { type: "object", properties: {} },
+        outputContract: {
+          type: "object",
+          required: ["riskFlag", "supplementalNote"],
+          properties: { riskFlag: { type: "boolean" }, supplementalNote: { type: "string" } },
+        },
+      }),
+    });
+    const capability = await capabilityResponse.json();
+    assert(capabilityResponse.status === 201 && capability.id, `Needs data capability create failed (${capabilityResponse.status}).`);
+    needsDataCapabilityId = capability.id;
+
+    const collectorResponse = await fetch(`${baseUrl}/api/monitor/collectors`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        requestId: `t07-needs-data-collector-${randomUUID()}`,
+        name: `Needs data collector ${randomUUID().slice(0, 8)}`,
+        sourceType: "DATA_SOURCE",
+        cadenceSeconds: 60,
+        definition: {
+          capabilityId: capability.id,
+          objectType: needsDataObjectType,
+          sampleEvents: [{
+            sourceEventId: `needs-data-sample-${randomUUID()}`,
+            objectType: needsDataObjectType,
+            objectRef: needsDataObjectRef,
+            happenedAt: new Date().toISOString(),
+            payload: needsDataPayload,
+          }],
+        },
+      }),
+    });
+    const collector = await collectorResponse.json();
+    assert(collectorResponse.status === 201 && collector.id, `Needs data collector create failed (${collectorResponse.status}).`);
+    const collectorReviewResponse = await fetch(`${baseUrl}/api/monitor/collectors/${collector.id}/versions/1/reviews`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-needs-data-collector-review-${randomUUID()}`, expectedVersion: 1, decision: "approve" }),
+    });
+    assert(collectorReviewResponse.status === 200, `Needs data collector review failed (${collectorReviewResponse.status}).`);
+    const collectorActivationResponse = await fetch(`${baseUrl}/api/monitor/collectors/${collector.id}/actions`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-needs-data-collector-activate-${randomUUID()}`, expectedVersion: 1, action: "activate" }),
+    });
+    assert(collectorActivationResponse.status === 200, `Needs data collector activation failed (${collectorActivationResponse.status}).`);
+
+    // Activation immediately polls sampleEvents. Let that event finish while no rule
+    // targets its unique objectType; this keeps the explicit event below as the only
+    // Bot conversation for this objectRef while still testing the active collector.
+    await waitFor(async () => {
+      const sample = await database.query(
+        `SELECT id FROM source_events WHERE source_id = $1 AND object_ref = $2
+          ORDER BY received_at DESC LIMIT 1`, [capability.id, needsDataObjectRef],
+      );
+      const sourceEventId = sample.rows[0]?.id;
+      if (!sourceEventId) return false;
+      const evaluation = await database.query(
+        `SELECT status FROM jobs WHERE kind = 'source.event.evaluate' AND aggregate_id = $1
+          ORDER BY created_at DESC LIMIT 1`, [sourceEventId],
+      );
+      return evaluation.rows[0]?.status === "DONE";
+    }, "needs_data collector sample to finish without a matching rule", [api, worker]);
+
+    const ruleResponse = await fetch(`${baseUrl}/api/monitor/rules`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        requestId: `t07-needs-data-rule-${randomUUID()}`,
+        name: `Needs data rule ${randomUUID().slice(0, 8)}`,
+        summary: "T07 supplemental field loopback fixture",
+        severity: "HIGH",
+        definition: {
+          objectType: needsDataObjectType,
+          capabilityId: capability.id,
+          checks: [{ id: "risk-flag", field: "riskFlag", operator: "equals", value: true, outcome: "RISK", reason: "Synthetic risk fixture." }],
+        },
+      }),
+    });
+    const rule = await ruleResponse.json();
+    assert(ruleResponse.status === 201 && rule.id, `Needs data rule create failed (${ruleResponse.status}).`);
+    const ruleReviewResponse = await fetch(`${baseUrl}/api/monitor/rules/${rule.id}/versions/1/reviews`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-needs-data-rule-review-${randomUUID()}`, expectedVersion: 1, decision: "approve" }),
+    });
+    assert(ruleReviewResponse.status === 200, `Needs data rule review failed (${ruleReviewResponse.status}).`);
+    const ruleActivationResponse = await fetch(`${baseUrl}/api/monitor/rules/${rule.id}/actions`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-needs-data-rule-activate-${randomUUID()}`, expectedVersion: 1, action: "activate" }),
+    });
+    assert(ruleActivationResponse.status === 200, `Needs data rule activation failed (${ruleActivationResponse.status}).`);
+
+    const needsDataSourceEventResponse = await fetch(`${baseUrl}/api/monitor/sources/${capability.id}/events`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        requestId: `t07-needs-data-event-${randomUUID()}`,
+        sourceEventId: `needs-data-event-${randomUUID()}`,
+        objectType: needsDataObjectType,
+        objectRef: needsDataObjectRef,
+        payload: needsDataPayload,
+      }),
+    });
+    const needsDataEventResponseBody = await needsDataSourceEventResponse.json();
+    assert(needsDataSourceEventResponse.status === 202 && needsDataEventResponseBody.operationId,
+      `Needs data source event create failed (${needsDataSourceEventResponse.status}).`);
+    await waitFor(() => apiCalls.some((item) => item.method === "POST" && item.objectRef === needsDataObjectRef),
+      "first Bot needs_data request", [api, worker]);
+    const beforeSupplementalReadCalls = apiCalls.filter((item) => item.method === "POST" && item.objectRef === needsDataObjectRef);
+    assert(beforeSupplementalReadCalls.length === 1 && typeof pendingNeedsDataResponse === "function",
+      "The needs_data fixture did not pause after its first Bot POST.");
+    const initialEventItems = (await (await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } })).json()).items;
+    const initialNeedsDataEvent = initialEventItems.find((item) => item.objectType === needsDataObjectType && item.title.includes(needsDataObjectRef));
+    assert(initialNeedsDataEvent && initialNeedsDataEvent.evidenceCount > 0,
+      "The initial needs_data event was missing its original source evidence.");
+    const evidenceCountBeforeSupplementalRead = initialNeedsDataEvent.evidenceCount;
+    pendingNeedsDataResponse();
+
+    const needsDataOperation = await operationUntil(needsDataEventResponseBody.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    assert(needsDataOperation.status === "DONE" && needsDataOperation.result?.judgmentOutcome === "VALIDATED",
+      "A successful supplemental read did not finish with a validated Bot verdict.");
+    const needsDataCalls = apiCalls.filter((item) => item.method === "POST" && item.objectRef === needsDataObjectRef);
+    assert(needsDataCalls.length === 2, `Expected two needs_data POSTs; observed ${needsDataCalls.length}.`);
+    assert(needsDataCalls[0].bodyThread === undefined && needsDataCalls[1].bodyThread === needsDataCalls[0].thread
+      && needsDataCalls[1].thread === needsDataCalls[0].thread,
+    "The needs_data continuation did not POST on the original Bot thread.");
+    assert(needsDataCalls[1].promptInput.evidence.some((item) => item.fields?.supplementalNote === supplementalNote),
+      "The supplementalNote was missing from the follow-up Bot prompt evidence.");
+    const finalEventItems = (await (await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } })).json()).items;
+    const finalNeedsDataEvent = finalEventItems.find((item) => item.objectType === needsDataObjectType && item.title.includes(needsDataObjectRef));
+    assert(finalNeedsDataEvent && finalNeedsDataEvent.evidenceCount > evidenceCountBeforeSupplementalRead,
+      "The supplemental read did not add evidence to the needs_data event.");
+
     const postCountAfterUnknown = apiCalls.filter((item) => item.method === "POST" && item.authorized).length;
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     const postCountAfterWait = apiCalls.filter((item) => item.method === "POST" && item.authorized).length;
@@ -328,7 +512,7 @@ async function main() {
 
     const posts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
     const gets = apiCalls.filter((item) => item.method === "GET" && item.authorized);
-    assert(posts.length === 7, `Expected seven Bot POSTs; observed ${posts.length}.`);
+    assert(posts.length === 9, `Expected nine Bot POSTs; observed ${posts.length}.`);
     assert(gets.length === 1, `Expected one async thread GET; observed ${gets.length}.`);
     assert(apiCalls.every((item) => item.authorized), "A Bot API request did not use the configured fixture key.");
     console.log(JSON.stringify({
@@ -341,11 +525,16 @@ async function main() {
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
       interruptedStatus: crashOperation.status,
+      needsDataStatus: needsDataOperation.status,
+      needsDataJudgment: needsDataOperation.result?.judgmentOutcome,
+      needsDataThreadReused: needsDataCalls[1].bodyThread === needsDataCalls[0].thread,
+      supplementalEvidenceAdded: finalNeedsDataEvent.evidenceCount > evidenceCountBeforeSupplementalRead,
       ambiguousOrInterruptedPostResent: false,
       apiKeyInPrompt: false,
     }));
   } finally {
     pendingCrashResponse?.();
+    pendingNeedsDataResponse?.();
     await database.end();
     await stop(worker);
     await stop(api);

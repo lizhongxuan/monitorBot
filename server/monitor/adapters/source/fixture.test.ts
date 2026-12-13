@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { FixtureSourceAdapter } from "./fixture.ts";
-import { SourceAdapterError, type SourceAdapterErrorCode } from "./contract.ts";
+import {
+  SourceAdapterError,
+  type SourceAdapterErrorCode,
+  type SourceObjectReadInput,
+} from "./contract.ts";
 
 const now = new Date("2026-12-13T00:00:00.000Z");
 const sourceId = "capability-fixture-release";
@@ -20,6 +24,18 @@ function fixture(overrides: Partial<ConstructorParameters<typeof FixtureSourceAd
     ],
     ...overrides,
   });
+}
+
+function objectReadInput(overrides: Partial<SourceObjectReadInput> = {}): SourceObjectReadInput {
+  return {
+    sourceId,
+    scope,
+    objectType: "release",
+    objectRef: "r1",
+    fields: ["release.inScope", "commit.merged"],
+    now,
+    ...overrides,
+  };
 }
 
 async function expectAdapterError(promise: Promise<unknown>, code: SourceAdapterErrorCode) {
@@ -102,5 +118,81 @@ describe("FixtureSourceAdapter", () => {
       observedAt: null,
       freshnessSeconds: null,
     });
+  });
+
+  it("reads only the requested fields from one exact object and reports missing fields", async () => {
+    const adapter = fixture({
+      records: [{
+        sourceEventId: "release-object-1",
+        objectType: "release",
+        objectRef: "r1",
+        payload: {
+          release: { inScope: true },
+          commit: { merged: true, sha: "fixture-sha" },
+          secret: "must not be returned",
+        },
+      }],
+    });
+    const result = await adapter.readObject!(objectReadInput({
+      fields: ["release.inScope", "commit.merged", "candidate.association"],
+    }));
+
+    expect(result).toMatchObject({ status: "READY", verificationStatus: "READY" });
+    expect(result.fields).toEqual({ release: { inScope: true }, commit: { merged: true } });
+    expect(result.missingFields).toEqual(["candidate.association"]);
+    expect(JSON.stringify(result)).not.toContain("must not be returned");
+    expect(JSON.stringify(result)).not.toContain("fixture-sha");
+  });
+
+  it("returns NOT_FOUND when no object has the exact requested type and reference", async () => {
+    const result = await fixture().readObject!(objectReadInput({ objectType: "build", objectRef: "r1" }));
+
+    expect(result).toMatchObject({ status: "NOT_FOUND", verificationStatus: "READY", fields: {}, missingFields: [] });
+  });
+
+  it("returns UNKNOWN without object contents when the exact match is ambiguous", async () => {
+    const adapter = fixture({
+      records: [
+        { sourceEventId: "duplicate-1", objectType: "release", objectRef: "r1", payload: { secret: "first" } },
+        { sourceEventId: "duplicate-2", objectType: "release", objectRef: "r1", payload: { secret: "second" } },
+      ],
+    });
+    const result = await adapter.readObject!(objectReadInput({ fields: ["secret"] }));
+
+    expect(result).toMatchObject({ status: "UNKNOWN", verificationStatus: "READY", fields: {}, missingFields: [] });
+    expect(JSON.stringify(result)).not.toContain("first");
+    expect(JSON.stringify(result)).not.toContain("second");
+  });
+
+  it("reuses verification and returns no fields for mismatched or stale sources", async () => {
+    const adapter = fixture();
+    const mismatch = await adapter.readObject!(objectReadInput({ scope: { project: "other" } }));
+    expect(mismatch).toMatchObject({
+      status: "UNKNOWN", verificationStatus: "SCOPE_MISMATCH", fields: {}, missingFields: [],
+    });
+
+    const stale = fixture({ observedAt: "2026-12-12T23:55:00.000Z", freshnessSeconds: 60 });
+    const staleResult = await stale.readObject!(objectReadInput({ fields: Array(51).fill("too.many") }));
+    expect(staleResult).toMatchObject({ status: "UNKNOWN", verificationStatus: "STALE", fields: {}, missingFields: [] });
+  });
+
+  it("rejects excessive field counts, overlong or deep paths, and prototype paths", async () => {
+    const adapter = fixture();
+    await expectAdapterError(adapter.readObject!(objectReadInput({ fields: [] })), "SOURCE_FIELD_LIMIT_INVALID");
+    await expectAdapterError(
+      adapter.readObject!(objectReadInput({ fields: Array(51).fill("field") })),
+      "SOURCE_FIELD_LIMIT_INVALID",
+    );
+    await expectAdapterError(
+      adapter.readObject!(objectReadInput({ fields: ["x".repeat(201)] })),
+      "SOURCE_FIELD_PATH_INVALID",
+    );
+    await expectAdapterError(
+      adapter.readObject!(objectReadInput({ fields: [Array.from({ length: 33 }, (_, index) => `s${index}`).join(".")] })),
+      "SOURCE_FIELD_PATH_INVALID",
+    );
+    for (const path of ["__proto__.polluted", "payload.constructor.name", "payload.prototype.key"]) {
+      await expectAdapterError(adapter.readObject!(objectReadInput({ fields: [path] })), "SOURCE_FIELD_PATH_INVALID");
+    }
   });
 });

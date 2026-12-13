@@ -5,6 +5,8 @@ import {
   type JsonRecord,
   type SourceAdapter,
   type SourceEventRecord,
+  type SourceObjectReadInput,
+  type SourceObjectReadResult,
   type SourcePage,
   type SourcePageInput,
   type SourceVerification,
@@ -24,6 +26,10 @@ export interface FixtureSourceAdapterOptions {
 
 const MAX_PAGE_SIZE = 100;
 const SOURCE_EVENT_ID_MAX = 80;
+const MAX_OBJECT_READ_FIELDS = 50;
+const MAX_FIELD_PATH_LENGTH = 200;
+const MAX_FIELD_PATH_DEPTH = 32;
+const FORBIDDEN_FIELD_SEGMENTS = new Set(["__proto__", "prototype", "constructor"]);
 
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -106,6 +112,62 @@ function normalizeSourceEvent(value: unknown): SourceEventRecord {
 function safeSourceId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 200
     && value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function validateObjectReadInput(input: SourceObjectReadInput): void {
+  if (!safeSourceId(input.objectType) || input.objectType.length > 120
+    || !safeSourceId(input.objectRef) || input.objectRef.length > 500) {
+    throw new SourceAdapterError("SOURCE_OBJECT_QUERY_INVALID", "Object type and reference must be exact, bounded strings.");
+  }
+  if (!Array.isArray(input.fields) || input.fields.length < 1 || input.fields.length > MAX_OBJECT_READ_FIELDS) {
+    throw new SourceAdapterError(
+      "SOURCE_FIELD_LIMIT_INVALID",
+      `Object reads require between 1 and ${MAX_OBJECT_READ_FIELDS} requested fields.`,
+    );
+  }
+
+  const seen = new Set<string>();
+  for (const path of input.fields) {
+    if (typeof path !== "string" || path.length < 1 || path.length > MAX_FIELD_PATH_LENGTH
+      || /[\u0000-\u001f\u007f]/.test(path)) {
+      throw new SourceAdapterError("SOURCE_FIELD_PATH_INVALID", "Requested field path is malformed or exceeds its length limit.");
+    }
+    const segments = path.split(".");
+    if (segments.length > MAX_FIELD_PATH_DEPTH
+      || segments.some((segment) => segment.length === 0 || FORBIDDEN_FIELD_SEGMENTS.has(segment))) {
+      throw new SourceAdapterError("SOURCE_FIELD_PATH_INVALID", "Requested field path contains an unsafe or excessive path segment.");
+    }
+    if (seen.has(path)) {
+      throw new SourceAdapterError("SOURCE_FIELD_PATH_INVALID", "Requested field paths must be unique.");
+    }
+    if ([...seen].some((previous) => previous.startsWith(`${path}.`) || path.startsWith(`${previous}.`))) {
+      throw new SourceAdapterError("SOURCE_FIELD_PATH_INVALID", "Requested field paths cannot overlap.");
+    }
+    seen.add(path);
+  }
+}
+
+function readFieldPath(root: unknown, path: string): { found: true; value: unknown } | { found: false } {
+  let current = root;
+  for (const segment of path.split(".")) {
+    if (isRecord(current) && Object.hasOwn(current, segment)) {
+      current = current[segment];
+      continue;
+    }
+    return { found: false };
+  }
+  return { found: true, value: current };
+}
+
+function setProjectedField(projection: JsonRecord, path: string, value: unknown): void {
+  const segments = path.split(".");
+  let current = projection;
+  for (const segment of segments.slice(0, -1)) {
+    const child = current[segment];
+    if (!isRecord(child)) current[segment] = {};
+    current = current[segment] as JsonRecord;
+  }
+  current[segments.at(-1)!] = value;
 }
 
 function scopeMatches(expected: JsonRecord, supplied: unknown): boolean {
@@ -213,5 +275,51 @@ export class FixtureSourceAdapter implements SourceAdapter {
       nextCursor: nextOffset < this.records.length ? encodeCursor(nextOffset) : null,
       observedAt: this.observedAt,
     };
+  }
+
+  async readObject(input: SourceObjectReadInput): Promise<SourceObjectReadResult> {
+    const verification = await this.verify(input);
+    if (verification.status !== "READY") {
+      return {
+        ...verification,
+        status: "UNKNOWN",
+        verificationStatus: verification.status,
+        fields: {},
+        missingFields: [],
+      };
+    }
+
+    validateObjectReadInput(input);
+    const matches = this.records.filter((record) =>
+      record.objectType === input.objectType && record.objectRef === input.objectRef);
+    if (matches.length === 0) {
+      return {
+        ...verification,
+        status: "NOT_FOUND",
+        verificationStatus: "READY",
+        fields: {},
+        missingFields: [],
+        reason: "No synthetic object exactly matches the requested type and reference.",
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        ...verification,
+        status: "UNKNOWN",
+        verificationStatus: "READY",
+        fields: {},
+        missingFields: [],
+        reason: "Multiple synthetic objects exactly match the requested type and reference.",
+      };
+    }
+
+    const fields: JsonRecord = {};
+    const missingFields: string[] = [];
+    for (const path of input.fields) {
+      const value = readFieldPath(matches[0]!.payload, path);
+      if (value.found) setProjectedField(fields, path, cloneJson(value.value));
+      else missingFields.push(path);
+    }
+    return { ...verification, status: "READY", verificationStatus: "READY", fields, missingFields };
   }
 }

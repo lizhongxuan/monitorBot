@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseBotVerdict, type BotJudgmentPlan } from "../worker.ts";
+import { parseBotNeedsData, parseBotVerdict, type BotJudgmentPlan } from "../worker.ts";
 
 function plan(actual: unknown, actualPresent = true): BotJudgmentPlan {
   return {
@@ -9,6 +9,7 @@ function plan(actual: unknown, actualPresent = true): BotJudgmentPlan {
     objectRef: "release-fixture",
     happenedAt: "2026-12-13T00:00:00.000Z",
     receivedAt: "2026-12-13T00:00:01.000Z",
+    allowedDataFields: ["supplementalNote"],
     targets: [{
       eventId: "event-fixture",
       ruleId: "rule-fixture",
@@ -71,5 +72,40 @@ describe("OpenMausBot verdict contract", () => {
     expect(parseBotVerdict(reply("RISK", ["evidence-from-another-scope"]), plan(true))).toBeNull();
     expect(parseBotVerdict("not-json", plan(true))).toBeNull();
     expect(parseBotVerdict(JSON.stringify({ kind: "verdict", items: [], extra: true }), plan(true))).toBeNull();
+  });
+});
+
+describe("OpenMausBot supplemental data contract", () => {
+  const request = (overrides: Record<string, unknown> = {}) => JSON.stringify({
+    kind: "needs_data",
+    capabilityId: "source-fixture",
+    objectRef: "release-fixture",
+    fields: ["supplementalNote"],
+    parameters: {},
+    ...overrides,
+  });
+
+  it("accepts only a request for an explicitly authorized field on the source object", () => {
+    expect(parseBotNeedsData(request(), plan(true))).toEqual({
+      capabilityId: "source-fixture",
+      objectRef: "release-fixture",
+      fields: ["supplementalNote"],
+      parameters: {},
+    });
+  });
+
+  it("rejects another capability, object, field, duplicate field, and extra keys", () => {
+    expect(parseBotNeedsData(request({ capabilityId: "other" }), plan(true))).toBeNull();
+    expect(parseBotNeedsData(request({ objectRef: "other" }), plan(true))).toBeNull();
+    expect(parseBotNeedsData(request({ fields: ["riskFlag"] }), plan(true))).toBeNull();
+    expect(parseBotNeedsData(request({ fields: ["supplementalNote", "supplementalNote"] }), plan(true))).toBeNull();
+    expect(parseBotNeedsData(request({ extra: true }), plan(true))).toBeNull();
+  });
+
+  it("rejects sensitive and excessive field requests", () => {
+    expect(parseBotNeedsData(request({ fields: ["privateToken"] }), {
+      ...plan(true), allowedDataFields: ["privateToken"],
+    })).toBeNull();
+    expect(parseBotNeedsData(request({ fields: Array(21).fill("supplementalNote") }), plan(true))).toBeNull();
   });
 });
