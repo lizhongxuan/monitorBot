@@ -8,6 +8,7 @@ import { Pool } from "pg";
 const botId = `monitorbot-fixture-bot-${randomUUID().slice(0, 8)}`;
 const approvalBotId = `monitorbot-approval-fixture-bot-${randomUUID().slice(0, 8)}`;
 const needsDataBotId = `monitorbot-needs-data-fixture-bot-${randomUUID().slice(0, 8)}`;
+const simulatedUserBotId = `monitorbot-simulated-user-fixture-bot-${randomUUID().slice(0, 8)}`;
 const apiKey = "synthetic-monitorbot-fixture-key";
 const threads = new Map();
 const apiCalls = [];
@@ -192,7 +193,7 @@ async function main() {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = /^\/hooks\/api\/bots\/([^/]+)\/messages$/.exec(url.pathname);
     const requestBotId = route ? decodeURIComponent(route[1]) : "";
-    if (!new Set([botId, approvalBotId, needsDataBotId]).has(requestBotId)) {
+    if (!new Set([botId, approvalBotId, needsDataBotId, simulatedUserBotId]).has(requestBotId)) {
       send(response, 404, { error: "not found" });
       return;
     }
@@ -706,6 +707,185 @@ async function main() {
       && flowGets.filter((item) => item.thread === repeatedDraftPost.thread).map((item) => item.status).join(",") === "needs_approval,completed",
     `Expected five verified thread inspections (working plus two approval flows); observed ${flowGets.length}.`);
     assert(apiCalls.every((item) => item.authorized), "A Bot API request did not use the configured fixture key.");
+
+    // Exercise the simulated source through the real API and resident Worker. Stop
+    // the worker while both configs are prepared so the activation poll cannot
+    // race rule approval; then let its normal polling loop drain the full chain.
+    await stop(worker);
+    const simulatedUserId = `worker-smoke-${randomUUID().slice(0, 8)}`;
+    async function postAdmin(path, body, expectedStatus, label) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST", headers: authHeaders, body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      assert(response.status === expectedStatus,
+        `${label} failed (${response.status}): ${data.error?.code ?? "unexpected response"}.`);
+      return data;
+    }
+
+    const simulatedCapability = await postAdmin("/api/monitor/capabilities", {
+      requestId: `sim-user-capability-${randomUUID()}`,
+      name: "Worker smoke simulated user activity",
+      domain: "local simulation",
+      objectType: "user_activity",
+      scope: { userId: simulatedUserId },
+      freshnessSeconds: 86_400,
+      sourceType: "DATA_SOURCE",
+      sourceRef: `fixture://simulated-user/${simulatedUserId}`,
+      inputContract: { type: "object", properties: {} },
+      outputContract: {
+        type: "object",
+        properties: {
+          userId: { type: "string" },
+          eventType: { type: "string" },
+          riskScore: { type: "integer" },
+          synthetic: { type: "boolean" },
+        },
+        required: ["userId", "eventType", "riskScore", "synthetic"],
+      },
+    }, 201, "Simulated user capability creation");
+
+    const simulatedCollector = await postAdmin("/api/monitor/collectors", {
+      requestId: `sim-user-collector-${randomUUID()}`,
+      name: "Worker smoke simulated user collector",
+      sourceType: "DATA_SOURCE",
+      cadenceSeconds: 86_400,
+      definition: {
+        capabilityId: simulatedCapability.id,
+        objectType: "user_activity",
+        parameters: {},
+      },
+    }, 201, "Simulated user collector creation");
+    await postAdmin(`/api/monitor/collectors/${simulatedCollector.id}/versions/1/reviews`, {
+      requestId: `sim-user-collector-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Local resident Worker integration fixture.",
+    }, 200, "Simulated user collector approval");
+
+    const simulatedRule = await postAdmin("/api/monitor/rules", {
+      requestId: `sim-user-rule-${randomUUID()}`,
+      name: "Worker smoke synthetic activity rule",
+      summary: "Routes generated user activity through the local Bot and evidence path.",
+      severity: "HIGH",
+      definition: {
+        capabilityId: simulatedCapability.id,
+        objectType: "user_activity",
+        checks: [{
+          id: "synthetic-user-activity",
+          field: "synthetic",
+          operator: "equals",
+          value: true,
+          outcome: "RISK",
+          reason: "Synthetic user activity fixture entered the risk path.",
+        }],
+      },
+    }, 201, "Simulated user rule creation");
+    await postAdmin(`/api/monitor/rules/${simulatedRule.id}/versions/1/reviews`, {
+      requestId: `sim-user-rule-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Local resident Worker integration fixture.",
+    }, 200, "Simulated user rule approval");
+
+    await postAdmin(`/api/monitor/collectors/${simulatedCollector.id}/actions`, {
+      requestId: `sim-user-collector-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Simulated user collector activation");
+    await postAdmin(`/api/monitor/rules/${simulatedRule.id}/actions`, {
+      requestId: `sim-user-rule-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Simulated user rule activation");
+
+    const simulatedBotCallStart = apiCalls.length;
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
+      ...workerBaseEnv,
+      OPENMAUSBOT_BASE_URL: botBaseUrl,
+      OPENMAUSBOT_BOT_ID: simulatedUserBotId,
+      OPENMAUSBOT_API_KEY: apiKey,
+    }, "Simulated user monitor worker");
+    await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
+      "simulated user Monitor worker startup", [api, worker]);
+
+    const simulatedCountsQuery = `SELECT
+      (SELECT count(*)::integer FROM source_events
+        WHERE source_id = $1 AND payload->>'userId' = $2 AND payload->>'synthetic' = 'true') AS "sourceEvents",
+      (SELECT count(*)::integer FROM monitor_events WHERE source_event_id IN
+        (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2)) AS events,
+      (SELECT count(*)::integer FROM verdicts WHERE outcome = 'RISK' AND event_id IN
+        (SELECT id FROM monitor_events WHERE source_event_id IN
+          (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2))) AS "riskVerdicts",
+      (SELECT count(*)::integer FROM evidence WHERE event_id IN
+        (SELECT id FROM monitor_events WHERE source_event_id IN
+          (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2))) AS evidence,
+      (SELECT count(*)::integer FROM tickets WHERE event_id IN
+        (SELECT id FROM monitor_events WHERE source_event_id IN
+          (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2))) AS tickets,
+      (SELECT count(*)::integer FROM notifications WHERE channel = 'in-app' AND status = 'DELIVERED'
+        AND ticket_id IN (SELECT id FROM tickets WHERE event_id IN
+          (SELECT id FROM monitor_events WHERE source_event_id IN
+            (SELECT id FROM source_events WHERE source_id = $1 AND payload->>'userId' = $2)))) AS "deliveredNotifications",
+      (SELECT count(*)::integer FROM jobs WHERE kind = 'source.event.evaluate' AND status = 'DONE'
+        AND payload->>'sourceId' = $1) AS "completedEvaluationJobs"`;
+    let simulatedWorkflowCounts;
+    await waitFor(async () => {
+      const rows = await database.query(simulatedCountsQuery, [simulatedCapability.id, simulatedUserId]);
+      simulatedWorkflowCounts = rows.rows[0];
+      return Object.values(simulatedWorkflowCounts).every((count) => count === 5);
+    }, "simulated user events, Bot verdicts, evidence, tickets, and notifications", [api, worker], 30_000);
+
+    const simulatedBotCalls = apiCalls.slice(simulatedBotCallStart).filter((item) =>
+      item.method === "POST" && item.objectRef?.startsWith(`sim-user/${simulatedUserId}/`));
+    assert(simulatedBotCalls.length === 5 && simulatedBotCalls.every((item) => item.authorized),
+      `Expected five authorized mock Bot verdict calls for simulated events; observed ${simulatedBotCalls.length}.`);
+
+    const adminEventsResponse = await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } });
+    const adminEvents = await adminEventsResponse.json();
+    const simulatedAdminEvents = adminEvents.items.filter((item) =>
+      item.objectType === "user_activity" && item.title.includes(`sim-user/${simulatedUserId}/`));
+    assert(simulatedAdminEvents.length === 5 && simulatedAdminEvents.every((item) =>
+      item.verdict === "RISK" && item.evidenceCount > 0),
+    "The admin event API did not expose all simulated RISK events with evidence.");
+    const simulatedDetailResponse = await fetch(`${baseUrl}/api/monitor/events/${simulatedAdminEvents[0].id}`, {
+      headers: { cookie },
+    });
+    const simulatedDetail = await simulatedDetailResponse.json();
+    assert(simulatedDetailResponse.ok && simulatedDetail.event?.verdict === "RISK"
+      && simulatedDetail.evidence.length > 0
+      && simulatedDetail.notifications.some((item) => item.status === "DELIVERED"),
+    "The admin event detail API did not expose its verdict, evidence, and delivered notification.");
+
+    const viewerLogin = await fetch(`${baseUrl}/api/monitor/fixture-login`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identityId: "fixture-viewer" }),
+    });
+    const viewerSession = await viewerLogin.json();
+    const viewerCookie = viewerLogin.headers.getSetCookie?.()[0]?.split(";")[0];
+    assert(viewerLogin.ok && viewerSession.csrfToken && viewerCookie,
+      "Could not create the synthetic viewer session for simulated-event visibility.");
+    const viewerEventsResponse = await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie: viewerCookie } });
+    const viewerEvents = await viewerEventsResponse.json();
+    const simulatedViewerEvents = viewerEvents.items.filter((item) =>
+      item.objectType === "user_activity" && item.title.includes(`sim-user/${simulatedUserId}/`));
+    assert(simulatedViewerEvents.length === 5 && simulatedViewerEvents.every((item) => item.verdict === "RISK"),
+      "The authorized viewer could not read the simulated risk event list.");
+    const viewerDetailResponse = await fetch(`${baseUrl}/api/monitor/events/${simulatedViewerEvents[0].id}`, {
+      headers: { cookie: viewerCookie },
+    });
+    const viewerDetail = await viewerDetailResponse.json();
+    assert(viewerDetailResponse.ok && viewerDetail.event?.verdict === "RISK"
+      && viewerDetail.evidence.length > 0,
+    "The authorized viewer could not read evidence for a simulated risk event.");
+    const simulatedSourceWorkflow = {
+      ...simulatedWorkflowCounts,
+      mockBotPosts: simulatedBotCalls.length,
+      adminVisibleEvents: simulatedAdminEvents.length,
+      viewerVisibleEvents: simulatedViewerEvents.length,
+      viewerVisibleEvidence: viewerDetail.evidence.length,
+    };
+
     const mixedLoadCallStart = apiCalls.length;
     load = await runScript("tests/monitor/load/runner.mjs", baseUrl, {
       MONITOR_LOAD_MODE: "mixed",
@@ -766,6 +946,7 @@ async function main() {
       needsDataJudgment: needsDataOperation.result?.judgmentOutcome,
       needsDataThreadReused: needsDataCalls.slice(1).every((call) => call.bodyThread === needsDataCalls[0].thread),
       supplementalEvidenceAdded: finalNeedsDataEvent.evidenceCount > evidenceCountBeforeSupplementalRead,
+      simulatedSourceWorkflow,
       ambiguousOrInterruptedPostResent: false,
       apiKeyInPrompt: false,
     }));
