@@ -324,6 +324,57 @@ const superAdminScope = {
     });
     expect(eventAction.statusCode).toBe(201);
     expect(eventAction.json()).toMatchObject({ ticketId: createdTicketId, status: "ACKNOWLEDGED" });
+
+    const reviewedDetail = await app.inject({
+      method: "GET",
+      url: `/api/monitor/events/${createdEventId}`,
+      headers: { cookie },
+    });
+    expect(reviewedDetail.statusCode).toBe(200);
+    expect(reviewedDetail.json()).toMatchObject({
+      event: { status: "ACKNOWLEDGED" },
+      ticket: { status: "ACKNOWLEDGED" },
+    });
+
+    const silence = await app.inject({
+      method: "POST",
+      url: `/api/monitor/events/${createdEventId}/actions`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("event-silence"), action: "silence", reason: "Silence synthetic alert." },
+    });
+    expect(silence.statusCode).toBe(201);
+    expect(silence.json()).toMatchObject({ ticketId: createdTicketId, status: "SILENCED" });
+
+    const silencedDetail = await app.inject({
+      method: "GET",
+      url: `/api/monitor/events/${createdEventId}`,
+      headers: { cookie },
+    });
+    expect(silencedDetail.statusCode).toBe(200);
+    expect(silencedDetail.json()).toMatchObject({
+      event: { status: "SILENCED" },
+      ticket: { status: "SILENCED" },
+    });
+
+    const recover = await app.inject({
+      method: "POST",
+      url: `/api/monitor/events/${createdEventId}/actions`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("event-recover"), action: "recover", reason: "Resolve synthetic alert." },
+    });
+    expect(recover.statusCode).toBe(201);
+    expect(recover.json()).toMatchObject({ ticketId: createdTicketId, status: "RESOLVED" });
+
+    const recoveredDetail = await app.inject({
+      method: "GET",
+      url: `/api/monitor/events/${createdEventId}`,
+      headers: { cookie },
+    });
+    expect(recoveredDetail.statusCode).toBe(200);
+    expect(recoveredDetail.json()).toMatchObject({
+      event: { status: "RESOLVED" },
+      ticket: { status: "RESOLVED" },
+    });
   });
 
   it("does not grant the super administrator role to viewers", async () => {

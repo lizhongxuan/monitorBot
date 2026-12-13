@@ -317,6 +317,13 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [actionId, actor.organizationId, actor.projectId, ticket.id, actor.userId, actionMap[body.action], body.reason.trim(), ticket.version],
       );
+      if (body.action !== "action") {
+        await tx.query(
+          `UPDATE monitor_events SET status = $4, version = version + 1, updated_at = now()
+            WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+          [actor.organizationId, actor.projectId, request.params.id, statusMap[body.action]],
+        );
+      }
       await appendAudit(tx, actor, { action: `event.${body.action}`, objectType: "event", objectId: request.params.id, outcome: "SUCCEEDED", details: { ticketId: ticket.id, actionId } });
       return { status: 201, body: { id: actionId, ticketId: ticket.id, status: statusMap[body.action] } };
     }));
