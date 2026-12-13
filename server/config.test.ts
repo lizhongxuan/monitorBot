@@ -80,9 +80,9 @@ describe("OpenMausBot runtime configuration", () => {
 
   it("rejects partial Bot configuration so it cannot silently fall back", () => {
     expect(() => loadConfig(fixture({ OPENMAUSBOT_BASE_URL: "https://bot.example.internal" })))
-      .toThrow(/must be configured together/);
+      .toThrow(/Configure exactly one OpenMausBot transport/);
     expect(() => loadConfig(fixture({ OPENMAUSBOT_BASE_URL: "https://bot.example.internal", OPENMAUSBOT_BOT_ID: "fixture" })))
-      .toThrow(/must be configured together/);
+      .toThrow(/Configure exactly one OpenMausBot transport/);
   });
 
   it("keeps a fully configured Bot API key in runtime config without changing the fallback", () => {
@@ -94,6 +94,39 @@ describe("OpenMausBot runtime configuration", () => {
     expect(config.openMausBotBaseUrl).toBe("https://bot.example.internal");
     expect(config.openMausBotBotId).toBe("fixture-bot");
     expect(config.openMausBotApiKey).toBe("synthetic-config-key");
+  });
+
+  it("accepts a private Unix socket as the sole Bot transport", () => {
+    const config = loadConfig(fixture({
+      OPENMAUSBOT_UNIX_SOCKET_PATH: "/run/openmausbot/bot-api.sock",
+      OPENMAUSBOT_BOT_ID: "fixture-bot",
+      OPENMAUSBOT_API_KEY: "synthetic-config-key",
+    }));
+    expect(config.openMausBotBaseUrl).toBeUndefined();
+    expect(config.openMausBotSocketPath).toBe("/run/openmausbot/bot-api.sock");
+    expect(config.openMausBotBotId).toBe("fixture-bot");
+  });
+
+  it("rejects ambiguous or unsafe Unix socket Bot configuration", () => {
+    expect(() => loadConfig(fixture({
+      OPENMAUSBOT_UNIX_SOCKET_PATH: "/run/openmausbot/bot-api.sock",
+    }))).toThrow(/Configure exactly one OpenMausBot transport/);
+    expect(() => loadConfig(fixture({
+      OPENMAUSBOT_BASE_URL: "https://bot.example.internal",
+      OPENMAUSBOT_UNIX_SOCKET_PATH: "/run/openmausbot/bot-api.sock",
+      OPENMAUSBOT_BOT_ID: "fixture-bot",
+      OPENMAUSBOT_API_KEY: "synthetic-config-key",
+    }))).toThrow(/Configure exactly one OpenMausBot transport/);
+    expect(() => loadConfig(fixture({
+      OPENMAUSBOT_UNIX_SOCKET_PATH: "relative/bot-api.sock",
+      OPENMAUSBOT_BOT_ID: "fixture-bot",
+      OPENMAUSBOT_API_KEY: "synthetic-config-key",
+    }))).toThrow(/absolute local socket path/);
+    expect(() => loadConfig(fixture({
+      OPENMAUSBOT_UNIX_SOCKET_PATH: `/${"x".repeat(103)}`,
+      OPENMAUSBOT_BOT_ID: "fixture-bot",
+      OPENMAUSBOT_API_KEY: "synthetic-config-key",
+    }))).toThrow(/at most 103 bytes/);
   });
 
   it("rejects line breaks in an API key", () => {

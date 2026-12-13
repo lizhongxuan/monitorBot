@@ -12,12 +12,13 @@
 
 ## 已完成验证
 
-> 当前全量基线：截至 2026-12-14，项目 `npm test` 为 **21 个测试文件、194 项通过**（见下表“项目测试套件”）。下方功能记录中标为“历史全量测试快照”的计数仅保留当时结果，不代表当前全量总数；专项测试计数只表示对应专项。
+> 当前全量基线：截至 2026-12-14，项目 `npm test` 为 **21 个测试文件、198 项通过**（见下表“项目测试套件”）。下方功能记录中标为“历史全量测试快照”的计数仅保留当时结果，不代表当前全量总数；专项测试计数只表示对应专项。
 
 | 验证 | 结果 |
 | --- | --- |
-| OpenMausBot 官方隔离 API 定向测试（独立 fixture，不计入项目套件） | `pnpm exec vitest run server/bot-api.e2e.test.ts server/bot-api.test.ts`：2 个测试文件、26 项通过。覆盖正常回复、thread 查询/续聊、禁用/错误 key、限流、审批及受限执行。私有 Unix socket、持续多 Bot 容量、进程重启隔离未测。 |
-| 项目测试套件（当前最新全量结果） | 截至 2026-12-14，`npm test`：21 个测试文件、194 项通过（本机 PostgreSQL 18 容器）。覆盖超级管理员与只读用户权限、组织/项目等权轮转及 12:1 积压下的无饥饿调度、并发来源事件容量拒绝与事务回滚、前端 API 超时/取消/错误处理、规则字段类型与数值比较、Bot 联合规则/采集器草稿合同、来源刷新周期到证据过期时间的推导、新鲜度健康状态，以及采集轮询审计成功率、最近一次来源轮询失败/恢复、凭证拒绝/脱敏/恢复、Bot 明确 502 故障与成功后恢复、排队等待、Bot 限流策略配置、受影响规则健康指标；新增模拟用户来源单测和 Worker 入库集成验证、OIDC Worker scope 解析测试，以及含超级管理员全部当前操作权限的路由覆盖；原有租户 RLS、幂等、租约恢复、来源游标、通知和证据生命周期测试均通过。 |
+| OpenMausBot 官方隔离 API 定向测试（独立 fixture，不计入项目套件） | `pnpm exec vitest run server/bot-api.e2e.test.ts server/bot-api.test.ts`：2 个测试文件、26 项通过。覆盖正常回复、thread 查询/续聊、禁用/错误 key、限流、审批及受限执行；该官方 fixture 本身没有 Unix socket、多 Bot 持续容量及进程重启隔离测量。 |
+| MonitorBot Bot API 私有 Unix socket | `server/monitor/adapters/openmausbot/client.test.ts` 和 `server/config.test.ts` 定向共 25 项通过，覆盖 socket POST/GET、Bearer 认证、无重定向、配置互斥及路径边界。`npm run e2e:openmausbot-smoke` 的第一段常驻 Worker 流程使用临时 Unix socket mock 完成需求/规则/事件处理，后续 HTTP mock 场景继续覆盖审批、补查、恢复与模拟用户闭环。实际 OpenMausBot socket 路径、文件权限及容器挂载未验收。 |
+| 项目测试套件（当前最新全量结果） | 截至 2026-12-14，`npm test`：21 个测试文件、198 项通过（本机 PostgreSQL 18 容器）。覆盖超级管理员与只读用户权限、组织/项目等权轮转及 12:1 积压下的无饥饿调度、并发来源事件容量拒绝与事务回滚、前端 API 超时/取消/错误处理、规则字段类型与数值比较、Bot 联合规则/采集器草稿合同、来源刷新周期到证据过期时间的推导、新鲜度健康状态，以及采集轮询审计成功率、最近一次来源轮询失败/恢复、凭证拒绝/脱敏/恢复、Bot 明确 502 故障与成功后恢复、排队等待、Bot 限流策略配置、受影响规则健康指标；新增模拟用户来源单测和 Worker 入库集成验证、OIDC Worker scope 解析测试、超级管理员权限路由及 Unix socket 配置/HTTP 传输测试；原有租户 RLS、幂等、租约恢复、来源游标、通知和证据生命周期测试均通过。 |
 | T04/T08 本地模拟用户数据源 | 新增 `SimulatedUserSourceAdapter`，用 `fixture://simulated-user/<用户标识>` 生成每周期 5 条随机活动；按 `scope.userId` 隔离，带 `synthetic: true`、稳定事件 ID 和可跨重启续采的分页游标。4 项单测通过；PostgreSQL 18 Worker 集成核验批准/启用采集器每轮读取 5 条、同采集窗口再次轮询只读不重复入库，`source_events` 和评估任务进入现有持久化链路。仅 development/test 可启用；没有访问网络或真实账号。 |
 | T04/T08/T09/T10 模拟用户端到端闭环 | `tests/monitor/openmausbot-worker-smoke.mjs` 通过实际管理员 API 创建模拟用户能力、采集器和已批准规则，随后启动常驻 Worker；5 条随机活动共触发 6 次合成 Bot mock POST（其中 1 次模拟上游 429；健康 API 记录限流队列/审计，持久重试后操作 DONE），生成 5 个 `RISK` 事件、判定、证据、工单和 `DELIVERED` 站内通知，5 个评估任务均为 `DONE`。API 核对管理员和只读用户都能读取这 5 条事件，且只读用户可读取证据。内置浏览器查看管理员事件证据详情及通知记录，再以只读身份确认事件列表有“查看证据”、没有处置写入按钮。规则、Bot 和通知均为本地合成实现，不代表真实 AI、OpenMausBot 或企业通知接入。 |
 | 类型与生产前端构建 | `npm run build`（包含 `tsc --noEmit`）通过；Vite 构建成功，生成本地 `dist/web`。 |
@@ -44,7 +45,7 @@
 
 ### 2026-12-14 最新验证增补
 
-- `npm test`：21 个测试文件、194 项通过；`npm run typecheck`、`npm run build` 通过。`npm run e2e:smoke` 在本地 PostgreSQL、API 和 Worker 均启动后通过。
+- `npm test`：21 个测试文件、198 项通过；`npm run typecheck`、`npm run build` 通过。`npm run e2e:smoke` 在本地 PostgreSQL、API 和 Worker 均启动后通过；本轮 `npm run e2e:openmausbot-smoke` 也通过，Worker 首段经 Unix socket mock 完成研判流程。
 - 模拟用户采集器快速入口：管理员在能力目录输入用户 ID 和采集周期，服务端幂等地创建仅 development/test 可用的用户隔离来源能力及待审采集器草稿，并在同一事务写入审计。创建后必须独立批准和启用。浏览器完成创建、批准、启用；临时 PostgreSQL 查询确认 scope 仅含 `demo-codex-20261214`，采集器为 ACTIVE，来源收到 65 条活动事件。API 集成测试覆盖创建、请求幂等重放、sourceRef/scope/cadence 持久化及 Viewer 拒绝。`npm test -- server/routes/monitor/super-admin.test.ts server/monitor/adapters/source/simulated-user.test.ts` 2 个测试文件/6 项、`npm run typecheck` 和 `npm run build` 通过。数据全为本机合成数据，临时数据库已停止；没有接入真实用户目录或业务来源。
 - `npm run e2e:openmausbot-smoke`：loopback API、常驻 Worker 与合成 Bot mock 全链路通过，Bot mock 总计 15 次 POST（含配置草稿与健康用例）；模拟来源专属 6 次 POST，其中一次 429 持久排队后恢复。5 条目标用户事件各产生 1 条 RISK 监控事件、verdict、证据、工单和已送达站内通知；5/5 评估任务 DONE。API 核对了管理员与只读用户的可见范围。测试同时启用另一条同为 `user_activity`、但绑定不同 capability 的批准规则；目标事件只按自身 capability 的规则评估，未发生跨来源规则匹配。
 - 新增 migration 009，为 source event 保存接收时 `capability_version`。来源凭证引用在 Bot 请求等待期间变化（能力仍 ACTIVE）时，迟到 verdict 为 UNKNOWN、evidence ID 为 0；规则版本变化和来源设为 UNAVAILABLE 两项竞态也保持 UNKNOWN 且不引用证据。跨 capability 规则隔离由 PostgreSQL integration 和 Bot Worker E2E 覆盖。

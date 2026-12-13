@@ -1,5 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { OpenMausBotAdapter } from "./client.ts";
 
@@ -10,7 +14,7 @@ interface ReplyPlan {
   hang?: boolean;
 }
 
-const servers: Array<ReturnType<typeof createServer>> = [];
+const servers: Array<{ server: ReturnType<typeof createServer>; socketPath?: string }> = [];
 
 async function stub(plan: (request: IncomingMessage, response: ServerResponse, body: string) => ReplyPlan | Promise<ReplyPlan>) {
   const seen: Array<{ method: string; url: string; authorization?: string; body: string }> = [];
@@ -29,12 +33,36 @@ async function stub(plan: (request: IncomingMessage, response: ServerResponse, b
     response.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
     response.end(reply.body === undefined ? "" : JSON.stringify(reply.body));
   });
-  servers.push(server);
+  servers.push({ server });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Fixture did not bind to TCP");
   return { baseUrl: `http://127.0.0.1:${address.port}`, seen };
+}
+
+async function stubSocket(plan: (request: IncomingMessage, response: ServerResponse, body: string) => ReplyPlan | Promise<ReplyPlan>) {
+  const seen: Array<{ method: string; url: string; authorization?: string; body: string }> = [];
+  const socketPath = join(tmpdir(), `omb-${randomUUID().slice(0, 8)}.sock`);
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = Buffer.concat(chunks).toString("utf8");
+    seen.push({
+      method: request.method ?? "",
+      url: request.url ?? "",
+      ...(typeof request.headers.authorization === "string" ? { authorization: request.headers.authorization } : {}),
+      body,
+    });
+    const reply = await plan(request, response, body);
+    if (reply.hang) return;
+    response.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
+    response.end(reply.body === undefined ? "" : JSON.stringify(reply.body));
+  });
+  servers.push({ server, socketPath });
+  server.listen(socketPath);
+  await once(server, "listening");
+  return { socketPath, seen };
 }
 
 function client(baseUrl: string, options: { timeoutMs?: number; key?: string } = {}) {
@@ -46,8 +74,20 @@ function client(baseUrl: string, options: { timeoutMs?: number; key?: string } =
   });
 }
 
+function socketClient(socketPath: string, options: { timeoutMs?: number; key?: string } = {}) {
+  return new OpenMausBotAdapter({
+    socketPath,
+    botId: "monitor-bot",
+    keyProvider: () => options.key ?? "fixture-secret",
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  });
+}
+
 afterEach(async () => {
-  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  await Promise.all(servers.splice(0).map(async ({ server, socketPath }) => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (socketPath) await unlink(socketPath).catch(() => undefined);
+  }));
 });
 
 describe("OpenMausBotAdapter", () => {
@@ -62,6 +102,36 @@ describe("OpenMausBotAdapter", () => {
       authorization: "Bearer fixture-secret",
       body: JSON.stringify({ message: "Synthetic evidence", wait: 0 }),
     });
+  });
+
+  it("uses a private Unix socket for submit and thread inspection without forwarding elsewhere", async () => {
+    const fixture = await stubSocket(request => request.method === "POST"
+      ? { status: 202, body: { thread: "socket_thread", status: "working" } }
+      : { status: 200, body: { thread: "socket_thread", reply: "Synthetic socket result" } });
+    const adapter = socketClient(fixture.socketPath);
+    expect(await adapter.submit({ message: "Synthetic evidence" })).toEqual({ status: "working", thread: "socket_thread" });
+    expect(await adapter.inspect("socket_thread")).toEqual({ status: "completed", thread: "socket_thread", reply: "Synthetic socket result" });
+    expect(fixture.seen).toEqual([
+      {
+        method: "POST",
+        url: "/hooks/api/bots/monitor-bot/messages",
+        authorization: "Bearer fixture-secret",
+        body: JSON.stringify({ message: "Synthetic evidence", wait: 0 }),
+      },
+      {
+        method: "GET",
+        url: "/hooks/api/bots/monitor-bot/messages?thread=socket_thread",
+        authorization: "Bearer fixture-secret",
+        body: "",
+      },
+    ]);
+  });
+
+  it("rejects redirect responses from a Unix socket without following Location", async () => {
+    const fixture = await stubSocket(() => ({ status: 302, headers: { location: "https://example.invalid/collect" } }));
+    const result = await socketClient(fixture.socketPath).submit({ message: "One attempt" });
+    expect(result).toEqual({ status: "unknown", reason: "connection" });
+    expect(fixture.seen).toHaveLength(1);
   });
 
   it("preserves a needs-approval response without claiming the turn completed", async () => {

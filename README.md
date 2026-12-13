@@ -57,7 +57,7 @@ OIDC 首期按一个配置工作区映射：超级管理员 subject 白名单映
 - 本地 fixture 仅使用合成用户、样本与通知。
 - 来源事件入口支持来源专属 Bearer 凭证：租户范围和 `credentialRef` 在服务器端配置，密钥从独立环境变量载入；非回环来源必须使用 HTTPS。[配置合同与限制](docs/http-api.md#来源推送认证)。当前仅用合成凭证验证，没有连接真实来源或密钥管理服务。
 - 来源事件入口按项目限制未完成研判数量，默认最多 1000 项；可用 `MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT` 调整。达到上限时返回 `429 SOURCE_EVENT_CAPACITY_REACHED` 与 `Retry-After: 5`，拒绝请求不会留下部分事件/任务记录，客户端可稍后用相同 requestId 重试。
-- OpenMausBot 客户端已接入 Worker：完整配置 Bot URL、Bot ID、API key 后执行受限研判。loopback mock 已验证提交前持久化、限流、线程查询、审批、坏 JSON、丢回执及 Worker 重启恢复；没有配置真实 Bot 凭证，也没有连接真实实例或调用真实模型。不修改底座源代码，不配置 `Acts as me`。
+- OpenMausBot 客户端已接入 Worker：可配置 HTTPS/loopback Bot URL，或只对 Worker 暴露的绝对 Unix socket 路径，再配合 Bot ID/API key 执行受限研判；两种传输互斥。loopback mock 已验证 URL 与 Unix socket 提交/查线程，以及提交前持久化、限流、审批、坏 JSON、丢回执和 Worker 重启恢复；没有配置真实 Bot 凭证，也没有连接真实实例或调用真实模型。不修改底座源代码，不配置 `Acts as me`。
 - OIDC 使用授权码 + PKCE、state/nonce、签名 HttpOnly Cookie 和 CSRF 校验。未配置 OIDC 时，生产配置拒绝启动；fixture 登录仅供 loopback 本地演示。
 - AI 输出只能形成待审核草稿；不能生成或执行任意代码，也不能自行扩大数据权限。
 - 事件、判断、证据、通知和操作状态都应保留来源与版本。外部回执未知时显示未知，不盲目重试。

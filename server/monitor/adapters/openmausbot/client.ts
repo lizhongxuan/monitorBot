@@ -1,3 +1,5 @@
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { isAbsolute } from "node:path";
 import type { BotInspectResult, BotSubmitResult, OpenMausBotAdapterOptions } from "./types.ts";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -5,6 +7,9 @@ const MAX_MESSAGE_CHARS = 20_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
 type JsonObject = Record<string, unknown>;
+type BotEndpoint =
+  | { kind: "http"; url: URL }
+  | { kind: "unix"; socketPath: string; path: string };
 type RequestResult =
   | { kind: "response"; status: number; data: JsonObject }
   | { kind: "limited"; retryAfterSeconds?: number }
@@ -18,13 +23,13 @@ type RequestResult =
  * treat `unknown` as requiring reconciliation rather than resubmission.
  */
 export class OpenMausBotAdapter {
-  private readonly endpoint: URL;
+  private readonly endpoint: BotEndpoint;
   private readonly keyProvider: OpenMausBotAdapterOptions["keyProvider"];
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: OpenMausBotAdapterOptions) {
-    this.endpoint = endpointFor(options.baseUrl, options.botId);
+    this.endpoint = endpointFor(options.baseUrl, options.socketPath, options.botId);
     this.keyProvider = options.keyProvider;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -64,9 +69,14 @@ export class OpenMausBotAdapter {
 
   async inspect(threadId: string): Promise<BotInspectResult> {
     if (!validThreadId(threadId)) return { status: "failed", code: "bad_request" };
-    const url = new URL(this.endpoint);
-    url.searchParams.set("thread", threadId);
-    const response = await this.request("GET", url);
+    const endpoint: BotEndpoint = this.endpoint.kind === "http"
+      ? (() => {
+        const url = new URL(this.endpoint.url);
+        url.searchParams.set("thread", threadId);
+        return { kind: "http", url };
+      })()
+      : { ...this.endpoint, path: `${this.endpoint.path}?thread=${encodeURIComponent(threadId)}` };
+    const response = await this.request("GET", endpoint);
     if (response.kind === "unknown") return { status: "unknown", reason: response.reason };
     if (response.kind === "limited") return { status: "rate_limited", ...response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds } };
     if (response.kind === "http") {
@@ -88,7 +98,7 @@ export class OpenMausBotAdapter {
     return { status: "unknown", reason: "invalid_response" };
   }
 
-  private async request(method: "GET" | "POST", url: URL, body?: JsonObject): Promise<RequestResult> {
+  private async request(method: "GET" | "POST", endpoint: BotEndpoint, body?: JsonObject): Promise<RequestResult> {
     let key: string;
     try {
       key = await this.keyProvider();
@@ -97,9 +107,13 @@ export class OpenMausBotAdapter {
     }
     if (typeof key !== "string" || key.length === 0 || /[\r\n]/.test(key)) return { kind: "http", status: 401 };
 
+    if (endpoint.kind === "unix") {
+      return requestUnixSocket(endpoint, method, body, key, this.timeoutMs);
+    }
+
     let response: Response;
     try {
-      response = await this.fetchImpl(url, {
+      response = await this.fetchImpl(endpoint.url, {
         method,
         headers: {
           accept: "application/json",
@@ -129,11 +143,21 @@ export class OpenMausBotAdapter {
   }
 }
 
-function endpointFor(baseUrl: string, botId: string): URL {
+function endpointFor(baseUrl: string | undefined, socketPath: string | undefined, botId: string): BotEndpoint {
   if (!botId || botId.length > 200 || /[\r\n]/.test(botId)) throw new Error("OpenMausBot botId is invalid");
+  const apiPath = `/hooks/api/bots/${encodeURIComponent(botId)}/messages`;
+  if (Boolean(baseUrl) === Boolean(socketPath)) {
+    throw new Error("Configure exactly one OpenMausBot baseUrl or socketPath");
+  }
+  if (socketPath) {
+    if (!isAbsolute(socketPath) || /[\u0000\r\n]/.test(socketPath) || Buffer.byteLength(socketPath) > 103) {
+      throw new Error("OpenMausBot socketPath must be an absolute local socket path of at most 103 bytes");
+    }
+    return { kind: "unix", socketPath, path: apiPath };
+  }
   let origin: URL;
   try {
-    origin = new URL(baseUrl);
+    origin = new URL(baseUrl!);
   } catch {
     throw new Error("OpenMausBot baseUrl must be an absolute HTTP(S) origin");
   }
@@ -144,8 +168,108 @@ function endpointFor(baseUrl: string, botId: string): URL {
   if (origin.username || origin.password || origin.search || origin.hash || origin.pathname !== "/") {
     throw new Error("OpenMausBot baseUrl must contain only an origin; do not include credentials or a path");
   }
-  origin.pathname = `/hooks/api/bots/${encodeURIComponent(botId)}/messages`;
-  return origin;
+  origin.pathname = apiPath;
+  return { kind: "http", url: origin };
+}
+
+function requestUnixSocket(
+  endpoint: Extract<BotEndpoint, { kind: "unix" }>,
+  method: "GET" | "POST",
+  body: JsonObject | undefined,
+  key: string,
+  timeoutMs: number,
+): Promise<RequestResult> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: RequestResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let request;
+    try {
+      request = httpRequest({
+        socketPath: endpoint.socketPath,
+        path: endpoint.path,
+        method,
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${key}`,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        signal,
+      }, (response) => {
+        void readUnixResponse(response, finish);
+      });
+    } catch {
+      finish({ kind: "unknown", reason: "connection" });
+      return;
+    }
+    request.once("error", (error: Error) => {
+      finish({ kind: "unknown", reason: signal.aborted || isTimeout(error) ? "timeout" : "connection" });
+    });
+    if (body === undefined) request.end();
+    else request.end(JSON.stringify(body));
+  });
+}
+
+async function readUnixResponse(response: IncomingMessage, finish: (result: RequestResult) => void): Promise<void> {
+  const status = response.statusCode ?? 0;
+  const contentLength = response.headers["content-length"];
+  if (contentLength && Number(contentLength) > MAX_RESPONSE_BYTES) {
+    response.destroy();
+    finish({ kind: "unknown", reason: "invalid_response" });
+    return;
+  }
+  if (status === 429) {
+    response.resume();
+    const header = response.headers["retry-after"];
+    const retryAfterSeconds = parseRetryAfter(Array.isArray(header) ? header[0] ?? null : header ?? null);
+    finish({ kind: "limited", ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }) });
+    return;
+  }
+  if (status >= 300 && status < 400) {
+    response.resume();
+    finish({ kind: "unknown", reason: "connection" });
+    return;
+  }
+  if (status < 200 || status >= 300) {
+    response.resume();
+    finish({ kind: "http", status });
+    return;
+  }
+
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of response) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += bytes.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        response.destroy();
+        finish({ kind: "unknown", reason: "invalid_response" });
+        return;
+      }
+      chunks.push(bytes);
+    }
+  } catch {
+    finish({ kind: "unknown", reason: "invalid_response" });
+    return;
+  }
+  const data = parseJsonObject(Buffer.concat(chunks));
+  finish(data === undefined
+    ? { kind: "unknown", reason: "invalid_response" }
+    : { kind: "response", status, data });
+}
+
+function parseJsonObject(bytes: Buffer): JsonObject | undefined {
+  try {
+    const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as JsonObject : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function validThreadId(value: string): boolean {

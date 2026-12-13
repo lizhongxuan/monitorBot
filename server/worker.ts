@@ -217,8 +217,12 @@ function botApprovalPollDelayMs(attempt: number, seed = ""): number {
 }
 
 function botApiRateKey(config: ReturnType<typeof loadConfig>): string {
-  if (!config.openMausBotBaseUrl || !config.openMausBotBotId) throw new Error("BOT_CONFIGURATION_REQUIRED");
-  return `${new URL(config.openMausBotBaseUrl).origin}/bots/${encodeURIComponent(config.openMausBotBotId)}`;
+  if (!config.openMausBotBotId) throw new Error("BOT_CONFIGURATION_REQUIRED");
+  const target = config.openMausBotBaseUrl
+    ? new URL(config.openMausBotBaseUrl).origin
+    : config.openMausBotSocketPath ? `unix:${config.openMausBotSocketPath}` : undefined;
+  if (!target) throw new Error("BOT_CONFIGURATION_REQUIRED");
+  return `${target}/bots/${encodeURIComponent(config.openMausBotBotId)}`;
 }
 
 function botPrompt(plan: BotJudgmentPlan): string {
@@ -3867,9 +3871,11 @@ async function processJob(
 
 async function run(): Promise<void> {
   const config = loadConfig();
-  const botAdapter = config.openMausBotBaseUrl && config.openMausBotBotId && config.openMausBotApiKey
+  const hasBotTransport = Boolean(config.openMausBotBaseUrl || config.openMausBotSocketPath);
+  const botAdapter = hasBotTransport && config.openMausBotBotId && config.openMausBotApiKey
     ? new OpenMausBotAdapter({
-      baseUrl: config.openMausBotBaseUrl,
+      ...(config.openMausBotBaseUrl ? { baseUrl: config.openMausBotBaseUrl } : {}),
+      ...(config.openMausBotSocketPath ? { socketPath: config.openMausBotSocketPath } : {}),
       botId: config.openMausBotBotId,
       keyProvider: () => config.openMausBotApiKey!,
     })

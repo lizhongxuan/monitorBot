@@ -3,6 +3,9 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
+import { unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Pool } from "pg";
 
 const botId = `monitorbot-fixture-bot-${randomUUID().slice(0, 8)}`;
@@ -16,6 +19,8 @@ const rateLimitedSimulatedObjectRefs = new Set();
 const botUnavailableFailedObjectRefs = new Set();
 const processes = [];
 let server;
+let socketServer;
+let socketPath;
 let pendingCrashResponse;
 let pendingNeedsDataResponse;
 let pendingRuleVersionChangeResponse;
@@ -193,7 +198,7 @@ async function main() {
   assert(localUrl.protocol === "postgres:" && ["127.0.0.1", "localhost", "[::1]"].includes(localUrl.hostname),
     "This integration smoke test requires a loopback PostgreSQL database.");
 
-  server = createHttpServer(async (request, response) => {
+  const botApiHandler = async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = /^\/hooks\/api\/bots\/([^/]+)\/messages$/.exec(url.pathname);
     const requestBotId = route ? decodeURIComponent(route[1]) : "";
@@ -351,9 +356,15 @@ async function main() {
       return;
     }
     send(response, 405, { error: "method not allowed" });
-  });
+  };
+  server = createHttpServer(botApiHandler);
+  socketServer = createHttpServer(botApiHandler);
+  socketPath = join(tmpdir(), `monitorbot-${randomUUID().slice(0, 8)}.sock`);
+  const serverListening = once(server, "listening");
+  const socketListening = once(socketServer, "listening");
   server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  socketServer.listen(socketPath);
+  await Promise.all([serverListening, socketListening]);
   const botAddress = server.address();
   assert(botAddress && typeof botAddress !== "string", "Mock Bot server did not bind to loopback.");
   const botBaseUrl = `http://127.0.0.1:${botAddress.port}`;
@@ -361,6 +372,7 @@ async function main() {
   const botDisabledEnv = {
     ...process.env,
     OPENMAUSBOT_BASE_URL: "",
+    OPENMAUSBOT_UNIX_SOCKET_PATH: "",
     OPENMAUSBOT_BOT_ID: "",
     OPENMAUSBOT_API_KEY: "",
   };
@@ -389,12 +401,14 @@ async function main() {
     try { return (await fetch(`${baseUrl}/healthz`)).ok; } catch { return false; }
   }, "Monitor API healthz", [api]);
 
-  let worker = launch(["--experimental-strip-types", "server/worker.ts"], {
+  const botWorkerEnv = (targetBotId, transport = "http") => ({
     ...workerBaseEnv,
-    OPENMAUSBOT_BASE_URL: botBaseUrl,
-    OPENMAUSBOT_BOT_ID: botId,
+    OPENMAUSBOT_BASE_URL: transport === "http" ? botBaseUrl : "",
+    OPENMAUSBOT_UNIX_SOCKET_PATH: transport === "unix" ? socketPath : "",
+    OPENMAUSBOT_BOT_ID: targetBotId,
     OPENMAUSBOT_API_KEY: apiKey,
-  }, "Monitor worker");
+  });
+  let worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(botId, "unix"), "Monitor worker");
   await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
     "Monitor worker startup", [api, worker]);
 
@@ -411,12 +425,7 @@ async function main() {
     const authHeaders = { cookie, "x-csrf-token": session.csrfToken, "content-type": "application/json" };
 
     await stop(worker);
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: approvalBotId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Approval monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(approvalBotId), "Approval monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "approval Monitor worker startup", [api, worker]);
 
@@ -748,12 +757,7 @@ async function main() {
     assert(aged.rowCount === 1, "The accepted Bot request was not durably marked SUBMITTING before the simulated crash.");
     worker.child.kill("SIGKILL");
     await once(worker.child, "exit");
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: botId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Recovered monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(botId), "Recovered monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "recovered Monitor worker startup", [api, worker]);
     const crashOperation = await operationUntil(crashEvent.operationId, ["SUBMIT_UNKNOWN"]);
@@ -762,12 +766,7 @@ async function main() {
     assert(recoveredEvent?.verdict === "UNKNOWN", "Worker restart did not persist UNKNOWN for the interrupted Bot result.");
 
     await stop(worker);
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: needsDataBotId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Needs data monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(needsDataBotId), "Needs data monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "needs_data Monitor worker startup", [api, worker]);
 
@@ -1142,12 +1141,7 @@ async function main() {
     }, 200, "Simulated user rule activation");
 
     const simulatedBotCallStart = apiCalls.length;
-    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...workerBaseEnv,
-      OPENMAUSBOT_BASE_URL: botBaseUrl,
-      OPENMAUSBOT_BOT_ID: simulatedUserBotId,
-      OPENMAUSBOT_API_KEY: apiKey,
-    }, "Simulated user monitor worker");
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], botWorkerEnv(simulatedUserBotId), "Simulated user monitor worker");
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "simulated user Monitor worker startup", [api, worker]);
 
@@ -1356,6 +1350,8 @@ async function main() {
     await stop(worker);
     await stop(api);
     if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
+    if (socketServer?.listening) await new Promise((resolve) => socketServer.close(() => resolve()));
+    if (socketPath) await unlink(socketPath).catch(() => undefined);
   }
 }
 
@@ -1365,6 +1361,8 @@ main().catch(async (error) => {
   pendingSourceRevocationResponse?.();
   for (const handle of processes.slice().reverse()) await stop(handle);
   if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
+  if (socketServer?.listening) await new Promise((resolve) => socketServer.close(() => resolve()));
+  if (socketPath) await unlink(socketPath).catch(() => undefined);
   process.stderr.write(`${error instanceof Error ? error.message : "unknown error"}\n`);
   process.exitCode = 1;
 });
