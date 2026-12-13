@@ -9,11 +9,13 @@ import { FixtureSourceAdapter } from "./adapters/source/fixture.ts";
 import type { SourceAdapter } from "./adapters/source/contract.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
+import { buildHealthResponse } from "../routes/monitor/health.ts";
 import {
   claimJobs,
   completeJob,
   createCollectorWithVersion,
   enqueueJob,
+  getHealthSummary,
   reviewCollectorVersion,
   setCollectorAction,
   upsertCapability,
@@ -326,6 +328,19 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
     expect(interrupted).toMatchObject({ status: "UNKNOWN", emitted: 25, read: 25, pages: 1 });
     expect(savedNextCursor).toBeTruthy();
 
+    const failedHealth = buildHealthResponse(await database.transaction(scope, getHealthSummary), []);
+    expect(failedHealth.status).toBe("warning");
+    expect(failedHealth.metrics).toMatchObject({
+      collectorPollJobs24h: 3,
+      successfulCollectorPollJobs24h: 2,
+      failedCollectorPollJobs24h: 1,
+      currentCollectorPollFailures: 1,
+      collectorSuccessRate24h: 66.7,
+    });
+    expect(failedHealth.issues).toContainEqual(expect.objectContaining({
+      id: "collector-poll-failures", status: "SOURCE_UNAVAILABLE",
+    }));
+
     const checkpoint = await database.transaction(scope, async (tx) => tx.query<{
       cursor: string | null;
       lastErrorCode: string | null;
@@ -346,6 +361,15 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
     try {
       const resumed = await pollCollector(restartedDatabase, scope, job);
       expect(resumed).toMatchObject({ status: "DONE", emitted: 2, read: 2, pages: 1 });
+      const recoveredHealth = buildHealthResponse(await restartedDatabase.transaction(scope, getHealthSummary), []);
+      expect(recoveredHealth.metrics).toMatchObject({
+        collectorPollJobs24h: 4,
+        successfulCollectorPollJobs24h: 3,
+        failedCollectorPollJobs24h: 1,
+        currentCollectorPollFailures: 0,
+        collectorSuccessRate24h: 75,
+      });
+      expect(recoveredHealth.issues).not.toContainEqual(expect.objectContaining({ id: "collector-poll-failures" }));
       const result = await restartedDatabase.transaction(scope, async (tx) => tx.query<{
         cursor: string | null;
         lastErrorCode: string | null;

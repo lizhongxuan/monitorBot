@@ -371,6 +371,24 @@ describe("monitor store scope", () => {
       });
       await tx.query("UPDATE jobs SET status = 'DONE', updated_at = now() WHERE id = $1", [successfulPoll.job.id]);
       await tx.query("UPDATE jobs SET status = 'FAILED', updated_at = now() WHERE id = $1", [failedPoll.job.id]);
+      await appendAudit(tx, {
+        action: "collector.poll", objectType: "collector", objectId: "health-successful-collector",
+        outcome: "SUCCEEDED", details: { synthetic: true },
+      });
+      await appendAudit(tx, {
+        action: "collector.poll", objectType: "collector", objectId: "health-failed-collector",
+        outcome: "FAILED", details: { synthetic: true, errorCode: "SOURCE_UNAVAILABLE" },
+      });
+      await appendAudit(tx, {
+        action: "collector.poll", objectType: "collector", objectId: "health-old-failed-collector",
+        outcome: "FAILED", details: { synthetic: true, errorCode: "SOURCE_UNAVAILABLE" },
+      });
+      await tx.query(
+        `UPDATE audit_log SET occurred_at = now() - interval '25 hours'
+          WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+            AND object_id = 'health-old-failed-collector'`,
+        [tx.scope.organizationId, tx.scope.projectId],
+      );
 
       const readyJob = await enqueueJob(tx, {
         id: randomUUID(), kind: "source.event.evaluate", aggregateType: "source_event", dedupeKey: `health-queue-${randomUUID()}`,
@@ -400,12 +418,14 @@ describe("monitor store scope", () => {
     expect(Number(ownSummary.successfulCollectorPollJobs24h)).toBe(1);
     expect(Number(ownSummary.failedCollectorPollJobs24h)).toBe(1);
     expect(Number(ownSummary.collectorSuccessRate24h)).toBe(50);
+    expect(Number(ownSummary.currentCollectorPollFailures)).toBe(2);
     expect(Number(ownSummary.oldestReadyJobWaitSeconds)).toBeGreaterThanOrEqual(90);
     expect(Number(ownSummary.botRateLimitedJobs)).toBe(1);
     expect(Number(ownSummary.botRateLimitEvents24h)).toBe(1);
     expect(Date.parse(String(ownSummary.botNextRetryAt))).toBeGreaterThan(Date.now());
     expect(Number(ownSummary.affectedRules)).toBe(1);
     expect(Number(otherSummary.collectorPollJobs24h)).toBe(0);
+    expect(Number(otherSummary.currentCollectorPollFailures)).toBe(0);
     expect(Number(otherSummary.botRateLimitedJobs)).toBe(0);
     expect(Number(otherSummary.botRateLimitEvents24h)).toBe(0);
     expect(Number(otherSummary.affectedRules)).toBe(0);

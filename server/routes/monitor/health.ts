@@ -81,6 +81,7 @@ export function buildHealthResponse(
     collectorPollJobs24h: count(summary, "collectorPollJobs24h"),
     successfulCollectorPollJobs24h: count(summary, "successfulCollectorPollJobs24h"),
     failedCollectorPollJobs24h: count(summary, "failedCollectorPollJobs24h"),
+    currentCollectorPollFailures: count(summary, "currentCollectorPollFailures"),
     collectorSuccessRate24h: percentage(summary, "collectorSuccessRate24h"),
     queuedJobs: count(summary, "queuedJobs"),
     oldestReadyJobWaitSeconds: count(summary, "oldestReadyJobWaitSeconds"),
@@ -123,6 +124,11 @@ export function buildHealthResponse(
     id: "failed-notifications", title: "通知发送失败",
     message: `${metrics.failedNotifications} 项站内通知发送失败，需检查投递任务和错误记录。`,
     severity: "error", status: "FAILED",
+  });
+  if (metrics.currentCollectorPollFailures > 0) issues.push({
+    id: "collector-poll-failures", title: "采集器最近一次轮询失败",
+    message: `${metrics.currentCollectorPollFailures} 个采集器最近一次轮询未能完整读取；已提交的分页游标和样本会保留，后续轮询将继续尝试。检查来源连通性、凭证和采集器配置。`,
+    severity: "warning", status: "SOURCE_UNAVAILABLE",
   });
   if (staleDataSources > 0) issues.push({
     id: "stale-data-sources", title: "来源数据已过刷新周期",
@@ -171,7 +177,8 @@ export function buildHealthResponse(
   const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;
   const warningCount = metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
     + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources + metrics.botRateLimitedJobs;
-  const status = failedCount > 0 ? "error" : warningCount > 0 ? "warning" : "unknown";
+  const status = failedCount > 0 ? "error"
+    : warningCount + metrics.currentCollectorPollFailures > 0 ? "warning" : "unknown";
   return { status, observedAt: summary.observedAt ?? null, metrics, issues };
 }
 

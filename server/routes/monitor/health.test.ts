@@ -15,6 +15,7 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
     successfulCollectorPollJobs24h: 0,
     failedCollectorPollJobs24h: 0,
     collectorSuccessRate24h: null,
+    currentCollectorPollFailures: 0,
     queuedJobs: 0,
     oldestReadyJobWaitSeconds: 0,
     botRateLimitedJobs: 0,
@@ -87,6 +88,34 @@ describe("monitor health response", () => {
       status: "RATE_LIMITED",
       severity: "warning",
     }));
+  });
+
+  it("surfaces a current collector failure but clears the issue after the next successful poll", () => {
+    const failed = buildHealthResponse(summary({
+      collectorPollJobs24h: 2,
+      successfulCollectorPollJobs24h: 1,
+      failedCollectorPollJobs24h: 1,
+      collectorSuccessRate24h: "50.0",
+      currentCollectorPollFailures: 1,
+    }), []);
+    expect(failed.status).toBe("warning");
+    expect(failed.issues).toContainEqual(expect.objectContaining({
+      id: "collector-poll-failures",
+      status: "SOURCE_UNAVAILABLE",
+      severity: "warning",
+      message: expect.stringContaining("后续轮询将继续尝试"),
+    }));
+
+    const recovered = buildHealthResponse(summary({
+      collectorPollJobs24h: 2,
+      successfulCollectorPollJobs24h: 1,
+      failedCollectorPollJobs24h: 1,
+      collectorSuccessRate24h: "50.0",
+      currentCollectorPollFailures: 0,
+    }), []);
+    expect(recovered.status).toBe("unknown");
+    expect(recovered.metrics.failedCollectorPollJobs24h).toBe(1);
+    expect(recovered.issues).not.toContainEqual(expect.objectContaining({ id: "collector-poll-failures" }));
   });
 
   it("treats failed operations as errors and keeps their count distinct from failed jobs", () => {

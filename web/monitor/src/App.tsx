@@ -144,9 +144,10 @@ function healthMetricLabel(key: string): string {
     freshDataSources: "新鲜数据源",
     staleDataSources: "已过刷新周期的数据源",
     unknownFreshnessDataSources: "新鲜度未知的数据源",
-    collectorPollJobs24h: "近 24 小时已完成采集任务",
-    successfulCollectorPollJobs24h: "近 24 小时成功采集任务",
-    failedCollectorPollJobs24h: "近 24 小时失败采集任务",
+    collectorPollJobs24h: "近 24 小时采集轮询次数",
+    successfulCollectorPollJobs24h: "近 24 小时成功轮询",
+    failedCollectorPollJobs24h: "近 24 小时失败轮询",
+    currentCollectorPollFailures: "最近一次轮询失败的采集器",
     collectorSuccessRate24h: "近 24 小时采集成功率",
     queuedJobs: "等待任务",
     oldestReadyJobWaitSeconds: "可执行队列最长等待",
@@ -176,7 +177,7 @@ function healthMetricLabel(key: string): string {
 
 function healthMetricValue(key: string, value: unknown): string {
   if (key === "collectorSuccessRate24h") {
-    if (value == null) return "未知（近 24 小时无已完成采集）";
+    if (value == null) return "未知（近 24 小时无采集轮询记录）";
     const rate = Number(value);
     return Number.isFinite(rate) ? `${rate.toFixed(1)}%` : "未知";
   }

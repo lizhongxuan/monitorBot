@@ -1843,20 +1843,28 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
                 WHERE source_event.organization_id = capability.organization_id
                   AND source_event.project_id = capability.project_id
                   AND source_event.source_id = capability.id::text)))::integer AS "unknownFreshnessDataSources",
-       (SELECT count(*) FILTER (WHERE status IN ('DONE', 'FAILED'))::integer FROM jobs
-          WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
-            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "collectorPollJobs24h",
-       (SELECT count(*) FILTER (WHERE status = 'DONE')::integer FROM jobs
-          WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
-            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "successfulCollectorPollJobs24h",
-       (SELECT count(*) FILTER (WHERE status = 'FAILED')::integer FROM jobs
-          WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
-            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "failedCollectorPollJobs24h",
+       (SELECT count(*)::integer FROM audit_log
+          WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+            AND outcome IN ('SUCCEEDED', 'FAILED') AND occurred_at >= now() - interval '24 hours') AS "collectorPollJobs24h",
+       (SELECT count(*)::integer FROM audit_log
+          WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+            AND outcome = 'SUCCEEDED' AND occurred_at >= now() - interval '24 hours') AS "successfulCollectorPollJobs24h",
+       (SELECT count(*)::integer FROM audit_log
+          WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+            AND outcome = 'FAILED' AND occurred_at >= now() - interval '24 hours') AS "failedCollectorPollJobs24h",
        (SELECT CASE WHEN count(*) = 0 THEN NULL
-              ELSE round(100.0 * count(*) FILTER (WHERE status = 'DONE') / count(*), 1)
+              ELSE round(100.0 * count(*) FILTER (WHERE outcome = 'SUCCEEDED') / count(*), 1)
           END
-          FROM jobs WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
-            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "collectorSuccessRate24h",
+          FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+            AND outcome IN ('SUCCEEDED', 'FAILED') AND occurred_at >= now() - interval '24 hours') AS "collectorSuccessRate24h",
+       (SELECT count(*)::integer FROM (
+          SELECT DISTINCT ON (object_id) object_id, outcome
+            FROM audit_log
+           WHERE organization_id = $1 AND project_id = $2 AND action = 'collector.poll'
+             AND outcome IN ('SUCCEEDED', 'FAILED')
+           ORDER BY object_id, occurred_at DESC, id DESC
+        ) AS latest_collector_poll
+        WHERE outcome = 'FAILED') AS "currentCollectorPollFailures",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'QUEUED')::integer AS "queuedJobs",
        COALESCE((SELECT floor(GREATEST(0, EXTRACT(EPOCH FROM (now() - min(created_at)))))::integer
           FROM jobs WHERE organization_id = $1 AND project_id = $2
