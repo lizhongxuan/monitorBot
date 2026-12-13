@@ -88,8 +88,6 @@ function getPath(value: unknown, path: unknown): unknown {
 
 type VerdictResult = { outcome: "PASS" | "RISK" | "UNKNOWN"; reason: string; fields?: Record<string, unknown> };
 
-const BOT_API_LIMIT = 10;
-const BOT_API_WINDOW_MS = 60_000;
 const BOT_INSPECTION_MAX_ATTEMPTS = 20;
 const BOT_APPROVAL_INSPECTION_MAX_ATTEMPTS = 1_000_000_000;
 const configuredApprovalPollMs = Number(process.env.MONITOR_BOT_APPROVAL_POLL_MS ?? 60_000);
@@ -1177,7 +1175,7 @@ async function processRequestTrial(
   const attemptId = randomUUID();
   const begin = await database.transaction(scope, async (tx) => {
     const reservation = await reserveBotApiAttempt(tx, {
-      botId: botApiRateKey(config), limit: BOT_API_LIMIT, windowMs: BOT_API_WINDOW_MS,
+      botId: botApiRateKey(config), limit: config.botApiRateLimit, windowMs: config.botApiRateWindowMs,
     });
     if (!reservation.reserved) {
       await tx.query(
@@ -1348,7 +1346,7 @@ async function processRequestDraftInspect(
     return;
   }
   const reservation = await database.transaction(scope, (tx) => reserveBotApiAttempt(tx, {
-    botId: botApiRateKey(config), limit: BOT_API_LIMIT, windowMs: BOT_API_WINDOW_MS,
+    botId: botApiRateKey(config), limit: config.botApiRateLimit, windowMs: config.botApiRateWindowMs,
   }));
   if (!reservation.reserved) {
     const rescheduled = await database.transaction(scope, (tx) => rescheduleJob(tx, {
@@ -3269,8 +3267,8 @@ async function processBotSubmission(
   const begin = await database.transaction(scope, async (tx) => {
     const reservation = await reserveBotApiAttempt(tx, {
       botId: botApiRateKey(config),
-      limit: BOT_API_LIMIT,
-      windowMs: BOT_API_WINDOW_MS,
+      limit: config.botApiRateLimit,
+      windowMs: config.botApiRateWindowMs,
     });
     if (!reservation.reserved) {
       await tx.query(
@@ -3539,8 +3537,8 @@ async function processInspectJob(
 
   const reservation = await database.transaction(scope, (tx) => reserveBotApiAttempt(tx, {
     botId: botApiRateKey(config),
-    limit: BOT_API_LIMIT,
-    windowMs: BOT_API_WINDOW_MS,
+    limit: config.botApiRateLimit,
+    windowMs: config.botApiRateWindowMs,
   }));
   if (!reservation.reserved) {
     const rescheduled = await database.transaction(scope, (tx) => rescheduleJob(tx, {

@@ -85,6 +85,8 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       databaseUrl: databaseUrl!,
       sessionSecret: "source-ingest-test-session-secret-0123456789",
       localFixtureAuth: false,
+      botApiRateLimit: 10,
+      botApiRateWindowMs: 60_000,
       trustedProxies: ["127.0.0.1"],
       sourcePushCredentials: [
         { sourceId, organizationId, projectId, credentialRef, token: sourceToken },

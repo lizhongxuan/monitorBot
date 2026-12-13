@@ -13,6 +13,8 @@ const config: AppConfig = {
   databaseUrl: "postgres://unused",
   sessionSecret: "test-only-secret-that-is-long-enough-0123456789",
   localFixtureAuth: true,
+  botApiRateLimit: 10,
+  botApiRateWindowMs: 60_000,
 };
 
 async function fixtureApp() {

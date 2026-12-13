@@ -8,6 +8,9 @@ export interface AppConfig {
   databaseUrl: string;
   sessionSecret: string;
   localFixtureAuth: boolean;
+  /** MonitorBot's local safety limit per Bot ID; this is not an OpenMausBot quota. */
+  botApiRateLimit: number;
+  botApiRateWindowMs: number;
   /** Maximum unfinished source-event evaluations accepted for one project. */
   maxOutstandingSourceEvents?: number;
   trustedProxies?: string[];
@@ -101,6 +104,18 @@ function maxOutstandingSourceEvents(env: NodeJS.ProcessEnv): number {
   return value;
 }
 
+function botApiRatePolicy(env: NodeJS.ProcessEnv): { limit: number; windowMs: number } {
+  const limit = Number(env.MONITOR_BOT_API_RATE_LIMIT ?? "10");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 10_000) {
+    throw new Error("MONITOR_BOT_API_RATE_LIMIT must be an integer from 1 to 10000");
+  }
+  const windowMs = Number(env.MONITOR_BOT_API_RATE_WINDOW_MS ?? "60000");
+  if (!Number.isInteger(windowMs) || windowMs < 1_000 || windowMs > 3_600_000) {
+    throw new Error("MONITOR_BOT_API_RATE_WINDOW_MS must be an integer from 1000 to 3600000");
+  }
+  return { limit, windowMs };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nodeEnv = env.NODE_ENV ?? "development";
   if (nodeEnv !== "development" && nodeEnv !== "test" && nodeEnv !== "production") {
@@ -123,6 +138,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must contain at least 32 characters");
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  const botApiRatePolicyConfig = botApiRatePolicy(env);
 
   const openMausBotBaseUrl = env.OPENMAUSBOT_BASE_URL?.trim() ?? "";
   const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
@@ -140,6 +156,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
+    botApiRateLimit: botApiRatePolicyConfig.limit,
+    botApiRateWindowMs: botApiRatePolicyConfig.windowMs,
     maxOutstandingSourceEvents: maxOutstandingSourceEvents(env),
     trustedProxies: trustedProxies(env),
     sourcePushCredentials: sourcePushCredentials(env),

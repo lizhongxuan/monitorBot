@@ -51,6 +51,8 @@ const superAdminScope = {
       databaseUrl: databaseUrl!,
       sessionSecret: "super-admin-test-session-secret-that-is-long-enough-0123456789",
       localFixtureAuth: true,
+      botApiRateLimit: 10,
+      botApiRateWindowMs: 60_000,
     };
     app = await createMonitorApp({ config, database, webRoot: "/nonexistent-monitorbot-test-web-root" });
   });

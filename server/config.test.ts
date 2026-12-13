@@ -91,6 +91,26 @@ describe("OpenMausBot runtime configuration", () => {
     }
   });
 
+  it("keeps the local per-Bot API rate policy configurable and bounded", () => {
+    const defaults = loadConfig(fixture());
+    expect(defaults.botApiRateLimit).toBe(10);
+    expect(defaults.botApiRateWindowMs).toBe(60_000);
+    const configured = loadConfig(fixture({
+      MONITOR_BOT_API_RATE_LIMIT: "240",
+      MONITOR_BOT_API_RATE_WINDOW_MS: "30000",
+    }));
+    expect(configured.botApiRateLimit).toBe(240);
+    expect(configured.botApiRateWindowMs).toBe(30_000);
+    for (const value of ["0", "10001", "1.5", "unlimited"]) {
+      expect(() => loadConfig(fixture({ MONITOR_BOT_API_RATE_LIMIT: value })))
+        .toThrow(/MONITOR_BOT_API_RATE_LIMIT/);
+    }
+    for (const value of ["999", "3600001", "1.5", "unlimited"]) {
+      expect(() => loadConfig(fixture({ MONITOR_BOT_API_RATE_WINDOW_MS: value })))
+        .toThrow(/MONITOR_BOT_API_RATE_WINDOW_MS/);
+    }
+  });
+
   it("rejects malformed source credential mappings without exposing token values", () => {
     expect(() => loadConfig(fixture({
       MONITOR_SOURCE_PUSH_CREDENTIALS_JSON: "not-json",
