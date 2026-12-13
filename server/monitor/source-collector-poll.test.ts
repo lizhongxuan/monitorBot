@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { pollCollector } from "../worker.ts";
+import { deliverNotification, evaluateSourceEvent, pollCollector } from "../worker.ts";
 import { FixtureSourceAdapter } from "./adapters/source/fixture.ts";
 import type { SourceAdapter } from "./adapters/source/contract.ts";
 import { MonitorDatabase } from "./store/database.ts";
@@ -14,9 +14,12 @@ import {
   claimJobs,
   completeJob,
   createCollectorWithVersion,
+  createRuleWithVersion,
   enqueueJob,
   getHealthSummary,
   reviewCollectorVersion,
+  reviewRuleVersion,
+  setRuleAction,
   setCollectorAction,
   upsertCapability,
   type StoreScope,
@@ -589,6 +592,42 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
         action: "activate",
       });
       expect(activated).toBeTruthy();
+
+      const rule = await createRuleWithVersion(tx, {
+        id: randomUUID(),
+        name: "Simulated user risk rule",
+        summary: "Routes synthetic user activity through the local monitor workflow.",
+        content: {
+          version: 1,
+          definition: {
+            objectType: "user_activity",
+            checks: [{
+              id: "synthetic-user-activity",
+              field: "riskScore",
+              operator: "greater_or_equal",
+              value: 0,
+              outcome: "RISK",
+              reason: "模拟用户活动进入本地风险处置流程。",
+            }],
+            defaultOutcome: "UNKNOWN",
+          },
+          severity: "HIGH",
+        },
+      });
+      const ruleId = String(rule.id);
+      const ruleApproved = await reviewRuleVersion(tx, {
+        ruleId,
+        version: 1,
+        decision: "approve",
+        comment: "Synthetic end-to-end workflow test.",
+      });
+      expect(ruleApproved).toBeTruthy();
+      const ruleActivated = await setRuleAction(tx, {
+        ruleId,
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      expect(ruleActivated).toBeTruthy();
       return collectorId;
     });
 
@@ -616,5 +655,71 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
       [scope.organizationId, scope.projectId, simulatedCapabilityId],
     ));
     expect(stored.rows[0]).toEqual({ events: 5, syntheticEvents: 5, users: 1, riskScores: 5, evaluationJobs: 5 });
+
+    const sourceRows = await database.transaction(scope, async (tx) => tx.query<{
+      id: string;
+      objectRef: string;
+    }>(
+      `SELECT id, object_ref AS "objectRef" FROM source_events
+        WHERE organization_id = $1 AND project_id = $2 AND source_id = $3
+        ORDER BY object_ref`,
+      [scope.organizationId, scope.projectId, simulatedCapabilityId],
+    ));
+    const results = [];
+    for (const source of sourceRows.rows) {
+      results.push(await evaluateSourceEvent(database, scope, {
+        id: randomUUID(),
+        payload: { sourceEventId: source.id, objectType: "user_activity", objectRef: source.objectRef },
+      } as unknown as StoredJob));
+    }
+    expect(results).toHaveLength(5);
+    expect(results.every((result) => result.status === "DONE"
+      && Array.isArray(result.results)
+      && result.results.length === 1
+      && result.results[0]?.outcome === "RISK")).toBe(true);
+
+    const pendingNotifications = await database.transaction(scope, async (tx) => tx.query<{ id: string }>(
+      `SELECT id FROM notifications
+        WHERE organization_id = $1 AND project_id = $2 AND channel = 'in-app' AND status = 'PENDING'
+        ORDER BY created_at`,
+      [scope.organizationId, scope.projectId],
+    ));
+    expect(pendingNotifications.rows).toHaveLength(5);
+    for (const notification of pendingNotifications.rows) {
+      await expect(deliverNotification(database, scope, {
+        id: randomUUID(), payload: { notificationId: notification.id },
+      } as unknown as StoredJob)).resolves.toMatchObject({ status: "DELIVERED" });
+    }
+    const workflow = await database.transaction(scope, async (tx) => tx.query<{
+      events: number;
+      verdicts: number;
+      evidence: number;
+      tickets: number;
+      deliveredNotifications: number;
+    }>(
+      `SELECT
+         (SELECT count(*)::integer FROM monitor_events
+           WHERE organization_id = $1 AND project_id = $2 AND source_event_id IN
+             (SELECT id FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3)) AS events,
+         (SELECT count(*)::integer FROM verdicts
+           WHERE organization_id = $1 AND project_id = $2 AND event_id IN
+             (SELECT id FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND source_event_id IN
+               (SELECT id FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3))) AS verdicts,
+         (SELECT count(*)::integer FROM evidence
+           WHERE organization_id = $1 AND project_id = $2 AND event_id IN
+             (SELECT id FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND source_event_id IN
+               (SELECT id FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3))) AS evidence,
+         (SELECT count(*)::integer FROM tickets
+           WHERE organization_id = $1 AND project_id = $2 AND event_id IN
+             (SELECT id FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND source_event_id IN
+               (SELECT id FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3))) AS tickets,
+         (SELECT count(*)::integer FROM notifications
+           WHERE organization_id = $1 AND project_id = $2 AND channel = 'in-app' AND status = 'DELIVERED'
+             AND ticket_id IN (SELECT id FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id IN
+               (SELECT id FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND source_event_id IN
+                 (SELECT id FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3)))) AS "deliveredNotifications"`,
+      [scope.organizationId, scope.projectId, simulatedCapabilityId],
+    ));
+    expect(workflow.rows[0]).toEqual({ events: 5, verdicts: 5, evidence: 5, tickets: 5, deliveredNotifications: 5 });
   });
 });
