@@ -29,19 +29,40 @@ if (uniqueUsers.size !== count) throw new Error("Load identities are not unique.
 
 const latencies = [];
 const failures = [];
-let visibleRequestCount = 0;
+let visibleEventCount = 0;
+let visibleEvidenceCount = 0;
+let apiReadCalls = 0;
 const startedAt = performance.now();
 await Promise.all(sessions.map(async (session) => {
   const requestStartedAt = performance.now();
   try {
-    const response = await fetch(new URL("/api/monitor/requests", base), { headers: { cookie: session.cookie } });
-    const data = await response.json();
-    latencies.push(performance.now() - requestStartedAt);
-    if (!response.ok || !Array.isArray(data.items)) {
-      failures.push({ identityId: session.identityId, status: response.status });
+    apiReadCalls += 1;
+    const listResponse = await fetch(new URL("/api/monitor/events", base), { headers: { cookie: session.cookie } });
+    const list = await listResponse.json();
+    if (!listResponse.ok || !Array.isArray(list.items)) {
+      failures.push({ identityId: session.identityId, status: listResponse.status });
+      latencies.push(performance.now() - requestStartedAt);
       return;
     }
-    visibleRequestCount += data.items.length;
+    visibleEventCount += list.items.length;
+    const event = list.items.find((item) => typeof item.id === "string" && Number(item.evidenceCount) > 0);
+    if (!event) {
+      failures.push({ identityId: session.identityId, status: "no_event_with_evidence" });
+      latencies.push(performance.now() - requestStartedAt);
+      return;
+    }
+    apiReadCalls += 1;
+    const detailResponse = await fetch(new URL(`/api/monitor/events/${encodeURIComponent(event.id)}`, base), {
+      headers: { cookie: session.cookie },
+    });
+    const detail = await detailResponse.json();
+    if (!detailResponse.ok || !Array.isArray(detail.evidence) || detail.evidence.length === 0) {
+      failures.push({ identityId: session.identityId, status: detailResponse.ok ? "evidence_missing" : detailResponse.status });
+      latencies.push(performance.now() - requestStartedAt);
+      return;
+    }
+    visibleEvidenceCount += detail.evidence.length;
+    latencies.push(performance.now() - requestStartedAt);
   } catch {
     latencies.push(performance.now() - requestStartedAt);
     failures.push({ identityId: session.identityId, status: "connection_error" });
@@ -52,14 +73,16 @@ const memoryAfter = process.memoryUsage().rss;
 const sorted = [...latencies].sort((left, right) => left - right);
 const percentile = (p) => sorted.length ? Math.round(sorted[Math.ceil(p * sorted.length) - 1] ?? 0) : null;
 const result = {
-  test: "synthetic fixture read burst",
+  test: "synthetic fixture event and evidence read burst",
   identities: uniqueUsers.size,
-  simultaneousReads: latencies.length,
-  failedReads: failures.length,
+  completedViewerWorkflows: latencies.length,
+  apiReadCalls,
+  failedWorkflows: failures.length,
   totalElapsedMs: Math.round(elapsedMs),
   throughputPerSecond: Number((latencies.length / (elapsedMs / 1000)).toFixed(1)),
   latencyMs: { p50: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99), max: Math.round(sorted.at(-1) ?? 0) },
-  totalVisibleRequestRows: visibleRequestCount,
+  totalVisibleEventRows: visibleEventCount,
+  totalVisibleEvidenceRecords: visibleEvidenceCount,
   processRssBytesBefore: memoryBefore,
   processRssBytesAfter: memoryAfter,
   cpuCount: os.cpus().length,

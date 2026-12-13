@@ -10,6 +10,7 @@ const capabilityIds = [
 ];
 
 function membershipRole(actor: Actor): string {
+  if (actor.roles.includes("super_admin")) return "ADMIN";
   if (actor.roles.includes("admin")) return "ADMIN";
   if (actor.roles.includes("operator")) return "MEMBER";
   return "VIEWER";

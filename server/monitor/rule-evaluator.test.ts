@@ -101,6 +101,53 @@ describe("evaluateRuleDefinition", () => {
     expect(result.checks.map((check) => check.outcome)).toEqual(["RISK", "PASS", "PASS"]);
   });
 
+  it.each([
+    { operator: "greater_than", actual: 31, threshold: 30, matches: true },
+    { operator: "greater_than", actual: 30, threshold: 30, matches: false },
+    { operator: "greater_or_equal", actual: 30, threshold: 30, matches: true },
+    { operator: "less_than", actual: 29, threshold: 30, matches: true },
+    { operator: "less_than", actual: 30, threshold: 30, matches: false },
+    { operator: "less_or_equal", actual: 30, threshold: 30, matches: true },
+  ])("evaluates numeric threshold $operator with actual=$actual and threshold=$threshold", ({ operator, actual, threshold, matches }) => {
+    const result = evaluateRuleDefinition({
+      checks: [{
+        id: "overdue-days",
+        field: "daysPastDue",
+        operator: operator as "greater_than" | "greater_or_equal" | "less_than" | "less_or_equal",
+        value: threshold,
+        outcome: "RISK",
+      }],
+      defaultOutcome: "PASS",
+    }, { daysPastDue: actual });
+
+    expect(result.checks[0]?.outcome).toBe(matches ? "RISK" : "NO_MATCH");
+    expect(result.outcome).toBe(matches ? "RISK" : "PASS");
+  });
+
+  it.each([
+    { label: "string evidence", evidence: { daysPastDue: "31" }, threshold: 30 },
+    { label: "boolean evidence", evidence: { daysPastDue: true }, threshold: 30 },
+    { label: "string threshold", evidence: { daysPastDue: 31 }, threshold: "30" },
+    { label: "NaN evidence", evidence: { daysPastDue: Number.NaN }, threshold: 30 },
+    { label: "infinite threshold", evidence: { daysPastDue: 31 }, threshold: Number.POSITIVE_INFINITY },
+    { label: "missing evidence", evidence: {}, threshold: 30 },
+    { label: "ambiguous evidence", evidence: { daysPastDue: { ambiguous: true } }, threshold: 30 },
+  ])("returns UNKNOWN for numeric comparison with $label", ({ evidence, threshold }) => {
+    const result = evaluateRuleDefinition({
+      checks: [{
+        id: "overdue-days",
+        field: "daysPastDue",
+        operator: "greater_than",
+        value: threshold,
+        outcome: "RISK",
+      }],
+      defaultOutcome: "PASS",
+    }, evidence);
+
+    expect(result.outcome).toBe("UNKNOWN");
+    expect(result.checks[0]?.outcome).toBe("UNKNOWN");
+  });
+
   it("preserves an explicitly matched PASS when no defaultOutcome is configured", () => {
     const result = evaluateRuleDefinition({
       checks: [{ id: "clear", field: "riskFlag", operator: "equals", value: false, outcome: "PASS" }],

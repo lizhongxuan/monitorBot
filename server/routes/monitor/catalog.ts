@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import type { Actor } from "../../monitor/domain.ts";
+import { hasRole } from "../../monitor/auth.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { validateInputContract } from "../../monitor/connector-parameters.ts";
 import { createOperation, enqueueJob, listCapabilities, listGaps, upsertCapability, upsertGap } from "../../monitor/store/repositories.ts";
@@ -84,7 +85,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
     },
   }, async (request) => {
     const actor = requestActor(request);
-    const canViewSkillRefs = actor.roles.some((role) => ["admin", "operator", "reviewer"].includes(role));
+    const canViewSkillRefs = hasRole(actor, "admin", "operator", "reviewer");
     const items = await deps.database.transaction(actorScope(actor), (tx) => listCapabilities(tx, {
       limit: 200,
       ...(request.query.domain ? { domain: request.query.domain } : {}),

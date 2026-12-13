@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MonitorApiError, monitorApi } from "./api";
+
+const fetchMock = vi.fn<typeof fetch>();
+
+function jsonResponse(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+beforeEach(async () => {
+  vi.stubGlobal("fetch", fetchMock);
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+  await monitorApi.logout().catch(() => {});
+  fetchMock.mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("monitorApi request layer", () => {
+  it("uses same-origin credentials and adds JSON/CSRF headers to writes", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ csrfToken: "fixture-csrf" }))
+      .mockResolvedValueOnce(jsonResponse({ id: "request-1" }, 201));
+
+    await monitorApi.fixtureLogin("fixture-viewer");
+    await monitorApi.createRequest({
+      requestId: "request-1",
+      title: "Synthetic monitoring request",
+      description: "Synthetic test input",
+      objectType: "release",
+      scope: "fixture project",
+      timeWindow: { from: "2026-12-12T00:00:00Z", to: "2026-12-13T00:00:00Z" },
+    });
+
+    const [path, init] = fetchMock.mock.calls[1]!;
+    const options = init as RequestInit;
+    const headers = new Headers(options.headers);
+    expect(path).toBe("/api/monitor/requests");
+    expect(options.credentials).toBe("same-origin");
+    expect(headers.get("accept")).toBe("application/json");
+    expect(headers.get("content-type")).toBe("application/json");
+    expect(headers.get("x-csrf-token")).toBe("fixture-csrf");
+    expect(JSON.stringify(options.body)).not.toContain("apiKey");
+  });
+
+  it("surfaces caller cancellation without replacing it with a network error", async () => {
+    const controller = new AbortController();
+    let receivedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation((_input, init) => new Promise<Response>((_resolve, reject) => {
+      receivedSignal = init?.signal ?? undefined;
+      const abort = () => reject(receivedSignal?.reason);
+      if (receivedSignal?.aborted) abort();
+      else receivedSignal?.addEventListener("abort", abort, { once: true });
+    }));
+
+    const pending = monitorApi.events({ signal: controller.signal, timeoutMs: 5_000 });
+    controller.abort(new DOMException("cancelled by caller", "AbortError"));
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(receivedSignal).not.toBe(controller.signal);
+    expect(receivedSignal?.aborted).toBe(true);
+  });
+
+  it("maps its own timeout to an actionable API error", async () => {
+    fetchMock.mockImplementation((_input, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      const abort = () => reject(signal?.reason);
+      if (signal?.aborted) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
+    }));
+
+    await expect(monitorApi.events({ timeoutMs: 20 })).rejects.toMatchObject({
+      name: "MonitorApiError",
+      status: 408,
+      message: "请求超时，请稍后重试。",
+    });
+  });
+
+  it("turns network failure into a safe message", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("secret transport detail"));
+
+    const error = await monitorApi.events().catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("无法连接监控服务");
+    expect((error as Error).message).not.toContain("secret transport detail");
+  });
+
+  it("hides non-JSON server details for 5xx responses", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("private stack trace", { status: 503 }));
+
+    const error = await monitorApi.events().catch((value: unknown) => value);
+    expect(error).toMatchObject({
+      name: "MonitorApiError",
+      status: 503,
+      message: "服务暂时不可用，请稍后重试。",
+    });
+    expect((error as Error).message).not.toContain("private stack trace");
+  });
+
+  it("maps malformed successful JSON to a contract error", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("<html>invalid</html>", { status: 200 }));
+
+    await expect(monitorApi.events()).rejects.toThrow("服务返回的数据格式不正确");
+  });
+
+  it("drops the CSRF token after an authentication failure", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ csrfToken: "stale-csrf" }))
+      .mockResolvedValueOnce(new Response("not signed in", { status: 401 }))
+      .mockResolvedValueOnce(jsonResponse({ error: "unauthorized" }, 401));
+
+    await monitorApi.fixtureLogin("fixture-viewer");
+    await expect(monitorApi.events()).rejects.toBeInstanceOf(MonitorApiError);
+    await expect(monitorApi.createRequest({
+      requestId: "request-after-401",
+      title: "Synthetic monitoring request",
+      description: "Synthetic test input",
+      objectType: "release",
+      scope: "fixture project",
+      timeWindow: { from: "2026-12-12T00:00:00Z", to: "2026-12-13T00:00:00Z" },
+    })).rejects.toBeInstanceOf(MonitorApiError);
+
+    const [, init] = fetchMock.mock.calls[2]!;
+    expect(new Headers((init as RequestInit).headers).has("x-csrf-token")).toBe(false);
+  });
+});

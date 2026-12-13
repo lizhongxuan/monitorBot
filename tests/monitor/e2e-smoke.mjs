@@ -174,6 +174,13 @@ const capability = await call(admin, "POST", "/api/monitor/capabilities", {
   freshnessSeconds: 60,
   sourceType: "sample",
   sourceRef: "fixture://e2e-release-events",
+  outputContract: {
+    type: "object",
+    properties: {
+      riskFlag: { type: "boolean" },
+      summary: { type: "string" },
+    },
+  },
 });
 assert(capability.status === 201, `Synthetic capability creation failed (${capability.status}).`);
 const recheck = await call(admin, "POST", `/api/monitor/gaps/${gap.id}/rechecks`, {
@@ -250,7 +257,15 @@ assert(matchingScopeResult.status === "DONE" && matchingScopeResult.result?.stat
 
 const rules = (await call(admin, "GET", "/api/monitor/rules")).data.items;
 const collectors = (await call(admin, "GET", "/api/monitor/collectors")).data.items;
-const rule = rules.find((item) => item.summary === `request-group:${groupKey}`);
+const botDraftRule = trialResult.result?.draftStatus === "PENDING_REVIEW"
+  ? rules.find((item) => item.id === trialResult.result.ruleId) : undefined;
+if (trialResult.result?.botId) {
+  assert(trialResult.result.draftStatus === "PENDING_REVIEW" && trialResult.result.validation === "accepted"
+    && trialResult.result.entityStatus === "DRAFT" && botDraftRule?.status === "DRAFT"
+    && botDraftRule.versions.some((version) => version.version === trialResult.result.ruleVersion && version.status === "PENDING_REVIEW"),
+    "A valid Bot rule draft was not saved only as DRAFT/PENDING_REVIEW.");
+}
+const rule = botDraftRule ?? rules.find((item) => item.summary === `request-group:${groupKey}`);
 const collector = collectors.find((item) => item.name === `自动采集器 · ${groupKey.slice(0, 12)}`);
 assert(rule && collector, "Trial did not create a rule and collector draft.");
 const skillCatalog = await call(admin, "GET", "/api/monitor/capabilities");
@@ -359,10 +374,18 @@ assert(unknownDetail.status === 200 && unknownDetail.data.ticket && unknownDetai
 
 const viewer = await login("fixture-viewer");
 const viewerNotifications = await call(viewer, "GET", "/api/monitor/notifications");
+const viewerEvents = await call(viewer, "GET", "/api/monitor/events");
 const viewerEventDetail = await call(viewer, "GET", `/api/monitor/events/${event.id}`);
+const viewerEventAction = await call(viewer, "POST", `/api/monitor/events/${event.id}/actions`, {
+  requestId: `e2e-viewer-event-action-${runId}`, action: "review", reason: "只读用户权限边界验收",
+});
 assert(viewerNotifications.status === 200 && viewerNotifications.data.items.some((item) => item.eventId === event.id)
-  && viewerEventDetail.status === 200,
-  "Authorized project viewer could not use the notification's scoped event detail.");
+  && viewerEvents.status === 200 && viewerEvents.data.items.some((item) => item.id === event.id
+    && item.verdict === "RISK" && item.evidenceCount > 0)
+  && viewerEventDetail.status === 200 && viewerEventDetail.data.evidence.length > 0
+  && viewerEventDetail.data.event.evidenceCount === viewerEventDetail.data.evidence.length
+  && viewerEventAction.status === 403,
+  "Read-only viewer could not inspect scoped events/evidence or was allowed to mutate an event.");
 const viewerRules = await call(viewer, "GET", "/api/monitor/rules");
 const viewerCollectors = await call(viewer, "GET", "/api/monitor/collectors");
 const viewerCapabilities = await call(viewer, "GET", "/api/monitor/capabilities");
@@ -460,6 +483,9 @@ assert(parameterizedGap?.status === "OPEN" && parameterizedGap.reason.includes("
 
 console.log(JSON.stringify({
   fixtureOnly: true,
+  requestId: created.data.id,
+  botDraftRuleId: trialResult.result?.ruleId ?? null,
+  botDraftRuleVersion: trialResult.result?.ruleVersion ?? null,
   request: created.status,
   secondRawRequest: secondRequest.status,
   idempotentReplay: replay.status,
@@ -489,6 +515,9 @@ console.log(JSON.stringify({
   notification: detail.data.notifications.find((item) => item.status === "DELIVERED")?.status,
   unregisteredSkillVersion: invalidSkillVersion.status,
   viewerWrite: denied.status,
+  viewerEventAction: viewerEventAction.status,
+  viewerReadOnlyEventEvidence: viewerEvents.data.items.some((item) => item.id === event.id)
+    && viewerEventDetail.data.evidence.length > 0,
   logout: logout.status,
   anonymousAfterLogout: anonymousSession.status,
   viewerSensitiveFieldsRedacted: true,

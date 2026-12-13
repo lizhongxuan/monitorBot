@@ -6,7 +6,8 @@ export const RULE_EVALUATOR_LIMITS = {
 } as const;
 
 export type RuleOutcome = "PASS" | "RISK" | "UNKNOWN";
-export type RuleOperator = "exists" | "equals" | "not_equals" | "contains";
+export type RuleOperator = "exists" | "equals" | "not_equals" | "contains"
+  | "greater_than" | "greater_or_equal" | "less_than" | "less_or_equal";
 export type RuleCheckOutcome = RuleOutcome | "NO_MATCH";
 
 export interface RulePredicate {
@@ -60,7 +61,10 @@ const forbiddenPathParts = new Set(["__proto__", "prototype", "constructor"]);
 const checkKeys = new Set(["id", "field", "operator", "value", "allOf", "outcome", "reason"]);
 const predicateKeys = new Set(["field", "operator", "value"]);
 const outcomeValues = new Set<unknown>(["PASS", "RISK", "UNKNOWN"]);
-const operators = new Set<unknown>(["exists", "equals", "not_equals", "contains"]);
+const operators = new Set<unknown>([
+  "exists", "equals", "not_equals", "contains",
+  "greater_than", "greater_or_equal", "less_than", "less_or_equal",
+]);
 const defaultReason = "没有检查项匹配，采用规则默认结果。";
 
 type PathRead =
@@ -179,6 +183,18 @@ function evaluatePredicate(predicate: RulePredicate, evidence: Record<string, un
       if (typeof read.value === "string" && typeof predicate.value === "string") return read.value.includes(predicate.value);
       if (Array.isArray(read.value)) return read.value.some((item) => jsonEqual(item, predicate.value));
       return "UNKNOWN";
+    case "greater_than":
+    case "greater_or_equal":
+    case "less_than":
+    case "less_or_equal":
+      if (typeof read.value !== "number" || !Number.isFinite(read.value)
+        || typeof predicate.value !== "number" || !Number.isFinite(predicate.value)) return "UNKNOWN";
+      switch (predicate.operator) {
+        case "greater_than": return read.value > predicate.value;
+        case "greater_or_equal": return read.value >= predicate.value;
+        case "less_than": return read.value < predicate.value;
+        case "less_or_equal": return read.value <= predicate.value;
+      }
   }
 }
 

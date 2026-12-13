@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fixtureObjectObservedAt, parseBotNeedsData, parseBotVerdict, type BotJudgmentPlan } from "../worker.ts";
+import { finalizedBotRuleDraftResult, fixtureObjectObservedAt, parseBotNeedsData, parseBotRuleDraft, parseBotVerdict, type BotJudgmentPlan, type BotRuleDraftPlan } from "../worker.ts";
 import { FixtureSourceAdapter } from "../monitor/adapters/source/fixture.ts";
 
 function plan(actual: unknown, actualPresent = true): BotJudgmentPlan {
@@ -137,6 +137,118 @@ describe("OpenMausBot supplemental data contract", () => {
       ...plan(true), allowedDataFields: ["privateToken"],
     })).toBeNull();
     expect(parseBotNeedsData(request({ fields: Array(21).fill("supplementalNote") }), plan(true))).toBeNull();
+  });
+});
+
+describe("OpenMausBot rule draft contract", () => {
+  const draftPlan: BotRuleDraftPlan = {
+    operationId: "operation-fixture",
+    requestId: "request-fixture",
+    requestVersion: 1,
+    requestFingerprint: "a".repeat(64),
+    objectType: "release",
+    capabilityId: "source-fixture",
+    capabilityVersion: 2,
+    allowedFields: ["riskFlag", "supplementalNote", "paid", "daysPastDue"],
+    allowedFieldTypes: { riskFlag: "boolean", supplementalNote: "string", paid: "boolean", daysPastDue: "integer" },
+    title: "Release risk monitor",
+    description: "Alert on release risk.",
+    timeWindow: {},
+    desiredRisk: "high",
+  };
+  const check = {
+    id: "risk-flag-true",
+    field: "riskFlag",
+    operator: "equals",
+    value: true,
+    outcome: "RISK",
+    reason: "The approved source marks a release as risky.",
+  };
+  const draft = (overrides: Record<string, unknown> = {}) => JSON.stringify({
+    kind: "draft",
+    contract: "monitor.rule-draft.v1",
+    objectType: "release",
+    capabilityId: "source-fixture",
+    severity: "HIGH",
+    checks: [check],
+    ...overrides,
+  });
+
+  it("accepts a rule draft bound to the request object and authorized capability fields", () => {
+    expect(parseBotRuleDraft(draft(), draftPlan)).toEqual({
+      objectType: "release",
+      capabilityId: "source-fixture",
+      severity: "HIGH",
+      definition: { checks: [check] },
+    });
+  });
+
+  it("rejects a different object type, capability, or field", () => {
+    expect(parseBotRuleDraft(draft({ objectType: "invoice" }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ capabilityId: "other-capability" }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "privateToken" }] }), draftPlan)).toBeNull();
+  });
+
+  it("rejects collector fields or parameters and all unsupported extra keys", () => {
+    expect(parseBotRuleDraft(draft({ fields: ["riskFlag"] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ parameters: { query: "anything" } }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ script: "return true" }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, parameters: {} }] }), draftPlan)).toBeNull();
+  });
+
+  it("rejects malformed data-only rule definitions", () => {
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, operator: "execute" }] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft("not-json", draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft(), { ...draftPlan, allowedFields: [] })).toBeNull();
+  });
+
+  it("rejects predicates whose values or operators do not match the authorized output field type", () => {
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, value: "true" }] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, operator: "contains" }] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "riskFlag", operator: "greater_than", value: 30 }] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "daysPastDue", operator: "greater_than", value: "30" }] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, field: "supplementalNote", value: true }] }), draftPlan)).toBeNull();
+    expect(parseBotRuleDraft(draft({ checks: [{ ...check, operator: "exists", value: true }] }), draftPlan)).toBeNull();
+  });
+
+  it("accepts a typed numeric threshold joined with a boolean condition", () => {
+    const checks = [{
+      id: "unpaid-overdue",
+      allOf: [
+        { field: "paid", operator: "equals", value: false },
+        { field: "daysPastDue", operator: "greater_than", value: 30 },
+      ],
+      outcome: "RISK",
+      reason: "Unpaid invoice is more than 30 days overdue.",
+    }];
+    expect(parseBotRuleDraft(draft({ objectType: "release", checks }), draftPlan)).toEqual({
+      objectType: "release",
+      capabilityId: "source-fixture",
+      severity: "HIGH",
+      definition: { checks },
+    });
+  });
+
+  it("keeps trial readiness in the result while recording the draft review state", () => {
+    const result = finalizedBotRuleDraftResult({
+      status: "SUBMITTING",
+      readinessStatus: "READY",
+      collectorId: "collector-fixture",
+      botRuleDraftPlan: draftPlan,
+    }, {
+      thread: "thread-fixture",
+      botId: "fixture-bot",
+      draftAttempt: 1,
+      attemptId: "attempt-fixture",
+      validation: "accepted",
+      draftStatus: "PENDING_REVIEW",
+      ruleId: "rule-fixture",
+      ruleVersion: 1,
+      entityStatus: "DRAFT",
+    });
+
+    expect(result).toMatchObject({ status: "READY", draftStatus: "PENDING_REVIEW", entityStatus: "DRAFT" });
+    expect(result).not.toHaveProperty("botRuleDraftPlan");
   });
 });
 

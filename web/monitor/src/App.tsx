@@ -174,6 +174,7 @@ function errorText(error: unknown): string {
 
 function roleLabel(session: Session): string {
   const roles = session.actor.roles.map((role) => ({
+    super_admin: "超级管理员",
     admin: "管理员",
     reviewer: "审核员",
     operator: "运营人员",
@@ -275,7 +276,7 @@ export function App() {
   const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
   const [rollbackTargets, setRollbackTargets] = useState<Record<string, string>>({});
   const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null);
-  const [fixtureIdentity, setFixtureIdentity] = useState("fixture-operator");
+  const [fixtureIdentity, setFixtureIdentity] = useState("fixture-super-admin");
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
@@ -313,7 +314,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!operation || ["DONE", "FAILED", "SUBMIT_UNKNOWN", "WAITING_APPROVAL"].includes(operation.status)) return;
+    if (!operation || ["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(operation.status)) return;
     const timer = window.setTimeout(() => {
       void monitorApi.operation(operation.operationId)
         .then((value) => {
@@ -321,14 +322,14 @@ export function App() {
           setOperation(value);
         })
         .catch((error) => setOperationReadError(errorText(error)));
-    }, 2500);
+    }, operation.status === "WAITING_APPROVAL" ? 15_000 : 2500);
     return () => window.clearTimeout(timer);
   }, [operation]);
 
   const actor = data.session.state === "ready" ? data.session.value.actor : undefined;
-  const isAdmin = Boolean(actor?.roles.includes("admin"));
-  const canReview = Boolean(actor && (actor.roles.includes("admin") || actor.roles.includes("reviewer")));
-  const canOperate = Boolean(actor && (actor.roles.includes("admin") || actor.roles.includes("operator")));
+  const isAdmin = Boolean(actor && (actor.roles.includes("super_admin") || actor.roles.includes("admin")));
+  const canReview = Boolean(actor && (isAdmin || actor.roles.includes("reviewer")));
+  const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
   const activeNav = navItems.find((item) => item.id === view) ?? navItems[0]!;
 
   if (data.session.state === "error" && authOptions?.fixtureLoginEnabled) {
@@ -341,7 +342,9 @@ export function App() {
           <p>此登录只在显式启用 `LOCAL_FIXTURE_AUTH` 的 loopback 环境可用。身份和样本均为合成数据，不用于生产。</p>
           <label>演示角色
             <select value={fixtureIdentity} onChange={(event) => setFixtureIdentity(event.target.value)} disabled={loggingIn}>
-              {authOptions.identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.displayName} · {identity.roles.join("/")}</option>)}
+              {authOptions.identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.displayName} · {identity.roles.map((role) => ({
+                super_admin: "超级管理员", admin: "管理员", reviewer: "审核员", operator: "运营人员", viewer: "只读用户",
+              }[role] ?? role)).join("/")}</option>)}
             </select>
           </label>
           {loginError && <p role="alert" className="form-error">{loginError}</p>}

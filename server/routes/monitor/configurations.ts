@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import { FixtureSourceAdapter } from "../../monitor/adapters/source/fixture.ts";
+import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
@@ -144,7 +145,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
   app.get("/api/monitor/rules", async (request) => {
     const actor = requestActor(request);
     const items = await deps.database.transaction(storeScope(actor), (tx) => listRules(tx));
-    const canInspectReviewDetails = actor.roles.some((role) => ["admin", "operator", "reviewer"].includes(role));
+    const canInspectReviewDetails = hasRole(actor, "admin", "operator", "reviewer");
     return {
       items: canInspectReviewDetails ? items : items.map((item) => redactVersionFields(item, ["skillRef", "notificationPolicy"])),
     };
@@ -267,7 +268,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
   app.get("/api/monitor/collectors", async (request) => {
     const actor = requestActor(request);
     const items = await deps.database.transaction(storeScope(actor), (tx) => listCollectors(tx));
-    const canManage = actor.roles.includes("admin") || actor.roles.includes("operator");
+    const canManage = hasRole(actor, "admin", "operator");
     return {
       items: canManage ? items : items.map((item) => redactVersionFields(item, ["credentialRef"])),
     };

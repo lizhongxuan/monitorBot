@@ -1,4 +1,4 @@
-export const roles = ["admin", "reviewer", "operator", "viewer"] as const;
+export const roles = ["super_admin", "admin", "reviewer", "operator", "viewer"] as const;
 export type Role = (typeof roles)[number];
 
 export interface Actor {

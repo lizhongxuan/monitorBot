@@ -27,6 +27,7 @@ export interface FixtureIdentity {
 
 export const fixtureIdentities: FixtureIdentity[] = [
   { id: "fixture-admin", displayName: "合成管理员", organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", roles: ["admin"] },
+  { id: "fixture-super-admin", displayName: "合成超级管理员", organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", roles: ["super_admin"] },
   { id: "fixture-operator", displayName: "合成处理员", organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", roles: ["operator"] },
   { id: "fixture-viewer", displayName: "合成只读用户", organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", roles: ["viewer"] },
   { id: "fixture-other-org", displayName: "另一组织合成用户", organizationId: "00000000-0000-4000-8000-000000000002", projectId: "00000000-0000-4000-8000-000000000201", roles: ["viewer"] },
@@ -80,7 +81,7 @@ function deserialize(secret: string, value: string | undefined): SessionPayload 
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
     const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as SessionPayload;
     if (!payload.userId || !payload.organizationId || !payload.projectId || !payload.csrfToken || payload.expiresAt <= Date.now()) return null;
-    if (!Array.isArray(payload.roles) || !payload.roles.every((role) => role === "admin" || role === "reviewer" || role === "operator" || role === "viewer")) return null;
+    if (!Array.isArray(payload.roles) || !payload.roles.every((role) => role === "super_admin" || role === "admin" || role === "reviewer" || role === "operator" || role === "viewer")) return null;
     return payload;
   } catch {
     return null;
@@ -93,6 +94,7 @@ export function actorFromRequest(request: FastifyRequest): Actor {
 }
 
 export function hasRole(actor: Actor, ...allowed: Role[]): boolean {
+  if (actor.roles.includes("super_admin")) return true;
   return actor.roles.some((role) => allowed.includes(role));
 }
 

@@ -5,8 +5,9 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 
-const botId = "monitorbot-fixture-bot";
-const needsDataBotId = "monitorbot-needs-data-fixture-bot";
+const botId = `monitorbot-fixture-bot-${randomUUID().slice(0, 8)}`;
+const approvalBotId = `monitorbot-approval-fixture-bot-${randomUUID().slice(0, 8)}`;
+const needsDataBotId = `monitorbot-needs-data-fixture-bot-${randomUUID().slice(0, 8)}`;
 const apiKey = "synthetic-monitorbot-fixture-key";
 const threads = new Map();
 const apiCalls = [];
@@ -15,6 +16,8 @@ let server;
 let pendingCrashResponse;
 let pendingNeedsDataResponse;
 let needsDataCapabilityId;
+let approveNextRuleDraft = false;
+const approvedThreads = new Set();
 const needsDataThreads = new Map();
 const needsDataRounds = new Map();
 
@@ -79,6 +82,38 @@ function fixtureReply(message) {
     };
   });
   return JSON.stringify({ kind: "verdict", items });
+}
+
+function fixtureRuleDraftReply(input) {
+  const request = input.request ?? {};
+  const capability = input.authorizedCapability ?? {};
+  assert(capability.allowedFields?.includes("riskFlag"), "The rule-draft prompt omitted the authorized riskFlag field.");
+  assert(capability.fieldTypes?.riskFlag === "boolean", "The rule-draft prompt omitted the output field type.");
+  return JSON.stringify({
+    kind: "draft",
+    contract: "monitor.rule-draft.v1",
+    objectType: request.objectType,
+    capabilityId: capability.id,
+    severity: "HIGH",
+    checks: [
+      {
+        id: "risk-flag-true",
+        field: "riskFlag",
+        operator: "equals",
+        value: true,
+        outcome: "RISK",
+        reason: "The authorized source explicitly marks this object as risky.",
+      },
+      {
+        id: "risk-flag-false",
+        field: "riskFlag",
+        operator: "equals",
+        value: false,
+        outcome: "PASS",
+        reason: "The authorized source explicitly marks this object as clear.",
+      },
+    ],
+  });
 }
 
 async function freePort() {
@@ -150,7 +185,7 @@ async function main() {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = /^\/hooks\/api\/bots\/([^/]+)\/messages$/.exec(url.pathname);
     const requestBotId = route ? decodeURIComponent(route[1]) : "";
-    if (!new Set([botId, needsDataBotId]).has(requestBotId)) {
+    if (!new Set([botId, approvalBotId, needsDataBotId]).has(requestBotId)) {
       send(response, 404, { error: "not found" });
       return;
     }
@@ -164,11 +199,26 @@ async function main() {
       assert(typeof body.message === "string" && body.message.length > 0, "Bot request message was empty.");
       assert(!body.message.includes(apiKey), "Bot API key leaked into the message prompt.");
       const input = JSON.parse(body.message.slice(body.message.lastIndexOf("INPUT_JSON=") + "INPUT_JSON=".length));
-      const objectRef = String(input.sourceEvent.objectRef);
+      const isRuleDraft = input.contract === "monitor.rule-draft.v1";
+      const objectRef = isRuleDraft ? `request-draft-${String(input.request?.id ?? "missing")}`
+        : String(input.sourceEvent?.objectRef ?? "missing-object");
       const bodyThread = typeof body.thread === "string" ? body.thread : undefined;
       const thread = bodyThread ?? `fixture-thread-${apiCalls.length + 1}`;
-      let reply = fixtureReply(body.message);
-      apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread, promptInput: input });
+      let reply = isRuleDraft ? fixtureRuleDraftReply(input) : fixtureReply(body.message);
+      const requireDraftApproval = isRuleDraft && approveNextRuleDraft;
+      if (isRuleDraft) approveNextRuleDraft = false;
+      apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
+        requireDraftApproval, promptInput: input });
+      if (isRuleDraft) {
+        assert(!bodyThread, "A first rule-draft POST unexpectedly supplied a thread.");
+        threads.set(thread, { thread, reply, requireApproval: requireDraftApproval });
+        if (requireDraftApproval) {
+          send(response, 202, { thread, status: "needs_approval" });
+          return;
+        }
+        send(response, 200, { reply, thread });
+        return;
+      }
       if (objectRef.startsWith("needs-data-") && !bodyThread) {
         assert(needsDataCapabilityId, "The needs_data fixture capability was not configured before Bot submission.");
         needsDataThreads.set(objectRef, thread);
@@ -221,6 +271,7 @@ async function main() {
         return;
       }
       if (String(input.sourceEvent.objectRef).startsWith("approval-")) {
+        threads.set(thread, { thread, reply, requireApproval: true });
         send(response, 202, { thread, status: "needs_approval" });
         return;
       }
@@ -238,11 +289,17 @@ async function main() {
     if (request.method === "GET") {
       const thread = url.searchParams.get("thread") ?? "";
       const result = threads.get(thread);
-      apiCalls.push({ method: "GET", authorized: true, thread });
       if (!result) {
+        apiCalls.push({ method: "GET", authorized: true, thread, status: "not_found" });
         send(response, 404, { error: "thread not found" });
         return;
       }
+      if (result.requireApproval && !approvedThreads.has(thread)) {
+        apiCalls.push({ method: "GET", authorized: true, thread, status: "needs_approval" });
+        send(response, 202, { thread, status: "needs_approval" });
+        return;
+      }
+      apiCalls.push({ method: "GET", authorized: true, thread, status: "completed" });
       send(response, 200, result);
       return;
     }
@@ -260,6 +317,7 @@ async function main() {
     OPENMAUSBOT_BOT_ID: "",
     OPENMAUSBOT_API_KEY: "",
   };
+  const workerBaseEnv = { ...process.env, MONITOR_BOT_APPROVAL_POLL_MS: "1000" };
 
   await new Promise((resolve, reject) => {
     const migrate = spawn(process.execPath, ["--experimental-strip-types", "server/migrate.ts"], {
@@ -281,7 +339,7 @@ async function main() {
   }, "Monitor API healthz", [api]);
 
   let worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-    ...process.env,
+    ...workerBaseEnv,
     OPENMAUSBOT_BASE_URL: botBaseUrl,
     OPENMAUSBOT_BOT_ID: botId,
     OPENMAUSBOT_API_KEY: apiKey,
@@ -300,6 +358,16 @@ async function main() {
     const cookie = authResponse.headers.getSetCookie?.()[0]?.split(";")[0];
     assert(authResponse.ok && session.csrfToken && cookie, "Could not create the synthetic admin session for status-path checks.");
     const authHeaders = { cookie, "x-csrf-token": session.csrfToken, "content-type": "application/json" };
+
+    await stop(worker);
+    worker = launch(["--experimental-strip-types", "server/worker.ts"], {
+      ...workerBaseEnv,
+      OPENMAUSBOT_BASE_URL: botBaseUrl,
+      OPENMAUSBOT_BOT_ID: approvalBotId,
+      OPENMAUSBOT_API_KEY: apiKey,
+    }, "Approval monitor worker");
+    await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
+      "approval Monitor worker startup", [api, worker]);
 
     async function createEvent(label) {
       const sourceEventId = `t07-${label}-${randomUUID()}`;
@@ -332,8 +400,51 @@ async function main() {
       throw new Error(`Timed out waiting for operation ${operationId} to reach ${statuses.join("/")}.`);
     }
 
+    assert(result.requestId && result.botDraftRuleId && Number.isInteger(result.botDraftRuleVersion),
+      "The main E2E did not return the request and first Bot draft references.");
+    approveNextRuleDraft = true;
+    const repeatTrialResponse = await fetch(`${baseUrl}/api/monitor/requests/${result.requestId}/trials`, {
+      method: "POST", headers: authHeaders,
+      body: JSON.stringify({ requestId: `t07-repeat-draft-${randomUUID()}` }),
+    });
+    const repeatTrial = await repeatTrialResponse.json();
+    assert(repeatTrialResponse.status === 202 && repeatTrial.operationId, "A repeated request trial was not accepted.");
+    await waitFor(() => apiCalls.some((item) => item.method === "POST" && item.requireDraftApproval),
+      "repeated Bot rule-draft submission", [api, worker]);
+    const repeatedDraftPost = apiCalls.find((item) => item.method === "POST" && item.requireDraftApproval);
+    assert(repeatedDraftPost?.thread, "The repeated Bot rule draft did not return an approval thread.");
+    const waitingDraftOperation = await operationUntil(repeatTrial.operationId, ["WAITING_APPROVAL"]);
+    assert(waitingDraftOperation.result?.thread === repeatedDraftPost.thread,
+      "The needs_approval state did not retain its Bot thread.");
+    await waitFor(() => apiCalls.some((item) => item.method === "GET" && item.thread === repeatedDraftPost.thread
+      && item.status === "needs_approval"), "Bot rule-draft approval thread inspection", [api, worker]);
+    approvedThreads.add(repeatedDraftPost.thread);
+    const repeatedDraftOperation = await operationUntil(repeatTrial.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    assert(repeatedDraftOperation.status === "DONE" && repeatedDraftOperation.result?.draftStatus === "PENDING_REVIEW"
+      && repeatedDraftOperation.result?.ruleId === result.botDraftRuleId
+      && repeatedDraftOperation.result?.ruleVersion === result.botDraftRuleVersion + 1
+      && repeatedDraftOperation.result?.entityStatus === "ACTIVE",
+    "An approved Bot thread did not append a pending version to the existing active rule.");
+    const reviewedRulesResponse = await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } });
+    const reviewedRules = await reviewedRulesResponse.json();
+    const repeatedDraftRule = reviewedRules.items?.find((item) => item.id === result.botDraftRuleId);
+    assert(reviewedRulesResponse.ok && repeatedDraftRule?.status === "ACTIVE"
+      && repeatedDraftRule.currentVersion === result.botDraftRuleVersion + 1
+      && repeatedDraftRule.approvedVersion === result.botDraftRuleVersion
+      && repeatedDraftRule.versions.some((version) => version.version === result.botDraftRuleVersion + 1
+        && version.status === "PENDING_REVIEW"),
+    "A repeated trial did not preserve the active version while creating a pending next version.");
+
     const approvalEvent = await createEvent("approval");
-    const approvalOperation = await operationUntil(approvalEvent.operationId, ["WAITING_APPROVAL"]);
+    const waitingApprovalOperation = await operationUntil(approvalEvent.operationId, ["WAITING_APPROVAL"]);
+    assert(waitingApprovalOperation.result?.thread, "The approval-required event did not retain its Bot thread.");
+    await waitFor(() => apiCalls.some((item) => item.method === "GET"
+      && item.thread === waitingApprovalOperation.result.thread && item.status === "needs_approval"),
+    "Bot event approval thread inspection", [api, worker]);
+    approvedThreads.add(waitingApprovalOperation.result.thread);
+    const approvalOperation = await operationUntil(approvalEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    assert(approvalOperation.status === "DONE" && approvalOperation.result?.judgmentOutcome === "VALIDATED",
+      "The event did not resume and validate after Bot-side approval.");
     const lostEvent = await createEvent("lost");
     const lostOperation = await operationUntil(lostEvent.operationId, ["SUBMIT_UNKNOWN"]);
     const invalidEvent = await createEvent("invalid");
@@ -354,7 +465,7 @@ async function main() {
     worker.child.kill("SIGKILL");
     await once(worker.child, "exit");
     worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...process.env,
+      ...workerBaseEnv,
       OPENMAUSBOT_BASE_URL: botBaseUrl,
       OPENMAUSBOT_BOT_ID: botId,
       OPENMAUSBOT_API_KEY: apiKey,
@@ -368,7 +479,7 @@ async function main() {
 
     await stop(worker);
     worker = launch(["--experimental-strip-types", "server/worker.ts"], {
-      ...process.env,
+      ...workerBaseEnv,
       OPENMAUSBOT_BASE_URL: botBaseUrl,
       OPENMAUSBOT_BOT_ID: needsDataBotId,
       OPENMAUSBOT_API_KEY: apiKey,
@@ -562,16 +673,30 @@ async function main() {
 
     const posts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
     const gets = apiCalls.filter((item) => item.method === "GET" && item.authorized);
-    assert(posts.length === 10, "Expected ten Bot POSTs.");
-    assert(gets.length === 1, `Expected one async thread GET; observed ${gets.length}.`);
+    const draftPosts = posts.filter((item) => item.promptInput?.contract === "monitor.rule-draft.v1");
+    const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
+    const verifiedThreads = new Set([asyncThread, waitingApprovalOperation.result.thread, repeatedDraftPost.thread]);
+    const flowGets = gets.filter((item) => verifiedThreads.has(item.thread));
+    assert(posts.length === 12, `Expected twelve Bot POSTs including two rule drafts; observed ${posts.length}.`);
+    assert(draftPosts.length === 2, `Expected two rule-draft POSTs; observed ${draftPosts.length}.`);
+    assert(flowGets.length === 5
+      && flowGets.filter((item) => item.thread === asyncThread && item.status === "completed").length === 1
+      && flowGets.filter((item) => item.thread === waitingApprovalOperation.result.thread).map((item) => item.status).join(",") === "needs_approval,completed"
+      && flowGets.filter((item) => item.thread === repeatedDraftPost.thread).map((item) => item.status).join(",") === "needs_approval,completed",
+    `Expected five verified thread inspections (working plus two approval flows); observed ${flowGets.length}.`);
     assert(apiCalls.every((item) => item.authorized), "A Bot API request did not use the configured fixture key.");
     console.log(JSON.stringify({
       fixtureOnly: true,
       result,
       load,
       botPostCalls: posts.length,
-      botThreadGetCalls: gets.length,
+      botRuleDraftCalls: draftPosts.length,
+      botThreadGetCalls: flowGets.length,
+      otherPersistedThreadChecks: gets.length - flowGets.length,
+      repeatedDraftVersion: repeatedDraftOperation.result?.ruleVersion,
+      draftApprovalResumed: repeatedDraftOperation.status === "DONE",
       approvalStatus: approvalOperation.status,
+      approvalResumedAfterBotApproval: approvalOperation.result?.judgmentOutcome === "VALIDATED",
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
       interruptedStatus: crashOperation.status,

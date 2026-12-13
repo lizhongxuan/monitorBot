@@ -7,6 +7,7 @@ import type {
   IdempotencyIdentity,
   IdempotencyReservation,
   OperationStatus,
+  StoreScope,
   StoreTransaction,
   StoredJob,
 } from "./types.ts";
@@ -312,6 +313,84 @@ export async function enqueueJob(tx: StoreTransaction, input: EnqueueJobInput): 
     throw new Error("Job dedupe key was reused with different content");
   }
   return { job: existing, inserted: false };
+}
+
+/**
+ * Atomically allocate one equal-weight organization turn and rotate projects
+ * within that organization. Only the caller-provided trusted scope metadata is
+ * considered here; jobs are always claimed separately under the selected RLS
+ * scope. The scheduler tables contain no business records and intentionally
+ * coordinate workers across tenant transactions.
+ */
+export async function claimFairScopeTurn(
+  tx: StoreTransaction,
+  input: { schedulerKey: string; scopes: readonly StoreScope[] },
+): Promise<StoreScope> {
+  const schedulerKey = input.schedulerKey.trim();
+  if (!schedulerKey || schedulerKey.length > 128) throw new Error("schedulerKey must be 1 to 128 characters");
+  if (!input.scopes.length) throw new Error("At least one trusted scheduler scope is required");
+
+  const scopesByOrganization = new Map<string, Map<string, StoreScope>>();
+  for (const scope of input.scopes) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(scope.organizationId)
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(scope.projectId)) {
+      throw new Error("Scheduler scopes must use valid organization and project UUIDs");
+    }
+    const organizationId = scope.organizationId.toLowerCase();
+    const projectId = scope.projectId.toLowerCase();
+    let projects = scopesByOrganization.get(organizationId);
+    if (!projects) {
+      projects = new Map<string, StoreScope>();
+      scopesByOrganization.set(organizationId, projects);
+    }
+    if (!projects.has(projectId)) projects.set(projectId, scope);
+  }
+
+  const organizationIds = [...scopesByOrganization.keys()].sort();
+  await tx.query(
+    `INSERT INTO monitor_scheduler_state (scheduler_key, last_organization_id)
+     VALUES ($1, NULL) ON CONFLICT (scheduler_key) DO NOTHING`,
+    [schedulerKey],
+  );
+  const state = await tx.query<{ last_organization_id: string | null }>(
+    `SELECT last_organization_id FROM monitor_scheduler_state
+      WHERE scheduler_key = $1 FOR UPDATE`,
+    [schedulerKey],
+  );
+  const currentLastOrganization = state.rows[0]?.last_organization_id ?? null;
+  const organizationId = organizationIds.find((candidate) => currentLastOrganization === null || candidate > currentLastOrganization)
+    ?? organizationIds[0]!;
+
+  await tx.query(
+    `INSERT INTO monitor_scheduler_project_state (scheduler_key, organization_id, last_project_id)
+     VALUES ($1, $2, NULL) ON CONFLICT (scheduler_key, organization_id) DO NOTHING`,
+    [schedulerKey, organizationId],
+  );
+  const projectState = await tx.query<{ last_project_id: string | null }>(
+    `SELECT last_project_id FROM monitor_scheduler_project_state
+      WHERE scheduler_key = $1 AND organization_id = $2 FOR UPDATE`,
+    [schedulerKey, organizationId],
+  );
+  const projects = scopesByOrganization.get(organizationId)!;
+  const projectIds = [...projects.keys()].sort();
+  const currentLastProject = projectState.rows[0]?.last_project_id ?? null;
+  const projectId = projectIds.find((candidate) => currentLastProject === null || candidate > currentLastProject)
+    ?? projectIds[0]!;
+
+  await tx.query(
+    `UPDATE monitor_scheduler_state
+        SET last_organization_id = $2, updated_at = now()
+      WHERE scheduler_key = $1`,
+    [schedulerKey, organizationId],
+  );
+  await tx.query(
+    `UPDATE monitor_scheduler_project_state
+        SET last_project_id = $3, updated_at = now()
+      WHERE scheduler_key = $1 AND organization_id = $2`,
+    [schedulerKey, organizationId, projectId],
+  );
+
+  return projects.get(projectId)!;
 }
 
 export async function claimJobs(tx: StoreTransaction, options: ClaimJobsOptions): Promise<StoredJob[]> {

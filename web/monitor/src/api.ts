@@ -27,25 +27,78 @@ export class MonitorApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  let response: Response;
-  try {
-    const method = (init.method ?? "GET").toUpperCase();
-    response = await fetch(path, {
-      ...init,
-      credentials: "same-origin",
-      headers: {
-        Accept: "application/json",
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
-        ...(!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken ? { "x-csrf-token": csrfToken } : {}),
-        ...init.headers,
-      },
-    });
-  } catch {
-    throw new Error("无法连接监控服务，请确认 API 正在运行后重试。");
+export interface MonitorRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+type ApiInit = RequestInit & MonitorRequestOptions;
+
+function requestFailure(error: unknown, signal?: AbortSignal, timeoutSignal?: AbortSignal): Error {
+  if (timeoutSignal?.aborted) return new MonitorApiError(408, "请求超时，请稍后重试。");
+  if (signal?.aborted) {
+    if (signal.reason instanceof Error) return signal.reason;
+    const cancelled = new Error("请求已取消。");
+    cancelled.name = "AbortError";
+    return cancelled;
+  }
+  return new Error("无法连接监控服务，请确认 API 正在运行后重试。", { cause: error });
+}
+
+function errorDetail(body: unknown, status: number): string {
+  if (status >= 500) return "服务暂时不可用，请稍后重试。";
+  if (body && typeof body === "object") {
+    const value = body as Record<string, unknown>;
+    const nestedError = value.error && typeof value.error === "object"
+      ? value.error as Record<string, unknown>
+      : {};
+    const detail = typeof value.message === "string"
+      ? value.message
+      : typeof nestedError.message === "string"
+        ? nestedError.message
+        : typeof value.error === "string"
+          ? value.error
+          : undefined;
+    if (detail) return detail.slice(0, 300);
+  }
+  return "请求失败（HTTP " + status + "）";
+}
+
+async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
+  const { timeoutMs, signal, headers: initHeaders, ...rest } = init;
+  if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
+    throw new RangeError("timeoutMs 必须是 1 至 2147483647 之间的整数。");
+  }
+  const timeoutSignal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal && timeoutSignal
+    ? AbortSignal.any([signal, timeoutSignal])
+    : signal ?? timeoutSignal;
+  const method = (rest.method ?? "GET").toUpperCase();
+  const headers = new Headers(initHeaders);
+  if (!headers.has("Accept")) headers.set("Accept", "application/json");
+  if (typeof rest.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (!["GET", "HEAD", "OPTIONS"].includes(method) && csrfToken && !headers.has("x-csrf-token")) {
+    headers.set("x-csrf-token", csrfToken);
   }
 
-  const bodyText = await response.text();
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...rest,
+      credentials: "same-origin",
+      headers,
+      ...(requestSignal ? { signal: requestSignal } : {}),
+    });
+  } catch (error) {
+    throw requestFailure(error, signal, timeoutSignal);
+  }
+
+  let bodyText: string;
+  try {
+    bodyText = await response.text();
+  } catch (error) {
+    throw requestFailure(error, signal, timeoutSignal);
+  }
   let body: unknown;
   try {
     body = bodyText ? JSON.parse(bodyText) : undefined;
@@ -53,26 +106,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     body = undefined;
   }
 
+  if (response.status === 401) csrfToken = undefined;
   if (!response.ok) {
-    const value = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-    const nestedError = value.error && typeof value.error === "object" ? value.error as Record<string, unknown> : {};
-    const detail = response.status >= 500
-      ? "服务暂时不可用，请稍后重试。"
-      : typeof value.message === "string"
-        ? value.message
-        : typeof nestedError.message === "string"
-          ? nestedError.message
-        : typeof value.error === "string"
-          ? value.error
-          : "请求失败（HTTP " + response.status + "）";
-    throw new MonitorApiError(response.status, detail);
+    throw new MonitorApiError(response.status, errorDetail(body, response.status));
   }
+  if (bodyText && body === undefined) throw new Error("服务返回的数据格式不正确。");
 
   return body as T;
 }
 
-async function collection<T>(path: string): Promise<ApiList<T>> {
-  const response = await request<unknown>(path);
+async function collection<T>(path: string, options?: MonitorRequestOptions): Promise<ApiList<T>> {
+  const response = await request<unknown>(path, options);
   if (Array.isArray(response)) {
     return { items: response as T[] };
   }
@@ -83,30 +127,30 @@ async function collection<T>(path: string): Promise<ApiList<T>> {
 }
 
 export const monitorApi = {
-  authOptions: () => request<AuthOptions>("/api/monitor/auth/options"),
-  fixtureLogin: async (identityId: string) => {
-    const session = await request<Session>("/api/monitor/fixture-login", { method: "POST", body: JSON.stringify({ identityId }) });
+  authOptions: (options?: MonitorRequestOptions) => request<AuthOptions>("/api/monitor/auth/options", options),
+  fixtureLogin: async (identityId: string, options?: MonitorRequestOptions) => {
+    const session = await request<Session>("/api/monitor/fixture-login", { ...options, method: "POST", body: JSON.stringify({ identityId }) });
     csrfToken = session.csrfToken;
     return session;
   },
-  session: async () => {
-    const session = await request<Session>("/api/monitor/session");
+  session: async (options?: MonitorRequestOptions) => {
+    const session = await request<Session>("/api/monitor/session", options);
     csrfToken = session.csrfToken;
     return session;
   },
-  logout: async () => {
-    await request<void>("/api/monitor/logout", { method: "POST" });
+  logout: async (options?: MonitorRequestOptions) => {
+    await request<void>("/api/monitor/logout", { ...options, method: "POST" });
     csrfToken = undefined;
   },
-  requests: () => collection<MonitorRequest>("/api/monitor/requests"),
-  capabilities: () => collection<Capability>("/api/monitor/capabilities"),
-  gaps: () => collection<Gap>("/api/monitor/gaps"),
-  rules: () => collection<ReviewedConfiguration>("/api/monitor/rules"),
-  collectors: () => collection<ReviewedConfiguration>("/api/monitor/collectors"),
-  events: () => collection<MonitorEvent>("/api/monitor/events"),
-  eventDetails: (id: string) => request<EventDetail>("/api/monitor/events/" + encodeURIComponent(id)),
-  notifications: () => collection<Notification>("/api/monitor/notifications"),
-  health: () => request<Health>("/api/monitor/health"),
+  requests: (options?: MonitorRequestOptions) => collection<MonitorRequest>("/api/monitor/requests", options),
+  capabilities: (options?: MonitorRequestOptions) => collection<Capability>("/api/monitor/capabilities", options),
+  gaps: (options?: MonitorRequestOptions) => collection<Gap>("/api/monitor/gaps", options),
+  rules: (options?: MonitorRequestOptions) => collection<ReviewedConfiguration>("/api/monitor/rules", options),
+  collectors: (options?: MonitorRequestOptions) => collection<ReviewedConfiguration>("/api/monitor/collectors", options),
+  events: (options?: MonitorRequestOptions) => collection<MonitorEvent>("/api/monitor/events", options),
+  eventDetails: (id: string, options?: MonitorRequestOptions) => request<EventDetail>("/api/monitor/events/" + encodeURIComponent(id), options),
+  notifications: (options?: MonitorRequestOptions) => collection<Notification>("/api/monitor/notifications", options),
+  health: (options?: MonitorRequestOptions) => request<Health>("/api/monitor/health", options),
 
   createRequest: (payload: {
     requestId: string;
@@ -115,7 +159,8 @@ export const monitorApi = {
     objectType: string;
     scope: string;
     timeWindow: { from: string; to: string };
-  }) => request<MonitorRequest>("/api/monitor/requests", {
+  }, options?: MonitorRequestOptions) => request<MonitorRequest>("/api/monitor/requests", {
+    ...options,
     method: "POST",
     body: JSON.stringify(payload),
   }),
@@ -129,25 +174,27 @@ export const monitorApi = {
     scope: string;
     freshnessSeconds: number;
     sourceType: string;
-  }) => request<Capability>("/api/monitor/capabilities", {
+  }, options?: MonitorRequestOptions) => request<Capability>("/api/monitor/capabilities", {
+    ...options,
     method: "POST",
     body: JSON.stringify(payload),
   }),
 
-  runTrial: (id: string, requestId: string) => request<Operation>(
+  runTrial: (id: string, requestId: string, options?: MonitorRequestOptions) => request<Operation>(
     "/api/monitor/requests/" + encodeURIComponent(id) + "/trials",
-    { method: "POST", body: JSON.stringify({ requestId }) },
+    { ...options, method: "POST", body: JSON.stringify({ requestId }) },
   ),
 
-  recheckGap: (id: string, requestId: string) => request<Operation>(
+  recheckGap: (id: string, requestId: string, options?: MonitorRequestOptions) => request<Operation>(
     "/api/monitor/gaps/" + encodeURIComponent(id) + "/rechecks",
-    { method: "POST", body: JSON.stringify({ requestId }) },
+    { ...options, method: "POST", body: JSON.stringify({ requestId }) },
   ),
 
-  review: (kind: "rules" | "collectors", item: ReviewedConfiguration, decision: "approve" | "reject", comment: string) => {
+  review: (kind: "rules" | "collectors", item: ReviewedConfiguration, decision: "approve" | "reject", comment: string, options?: MonitorRequestOptions) => {
     const path = "/api/monitor/" + kind + "/" + encodeURIComponent(item.id)
       + "/versions/" + encodeURIComponent(String(item.currentVersion)) + "/reviews";
     return request<unknown>(path, {
+      ...options,
       method: "POST",
       body: JSON.stringify({
         requestId: crypto.randomUUID(),
@@ -162,7 +209,9 @@ export const monitorApi = {
     kind: ConfigurationKind,
     item: ReviewedConfiguration,
     draft: ConfigurationVersionDraft,
+    options?: MonitorRequestOptions,
   ) => request<unknown>("/api/monitor/" + kind + "/" + encodeURIComponent(item.id) + "/versions", {
+    ...options,
     method: "POST",
     body: JSON.stringify({
       requestId: crypto.randomUUID(),
@@ -182,9 +231,10 @@ export const monitorApi = {
     item: ReviewedConfiguration,
     action: "activate" | "pause" | "rollback",
     targetVersion?: number,
+    options?: MonitorRequestOptions,
   ) => request<unknown>(
     "/api/monitor/" + kind + "/" + encodeURIComponent(item.id) + "/actions",
-    { method: "POST", body: JSON.stringify({
+    { ...options, method: "POST", body: JSON.stringify({
       requestId: crypto.randomUUID(),
       expectedVersion: item.currentVersion,
       action,
@@ -192,10 +242,10 @@ export const monitorApi = {
     }) },
   ),
 
-  eventAction: (id: string, action: string, reason: string) => request<unknown>(
+  eventAction: (id: string, action: string, reason: string, options?: MonitorRequestOptions) => request<unknown>(
     "/api/monitor/events/" + encodeURIComponent(id) + "/actions",
-    { method: "POST", body: JSON.stringify({ action, reason, requestId: crypto.randomUUID() }) },
+    { ...options, method: "POST", body: JSON.stringify({ action, reason, requestId: crypto.randomUUID() }) },
   ),
 
-  operation: (id: string) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id)),
+  operation: (id: string, options?: MonitorRequestOptions) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id), options),
 };

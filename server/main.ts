@@ -40,7 +40,9 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
       );
       return result.rows[0]?.role ?? null;
     });
-    const mappedRole = membership === "ADMIN" ? "admin"
+    const authenticatedRoles = actor.roles;
+    const mappedRole = membership === "ADMIN" && authenticatedRoles.includes("super_admin") ? "super_admin"
+      : membership === "ADMIN" ? "admin"
       : membership === "REVIEWER" ? "reviewer"
         : membership === "MEMBER" ? "operator"
           : membership === "VIEWER" ? "viewer" : null;

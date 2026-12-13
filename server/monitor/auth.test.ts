@@ -3,7 +3,7 @@ import fastify from "fastify";
 import { describe, expect, it } from "vitest";
 
 import type { AppConfig } from "../config.ts";
-import { fixtureIdentityFor, installAuthentication } from "./auth.ts";
+import { fixtureIdentityFor, hasRole, installAuthentication } from "./auth.ts";
 import { registerAuthRoutes } from "../routes/auth.ts";
 
 const config: AppConfig = {
@@ -30,6 +30,32 @@ describe("local fixture session", () => {
     expect(fixtureIdentityFor("real-user")).toBeUndefined();
   });
 
+  it("grants super_admin every current action role while viewer remains read-only", () => {
+    const superAdminIdentity = fixtureIdentityFor("fixture-super-admin");
+    const viewerIdentity = fixtureIdentityFor("fixture-viewer");
+    expect(superAdminIdentity?.roles).toEqual(["super_admin"]);
+    expect(viewerIdentity?.roles).toEqual(["viewer"]);
+    const superAdmin = {
+      userId: "fixture-super-admin",
+      displayName: "合成超级管理员",
+      organizationId: "00000000-0000-4000-8000-000000000001",
+      projectId: "00000000-0000-4000-8000-000000000101",
+      roles: superAdminIdentity!.roles,
+      authMode: "fixture" as const,
+      csrfToken: "synthetic-test-token",
+    };
+    const viewer = {
+      ...superAdmin,
+      userId: "fixture-viewer",
+      roles: viewerIdentity!.roles,
+    };
+    for (const role of ["admin", "operator", "reviewer", "viewer"] as const) {
+      expect(hasRole(superAdmin, role)).toBe(true);
+    }
+    expect(hasRole(viewer, "viewer")).toBe(true);
+    expect(hasRole(viewer, "admin", "operator", "reviewer")).toBe(false);
+  });
+
   it("issues an httpOnly strict cookie and binds the actor and CSRF token", async () => {
     const app = await fixtureApp();
     try {
@@ -45,6 +71,22 @@ describe("local fixture session", () => {
       const session = await app.inject({ method: "GET", url: "/api/monitor/session", headers: { cookie: cookieValue } });
       expect(session.statusCode).toBe(200);
       expect(session.json()).toMatchObject({ actor: { userId: "fixture-admin", authMode: "fixture" }, csrfToken: body.csrfToken });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("preserves the explicit super_admin role in its signed fixture session", async () => {
+    const app = await fixtureApp();
+    try {
+      const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-super-admin" } });
+      expect(login.statusCode).toBe(200);
+      const body = login.json<{ actor: { userId: string; roles: string[] } }>();
+      expect(body.actor).toMatchObject({ userId: "fixture-super-admin", roles: ["super_admin"] });
+      const cookieValue = String(login.headers["set-cookie"]).split(";")[0];
+      const session = await app.inject({ method: "GET", url: "/api/monitor/session", headers: { cookie: cookieValue } });
+      expect(session.statusCode).toBe(200);
+      expect(session.json()).toMatchObject({ actor: { userId: "fixture-super-admin", roles: ["super_admin"] } });
     } finally {
       await app.close();
     }

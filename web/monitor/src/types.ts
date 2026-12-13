@@ -1,4 +1,4 @@
-export type Role = "admin" | "reviewer" | "operator" | "viewer";
+export type Role = "super_admin" | "admin" | "reviewer" | "operator" | "viewer";
 
 export interface Actor {
   userId: string;
