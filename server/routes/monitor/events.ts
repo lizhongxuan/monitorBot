@@ -6,6 +6,7 @@ import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import {
   assertSourceEventCapacity,
+  appendOutboxEvent,
   createOperation,
   enqueueJob,
   insertSourceEvent,
@@ -256,7 +257,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         notifications = notices.rows.map((row) => ({
           id: row.id, eventId: request.params.id,
           title: safeExcerpt(row.summary) ?? "监控事件通知",
-          status: row.status === "SENDING" || row.status === "SILENCED" ? "PENDING" : row.status,
+          status: row.status === "SENDING" ? "PENDING" : row.status,
           createdAt: row.createdAt,
         }));
         actions = ticketActions.rows;
@@ -324,7 +325,39 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           [actor.organizationId, actor.projectId, request.params.id, statusMap[body.action]],
         );
       }
-      await appendAudit(tx, actor, { action: `event.${body.action}`, objectType: "event", objectId: request.params.id, outcome: "SUCCEEDED", details: { ticketId: ticket.id, actionId } });
+      let silencedNotificationCount = 0;
+      if (body.action === "silence") {
+        const silenced = await tx.query<{ id: string }>(
+          `UPDATE notifications SET status = 'SILENCED', delivery_ref = NULL, last_error = NULL, updated_at = now()
+            WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3 AND status = 'PENDING'
+            RETURNING id`,
+          [actor.organizationId, actor.projectId, ticket.id],
+        );
+        silencedNotificationCount = silenced.rowCount ?? silenced.rows.length;
+        for (const notification of silenced.rows) {
+          await appendOutboxEvent(tx, {
+            eventType: "monitor.notification.silenced",
+            aggregateType: "notification",
+            aggregateId: notification.id,
+            dedupeKey: `notification.silenced:${notification.id}`,
+            payload: { notificationId: notification.id, status: "SILENCED" },
+          });
+          await appendAudit(tx, actor, {
+            action: "notification.delivery.silenced",
+            objectType: "notification",
+            objectId: notification.id,
+            outcome: "SUCCEEDED",
+            details: { cause: "event.silence" },
+          });
+        }
+      }
+      await appendAudit(tx, actor, {
+        action: `event.${body.action}`,
+        objectType: "event",
+        objectId: request.params.id,
+        outcome: "SUCCEEDED",
+        details: { ticketId: ticket.id, actionId, ...(body.action === "silence" ? { silencedNotificationCount } : {}) },
+      });
       return { status: 201, body: { id: actionId, ticketId: ticket.id, status: statusMap[body.action] } };
     }));
     return response(reply, result);

@@ -119,7 +119,7 @@
   - 本轮证据：站内通知 outbox 在发送前持久化 `PENDING → SENDING` 和尝试次数，记录 `DELIVERED / FAILED / UNKNOWN`；超时/进程中断后将陈旧 `SENDING` 收敛为 `UNKNOWN`，不自动重发，晚到回调不能覆盖未知状态。新增通知详情接口字段：对象类型/引用、级别、理由、证据时间和授权事件详情入口；`SENDING` 以待发送显示，`FAILED / UNKNOWN / SILENCED` 状态不混淆。E2E 验证同项目 viewer 可读有权事件详情，其他组织的通知列表为空且事件详情返回 404；内置浏览器核对通知表格字段及详情抽屉。全套测试 `npm test` 13 个文件/90 项通过，类型检查、构建及 loopback E2E 通过。T10 仍部分实现：仅配置本地 in-app 通道；外部 IM、用户级通知授权及升级/静默/恢复/时限策略未接入或未获业务规则。
   - 2026-12-13 增补：同一模拟数据集的 5 条风险通知经现有 `deliverNotification` 和本地 in-app adapter 全部达到 `DELIVERED`，并通过数据库状态核对。外部通道及常驻 Worker 恢复路径未由本项验证。
   - 2026-12-13 最新验证：模拟用户常驻 Worker E2E 的 5 条站内通知均为 `DELIVERED`，浏览器通知记录及事件详情均显示送达；外部 IM 与真实回执仍未接入。
-  - 2026-12-14 本轮验证：修复管理员事件动作只更新工单、不更新事件状态的问题；API 集成用例核对确认、静默、恢复后三处事件和工单状态一致。`npm test` 21 个测试文件/198 项、`npm run typecheck`、`npm run build` 均通过。T10 仍部分实现：通知升级/时限策略、外部 IM、用户级通知授权及真实送达回执尚未接入或验收。
+  - 2026-12-14 本轮验证：管理员确认、静默、恢复会同步事件与工单状态；静默事务将尚未开始投递的站内通知标为 `SILENCED`，详情保留该状态，Worker 后续领取时跳过，不调用投递器；已进入 `SENDING` 的外部发送不能撤回。API/数据库集成覆盖该状态链。`npm test` 21 个测试文件/198 项、`npm run typecheck`、`npm run build` 均通过。T10 仍部分实现：定时静默/升级策略、外部 IM、用户级通知授权及真实送达回执尚未接入或验收。
 
 - [ ] **T11（部分实现；首期普通用户只读范围已验收）实现自有工作台**
   - 修改：`web/monitor` 和路由客户端；使用 React 19 + TypeScript + Vite 8，构建产物由监控 API 服务提供。页面 API 统一经 `web/monitor/src/api.ts` 调用本服务 `/api/monitor`，采用类型化方法、同源 Cookie/CSRF、可选超时/取消和一致的响应错误处理；401 清除过期 CSRF token。实现参考 OpenMausBot [`src/state/api.ts`](</Users/zhongxuan_li/Desktop/bot-project/OpenMausBot/src/state/api.ts>)，不引入无关 Cloud/Relay 逻辑。提供需求邮箱、能力目录、AI 述求箱、规则/采集器分别审核、事件工单、告警/处置和健康入口；超级管理员拥有当前工作区全部操作，普通用户只读查看授权范围事件与证据；Bot 凭证仅由服务端持有。

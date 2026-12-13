@@ -5,9 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
-import { createMonitorEvent, createTicket } from "../../monitor/store/repositories.ts";
+import { createMonitorEvent, createNotification, createTicket, enqueueJob } from "../../monitor/store/repositories.ts";
+import type { StoredJob } from "../../monitor/store/types.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
+import { deliverNotification } from "../../worker.ts";
 
 function isDisposableLoopbackUrl(value: string | undefined): value is string {
   if (!value) return false;
@@ -42,6 +44,8 @@ const superAdminScope = {
   let simulatedCollectorId: string | undefined;
   let createdEventId: string | undefined;
   let createdTicketId: string | undefined;
+  let createdNotificationId: string | undefined;
+  let createdNotificationJobId: string | undefined;
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
 
   function nextRequestId(label: string): string {
@@ -78,6 +82,15 @@ const superAdminScope = {
       await database.transaction(superAdminScope, async (tx) => {
         if (createdEventId) {
           await tx.query("DELETE FROM ticket_actions WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
+          if (createdNotificationId) {
+            await tx.query("DELETE FROM outbox_events WHERE organization_id = $1 AND project_id = $2 AND aggregate_type = 'notification' AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdNotificationId]);
+          }
+          if (createdNotificationJobId) {
+            await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdNotificationJobId]);
+          }
+          if (createdNotificationId) {
+            await tx.query("DELETE FROM notifications WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdNotificationId]);
+          }
           await tx.query("DELETE FROM tickets WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
           await tx.query("DELETE FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdEventId]);
         }
@@ -100,7 +113,7 @@ const superAdminScope = {
         if (requestResourceIds.length > 0) {
           await tx.query("DELETE FROM monitor_requests WHERE organization_id = $1 AND project_id = $2 AND id = ANY($3::uuid[])", [superAdminScope.organizationId, superAdminScope.projectId, requestResourceIds]);
         }
-        const objectIds = [createdCapabilityId, simulatedCapabilityId, createdRuleId, createdCollectorId, simulatedCollectorId, createdEventId, ...requestResourceIds].filter((id): id is string => Boolean(id));
+        const objectIds = [createdCapabilityId, simulatedCapabilityId, createdRuleId, createdCollectorId, simulatedCollectorId, createdEventId, createdNotificationId, ...requestResourceIds].filter((id): id is string => Boolean(id));
         if (objectIds.length > 0) {
           await tx.query("DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND user_id = $3 AND object_id = ANY($4::text[])", [superAdminScope.organizationId, superAdminScope.projectId, superAdminScope.userId, objectIds]);
         }
@@ -336,6 +349,27 @@ const superAdminScope = {
       ticket: { status: "ACKNOWLEDGED" },
     });
 
+    const pendingNotification = await database.transaction(superAdminScope, async (tx) => {
+      const notification = await createNotification(tx, {
+        ticketId: createdTicketId!,
+        notificationKey: `super-admin-silence-${randomUUID()}`,
+        channel: "in-app",
+        summary: { summary: "Pending synthetic notification.", synthetic: true },
+      });
+      const queued = await enqueueJob(tx, {
+        id: randomUUID(),
+        kind: "notification.deliver",
+        aggregateType: "notification",
+        aggregateId: String(notification.notification.id),
+        dedupeKey: `super-admin-notification-${randomUUID()}`,
+        payload: { notificationId: notification.notification.id },
+        priority: 2,
+      });
+      return { id: String(notification.notification.id), job: queued.job };
+    });
+    createdNotificationId = pendingNotification.id;
+    createdNotificationJobId = pendingNotification.job.id;
+
     const silence = await app.inject({
       method: "POST",
       url: `/api/monitor/events/${createdEventId}/actions`,
@@ -354,7 +388,17 @@ const superAdminScope = {
     expect(silencedDetail.json()).toMatchObject({
       event: { status: "SILENCED" },
       ticket: { status: "SILENCED" },
+      notifications: [expect.objectContaining({ id: pendingNotification.id, status: "SILENCED" })],
     });
+
+    let notificationSendCount = 0;
+    await expect(deliverNotification(database, superAdminScope, pendingNotification.job as StoredJob, {
+      async send() {
+        notificationSendCount += 1;
+        return { status: "DELIVERED", deliveryRef: "unexpected-silenced-send" };
+      },
+    })).resolves.toEqual({ status: "SILENCED" });
+    expect(notificationSendCount).toBe(0);
 
     const recover = await app.inject({
       method: "POST",
