@@ -1488,7 +1488,7 @@ async function prepareBotJudgment(
         Number(item.version) === Number(config.approvedVersion) && item.status === "APPROVED");
       if (!version) return [];
       const definition = record(version.definition);
-      if (definition.objectType && definition.objectType !== objectType) return [];
+      if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) return [];
       const ruleVersionId = safeText(version.id, 80);
       if (!ruleVersionId) return [];
       return [{ config, version, definition, ruleVersionId }];
@@ -1828,7 +1828,8 @@ async function botSingleEvidenceProblem(
             evidence_row.stale_at AS "staleAt", evidence_row.authorization_ref AS "authorizationRef",
             evidence_row.content, evidence_row.content_sha256 AS "contentSha256",
             source_row.source_id AS "sourceId", source_row.source_event_id AS "sourceEventId",
-            source_row.payload AS "sourcePayload", event_row.object_type AS "eventObjectType",
+            source_row.payload AS "sourcePayload", source_row.capability_version AS "capturedCapabilityVersion",
+            capability.version AS "currentCapabilityVersion", event_row.object_type AS "eventObjectType",
             event_row.object_ref AS "eventObjectRef", event_row.rule_version_id AS "eventRuleVersionId",
             rule_version.version AS "ruleVersion", rule_version.review_status AS "reviewStatus",
             rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion",
@@ -1863,6 +1864,10 @@ async function botSingleEvidenceProblem(
   }
   if (row.capabilityStatus !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(String(row.capabilitySourceType))) {
     return "研判来源当前不可用或授权已撤销，结论保持待确认。";
+  }
+  if (!Number.isSafeInteger(Number(row.capturedCapabilityVersion))
+    || Number(row.capturedCapabilityVersion) !== Number(row.currentCapabilityVersion)) {
+    return "研判来源授权配置已变化，结论保持待确认。";
   }
   const content = record(row.content);
   const supplemental = content.kind === "supplemental_read";
@@ -2074,7 +2079,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       const chosen = versions.map(record).find((version) => Number(version.version) === Number(config.approvedVersion) && version.status === "APPROVED");
       if (!chosen) continue;
       const definition = record(chosen.definition);
-      if (!definition.objectType || definition.objectType === objectType) matching.push({ config, version: chosen });
+      if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) continue;
+      matching.push({ config, version: chosen });
     }
     if (!matching.length) return { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源事件已保留。" };
 
@@ -2454,6 +2460,7 @@ interface CollectorPollConfiguration {
   capabilityObjectType: string;
   capabilityScope: Record<string, unknown>;
   capabilityStatus: string;
+  capabilityVersion: number;
   freshnessSeconds: number | null;
 }
 
@@ -2523,9 +2530,10 @@ async function saveCollectorPage(
           AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
           AND capability.source_ref = $6 AND capability.source_type = $7
           AND capability.object_type = $8 AND capability.scope = $9::jsonb
+          AND capability.version = $10
         FOR SHARE OF collector, version_row, capability`,
       [...values.slice(0, 5), identity.sourceRef, identity.sourceType,
-        identity.capabilityObjectType, JSON.stringify(identity.capabilityScope)],
+        identity.capabilityObjectType, JSON.stringify(identity.capabilityScope), identity.capabilityVersion],
     );
     if (stillActive.rowCount !== 1) throw new SourceAdapterError("SOURCE_NOT_READY", "Collector configuration changed while polling.");
 
@@ -2570,6 +2578,7 @@ async function saveCollectorPage(
       const eventKey = `${identity.collectorId}:${identity.version}:${event.sourceEventId}`;
       const inserted = await insertSourceEvent(tx, {
         sourceId: identity.capabilityId,
+        capabilityVersion: identity.capabilityVersion,
         sourceEventId: event.sourceEventId,
         eventKey,
         objectRef: event.objectRef ?? "",
@@ -2630,7 +2639,7 @@ export async function pollCollector(
               capability.id::text AS "capabilityId", capability.source_ref AS "sourceRef",
               capability.source_type AS "sourceType", capability.object_type AS "capabilityObjectType",
               capability.scope AS "capabilityScope", capability.refresh_seconds AS "freshnessSeconds",
-              capability.status AS "capabilityStatus"
+              capability.status AS "capabilityStatus", capability.version AS "capabilityVersion"
          FROM collectors collector JOIN collector_versions version_row
            ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
           AND version_row.collector_id = collector.id AND version_row.version = collector.approved_version
@@ -2654,6 +2663,7 @@ export async function pollCollector(
       capabilityObjectType: safeText(row.capabilityObjectType, 120),
       capabilityScope: record(row.capabilityScope),
       capabilityStatus: safeText(row.capabilityStatus, 40),
+      capabilityVersion: Number(row.capabilityVersion),
       freshnessSeconds: Number.isInteger(row.freshnessSeconds) ? Number(row.freshnessSeconds) : null,
     };
   });
@@ -2674,6 +2684,7 @@ export async function pollCollector(
 
   if (!configuration.capabilityId || configuration.capabilityStatus !== "ACTIVE"
     || configuration.sourceType !== "DATA_SOURCE" || !configuration.sourceRef.startsWith("fixture://")
+    || !Number.isSafeInteger(configuration.capabilityVersion) || configuration.capabilityVersion < 1
     || !objectType || configuration.capabilityObjectType !== objectType) {
     sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
     errorCode = "SOURCE_NOT_READY";
@@ -2688,6 +2699,7 @@ export async function pollCollector(
       const sourceFingerprint = createHash("sha256").update(stableSourceJson({
         sourceType: configuration.sourceType,
         sourceRef: configuration.sourceRef,
+        capabilityVersion: configuration.capabilityVersion,
         objectType,
         scope: configuration.capabilityScope,
       })).digest("hex");

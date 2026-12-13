@@ -213,6 +213,7 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
     userId: "release-rule-fixture-admin",
   };
   const sourceId = randomUUID();
+  const otherReleaseSourceId = randomUUID();
   const invoiceSourceId = randomUUID();
   let pool: Pool;
   let database: MonitorDatabase;
@@ -272,6 +273,14 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
         freshnessSeconds: 3_600,
       });
       await upsertCapability(tx, {
+        id: otherReleaseSourceId,
+        name: "Different synthetic release source",
+        objectType: "release",
+        sourceType: "DATA_SOURCE",
+        sourceRef: "fixture://other-release-source",
+        freshnessSeconds: 3_600,
+      });
+      await upsertCapability(tx, {
         id: invoiceSourceId,
         name: "Synthetic invoice source",
         objectType: "invoice",
@@ -283,7 +292,7 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       const rule = await createRuleWithVersion(tx, {
         name: "Synthetic release candidate rule",
         summary: "Only synthetic release evidence is evaluated by this fixture.",
-        content: { version: 1, definition: releaseRuleDefinition, severity: "HIGH" },
+        content: { version: 1, definition: { ...releaseRuleDefinition, capabilityId: sourceId }, severity: "HIGH" },
       });
       ruleId = String(rule.id);
       const initialVersion = (rule.versions as Array<{ id: string }>)[0];
@@ -304,10 +313,29 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       });
       if (!activated) throw new Error("Could not activate the synthetic release rule.");
 
+      const otherReleaseRule = await createRuleWithVersion(tx, {
+        name: "Other capability release rule",
+        summary: "A same-object-type rule must not evaluate another capability's events.",
+        content: { version: 1, definition: { ...releaseRuleDefinition, capabilityId: otherReleaseSourceId }, severity: "HIGH" },
+      });
+      const otherReleaseApproved = await reviewRuleVersion(tx, {
+        ruleId: String(otherReleaseRule.id),
+        version: 1,
+        decision: "approve",
+        comment: "Approved cross-capability isolation fixture.",
+      });
+      if (!otherReleaseApproved) throw new Error("Could not approve the cross-capability fixture rule.");
+      const otherReleaseActivated = await setRuleAction(tx, {
+        ruleId: String(otherReleaseRule.id),
+        expectedCurrentVersion: 1,
+        action: "activate",
+      });
+      if (!otherReleaseActivated) throw new Error("Could not activate the cross-capability fixture rule.");
+
       const invoiceRule = await createRuleWithVersion(tx, {
         name: "Synthetic invoice payment rule",
         summary: "Second synthetic domain for shared event/evidence contract replay.",
-        content: { version: 1, definition: invoiceRuleDefinition, severity: "HIGH" },
+        content: { version: 1, definition: { ...invoiceRuleDefinition, capabilityId: invoiceSourceId }, severity: "HIGH" },
       });
       invoiceRuleId = String(invoiceRule.id);
       const initialInvoiceVersion = (invoiceRule.versions as Array<{ id: string }>)[0];
@@ -463,6 +491,38 @@ const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
       });
       expect(row?.evidenceContent.fields).toEqual(scenario.expectedFields);
     }
+  });
+
+  it("does not evaluate an event with another capability's same-object-type rule", async () => {
+    const sourceEventId = `release-cross-capability-${randomUUID()}`;
+    const sourceEvent = await database.transaction(scope, async (tx) => insertSourceEvent(tx, {
+      sourceId,
+      sourceEventId,
+      eventKey: `synthetic-release:${sourceEventId}`,
+      objectRef: "fixture-release-cross-capability",
+      payload: {
+        release: { inScope: true },
+        commit: { merged: true },
+        candidate: { association: "release-42", included: false },
+      },
+    }));
+    const result = await evaluateSourceEvent(database, scope, {
+      id: randomUUID(),
+      payload: { sourceEventId: sourceEvent.id, objectType: "release", objectRef: "fixture-release-cross-capability" },
+    } as unknown as StoredJob);
+    expect(result.status).toBe("DONE");
+    expect(result.results).toHaveLength(1);
+    const persisted = await database.transaction(scope, async (tx) => tx.query<{ count: number; ruleVersionIds: string[] }>(
+      `SELECT count(DISTINCT event_row.id)::integer AS count,
+              array_agg(DISTINCT event_row.rule_version_id::text) AS "ruleVersionIds"
+         FROM monitor_events event_row
+         JOIN source_events source_row
+           ON source_row.organization_id = event_row.organization_id
+          AND source_row.project_id = event_row.project_id AND source_row.id = event_row.source_event_id
+        WHERE source_row.source_id = $1 AND source_row.source_event_id = $2`,
+      [sourceId, sourceEventId],
+    ));
+    expect(persisted.rows[0]).toMatchObject({ count: 1, ruleVersionIds: [ruleVersionId] });
   });
 
   it("reuses the approved event and evidence contract for a second synthetic business domain", async () => {

@@ -15,6 +15,7 @@ import type {
 export interface InsertSourceEventInput {
   id?: string;
   sourceId: string;
+  capabilityVersion?: number | null;
   sourceEventId: string;
   eventKey: string;
   objectRef?: string;
@@ -188,15 +189,28 @@ export async function insertSourceEvent(
   input: InsertSourceEventInput,
 ): Promise<InsertSourceEventResult> {
   const id = input.id ?? randomUUID();
+  let capabilityVersion = input.capabilityVersion;
+  if (capabilityVersion === undefined) {
+    const capability = await tx.query<{ version: number }>(
+      `SELECT version FROM capabilities
+        WHERE organization_id = $1 AND project_id = $2 AND id::text = $3
+        FOR SHARE`,
+      [tx.scope.organizationId, tx.scope.projectId, input.sourceId],
+    );
+    capabilityVersion = capability.rowCount === 1 ? Number(capability.rows[0]?.version) : null;
+  }
+  if (capabilityVersion !== null && (!Number.isSafeInteger(capabilityVersion) || capabilityVersion < 1)) {
+    throw new Error("SOURCE_CAPABILITY_VERSION_INVALID");
+  }
   const result = await tx.query<InsertSourceEventResult>(
     `INSERT INTO source_events
        (id, organization_id, project_id, source_id, source_event_id, event_key,
-        object_ref, happened_at, payload)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+        object_ref, happened_at, payload, capability_version)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
      ON CONFLICT (organization_id, project_id, source_id, source_event_id) DO NOTHING
      RETURNING id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload`,
     [id, tx.scope.organizationId, tx.scope.projectId, input.sourceId, input.sourceEventId,
-      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload)],
+      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload), capabilityVersion],
   );
   const row = result.rows[0];
   if (row) return { ...row, inserted: true };

@@ -681,6 +681,7 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
         content: {
           version: 1,
           definition: {
+            capabilityId: simulatedCapabilityId,
             objectType: "user_activity",
             checks: [{
               id: "synthetic-user-activity",

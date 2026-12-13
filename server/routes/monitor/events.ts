@@ -112,11 +112,13 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           objectType: string;
           credentialRef: string | null;
           status: string;
+          version: number;
         }>(
           `SELECT id::text, source_type AS "sourceType", object_type AS "objectType",
-                  credential_ref AS "credentialRef", status
+                  credential_ref AS "credentialRef", status, version
              FROM capabilities
-            WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+            WHERE organization_id = $1 AND project_id = $2 AND id = $3
+            FOR SHARE`,
           [actor.organizationId, actor.projectId, request.params.id],
         );
         const source = sourceResult.rows[0];
@@ -127,6 +129,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         }
         const event = await insertSourceEvent(tx, {
           sourceId: request.params.id,
+          capabilityVersion: Number(source.version),
           sourceEventId: body.sourceEventId,
           eventKey: requestDigest({ sourceId: request.params.id, objectRef: body.objectRef, payload: body.payload }),
           objectRef: body.objectRef,

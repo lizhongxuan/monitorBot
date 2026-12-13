@@ -307,7 +307,7 @@ async function main() {
         });
         return;
       }
-      if (String(input.sourceEvent.objectRef).startsWith("source-auth-revoked-")) {
+      if (String(input.sourceEvent.objectRef).startsWith("source-auth-")) {
         await new Promise((resolve) => {
           pendingSourceRevocationResponse = () => {
             try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
@@ -689,6 +689,39 @@ async function main() {
     );
     assert(restoredSource.rowCount === 1, "The fixture source capability was not restored after the revocation race.");
 
+    const sourceVersionChangeEvent = await createEvent("source-auth-version-change");
+    await waitFor(() => typeof pendingSourceRevocationResponse === "function",
+      "Bot response to pause while its source credential reference changes", [api, worker]);
+    const rotatedCredential = await database.query(
+      `UPDATE capabilities SET credential_ref = $2, version = version + 1, updated_at = now()
+        WHERE id = $1 AND status = 'ACTIVE' AND credential_ref IS NULL RETURNING id`,
+      [result.fixtureCapabilityId, "secret-store/fixture-rotated-during-request"],
+    );
+    assert(rotatedCredential.rowCount === 1, "The fixture source credential reference was not empty before rotation.");
+    pendingSourceRevocationResponse();
+    const changedSourceVersionOperation = await operationUntil(sourceVersionChangeEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    const changedSourceVersionVerdict = await database.query(
+      `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds"
+         FROM monitor_events event_row
+         JOIN verdicts verdict_row
+           ON verdict_row.organization_id = event_row.organization_id
+          AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+        WHERE event_row.object_ref = $1
+        ORDER BY verdict_row.created_at DESC LIMIT 1`,
+      [sourceVersionChangeEvent.objectRef],
+    );
+    assert(changedSourceVersionOperation.status === "DONE"
+      && changedSourceVersionOperation.result?.judgmentOutcome === "UNKNOWN"
+      && changedSourceVersionVerdict.rows[0]?.outcome === "UNKNOWN"
+      && changedSourceVersionVerdict.rows[0]?.evidenceIds?.length === 0,
+    "A delayed Bot verdict was accepted after the source credential reference changed.");
+    const restoredCredential = await database.query(
+      `UPDATE capabilities SET credential_ref = NULL, version = version + 1, updated_at = now()
+        WHERE id = $1 AND credential_ref = $2 RETURNING id`,
+      [result.fixtureCapabilityId, "secret-store/fixture-rotated-during-request"],
+    );
+    assert(restoredCredential.rowCount === 1, "The fixture source credential reference was not restored after rotation.");
+
     const lostEvent = await createEvent("lost");
     const lostOperation = await operationUntil(lostEvent.operationId, ["SUBMIT_UNKNOWN"]);
     const ambiguousRetryResponse = await fetch(`${baseUrl}/api/monitor/operations/${lostOperation.operationId}/retries`, {
@@ -931,7 +964,7 @@ async function main() {
     const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
     const verifiedThreads = new Set([asyncThread, waitingApprovalOperation.result.thread, repeatedDraftPost.thread]);
     const flowGets = gets.filter((item) => verifiedThreads.has(item.thread));
-    assert(posts.length === 14, `Expected fourteen Bot POSTs including two rule drafts, a stale-version check, and a source-revocation check; observed ${posts.length}.`);
+    assert(posts.length === 15, `Expected fifteen Bot POSTs including two rule drafts, a stale-version check, and two source-authorization checks; observed ${posts.length}.`);
     assert(draftPosts.length === 2, `Expected two request-config draft POSTs; observed ${draftPosts.length}.`);
     assert(flowGets.length === 5
       && flowGets.filter((item) => item.thread === asyncThread && item.status === "completed").length === 1
@@ -955,6 +988,16 @@ async function main() {
       return data;
     }
 
+    const simulatedOutputContract = {
+      type: "object",
+      properties: {
+        userId: { type: "string" },
+        eventType: { type: "string" },
+        riskScore: { type: "integer" },
+        synthetic: { type: "boolean" },
+      },
+      required: ["userId", "eventType", "riskScore", "synthetic"],
+    };
     const simulatedCapability = await postAdmin("/api/monitor/capabilities", {
       requestId: `sim-user-capability-${randomUUID()}`,
       name: "Worker smoke simulated user activity",
@@ -965,17 +1008,84 @@ async function main() {
       sourceType: "DATA_SOURCE",
       sourceRef: `fixture://simulated-user/${simulatedUserId}`,
       inputContract: { type: "object", properties: {} },
-      outputContract: {
-        type: "object",
-        properties: {
-          userId: { type: "string" },
-          eventType: { type: "string" },
-          riskScore: { type: "integer" },
-          synthetic: { type: "boolean" },
-        },
-        required: ["userId", "eventType", "riskScore", "synthetic"],
-      },
+      outputContract: simulatedOutputContract,
     }, 201, "Simulated user capability creation");
+
+    const unrelatedUserId = `${simulatedUserId}-other`;
+    const unrelatedCapability = await postAdmin("/api/monitor/capabilities", {
+      requestId: `sim-user-other-capability-${randomUUID()}`,
+      name: "Unrelated user activity capability",
+      domain: "local simulation",
+      objectType: "user_activity",
+      scope: { userId: unrelatedUserId },
+      freshnessSeconds: 86_400,
+      sourceType: "DATA_SOURCE",
+      sourceRef: `fixture://simulated-user/${unrelatedUserId}`,
+      inputContract: { type: "object", properties: {} },
+      outputContract: simulatedOutputContract,
+    }, 201, "Unrelated user activity capability creation");
+    const unrelatedCollector = await postAdmin("/api/monitor/collectors", {
+      requestId: `sim-user-other-collector-${randomUUID()}`,
+      name: "Unrelated user activity collector",
+      sourceType: "DATA_SOURCE",
+      cadenceSeconds: 86_400,
+      definition: {
+        capabilityId: unrelatedCapability.id,
+        objectType: "user_activity",
+        parameters: {},
+      },
+    }, 201, "Unrelated capability collector creation");
+    await postAdmin(`/api/monitor/collectors/${unrelatedCollector.id}/versions/1/reviews`, {
+      requestId: `sim-user-other-collector-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Approved cross-capability isolation fixture.",
+    }, 200, "Unrelated capability collector approval");
+    await postAdmin(`/api/monitor/collectors/${unrelatedCollector.id}/actions`, {
+      requestId: `sim-user-other-collector-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Unrelated capability collector activation");
+    const unrelatedRule = await postAdmin("/api/monitor/rules", {
+      requestId: `sim-user-other-rule-${randomUUID()}`,
+      name: "Unrelated capability activity rule",
+      summary: "Confirms same-object-type rules stay bound to their own capability.",
+      severity: "HIGH",
+      definition: {
+        capabilityId: unrelatedCapability.id,
+        objectType: "user_activity",
+        checks: [{
+          id: "other-capability-synthetic-activity",
+          field: "synthetic",
+          operator: "equals",
+          value: true,
+          outcome: "RISK",
+          reason: "This rule belongs only to its own capability.",
+        }],
+      },
+    }, 201, "Unrelated capability rule creation");
+    await postAdmin(`/api/monitor/rules/${unrelatedRule.id}/versions/1/reviews`, {
+      requestId: `sim-user-other-rule-review-${randomUUID()}`,
+      expectedVersion: 1,
+      decision: "approve",
+      comment: "Approved cross-capability isolation fixture.",
+    }, 200, "Unrelated capability rule approval");
+    await postAdmin(`/api/monitor/rules/${unrelatedRule.id}/actions`, {
+      requestId: `sim-user-other-rule-activate-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "activate",
+    }, 200, "Unrelated capability rule activation");
+    await postAdmin(`/api/monitor/collectors/${unrelatedCollector.id}/actions`, {
+      requestId: `sim-user-other-collector-pause-${randomUUID()}`,
+      expectedVersion: 1,
+      action: "pause",
+    }, 200, "Unrelated capability collector pause");
+    // Keep this approved rule active for the scope-isolation check without
+    // running its one-shot activation poll in the simulated Bot workflow.
+    await database.query(
+      "DELETE FROM jobs WHERE kind = 'collector.poll' AND aggregate_id = $1 AND status = 'QUEUED'",
+      [unrelatedCollector.id],
+    );
 
     const simulatedCollector = await postAdmin("/api/monitor/collectors", {
       requestId: `sim-user-collector-${randomUUID()}`,
@@ -1220,6 +1330,8 @@ async function main() {
       staleRuleVersionEvidenceCount: staleRuleVersionVerdict.rows[0]?.evidenceIds?.length,
       revokedSourceStatus: revokedSourceOperation.result?.judgmentOutcome,
       revokedSourceEvidenceCount: revokedSourceVerdict.rows[0]?.evidenceIds?.length,
+      changedSourceAuthorizationStatus: changedSourceVersionOperation.result?.judgmentOutcome,
+      changedSourceAuthorizationEvidenceCount: changedSourceVersionVerdict.rows[0]?.evidenceIds?.length,
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
       botHealthAfterExplicitFailure: botUnavailableHealth.metrics.botConnectivity,
