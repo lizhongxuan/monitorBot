@@ -19,6 +19,7 @@ let server;
 let pendingCrashResponse;
 let pendingNeedsDataResponse;
 let pendingRuleVersionChangeResponse;
+let pendingSourceRevocationResponse;
 let needsDataCapabilityId;
 let approveNextRuleDraft = false;
 const approvedThreads = new Set();
@@ -301,6 +302,16 @@ async function main() {
           pendingRuleVersionChangeResponse = () => {
             try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
             pendingRuleVersionChangeResponse = undefined;
+            resolve();
+          };
+        });
+        return;
+      }
+      if (String(input.sourceEvent.objectRef).startsWith("source-auth-revoked-")) {
+        await new Promise((resolve) => {
+          pendingSourceRevocationResponse = () => {
+            try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
+            pendingSourceRevocationResponse = undefined;
             resolve();
           };
         });
@@ -648,6 +659,36 @@ async function main() {
       && staleRuleVersionVerdict.rows[0]?.evidenceIds?.length === 0,
     "The stale Bot reply retained a non-UNKNOWN verdict or evidence reference.");
 
+    const sourceRevocationEvent = await createEvent("source-auth-revoked");
+    await waitFor(() => typeof pendingSourceRevocationResponse === "function",
+      "Bot response to pause while its source authorization is revoked", [api, worker]);
+    const revokedSource = await database.query(
+      `UPDATE capabilities SET status = 'UNAVAILABLE', version = version + 1, updated_at = now()
+        WHERE id = $1 AND status = 'ACTIVE' RETURNING id`, [result.fixtureCapabilityId],
+    );
+    assert(revokedSource.rowCount === 1, "The source capability was not active before the revocation race.");
+    pendingSourceRevocationResponse();
+    const revokedSourceOperation = await operationUntil(sourceRevocationEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    const revokedSourceVerdict = await database.query(
+      `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds"
+         FROM monitor_events event_row
+         JOIN verdicts verdict_row
+           ON verdict_row.organization_id = event_row.organization_id
+          AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+        WHERE event_row.object_ref = $1
+        ORDER BY verdict_row.created_at DESC LIMIT 1`,
+      [sourceRevocationEvent.objectRef],
+    );
+    assert(revokedSourceOperation.status === "DONE" && revokedSourceOperation.result?.judgmentOutcome === "UNKNOWN"
+      && revokedSourceVerdict.rows[0]?.outcome === "UNKNOWN"
+      && revokedSourceVerdict.rows[0]?.evidenceIds?.length === 0,
+    "A delayed Bot verdict was accepted after its source capability became unavailable.");
+    const restoredSource = await database.query(
+      `UPDATE capabilities SET status = 'ACTIVE', version = version + 1, updated_at = now()
+        WHERE id = $1 AND status = 'UNAVAILABLE' RETURNING id`, [result.fixtureCapabilityId],
+    );
+    assert(restoredSource.rowCount === 1, "The fixture source capability was not restored after the revocation race.");
+
     const lostEvent = await createEvent("lost");
     const lostOperation = await operationUntil(lostEvent.operationId, ["SUBMIT_UNKNOWN"]);
     const ambiguousRetryResponse = await fetch(`${baseUrl}/api/monitor/operations/${lostOperation.operationId}/retries`, {
@@ -890,7 +931,7 @@ async function main() {
     const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
     const verifiedThreads = new Set([asyncThread, waitingApprovalOperation.result.thread, repeatedDraftPost.thread]);
     const flowGets = gets.filter((item) => verifiedThreads.has(item.thread));
-    assert(posts.length === 13, `Expected thirteen Bot POSTs including two rule drafts and a stale-version check; observed ${posts.length}.`);
+    assert(posts.length === 14, `Expected fourteen Bot POSTs including two rule drafts, a stale-version check, and a source-revocation check; observed ${posts.length}.`);
     assert(draftPosts.length === 2, `Expected two request-config draft POSTs; observed ${draftPosts.length}.`);
     assert(flowGets.length === 5
       && flowGets.filter((item) => item.thread === asyncThread && item.status === "completed").length === 1
@@ -1177,6 +1218,8 @@ async function main() {
       approvalResumedAfterBotApproval: approvalOperation.result?.judgmentOutcome === "VALIDATED",
       staleRuleVersionStatus: staleRuleVersionOperation.result?.judgmentOutcome,
       staleRuleVersionEvidenceCount: staleRuleVersionVerdict.rows[0]?.evidenceIds?.length,
+      revokedSourceStatus: revokedSourceOperation.result?.judgmentOutcome,
+      revokedSourceEvidenceCount: revokedSourceVerdict.rows[0]?.evidenceIds?.length,
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
       botHealthAfterExplicitFailure: botUnavailableHealth.metrics.botConnectivity,
@@ -1196,6 +1239,7 @@ async function main() {
     pendingCrashResponse?.();
     pendingNeedsDataResponse?.();
     pendingRuleVersionChangeResponse?.();
+    pendingSourceRevocationResponse?.();
     await database.end();
     await stop(worker);
     await stop(api);
@@ -1206,6 +1250,7 @@ async function main() {
 main().catch(async (error) => {
   pendingCrashResponse?.();
   pendingRuleVersionChangeResponse?.();
+  pendingSourceRevocationResponse?.();
   for (const handle of processes.slice().reverse()) await stop(handle);
   if (server?.listening) await new Promise((resolve) => server.close(() => resolve()));
   process.stderr.write(`${error instanceof Error ? error.message : "unknown error"}\n`);

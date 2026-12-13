@@ -1831,7 +1831,8 @@ async function botSingleEvidenceProblem(
             source_row.payload AS "sourcePayload", event_row.object_type AS "eventObjectType",
             event_row.object_ref AS "eventObjectRef", event_row.rule_version_id AS "eventRuleVersionId",
             rule_version.version AS "ruleVersion", rule_version.review_status AS "reviewStatus",
-            rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion"
+            rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion",
+            capability.status AS "capabilityStatus", capability.source_type AS "capabilitySourceType"
        FROM evidence AS evidence_row
        JOIN monitor_events AS event_row
          ON event_row.organization_id = evidence_row.organization_id
@@ -1839,6 +1840,9 @@ async function botSingleEvidenceProblem(
        JOIN source_events AS source_row
          ON source_row.organization_id = evidence_row.organization_id
         AND source_row.project_id = evidence_row.project_id AND source_row.id = $5
+       JOIN capabilities AS capability
+         ON capability.organization_id = source_row.organization_id
+        AND capability.project_id = source_row.project_id AND capability.id::text = source_row.source_id
        JOIN rule_versions AS rule_version
          ON rule_version.organization_id = event_row.organization_id
         AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
@@ -1847,7 +1851,7 @@ async function botSingleEvidenceProblem(
         AND rule_config.project_id = rule_version.project_id AND rule_config.id = rule_version.rule_id
       WHERE evidence_row.organization_id = $1 AND evidence_row.project_id = $2
         AND evidence_row.id = $3 AND evidence_row.event_id = $4
-      FOR SHARE OF evidence_row, event_row, source_row, rule_version, rule_config`,
+      FOR SHARE OF evidence_row, event_row, source_row, capability, rule_version, rule_config`,
     [scope.organizationId, scope.projectId, target.evidenceId, target.eventId, plan.sourceEventId],
   );
   const row = result.rows[0];
@@ -1856,6 +1860,9 @@ async function botSingleEvidenceProblem(
   const staleAt = row.staleAt === null ? null : evidenceDate(row.staleAt);
   if (!capturedAt || capturedAt.getTime() > Date.now() + 60_000 || (row.staleAt !== null && (!staleAt || staleAt.getTime() <= Date.now()))) {
     return "研判证据缺失有效采集时间或已过期，结论保持待确认。";
+  }
+  if (row.capabilityStatus !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(String(row.capabilitySourceType))) {
+    return "研判来源当前不可用或授权已撤销，结论保持待确认。";
   }
   const content = record(row.content);
   const supplemental = content.kind === "supplemental_read";
