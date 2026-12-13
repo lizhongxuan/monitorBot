@@ -48,7 +48,7 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 开发和测试环境可用 `fixture://simulated-user/<用户标识>` 创建一个纯进程内模拟来源，不访问网络或真实账号。`scope.userId` 必须与来源中的标识相同；`objectType` 固定为 `user_activity`。每次采集生成 5 条模拟活动，包含 `userId`、`displayName`、`department`、`eventType`、`result`、`riskScore` 和 `synthetic: true`。同一用户在同一采集周期内得到稳定事件 ID，重试不会重复入库；下一周期生成新的样本。生产环境拒绝启用该来源。
 
-先用超级管理员登记能力（`outputContract` 只开放希望规则和 Bot 读取的字段）：
+超级管理员调用 `POST /api/monitor/capabilities` 登记能力（`outputContract` 只开放希望规则和 Bot 读取的字段）：
 
 ```json
 {
@@ -77,7 +77,23 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 }
 ```
 
-取响应中的 capability `id`，创建采集器草稿，再沿用现有“审核通过 → 启用”流程。采集周期可设为 60 秒，`definition` 使用 `{"capabilityId":"<能力ID>","objectType":"user_activity","parameters":{}}`，不要设置 `sampleEvents`。启用后，Worker 会把样本写入正常的来源事件、规则评估、证据和健康状态链路；要产生风险事件，还需另行创建并启用引用该能力的规则。
+该请求返回 `201`，从响应取 capability `id`，例如 `{"id":"<capability-id>","status":"AVAILABLE"}`（仅展示关键字段）。随后 `POST /api/monitor/collectors` 创建草稿：
+
+```json
+{
+  "requestId": "sim-user-alice-collector-v1",
+  "name": "演示用户 Alice 活动采集器",
+  "sourceType": "DATA_SOURCE",
+  "cadenceSeconds": 60,
+  "definition": {
+    "capabilityId": "<capability-id>",
+    "objectType": "user_activity",
+    "parameters": {}
+  }
+}
+```
+
+此请求也返回 `201`，从响应取 collector `id`。按现有版本流程调用 `POST /api/monitor/collectors/<collector-id>/versions/1/reviews`，传入 `{"requestId":"sim-user-alice-review-v1","expectedVersion":1,"decision":"approve"}`；再调用 `POST /api/monitor/collectors/<collector-id>/actions`，传入 `{"requestId":"sim-user-alice-activate-v1","expectedVersion":1,"action":"activate"}`。不要设置 `sampleEvents`。启用后，Worker 会把样本写入正常的来源事件、规则评估、证据和健康状态链路；要产生风险事件，还需另行创建并启用引用该能力的规则。
 
 ## 来源推送认证
 
