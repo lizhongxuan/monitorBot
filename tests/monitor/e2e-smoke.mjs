@@ -441,6 +441,10 @@ assert(otherOrgHealth.status === 200 && otherOrgHealth.data.metrics.sourceEvents
   && otherOrgHealth.data.metrics.freshDataSources === 0
   && otherOrgHealth.data.metrics.staleDataSources === 0
   && otherOrgHealth.data.metrics.unknownFreshnessDataSources === 0
+  && otherOrgHealth.data.metrics.collectorPollJobs24h === 0
+  && otherOrgHealth.data.metrics.botRateLimitedJobs === 0
+  && otherOrgHealth.data.metrics.botRateLimitEvents24h === 0
+  && otherOrgHealth.data.metrics.affectedRules === 0
   && otherOrgHealth.data.metrics.failedNotifications === 0
   && otherOrgHealth.data.metrics.unknownNotifications === 0,
   "Health metrics leaked across organizations.");
@@ -455,6 +459,16 @@ assert(healthMetrics.sourceFreshness === expectedFreshness
     === healthMetrics.activeDataSources
   && (healthMetrics.staleDataSources === 0 || adminHealth.data.issues.some((issue) => issue.id === "stale-data-sources")),
   `Freshness status did not match registered source thresholds: ${JSON.stringify(healthMetrics)}.`);
+const collectorPollJobs24h = healthMetrics.collectorPollJobs24h;
+const expectedCollectorSuccessRate = collectorPollJobs24h === 0 ? null
+  : Math.round(healthMetrics.successfulCollectorPollJobs24h / collectorPollJobs24h * 1_000) / 10;
+assert(healthMetrics.collectorPollJobs24h === healthMetrics.successfulCollectorPollJobs24h + healthMetrics.failedCollectorPollJobs24h
+  && healthMetrics.collectorSuccessRate24h === expectedCollectorSuccessRate
+  && Number.isInteger(healthMetrics.oldestReadyJobWaitSeconds)
+  && Number.isInteger(healthMetrics.botRateLimitedJobs)
+  && Number.isInteger(healthMetrics.botRateLimitEvents24h)
+  && Number.isInteger(healthMetrics.affectedRules),
+  `Queue, collection, Bot throttle or affected-rule metrics were inconsistent: ${JSON.stringify(healthMetrics)}.`);
 
 const parameterizedObjectType = `parameterized_${runId.slice(0, 8)}`;
 const parameterizedRequest = await call(admin, "POST", "/api/monitor/requests", {

@@ -115,6 +115,10 @@ function labelForStatus(status?: string): string {
     SILENCED: "已静默",
     QUEUED: "排队中",
     RUNNING: "处理中",
+    FRESH: "新鲜",
+    STALE: "已过刷新周期",
+    EXPIRED: "已过期",
+    RATE_LIMITED: "限流等待",
     SUBMITTING: "正在提交",
     WAITING_APPROVAL: "等待底座内人工审批",
     SUBMIT_UNKNOWN: "提交结果未知",
@@ -125,8 +129,8 @@ function labelForStatus(status?: string): string {
 
 function toneForStatus(status?: string): string {
   if (status === "RISK" || status === "FAILED" || status === "REJECTED" || status === "error") return "danger";
-  if (status === "healthy" || status === "PASS" || status === "APPROVED" || status === "ACTIVE" || status === "ENABLED" || status === "DELIVERED" || status === "DONE") return "success";
-  if (status === "warning") return "warning";
+  if (status === "healthy" || status === "PASS" || status === "APPROVED" || status === "ACTIVE" || status === "ENABLED" || status === "DELIVERED" || status === "DONE" || status === "FRESH") return "success";
+  if (status === "warning" || status === "STALE" || status === "EXPIRED" || status === "RATE_LIMITED") return "warning";
   if (status === "UNKNOWN" || status === "SUBMIT_UNKNOWN" || status === "WAITING_APPROVAL") return "warning";
   if (status === "OPEN" || status === "PENDING" || status === "PENDING_REVIEW" || status === "DRAFT") return "accent";
   return "neutral";
@@ -136,7 +140,19 @@ function healthMetricLabel(key: string): string {
   const labels: Record<string, string> = {
     sourceEvents: "来源事件数",
     latestSourceEventAt: "最近来源时间",
+    activeDataSources: "已启用数据源",
+    freshDataSources: "新鲜数据源",
+    staleDataSources: "已过刷新周期的数据源",
+    unknownFreshnessDataSources: "新鲜度未知的数据源",
+    collectorPollJobs24h: "近 24 小时已完成采集任务",
+    successfulCollectorPollJobs24h: "近 24 小时成功采集任务",
+    failedCollectorPollJobs24h: "近 24 小时失败采集任务",
+    collectorSuccessRate24h: "近 24 小时采集成功率",
     queuedJobs: "等待任务",
+    oldestReadyJobWaitSeconds: "可执行队列最长等待",
+    botRateLimitedJobs: "等待 Bot 限流重试",
+    botRateLimitEvents24h: "近 24 小时 Bot 限流次数",
+    botNextRetryAt: "下次 Bot 限流重试",
     runningJobs: "运行中任务",
     expiredLeases: "过期租约",
     failedJobs: "失败任务",
@@ -148,6 +164,7 @@ function healthMetricLabel(key: string): string {
     unknownNotifications: "通知回执未知",
     openTickets: "未关闭工单",
     openGaps: "待补齐缺口",
+    affectedRules: "仍有未关闭事件的规则",
     botConnectivity: "OpenMausBot 连接",
     sourceConnectivity: "数据源连接",
     credentialValidity: "凭证有效性",
@@ -158,10 +175,23 @@ function healthMetricLabel(key: string): string {
 }
 
 function healthMetricValue(key: string, value: unknown): string {
+  if (key === "collectorSuccessRate24h") {
+    if (value == null) return "未知（近 24 小时无已完成采集）";
+    const rate = Number(value);
+    return Number.isFinite(rate) ? `${rate.toFixed(1)}%` : "未知";
+  }
+  if (key === "oldestReadyJobWaitSeconds" && typeof value === "number") return `${value} 秒`;
+  if (key === "botNextRetryAt") {
+    return typeof value === "string" && Number.isFinite(Date.parse(value)) ? formatDate(value) : "暂无重试排期";
+  }
   if (value == null) return key === "latestSourceEventAt" || key === "lastAuditAt" ? "暂无记录" : "未知";
   if (key === "botConnectivity" && value === "UNKNOWN") return "未知（未探测）";
   if ((key === "sourceConnectivity" || key === "credentialValidity") && value === "UNKNOWN") return "未知（未探测）";
-  if (key === "sourceFreshness" && value === "UNKNOWN") return "未知（阈值未配置）";
+  if (key === "sourceFreshness") {
+    if (value === "FRESH") return "新鲜";
+    if (value === "STALE") return "已过刷新周期";
+    if (value === "UNKNOWN") return "未知（无刷新周期或尚无来源样本）";
+  }
   if (key === "latestSourceEventAt" || key === "lastAuditAt") {
     return typeof value === "string" && Number.isFinite(Date.parse(value)) ? formatDate(value) : "未知";
   }

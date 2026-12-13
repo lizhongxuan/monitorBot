@@ -11,7 +11,15 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
     freshDataSources: 0,
     staleDataSources: 0,
     unknownFreshnessDataSources: 0,
+    collectorPollJobs24h: 0,
+    successfulCollectorPollJobs24h: 0,
+    failedCollectorPollJobs24h: 0,
+    collectorSuccessRate24h: null,
     queuedJobs: 0,
+    oldestReadyJobWaitSeconds: 0,
+    botRateLimitedJobs: 0,
+    botRateLimitEvents24h: 0,
+    botNextRetryAt: null,
     runningJobs: 0,
     expiredLeases: 0,
     failedJobs: 0,
@@ -23,6 +31,7 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
     unknownNotifications: 0,
     openTickets: 0,
     openGaps: 0,
+    affectedRules: 0,
     ...overrides,
   };
 }
@@ -46,6 +55,38 @@ describe("monitor health response", () => {
     ]));
     expect(health.issues.find((issue) => issue.id === "queued-jobs")?.message)
       .toContain("单凭数量不能判定为处理故障");
+  });
+
+  it("reports collection success, queue wait, Bot throttling and affected rules from persisted metrics", () => {
+    const health = buildHealthResponse(summary({
+      collectorPollJobs24h: 3,
+      successfulCollectorPollJobs24h: 2,
+      failedCollectorPollJobs24h: 1,
+      collectorSuccessRate24h: "66.7",
+      queuedJobs: 2,
+      oldestReadyJobWaitSeconds: 45,
+      botRateLimitedJobs: 1,
+      botRateLimitEvents24h: 4,
+      botNextRetryAt: "2026-12-13T01:00:00.000Z",
+      affectedRules: 2,
+    }), []);
+
+    expect(health.metrics).toMatchObject({
+      collectorPollJobs24h: 3,
+      successfulCollectorPollJobs24h: 2,
+      failedCollectorPollJobs24h: 1,
+      collectorSuccessRate24h: 66.7,
+      oldestReadyJobWaitSeconds: 45,
+      botRateLimitedJobs: 1,
+      botRateLimitEvents24h: 4,
+      botNextRetryAt: "2026-12-13T01:00:00.000Z",
+      affectedRules: 2,
+    });
+    expect(health.issues).toContainEqual(expect.objectContaining({
+      id: "bot-rate-limited",
+      status: "RATE_LIMITED",
+      severity: "warning",
+    }));
   });
 
   it("treats failed operations as errors and keeps their count distinct from failed jobs", () => {

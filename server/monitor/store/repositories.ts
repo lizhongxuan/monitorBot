@@ -1810,7 +1810,31 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
                 WHERE source_event.organization_id = capability.organization_id
                   AND source_event.project_id = capability.project_id
                   AND source_event.source_id = capability.id::text)))::integer AS "unknownFreshnessDataSources",
+       (SELECT count(*) FILTER (WHERE status IN ('DONE', 'FAILED'))::integer FROM jobs
+          WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
+            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "collectorPollJobs24h",
+       (SELECT count(*) FILTER (WHERE status = 'DONE')::integer FROM jobs
+          WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
+            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "successfulCollectorPollJobs24h",
+       (SELECT count(*) FILTER (WHERE status = 'FAILED')::integer FROM jobs
+          WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
+            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "failedCollectorPollJobs24h",
+       (SELECT CASE WHEN count(*) = 0 THEN NULL
+              ELSE round(100.0 * count(*) FILTER (WHERE status = 'DONE') / count(*), 1)
+          END
+          FROM jobs WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll'
+            AND status IN ('DONE', 'FAILED') AND updated_at >= now() - interval '24 hours') AS "collectorSuccessRate24h",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'QUEUED')::integer AS "queuedJobs",
+       COALESCE((SELECT floor(GREATEST(0, EXTRACT(EPOCH FROM (now() - min(created_at)))))::integer
+          FROM jobs WHERE organization_id = $1 AND project_id = $2
+            AND status = 'QUEUED' AND available_at <= now()), 0)::integer AS "oldestReadyJobWaitSeconds",
+       (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2
+          AND status = 'QUEUED' AND last_error->>'code' = 'BOT_API_RATE_LIMITED')::integer AS "botRateLimitedJobs",
+       (SELECT count(*) FROM audit_log WHERE organization_id = $1 AND project_id = $2
+          AND action = 'bot_api.attempt_rate_limited' AND occurred_at >= now() - interval '24 hours')::integer AS "botRateLimitEvents24h",
+       (SELECT min(available_at) FROM jobs WHERE organization_id = $1 AND project_id = $2
+          AND status = 'QUEUED' AND last_error->>'code' = 'BOT_API_RATE_LIMITED'
+          AND available_at > now()) AS "botNextRetryAt",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'RUNNING')::integer AS "runningJobs",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'RUNNING' AND lease_until <= now())::integer AS "expiredLeases",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'FAILED')::integer AS "failedJobs",
@@ -1821,7 +1845,12 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
        (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2 AND status = 'FAILED')::integer AS "failedNotifications",
        (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2 AND status = 'UNKNOWN')::integer AS "unknownNotifications",
        (SELECT count(*) FROM tickets WHERE organization_id = $1 AND project_id = $2 AND status IN ('OPEN','ACKNOWLEDGED','IN_PROGRESS'))::integer AS "openTickets",
-       (SELECT count(*) FROM gaps WHERE organization_id = $1 AND project_id = $2 AND status IN ('OPEN','RECHECKING'))::integer AS "openGaps"`,
+       (SELECT count(*) FROM gaps WHERE organization_id = $1 AND project_id = $2 AND status IN ('OPEN','RECHECKING'))::integer AS "openGaps",
+       (SELECT count(DISTINCT version.rule_id)::integer FROM monitor_events event_row
+          JOIN rule_versions version ON version.organization_id = event_row.organization_id
+            AND version.project_id = event_row.project_id AND version.id = event_row.rule_version_id
+          WHERE event_row.organization_id = $1 AND event_row.project_id = $2
+            AND event_row.status IN ('OPEN', 'ACKNOWLEDGED')) AS "affectedRules"`,
     [tx.scope.organizationId, tx.scope.projectId],
   );
   return result.rows[0] ?? {};

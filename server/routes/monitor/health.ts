@@ -53,6 +53,13 @@ function count(summary: Record<string, unknown>, key: string): number {
   return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
 }
 
+function percentage(summary: Record<string, unknown>, key: string): number | null {
+  const raw = summary[key];
+  if (raw === null || raw === undefined) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+}
+
 /** Build the operator-facing health view from scoped, persisted metrics only. */
 export function buildHealthResponse(
   summary: Record<string, unknown>,
@@ -71,7 +78,15 @@ export function buildHealthResponse(
     freshDataSources,
     staleDataSources,
     unknownFreshnessDataSources,
+    collectorPollJobs24h: count(summary, "collectorPollJobs24h"),
+    successfulCollectorPollJobs24h: count(summary, "successfulCollectorPollJobs24h"),
+    failedCollectorPollJobs24h: count(summary, "failedCollectorPollJobs24h"),
+    collectorSuccessRate24h: percentage(summary, "collectorSuccessRate24h"),
     queuedJobs: count(summary, "queuedJobs"),
+    oldestReadyJobWaitSeconds: count(summary, "oldestReadyJobWaitSeconds"),
+    botRateLimitedJobs: count(summary, "botRateLimitedJobs"),
+    botRateLimitEvents24h: count(summary, "botRateLimitEvents24h"),
+    botNextRetryAt: summary.botNextRetryAt ?? null,
     runningJobs: count(summary, "runningJobs"),
     expiredLeases: count(summary, "expiredLeases"),
     failedJobs: count(summary, "failedJobs"),
@@ -83,6 +98,7 @@ export function buildHealthResponse(
     unknownNotifications: count(summary, "unknownNotifications"),
     openTickets: count(summary, "openTickets"),
     openGaps: count(summary, "openGaps"),
+    affectedRules: count(summary, "affectedRules"),
     // The API process has no verified Bot health probe; do not infer connectivity from configuration.
     botConnectivity: "UNKNOWN" as const,
     // Connectivity and credentials need explicit probes; freshness uses each active source's configured refresh period.
@@ -125,8 +141,13 @@ export function buildHealthResponse(
   });
   if (metrics.queuedJobs > 0) issues.push({
     id: "queued-jobs", title: "后台任务排队中",
-    message: `${metrics.queuedJobs} 项任务正在排队。未配置等待时长阈值，单凭数量不能判定为处理故障。`,
+    message: `${metrics.queuedJobs} 项任务正在排队；当前最久的可执行任务已等待 ${metrics.oldestReadyJobWaitSeconds} 秒。未配置等待时长阈值，单凭数量不能判定为处理故障。`,
     severity: "warning", status: "QUEUED",
+  });
+  if (metrics.botRateLimitedJobs > 0) issues.push({
+    id: "bot-rate-limited", title: "Bot 请求等待限流窗口",
+    message: `${metrics.botRateLimitedJobs} 项任务因 Bot API 限流等待重试；达到下一次重试时间后由 Worker 自动继续。`,
+    severity: "warning", status: "RATE_LIMITED",
   });
   if (metrics.openGaps > 0) issues.push({
     id: "open-gaps", title: "能力缺口待处理",
@@ -149,7 +170,7 @@ export function buildHealthResponse(
 
   const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;
   const warningCount = metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
-    + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources;
+    + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources + metrics.botRateLimitedJobs;
   const status = failedCount > 0 ? "error" : warningCount > 0 ? "warning" : "unknown";
   return { status, observedAt: summary.observedAt ?? null, metrics, issues };
 }

@@ -77,6 +77,7 @@ describe("monitor store scope", () => {
   let database: MonitorDatabase;
   const scopeA: StoreScope = { organizationId: randomUUID(), projectId: randomUUID(), userId: "fixture-user-a" };
   const scopeB: StoreScope = { organizationId: randomUUID(), projectId: randomUUID(), userId: "fixture-user-b" };
+  const scopeC: StoreScope = { organizationId: randomUUID(), projectId: randomUUID(), userId: "fixture-health-user" };
 
   async function seedScope(scope: StoreScope): Promise<void> {
     await database.transaction(scope, async (tx) => {
@@ -111,6 +112,7 @@ describe("monitor store scope", () => {
     expect(role.rows[0]?.current_user).toBe("monitorbot_store_test_app");
     await seedScope(scopeA);
     await seedScope(scopeB);
+    await seedScope(scopeC);
   });
 
   afterAll(async () => {
@@ -344,6 +346,69 @@ describe("monitor store scope", () => {
     expect(summaries.notifications.some((row) => row.id === result.notification.notification.id)).toBe(true);
     expect(summaries.audit.some((row) => row.objectId === result.event.event.id)).toBe(true);
     expect(Number(summaries.health.openTickets)).toBeGreaterThanOrEqual(1);
+  });
+
+  it("aggregates queue, collection, Bot throttling and affected-rule health within the selected project", async () => {
+    await database.transaction(scopeC, async (tx) => {
+      const rule = await createRuleWithVersion(tx, {
+        name: "Health synthetic affected rule",
+        content: { version: 1, definition: { checks: [] } },
+      });
+      const ruleVersion = (rule.versions as Array<{ id: string }>)[0];
+      if (!ruleVersion) throw new Error("Expected health fixture rule version");
+      await createMonitorEvent(tx, {
+        eventKey: `health-event-${randomUUID()}`,
+        title: "Open health fixture event",
+        severity: "HIGH",
+        ruleVersionId: ruleVersion.id,
+      });
+
+      const successfulPoll = await enqueueJob(tx, {
+        id: randomUUID(), kind: "collector.poll", aggregateType: "collector", dedupeKey: `health-success-${randomUUID()}`,
+      });
+      const failedPoll = await enqueueJob(tx, {
+        id: randomUUID(), kind: "collector.poll", aggregateType: "collector", dedupeKey: `health-failure-${randomUUID()}`,
+      });
+      await tx.query("UPDATE jobs SET status = 'DONE', updated_at = now() WHERE id = $1", [successfulPoll.job.id]);
+      await tx.query("UPDATE jobs SET status = 'FAILED', updated_at = now() WHERE id = $1", [failedPoll.job.id]);
+
+      const readyJob = await enqueueJob(tx, {
+        id: randomUUID(), kind: "source.event.evaluate", aggregateType: "source_event", dedupeKey: `health-queue-${randomUUID()}`,
+      });
+      await tx.query(
+        "UPDATE jobs SET created_at = clock_timestamp() - interval '91 seconds' WHERE id = $1",
+        [readyJob.job.id],
+      );
+      const rateLimitedJob = await enqueueJob(tx, {
+        id: randomUUID(), kind: "source.event.bot_submit", aggregateType: "source_event",
+        dedupeKey: `health-rate-limit-${randomUUID()}`, availableAt: new Date(Date.now() + 120_000),
+      });
+      await tx.query(
+        "UPDATE jobs SET last_error = '{\"code\":\"BOT_API_RATE_LIMITED\"}'::jsonb WHERE id = $1",
+        [rateLimitedJob.job.id],
+      );
+      await appendAudit(tx, {
+        action: "bot_api.attempt_rate_limited", objectType: "bot-api", objectId: "synthetic-bot",
+        outcome: "DENIED", details: { synthetic: true },
+      });
+    });
+
+    const ownSummary = await database.transaction(scopeC, getHealthSummary);
+    const otherSummary = await database.transaction(scopeB, getHealthSummary);
+
+    expect(Number(ownSummary.collectorPollJobs24h)).toBe(2);
+    expect(Number(ownSummary.successfulCollectorPollJobs24h)).toBe(1);
+    expect(Number(ownSummary.failedCollectorPollJobs24h)).toBe(1);
+    expect(Number(ownSummary.collectorSuccessRate24h)).toBe(50);
+    expect(Number(ownSummary.oldestReadyJobWaitSeconds)).toBeGreaterThanOrEqual(90);
+    expect(Number(ownSummary.botRateLimitedJobs)).toBe(1);
+    expect(Number(ownSummary.botRateLimitEvents24h)).toBe(1);
+    expect(Date.parse(String(ownSummary.botNextRetryAt))).toBeGreaterThan(Date.now());
+    expect(Number(ownSummary.affectedRules)).toBe(1);
+    expect(Number(otherSummary.collectorPollJobs24h)).toBe(0);
+    expect(Number(otherSummary.botRateLimitedJobs)).toBe(0);
+    expect(Number(otherSummary.botRateLimitEvents24h)).toBe(0);
+    expect(Number(otherSummary.affectedRules)).toBe(0);
   });
 
   it("accepts only active Skill references registered in the current project", async () => {
