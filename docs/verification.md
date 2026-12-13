@@ -6,7 +6,7 @@
 
 ## 环境
 
-- Node.js `v26.13.0`；PostgreSQL `18.7`；项目分支 `release`，没有 Git remote。
+- Node.js `v26.13.0`；PostgreSQL `18.7`；项目分支 `release`。仓库配置了 `origin`，但本地 `release` 无 upstream，本轮未推送。
 - 项目 `.env` 为本地忽略文件，权限 `0600`；没有写入 DeepSeek key、OpenMausBot key 或其他真实凭证。
 - OpenMausBot 隔离 fixture 版本 `0.1.198`；只创建 `Fixture Starter` 合成 Bot，测试结束后已停止临时 fixture。
 
