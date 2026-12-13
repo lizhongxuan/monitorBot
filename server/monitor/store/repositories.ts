@@ -1873,6 +1873,15 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
            ORDER BY object_id, occurred_at DESC, id DESC
         ) AS latest_credential_poll
         WHERE outcome = 'FAILED' AND error_code = 'SOURCE_CREDENTIAL_INVALID') AS "currentInvalidSourceCredentials",
+       (SELECT count(*)::integer FROM (
+          SELECT DISTINCT ON (result->>'botId') result->>'botId' AS bot_id, status, error->>'code' AS error_code
+            FROM operations
+           WHERE organization_id = $1 AND project_id = $2
+             AND NULLIF(result->>'botId', '') IS NOT NULL
+             AND status IN ('DONE', 'FAILED', 'SUBMIT_UNKNOWN')
+           ORDER BY result->>'botId', updated_at DESC, id DESC
+        ) AS latest_bot_operation
+        WHERE error_code IN ('BOT_BOT_FAILED', 'BOT_UNAVAILABLE')) AS "currentUnavailableBots",
        (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'QUEUED')::integer AS "queuedJobs",
        COALESCE((SELECT floor(GREATEST(0, EXTRACT(EPOCH FROM (now() - min(created_at)))))::integer
           FROM jobs WHERE organization_id = $1 AND project_id = $2

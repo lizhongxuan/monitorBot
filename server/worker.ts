@@ -1412,7 +1412,10 @@ async function processRequestDraftInspect(
     ? undefined : "Bot 草稿线程无法核验；未创建规则。" };
   if (!(await finishRequestDraftOperation(database, scope, draftJob, {
     mode: "inspection", status, result,
-    ...(status === "WAITING_APPROVAL" ? {} : { error: { code: "BOT_DRAFT_INSPECTION_UNKNOWN" } }),
+    ...(status === "WAITING_APPROVAL" ? {} : {
+      error: { code: inspected.status === "failed" && inspected.code === "bot_failed"
+        ? "BOT_BOT_FAILED" : "BOT_DRAFT_INSPECTION_UNKNOWN" },
+    }),
   }))) throw new Error("BOT_DRAFT_OPERATION_CHANGED");
 }
 
@@ -3532,7 +3535,7 @@ async function processBotSubmission(
       jobId: job.id,
       operationStatus: "FAILED",
       result: { ...priorOperationResult, status: "FAILED", sourceEventId: plan!.sourceEventId,
-        submissionAttempt, dataRound, ...(continuationThread ? { thread: continuationThread } : {}),
+        botId: config.openMausBotBotId, submissionAttempt, dataRound, ...(continuationThread ? { thread: continuationThread } : {}),
         attemptId, judgmentOutcome: "UNKNOWN", judgmentPlan: plan },
       error: { code: "BOT_" + String(failureCode).toUpperCase() },
     });
@@ -3641,7 +3644,9 @@ async function processInspectJob(
           : result.status === "not_found" ? "底座不再提供已持久化线程的查询结果。"
             : "Bot 线程无法核验，结论保持未知。";
     const unknown = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: detail };
-    await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", unknown, { code: "BOT_INSPECTION_UNKNOWN" }, plan,
+    const errorCode = result.status === "failed" && result.code === "bot_failed"
+      ? "BOT_BOT_FAILED" : "BOT_INSPECTION_UNKNOWN";
+    await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", unknown, { code: errorCode }, plan,
       "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), detail);
     return;
   }

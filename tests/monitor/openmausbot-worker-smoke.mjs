@@ -218,6 +218,11 @@ async function main() {
       if (isConfigDraft) approveNextRuleDraft = false;
       apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
         requireDraftApproval, promptInput: input });
+      if (objectRef.startsWith("bot-unavailable-")) {
+        apiCalls.at(-1).httpStatus = 502;
+        send(response, 502, { error: "synthetic Bot unavailable" });
+        return;
+      }
       if (requestBotId === simulatedUserBotId && objectRef.startsWith("sim-user/")
         && rateLimitedSimulatedObjectRefs.size === 0) {
         rateLimitedSimulatedObjectRefs.add(objectRef);
@@ -335,7 +340,11 @@ async function main() {
     OPENMAUSBOT_BOT_ID: "",
     OPENMAUSBOT_API_KEY: "",
   };
-  const workerBaseEnv = { ...process.env, MONITOR_BOT_APPROVAL_POLL_MS: "1000" };
+  const workerBaseEnv = {
+    ...process.env,
+    MONITOR_BOT_APPROVAL_POLL_MS: "1000",
+    MONITOR_BOT_API_RATE_LIMIT: process.env.MONITOR_BOT_API_RATE_LIMIT ?? "500",
+  };
 
   await new Promise((resolve, reject) => {
     const migrate = spawn(process.execPath, ["--experimental-strip-types", "server/migrate.ts"], {
@@ -417,6 +426,26 @@ async function main() {
       }
       throw new Error(`Timed out waiting for operation ${operationId} to reach ${statuses.join("/")}.`);
     }
+
+    const botUnavailableEvent = await createEvent("bot-unavailable");
+    const botUnavailableOperation = await operationUntil(botUnavailableEvent.operationId, ["FAILED"]);
+    assert(botUnavailableOperation.error?.code === "BOT_BOT_FAILED",
+      "An explicit Bot 502 response was not persisted as a definitive Bot service failure.");
+    const botUnavailableHealthResponse = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
+    const botUnavailableHealth = await botUnavailableHealthResponse.json();
+    assert(botUnavailableHealthResponse.ok && botUnavailableHealth.metrics.botConnectivity === "UNAVAILABLE"
+      && botUnavailableHealth.metrics.currentUnavailableBots === 1
+      && botUnavailableHealth.issues.some((issue) => issue.id === "bot-connectivity" && issue.status === "UNAVAILABLE"),
+    "Health did not report the explicit Bot service failure.");
+    const botRecoveryEvent = await createEvent("bot-recovered");
+    const botRecoveryOperation = await operationUntil(botRecoveryEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
+    assert(botRecoveryOperation.status === "DONE", "A synthetic Bot call did not recover after the service returned.");
+    const botRecoveryHealthResponse = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
+    const botRecoveryHealth = await botRecoveryHealthResponse.json();
+    assert(botRecoveryHealthResponse.ok && botRecoveryHealth.metrics.currentUnavailableBots === 0
+      && botRecoveryHealth.metrics.botConnectivity === "UNKNOWN"
+      && !botRecoveryHealth.issues.some((issue) => issue.id === "bot-connectivity" && issue.status === "UNAVAILABLE"),
+    "A later successful Bot call did not clear the current unavailable state.");
 
     assert(result.requestId && result.botDraftRuleId && Number.isInteger(result.botDraftRuleVersion)
       && result.botDraftCollectorId && Number.isInteger(result.botDraftCollectorVersion),
@@ -703,7 +732,10 @@ async function main() {
     const postCountAfterWait = apiCalls.filter((item) => item.method === "POST" && item.authorized).length;
     assert(postCountAfterWait === postCountAfterUnknown, "An ambiguous or interrupted Bot POST was automatically resent.");
 
-    const posts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
+    const allPosts = apiCalls.filter((item) => item.method === "POST" && item.authorized);
+    const botHealthPosts = allPosts.filter((item) => item.objectRef?.startsWith("bot-unavailable-")
+      || item.objectRef?.startsWith("bot-recovered-"));
+    const posts = allPosts.filter((item) => !botHealthPosts.includes(item));
     const gets = apiCalls.filter((item) => item.method === "GET" && item.authorized);
     const draftPosts = posts.filter((item) => item.promptInput?.contract === "monitor.request-config-draft.v1");
     const asyncThread = posts.find((item) => item.objectRef.startsWith("pass-"))?.thread;
@@ -985,6 +1017,7 @@ async function main() {
       result,
       load,
       botPostCalls: posts.length,
+      botHealthFixturePosts: botHealthPosts.length,
       botConfigDraftCalls: draftPosts.length,
       botThreadGetCalls: flowGets.length,
       otherPersistedThreadChecks: gets.length - flowGets.length,
@@ -995,6 +1028,10 @@ async function main() {
       approvalResumedAfterBotApproval: approvalOperation.result?.judgmentOutcome === "VALIDATED",
       lostReceiptStatus: lostOperation.status,
       malformedVerdictStatus: invalidOperation.error?.code,
+      botHealthAfterExplicitFailure: botUnavailableHealth.metrics.botConnectivity,
+      healthObservedUnavailableBots: botUnavailableHealth.metrics.currentUnavailableBots,
+      botHealthAfterSuccessfulCall: botRecoveryHealth.metrics.botConnectivity,
+      healthObservedUnavailableBotsAfterSuccess: botRecoveryHealth.metrics.currentUnavailableBots,
       interruptedStatus: crashOperation.status,
       needsDataStatus: needsDataOperation.status,
       needsDataJudgment: needsDataOperation.result?.judgmentOutcome,

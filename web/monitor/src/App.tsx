@@ -155,6 +155,7 @@ function healthMetricLabel(key: string): string {
     botRateLimitedJobs: "等待 Bot 限流重试",
     botRateLimitEvents24h: "近 24 小时 Bot 限流次数",
     botNextRetryAt: "下次 Bot 限流重试",
+    currentUnavailableBots: "当前不可用的 Bot",
     runningJobs: "运行中任务",
     expiredLeases: "过期租约",
     failedJobs: "失败任务",
@@ -188,6 +189,7 @@ function healthMetricValue(key: string, value: unknown): string {
   }
   if (value == null) return key === "latestSourceEventAt" || key === "lastAuditAt" ? "暂无记录" : "未知";
   if (key === "botConnectivity" && value === "UNKNOWN") return "未知（未探测）";
+  if (key === "botConnectivity" && value === "UNAVAILABLE") return "最近响应显示不可用";
   if ((key === "sourceConnectivity" || key === "credentialValidity") && value === "UNKNOWN") return "未知（未探测）";
   if (key === "credentialValidity" && value === "INVALID") return "发现无效凭证";
   if (key === "sourceFreshness") {

@@ -70,6 +70,8 @@ export function buildHealthResponse(
   const staleDataSources = count(summary, "staleDataSources");
   const unknownFreshnessDataSources = count(summary, "unknownFreshnessDataSources");
   const currentInvalidSourceCredentials = count(summary, "currentInvalidSourceCredentials");
+  const currentUnavailableBots = count(summary, "currentUnavailableBots");
+  const botConnectivity = currentUnavailableBots > 0 ? "UNAVAILABLE" as const : "UNKNOWN" as const;
   const sourceFreshness = staleDataSources > 0 ? "STALE"
     : activeDataSources > 0 && unknownFreshnessDataSources === 0 ? "FRESH" : "UNKNOWN";
   const metrics = {
@@ -90,6 +92,7 @@ export function buildHealthResponse(
     botRateLimitedJobs: count(summary, "botRateLimitedJobs"),
     botRateLimitEvents24h: count(summary, "botRateLimitEvents24h"),
     botNextRetryAt: summary.botNextRetryAt ?? null,
+    currentUnavailableBots,
     runningJobs: count(summary, "runningJobs"),
     expiredLeases: count(summary, "expiredLeases"),
     failedJobs: count(summary, "failedJobs"),
@@ -102,8 +105,8 @@ export function buildHealthResponse(
     openTickets: count(summary, "openTickets"),
     openGaps: count(summary, "openGaps"),
     affectedRules: count(summary, "affectedRules"),
-    // The API process has no verified Bot health probe; do not infer connectivity from configuration.
-    botConnectivity: "UNKNOWN" as const,
+    // Only a persisted explicit service failure proves unavailability; no observation remains UNKNOWN.
+    botConnectivity,
     // Connectivity and credentials need explicit probes; freshness uses each active source's configured refresh period.
     sourceConnectivity: "UNKNOWN" as const,
     credentialValidity: currentInvalidSourceCredentials > 0 ? "INVALID" as const : "UNKNOWN" as const,
@@ -171,9 +174,13 @@ export function buildHealthResponse(
     id: "unknown-results", title: "存在未知回执",
     message: "外部提交或通知结果未知；系统不会自动假定成功。", severity: "warning", status: "UNKNOWN",
   });
-  issues.push({
+  issues.push(currentUnavailableBots > 0 ? {
     id: "bot-connectivity", title: "OpenMausBot 连接",
-    message: "当前 API 进程没有执行 Bot 健康探测；连接状态未知。", severity: "unknown", status: "UNKNOWN",
+    message: `${currentUnavailableBots} 个 Bot 最近一次明确服务响应表明不可用；检查底座服务与受影响操作。明确失败的操作保持 FAILED，不会自动重发；后续成功调用会清除此连接告警。`,
+    severity: "warning", status: "UNAVAILABLE",
+  } : {
+    id: "bot-connectivity", title: "OpenMausBot 连接",
+    message: "当前没有可用于判断 Bot 连接状态的明确服务失败记录；连接状态未知。", severity: "unknown", status: "UNKNOWN",
   });
   issues.push({
     id: "source-readiness", title: "数据源、凭证和新鲜度",
@@ -186,7 +193,7 @@ export function buildHealthResponse(
   const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;
   const warningCount = metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
     + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources
-    + metrics.botRateLimitedJobs + currentInvalidSourceCredentials;
+    + metrics.botRateLimitedJobs + currentInvalidSourceCredentials + currentUnavailableBots;
   const status = failedCount > 0 ? "error"
     : warningCount + metrics.currentCollectorPollFailures > 0 ? "warning" : "unknown";
   return { status, observedAt: summary.observedAt ?? null, metrics, issues };
