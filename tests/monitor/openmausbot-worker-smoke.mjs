@@ -12,6 +12,7 @@ const simulatedUserBotId = `monitorbot-simulated-user-fixture-bot-${randomUUID()
 const apiKey = "synthetic-monitorbot-fixture-key";
 const threads = new Map();
 const apiCalls = [];
+const rateLimitedSimulatedObjectRefs = new Set();
 const processes = [];
 let server;
 let pendingCrashResponse;
@@ -217,6 +218,15 @@ async function main() {
       if (isConfigDraft) approveNextRuleDraft = false;
       apiCalls.push({ method: "POST", authorized: true, messageLength: body.message.length, objectRef, bodyThread, thread,
         requireDraftApproval, promptInput: input });
+      if (requestBotId === simulatedUserBotId && objectRef.startsWith("sim-user/")
+        && rateLimitedSimulatedObjectRefs.size === 0) {
+        rateLimitedSimulatedObjectRefs.add(objectRef);
+        apiCalls.at(-1).httpStatus = 429;
+        response.writeHead(429, { "content-type": "application/json", "retry-after": "3" });
+        response.end(JSON.stringify({ error: "synthetic upstream rate limit" }));
+        return;
+      }
+      apiCalls.at(-1).httpStatus = 200;
       if (isConfigDraft) {
         assert(!bodyThread, "A first request-config draft POST unexpectedly supplied a thread.");
         threads.set(thread, { thread, reply, requireApproval: requireDraftApproval });
@@ -809,6 +819,36 @@ async function main() {
     await waitFor(() => worker.stdout.includes("monitor worker ") && worker.stdout.includes(" started "),
       "simulated user Monitor worker startup", [api, worker]);
 
+    let throttledHealth;
+    await waitFor(async () => {
+      const response = await fetch(`${baseUrl}/api/monitor/health`, { headers: { cookie } });
+      throttledHealth = await response.json();
+      return response.ok && throttledHealth.metrics?.botRateLimitedJobs >= 1
+        && throttledHealth.metrics?.botRateLimitEvents24h >= 1
+        && throttledHealth.issues?.some((issue) => issue.id === "bot-rate-limited");
+    }, "upstream Bot rate limit to appear in scoped health", [api, worker], 5_000);
+    const throttledRetry = await database.query(
+      `SELECT operation.id AS "operationId", operation.status AS "operationStatus",
+              operation.result->>'status' AS "resultStatus", operation.error->>'code' AS "operationError",
+              retry.status AS "retryStatus", retry.last_error->>'code' AS "retryError",
+              retry.last_error->>'source' AS "retrySource"
+         FROM jobs AS retry
+         JOIN operations AS operation
+           ON operation.organization_id = retry.organization_id
+          AND operation.project_id = retry.project_id AND operation.id = retry.operation_id
+        WHERE retry.kind = 'source.event.bot_submit' AND retry.status = 'QUEUED'
+          AND retry.last_error->>'code' = 'BOT_API_RATE_LIMITED'
+          AND retry.last_error->>'source' = 'upstream'
+        ORDER BY retry.created_at DESC LIMIT 1`,
+    );
+    assert(throttledRetry.rows.length === 1
+      && throttledRetry.rows[0].operationStatus === "RUNNING"
+      && throttledRetry.rows[0].resultStatus === "RETRY_QUEUED"
+      && throttledRetry.rows[0].operationError === "BOT_RATE_LIMITED"
+      && throttledRetry.rows[0].retryError === "BOT_API_RATE_LIMITED"
+      && throttledRetry.rows[0].retrySource === "upstream",
+    "The upstream rate-limited Bot submission was not durably queued for retry.");
+
     const simulatedCountsQuery = `SELECT
       (SELECT count(*)::integer FROM source_events
         WHERE source_id = $1 AND payload->>'userId' = $2 AND payload->>'synthetic' = 'true') AS "sourceEvents",
@@ -838,8 +878,18 @@ async function main() {
 
     const simulatedBotCalls = apiCalls.slice(simulatedBotCallStart).filter((item) =>
       item.method === "POST" && item.objectRef?.startsWith(`sim-user/${simulatedUserId}/`));
-    assert(simulatedBotCalls.length === 5 && simulatedBotCalls.every((item) => item.authorized),
-      `Expected five authorized mock Bot verdict calls for simulated events; observed ${simulatedBotCalls.length}.`);
+    const simulatedPostCounts = new Map();
+    for (const call of simulatedBotCalls) simulatedPostCounts.set(call.objectRef, (simulatedPostCounts.get(call.objectRef) ?? 0) + 1);
+    assert(simulatedBotCalls.length === 6 && simulatedBotCalls.every((item) => item.authorized)
+      && simulatedPostCounts.size === 5 && [...simulatedPostCounts.values()].filter((count) => count === 2).length === 1
+      && simulatedBotCalls.filter((item) => item.httpStatus === 429).length === 1,
+    `Expected five simulated events plus one rate-limited retry; observed ${simulatedBotCalls.length} Bot POSTs.`);
+    const resumedOperation = await database.query(
+      "SELECT status, result->>'status' AS result_status FROM operations WHERE id = $1",
+      [throttledRetry.rows[0].operationId],
+    );
+    assert(resumedOperation.rows[0]?.status === "DONE" && resumedOperation.rows[0]?.result_status === "DONE",
+      "The Bot rate-limited operation did not resume and finish after the retry window.");
 
     const adminEventsResponse = await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } });
     const adminEvents = await adminEventsResponse.json();
@@ -881,6 +931,10 @@ async function main() {
     const simulatedSourceWorkflow = {
       ...simulatedWorkflowCounts,
       mockBotPosts: simulatedBotCalls.length,
+      upstreamRateLimitedPosts: simulatedBotCalls.filter((item) => item.httpStatus === 429).length,
+      recoveredRateLimitedOperations: resumedOperation.rows[0]?.status === "DONE" ? 1 : 0,
+      healthObservedRateLimitedJobs: throttledHealth.metrics.botRateLimitedJobs,
+      healthObservedRateLimitEvents24h: throttledHealth.metrics.botRateLimitEvents24h,
       adminVisibleEvents: simulatedAdminEvents.length,
       viewerVisibleEvents: simulatedViewerEvents.length,
       viewerVisibleEvidence: viewerDetail.evidence.length,

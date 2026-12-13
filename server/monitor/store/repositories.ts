@@ -320,14 +320,14 @@ export async function enqueueJob(tx: StoreTransaction, input: EnqueueJobInput): 
   const result = await tx.query<StoredJob>(
     `INSERT INTO jobs
        (id, organization_id, project_id, operation_id, kind, aggregate_type, aggregate_id,
-        dedupe_key, payload, priority, available_at, max_attempts)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, COALESCE($11, now()), $12)
+        dedupe_key, payload, priority, available_at, max_attempts, last_error)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, COALESCE($11, now()), $12, $13::jsonb)
      ON CONFLICT (organization_id, project_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
      RETURNING *`,
     [id, tx.scope.organizationId, tx.scope.projectId, input.operationId ?? null,
       input.kind, input.aggregateType, input.aggregateId ?? null, input.dedupeKey ?? null,
       JSON.stringify(input.payload ?? {}), input.priority ?? 0, input.availableAt ?? null,
-      input.maxAttempts ?? 8],
+      input.maxAttempts ?? 8, input.lastError === undefined ? null : JSON.stringify(input.lastError)],
   );
   if (result.rows[0]) return { job: result.rows[0], inserted: true };
 

@@ -15,7 +15,7 @@
 - 另一终端运行 `npm run dev:web` 启动工作台
 - 需要后台任务时再开一个终端运行 `npm run worker`
 - `npm run build` 生成 `dist/web`；本地 `.env` 下可用 `npm run start` 预览该静态构建。生产启动要求配置完整的 OIDC、HTTPS 回调、会话密钥及工作区 ID；实际企业身份源仍需单独接入验收。
-- 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、常驻 Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查；也会把模拟用户来源从采集、Bot mock 研判跑到事件、证据、工单和站内通知，并验证管理员/只读用户的读取范围，以及 100 个只读用户与 4 个合成监控任务的并发样例。不需要先手工启动这些应用进程。
+- 本地 PostgreSQL 已启动且 `.env` 配置完成后，`npm run e2e:openmausbot-smoke` 会自行在 loopback 启动 API、常驻 Worker 和合成 Bot，执行全流程 E2E、Bot 提交/恢复检查（含上游 429 的健康审计、排队重试和恢复）；也会把模拟用户来源从采集、Bot mock 研判跑到事件、证据、工单和站内通知，并验证管理员/只读用户的读取范围，以及 100 个只读用户与 4 个合成监控任务的并发样例。不需要先手工启动这些应用进程。
 - 单独运行 `npm run e2e:smoke` 或 `npm run load:smoke` 时，需要先启动 loopback API；负载脚本默认只测只读工作流，不要求 Worker。设置 `MONITOR_LOAD_MODE=mixed` 时还需要 Worker、已启用规则和对应合成数据源；新数据库先运行 `npm run e2e:openmausbot-smoke` 创建所需样本。`MONITOR_LOAD_DURATION_MS` 默认 `0`，即每个 viewer 只跑一轮；设为 1–120000 后，每个身份会按 `MONITOR_LOAD_VIEWER_INTERVAL_MS`（默认 1000ms）重复查看事件和证据。混合模式下最多提交 100 个合成监控任务，默认按观察窗口均匀提交，间隔可由 `MONITOR_LOAD_TASK_INTERVAL_MS` 覆盖；`MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS` 可按间隔采样项目队列和运行任务指标。可用 `MONITOR_LOAD_DURATION_MS=30000 npm run e2e:openmausbot-smoke` 做 30 秒本机混合观察；高频测量可用 `MONITOR_LOAD_OBSERVATION_ONLY=true MONITOR_LOAD_DURATION_MS=10000 MONITOR_LOAD_TASKS=50 MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS=250 npm run e2e:openmausbot-smoke`。观察模式会明确输出 `acceptancePassed:false`，允许任务在观测窗口后仍排队；请求错误、结果未知或健康采样失败仍会使命令失败。普通验收模式要求任务全部收敛。MonitorBot 本地 Bot API 保护策略默认每 Bot 60 秒 10 次调用，可通过 `MONITOR_BOT_API_RATE_LIMIT` 和 `MONITOR_BOT_API_RATE_WINDOW_MS` 调整；这只是本项目默认值，不代表 OpenMausBot 官方配额。所有负载脚本只支持 loopback 地址。
 - 有 `.env` 和隔离 PostgreSQL 时，`npm test` 运行包含 PostgreSQL 的全部集成测试；`npm run build` 进行类型检查和生产前端构建。
 
@@ -46,7 +46,7 @@ OIDC 首期按一个配置工作区映射：超级管理员 subject 白名单映
 ## 本地恢复与排查
 
 - 页面提示会话无法确认时，先确认 API 和 PostgreSQL 可达，再点“重试服务连接”；合成登录只在 loopback 且显式启用 `LOCAL_FIXTURE_AUTH` 时开放。
-- 操作长期处于 `QUEUED` 时，确认 `npm run worker` 正在运行，并查看 API/Worker 输出及 `/readyz`。数据库迁移使用 `npm run db:migrate`。
+- 操作长期处于 `QUEUED` 时，确认 `npm run worker` 正在运行，并查看 API/Worker 输出及 `/readyz`。健康页出现“Bot 请求等待限流窗口”时，Worker 会保留任务并按 `Retry-After` 重试；数据库迁移使用 `npm run db:migrate`。
 - Bot 操作显示 `SUBMIT_UNKNOWN` 时，表示提交或回执状态不能确认。先查看 operation、事件和证据记录；系统不会把未知改成成功，也不会自动重发含糊提交。
 - 通知状态为 `UNKNOWN` 时不要按“已送达”处理。通知合同会避免对未知或终态结果自动重发；人工处理策略和外部回执仍待正式通道接入后确定。
 - 本机验证结束后停止 API、Worker、Vite，再停止一次性数据库容器（例如 `docker stop monitorbot-pg18`）。测试脚本启动的临时 Bot mock 会由脚本自行清理。

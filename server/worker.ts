@@ -3472,7 +3472,27 @@ async function processBotSubmission(
           priority: 25,
           availableAt: new Date(Date.now() + delayMs),
           maxAttempts: BOT_SUBMISSION_MAX_ATTEMPTS,
+          ...(submitted.status === "rate_limited"
+            ? { lastError: { code: "BOT_API_RATE_LIMITED", retryAfterMs: delayMs, source: "upstream" } }
+            : {}),
         });
+        if (submitted.status === "rate_limited") {
+          await appendAudit(tx, {
+            action: "bot_api.attempt_rate_limited",
+            objectType: "bot-api",
+            objectId: config.openMausBotBotId ?? "configured-bot",
+            outcome: "DENIED",
+            details: {
+              source: "upstream",
+              operationId: job.operation_id,
+              jobId: job.id,
+              sourceEventId: plan!.sourceEventId,
+              submissionAttempt,
+              retryAfterSeconds: submitted.retryAfterSeconds ?? null,
+              retryAfterMs: delayMs,
+            },
+          });
+        }
         const finished = await finishExternalSubmission(tx, {
           jobId: job.id,
           operationStatus: "RUNNING",
