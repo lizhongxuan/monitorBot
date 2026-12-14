@@ -136,6 +136,7 @@ export interface ConfigurationVersionDraft {
 export type ConfigurationKind = "rules" | "collectors";
 
 export interface ReviewedConfiguration {
+  connectionManaged?: boolean;
   id: string;
   name: string;
   status: string;

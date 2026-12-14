@@ -9,12 +9,15 @@ import {
   assertSourceEventCapacity, insertSourceEvent, createOperation, enqueueJob, SourceEventCapacityExceededError,
 } from "../../monitor/store/repositories.ts";
 import { CONNECTION_TYPE, evaluateAttempts, type Condition, type Attempt } from "../../monitor/connection.ts";
+import { SourceAdapterError } from "../../monitor/adapters/source/contract.ts";
 import { createRegisteredSourceAdapter, isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { SIMULATED_USER_SOURCE_BASE } from "../../monitor/adapters/source/simulated-user.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
 const path = "/api/monitor/connections";
-const actions = ["new", "merge", "edit", "approveRule", "approveCollector", "rejectRule", "rejectCollector", "enable", "pause", "resume", "simulate", "simulateRecovery"] as const;
+const actions = ["new", "merge", "edit", "approveRule", "approveCollector", "rejectRule", "rejectCollector", "enable", "pause", "resume", "simulate", "simulateRecovery", "sample"] as const;
+const modes = ["live", "expired", "missing"] as const;
+type SampleMode = typeof modes[number];
 interface Input extends Condition {
   text: string;
   recoveryNotification?: boolean;
@@ -24,8 +27,16 @@ interface Input extends Condition {
   ruleId?: string;
   collectorVersion?: number;
   comment?: string;
+  sampleMode?: SampleMode;
+  sampleRevision?: number;
+  previousBatchId?: string;
 }
 interface Pair extends Condition {
+  sampleMode: SampleMode;
+  sampleRevision: number;
+  verificationBatchId: string | null;
+  verifiedAt: Date | null;
+  checkedRevision: number | null;
   recoveryNotification:boolean; ruleId:string; ruleVersion:number; ruleVersionId:string; collectorId:string; collectorVersion:number;
   collectorVersionId:string; capabilityId:string; capabilityVersion:number; text:string;
   ruleStatus:string; collectorStatus:string; active:boolean; paused:boolean; failure?:string; eventId:string|null;
@@ -45,6 +56,9 @@ async function pairs(tx: StoreTransaction, ruleId?:string) {
       CASE rv.review_status WHEN 'PENDING' THEN 'DRAFT' ELSE rv.review_status END AS "ruleStatus",
       CASE cv.review_status WHEN 'PENDING' THEN 'DRAFT' ELSE cv.review_status END AS "collectorStatus",
       COALESCE(NULLIF(rv.review_comment,''),cv.review_comment) AS comment,
+      t.sample_mode AS "sampleMode", t.sample_revision AS "sampleRevision",
+      t.verification->>'batchId' AS "verificationBatchId", t.verified_at AS "verifiedAt",
+      (t.verification->>'revision')::int AS "checkedRevision",
       t.verification->>'failure' AS failure, r.running_version AS "runningVersion",
       live.window_minutes AS "runningMinutes", live.threshold AS "runningCount",
       COALESCE(r.status='ACTIVE' AND c.status='ACTIVE' AND r.running_version=rv.version
@@ -63,21 +77,29 @@ async function pairs(tx: StoreTransaction, ruleId?:string) {
     ORDER BY r.updated_at DESC, r.id ` + (ruleId ? "FOR UPDATE OF r,c,t" : ""), [...scope(tx),ruleId??null])).rows;
 }
 
-async function verify(tx:StoreTransaction, capabilityId:string, userId:string, version:number) {
+async function verify(tx:StoreTransaction, capabilityId:string, userId:string, version:number, mode: SampleMode = "live") {
   const origin = await tx.query(`SELECT id FROM capabilities WHERE organization_id=$1 AND project_id=$2
     AND id=$3 AND version=$4 AND scope=$5::jsonb AND status='ACTIVE' AND object_type='connection_attempt'
     AND source_type='DATA_SOURCE' AND source_ref=$6 AND credential_ref IS NULL AND refresh_seconds=600 FOR SHARE`,
     [...scope(tx),capabilityId,version,JSON.stringify({userId}), SIMULATED_USER_SOURCE_BASE+"/"+userId]);
   check(origin.rowCount, "来源、授权范围或版本已变化，请重新试跑。");
   const now = new Date();
+  // The client chooses an adverse scenario, never the verification result or records.
+  const observed = mode === "expired" ? new Date(now.getTime() - 660_000) : now;
   const adapter = createRegisteredSourceAdapter({sourceId:capabilityId,sourceRef:SIMULATED_USER_SOURCE_BASE+"/"+userId,
-    scope:{userId},objectType:CONNECTION_TYPE,observedAt:now.toISOString(),freshnessSeconds:600,cadenceSeconds:300});
-  const batch = await adapter.readPage({sourceId:capabilityId,scope:{userId},now,cursor:null,limit:100});
-  const attempts = batch.records.map(row => {
-    check(row.happenedAt && row.payload.happenedAt === row.happenedAt && row.payload.userId===userId
-      && Math.abs(now.getTime()-Date.parse(row.happenedAt))<=600_000 && row.objectType===CONNECTION_TYPE,
-      "首批数据过期或用户不匹配，请检查来源。");
-    return row.payload as unknown as Attempt;
+    scope:{userId},objectType:CONNECTION_TYPE,observedAt:observed.toISOString(),freshnessSeconds:600,cadenceSeconds:300});
+  const batch = await adapter.readPage({sourceId:capabilityId,scope:{userId},now,cursor:null,limit:100}).catch(error => {
+    if (!(error instanceof SourceAdapterError)) throw error;
+    throw new Conflict(error.code === "SOURCE_STALE" ? "首批连接数据已过期，请重新采集。" : "首批读取失败，请检查来源后重试。");
+  });
+  const attempts = batch.records.map((row, index) => {
+    const payload = mode === "missing" && index === 0 ? { ...row.payload, attemptId: null } : row.payload;
+    check(row.happenedAt && payload.happenedAt === row.happenedAt && payload.userId === userId
+      && row.objectType === CONNECTION_TYPE, "首批记录与授权用户或类型不匹配，请核对来源。");
+    check(typeof payload.attemptId === "string" && payload.attemptId.trim(), "首批记录缺少请求编号，无法关联连接记录。");
+    const age = now.getTime() - Date.parse(row.happenedAt);
+    check(age >= 0 && age <= 600_000, "首批连接数据已过期或时间异常，请重新采集。");
+    return payload as unknown as Attempt;
   });
   check(attempts.length && evaluateAttempts(attempts,{userId,minutes:5,count:3}).outcome!=="UNKNOWN","首批连接记录不完整。");
   return {batchId:randomUUID(),at:now.toISOString(),attempts};
@@ -174,6 +196,18 @@ async function change(tx:StoreTransaction, pair:Pair, body:Input, config:AppConf
     await simulate(tx,pair,body.requestId,config.maxOutstandingSourceEvents??1000,action==="simulateRecovery");
     return;
   }
+  if (action === "sample" || action === "enable" || action === "resume") {
+    check((body.sampleRevision ?? 0) === pair.sampleRevision, "首批样本已变化，请刷新核对。");
+    check((body.previousBatchId ?? null) === pair.verificationBatchId, "验证批次已变化，请刷新核对。");
+    if (action === "sample") {
+      check(!pair.active && pair.ruleStatus === "APPROVED" && pair.collectorStatus === "APPROVED" && body.sampleMode,
+        "请先分别审核，再选择首批样本。");
+      await tx.query(`UPDATE connection_trials SET sample_mode=$4,sample_revision=sample_revision+1
+        WHERE organization_id=$1 AND project_id=$2 AND rule_version_id=$3 AND sample_mode<>$4`,
+        [...scope(tx), pair.ruleVersionId, body.sampleMode]);
+      return;
+    }
+  }
   if (action==="enable"||action==="resume"||action==="pause") {
     if (action==="pause") check(pair.active,"当前版本未运行。");
     else {
@@ -181,11 +215,17 @@ async function change(tx:StoreTransaction, pair:Pair, body:Input, config:AppConf
       check(action!=="resume"||pair.paused,"当前版本未暂停。");
       let verification;
       try {
-        verification=await verify(tx,pair.capabilityId,pair.userId,pair.capabilityVersion);
+        const batch = await verify(tx,pair.capabilityId,pair.userId,pair.capabilityVersion,pair.sampleMode);
+        verification = { ...batch, revision: pair.sampleRevision };
       } catch (error) {
         if (!(error instanceof Conflict)) throw error;
-        await tx.query(`UPDATE connection_trials SET verification=$4 WHERE organization_id=$1 AND project_id=$2 AND rule_version_id=$3`,
-          [...scope(tx),pair.ruleVersionId,{failure:error.message,at:new Date().toISOString()}]);
+        const sameFailure = pair.failure === error.message && pair.checkedRevision === pair.sampleRevision;
+        if (!sameFailure) {
+          const failed = { failure: error.message, at: new Date().toISOString(), batchId: randomUUID(), revision: pair.sampleRevision };
+          await tx.query(`UPDATE connection_trials SET verification=$4
+            WHERE organization_id=$1 AND project_id=$2 AND rule_version_id=$3`,
+            [...scope(tx),pair.ruleVersionId,failed]);
+        }
         return error.message;
       }
       await tx.query(`UPDATE connection_trials SET verification=$4,verified_at=now()
@@ -199,6 +239,7 @@ async function change(tx:StoreTransaction, pair:Pair, body:Input, config:AppConf
       payload:{collectorId,collectorVersion},priority:1});
     return;
   }
+  check(pair.ruleStatus !== "REJECTED" && pair.collectorStatus !== "REJECTED", "本版已退回，请修改后重新试跑。");
   const decision=action.startsWith("reject")?"reject":"approve";
   const comment=body.comment?.trim()??"";
   check(decision==="approve"||comment,"退回时请填写原因。");
@@ -217,6 +258,8 @@ export async function registerConnectionRoutes(app:FastifyInstance,deps:{config:
     type:"object",additionalProperties:false,required:["action","requestId"],properties:{
       requestId:{type:"string",format:"uuid"},action:{type:"string",enum:actions},
       ruleId:{type:"string",format:"uuid"},version:{type:"integer",minimum:1},collectorVersion:{type:"integer",minimum:1},
+      previousBatchId:{type:"string",format:"uuid"},sampleMode:{type:"string",enum:modes},
+      sampleRevision:{type:"integer",minimum:0},
       comment:{type:"string",maxLength:1000},userId:{type:"string",enum:["demo-user-01","demo-user-02"]},
       minutes:{type:"integer",minimum:1,maximum:60},count:{type:"integer",minimum:2,maximum:30},
       text:{type:"string",minLength:1,maxLength:2000},recoveryNotification:{type:"boolean"}
@@ -243,10 +286,12 @@ export async function registerConnectionRoutes(app:FastifyInstance,deps:{config:
           ruleId=current.ruleId;
           failure=await change(tx,current,body,deps.config);
         }
+        const updated = (await pairs(tx,ruleId))[0]!;
         await appendAudit(tx,actor,{action,objectType:"rule",objectId:ruleId,outcome:failure?"FAILED":"SUCCEEDED",
-          details:{requestId:body.requestId,version:body.version,collectorVersion:body.collectorVersion,synthetic:true}});
+          details:{requestId:body.requestId,version:updated.ruleVersion,collectorVersion:updated.collectorVersion,
+            verificationBatchId:updated.verificationBatchId,sampleMode:updated.sampleMode,sampleRevision:updated.sampleRevision,synthetic:true}});
         if (failure) return {status:409,body:errorBody("VALIDATION_FAILED",failure)};
-        return {status:200,body:(await pairs(tx,ruleId))[0]};
+        return {status:200,body:updated};
       }));
       return response(reply,result);
     } catch (err) {

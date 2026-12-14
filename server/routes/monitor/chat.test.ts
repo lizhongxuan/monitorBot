@@ -9,7 +9,7 @@ import { seedLocalFixture } from "../../monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
-import { createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
+import { createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
 import type { ChatDetail } from "../../../web/monitor/src/chat-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -52,6 +52,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId } });
     expect(res.statusCode).toBe(200);
     return { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
+  }
+  async function loginOtherProject() {
+    const other = { organizationId: "00000000-0000-4000-8000-000000000002", projectId: "00000000-0000-4000-8000-000000000201", userId: "fixture-other-org" };
+    await database.transaction(other, tx => tx.query(
+      "UPDATE project_memberships SET role='ADMIN' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3",
+      [other.organizationId, other.projectId, other.userId],
+    ));
+    return login(other.userId);
   }
   const base = "/api/monitor/chats";
   const get = (path: string, auth = headers) => app.inject({ method: "GET", url: base + path, headers: auth });
@@ -118,9 +126,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect((await send("不能重复发", started.id)).statusCode).toBe(409);
     expect((await refresh(started.id)).json().status).toBe("WAITING_APPROVAL");
     expect((await get("/" + started.id)).json().status).toBe("WAITING_APPROVAL");
+    const read = (await send("只查未关闭的告警", started.id)).json<ChatDetail>();
+    expect(read.status).toBe("WAITING_APPROVAL");
+    expect(read.messages.at(-1)?.content).toContain("当前项目");
+    expect((await get("")).json().items[0].status).toBe("WAITING_APPROVAL");
+    expect((await send("继续普通提问", started.id)).statusCode).toBe(409);
     const done = (await refresh(started.id)).json();
     expect(done.status).toBe("READY");
-    expect(done.messages.map((m: { content: string }) => m.content)).toEqual(["长时间处理", "已授权并完成"]);
+    expect(done.messages.map((m: { content: string }) => m.content)).toEqual([
+      "长时间处理", "已授权并完成", "只查未关闭的告警", read.messages.at(-1)?.content,
+    ]);
+    const stale = await app.inject({method:"POST",url:base+"/messages",headers,
+      payload:{chatId:started.id, requestId:randomUUID(), localOnly:true, message:"问一个普通问题"}});
+    expect(stale.statusCode).toBe(409);
     expect((await refresh(started.id)).json()).toEqual(done);
     expect(inspections).toBe(2);
     expect(posts.length).toBe(initial + 1);
@@ -184,12 +202,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const live = (await send("有哪些正在运行的监控？")).json<ChatDetail>();
     expect(live.messages.at(-1)?.content).toContain("演练运行版 · v1");
     expect(live.messages.at(-1)?.content).not.toMatch(/草稿规则|已暂停规则|v2/);
-    const otherScope = { organizationId: "00000000-0000-4000-8000-000000000002", projectId: "00000000-0000-4000-8000-000000000201", userId: "fixture-other-org" };
-    await database.transaction(otherScope, tx => tx.query(
-      "UPDATE project_memberships SET role='ADMIN' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3",
-      [otherScope.organizationId, otherScope.projectId, otherScope.userId],
-    ));
-    const other = await login(otherScope.userId);
+    const other = await loginOtherProject();
     expect((await get("/" + live.id, other)).statusCode).toBe(404);
     const remote = (await send("有哪些正在运行的监控？", undefined, randomUUID(), other)).json<ChatDetail>();
     expect(remote.messages.at(-1)?.content).toContain("共 0 项");
@@ -254,5 +267,115 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect((await send("单独会话", created.id)).statusCode).toBe(409);
       expect(config.openMausBotBotId).toBe("chat-test");
     } finally { await chatOnly.close(); }
+  });
+
+  it("routes clear project lookups locally and distinguishes an empty search from a missing source", async () => {
+    const question = (await send("为什么连接失败？")).json<ChatDetail>();
+    expect(question.messages.at(-1)?.content).toBe("回答 为什么连接失败？");
+    const initial = posts.length;
+    for (const [message, expected] of [
+      ["查一下连接失败", "尚未接入"],
+      ["不要监控，只查记录", "哪类记录"],
+      ["查询 BUG-979979", "没有匹配"],
+      ["查询编号为 TASK-99 的长任务", "完整的任务或事件编号"],
+      ["只查昨天的告警", "暂不能"],
+    ] as const) {
+      const reply = (await send(message, question.id)).json<ChatDetail>().messages.at(-1);
+      expect(reply?.content).toContain(expected);
+      expect(reply?.references).toEqual([]);
+    }
+    expect(posts.length).toBe(initial);
+  });
+
+  it("resolves successive ordinals by the original IDs after resorting and labels stale snapshots", async () => {
+    const initial = posts.length;
+    const events = [randomUUID(), randomUUID(), randomUUID()];
+    const ruleId = randomUUID(), versionId = randomUUID();
+    const addRisk = async (index: number) => database.transaction(scope, async tx => {
+      const id = events[index]!;
+      if (!index) {
+        const ids = [scope.organizationId, scope.projectId, ruleId, versionId];
+        await tx.query("INSERT INTO rules (organization_id,project_id,id,name,created_by) VALUES($1,$2,$3,'样例','fixture-admin')", ids.slice(0, 3));
+        await tx.query("INSERT INTO rule_versions (organization_id,project_id,rule_id,id,version,definition,created_by) VALUES($1,$2,$3,$4,1,'{}','fixture-admin')", ids);
+      }
+      await createMonitorEvent(tx, { id, title: "BUG-5511", eventKey: id, ruleVersionId: versionId,
+        observedAt: new Date(Date.now() - (3-index)*60000) });
+      const evidence = await createEvidence(tx, {
+        eventId: id, sourceId: "10000000-0000-4000-8000-000000000001", sourceRef: "private-internal-locator",
+        capturedAt: new Date(Date.now() - 120000), staleAt: new Date(Date.now() - 1000),
+        content: { raw: "private-raw-data" }, authorizationRef: "project:" + scope.projectId,
+      });
+      await createVerdict(tx, { eventId: id, outcome: "RISK", reason: "原因-" + index, evidenceIds: [String(evidence.id)] });
+    });
+    await addRisk(0);
+    await addRisk(1);
+    const chat = (await send("查询 BUG-5511")).json<ChatDetail>();
+    expect(chat.messages.at(-1)?.references?.map(row => row.id)).toEqual([events[1],events[0]]);
+    await addRisk(2);
+    const first = (await send("第一条为什么告警？", chat.id)).json<ChatDetail>().messages.at(-1);
+    expect(first?.content).toContain("原因-1");
+    expect(first?.content).toContain("证据已过期");
+    expect(first?.content).toContain("来源 合成发版事件样本");
+    expect(first?.content).toContain("采集于");
+    expect(first?.content).not.toContain("private-");
+    const second = (await send("第二条呢？", chat.id)).json<ChatDetail>().messages.at(-1);
+    expect(second?.content).toContain("原因-0");
+    expect(second?.references?.[0]?.id).toBe(events[0]);
+    const third = (await send("第三条为什么告警？", chat.id)).json<ChatDetail>().messages.at(-1);
+    expect(third?.references).toEqual([]);
+    const other = await loginOtherProject();
+    const inaccessible = (await send("查告警 " + events[1], undefined, randomUUID(), other)).json<ChatDetail>();
+    expect(inaccessible.messages.at(-1)?.content).toContain("无权");
+    expect(inaccessible.messages.at(-1)?.references).toEqual([]);
+    expect(inaccessible.messages.at(-1)?.content).not.toContain("BUG-5511");
+    expect(posts.length).toBe(initial);
+  });
+
+  it("filters long tasks before taking the first page and never treats an unknown submission as ended", async () => {
+    const id = randomUUID();
+    const completed = Array.from({length:26}, () => randomUUID());
+    await database.transaction(scope, async tx => {
+      await createOperation(tx, { id, operationType: "source.event.evaluate", input: {} });
+      await tx.query("UPDATE operations SET status='SUBMIT_UNKNOWN' WHERE id=$1", [id]);
+      await tx.query(`INSERT INTO operations (id,organization_id,project_id,user_id,operation_type,status,created_at)
+        SELECT item,$1,$2,$3,'request.trial','DONE',now()+n*interval '1 second'
+        FROM unnest($4::uuid[]) WITH ORDINALITY AS batch(item,n)`,[scope.organizationId,scope.projectId,scope.userId,completed]);
+    });
+    const first = (await get("/tasks?status=ended")).json();
+    expect(first.items).toHaveLength(25);
+    const next = (await get("/tasks?status=ended&before=" + first.nextCursor)).json();
+    expect(next.items.length).toBeGreaterThan(0);
+    expect([...first.items,...next.items].every(row => ["DONE","FAILED"].includes(row.status))).toBe(true);
+    expect((await get("/tasks?status=active")).json().items).toContainEqual(
+      expect.objectContaining({id,status:"SUBMIT_UNKNOWN"}));
+    expect((await get("/tasks?status=unknown")).statusCode).toBe(400);
+    await database.transaction(scope, async tx => {
+      await tx.query("DELETE FROM operations WHERE id=ANY($1::uuid[])",[[id,...completed]]);
+    });
+  });
+
+  it("summarizes completed and waiting tasks from authorized records without exposing other projects", async () => {
+    const initial = posts.length;
+    const done = randomUUID(), waiting = randomUUID();
+    await database.transaction(scope, async tx => {
+      for (const id of [done, waiting]) await createOperation(tx, { id, operationType: "source.event.evaluate", input: {} });
+      await tx.query("UPDATE operations SET status='DONE',result=$2 WHERE id=$1",
+        [done,{judgmentOutcome:"VALIDATED",results:[{outcome:"PASS"},{outcome:"RISK"}],thread:"private-bot-thread"}]);
+      await tx.query("UPDATE operations SET status='WAITING_APPROVAL' WHERE id=$1",[waiting]);
+    });
+    const list = (await send("查看已结束长任务")).json<ChatDetail>().messages.at(-1);
+    expect(list?.references?.[0]?.id).toBe(done);
+    expect(list?.content).toContain("已完成 · 风险");
+    expect(list?.content).not.toContain("private-bot-thread");
+    const ask = (await send("查看长任务 " + waiting)).json<ChatDetail>().messages.at(-1);
+    expect(ask?.content).toContain("原应用完成授权");
+    const other = await loginOtherProject();
+    const inaccessible = async (id: string) => (await send("查看长任务 " + id, undefined, randomUUID(), other)).json<ChatDetail>().messages.at(-1);
+    const missing = await inaccessible(randomUUID());
+    const denied = await inaccessible(done);
+    expect(denied?.content).toContain("无权");
+    expect(denied?.content).toEqual(missing?.content);
+    expect(denied?.references).toEqual([]);
+    expect(posts.length).toBe(initial);
   });
 });

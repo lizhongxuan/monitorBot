@@ -8,7 +8,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
-import { readProjectData, taskPage } from "./chat-lookups.ts";
+import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 
 const uuid = { type: "string", format: "uuid" };
 const params = { type: "object", required: ["id"], properties: { id: uuid } };
@@ -37,13 +37,18 @@ const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 const currentStatus = `CASE WHEN status='SUBMITTING' AND updated_at < now()-interval '45 seconds'
   THEN 'SUBMIT_UNKNOWN' ELSE status END`;
 
+// Local answers may follow an outstanding Bot turn. Poll that turn by ID, but
+// resolve follow-up references against the most recent message the user saw.
+const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC LIMIT 1";
+
 async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefined> {
   const result = await tx.query<ChatHead>(
     `SELECT c.id,c.title,c.updated_at AS "updatedAt",c.bot_id AS "botId",c.thread_id AS thread,
-            last.status,last.id AS "turnId",last.version,last.refs
+            last.status,last.id AS "turnId",last.version,
+            (SELECT refs FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1) AS refs
        FROM monitor_chats c JOIN LATERAL (
-         SELECT id,${currentStatus} AS status,version,refs FROM monitor_chat_turns
-          WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1
+         SELECT id,${currentStatus} AS status,version FROM monitor_chat_turns
+          WHERE chat_id=c.id ${turnPriority}
        ) last ON true
       WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$4`, [...owner(tx), id]);
   return result.rows[0];
@@ -103,10 +108,13 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (body.chatId) await tx.query(`SELECT id FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
   const chat = body.chatId ? await head(tx, id) : undefined;
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
-  if (chat && chat.status !== "READY" && chat.status !== "FAILED") reject(409, "上一条消息仍待确认，请先查看原消息。");
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
-  const local = await readProjectData(tx, message, chat?.refs ?? []);
+  const refs = chat ? await lookupReferences(tx, id, message, chat.refs) : [];
+  const local = await readProjectData(tx, message, refs);
+  if (!local && (body.localOnly || (chat && chat.status !== "READY" && chat.status !== "FAILED"))) {
+    reject(409, "当前只能查询本项目的告警、长任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
+  }
   const botId = local ? null : checkBot(config, chat?.botId);
   if (botId) await reserve(tx, config, botId);
   if (!chat) {
@@ -198,7 +206,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       return database.transaction(storeScope(requestActor(request)), async tx => {
         const result = await tx.query<ChatSummary>(
           `SELECT c.id,c.title,c.updated_at AS "updatedAt",
-              (SELECT ${currentStatus} FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1) AS status
+              (SELECT ${currentStatus} FROM monitor_chat_turns WHERE chat_id=c.id ${turnPriority}) AS status
             FROM monitor_chats c WHERE ${scoped} AND ($4::uuid IS NULL OR (updated_at,id) <
               (SELECT updated_at,id FROM monitor_chats WHERE ${scoped} AND id=$4))
             ORDER BY updated_at DESC,id DESC LIMIT 26`, [...owner(tx), request.query.before]);
@@ -206,8 +214,10 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         return { items, ...(result.rows.length > 25 ? { nextCursor: items.at(-1)!.id } : {}) };
       });
     });
-    routes.get<Page>("/api/monitor/chats/tasks", { schema: { querystring } }, async request =>
-      database.transaction(storeScope(requestActor(request)), tx => taskPage(tx, request.query.before)));
+    routes.get<{ Querystring: { before?: string; status?: "active" | "ended" } }>("/api/monitor/chats/tasks", {
+      schema: { querystring: { type: "object", properties: { before: uuid, status: { type: "string", enum: ["active","ended"] } } } },
+    }, async request => database.transaction(storeScope(requestActor(request)), tx =>
+      taskPage(tx, request.query.before, undefined, request.query.status)));
     routes.get<Resource>("/api/monitor/chats/tasks/:id", { schema: { params } }, async (request, reply) => {
       const page = await database.transaction(storeScope(requestActor(request)), tx => taskPage(tx, undefined, request.params.id));
       return page.items[0] ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见"));
@@ -221,7 +231,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         body: {
           type: "object", additionalProperties: false, required: ["requestId", "message"], properties: {
             requestId: { type: "string", minLength: 8, maxLength: 200, pattern: "^[a-zA-Z0-9_.:-]+$" },
-            chatId: uuid, message: { type: "string", minLength: 1, maxLength: 20_000 },
+            chatId: uuid, localOnly: { type: "boolean" }, message: { type: "string", minLength: 1, maxLength: 20_000 },
           }
         }
       },

@@ -23,8 +23,8 @@ export interface ChatPage<T> { items: T[]; nextCursor?: string }
 export interface ChatDetail extends ChatSummary { messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
-export interface SendChatBody { chatId?: string; requestId: string; message: string }
-// GET /chats/tasks?before=<nextCursor> -> ChatPage<ChatTask>
+export interface SendChatBody { chatId?: string; localOnly?: boolean; requestId: string; message: string }
+// GET /chats/tasks?before=<nextCursor>&status=active|ended -> ChatPage<ChatTask>
 // GET /chats/tasks/:id -> ChatTask
 export interface ChatTask {
   id: string;

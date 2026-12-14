@@ -13,24 +13,29 @@ const states: Record<string, string> = {
 };
 const verdicts: Record<string, string> = { RISK: "风险", UNKNOWN: "待确认", PASS: "通过" };
 
-export async function taskPage(tx: StoreTransaction, before?: string, id?: string, filter?: string, today = false): Promise<ChatPage<ChatTask>> {
+export async function taskPage(tx: StoreTransaction, before?: string, id?: string, filter?: string, today = false,
+  lookup = false): Promise<ChatPage<ChatTask> & { total?: number }> {
   const { organizationId, projectId } = tx.scope;
   const selected = await tx.query<{
     id: string; kind: string; status: string; createdAt: Date; updatedAt: Date; subject: string | null;
-    outcome: string | null; steps: ChatTask["steps"]; refs: ChatReference[];
+    outcome: string | null; steps: ChatTask["steps"]; refs: ChatReference[]; total: number;
   }>(
     `WITH page AS (
-       SELECT id, operation_type, status, created_at, updated_at, result, input
+       SELECT id, operation_type, status, created_at, updated_at, result, input,
+              ${lookup ? "count(*) OVER()::int" : "NULL"} AS total
        FROM operations WHERE organization_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR id=$3)
          AND ($4::uuid IS NULL OR (created_at,id) < (
            SELECT created_at,id FROM operations WHERE organization_id=$1 AND project_id=$2 AND id=$4))
          AND (NOT $6 OR updated_at>=date_trunc('day',now(),'Asia/Shanghai'))
          AND ($5::text IS NULL OR CASE WHEN $5='ended' THEN status IN ('DONE','FAILED')
               WHEN $5='active' THEN status NOT IN ('DONE','FAILED') ELSE status=$5 END)
-       ORDER BY created_at DESC,id DESC LIMIT 26
+       ORDER BY created_at DESC,id DESC LIMIT ${lookup ? 5 : 26}
      )
      SELECT p.id, p.operation_type AS kind, p.status, p.created_at AS "createdAt", p.updated_at AS "updatedAt",
-       COALESCE(p.result->>'judgmentOutcome',p.result#>>'{results,0,outcome}') AS outcome, r.title AS subject,
+       p.total, CASE WHEN p.result->'results' @> '[{"outcome":"RISK"}]' THEN 'RISK'
+         WHEN p.result->>'judgmentOutcome'='UNKNOWN' OR p.result->'results' @> '[{"outcome":"UNKNOWN"}]' THEN 'UNKNOWN'
+         ELSE COALESCE(p.result#>>'{results,0,outcome}',p.result->>'judgmentOutcome') END AS outcome,
+       COALESCE(r.title, '连接记录 · ' || t.user_ref) AS subject,
        COALESCE((SELECT jsonb_agg(jsonb_build_object('title',j.kind,'status',j.status,'updatedAt',j.updated_at)
                          ORDER BY j.created_at,j.id)
          FROM jobs j WHERE j.organization_id=$1 AND j.project_id=$2 AND j.operation_id=p.id),'[]') AS steps,
@@ -40,6 +45,8 @@ export async function taskPage(tx: StoreTransaction, before?: string, id?: strin
          JOIN monitor_events e ON e.organization_id=$1 AND e.project_id=$2 AND
            e.id = CASE WHEN pg_input_is_valid(item->>'eventId','uuid') THEN (item->>'eventId')::uuid END),'[]') AS refs
      FROM page p LEFT JOIN monitor_requests r ON r.organization_id=$1 AND r.project_id=$2 AND r.id=CASE WHEN pg_input_is_valid(p.input->>'requestId','uuid') THEN (p.input->>'requestId')::uuid END
+     LEFT JOIN source_events s ON s.organization_id=$1 AND s.project_id=$2 AND s.id=CASE WHEN pg_input_is_valid(p.input->>'sourceEventId','uuid') THEN (p.input->>'sourceEventId')::uuid END
+     LEFT JOIN connection_trials t ON t.organization_id=$1 AND t.project_id=$2 AND t.collector_version_id=s.collector_version_id
      ORDER BY p.created_at DESC,p.id DESC`, [organizationId, projectId, id, before, filter, today],
   );
   const items = selected.rows.slice(0, 25).map(row => ({
@@ -48,7 +55,8 @@ export async function taskPage(tx: StoreTransaction, before?: string, id?: strin
     summary: [states[row.status], verdicts[row.outcome ?? ""], row.refs.length ? `关联 ${row.refs.length} 条事件` : ""].filter(Boolean).join(" · "),
     steps: row.steps.map(step => ({ ...step, title: kinds[step.title] ?? "执行步骤" })), references: row.refs,
   }));
-  return { items, ...(selected.rows.length > items.length ? { nextCursor: items.at(-1)!.id } : {}) };
+  return { items, ...(lookup ? { total: selected.rows[0]?.total ?? 0 } : {}),
+    ...(selected.rows.length > items.length ? { nextCursor: items.at(-1)!.id } : {}) };
 }
 
 interface Answer { content: string; references: ChatReference[] }
@@ -84,51 +92,97 @@ async function liveRules(tx: StoreTransaction, user?: string): Promise<Answer> {
     + (lines.length ? "\n" + lines.join("\n") : ""));
 }
 
+const ordinal = /第([一二三四五六七八九十]+|\d+)[条个项]/;
+const unavailable = "当前项目查不到该编号，记录不存在或你无权查看。";
+const unsupported = "当前项目可查询告警、长任务和运行中的监控。请说明要查哪类记录。";
+
+// A follow-up returns only one link. For a second ordinal question use the IDs
+// from the original list, never a new sort or an older unrelated list.
+export async function lookupReferences(tx: StoreTransaction, chatId: string, message: string, previous: ChatReference[]) {
+  if (previous.length !== 1 || !ordinal.test(message)) return previous;
+  const history = await tx.query<{ message: string; refs: ChatReference[] }>(
+    `SELECT message,refs FROM monitor_chat_turns
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 ORDER BY seq DESC LIMIT 25`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, chatId]);
+  for (const row of history.rows) {
+    if (!ordinal.test(row.message) || !row.refs.length) return row.refs;
+  }
+  return [];
+}
+
+async function emptyEvents(tx: StoreTransaction, connection: boolean, user?: string) {
+  const sources = await tx.query<{ active: boolean; registered: boolean }>(
+    `SELECT coalesce(bool_or(status='ACTIVE'),false) AS active, count(*)>0 AS registered
+       FROM capabilities WHERE organization_id=$1 AND project_id=$2 AND source_type='DATA_SOURCE'
+         AND (NOT $3 OR object_type='connection_attempt')
+         AND ($4::text IS NULL OR lower(scope->>'userId')=lower($4))`,
+    [tx.scope.organizationId, tx.scope.projectId, connection, user]);
+  const state = sources.rows[0]!;
+  const scope = [user, connection ? "连接记录" : ""].filter(Boolean).join(" · ");
+  const status = state.active ? "没有匹配的可见事件。仅查询已入库记录，不代表来源正常。"
+    : state.registered ? "相关数据源当前不可用，没有匹配的可见事件。" : "尚未接入相关数据源，无法判断是否出现异常。";
+  return answer(`当前项目 · 事件记录 · ${scope ? scope + " · " : ""}共 0 条（北京时间 ${formatDate(new Date())}）。${status}`);
+}
+
 // Read only existing records. Never send enterprise lookup results to the model.
 export async function readProjectData(tx: StoreTransaction, message: string, previous: ChatReference[]): Promise<Answer | null> {
   const code = message.match(recordId)?.[0]?.toLowerCase();
   const issue = message.match(/\bBUG-\d+\b/i)?.[0];
   const user = message.match(/\bdemo-user-\d+\b/i)?.[0];
-  // Ordinary explanations and drafting requests belong to OpenMausBot, not the data lookup path.
+  const localOnly = /只查|只看|仅查|仅看/.test(message);
+  const explicitLookup = localOnly || /查一下|帮我查|查一查|查询|查看|列出/.test(message);
   const conversational = /什么是|是什么|如何|怎么设置|解释一下.*概念|写一|撰写|润色|改写|翻译|举例|设计一|给.*建议|帮我理解/.test(message);
-  if (!code && !issue && !user && conversational && !/第[一二三四五1-5][条个项]/.test(message)) return null;
+  if (!code && !issue && !user && conversational && !ordinal.test(message)
+    && !localOnly && (!explicitLookup || /如何查|怎么查/.test(message))) return null;
   if (!code && !issue && !/告警|报警|事件|长任务|异常/.test(message)
     && /(?:运行中|正在运行|已启用|在运行).*监控|监控.*(?:运行|已启用)|有哪些监控|监控列表/.test(message)) {
     return liveRules(tx, user);
   }
-  const digit = message.match(/第([一二三四五1-5])[条个项]/)?.[1];
+  const digit = message.match(ordinal)?.[1];
   const index = digit ? (Number(digit) || "零一二三四五".indexOf(digit)) - 1 : /^这[条个项]/.test(message) ? 0 : -1;
   const ref = code ? previous.find(item => item.id === code) : previous[index];
-  const wantsTask = ref?.kind === "task" || /长任务|任务进度|任务详情|任务列表|查.*任务|任务.*编号/.test(message);
-  const wantsEvent = ref?.kind === "event" || !!issue || !!user || /告警|报警|异常记录|事件记录|风险事件|查.*异常|查.*事件/.test(message);
-  if (!code && !wantsTask && !wantsEvent) return null;
+  const connection = /连接失败|连接记录/.test(message);
+  const taskQuery = /长任务|任务进度|任务详情|任务列表|查.*任务|任务.*编号/.test(message);
+  const eventQuery = /告警|报警|异常记录|事件记录|风险事件|查.*异常|查.*事件/.test(message)
+    || (connection && (explicitLookup || /^查/.test(message)));
+  const wantsTask = taskQuery || ref?.kind === "task";
+  const wantsEvent = eventQuery || ref?.kind === "event" || !!issue || !!user;
+  if (!code && !wantsTask && !wantsEvent) {
+    return localOnly || /查.*(?:项目记录|监控数据|监控记录)/.test(message) ? answer(unsupported) : null;
+  }
+  if (!code && ref && ((ref.kind === "task" && eventQuery) || (ref.kind === "event" && taskQuery))) {
+    return answer("上一条列表的记录类型不匹配，请先查询对应列表或提供编号。");
+  }
   const id = code ?? ref?.id;
-  if (index >= 0 && !id) return answer("请先查询列表，或提供要查看的记录编号。");
+  if ((digit || index >= 0) && !id) return answer("请先查询列表，或提供要查看的记录编号。");
+  if (!id && /编号|[a-z]+-\d+/i.test(message) && !user && !issue) return answer("请提供完整的任务或事件编号。");
   if (!id && /上周|上月|昨天|本月|最近\s*\d|过去|小时内|分钟内/.test(message)) return answer("目前支持查询全部或今天的项目记录，暂不能按这个时间范围过滤。");
   if (wantsTask || (id && !wantsEvent)) {
-    const filter = /已结束/.test(message) ? "ended" : /已完成/.test(message) ? "DONE" :
+    const filter = /等待授权|待授权|审批中/.test(message) ? "WAITING_APPROVAL" : /提交未知|结果未知/.test(message) ? "SUBMIT_UNKNOWN" :
+      /已结束/.test(message) ? "ended" : /已完成/.test(message) ? "DONE" : /失败/.test(message) ? "FAILED" :
       /未完成|进行中/.test(message) ? "active" : /运行中/.test(message) ? "RUNNING" : undefined;
-    const tasks = await taskPage(tx, undefined, id, filter, /今天|今日/.test(message));
+    const tasks = await taskPage(tx, undefined, id, id ? undefined : filter, !id && /今天|今日/.test(message), true);
     if (tasks.items.length) {
-      const shown = tasks.items.slice(0, 5);
-      const rows = shown.map(t => `${formatDate(new Date(t.updatedAt))} · ${t.title} · ${t.summary}`);
-      return answer(`当前项目 · 长任务 · 最近 ${rows.length} 项（北京时间）\n` + rows.join("\n"),
-        shown.map(t => ({ kind: "task", id: t.id, title: t.title })));
+      const rows = tasks.items.map(t => `${formatDate(new Date(t.updatedAt))} · ${t.title} · ${t.summary}`);
+      return answer(`当前项目 · 长任务记录 · 共 ${tasks.total} 项${tasks.total! > 5 ? "，按创建顺序显示最近 5 项" : ""}（更新时间，北京时间）\n` + rows.join("\n"),
+        tasks.items.map(t => ({ kind: "task", id: t.id, title: t.title })));
     }
-    if (wantsTask) return answer("当前项目没有匹配的可见任务。");
+    if (wantsTask) return answer(id ? unavailable : `当前项目 · 长任务记录 · 共 0 项（北京时间 ${formatDate(new Date())}）。没有匹配的可见任务。`);
   }
   const open = !/已关闭|已解决/.test(message) && /未关闭|未处理|未解决|待处理|未结束|当前|现在/.test(message);
   const group = /高风险/.test(message) ? "HIGH" : /待确认/.test(message) ? "UNKNOWN" : null;
   const resolved = /已关闭|已解决/.test(message);
-  const connection = /连接失败/.test(message);
+
   const { organizationId, projectId } = tx.scope;
   const result = await tx.query<{
     id: string; title: string; status: string; outcome: string; reason: string | null; observed: Date; total: number;
+    sources: string[] | null; captured: Date | null; expired: boolean; disabled: boolean;
   }>(
-    `SELECT e.id,e.title,e.status,v.outcome,v.reason,e.last_seen_at AS observed,count(*) OVER()::int AS total
+    `WITH page AS (
+     SELECT e.id,e.title,e.status,v.outcome,v.reason,v.evidence_ids,e.last_seen_at AS observed,count(*) OVER()::int AS total
      FROM monitor_events e
      LEFT JOIN LATERAL (
-       SELECT outcome,reason FROM verdicts
+       SELECT outcome,reason,evidence_ids FROM verdicts
        WHERE organization_id=$1 AND project_id=$2 AND event_id=e.id ORDER BY created_at DESC,id DESC LIMIT 1
      ) v ON true
      WHERE e.organization_id=$1 AND e.project_id=$2 AND
@@ -141,15 +195,28 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
          AND (NOT $10 OR e.object_type LIKE '%connection%' OR e.title LIKE '%连接%')
          AND (NOT $11 OR v.outcome IS DISTINCT FROM 'PASS')
        END)
-     ORDER BY e.last_seen_at DESC,e.id DESC LIMIT 5`,
+     ORDER BY e.last_seen_at DESC,e.id DESC LIMIT 5
+     )
+     SELECT p.*,proof.* FROM page p
+     LEFT JOIN LATERAL (
+       SELECT array_agg(DISTINCT c.name ORDER BY c.name) FILTER (WHERE c.name IS NOT NULL) AS sources,
+              max(ev.captured_at) AS captured, bool_or(c.status <> 'ACTIVE') AS disabled,
+              bool_or(COALESCE(ev.stale_at,ev.captured_at+c.refresh_seconds*interval '1 second')<=now()) AS expired
+       FROM evidence ev LEFT JOIN capabilities c
+         ON c.organization_id=$1 AND c.project_id=$2 AND c.id::text=ev.source_id
+       WHERE ev.organization_id=$1 AND ev.project_id=$2 AND ev.event_id=p.id AND ev.id=ANY(p.evidence_ids)
+     ) proof ON true ORDER BY p.observed DESC,p.id DESC`,
     [organizationId, projectId, id, open, resolved, user, issue, /今天|今日/.test(message), group, connection, /告警|报警/.test(message)],
   );
   const rows = result.rows;
-  if (!rows.length) return answer("当前项目没有匹配的可见事件。这里只查询已入库的记录，无法据此判断数据源是否正常。");
+  if (!rows.length) return id ? answer(unavailable) : emptyEvents(tx, connection, user);
   const lines = rows.map(row => {
     const status = row.status === "RESOLVED" ? "已关闭" : verdicts[row.outcome] ?? "待确认";
     const detail = id || rows.length === 1 || /原因|为什么|依据/.test(message) ? " · " + (row.reason?.slice(0, 500) || "暂无研判依据") : "";
-    return `${formatDate(row.observed)} · ${row.title}（${status}）${detail}`;
+    const source = row.sources?.slice(0, 3).join("、") ?? (row.captured ? "证据快照" : "事件记录");
+    const warning = [row.expired && "证据已过期，仅供历史核对", row.disabled && "来源当前不可用"].filter(Boolean);
+    const when = row.captured ? " · 采集于 " + formatDate(row.captured) : "";
+    return [formatDate(row.observed), row.title + "（" + status + "）" + detail, "来源 " + source + when, ...warning].join(" · ");
   });
   const total = rows[0]!.total;
   return answer(`当前项目 · 事件记录 · 共 ${total} 条${total > 5 ? "，显示最近 5 条" : ""}（北京时间）\n` + lines.join("\n"),

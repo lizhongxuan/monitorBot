@@ -55,7 +55,7 @@ interface Props {
   events: MonitorEvent[];
   openEvent: (id: string) => void;
   refresh: () => void;
-  navigate: (destination: Destination) => void;
+  navigate: (destination: Destination, target?: {kind:"rules"; id:string; version:number; name:string}) => void;
 }
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const statusNames: Record<string, string> = {
@@ -141,15 +141,15 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     setDrawerProblem("");
     setLoading(false);
     if (target === "历史对话") void loadHistory();
-    if (target === "长任务") { setTasks({ items: [] }); void loadTasks(); }
+    if (target === "长任务") { setTasks({ items: [] }); void loadTasks(undefined, "全部"); }
     if (target === "待处理" || target === "持续监控") { refresh(); void reminder.reload(); }
   }
 
-  async function loadTasks(before?: string) {
+  async function loadTasks(before?: string, selection = tab) {
     const rev = ++drawerRevision.current;
     setLoading(true);
     try {
-      const next = await chatApi.tasks(before);
+      const next = await chatApi.tasks(before, selection === "进行中" ? "active" : selection === "已结束" ? "ended" : undefined);
       if (rev !== drawerRevision.current) return;
       setTasks((prev) => before ? appendPage(prev, next) : next);
       setDrawerProblem("");
@@ -176,7 +176,13 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
   }
 
   function viewEvent(id: string) { close(); openEvent(id); }
-  function go(to: Destination) { close(); navigate(to); }
+  function go(to: Destination) {
+    close();
+    const item = reminder.selected;
+    navigate(to, to === "reviews" && item
+      ? { kind: "rules", id: item.ruleId, version: item.ruleVersion, name: reminderTitle(item) }
+      : undefined);
+  }
 
   function refs(links: ChatReference[] = []) {
     return links.length > 0 && <div className="mb-refs">{links.map((ref) =>
@@ -257,14 +263,14 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     if (reminder.draft && /^(取消|算了|不用监控|不想监控|不要监控)[。！!]*$/.test(message)) {
       reminder.select(); setText(""); return;
     }
-    if (blocked) return;
-    if (simulator && isReminder(message, Boolean(reminder.draft))) {
+    if (!blocked && simulator && isReminder(message, Boolean(reminder.draft))) {
       reminder.describe(message);
       if (raw === text) setText("");
       return;
     }
     const old = lastSend.current;
-    const body = old?.chatId === chat?.id && old?.message === message ? old : {
+    const body = old?.chatId === chat?.id && old?.message === message && !!old.localOnly === !!blocked ? old : {
+      ...(blocked ? {localOnly: true} : {}),
       ...(chat ? { chatId: chat.id } : {}), requestId: crypto.randomUUID(), message,
     };
     lastSend.current = body;
@@ -306,9 +312,9 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     {!historyProblem && !rows.length && <small>暂无匹配对话</small>}
   </>;
 
-  const filteredJobs = tasks.items.filter((job) => match(job.id, job.title, job.summary)
-    && (tab === "全部" || (tab === "已结束") === ["DONE", "FAILED", "CANCELLED", "COMPLETED"].includes(job.status)));
+  const filteredJobs = tasks.items.filter((job) => match(job.id, job.title, job.summary));
   const waitingRows = reminder.list.filter((row) => !row.active && !(row.paused && row.runningVersion === row.ruleVersion));
+  const pendingCount = pending + risks.length + waitingRows.length;
   const filteredRules = (drawer === "持续监控" ? reminder.list.filter((row) => row.active || row.paused || row.runningVersion) : waitingRows)
     .filter((row) => match(row.ruleId, reminderTitle(row))
       && (drawer !== "持续监控" || tab === "全部" || tab === (row.paused ? "已暂停" : "运行中")));
@@ -329,7 +335,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
       <header className="mb-line">
         <button className="mb-mobile" onClick={() => open("历史对话")} aria-label="历史对话"><Icon name="menu" /></button>
         <h1>{chat?.title ?? "新对话"}</h1>
-        <button onClick={() => open("待处理")}>待处理{pending + risks.length > 0 && <b>{pending + risks.length}</b>}</button>
+        <button onClick={() => open("待处理")}>待处理{pendingCount > 0 && <b>{pendingCount}</b>}</button>
         <button onClick={() => open("长任务")}>长任务</button>
         <button aria-label="新对话" title="新对话" onClick={() => switchTo()} disabled={reminder.busy}><Icon name="plus" /></button>
       </header>
@@ -357,14 +363,14 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         <form onSubmit={(e) => { e.preventDefault(); send(); }}>
           <button type="button" aria-label="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
           <textarea ref={field} aria-label="给 Bot 发消息" rows={1} maxLength={4000}
-            placeholder={reminder.draft ? "补充或修改提醒条件…" : "直接提问，或查询已有记录…"}
+            placeholder={blocked ? "等待期间可查本项目告警、长任务或运行中的监控" : reminder.draft ? "补充或修改提醒条件…" : "直接提问，或查询已有记录…"}
             value={text} onChange={(e) => setText(e.target.value)} readOnly={busy === "正在发送…"}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault(); send();
               }
             }} />
-          <button className="mb-primary" type="submit" disabled={!text.trim() || locked || !!blocked}>发送</button>
+          <button className="mb-primary" type="submit" disabled={!text.trim() || locked}>{blocked ? "查询" : "发送"}</button>
         </form>
         {empty && <div className="mb-starters" style={{ visibility: text.trim() ? "hidden" : "visible" }}>
           <button onClick={() => fill("连接超时和连接被拒绝有什么区别？")}><Icon name="chat" />问个问题</button>
@@ -383,6 +389,12 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
           <strong>连接失败提醒</strong>
           <p>{reminderExample}</p>
           <p>发送后核对条件，确认试跑。分别批准规则与采集方式，验证并启用后才能持续监控。</p>
+          <p>在审核详情中可以先审采集方式。验证失败时，从处理台进入审核连接监控，核对失败批次，修复来源后重新验证。切换演示样本后需先点应用样本。</p>
+          {!active && !text.trim() && reminder.list.filter(row => row.userId === "demo-user-01" && row.count === 3 && row.minutes === 5).map(row =>
+            <button key={row.ruleId} onClick={() => { reminder.select(row); close(); }}>
+              继续已有提醒 · {reminderTitle(row)} · v{row.ruleVersion} · {phase(row)} · 恢复通知{row.recoveryNotification ? "开启" : "关闭"}
+            </button>)}
+          {!active && text.trim() && <button onClick={close}>返回未发送的内容</button>}
           {active ? <button onClick={close}>继续当前提醒</button> :
             <button disabled={!!text.trim()} onClick={() => fill(reminderExample)}>填入示例，先不发送</button>}
         </>}
@@ -401,11 +413,20 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         {simulator && <button disabled={!!text.trim()} onClick={() => fill(reminderExample)}>连接失败 · 使用示例</button>}
       </div> : drawer === "任务详情" ? <>
         {task && <div className="mb-job">
-          <strong>{task.title} · {label(task.status)}</strong><p>{task.summary}</p>
-          {task.steps.map((step, i) => <div className="mb-line" key={i}>{step.title}<small>{label(step.status)} · {date(step.updatedAt)}</small></div>)}
-          {refs(task.references)}
-          <small>{task.id} · 更新于 {date(task.updatedAt)}</small>
-          <button onClick={() => viewTask(task.id)}>刷新进度</button>
+          <strong>{task.title}</strong>
+          <p>{task.summary || label(task.status)}</p>
+          <small>创建于 {date(task.createdAt)} · 最近更新 {date(task.updatedAt)}</small>
+          {task.references.length > 0 && <details open>
+            <summary>查看结果与证据</summary>
+            {refs(task.references)}
+          </details>}
+          <details>
+            <summary>执行记录 · {task.steps.length} 步</summary>
+            {task.steps.map((step, i) => <div className="mb-line" key={i}>{step.title}<small>{label(step.status)} · {date(step.updatedAt)}</small></div>)}
+            {!task.steps.length && <p>暂无可核对的执行步骤。</p>}
+            <small>任务编号 · {task.id}</small>
+          </details>
+          {!["DONE", "FAILED"].includes(task.status) && <button onClick={() => viewTask(task.id)}>刷新进度</button>}
         </div>}
         <button onClick={() => open("长任务")}>返回长任务</button>
       </> : <>
@@ -413,7 +434,14 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
           {(["待处理", "长任务", "持续监控"] as const).map((name) => <button key={name} aria-pressed={drawer === name} onClick={() => open(name)}>{name}</button>)}
         </nav>}
         <input type="search" value={filter} placeholder="按名称或编号筛选已加载记录" onChange={(e) => setFilter(e.target.value)} />
-        {tabs.map((name) => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
+        {tabs.map((name) => <button key={name} aria-pressed={tab === name} onClick={() => {
+          if (drawer === "长任务") {
+            setTasks({items: []});
+            setDrawerProblem("");
+            void loadTasks(undefined, name);
+          }
+          setTab(name);
+        }}>{name}</button>)}
         <div className="mb-list">
           {drawer === "历史对话" ? <>
             {recent(threads)}

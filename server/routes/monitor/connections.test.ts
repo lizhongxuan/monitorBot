@@ -91,7 +91,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("authorized connectio
       return row;
     });
     expect(restored).toMatchObject({rule:1,collector:1,reason:expect.stringContaining("来源")});
-    const live=await action("enable",2);
+    const retried = (await app.inject({url:path,headers})).json().find((x:{ruleId:string})=>x.ruleId===first.ruleId);
+    const live=await post("enable",{...target(2),previousBatchId:retried.verificationBatchId});
     expect(live).toMatchObject({runningVersion:2,eventId:null});
     for(const job of [...old,old[0]!])await evaluateSourceEvent(database,scope,job);
     const results=await database.transaction(scope,async tx=>(await tx.query(
@@ -101,7 +102,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("authorized connectio
     expect(all.find((x:{ruleId:string})=>x.ruleId===first.ruleId).eventId).toBeNull();
     expect((await action("pause",2)).paused).toBe(true);
     await action("simulate",2,409);
-    await action("resume",2);
+    await post("resume",{...target(2),previousBatchId:live.verificationBatchId});
     // Each attempt arrives in a separate transaction. The middle attempt is delayed.
     const end=Date.now()-500;
     for (const offset of [0,5,2]) {
@@ -120,6 +121,57 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("authorized connectio
       `SELECT (SELECT count(*) FROM tickets) tickets,(SELECT count(*) FROM notifications) notices,
                (SELECT count(*) FROM evidence) evidence`)).rows[0]);
     expect(counts).toEqual({tickets:"2",notices:"2",evidence:"6"});
+  });
+  it("preserves failed batches across sessions and rejects stale activation after resampling or revocation", async () => {
+    const first = await post("new", { ...input, minutes: 9, text: "9 分钟内连续 3 次提醒" });
+    const target = { ruleId: first.ruleId, version: 1, collectorVersion: 1 };
+    const refreshed = await login("fixture-super-admin");
+    const read = async () => (await app.inject({ url: path, headers: refreshed })).json()
+      .find((row: {ruleId: string}) => row.ruleId === first.ruleId);
+    for (const [kind, id] of [["rules", first.ruleId], ["collectors", first.collectorId]]) {
+      const direct = await app.inject({ method: "POST", headers, url: `/api/monitor/${kind}/${id}/versions/1/reviews`,
+        payload: { decision: "approve", expectedVersion: 1, requestId: randomUUID() } });
+      expect(direct.statusCode).toBe(409);
+      expect(direct.body).toContain("CONNECTION_PAIR_REQUIRED");
+    }
+    await post("approveCollector", target);
+    await post("approveRule", target);
+    await post("sample", { ...target, sampleMode: "expired" });
+    await post("enable", target, 409);
+    const expired = { ...target, sampleRevision: 1 };
+    const requestId = randomUUID();
+    await post("enable", { ...expired, requestId }, 409);
+    const failed = await read();
+    expect(failed).toMatchObject({ active: false, runningVersion: null, sampleMode: "expired",
+      verificationBatchId: expect.any(String), failure: expect.stringContaining("过期") });
+    const previousBatchId = failed.verificationBatchId;
+    await post("enable", { ...expired, previousBatchId }, 409);
+    expect((await read()).verificationBatchId).toBe(previousBatchId);
+    await post("sample", { ...expired, sampleMode: "missing" }, 409);
+    await post("sample", { ...expired, previousBatchId, sampleMode: "missing" });
+    await post("enable", { ...expired, previousBatchId }, 409);
+    await post("enable", { ...target, previousBatchId, sampleRevision: 2 }, 409);
+    const missing = await read();
+    expect(missing.failure).toContain("请求编号");
+    expect(missing.verificationBatchId).not.toBe(previousBatchId);
+    const retry = { ...target, previousBatchId: missing.verificationBatchId, sampleRevision: 3 };
+    await post("sample", { ...retry, sampleRevision: 2, sampleMode: "live" });
+    expect(await read()).toMatchObject({active: false, failure: missing.failure});
+    const membership = (status:string) => database.transaction(scope, tx =>
+      tx.query("UPDATE project_memberships SET status=$4 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3",
+        [scope.organizationId, scope.projectId, scope.userId, status]));
+    await membership("REVOKED");
+    try {
+      const denied = await app.inject({method:"POST", url:path,headers:refreshed,
+        payload:{action:"enable", ...retry, requestId: randomUUID()}});
+      expect([401,403]).toContain(denied.statusCode);
+    } finally { await membership("ACTIVE"); }
+    expect((await read()).active).toBe(false);
+    const enabled = await post("enable", retry);
+    expect(enabled).toMatchObject({active:true, failure:null, verifiedAt:expect.any(String)});
+    expect(enabled.verificationBatchId).not.toBe(missing.verificationBatchId);
+    await post("enable", { ...expired, requestId }, 409);
+    expect((await read()).verificationBatchId).toBe(enabled.verificationBatchId);
   });
   it("continues polling after a cutover within the same source window without replaying v1", async () => {
     const data = { ...input, minutes: 12, text: "模拟用户在 12 分钟内连续 3 次连接失败时，提醒管理员。" };

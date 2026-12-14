@@ -27,9 +27,11 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 ## 本地演示流程
 
-先在本机启动 API、Worker 和前端，使用合成超级管理员进入 **Bot 对话**。直接提问、查告警或打开长任务。点 **设置提醒**，发送预填句，试跑、分别审核、验证并启用。点 **生成示例告警** 后由 Worker 判断三次连接记录。详见[当前工作台](企业监控Bot用户使用手册.md#当前工作台)和[验证记录](docs/verification.md#工作台与连接监控回归)。
+先在本机启动 API、Worker 和前端，使用合成超级管理员进入 **Bot 对话**。直接提问、查告警或打开长任务。点 **设置提醒**，发送预填句，试跑、分别审核、验证并启用。点 **生成示例告警** 后由 Worker 判断三次连接记录。详见[当前工作台](企业监控Bot用户使用手册.md#当前工作台)和[验证记录](docs/verification.md#二轮验收与复现)。
 
 普通聊天默认使用已配置的 OpenMausBot。如果研判 Bot 只接受结构化消息，另配同服务的 `OPENMAUSBOT_CHAT_BOT_ID` 和 `OPENMAUSBOT_CHAT_API_KEY`，两者须同时设置。回环合成来源仅用于开发和测试。对话中的记录查询不依赖模型。
+
+**浏览器回归**　构建后运行 `npm run e2e:workbench`。环境需提供 `MONITOR_TEST_DATABASE_URL`（本机、库名以 `_test` 结尾）、Chrome 和 Playwright。若使用外部安装的 Playwright，将 `PLAYWRIGHT_MODULE` 指向本机模块。脚本在独立 schema 中验证审核与重试，完成后清理。
 
 通用需求入口仍可按以下步骤使用。
 

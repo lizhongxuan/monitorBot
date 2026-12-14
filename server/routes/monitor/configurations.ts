@@ -406,6 +406,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.rule.review", requestId: body.requestId, body: { ...body, ruleId: request.params.id, version },
     }, async () => {
+      if (await managedConnection(tx, "rule", request.params.id)) {
+        return { status: 409, body: errorBody("CONNECTION_PAIR_REQUIRED", "请在连接监控中审核配对的规则和采集器") };
+      }
       if (body.decision === "reject" && !body.comment?.trim()) {
         return { status: 422, body: errorBody("REJECTION_REASON_REQUIRED", "退回时请填写具体原因") };
       }
@@ -694,6 +697,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.collector.review", requestId: body.requestId, body: { ...body, collectorId: request.params.id, version },
     }, async () => {
+      if (await managedConnection(tx, "collector", request.params.id)) {
+        return { status: 409, body: errorBody("CONNECTION_PAIR_REQUIRED", "请在连接监控中审核配对的规则和采集器") };
+      }
       if (body.decision === "reject" && !body.comment?.trim()) {
         return { status: 422, body: errorBody("REJECTION_REASON_REQUIRED", "退回时请填写具体原因") };
       }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
 import { HealthIssues } from "./HealthIssues";
+import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace, WorkHeader } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { connectionApi } from "./connection-api";
@@ -445,6 +446,7 @@ function getLoad<T, U>(resource: Load<T>, map: (value: T) => U): Load<U> {
 
 export function App() {
   const [view, setView] = useState<View>("overview");
+  const [panelTarget, setPanelTarget] = useState<ReviewAdvance>();
   const [reviewTarget, setReviewTarget] = useState<ReviewAdvance>();
   const [chatOpen, setChatOpen] = useState(true);
   const [data, setData] = useState<Snapshot>(emptySnapshot);
@@ -643,6 +645,7 @@ export function App() {
       if (actor) clearDrafts(actor);
       setChatOpen(true);
       setView("overview");
+      setPanelTarget(undefined);
       setReviewTarget(undefined);
       setReviewComments({});
       setReviewErrors({});
@@ -667,7 +670,9 @@ export function App() {
   const gapList = data.gaps.state === "ready" ? data.gaps.value : [];
   const eventList = data.events.state === "ready" ? data.events.value : [];
   const noticeList = data.notifications.state === "ready" ? data.notifications.value : [];
-  const reviewItems = orderReviewItems(reviewItemsFromSnapshot(data), reviewOrder);
+  const allConfigurations = reviewItemsFromSnapshot(data);
+  const canManagePairs = actor?.authMode === "fixture" && isAdmin;
+  const reviewItems = orderReviewItems(allConfigurations.filter(item => !item.connectionManaged), reviewOrder);
   const waitingReviewItems = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(item)));
   const activeReviewKey = waitingReviewItems[0] ? reviewItemKey(waitingReviewItems[0]) : null;
   const pendingReviewCount = waitingReviewItems.length;
@@ -825,7 +830,7 @@ export function App() {
               : !isNextReview
                 ? "请按队列顺序先处理前一项"
                 : undefined;
-          const dedicated = reviewObjectType(item) === "connection_attempt";
+          const dedicated = Boolean(item.connectionManaged);
           const canActivate = !dedicated && item.approvedVersion === item.currentVersion
             && reviewStatus === "APPROVED" && (item.status !== "ACTIVE" || item.runningVersion !== item.currentVersion);
           const canResumeApproved = !dedicated && item.approvedVersion != null
@@ -861,7 +866,7 @@ export function App() {
                 saveDraft(commentKey);
                 setReviewComments((current) => ({ ...current, [commentKey]: "" }));
                 const nextPending = reviewItemsFromSnapshot(snapshot)
-                  .filter((candidate) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(candidate)));
+                  .filter((candidate) => !candidate.connectionManaged && ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(candidate)));
                 setReviewAdvance(nextPending.length > 0 ? {
                   kind: item.kind, id: item.id, version: item.currentVersion, name: item.name,
                 } : null);
@@ -881,10 +886,6 @@ export function App() {
                 </div>
               )}
               {item.approvedVersion != null && <p className="review-running-version">已批准 v{item.approvedVersion} · {item.runningVersion == null ? "尚未启用" : (item.status === "ACTIVE" ? "运行版本" : "暂停版本") + " v" + item.runningVersion}</p>}
-              {dedicated && isAdmin && actor?.authMode === "fixture" && <button className="text-button" onClick={() => {
-                setReviewTarget({ kind: item.kind, id: item.id, version: item.currentVersion, name: item.name });
-                setChatOpen(true);
-              }}>在对话中查看连接监控</button>}
               <p>版本状态：{labelForStatus(reviewStatus)}。{waiting ? "批准前不会进入运行。" : "版本状态以服务端记录为准。"}</p>
               {item.kind === "rules" && version?.skillSnapshot && (
                 <details className="skill-guidance-review">
@@ -1220,8 +1221,8 @@ export function App() {
         </div>
         <Panel title="规则与采集器审核" description="两类配置分别审核；未批准版本不进入运行" action={<button className="text-button" onClick={() => setView("reviews")}>查看全部 →</button>}>
           {data.rules.state === "ready" && data.collectors.state === "ready"
-            ? reviewItems.length
-              ? <div className="review-strip">{reviewItems.slice(0, 4).map((item) => <div className="review-strip-item" key={item.kind + item.id}><span className="review-kind">{item.kind === "rules" ? "规则" : "采集器"}</span><strong>{item.name}</strong><StatusPill status={item.status} /></div>)}</div>
+            ? allConfigurations.length
+              ? <div className="review-strip">{allConfigurations.slice(0, 4).map((item) => <div className="review-strip-item" key={item.kind + item.id}><span className="review-kind">{item.kind === "rules" ? "规则" : "采集器"}</span><strong>{item.name}</strong><StatusPill status={item.status} /></div>)}</div>
               : <EmptyState title="暂无配置版本" detail="需求试跑后生成的规则和采集器草稿会分别进入审核。" />
             : <LoadState state={data.rules.state === "loading" || data.collectors.state === "loading" ? "loading" : "error"} error="规则或采集器接口不可用" onRetry={() => void refresh()} />}
         </Panel>
@@ -1310,18 +1311,28 @@ export function App() {
     pageContent = (
       <>
         <div className="notice-strip"><span>i</span><p>规则和采集器独立审批。只有已批准且依赖就绪的版本可运行；页面操作仍由服务端权限校验。</p></div>
-        <Panel title="审核队列" description="当前版本与审核意见以服务端返回为准">{renderReviewList()}</Panel>
+        {actor && canManagePairs && <ConnectionReviewPanel key={draftKey(actor)} scope={draftKey(actor)}
+          visible={!chatOpen} target={panelTarget} refresh={() => void refresh()}
+          openChat={target => { setReviewTarget(target); setChatOpen(true); }}
+          openEvent={id => void openEventDetails(id)} />}
+        {(reviewItems.length > 0 || !canManagePairs || allConfigurations.length === 0 ||
+          data.rules.state !== "ready" || data.collectors.state !== "ready") &&
+          <Panel title="审核队列" description="当前版本与审核意见以服务端返回为准">{renderReviewList()}</Panel>}
       </>
     );
   } else if (view === "events") {
-    pageContent = <Panel title="事件与工单" description="风险、未知结论与处置证据保持关联">{renderEventList(data.events)}</Panel>;
+    pageContent = <>
+      {canManagePairs && <button type="button" className="button button-secondary"
+        onClick={() => navigate("reviews")}>审核连接监控</button>}
+      <Panel title="事件与工单" description="风险、未知结论与处置证据保持关联">{renderEventList(data.events)}</Panel></>;
   } else if (view === "notifications") {
     pageContent = <Panel title="通知记录" description="送达、失败和结果未知分开呈现">{renderNotifications(data.notifications)}</Panel>;
   } else {
     pageContent = <div className="health-page">{renderHealth(data.health)}</div>;
   }
 
-  function navigate(destination: View | "chat") {
+  function navigate(destination: View | "chat", target?: ReviewAdvance) {
+    setPanelTarget(target);
     setChatOpen(destination === "chat");
     if (destination !== "chat") {
       setView(destination);
@@ -1376,7 +1387,7 @@ export function App() {
         <header className="topbar">
           {canChat ? <nav className="work-subnav" aria-label="工作台">
             {navItems.map((item) => <button key={item.id} aria-current={item.id === view ? "page" : undefined}
-              onClick={() => setView(item.id)}>{item.label}</button>)}
+              onClick={() => navigate(item.id)}>{item.label}</button>)}
           </nav> : <div className="breadcrumbs"><span>监控平台</span><b>/</b><strong>{activeNav.label}</strong></div>}
           <div className="topbar-actions">
             <button className="refresh-button" onClick={() => void refresh()} disabled={refreshing} aria-label="刷新数据">

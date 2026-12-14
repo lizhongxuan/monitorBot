@@ -1203,6 +1203,10 @@ export async function listRules(tx: StoreTransaction, input: number | ListRulesO
   }
   const result = await tx.query(
     `SELECT ${VERSIONED_CONFIG_COLUMNS},
+            EXISTS (SELECT 1 FROM rule_versions v JOIN connection_trials t
+              ON t.rule_version_id=v.id AND t.organization_id=v.organization_id AND t.project_id=v.project_id
+              WHERE v.organization_id=config.organization_id AND v.project_id=config.project_id
+                AND v.rule_id=config.id AND v.version=config.current_version) AS "connectionManaged",
             COALESCE(jsonb_agg(jsonb_build_object(
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,
@@ -1377,6 +1381,10 @@ export async function listCollectors(
             config.name, config.source_type AS "sourceType", config.status,
             config.current_version AS "currentVersion", config.approved_version AS "approvedVersion",
             config.running_version AS "runningVersion",
+            EXISTS (SELECT 1 FROM collector_versions v JOIN connection_trials t
+              ON t.collector_version_id=v.id AND t.organization_id=v.organization_id AND t.project_id=v.project_id
+              WHERE v.organization_id=config.organization_id AND v.project_id=config.project_id
+                AND v.collector_id=config.id AND v.version=config.current_version) AS "connectionManaged",
             COALESCE(jsonb_agg(jsonb_build_object(
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,

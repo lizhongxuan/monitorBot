@@ -1,0 +1,22 @@
+.mb-decision { min-width: 0; overflow-wrap: anywhere; }
+.mb-decision > * { min-width: 0; }
+.mb-decision details > p { margin: 6px 0; }
+.mb-sample { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
+.mb-review-panel select, .mb-sample select {
+  min-width: 0; max-width: 100%; padding: 7px 10px; color: inherit;
+  background: #fff; border-radius: 8px; border: 1px solid var(--edge);
+}
+.mb-review-panel {
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; margin-bottom: 18px; padding: 16px;
+  border: 1px solid var(--edge); border-radius: 16px; background: white; font-size: 14px; line-height: 1.6;
+}
+.mb-review-panel > header { min-width: 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.mb-review-panel p { margin: 0; }
+.mb-review-panel button {
+  border: none; border-radius: 9px; background: none; color: var(--accent); cursor: pointer;
+  padding: 6px 10px; min-height: 36px; font: inherit;
+}
+.mb-review-panel button.mb-primary { background: var(--accent); color: white; padding-inline: 15px; }
+.mb-review-panel button:disabled { opacity: .55; cursor: not-allowed; }
+.mb-review-panel button:enabled:hover { background: var(--wash); color: var(--accent); }
+.mb-review-panel button.mb-primary:enabled:hover { background: #4036bc; color: white; }

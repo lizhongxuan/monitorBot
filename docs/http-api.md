@@ -172,10 +172,12 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | GET `/chats`、`/chats/:id` | 前者按更新时间列出本人会话，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
 | POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
-| GET `/chats/tasks`、`/chats/tasks/:id` | 分页参数同上。详情含 `status/steps/summary/references`，查询不启动任务。 |
+| GET `/chats/tasks`、`/chats/tasks/:id` | 列表可加 `status=active` 或 `status=ended`，先筛选再按 `before` 翻页。提交未知保留在进行中。详情含 `status/steps/summary/references`，查询不启动任务。 |
 | GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。 |
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
+
+`POST /api/monitor/chats/messages` 可指定 `"localOnly":true`。等待底座返回、授权或核实提交时，工作台仅允许查询授权项目记录。未识别为本地查询时返回 409，不再向模型发送。查询后的会话状态仍指向原未完成回合，`refresh` 只回查该回合。序号追问沿用最近列表的 ID，最多回看 25 轮，详情再次校验权限。
 
 对话与健康明细允许 admin、operator、reviewer 及超级管理员。viewer 沿用原授权事件与证据入口。对应类型见 [chat-contract.ts](../web/monitor/src/chat-contract.ts)。
 
@@ -185,4 +187,12 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 {"action":"new","requestId":"c059a797-e30a-4c6e-9fa0-6af229c5590b","userId":"demo-user-01","minutes":5,"count":3,"text":"模拟用户在 5 分钟内连续 3 次连接失败时，提醒管理员。","recoveryNotification":true}
 ```
 
-支持 `demo-user-01`、`demo-user-02`，窗口 1–60 分钟，连续次数 2–30，采集周期 300 秒。试跑响应节选 `{"ruleId":"…","ruleVersion":1,"collectorVersion":1,"active":false}`。后续每次带新的 UUID `requestId` 和 `{ruleId,version:ruleVersion,collectorVersion}`。`edit/merge` 另带完整条件。`approveRule/approveCollector` 分别批准，`rejectRule/rejectCollector` 退回需 `comment`。`enable` 重新读取并验证后切版，`pause/resume` 暂停或恢复。`simulate/simulateRecovery` 投递模拟失败或成功记录，告警由 Worker 异步判断。过时版本及验证失败返回 409，刷新核对后再操作。
+支持 `demo-user-01`、`demo-user-02`，窗口 1–60 分钟，连续次数 2–30，采集周期 300 秒。试跑响应节选 `{"ruleId":"…","ruleVersion":1,"collectorVersion":1,"active":false}`。后续每次带新的 UUID `requestId` 和 `{ruleId,version:ruleVersion,collectorVersion}`。`edit/merge` 另带完整条件。`approveRule/approveCollector` 分别批准，`rejectRule/rejectCollector` 退回需 `comment`。`enable` 重新读取并验证后切版，`pause/resume` 暂停或恢复。`simulate/simulateRecovery` 投递模拟失败或成功记录，告警由 Worker 异步判断。过时版本及验证失败返回 409，刷新核对后再操作。配对的规则、采集器不能经通用版本审核接口批准。
+
+**模拟首批验证**　两项审核通过后，`POST /api/monitor/connections` 可用 `sample` 调整下一次验证的模拟来源。示例仅在隔离环境使用，两个 UUID 须换为对应请求和规则的值。
+
+```json
+{"action":"sample","sampleMode":"expired","requestId":"bd3defb9-e5bb-4d73-8e2f-c1a794328c47","ruleId":"c36d450e-3a02-43d5-8b46-f4ffc6f926dc","version":2,"collectorVersion":2,"sampleRevision":0}
+```
+
+`sampleMode` 可选 live（按当前来源采集）、expired（过期）、missing（缺请求编号）。响应节选 `{"active":false,"sampleMode":"expired","sampleRevision":1,"runningVersion":1}`。每次 `sample/enable/resume` 使用最近响应中的 `sampleRevision`，已有 `verificationBatchId` 时将其作为 `previousBatchId` 传回。失败后 GET 同一路径查看 `failure`、`verificationBatchId` 和 `runningVersion`。切换样本不会启用或更改正在运行的采集器。验证由服务端实际读取，客户端不能写入验证结果。

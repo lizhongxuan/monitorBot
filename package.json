@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run --root .",
     "load:smoke": "node --env-file-if-exists=.env tests/monitor/load/runner.mjs",
+    "e2e:workbench": "node --experimental-strip-types tests/monitor/connection-workbench.mjs",
     "e2e:smoke": "node --env-file-if-exists=.env tests/monitor/e2e-smoke.mjs",
     "e2e:openmausbot-smoke": "node --env-file-if-exists=.env tests/monitor/openmausbot-worker-smoke.mjs",
     "db:migrate": "node --env-file-if-exists=.env --experimental-strip-types server/migrate.ts",

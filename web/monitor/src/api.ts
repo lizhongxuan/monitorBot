@@ -314,6 +314,11 @@ export const chatApi = {
   refresh: (id: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/refresh", {
     method: "POST", body: "{}", timeoutMs: 65_000,
   }),
-  tasks: (before?: string) => request<ChatPage<ChatTask>>(chatPath + "/tasks" + cursor(before)),
+  tasks: (before?: string, status?: "active" | "ended") => {
+    const query = new URLSearchParams();
+    if (before) query.set("before", before);
+    if (status) query.set("status", status);
+    return request<ChatPage<ChatTask>>(chatPath + "/tasks" + (query.size ? "?" + query : ""));
+  },
   task: (id: string) => request<ChatTask>(chatPath + "/tasks/" + encodeURIComponent(id)),
 };
