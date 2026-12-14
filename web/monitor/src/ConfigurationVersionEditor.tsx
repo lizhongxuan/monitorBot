@@ -197,6 +197,19 @@ export function ConfigurationVersionEditor({ kind, item, canEdit, busy, onSave }
                 <textarea value={notificationPolicyText} rows={6} maxLength={10_000} spellCheck={false} disabled={busy}
                   aria-label="通知策略 JSON" onChange={(event) => setNotificationPolicyText(event.target.value)} />
               </label>
+              <label className="configuration-editor-checkbox">
+                <input type="checkbox" checked={notificationPolicy?.recoveryNotification === true}
+                  aria-label="风险恢复时发送站内通知" disabled={busy || !notificationPolicy}
+                  onChange={(event) => {
+                    if (!notificationPolicy) return;
+                    setNotificationPolicyText(JSON.stringify({
+                      ...notificationPolicy,
+                      recoveryNotification: event.target.checked,
+                    }, null, 2));
+                  }} />
+                <span>风险恢复时发送站内通知</span>
+              </label>
+              <p className="configuration-editor-help">仅当判定为 PASS 并关闭此前的活动工单时发送；默认关闭。</p>
             </>
           ) : (
             <>

@@ -13,6 +13,7 @@ import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
+import { recoveryNotificationEnabled } from "./monitor/notification-policy.ts";
 import { MAX_BOT_SKILL_GUIDANCE_CHARS, parseSkillSnapshot, type SkillSnapshot } from "./monitor/skill.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
@@ -77,6 +78,72 @@ function getPath(value: unknown, path: unknown): unknown {
     current = (current as Record<string, unknown>)[part];
   }
   return current;
+}
+
+async function enqueueInAppNotification(
+  tx: StoreTransaction,
+  input: { ticketId: string; notificationKey: string; summary: Record<string, unknown> },
+): Promise<void> {
+  const notification = await createNotification(tx, {
+    ticketId: input.ticketId,
+    notificationKey: input.notificationKey,
+    channel: "in-app",
+    summary: input.summary,
+  });
+  if (!notification.inserted) return;
+  await appendOutboxEvent(tx, {
+    eventType: "monitor.notification.created",
+    aggregateType: "notification",
+    aggregateId: String(notification.notification.id),
+    dedupeKey: "notification.created:" + notification.notification.id,
+    payload: { notificationId: notification.notification.id },
+  });
+  await enqueueJob(tx, {
+    id: randomUUID(),
+    kind: "notification.deliver",
+    aggregateType: "notification",
+    aggregateId: String(notification.notification.id),
+    dedupeKey: "notification.deliver:" + notification.notification.id,
+    payload: { notificationId: notification.notification.id },
+    priority: 2,
+  });
+}
+
+async function enqueueRecoveryNotifications(
+  tx: StoreTransaction,
+  input: {
+    policy: unknown;
+    eventId: string;
+    verdictId: string;
+    ticketIds: string[];
+    objectRef: string;
+    reason: string;
+    evidenceAt: string;
+  },
+): Promise<void> {
+  if (!recoveryNotificationEnabled(input.policy)) return;
+  for (const ticketId of input.ticketIds) {
+    await enqueueInAppNotification(tx, {
+      ticketId,
+      notificationKey: `event:${input.eventId}:recovery:${input.verdictId}:${ticketId}`,
+      summary: {
+        summary: `已恢复：${input.objectRef}`,
+        outcome: "PASS",
+        notificationKind: "RECOVERY",
+        reason: safeText(input.reason, 700),
+        evidenceAt: input.evidenceAt,
+      },
+    });
+  }
+}
+
+async function ruleVersionNotificationPolicy(tx: StoreTransaction, ruleVersionId: string): Promise<unknown> {
+  const result = await tx.query<{ notificationPolicy: unknown }>(
+    `SELECT notification_policy AS "notificationPolicy" FROM rule_versions
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, ruleVersionId],
+  );
+  return result.rows[0]?.notificationPolicy;
 }
 
 type VerdictResult = { outcome: "PASS" | "RISK" | "UNKNOWN"; reason: string; fields?: Record<string, unknown> };
@@ -2102,6 +2169,7 @@ export async function writeBotVerdicts(
       title: (outcome === "RISK" ? "需处置：" : "待确认：") + plan.objectRef,
       severity: target.severity,
     });
+    let recoveredTicketIds: string[] = [];
     if (outcome === "PASS") {
       await tx.query(
         `UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1
@@ -2109,12 +2177,14 @@ export async function writeBotVerdicts(
             AND status IN ('OPEN', 'ACKNOWLEDGED', 'SILENCED')`,
         [scope.organizationId, scope.projectId, target.eventId],
       );
-      await tx.query(
+      const recoveredTickets = await tx.query<{ id: string }>(
         `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), version = version + 1
           WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
-            AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')`,
+            AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')
+          RETURNING id`,
         [scope.organizationId, scope.projectId, target.eventId],
       );
+      recoveredTicketIds = recoveredTickets.rows.map((row) => String(row.id));
     } else {
       await tx.query(
         `UPDATE monitor_events SET status = 'OPEN', updated_at = now(), version = version + 1
@@ -2132,6 +2202,17 @@ export async function writeBotVerdicts(
       modelId,
       modelVersion,
     });
+    if (outcome === "PASS" && recoveredTicketIds.length) {
+      await enqueueRecoveryNotifications(tx, {
+        policy: await ruleVersionNotificationPolicy(tx, target.ruleVersionId),
+        eventId: target.eventId,
+        verdictId: String(verdict.id),
+        ticketIds: recoveredTicketIds,
+        objectRef: plan.objectRef,
+        reason,
+        evidenceAt: plan.receivedAt,
+      });
+    }
     if (evidenceIds.length) {
       await tx.query(
         `UPDATE evidence SET ticket_id = $4, verdict_id = $5
@@ -2140,32 +2221,15 @@ export async function writeBotVerdicts(
       );
     }
     if (ticket?.inserted && outcome !== "PASS") {
-      const notification = await createNotification(tx, {
+      await enqueueInAppNotification(tx, {
         ticketId: String(ticket.ticket.id),
         notificationKey: "event:" + target.eventId + ":verdict:" + target.ruleVersionId,
-        channel: "in-app",
         summary: {
           summary: (outcome === "RISK" ? "确认风险：" : "待确认：") + plan.objectRef,
           outcome,
           reason: reason.slice(0, 700),
           ...(evidenceProblem ? {} : { evidenceAt: plan.receivedAt }),
         },
-      });
-      await appendOutboxEvent(tx, {
-        eventType: "monitor.notification.created",
-        aggregateType: "notification",
-        aggregateId: String(notification.notification.id),
-        dedupeKey: "notification.created:" + notification.notification.id,
-        payload: { notificationId: notification.notification.id },
-      });
-      await enqueueJob(tx, {
-        id: randomUUID(),
-        kind: "notification.deliver",
-        aggregateType: "notification",
-        aggregateId: String(notification.notification.id),
-        dedupeKey: "notification.deliver:" + notification.notification.id,
-        payload: { notificationId: notification.notification.id },
-        priority: 2,
       });
     }
     await appendAudit(tx, {
@@ -2243,14 +2307,17 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         results.push({ eventId: String(event.event.id), outcome: verdict.outcome });
         continue;
       }
+      let recoveredTicketIds: string[] = [];
       if (verdict.outcome === "PASS") {
       await tx.query(`UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1 WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, event.event.id]);
-        await tx.query(
+        const recoveredTickets = await tx.query<{ id: string }>(
           `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), version = version + 1
             WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
-              AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')`,
+              AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')
+            RETURNING id`,
           [scope.organizationId, scope.projectId, event.event.id],
         );
+        recoveredTicketIds = recoveredTickets.rows.map((row) => String(row.id));
       }
       const ticketResult = verdict.outcome === "PASS" ? null : await createTicket(tx, {
         eventId: String(event.event.id),
@@ -2268,6 +2335,17 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         modelId: "deterministic-rule-evaluator",
         modelVersion: "1",
       });
+      if (verdict.outcome === "PASS" && recoveredTicketIds.length) {
+        await enqueueRecoveryNotifications(tx, {
+          policy: version.notificationPolicy,
+          eventId: String(event.event.id),
+          verdictId: String(verdictRow.id),
+          ticketIds: recoveredTicketIds,
+          objectRef,
+          reason: verdict.reason,
+          evidenceAt: receivedAt.toISOString(),
+        });
+      }
       const evidence = await createEvidence(tx, {
         eventId: String(event.event.id),
         ...(ticketResult ? { ticketId: String(ticketResult.ticket.id) } : {}),
@@ -2287,27 +2365,10 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       });
       await tx.query(`UPDATE verdicts SET evidence_ids = ARRAY[$4::uuid] WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, verdictRow.id, evidence.id]);
       if (ticketResult?.inserted && verdict.outcome !== "PASS") {
-        const notification = await createNotification(tx, {
+        await enqueueInAppNotification(tx, {
           ticketId: String(ticketResult.ticket.id),
           notificationKey: `event:${event.event.id}:initial`,
-          channel: "in-app",
           summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "待确认"}：${objectRef}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
-        });
-        await appendOutboxEvent(tx, {
-          eventType: "monitor.notification.created",
-          aggregateType: "notification",
-          aggregateId: String(notification.notification.id),
-          dedupeKey: `notification.created:${notification.notification.id}`,
-          payload: { notificationId: notification.notification.id },
-        });
-        await enqueueJob(tx, {
-          id: randomUUID(),
-          kind: "notification.deliver",
-          aggregateType: "notification",
-          aggregateId: String(notification.notification.id),
-          dedupeKey: `notification.deliver:${notification.notification.id}`,
-          payload: { notificationId: notification.notification.id },
-          priority: 2,
         });
       }
       results.push({ eventId: String(event.event.id), outcome: verdict.outcome });

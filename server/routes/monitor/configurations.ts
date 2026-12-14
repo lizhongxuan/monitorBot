@@ -136,7 +136,11 @@ function bodySchema(extra: Record<string, unknown> = {}) {
       severity: { type: "string", enum: ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"] },
       skillRef: { type: "string", maxLength: 500 },
       cadenceSeconds: { type: "integer", minimum: 10, maximum: 31_536_000 },
-      notificationPolicy: { type: "object", additionalProperties: true },
+      notificationPolicy: {
+        type: "object",
+        properties: { recoveryNotification: { type: "boolean" } },
+        additionalProperties: true,
+      },
       credentialRef: { type: "string", maxLength: 500 },
       ...extra,
     },
