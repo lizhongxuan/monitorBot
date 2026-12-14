@@ -1,3 +1,4 @@
+import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,18 +9,8 @@ import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { claimJobs, completeJob } from "../../monitor/store/repositories.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 
-function isDisposableLoopbackUrl(value: string | undefined): value is string {
-  if (!value) return false;
-  try {
-    const url = new URL(value);
-    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname) && url.port === "55432";
-  } catch {
-    return false;
-  }
-}
-
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
-const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
+const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
 
 (hasDisposableDatabase ? describe : describe.skip)("authenticated source event ingestion", () => {
   const organizationId = randomUUID();

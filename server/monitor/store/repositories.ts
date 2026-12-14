@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   ClaimJobsOptions,
   BotApiAttemptReservation,
@@ -11,6 +11,7 @@ import type {
   StoreTransaction,
   StoredJob,
 } from "./types.ts";
+import type { SkillSnapshot } from "../skill.ts";
 
 export interface InsertSourceEventInput {
   id?: string;
@@ -69,6 +70,7 @@ export interface UpsertCapabilityInput {
   tags?: string[];
   sourceType: string;
   sourceRef?: string;
+  skillContent?: string;
   scope?: Record<string, unknown>;
   inputContract?: Record<string, unknown>;
   outputContract?: Record<string, unknown>;
@@ -96,6 +98,7 @@ export interface VersionContentInput {
   definition: Record<string, unknown>;
   severity?: string;
   skillRef?: string | null;
+  skillSnapshot?: SkillSnapshot | null;
   notificationPolicy?: Record<string, unknown>;
   credentialRef?: string | null;
   cadenceSeconds?: number | null;
@@ -938,13 +941,13 @@ export async function recordMonitorRequestClarification(
 
 const CAPABILITY_COLUMNS = `id, organization_id AS "organizationId", project_id AS "projectId",
   name, business_domain AS domain, object_type AS "objectType", tags, source_type AS "sourceType",
-  source_ref AS "sourceRef", scope, input_contract AS "inputContract", output_contract AS "outputContract",
+  source_ref AS "sourceRef", skill_content AS "skillContent", scope, input_contract AS "inputContract", output_contract AS "outputContract",
   refresh_seconds AS "freshnessSeconds", credential_ref AS "credentialRef", owner_user_id AS "ownerUserId",
   status, version, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 export async function listCapabilities(
   tx: StoreTransaction,
-  options: { limit?: number; status?: string; domain?: string; objectType?: string } = {},
+  options: { limit?: number; status?: string; domain?: string; objectType?: string; tag?: string } = {},
 ): Promise<Record<string, unknown>[]> {
   const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
@@ -953,23 +956,36 @@ export async function listCapabilities(
         AND ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR business_domain = $4)
         AND ($5::text IS NULL OR object_type = $5)
-      ORDER BY business_domain, name LIMIT $6`,
+        AND ($6::text IS NULL OR $6 = ANY(tags))
+      ORDER BY business_domain, name LIMIT $7`,
     [tx.scope.organizationId, tx.scope.projectId, options.status ?? null,
-      options.domain ?? null, options.objectType ?? null, limit],
+      options.domain ?? null, options.objectType ?? null, options.tag ?? null, limit],
   );
   return result.rows;
 }
 
 export async function hasRegisteredActiveSkill(tx: StoreTransaction, skillRef: string): Promise<boolean> {
-  const result = await tx.query<{ registered: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM capabilities
-        WHERE organization_id = $1 AND project_id = $2
-          AND upper(source_type) = 'SKILL' AND source_ref = $3 AND status = 'ACTIVE'
-     ) AS registered`,
+  return (await getActiveSkillSnapshot(tx, skillRef)) !== null;
+}
+
+export async function getActiveSkillSnapshot(tx: StoreTransaction, skillRef: string): Promise<SkillSnapshot | null> {
+  const result = await tx.query<{ id: string; version: number; sourceRef: string; skillContent: string }>(
+    `SELECT id, version, source_ref AS "sourceRef", skill_content AS "skillContent"
+       FROM capabilities
+      WHERE organization_id = $1 AND project_id = $2
+        AND source_type = 'SKILL' AND source_ref = $3 AND status = 'ACTIVE'
+      ORDER BY version DESC, id LIMIT 1 FOR SHARE`,
     [tx.scope.organizationId, tx.scope.projectId, skillRef],
   );
-  return result.rows[0]?.registered === true;
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    skillRef: row.sourceRef,
+    capabilityId: String(row.id),
+    capabilityVersion: Number(row.version),
+    contentSha256: createHash("sha256").update(row.skillContent).digest("hex"),
+    content: row.skillContent,
+  };
 }
 
 export async function upsertCapability(
@@ -979,20 +995,20 @@ export async function upsertCapability(
   const result = await tx.query(
     `INSERT INTO capabilities
        (id, organization_id, project_id, name, business_domain, object_type, tags, source_type,
-        source_ref, scope, input_contract, output_contract, refresh_seconds, credential_ref,
+        source_ref, skill_content, scope, input_contract, output_contract, refresh_seconds, credential_ref,
         owner_user_id, status, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14, $15, $16, $17)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18)
      ON CONFLICT (organization_id, project_id, id) DO UPDATE SET
        name = EXCLUDED.name, business_domain = EXCLUDED.business_domain,
        object_type = EXCLUDED.object_type, tags = EXCLUDED.tags, source_type = EXCLUDED.source_type,
-       source_ref = EXCLUDED.source_ref, scope = EXCLUDED.scope,
+       source_ref = EXCLUDED.source_ref, skill_content = EXCLUDED.skill_content, scope = EXCLUDED.scope,
        input_contract = EXCLUDED.input_contract, output_contract = EXCLUDED.output_contract,
        refresh_seconds = EXCLUDED.refresh_seconds, credential_ref = EXCLUDED.credential_ref,
        owner_user_id = EXCLUDED.owner_user_id, status = EXCLUDED.status,
        version = capabilities.version + 1, updated_at = now()
      RETURNING ${CAPABILITY_COLUMNS}`,
     [input.id, tx.scope.organizationId, tx.scope.projectId, input.name, input.businessDomain ?? "",
-      input.objectType ?? "", input.tags ?? [], input.sourceType, input.sourceRef ?? "",
+      input.objectType ?? "", input.tags ?? [], input.sourceType, input.sourceRef ?? "", input.skillContent ?? "",
       JSON.stringify(input.scope ?? {}), JSON.stringify(input.inputContract ?? {}),
       JSON.stringify(input.outputContract ?? {}), input.freshnessSeconds ?? null,
       input.credentialRef ?? null, input.ownerUserId ?? null, input.status ?? "ACTIVE", tx.scope.userId],
@@ -1056,7 +1072,8 @@ export async function listRules(tx: StoreTransaction, limitInput = 100): Promise
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,
               'severity', version_row.severity, 'definition', version_row.definition,
-              'skillRef', version_row.skill_ref, 'notificationPolicy', version_row.notification_policy,
+              'skillRef', version_row.skill_ref, 'skillSnapshot', version_row.skill_snapshot,
+              'notificationPolicy', version_row.notification_policy,
               'createdAt', version_row.created_at, 'reviewedBy', version_row.reviewed_by,
               'reviewComment', version_row.review_comment
             ) ORDER BY version_row.version) FILTER (WHERE version_row.id IS NOT NULL), '[]'::jsonb) AS versions
@@ -1084,13 +1101,14 @@ export async function createRuleWithVersion(
   const version = await tx.query(
     `INSERT INTO rule_versions
        (id, organization_id, project_id, rule_id, version, definition, severity,
-        skill_ref, notification_policy, created_by)
-     VALUES ($1, $2, $3, $4, 1, $5::jsonb, $6, $7, $8::jsonb, $9)
+        skill_ref, skill_snapshot, notification_policy, created_by)
+     VALUES ($1, $2, $3, $4, 1, $5::jsonb, $6, $7, $8::jsonb, $9::jsonb, $10)
      RETURNING id, rule_id AS "ruleId", version, definition,
        review_status AS "reviewStatus", created_at AS "createdAt"`,
     [randomUUID(), tx.scope.organizationId, tx.scope.projectId, id,
       JSON.stringify(input.content.definition), input.content.severity ?? "MEDIUM",
-      input.content.skillRef ?? null, JSON.stringify(input.content.notificationPolicy ?? {}), tx.scope.userId],
+      input.content.skillRef ?? null, input.content.skillSnapshot ? JSON.stringify(input.content.skillSnapshot) : null,
+      JSON.stringify(input.content.notificationPolicy ?? {}), tx.scope.userId],
   );
   const row = version.rows[0];
   if (!row) throw new Error("Rule version insert returned no row");
@@ -1113,12 +1131,13 @@ export async function createRuleVersion(
   const result = await tx.query(
     `INSERT INTO rule_versions
        (id, organization_id, project_id, rule_id, version, definition, severity,
-        skill_ref, notification_policy, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10)
+        skill_ref, skill_snapshot, notification_policy, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10::jsonb, $11)
      RETURNING id, rule_id AS "ruleId", version, definition, review_status AS "reviewStatus", created_at AS "createdAt"`,
     [randomUUID(), tx.scope.organizationId, tx.scope.projectId, input.ruleId, nextVersion,
       JSON.stringify(input.content.definition), input.content.severity ?? "MEDIUM",
-      input.content.skillRef ?? null, JSON.stringify(input.content.notificationPolicy ?? {}), tx.scope.userId],
+      input.content.skillRef ?? null, input.content.skillSnapshot ? JSON.stringify(input.content.skillSnapshot) : null,
+      JSON.stringify(input.content.notificationPolicy ?? {}), tx.scope.userId],
   );
   return result.rows[0] ?? null;
 }

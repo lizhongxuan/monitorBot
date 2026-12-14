@@ -14,6 +14,7 @@ import type {
   Operation,
   RequestClarificationResult,
   ReviewedConfiguration,
+  RulePreviewResult,
   Session,
 } from "./types";
 
@@ -32,6 +33,13 @@ export class MonitorApiError extends Error {
 export interface MonitorRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+}
+
+export interface CapabilityFilters {
+  domain?: string;
+  objectType?: string;
+  tag?: string;
+  status?: "AVAILABLE" | "LIMITED" | "UNAVAILABLE";
 }
 
 type ApiInit = RequestInit & MonitorRequestOptions;
@@ -148,9 +156,20 @@ export const monitorApi = {
   requestDetails: (id: string, options?: MonitorRequestOptions) => request<MonitorRequestDetail>(
     "/api/monitor/requests/" + encodeURIComponent(id), options,
   ),
-  capabilities: (options?: MonitorRequestOptions) => collection<Capability>("/api/monitor/capabilities", options),
+  capabilities: (filters: CapabilityFilters = {}, options?: MonitorRequestOptions) => {
+    const query = new URLSearchParams();
+    for (const key of ["domain", "objectType", "tag", "status"] as const) {
+      const value = filters[key]?.trim();
+      if (value) query.set(key, value);
+    }
+    const suffix = query.size > 0 ? "?" + query.toString() : "";
+    return collection<Capability>("/api/monitor/capabilities" + suffix, options);
+  },
   gaps: (options?: MonitorRequestOptions) => collection<Gap>("/api/monitor/gaps", options),
   rules: (options?: MonitorRequestOptions) => collection<ReviewedConfiguration>("/api/monitor/rules", options),
+  previewRule: (id: string, version: number, options?: MonitorRequestOptions) => request<RulePreviewResult>(
+    "/api/monitor/rules/" + encodeURIComponent(id) + "/preview?version=" + encodeURIComponent(String(version)), options,
+  ),
   collectors: (options?: MonitorRequestOptions) => collection<ReviewedConfiguration>("/api/monitor/collectors", options),
   events: (options?: MonitorRequestOptions) => collection<MonitorEvent>("/api/monitor/events", options),
   eventDetails: (id: string, options?: MonitorRequestOptions) => request<EventDetail>("/api/monitor/events/" + encodeURIComponent(id), options),
@@ -179,6 +198,8 @@ export const monitorApi = {
     scope: string;
     freshnessSeconds: number;
     sourceType: string;
+    sourceRef?: string;
+    skillContent?: string;
   }, options?: MonitorRequestOptions) => request<Capability>("/api/monitor/capabilities", {
     ...options,
     method: "POST",

@@ -49,6 +49,58 @@ describe("monitorApi request layer", () => {
     expect(JSON.stringify(options.body)).not.toContain("apiKey");
   });
 
+  it("submits Skill content and its stable reference through the normal capability API", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ csrfToken: "fixture-csrf" }))
+      .mockResolvedValueOnce(jsonResponse({ id: "skill-capability-1", version: 1 }, 201));
+
+    await monitorApi.fixtureLogin("fixture-admin");
+    await monitorApi.createCapability({
+      requestId: "skill-create-1",
+      name: "Release risk review",
+      domain: "delivery",
+      objectType: "release",
+      tags: [],
+      scope: "current project",
+      freshnessSeconds: 60,
+      sourceType: "skill",
+      sourceRef: "skill://release-risk-review",
+      skillContent: "Use only approved checks and evidence.",
+    });
+
+    const [path, init] = fetchMock.mock.calls[1]!;
+    expect(path).toBe("/api/monitor/capabilities");
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({
+      sourceType: "skill",
+      sourceRef: "skill://release-risk-review",
+      skillContent: "Use only approved checks and evidence.",
+    });
+  });
+
+  it("encodes capability directory filters as query parameters", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ items: [] }));
+
+    await monitorApi.capabilities({
+      domain: "sales / ops",
+      objectType: "release",
+      tag: "synthetic",
+      status: "AVAILABLE",
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "/api/monitor/capabilities?domain=sales+%2F+ops&objectType=release&tag=synthetic&status=AVAILABLE",
+    );
+  });
+
+  it("requests a version-specific rule preview using an encoded rule id", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ruleId: "rule/id", ruleVersion: 2, sideEffects: false }));
+
+    await monitorApi.previewRule("rule/id", 2);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/monitor/rules/rule%2Fid/preview?version=2");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ credentials: "same-origin" });
+  });
+
   it("surfaces caller cancellation without replacing it with a network error", async () => {
     const controller = new AbortController();
     let receivedSignal: AbortSignal | undefined;

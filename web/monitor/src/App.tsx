@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { monitorApi } from "./api";
+import type { CapabilityFilters } from "./api";
 import type {
   AuthOptions,
   Capability,
@@ -15,6 +16,7 @@ import type {
   Notification,
   Operation,
   ReviewedConfiguration,
+  RulePreviewResult,
   Session,
 } from "./types";
 
@@ -398,17 +400,20 @@ export function App() {
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
   const [rollbackTargets, setRollbackTargets] = useState<Record<string, string>>({});
+  const [rulePreviews, setRulePreviews] = useState<Record<string, Load<RulePreviewResult>>>({});
+  const [capabilityFilterDraft, setCapabilityFilterDraft] = useState<CapabilityFilters>({});
+  const [appliedCapabilityFilters, setAppliedCapabilityFilters] = useState<CapabilityFilters>({});
   const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null);
   const [fixtureIdentity, setFixtureIdentity] = useState("fixture-super-admin");
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  async function refresh() {
+  async function refresh(capabilityFilters: CapabilityFilters = appliedCapabilityFilters) {
     setRefreshing(true);
     const [session, requests, capabilities, gaps, rules, collectors, events, notifications, health] = await Promise.all([
       capture(monitorApi.session()),
       capture(monitorApi.requests()),
-      capture(monitorApi.capabilities()),
+      capture(monitorApi.capabilities(capabilityFilters)),
       capture(monitorApi.gaps()),
       capture(monitorApi.rules()),
       capture(monitorApi.collectors()),
@@ -523,6 +528,16 @@ export function App() {
     }
   }
 
+  async function previewRule(item: ReviewedConfiguration) {
+    setRulePreviews((current) => ({ ...current, [item.id]: { state: "loading" } }));
+    try {
+      const result = await monitorApi.previewRule(item.id, item.currentVersion);
+      setRulePreviews((current) => ({ ...current, [item.id]: { state: "ready", value: result } }));
+    } catch (error) {
+      setRulePreviews((current) => ({ ...current, [item.id]: { state: "error", error: errorText(error) } }));
+    }
+  }
+
   async function logout() {
     try {
       await monitorApi.logout();
@@ -615,7 +630,10 @@ export function App() {
 
   function renderCapabilityList(resource: Load<Capability[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    if (resource.value.length === 0) return <EmptyState title="能力目录为空" detail="经授权的数据源、工具和 Skill 登记后会显示在这里。" />;
+    if (resource.value.length === 0) {
+      const hasFilters = Object.values(appliedCapabilityFilters).some(Boolean);
+      return <EmptyState title={hasFilters ? "没有匹配的能力" : "能力目录为空"} detail={hasFilters ? "请调整筛选条件；查询始终限定在当前账号可访问的组织和项目内。" : "经授权的数据源、工具和 Skill 登记后会显示在这里。"} />;
+    }
     return (
       <div className="table-wrap">
         <table>
@@ -623,7 +641,7 @@ export function App() {
           <tbody>
             {resource.value.map((item) => (
               <tr key={item.id}>
-                <td><strong>{item.name}</strong><small>{item.tags.join(" · ") || item.id}</small>{item.skillRef && <small>Skill 引用：<code>{item.skillRef}</code></small>}</td>
+                <td><strong>{item.name}</strong><small>{item.tags.join(" · ") || item.id}</small>{item.skillRef && <small>Skill 引用：<code>{item.skillRef}</code> · v{item.version ?? "?"}</small>}</td>
                 <td>{item.domain}<small>{item.objectType}</small></td>
                 <td>{item.scope || "未提供"}</td>
                 <td>{item.sourceType || "未提供"}</td>
@@ -650,6 +668,7 @@ export function App() {
       <div className="review-grid">
         {reviewItems.map((item) => {
           const version = item.versions.find((candidate) => candidate.version === item.currentVersion);
+          const previewState = rulePreviews[item.id];
           const reviewStatus = version?.status ?? item.status;
           const waiting = ["DRAFT", "PENDING_REVIEW"].includes(reviewStatus);
           const canActivate = item.approvedVersion === item.currentVersion
@@ -682,6 +701,55 @@ export function App() {
               <div className="review-version"><span>当前版本</span><strong>v{item.currentVersion}</strong></div>
               {item.approvedVersion != null && <p className="review-running-version">运行版本：v{item.approvedVersion}</p>}
               <p>版本状态：{labelForStatus(reviewStatus)}。{waiting ? "批准前不会进入运行。" : "版本状态以服务端记录为准。"}</p>
+              {item.kind === "rules" && version?.skillSnapshot && (
+                <details className="skill-guidance-review">
+                  <summary>审核 Skill 指引 v{version.skillSnapshot.capabilityVersion}</summary>
+                  <p>引用：<code>{version.skillSnapshot.skillRef}</code> · SHA-256：<code>{version.skillSnapshot.contentSha256.slice(0, 16)}</code></p>
+                  <pre>{version.skillSnapshot.content}</pre>
+                </details>
+              )}
+              {item.kind === "rules" && (
+                <section className="rule-preview" aria-label="规则命中和潜在告警预览">
+                  <div className="rule-preview-header">
+                    <p>用近 24 小时同一数据能力的已存事件试算当前版本；不刷新数据、不创建事件、不发送通知。</p>
+                    <button className="button button-quiet" type="button"
+                      disabled={!isAdmin || previewState?.state === "loading"}
+                      title={!isAdmin ? "规则预览仅对管理员开放" : undefined}
+                      onClick={() => void previewRule(item)}>
+                      {previewState?.state === "loading" ? "试算中…" : "预览命中"}
+                    </button>
+                  </div>
+                  {previewState?.state === "error" && (
+                    <p className="form-error" role="alert">预览失败：{previewState.error}</p>
+                  )}
+                  {previewState?.state === "ready" && (() => {
+                    const preview = previewState.value;
+                    return (
+                      <div className="rule-preview-result" aria-live="polite">
+                        <div className="rule-preview-counts">
+                          <span>确认风险 <strong>{preview.counts.RISK}</strong></span>
+                          <span>未命中 <strong>{preview.counts.PASS}</strong></span>
+                          <span>待确认 <strong>{preview.counts.UNKNOWN}</strong></span>
+                          <span>潜在告警 <strong>{preview.potentialAlertCount}{preview.truncated ? "+" : ""}</strong></span>
+                        </div>
+                        <p>版本 v{preview.ruleVersion} · 样本 {preview.sampledSourceEvents}/{preview.totalSourceEvents} · 近 {preview.windowHours} 小时
+                          {preview.truncated ? "；只试算最近 500 条，命中数为下界" : ""}。潜在告警数未扣除后续去重或静默。</p>
+                        {preview.samples.length > 0 && (
+                          <details>
+                            <summary>查看最多 25 条样本结果</summary>
+                            <ul>{preview.samples.map((sample) => (
+                              <li key={sample.sourceEventId}>
+                                <StatusPill status={sample.outcome} />
+                                <span>采集 {formatDate(sample.receivedAt)} · 能力 v{sample.capabilityVersion ?? "未知"} · 规则 v{sample.ruleVersion}</span>
+                              </li>
+                            ))}</ul>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </section>
+              )}
               {waiting && (
                 <div className="review-opinion">
                   <label htmlFor={"review-comment-" + item.id}>审核意见 <span>（退回必填）</span></label>
@@ -962,6 +1030,22 @@ export function App() {
   if (view === "overview") pageContent = renderOverview();
   else if (view === "requests") pageContent = renderRequestPage();
   else if (view === "capabilities") {
+    const applyCapabilityFilters = (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const next = Object.fromEntries(
+        Object.entries(capabilityFilterDraft).flatMap(([key, value]) => {
+          const trimmed = value?.trim();
+          return trimmed ? [[key, trimmed]] : [];
+        }),
+      ) as CapabilityFilters;
+      setAppliedCapabilityFilters(next);
+      void refresh(next);
+    };
+    const clearCapabilityFilters = () => {
+      setCapabilityFilterDraft({});
+      setAppliedCapabilityFilters({});
+      void refresh({});
+    };
     pageContent = (
       <>
         {isAdmin && <SimulatedUserCollectorForm
@@ -974,7 +1058,31 @@ export function App() {
         />}
         {isAdmin && <CapabilityForm busy={busyId === "new-capability"} onSubmit={(payload) => void perform("new-capability", () => monitorApi.createCapability(payload), "能力已登记")} />}
         {!isAdmin && <div className="notice-strip"><span>i</span><p>当前身份可浏览授权范围内的目录。新增能力需要管理员权限，服务端仍会再次校验。</p></div>}
-        <Panel title="能力目录" description="显示当前身份可见的数据源、工具和 Skill">{renderCapabilityList(data.capabilities)}</Panel>
+        <Panel title="能力目录" description="查询当前账号有权访问的目录；组织和项目范围由服务端强制校验">
+          <form className="capability-filters" onSubmit={applyCapabilityFilters}>
+            <label className="capability-filter-field"><span>业务域</span><input value={capabilityFilterDraft.domain ?? ""} maxLength={200} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, domain: event.target.value }))} /></label>
+            <label className="capability-filter-field"><span>对象类型</span><input value={capabilityFilterDraft.objectType ?? ""} maxLength={120} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, objectType: event.target.value }))} /></label>
+            <label className="capability-filter-field"><span>标签</span><input value={capabilityFilterDraft.tag ?? ""} maxLength={80} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, tag: event.target.value }))} /></label>
+            <label className="capability-filter-field"><span>状态</span><select value={capabilityFilterDraft.status ?? ""} onChange={(event) => {
+              const value = event.target.value;
+              setCapabilityFilterDraft((current) => {
+                const next = { ...current };
+                delete next.status;
+                return value ? { ...next, status: value as NonNullable<CapabilityFilters["status"]> } : next;
+              });
+            }}>
+              <option value="">全部状态</option>
+              <option value="AVAILABLE">可用</option>
+              <option value="LIMITED">受限</option>
+              <option value="UNAVAILABLE">不可用</option>
+            </select></label>
+            <div className="capability-filter-actions">
+              <button className="button button-primary" type="submit" disabled={refreshing}>筛选</button>
+              <button className="button button-secondary" type="button" onClick={clearCapabilityFilters} disabled={refreshing}>清除</button>
+            </div>
+          </form>
+          {renderCapabilityList(data.capabilities)}
+        </Panel>
       </>
     );
   } else if (view === "reviews") {
@@ -1168,12 +1276,17 @@ function CapabilityForm({
     scope: string;
     freshnessSeconds: number;
     sourceType: string;
+    sourceRef?: string;
+    skillContent?: string;
   }) => void;
 }) {
+  const [sourceType, setSourceType] = useState("api");
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
+    const selectedSourceType = String(values.get("sourceType") ?? "api");
     onSubmit({
       requestId: crypto.randomUUID(),
       name: String(values.get("name") ?? "").trim(),
@@ -1182,9 +1295,14 @@ function CapabilityForm({
       tags: String(values.get("tags") ?? "").split(",").map((tag) => tag.trim()).filter(Boolean),
       scope: String(values.get("scope") ?? "").trim(),
       freshnessSeconds: Number(values.get("freshnessSeconds")),
-      sourceType: String(values.get("sourceType") ?? "api"),
+      sourceType: selectedSourceType,
+      ...(selectedSourceType === "skill" ? {
+        sourceRef: String(values.get("sourceRef") ?? "").trim(),
+        skillContent: String(values.get("skillContent") ?? "").trim(),
+      } : {}),
     });
     form.reset();
+    setSourceType("api");
   }
 
   return (
@@ -1199,7 +1317,7 @@ function CapabilityForm({
           <label>授权范围<input name="scope" required maxLength={240} placeholder="填写已批准的最小数据范围" /></label>
           <label>更新时效（秒）<input name="freshnessSeconds" type="number" min={1} max={2592000} required defaultValue={300} /></label>
           <label>能力来源
-            <select name="sourceType" defaultValue="api">
+            <select name="sourceType" value={sourceType} onChange={(event) => setSourceType(event.target.value)}>
               <option value="api">数据接口</option>
               <option value="tool">受控工具</option>
               <option value="skill">Skill 指引</option>
@@ -1207,6 +1325,13 @@ function CapabilityForm({
             </select>
           </label>
         </div>
+        {sourceType === "skill" && (
+          <>
+            <label>Skill 引用<input name="sourceRef" required maxLength={500} placeholder="例如：skill://release-risk-review/v1" /></label>
+            <label>版本化 Skill 指引<textarea name="skillContent" required rows={5} maxLength={4000}
+              placeholder="写清适用口径与人工复核提示；此内容只是参考指引，不能授予数据访问权限或覆盖已批准规则。" /></label>
+          </>
+        )}
         <label>标签<input name="tags" maxLength={500} placeholder="多个标签用逗号分隔" /></label>
         <div className="form-submit">
           <p>新增目录项会记录操作者与授权依据；后续接入还需通过服务端验证。</p>

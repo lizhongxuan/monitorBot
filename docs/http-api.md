@@ -17,10 +17,11 @@
 | POST | `/api/monitor/requests/:id/clarifications` | 对待澄清需求追加答复并自动复试；记录答复人、时间和前序描述，返回 operation ID；相同 requestId 幂等。 |
 | GET | `/api/monitor/operations/:id` | 查 `QUEUED/RUNNING/SUBMITTING/WAITING_APPROVAL/SUBMIT_UNKNOWN/DONE/FAILED`。 |
 | POST | `/api/monitor/operations/:id/retries` | 管理员明确确认后，人工重试仍处于活动来源范围内、错误码为 `BOT_BOT_FAILED` 或 `BOT_UNAVAILABLE` 的失败操作；要求 `expectedVersion`，按 `requestId` 幂等。 |
-| GET/POST/PATCH | `/api/monitor/capabilities` | 查阅或管理员维护能力目录；凭证只保存引用。 |
+| GET/POST/PATCH | `/api/monitor/capabilities` | 查阅或管理员维护能力目录；凭证只保存引用。GET 可选按 `domain`、`objectType`、`tag` 和 `status` 精确筛选；`tag` 必须完整匹配一个标签，`status=AVAILABLE` 对应已启用能力。结果始终限定在当前身份的组织/项目权限内，筛选不会扩大可见范围。 |
 | GET | `/api/monitor/gaps` | 查阅缺口。 |
 | POST | `/api/monitor/gaps/:id/rechecks` | 以原身份和范围复检，结果持久化。 |
 | GET/POST | `/api/monitor/rules` | 查询或创建规则草稿。 |
+| GET | `/api/monitor/rules/:id/preview?version=:n` | 管理员只读试算指定/当前规则版本；按近 24 小时同一能力最多读取 500 条已存来源事件，返回 RISK/PASS/UNKNOWN 数量及最多 25 条样本引用，不返回原始 payload、不创建事件或发送通知。超过 500 条时标记 `truncated`；`potentialAlertCount` 是抽样窗口内的 RISK 数，未扣除去重或静默，不等于实际送达数。 |
 | POST | `/api/monitor/rules/:id/versions` | 创建不可变规则版本，需 `expectedVersion`。 |
 | POST | `/api/monitor/rules/:id/versions/:version/reviews` | 管理员单独批准/退回规则版本。 |
 | POST | `/api/monitor/rules/:id/actions` | 启用/暂停/回退到已审核且可用版本。 |

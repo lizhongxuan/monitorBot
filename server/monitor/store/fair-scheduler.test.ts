@@ -1,3 +1,4 @@
+import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
@@ -6,18 +7,8 @@ import { applyMigrations } from "./migrations.ts";
 import { claimFairScopeTurn, claimJobs, completeJob, createOperation, enqueueJob } from "./repositories.ts";
 import type { StoreScope } from "./types.ts";
 
-function isDisposableLoopbackUrl(value: string | undefined): value is string {
-  if (!value) return false;
-  try {
-    const url = new URL(value);
-    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname) && url.port === "55432";
-  } catch {
-    return false;
-  }
-}
-
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
-const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
+const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
 
 (hasDisposableDatabase ? describe : describe.skip)("equal-weight worker scope scheduler", () => {
   const adminPool = new Pool({ connectionString: databaseUrl, max: 2, application_name: "monitorbot-scheduler-test-admin" });

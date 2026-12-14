@@ -274,14 +274,8 @@ async function main() {
           fields: ["supplementalNote"],
           parameters: {},
         });
-        threads.set(thread, { thread, reply });
-        await new Promise((resolve) => {
-          pendingNeedsDataResponse = () => {
-            try { send(response, 200, { reply, thread }); } catch { /* Test cleanup may release a closed request. */ }
-            pendingNeedsDataResponse = undefined;
-            resolve();
-          };
-        });
+        threads.set(thread, { thread, reply, waitForNeedsDataRelease: true });
+        send(response, 202, { thread, status: "working" });
         return;
       }
       if (objectRef.startsWith("needs-data-") && bodyThread) {
@@ -359,6 +353,19 @@ async function main() {
       if (!result) {
         apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "not_found" });
         send(response, 404, { error: "thread not found" });
+        return;
+      }
+      if (result.waitForNeedsDataRelease) {
+        apiCalls.push({ method: "GET", botId: requestBotId, authorized: true, thread, status: "needs_data_pending" });
+        await new Promise((resolve) => {
+          pendingNeedsDataResponse = () => {
+            const completed = { ...result, waitForNeedsDataRelease: false };
+            threads.set(thread, completed);
+            try { send(response, 200, completed); } catch { /* Test cleanup may release a closed request. */ }
+            pendingNeedsDataResponse = undefined;
+            resolve();
+          };
+        });
         return;
       }
       if (result.requireApproval && !approvedThreads.has(thread)) {
@@ -907,25 +914,37 @@ async function main() {
     });
     assert(ruleActivationResponse.status === 200, `Needs data rule activation failed (${ruleActivationResponse.status}).`);
 
+    const needsDataSourceEventBody = {
+      requestId: `t07-needs-data-event-${randomUUID()}`,
+      sourceEventId: `needs-data-event-${randomUUID()}`,
+      objectType: needsDataObjectType,
+      objectRef: needsDataObjectRef,
+      payload: needsDataPayload,
+    };
     const needsDataSourceEventResponse = await fetch(`${baseUrl}/api/monitor/sources/${capability.id}/events`, {
       method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({
-        requestId: `t07-needs-data-event-${randomUUID()}`,
-        sourceEventId: `needs-data-event-${randomUUID()}`,
-        objectType: needsDataObjectType,
-        objectRef: needsDataObjectRef,
-        payload: needsDataPayload,
-      }),
+      body: JSON.stringify(needsDataSourceEventBody),
     });
     const needsDataEventResponseBody = await needsDataSourceEventResponse.json();
     assert(needsDataSourceEventResponse.status === 202 && needsDataEventResponseBody.operationId,
       `Needs data source event create failed (${needsDataSourceEventResponse.status}).`);
     await waitFor(() => apiCalls.some((item) => item.method === "POST" && item.objectRef === needsDataObjectRef),
       "first Bot needs_data request", [api, worker]);
+    await waitFor(() => typeof pendingNeedsDataResponse === "function",
+      "first asynchronous needs_data thread inspection", [api, worker]);
     const beforeSupplementalReadCalls = apiCalls.filter((item) => item.method === "POST" && item.objectRef === needsDataObjectRef);
     assert(beforeSupplementalReadCalls.length === 1 && typeof pendingNeedsDataResponse === "function",
-      "The needs_data fixture did not pause after its first Bot POST.");
+      "The needs_data fixture did not pause after its first Bot thread inspection.");
+    const inspectOperation = await database.query(
+      `SELECT operation_id AS "operationId", payload->>'operationId' AS "payloadOperationId"
+         FROM jobs WHERE kind = 'source.event.inspect' AND aggregate_id = $1
+         ORDER BY created_at DESC LIMIT 1`,
+      [needsDataEventResponseBody.sourceEventId],
+    );
+    assert(inspectOperation.rows[0]?.operationId === null
+      && inspectOperation.rows[0]?.payloadOperationId === needsDataEventResponseBody.operationId,
+    "The asynchronous Bot inspection must keep its parent operation in payload without completing it with the inspection job.");
     const initialEventItems = (await (await fetch(`${baseUrl}/api/monitor/events`, { headers: { cookie } })).json()).items;
     const initialNeedsDataEvent = initialEventItems.find((item) => item.objectType === needsDataObjectType && item.title.includes(needsDataObjectRef));
     assert(initialNeedsDataEvent && initialNeedsDataEvent.evidenceCount > 0,

@@ -6,12 +6,12 @@ describe("configuration version response redaction", () => {
     const item = {
       id: "collector-1",
       versions: [
-        { version: 1, credentialRef: "secret://internal", definition: { source: "fixture" } },
+        { version: 1, credentialRef: "secret://internal", skillSnapshot: { content: "private Skill text" }, definition: { source: "fixture" } },
         { version: 2, credentialRef: null, definition: { source: "fixture" } },
       ],
     };
 
-    expect(redactVersionFields(item, ["credentialRef"])).toEqual({
+    expect(redactVersionFields(item, ["credentialRef", "skillSnapshot"])).toEqual({
       id: "collector-1",
       versions: [
         { version: 1, definition: { source: "fixture" } },

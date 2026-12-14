@@ -1,3 +1,4 @@
+import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
@@ -24,6 +25,7 @@ import {
   enqueueJob,
   getHealthSummary,
   hasRegisteredActiveSkill,
+  getActiveSkillSnapshot,
   getOperation,
   insertSourceEvent,
   listAudit,
@@ -52,18 +54,8 @@ import {
   reserveBotApiAttempt,
 } from "./repositories.ts";
 
-function isDisposableLoopbackUrl(value: string | undefined): value is string {
-  if (!value) return false;
-  try {
-    const url = new URL(value);
-    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname) && url.port === "55432";
-  } catch {
-    return false;
-  }
-}
-
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
-const hasDisposableDatabase = isDisposableLoopbackUrl(databaseUrl);
+const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
 
 describe("monitor store scope", () => {
   it("rejects a missing or malformed tenant scope before checkout", () => {
@@ -476,6 +468,49 @@ describe("monitor store scope", () => {
     expect(await database.transaction(scopeA, (tx) => hasRegisteredActiveSkill(tx, inactiveRef))).toBe(false);
     expect(await database.transaction(scopeA, (tx) => hasRegisteredActiveSkill(tx, otherProjectRef))).toBe(false);
     expect(await database.transaction(scopeB, (tx) => hasRegisteredActiveSkill(tx, otherProjectRef))).toBe(true);
+  });
+
+  it("snapshots the active Skill content into a rule version and keeps it stable after the Skill changes", async () => {
+    const capabilityId = randomUUID();
+    const skillRef = `fixture://skill/${randomUUID()}`;
+    const initialContent = "Review only the approved release checks.";
+    const ruleId = randomUUID();
+
+    const beforeUpdate = await database.transaction(scopeA, async (tx) => {
+      await upsertCapability(tx, {
+        id: capabilityId, name: "Versioned Skill", sourceType: "SKILL", sourceRef: skillRef,
+        skillContent: initialContent, status: "ACTIVE",
+      });
+      const snapshot = await getActiveSkillSnapshot(tx, skillRef);
+      expect(snapshot).toMatchObject({ skillRef, capabilityId, capabilityVersion: 1, content: initialContent });
+      await createRuleWithVersion(tx, {
+        id: ruleId,
+        name: "Skill snapshot fixture",
+        content: {
+          version: 1, skillRef, skillSnapshot: snapshot,
+          definition: { capabilityId: randomUUID(), objectType: "release", checks: [] },
+        },
+      });
+      return snapshot;
+    });
+    expect(beforeUpdate?.contentSha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const saved = await database.transaction(scopeA, async (tx) => {
+      await upsertCapability(tx, {
+        id: capabilityId, name: "Versioned Skill", sourceType: "SKILL", sourceRef: skillRef,
+        skillContent: "Changed guidance must affect only a new rule version.", status: "ACTIVE",
+      });
+      const active = await getActiveSkillSnapshot(tx, skillRef);
+      const rules = await listRules(tx);
+      return { active, rule: rules.find((candidate) => candidate.id === ruleId) };
+    });
+    expect(saved.active).toMatchObject({ capabilityVersion: 2, content: "Changed guidance must affect only a new rule version." });
+    expect(saved.rule?.versions).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        version: 1,
+        skillSnapshot: beforeUpdate,
+      }),
+    ]));
   });
 
   it("keeps business writes and their outbox intent in one rollback boundary", async () => {

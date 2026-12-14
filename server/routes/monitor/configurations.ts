@@ -10,6 +10,7 @@ import {
 } from "../../monitor/adapters/source/simulated-user.ts";
 import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
+import { evaluateRuleDefinition, type RuleOutcome } from "../../monitor/rule-evaluator.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { redactVersionFields } from "./configuration-redaction.ts";
@@ -18,7 +19,7 @@ import {
   createCollectorWithVersion,
   createRuleVersion,
   createRuleWithVersion,
-  hasRegisteredActiveSkill,
+  getActiveSkillSnapshot,
   enqueueJob,
   listCollectors,
   listRules,
@@ -149,12 +150,146 @@ const versionParams = {
 };
 
 export async function registerConfigurationRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
+  app.get<{ Params: { id: string }; Querystring: { version?: string } }>("/api/monitor/rules/:id/preview", {
+    schema: {
+      params: idParams,
+      querystring: {
+        type: "object", additionalProperties: false,
+        properties: { version: { type: "string", pattern: "^[1-9][0-9]{0,8}$" } },
+      },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    if (!requireRoles(actor, "admin")) return denyRole(deps.database, actor, reply, {
+      action: "rule.preview", objectType: "rule", objectId: request.params.id,
+    });
+    const requestedVersion = request.query.version === undefined ? null : Number(request.query.version);
+    const result = await deps.database.transaction(storeScope(actor), async (tx) => {
+      const versionResult = await tx.query<{
+        ruleName: string;
+        ruleStatus: string;
+        currentVersion: number;
+        version: number;
+        reviewStatus: string;
+        definition: Record<string, unknown>;
+      }>(
+        `SELECT rule.name AS "ruleName", rule.status AS "ruleStatus",
+                rule.current_version AS "currentVersion", rule_version.version,
+                rule_version.review_status AS "reviewStatus", rule_version.definition
+           FROM rules AS rule
+           JOIN rule_versions AS rule_version
+             ON rule_version.organization_id = rule.organization_id
+            AND rule_version.project_id = rule.project_id
+            AND rule_version.rule_id = rule.id
+          WHERE rule.organization_id = $1 AND rule.project_id = $2 AND rule.id = $3
+            AND rule_version.version = COALESCE($4::integer, rule.current_version)
+          LIMIT 1`,
+        [tx.scope.organizationId, tx.scope.projectId, request.params.id, requestedVersion],
+      );
+      const ruleVersion = versionResult.rows[0];
+      if (!ruleVersion) return { kind: "missing_rule" as const };
+      const capabilityId = ruleVersion.definition.capabilityId;
+      const objectType = ruleVersion.definition.objectType;
+      if (typeof capabilityId !== "string" || !UUID_PATTERN.test(capabilityId)
+        || typeof objectType !== "string" || !objectType.trim()) {
+        return { kind: "rule_unbound" as const };
+      }
+      const capabilityResult = await tx.query<{
+        objectType: string;
+        sourceType: string;
+        status: string;
+        version: number;
+      }>(
+        `SELECT object_type AS "objectType", source_type AS "sourceType", status, version
+           FROM capabilities
+          WHERE organization_id = $1 AND project_id = $2 AND id::text = $3`,
+        [tx.scope.organizationId, tx.scope.projectId, capabilityId],
+      );
+      const capability = capabilityResult.rows[0];
+      if (!capability || capability.sourceType !== "DATA_SOURCE" || capability.objectType !== objectType) {
+        return { kind: "capability_mismatch" as const };
+      }
+      try {
+        evaluateRuleDefinition(ruleVersion.definition, {});
+      } catch {
+        return { kind: "invalid_definition" as const };
+      }
+      const sourceRows = await tx.query<{
+        sourceEventId: string;
+        capabilityVersion: number | null;
+        payload: Record<string, unknown>;
+        receivedAt: Date;
+        totalCount: number;
+      }>(
+        `SELECT id AS "sourceEventId", capability_version AS "capabilityVersion",
+                payload, received_at AS "receivedAt", count(*) OVER()::integer AS "totalCount"
+           FROM source_events
+          WHERE organization_id = $1 AND project_id = $2 AND source_id = $3
+            AND received_at >= now() - interval '24 hours'
+          ORDER BY received_at DESC, id DESC
+          LIMIT 500`,
+        [tx.scope.organizationId, tx.scope.projectId, capabilityId],
+      );
+      const sampleResults = sourceRows.rows.map((sample) => {
+        let outcome: RuleOutcome = "UNKNOWN";
+        let reason = "样本不符合规则预览合同。";
+        try {
+          const evaluated = evaluateRuleDefinition(ruleVersion.definition, sample.payload);
+          outcome = evaluated.outcome;
+          reason = evaluated.reason.slice(0, 500);
+        } catch {
+          // A malformed historical sample remains UNKNOWN in this preview.
+        }
+        return {
+          sourceEventId: sample.sourceEventId,
+          receivedAt: sample.receivedAt.toISOString(),
+          capabilityVersion: sample.capabilityVersion,
+          ruleVersion: Number(ruleVersion.version),
+          outcome,
+          reason,
+        };
+      });
+      const counts: Record<RuleOutcome, number> = { RISK: 0, PASS: 0, UNKNOWN: 0 };
+      for (const sample of sampleResults) counts[sample.outcome] += 1;
+      const previewedAt = new Date();
+      return {
+        kind: "preview" as const,
+        body: {
+          ruleId: request.params.id,
+          ruleName: ruleVersion.ruleName,
+          ruleStatus: ruleVersion.ruleStatus,
+          ruleVersion: Number(ruleVersion.version),
+          reviewStatus: ruleVersion.reviewStatus,
+          capabilityId,
+          capabilityVersion: Number(capability.version),
+          capabilityStatus: capability.status,
+          windowHours: 24,
+          windowStart: new Date(previewedAt.getTime() - 24 * 60 * 60 * 1000).toISOString(),
+          windowEnd: previewedAt.toISOString(),
+          totalSourceEvents: Number(sourceRows.rows[0]?.totalCount ?? 0),
+          sampledSourceEvents: sourceRows.rows.length,
+          sampleLimit: 500,
+          truncated: Number(sourceRows.rows[0]?.totalCount ?? 0) > sourceRows.rows.length,
+          counts,
+          potentialAlertCount: counts.RISK,
+          sideEffects: false,
+          samples: sampleResults.slice(0, 25),
+        },
+      };
+    });
+    if (result.kind === "missing_rule") return reply.code(404).send(errorBody("NOT_FOUND", "规则或所选版本不存在", request.id));
+    if (result.kind === "rule_unbound") return reply.code(409).send(errorBody("RULE_PREVIEW_UNBOUND", "规则版本未绑定数据能力和对象类型", request.id));
+    if (result.kind === "capability_mismatch") return reply.code(409).send(errorBody("RULE_PREVIEW_CAPABILITY_MISMATCH", "规则的数据能力或对象类型不匹配", request.id));
+    if (result.kind === "invalid_definition") return reply.code(422).send(errorBody("RULE_PREVIEW_INVALID", "规则定义未通过安全预览校验", request.id));
+    return result.body;
+  });
+
   app.get("/api/monitor/rules", async (request) => {
     const actor = requestActor(request);
     const items = await deps.database.transaction(storeScope(actor), (tx) => listRules(tx));
     const canInspectReviewDetails = hasRole(actor, "admin", "operator", "reviewer");
     return {
-      items: canInspectReviewDetails ? items : items.map((item) => redactVersionFields(item, ["skillRef", "notificationPolicy"])),
+      items: canInspectReviewDetails ? items : items.map((item) => redactVersionFields(item, ["skillRef", "skillSnapshot", "notificationPolicy"])),
     };
   });
   app.post<{ Body: ConfigurationBody }>("/api/monitor/rules", { schema: { body: bodySchema() } }, async (request, reply) => {
@@ -165,14 +300,16 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       operationType: "monitor.rule.create", requestId: body.requestId, body,
     }, async () => {
       const skillRef = body.skillRef?.trim();
-      if (skillRef && !(await hasRegisteredActiveSkill(tx, skillRef))) {
-        return { status: 422, body: errorBody("SKILL_REFERENCE_UNAVAILABLE", "关联 Skill 未登记或当前项目不可用") };
+      const skillSnapshot = skillRef ? await getActiveSkillSnapshot(tx, skillRef) : null;
+      if (skillRef && (!skillSnapshot || !skillSnapshot.content.trim())) {
+        return { status: 422, body: errorBody("SKILL_REFERENCE_UNAVAILABLE", "关联 Skill 未登记、当前不可用或没有有效版本正文") };
       }
       const item = await createRuleWithVersion(tx, {
         id: randomUUID(), name: body.name.trim(), summary: body.summary?.trim() ?? "",
         content: {
           version: 1, definition: body.definition, severity: body.severity ?? "MEDIUM",
           ...(skillRef ? { skillRef } : {}),
+          ...(skillSnapshot ? { skillSnapshot } : {}),
           ...(body.notificationPolicy !== undefined ? { notificationPolicy: body.notificationPolicy } : {}),
         },
       });
@@ -191,12 +328,13 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       operationType: "monitor.rule.version", requestId: body.requestId, body: { ...body, ruleId: request.params.id },
     }, async () => {
       const skillRef = body.skillRef?.trim();
-      if (skillRef && !(await hasRegisteredActiveSkill(tx, skillRef))) {
-        return { status: 422, body: errorBody("SKILL_REFERENCE_UNAVAILABLE", "关联 Skill 未登记或当前项目不可用") };
+      const skillSnapshot = skillRef ? await getActiveSkillSnapshot(tx, skillRef) : null;
+      if (skillRef && (!skillSnapshot || !skillSnapshot.content.trim())) {
+        return { status: 422, body: errorBody("SKILL_REFERENCE_UNAVAILABLE", "关联 Skill 未登记、当前不可用或没有有效版本正文") };
       }
       const version = await createRuleVersion(tx, {
         ruleId: request.params.id, expectedCurrentVersion: body.expectedVersion,
-        content: { version: body.expectedVersion + 1, definition: body.definition, severity: body.severity ?? "MEDIUM", ...(skillRef ? { skillRef } : {}), ...(body.notificationPolicy !== undefined ? { notificationPolicy: body.notificationPolicy } : {}) },
+        content: { version: body.expectedVersion + 1, definition: body.definition, severity: body.severity ?? "MEDIUM", ...(skillRef ? { skillRef } : {}), ...(skillSnapshot ? { skillSnapshot } : {}), ...(body.notificationPolicy !== undefined ? { notificationPolicy: body.notificationPolicy } : {}) },
       });
       if (!version) return { status: 409, body: errorBody("VERSION_CONFLICT", "规则版本已变化或不可见") };
       await appendAudit(tx, actor, { action: "rule.version.create", objectType: "rule", objectId: request.params.id, outcome: "SUCCEEDED", details: { version: version.version } });

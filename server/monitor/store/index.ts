@@ -23,6 +23,7 @@ export {
   monitorEventCorrelationKey,
   enqueueJob,
   getHealthSummary,
+  getActiveSkillSnapshot,
   getMonitorEvent,
   getMonitorRequest,
   getOperation,

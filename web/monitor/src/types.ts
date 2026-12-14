@@ -65,6 +65,7 @@ export interface Capability {
   status: string;
   sourceType: string;
   skillRef?: string;
+  skillContent?: string;
   version?: number;
 }
 
@@ -86,6 +87,13 @@ export interface VersionSummary {
   definition?: Record<string, unknown>;
   severity?: string;
   skillRef?: string | null;
+  skillSnapshot?: {
+    skillRef: string;
+    capabilityId: string;
+    capabilityVersion: number;
+    contentSha256: string;
+    content: string;
+  } | null;
   notificationPolicy?: Record<string, unknown>;
   credentialRef?: string | null;
   cadenceSeconds?: number | null;
@@ -109,6 +117,35 @@ export interface ReviewedConfiguration {
   currentVersion: number;
   approvedVersion?: number | null;
   versions: VersionSummary[];
+}
+
+export interface RulePreviewResult {
+  ruleId: string;
+  ruleName: string;
+  ruleStatus: string;
+  ruleVersion: number;
+  reviewStatus: string;
+  capabilityId: string;
+  capabilityVersion: number;
+  capabilityStatus: string;
+  windowHours: 24;
+  windowStart: string;
+  windowEnd: string;
+  totalSourceEvents: number;
+  sampledSourceEvents: number;
+  sampleLimit: number;
+  truncated: boolean;
+  counts: { RISK: number; PASS: number; UNKNOWN: number };
+  potentialAlertCount: number;
+  sideEffects: false;
+  samples: Array<{
+    sourceEventId: string;
+    receivedAt: string;
+    capabilityVersion: number | null;
+    ruleVersion: number;
+    outcome: "RISK" | "PASS" | "UNKNOWN";
+    reason: string;
+  }>;
 }
 
 export interface MonitorEvent {

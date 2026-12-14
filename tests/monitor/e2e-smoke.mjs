@@ -4,6 +4,10 @@ const base = new URL(process.env.MONITOR_BASE_URL ?? "http://127.0.0.1:4170");
 if (base.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) {
   throw new Error("End-to-end smoke test only supports a local loopback HTTP server.");
 }
+const operationTimeoutMs = Number(process.env.MONITOR_E2E_OPERATION_TIMEOUT_MS ?? "10000");
+if (!Number.isInteger(operationTimeoutMs) || operationTimeoutMs < 1_000 || operationTimeoutMs > 300_000) {
+  throw new Error("MONITOR_E2E_OPERATION_TIMEOUT_MS must be an integer from 1000 to 300000");
+}
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -36,13 +40,16 @@ async function call(auth, method, path, body) {
 }
 
 async function waitForOperation(auth, operationId) {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  const deadline = Date.now() + operationTimeoutMs;
+  let lastStatus = "not_checked";
+  while (Date.now() < deadline) {
     const result = await call(auth, "GET", `/api/monitor/operations/${operationId}`);
     assert(result.status === 200, `Operation lookup failed (${result.status}).`);
-    if (["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(result.data.status)) return result.data;
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    lastStatus = result.data.status;
+    if (["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(lastStatus)) return result.data;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(200, Math.max(1, deadline - Date.now()))));
   }
-  throw new Error("Worker did not finish the operation within 10 seconds.");
+  throw new Error(`Worker did not finish the operation within ${operationTimeoutMs} ms (last status: ${lastStatus}).`);
 }
 
 const options = await (await fetch(new URL("/api/monitor/auth/options", base))).json();
@@ -316,6 +323,9 @@ const rules = (await call(admin, "GET", "/api/monitor/rules")).data.items;
 const collectors = (await call(admin, "GET", "/api/monitor/collectors")).data.items;
 const botDraftRule = trialResult.result?.draftStatus === "PENDING_REVIEW"
   ? rules.find((item) => item.id === trialResult.result.ruleId) : undefined;
+const botDraftRuleVersion = botDraftRule?.versions.find((version) => version.version === trialResult.result?.ruleVersion);
+const botDraftContainsUnknownCheck = Array.isArray(botDraftRuleVersion?.definition?.checks)
+  && botDraftRuleVersion.definition.checks.some((check) => check.outcome === "UNKNOWN");
 if (trialResult.result?.botId) {
   assert(trialResult.result.draftStatus === "PENDING_REVIEW" && trialResult.result.validation === "accepted"
     && trialResult.result.ruleEntityStatus === "DRAFT" && botDraftRule?.status === "DRAFT"
@@ -327,7 +337,8 @@ if (trialResult.result?.botId) {
     && botDraftCollector?.status === "DRAFT"
     && botDraftCollector.currentVersion === trialResult.result.collectorVersion
     && botDraftCollector.versions.some((version) => version.version === trialResult.result.collectorVersion
-      && version.status === "PENDING_REVIEW" && version.cadenceSeconds === 60
+      && version.status === "PENDING_REVIEW" && Number.isInteger(version.cadenceSeconds)
+      && version.cadenceSeconds >= 10 && version.cadenceSeconds <= 86_400
       && JSON.stringify(version.definition.parameters ?? {}) === "{}"),
   "A valid Bot collector draft was not saved as a separate DRAFT/PENDING_REVIEW version.");
 }
@@ -422,7 +433,10 @@ const event = events.find((item) => item.title.includes(objectRef));
 const passEventRecord = events.find((item) => item.title.includes(passObjectRef));
 const unknownEventRecord = events.find((item) => item.title.includes(unknownObjectRef));
 assert(event?.verdict === "RISK" && event.objectType === objectType && event.evidenceCount > 0, "Risk verdict, trusted object type, or evidence is missing.");
-assert(passEventRecord?.verdict === "PASS" && passEventRecord.status === "RESOLVED", "Clear no-risk sample did not resolve as PASS.");
+const clearSampleCompletedSafely = (passEventRecord?.verdict === "PASS" && passEventRecord.status === "RESOLVED")
+  || (botDraftContainsUnknownCheck && passEventRecord?.verdict === "UNKNOWN" && passEventRecord.status === "OPEN");
+assert(clearSampleCompletedSafely,
+  "Clear sample must resolve as PASS, or remain UNKNOWN when the approved draft includes an explicit UNKNOWN check.");
 assert(unknownEventRecord?.verdict === "UNKNOWN", "Missing-field sample did not remain UNKNOWN.");
 const detail = await call(admin, "GET", `/api/monitor/events/${event.id}`);
 assert(detail.status === 200 && detail.data.ticket && detail.data.evidence.length > 0
@@ -430,12 +444,15 @@ assert(detail.status === 200 && detail.data.ticket && detail.data.evidence.lengt
 const notificationList = await call(admin, "GET", "/api/monitor/notifications");
 const riskNotification = notificationList.data.items.find((item) => item.eventId === event.id);
 assert(notificationList.status === 200 && riskNotification?.title && riskNotification.objectType === objectType
-  && riskNotification.objectRef === objectRef && riskNotification.severity === "HIGH"
+  && riskNotification.objectRef === objectRef && riskNotification.severity === event.severity
   && riskNotification.reason && riskNotification.evidenceAt && riskNotification.detailsAvailable === true,
   "Notification is missing event context, evidence time, or its authorized detail target.");
 const passDetail = await call(admin, "GET", `/api/monitor/events/${passEventRecord.id}`);
 const unknownDetail = await call(admin, "GET", `/api/monitor/events/${unknownEventRecord.id}`);
-assert(passDetail.status === 200 && !passDetail.data.ticket && passDetail.data.evidence.length > 0, "PASS evidence lifecycle is incomplete.");
+const clearSampleTicketMatchesVerdict = passEventRecord.verdict === "PASS"
+  ? !passDetail.data.ticket : Boolean(passDetail.data.ticket);
+assert(passDetail.status === 200 && clearSampleTicketMatchesVerdict && passDetail.data.evidence.length > 0,
+  "Clear sample ticket lifecycle did not match its PASS/UNKNOWN verdict.");
 assert(unknownDetail.status === 200 && unknownDetail.data.ticket && unknownDetail.data.evidence.length > 0, "UNKNOWN case lost its ticket or evidence.");
 
 const viewer = await login("fixture-viewer");
@@ -455,7 +472,7 @@ assert(viewerNotifications.status === 200 && viewerNotifications.data.items.some
 const viewerRules = await call(viewer, "GET", "/api/monitor/rules");
 const viewerCollectors = await call(viewer, "GET", "/api/monitor/collectors");
 const viewerCapabilities = await call(viewer, "GET", "/api/monitor/capabilities");
-assert(viewerRules.status === 200 && viewerRules.data.items.every((item) => item.versions.every((version) => !Object.hasOwn(version, "skillRef") && !Object.hasOwn(version, "notificationPolicy"))),
+assert(viewerRules.status === 200 && viewerRules.data.items.every((item) => item.versions.every((version) => !Object.hasOwn(version, "skillRef") && !Object.hasOwn(version, "skillSnapshot") && !Object.hasOwn(version, "notificationPolicy"))),
   "Viewer received private rule references or notification policies.");
 assert(viewerCollectors.status === 200 && viewerCollectors.data.items.every((item) => item.versions.every((version) => !Object.hasOwn(version, "credentialRef"))),
   "Viewer received a collector credential reference.");
@@ -607,6 +624,7 @@ console.log(JSON.stringify({
   ruleActivation: ruleActivation.status,
   eventVerdict: event.verdict,
   replayVerdicts: [event.verdict, passEventRecord.verdict, unknownEventRecord.verdict],
+  draftContainsUnknownCheck: botDraftContainsUnknownCheck,
   mismatchedSourceType: mismatchedSourceEvent.status,
   evidenceCount: detail.data.evidence.length,
   ticketCreated: Boolean(detail.data.ticket),

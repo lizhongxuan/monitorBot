@@ -5,6 +5,7 @@ import type { Actor } from "../../monitor/domain.ts";
 import { hasRole } from "../../monitor/auth.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { validateInputContract } from "../../monitor/connector-parameters.ts";
+import { skillContentError } from "../../monitor/skill.ts";
 import { createOperation, enqueueJob, listCapabilities, listGaps, upsertCapability, upsertGap } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
@@ -19,13 +20,14 @@ interface CapabilityBody {
   status?: "AVAILABLE" | "LIMITED" | "UNAVAILABLE";
   sourceType: "DATA_SOURCE" | "API" | "TOOL" | "SKILL" | "OTHER";
   sourceRef?: string;
+  skillContent?: string;
   inputContract?: Record<string, unknown>;
   outputContract?: Record<string, unknown>;
   credentialRef?: string;
 }
 
 function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolean): Record<string, unknown> {
-  const { credentialRef: _credentialRef, sourceRef, ...safe } = row;
+  const { credentialRef: _credentialRef, sourceRef, skillContent, ...safe } = row;
   const status = row.status === "ACTIVE" ? "AVAILABLE" : row.status;
   const storedScope = row.scope;
   const scope = typeof storedScope === "string"
@@ -36,6 +38,7 @@ function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolea
   return {
     ...safe,
     ...(canViewSkillRefs && row.sourceType === "SKILL" && typeof sourceRef === "string" ? { skillRef: sourceRef } : {}),
+    ...(canViewSkillRefs && row.sourceType === "SKILL" && typeof skillContent === "string" ? { skillContent } : {}),
     scope,
     status,
   };
@@ -70,26 +73,35 @@ const capabilityProperties = {
   status: { type: "string", enum: ["AVAILABLE", "LIMITED", "UNAVAILABLE"] },
         sourceType: { type: "string", enum: ["DATA_SOURCE", "API", "TOOL", "SKILL", "OTHER", "api", "tool", "skill", "sample"] },
   sourceRef: { type: "string", maxLength: 500 },
+  skillContent: { type: "string", minLength: 1, maxLength: 4000 },
   inputContract: { type: "object", additionalProperties: true },
   outputContract: { type: "object", additionalProperties: true },
   credentialRef: { type: "string", maxLength: 500 },
 };
 
 export async function registerCatalogRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
-  app.get<{ Querystring: { domain?: string; objectType?: string; status?: string } }>("/api/monitor/capabilities", {
+  app.get<{ Querystring: { domain?: string; objectType?: string; tag?: string; status?: "AVAILABLE" | "LIMITED" | "UNAVAILABLE" } }>("/api/monitor/capabilities", {
     schema: {
       querystring: {
         type: "object", additionalProperties: false,
-        properties: { domain: { type: "string", maxLength: 200 }, objectType: { type: "string", maxLength: 120 }, status: { type: "string", maxLength: 40 } },
+        properties: {
+          domain: { type: "string", maxLength: 200 },
+          objectType: { type: "string", maxLength: 120 },
+          tag: { type: "string", maxLength: 80 },
+          status: { type: "string", enum: ["AVAILABLE", "LIMITED", "UNAVAILABLE"] },
+        },
       },
     },
   }, async (request) => {
     const actor = requestActor(request);
     const canViewSkillRefs = hasRole(actor, "admin", "operator", "reviewer");
+    const storedStatus = request.query.status === "AVAILABLE" ? "ACTIVE" : request.query.status;
     const items = await deps.database.transaction(actorScope(actor), (tx) => listCapabilities(tx, {
       limit: 200,
+      ...(storedStatus ? { status: storedStatus } : {}),
       ...(request.query.domain ? { domain: request.query.domain } : {}),
       ...(request.query.objectType ? { objectType: request.query.objectType } : {}),
+      ...(request.query.tag ? { tag: request.query.tag } : {}),
     }));
     return { items: items.map((item) => publicCapability(item, canViewSkillRefs)) };
   });
@@ -111,29 +123,71 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
         return reply.code(422).send(errorBody("CONNECTOR_CONTRACT_INVALID", "数据连接器 inputContract 不符合支持的安全结构"));
       }
     }
+    const sourceType = ({ api: "API", tool: "TOOL", skill: "SKILL", sample: "DATA_SOURCE" } as Record<string, string>)[body.sourceType] ?? body.sourceType;
+    if (body.skillContent !== undefined) {
+      const problem = sourceType !== "SKILL" ? "只有 SKILL 能力可以登记 Skill 正文" : skillContentError(body.skillContent);
+      if (problem) return reply.code(422).send(errorBody("SKILL_CONTENT_INVALID", problem));
+    }
     const result = await deps.database.transaction(actorScope(actor), async (tx) => idempotent(tx, {
       operationType: "monitor.capability.create",
       requestId: body.requestId,
       body,
     }, async () => {
+      const existingSkill = sourceType === "SKILL" && body.sourceRef
+        ? await tx.query<{
+          id: string;
+          businessDomain: string;
+          objectType: string;
+          tags: string[];
+          scope: Record<string, unknown>;
+          freshnessSeconds: number | null;
+          inputContract: Record<string, unknown>;
+          outputContract: Record<string, unknown>;
+          credentialRef: string | null;
+        }>(
+          `SELECT id, business_domain AS "businessDomain", object_type AS "objectType", tags,
+                  scope, refresh_seconds AS "freshnessSeconds", input_contract AS "inputContract",
+                  output_contract AS "outputContract", credential_ref AS "credentialRef"
+             FROM capabilities
+            WHERE organization_id = $1 AND project_id = $2
+              AND source_type = 'SKILL' AND source_ref = $3 AND status = 'ACTIVE'
+            ORDER BY updated_at DESC, id LIMIT 2 FOR UPDATE`,
+          [actor.organizationId, actor.projectId, body.sourceRef],
+        )
+        : null;
+      if (existingSkill && (existingSkill.rowCount ?? 0) > 1) {
+        return { status: 409, body: errorBody("SKILL_REFERENCE_AMBIGUOUS", "同一 Skill 引用存在多个启用版本，请先整理能力目录") };
+      }
+      const existingSkillRow = existingSkill?.rows[0];
       const row = await upsertCapability(tx, {
-        id: randomUUID(),
+        id: existingSkillRow?.id ?? randomUUID(),
         name: body.name.trim(),
-        ...(body.domain !== undefined ? { businessDomain: body.domain.trim() } : {}),
-        ...(body.objectType !== undefined ? { objectType: body.objectType.trim() } : {}),
-        ...(body.tags !== undefined ? { tags: body.tags } : {}),
-        ...(body.scope !== undefined ? { scope: typeof body.scope === "string" ? { description: body.scope.trim() } : body.scope } : {}),
-        ...(body.freshnessSeconds !== undefined ? { freshnessSeconds: body.freshnessSeconds } : {}),
-        sourceType: ({ api: "API", tool: "TOOL", skill: "SKILL", sample: "DATA_SOURCE" } as Record<string, string>)[body.sourceType] ?? body.sourceType,
+        ...(body.domain !== undefined ? { businessDomain: body.domain.trim() } : existingSkillRow ? { businessDomain: existingSkillRow.businessDomain } : {}),
+        ...(body.objectType !== undefined ? { objectType: body.objectType.trim() } : existingSkillRow ? { objectType: existingSkillRow.objectType } : {}),
+        ...(body.tags !== undefined ? { tags: body.tags } : existingSkillRow ? { tags: existingSkillRow.tags } : {}),
+        ...(body.scope !== undefined
+          ? { scope: typeof body.scope === "string" ? { description: body.scope.trim() } : body.scope }
+          : existingSkillRow ? { scope: existingSkillRow.scope } : {}),
+        ...(body.freshnessSeconds !== undefined ? { freshnessSeconds: body.freshnessSeconds }
+          : existingSkillRow?.freshnessSeconds != null ? { freshnessSeconds: existingSkillRow.freshnessSeconds } : {}),
+        sourceType,
         ...(body.sourceRef !== undefined ? { sourceRef: body.sourceRef } : {}),
-        ...(body.inputContract !== undefined ? { inputContract: body.inputContract } : {}),
-        ...(body.outputContract !== undefined ? { outputContract: body.outputContract } : {}),
-        ...(body.credentialRef !== undefined ? { credentialRef: body.credentialRef } : {}),
+        ...(body.skillContent !== undefined ? { skillContent: body.skillContent.trim() } : {}),
+        ...(body.inputContract !== undefined ? { inputContract: body.inputContract } : existingSkillRow ? { inputContract: existingSkillRow.inputContract } : {}),
+        ...(body.outputContract !== undefined ? { outputContract: body.outputContract } : existingSkillRow ? { outputContract: existingSkillRow.outputContract } : {}),
+        ...(body.credentialRef !== undefined
+          ? { credentialRef: body.credentialRef }
+          : typeof existingSkillRow?.credentialRef === "string" ? { credentialRef: existingSkillRow.credentialRef } : {}),
         status: body.status === "UNAVAILABLE" ? "UNAVAILABLE" : "ACTIVE",
       });
       const item = publicCapability(row, true);
-      await appendAudit(tx, actor, { action: "capability.create", objectType: "capability", objectId: String(row.id), outcome: "SUCCEEDED", details: { requestId: body.requestId } });
-      return { status: 201, body: item };
+      const updatedSkill = Boolean(existingSkill?.rows[0]);
+      await appendAudit(tx, actor, {
+        action: updatedSkill ? "capability.skill.version.create" : "capability.create",
+        objectType: "capability", objectId: String(row.id), outcome: "SUCCEEDED",
+        details: { requestId: body.requestId, ...(sourceType === "SKILL" ? { skillVersion: row.version } : {}) },
+      });
+      return { status: updatedSkill ? 200 : 201, body: item };
     }));
     return response(reply, result);
   });
