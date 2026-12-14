@@ -124,7 +124,7 @@
 
   - 2026-12-14 来源授权补充：`source_events.capability_version` 记录接收时授权版本；API 入库与采集器翻页期间锁定/复核能力版本，Bot 校验 verdict 所依赖证据时比较快照与当前配置。credentialRef 在待处理期间变化（能力状态保持 ACTIVE）时结论为 UNKNOWN、无证据引用。规则只对其自身 `capabilityId` 和对象类型匹配；集成测试及常驻 Worker E2E 用另一条已批准同类型规则验证不跨数据能力评估。
 - [ ] **T10（部分实现）实现通知与送达回执**
-  - 修改：`notifications`、`adapters/notification`；实现本地站内通知和可替换通道合同，管理员配置去重、升级、静默、恢复和时限。先持久化通知意图，再发送并记录结果；企业 IM 等真实通道须在授权与技术条件明确后单独对接。
+  - 修改：`notifications`、`adapters/notification`；实现本地站内通知和可替换通道合同，管理员配置去重、升级、静默、恢复和时限。事件静默可选 1–10080 分钟（默认 60）；到期恢复原工单/事件状态，最新结论仍为 RISK/UNKNOWN 时重新创建站内提醒。先持久化通知意图，再发送并记录结果；企业 IM 等真实通道须在授权与技术条件明确后单独对接。
   - 验收：告警包括对象、级别、理由、证据时间及授权详情入口；无权限不能从通知读取明细。模拟成功、失败、超时结果未知及重启；支持幂等的通道同一通知不重复产生，无法确定外部通道结果时显示未知，不宣称已经送达。
   - 本轮证据：站内通知 outbox 在发送前持久化 `PENDING → SENDING` 和尝试次数，记录 `DELIVERED / FAILED / UNKNOWN`；超时/进程中断后将陈旧 `SENDING` 收敛为 `UNKNOWN`，不自动重发，晚到回调不能覆盖未知状态。新增通知详情接口字段：对象类型/引用、级别、理由、证据时间和授权事件详情入口；`SENDING` 以待发送显示，`FAILED / UNKNOWN / SILENCED` 状态不混淆。E2E 验证同项目 viewer 可读有权事件详情，其他组织的通知列表为空且事件详情返回 404；内置浏览器核对通知表格字段及详情抽屉。全套测试 `npm test` 13 个文件/90 项通过，类型检查、构建及 loopback E2E 通过。T10 仍部分实现：仅配置本地 in-app 通道；外部 IM、用户级通知授权及升级/静默/恢复/时限策略未接入或未获业务规则。
   - 2026-12-13 增补：同一模拟数据集的 5 条风险通知经现有 `deliverNotification` 和本地 in-app adapter 全部达到 `DELIVERED`，并通过数据库状态核对。外部通道及常驻 Worker 恢复路径未由本项验证。
@@ -132,6 +132,7 @@
   - 2026-12-14 本轮验证：管理员确认、静默、恢复会同步事件与工单状态；静默事务将尚未开始投递的站内通知标为 `SILENCED`，详情保留该状态，Worker 后续领取时跳过，不调用投递器；已进入 `SENDING` 的外部发送不能撤回。API/数据库集成覆盖该状态链。`npm test` 21 个测试文件/202 项、`npm run typecheck`、`npm run build` 均通过。T10 仍部分实现：定时静默/升级策略、外部 IM、用户级通知授权及真实送达回执尚未接入或验收。
   - 2026-12-14 可配置恢复通知：规则版本 `notificationPolicy.recoveryNotification` 默认关闭；管理员可在版本编辑器勾选“风险恢复时发送站内通知”。只有 `PASS` 实际关闭活动工单时才创建 `RECOVERY` 站内通知；Bot 与确定性规则路径共用通知 outbox，按 verdict 和工单形成稳定去重键。未发生过风险的首次 `PASS` 不通知，重复处理不重复创建；恢复通知通过真实 `deliverNotification`/in-app adapter 从 `PENDING` 达到 `DELIVERED` 并记录本地回执。专项 PostgreSQL 集成覆盖开/关策略、两条判定路径、恢复、送达和重复处理；策略单测 1 项、规则集成文件 7 项，完整 `npm test` 23 个文件/211 项、`npm run typecheck` 与 `npm run build` 通过。内置浏览器在隔离 PostgreSQL 中完成勾选、保存 v2 待审核版本、刷新后重新打开确认仍勾选。T10 仍部分实现：仅本地站内恢复通知可配置；时间窗静默/升级、用户级通知授权、外部 IM 和真实送达回执尚未接入或验收。
   - 2026-12-14 浏览器最终态复验：一次性隔离 PostgreSQL 中用合成规则和风险→恢复事件调用实际 `evaluateSourceEvent`、`deliverNotification`，确认回执为 `DELIVERED`；内置浏览器登录合成超级管理员后，在“通知记录”页看到 `已恢复：release-ui-recovery-demo`、规则理由、证据时间和“已送达”，原风险通知仍显示“待发送”。测试 API 仅监听 `127.0.0.1:4174`；结束后停止服务、删除本轮临时数据库和环境文件。仅验证本地站内通知的页面呈现，不代表外部通道送达。T10 保持部分实现。
+  - 2026-12-14 时间窗静默：管理员可选 1–10080 分钟（默认 60）；数据库持久化截止时间、原工单/事件状态和独立到期任务。Worker 到期后恢复状态；最新 verdict 为 RISK/UNKNOWN 时只创建一条新站内提醒，过期任务与恢复操作互相防重。PostgreSQL 路由/Worker 集成覆盖“已复核 → 静默 → 到期恢复”，并核对事件及工单恢复为 ACKNOWLEDGED、新提醒 PENDING、到期任务 DONE；页面表单展示默认时长及限制，详情显示截止时间。完整 `npm test` 23 个文件/211 项、`npm run typecheck`、`npm run build`、`git diff --check` 通过。临时 API 已停止。T10 仍部分实现：升级策略、按用户通知授权、外部 IM 和真实送达回执尚未接入或验收。
 
 - [ ] **T11（部分实现；首期普通用户只读范围已验收）实现自有工作台**
   - 修改：`web/monitor` 和路由客户端；使用 React 19 + TypeScript + Vite 8，构建产物由监控 API 服务提供。页面 API 统一经 `web/monitor/src/api.ts` 调用本服务 `/api/monitor`，采用类型化方法、同源 Cookie/CSRF、可选超时/取消和一致的响应错误处理；401 清除过期 CSRF token。实现参考 OpenMausBot [`src/state/api.ts`](</Users/zhongxuan_li/Desktop/bot-project/OpenMausBot/src/state/api.ts>)，不引入无关 Cloud/Relay 逻辑。提供需求邮箱、能力目录、AI 述求箱、规则/采集器分别审核、事件工单、告警/处置和健康入口；超级管理员拥有当前工作区全部操作，普通用户只读查看授权范围事件与证据；Bot 凭证仅由服务端持有。

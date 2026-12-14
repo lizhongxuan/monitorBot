@@ -2178,7 +2178,8 @@ export async function writeBotVerdicts(
         [scope.organizationId, scope.projectId, target.eventId],
       );
       const recoveredTickets = await tx.query<{ id: string }>(
-        `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), version = version + 1
+        `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), silenced_until = NULL,
+                silenced_from_status = NULL, silenced_from_event_status = NULL, updated_at = now(), version = version + 1
           WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
             AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')
           RETURNING id`,
@@ -2311,7 +2312,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       if (verdict.outcome === "PASS") {
       await tx.query(`UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1 WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, event.event.id]);
         const recoveredTickets = await tx.query<{ id: string }>(
-          `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), updated_at = now(), version = version + 1
+          `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), silenced_until = NULL,
+                  silenced_from_status = NULL, silenced_from_event_status = NULL, updated_at = now(), version = version + 1
             WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
               AND status IN ('OPEN', 'ACKNOWLEDGED', 'IN_PROGRESS', 'SILENCED')
             RETURNING id`,
@@ -4005,6 +4007,109 @@ async function reconcileInterruptedSubmissions(database: MonitorDatabase, scope:
   });
 }
 
+export async function expireTicketSilence(
+  tx: StoreTransaction,
+  input: { ticketId: string; silencedUntil: string },
+): Promise<{ status: "EXPIRED" | "IGNORED"; ticketId: string; notificationQueued: boolean }> {
+  const deadline = Date.parse(input.silencedUntil);
+  if (!Number.isFinite(deadline)) throw new Error("SILENCE_EXPIRY_TIMESTAMP_INVALID");
+  const selected = await tx.query<{
+    id: string; eventId: string; restoreStatus: string | null; restoreEventStatus: string | null; title: string; objectRef: string | null;
+    outcome: string | null; reason: string | null; evidenceAt: Date | string | null; lastSeenAt: Date | string;
+  }>(
+    `SELECT ticket.id, ticket.event_id AS "eventId", ticket.silenced_from_status AS "restoreStatus",
+            ticket.silenced_from_event_status AS "restoreEventStatus",
+            event.title, event.object_ref AS "objectRef", verdict.outcome, verdict.reason,
+            evidence.captured_at AS "evidenceAt", event.last_seen_at AS "lastSeenAt"
+       FROM tickets ticket JOIN monitor_events event
+         ON event.organization_id = ticket.organization_id AND event.project_id = ticket.project_id
+        AND event.id = ticket.event_id
+       LEFT JOIN LATERAL (
+         SELECT outcome, reason FROM verdicts v WHERE v.organization_id = ticket.organization_id
+           AND v.project_id = ticket.project_id AND v.event_id = ticket.event_id
+         ORDER BY v.created_at DESC LIMIT 1
+       ) verdict ON true
+       LEFT JOIN LATERAL (
+         SELECT captured_at FROM evidence e WHERE e.organization_id = ticket.organization_id
+           AND e.project_id = ticket.project_id AND e.event_id = ticket.event_id
+         ORDER BY e.captured_at DESC LIMIT 1
+       ) evidence ON true
+      WHERE ticket.organization_id = $1 AND ticket.project_id = $2 AND ticket.id = $3
+        AND ticket.status = 'SILENCED' AND ticket.silenced_until = $4::timestamptz
+        AND ticket.silenced_until <= now()
+      FOR UPDATE OF ticket, event`,
+    [tx.scope.organizationId, tx.scope.projectId, input.ticketId, new Date(deadline).toISOString()],
+  );
+  const row = selected.rows[0];
+  if (!row) return { status: "IGNORED", ticketId: input.ticketId, notificationQueued: false };
+
+  const restoredStatus = ["OPEN", "ACKNOWLEDGED", "IN_PROGRESS"].includes(row.restoreStatus ?? "")
+    ? row.restoreStatus!
+    : "OPEN";
+  await tx.query(
+    `UPDATE tickets SET status = $4, silenced_until = NULL, silenced_from_status = NULL, silenced_from_event_status = NULL,
+            version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, input.ticketId, restoredStatus],
+  );
+  await tx.query(
+    `UPDATE monitor_events SET status = $4, version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SILENCED'`,
+    [tx.scope.organizationId, tx.scope.projectId, row.eventId,
+      row.restoreEventStatus === "ACKNOWLEDGED" ? "ACKNOWLEDGED" : "OPEN"],
+  );
+  await tx.query(
+    `INSERT INTO ticket_actions (id, organization_id, project_id, ticket_id, user_id, action, comment, expected_version)
+     SELECT $4, organization_id, project_id, id, $5, 'COMMENT', $6, version - 1
+       FROM tickets WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, input.ticketId, randomUUID(), tx.scope.userId,
+      `静默期限已到（${new Date(deadline).toISOString()}），系统已恢复事件提醒。`],
+  );
+  await appendOutboxEvent(tx, {
+    eventType: "monitor.event.silence_expired",
+    aggregateType: "ticket",
+    aggregateId: input.ticketId,
+    dedupeKey: `ticket.silence.expired:${input.ticketId}:${new Date(deadline).toISOString()}`,
+    payload: { ticketId: input.ticketId, eventId: row.eventId, status: restoredStatus },
+  });
+
+  const notificationQueued = row.outcome === "RISK" || row.outcome === "UNKNOWN";
+  if (notificationQueued) {
+    const evidenceAt = row.evidenceAt instanceof Date ? row.evidenceAt.toISOString() : row.evidenceAt ?? row.lastSeenAt;
+    await enqueueInAppNotification(tx, {
+      ticketId: input.ticketId,
+      notificationKey: `ticket:${input.ticketId}:silence-expired:${new Date(deadline).toISOString()}`,
+      summary: {
+        summary: `静默结束，仍需关注：${row.objectRef || row.title}`,
+        outcome: row.outcome,
+        reason: safeText(row.reason, 700) || "静默期限结束时，事件仍未获得通过结论。",
+        evidenceAt: evidenceAt instanceof Date ? evidenceAt.toISOString() : evidenceAt,
+      },
+    });
+  }
+  await appendAudit(tx, {
+    action: "event.silence.expired",
+    objectType: "event",
+    objectId: row.eventId,
+    outcome: "SUCCEEDED",
+    details: { ticketId: input.ticketId, restoredStatus, notificationQueued, silencedUntil: new Date(deadline).toISOString() },
+  });
+  return { status: "EXPIRED", ticketId: input.ticketId, notificationQueued };
+}
+
+export async function processTicketSilenceExpiry(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<void> {
+  if (!job.lease_token) throw new Error("LEASE_MISSING");
+  const payload = record(job.payload);
+  const ticketId = safeText(payload.ticketId, 80);
+  const silencedUntil = safeText(payload.silencedUntil, 80);
+  if (!ticketId || !silencedUntil) throw new Error("SILENCE_EXPIRY_PAYLOAD_INVALID");
+  await database.transaction(scope, async (tx) => {
+    const expired = await expireTicketSilence(tx, { ticketId, silencedUntil });
+    const done = await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: expired });
+    if (!done) throw new Error("LEASE_LOST");
+  });
+}
+
 async function processJob(
   database: MonitorDatabase,
   scope: StoreScope,
@@ -4053,6 +4158,10 @@ async function processJob(
     const result = await deliverNotification(database, scope, job);
     const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
     if (!done) throw new Error("LEASE_LOST");
+    return;
+  }
+  if (job.kind === "ticket.silence.expire") {
+    await processTicketSilenceExpiry(database, scope, job);
     return;
   }
   if (job.kind === "collector.poll") {

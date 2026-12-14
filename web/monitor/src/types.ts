@@ -155,6 +155,7 @@ export interface MonitorEvent {
   severity: string;
   verdict: "PASS" | "RISK" | "UNKNOWN";
   status: string;
+  silencedUntil?: string | null;
   observedAt: string;
   ruleVersion: string | number | null;
   evidenceCount: number;
@@ -188,6 +189,7 @@ export interface EventAction {
 export interface Ticket {
   id: string;
   status: string;
+  silencedUntil?: string | null;
   title?: string;
   assignee?: string | null;
   createdAt: string;

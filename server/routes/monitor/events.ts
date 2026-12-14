@@ -27,6 +27,7 @@ interface EventActionBody {
   requestId: string;
   action: "review" | "action" | "silence" | "recover";
   reason: string;
+  silenceMinutes?: number;
 }
 
 function exposeVerdict(value: unknown): "PASS" | "RISK" | "UNKNOWN" {
@@ -183,7 +184,8 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
                 event_row.status, event_row.last_seen_at AS "observedAt",
-                rule_version.version AS "ruleVersion", COUNT(DISTINCT evidence_row.id)::int AS "evidenceCount"
+                rule_version.version AS "ruleVersion", ticket.silenced_until AS "silencedUntil",
+                COUNT(DISTINCT evidence_row.id)::int AS "evidenceCount"
            FROM monitor_events event_row
            JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
              AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
@@ -194,8 +196,13 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
            ) verdict ON true
            LEFT JOIN evidence evidence_row ON evidence_row.organization_id = event_row.organization_id
              AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id
+           LEFT JOIN LATERAL (
+             SELECT silenced_until FROM tickets t WHERE t.organization_id = event_row.organization_id
+               AND t.project_id = event_row.project_id AND t.event_id = event_row.id
+             ORDER BY t.created_at DESC LIMIT 1
+           ) ticket ON true
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2
-          GROUP BY event_row.id, rule_version.version, verdict.outcome
+          GROUP BY event_row.id, rule_version.version, verdict.outcome, ticket.silenced_until
           ORDER BY event_row.last_seen_at DESC LIMIT 200`,
         [actor.organizationId, actor.projectId],
       );
@@ -215,12 +222,18 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
                 event_row.status, event_row.last_seen_at AS "observedAt",
+                ticket.silenced_until AS "silencedUntil",
                 rule_version.version AS "ruleVersion", event_row.version
            FROM monitor_events event_row
            JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
              AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
            LEFT JOIN LATERAL (SELECT outcome FROM verdicts v WHERE v.organization_id = event_row.organization_id
              AND v.project_id = event_row.project_id AND v.event_id = event_row.id ORDER BY v.created_at DESC LIMIT 1) verdict ON true
+           LEFT JOIN LATERAL (
+             SELECT silenced_until FROM tickets t WHERE t.organization_id = event_row.organization_id
+               AND t.project_id = event_row.project_id AND t.event_id = event_row.id
+             ORDER BY t.created_at DESC LIMIT 1
+           ) ticket ON true
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2 AND event_row.id = $3`,
         [actor.organizationId, actor.projectId, request.params.id],
       );
@@ -239,7 +252,8 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
              FROM evidence WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
             ORDER BY observed_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticketRows = await tx.query<Record<string, unknown>>(
-          `SELECT id, title, status, assignee_user_id AS assignee, version, opened_at AS "createdAt", updated_at AS "updatedAt"
+          `SELECT id, title, status, assignee_user_id AS assignee, version, silenced_until AS "silencedUntil",
+                  opened_at AS "createdAt", updated_at AS "updatedAt"
              FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
             ORDER BY created_at DESC LIMIT 1`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticket = ticketRows.rows[0] ?? null;
@@ -286,7 +300,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
   app.post<{ Params: { id: string }; Body: EventActionBody }>("/api/monitor/events/:id/actions", {
     schema: {
       params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
-      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 } } },
+      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 } } },
     },
   }, async (request, reply) => {
     const actor = requestActor(request);
@@ -295,22 +309,39 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.event.action", requestId: body.requestId, body: { ...body, eventId: request.params.id },
     }, async () => {
-      const event = await tx.query<{ id: string }>(
-        `SELECT id FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,
+      const event = await tx.query<{ id: string; status: string }>(
+        `SELECT id, status FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,
         [actor.organizationId, actor.projectId, request.params.id],
       );
       if (!event.rowCount) return { status: 404, body: errorBody("NOT_FOUND", "事件不存在或不可见") };
-      const ticketResult = await tx.query<{ id: string; version: number }>(
-        `SELECT id, version FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
+      const ticketResult = await tx.query<{ id: string; version: number; status: string; silencedFromStatus: string | null; silencedFromEventStatus: string | null }>(
+        `SELECT id, version, status, silenced_from_status AS "silencedFromStatus",
+                silenced_from_event_status AS "silencedFromEventStatus"
+           FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
           ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticket = ticketResult.rows[0];
       if (!ticket) return { status: 409, body: errorBody("TICKET_MISSING", "事件尚无工单，不能记录处置") };
+      if (body.action === "silence" && ["RESOLVED", "CLOSED"].includes(ticket.status)) {
+        return { status: 409, body: errorBody("TICKET_NOT_ACTIVE", "已恢复或关闭的工单不能静默") };
+      }
+      const silenceUntil = body.action === "silence"
+        ? new Date(Date.now() + (body.silenceMinutes ?? 60) * 60_000)
+        : null;
+      const restoreStatus = ticket.status === "SILENCED" ? ticket.silencedFromStatus ?? "OPEN" : ticket.status;
+      const restoreEventStatus = ticket.status === "SILENCED"
+        ? ticket.silencedFromEventStatus ?? "OPEN"
+        : event.rows[0]!.status === "ACKNOWLEDGED" ? "ACKNOWLEDGED" : "OPEN";
       const actionMap = { review: "ACKNOWLEDGE", action: "START", silence: "SILENCE", recover: "RESOLVE" } as const;
       const statusMap = { review: "ACKNOWLEDGED", action: "IN_PROGRESS", silence: "SILENCED", recover: "RESOLVED" } as const;
       await tx.query(
-        `UPDATE tickets SET status = $4, version = version + 1, updated_at = now(), resolved_at = CASE WHEN $4 = 'RESOLVED' THEN now() ELSE resolved_at END
+        `UPDATE tickets SET status = $4, version = version + 1, updated_at = now(),
+                resolved_at = CASE WHEN $4 = 'RESOLVED' THEN now() ELSE resolved_at END,
+                silenced_until = $6,
+                silenced_from_status = CASE WHEN $4 = 'SILENCED' THEN $7 ELSE NULL END,
+                silenced_from_event_status = CASE WHEN $4 = 'SILENCED' THEN $8 ELSE NULL END
           WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND version = $5`,
-        [actor.organizationId, actor.projectId, ticket.id, statusMap[body.action], ticket.version],
+        [actor.organizationId, actor.projectId, ticket.id, statusMap[body.action], ticket.version,
+          silenceUntil, silenceUntil ? restoreStatus : null, silenceUntil ? restoreEventStatus : null],
       );
       const actionId = randomUUID();
       await tx.query(
@@ -327,6 +358,16 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
       }
       let silencedNotificationCount = 0;
       if (body.action === "silence") {
+        await enqueueJob(tx, {
+          id: randomUUID(),
+          kind: "ticket.silence.expire",
+          aggregateType: "ticket",
+          aggregateId: ticket.id,
+          dedupeKey: `ticket.silence.expire:${ticket.id}:${silenceUntil!.toISOString()}`,
+          payload: { ticketId: ticket.id, eventId: request.params.id, silencedUntil: silenceUntil!.toISOString() },
+          availableAt: silenceUntil!,
+          priority: 1,
+        });
         const silenced = await tx.query<{ id: string }>(
           `UPDATE notifications SET status = 'SILENCED', delivery_ref = NULL, last_error = NULL, updated_at = now()
             WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3 AND status = 'PENDING'
@@ -356,9 +397,9 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         objectType: "event",
         objectId: request.params.id,
         outcome: "SUCCEEDED",
-        details: { ticketId: ticket.id, actionId, ...(body.action === "silence" ? { silencedNotificationCount } : {}) },
+        details: { ticketId: ticket.id, actionId, ...(body.action === "silence" ? { silencedNotificationCount, silenceMinutes: body.silenceMinutes ?? 60, silencedUntil: silenceUntil!.toISOString() } : {}) },
       });
-      return { status: 201, body: { id: actionId, ticketId: ticket.id, status: statusMap[body.action] } };
+      return { status: 201, body: { id: actionId, ticketId: ticket.id, status: statusMap[body.action], ...(silenceUntil ? { silencedUntil: silenceUntil.toISOString() } : {}) } };
     }));
     return response(reply, result);
   });

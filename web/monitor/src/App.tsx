@@ -847,6 +847,7 @@ export function App() {
                 <span><b>发现时间</b>{formatDate(event.observedAt)}</span>
                 <span><b>规则版本</b>{event.ruleVersion == null ? "未知" : "v" + event.ruleVersion}</span>
                 <span><b>证据</b>{event.evidenceCount} 项</span>
+                {event.silencedUntil && <span><b>静默至</b>{formatDate(event.silencedUntil)}</span>}
               </div>
             </div>
             <div className="row-actions">
@@ -859,11 +860,13 @@ export function App() {
                     const form = submitEvent.currentTarget;
                     const reason = String(new FormData(form).get("reason") ?? "").trim();
                     const action = String(new FormData(form).get("action") ?? "review");
+                    const silenceMinutes = Number(new FormData(form).get("silenceMinutes") ?? 60);
                     if (!reason) return;
-                    void perform(event.id, () => monitorApi.eventAction(event.id, action, reason), "处置记录已保存");
+                    void perform(event.id, () => monitorApi.eventAction(event.id, action, reason, silenceMinutes), "处置记录已保存");
                     form.reset();
                   }}>
                     <label>操作<select name="action" defaultValue="review"><option value="review">人工复核</option><option value="action">记录处置</option><option value="silence">静默事件</option><option value="recover">记录恢复</option></select></label>
+                    <label>静默时长（分钟，1–10080）<input name="silenceMinutes" type="number" min={1} max={10_080} step={1} defaultValue={60} /></label>
                     <label>处置说明<textarea name="reason" required rows={3} maxLength={1000} /></label>
                     <button className="button button-primary" type="submit" disabled={busyId === event.id}>保存记录</button>
                   </form>
@@ -1443,7 +1446,7 @@ function EventDetailDrawer({
             <section className="drawer-section">
               <div className="drawer-section-title"><h3>处置工单</h3><span>{resource.value.ticket ? "1 项" : "0 项"}</span></div>
               {resource.value.ticket
-                ? <article className="ticket-card"><div><strong>{resource.value.ticket.title ?? resource.value.ticket.id}</strong><StatusPill status={resource.value.ticket.status} /></div><small>负责人：{resource.value.ticket.assignee || "待分配"} · 更新于 {formatDate(resource.value.ticket.updatedAt)}</small></article>
+                ? <article className="ticket-card"><div><strong>{resource.value.ticket.title ?? resource.value.ticket.id}</strong><StatusPill status={resource.value.ticket.status} /></div><small>负责人：{resource.value.ticket.assignee || "待分配"} · 更新于 {formatDate(resource.value.ticket.updatedAt)}</small>{resource.value.ticket.silencedUntil && <small>静默至 {formatDate(resource.value.ticket.silencedUntil)}</small>}</article>
                 : <p className="drawer-empty">当前没有关联工单。</p>}
             </section>
             <section className="drawer-section">

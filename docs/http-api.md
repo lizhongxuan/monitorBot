@@ -30,11 +30,13 @@
 | POST | `/api/monitor/collectors/:id/versions/:version/reviews` | 管理员审核采集器版本。 |
 | POST | `/api/monitor/collectors/:id/actions` | 启用、暂停或回退。 |
 | POST | `/api/monitor/sources/:id/events` | 管理员/操作员会话或来源专属 Bearer 凭证接收事件；按请求 ID 和来源事件 ID 幂等去重，成功后持久化评估任务。 |
-| GET | `/api/monitor/events` | 查询事件及可见告警。 |
-| GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线。 |
+| GET | `/api/monitor/events` | 查询事件及可见告警；时间窗静默时包含 `silencedUntil`。 |
+| GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线；工单返回 `silencedUntil`。 |
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
 | GET | `/api/monitor/health` | 返回当前操作者可见的采集、积压、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。 |
 | GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
+
+事件动作 `silence` 可附带整数 `silenceMinutes`（1–10080，默认 60）。响应包含静默截止时间 `silencedUntil`。截止时 Worker 恢复静默前的工单和事件状态；最新结论仍为 `RISK` 或 `UNKNOWN` 时，创建一条新的站内通知。恢复或其他人工动作会清除静默截止时间，旧到期任务随后无副作用。该功能使用本地站内通知适配器。
 
 ### Bot 明确失败后的管理员人工重试
 

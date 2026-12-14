@@ -284,9 +284,9 @@ export const monitorApi = {
     }) },
   ),
 
-  eventAction: (id: string, action: string, reason: string, options?: MonitorRequestOptions) => request<unknown>(
+  eventAction: (id: string, action: string, reason: string, silenceMinutes = 60, options?: MonitorRequestOptions) => request<unknown>(
     "/api/monitor/events/" + encodeURIComponent(id) + "/actions",
-    { ...options, method: "POST", body: JSON.stringify({ action, reason, requestId: crypto.randomUUID() }) },
+    { ...options, method: "POST", body: JSON.stringify({ action, reason, requestId: crypto.randomUUID(), ...(action === "silence" ? { silenceMinutes } : {}) }) },
   ),
 
   operation: (id: string, options?: MonitorRequestOptions) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id), options),

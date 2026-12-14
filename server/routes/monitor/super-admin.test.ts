@@ -6,11 +6,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
-import { createMonitorEvent, createNotification, createTicket, enqueueJob } from "../../monitor/store/repositories.ts";
+import { createMonitorEvent, createNotification, createTicket, createVerdict, enqueueJob } from "../../monitor/store/repositories.ts";
 import type { StoredJob } from "../../monitor/store/types.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
-import { deliverNotification } from "../../worker.ts";
+import { deliverNotification, processTicketSilenceExpiry } from "../../worker.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
@@ -39,7 +39,6 @@ const superAdminScope = {
   let createdEventId: string | undefined;
   let createdTicketId: string | undefined;
   let createdNotificationId: string | undefined;
-  let createdNotificationJobId: string | undefined;
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
 
   function nextRequestId(label: string): string {
@@ -81,18 +80,23 @@ const superAdminScope = {
           await tx.query("DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND action = 'rule.preview' AND object_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, previewRuleId]);
         }
         if (createdEventId) {
+          const notificationIds = await tx.query<{ id: string }>(
+            "SELECT id FROM notifications WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3",
+            [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId],
+          );
+          const ids = notificationIds.rows.map((row) => row.id);
+          if (ids.length > 0) {
+            await tx.query("DELETE FROM outbox_events WHERE organization_id = $1 AND project_id = $2 AND aggregate_type = 'notification' AND aggregate_id = ANY($3::uuid[])", [superAdminScope.organizationId, superAdminScope.projectId, ids]);
+            await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND aggregate_id = ANY($3::uuid[])", [superAdminScope.organizationId, superAdminScope.projectId, ids]);
+            await tx.query("DELETE FROM notifications WHERE organization_id = $1 AND project_id = $2 AND id = ANY($3::uuid[])", [superAdminScope.organizationId, superAdminScope.projectId, ids]);
+          }
+          await tx.query("DELETE FROM outbox_events WHERE organization_id = $1 AND project_id = $2 AND aggregate_type = 'ticket' AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
+          await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND aggregate_type = 'ticket' AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
           await tx.query("DELETE FROM ticket_actions WHERE organization_id = $1 AND project_id = $2 AND ticket_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
-          if (createdNotificationId) {
-            await tx.query("DELETE FROM outbox_events WHERE organization_id = $1 AND project_id = $2 AND aggregate_type = 'notification' AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdNotificationId]);
-          }
-          if (createdNotificationJobId) {
-            await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdNotificationJobId]);
-          }
-          if (createdNotificationId) {
-            await tx.query("DELETE FROM notifications WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdNotificationId]);
-          }
+          await tx.query("DELETE FROM verdicts WHERE organization_id = $1 AND project_id = $2 AND event_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdEventId]);
           await tx.query("DELETE FROM tickets WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId]);
           await tx.query("DELETE FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdEventId]);
+          await tx.query("DELETE FROM audit_log WHERE organization_id = $1 AND project_id = $2 AND object_id = ANY($3::text[])", [superAdminScope.organizationId, superAdminScope.projectId, [createdEventId, createdTicketId]]);
         }
         if (createdCollectorId) {
           await tx.query("DELETE FROM jobs WHERE organization_id = $1 AND project_id = $2 AND aggregate_id = $3", [superAdminScope.organizationId, superAdminScope.projectId, createdCollectorId]);
@@ -514,6 +518,15 @@ const superAdminScope = {
         title: "Super admin synthetic ticket",
         severity: "HIGH",
       });
+      await createVerdict(tx, {
+        eventId: String(createdEvent.event.id),
+        ticketId: String(createdTicket.ticket.id),
+        ruleVersionId: ruleVersion!.id,
+        outcome: "RISK",
+        reason: "Synthetic risk remains active for the timed silence test.",
+        modelId: "super-admin-test",
+        modelVersion: "1",
+      });
       return { eventId: String(createdEvent.event.id), ticketId: String(createdTicket.ticket.id) };
     });
     createdEventId = event.eventId;
@@ -558,16 +571,17 @@ const superAdminScope = {
       return { id: String(notification.notification.id), job: queued.job };
     });
     createdNotificationId = pendingNotification.id;
-    createdNotificationJobId = pendingNotification.job.id;
 
     const silence = await app.inject({
       method: "POST",
       url: `/api/monitor/events/${createdEventId}/actions`,
       headers: { cookie, "x-csrf-token": session.csrfToken },
-      payload: { requestId: nextRequestId("event-silence"), action: "silence", reason: "Silence synthetic alert." },
+      payload: { requestId: nextRequestId("event-silence"), action: "silence", reason: "Silence synthetic alert.", silenceMinutes: 15 },
     });
     expect(silence.statusCode).toBe(201);
-    expect(silence.json()).toMatchObject({ ticketId: createdTicketId, status: "SILENCED" });
+    const silenceBody = silence.json<{ ticketId: string; status: string; silencedUntil: string }>();
+    expect(silenceBody).toMatchObject({ ticketId: createdTicketId, status: "SILENCED" });
+    expect(Date.parse(silenceBody.silencedUntil)).toBeGreaterThan(Date.now());
 
     const silencedDetail = await app.inject({
       method: "GET",
@@ -577,9 +591,37 @@ const superAdminScope = {
     expect(silencedDetail.statusCode).toBe(200);
     expect(silencedDetail.json()).toMatchObject({
       event: { status: "SILENCED" },
-      ticket: { status: "SILENCED" },
+      ticket: { status: "SILENCED", silencedUntil: silenceBody.silencedUntil },
       notifications: [expect.objectContaining({ id: pendingNotification.id, status: "SILENCED" })],
     });
+
+    const expiryJob = await database.transaction(superAdminScope, async (tx) => {
+      const expiredAt = new Date(Date.now() - 1_000).toISOString();
+      const leaseToken = randomUUID();
+      return tx.query<StoredJob>(
+        `UPDATE jobs SET available_at = $4::timestamptz, status = 'RUNNING', lease_owner = 'test:timed-silence',
+                lease_token = $5, lease_until = now() + interval '30 seconds',
+                payload = jsonb_set(payload, '{silencedUntil}', to_jsonb($4::text)), version = version + 1, updated_at = now()
+          WHERE organization_id = $1 AND project_id = $2 AND kind = 'ticket.silence.expire'
+            AND aggregate_id = $3 AND status = 'QUEUED'
+          RETURNING *`,
+        [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId, expiredAt, leaseToken],
+      );
+    });
+    expect(expiryJob.rows).toHaveLength(1);
+    await database.transaction(superAdminScope, (tx) => tx.query(
+      "UPDATE tickets SET silenced_until = $4::timestamptz WHERE organization_id = $1 AND project_id = $2 AND id = $3",
+      [superAdminScope.organizationId, superAdminScope.projectId, createdTicketId, expiryJob.rows[0]!.payload.silencedUntil],
+    ));
+    await processTicketSilenceExpiry(database, { ...superAdminScope, userId: "monitor-worker:timed-silence-test" }, expiryJob.rows[0]!);
+    const expiredDetail = await app.inject({ method: "GET", url: `/api/monitor/events/${createdEventId}`, headers: { cookie } });
+    expect(expiredDetail.statusCode).toBe(200);
+    expect(expiredDetail.json()).toMatchObject({
+      event: { status: "ACKNOWLEDGED" },
+      ticket: { status: "ACKNOWLEDGED", silencedUntil: null },
+    });
+    expect(expiredDetail.json<{ notifications: Array<{ title: string; status: string }> }>().notifications)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ title: expect.stringContaining("静默结束，仍需关注"), status: "PENDING" })]));
 
     let notificationSendCount = 0;
     await expect(deliverNotification(database, superAdminScope, pendingNotification.job as StoredJob, {
