@@ -85,8 +85,7 @@ header{background:white;border-bottom:1px solid var(--line)}
 .avatar{background:#e6e4ff;color:#4738b0;border:1px solid #dbd8ff;width:33px;height:33px;border-radius:50%;font-weight:600}
 .signal{width:7px;height:7px;background:#ed9827;border-radius:50%;flex:none}
 main{flex:1;display:flex;flex-direction:column;min-height:0;padding-bottom:clamp(14px,3vh,32px)}
-.heading{min-height:clamp(78px,10.5vh,102px);padding-block:14px}
-.heading .btn.primary{min-height:39px;padding-inline:16px}
+main:not(.chat-frame){padding-top:clamp(10px,2vh,20px)}
 .panel{background:white;border:1px solid var(--line);border-radius:15px;box-shadow:0 3px 8px #243a6504,0 1px 2px #243a6504;overflow:hidden}
 .split{display:grid;grid-template-columns:clamp(332px,28vw,415px) minmax(0,1fr);gap:20px;flex:1;min-height:0}
 .column{display:flex;flex-direction:column;min-height:0}
@@ -208,7 +207,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
 #toast{position:fixed;z-index:5;bottom:24px;left:50%;transform:translateX(-50%);border-radius:10px;background:#19243b;color:white;font-size:13px;box-shadow:0 5px 25px #19243b26;padding:11px 18px;max-width:90%;width:max-content;pointer-events:none}
 #toast:empty{display:none}
 @media(min-width:981px) and (max-height:810px){
-  .bar{height:58px}.heading{min-height:69px;padding-block:10px}.item{padding:13px 10px}
+  .bar{height:58px}.item{padding:13px 10px}
   .detail{padding-block:19px}.intro{gap:6px}.section{margin-top:15px;padding-top:15px}.suggestion{margin-top:16px;padding:12px 15px}
   .node{padding:12px}.node b{margin-top:5px}.dock{min-height:61px;padding-block:11px}.history{margin-top:13px}
 }
@@ -231,7 +230,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
   .bar{height:auto;flex-wrap:wrap;gap:0 14px;padding-top:11px}.brand{font-size:17px}.logo{width:30px;height:30px}
   .nav{order:5;flex-basis:100%;height:47px;justify-content:space-around;gap:8px}.nav button{font-size:13.5px}
   .nav svg{width:16px}.demo{font-size:12px}.frame{padding-inline:12px}main{padding-bottom:max(10px,env(safe-area-inset-bottom))}
-  h1{font-size:21px}.heading{min-height:64px;padding:11px 2px}.heading .btn.primary{padding:6px 12px;min-height:36px}
+  h1{font-size:21px}
   .split{display:flex}.split>.panel{width:100%}.split:not(.picked)>.reader,.picked>.inbox{display:none}
   .mobile,.back{display:inline-flex}.desktop{display:none}.item{padding:16px 12px;gap:12px}.item .desc{font-size:13px}
   .item .tile{width:35px;height:35px}.tools{min-height:50px}.tabs{gap:18px}.tools .tabs{font-size:13px}
@@ -254,11 +253,11 @@ dialog .table td,dialog .table th{padding:10px 8px}
 @media(max-width:390px){
   .bar{gap:0 8px}.demo{padding-inline:8px}.nav svg,.demo svg{display:none}.tools{padding-inline:10px}
   .frame{padding-inline:8px}.detail{padding:13px}.dock{padding:9px}.item{padding:13px 7px}.item .desc{font-size:12px}
-  .tabs{gap:10px}.heading .btn{font-size:12px}.dock .btn{font-size:12px;padding-inline:8px}
+  .tabs{gap:10px}.dock .btn{font-size:12px;padding-inline:8px}
   .step.done span{display:none}.steps{margin-block:15px}
-  .heading{gap:6px}.dock .btn svg,.dock .desktop{display:none}.step{font-size:11px}.metric{padding-inline:8px}
+  .dock .btn svg,.dock .desktop{display:none}.step{font-size:11px}.metric{padding-inline:8px}
 }
-@media(max-height:520px){.bar{height:auto;padding-block:4px}.nav{height:35px}.heading{min-height:44px;padding-block:4px}main{padding-bottom:4px}.dock{min-height:44px;padding-block:5px}}
+@media(max-height:520px){.bar{height:auto;padding-block:4px}.nav{height:35px}main{padding-bottom:4px}.dock{min-height:44px;padding-block:5px}}
 .chat-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(288px,24vw,350px);min-height:0;flex:1}
 .chat-main{--gutter:clamp(18px,3vw,48px)}
 .transcript{padding:22px var(--gutter) 14px}
@@ -1019,7 +1018,7 @@ function desk(){
     <div class="tools between">${tabs(db.viewer?[['events','事件记录']]:[['todo','待处理',todos().length],['events','全部事件']])}${square(showSearch?'收起并清除筛选':'搜索与筛选',showSearch?'close':'search','search')}</div>
     ${showSearch?`<div class="search line"><input id="query" type="search" aria-label="搜索" placeholder="标题、编号或对象" value="${esc(query)}">${select('filter','筛选',['全部',...filters],filter)}</div>`:''}
     <div class="scroll queue">${list||empty(query||filter?'没有符合条件的记录':tab==='todo'?'待办已清空':'还没有事件',query||filter?link('清除筛选','clear'):link('查看全部事件','tab:events'))}</div>${foot}
-  </aside><article class="panel column reader" aria-label="当前详情"><div tabindex="-1" class="scroll detail">${reader?.body||empty('选择一条记录查看详情')}</div>${reader?.dock?`<div class="dock between">${reader.dock}</div>`:''}</article></div>`;
+  </aside><article class="panel column reader" aria-label="当前详情">${btn('返回列表','back','ghost mobile','left')}<div tabindex="-1" class="scroll detail">${reader?.body||empty('选择一条记录查看详情')}</div>${reader?.dock?`<div class="dock between">${reader.dock}</div>`:''}</article></div>`;
 }
 function detail(id){
   if(incident(id))return eventDetail(incident(id));
@@ -1512,16 +1511,14 @@ function sendMessage(value){
 function render(keep=false){
   const old=keep?$('.detail')?.scrollTop:0,scroll=keep?$('.queue')?.scrollTop:0;
   const content=view==='chat'?chatPage():view==='desk'?desk():view==='monitors'?library():health();
-  const picked=selected&&view==='desk'&&mobile();
   document.title=`${pages[view]} · MonitorBot`;
   $('#shell').innerHTML=`<header><div class="frame bar">
-    <button class="brand" data-do="nav:${db.viewer?'desk':'chat'}"><span class="logo">${icon('logo')}</span>MonitorBot<span class="demo-tag">演示</span></button><div class="divider"></div>
+    <button class="brand" data-do="nav:${db.viewer?'desk':'chat'}"><span class="logo">${icon('logo')}</span>MonitorBot<span class="demo-tag">${db.viewer?'只读预览':'演示'}</span></button><div class="divider"></div>
     <nav aria-label="主导航" class="nav">${Object.keys(pages).filter(k=>!db.viewer||k==='desk').map(k=>`<button data-do="nav:${k}" ${current(view===k)}>${icon({chat:'chat',desk:'inbox',monitors:'layers',health:'health'}[k])}${pages[k]}${k==='health'&&(db.stale||db.offline||db.botDown||db.badCredential||db.throttle||db.unknownJob||db.failedJob)?'<span class="signal" aria-label="有异常"></span>':''}</button>`).join('')}</nav>
     <span class="grow"></span>${db.viewer?'':`<button class="btn compact ghost find-quick" aria-label="搜索事项与操作" data-do="quick">${icon('search')}搜索 <kbd>${navigator.platform.includes('Mac')?'⌘':'Ctrl'} K</kbd></button>`}<button class="demo" data-do="guide">${icon('play')}使用指南</button><div class="divider"></div>
     <span class="line project">${icon('building')}灵基研发</span><button class="avatar" data-do="account" aria-label="切换演示身份" title="切换演示身份">${db.viewer?'阅':'管'}</button>
   </div></header>
-  <main class="frame ${view==='chat'?'chat-frame':''}">${view==='chat'?'':`<div class="between heading"><div class="line">${picked?btn('返回列表','back','ghost','left'):`<h1 tabindex="-1">${pages[view]}</h1>`}
-    ${db.viewer?pill('只读预览','blue'):''}</div><div class="actions">${db.viewer?'':view==='health'?btn('故障演练','drill','','health'):view==='monitors'&&tab==='catalog'?btn('登记能力','catalogAdd','primary','plus'):picked?'':btn('新建监控','new','primary','plus')}</div></div>`}${content}</main>`;
+  <main class="frame ${view==='chat'?'chat-frame':''}" aria-label="${pages[view]}">${content}</main>`;
   const transcript=$('.transcript');
   if(transcript){
     updateSend();
@@ -1580,7 +1577,7 @@ function navigate(next,section,id='',remember=true){
   selected=id;page=1;query=filter=domain='';showSearch=false;
   if(view==='desk'&&id)page=Math.max(1,1+Math.floor(queueRows().findIndex(x=>x.id===id)/5));
   render();if(remember)rememberRoute();else if(!location.hash&&view==='chat')rememberRoute(true);
-  (id?$('.detail'):$('h1'))?.focus({preventScroll:true});
+  (id?$('.detail'):$('main h1, main .tabs [aria-current]'))?.focus({preventScroll:true});
 }
 function openRecord(id){
   if(view==='chat'&&(incident(id)||monitor(id)||gapById(id)))return talk(id);
@@ -1866,7 +1863,7 @@ function library(){
   return `<section class="panel column grow"><div class="tools line">${nav}</div>
     <div class="filters"><input id="query" aria-label="搜索" type="search" placeholder="${placeholder}" value="${esc(query)}">
     ${tab==='catalog'?select('domain','业务域',['全部业务域',...new Set(catalog().map(x=>x.domain))],domain):''}${select('filter','筛选',['全部',...filters],filter)}
-    ${query||filter||domain?link('清除筛选','clear'):''}</div>
+    ${query||filter||domain?link('清除筛选','clear'):''}${tab==='catalog'?btn('登记能力','catalogAdd','primary compact','plus'):''}</div>
     <div class="scroll">${rows.length?table(heads,rows.slice(start,end)):empty('没有符合条件的记录',link('清除筛选','clear'))}</div>${foot}</section>`;
 }
 function capability(type,kind){
