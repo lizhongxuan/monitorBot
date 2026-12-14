@@ -92,7 +92,7 @@
 .mb-dialog h2 { font-size: 16px; font-weight: 600; }
 .mb-dialog-head { background: white; padding: 12px 0; position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--edge); }
 .mb-dialog-head > button { padding: 6px; min-width: 36px; color: var(--subtle); }
-.mb-dialog:is([data-view="目标任务"],[data-view="消息操作"],[data-view="对话工具"]) {
+.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) {
   inset: 0; margin: auto; height: fit-content; width: min(500px,94vw);
   max-height: 90dvh; border-radius: 18px; box-shadow: 0 16px 64px #14243a22;
 }
@@ -149,23 +149,10 @@
 @media (hover:hover) {
   .mb-stream article:not(:hover):not(:focus-within) .mb-more { opacity: 0; }
 }
-.mb-goal { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; min-width: 0; }
-.mb-goal label { font-weight: 600; }
-.mb-goal textarea {
-  width: 100%; padding: 12px; border: 1px solid var(--edge); background: white;
-  border-radius: 10px; resize: vertical; min-height: 100px; max-height: 38dvh;
-}
-.mb-goal .mb-line { justify-content: space-between; }
-.mb-dialog .mb-goal .mb-line > button { font-size: 13px; }
-.mb-goal details :is(small,p) { display: block; margin-top: 5px; }
-.mb-actions { display: flex; gap: 4px; flex-wrap: wrap; }
-.mb-stop { border: 1px solid var(--edge); background: white; border-radius: 10px; padding: 12px; }
-.mb-stop .mb-actions { margin-top: 10px; }
 .mb-list > button > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .mb-list > button, .mb-list > button > span, .mb-job { min-width: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
-  .mb-goal textarea { font-size: 16px; }
   .mb-list button span { width: 100%; }
 }
 

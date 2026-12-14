@@ -20,6 +20,7 @@ export interface AppConfig {
   openMausBotBaseUrl?: string;
   openMausBotSocketPath?: string;
   openMausBotBotId?: string;
+  localTaskOrigin?: string;
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -218,6 +219,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const openMausBotSocketPath = env.OPENMAUSBOT_UNIX_SOCKET_PATH?.trim() ?? "";
   const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
   const openMausBotApiKey = env.OPENMAUSBOT_API_KEY ?? "";
+  const taskOrigin = env.MONITOR_TASKS_BASE_URL?.trim();
+  if (taskOrigin && (nodeEnv === "production" || !localFixtureAuth || !/^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(taskOrigin)
+      || URL.parse(taskOrigin)?.origin !== taskOrigin)) {
+    throw new Error("Task history requires a loopback HTTP origin and local fixture authentication");
+  }
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
   const botId = env.MONITOR_SEARCH_BOT_ID?.trim() ?? "";
   if (origin || botId) {
@@ -266,6 +272,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sourcePushCredentials: sourcePushCredentials(env),
     ...(openMausBotBaseUrl ? { openMausBotBaseUrl } : {}),
     ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
+    ...(taskOrigin ? {localTaskOrigin: taskOrigin} : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),

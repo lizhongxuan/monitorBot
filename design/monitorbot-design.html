@@ -374,7 +374,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .chat-main .review-sheet h3{font-size:15px;line-height:1.45}
 .chat-main .review-sheet .sample-line{gap:6px}
 .review-sheet .sample-line .link{font-size:12.5px}
-.rail .rail-items{max-height:42dvh;overflow:auto;scrollbar-width:thin;scrollbar-color:#d7dce6 transparent}
+.rail .rail-items{overflow:auto;scrollbar-width:thin;scrollbar-color:#d7dce6 transparent}
 .rail .rail-items:focus-within{scroll-padding:5px}
 .rail .rail-items .item[aria-current]{border-color:#dfdcfa;background:#f4f3ff}
 .chat-main .assistant .history{border:0;margin:0;padding:0}
@@ -438,7 +438,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
   .chat-main .write{padding:9px}
   .chat-main .transcript{padding-top:15px}
   .chat-layout:not(.fold-rail) .write .rail-shortcut{display:inline-flex}
-  .chat-heading .rail-toggle,.write .send-hint{display:none}
+  .write .send-hint{display:none}
   .chat-main{--gutter:13px}.assistant{position:relative;display:block}.assistant .tile{position:absolute;top:0;left:0;width:28px;height:28px}
   .assistant>.grow>h3{padding-left:36px}.assistant .box{padding:10px}
   .transcript{padding-block:14px}.write-area{padding-block:6px 12px}.write{padding:8px}
@@ -637,7 +637,6 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .chat-heading .entry{padding:6px 10px;border-radius:9px;min-height:36px;font-size:13px;color:var(--text);font-weight:500;gap:6px;white-space:nowrap}
 .chat-heading .entry:hover{background:var(--soft)}
 .chat-heading .entry .count{background:var(--lavender);color:var(--violet);border-radius:8px;font-size:12px}
-.chat-heading #jobCount:empty{display:none}
 .chat-frame .chat-heading{min-height:56px;padding-block:9px;border-bottom:0}
 .chat-frame .chat-heading h1{font-size:15px;font-weight:600}
 .chat-main.blank-chat{overflow:auto}
@@ -916,7 +915,7 @@ function load(){
 }
 let db=load(),view='chat',tab='main',selected='',page=1,query='',filter='',domain='',showSearch=false;
 let dialog=$('#modal'),modalBack=null,toastTimer,returnFocus,work=null;
-let drawerTab='pending',drawerFilter='全部',drawerQuery='',shownMessages=30;
+let drawerFilter='全部',drawerQuery='',shownMessages=30;
 const monitor=id=>db.monitors.find(m=>m.id===id);
 const incident=id=>db.events.find(e=>e.id===id);
 const gapFor=m=>db.gaps.find(g=>!g.closed&&g.ids.includes(m.id));
@@ -1046,8 +1045,9 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
       &&t.messages[0][1]===specs.connection.example&&sample.log.length===1){
       t.ref='';t.messages=[];
     }
-    db.foldRail=true;db.simpleHome=true;
+    db.simpleHome=true;
   }
+  if(!db.taskRailOnly){db.foldRail=false;db.taskRailOnly=true}
   db.bots??=[
     {id:'B1',name:'监控助手',model:'DeepSeek',role:'回答问题、查询记录、跟进任务和设置监控。',main:'main',last:'main'},
     {id:'B2',name:'发版核对助手',model:'企业默认模型',role:'对照发布范围与候选制品，区分遗漏和证据不足。'}
@@ -1118,7 +1118,7 @@ function botMenu(picker=false){
     ${btn('新对话','newChat','start-thread','plus')}
     <div class="between rail-title"><small>最近对话</small>${link('历史对话','history:0')}</div>
     ${list.map(c=>`<button class="item thread-item" title="${esc(threadTitle(c))}" data-do="resumeChat:${c.id}" ${current(c===t)}>${icon(c.pinned?'pin':jobFor(c.ref)?'clock':'chat')}<span class="grow truncate">${esc(threadTitle(c))}</span><small>${c.input?'草稿':c.work?'待确认':c.queued?.length?'待发送':c.id===bot.main&&c.title!=='主对话'?'主':''}</small></button>`).join('')}
-    </div><div class="bot-tools">${picker?btn('计划任务','plans','compact ghost','clock')+btn('文件','files','compact ghost','folder')+btn('技能与应用','skills','compact ghost','layers'):btn('工具','chatTools','compact ghost','layers')}${btn('Bot 设置','botEdit','compact ghost','settings')}</div></div>`;
+    </div><div class="bot-tools">${picker?btn('文件','files','compact ghost','folder')+btn('技能与应用','skills','compact ghost','layers'):btn('工具','chatTools','compact ghost','layers')}${btn('Bot 设置','botEdit','compact ghost','settings')}</div></div>`;
 }
 function botSettings(create){
   const b=create?{name:'',role:'',model:'企业默认模型'}:currentBot();
@@ -1166,11 +1166,11 @@ function activity(){
   modal('活动与用量',facts([['Bot',currentBot().name],['对话',t.id+' · '+t.title],['关联记录',t.ref||'无'],['已发消息',chatMessages(t).filter(([who])=>who==='me').length+' 条'],['模型用量','本地示例未调用模型']])+(log.length?historyList(log):'<p>暂无执行记录。</p>'),btn('返回对话','close','primary'));
 }
 function chatTools(){
-  modal('对话工具',`<small>首期支持监控和核验。计划、附件与跨 Bot 协作仅用于后续体验预览。</small><div class="tool-grid">
-    ${btn('添加附件','attach','','plus')}${btn('文件与产物','files','','folder')}${btn('目标任务','goal','','doc')}
-    ${btn('历史回放','launch','','play')}${btn('计划任务','plans','','clock')}${btn('技能与应用','skills','','layers')}
+  modal('对话工具',`<small>附件与跨 Bot 协作为演示功能。</small><div class="tool-grid">
+    ${btn('添加附件','attach','','plus')}${btn('文件与产物','files','','folder')}
+    ${btn('技能与应用','skills','','layers')}
     ${btn('交给其他 Bot','handoff','','arrow')}${btn('模型与权限','botEdit','','settings')}${btn('活动与用量','activity','','health')}
-  </div><small>也可以在输入框发送 /目标、/计划、/任务、/技能 或 /文件。</small>`);
+  </div><small>也可以在输入框发送 /任务、/技能 或 /文件。</small>`);
 }
 function skillPanel(){
   modal('技能与应用',`<p>选择 Skill 作为当前对话的监控模板。接口由监控服务按授权取数。</p>
@@ -1234,21 +1234,19 @@ function botHeading(){
   return `<div class="line grow">${square('Bot 与会话','panel','botMenu')}<h1 class="truncate" title="${esc(title)}" tabindex="-1">${esc(title)}</h1>
     <button class="btn compact ghost bot-picker" data-do="botMenu:pick" aria-label="切换 Bot 和会话"><span class="truncate">${esc(currentBot().name)}</span>${icon('right')}</button></div>
     <div class="actions">
-      <button class="entry" data-do="pending">待处理<span id="pendingCount" class="count">${pendingCount()}</span></button>
-      <button class="entry" data-do="tasks">长任务<span id="jobCount">${jobCount()}</span></button>
       <span class="small-new">${square('新对话','plus','newChat')}</span>
-      ${square('对话设置','more','threadMenu')}<span class="rail-toggle">${square(db.foldRail?'展开待办与任务':'收起待办与任务','panel','railToggle')}</span></div>`;
+      ${square('对话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看任务记录':db.foldRail?'展开任务栏':'收起任务栏','panel','railToggle')}</span></div>`;
 }
 function quickResults(text){
   const needle=text.trim().toLowerCase();
   const rows=[
     ...todos().map(x=>[x.title,x.desc,`talk:${x.id}`]),
-    ...db.jobs.map(j=>[j.title,`${botLabel(j.bot)} · ${jobStatus(j)}`,`talk:${j.id}`]),
+    ...db.jobs.map(j=>[j.title,`${botLabel(j.bot)} · ${jobStatus(j)}`,`jobInfo:${j.id}`]),
     ...db.monitors.filter(m=>m.active).map(m=>[monitorLabel(m.active),`${liveStatus(m)} · v${m.active.v} · ${m.active.condition}`,`live:${m.id}`]),
     ...db.events.filter(e=>e.closed).map(e=>[e.title,`已归档 · ${e.id}`,`talk:${e.id}`]),
     ...botChats().map(t=>[threadTitle(t),t.archived?'恢复对话':'继续对话',`resumeChat:${t.id}`]),
     ...db.bots.map(b=>[b.name,'切换 Bot',`bot:${b.id}`]),
-    ['新对话','操作','newChat'],['目标任务','操作','goal'],['计划任务','操作','plans'],['长任务','操作','tasks'],
+    ['新对话','操作','newChat'],['长任务','操作','tasks'],
     ['技能与应用','操作','skills'],['文件与产物','操作','files'],['Bot 设置','操作','botEdit'],
     ...Object.entries(pages).map(([k,name])=>[name,'页面',`nav:${k}`])
   ];
@@ -1269,69 +1267,47 @@ function botAttention(bot){
   const count=waitingJobs().filter(j=>j.bot===bot.id).length;
   return count?`<span class="count amber" aria-label="${count} 项任务需要答复">${count}</span>`:bot===currentBot()?icon('check'):'';
 }
-const pendingCount=()=>todos().length+waitingJobs().length;
-function jobCount(){
-  const n=db.jobs.filter(j=>!j.done).length;
-  return n?`<span class="count">${n}</span>`:'';
+function orderedJobs(){
+  return [...db.jobs].sort((a,b)=>Number(!!a.done)-Number(!!b.done));
 }
-const jobLine=j=>taskLine(j.id,'clock',j.done?'gray':j.wait?'amber':'purple',j.title,`${botLabel(j.bot)} · ${j.results.length}/3`,jobStatus(j));
-const liveLine=m=>taskLine(m.id,'health',m.paused?'gray':unavailable(m)?'amber':'green',monitorLabel(m.active),
-  `${targetOf(m.active)} · v${m.active.v}`,liveStatus(m),m.draft?'live':'talk');
-const pendingLine=x=>taskLine(x.id,x.glyph,x.color,x.title,x.desc);
-function priorityQueue(){
-  const urgency=x=>incident(x.id)?.status==='高风险'&&!incident(x.id).follow?0:x.group==='审核'?1:2;
-  return todos().sort((a,b)=>urgency(a)-urgency(b));
-}
+const jobLine=j=>taskLine(j.id,'clock',j.done?'gray':j.wait?'amber':'purple',j.title,
+  [botLabel(j.bot),j.log.at(-1)?.[0]].filter(Boolean).join(' · '),jobStatus(j),'jobInfo');
 function taskRail(){
-  const queue=priorityQueue(),waiting=waitingJobs();
-  const monitors=db.monitors.filter(m=>m.active);
-  const open=db.jobs.filter(j=>!j.done),ended=db.jobs.filter(j=>j.done);
-  const tasks=`<section class="rail-group"><div class="between rail-title"><h3><button class="line tight" data-do="tasks">长任务 <span class="count">${open.length}</span></button></h3>${link('发起长任务','launch')}</div>
-    ${open.filter(j=>!j.wait).map(jobLine).join('')}
-    ${!open.length&&!ended.length?'<div class="task-empty"><p>回放样本或核验目标，离开对话也能继续。</p></div>':''}
-    ${waiting.length?`<div class="task-empty">${link(`${waiting.length} 项等待处理 ↑`,'pending')}</div>`:''}
-    ${ended.length?fold(`已结束 · ${ended.length}`,ended.slice(0,4).map(jobLine).join('')+(ended.length>4?link('查看全部结果','tasks:done'):'')):''}</section>`;
-  const pending=`<section class="rail-group"><div class="between rail-title"><h3><button class="line tight" data-do="pending">待处理 <span class="count">${pendingCount()}</span></button></h3>${link('查看全部','pending')}</div>
-    <div class="rail-items">${waiting.map(jobLine).join('')}
-    ${queue.map(pendingLine).join('')}${pendingCount()?'':'<small>暂无待处理事项</small>'}</div></section>`;
-  const live=`<section class="rail-group"><div class="between rail-title"><h3><button class="line tight" data-do="liveList">持续监控 <span class="count">${monitors.length}</span></button></h3>${link('计划任务','plans')}</div>${monitors.map(liveLine).join('')}</section>`;
-  return pending+tasks+live;
+  const jobs=orderedJobs();
+  return `<section class="rail-group"><div class="between rail-title"><h3>长任务 <span class="count">${jobs.length}</span></h3>${square('搜索长任务','search','tasks')}</div>
+    <div class="rail-items">${jobs.map(jobLine).join('')||'<small>暂无任务</small>'}</div></section>`;
 }
 function drawerRows(){
   const needle=drawerQuery.trim().toLowerCase();
-  const match=(...words)=>words.join(' ').toLowerCase().replace(/\s/g,'').includes(needle.replace(/\s/g,''));
-  const rows=[];
-  if(drawerTab==='pending'){
-    for(const j of waitingJobs())if((drawerFilter==='全部'||drawerFilter==='任务')&&match(j.title,j.id,j.wait,botLabel(j.bot)))rows.push(jobLine(j));
-    for(const x of priorityQueue())if((drawerFilter==='全部'||drawerFilter===x.group)&&match(x.title,x.id,x.desc,monitor(x.id)?.draft?.condition))rows.push(pendingLine(x));
-  }else if(drawerTab==='tasks'){
-    const jobs=db.jobs.slice().sort((a,b)=>Number(!!a.done)-Number(!!b.done));
-    for(const j of jobs){
-      const category=j.done?'已结束':j.wait?'待处理':jobStatus(j);
-      if((drawerFilter==='全部'||drawerFilter===category)&&match(j.id,j.title,j.goal,j.mid,botLabel(j.bot),jobStatus(j)))rows.push(jobLine(j));
-    }
-  }else{
-    for(const m of db.monitors.filter(m=>m.active))if((drawerFilter==='全部'||drawerFilter===liveStatus(m))&&match(m.id,specs[m.type].name,monitorLabel(m.active),m.active.condition,targetOf(m.active)))rows.push(liveLine(m));
-  }
-  return rows.join('')||empty(needle||drawerFilter!=='全部'?'没有匹配的事项':drawerTab==='tasks'?'还没有长任务':'暂无相关事项',
-    needle||drawerFilter!=='全部'?link('清除筛选',`drawer:${drawerTab}`):'');
+  return orderedJobs().filter(j=>(drawerFilter==='全部'||drawerFilter===(j.done?'已结束':'进行中'))
+    &&[j.title,j.id,botLabel(j.bot),jobStatus(j)].join(' ').toLowerCase().includes(needle))
+    .map(jobLine).join('')||empty('暂无匹配任务');
 }
-function showDrawer(section,filter='全部'){
-  drawerTab=section;drawerFilter=filter;drawerQuery='';
-  const groups={pending:['审核','风险','待确认','权限','任务'],tasks:['运行中','待处理','已暂停','已结束'],live:['运行中','已暂停','数据中断']};
-  const nav=[['pending','待处理'],['tasks','长任务'],['live','持续监控']];
-  modal('项目事项',`<div class="task-browser">
-    <nav class="tabs scrollable" aria-label="事项类别">${nav.map(([k,name])=>`<button data-do="drawer:${k}" ${current(k===section)}>${name}</button>`).join('')}</nav>
-    <input id="findItem" type="search" placeholder="搜索标题、编号或 Bot" aria-label="搜索项目事项">
-    <div role="group" aria-label="按状态筛选">${['全部',...groups[section]].map(f=>`<button class="chip" data-do="drawerFilter:${f}" aria-pressed="${f===filter}">${f}</button>`).join('')}</div>
-    <div id="taskDrawer">${drawerRows()}</div></div>`,
-    section==='pending'?btn('打开处理台','nav:desk'):section==='tasks'?btn('计划任务','plans')+btn('发起长任务','launch','primary','plus'):btn('管理监控','nav:monitors'));
+function showDrawer(filter='全部',query=''){
+  drawerFilter=filter;drawerQuery=query;
+  modal('长任务',`<div class="task-browser">
+    <input id="findItem" type="search" placeholder="搜索标题、编号或 Bot" aria-label="搜索长任务" value="${esc(query)}">
+    <div role="group" aria-label="按状态筛选">${['全部','进行中','已结束'].map(f=>`<button class="chip" data-do="drawerFilter:${f}" aria-pressed="${f===filter}">${f}</button>`).join('')}</div>
+    <div id="taskDrawer">${drawerRows()}</div></div>`);
+}
+function showJob(id){
+  const j=jobFor(id);
+  if(!j)return toast('任务不存在');
+  const back=!!$('#taskDrawer');
+  const rows=j.results.map(r=>[esc(r.ref),esc(r.description),badge(r.actual)]);
+  modal('任务详情',`<div class="stack tight"><div class="between"><h3>${esc(j.title)}</h3>${badge(jobStatus(j))}</div>
+    <small>${esc(botLabel(j.bot))} · ${esc(j.id)} · 离线示例</small>
+    <p>${esc(j.goal||j.config.condition)}</p></div>
+    <section><h3>处理过程</h3>${historyList(j.log)}</section>
+    <section class="stack tight"><h3>工具执行</h3>
+      ${rows.length?`<small>${esc(j.config.adapter||"标准接口")} · 样本核对 · ${esc(j.mid)} v${j.config.v}</small>${table(['样本','内容','结果'],rows)}`:'<p>暂无工具执行记录</p>'}</section>`,
+    btn('关闭','close'),false,back?()=>showDrawer(drawerFilter,drawerQuery):null);
 }
 function taskReturn(t){
   const linked=db.jobs.filter(j=>j.origin===t.id);
   const j=linked.find(j=>!j.done&&j.wait)||linked.find(j=>!j.done)||linked.find(j=>!j.seen);
   if(!j)return '';
-  return `<button data-do="talk:${j.id}">${icon('clock')}<span class="grow truncate">${esc(j.title)} · ${j.results.length}/3</span>${badge(jobStatus(j))}${icon('right')}</button>`;
+  return `<button data-do="jobInfo:${j.id}">${icon('clock')}<span class="grow truncate">${esc(j.title)} · ${j.results.length}/3</span>${badge(jobStatus(j))}${icon('right')}</button>`;
 }
 function welcome(){
   return `<div class="welcome"><h2>今天想聊点什么？</h2><small>离线演示 · 仅使用示例回答和本地记录</small></div>`;
@@ -1360,7 +1336,7 @@ function chatPage(){
   work=t.work||null;
   const messages=chatMessages(t),start=Math.max(0,messages.length-shownMessages);
   const blank=!messages.length&&!t.work&&!t.ref&&!t.from;
-  const placeholder=t.work?'补充或修改提醒条件…':e?'询问原因或下一步…':j?.wait==='待补充'?'回复「仅风险」或「风险与待确认」…':j?'询问任务进度或结果…':blank?'直接提问，或查询已有记录…':'输入消息…';
+  const placeholder=t.work?'补充或修改提醒条件…':e?'询问原因或下一步…':j?'询问任务进度或结果…':blank?'直接提问，或查询已有记录…':'输入消息…';
   const card=chatCard(t);
   const latest=messages.at(-1);
   const summaryShown=t.work?.summary&&latest?.[2]==='summary';
@@ -1382,7 +1358,7 @@ function chatPage(){
         <button class="btn primary send-message" title="${db.botDown?'暂存':'发送 · Enter（Shift + Enter 换行）'}" data-do="send">${db.botDown?'暂存':'发送'}</button>
       </div>
     </div>${blank?starters():''}</div></section>
-    <aside class="panel scroll rail" aria-label="长任务与待处理">${taskRail()}</aside></div>`;
+    <aside class="panel scroll rail" aria-label="长任务">${taskRail()}</aside></div>`;
 }
 function refreshChat(focus=false){
   closeModal();save();render();
@@ -1445,7 +1421,7 @@ function sendMessage(value){
   const t=conversation(),file=value==null&&db.files.find(f=>f.id===t.attachment);
   const text=(value??t.input??'').trim();
   const messages=chatMessages(t);
-  const shortcut=({'/':'chatTools','/计划':'plans','/目标':'goal','/任务':'tasks','/技能':'skills','/文件':'files'})[text];
+  const shortcut=({'/':'chatTools','/任务':'tasks','/技能':'skills','/文件':'files'})[text];
   if(text.startsWith('/')&&shortcut){if(value==null)t.input='';refreshChat();return action(shortcut)}
   if(db.botDown&&text){
     if(file)return fail('Bot 暂不可用，附件引用和草稿已保留。');
@@ -1460,16 +1436,13 @@ function sendMessage(value){
   if(value==null)t.input='';
   if(!messages.length&&!t.ref&&!t.renamed)t.title=text.slice(0,22);
   const reply=(answer,refs)=>{messages.push(['me',text],refs?['bot',answer,'lookup',refs]:['bot',answer]);refreshChat(true)};
-  if(j?.wait==='待补充'&&/^(仅风险|只看风险|只要风险|风险与待确认|包括待确认|全部)[。！!]?$/.test(text)){
-    messages.push(['me',text]);
-    return replyJob(j,/仅|只/.test(text)?'risk':'all');
-  }
   if(/^(查看|有哪些|我的)?(长任务|待办|待处理|待审核)(有哪些|列表)?[？?]?$/.test(text)){
     const tasks=text.includes('长任务');
-    reply(tasks?'选一条长任务查看进度、结果和执行记录。':`还有 ${pendingCount()} 项待处理，点选一条即可在对话中处理。`);
-    return tasks?showDrawer('tasks'):showDrawer('pending',text.includes('审核')?'审核':'全部');
+    if(!tasks)return reply('可在处理台查看需要跟进的事项。');
+    reply('选择任务查看处理过程和工具执行记录。');
+    return showDrawer();
   }
-  if(/^(发起|开始|新建)(长任务|回放|历史回放)$/.test(text)){reply('请选择要回放的监控版本。');return launchJob()}
+  if(/^(发起|开始|新建)(长任务|回放|历史回放)$/.test(text))return reply('长任务仅供查看，已有任务会自动显示在任务栏。');
   if(t.ref&&!t.work&&/^(同意|批准|退回|通过|启用|验证并启用|暂停|恢复|取消)(规则|采集器|采集方式|监控|任务|全部)?[。！!]?$/.test(text))return reply('请核对下方内容，点击对应按钮确认。');
   const request=asksForMonitor(text);
   const editing=m&&/^(?:改成|改为|修改|调整)?\s*\d+\s*(分钟|次)/.test(normalizeQuantity(text))&&!/[？?]/.test(text);
@@ -2664,64 +2637,11 @@ function samples(c,adapter){
 }
 // 在当前标签页分批回放合成样本。任务固定发起时的版本，暂停和刷新保留已核对的结果。
 const jobStatus=j=>j.done||j.wait||(j.paused?'已暂停':'运行中');
-function launchJob(mode='replay'){
-  const choices=db.monitors.flatMap(m=>[
-    ...(!gapFor(m)&&m.draft&&!m.draft.trialError&&!m.draft.reason?[{m,c:m.draft,kind:'草稿'}]:[]),
-    ...(m.active?[{m,c:m.active,kind:'已启用'}]:[])
-  ]);
-  const preferred=choices.find(({m,c})=>m.id===conversation().ref&&(!conversation().live||m.active===c))||choices[0];
-  if(!preferred)return modal('暂无可用监控','<p>请先完成监控试跑。</p>',btn('新对话','newChat','primary'));
-  const goal=mode==='goal';
-  modal(goal?'目标任务':'发起长任务',`<div class="row">${btn('样本回放','launch',goal?'compact':'compact primary')}${btn('目标任务','goal',goal?'compact primary':'compact')}${link('定时执行','planEdit')}</div>
-    ${goal?`<label>任务目标<textarea id="goal" maxlength="300">${esc(conversation().input||'核对异常样本，整理风险和待补证据。')}</textarea></label>
-      <p>示例按“核对条件 → 选择证据 → 汇总结论”执行。目标文字作为任务说明，实际核验仅使用所选版本的样本。</p>
-      ${field('最大轮次','turnLimit',[1,2,3],3)}<label class="line"><input id="nativeAsk" type="checkbox">演示 OpenMausBot 等待权限审批</label>`:'<p>后台回放最近 24 小时的正常、风险和证据过期样本。可以继续对话，运行结果保留在长任务中。</p>'}
-    <label>监控版本<select id="jobMonitor">${choices.map(item=>`<option value="${item.m.id}:${item.c.v}" ${item===preferred?'selected':''}>${esc(monitorLabel(item.c))} · ${item.m.id} · v${item.c.v} ${item.kind}</option>`).join('')}</select></label>
-    <small>演示每 5 秒推进一轮，不产生正式告警。</small>`,btn('取消','close')+btn(goal?'开始目标任务':'开始回放','launchSave','primary'));
-}
 function enqueue(m,c,options={}){
   const bot=options.bot||currentBot().id;
   const j={id:`JOB-${db.jobs.length+1}`,mid:m.id,bot,model:db.bots.find(b=>b.id===bot).model,config:copy(c),
     title:monitorLabel(c)+(options.goal?'核验':'回放'),results:[],log:[],next:Date.now()+5000,...options};
   record(j,`已固定 ${m.id} · v${c.v} · ${j.model}`);db.jobs.unshift(j);return j;
-}
-function createJob(){
-  const [mid,version]=$('#jobMonitor').value.split(':'),m=monitor(mid),goal=$('#goal')?.value.trim();
-  const c=[m.draft,m.active].find(v=>v?.v===Number(version));
-  if(!c||c.reason||c.trialError||c===m.draft&&gapFor(m))return fail('该版本已不可用，请重新选择。');
-  if($('#goal')&&!goal)return fail('请填写任务目标。');
-  const existing=!goal&&db.jobs.find(j=>!j.done&&!j.goal&&!j.plan&&j.bot===currentBot().id&&j.mid===m.id&&j.config.v===c.v);
-  if(existing)return talk(existing.id);
-  const options=goal?{goal,limit:Number($('#turnLimit').value),native:$('#nativeAsk').checked}:{};
-  const j=enqueue(m,c,{...options,origin:conversation().id});
-  if(goal&&goal===conversation().input)conversation().input='';
-  talk(j.id);
-}
-function goalPrompt(j){
-  if(j.done)return '';
-  const answer=(label,choice)=>btn(label,`jobReply:${j.id}:${choice}`,'compact');
-  if(j.wait==='待补充')return `<p class="prompt-line">报告里要包含证据不足的项目吗？</p><div class="row">${answer('风险与待确认','all')}${answer('仅风险','risk')}</div>`;
-  if(j.wait==='待审批')return `<div class="notice stack tight"><b>等待 OpenMausBot 授权</b><p>请在原应用打开「${esc(botLabel(j.bot))}」的对应会话，核对权限请求。此处只回查结果，不代为批准。</p>
-    <small>演示线程 · demo-${esc(j.id)}</small>
-    ${field('模拟原应用返回','approvalState',['仍在等待','原应用已允许','原应用已拒绝'])}<div>${answer('回查原线程','check')}</div></div>`;
-  if(j.wait==='已达上限')return `<div class="notice">已达到 ${j.limit} 轮上限。${answer('追加一轮','extend')}</div>`;
-  if(j.wait==='受阻')return `<div class="notice">Bot 不可用，已保留进度。${answer('恢复后继续','resume')}</div>`;
-  return '';
-}
-function replyJob(j,key){
-  if(!j?.wait||j.done)return;
-  if(j.wait==='待补充'){
-    if(!['risk','all'].includes(key))return;
-    j.scope=key;record(j,key==='risk'?'用户选择：仅风险':'用户选择：风险与待确认');
-  }else if(j.wait==='待审批'){
-    if(key!=='check'||!$('#approvalState'))return;
-    const n=$('#approvalState').selectedIndex;
-    if(!n)return toast('原线程仍待审批');
-    if(n===2)j.done='已拒绝';
-    record(j,n===2?'原应用已拒绝，任务停止':'回查原线程：原应用已允许');
-  }else if(j.wait==='已达上限'){if(key!=='extend')return;j.limit++;record(j,'用户追加一轮')}
-  else if(db.botDown)return toast('请先在系统健康中恢复 Bot');
-  delete j.wait;j.next=Date.now()+5000;refreshChat();
 }
 function jobCard(j){
   const show=j.scope==='risk'?j.results.filter(r=>r.actual==='风险'):j.results;
@@ -2743,19 +2663,10 @@ function jobCard(j){
   return `<div class="decision">
     ${j.wait&&!j.done?`<small>${esc(summary)} · 已核对 ${count}/3 组样本</small>`:`<p class="prompt-line">${esc(summary)}</p>`}
     ${j.done?'':`<progress aria-label="已核对样本" class="job-progress" max="3" value="${count}"></progress>`}
-    ${goalPrompt(j)}
     ${finished?`<p class="secondary">${j.scope==='risk'?'仅展示风险项。':unknown?'部分样本已过期，请补齐后再判断。':'本次回放未发送告警。'}</p>`:''}
-    <div class="actions">${j.done||j.wait?'':btn(j.paused?'继续任务':'暂停任务',`toggleJob:${j.id}`,'compact')}
-      ${j.origin?link('返回发起对话',`resumeChat:${j.origin}`):''}${j.done?'':link('停止本地任务',`stopJob:${j.id}`,'secondary')}</div>
+    ${j.origin?link('返回原对话',`resumeChat:${j.origin}`):''}
     ${decisionDetails(finished?'查看结果与证据':'任务详情',details)}
   </div>`;
-}
-function controlJob(id,cancel){
-  const j=jobFor(id);
-  if(!j||j.done)return refreshChat();
-  if(cancel){j.done='本地已停止';j.lastWait=j.wait;delete j.wait;j.paused=false;record(j,'停止本地后续步骤，未向 OpenMausBot 发送取消请求')}
-  else{j.paused=!j.paused;j.next=Date.now()+5000}
-  record(j,j.done||(j.paused?'暂停回放':'继续回放'));refreshChat();
 }
 function tickJobs(){
   const time=Date.now();let changed=expireSilence(time),updateCard=false;
@@ -2787,8 +2698,6 @@ function tickJobs(){
   if(db.viewer)return;
   if($('#taskDrawer'))refreshDrawer();
   if(view!=='chat')return;
-  $('#pendingCount').textContent=pendingCount();
-  $('#jobCount').innerHTML=jobCount();
   $('.job-return').innerHTML=taskReturn(conversation());
   document.querySelectorAll('[data-attention]').forEach(el=>{
     const bot=db.bots.find(b=>b.id===el.dataset.attention);
@@ -2799,7 +2708,7 @@ function tickJobs(){
   if(card&&job&&updateCard){
     const expanded=card.querySelector('details').open;
     card.innerHTML=jobCard(job);card.querySelector('details').open=expanded;
-    $('#message').placeholder=job.wait==='待补充'?'回复「仅风险」或「风险与待确认」…':'询问任务进度或结果…';
+    $('#message').placeholder='询问任务进度或结果…';
   }
   for(const rail of document.querySelectorAll('.rail')){
     const expanded=rail.querySelector('details')?.open;
@@ -2818,7 +2727,7 @@ function refreshDrawer(){
 function planIssue(p){
   const m=monitor(p.mid);
   if(!m?.active)return '没有可用的监控版本';
-  if(m.active.v!==p.version)return `当前生效版本为 v${m.active.v}，计划仍绑定 v${p.version}。请编辑计划重新选择`;
+  if(m.active.v!==p.version)return `当前生效版本为 v${m.active.v}，计划仍绑定 v${p.version}`;
   if(m.paused)return '关联监控已暂停';
   if(unavailable(m))return '数据来源中断';
   return '';
@@ -2832,26 +2741,9 @@ function plans(){
       return `<div class="box stack tight"><div class="between"><b>${esc(p.name)}</b>${badge(p.paused?'已暂停':issue?'受阻':'运行中')}</div>
         <p>${p.mid} · v${p.version} · 每 ${p.minutes} 分钟${p.paused?'':' · 下次 '+new Date(p.next).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}</p>
         ${issue?`<p class="notice">${esc(issue)}，本次不会执行。</p>`:''}
-        <div class="row">${!issue?btn(p.paused?'仅运行一次':'立即运行',`planRun:${p.id}`,'compact'):link('关联监控',`live:${p.mid}`)}${btn(p.paused?'恢复计划':'暂停计划',`planToggle:${p.id}`,'compact')}${link('编辑',`planEdit:${p.id}`)}</div>
-        ${runs.length?fold(`运行记录 · ${runs.length}`,runs.map(j=>`<div class="between pair">${link(`${j.id} · ${j.title}`,`talk:${j.id}`)}${badge(jobStatus(j))}</div>`).join('')):''}</div>`;
-    }).join('')||'<small>还没有计划。</small>'}`,btn('关闭','close')+btn('新建计划','planEdit','primary','plus'));
-}
-function planEdit(p){
-  const enabled=db.monitors.filter(m=>running(m)&&!unavailable(m));
-  if(!enabled.length)return modal('没有可用的监控','<p>需要先启用监控并确认数据可用。</p>',btn('返回','close'));
-  const choose=p&&planIssue(p);
-  modal(p?'编辑计划':'新建计划',`<label>计划名称<input id="planName" maxlength="60" value="${esc(p?.name||'定期核对风险样本')}"></label>
-    ${choose?`<p class="notice">原配置 ${p.mid} · v${p.version}：${esc(choose)}。</p>`:''}
-    <label>监控版本<select id="planMonitor">${choose?'<option value="" selected>请重新选择生效版本</option>':''}${enabled.map(m=>`<option value="${m.id}" ${!choose&&m.id===p?.mid?'selected':''}>${esc(monitorLabel(m.active))} · ${m.id} · v${m.active.v}</option>`).join('')}</select></label>
-    ${field('间隔（分钟）','planPeriod',[1,5,30,60,1440],p?.minutes||60)}<small>用当前生效版本回放三组样本。版本改变或监控暂停时跳过本次。</small>`,btn('取消','plans')+btn('保存计划',`planSave:${p?.id||''}`,'primary'));
-}
-function savePlan(p){
-  const name=$('#planName').value.trim(),m=monitor($('#planMonitor').value),minutes=Number($('#planPeriod').value);
-  if(!name)return fail('请填写计划名称。');
-  if(!m||!running(m)||unavailable(m))return fail('请选择可用的监控版本。');
-  if(p&&db.jobs.some(j=>j.plan===p.id&&!j.done))return fail('当前计划有未结束的任务，请先完成或取消该任务。');
-  if(!p){p={id:`P${db.plans.length+1}`,bot:currentBot().id};db.plans.unshift(p)}
-  Object.assign(p,{name,mid:m.id,version:m.active.v,minutes,next:Date.now()+minutes*60000,reason:''});save();plans();
+        <div class="row">${link('关联监控',`live:${p.mid}`)}</div>
+        ${runs.length?fold(`运行记录 · ${runs.length}`,runs.map(j=>`<div class="between pair">${link(`${j.id} · ${j.title}`,`jobInfo:${j.id}`)}${badge(jobStatus(j))}</div>`).join('')):''}</div>`;
+    }).join('')||'<small>还没有计划。</small>'}`,btn('关闭','close'));
 }
 function runPlan(p){
   const m=monitor(p.mid);
@@ -3050,7 +2942,7 @@ function guide(){
   const entries=[
     ['审核提醒','先核对条件，继续审核后确认取数。','查看待审核','pending:review'],
     ['处理告警','查看告警依据，记录调查进展。','查看风险','pending:risk'],
-    ['继续长任务','处理追问，或查看已经完成的结果。','查看长任务','tasks']
+    ['长任务','查看已有任务的执行过程和工具记录。','查看长任务','tasks']
   ];
   modal('使用指南',`<div class="guide-intro">
       <b>直接和 Bot 聊天</b>
@@ -3064,8 +2956,7 @@ function guide(){
     ${fold('更多练习和演示说明',`<div class="stack">
       <p>预置提醒：${esc(conditionTag(sample.draft||sample.active))}。选择相同条件会提示合并，不会重复创建。</p>
       <div class="row">${link('打开预置提醒','talk:REQ-003')}${link('练习合并','duplicate:REQ-003')}${link('复检权限','talk:GAP-01')}${link('回放发版样本','replay:REQ-001')}${link('库存示例','register')}${link('故障演练','drill')}</div>
-      <p>计划、附件和跨 Bot 协作属于后续预览。「目标任务」可模拟等待 OpenMausBot 授权。真实权限请求须在原应用确认，回查不会代为批准。</p>
-      <div class="row">${link('目标任务','goal')}${link('计划任务','plans')}${link('切换助手','botMenu:pick')}</div>
+      <p>右侧长任务仅供查看。离线示例展示处理过程和工具执行结果。</p>
       <small>本地交互稿 · 2026-12-14 · <a href="../企业监控Bot设计方案-落地补充.md" target="_blank" rel="noopener">设计说明</a> · <a href="../docs/verification.md" target="_blank" rel="noopener">工程验证记录</a></small></div>`,'guide-notes')}
     <div class="between">${manual}${btn('重置示例','reset','compact ghost','refresh')}</div>`);
 }
@@ -3078,14 +2969,14 @@ function account(){
 function action(value){
   const [key,id,arg,kind]=value.split(':'),e=incident(id),m=monitor(id);
   const g=db.gaps.find(x=>x.id===id);
-  const plan=db.plans.find(p=>p.id===id&&p.bot===currentBot().id);
   if(db.viewer&&!['nav','guide','account','role','close','modalBack','page','back','pick','search','clear','evidence','tab'].includes(key))return;
   switch(key){
     case 'nav':return navigate(id);
     case 'latest':$('.transcript').scrollTop=$('.transcript').scrollHeight;return;
-    case 'railToggle':db.foldRail=!db.foldRail;return refreshChat();
-    case 'jobInfo':
+    case 'railToggle':if(mobile())return showDrawer();db.foldRail=!db.foldRail;return refreshChat();
+    case 'jobInfo':return showJob(id);
     case 'talk':{
+      if(jobFor(id))return showJob(id);
       talk(id);
       const details=$('#jobCard details');
       if(details){details.open=true;details.scrollIntoView({block:'nearest'})}
@@ -3180,28 +3071,13 @@ function action(value){
       const t=conversation();delete t.work;t.messages.push(['bot','已取消本次修改。']);return refreshChat(true);
     }
     case 'quick':return quickFind();
-    case 'tasks':case 'pending':return showDrawer(key,({done:'已结束',review:'审核',risk:'风险'})[id]||'全部');
-    case 'liveList':return showDrawer('live');
-    case 'drawer':return showDrawer(id);
+    case 'tasks':return showDrawer();
+    case 'pending':return navigate('desk','todo');
     case 'drawerFilter':
       drawerFilter=id;
       dialog.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.do===value)));
       return refreshDrawer();
-    case 'launch':return launchJob();
-    case 'goal':return launchJob('goal');
-    case 'jobReply':return replyJob(jobFor(id),arg);
     case 'plans':return plans();
-    case 'planEdit':return planEdit(plan);
-    case 'planSave':return savePlan(plan);
-    case 'planToggle':
-      plan.paused=!plan.paused;plan.next=Date.now()+plan.minutes*60000;save();return plans();
-    case 'planRun':{
-      const j=runPlan(plan);save();return j?talk(j.id):plans();
-    }
-    case 'launchSave':return createJob();
-    case 'toggleJob':return controlJob(id,false);
-    case 'stopJob':return modal('停止本地任务？','<p>只停止本地后续步骤，保留已有结果。此操作不会取消已提交的 OpenMausBot 请求，也不暂停持续监控。</p>',btn('返回','close')+btn('确认停止本地任务',`cancelJob:${id}`,'primary'));
-    case 'cancelJob':return controlJob(id,true);
     case 'goto':return navigate('monitors',id);
     case 'tab':return navigate(view,id);
     case 'guide':return guide();

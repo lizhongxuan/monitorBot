@@ -190,6 +190,8 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | GET `/chats`、`/chats/:id` | 前者按更新时间列出本人会话，有待授权或提交未知的目标任务时带 `pendingGoals` 数量，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
 | POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
+| GET `/chats/bot-tasks` | 只读长任务列表。返回 `{"items":[{"id":"…","title":"…","bot":"搜索助手","state":"空闲","createdAt":1000,"updatedAt":2000}]}`，时间为毫秒。未接入或部分读取失败时有 `warning`。 |
+| GET `/chats/bot-tasks/:id` | 使用列表返回的 ID。返回 `{"task":{…},"entries":[{"at":1500,"label":"调用工具","tool":"browser_agent_browser_open","result":"成功"}]}`。有 `before` 时用 `?before=<before>` 取更早的一页，每页最多 100 条原始消息。无权或不存在返回 404，上游失败返回 502。 |
 | GET `/chats/tasks`、`/chats/tasks/:id` | 列表可加 `status=active` 或 `status=ended`，先筛选再按 `before` 翻页。提交未知保留在进行中。详情含 `status/steps/summary/references`，查询不启动任务。 |
 | GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。每项可含 `lastPollAt`（本采集版本最近完成时间）和 `nextPollAt`（已排队的下一次采集计划），均为 ISO 时间或 `null`。计划时间不代表已执行。 |
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
@@ -206,7 +208,9 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 **事件详情**　`GET /api/monitor/events/:id` 对仅有 viewer 权限的用户返回 `ticket:null`、`actions:[]`、`notifications:[]`。授权的事件、研判和证据仍可查阅。
 
-**单次目标核验**　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
+**本机只读长任务**　仅 development/test 且开启 `LOCAL_FIXTURE_AUTH` 时可配置 `MONITOR_TASKS_BASE_URL`，值为本机免登录服务的回环 HTTP 地址（端口按实际配置）。仅本地演示超级管理员可读。按已配置的监控、对话和搜索 Bot ID 去重，不枚举其他 Bot。只发 GET，不带账号、Cookie 或 Bot 密钥。详情重新核对归属，不透传消息正文、内部推理、工具参数或原始输出。`/chats/tasks` 为旧项目任务，独立于此清单。
+
+**单次目标核验（旧接口）**　配置只读长任务后下列 `/chats/goals` 写入路由均不注册。　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
 
 ```json
 {"id":"…","status":"WAITING_APPROVAL","goal":{"chatId":"…","target":"核对 09:01 和 09:05 相隔几分钟","botId":"…","configVersion":"…","thread":"…","version":2,"upstreamStatus":"WAITING_APPROVAL","canRefresh":true,"canStop":true}}

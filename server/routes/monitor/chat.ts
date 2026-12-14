@@ -1,3 +1,4 @@
+import { registerBotTasks } from "./bot-tasks.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { ChatDetail, ChatMessage, ChatReference, ChatSummary, SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
@@ -117,7 +118,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
   const refs = chat ? await lookupReferences(tx, id, message, chat.refs) : [];
-  const profile = profileAnswer(message);
+  const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
+    && !/告警|报警|事件|工单|^请联网搜索/.test(message);
+  const profile = taskHelp ? "长任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message);
   const canReadSamples = actor.authMode === "fixture" && config.localFixtureAuth &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
   const local = profile ? { content: profile, references: [] } : await readProjectData(tx, message, refs, canReadSamples);
@@ -225,7 +228,8 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         return denyRole(database, actor, reply, { action: "chat.access", objectType: "chat" });
       }
     });
-    registerGoalRoutes(routes, { ...deps, checkBot, reserve, exchange });
+    registerBotTasks(routes, base);
+    if (!base.localTaskOrigin) registerGoalRoutes(routes, { ...deps, checkBot, reserve, exchange });
     routes.get<Page>("/api/monitor/chats", { schema: { querystring } }, async request => {
       return database.transaction(storeScope(requestActor(request)), async tx => {
         const result = await tx.query<ChatSummary>(

@@ -18,9 +18,27 @@ const pool = new Pool({connectionString:databaseUrl, options:"-c search_path=" +
 const database = new MonitorDatabase(pool);
 const thread = "fixture-" + randomUUID();
 const calls = [];
+const nativeReads = [];
 const bot = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (req.url === "/api/bots/fixture-review?messages=0" || req.url.startsWith("/api/threads/task-")) {
+    nativeReads.push({method:req.method, auth:req.headers.authorization, cookie:req.headers.cookie});
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/api/bots/")) return res.end(JSON.stringify({bot:{id:"fixture-review",
+      tasks:Array.from({length:31}, (_,i)=>({threadId:"task-"+i,title:"执行记录 "+i,activity:"idle",createdAt:10,updatedAt:20+i}))}}));
+    if (req.url.startsWith("/api/threads/task-0/")) return res.end(JSON.stringify({
+      messages:[{kind:"text",at:15,role:"bot",turnTerminal:true}],
+    }));
+    if (req.url.includes("before=first")) return res.end(JSON.stringify({messages:[
+      {kind:"activity",at:8,tool:{name:"browser.open",ok:false}},
+    ]}));
+    return res.end(JSON.stringify({hasMore:true,messages:[
+      {id:"first",kind:"text",role:"user",at:10,text:"不可公开的请求"},
+      {kind:"activity",at:12,tool:{name:"browser.search",ok:true,input:"不可公开的参数",output:"不可公开的结果"}},
+      {kind:"text",at:15,role:"bot",turnTerminal:true,text:"不可公开的回复"},
+    ]}));
+  }
   calls.push({method:req.method, url:req.url, body});
   res.setHeader("Content-Type", "application/json");
   if (body.includes("测试自动回复")) return res.writeHead(202).end(JSON.stringify({thread:"normal_chat",status:"working"}));
@@ -41,6 +59,7 @@ try {
   app = await createMonitorApp({database, config: {
     nodeEnv:"test", host:"127.0.0.1", port:0, databaseUrl, localFixtureAuth:true,
     sessionSecret:randomUUID(), botApiRateLimit:10, botApiRateWindowMs:60000,
+    localTaskOrigin:"http://127.0.0.1:" + bot.address().port,
     openMausBotBaseUrl:"http://127.0.0.1:" + bot.address().port, openMausBotBotId:"fixture-review", openMausBotApiKey:randomUUID(),
   }});
   const url = await app.listen({host:"127.0.0.1",port:0});
@@ -124,43 +143,53 @@ try {
   assert.equal(await input.evaluate(el => getComputedStyle(el).outlineStyle),"none");
   await click("对话工具");
   const tools = page.getByRole("dialog",{name:"对话工具"});
-  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["目标任务","网页搜索","查当前告警"]);
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["网页搜索","查当前告警"]);
   await click("网页搜索");
   assert.equal(await input.inputValue(),"请联网搜索并附上来源链接：");
   assert.equal(calls.length,0);
   await input.fill("不要把这条未发草稿传到目标线程");
   await click("对话工具");
   assert(await by("网页搜索").isDisabled());
-  await click("目标任务");
-  const target = "核验模拟请求是否符合五分钟内三次失败";
-  await page.getByLabel("任务目标").fill(target);
-  await click("开始目标任务");
-  await by("停止本地任务").waitFor();
-  assert.equal(calls.length,1);
-  assert(calls[0].body.includes(target));
-  assert(!calls[0].body.includes("未发草稿"));
-  await page.reload();
-  await input.waitFor();
-  assert.equal(await input.inputValue(),"不要把这条未发草稿传到目标线程");
-  const dialog = page.getByRole("dialog");
-  await page.getByRole("button",{name:/^待处理.*1$/}).first().click();
-  await dialog.locator(".mb-list button").filter({hasText:target}).first().waitFor();
-  await dialog.getByRole("button",{name:"长任务",exact:true}).click();
-  await dialog.getByRole("button",{name:"目标任务",exact:true}).click();
-  await dialog.locator(".mb-list button").filter({hasText:target}).first().click();
-  await click("停止本地任务");
-  await click("确认停止本地任务");
-  await dialog.getByText(/目标核验 · 本地已停止/).waitFor();
-  assert.equal(calls.length,1);
-  await click("刷新结果");
-  await dialog.getByText(/合成回执/).first().waitFor();
-  await dialog.getByText(/实际告警以监控规则和采集证据为准/).waitFor();
-  assert.deepEqual(calls.map(c=>c.method),["POST","GET"]);
-  assert(calls[1].url.includes(thread));
-  assert.match(await dialog.innerText(),/目标核验 · 本地已停止/);
+  await page.keyboard.press("Escape");
+  await click("查看任务记录");
+  const dialog = page.locator(".mb-task-panel[open]");
+  await dialog.locator("[data-task]").filter({hasText:"执行记录 30"}).click();
+  await dialog.getByText("已返回结果").waitFor();
+  assert.match(await dialog.innerText(),/处理过程[\s\S]*收到请求[\s\S]*工具执行[\s\S]*browser.search[\s\S]*成功/);
+  assert(!/不可公开/.test(await dialog.innerText()));
+  await click("加载更早记录");
+  await dialog.getByText("失败",{exact:true}).waitFor();
+  await click("‹ 返回长任务");
+  assert.equal(await dialog.locator("[data-task]").count(),31);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),375);
-  await click("返回发起对话");
-  await page.locator(".mb-transcript").getByText(target,{exact:false}).first().waitFor();
+  await click("关闭");
+  assert.equal(await input.inputValue(),"不要把这条未发草稿传到目标线程");
+  await page.setViewportSize({width:1280,height:800});
+  const rail = page.locator(".mb-task-rail");
+  await rail.waitFor();
+  const box = await rail.boundingBox();
+  assert(box.x > 900 && box.height > 600, "task rail should occupy the right column");
+  await rail.getByLabel("搜索任务").fill("执行记录 0");
+  await rail.locator("[data-task]").click();
+  await dialog.getByText("未记录工具调用").waitFor();
+  await dialog.getByText("已返回结果").waitFor();
+  await page.keyboard.press("Escape");
+  assert(!/待处理|持续监控|发起长任务|目标任务/.test(await page.locator(".mb-workspace").innerText()));
+  await input.fill("发起长任务");
+  await input.press("Enter");
+  await dialog.locator("[data-task]").first().waitFor();
+  await click("关闭");
+  assert.equal((await app.inject({method:"POST",url:"/api/monitor/chats/goals",headers,
+    payload:{requestId:randomUUID(),goal:"禁止提交"}})).statusCode,404);
+  const path = "/api/monitor/chats/bot-tasks";
+  assert.equal((await app.inject({method:"GET",url:path+"/forged",headers})).statusCode,404);
+  const viewer = await app.inject({method:"POST",url:"/api/monitor/fixture-login",payload:{identityId:"fixture-admin"}});
+  const other = {cookie:String(viewer.headers["set-cookie"]).split(";")[0]};
+  const id = await rail.locator("[data-task]").getAttribute("data-task");
+  assert.deepEqual((await app.inject({method:"GET",url:path,headers:other})).json().items,[]);
+  assert.equal((await app.inject({method:"GET",url:path+"/"+id,headers:other})).statusCode,404);
+  assert(nativeReads.length && nativeReads.every(r=>r.method==="GET" && !r.auth && !r.cookie));
+  assert.equal(calls.length,0);
   assert.equal((await pool.query("SELECT count(*) FROM monitor_requests")).rows[0].count,"0");
   await input.fill("测试自动回复");
   await input.press("Enter");
@@ -176,11 +205,11 @@ try {
   await input.press("Enter");
   await page.locator(".mb-reply").getByText(/我是 MonitorBot/).waitFor();
   assert(!/OpenMausBot/i.test(await page.locator(".mb-reply").last().innerText()));
-  assert.deepEqual(calls.slice(2).map(call=>call.method),["POST","GET"]);
+  assert.deepEqual(calls.map(call=>call.method),["POST","GET"]);
   assert(!await page.locator(".mb-progress").count());
   assert.deepEqual(errors,[]);
   console.log("PASS: composer focus, chat-only tools, automatic reply without resubmission, pending draft");
-  console.log("PASS: draft separation, pending approval, reload, local stop, original thread receipt, source chat");
+  console.log("PASS: read-only task history, pagination, tools, privacy, access control and draft preservation");
 } finally {
   await browser?.close();
   await app?.close();

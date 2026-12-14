@@ -81,7 +81,7 @@ export function HealthIssues({ revision, onRetried }: { revision: number; onRetr
         method: "POST", body: JSON.stringify({ requestId: confirm.requestId, expectedVersion: confirm.version, confirmResubmission: true }),
         timeoutMs: 30_000,
       });
-      setFeedback("已重新排队，可在长任务中查看结果。");
+      setFeedback("已重新排队，请稍后刷新查看结果。");
       onRetried();
     } catch (e) {
       setFeedback((e instanceof Error ? e.message : "未收到回执。") + " 请先核对原操作，勿重复提交。");

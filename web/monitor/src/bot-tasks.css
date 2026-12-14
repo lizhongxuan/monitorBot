@@ -1,0 +1,37 @@
+.mb-task-rail {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px;
+  padding: 12px 14px 0; border-left: 1px solid var(--edge);
+}
+.mb-task-rail > small { padding: 6px; }
+.mb-task-head h2 { font-size: 15px; margin-left: 4px; }
+.mb-task-head small { border-radius: 6px; background: #f2f3f8; padding: 2px 6px; }
+.mb-task-head button { color: var(--subtle); }
+.mb-task-rail input[type=search] { font-size: 13px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 9px; }
+.mb-task-rows { overflow-y: auto; overscroll-behavior: contain; }
+.mb-task-rows button[data-task] {
+  width: 100%; display: block; text-align: left; padding: 12px 8px;
+  border-bottom: 1px solid var(--edge); border-radius: 6px;
+}
+.mb-task-rows button > span {
+  font-weight: 550; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.mb-task-rows small { margin-top: 4px; flex-wrap: wrap; }
+.mb-task-panel .mb-dialog-head { margin-bottom: 12px; }
+.mb-task-panel .mb-dialog-head button:last-child { font-size: 22px; line-height: 1; }
+.mb-task-detail h3 { margin: 22px 0 8px; font-size: 15px; }
+.mb-task-detail button { color: var(--accent); }
+.mb-task-detail ol { margin: 8px; list-style: none; padding: 0; }
+.mb-task-detail li { position: relative; padding: 0 0 12px 20px; border-left: 1px solid var(--edge); }
+.mb-task-detail li::before {
+  content: ""; position: absolute; left: -5px; top: 6px; width: 9px; height: 9px;
+  background: var(--accent); border-radius: 50%; box-shadow: 0 0 0 4px var(--wash);
+}
+.mb-tool-record { padding: 10px 0; border-bottom: 1px solid var(--edge); }
+.mb-tool-record strong { flex-shrink: 0; font-size: 13px; }
+.mb-tool-record [data-result="成功"] { color: #14745c; }
+.mb-tool-record [data-result="失败"] { color: #bd3444; }
+@media (min-width: 1050px) {
+  .mb-workspace:has(.mb-task-rail, .mb-task-panel) { grid-template-columns: clamp(215px,17vw,270px) minmax(0,1fr) clamp(270px,22vw,352px); }
+  .mb-workspace button.mb-task-toggle { display: none; }
+}
+@media (max-width: 1049px) { .mb-task-rail { display: none; } }

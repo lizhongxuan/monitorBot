@@ -33,7 +33,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 **网页搜索**　可直接问“今天有什么新闻？”，也可以点“＋ → 网页搜索”再输入主题。由本机独立 OpenMausBot 在临时浏览器里选站查询并返回来源。仅在本地模拟登录环境显式配置，不绑定个人账号。详见[接口与配置](docs/http-api.md#对话连接监控与健康明细)。
 
-**浏览器回归**　构建后运行 `npm run e2e:workbench`。环境需提供 `MONITOR_TEST_DATABASE_URL`（本机、库名以 `_test` 结尾）、Chrome 和 Playwright。若使用外部安装的 Playwright，将 `PLAYWRIGHT_MODULE` 指向本机模块。两组脚本在独立 schema 中验证分审与重试、采集器复用、目标任务找回和停止后的原线程回查，完成后清理。
+**浏览器回归**　构建后运行 `npm run e2e:workbench`。环境需提供 `MONITOR_TEST_DATABASE_URL`（本机、库名以 `_test` 结尾）、Chrome 和 Playwright。若使用外部安装的 Playwright，将 `PLAYWRIGHT_MODULE` 指向本机模块。脚本在独立 schema 中验证分审与重试、采集器复用、只读任务的权限和工具记录、告警处置，完成后清理。
 
 通用需求入口仍可按以下步骤使用。
 

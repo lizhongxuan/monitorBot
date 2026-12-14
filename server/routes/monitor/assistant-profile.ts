@@ -1,4 +1,4 @@
-const introduction = "我是 MonitorBot，你的企业监控助手。可以直接和我聊天，也可以让我查告警、核对证据、跟进长任务或设置持续监控。";
+const introduction = "我是 MonitorBot，你的企业监控助手。可以直接和我聊天，也可以让我查告警、核对证据、查看任务记录或设置提醒。";
 const model = "我是 MonitorBot。当前对话没有提供可核实的模型版本。";
 const english = "I'm MonitorBot, your monitoring assistant. I can answer questions, check alerts and evidence, track tasks, and help set up monitoring.";
 

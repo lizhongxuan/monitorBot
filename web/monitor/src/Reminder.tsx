@@ -101,7 +101,7 @@ export function useReminders(enabled: boolean, visible: boolean, refresh: () => 
         if (!latest || reviewKey(scope, latest) !== reviewKey(scope, selected)) {
           setSelected(undefined);
           setWaiting(false);
-          setError(panel ? "监控版本已变更，请重新选择连接监控。" : "监控版本已变更。请在待处理或持续监控中重新选择。");
+          setError(panel ? "监控版本已变更，请重新选择连接监控。" : "监控版本已变更。请到监控页重新选择。");
         } else {
           setSelected(latest);
           if (latest.ruleStatus !== selected.ruleStatus || latest.collectorStatus !== selected.collectorStatus || afterConflict) {

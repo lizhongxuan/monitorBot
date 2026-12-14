@@ -5,11 +5,9 @@ import { chatApi, MonitorApiError } from "./api";
 import type { MonitorEvent } from "./types";
 import type { ChatDetail, ChatPage, ChatReference, ChatSummary, ChatTask } from "./chat-contract";
 import { isReminder, reminderExample, reminderTitle } from "./chat-intent";
-import { phase, Reminder, useReminders } from "./Reminder";
-import { GoalStart, GoalTask } from "./GoalTask";
-import { goalApi } from "./goal-api";
-import { finishGoalDraft } from "./goal-draft";
+import { Reminder, useReminders } from "./Reminder";
 import "./chat.css";
+import { BotTasks } from "./BotTasks";
 
 const paths = {
   up: "M12 20V4m-7 7 7-7 7 7",
@@ -35,14 +33,13 @@ function Icon({ name }: { name: keyof typeof paths }) {
 
 type Destination = "chat" | "reviews" | "health" | "events" | "requests" | "overview" | "capabilities" | "notifications";
 
-type Drawer = "使用指南" | "消息操作" | "待处理" | "长任务" | "持续监控" | "历史对话" | "对话工具" | "任务详情" | "目标任务";
+type Drawer = "使用指南" | "消息操作" | "历史对话" | "对话工具" | "任务详情";
 interface Props {
   scope: string;
   target: { kind: string; id: string; version: number } | undefined;
   clearTarget: () => void;
   visible: boolean;
   simulator: boolean;
-  pending: number;
   events: MonitorEvent[];
   openEvent: (id: string) => void;
   refresh: () => void;
@@ -82,7 +79,7 @@ function mergeRecent(current: ChatDetail | undefined, next: ChatDetail): ChatDet
     ...(current.nextCursor ? { nextCursor: current.nextCursor } : {}) };
 }
 
-export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, pending, events, refresh, openEvent, navigate }: Props) {
+export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, events, refresh, openEvent, navigate }: Props) {
   const [history, setHistory] = useState<ChatPage<ChatSummary>>({ items: [] });
   const [chat, setChat] = useState<ChatDetail>();
   const [texts, setTexts] = useState<Record<string, string>>({ new: readDraft(scope + "input:new") });
@@ -90,13 +87,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
   const [busy, setBusy] = useState("");
   const [drawer, setDrawer] = useState<Drawer>();
   const [filter, setFilter] = useState("");
-  const [tab, setTab] = useState("全部");
-  const [tasks, setTasks] = useState<ChatPage<ChatTask>>({ items: [] });
-  const [goalBusy, setGoalBusy] = useState(false);
-  const [goalRevision, setGoalRevision] = useState(0);
-  const [pendingGoalCount, setPendingGoalCount] = useState(0);
-  const [pendingGoals, setPendingGoals] = useState<ChatPage<ChatTask>>({ items: [] });
-  const writingGoal = useRef(false);
+  const [showTasks, setShowTasks] = useState(false);
   const [chosen, setChosen] = useState("");
   const [copied, setCopied] = useState(false);
   const [task, setTask] = useState<ChatTask>();
@@ -108,14 +99,12 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
   const transcript = useRef<HTMLDivElement>(null);
   const priorBottom = useRef<number | null>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
-  const taskOrigin = useRef<{ drawer: "长任务" | "待处理"; tab: string; filter: string } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const drawerRevision = useRef(0);
   const historyRevision = useRef(0);
   const sessionRevision = useRef(0);
   const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e=>e.id + ":" + e.status).join(","));
   const textKey = chat?.id ?? "new";
-  const goalKey = scope + "goal:" + textKey;
   const text = texts[textKey] ?? "";
   const inputKey = scope + "input:" + textKey;
   const setText = (value: string) => {
@@ -123,7 +112,6 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     if (text.trim() !== value.trim()) saveDraft(inputKey + ":pending");
     if (!saveDraft(inputKey, value)) setProblem("浏览器无法保存草稿，请在此页完成输入。");
   };
-  const risks = events.filter((e) => !["CLOSED", "RESOLVED", "RECOVERED"].includes(e.status) && e.verdict !== "PASS");
   const active = reminder.selected || reminder.draft;
   const empty = !chat && !active && !busy && !reminder.error;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
@@ -140,11 +128,8 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
       setHistoryLoading(false);
       close();
       setHistory({ items: [] });
-      setPendingGoalCount(0);
-      setTasks({ items: [] });
       setChat(undefined);
       setTask(undefined);
-      setPendingGoals({ items: [] });
       refresh();
     }
   }
@@ -155,7 +140,6 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     try {
       const next = await chatApi.list(before);
       if (rev !== historyRevision.current) return;
-      setPendingGoalCount(next.pendingGoals ?? 0);
       setHistory((prev) => before ? appendPage(prev, next) : next);
       setHistoryProblem("");
     } catch (e) { if (rev === historyRevision.current) { revoke(e); setHistoryProblem(errorText(e)); } }
@@ -169,59 +153,17 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     dialog.current?.close();
   }
 
-  function open(target: Drawer, selectedTab = "全部", selectedFilter = "") {
+  function open(target: Drawer) {
     ++drawerRevision.current;
-    setFilter(selectedFilter);
-    setTab(selectedTab);
+    setFilter("");
     setDrawer(target);
     dialog.current?.scrollTo(0, 0);
     setDrawerProblem("");
     setLoading(false);
-    if (target !== "任务详情") taskOrigin.current = null;
     if (target === "历史对话") void loadHistory();
-    if (target === "长任务") { setTasks({ items: [] }); void loadTasks(undefined, selectedTab); }
-    if (target === "待处理") {
-      void loadHistory();
-      setPendingGoals({ items: [] });
-      void loadPendingGoals();
-    }
-    if (target === "待处理" || target === "持续监控") { refresh(); void reminder.reload(); }
-  }
-
-  async function loadPendingGoals(before?: string) {
-    const rev = ++drawerRevision.current;
-    try {
-      setLoading(true);
-      const next = await goalApi.list({ attention: true, ...(before ? { before } : {}) });
-      if (rev !== drawerRevision.current) return;
-      setPendingGoals(prev => before ? appendPage(prev, next) : next);
-      setDrawerProblem("");
-    } catch (e) {
-      if (rev === drawerRevision.current) { revoke(e); setDrawerProblem(errorText(e)); }
-    } finally {
-      if (rev === drawerRevision.current) setLoading(false);
-    }
-  }
-
-  async function loadTasks(before?: string, selection = tab) {
-    const rev = ++drawerRevision.current;
-    setLoading(true);
-    try {
-      const next = selection === "目标任务" || selection === "本对话"
-        ? await goalApi.list({ ...(selection === "本对话" && chat ? {chatId: chat.id} : {}), ...(before ? {before} : {}) })
-        : await chatApi.tasks(before, selection === "进行中" ? "active" : selection === "已结束" ? "ended" : undefined);
-      if (rev !== drawerRevision.current) return;
-      setTasks((prev) => before ? appendPage(prev, next) : next);
-      setDrawerProblem("");
-    } catch (e) {
-      if (rev === drawerRevision.current) { revoke(e); setDrawerProblem(errorText(e)); }
-    } finally {
-      if (rev === drawerRevision.current) setLoading(false);
-    }
   }
 
   async function viewTask(id: string) {
-    if (drawer === "长任务" || drawer === "待处理") taskOrigin.current = { drawer, tab, filter };
     open("任务详情");
     const rev = ++drawerRevision.current;
     setLoading(true);
@@ -233,43 +175,6 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
       if (rev === drawerRevision.current) { revoke(e); setDrawerProblem(errorText(e)); }
     } finally {
       if (rev === drawerRevision.current) setLoading(false);
-    }
-  }
-
-  function backToTasks() {
-    const previous = taskOrigin.current;
-    open(previous?.drawer ?? "长任务", previous?.tab, previous?.filter);
-  }
-
-  async function updateGoal(action: () => Promise<ChatTask>, draftId?: string) {
-    if (writingGoal.current) return;
-    const rev = ++drawerRevision.current;
-    const session = sessionRevision.current;
-    writingGoal.current = true;
-    setGoalBusy(true);
-    setDrawerProblem("");
-    try {
-      const updated = await action();
-      void loadHistory();
-      if (draftId) {
-        finishGoalDraft(goalKey, draftId);
-        setGoalRevision(value => value + 1);
-        // Never redirect a user who has already moved to another conversation.
-        if (rev === drawerRevision.current && session === sessionRevision.current && updated.goal &&
-            (chat ? updated.goal.chatId === chat.id : !text && !active)) {
-          void exchange(chatApi.history(updated.goal.chatId), "读取对话…");
-        }
-      }
-      if (rev !== drawerRevision.current) return;
-      setTask(updated);
-      open("任务详情");
-    } catch (e) {
-      if (rev !== drawerRevision.current) return;
-      revoke(e);
-      setDrawerProblem(errorText(e));
-    } finally {
-      writingGoal.current = false;
-      setGoalBusy(false);
     }
   }
 
@@ -365,6 +270,11 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     const message = raw.trim();
     if (!message || message === searchPrefix || locked) return;
     if (message.length > 4000) { setProblem("消息过长，请分段发送。"); return; }
+    if (/^(?:请|帮我|请帮我)?(?:查看|查一下|查询|查|列出|有哪些|我的|发起|新建|开始)?(?:全部|所有|我的)?(?:长任务|目标任务)(?:有哪些|列表|进度|详情)?[？?。！!]*$/.test(message)) {
+      setShowTasks(true);
+      if (raw === text) setText("");
+      return;
+    }
     if (reminder.draft && /^(取消|算了|不用监控|不想监控|不要监控)[。！!]*$/.test(message)) {
       reminder.select(); setText(""); return;
     }
@@ -380,7 +290,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     }), "正在发送…", false, requestId);
   }
 
-  useEffect(() => { if (visible) void loadHistory(); else close(); }, [visible]);
+  useEffect(() => { if (visible) void loadHistory(); else { close(); setShowTasks(false); } }, [visible]);
   useEffect(() => {
     if (!visible || !target) return;
     void reminder.reload(target);
@@ -460,33 +370,6 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     {historyLoading && !rows.length && <small role="status">正在加载…</small>}
   </>;
 
-  const filteredJobs = tasks.items.filter((job) => match(job.id, job.title, job.summary, job.goal?.target ?? ""));
-  const goalAttention = pendingGoals.items.filter(job =>
-    ["WAITING_APPROVAL", "SUBMIT_UNKNOWN"].includes(job.status) && match(job.id, job.title, job.goal?.target ?? ""));
-  const taskLine = (job: ChatTask) => <button key={job.id} onClick={() => viewTask(job.id)}>
-    <span>{job.goal?.target ?? job.title}</span>
-    <small>{label(job.status)} · {date(job.updatedAt)}</small>
-  </button>;
-  const waitingRows = reminder.list.filter((row) => !row.active && !(row.paused && row.runningVersion === row.ruleVersion));
-  const pendingCount = pending + risks.length + waitingRows.length + pendingGoalCount;
-  const shownRule = (row: (typeof reminder.list)[number]) =>
-    drawer === "持续监控" && row.runningVersion && row.runningVersion !== row.ruleVersion
-      ? { ...row, minutes: row.runningMinutes ?? row.minutes, count: row.runningCount ?? row.count }
-      : row;
-  const filteredRules = (drawer === "持续监控" ? reminder.list.filter((row) => row.active || row.paused || row.runningVersion) : waitingRows)
-    .filter((row) => match(row.ruleId, reminderTitle(shownRule(row)))
-      && (drawer !== "持续监控" || tab === "全部" || tab === (row.paused ? "已暂停" : "运行中")));
-  const tabs = drawer === "长任务" ? ["全部", "进行中", "已结束", "目标任务", ...(chat ? ["本对话"] : [])] : drawer === "待处理" ? ["全部", "风险", "审核", ...(pendingGoalCount || pendingGoals.items.length ? ["任务"] : [])] :
-    drawer === "持续监控" ? ["全部", "运行中", "已暂停"] : [];
-  const eventRows = risks.filter((e) => match(e.title, e.id));
-  const showGoals = drawer === "待处理" && (tab === "全部" || tab === "任务");
-  const showEvents = drawer === "待处理" && (tab === "全部" || tab === "风险");
-  const showReviews = drawer === "待处理" && (tab === "全部" || tab === "审核");
-  const reviewQueue = showReviews && pending > 0 && match("规则与采集器", "审核");
-  const noPending = !(showGoals && goalAttention.length || showEvents && eventRows.length
-    || showReviews && filteredRules.length || reviewQueue);
-  const grouped = drawer === "待处理" || drawer === "长任务" || drawer === "持续监控";
-  const searchHint = drawer === "历史对话" ? "搜索已加载的对话" : drawer === "长任务" ? "搜索已加载的任务" : "按名称筛选";
   const quote = (text ? text + "\n" : "") + "> " + chosen.replaceAll("\n", "\n> ") + "\n";
 
   return <div className="mb-workspace">
@@ -494,15 +377,13 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
       <button className="mb-start" disabled={reminder.busy} onClick={() => switchTo()}><Icon name="plus" />新对话</button>
       <div className="mb-line"><small>最近对话</small><button aria-label="历史对话" title="搜索历史对话" onClick={() => open("历史对话")}><Icon name="search" /></button></div>
       <div className="mb-threads">{recent(history.items.slice(0, 15))}</div>
-      {simulator && <button className="mb-side-foot" onClick={() => open("持续监控")}><Icon name="health" />持续监控</button>}
       <button className="mb-side-foot" onClick={() => open("使用指南")}><Icon name="help" />使用指南</button>
     </aside>
     <section className={"mb-chat" + (empty ? " mb-empty" : "")}>
       <header className="mb-line">
         <button className="mb-mobile" onClick={() => open("历史对话")} aria-label="历史对话"><Icon name="menu" /></button>
         <h1 title={chat?.title} aria-label={chat ? undefined : "新对话"}>{chat?.title}</h1>
-        <button onClick={() => open("待处理")}><Icon name="inbox" />待处理{pendingCount > 0 && <b>{pendingCount}</b>}</button>
-        <button onClick={() => open("长任务")}><Icon name="clock" />长任务</button>
+        <button className="mb-task-toggle" aria-label="查看任务记录" title="查看任务记录" onClick={() => setShowTasks(true)}><Icon name="clock" /></button>
         <button className="mb-mobile" aria-label="新对话" title="新对话" onClick={() => switchTo()} disabled={reminder.busy}><Icon name="plus" /></button>
       </header>
       <div className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
@@ -554,6 +435,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         </div>}
       </div>
     </section>
+    {visible && <BotTasks revision={chat?.updatedAt} showList={showTasks} closeList={() => setShowTasks(false)} />}
     <dialog ref={dialog} className="mb-dialog" aria-label={drawer} data-view={drawer} onCancel={close}
       onClick={event => {
         if (event.target !== event.currentTarget) return;
@@ -561,24 +443,18 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close();
       }}>
       <div className="mb-line mb-dialog-head">
-        {grouped ? <nav className="mb-tabs">
-          {(["待处理", "长任务", "持续监控"] as const).map(name =>
-            (name !== "持续监控" || simulator) && <button key={name} aria-pressed={drawer === name} onClick={() => open(name)}>{name}</button>)}
-        </nav> : <h2>{drawer}</h2>}
+        <h2>{drawer}</h2>
         <button aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>
-      {drawer === "目标任务" ? <GoalStart key={goalKey + goalRevision} storageKey={goalKey}
-        message={text} disabled={goalBusy} cancel={close} tasks={() => open("长任务")}
-        submit={(id, target) => updateGoal(() => goalApi.start(id, target, chat?.id), id)} />
-        : drawer === "使用指南" ? <div className="mb-job">
+      {drawer === "使用指南" ? <div className="mb-job">
         <strong>普通对话</strong>
         <p>直接提问，或从“＋”选择网页搜索。搜索时只输入公开信息。</p>
         <strong>查看告警</strong>
         <p>试问“现在有哪些未关闭的告警？”，再问“第一条为什么告警？”</p>
-        <strong>一次性核验</strong>
-        <p>从“＋”选择目标任务，写明要核对的内容。在长任务中查看进度与结果。</p>
+        <strong>查看长任务</strong>
+        <p>在任务栏选择一条记录，查看处理过程和工具执行情况。也可以输入“查看长任务”。</p>
         {simulator && <>
-          <strong>持续监控</strong>
+          <strong>设置提醒</strong>
           <p>{reminderExample}</p>
           <p>确认试跑后，分别审核规则与采集方式。验证通过并启用后，监控才会开始。</p>
           {active ? <button onClick={close}>继续当前提醒</button> :
@@ -590,7 +466,6 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         <button disabled={editingLocked || !!text.trim() || chosen.length > 4000} onClick={() => fill(chosen)}><Icon name="edit" />重新编辑</button>
         {quote.length > 4000 && <small>引用后会超过 4000 字，请复制需要的部分。</small>}
       </div> : drawer === "对话工具" ? <div className="mb-list">
-        <button disabled={locked} onClick={() => open("目标任务")}><Icon name="target" />目标任务</button>
         <button disabled={locked || !!text.trim() || !!blocked} onClick={() => fill(searchPrefix)}><Icon name="globe" />网页搜索</button>
         <button disabled={locked || !!text.trim()} onClick={() => fill("现在有哪些未关闭的告警？")}><Icon name="search" />查当前告警</button>
         {text.trim() && <small>请先发送或清空输入框。</small>}
@@ -598,9 +473,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         {task && <div className="mb-job">
           <strong>{task.goal ? "目标核验 · " + label(task.status) : task.title}</strong>
           {!task.goal && <p>{task.summary || label(task.status)}</p>}
-          {task.goal && <GoalTask key={task.id + ":" + task.goal.version} task={task} label={label} disabled={goalBusy}
-            resume={id => switchTo(id)}
-            change={action => updateGoal(() => action === "stop" ? goalApi.stop(task.id, task.goal!.version) : goalApi.refresh(task.id))} />}
+          {task.goal && <p>{task.goal.answer || task.goal.target}</p>}
           <small>创建于 {date(task.createdAt)} · 最近更新 {date(task.updatedAt)}</small>
           {task.references.length > 0 && <details open>
             <summary>查看结果与证据</summary>
@@ -612,58 +485,17 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
             {!task.steps.length && <p>暂无可核对的执行步骤。</p>}
             <small>任务编号 · {task.id}</small>
           </details>
-          {!["DONE", "FAILED", "STOPPED"].includes(task.status) && (!task.goal?.canRefresh || drawerProblem) &&
-            <button disabled={goalBusy} onClick={() => viewTask(task.id)}>刷新进度</button>}
         </div>}
-        <button onClick={backToTasks}>{taskOrigin.current?.drawer === "待处理" ? "返回待处理" : "返回长任务"}</button>
       </> : <>
-        <input type="search" aria-label={searchHint} value={filter} placeholder={searchHint} onChange={(e) => setFilter(e.target.value)} />
-        <div className="mb-filters">
-        {tabs.map((name) => <button key={name} aria-pressed={tab === name} onClick={() => {
-          if (drawer === "长任务") {
-            setTasks({items: []});
-            setDrawerProblem("");
-            void loadTasks(undefined, name);
-          }
-          setTab(name);
-        }}>{name}</button>)}
-        </div>
+        <input type="search" placeholder="搜索已加载的对话" aria-label="搜索已加载的对话" value={filter} onChange={e => setFilter(e.target.value)} />
         <div className="mb-list">
-          {drawer === "历史对话" ? <>
-            {recent(threads)}
-            {history.nextCursor && <button disabled={historyLoading} onClick={() => loadHistory(history.nextCursor)}>加载更早对话</button>}
-            <button className="mb-mobile" onClick={() => open("使用指南")}><Icon name="help" />使用指南</button>
-          </> : drawer === "长任务" ? <>
-            {!loading && !drawerProblem && !filteredJobs.length && <small>没有匹配的长任务</small>}
-            {filteredJobs.map(taskLine)}
-            {tasks.nextCursor && <button disabled={loading} onClick={() => loadTasks(tasks.nextCursor)}>加载更多任务</button>}
-          </> : <>
-            {showGoals && <>
-              {goalAttention.map(taskLine)}
-              {pendingGoals.nextCursor && <button disabled={loading} onClick={() => loadPendingGoals(pendingGoals.nextCursor)}>加载更多待核实任务</button>}
-            </>}
-            {showEvents && eventRows.map((event) =>
-              <button key={event.id} onClick={() => viewEvent(event.id)}>{event.title}<small>{date(event.observedAt)} · {event.verdict === "RISK" ? "风险" : "待确认"}</small></button>)}
-            {reminder.error && <p role="alert" className="mb-error">{reminder.error}</p>}
-            {(drawer === "持续监控" || showReviews) && filteredRules.map((row) =>
-              <button key={row.ruleId} disabled={reminder.busy} onClick={() => { reminder.select(row); close(); }}>
-                <span>{reminderTitle(shownRule(row))}</span>
-                <small>{row.runningVersion && row.runningVersion !== row.ruleVersion &&
-                  <>v{row.runningVersion} · {row.paused ? "已暂停" : "运行中"} · </>}v{row.ruleVersion} · {phase(row)}</small>
-              </button>)}
-            {drawer === "持续监控" && !filteredRules.length && !reminder.error && simulator && <small>暂无匹配的连接监控</small>}
-            {drawer === "待处理" && !loading && !drawerProblem && !reminder.error && noPending &&
-              <small>{filter ? "未找到匹配的事项" : "暂无待处理事项"}</small>}
-            {(reviewQueue || drawer === "持续监控") &&
-              <button onClick={() => { close(); navigate("reviews"); }}>{reviewQueue ? "待审核规则与采集器 · " + pending : "全部规则与采集器"}</button>}
-          </>}
+          {recent(threads)}
+          {history.nextCursor && <button disabled={historyLoading} onClick={() => loadHistory(history.nextCursor)}>加载更早对话</button>}
+          <button className="mb-mobile" onClick={() => open("使用指南")}><Icon name="help" />使用指南</button>
         </div>
       </>}
       {loading && <p role="status">读取中…</p>}
-      {goalBusy && <p role="status">正在核对目标任务，可关闭后在长任务中找回。</p>}
-      {drawerProblem && <p className="mb-error" role="alert">{drawerProblem}
-        {grouped && <button onClick={() => drawer === "长任务" ? loadTasks() : loadPendingGoals()}>重试</button>}
-      </p>}
+      {drawerProblem && <p className="mb-error" role="alert">{drawerProblem}</p>}
     </dialog>
   </div>;
 }

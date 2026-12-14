@@ -712,7 +712,6 @@ export function App() {
   const reviewItems = orderReviewItems(allConfigurations.filter(item => !item.connectionManaged), reviewOrder);
   const waitingReviewItems = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(item)));
   const activeReviewKey = waitingReviewItems[0] ? reviewItemKey(waitingReviewItems[0]) : null;
-  const pendingReviewCount = waitingReviewItems.length;
   const activeEvents = eventList.filter(activeEvent);
   const deliveryProblems = noticeList.filter(n=>["FAILED","UNKNOWN"].includes(n.status));
   const openGaps = gapList.filter(g=>g.status==="OPEN");
@@ -1334,7 +1333,6 @@ export function App() {
           clearTarget={() => setReviewTarget(undefined)}
           visible={chatOpen}
           simulator={actor.authMode === "fixture" && isAdmin}
-          pending={pendingReviewCount}
           events={eventList}
           refresh={() => void refresh()}
           openEvent={(id) => void openEventDetails(id)}
