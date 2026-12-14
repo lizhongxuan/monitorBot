@@ -88,6 +88,7 @@ export function buildHealthResponse(
     currentInvalidSourceCredentials,
     collectorSuccessRate24h: percentage(summary, "collectorSuccessRate24h"),
     queuedJobs: count(summary, "queuedJobs"),
+    scheduledJobs: count(summary, "scheduledJobs"),
     oldestReadyJobWaitSeconds: count(summary, "oldestReadyJobWaitSeconds"),
     botRateLimitedJobs: count(summary, "botRateLimitedJobs"),
     botRateLimitEvents24h: count(summary, "botRateLimitEvents24h"),

@@ -389,6 +389,7 @@ describe("monitor store scope", () => {
         "UPDATE jobs SET created_at = clock_timestamp() - interval '91 seconds' WHERE id = $1",
         [readyJob.job.id],
       );
+      const queueBeforeFutureJob = await getHealthSummary(tx);
       const rateLimitedJob = await enqueueJob(tx, {
         id: randomUUID(), kind: "source.event.bot_submit", aggregateType: "source_event",
         dedupeKey: `health-rate-limit-${randomUUID()}`, availableAt: new Date(Date.now() + 120_000),
@@ -397,6 +398,9 @@ describe("monitor store scope", () => {
         "UPDATE jobs SET last_error = '{\"code\":\"BOT_API_RATE_LIMITED\"}'::jsonb WHERE id = $1",
         [rateLimitedJob.job.id],
       );
+      const queueAfterFutureJob = await getHealthSummary(tx);
+      expect(Number(queueAfterFutureJob.queuedJobs)).toBe(Number(queueBeforeFutureJob.queuedJobs));
+      expect(Number(queueAfterFutureJob.scheduledJobs) - Number(queueBeforeFutureJob.scheduledJobs)).toBe(1);
       await appendAudit(tx, {
         action: "bot_api.attempt_rate_limited", objectType: "bot-api", objectId: "synthetic-bot",
         outcome: "DENIED", details: { synthetic: true },

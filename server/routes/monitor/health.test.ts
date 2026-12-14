@@ -18,6 +18,7 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
     currentCollectorPollFailures: 0,
     currentInvalidSourceCredentials: 0,
     queuedJobs: 0,
+    scheduledJobs: 0,
     oldestReadyJobWaitSeconds: 0,
     botRateLimitedJobs: 0,
     botRateLimitEvents24h: 0,
@@ -60,6 +61,13 @@ describe("monitor health response", () => {
       .toContain("单凭数量不能判定为处理故障");
   });
 
+  it("reports future scheduled tasks separately from ready queue backlog", () => {
+    const health = buildHealthResponse(summary({ scheduledJobs: 3 }), []);
+
+    expect(health.metrics).toMatchObject({ queuedJobs: 0, scheduledJobs: 3, oldestReadyJobWaitSeconds: 0 });
+    expect(health.issues.some((issue) => issue.id === "queued-jobs")).toBe(false);
+  });
+
   it("reports collection success, queue wait, Bot throttling and affected rules from persisted metrics", () => {
     const health = buildHealthResponse(summary({
       collectorPollJobs24h: 3,
@@ -67,6 +75,7 @@ describe("monitor health response", () => {
       failedCollectorPollJobs24h: 1,
       collectorSuccessRate24h: "66.7",
       queuedJobs: 2,
+      scheduledJobs: 3,
       oldestReadyJobWaitSeconds: 45,
       botRateLimitedJobs: 1,
       botRateLimitEvents24h: 4,

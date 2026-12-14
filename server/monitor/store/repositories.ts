@@ -1915,7 +1915,10 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
            ORDER BY result->>'botId', updated_at DESC, id DESC
         ) AS latest_bot_operation
         WHERE error_code IN ('BOT_BOT_FAILED', 'BOT_UNAVAILABLE')) AS "currentUnavailableBots",
-       (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2 AND status = 'QUEUED')::integer AS "queuedJobs",
+       (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2
+          AND status = 'QUEUED' AND available_at <= now())::integer AS "queuedJobs",
+       (SELECT count(*) FROM jobs WHERE organization_id = $1 AND project_id = $2
+          AND status = 'QUEUED' AND available_at > now())::integer AS "scheduledJobs",
        COALESCE((SELECT floor(GREATEST(0, EXTRACT(EPOCH FROM (now() - min(created_at)))))::integer
           FROM jobs WHERE organization_id = $1 AND project_id = $2
             AND status = 'QUEUED' AND available_at <= now()), 0)::integer AS "oldestReadyJobWaitSeconds",
