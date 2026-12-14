@@ -4,6 +4,27 @@
 
 项目自动化验证使用合成身份/数据和本机 PostgreSQL 18.7；大多数依赖通过 loopback/mock 隔离。另有真实模型联调：本机隔离 OpenMausBot 调用 DeepSeek，只处理合成对话、规则、采集器和事件。未连接企业身份源、真实业务数据或外部通知，未启用 Acts as me，仅向 DeepSeek 提交合成文本用于推理；未向外发送项目文件、源码、日志、截图或真实业务数据。OpenMausBot 源码目录只读。
 
+## 三轮验收与复现
+
+2026-12-14 18:33（上海）｜本地 `release`。使用专用 PostgreSQL 测试库、合成身份和模拟来源。演示库新增 019、020 两项迁移，第二次运行返回新增 0、已有 20。`npm run typecheck`、`npm run build` 和 `npm test` 通过，共 **35 个测试文件，324/324 项**。Vite 主包 627.72 kB，gzip 177.97 kB，仍有体积提示。
+
+| 范围 | 验证结果 |
+| --- | --- |
+| [T06 复用与切版](../server/routes/monitor/collector-reuse.test.ts) | 14 项专项通过。同源有多个候选时绑定所选版本。实跑 Worker，两条规则共享第一批，切换后的第二批仅关联目标规则 v2。回退不改另一规则及历史事件。暂停、授权变化、范围不匹配、来源或映射变化、空数据、过期和字段异常均未误切换。 |
+| [T11 对话与目标任务](../server/routes/monitor/chat.test.ts) | 16 项通过，含重复并发只提交一次、原会话与目标分离、跨身份及项目拒绝、配置变化、丢失响应、提交中停止与迟到回执。原生授权后的恢复仅用受控 Bot 验证。 |
+| [浏览器分审](../tests/monitor/connection-workbench.mjs)及[复用与目标](../tests/monitor/reuse-goals-workbench.mjs) | 两组 Chrome 脚本通过。复用理由空白拦截，刷新恢复。审核中另一会话将采集器从 v1 升到 v2，旧提交返回 409，重新选择后显示 90 秒新周期且不带旧理由。暂停后启用 409，恢复并重验 200，采集器仍只有一个。375px 下普通草稿未传给模型，待处理数量与列表一致。刷新找回后本地停止，再查原线程仅 1 POST、1 GET，收到结果仍显示本地已停止，返回原对话，监控需求为 0。 |
+| T14 混合负载 | 30.026 秒，100 个只读身份完成 3018/3018 轮，6036 次 GET。只读流程 P50/P95/P99 为 97/129/147 ms。两个合成 Bot 均参与，12 个任务全部收敛，未知 0。健康采样 91 次无失败，排队峰值 1。未设置生产阈值。 |
+
+**真实模型核对**　本机 OpenMausBot 对合成文本返回 DONE。首轮 `d0afdb9a-f51a-4b9c-8e65-f58dcd0304c6` 算对 4 分钟内 3 次失败，却错误推断所有滑动窗口都包含这 3 次。补充窗口起止与次数要求并在详情标明模型分析仅作参考。复测 `b4acee73-ad54-4718-860a-0f264e0b8186` 使用同样三条记录，左开右闭，(09:00, 09:05] 为 3 次，(09:02, 09:07] 为 2 次，两项判断正确。[实际详情](images/user-guide/goal-check.png)。核验不生成监控、告警或工单。该样例不代表准确率，也未触发真实原生审批。
+
+**复现**　按[二轮环境准备](#二轮验收与复现)运行四条命令。`npm run e2e:workbench` 现串行运行两组脚本。混合负载使用另一个空的回环测试库，令 `DATABASE_URL` 与 `MONITOR_TEST_DATABASE_URL` 均指向该库，使用合成身份与合成 Bot。
+
+```sh
+MONITOR_LOAD_BOT_COUNT=2 MONITOR_LOAD_DURATION_MS=30000 MONITOR_LOAD_VIEWER_INTERVAL_MS=1000 \
+MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS=300 MONITOR_LOAD_TASKS=12 MONITOR_LOAD_TASK_INTERVAL_MS=2600 \
+MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run e2e:openmausbot-smoke
+```
+
 ## 二轮验收与复现
 
 2026-12-14 18:18（上海）｜本地 `release`。本轮只用回环测试库、合成身份与构造记录。上一轮的临时示例库从 17 项升级至 18 项迁移，重跑新增 0 项，原 v1 和工单可读。`npm run typecheck`、`npm run build` 通过，Vite 主包约 613 kB（gzip 174 kB）仍有体积提示。`npm test` 在 PostgreSQL 测试库跑完 33 个文件，300/300 通过。

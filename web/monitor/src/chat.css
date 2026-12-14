@@ -130,3 +130,22 @@
 @media (hover:hover) {
   .mb-stream article:not(:hover):not(:focus-within) .mb-more { opacity: 0; }
 }
+.mb-goal { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; min-width: 0; }
+.mb-goal label { font-weight: 600; }
+.mb-goal textarea {
+  width: 100%; padding: 12px; border: 1px solid var(--edge); background: white;
+  border-radius: 10px; resize: vertical; min-height: 100px; max-height: 38dvh;
+}
+.mb-goal .mb-line { justify-content: space-between; }
+.mb-dialog .mb-goal .mb-line > button { font-size: 13px; }
+.mb-goal details :is(small,p) { display: block; margin-top: 5px; }
+.mb-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.mb-stop { border: 1px solid var(--edge); background: white; border-radius: 10px; padding: 12px; }
+.mb-stop .mb-actions { margin-top: 10px; }
+.mb-list > button > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.mb-list > button, .mb-list > button > span, .mb-job { min-width: 0; overflow-wrap: anywhere; }
+.mb-list, .mb-job { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) {
+  .mb-goal textarea { font-size: 16px; }
+  .mb-list button span { width: 100%; }
+}

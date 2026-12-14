@@ -234,6 +234,9 @@ export async function insertSourceEvent(
         WHERE r.organization_id = $2 AND r.project_id = $3
           AND r.status = 'ACTIVE' AND rv.review_status = 'APPROVED'
           AND rv.definition->>'capabilityId' = $4
+          AND (rv.reused_collector_version_id IS NULL OR (
+            rv.reused_collector_version_id = $11 AND rv.reused_capability_version = $10
+          ))
           AND ($11::uuid IS NULL OR r.running_collector_version_id IS NULL OR r.running_collector_version_id = $11)
      ))
      ON CONFLICT (organization_id, project_id, source_id, source_event_id) DO NOTHING
@@ -1216,7 +1219,9 @@ export async function listRules(tx: StoreTransaction, input: number | ListRulesO
               'createdAt', version_row.created_at, 'reviewedBy', version_row.reviewed_by,
               'reviewComment', version_row.review_comment,
               'reusedCollectorVersionId', version_row.reused_collector_version_id,
-              'reusedCapabilityVersion', version_row.reused_capability_version
+              'reusedCapabilityVersion', version_row.reused_capability_version,
+              'reuse', version_row.reuse_snapshot->'summary',
+              'verification', version_row.reuse_verification
             ) ORDER BY version_row.version) FILTER (WHERE version_row.id IS NOT NULL), '[]'::jsonb) AS versions
        FROM rules AS config
        LEFT JOIN rule_versions AS version_row
@@ -1389,12 +1394,17 @@ export async function listCollectors(
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,
               'definition', version_row.definition, 'cadenceSeconds', version_row.cadence_seconds,
+              'capabilityVersion', version_row.approved_capability_version,
+              'currentCapabilityVersion', CASE WHEN cap.status='ACTIVE' THEN cap.version END,
               'credentialRef', version_row.credential_ref,
               'createdAt', version_row.created_at
             ) ORDER BY version_row.version) FILTER (WHERE version_row.id IS NOT NULL), '[]'::jsonb) AS versions
        FROM collectors AS config LEFT JOIN collector_versions AS version_row
          ON version_row.organization_id = config.organization_id
         AND version_row.project_id = config.project_id AND version_row.collector_id = config.id
+       LEFT JOIN capabilities cap
+         ON cap.organization_id = config.organization_id AND cap.project_id = config.project_id
+        AND cap.id::text = version_row.definition->>'capabilityId'
       WHERE config.organization_id = $1 AND config.project_id = $2
         AND ($3::text IS NULL OR config.name = $3)
       GROUP BY config.id ORDER BY config.updated_at DESC, config.id LIMIT $4`,
@@ -1467,6 +1477,12 @@ export async function reviewCollectorVersion(
   if (!locked.rowCount) return null;
   const result = await tx.query(
     `UPDATE collector_versions SET review_status = $5, review_comment = $6,
+         approved_capability_version = CASE WHEN $5 = 'APPROVED' THEN (
+           SELECT cap.version FROM capabilities cap
+           WHERE cap.organization_id=$1 AND cap.project_id=$2
+             AND cap.id::text=collector_versions.definition->>'capabilityId' AND cap.status='ACTIVE'
+           FOR SHARE
+         ) END,
          reviewed_by = $7, reviewed_at = now()
       WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
         AND version = $4 AND review_status = 'PENDING'

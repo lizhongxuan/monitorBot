@@ -10,7 +10,7 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import { createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
-import type { ChatDetail } from "../../../web/monitor/src/chat-contract.ts";
+import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and scoped read-only lookup", () => {
@@ -20,6 +20,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
   const scope = { organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", userId: "fixture-admin" };
   const posts: { thread?: string; message: string }[] = [];
   let inspections = 0;
+  let delayed: (() => void) | undefined;
+  let reportPending: (() => void) | undefined;
+  const inspected: string[] = [];
   let config: AppConfig;
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -27,6 +30,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     if (req.method === "GET") {
       inspections++;
       const thread = url.searchParams.get("thread");
+      if (thread?.startsWith("target_")) {
+        inspected.push(thread);
+        res.end(JSON.stringify({ thread, reply: "原线程已完成" }));
+        return;
+      }
       if (inspections === 1) res.writeHead(202).end(JSON.stringify({ thread, status: "needs_approval" }));
       else res.end(JSON.stringify({ thread, reply: "已授权并完成" }));
       return;
@@ -36,7 +44,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const payload = JSON.parse(body);
     posts.push(payload);
     const thread = payload.thread || "thread_" + randomUUID();
-    if (payload.message === "单独会话") {
+    if (payload.message.endsWith("\n等待核验授权")) {
+      res.writeHead(202).end(JSON.stringify({thread:"target_"+randomUUID(),status:"needs_approval"}));
+    } else if (payload.message.endsWith("\n延迟核验")) {
+      delayed = () => res.writeHead(202).end(JSON.stringify({thread:"target_"+randomUUID(),status:"working"}));
+      reportPending?.();
+    } else if (payload.message.endsWith("\n丢失核验回执")) res.destroy();
+    else if (payload.message === "单独会话") {
       const routed = url.pathname === "/hooks/api/bots/chat-only/messages" && req.headers.authorization === "Bearer chat-only-fixture";
       res.end(JSON.stringify({ thread, reply: routed ? "独立 Bot" : "默认 Bot" }));
     }
@@ -377,5 +391,119 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(denied?.content).toEqual(missing?.content);
     expect(denied?.references).toEqual([]);
     expect(posts.length).toBe(initial);
+  });
+
+  const goalPost = (path: string, payload: Record<string, unknown>, auth = headers) =>
+    app.inject({method:"POST",url:base+"/goals"+path,headers:auth,payload});
+
+  it("leaves no orphan turns or goals when Bot transport is unavailable", async () => {
+    const {openMausBotBotId, openMausBotApiKey, ...noBot} = config;
+    const isolated = await createMonitorApp({database,webRoot:"/nonexistent",config:noBot});
+    const requestId = randomUUID();
+    try {
+      const result = await isolated.inject({method:"POST",url:base+"/goals",headers,payload:{requestId,goal:"未配置模型"}});
+      expect(result.statusCode).toBe(409);
+      const rows = await database.transaction(scope, tx =>
+        tx.query("SELECT id FROM monitor_chat_turns WHERE request_id=$1",[requestId]));
+      expect(rows.rowCount).toBe(0);
+      expect((await goalPost("", {requestId,goal:"   "})).statusCode).toBe(400);
+    } finally { await isolated.close(); }
+  });
+
+  it("creates one isolated goal, leaves the source chat usable and never sends its history", async () => {
+    const chat = (await send("这个会话里有合成数据")).json<ChatDetail>();
+    const initial = posts.length;
+    const payload = {chatId:chat.id,requestId:randomUUID(),goal:"核对输入中是否包含日期"};
+    const replies = await Promise.all([goalPost("",payload),goalPost("",payload)]);
+    for (const response of replies) expect(response.statusCode,response.body).toBe(200);
+    const goal = replies[0]!.json<ChatTask>();
+    expect(replies[1]!.json().id).toBe(goal.id);
+    expect(posts.length).toBe(initial+1);
+    expect(posts.at(-1)?.thread).toBeUndefined();
+    expect(posts.at(-1)?.message).not.toContain("合成数据");
+    expect(posts.at(-1)?.message).toContain(payload.goal);
+    expect((await goalPost("",{ ...payload,goal:"冲突" })).statusCode).toBe(409);
+    const finished = (await get("/tasks/"+goal.id)).json<ChatTask>();
+    expect(finished).toMatchObject({status:"DONE",goal:{
+      target:payload.goal,botId:"chat-test",chatId:chat.id,answer:expect.stringContaining(payload.goal),
+      canRefresh:false,canStop:false,
+    }});
+    expect((await get("/"+chat.id)).json().messages.at(-1).references[0].id).toBe(goal.id);
+    const listed = (await get("/tasks?kind=goal&chatId="+chat.id)).json().items;
+    expect(listed).toHaveLength(1);
+    expect(listed[0].goal.answer).toBeUndefined();
+    expect(listed[0].goal.thread).toBeUndefined();
+    expect((await get("/tasks?kind=goal&chatId="+randomUUID())).json().items).toEqual([]);
+    expect((await send("查看核验任务 "+goal.id,chat.id)).json().messages.at(-1).references[0].id).toBe(goal.id);
+    expect(posts.length).toBe(initial+1);
+    expect((await goalPost("/"+goal.id+"/stop",{version:finished.goal!.version})).statusCode).toBe(409);
+    await send("继续聊天",chat.id);
+    expect(posts.at(-1)?.thread).toBeTruthy();
+    expect(posts.at(-1)?.thread).not.toBe(finished.goal?.thread);
+  });
+
+  it("stops locally, checks the same upstream approval after stop and never resubmits", async () => {
+    const initial = posts.length;
+    const previous = (await get("")).json().pendingGoals ?? 0;
+    const start = (await goalPost("",{requestId:randomUUID(),goal:"等待核验授权"})).json<ChatTask>();
+    const path = "/"+start.id;
+    expect(start.status).toBe("WAITING_APPROVAL");
+    const inbox = async () => (await get("/tasks?kind=goal&status=attention")).json().items.map((task: ChatTask) => task.id);
+    expect(await inbox()).toContain(start.id);
+    expect((await get("")).json().pendingGoals).toBe(previous + 1);
+    expect(start.goal).toMatchObject({canRefresh:true,canStop:true});
+    const active = (await get("/tasks?kind=goal&status=active")).json().items;
+    expect(active.map((task: ChatTask) => task.id)).toContain(start.id);
+    const index = inspected.length;
+    const v = start.goal!.version;
+    expect((await goalPost(path+"/stop",{version:v+1})).statusCode).toBe(409);
+    const foreign = await login("fixture-operator");
+    for (const auth of [foreign,await loginOtherProject()]) {
+      expect((await get("/tasks"+path,auth)).statusCode).toBe(404);
+      expect((await get("/tasks?kind=goal",auth)).json().items).toEqual([]);
+      expect((await goalPost(path+"/refresh",{},auth)).statusCode).toBe(404);
+      expect((await goalPost(path+"/stop",{version:v},auth)).statusCode).toBe(404);
+      expect((await goalPost("",{chatId:start.goal!.chatId,goal:"目标",requestId:randomUUID()},auth)).statusCode).toBe(404);
+    }
+    const viewer = await login("fixture-viewer");
+    expect((await goalPost("",{goal:"目标",requestId:randomUUID()},viewer)).statusCode).toBe(403);
+    const changed = await createMonitorApp({database,webRoot:"/nonexistent",config:{...config,openMausBotBotId:"other"}});
+    try {
+      const mismatch = await changed.inject({method:"POST",url:base+"/goals"+path+"/refresh",headers,payload:{}});
+      expect(mismatch.statusCode).toBe(409);
+    } finally { await changed.close(); }
+    const stopped = (await goalPost(path+"/stop",{version:v})).json<ChatTask>();
+    expect(stopped).toMatchObject({status:"STOPPED",goal:{upstreamStatus:"WAITING_APPROVAL",canStop:false,canRefresh:true}});
+    expect((await goalPost(path+"/stop",{version:v})).json()).toEqual(stopped);
+    expect(await inbox()).not.toContain(start.id);
+    expect((await get("")).json().pendingGoals ?? 0).toBe(previous);
+    expect(inspected.length).toBe(index);
+    const checked = (await goalPost(path+"/refresh",{})).json<ChatTask>();
+    expect(checked).toMatchObject({status:"STOPPED",goal:{upstreamStatus:"DONE",answer:"原线程已完成",canRefresh:false}});
+    expect((await goalPost(path+"/refresh",{})).json()).toEqual(checked);
+    expect(inspected.slice(index)).toEqual([start.goal!.thread]);
+    expect(posts.length).toBe(initial+1);
+    expect((await get("/tasks?kind=goal&status=ended")).json().items[0].id).toBe(start.id);
+  });
+
+  it("keeps a late submit receipt when stopped in flight and protects lost responses from replay", async () => {
+    const initial = posts.length;
+    const waiting = new Promise<void>(resolve => { reportPending = resolve; });
+    const payload = {requestId:randomUUID(),goal:"延迟核验"};
+    const launch = goalPost("",payload).then(r=>r.json<ChatTask>());
+    await waiting;
+    try {
+      const reserved = (await goalPost("",payload)).json<ChatTask>();
+      expect(reserved.status).toBe("SUBMITTING");
+      const stopped = (await goalPost("/"+reserved.id+"/stop",{version:reserved.goal!.version})).json<ChatTask>();
+      expect(stopped.status).toBe("STOPPED");
+    } finally { delayed?.(); }
+    const result = await launch;
+    expect(result).toMatchObject({status:"STOPPED",goal:{upstreamStatus:"RUNNING",canRefresh:true,thread:expect.any(String)}});
+    const lost = {requestId:randomUUID(),goal:"丢失核验回执"};
+    const transaction = (await goalPost("",lost)).json<ChatTask>();
+    expect(transaction).toMatchObject({status:"SUBMIT_UNKNOWN",goal:{canRefresh:false}});
+    expect((await goalPost("",lost)).json().id).toBe(transaction.id);
+    expect(posts.length).toBe(initial+2);
   });
 });

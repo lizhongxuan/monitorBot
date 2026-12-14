@@ -306,7 +306,8 @@ const superAdminScope = {
         name: "Super admin synthetic collector",
         sourceType: "DATA_SOURCE",
         cadenceSeconds: 60,
-        definition: { capabilityId: "10000000-0000-4000-8000-000000000001", objectType: "release", sampleEvents: [] },
+        definition: { capabilityId: "10000000-0000-4000-8000-000000000001", objectType: "release",
+          sampleEvents: [{ sourceEventId: "review-first", happenedAt: new Date().toISOString(), synthetic: true }] },
       },
     });
     expect(collector.statusCode).toBe(201);

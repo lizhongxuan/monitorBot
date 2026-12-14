@@ -105,6 +105,23 @@ export interface Gap {
 }
 
 export interface VersionSummary {
+  capabilityVersion?: number | null;
+  currentCapabilityVersion?: number | null;
+  reuse?: {
+    collectorId: string;
+    version: number;
+    capabilityVersion: number;
+    cadenceSeconds: number;
+    freshnessSeconds: number | null;
+    reason: string;
+  } | null;
+  verification?: {
+    batchId: string;
+    at: string;
+    status: "PASS" | "FAILED";
+    reason?: string;
+    records: number;
+  } | null;
   id?: string;
   version: number;
   status: string;
@@ -147,6 +164,7 @@ export interface ReviewedConfiguration {
 }
 
 export interface ReusedCollectorSelection {
+  expectedCapabilityVersion: number;
   collectorId: string;
   version: number;
   reason: string;

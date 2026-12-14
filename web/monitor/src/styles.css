@@ -497,3 +497,20 @@ td small { margin-top: 4px; color: #9aa4b0; font-size: 9px; }
 .fixture-login-card label { display: grid; gap: 7px; margin-top: 5px; font-size: 13px; font-weight: 600; }
 .fixture-login-card select { min-height: 42px; padding: 0 10px; border: 1px solid #d1dce9; border-radius: 8px; color: #24364b; background: #fff; }
 .fixture-login-card .text-button { align-self: flex-start; }
+
+.review-card, .review-reuse > *, .reuse-evidence { min-width: 0; overflow-wrap: anywhere; }
+.review-reuse, .reuse-evidence {
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.55; color: #526176; font-size: 12px;
+}
+.review-reuse :is(select, textarea, label, small) { font-size: 12px; }
+.review-reuse :is(small, label span) { color: #627188; }
+.reuse-evidence {
+  display: grid; gap: 5px; margin: 10px 0; padding: 12px;
+  border: 1px solid #e1e7f3; border-radius: 10px; background: #f7f8fc;
+}
+.reuse-evidence strong, .review-reuse strong { color: #344466; }
+.reuse-evidence p, .review-reuse p { margin: 0; }
+.reuse-evidence summary, .review-reuse summary { color: #5047c6; cursor: pointer; }
+.review-footer, .review-topline { flex-wrap: wrap; }
+.review-card .form-error { color: #ad353e; }

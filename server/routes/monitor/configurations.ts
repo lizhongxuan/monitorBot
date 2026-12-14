@@ -13,6 +13,7 @@ import { validateConnectorParameters, validateInputContract } from "../../monito
 import { evaluateRuleDefinition, type RuleOutcome } from "../../monitor/rule-evaluator.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
+import { captureReuse, verifyReuse, type ReuseChoice } from "./collector-reuse.ts";
 import { redactVersionFields } from "./configuration-redaction.ts";
 import {
   createCollectorVersion,
@@ -313,7 +314,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const items = await deps.database.transaction(storeScope(actor), (tx) => listRules(tx));
     const canInspectReviewDetails = hasRole(actor, "admin", "operator", "reviewer");
     return {
-      items: canInspectReviewDetails ? items : items.map((item) => redactVersionFields(item, ["skillRef", "skillSnapshot", "notificationPolicy"])),
+      items: canInspectReviewDetails ? items : items.map((item) => redactVersionFields(item, ["skillRef", "skillSnapshot", "notificationPolicy", "reuse", "verification", "reviewComment"])),
     };
   });
   app.post<{ Body: ConfigurationBody }>("/api/monitor/rules", { schema: { body: bodySchema() } }, async (request, reply) => {
@@ -374,7 +375,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     expectedVersion: number;
     decision: "approve" | "reject";
     comment?: string;
-    reusedCollector?: { collectorId: string; version: number; reason: string };
+    reusedCollector?: ReuseChoice;
   } }>("/api/monitor/rules/:id/versions/:version/reviews", {
     schema: {
       params: versionParams,
@@ -392,6 +393,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
             properties: {
               collectorId: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" },
               version: { type: "integer", minimum: 1 },
+              expectedCapabilityVersion: { type: "integer", minimum: 1, maximum: 2147483647 },
               reason: { type: "string", minLength: 1, maxLength: 500 },
             },
           },
@@ -417,7 +419,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         return { status: 422, body: errorBody("REUSE_REQUIRES_APPROVAL", "复用采集器只能随规则批准一并记录") };
       }
       let comment = body.comment?.trim() ?? "";
-      let reuseBinding: { id: string; capabilityVersion: number } | undefined;
+      let reuseBinding: Awaited<ReturnType<typeof captureReuse>>;
       let reuseAuditDetails: Record<string, unknown> | undefined;
       if (body.reusedCollector) {
         const ruleResult = await tx.query<{ definition: Record<string, unknown> }>(
@@ -433,32 +435,10 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         if (typeof capabilityId !== "string" || typeof objectType !== "string") {
           return { status: 409, body: errorBody("REUSE_RULE_UNBOUND", "规则版本没有可核验的数据能力和对象绑定") };
         }
-        const collectorResult = await tx.query<{ id: string; capabilityVersion: number }>(
-          `SELECT version_row.id, capability.version AS "capabilityVersion"
-             FROM collectors collector
-             JOIN collector_versions version_row
-               ON version_row.organization_id = collector.organization_id
-              AND version_row.project_id = collector.project_id
-              AND version_row.collector_id = collector.id
-             JOIN capabilities capability
-               ON capability.organization_id = collector.organization_id
-              AND capability.project_id = collector.project_id
-              AND capability.id::text = $5
-            WHERE collector.organization_id = $1 AND collector.project_id = $2
-              AND collector.id = $3 AND collector.running_version = $4
-              AND collector.status = 'ACTIVE' AND version_row.version = $4
-              AND version_row.review_status = 'APPROVED'
-              AND version_row.definition->>'capabilityId' = $5
-              AND version_row.definition->>'objectType' = $6
-              AND capability.object_type = $6 AND capability.status = 'ACTIVE'
-            FOR SHARE OF collector, version_row, capability`,
-          [tx.scope.organizationId, tx.scope.projectId, body.reusedCollector.collectorId,
-            body.reusedCollector.version, capabilityId, objectType],
-        );
-        if (!collectorResult.rowCount) {
-          return { status: 409, body: errorBody("REUSE_COLLECTOR_NOT_ACTIVE", "所选采集器版本未处于同能力、同对象的已批准运行状态") };
+        reuseBinding = await captureReuse(tx, definition!, body.reusedCollector);
+        if (!reuseBinding) {
+          return { status: 409, body: errorBody("REUSE_COLLECTOR_NOT_ACTIVE", "采集器运行版本、读取范围或授权已变化，请重新试跑") };
         }
-        reuseBinding = collectorResult.rows[0];
         const reason = body.reusedCollector.reason.trim();
         if (!reason) return { status: 422, body: errorBody("REUSE_REASON_REQUIRED", "复用已核验采集器时必须填写原因") };
         const evidence = `复用已核验采集器 ${body.reusedCollector.collectorId} v${body.reusedCollector.version}；原因：${reason}`;
@@ -476,9 +456,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       if (!row) return { status: 409, body: errorBody("REVIEW_CONFLICT", "版本不存在、过期或已经审核") };
       if (reuseBinding) {
         await tx.query(
-          `UPDATE rule_versions SET reused_collector_version_id = $5, reused_capability_version = $6
+          `UPDATE rule_versions SET reused_collector_version_id = $5, reused_capability_version = $6, reuse_snapshot = $7
             WHERE organization_id = $1 AND project_id = $2 AND rule_id = $3 AND version = $4`,
-          [tx.scope.organizationId, tx.scope.projectId, request.params.id, version, reuseBinding.id, reuseBinding.capabilityVersion],
+          [tx.scope.organizationId, tx.scope.projectId, request.params.id, version, reuseBinding.row.id, reuseBinding.row.capabilityVersion, reuseBinding.snapshot],
         );
       }
       await appendAudit(tx, actor, {
@@ -503,6 +483,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       }
       const action = body.action === "enable" ? "activate" : body.action;
       let collectorVersionId: string | undefined;
+      let verification: Awaited<ReturnType<typeof verifyReuse>>["check"] | undefined;
       if (action === "activate" || action === "rollback") {
         const config = (await listRules(tx, { id: request.params.id }))[0];
         const targetVersion = action === "rollback" ? body.targetVersion : body.expectedVersion;
@@ -515,27 +496,42 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         if (definition.objectType === "connection_attempt") {
           return { status: 409, body: errorBody("CONNECTION_VERIFY_REQUIRED", "请在连接监控中验证首批数据并联合启用") };
         }
-        // Explicit reuse binds the exact approved collector and authorization
-        // revision. Never silently fall back to another matching collector.
-        const dependency = await tx.query<{ id: string }>(
-          `SELECT cv.id FROM capabilities capability
-             JOIN collectors c ON c.organization_id = capability.organization_id AND c.project_id = capability.project_id
-             JOIN collector_versions cv ON cv.organization_id = c.organization_id AND cv.project_id = c.project_id
-               AND cv.collector_id = c.id AND cv.version = c.running_version
-            WHERE capability.organization_id = $1 AND capability.project_id = $2
-              AND capability.id::text = $3 AND capability.status = 'ACTIVE' AND capability.object_type = $4
-              AND c.status = 'ACTIVE' AND cv.review_status = 'APPROVED'
-              AND cv.definition->>'capabilityId' = $3 AND cv.definition->>'objectType' = $4
-              AND ($5::uuid IS NULL OR (cv.id = $5 AND capability.version = $6))
-              AND ($5::uuid IS NOT NULL OR $7::text IS NULL OR cv.definition->>'requestId' = $7)
-            ORDER BY c.id LIMIT 2 FOR SHARE OF capability, c, cv`,
-          [tx.scope.organizationId, tx.scope.projectId, capabilityId, definition.objectType,
-            version?.reusedCollectorVersionId ?? null, version?.reusedCapabilityVersion ?? null, definition.requestId ?? null],
-        );
-        if (dependency.rowCount !== 1) {
-          return { status: 409, body: errorBody("ACTION_REJECTED", "未找到唯一匹配的运行采集器，或原授权已变化，请重新核对并试跑") };
+        if (version?.reusedCollectorVersionId) {
+          const locked = await tx.query(`SELECT id FROM rules WHERE organization_id=$1 AND project_id=$2
+             AND id=$3 AND current_version=$4 FOR UPDATE`,
+            [tx.scope.organizationId, tx.scope.projectId, request.params.id, body.expectedVersion]);
+          if (!locked.rowCount) return { status: 409, body: errorBody("VERSION_CONFLICT", "规则版本已变化，请刷新后核对") };
+          const result = await verifyReuse(tx, String(version.id), definition, version.reuse as ReuseChoice | undefined);
+          verification = result.check;
+          if (verification.status !== "PASS" || !result.collectorVersionId) {
+            await appendAudit(tx, actor, {
+              action: `rule.${body.action}`, objectType: "rule", objectId: request.params.id, outcome: "FAILED",
+              details: { targetVersion, verification },
+            });
+            return { status: 409, body: errorBody("REUSE_VERIFICATION_FAILED", verification.reason ?? "首批校验未通过") };
+          }
+          collectorVersionId = result.collectorVersionId;
+        } else {
+          const dependency = await tx.query<{ id: string }>(
+            `SELECT cv.id FROM capabilities capability
+               JOIN collectors c ON c.organization_id = capability.organization_id AND c.project_id = capability.project_id
+               JOIN collector_versions cv ON cv.organization_id = c.organization_id AND cv.project_id = c.project_id
+                 AND cv.collector_id = c.id AND cv.version = c.running_version
+              WHERE capability.organization_id = $1 AND capability.project_id = $2
+                AND capability.id::text = $3 AND capability.status = 'ACTIVE' AND capability.object_type = $4
+                AND c.status = 'ACTIVE' AND cv.review_status = 'APPROVED'
+                AND cv.definition->>'capabilityId' = $3 AND cv.definition->>'objectType' = $4
+                AND (cv.approved_capability_version IS NULL OR cv.approved_capability_version=capability.version)
+                AND ($5::text IS NULL OR cv.definition->>'requestId' = $5)
+              ORDER BY c.id LIMIT 2 FOR SHARE OF capability, c, cv`,
+            [tx.scope.organizationId, tx.scope.projectId, capabilityId, definition.objectType,
+              definition.requestId ?? null],
+          );
+          if (dependency.rowCount !== 1) {
+            return { status: 409, body: errorBody("ACTION_REJECTED", "未找到唯一匹配的运行采集器，或原授权已变化，请重新核对并试跑") };
+          }
+          collectorVersionId = dependency.rows[0]!.id;
         }
-        collectorVersionId = dependency.rows[0]!.id;
       }
       const row = await setRuleAction(tx, {
         ruleId: request.params.id, expectedCurrentVersion: body.expectedVersion, action,
@@ -543,7 +539,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         ...(body.targetVersion !== undefined ? { targetVersion: body.targetVersion } : {}),
       });
       if (!row) return { status: 409, body: errorBody("ACTION_REJECTED", "规则未审批、版本冲突或目标版本不可运行") };
-      await appendAudit(tx, actor, { action: `rule.${body.action}`, objectType: "rule", objectId: request.params.id, outcome: "SUCCEEDED", details: { expectedVersion: body.expectedVersion } });
+      await appendAudit(tx, actor, { action: `rule.${body.action}`, objectType: "rule", objectId: request.params.id, outcome: "SUCCEEDED", details: {
+        expectedVersion: body.expectedVersion, ...(verification ? { verification, collectorVersionId, targetVersion: body.targetVersion ?? body.expectedVersion } : {}),
+      } });
       return { status: 200, body: row };
     }));
     return response(reply, result);

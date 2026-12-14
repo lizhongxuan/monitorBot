@@ -1,4 +1,4 @@
-import type { ChatPage, ChatReference, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
+import type { ChatPage, ChatReference, ChatTask, ChatGoal } from "../../../web/monitor/src/chat-contract.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 
 const kinds: Record<string, string> = {
@@ -11,27 +11,68 @@ const states: Record<string, string> = {
   QUEUED: "已排队", RUNNING: "执行中", DONE: "已完成", FAILED: "执行失败", SUBMITTING: "正在提交",
   WAITING_APPROVAL: "请在 OpenMausBot 原应用完成授权，再回查结果。", SUBMIT_UNKNOWN: "提交结果未知，请勿重复提交。",
 };
+// A stopped task can still receive an upstream result. Never conflate the two states.
+type GoalFields = Omit<ChatGoal,"canRefresh"|"canStop"> & { stoppedAt?: string; hasThread: boolean; upstreamAt: string };
+function goalTask(row: { id: string; status: string; createdAt: Date; updatedAt: Date }, fields: GoalFields): ChatTask {
+  const { stoppedAt, hasThread, upstreamAt, ...snapshot } = fields;
+  const upstream = snapshot.upstreamStatus;
+  const terminal = ["DONE","FAILED"].includes(upstream);
+  const pending = !terminal && hasThread && upstream !== "SUBMITTING";
+  const local = stoppedAt ? "本地已停止。未取消上游请求。" : "";
+  const summary = upstream === "DONE" ? "核验已返回结果"
+    : stoppedAt && upstream === "WAITING_APPROVAL" ? "上游仍待授权。"
+    : states[upstream] ?? "上游状态待核实";
+  return {
+    id: row.id, title: "目标核验 · " + [...snapshot.target].slice(0, 64).join(""),
+    status: row.status, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+    summary: local + summary, references: [],
+    goal: { ...snapshot, canRefresh: pending, canStop: !stoppedAt && !terminal },
+    steps: [
+      { title: "登记目标并固定 Bot 配置", status: "DONE", updatedAt: row.createdAt.toISOString() },
+      ...(stoppedAt ? [{ title: "停止本地后续步骤", status: "STOPPED", updatedAt: stoppedAt }] : []),
+      { title: "OpenMausBot 单次核验", status: upstream, updatedAt: upstreamAt },
+    ].sort((a,b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt)),
+  };
+}
+
 const verdicts: Record<string, string> = { RISK: "风险", UNKNOWN: "待确认", PASS: "通过" };
 
 export async function taskPage(tx: StoreTransaction, before?: string, id?: string, filter?: string, today = false,
-  lookup = false): Promise<ChatPage<ChatTask> & { total?: number }> {
+  lookup = false, options?: {kind?: "goal"; chatId?: string}): Promise<ChatPage<ChatTask> & { total?: number }> {
   const { organizationId, projectId } = tx.scope;
   const selected = await tx.query<{
     id: string; kind: string; status: string; createdAt: Date; updatedAt: Date; subject: string | null;
-    outcome: string | null; steps: ChatTask["steps"]; refs: ChatReference[]; total: number;
+    outcome: string | null; steps: ChatTask["steps"]; refs: ChatReference[]; total: number; goal: GoalFields | null;
   }>(
-    `WITH page AS (
-       SELECT id, operation_type, status, created_at, updated_at, result, input,
-              ${lookup ? "count(*) OVER()::int" : "NULL"} AS total
-       FROM operations WHERE organization_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR id=$3)
+    `WITH visible AS NOT MATERIALIZED (
+       SELECT id,operation_type,status,created_at,updated_at,result,input
+         FROM operations WHERE organization_id=$1 AND project_id=$2 AND NOT $8 AND $9::uuid IS NULL
+       UNION ALL
+       SELECT id,'goal.verify',CASE WHEN stopped_at IS NOT NULL THEN 'STOPPED'
+         WHEN upstream_status='SUBMITTING' AND created_at < now()-interval '45 seconds' THEN 'SUBMIT_UNKNOWN'
+         ELSE upstream_status END,created_at,GREATEST(updated_at,stopped_at),NULL,NULL
+         FROM monitor_goal_runs WHERE organization_id=$1 AND project_id=$2 AND user_id=$7
+           AND ($9::uuid IS NULL OR chat_id=$9)
+     ), page AS (
+       SELECT *,${lookup ? "count(*) OVER()::int" : "NULL"} AS total
+       FROM visible WHERE ($3::uuid IS NULL OR id=$3)
          AND ($4::uuid IS NULL OR (created_at,id) < (
-           SELECT created_at,id FROM operations WHERE organization_id=$1 AND project_id=$2 AND id=$4))
+           SELECT created_at,id FROM visible WHERE id=$4))
          AND (NOT $6 OR updated_at>=date_trunc('day',now(),'Asia/Shanghai'))
-         AND ($5::text IS NULL OR CASE WHEN $5='ended' THEN status IN ('DONE','FAILED')
-              WHEN $5='active' THEN status NOT IN ('DONE','FAILED') ELSE status=$5 END)
+         AND ($5::text IS NULL OR CASE WHEN $5='ended' THEN status IN ('DONE','FAILED','STOPPED')
+              WHEN $5='attention' THEN operation_type='goal.verify' AND status IN ('WAITING_APPROVAL','SUBMIT_UNKNOWN')
+              WHEN $5='active' THEN status NOT IN ('DONE','FAILED','STOPPED') ELSE status=$5 END)
        ORDER BY created_at DESC,id DESC LIMIT ${lookup ? 5 : 26}
      )
      SELECT p.id, p.operation_type AS kind, p.status, p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+       CASE WHEN g.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+         'chatId',g.chat_id,'target',g.target,'botId',g.bot_id,'configVersion',g.config_version,
+         'version',g.revision + (g.stopped_at IS NOT NULL)::int, 'stoppedAt',g.stopped_at,
+         'hasThread',g.thread_id IS NOT NULL, 'upstreamAt',g.updated_at,
+         'upstreamStatus',CASE WHEN g.upstream_status='SUBMITTING' AND g.created_at < now()-interval '45 seconds'
+           THEN 'SUBMIT_UNKNOWN' ELSE g.upstream_status END,
+         'answer',CASE WHEN $3::uuid IS NOT NULL THEN g.answer END,
+         'thread',CASE WHEN $3::uuid IS NOT NULL THEN g.thread_id END)) END AS goal,
        p.total, CASE WHEN p.result->'results' @> '[{"outcome":"RISK"}]' THEN 'RISK'
          WHEN p.result->>'judgmentOutcome'='UNKNOWN' OR p.result->'results' @> '[{"outcome":"UNKNOWN"}]' THEN 'UNKNOWN'
          ELSE COALESCE(p.result#>>'{results,0,outcome}',p.result->>'judgmentOutcome') END AS outcome,
@@ -44,12 +85,14 @@ export async function taskPage(tx: StoreTransaction, before?: string, id?: strin
            THEN p.result->'results' ELSE '[]' END) item
          JOIN monitor_events e ON e.organization_id=$1 AND e.project_id=$2 AND
            e.id = CASE WHEN pg_input_is_valid(item->>'eventId','uuid') THEN (item->>'eventId')::uuid END),'[]') AS refs
-     FROM page p LEFT JOIN monitor_requests r ON r.organization_id=$1 AND r.project_id=$2 AND r.id=CASE WHEN pg_input_is_valid(p.input->>'requestId','uuid') THEN (p.input->>'requestId')::uuid END
+     FROM page p LEFT JOIN monitor_goal_runs g ON p.operation_type='goal.verify' AND g.id=p.id
+       AND g.organization_id=$1 AND g.project_id=$2 AND g.user_id=$7
+     LEFT JOIN monitor_requests r ON r.organization_id=$1 AND r.project_id=$2 AND r.id=CASE WHEN pg_input_is_valid(p.input->>'requestId','uuid') THEN (p.input->>'requestId')::uuid END
      LEFT JOIN source_events s ON s.organization_id=$1 AND s.project_id=$2 AND s.id=CASE WHEN pg_input_is_valid(p.input->>'sourceEventId','uuid') THEN (p.input->>'sourceEventId')::uuid END
      LEFT JOIN connection_trials t ON t.organization_id=$1 AND t.project_id=$2 AND t.collector_version_id=s.collector_version_id
-     ORDER BY p.created_at DESC,p.id DESC`, [organizationId, projectId, id, before, filter, today],
+     ORDER BY p.created_at DESC,p.id DESC`, [organizationId, projectId, id, before, filter, today, tx.scope.userId, options?.kind === "goal", options?.chatId],
   );
-  const items = selected.rows.slice(0, 25).map(row => ({
+  const items = selected.rows.slice(0, 25).map(row => row.goal ? goalTask(row, row.goal) : ({
     id: row.id, title: [kinds[row.kind] ?? "项目任务", row.subject].filter(Boolean).join(" · "),
     status: row.status, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     summary: [states[row.status], verdicts[row.outcome ?? ""], row.refs.length ? `关联 ${row.refs.length} 条事件` : ""].filter(Boolean).join(" · "),
@@ -142,7 +185,8 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   const index = digit ? (Number(digit) || "零一二三四五".indexOf(digit)) - 1 : /^这[条个项]/.test(message) ? 0 : -1;
   const ref = code ? previous.find(item => item.id === code) : previous[index];
   const connection = /连接失败|连接记录/.test(message);
-  const taskQuery = /长任务|任务进度|任务详情|任务列表|查.*任务|任务.*编号/.test(message);
+  const goalQuery = /目标任务|核验任务|目标核验/.test(message);
+  const taskQuery = goalQuery || /长任务|任务进度|任务详情|任务列表|查.*任务|任务.*编号/.test(message);
   const eventQuery = /告警|报警|异常记录|事件记录|风险事件|查.*异常|查.*事件/.test(message)
     || (connection && (explicitLookup || /^查/.test(message)));
   const wantsTask = taskQuery || ref?.kind === "task";
@@ -158,10 +202,10 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   if (!id && /编号|[a-z]+-\d+/i.test(message) && !user && !issue) return answer("请提供完整的任务或事件编号。");
   if (!id && /上周|上月|昨天|本月|最近\s*\d|过去|小时内|分钟内/.test(message)) return answer("目前支持查询全部或今天的项目记录，暂不能按这个时间范围过滤。");
   if (wantsTask || (id && !wantsEvent)) {
-    const filter = /等待授权|待授权|审批中/.test(message) ? "WAITING_APPROVAL" : /提交未知|结果未知/.test(message) ? "SUBMIT_UNKNOWN" :
+    const filter = /已停止|本地停止/.test(message) ? "STOPPED" : /等待授权|待授权|审批中/.test(message) ? "WAITING_APPROVAL" : /提交未知|结果未知/.test(message) ? "SUBMIT_UNKNOWN" :
       /已结束/.test(message) ? "ended" : /已完成/.test(message) ? "DONE" : /失败/.test(message) ? "FAILED" :
       /未完成|进行中/.test(message) ? "active" : /运行中/.test(message) ? "RUNNING" : undefined;
-    const tasks = await taskPage(tx, undefined, id, id ? undefined : filter, !id && /今天|今日/.test(message), true);
+    const tasks = await taskPage(tx, undefined, id, id ? undefined : filter, !id && /今天|今日/.test(message), true, goalQuery ? {kind: "goal"} : undefined);
     if (tasks.items.length) {
       const rows = tasks.items.map(t => `${formatDate(new Date(t.updatedAt))} · ${t.title} · ${t.summary}`);
       return answer(`当前项目 · 长任务记录 · 共 ${tasks.total} 项${tasks.total! > 5 ? "，按创建顺序显示最近 5 项" : ""}（更新时间，北京时间）\n` + rows.join("\n"),

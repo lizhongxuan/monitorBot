@@ -52,15 +52,28 @@ export function reviewAssociation(item: ReviewItem, allItems: ReviewItem[]): Rev
   };
 }
 
+export function runningCollector(item: ReviewItem): VersionSummary | undefined {
+  if (item.kind !== "collectors" || item.connectionManaged || item.status !== "ACTIVE") return;
+  const row = item.versions.find(v => v.version === item.runningVersion);
+  if (!row || row.status !== "APPROVED" || !row.capabilityVersion ||
+      row.currentCapabilityVersion !== row.capabilityVersion) return;
+  return row;
+}
+
+// A selection remains valid only for the exact collector and authorization the reviewer saw.
+export function reuseSelectionKey(item: ReviewItem): string {
+  const row = runningCollector(item);
+  return row ? [item.id, row.version, row.capabilityVersion].join(":") : "";
+}
+
 export function reusableCollectorCandidates(rule: ReviewItem, allItems: ReviewItem[]): ReviewItem[] {
   if (rule.kind !== "rules") return [];
   const ruleDefinition = definition(rule);
   if (typeof ruleDefinition.capabilityId !== "string" || typeof ruleDefinition.objectType !== "string") return [];
   return allItems.filter((candidate) => {
-    if (candidate.kind !== "collectors" || candidate.status !== "ACTIVE" || candidate.runningVersion == null) return false;
-    const approved = candidate.versions.find((version) => version.version === candidate.runningVersion);
+    const approved = runningCollector(candidate);
     const approvedDefinition = approved?.definition;
-    return approved?.status === "APPROVED"
+    return !!approved
       && approvedDefinition?.capabilityId === ruleDefinition.capabilityId
       && approvedDefinition?.objectType === ruleDefinition.objectType;
   }).sort((left, right) => left.name.localeCompare(right.name, "zh-CN") || left.id.localeCompare(right.id));

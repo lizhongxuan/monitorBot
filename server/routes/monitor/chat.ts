@@ -8,6 +8,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
+import { registerGoalRoutes } from "./goal-runs.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -137,7 +138,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   return { id, turnId, botId, version: 1, thread: chat?.thread ?? null, message };
 }
 
-function resultFor(out: Outgoing, result: BotSubmitResult | BotInspectResult): { status: Status; answer: string | null; thread?: string } | null {
+function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitResult | BotInspectResult): { status: Status; answer: string | null; thread?: string } | null {
   if ("thread" in result && result.thread && out.thread && result.thread !== out.thread) {
     return { status: "SUBMIT_UNKNOWN", answer: "Bot 返回的会话不匹配。请联系管理员核对原消息，勿重新发送。" };
   }
@@ -160,8 +161,7 @@ function resultFor(out: Outgoing, result: BotSubmitResult | BotInspectResult): {
 }
 
 // External calls run outside transactions. Late or concurrent poll results cannot overwrite a newer turn.
-async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
-  const { config, database } = deps;
+async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thread">) {
   const bot = new OpenMausBotAdapter({
     ...(config.openMausBotSocketPath ? { socketPath: config.openMausBotSocketPath } : { baseUrl: config.openMausBotBaseUrl! }),
     botId: config.openMausBotBotId!, keyProvider: () => config.openMausBotApiKey!,
@@ -169,6 +169,12 @@ async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
   const result = out.message ? await bot.submit({ message: out.message, ...(out.thread ? { thread: out.thread } : {}) }) : await bot.inspect(out.thread!);
   const state = resultFor(out, result);
   if (!state) reject(409, "暂时无法回查原会话，请稍后刷新。");
+  return state;
+}
+
+async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
+  const { config, database } = deps;
+  const state = await exchange(config, out);
   await database.transaction(storeScope(actor), async tx => {
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,version=version+1,updated_at=clock_timestamp()
@@ -202,6 +208,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         return denyRole(database, actor, reply, { action: "chat.access", objectType: "chat" });
       }
     });
+    registerGoalRoutes(routes, { ...deps, checkBot, reserve, exchange });
     routes.get<Page>("/api/monitor/chats", { schema: { querystring } }, async request => {
       return database.transaction(storeScope(requestActor(request)), async tx => {
         const result = await tx.query<ChatSummary>(
@@ -211,13 +218,18 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
               (SELECT updated_at,id FROM monitor_chats WHERE ${scoped} AND id=$4))
             ORDER BY updated_at DESC,id DESC LIMIT 26`, [...owner(tx), request.query.before]);
         const items = result.rows.slice(0, 25);
-        return { items, ...(result.rows.length > 25 ? { nextCursor: items.at(-1)!.id } : {}) };
+        const pending = await tx.query<{count:number}>(
+          `SELECT count(*)::int AS count FROM monitor_goal_runs
+            WHERE ${scoped} AND stopped_at IS NULL AND (upstream_status IN ('WAITING_APPROVAL','SUBMIT_UNKNOWN')
+              OR (upstream_status='SUBMITTING' AND created_at < now()-interval '45 seconds'))`, [...owner(tx)]);
+        const pendingGoals = pending.rows[0]!.count;
+        return { items, ...(pendingGoals ? { pendingGoals } : {}), ...(result.rows.length > 25 ? { nextCursor: items.at(-1)!.id } : {}) };
       });
     });
-    routes.get<{ Querystring: { before?: string; status?: "active" | "ended" } }>("/api/monitor/chats/tasks", {
-      schema: { querystring: { type: "object", properties: { before: uuid, status: { type: "string", enum: ["active","ended"] } } } },
+    routes.get<{ Querystring: { before?: string; status?: "active" | "ended" | "attention"; kind?: "goal"; chatId?: string } }>("/api/monitor/chats/tasks", {
+      schema: { querystring: { type: "object", properties: { before: uuid, kind: {type: "string", enum: ["goal"]}, chatId: uuid, status: { type: "string", enum: ["active","ended","attention"] } } } },
     }, async request => database.transaction(storeScope(requestActor(request)), tx =>
-      taskPage(tx, request.query.before, undefined, request.query.status)));
+      taskPage(tx, request.query.before, undefined, request.query.status, false, false, request.query)));
     routes.get<Resource>("/api/monitor/chats/tasks/:id", { schema: { params } }, async (request, reply) => {
       const page = await database.transaction(storeScope(requestActor(request)), tx => taskPage(tx, undefined, request.params.id));
       return page.items[0] ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见"));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ReviewedConfiguration } from "./types";
-import { reviewAssociation, reusableCollectorCandidates, type ReviewItem } from "./review-associations";
+import { reviewAssociation, reusableCollectorCandidates, reuseSelectionKey, type ReviewItem } from "./review-associations";
 
 function item(kind: ReviewItem["kind"], id: string, status: string, definition: Record<string, unknown>, extra: Partial<ReviewedConfiguration> = {}): ReviewItem {
   return {
@@ -12,7 +12,7 @@ function item(kind: ReviewItem["kind"], id: string, status: string, definition: 
     currentVersion: 1,
     runningVersion: status === "ACTIVE" ? 1 : null,
     approvedVersion: status === "ACTIVE" ? 1 : null,
-    versions: [{ version: 1, status: status === "ACTIVE" ? "APPROVED" : "PENDING_REVIEW", createdAt: "2026-12-14T00:00:00.000Z", definition }],
+    versions: [{ version: 1, capabilityVersion: 1, currentCapabilityVersion: 1, status: status === "ACTIVE" ? "APPROVED" : "PENDING_REVIEW", createdAt: "2026-12-14T00:00:00.000Z", definition }],
     ...extra,
   };
 }
@@ -39,6 +39,29 @@ describe("review configuration associations", () => {
     const linkedCollector = item("collectors", "collector-2", "DRAFT", { requestId: "request-1", capabilityId: "cap-1", objectType: "release" });
     const duplicate = item("collectors", "collector-3", "DRAFT", { requestId: "request-1", capabilityId: "cap-1", objectType: "release" });
     expect(reviewAssociation(linkedRule, [linkedRule, linkedCollector, duplicate])).toMatchObject({ ambiguous: true });
+  });
+
+  it("keeps the selected running version across a draft, but invalidates a cutover or changed authorization", () => {
+    const binding = {capabilityId:"cap", objectType:"release"};
+    const rule = item("rules","rule","DRAFT",binding);
+    const a = item("collectors","same-name","ACTIVE",binding);
+    const selection = reuseSelectionKey(a);
+    const v1 = a.versions[0]!;
+    a.versions.push({...v1, version:2, status:"PENDING_REVIEW"});
+    a.currentVersion = 2;
+    expect(reuseSelectionKey(a)).toBe(selection);
+    a.versions[1]!.status = "APPROVED";
+    a.runningVersion = 2;
+    expect(reuseSelectionKey(a)).not.toBe(selection);
+    expect(reuseSelectionKey(a)).not.toBe("");
+    a.versions[1]!.currentCapabilityVersion = 2;
+    expect(reuseSelectionKey(a)).toBe("");
+    expect(reusableCollectorCandidates(rule, [a])).toEqual([]);
+    a.versions[1]!.capabilityVersion = 2;
+    expect(reuseSelectionKey(a)).not.toBe(selection);
+    expect(reusableCollectorCandidates(rule, [{...a, connectionManaged:true}])).toEqual([]);
+    a.versions[1]!.capabilityVersion = null;
+    expect(reusableCollectorCandidates(rule, [a])).toEqual([]);
   });
 
   it("offers only currently active, approved collectors matching the rule binding", () => {

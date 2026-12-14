@@ -6,9 +6,10 @@ import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace, WorkHeader } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { connectionApi } from "./connection-api";
-import { monitorApi } from "./api";
+import { MonitorApiError, monitorApi } from "./api";
+import { ReuseEvidence } from "./ReuseEvidence";
 import type { CapabilityFilters } from "./api";
-import { reviewAssociation, reviewVersion as currentReviewVersion, reusableCollectorCandidates, type ReviewItem } from "./review-associations";
+import { reviewAssociation, reviewVersion as currentReviewVersion, reusableCollectorCandidates, reuseSelectionKey, runningCollector, type ReviewItem } from "./review-associations";
 import type {
   AuthOptions,
   Capability,
@@ -608,6 +609,7 @@ export function App() {
       return true;
     } catch (error) {
       setNotice({ kind: "error", text: errorText(error) });
+      if (error instanceof MonitorApiError && [401, 403, 409].includes(error.status)) await refresh();
       return false;
     } finally {
       setBusyId(null);
@@ -815,8 +817,16 @@ export function App() {
           const commentDraft = actor && canReview ? reviewComments[commentKey] ?? readDraft(commentKey) : "";
           const association = reviewAssociation(item, reviewItems);
           const reuseCandidates = reusableCollectorCandidates(item, reviewItems);
-          const selectedReuseCollectorId = reviewReuseCollectors[reviewKey] ?? "";
-          const selectedReuseCollector = reuseCandidates.find((candidate) => candidate.id === selectedReuseCollectorId);
+          const selectionKey = commentKey + ":reuse";
+          const selectedBinding = canReview ? reviewReuseCollectors[selectionKey] ?? readDraft(selectionKey) : "";
+          const selectedReuseCollector = reuseCandidates.find(candidate => reuseSelectionKey(candidate) === selectedBinding);
+          const selectedVersion = selectedReuseCollector && runningCollector(selectedReuseCollector);
+          const staleSelection = !!selectedBinding && !selectedVersion;
+          const reasonKey = selectionKey + ":" + selectedBinding;
+          const reasonDraft = selectedBinding ? reviewReuseReasons[reasonKey] ?? readDraft(reasonKey) : "";
+          const boundCapability = data.capabilities.state === "ready"
+            ? data.capabilities.value.find(cap => cap.id === version?.definition?.capabilityId)
+            : undefined;
           const previewState = rulePreviews[reviewKey];
           const reviewStatus = version?.status ?? item.status;
           const waiting = ["DRAFT", "PENDING_REVIEW"].includes(reviewStatus);
@@ -843,7 +853,8 @@ export function App() {
           const submitReview = (decision: "approve" | "reject") => {
             if (!isNextReview || reviewAdvance || busyId !== null) return;
             const comment = commentDraft.trim();
-            const reuseReason = (reviewReuseReasons[reviewKey] ?? "").trim();
+            const reuseReason = reasonDraft.trim();
+            if (decision === "approve" && staleSelection) return;
             if (decision === "reject" && !comment) {
               setReviewErrors((current) => ({ ...current, [reviewKey]: "退回时请填写原因。" }));
               return;
@@ -852,8 +863,9 @@ export function App() {
               setReviewErrors((current) => ({ ...current, [reviewKey]: "选择复用采集器时请填写复用原因。" }));
               return;
             }
-            const reusedCollector: ReusedCollectorSelection | undefined = decision === "approve" && selectedReuseCollector
-              ? { collectorId: selectedReuseCollector.id, version: selectedReuseCollector.runningVersion!, reason: reuseReason }
+            const reusedCollector: ReusedCollectorSelection | undefined = decision === "approve" && selectedReuseCollector && selectedVersion?.capabilityVersion
+              ? { collectorId: selectedReuseCollector.id, version: selectedVersion.version,
+                  expectedCapabilityVersion: selectedVersion.capabilityVersion, reason: reuseReason }
               : undefined;
             setReviewErrors((current) => {
               const next = { ...current };
@@ -864,6 +876,8 @@ export function App() {
               decision === "reject" ? "已提交退回意见" : "已提交审核",
               (snapshot) => {
                 saveDraft(commentKey);
+                saveDraft(selectionKey);
+                saveDraft(reasonKey);
                 setReviewComments((current) => ({ ...current, [commentKey]: "" }));
                 const nextPending = reviewItemsFromSnapshot(snapshot)
                   .filter((candidate) => !candidate.connectionManaged && ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(candidate)));
@@ -877,10 +891,12 @@ export function App() {
               <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
               <div className="review-version"><span>审核对象 · {reviewObjectType(item)}</span><strong>v{item.currentVersion}</strong></div>
+              {version?.reuse && <ReuseEvidence version={version} collectors={reviewItems}
+                running={item.runningVersion} active={item.status === "ACTIVE"} />}
               {association.requestIds.length > 0 && (
                 <div className="review-association">
                   <span>试跑需求：{association.requestIds.join("、")}</span>
-                  {association.peer
+                  {version?.reuse ? <span>采集方式已复用，无需为此规则启用其他采集器。</span> : association.peer
                     ? <span>关联{association.peer.kind === "rules" ? "规则" : "采集方式"}：{association.peer.name} · ID {association.peer.id} · v{association.peer.currentVersion}</span>
                     : <span>{association.ambiguous ? "存在多个候选配置，无法唯一关联" : "未找到同需求、同能力和同对象的对应配置"}</span>}
                 </div>
@@ -937,28 +953,37 @@ export function App() {
                 </section>
               )}
               {waiting && (
-                item.kind === "rules" && (
+                canReview && item.kind === "rules" && (
                   <div className="review-reuse">
                     <label htmlFor={"review-reuse-collector-" + reviewKey}>复用已核验采集器（可选）</label>
-                    <select id={"review-reuse-collector-" + reviewKey} value={selectedReuseCollectorId}
+                    <select id={"review-reuse-collector-" + reviewKey} value={selectedBinding} disabled={busyId !== null}
                       onChange={(event) => {
-                        setReviewReuseCollectors((current) => ({ ...current, [reviewKey]: event.target.value }));
-                        if (!event.target.value) setReviewReuseReasons((current) => ({ ...current, [reviewKey]: "" }));
+                        const choice = event.target.value;
+                        saveDraft(selectionKey, choice);
+                        setReviewReuseCollectors(current => ({ ...current, [selectionKey]: choice }));
                         setReviewErrors((current) => { const next = { ...current }; delete next[reviewKey]; return next; });
                       }}>
                       <option value="">不指定复用采集器</option>
+                      {staleSelection && <option value={selectedBinding} disabled>原选择已失效</option>}
                       {reuseCandidates.map((candidate) => (
-                        <option key={candidate.id} value={candidate.id}>{candidate.name} · ID {candidate.id} · v{candidate.runningVersion}</option>
+                        <option key={candidate.id} value={reuseSelectionKey(candidate)}>{candidate.name} · v{candidate.runningVersion} · {candidate.id.slice(0, 8)}</option>
                       ))}
                     </select>
-                    {reuseCandidates.length === 0
-                      ? <small>只会显示同一数据能力和对象类型、当前运行且已批准的采集器。</small>
-                      : selectedReuseCollector && <>
+                    {staleSelection ? <p className="form-error" role="alert">原采集器版本或授权已变化，或记录未加载。请重新核对后选择。</p>
+                      : reuseCandidates.length === 0
+                      ? <small>暂无同一数据能力、对象、授权版本且正在运行的已批准采集器。</small>
+                      : selectedReuseCollector && selectedVersion && <>
+                        <strong>数据能力 v{selectedVersion.capabilityVersion} · 每 {selectedVersion.cadenceSeconds ?? 60} 秒采集</strong>
+                        {boundCapability && <span>{boundCapability.name} · {boundCapability.scope ? "范围 " + boundCapability.scope : "范围由服务端按授权核对"}
+                          {boundCapability.freshnessSeconds ? " · 有效期 " + boundCapability.freshnessSeconds + " 秒" : ""}</span>}
+                        <details><summary>核对采集器编号</summary>{selectedReuseCollector.id}</details>
                         <label htmlFor={"review-reuse-reason-" + reviewKey}>复用原因 <span>（批准时必填）</span></label>
                         <textarea id={"review-reuse-reason-" + reviewKey} rows={2} maxLength={500}
-                          value={reviewReuseReasons[reviewKey] ?? ""}
+                          value={reasonDraft} disabled={busyId !== null}
                           onChange={(event) => {
-                            setReviewReuseReasons((current) => ({ ...current, [reviewKey]: event.target.value }));
+                            const reason = event.target.value;
+                            saveDraft(reasonKey, reason);
+                            setReviewReuseReasons(current => ({ ...current, [reasonKey]: reason }));
                             if (event.target.value.trim()) setReviewErrors((current) => { const next = { ...current }; delete next[reviewKey]; return next; });
                           }} placeholder="说明该规则为何可复用此采集器。" />
                       </>}
@@ -991,7 +1016,7 @@ export function App() {
                     <button className="button button-quiet" disabled={reviewDisabled}
                       title={reviewDisabledReason}
                       onClick={() => submitReview("reject")}>退回</button>
-                    <button className="button button-primary" disabled={reviewDisabled}
+                    <button className="button button-primary" disabled={reviewDisabled || staleSelection}
                       title={reviewDisabledReason}
                       onClick={() => submitReview("approve")}>批准版本</button>
                   </div>
@@ -999,7 +1024,10 @@ export function App() {
                 {canActivate && (
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "启用配置仅对管理员开放；规则还要求数据能力与采集器已启用" : undefined}
-                    onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "activate"), "启用请求已提交")}>启用</button>
+                    onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "activate"),
+                      version?.reuse ? "首批验证通过，规则已启用" : "启用请求已提交")}>
+                    {version?.reuse ? (version.verification?.status === "FAILED" ? "重新验证并启用" : "验证并启用") : "启用"}
+                  </button>
                 )}
                 {canResumeApproved && (
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}

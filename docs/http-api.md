@@ -163,19 +163,46 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 事件证据的 `stale_at` 使用登记能力的 `refresh_seconds` 从捕获时间推导；没有刷新周期时不推测过期时间。健康页也不会把缺少周期或成功样本的来源判为新鲜。真实适配器需确认其观测时间与刷新周期语义。
 
+### 明确复用运行中的采集器
+
+以下路径均以 `/api/monitor` 开头。会话鉴权，写入另传 `x-csrf-token` 和 JSON。适用于通用规则，模拟连接提醒沿用配对审核。
+
+1. 审核员或管理员从 `GET /collectors` 查找运行版。要求 `status=ACTIVE`，运行版本已批准且 `capabilityVersion` 与 `currentCapabilityVersion` 一致。历史版本没有批准时授权号，需提交新版本审核。
+2. `POST /rules/:id/versions/:version/reviews` 批准规则时可传 `reusedCollector`。示例中的采集器 ID 和版本替换为上一步的值。`reason` 去空后非空，最多 500 字。工作台总是传 `expectedCapabilityVersion`。成功返回 200 与审核行，审核本身不会切换运行版。
+
+```json
+{"requestId":"reuse-review-001","expectedVersion":2,"decision":"approve","reusedCollector":{"collectorId":"11111111-1111-4111-8111-111111111111","version":1,"expectedCapabilityVersion":3,"reason":"用户范围相同，每分钟采集可满足时效"}}
+```
+
+3. 管理员 `POST /rules/:id/actions`，例如 `{"requestId":"reuse-start-001","action":"activate","expectedVersion":2}`。回退用 `rollback` 并传 `targetVersion`。服务端复核批准快照并读取首批最多 100 条，成功后在同一事务更新运行绑定。首批不合格返回 409 `REUSE_VERIFICATION_FAILED`，原版不变。修复后重新验证用新请求号，原请求的网络重试沿用原号。
+4. `GET /rules` 查看授权版本详情，摘例如下。失败时 `verification.reason` 给出原因。完整快照只在服务端保存。首期采用已登记的本地模拟来源和原字段映射，不支持带凭证或额外连接参数的复用验证。
+
+```json
+{"reuse":{"collectorId":"11111111-1111-4111-8111-111111111111","version":1,"capabilityVersion":3,"cadenceSeconds":60,"freshnessSeconds":300,"reason":"用户范围相同，每分钟采集可满足时效"},"verification":{"status":"PASS","batchId":"…","at":"2026-12-14T10:30:00Z","records":1}}
+```
+
 ## 对话、连接监控与健康明细
 
 以下路径统一加 `/api/monitor`。用户登录后调用，POST 另带 `x-csrf-token` 与 JSON。身份和项目由会话派生。示例响应节选字段，ID 每次由服务端生成。
 
 | 方法和路径 | 输入与结果 |
 | --- | --- |
-| GET `/chats`、`/chats/:id` | 前者按更新时间列出本人会话，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
+| GET `/chats`、`/chats/:id` | 前者按更新时间列出本人会话，有待授权或提交未知的目标任务时带 `pendingGoals` 数量，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
 | POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
 | GET `/chats/tasks`、`/chats/tasks/:id` | 列表可加 `status=active` 或 `status=ended`，先筛选再按 `before` 翻页。提交未知保留在进行中。详情含 `status/steps/summary/references`，查询不启动任务。 |
 | GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。 |
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
+
+**单次目标核验**　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
+
+```json
+{"id":"…","status":"WAITING_APPROVAL","goal":{"chatId":"…","target":"核对 09:01 和 09:05 相隔几分钟","botId":"…","configVersion":"…","thread":"…","version":2,"upstreamStatus":"WAITING_APPROVAL","canRefresh":true,"canStop":true}}
+```
+
+- `GET /chats/tasks?kind=goal` 可加 `chatId`、`before`，以及 `status=active`、`ended` 或 `attention`。最后一项仅取仍需授权或核实提交的目标。详情 `GET /chats/tasks/:id` 可返回原线程和回答，列表省略二者。数据按组织、项目及本人隔离。`configVersion` 为 Bot 绑定和核验指令摘要，底座未提供实际模型版本。
+- `POST /chats/goals/:id/refresh` 传 `{}`，仅在有原线程且未得到最终结果时回查，配置不一致返回 409。`POST /chats/goals/:id/stop` 传 `{"version":2}`，使用详情中的 `goal.version`。状态已变返回 409。停止后 `status=STOPPED`，原线程仍可能完成，结果保留在 `goal.upstreamStatus` 和 `goal.answer`。两者返回更新后的任务详情，不重新投递。审批需进入 OpenMausBot 原应用。
 
 `POST /api/monitor/chats/messages` 可指定 `"localOnly":true`。等待底座返回、授权或核实提交时，工作台仅允许查询授权项目记录。未识别为本地查询时返回 409，不再向模型发送。查询后的会话状态仍指向原未完成回合，`refresh` 只回查该回合。序号追问沿用最近列表的 ID，最多回看 25 轮，详情再次校验权限。
 

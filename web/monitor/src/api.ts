@@ -306,7 +306,7 @@ import type { ChatDetail, ChatPage, ChatSummary, ChatTask, SendChatBody } from "
 const chatPath = "/api/monitor/chats";
 const cursor = (before?: string) => before ? "?before=" + encodeURIComponent(before) : "";
 export const chatApi = {
-  list: (before?: string) => request<ChatPage<ChatSummary>>(chatPath + cursor(before)),
+  list: (before?: string) => request<ChatPage<ChatSummary> & { pendingGoals?: number }>(chatPath + cursor(before)),
   history: (id: string, before?: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + cursor(before)),
   send: (body: SendChatBody) => request<ChatDetail>(chatPath + "/messages", {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
