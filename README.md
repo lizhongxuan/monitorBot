@@ -58,7 +58,7 @@ OIDC 首期按一个配置工作区映射：超级管理员 subject 白名单映
 - 来源事件入口支持来源专属 Bearer 凭证：租户范围和 `credentialRef` 在服务器端配置，密钥从独立环境变量载入；非回环来源必须使用 HTTPS。[配置合同与限制](docs/http-api.md#来源推送认证)。当前仅用合成凭证验证，没有连接真实来源或密钥管理服务。
 - 来源事件入口按项目限制未完成研判数量，默认最多 1000 项；可用 `MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT` 调整。达到上限时返回 `429 SOURCE_EVENT_CAPACITY_REACHED` 与 `Retry-After: 5`，拒绝请求不会留下部分事件/任务记录，客户端可稍后用相同 requestId 重试。
 - OpenMausBot 客户端已接入 Worker：可配置 HTTPS/loopback Bot URL，或只对 Worker 暴露的绝对 Unix socket 路径，再配合 Bot ID/API key 执行受限研判；两种传输互斥。loopback mock 验证 URL 与 Unix socket 提交/查线程、持久提交记录、限流、审批、坏 JSON、丢回执和 Worker 重启恢复。本机 OpenMausBot 0.1.198 与专用 DeepSeek Bot 已完成合成研判、配置草稿及单轮 `needs_data` 真实 E2E；草稿只进入待审状态，未启用 Acts as me。详见`docs/verification.md`。
-- `npm run e2e:openmausbot-real-needs-data` 会在本地 API 和 Worker 均已启动且连接本机 OpenMausBot/DeepSeek 时，登记合成 Skill v1 和引用规则，测试两个获准字段的`needs_data`补查、版本快照、证据与工单落库；真实模型可在一轮中合并多个字段，精确两轮续查由默认 mock E2E 覆盖。只用合成数据，不连接企业源。默认 Bot mock 回归仍用`npm run e2e:openmausbot-smoke`。
+- `npm run e2e:openmausbot-real-needs-data` 会在本地 API 和 Worker 均已启动且连接本机 OpenMausBot/DeepSeek 时，登记合成 Skill v1 和引用规则，测试获准字段的`needs_data`补查、版本快照、证据与工单落库。真实模型可以把多个获准字段合并为一轮或分开补查；脚本核对两个获准字段均被读取、证据数与补查轮数一致且不超过两轮。只用合成数据，不连接企业源。默认 Bot mock 回归仍用`npm run e2e:openmausbot-smoke`。
 - OIDC 使用授权码 + PKCE、state/nonce、签名 HttpOnly Cookie 和 CSRF 校验。未配置 OIDC 时，生产配置拒绝启动；fixture 登录仅供 loopback 本地演示。
 - AI 输出只能形成待审核草稿；不能生成或执行任意代码，也不能自行扩大数据权限。
 - 事件、判断、证据、通知和操作状态都应保留来源与版本。外部回执未知时显示未知，不盲目重试。

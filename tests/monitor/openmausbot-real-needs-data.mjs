@@ -197,30 +197,21 @@ try {
   const rule = requireStatus(await api(admin, "POST", "/api/monitor/rules", {
     requestId: "real-needs-data-rule-" + runId,
     name: "Synthetic supplemental-note risk " + runId.slice(0, 8),
-    summary: "Real model smoke for an authorized missing field.",
+    summary: "Real model smoke for authorized missing fields.",
     severity: "HIGH",
     skillRef,
     definition: {
       objectType,
       capabilityId,
-      checks: [
-        {
-          id: "supplemental-note-risk",
-          field: "supplementalNote",
-          operator: "contains",
-          value: "release-blocked",
-          outcome: "RISK",
-          reason: "The authorized source note marks the synthetic release as blocked.",
-        },
-        {
-          id: "approval-state-confirmed",
-          field: "approvalState",
-          operator: "equals",
-          value: "approved",
-          outcome: "PASS",
-          reason: "The authorized source confirms the synthetic approval state.",
-        },
-      ],
+      checks: [{
+        id: "blocked-release-has-approved-record",
+        allOf: [
+          { field: "supplementalNote", operator: "contains", value: "release-blocked" },
+          { field: "approvalState", operator: "equals", value: "approved" },
+        ],
+        outcome: "RISK",
+        reason: "The authorized note marks the synthetic release as blocked and its approval record is present.",
+      }],
     },
   }), 201, "Rule creation");
   ruleId = rule.id;
@@ -257,9 +248,10 @@ try {
     "Real Bot did not complete the supplemental-data operation.");
   assert(operation.result.botId === botId && typeof operation.result.thread === "string",
     "The operation did not report the configured OpenMausBot Bot and its thread.");
-  assert(Number(operation.result.dataRound) >= 1 && Number(operation.result.dataRound) <= 2
+  const dataRound = Number(operation.result.dataRound);
+  assert(dataRound >= 1 && dataRound <= 2
     && Array.isArray(operation.result.supplementalEvidenceIds)
-    && operation.result.supplementalEvidenceIds.length === Number(operation.result.dataRound),
+    && operation.result.supplementalEvidenceIds.length === dataRound,
     "The real Bot did not request and receive authorized supplemental evidence within the round limit.");
   assert(operation.result.judgmentOutcome === "VALIDATED",
     "The final real Bot response was not accepted by the verdict contract.");
@@ -267,6 +259,14 @@ try {
   assert(skillSnapshot?.skillRef === skillRef && skillSnapshot.capabilityVersion === 1
     && skillSnapshot.contentSha256 && skillSnapshot.content === skillContent,
     "The persisted Bot judgment plan did not retain the exact registered Skill version.");
+  const targetPlan = operation.result.judgmentPlan?.targets?.find((target) => target.ruleId === ruleId);
+  const supplementalFieldSets = Array.isArray(targetPlan?.supportingEvidence)
+    ? targetPlan.supportingEvidence.slice(1).map((item) => Object.keys(item.fields ?? {}).sort())
+    : [];
+  const supplementalFields = new Set(supplementalFieldSets.flat());
+  assert(supplementalFields.has("supplementalNote") && supplementalFields.has("approvalState")
+    && supplementalFieldSets.every((fields) => fields.every((field) => ["supplementalNote", "approvalState"].includes(field))),
+  "The real Bot did not retrieve exactly the two authorized fields from the approved fixture source.");
   assert(Array.isArray(operation.result.results)
     && operation.result.results.some((item) => item.outcome === "RISK"),
     "The final verdict did not honor the approved matching risk rule.");
@@ -286,6 +286,7 @@ try {
     verdict: detail.event.verdict,
     dataRound: operation.result.dataRound,
     supplementalEvidenceCount: operation.result.supplementalEvidenceIds.length,
+    supplementalFieldSets,
     evidenceCount: detail.event.evidenceCount,
     ticketCreated: Boolean(detail.ticket),
     skillGuidanceVersion: skillSnapshot.capabilityVersion,
