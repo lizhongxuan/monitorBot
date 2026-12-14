@@ -10,6 +10,23 @@ describe("对话与连接监控", () => {
       expect(isReminder(message, true)).toBe(false);
     },
   );
+  it.each(["取消连接失败告警", "暂停连接失败提醒", "帮我写一条连接失败提醒",
+    "请联网搜索并附上来源链接：连接失败时提醒管理员", "帮我搜索一下连接失败告警"])(
+    "管理、写作和搜索请求不会创建提醒 · %s", (text) => {
+      expect(isReminder(text, true)).toBe(false);
+    },
+  );
+  it("默认用户可在无效条件后重新设置，不复用错误信息", () => {
+    const failed = parseReminder("模拟用户 10 分钟内连续 3 次连接失败时提醒小明");
+    expect(failed.error).toBeTruthy();
+    const next = parseReminder("请设置提醒，模拟用户 10 分钟内连续 3 次连接失败", failed);
+    expect(asInput(next)).toMatchObject({ count: 3, minutes: 10, userId: "demo-user-01" });
+    expect(asInput({ ...next, minutes: -2 })).toBeUndefined();
+    expect(asInput({ ...next, count: 31 })).toBeUndefined();
+  });
+  it("不能把超过 N 次当作至少 N 次", () => {
+    expect(asInput(parseReminder("模拟用户 5 分钟内连接失败超过 3 次就提醒管理员"))).toBeUndefined();
+  });
   it("按原话补充，支持汉字数量和全角数字", () => {
     let state = parseReminder("连接失败时提醒我");
     for (const message of ["连续三次", "５ 分钟内"]) {

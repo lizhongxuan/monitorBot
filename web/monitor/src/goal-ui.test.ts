@@ -1,3 +1,4 @@
+import { readDraft, saveDraft, beginMessage, finishMessage } from "./draft-storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { goalApi } from "./goal-api";
 import { editGoalDraft, finishGoalDraft, loadGoalDraft, saveGoalDraft } from "./goal-draft";
@@ -76,5 +77,37 @@ describe("目标与普通聊天分离", () => {
       "/api/monitor/chats/tasks?kind=goal&chatId=origin&before=old",
     ]);
     expect(fetcher.mock.calls.every(([, init]) => (init.method ?? "GET") === "GET")).toBe(true);
+  });
+});
+
+describe("聊天草稿与重试", () => {
+  const key = "workspace:alice:input:abc";
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (name: string) => store.get(name) ?? null,
+      setItem: (name: string, value: string) => store.set(name, value),
+      removeItem: (name: string) => store.delete(name),
+    });
+  });
+
+  it("切换会话再回来重试时复用原请求，新的查询不受迟到回复影响", () => {
+    saveDraft(key, "查告警");
+    const request = beginMessage(key, "查告警", false);
+    expect(beginMessage(key, "查告警", false)).toBe(request);
+    const query = beginMessage(key, "查告警", true);
+    expect(query).not.toBe(request);
+    expect(finishMessage(key, request, "查告警")).toBe(false);
+    expect(readDraft(key)).toBe("查告警");
+    expect(finishMessage(key, query, "查告警")).toBe(true);
+    expect(readDraft(key)).toBe("");
+  });
+
+  it("新草稿不会被旧请求清空", () => {
+    saveDraft(key, "原消息");
+    const request = beginMessage(key, "原消息", false);
+    saveDraft(key, "新消息");
+    finishMessage(key, request, "原消息");
+    expect(readDraft(key)).toBe("新消息");
   });
 });

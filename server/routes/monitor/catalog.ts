@@ -117,6 +117,9 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
     const actor = requestActor(request);
     if (!requireRoles(actor, "admin")) return denyRole(deps.database, actor, reply, { action: "capability.create", objectType: "capability" });
     const body = request.body;
+    if (!body.name.trim()) {
+      return reply.code(400).send(errorBody("CAPABILITY_NAME_REQUIRED", "请填写能力名称。"));
+    }
     if (body.inputContract !== undefined) {
       const contract = validateInputContract(body.inputContract);
       if (!contract.ok) {

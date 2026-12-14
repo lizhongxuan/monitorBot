@@ -20,6 +20,7 @@ import type {
 } from "./types";
 
 let csrfToken: string | undefined;
+let authRevision = 0;
 
 export class MonitorApiError extends Error {
   status: number;
@@ -76,7 +77,7 @@ function errorDetail(body: unknown, status: number): string {
 }
 
 export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
-  const { timeoutMs, signal, headers: initHeaders, ...rest } = init;
+  const { timeoutMs = (init.method ?? "GET").toUpperCase() === "GET" ? 15000 : undefined, signal, headers: initHeaders, ...rest } = init;
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
     throw new RangeError("timeoutMs 必须是 1 至 2147483647 之间的整数。");
   }
@@ -92,6 +93,7 @@ export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
     headers.set("x-csrf-token", csrfToken);
   }
 
+  const revision = authRevision;
   let response: Response;
   try {
     response = await fetch(path, {
@@ -117,7 +119,7 @@ export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
     body = undefined;
   }
 
-  if (response.status === 401) csrfToken = undefined;
+  if (response.status === 401 && revision === authRevision) csrfToken = undefined;
   if (!response.ok) {
     throw new MonitorApiError(response.status, errorDetail(body, response.status));
   }
@@ -140,17 +142,20 @@ async function collection<T>(path: string, options?: MonitorRequestOptions): Pro
 export const monitorApi = {
   authOptions: (options?: MonitorRequestOptions) => request<AuthOptions>("/api/monitor/auth/options", options),
   fixtureLogin: async (identityId: string, options?: MonitorRequestOptions) => {
+    const revision = ++authRevision;
     const session = await request<Session>("/api/monitor/fixture-login", { ...options, method: "POST", body: JSON.stringify({ identityId }) });
-    csrfToken = session.csrfToken;
+    if (revision === authRevision) csrfToken = session.csrfToken;
     return session;
   },
   session: async (options?: MonitorRequestOptions) => {
+    const revision = ++authRevision;
     const session = await request<Session>("/api/monitor/session", options);
-    csrfToken = session.csrfToken;
+    if (revision === authRevision) csrfToken = session.csrfToken;
     return session;
   },
   logout: async (options?: MonitorRequestOptions) => {
     await request<void>("/api/monitor/logout", { ...options, method: "POST" });
+    ++authRevision;
     csrfToken = undefined;
   },
   requests: (options?: MonitorRequestOptions) => collection<MonitorRequest>("/api/monitor/requests", options),

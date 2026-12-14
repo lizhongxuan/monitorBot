@@ -62,6 +62,7 @@ function publicRequest(row: Record<string, unknown>): Record<string, unknown> {
     scope,
     timeWindow: row.timeWindow,
     status,
+    ...(row.trialStatus ? { trialStatus: row.trialStatus } : {}),
     version: row.version,
     clarifications,
     createdBy: row.createdBy,
@@ -133,6 +134,13 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     const actor = requestActor(request);
     if (!requireRoles(actor, "admin", "operator")) return denyRole(deps.database, actor, reply, { action: "request.create", objectType: "request" });
     const body = request.body;
+    if (!body.title.trim() || !body.description.trim() || !body.objectType.trim()
+        || (typeof body.scope === "string" && !body.scope.trim())) {
+      return reply.code(400).send(errorBody("REQUEST_INCOMPLETE", "请填写完整的需求、对象和范围。"));
+    }
+    if (!(Date.parse(body.timeWindow.from) < Date.parse(body.timeWindow.to))) {
+      return reply.code(400).send(errorBody("INVALID_WINDOW", "请检查时间范围，结束时间必须晚于开始时间。"));
+    }
     const groupKey = requestDigest({
       businessDomain: body.businessDomain?.trim() ?? "",
       objectType: body.objectType,
@@ -203,6 +211,9 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     }, async () => {
       const current = await getMonitorRequest(tx, request.params.id);
       if (!current) return { status: 404, body: errorBody("NOT_FOUND", "需求不存在或不可见") };
+      if (current.status === "TRIAGED" && current.trialStatus && current.trialStatus !== "FAILED") {
+        return { status: 409, body: errorBody("TRIAL_EXISTS", "已有试跑记录，请刷新查看进度。") };
+      }
       const requestVersion = Number(current.version);
       const updated = await updateMonitorRequestStatus(tx, { id: request.params.id, status: "TRIAGED", expectedVersion: requestVersion });
       if (!updated) return { status: 409, body: errorBody("VERSION_CONFLICT", "需求已被其他操作更新") };

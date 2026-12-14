@@ -115,7 +115,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth),375);
   console.log("PASS: reason required, restored binding, stale selection rejected, disabled collector rejected, rechecked batch, one collector");
 
-  await click("Bot 对话");
+  await click("对话");
   const input = page.getByLabel("给 Bot 发消息");
   const border = () => input.evaluate(el => getComputedStyle(el.closest("form")).borderColor);
   const rest = await border();

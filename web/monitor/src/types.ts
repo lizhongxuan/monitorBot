@@ -37,6 +37,7 @@ export interface MonitorRequest {
   scope: string;
   timeWindow: { from: string; to: string };
   status: RequestStatus;
+  trialStatus?: string;
   createdAt: string;
   clarifications?: RequestClarification[];
 }

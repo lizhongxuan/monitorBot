@@ -24,3 +24,26 @@ export function clearDrafts(actor: Actor) {
     }
   } catch { /* Browser storage may be disabled. */ }
 }
+
+// Keep a request ID for a retry across navigation and reloads. The message
+// stays in its existing input draft, not in a second copy of the transcript.
+export function beginMessage(key: string, message: string, localOnly: boolean) {
+  const pending = readDraft(key + ":pending");
+  const mode = localOnly ? "query:" : "chat:";
+  if (pending.startsWith(mode) && readDraft(key).trim() === message
+    && /^[a-f0-9-]{36}$/i.test(pending.slice(mode.length))) return pending.slice(mode.length);
+  const requestId = crypto.randomUUID();
+  saveDraft(key + ":pending", mode + requestId);
+  return requestId;
+}
+
+export function finishMessage(key: string, requestId: string, text: string) {
+  const pending = readDraft(key + ":pending");
+  if (pending && !pending.endsWith(":" + requestId)) return false;
+  if (pending) {
+    saveDraft(key + ":pending");
+    if (readDraft(key) !== text) return false;
+    saveDraft(key);
+  }
+  return true;
+}

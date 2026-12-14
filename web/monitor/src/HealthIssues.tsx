@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { chatApi, request } from "./api";
-import "./health-issues.css";
+import { localTime } from "./health-model";
 
 const help = {
-  credential: ["凭证失效", "请管理员在原来源修复凭证。保留已有采集进度，待后续轮询成功后再确认恢复。"],
-  source: ["来源读取失败", "核对采集器配置、访问权限与来源连通性。修复后查看同一采集器下一次轮询结果。"],
-  unknown: ["提交未知", "只回查原操作。若仍未知，请联系管理员核对上游回执。连接恢复不会自动清除或重发。"],
-  failed: ["明确失败", "按原操作核对失败对象和版本。仅管理员可对符合条件的 Bot 研判确认重提。"],
-  limited: ["限流等待", "等待重试时间到达。后台会继续原任务，无需重复提交试跑。"],
-  due: ["到期待领取", "包括限流窗口已结束的任务。长时间未推进时检查后台 Worker 是否运行。"],
-  future: ["未来定时", "这里只列未到期的普通计划，不计入积压，限流等待单独列出。"],
+  credential: ["凭证失效", "请管理员修复来源凭证，待下一次采集后确认。"],
+  source: ["采集失败", "请检查来源连接、读取权限和采集设置。"],
+  unknown: ["提交待确认", "先核对回执，避免重复提交。"],
+  failed: ["操作失败", "核对原操作和规则版本后再决定是否重试。"],
+  limited: ["等待限流重试", "系统会自动重试。"],
+  due: ["等待执行", "若长时间未执行，请检查后台服务。"],
+  future: ["定时计划", ""],
 };
 const titles: Record<string, string> = {
-  "collector.poll": "采集轮询", "request.trial": "需求试跑", "request.trial.inspect": "试跑回查",
-  "source.event.evaluate": "事件研判", "source.event.bot_submit": "提交研判", "source.event.inspect": "研判回查",
+  "collector.poll": "定期采集", "request.trial": "需求试跑", "request.trial.inspect": "核对试跑",
+  "source.event.evaluate": "事件研判", "source.event.bot_submit": "提交研判", "source.event.inspect": "核对研判",
   "gap.recheck": "缺口复检", "notification.deliver": "通知投递", "ticket.silence.expire": "静默到期",
 };
 type Category = keyof typeof help;
@@ -22,96 +22,114 @@ interface Item {
   expectedVersion: number | null; ruleVersions: number[];
 }
 interface Group { category: Category; total: number; offset: number; items: Item[] }
-interface Snapshot { groups: Group[]; observedAt: string }
-const date = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false });
+interface Snapshot { groups: Group[] }
+interface Confirm { id: string; version: number; requestId: string }
+const pageSize = 10;
 
-export function HealthIssues() {
+export function HealthIssues({ revision, onRetried }: { revision: number; onRetried: () => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [selected, setSelected] = useState<Category>();
-  const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState<{ category?: Category; offset: number }>({ offset: 0 });
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
-  const [confirm, setConfirm] = useState<{ id: string; requestId: string }>();
+  const [inspection, setInspection] = useState<{ id: string; text: string }>();
+  const [confirm, setConfirm] = useState<Confirm>();
   const pending = useRef(false);
-  const current = snapshot?.groups.find(group => group.category === selected) ?? snapshot?.groups.find(group => group.total > 0);
-  async function load(category?: Category, offset = 0, signal?: AbortSignal) {
-    setLoading(true); setError(""); setConfirm(undefined);
-    try {
-      const query = category ? "?category=" + category + "&offset=" + offset : "";
-      const next = await request<Snapshot>("/api/monitor/health/issues" + query, signal ? { signal } : {});
-      if (!signal?.aborted) { setSnapshot(next); setSelected(category); }
-    } catch (e) {
-      if (!signal?.aborted) { setSnapshot(undefined); setError(e instanceof Error ? e.message : "故障明细读取失败"); }
-    } finally { if (!signal?.aborted) setLoading(false); }
-  }
+  const disabled = loading || working;
+
   useEffect(() => {
-    const signal = new AbortController();
-    void load(undefined, 0, signal.signal);
-    return () => signal.abort();
-  }, []);
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true); setError(""); setConfirm(undefined); setInspection(undefined);
+    const query = page.category ? "?category=" + page.category + "&offset=" + page.offset : "";
+    request<Snapshot>("/api/monitor/health/issues" + query, { signal, timeoutMs: 15_000 }).then(next => {
+      if (signal.aborted) return;
+      const target = next.groups.find(group => group.category === page.category);
+      if (target && page.offset > 0 && target.total <= page.offset) {
+        // Items may have finished between requests. Don't strand the user on an empty last page.
+        setPage({ category: target.category, offset: Math.max(0, Math.ceil(target.total / pageSize) - 1) * pageSize });
+        return;
+      }
+      setSnapshot(next); setLoading(false);
+    }).catch(e => {
+      if (signal.aborted) return;
+      setSnapshot(undefined); setLoading(false);
+      setError(e instanceof Error ? e.message : "无法读取任务明细。");
+    });
+    return () => controller.abort();
+  }, [revision, page]);
 
   async function inspect(item: Item) {
     if (!item.operationId || pending.current) return;
-    pending.current = true; setLoading(true); setFeedback(""); setConfirm(undefined);
+    if (inspection?.id === item.id) { setInspection(undefined); return; }
+    setInspection({ id: item.id, text: "正在读取结果…" });
+    const show = (text: string) => setInspection(previous => previous?.id === item.id ? { id: item.id, text } : previous);
+    pending.current = true; setWorking(true); setFeedback(""); setConfirm(undefined);
     try {
       const task = await chatApi.task(item.operationId);
-      setFeedback(task.title + " · " + task.summary + " · " + date(task.updatedAt));
-      await load(current?.category, current?.offset);
-    } catch (e) { setFeedback(e instanceof Error ? e.message : "回查失败，请稍后再试。"); }
-    finally { pending.current = false; setLoading(false); }
+      show([task.title, task.summary, localTime(task.updatedAt)].filter(Boolean).join(" · "));
+    } catch (e) { show(e instanceof Error ? e.message : "读取失败，请稍后再试。"); }
+    finally { pending.current = false; setWorking(false); }
   }
 
   async function retry(item: Item) {
-    if (!confirm || confirm.id !== item.id || !item.expectedVersion || !item.operationId || current?.category !== "failed" || pending.current) return;
-    pending.current = true; setLoading(true); setFeedback("");
+    if (!confirm || confirm.id !== item.id || confirm.version !== item.expectedVersion || !item.operationId || pending.current) return;
+    pending.current = true; setWorking(true); setFeedback("");
     try {
       await request("/api/monitor/operations/" + encodeURIComponent(item.operationId) + "/retries", {
-        method: "POST", body: JSON.stringify({ requestId: confirm.requestId, expectedVersion: item.expectedVersion, confirmResubmission: true }),
+        method: "POST", body: JSON.stringify({ requestId: confirm.requestId, expectedVersion: confirm.version, confirmResubmission: true }),
+        timeoutMs: 30_000,
       });
-      setFeedback("原操作已重新排队。请在长任务中核对最终结果。");
+      setFeedback("已重新排队，可在长任务中查看结果。");
+      onRetried();
     } catch (e) {
-      setFeedback((e instanceof Error ? e.message : "未拿到重提回执。") + " 请先回查原操作，勿重复提交。");
+      setFeedback((e instanceof Error ? e.message : "未收到回执。") + " 请先核对原操作，勿重复提交。");
     } finally {
-      await load("failed"); pending.current = false;
+      pending.current = false; setWorking(false); setConfirm(undefined); setPage({offset: 0});
     }
   }
 
-  return <section className="mb-issues" aria-label="故障分流" aria-busy={loading}>
-    <header><h3>故障分流与排期</h3>
-      {snapshot && <small>更新于 {date(snapshot.observedAt)}</small>}
-      <button disabled={loading} onClick={() => { setFeedback(""); void load(current?.category); }}>刷新明细</button>
-    </header>
-    {error && <p role="alert">{error}</p>}
+  const visible = snapshot?.groups.filter(group => group.total > 0) ?? [];
+  if (snapshot && !loading && !visible.length && !feedback) return null;
+  return <section className="hp-box hp-tasks" aria-label="任务明细" aria-busy={disabled}>
+    {loading && <p role="status">正在读取任务…</p>}
+    {error && <p role="alert">{error} <button onClick={() => setPage({offset: 0})}>重新读取</button></p>}
     {feedback && <p role="status">{feedback}</p>}
-    {snapshot && <div className="mb-issues-tabs">{snapshot.groups.map(group =>
-      <button key={group.category} disabled={loading} aria-pressed={current?.category === group.category}
-        onClick={() => { setSelected(group.category); setConfirm(undefined); setFeedback(""); }}>
-        {help[group.category][0]} <b>{group.total}</b>
-      </button>)}</div>}
-    {current && <>
-      <p>{help[current.category][1]}</p>
-      {current.items.map(item => <article key={item.id}>
-        <div><strong>{item.subject || titles[item.kind] || "项目任务"}</strong>
-          <small>{item.subject && titles[item.kind] ? titles[item.kind] + " · " : ""}最近进展 {date(item.updatedAt)}
-            {item.scheduledAt && " · 计划 " + date(item.scheduledAt)}</small>
-          <small>{item.operationId ? "操作" : "记录"} {item.operationId || item.id}
+    {visible.map(({ category, total, items, offset }) => <details key={category}
+      onToggle={e => { if (category === "failed" && !e.currentTarget.open) setConfirm(undefined); }}>
+      <summary>{help[category][0]}<span>{total}</span></summary>
+      {help[category][1] && <p>{help[category][1]}</p>}
+      {items.map(item => <article key={item.id}>
+        <div>
+          <strong>{item.subject || titles[item.kind] || "项目任务"}</strong>
+          <small>{item.subject && titles[item.kind] ? titles[item.kind] + " · " : ""}
+            {item.scheduledAt ? "计划 " + localTime(item.scheduledAt) : "更新 " + localTime(item.updatedAt)}
             {item.ruleVersions.length > 0 && " · 规则 " + item.ruleVersions.map(v => "v" + v).join("、")}</small>
         </div>
-        {item.operationId && <button disabled={loading} onClick={() => void inspect(item)}>回查原操作</button>}
-        {current.category === "failed" && item.expectedVersion !== null && item.operationId && (
-          confirm?.id === item.id ? <div className="mb-issues-confirm">
-            <span>将按已保存的研判计划重新提交给 Bot。已核对对象、版本并确认服务恢复？</span>
-            <button disabled={loading} onClick={() => setConfirm(undefined)}>取消</button>
-            <button disabled={loading} onClick={() => void retry(item)}>确认重提</button>
-          </div> : <button disabled={loading} onClick={() => setConfirm({ id: item.id, requestId: crypto.randomUUID() })}>核对后重提</button>
+        {item.operationId && <button disabled={disabled} aria-expanded={inspection?.id === item.id} onClick={() => void inspect(item)}>
+          {inspection?.id === item.id ? "收起结果" : "查看结果"}
+        </button>}
+        {category === "failed" && typeof item.expectedVersion === "number" && item.expectedVersion > 0 && item.operationId && (
+          confirm?.id === item.id ? <div className="hp-confirm">
+            <span>确认服务已恢复，并按原规则重新提交研判？<small>操作编号 {item.operationId}</small></span>
+            <button disabled={disabled} onClick={() => setConfirm(undefined)}>取消</button>
+            <button disabled={disabled} onClick={() => void retry(item)}>确认重提</button>
+          </div> : <button disabled={disabled}
+            onClick={() => {
+              setInspection(undefined); setFeedback("");
+              if (item.expectedVersion) setConfirm({ id: item.id, version: item.expectedVersion, requestId: crypto.randomUUID() });
+            }}>重新提交</button>
         )}
+        {inspection?.id === item.id && <div className="hp-result" role="status">{inspection.text}
+          <small>操作编号 {item.operationId}</small>
+        </div>}
       </article>)}
-      {!current.items.length && <small>本页没有匹配记录。</small>}
-      {(current.offset > 0 || current.total > 10) && <footer>
-        <button disabled={loading || !current.offset} onClick={() => void load(current.category, current.offset - 10)}>上一页</button>
-        <button disabled={loading || current.offset + 10 >= current.total} onClick={() => void load(current.category, current.offset + 10)}>下一页</button>
+      {total > pageSize && <footer>
+        <button disabled={disabled || !offset} onClick={() => setPage({ category, offset: offset - pageSize })}>上一页</button>
+        <span>{offset + 1}–{offset + items.length} / {total}</span>
+        <button disabled={disabled || offset + pageSize >= total} onClick={() => setPage({ category, offset: offset + pageSize })}>下一页</button>
       </footer>}
-    </>}
-    {loading && <small role="status">正在读取最新状态…</small>}
+    </details>)}
   </section>;
 }

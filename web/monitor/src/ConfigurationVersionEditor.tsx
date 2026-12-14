@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { diffConfiguration } from "./configuration-diff";
 import type {
   ConfigurationKind,
@@ -15,7 +15,8 @@ interface Props {
   onSave: (draft: ConfigurationVersionDraft) => Promise<boolean>;
 }
 
-const severityOptions = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
+const severityLabels = { INFO: "提示", LOW: "低", MEDIUM: "中", HIGH: "高", CRITICAL: "严重" } as const;
+const reviewLabels: Record<string,string> = { DRAFT: "待审核", PENDING: "待审核", APPROVED: "已批准", REJECTED: "已退回" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -51,6 +52,15 @@ export function ConfigurationVersionEditor({ kind, item, canEdit, busy, onSave }
   const [cadenceText, setCadenceText] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const submitting = useRef(false);
+  if (!canEdit || !current?.definition) return null;
+  if (!open) return <section className="configuration-version-editor">
+    <button className="button button-secondary" type="button" disabled={busy} onClick={() => {
+      selectBase(current);
+      setOpen(true);
+    }}>创建新版本</button>
+  </section>;
+
   const baseVersion = item.versions.find((version) => version.version === baseVersionNumber);
   let parsedDefinition: Record<string, unknown> | null = null;
   let jsonError: string | null = null;
@@ -68,7 +78,9 @@ export function ConfigurationVersionEditor({ kind, item, canEdit, busy, onSave }
     try {
       const parsed: unknown = JSON.parse(notificationPolicyText);
       if (!isRecord(parsed)) policyError = "通知策略必须是 JSON 对象。";
-      else notificationPolicy = parsed;
+      else if ("recoveryNotification" in parsed && typeof parsed.recoveryNotification !== "boolean") {
+        policyError = "恢复通知只能设置为 true 或 false。";
+      } else notificationPolicy = parsed;
     } catch {
       policyError = "通知策略 JSON 格式不正确。";
     }
@@ -78,7 +90,7 @@ export function ConfigurationVersionEditor({ kind, item, canEdit, busy, onSave }
   let cadenceError: string | null = null;
   if (kind === "collectors" && cadenceText.trim()) {
     const value = Number(cadenceText);
-    if (!Number.isInteger(value) || value < 10 || value > 31_536_000) {
+    if (!/^\d+$/.test(cadenceText.trim()) || !Number.isInteger(value) || value < 10 || value > 31_536_000) {
       cadenceError = "采集周期须为 10 到 31,536,000 秒的整数。";
     } else {
       cadenceSeconds = value;
@@ -98,29 +110,9 @@ export function ConfigurationVersionEditor({ kind, item, canEdit, busy, onSave }
       }),
     }
     : null;
-  const preview = draft && baseVersion
-    ? diffConfiguration(snapshot(kind, baseVersion), {
-      definition: draft.definition,
-      ...(draft.severity !== undefined ? { severity: draft.severity } : {}),
-      ...(draft.skillRef !== undefined ? { skillRef: draft.skillRef } : {}),
-      ...(draft.notificationPolicy !== undefined ? { notificationPolicy: draft.notificationPolicy } : {}),
-      ...(draft.credentialRef !== undefined ? { credentialRef: draft.credentialRef } : {}),
-      ...(draft.cadenceSeconds !== undefined ? { cadenceSeconds: draft.cadenceSeconds } : {}),
-    })
-    : [];
-
-  function startEditing() {
-    if (!current?.definition || !canEdit) return;
-    setBaseVersionNumber(current.version);
-    setDefinitionText(JSON.stringify(current.definition, null, 2));
-    setSeverity(current.severity ?? "MEDIUM");
-    setSkillRef(current.skillRef ?? "");
-    setNotificationPolicyText(JSON.stringify(current.notificationPolicy ?? {}, null, 2));
-    setCredentialRef(current.credentialRef ?? "");
-    setCadenceText(current.cadenceSeconds == null ? "" : String(current.cadenceSeconds));
-    setSaveError(null);
-    setOpen(true);
-  }
+  // An older version is a template, not the current configuration it will replace.
+  const preview = draft && baseVersion ? diffConfiguration(snapshot(kind, current), draft) : [];
+  const modified = !draft || !baseVersion || diffConfiguration(snapshot(kind, baseVersion), draft).length > 0;
 
   function selectBase(version: VersionSummary) {
     if (!version.definition) return;
@@ -135,124 +127,120 @@ export function ConfigurationVersionEditor({ kind, item, canEdit, busy, onSave }
   }
 
   async function submit() {
-    if (!draft || !preview.length || busy) return;
+    if (!draft || !preview.length || busy || submitting.current) return;
+    submitting.current = true;
     setSaveError(null);
     try {
       if (await onSave(draft)) setOpen(false);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "新版本保存失败。");
-    }
+    } finally { submitting.current = false; }
   }
 
   return (
     <section className="configuration-version-editor">
-      {!open ? (
-        <button className="button button-secondary" disabled={!canEdit || busy || !current?.definition}
-          title={!canEdit ? "创建规则或采集器版本仅对管理员和操作员开放" : !current?.definition ? "当前版本定义不可读取" : undefined}
-          onClick={startEditing}>
-          创建新版本
-        </button>
-      ) : (
-        <div className="configuration-editor-panel">
-          <div className="configuration-editor-heading">
-            <div>
-              <span className="eyebrow">不可变版本</span>
-              <h4>从已有版本创建 v{item.currentVersion + 1}</h4>
-            </div>
-            <button className="text-button" type="button" disabled={busy} onClick={() => setOpen(false)}>取消</button>
-          </div>
-          <label className="configuration-editor-field">
-            从版本复制
-            <select value={baseVersionNumber} disabled={busy}
-              onChange={(event) => {
-                const selected = item.versions.find((version) => version.version === Number(event.target.value));
-                if (selected) selectBase(selected);
-              }}>
-              {item.versions.slice().sort((left, right) => right.version - left.version).map((version) => (
-                <option key={version.version} value={version.version}>v{version.version} · {version.status}</option>
-              ))}
-            </select>
-          </label>
-          <label className="configuration-editor-field">
-            定义（JSON）
-            <textarea value={definitionText} rows={12} maxLength={50_000} spellCheck={false} disabled={busy}
-              aria-label={kind === "rules" ? "规则定义 JSON" : "采集器定义 JSON"}
-              onChange={(event) => setDefinitionText(event.target.value)} />
-          </label>
-          {kind === "rules" ? (
-            <>
+      <div className="configuration-editor-panel" onChange={() => setSaveError(null)}>
+        <div className="configuration-editor-heading">
+          <h4>新版本 v{item.currentVersion + 1}</h4>
+          <button className="text-button" type="button" disabled={busy}
+            onClick={() => { if (!modified || window.confirm("放弃未保存的修改？")) setOpen(false); }}>取消</button>
+        </div>
+        {item.versions.length > 1 && <label className="configuration-editor-field">
+          从版本复制
+          <select value={baseVersionNumber} disabled={busy}
+            onChange={(event) => {
+              const selected = item.versions.find((version) => version.version === Number(event.target.value));
+              if (selected && (!modified || window.confirm("复制版本会替换当前编辑内容，继续吗？"))) selectBase(selected);
+            }}>
+            {item.versions.slice().sort((left, right) => right.version - left.version).map((version) => (
+              <option key={version.version} disabled={!version.definition} value={version.version}>
+                v{version.version} · {reviewLabels[version.status] ?? "待核实"}
+              </option>
+            ))}
+          </select>
+        </label>}
+        <label className="configuration-editor-field">
+          定义（JSON）
+          <textarea value={definitionText} rows={7} maxLength={50_000} spellCheck={false} disabled={busy}
+            aria-label={kind === "rules" ? "规则定义 JSON" : "采集器定义 JSON"}
+            onChange={(event) => setDefinitionText(event.target.value)} />
+        </label>
+        {kind === "rules" ? (
+          <>
+            <div className="configuration-editor-row">
               <label className="configuration-editor-field">
                 风险级别
                 <select value={severity} disabled={busy} onChange={(event) => setSeverity(event.target.value)}>
-                  {severityOptions.map((value) => <option key={value} value={value}>{value}</option>)}
+                  {Object.entries(severityLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </label>
               <label className="configuration-editor-field">
-                关联 Skill 引用
+                关联技能
                 <input value={skillRef} maxLength={500} disabled={busy} aria-label="关联 Skill 引用"
-                  onChange={(event) => setSkillRef(event.target.value)} placeholder="可留空；仅填写已登记的 Skill 引用" />
+                  onChange={(event) => setSkillRef(event.target.value)} placeholder="已登记的技能引用（选填）" />
               </label>
+            </div>
+            <label className="configuration-editor-checkbox">
+              <input type="checkbox" checked={notificationPolicy?.recoveryNotification === true}
+                aria-label="风险恢复时发送站内通知" disabled={busy || !notificationPolicy}
+                onChange={(event) => {
+                  if (!notificationPolicy) return;
+                  setNotificationPolicyText(JSON.stringify({
+                    ...notificationPolicy,
+                    recoveryNotification: event.target.checked,
+                  }, null, 2));
+                }} />
+              <span>风险恢复时发送站内通知</span>
+            </label>
+            <details>
+              <summary>通知策略（JSON）</summary>
               <label className="configuration-editor-field">
-                通知策略（JSON）
-                <textarea value={notificationPolicyText} rows={6} maxLength={10_000} spellCheck={false} disabled={busy}
+                <textarea value={notificationPolicyText} rows={4} maxLength={10_000} spellCheck={false} disabled={busy}
                   aria-label="通知策略 JSON" onChange={(event) => setNotificationPolicyText(event.target.value)} />
               </label>
-              <label className="configuration-editor-checkbox">
-                <input type="checkbox" checked={notificationPolicy?.recoveryNotification === true}
-                  aria-label="风险恢复时发送站内通知" disabled={busy || !notificationPolicy}
-                  onChange={(event) => {
-                    if (!notificationPolicy) return;
-                    setNotificationPolicyText(JSON.stringify({
-                      ...notificationPolicy,
-                      recoveryNotification: event.target.checked,
-                    }, null, 2));
-                  }} />
-                <span>风险恢复时发送站内通知</span>
-              </label>
-              <p className="configuration-editor-help">仅当判定为 PASS 并关闭此前的活动工单时发送；默认关闭。</p>
-            </>
-          ) : (
-            <>
-              <label className="configuration-editor-field">
-                凭证引用（只填引用标识，不填密钥明文）
-                <input value={credentialRef} maxLength={500} disabled={busy} aria-label="凭证引用"
-                  onChange={(event) => setCredentialRef(event.target.value)} placeholder="可留空；例如 secret://team/release" />
-              </label>
-              <label className="configuration-editor-field">
-                采集周期（秒，可留空沿用默认）
-                <input type="number" min={10} max={31_536_000} step={1} value={cadenceText} disabled={busy}
-                  onChange={(event) => setCadenceText(event.target.value)} />
-              </label>
-            </>
-          )}
-          {(jsonError || cadenceError || policyError || saveError) && (
-            <p className="form-error" role="alert">{saveError ?? jsonError ?? policyError ?? cadenceError}</p>
-          )}
-          <div className="configuration-diff" aria-live="polite">
-            <div className="configuration-diff-heading">
-              <h5>差异预览 · v{baseVersionNumber} → v{item.currentVersion + 1}</h5>
-              {draft && <span>{preview.length ? preview.length + " 项变更" : "无变更"}</span>}
-            </div>
-            {!draft ? <p className="configuration-diff-empty">先修正 JSON 或采集周期，再查看差异。</p>
-              : !baseVersion ? <p className="configuration-diff-empty">所选基准版本不可用。</p>
-                : preview.length === 0 ? <p className="configuration-diff-empty">与基准版本相同，保存前请先修改内容。</p>
-                  : <ol className="configuration-diff-list">
-                    {preview.map((change) => (
-                      <li key={change.path}>
-                        <div className="configuration-diff-path"><code>{change.path}</code><span className={"diff-kind diff-kind-" + change.kind}>{changeLabel(change.kind)}</span></div>
-                        <div className="configuration-diff-values">
-                          <pre aria-label="旧值">{change.before}</pre><pre aria-label="新值">{change.after}</pre>
-                        </div>
-                      </li>
-                    ))}
-                  </ol>}
+            </details>
+          </>
+        ) : (
+          <div className="configuration-editor-row">
+            <label className="configuration-editor-field">
+              凭证引用（勿填密钥）
+              <input value={credentialRef} maxLength={500} disabled={busy} aria-label="凭证引用"
+                onChange={(event) => setCredentialRef(event.target.value)} placeholder="例如 secret://team/release" />
+            </label>
+            <label className="configuration-editor-field">
+              采集周期（秒）
+              <input type="text" inputMode="numeric" placeholder="留空使用默认值" value={cadenceText} disabled={busy}
+                onChange={(event) => setCadenceText(event.target.value)} />
+            </label>
           </div>
-          <div className="configuration-editor-actions">
-            <button className="button button-primary" type="button" disabled={!canEdit || busy || !draft || preview.length === 0}
-              onClick={() => void submit()}>{busy ? "保存中…" : "保存为待审核新版本"}</button>
+        )}
+        {(jsonError || cadenceError || policyError || saveError) && (
+          <p className="form-error" role="alert">{saveError ?? jsonError ?? policyError ?? cadenceError}</p>
+        )}
+        <div className="configuration-diff" aria-live="polite">
+          <div className="configuration-diff-heading">
+            <h5>差异预览 · v{item.currentVersion} → v{item.currentVersion + 1}</h5>
+            {draft && <span>{preview.length ? (preview.length === 100 ? "仅展示前 100 项" : preview.length + " 项变更") : "无变更"}</span>}
           </div>
+          {!draft ? <p className="configuration-diff-empty">先修正 JSON 或采集周期，再查看差异。</p>
+            : !baseVersion ? <p className="configuration-diff-empty">所选基准版本不可用。</p>
+              : preview.length === 0 ? null
+                : <ol className="configuration-diff-list">
+                  {preview.map((change) => (
+                    <li key={change.path}>
+                      <div className="configuration-diff-path"><code>{change.path}</code><span className={"diff-kind diff-kind-" + change.kind}>{changeLabel(change.kind)}</span></div>
+                      <div className="configuration-diff-values">
+                        <pre aria-label="旧值">{change.before}</pre><pre aria-label="新值">{change.after}</pre>
+                      </div>
+                    </li>
+                  ))}
+                </ol>}
         </div>
-      )}
+        <div className="configuration-editor-actions">
+          <button className="button button-primary" type="button" disabled={!canEdit || busy || !draft || preview.length === 0}
+            onClick={() => void submit()}>{busy ? "保存中…" : "保存为待审核新版本"}</button>
+        </div>
+      </div>
     </section>
   );
 }

@@ -64,9 +64,11 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
 
   const webRoot = options.webRoot ?? resolve(process.cwd(), "dist/web");
   if (existsSync(resolve(webRoot, "index.html"))) {
-    await app.register(staticFiles, { root: webRoot, prefix: "/", decorateReply: false });
+    await app.register(staticFiles, { root: webRoot, prefix: "/" });
     app.setNotFoundHandler((request, reply) => {
-      if (request.method === "GET" && !request.url.startsWith("/api/")) return reply.sendFile("index.html");
+      if (request.method === "GET" && !request.url.startsWith("/api/") && !request.url.startsWith("/assets/")) {
+        return reply.sendFile("index.html");
+      }
       return reply.code(404).send({ error: { code: "NOT_FOUND", message: "未找到资源", requestId: request.id } });
     });
   }

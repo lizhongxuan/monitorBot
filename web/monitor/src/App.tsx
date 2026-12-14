@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
-import { HealthIssues } from "./HealthIssues";
+import { HealthPage, HealthBrief } from "./HealthPage";
+import { Header, SideNav, Glyph, Mark, Dialog, locationView, sections, type View, type Destination } from "./Navigation";
 import { ConnectionReviewPanel } from "./Reminder";
-import { ChatWorkspace, WorkHeader } from "./ChatWorkspace";
+import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { connectionApi } from "./connection-api";
 import { MonitorApiError, monitorApi } from "./api";
@@ -32,7 +33,7 @@ import type {
 type Load<T> =
   | { state: "loading" }
   | { state: "ready"; value: T }
-  | { state: "error"; error: string };
+  | { state: "error"; error: string; status?: number };
 
 interface Snapshot {
   session: Load<Session>;
@@ -46,7 +47,6 @@ interface Snapshot {
   health: Load<Health>;
 }
 
-type View = "overview" | "requests" | "capabilities" | "reviews" | "events" | "notifications" | "health";
 type ReviewOrder = "rules-first" | "collectors-first";
 
 interface ReviewAdvance {
@@ -56,15 +56,13 @@ interface ReviewAdvance {
   name: string;
 }
 
-const navItems: Array<{ id: View; label: string; icon: string; group: string }> = [
-  { id: "overview", label: "运行总览", icon: "◫", group: "监控" },
-  { id: "requests", label: "需求与缺口", icon: "▤", group: "监控" },
-  { id: "capabilities", label: "能力目录", icon: "◇", group: "配置" },
-  { id: "reviews", label: "规则与采集器", icon: "☷", group: "配置" },
-  { id: "events", label: "事件与工单", icon: "⚑", group: "处置" },
-  { id: "notifications", label: "通知记录", icon: "◉", group: "处置" },
-  { id: "health", label: "系统健康", icon: "⌁", group: "系统" },
-];
+const readable: Record<string, string> = {
+  connection_attempt: "连接", user_activity: "用户活动", INFO: "提示", LOW: "低", MEDIUM: "中", HIGH: "高", CRITICAL: "紧急",
+  DATA_SOURCE: "数据源", OTHER: "其他", "monitorbot-synthetic": "模拟数据", release:"版本", connection:"连接", fixture:"演示", API: "数据接口", TOOL: "工具", SKILL: "技能", SAMPLE: "样本", SYNTHETIC: "模拟数据", UNKNOWN: "待确认",
+};
+const display = (value: string) => Object.hasOwn(readable,value) ? readable[value] : Object.hasOwn(readable,value?.toUpperCase()) ? readable[value.toUpperCase()] : value;
+const activeEvent = (event: MonitorEvent) => !["RESOLVED", "CLOSED", "RECOVERED"].includes(event.status);
+const deliveryLabel = (value: string) => value === "UNKNOWN" ? "送达未确认" : value === "FAILED" ? "发送失败" : labelForStatus(value);
 
 const emptySnapshot = (): Snapshot => ({
   session: { state: "loading" },
@@ -85,6 +83,7 @@ async function capture<T>(operation: Promise<T>): Promise<Load<T>> {
     return {
       state: "error",
       error: error instanceof Error ? error.message : "读取失败，请稍后重试。",
+      ...(error instanceof MonitorApiError ? {status:error.status} : {}),
     };
   }
 }
@@ -166,7 +165,8 @@ function labelForStatus(status?: string): string {
     UNKNOWN: "待确认",
     PENDING: "待发送",
     DELIVERED: "已送达",
-    FAILED: "发送失败",
+    FAILED: "失败", AVAILABLE: "可用", LIMITED: "受限", UNAVAILABLE: "不可用",
+    ARCHIVED: "已归档", SUPERSEDED: "已替换", DISABLED: "已停用",
     SILENCED: "已静默",
     QUEUED: "排队中",
     RUNNING: "处理中",
@@ -175,89 +175,20 @@ function labelForStatus(status?: string): string {
     EXPIRED: "已过期",
     RATE_LIMITED: "限流等待",
     SUBMITTING: "正在提交",
-    WAITING_APPROVAL: "等待底座内人工审批",
+    WAITING_APPROVAL: "等待授权",
     SUBMIT_UNKNOWN: "提交结果未知",
     DONE: "已完成",
   };
-  return status ? labels[status] ?? status : "状态未知";
+  return status && Object.hasOwn(labels,status) ? labels[status]! : "待确认";
 }
 
 function toneForStatus(status?: string): string {
-  if (status === "RISK" || status === "FAILED" || status === "REJECTED" || status === "error") return "danger";
-  if (status === "healthy" || status === "PASS" || status === "APPROVED" || status === "ACTIVE" || status === "ENABLED" || status === "DELIVERED" || status === "DONE" || status === "FRESH") return "success";
-  if (status === "warning" || status === "STALE" || status === "EXPIRED" || status === "RATE_LIMITED") return "warning";
+  if (status === "UNAVAILABLE" || status === "RISK" || status === "FAILED" || status === "REJECTED" || status === "error") return "danger";
+  if (status === "AVAILABLE" || status === "healthy" || status === "PASS" || status === "APPROVED" || status === "ACTIVE" || status === "ENABLED" || status === "DELIVERED" || status === "DONE" || status === "FRESH") return "success";
+  if (status === "LIMITED" || status === "warning" || status === "STALE" || status === "EXPIRED" || status === "RATE_LIMITED") return "warning";
   if (status === "UNKNOWN" || status === "SUBMIT_UNKNOWN" || status === "WAITING_APPROVAL") return "warning";
   if (status === "OPEN" || status === "PENDING" || status === "PENDING_REVIEW" || status === "DRAFT") return "accent";
   return "neutral";
-}
-
-function healthMetricLabel(key: string): string {
-  const labels: Record<string, string> = {
-    sourceEvents: "来源事件数",
-    latestSourceEventAt: "最近来源时间",
-    activeDataSources: "已启用数据源",
-    freshDataSources: "新鲜数据源",
-    staleDataSources: "已过刷新周期的数据源",
-    unknownFreshnessDataSources: "新鲜度未知的数据源",
-    collectorPollJobs24h: "近 24 小时采集轮询次数",
-    successfulCollectorPollJobs24h: "近 24 小时成功轮询",
-    failedCollectorPollJobs24h: "近 24 小时失败轮询",
-    currentCollectorPollFailures: "最近一次轮询失败的采集器",
-    currentInvalidSourceCredentials: "当前凭证无效的采集器",
-    collectorSuccessRate24h: "近 24 小时采集成功率",
-    queuedJobs: "可执行队列任务",
-    scheduledJobs: "未来定时任务",
-    oldestReadyJobWaitSeconds: "可执行队列最长等待",
-    botRateLimitedJobs: "等待 Bot 限流重试",
-    botRateLimitEvents24h: "近 24 小时 Bot 限流次数",
-    botNextRetryAt: "下次 Bot 限流重试",
-    currentUnavailableBots: "当前不可用的 Bot",
-    runningJobs: "运行中任务",
-    expiredLeases: "过期租约",
-    failedJobs: "失败任务",
-    activeOperations: "进行中操作",
-    unknownBotSubmissions: "Bot 结果未知",
-    failedOperations: "失败操作",
-    pendingNotifications: "待发送通知",
-    failedNotifications: "失败通知",
-    unknownNotifications: "通知回执未知",
-    openTickets: "未关闭工单",
-    openGaps: "待补齐缺口",
-    affectedRules: "仍有未关闭事件的规则",
-    botConnectivity: "OpenMausBot 连接",
-    sourceConnectivity: "数据源连接",
-    credentialValidity: "凭证有效性",
-    sourceFreshness: "数据新鲜度",
-    lastAuditAt: "最近审计时间",
-  };
-  return labels[key] ?? key;
-}
-
-function healthMetricValue(key: string, value: unknown): string {
-  if (key === "collectorSuccessRate24h") {
-    if (value == null) return "未知（近 24 小时无采集轮询记录）";
-    const rate = Number(value);
-    return Number.isFinite(rate) ? `${rate.toFixed(1)}%` : "未知";
-  }
-  if (key === "oldestReadyJobWaitSeconds" && typeof value === "number") return `${value} 秒`;
-  if (key === "botNextRetryAt") {
-    return typeof value === "string" && Number.isFinite(Date.parse(value)) ? formatDate(value) : "暂无重试排期";
-  }
-  if (value == null) return key === "latestSourceEventAt" || key === "lastAuditAt" ? "暂无记录" : "未知";
-  if (key === "botConnectivity" && value === "UNKNOWN") return "未知（未探测）";
-  if (key === "botConnectivity" && value === "UNAVAILABLE") return "最近响应显示不可用";
-  if ((key === "sourceConnectivity" || key === "credentialValidity") && value === "UNKNOWN") return "未知（未探测）";
-  if (key === "credentialValidity" && value === "INVALID") return "发现无效凭证";
-  if (key === "sourceFreshness") {
-    if (value === "FRESH") return "新鲜";
-    if (value === "STALE") return "已过刷新周期";
-    if (value === "UNKNOWN") return "未知（无刷新周期或尚无来源样本）";
-  }
-  if (key === "latestSourceEventAt" || key === "lastAuditAt") {
-    return typeof value === "string" && Number.isFinite(Date.parse(value)) ? formatDate(value) : "未知";
-  }
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "未知";
-  return String(value);
 }
 
 function errorText(error: unknown): string {
@@ -277,7 +208,7 @@ function roleLabel(session: Session): string {
 
 function LoadState({ state, error, onRetry }: { state: "loading" | "error"; error?: string | undefined; onRetry: () => void }) {
   if (state === "loading") {
-    return <div className="state-card" role="status"><span className="spinner" />正在读取服务端数据…</div>;
+    return <div className="state-card" role="status"><span className="spinner" />正在加载…</div>;
   }
   return (
     <div className="state-card state-error" role="alert">
@@ -291,15 +222,15 @@ function LoadState({ state, error, onRetry }: { state: "loading" | "error"; erro
 function EmptyState({ title, detail }: { title: string; detail: string }) {
   return (
     <div className="empty-state">
-      <div className="empty-icon">⌕</div>
+
       <strong>{title}</strong>
       <p>{detail}</p>
     </div>
   );
 }
 
-function StatusPill({ status }: { status?: string | undefined }) {
-  return <span className={"status-pill tone-" + toneForStatus(status)}><i />{labelForStatus(status)}</span>;
+function StatusPill({ status, children }: { status?: string | undefined; children?: ReactNode }) {
+  return <span className={"status-pill tone-" + toneForStatus(status)}><i />{children ?? labelForStatus(status)}</span>;
 }
 
 function Panel({
@@ -328,13 +259,13 @@ function Panel({
 
 function RequestConversationPanel({
   requestId,
-  canOperate,
+  generation,
   canSubmit,
   busy,
   onSubmit,
 }: {
   requestId: string;
-  canOperate: boolean;
+  generation: number;
   canSubmit: boolean;
   busy: boolean;
   onSubmit: (answer: string) => Promise<boolean>;
@@ -351,7 +282,7 @@ function RequestConversationPanel({
       .then((value) => { if (current) setDetails({ state: "ready", value }); })
       .catch((error) => { if (current) setDetails({ state: "error", error: errorText(error) }); });
     return () => { current = false; };
-  }, [requestId, expanded]);
+  }, [requestId, expanded, generation]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -382,18 +313,7 @@ function RequestConversationPanel({
                       <span>{formatDate(message.createdAt ?? undefined)}</span>
                     </div>
                     <p>{message.content}</p>
-                    <div className="meta-line">
-                      <span><b>需求版本</b>v{message.requestVersion}</span>
-                      {message.createdBy && <span><b>提交者</b>{message.createdBy}</span>}
-                      {message.operationId && <span title={message.operationId}><b>操作</b>{message.operationId.slice(0, 8)}</span>}
-                      {message.metadata.operationStatus && <span><b>状态</b>{message.metadata.operationStatus}</span>}
-                      {message.metadata.botId && <span><b>Bot</b>{message.metadata.botId}</span>}
-                      {message.metadata.thread && <span title={message.metadata.thread}><b>线程</b>{message.metadata.thread.slice(0, 12)}</span>}
-                      {message.metadata.draftStatus && <span><b>规则草稿</b>{message.metadata.draftStatus}</span>}
-                      {message.metadata.collectorDraftStatus && <span><b>采集器草稿</b>{message.metadata.collectorDraftStatus}</span>}
-                      {message.metadata.ruleId && <span title={message.metadata.ruleId}><b>规则</b>{message.metadata.ruleId.slice(0, 8)}{message.metadata.ruleVersion ? ` · v${message.metadata.ruleVersion}` : ""}</span>}
-                      {message.metadata.collectorId && <span title={message.metadata.collectorId}><b>采集器</b>{message.metadata.collectorId.slice(0, 8)}{message.metadata.collectorVersion ? ` · v${message.metadata.collectorVersion}` : ""}</span>}
-                    </div>
+                    {message.metadata.operationStatus && <small>{labelForStatus(message.metadata.operationStatus)}</small>}
                   </article>
                 ))}
               </div>
@@ -413,50 +333,39 @@ function RequestConversationPanel({
               </button>
             </form>
           )}
-          {!canOperate && <p>当前身份为只读，可查看对话记录。</p>}
-          {canOperate && !canSubmit && <p>仅待澄清需求可以继续补充。</p>}
         </div>
       )}
     </div>
   );
 }
 
-function StatCard({
-  label,
-  value,
-  detail,
-  icon,
-  tone = "blue",
-}: {
-  label: string;
-  value: string | number;
-  detail: string;
-  icon: string;
-  tone?: string;
-}) {
-  return (
-    <article className="stat-card">
-      <div className={"stat-icon stat-icon-" + tone}>{icon}</div>
-      <div className="stat-copy"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>
-      <span className="stat-mark" aria-hidden="true">↗</span>
-    </article>
-  );
-}
-
-function getLoad<T, U>(resource: Load<T>, map: (value: T) => U): Load<U> {
-  if (resource.state === "ready") return { state: "ready", value: map(resource.value) };
-  return resource;
+function useSubmissionId() {
+  const last = useRef({payload:"", id:""});
+  return (values: FormData) => {
+    const payload = JSON.stringify([...values]);
+    if (last.current.payload !== payload) last.current = { payload, id: crypto.randomUUID() };
+    return last.current.id;
+  };
 }
 
 export function App() {
-  const [view, setView] = useState<View>("overview");
+  const [destination, setDestination] = useState<Destination>(locationView);
+  const [editor, setEditor] = useState<"request" | "capability" | "sample">();
+  const [eventFilter, setEventFilter] = useState<"all" | "active" | "closed">("all");
+  const [failedOnly, setFailedOnly] = useState(false);
+  const [retryPoll, setRetryPoll] = useState(0);
+  const mutation = useRef(false);
+  const [generation,setGeneration] = useState(0);
+  const sessionKey = useRef("");
+  const currentActor = useRef<Session["actor"] | undefined>(undefined);
+  const [leaving, setLeaving] = useState(false);
   const [panelTarget, setPanelTarget] = useState<ReviewAdvance>();
   const [reviewTarget, setReviewTarget] = useState<ReviewAdvance>();
-  const [chatOpen, setChatOpen] = useState(true);
+
   const [data, setData] = useState<Snapshot>(emptySnapshot);
   const revision = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [updatedAt, setUpdatedAt] = useState<string | undefined>();
+
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -471,37 +380,64 @@ export function App() {
   const [rollbackTargets, setRollbackTargets] = useState<Record<string, string>>({});
   const [rulePreviews, setRulePreviews] = useState<Record<string, Load<RulePreviewResult>>>({});
   const [capabilityFilterDraft, setCapabilityFilterDraft] = useState<CapabilityFilters>({});
-  const [appliedCapabilityFilters, setAppliedCapabilityFilters] = useState<CapabilityFilters>({});
-  const [authOptions, setAuthOptions] = useState<AuthOptions | null>(null);
+  const [filteredCapabilities, setFilteredCapabilities] = useState<Load<Capability[]>>();
+  const filters = useRef<CapabilityFilters>({});
+  const [filterVisible,setFilterVisible] = useState(false);
+  const [authOptions, setAuthOptions] = useState<AuthOptions | null>();
   const [fixtureIdentity, setFixtureIdentity] = useState("fixture-super-admin");
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  async function refresh(capabilityFilters: CapabilityFilters = appliedCapabilityFilters): Promise<Snapshot> {
+  async function refresh(capabilityFilters: CapabilityFilters = filters.current): Promise<Snapshot> {
     const current = ++revision.current;
     setRefreshing(true);
     // Never fan out private API requests until the current identity is known.
-    const session = await capture(monitorApi.session());
+    const session = await capture(monitorApi.session({timeoutMs: 12000}));
     if (current !== revision.current) return emptySnapshot();
+    if (session.state === "error" && session.status!==401 && session.status!==403) {
+      setRefreshing(false);
+      if (currentActor.current) setNotice({kind:"error",text:"暂时无法刷新，仍显示上次结果。请稍后重试。"});
+      else setData({...emptySnapshot(),session});
+      return emptySnapshot();
+    }
     if (session.state !== "ready") {
       const signedOut = { ...emptySnapshot(), session };
       setData(signedOut);
       setOperation(null);
       setSelectedEventId(null);
-      setUpdatedAt(undefined);
+      clearSession();
       setRefreshing(false);
       return signedOut;
     }
-    const [requests, capabilities, gaps, rules, collectors, events, notifications, health] = await Promise.all([
+    const key = draftKey(session.value.actor);
+    if (key !== sessionKey.current) {
+      if (sessionKey.current) {
+        clearSession();
+        capabilityFilters = {};
+      }
+      sessionKey.current = key;
+      currentActor.current = session.value.actor;
+      setData({ ...emptySnapshot(), session });
+    }
+    const [requests, capabilities, gaps, rules, collectors, events, notifications, health, filtered] = await Promise.all([
       capture(monitorApi.requests()),
-      capture(monitorApi.capabilities(capabilityFilters)),
+      capture(monitorApi.capabilities()),
       capture(monitorApi.gaps()),
       capture(monitorApi.rules()),
       capture(monitorApi.collectors()),
       capture(monitorApi.events()),
       capture(monitorApi.notifications()),
       capture(monitorApi.health()),
+      Object.keys(capabilityFilters).length ? capture(monitorApi.capabilities(capabilityFilters)) : undefined,
     ]);
+    if (current !== revision.current) return emptySnapshot();
+    if ([requests,capabilities,gaps,rules,collectors,events,notifications,health,filtered]
+        .some(row=>row?.state==="error" && row.status===401)) {
+      clearSession();
+      setData({...emptySnapshot(),session:{state:"error",status:401,error:"登录已过期。"}});
+      setRefreshing(false);
+      return emptySnapshot();
+    }
     const snapshot: Snapshot = {
       session,
       requests: items(requests),
@@ -513,9 +449,13 @@ export function App() {
       notifications: items(notifications),
       health,
     };
-    if (current !== revision.current) return emptySnapshot();
+    if (snapshot.rules.state==="ready" && snapshot.collectors.state==="ready" &&
+        !reviewItemsFromSnapshot(snapshot).some(item=>!item.connectionManaged && ["DRAFT","PENDING_REVIEW"].includes(reviewItemStatus(item)))) {
+      setReviewAdvance(null);
+    }
+    setFilteredCapabilities(filtered ? items(filtered) : undefined);
     setData(snapshot);
-    setUpdatedAt(new Date().toISOString());
+    setGeneration(n=>n+1);
     setRefreshing(false);
     return snapshot;
   }
@@ -532,44 +472,67 @@ export function App() {
 
   useEffect(() => {
     if (!operation || ["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(operation.status)) return;
-    const timer = window.setTimeout(() => {
-      void monitorApi.operation(operation.operationId)
-        .then((value) => {
-          setOperationReadError(null);
-          setOperation(value);
-        })
-        .catch((error) => setOperationReadError(errorText(error)));
-    }, operation.status === "WAITING_APPROVAL" ? 15_000 : 2500);
-    return () => window.clearTimeout(timer);
-  }, [operation]);
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const value = await monitorApi.operation(operation.operationId, {timeoutMs:12000});
+        if (!active) return;
+        setOperationReadError(null);
+        setOperation(value);
+        if (["DONE", "FAILED", "SUBMIT_UNKNOWN"].includes(value.status)) void refresh();
+      } catch (error) {
+        if (active) {
+          setOperationReadError(errorText(error));
+          if (error instanceof MonitorApiError && [401,403].includes(error.status)) void refresh();
+        }
+      }
+    }, retryPoll && operationReadError ? 50 : operation.status === "WAITING_APPROVAL" ? 15_000 : 2500);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [operation, retryPoll]);
+
+  useEffect(() => {
+    if (notice?.kind !== "success") return;
+    const timer = window.setTimeout(()=>setNotice(null),4000);
+    return ()=>window.clearTimeout(timer);
+  },[notice]);
+
+  useEffect(() => {
+    const changed = () => {
+      setDestination(locationView());
+      setPanelTarget(undefined);
+      setReviewTarget(undefined);
+      setNotice(null);
+      if (!mutation.current) { setEditor(undefined); setSelectedEventId(null); }
+      window.scrollTo(0,0);
+      void refresh();
+    };
+    window.addEventListener("hashchange",changed);
+    return ()=>window.removeEventListener("hashchange",changed);
+  },[]);
 
   const actor = data.session.state === "ready" ? data.session.value.actor : undefined;
   const isAdmin = Boolean(actor && (actor.roles.includes("super_admin") || actor.roles.includes("admin")));
   const canReview = Boolean(actor && (isAdmin || actor.roles.includes("reviewer")));
   const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
   const canChat = !!actor && (canReview || canOperate);
-  const activeNav = navItems.find((item) => item.id === view) ?? navItems[0]!;
+  const chatOpen = canChat && destination === "chat";
+  const view: View = destination === "chat" ? "overview" : destination;
 
-  if (data.session.state === "loading") return <LoadState state="loading" onRetry={() => void refresh()} />;
+  if (data.session.state === "loading" || (!actor && authOptions===undefined)) return <LoadState state="loading" onRetry={() => void refresh()} />;
 
-  if (data.session.state === "error" && (authOptions?.fixtureLoginEnabled || authOptions?.oidcLoginEnabled)) {
+  if (data.session.state === "error" && [401,403].includes(data.session.status ?? 0) && (authOptions?.fixtureLoginEnabled || authOptions?.oidcLoginEnabled)) {
     const authError = new URLSearchParams(window.location.search).get("auth");
     return (
       <main className="fixture-login" aria-labelledby="fixture-login-title">
         <section className="fixture-login-card">
-          <div className="brand-mark"><span />M</div>
-          <p className="eyebrow">{authOptions?.oidcLoginEnabled ? "企业工作区" : "仅本机隔离演示"}</p>
-          <h1 id="fixture-login-title">{authOptions?.oidcLoginEnabled ? "使用企业账号登录" : "选择合成身份"}</h1>
-          <p>{authOptions?.oidcLoginEnabled
-            ? "登录身份默认只读；工作区超级管理员由服务端 subject 白名单授权。"
-            : "此登录只在显式启用 `LOCAL_FIXTURE_AUTH` 的 loopback 环境可用。身份和样本均为合成数据，不用于生产。"}</p>
+          <div className="product"><Mark /><strong>MonitorBot</strong></div>
+          <h1 id="fixture-login-title">{authOptions.oidcLoginEnabled ? "登录工作区" : "本地演示"}</h1>
+          {authOptions.fixtureLoginEnabled && <p>使用模拟数据体验监控流程。</p>}
           {authError === "failed" && <p role="alert" className="form-error">企业身份验证未完成，请重试。</p>}
           {authError === "not-authorized" && <p role="alert" className="form-error">当前账号已撤销工作区访问权限，请联系超级管理员。</p>}
           {authOptions?.fixtureLoginEnabled && <label>演示角色
             <select value={fixtureIdentity} onChange={(event) => setFixtureIdentity(event.target.value)} disabled={loggingIn}>
-              {authOptions.identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.displayName} · {identity.roles.map((role) => ({
-                super_admin: "超级管理员", admin: "管理员", reviewer: "审核员", operator: "运营人员", viewer: "只读用户",
-              }[role] ?? role)).join("/")}</option>)}
+              {authOptions.identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.displayName.replace(/^合成/,"")}</option>)}
             </select>
           </label>}
           {loginError && <p role="alert" className="form-error">{loginError}</p>}
@@ -579,11 +542,13 @@ export function App() {
             setLoginError(null);
             void monitorApi.fixtureLogin(fixtureIdentity).then(() => refresh()).catch((error) => setLoginError(errorText(error))).finally(() => setLoggingIn(false));
           }}>{loggingIn ? "进入中…" : "进入本地演示"}</button>}
-          <button className="text-button" onClick={() => void refresh()} disabled={refreshing}>重试服务连接</button>
+
         </section>
       </main>
     );
   }
+
+  if (!actor) return <LoadState state="error" error="暂时无法连接工作区" onRetry={()=>location.reload()} />;
 
   async function perform(
     id: string,
@@ -591,28 +556,34 @@ export function App() {
     success: string,
     afterRefresh?: (snapshot: Snapshot) => void,
   ): Promise<boolean> {
+    if (mutation.current) return false;
+    mutation.current = true;
+    const scope = sessionKey.current;
     setBusyId(id);
     setNotice(null);
     try {
       const result = await action();
+      if (sessionKey.current !== scope) return false;
       const operationResult = result && typeof result === "object" && "operationId" in result
         ? result as Operation
         : null;
       if (operationResult) {
         setOperation(operationResult);
         setOperationReadError(null);
-        setNotice({ kind: "success", text: success + "，操作已持久化：" + labelForStatus(operationResult.status) });
+        setNotice(null);
       } else {
         setNotice({ kind: "success", text: success });
       }
       const snapshot = await refresh();
-      afterRefresh?.(snapshot);
+      if (sessionKey.current === scope) afterRefresh?.(snapshot);
       return true;
     } catch (error) {
+      if (sessionKey.current !== scope) return false;
       setNotice({ kind: "error", text: errorText(error) });
       if (error instanceof MonitorApiError && [401, 403, 409].includes(error.status)) await refresh();
       return false;
     } finally {
+      mutation.current = false;
       setBusyId(null);
     }
   }
@@ -632,16 +603,30 @@ export function App() {
   }
 
   async function logout() {
+    if (leaving || mutation.current) return;
+    setLeaving(true);
     try {
       ++revision.current;
       await monitorApi.logout();
       ++revision.current;
-      setData({ ...emptySnapshot(), session: { state: "error", error: "已退出登录。" } });
-      setRefreshing(false);
-      setUpdatedAt(undefined);
-      if (actor) clearDrafts(actor);
-      setChatOpen(true);
-      setView("overview");
+      clearSession();
+      history.replaceState(null,"",location.pathname);
+      setDestination("chat");
+      setData({ ...emptySnapshot(), session: { state: "error", status:401, error: "已退出登录。" } });
+    } catch (error) {
+      setNotice({ kind: "error", text: errorText(error) });
+      await refresh();
+    } finally { setLeaving(false); setRefreshing(false); }
+  }
+
+  function clearSession() {
+      sessionKey.current = "";
+      if (currentActor.current) clearDrafts(currentActor.current);
+      currentActor.current = undefined;
+      setEditor(undefined);
+      setEventFilter("all");
+      setFailedOnly(false);
+      setReviewOrder("rules-first");
       setPanelTarget(undefined);
       setReviewTarget(undefined);
       setReviewComments({});
@@ -650,46 +635,54 @@ export function App() {
       setReviewReuseCollectors({});
       setReviewAdvance(null);
       setCapabilityFilterDraft({});
-      setAppliedCapabilityFilters({});
+      filters.current = {};
+      setFilteredCapabilities(undefined);
+      setFilterVisible(false);
       setRollbackTargets({});
       setRulePreviews({});
       setNotice(null);
       setOperation(null);
       setOperationReadError(null);
       setSelectedEventId(null);
-    } catch (error) {
-      setNotice({ kind: "error", text: errorText(error) });
-    }
   }
+
 
   const requestList = data.requests.state === "ready" ? data.requests.value : [];
   const gapList = data.gaps.state === "ready" ? data.gaps.value : [];
   const eventList = data.events.state === "ready" ? data.events.value : [];
   const noticeList = data.notifications.state === "ready" ? data.notifications.value : [];
   const allConfigurations = reviewItemsFromSnapshot(data);
-  const canManagePairs = actor?.authMode === "fixture" && isAdmin;
+  const canManagePairs = actor.authMode === "fixture" && isAdmin;
+  const readOnlyPairs = canManagePairs ? [] : allConfigurations.filter(item => item.connectionManaged);
   const reviewItems = orderReviewItems(allConfigurations.filter(item => !item.connectionManaged), reviewOrder);
   const waitingReviewItems = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(item)));
   const activeReviewKey = waitingReviewItems[0] ? reviewItemKey(waitingReviewItems[0]) : null;
   const pendingReviewCount = waitingReviewItems.length;
+  const activeEvents = eventList.filter(activeEvent);
+  const deliveryProblems = noticeList.filter(n=>["FAILED","UNKNOWN"].includes(n.status));
+  const openGaps = gapList.filter(g=>g.status==="OPEN");
+  const reload = () => { setNotice(null); void refresh(); };
   function renderRequests(resource: Load<MonitorRequest[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    if (resource.value.length === 0) return <EmptyState title="还没有监控需求" detail="登记需要关注的业务对象、范围和时间窗口，系统会基于已授权能力进行试跑。" />;
+    if (resource.value.length === 0) return <EmptyState title="还没有监控需求" detail="登记监控对象和条件后即可试跑。" />;
     return (
       <div className="record-list">
         {resource.value.map((item) => (
           <article className="request-row" key={item.id}>
             <div className="record-main">
-              <div className="record-title-line"><h3>{item.title}</h3><StatusPill status={item.status} /></div>
-              <p>{item.description}</p>
+              <div className="record-title-line"><h3>{item.title}</h3><StatusPill status={item.trialStatus ?? item.status}>
+                {item.trialStatus==="FAILED" ? "试跑失败" : item.trialStatus && ["SUBMIT_UNKNOWN","WAITING_APPROVAL","DONE"].includes(item.trialStatus)
+                  ? labelForStatus(item.trialStatus) : labelForStatus(item.status)}
+              </StatusPill></div>
+              {item.description !== item.title && <p>{item.description}</p>}
               <div className="meta-line">
                 <span><b>对象</b>{item.objectType || "未提供"}</span>
                 <span><b>范围</b>{item.scope || "未提供"}</span>
-                <span><b>登记</b>{formatDate(item.createdAt)}</span>
+                <span>{formatDate(item.timeWindow?.from)} 至 {formatDate(item.timeWindow?.to)}</span>
               </div>
               <RequestConversationPanel
                 requestId={item.id}
-                canOperate={canOperate}
+                generation={generation}
                 canSubmit={canOperate && item.status === "GAPS"}
                 busy={busyId === "clarification-" + item.id}
                 onSubmit={(answer) => perform(
@@ -699,13 +692,13 @@ export function App() {
                 )}
               />
             </div>
-            <div className="row-actions">
+            {canOperate && (item.status !== "TRIALING" || item.trialStatus==="FAILED") && <div className="row-actions">
               <button
-                className="button button-primary"
+                className="button button-secondary"
                 disabled={!actor || busyId === item.id}
                 onClick={() => void perform(item.id, () => monitorApi.runTrial(item.id, crypto.randomUUID()), "试跑请求已提交")}
-              >{busyId === item.id ? "提交中…" : "发起试跑"}</button>
-            </div>
+              >{busyId === item.id ? "提交中…" : item.trialStatus==="FAILED" ? "重新试跑" : "发起试跑"}</button>
+            </div>}
           </article>
         ))}
       </div>
@@ -727,13 +720,13 @@ export function App() {
               <div className="gap-details"><span><b>影响</b>{gap.impact || "待确认"}</span><span><b>建议</b>{gap.recommendation || "待确认"}</span></div>
               <small>关联需求 {gap.requestIds.length} 项</small>
             </div>
-            <div className="row-actions">
-              <button className="button button-secondary" disabled={!canOperate || busyId === gap.id}
+            {canOperate && <div className="row-actions">
+              <button className="button button-secondary" disabled={busyId !== null}
                 title={!canOperate ? "当前会话没有复检权限" : undefined}
                 onClick={() => void perform(gap.id, () => monitorApi.recheckGap(gap.id, crypto.randomUUID()), "复检任务已提交")}>
-                重新复检
+                复检
               </button>
-            </div>
+            </div>}
           </article>
         ))}
       </div>
@@ -743,8 +736,8 @@ export function App() {
   function renderCapabilityList(resource: Load<Capability[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
     if (resource.value.length === 0) {
-      const hasFilters = Object.values(appliedCapabilityFilters).some(Boolean);
-      return <EmptyState title={hasFilters ? "没有匹配的能力" : "能力目录为空"} detail={hasFilters ? "请调整筛选条件；查询始终限定在当前账号可访问的组织和项目内。" : "经授权的数据源、工具和 Skill 登记后会显示在这里。"} />;
+      const hasFilters = Object.values(filters.current).some(Boolean);
+      return <EmptyState title={hasFilters ? "没有匹配的能力" : "能力目录为空"} detail={hasFilters ? "请调整筛选条件。" : "可用的数据接口和工具会显示在这里。"} />;
     }
     return (
       <div className="table-wrap">
@@ -753,11 +746,11 @@ export function App() {
           <tbody>
             {resource.value.map((item) => (
               <tr key={item.id}>
-                <td><strong>{item.name}</strong><small>{item.tags.join(" · ") || item.id}</small>{item.skillRef && <small>Skill 引用：<code>{item.skillRef}</code> · v{item.version ?? "?"}</small>}</td>
-                <td>{item.domain}<small>{item.objectType}</small></td>
-                <td>{item.scope || "未提供"}</td>
-                <td>{item.sourceType || "未提供"}</td>
-                <td>{item.freshnessSeconds == null ? "未知" : item.freshnessSeconds + " 秒"}</td>
+                <td><strong>{item.name}</strong>{item.tags.length>0 && item.domain !== "monitorbot-synthetic" && <small>{item.tags.map(display).join(" · ")}</small>}{item.skillRef && <details><summary>技能详情{item.version ? " · v"+item.version : ""}</summary><code>{item.skillRef}</code></details>}</td>
+                <td data-label="业务">{display(item.domain)}<small>{display(item.objectType)}</small></td>
+                <td data-label="范围">{item.scope || "—"}</td>
+                <td data-label="来源">{display(item.sourceType) || "—"}</td>
+                <td data-label="时效">{item.freshnessSeconds == null ? "未知" : item.freshnessSeconds % 60 === 0 ? item.freshnessSeconds/60 + " 分钟" : item.freshnessSeconds + " 秒"}</td>
                 <td><StatusPill status={item.status} /></td>
               </tr>
             ))}
@@ -778,8 +771,8 @@ export function App() {
     if (reviewItems.length === 0) return <EmptyState title="还没有规则或采集器" detail="需求试跑通过后可生成草稿。规则与采集器需要分别审核并保留版本。" />;
     return (
       <>
-        <details className="review-order-details">
-          <summary>审核详情 · 查看和调整审核顺序</summary>
+        {canReview && waitingReviewItems.length > 1 && <details className="review-order-details">
+          <summary>审核顺序</summary>
           <div className="review-order-body">
             <fieldset>
               <legend>待审核配置顺序</legend>
@@ -788,11 +781,9 @@ export function App() {
               <label><input type="radio" name="review-order" value="collectors-first"
                 checked={reviewOrder === "collectors-first"} onChange={() => setReviewOrder("collectors-first")} />采集方式优先</label>
             </fieldset>
-            <p>每次只开放队列中的一项。提交后先确认结果，再继续下一项；每次审核绑定配置类型、对象和当前版本。</p>
-            <p>如果规则复用已核验采集器，请在审核意见中记录采集器 ID、版本和复用原因。规则仍需单独审核，系统不会自动批准新规则。</p>
           </div>
-        </details>
-        <div className="review-queue-status" role="status">
+        </details>}
+        {canReview && waitingReviewItems.length > 0 && <div className="review-queue-status" role="status">
           <span>待审核 {waitingReviewItems.length} 项{waitingReviewItems[0]
             ? ` · 下一项：${waitingReviewItems[0].kind === "rules" ? "提醒规则" : "采集方式"} · ${reviewObjectType(waitingReviewItems[0])} · v${waitingReviewItems[0].currentVersion}`
             : " · 当前没有待审核配置"}</span>
@@ -802,7 +793,7 @@ export function App() {
               <button className="button button-secondary" type="button" onClick={() => setReviewAdvance(null)}>继续审核下一项</button>
             </div>
           )}
-        </div>
+        </div>}
         <div className="review-grid">
         {reviewItems.map((item) => {
           const version = currentReviewVersion(item);
@@ -840,9 +831,11 @@ export function App() {
           const canResumeApproved = !dedicated && item.approvedVersion != null
             && item.approvedVersion !== item.currentVersion && item.status !== "ACTIVE";
           const rollbackVersions = item.versions
-            .filter((candidate) => candidate.status === "APPROVED" && candidate.version !== item.runningVersion && !dedicated)
+            .filter((candidate) => candidate.status === "APPROVED" && candidate.version !== item.runningVersion && !dedicated
+              && (!(canActivate || canResumeApproved) || candidate.version !== item.approvedVersion))
             .sort((left, right) => right.version - left.version);
-          const selectedRollbackVersion = rollbackTargets[item.id] ?? String(rollbackVersions[0]?.version ?? "");
+          const selectedRollbackVersion = rollbackVersions.some(v=>String(v.version)===rollbackTargets[reviewKey])
+            ? rollbackTargets[reviewKey]! : String(rollbackVersions[0]?.version ?? "");
           const kindLabel = item.kind === "rules" ? "监控规则" : "数据采集器";
           const submitReview = (decision: "approve" | "reject") => {
             if (!isNextReview || reviewAdvance || busyId !== null) return;
@@ -884,19 +877,19 @@ export function App() {
             <article className={"review-card" + (isNextReview ? " review-card-next" : "")} key={reviewKey}>
               <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
-              <div className="review-version"><span>审核对象 · {reviewObjectType(item)}</span><strong>v{item.currentVersion}</strong></div>
+              <div className="review-version"><span>审核对象 · {display(reviewObjectType(item))}</span><strong>v{item.currentVersion}</strong></div>
               {version?.reuse && <ReuseEvidence version={version} collectors={reviewItems}
                 running={item.runningVersion} active={item.status === "ACTIVE"} />}
               {association.requestIds.length > 0 && (
                 <div className="review-association">
-                  <span>试跑需求：{association.requestIds.join("、")}</span>
+                  <span>试跑需求 · {association.requestIds.map(id=>requestList.find(r=>r.id===id)?.title ?? id.slice(0,8)).join("、")}</span>
                   {version?.reuse ? <span>采集方式已复用，无需为此规则启用其他采集器。</span> : association.peer
-                    ? <span>关联{association.peer.kind === "rules" ? "规则" : "采集方式"}：{association.peer.name} · ID {association.peer.id} · v{association.peer.currentVersion}</span>
+                    ? <span>关联{association.peer.kind === "rules" ? "规则" : "采集方式"}：{association.peer.name} · v{association.peer.currentVersion}</span>
                     : <span>{association.ambiguous ? "存在多个候选配置，无法唯一关联" : "未找到同需求、同能力和同对象的对应配置"}</span>}
                 </div>
               )}
               {item.approvedVersion != null && <p className="review-running-version">已批准 v{item.approvedVersion} · {item.runningVersion == null ? "尚未启用" : (item.status === "ACTIVE" ? "运行版本" : "暂停版本") + " v" + item.runningVersion}</p>}
-              <p>版本状态：{labelForStatus(reviewStatus)}。{waiting ? "批准前不会进入运行。" : "版本状态以服务端记录为准。"}</p>
+
               {item.kind === "rules" && version?.skillSnapshot && (
                 <details className="skill-guidance-review">
                   <summary>审核 Skill 指引 v{version.skillSnapshot.capabilityVersion}</summary>
@@ -904,10 +897,10 @@ export function App() {
                   <pre>{version.skillSnapshot.content}</pre>
                 </details>
               )}
-              {item.kind === "rules" && (
+              {isAdmin && item.kind === "rules" && (
                 <section className="rule-preview" aria-label="规则命中和潜在告警预览">
                   <div className="rule-preview-header">
-                    <p>用近 24 小时同一数据能力的已存事件试算当前版本；不刷新数据、不创建事件、不发送通知。</p>
+                    <p>用近 24 小时数据试算，不发送通知。</p>
                     <button className="button button-quiet" type="button"
                       disabled={!isAdmin || previewState?.state === "loading"}
                       title={!isAdmin ? "规则预览仅对管理员开放" : undefined}
@@ -984,7 +977,7 @@ export function App() {
                   </div>
                 )
               )}
-              {waiting && (
+              {canReview && waiting && (
                 <div className="review-opinion">
                   <label htmlFor={"review-comment-" + reviewKey}>审核意见 <span>（退回必填）</span></label>
                   <textarea id={"review-comment-" + reviewKey} rows={2} maxLength={1000}
@@ -1005,7 +998,7 @@ export function App() {
               )}
               <div className="review-footer">
                 <span>{item.versions.length} 个版本</span>
-                {waiting && (
+                {canReview && waiting && (
                   <div className="button-group">
                     <button className="button button-quiet" disabled={reviewDisabled}
                       title={reviewDisabledReason}
@@ -1015,7 +1008,7 @@ export function App() {
                       onClick={() => submitReview("approve")}>批准版本</button>
                   </div>
                 )}
-                {canActivate && (
+                {isAdmin && canActivate && (
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "启用配置仅对管理员开放；规则还要求数据能力与采集器已启用" : undefined}
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "activate"),
@@ -1023,27 +1016,27 @@ export function App() {
                     {version?.reuse ? (version.verification?.status === "FAILED" ? "重新验证并启用" : "验证并启用") : "启用"}
                   </button>
                 )}
-                {canResumeApproved && (
+                {isAdmin && canResumeApproved && (
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "启用配置仅对管理员开放" : "重新启用当前已批准的运行版本"}
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", item.approvedVersion!), "启用已批准运行版本请求已提交")}>
                     启用已批准版本 v{item.approvedVersion}
                   </button>
                 )}
-                {!dedicated && item.status === "ACTIVE" && (
+                {isAdmin && !dedicated && item.status === "ACTIVE" && (
                   <button className="button button-quiet" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "暂停配置仅对管理员开放" : undefined}
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "pause"), "暂停请求已提交")}>暂停</button>
                 )}
-                <StatusPill status={item.status} />
+                {item.status !== reviewStatus && <StatusPill status={item.status} />}
               </div>
-              {rollbackVersions.length > 0 && (
+              {isAdmin && rollbackVersions.length > 0 && (
                 <div className="review-action-row">
                   <label htmlFor={"rollback-version-" + item.id}>选择已批准版本</label>
                   <select id={"rollback-version-" + item.id} className="rollback-select"
                     value={selectedRollbackVersion}
                     disabled={!isAdmin || busyId === item.id}
-                    onChange={(event) => setRollbackTargets((current) => ({ ...current, [item.id]: event.target.value }))}>
+                    onChange={(event) => setRollbackTargets((current) => ({ ...current, [reviewKey]: event.target.value }))}>
                     {rollbackVersions.map((candidate) => <option key={candidate.version} value={candidate.version}>v{candidate.version}</option>)}
                   </select>
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id || !selectedRollbackVersion}
@@ -1051,7 +1044,7 @@ export function App() {
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", Number(selectedRollbackVersion)), "回滚并启用请求已提交")}>回滚并启用</button>
                 </div>
               )}
-              {!dedicated && <ConfigurationVersionEditor
+              {canOperate && !dedicated && <ConfigurationVersionEditor
                 key={item.kind + item.id + item.currentVersion}
                 kind={item.kind}
                 item={item}
@@ -1071,209 +1064,113 @@ export function App() {
     );
   }
 
-  function renderEventList(resource: Load<MonitorEvent[]>) {
-    if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    if (resource.value.length === 0) return <EmptyState title="暂时没有监控事件" detail="事件由获准的数据源、已批准规则和持续采集共同产生。" />;
-    return (
+  function renderEvents() {
+    const resource = data.events;
+    if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={reload} />;
+    const selected = eventList.filter(event => eventFilter==="all" || (eventFilter==="active")===activeEvent(event));
+    return <section className="panel">
+      <div className="list-filters" role="group" aria-label="告警状态">
+        {(["all","active","closed"] as const).map(id=><button key={id} aria-pressed={eventFilter===id} onClick={()=>setEventFilter(id)}>
+          {{all:"全部",active:"未关闭",closed:"已关闭"}[id]} <span>{{all:eventList.length,active:activeEvents.length,closed:eventList.length-activeEvents.length}[id]}</span>
+        </button>)}
+      </div>
+      {selected.length === 0 && <EmptyState title="暂无符合条件的告警" detail={eventList.length ? "切换状态查看其他告警。" : ""} />}
       <div className="record-list">
-        {resource.value.map((event) => (
-          <article className="event-row" key={event.id}>
-            <div className={"event-indicator verdict-" + event.verdict.toLowerCase()} />
-            <div className="record-main">
-              <div className="record-title-line"><h3>{event.title}</h3><StatusPill status={event.verdict} /></div>
-              <p>{event.objectType} · 级别 {event.severity} · {labelForStatus(event.status)}</p>
-              <div className="meta-line">
-                <span><b>发现时间</b>{formatDate(event.observedAt)}</span>
-                <span><b>规则版本</b>{event.ruleVersion == null ? "未知" : "v" + event.ruleVersion}</span>
-                <span><b>证据</b>{event.evidenceCount} 项</span>
-                {event.silencedUntil && <span><b>静默至</b>{formatDate(event.silencedUntil)}</span>}
-              </div>
+        {selected.map(event => <article className="event-row" key={event.id}>
+          <StatusPill status={activeEvent(event) ? event.verdict : event.status} />
+          <div className="record-main">
+            <h3>{event.title}</h3>
+            <div className="meta-line">
+              {activeEvent(event) && <span>{labelForStatus(event.status)}</span>}
+              <span>{formatDate(event.observedAt)}</span>
+              <span>{event.evidenceCount} 条证据</span>
+              {event.silencedUntil && <span>静默至 {formatDate(event.silencedUntil)}</span>}
             </div>
-            <div className="row-actions">
-              <button className="button button-quiet" onClick={() => void openEventDetails(event.id)}>查看证据</button>
-              {canOperate && !["RESOLVED", "CLOSED"].includes(event.status) && (
-                <details className="action-details">
-                  <summary className="button button-secondary">记录处置</summary>
-                  <form onSubmit={(submitEvent) => {
-                    submitEvent.preventDefault();
-                    const form = submitEvent.currentTarget;
-                    const reason = String(new FormData(form).get("reason") ?? "").trim();
-                    const action = String(new FormData(form).get("action") ?? "review");
-                    const silenceMinutes = Number(new FormData(form).get("silenceMinutes") ?? 60);
-                    if (!reason) return;
-                    void perform(event.id, () => monitorApi.eventAction(event.id, action, reason, silenceMinutes),
-                      event.objectType === "connection_attempt" && action === "recover" ? "已报告恢复，请查看证据并运行复评" : "处置记录已保存")
-                      .then((saved) => { if (saved) form.reset(); });
-                  }}>
-                    <label>操作<select name="action" defaultValue="review"><option value="review">人工复核</option><option value="action">记录处置</option><option value="silence">静默事件</option><option value="recover">{event.objectType === "connection_attempt" ? "报告已恢复，等待复评" : "记录恢复"}</option></select></label>
-                    <label>静默时长（分钟，1–10080）<input name="silenceMinutes" type="number" min={1} max={10_080} step={1} defaultValue={60} /></label>
-                    <label>处置说明<textarea name="reason" required rows={3} maxLength={1000} /></label>
-                    <button className="button button-primary" type="submit" disabled={busyId === event.id}>保存记录</button>
-                  </form>
-                </details>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
-    );
-  }
-
-  function renderNotifications(resource: Load<Notification[]>) {
-    if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    if (resource.value.length === 0) return <EmptyState title="暂无通知记录" detail="通知意图、发送结果和回执将在此保留；结果未知时不会显示为已送达。" />;
-    return (
-      <div className="table-wrap">
-        <table>
-          <thead><tr><th>通知与对象</th><th>判断理由</th><th>证据时间</th><th>送达状态</th><th>详情</th></tr></thead>
-          <tbody>{resource.value.map((item) => (
-            <tr key={item.id}>
-              <td><strong>{item.title}</strong><small>{item.objectType || "对象未知"} · {item.objectRef || "引用未知"} · 级别 {item.severity}</small><small>创建于 {formatDate(item.createdAt)}</small></td>
-              <td>{item.reason || "未提供判断理由"}</td>
-              <td>{item.evidenceAt ? formatDate(item.evidenceAt) : "未知"}</td>
-              <td><StatusPill status={item.status} /></td>
-              <td>{item.detailsAvailable
-                ? <button className="button button-quiet" onClick={() => void openEventDetails(item.eventId)}>查看授权详情</button>
-                : <span>无可访问详情</span>}</td>
-            </tr>
-          ))}</tbody>
-        </table>
-      </div>
-    );
-  }
-
-  function renderHealth(resource: Load<Health>) {
-    if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    const metrics = Object.entries(resource.value.metrics ?? {});
-    const issues = resource.value.issues ?? [];
-    return (
-      <>
-        <div className="health-banner">
-          <div className={"health-pulse tone-" + toneForStatus(resource.value.status)}>
-            <span />
           </div>
-          <div><span className="eyebrow">服务端健康状态</span><h3>{labelForStatus(resource.value.status)}</h3></div>
-          <StatusPill status={resource.value.status} />
+          <button className="button button-quiet" onClick={()=>openEventDetails(event.id)}>查看证据</button>
+        </article>)}
+      </div>
+    </section>;
+  }
+
+  function renderNotifications() {
+    const resource = data.notifications;
+    if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={reload} />;
+    const selected = failedOnly ? deliveryProblems : noticeList;
+    return <section className="panel">
+      <div className="list-filters" role="group" aria-label="送达情况">
+        <button aria-pressed={!failedOnly} onClick={()=>setFailedOnly(false)}>全部 <span>{noticeList.length}</span></button>
+        <button aria-pressed={failedOnly} onClick={()=>setFailedOnly(true)}>送达异常 <span>{deliveryProblems.length}</span></button>
+      </div>
+      {selected.length===0 && <EmptyState title={failedOnly?"没有送达异常":"暂无通知"} detail="" />}
+      {selected.map(item=><article key={item.id} className="event-row">
+        <StatusPill status={item.status}>{deliveryLabel(item.status)}</StatusPill>
+        <div className="record-main">
+          <h3>{item.title}</h3>
+          {item.reason && !item.title.includes(item.reason) && <p>{item.reason}</p>}
+          <div className="meta-line">
+            <span>{formatDate(item.createdAt)}</span>
+            {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <span>{item.objectRef}</span>}
+            {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <span>证据时间 {formatDate(item.evidenceAt)}</span>}
+          </div>
         </div>
-        {actor && canChat && <HealthIssues key={draftKey(actor)} />}
-        {metrics.length === 0 ? (
-          <EmptyState title="健康指标尚未返回" detail="系统不会用估算值替代真实队列、采集和 Bot 状态。" />
-        ) : (
-          <div className="metric-grid">
-            {metrics.map(([key, raw]) => {
-              const metric = raw && typeof raw === "object" ? raw as { label?: string; value?: unknown; unit?: string; status?: string; details?: string } : { value: raw };
-              const value = healthMetricValue(key, metric.value) + (metric.unit ? " " + metric.unit : "");
-              return (
-                <article className="metric-card" key={key}>
-                  <span>{metric.label ?? healthMetricLabel(key)}</span><strong>{value}</strong>
-                  {metric.status && <StatusPill status={metric.status} />}
-                  {metric.details && <small>{metric.details}</small>}
-                </article>
-              );
-            })}
-          </div>
-        )}
-        <Panel title="待关注事项" description="仅显示服务端明确报告的问题">
-          {issues.length === 0
-            ? <EmptyState title="服务端没有报告待关注事项" detail="这不代表所有业务数据源都已完成配置；请以能力目录和实际接入状态为准。" />
-            : <div className="issue-list">{issues.map((issue, index) => (
-              <div className="issue-row" key={issue.id ?? index}>
-                <span className={"issue-dot tone-" + toneForStatus(issue.severity)} />
-                <div><strong>{issue.title ?? "运行异常"}</strong><p>{issue.message ?? "服务端未提供详细说明"}</p></div>
-                <StatusPill status={issue.status ?? issue.severity} />
-              </div>
-            ))}</div>}
-        </Panel>
-      </>
-    );
+        {item.detailsAvailable && <button className="button button-quiet" onClick={()=>openEventDetails(item.eventId)}>查看证据</button>}
+      </article>)}
+    </section>;
   }
 
   function renderOverview() {
-    const requestValue = getLoad(data.requests, (list) => list.length);
-    const gapValue = getLoad(data.gaps, (list) => list.filter((gap) => gap.status === "OPEN").length);
-    const eventValue = getLoad(data.events, (list) => list.filter((event) => !["RESOLVED", "CLOSED"].includes(event.status)).length);
-    const notificationValue = getLoad(data.notifications, (list) => list.filter((item) => ["FAILED", "UNKNOWN"].includes(item.status)).length);
-    const statValue = (value: Load<number>) => value.state === "ready" ? value.value : value.state === "loading" ? "…" : "未知";
-    const statDetail = (value: Load<number>, ok: string) => value.state === "error" ? "接口暂不可用" : value.state === "loading" ? "读取中" : ok;
-
-    return (
-      <>
-        <div className="stat-grid">
-          <StatCard label="监控需求" value={statValue(requestValue)} detail={statDetail(requestValue, "已登记的需求")} icon="▤" />
-          <StatCard label="待处理缺口" value={statValue(gapValue)} detail={statDetail(gapValue, "需补齐能力或权限")} icon="!" tone="amber" />
-          <StatCard label="未关闭事件" value={statValue(eventValue)} detail={statDetail(eventValue, "风险与待确认项")} icon="⚑" tone="violet" />
-          <StatCard label="异常通知" value={statValue(notificationValue)} detail={statDetail(notificationValue, "发送失败或结果未知")} icon="◉" tone="rose" />
-        </div>
-        {operation && (
-          <div className={"operation-banner tone-border-" + toneForStatus(operation.status)}>
-            <span className="operation-spinner">{["QUEUED", "RUNNING", "SUBMITTING"].includes(operation.status) ? <span className="spinner" /> : "•"}</span>
-            <div><strong>{operationReadError ? "操作状态暂时无法同步" : "最近操作：" + labelForStatus(operation.status)}</strong><p>{operation.operationId}{operationReadError ? " · " + operationReadError : operation.failureReason ? " · " + operation.failureReason : ""}</p></div>
-            {operation.status === "SUBMIT_UNKNOWN" && <StatusPill status={operation.status} />}
-          </div>
-        )}
-        <div className="overview-grid">
-          <Panel title="最新监控事件" description="事件结论、触发版本与证据数量">
-            {data.events.state === "ready"
-              ? data.events.value.length
-                ? <div className="compact-list">{data.events.value.slice(0, 5).map((event) => (
-                  <div className="compact-row" key={event.id}>
-                    <span className={"event-indicator verdict-" + event.verdict.toLowerCase()} />
-                    <div className="compact-copy"><strong>{event.title}</strong><small>{formatDate(event.observedAt)} · {event.evidenceCount} 项证据</small></div>
-                    <StatusPill status={event.verdict} />
-                  </div>
-                ))}</div>
-                : <EmptyState title="暂无事件" detail="事件将在获授权数据和已批准规则接入后生成。" />
-              : <LoadState state={data.events.state} error={data.events.state === "error" ? data.events.error : undefined} onRetry={() => void refresh()} />}
-          </Panel>
-          <Panel title="运行状态" description="指标由监控服务返回，未知项保持未知" action={<button className="text-button" onClick={() => setView("health")}>查看健康页 →</button>}>
-            {data.health.state === "ready"
-              ? <div className="health-summary">
-                <div className={"health-summary-status tone-" + toneForStatus(data.health.value.status)}><span className="health-check">{data.health.value.status === "healthy" ? "✓" : "•"}</span><div><strong>{labelForStatus(data.health.value.status)}</strong><small>服务端健康响应</small></div></div>
-                <div className="health-summary-metrics">
-                  {Object.entries(data.health.value.metrics ?? {}).slice(0, 3).map(([key, raw]) => {
-                    const value = raw && typeof raw === "object" ? (raw as { value?: unknown }).value : raw;
-                    return <div key={key}><span>{raw && typeof raw === "object" && "label" in raw ? String((raw as { label?: string }).label ?? key) : key}</span><strong>{value == null ? "未知" : String(value)}</strong></div>;
-                  })}
-                  {Object.keys(data.health.value.metrics ?? {}).length === 0 && <p className="muted">当前未返回指标</p>}
-                </div>
-                <small className="muted">异常项 {data.health.value.issues?.length ?? 0} 个</small>
-              </div>
-              : <LoadState state={data.health.state} error={data.health.state === "error" ? data.health.error : undefined} onRetry={() => void refresh()} />}
-          </Panel>
-        </div>
-        <Panel title="规则与采集器审核" description="两类配置分别审核；未批准版本不进入运行" action={<button className="text-button" onClick={() => setView("reviews")}>查看全部 →</button>}>
-          {data.rules.state === "ready" && data.collectors.state === "ready"
-            ? allConfigurations.length
-              ? <div className="review-strip">{allConfigurations.slice(0, 4).map((item) => <div className="review-strip-item" key={item.kind + item.id}><span className="review-kind">{item.kind === "rules" ? "规则" : "采集器"}</span><strong>{item.name}</strong><StatusPill status={item.status} /></div>)}</div>
-              : <EmptyState title="暂无配置版本" detail="需求试跑后生成的规则和采集器草稿会分别进入审核。" />
-            : <LoadState state={data.rules.state === "loading" || data.collectors.state === "loading" ? "loading" : "error"} error="规则或采集器接口不可用" onRetry={() => void refresh()} />}
+    const tiles = [
+      {name:"运行中规则",value:data.rules.state==="ready"?data.rules.value.filter(r=>r.status==="ACTIVE").length:null,go:()=>navigate("reviews")},
+      {name:"未关闭告警",value:data.events.state==="ready"?activeEvents.length:null,go:()=>{setEventFilter("active");navigate("events");}},
+      {name:"待补充需求",value:data.requests.state==="ready"?requestList.filter(r=>r.status==="GAPS").length:null,go:()=>navigate("requests")},
+      {name:"送达异常",value:data.notifications.state==="ready"?deliveryProblems.length:null,go:()=>{setFailedOnly(true);navigate("notifications");}},
+    ];
+    return <>
+      <div className="overview-stats">
+        {tiles.map(tile=><button key={tile.name} onClick={tile.go}><span>{tile.name}</span>
+          <strong>{tile.value ?? "—"}</strong></button>)}
+      </div>
+      <div className="overview-columns">
+        <Panel title="最近告警" action={<button className="text-button" onClick={()=>{setEventFilter("all");navigate("events");}}>查看全部</button>}>
+          {data.events.state !== "ready" ? <LoadState state={data.events.state} onRetry={reload}/> :
+            !eventList.length ? <EmptyState title="暂无告警" detail="" /> :
+            eventList.slice(0,5).map(event=><button className="mini-alert" key={event.id} onClick={()=>openEventDetails(event.id)}>
+              <span><strong>{event.title}</strong><small>{formatDate(event.observedAt)}</small></span>
+              <StatusPill status={activeEvent(event)?event.verdict:event.status}/>
+            </button>)}
         </Panel>
-      </>
-    );
+        {data.health.state==="ready" ? <HealthBrief health={data.health.value} revision={generation} onOpen={()=>navigate("health")} />
+          : <LoadState state={data.health.state} error="健康数据不可用" onRetry={reload}/>}
+      </div>
+    </>;
   }
 
-  function renderRequestPage() {
-    return (
-      <>
-        <RequestForm
-          actor={actor}
-          busy={busyId === "new-request"}
-          onSubmit={(payload) => void perform("new-request", () => monitorApi.createRequest(payload), "需求已登记")}
-        />
-        <Panel title="需求收件箱" description="每条原始需求独立留痕；同范围合并由服务端判断">
-          {renderRequests(data.requests)}
-        </Panel>
-        <Panel title="需求缺口" description="缺权限、字段、关联或数据时效时保留原因与复检结果">
-          {renderGapList(data.gaps)}
-        </Panel>
-      </>
-    );
-  }
-
+  const newItem = (type:NonNullable<typeof editor>) => { setNotice(null); setEditor(type); };
   let pageContent: ReactNode;
+  let pageActions: ReactNode;
   if (view === "overview") pageContent = renderOverview();
-  else if (view === "requests") pageContent = renderRequestPage();
-  else if (view === "capabilities") {
+  else if (view === "requests") {
+    if (canOperate) pageActions = <button className="button button-primary" onClick={()=>newItem("request")}><Glyph name="plus"/>新建需求</button>;
+    pageContent = <>
+      {operation && <div className="operation-banner" role="status">
+        <strong>{operationReadError ? "进度读取失败" : "最近操作 · " + labelForStatus(operation.status)}</strong>
+        <span>{operationReadError || operation.failureReason}</span>
+        {operationReadError && <button className="text-button" onClick={()=>setRetryPoll(n=>n+1)}>重试</button>}
+        {["DONE","FAILED","SUBMIT_UNKNOWN"].includes(operation.status) &&
+          <button className="text-button" onClick={()=>setOperation(null)}>收起</button>}
+      </div>}
+      {(data.gaps.state!=="ready" || !!openGaps.length) && <Panel title="待补充">{renderGapList(data.gaps)}</Panel>}
+      <section className="panel">{renderRequests(data.requests)}</section>
+    </>;
+  } else if (view === "capabilities") {
+    pageActions = <>
+      <button className="button button-quiet" aria-expanded={filterVisible} onClick={()=>setFilterVisible(v=>!v)}>
+        {filterVisible ? "收起筛选" : filteredCapabilities ? "已筛选" : "筛选条件"}
+      </button>
+      {canManagePairs && <button className="button button-quiet" onClick={()=>newItem("sample")}>模拟采集</button>}
+      {isAdmin && <button className="button button-primary" onClick={()=>newItem("capability")}><Glyph name="plus"/>登记能力</button>}
+    </>;
     const applyCapabilityFilters = (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
       const next = Object.fromEntries(
@@ -1282,27 +1179,16 @@ export function App() {
           return trimmed ? [[key, trimmed]] : [];
         }),
       ) as CapabilityFilters;
-      setAppliedCapabilityFilters(next);
+      filters.current = next;
       void refresh(next);
     };
     const clearCapabilityFilters = () => {
       setCapabilityFilterDraft({});
-      setAppliedCapabilityFilters({});
+      filters.current = {};
       void refresh({});
     };
-    pageContent = (
-      <>
-        {isAdmin && <SimulatedUserCollectorForm
-          busy={busyId === "simulated-user-collector"}
-          onSubmit={(payload) => perform(
-            "simulated-user-collector",
-            () => monitorApi.createSimulatedUserCollector(payload),
-            "模拟数据源和采集器草稿已创建；请在审核队列批准并启用采集器",
-          )}
-        />}
-        {isAdmin && <CapabilityForm busy={busyId === "new-capability"} onSubmit={(payload) => void perform("new-capability", () => monitorApi.createCapability(payload), "能力已登记")} />}
-        {!isAdmin && <div className="notice-strip"><span>i</span><p>当前身份可浏览授权范围内的目录。新增能力需要管理员权限，服务端仍会再次校验。</p></div>}
-        <Panel title="能力目录" description="查询当前账号有权访问的目录；组织和项目范围由服务端强制校验">
+    pageContent = <section className="panel">
+        {filterVisible &&
           <form className="capability-filters" onSubmit={applyCapabilityFilters}>
             <label className="capability-filter-field"><span>业务域</span><input value={capabilityFilterDraft.domain ?? ""} maxLength={200} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, domain: event.target.value }))} /></label>
             <label className="capability-filter-field"><span>对象类型</span><input value={capabilityFilterDraft.objectType ?? ""} maxLength={120} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, objectType: event.target.value }))} /></label>
@@ -1324,72 +1210,62 @@ export function App() {
               <button className="button button-primary" type="submit" disabled={refreshing}>筛选</button>
               <button className="button button-secondary" type="button" onClick={clearCapabilityFilters} disabled={refreshing}>清除</button>
             </div>
-          </form>
-          {renderCapabilityList(data.capabilities)}
-        </Panel>
-      </>
-    );
+          </form>}
+          {renderCapabilityList(filteredCapabilities ?? data.capabilities)}
+        </section>;
   } else if (view === "reviews") {
+    if (canOperate) pageActions = <button className="button button-primary" onClick={()=>newItem("request")}><Glyph name="plus"/>新建需求</button>;
     pageContent = (
       <>
-        <div className="notice-strip"><span>i</span><p>规则和采集器独立审批。只有已批准且依赖就绪的版本可运行；页面操作仍由服务端权限校验。</p></div>
         {actor && canManagePairs && <ConnectionReviewPanel key={draftKey(actor)} scope={draftKey(actor)}
-          visible={!chatOpen} target={panelTarget} refresh={() => void refresh()}
-          openChat={target => { setReviewTarget(target); setChatOpen(true); }}
+          visible={!chatOpen} target={panelTarget} revision={generation} refresh={() => void refresh()}
+          openChat={target => { setReviewTarget(target); navigate("chat"); }}
           openEvent={id => void openEventDetails(id)} />}
-        {(reviewItems.length > 0 || !canManagePairs || allConfigurations.length === 0 ||
+        {readOnlyPairs.length>0 && <Panel title="连接监控">
+          {readOnlyPairs.map(item=><article className="event-row" key={reviewItemKey(item)}>
+            <div className="record-main"><h3>{item.name}</h3>
+              <div className="meta-line">{item.kind==="rules"?"规则":"采集器"} · v{item.runningVersion ?? item.currentVersion}</div>
+            </div><StatusPill status={item.status}/>
+          </article>)}
+        </Panel>}
+        {(reviewItems.length > 0 || allConfigurations.length === 0 ||
           data.rules.state !== "ready" || data.collectors.state !== "ready") &&
-          <Panel title="审核队列" description="当前版本与审核意见以服务端返回为准">{renderReviewList()}</Panel>}
+          <section className="panel">{renderReviewList()}</section>}
       </>
     );
-  } else if (view === "events") {
-    pageContent = <>
-      {canManagePairs && <button type="button" className="button button-secondary"
-        onClick={() => navigate("reviews")}>审核连接监控</button>}
-      <Panel title="事件与工单" description="风险、未知结论与处置证据保持关联">{renderEventList(data.events)}</Panel></>;
-  } else if (view === "notifications") {
-    pageContent = <Panel title="通知记录" description="送达、失败和结果未知分开呈现">{renderNotifications(data.notifications)}</Panel>;
-  } else {
-    pageContent = <div className="health-page">{renderHealth(data.health)}</div>;
+  } else if (view === "events") pageContent = renderEvents();
+  else if (view === "notifications") pageContent = renderNotifications();
+  else pageContent = data.health.state === "ready"
+    ? <HealthPage key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
+    : <LoadState state={data.health.state} error={data.health.state==="error"?data.health.error:undefined} onRetry={reload}/>;
+
+  function navigate(next: Destination, target?: ReviewAdvance) {
+    setPanelTarget(target);
+    setDestination(next);
+    setNotice(null);
+    if (locationView() !== next) history.pushState(null,"","#" + next);
+    window.scrollTo(0,0);
+    if (next !== "chat") void refresh();
   }
 
-  function navigate(destination: View | "chat", target?: ReviewAdvance) {
-    setPanelTarget(target);
-    setChatOpen(destination === "chat");
-    if (destination !== "chat") {
-      setView(destination);
-      void refresh();
+  const toast = notice && <div className={"toast toast-" + notice.kind} role={notice.kind==="error"?"alert":"status"}>
+    <p>{notice.text}</p><button onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>;
+  const title = editor==="request"?"登记监控需求":editor==="sample"?"模拟采集":"登记能力";
+  const closeEditor = () => { setNotice(null); setEditor(undefined); };
+  const saved = () => {
+    setEditor(undefined);
+    if (editor==="request" && view==="reviews") {
+      setDestination("requests");
+      history.pushState(null,"","#requests");
+      window.scrollTo(0,0);
     }
-  }
+  };
 
   return (
-    <div className={canChat ? "work-shell" : "app-shell"}>
-      {canChat && actor ? (
-        <WorkHeader actor={actor} view={chatOpen ? "chat" : view} navigate={navigate} logout={logout} />
-      ) : <aside className="sidebar">
-        <div className="brand"><div className="brand-mark"><span />M</div><div><strong>Monitor</strong><small>企业监控平台</small></div></div>
-        <div className="workspace-chip"><span className="workspace-dot" /><div><small>工作空间</small><strong>{actor?.projectId ?? "未连接项目"}</strong></div><span className="chevron">⌄</span></div>
-        <nav aria-label="主导航">
-          {["监控", "配置", "处置", "系统"].map((group) => (
-            <div className="nav-group" key={group}>
-              <span className="nav-group-label">{group}</span>
-              {navItems.filter((item) => item.group === group).map((item) => (
-                <button key={item.id} className={"nav-item " + (view === item.id ? "active" : "")} onClick={() => setView(item.id)}>
-                  <span className="nav-icon">{item.icon}</span><span>{item.label}</span>
-                  {item.id === "reviews" && pendingReviewCount > 0 && <small className="nav-count">{pendingReviewCount}</small>}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="connection-card">
-            <span className={"connection-dot " + (data.health.state === "ready" ? "online" : data.health.state === "error" ? "offline" : "")} />
-            <div><strong>{data.health.state === "ready" ? "监控服务已响应" : data.health.state === "error" ? "监控服务不可用" : "正在连接服务"}</strong><small>{data.health.state === "ready" ? labelForStatus(data.health.value.status) : "状态由服务端确认"}</small></div>
-          </div>
-          <div className="sidebar-footnote">仅展示服务端授权范围内的信息</div>
-        </div>
-      </aside>}
+    <div className="work-shell">
+      <Header view={chatOpen?"chat":view} actor={actor} role={roleLabel({actor})} navigate={navigate}
+        canChat={canChat} count={activeEvents.length} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+      {!editor && toast}
       {canChat && actor && <div hidden={!chatOpen}>
         <ChatWorkspace
           key={draftKey(actor)}
@@ -1405,53 +1281,33 @@ export function App() {
           navigate={navigate}
         />
       </div>}
-      <main className="main-area" hidden={canChat && chatOpen}>
-        <header className="topbar">
-          {canChat ? <nav className="work-subnav" aria-label="工作台">
-            {navItems.map((item) => <button key={item.id} aria-current={item.id === view ? "page" : undefined}
-              onClick={() => navigate(item.id)}>{item.label}</button>)}
-          </nav> : <div className="breadcrumbs"><span>监控平台</span><b>/</b><strong>{activeNav.label}</strong></div>}
-          <div className="topbar-actions">
-            <button className="refresh-button" onClick={() => void refresh()} disabled={refreshing} aria-label="刷新数据">
-              <span className={refreshing ? "refresh-icon rotating" : "refresh-icon"}>↻</span><span>{refreshing ? "刷新中" : "刷新"}</span>
-            </button>
-            <span className="topbar-divider" />
-            {!canChat && <div className="user-menu">
-              <div className="avatar">{actor?.displayName?.slice(0, 1) ?? "?"}</div>
-              <div className="user-copy">
-                <strong>{actor?.displayName ?? "身份未确认"}</strong>
-                <small>{actor ? roleLabel({ actor }) : data.session.state === "error" ? "会话读取失败" : "正在读取会话"}</small>
-              </div>
-              {actor && <button className="text-button" onClick={() => void logout()}>退出</button>}
-              <span className="chevron">⌄</span>
-            </div>}
-          </div>
-        </header>
-
-        <div className="content">
+      {!chatOpen && <div className="work-body">
+        <SideNav view={view} navigate={navigate}/>
+        <main className="main-area" key={view}>
           <div className="page-heading">
-            <div>
-              <div className="eyebrow">{activeNav.group} / 监控工作台</div>
-              <h1>{activeNav.label}</h1>
-              <p>{pageDescription(view)}</p>
+            <h1>{sections[view]}</h1>
+            <div className="page-actions">
+              {pageActions}
+              <button className="refresh-button" disabled={refreshing || busyId!==null} onClick={reload} aria-label="刷新数据" title="刷新数据">
+                <Glyph name="refresh"/>
+              </button>
             </div>
-            {updatedAt && <div className="last-updated"><span className="live-dot" />数据读取于 {formatDate(updatedAt)}</div>}
           </div>
-
-          {data.session.state === "error" && (
-            <div className="session-warning" role="status"><span>!</span><div><strong>身份会话尚未确认</strong><p>{data.session.error} 页面不会假定当前用户或权限；受保护的写入由服务端再次校验。</p></div></div>
-          )}
-          {actor?.authMode === "fixture" && (
-            <div className="fixture-banner"><span>隔离验证环境</span><p>当前身份由本地 fixture 提供；这里的数据和权限不代表企业账号或真实业务数据。</p></div>
-          )}
-          {notice && <div className={"toast toast-" + notice.kind} role="status"><span>{notice.kind === "success" ? "✓" : "!"}</span><p>{notice.text}</p><button onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
           {pageContent}
-          <footer className="content-footer">
-            <span>Monitor Bot</span>
-            <span>只展示服务端已返回的事实；缺失或超时数据保持未知。</span>
-          </footer>
-        </div>
-      </main>
+        </main>
+      </div>}
+      {editor && <Dialog title={title} busy={!!busyId} close={closeEditor}>
+        <button className="drawer-close" aria-label="关闭表单" disabled={!!busyId} onClick={closeEditor}>×</button>
+        {toast}
+        <fieldset disabled={busyId!==null}>
+          {editor==="request" && canOperate && <RequestForm actor={actor} busy={!!busyId}
+            onSubmit={payload=>perform("new-request",()=>monitorApi.createRequest(payload),"需求已登记，可以试跑",saved)}/>}
+          {editor==="capability" && isAdmin && <CapabilityForm busy={!!busyId}
+            onSubmit={payload=>perform("new-capability",()=>monitorApi.createCapability(payload),"能力已登记",saved)}/>}
+          {editor==="sample" && canManagePairs && <SimulatedUserCollectorForm busy={!!busyId}
+            onSubmit={payload=>perform("simulated-user-collector",()=>monitorApi.createSimulatedUserCollector(payload),"采集器已创建，请到监控项审核",saved)}/>}
+        </fieldset>
+      </Dialog>}
           {selectedEventId && (
             <EventDetailDrawer
               key={selectedEventId}
@@ -1465,19 +1321,6 @@ export function App() {
           )}
     </div>
   );
-}
-
-function pageDescription(view: View): string {
-  const descriptions: Record<View, string> = {
-    overview: "持续监控已授权的数据源，跟踪规则、事件和处置状态。",
-    requests: "登记业务监控目标，通过试跑发现数据与权限缺口。",
-    capabilities: "查看当前身份可用的数据源、接口、工具和 Skill。",
-    reviews: "对规则与采集器版本分别审核，审核结果由服务端留痕。",
-    events: "基于证据查看风险与待确认项，记录后续处置。",
-    notifications: "核对告警通知状态，区分已送达、失败和结果未知。",
-    health: "查看采集、队列、Bot 调用与通知通道的运行情况。",
-  };
-  return descriptions[view];
 }
 
 function RequestForm({
@@ -1494,8 +1337,9 @@ function RequestForm({
     objectType: string;
     scope: string;
     timeWindow: { from: string; to: string };
-  }) => void;
+  }) => Promise<boolean>;
 }) {
+  const requestKey = useSubmissionId();
   const [validationError, setValidationError] = useState<string | null>(null);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -1505,13 +1349,17 @@ function RequestForm({
     const start = String(values.get("from") ?? "");
     const end = String(values.get("to") ?? "");
     if (!start || !end) return;
-    if (new Date(end).getTime() <= new Date(start).getTime()) {
+    if (["title","description","objectType","scope"].some(key=>!String(values.get(key) ?? "").trim())) {
+      setValidationError("请填写完整，内容不能只有空格。");
+      return;
+    }
+    if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) || Date.parse(end) <= Date.parse(start)) {
       setValidationError("结束时间必须晚于开始时间。");
       return;
     }
     setValidationError(null);
-    onSubmit({
-      requestId: crypto.randomUUID(),
+    void onSubmit({
+      requestId: requestKey(values),
       title: String(values.get("title") ?? "").trim(),
       description: String(values.get("description") ?? "").trim(),
       objectType: String(values.get("objectType") ?? "").trim(),
@@ -1521,11 +1369,10 @@ function RequestForm({
         to: new Date(end).toISOString(),
       },
     });
-    form.reset();
   }
 
   return (
-    <Panel title="登记监控需求" description="写清对象、数据范围和时间窗口，先试跑再配置规则">
+    <Panel title="登记监控需求" description="登记后可试跑，审核通过后再启用。">
       <form className="request-form" onSubmit={submit}>
         <div className="form-row form-row-two">
           <label>需求名称<input name="title" required maxLength={120} placeholder="例如：检查版本发布前的高风险缺陷" /></label>
@@ -1533,12 +1380,12 @@ function RequestForm({
         </div>
         <label>监控目标与判断口径<textarea name="description" required rows={3} maxLength={4000} placeholder="描述需要监控的信号、期望发现的问题，以及什么情况应转人工复核。" /></label>
         <div className="form-row form-row-three">
-          <label>业务范围<input name="scope" required maxLength={240} placeholder="填写业务范围；服务端仍会按会话授权校验" /></label>
+          <label>业务范围<input name="scope" required maxLength={240} placeholder="例如：本周计划发布的版本" /></label>
           <label>开始时间<input type="datetime-local" name="from" required /></label>
           <label>结束时间<input type="datetime-local" name="to" required /></label>
         </div>
         <div className="form-submit">
-          <p>{validationError ? <span className="form-error">{validationError}</span> : actor ? "提交后服务端会校验范围权限并保存原始需求。" : "需先取得有效会话；服务端会校验身份和范围权限。"}</p>
+          <p>{validationError ? <span className="form-error">{validationError}</span> : null}</p>
           <button className="button button-primary" type="submit" disabled={!actor || busy}>{busy ? "登记中…" : "登记需求"}</button>
         </div>
       </form>
@@ -1562,21 +1409,27 @@ function CapabilityForm({
     sourceType: string;
     sourceRef?: string;
     skillContent?: string;
-  }) => void;
+  }) => Promise<boolean>;
 }) {
+  const requestKey = useSubmissionId();
   const [sourceType, setSourceType] = useState("api");
+  const [invalid,setInvalid] = useState(false);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
+    const required = ["name","domain","objectType","scope"];
+    if(sourceType==="skill") required.push("sourceRef","skillContent");
+    if(required.some(key=>!String(values.get(key) ?? "").trim())) { setInvalid(true); return; }
+    setInvalid(false);
     const selectedSourceType = String(values.get("sourceType") ?? "api");
-    onSubmit({
-      requestId: crypto.randomUUID(),
+    void onSubmit({
+      requestId: requestKey(values),
       name: String(values.get("name") ?? "").trim(),
       domain: String(values.get("domain") ?? "").trim(),
       objectType: String(values.get("objectType") ?? "").trim(),
-      tags: String(values.get("tags") ?? "").split(",").map((tag) => tag.trim()).filter(Boolean),
+      tags: String(values.get("tags") ?? "").split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
       scope: String(values.get("scope") ?? "").trim(),
       freshnessSeconds: Number(values.get("freshnessSeconds")),
       sourceType: selectedSourceType,
@@ -1585,12 +1438,12 @@ function CapabilityForm({
         skillContent: String(values.get("skillContent") ?? "").trim(),
       } : {}),
     });
-    form.reset();
-    setSourceType("api");
+
   }
 
   return (
-    <Panel title="登记能力" description="仅登记已授权的接口、工具或 Skill；凭证只保存服务端引用，不在此填写明文">
+    <Panel title="登记能力" description="只登记已授权的能力，请勿填写密钥。">
+      {invalid && <p className="form-error" role="alert">请填写完整，内容不能只有空格。</p>}
       <form className="request-form" onSubmit={submit}>
         <div className="form-row form-row-three">
           <label>能力名称<input name="name" required maxLength={120} placeholder="例如：查询候选版本" /></label>
@@ -1618,7 +1471,7 @@ function CapabilityForm({
         )}
         <label>标签<input name="tags" maxLength={500} placeholder="多个标签用逗号分隔" /></label>
         <div className="form-submit">
-          <p>新增目录项会记录操作者与授权依据；后续接入还需通过服务端验证。</p>
+
           <button className="button button-primary" type="submit" disabled={busy}>{busy ? "登记中…" : "保存能力"}</button>
         </div>
       </form>
@@ -1633,29 +1486,25 @@ function SimulatedUserCollectorForm({
   busy: boolean;
   onSubmit: (payload: { requestId: string; userId: string; cadenceSeconds: number }) => Promise<boolean>;
 }) {
-  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const requestKey = useSubmissionId();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    const succeeded = await onSubmit({
-      requestId,
+    await onSubmit({
+      requestId: requestKey(values),
       userId: String(values.get("userId") ?? "").trim(),
       cadenceSeconds: Number(values.get("cadenceSeconds")),
     });
-    if (succeeded) {
-      form.reset();
-      setRequestId(crypto.randomUUID());
-    }
   }
 
   return (
-    <Panel title="快速创建模拟用户采集器" description="创建一个按用户隔离的合成数据源和待审核采集器，不连接真实业务系统">
+    <Panel title="模拟采集" description="每轮生成 5 条模拟活动，审核并启用后开始采集。">
       <form className="request-form" onSubmit={(event) => void submit(event)}>
         <div className="form-row">
           <label>模拟连接用户 ID
-            <input name="userId" required maxLength={64} pattern="[a-z0-9][a-z0-9._-]{0,63}"
+            <input name="userId" required maxLength={64} pattern="[a-z0-9][a-z0-9._\-]{0,63}"
               placeholder="例如 demo-alice" title="使用小写字母、数字、点、下划线或连字符；最长 64 位" />
           </label>
           <label>采集周期（秒）
@@ -1663,7 +1512,7 @@ function SimulatedUserCollectorForm({
           </label>
         </div>
         <div className="form-submit">
-          <p>每轮为该用户生成 5 条带 `synthetic` 标记的随机活动。仅 development/test 可用；创建后需在审核队列批准并启用。</p>
+
           <button className="button button-primary" type="submit" disabled={busy}>{busy ? "创建中…" : "创建模拟采集器"}</button>
         </div>
       </form>
@@ -1698,6 +1547,7 @@ function EventDetailDrawer({
   const [saving, setSaving] = useState(false);
   const [reason, setReason] = useState("");
   const [action, setAction] = useState("action");
+  const [minutes, setMinutes] = useState("60");
 
   async function record(actionName: string) {
     if (saving || !canOperate) return;
@@ -1710,10 +1560,10 @@ function EventDetailDrawer({
         await connectionApi.action(row, "simulateRecovery");
         setResult("已提交一条成功连接，等待采集完成后再运行复评。");
       } else {
-        const outcome = await monitorApi.eventAction(eventId, actionName, reason.trim()) as { outcome?: string; reason?: string };
+        const outcome = await monitorApi.eventAction(eventId, actionName, reason.trim(), Number(minutes)) as { outcome?: string; reason?: string };
         setResult(actionName === "recheck"
           ? (outcome.outcome === "PASS" ? "复评通过" : "未确认恢复") + " · " + (outcome.reason || "请核对最新研判记录。")
-          : actionName === "recover" ? "已报告恢复，等待复评。" : "处置记录已保存。");
+          : actionName === "recover" && resource.state==="ready" && resource.value.event.objectType==="connection_attempt" ? "已报告恢复，等待复评。" : "处置记录已保存。");
         setReason("");
         setAction("action");
       }
@@ -1724,10 +1574,7 @@ function EventDetailDrawer({
     } finally { setSaving(false); }
   }
   return (
-    <div className="drawer-backdrop" onMouseDown={(event) => {
-      if (!saving && event.target === event.currentTarget) onClose();
-    }}>
-      <aside className="detail-drawer" role="dialog" aria-modal="true" aria-label="事件证据详情">
+    <Dialog side title="事件证据详情" busy={saving} close={onClose}>
         <header className="drawer-header">
           <div><span className="eyebrow">事件证据</span><h2>{resource.state === "ready" ? resource.value.event.title : "事件详情"}</h2></div>
           <button className="drawer-close" onClick={onClose} disabled={saving} aria-label="关闭详情">×</button>
@@ -1738,7 +1585,7 @@ function EventDetailDrawer({
         {resource.state === "ready" && (
           <div className="drawer-content">
             <EvidenceSummary detail={resource.value} />
-            {canOperate && resource.value.event.objectType === "connection_attempt" && resource.value.ticket
+            {canOperate && resource.value.ticket
               && !["RESOLVED", "CLOSED"].includes(resource.value.ticket.status) && (
               <details className="drawer-action" open={!!resource.value.ticket.recoveryReportedAt}>
                 <summary>{resource.value.ticket.recoveryReportedAt ? "已报告恢复，等待复评" : "记录处置"}</summary>
@@ -1746,10 +1593,15 @@ function EventDetailDrawer({
                   e.preventDefault();
                   if (reason.trim()) void record(resource.value.ticket?.recoveryReportedAt ? "recheck" : action);
                 }}>
-                  {!resource.value.ticket.recoveryReportedAt && <select aria-label="处置操作" value={action} onChange={(e) => setAction(e.target.value)}>
-                    <option value="action">继续跟进</option><option value="recover">报告已恢复，等待复评</option>
+                  {!resource.value.ticket.recoveryReportedAt && <select disabled={saving} aria-label="处置操作" value={action} onChange={(e) => setAction(e.target.value)}>
+                    <option value="action">继续跟进</option><option value="review">人工复核</option>
+                    <option value="silence">静默告警</option>
+                    <option value="recover">{resource.value.event.objectType==="connection_attempt" ? "报告已恢复，等待复评" : "记录恢复并结案"}</option>
                   </select>}
-                  <textarea aria-label="处置或复评依据" value={reason} onChange={(e) => setReason(e.target.value)}
+                  {action==="silence" && !resource.value.ticket.recoveryReportedAt && <label>静默时长（分钟）
+                    <input type="number" min="1" max="10080" required disabled={saving} value={minutes} onChange={e=>setMinutes(e.target.value)}/>
+                  </label>}
+                  <textarea disabled={saving} aria-label="处置或复评依据" value={reason} onChange={(e) => setReason(e.target.value)}
                     required maxLength={1000} placeholder="填写跟进记录、恢复或复评依据" />
                   <div className="button-group">
                     <button className="button button-primary" disabled={saving || !reason.trim()}>
@@ -1762,8 +1614,7 @@ function EventDetailDrawer({
             <EvidenceDetails detail={resource.value} canInspectHistory={canInspectHistory} />
           </div>
         )}
-      </aside>
-    </div>
+    </Dialog>
   );
 }
 
@@ -1775,11 +1626,12 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
   return <section className="drawer-summary">
     <div className="drawer-status">
       <StatusPill status={event.verdict} />
+      {event.severity && <span>{display(event.severity)}优先级</span>}
       <StatusPill status={ticket?.status ?? event.status} />
       <span>{latest ? "最近研判 " + formatDate(latest.createdAt) : "最近发现 " + formatDate(event.observedAt)}</span>
     </div>
     {silenced && <p>静默至 {formatDate(silenced)}</p>}
-    {notice && notice.status !== "DELIVERED" && <p>最近通知 · {labelForStatus(notice.status)}</p>}
+    {notice && notice.status !== "DELIVERED" && <p>最近通知 · {deliveryLabel(notice.status)}</p>}
     {reason && <p>{reason}</p>}
     <h3>{latest ? "本次依据" : "近期证据"}{total > 0 && <span>{total > rows.length ? "显示 " + rows.length + " / " : ""}{total} 条</span>}</h3>
     {rows.map(row => <div className="evidence-line" key={row.id}>
@@ -1832,7 +1684,7 @@ function EvidenceDetails({ detail, canInspectHistory }: { detail: EventDetail; c
           <small>{item.ruleVersion != null && "规则 v" + item.ruleVersion + " · "}关联证据 {item.evidenceIds.length} 条</small>
         </article>)}
         {canInspectHistory && notifications.map(item => <article className="evidence-detail" key={item.id}>
-          <strong>通知</strong> · {labelForStatus(item.status)} · {formatDate(item.createdAt)}
+          <strong>通知</strong> · {deliveryLabel(item.status)} · {formatDate(item.createdAt)}
           <p>{item.title}</p>
         </article>)}
       </details>}

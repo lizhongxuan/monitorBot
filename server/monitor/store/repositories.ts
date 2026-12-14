@@ -917,6 +917,17 @@ export async function createMonitorRequest(
   return row;
 }
 
+// A failed worker can leave the request in TRIAGED. Read the last operation
+// so a reload still distinguishes a retryable failure from an in-flight trial.
+const REQUEST_READ_COLUMNS = `${REQUEST_COLUMNS},
+  CASE WHEN status='TRIAGED' THEN (
+    SELECT o.status FROM monitor_request_messages m
+    JOIN operations o ON o.id=m.operation_id AND o.organization_id=m.organization_id AND o.project_id=m.project_id
+    WHERE m.organization_id=monitor_requests.organization_id AND m.project_id=monitor_requests.project_id
+      AND m.request_id=monitor_requests.id AND m.role='SYSTEM' AND o.operation_type='request.trial'
+    ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+  ) END AS "trialStatus"`;
+
 export async function listMonitorRequests(
   tx: StoreTransaction,
   options: { limit?: number; status?: string; groupKey?: string; ids?: readonly string[] } = {},
@@ -927,7 +938,7 @@ export async function listMonitorRequests(
     ? null
     : Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
-    `SELECT ${REQUEST_COLUMNS} FROM monitor_requests
+    `SELECT ${REQUEST_READ_COLUMNS} FROM monitor_requests
       WHERE organization_id = $1 AND project_id = $2
         AND ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR group_key = $4)
@@ -941,7 +952,7 @@ export async function listMonitorRequests(
 
 export async function getMonitorRequest(tx: StoreTransaction, id: string): Promise<Record<string, unknown> | null> {
   const result = await tx.query(
-    `SELECT ${REQUEST_COLUMNS} FROM monitor_requests
+    `SELECT ${REQUEST_READ_COLUMNS} FROM monitor_requests
       WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
     [tx.scope.organizationId, tx.scope.projectId, id],
   );

@@ -77,8 +77,8 @@ try {
   await click("先审核采集方式");
   await by("批准采集方式").dblclick();
   await by("继续审核下一项").waitFor();
-  await click("处理台");
-  await click("审核连接监控");
+  await click("告警");
+  await click("监控");
   await by("继续审核下一项").waitFor();
   assert.equal(await by("批准规则").count(), 0);
   await click("继续审核下一项");
@@ -108,8 +108,8 @@ try {
   await sample("expired");
   await write("验证并启用", 409);
   const expired = await batch();
-  await click("处理台");
-  await click("审核连接监控");
+  await click("告警");
+  await click("监控");
   assert.equal(await batch(), expired);
   await write("重新验证并启用", 409);
   assert.equal(await batch(), expired);
@@ -145,6 +145,7 @@ try {
   assert.equal((await pool.query("SELECT status FROM rules")).rows[0].status, "ACTIVE");
   await page.locator("select").first().selectOption("fixture-viewer");
   await click("进入本地演示");
+  await page.getByLabel("账号菜单").click();
   await by("退出").waitFor();
   assert.equal(await by("生成示例告警").count(), 0);
   assert.equal(await by("批准规则").count(), 0);

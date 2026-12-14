@@ -36,9 +36,9 @@ export function GoalStart({ storageKey, message, disabled, cancel, submit, tasks
         : <span />}
       <small>{draft.text.length} / 2000</small>
     </div>
-    <p>仅发送任务目标和核验指令给 OpenMausBot。请使用可分享的内容。不会附带聊天记录或项目数据，也不会创建持续监控。</p>
+    <p>仅发送这里填写的目标，一次核验，不附带聊天记录或项目数据。</p>
     {!stored && <p className="mb-error" role="alert">草稿无法保存，请留在本页完成提交。</p>}
-    {draft.submitted && !disabled && <p>上次提交未确认，请先从<button type="button" onClick={tasks}>长任务</button>核对。原样重试会沿用上次请求编号。</p>}
+    {draft.submitted && !disabled && <p>上次提交未确认，请先从<button type="button" onClick={tasks}>长任务</button>核对。</p>}
     <div className="mb-actions">
       <button className="mb-primary" disabled={disabled || !draft.text.trim()} type="submit">
         {disabled ? "正在提交…" : draft.submitted ? "重试原请求" : "开始目标任务"}
@@ -67,21 +67,22 @@ export function GoalTask({ task, disabled, label, change, resume }: DetailProps)
           <small>模型分析 · 仅供参考，实际告警以监控规则和采集证据为准。</small>
           <div className="mb-result">{goal.answer}</div>
         </>
-      : <p>{task.summary}</p>}
+      : <p>{goal.upstreamStatus === "WAITING_APPROVAL" && task.status !== "STOPPED"
+          ? "请在原应用完成授权，再刷新结果。" : task.summary}</p>}
     {task.status === "STOPPED" && goal.upstreamStatus === "DONE" && goal.answer &&
-      <small>本地已停止，以上为 OpenMausBot 返回的结果。</small>}
+      <small>本地已停止，已发出的核验仍返回了结果。</small>}
     {goal.upstreamStatus === "FAILED" && goal.answer && <p className="mb-error">{goal.answer}</p>}
     <details>
-      <summary>核验配置与原线程</summary>
+      <summary>任务信息</summary>
       <small>Bot · {goal.botId}</small>
       <small>配置版本 · {goal.configVersion}</small>
       <small>发起会话 · {goal.chatId}</small>
-      <small>原线程 · {goal.thread ?? "未取得线程编号"}</small>
-      <small>上游状态 · {label(goal.upstreamStatus)}</small>
+      <small>关联请求 · {goal.thread ?? "未获取"}</small>
+      <small>执行状态 · {label(goal.upstreamStatus)}</small>
     </details>
     {confirming ? <div className="mb-stop">
       <strong>停止本地任务？</strong>
-      <p>保留已有结果和对话。已提交的请求可能继续在 OpenMausBot 执行，持续监控不受影响。</p>
+      <p>已发出的核验可能继续执行。保留对话和结果，持续监控不受影响。</p>
       <div className="mb-actions">
         <button type="button" disabled={disabled} onClick={() => setConfirming(false)}>返回</button>
         <button type="button" className="mb-primary" disabled={disabled}
