@@ -64,6 +64,12 @@ async function pairs(tx: StoreTransaction, ruleId?:string) {
       COALESCE(r.status='ACTIVE' AND c.status='ACTIVE' AND r.running_version=rv.version
         AND c.running_version=cv.version AND r.running_collector_version_id=cv.id,false) AS active,
       (r.status='PAUSED' OR c.status='PAUSED') AS paused,
+      (SELECT max(j.updated_at) FROM jobs j WHERE j.organization_id=$1 AND j.project_id=$2
+        AND j.aggregate_type='collector' AND j.aggregate_id=c.id AND j.kind='collector.poll'
+        AND j.status='DONE' AND j.payload->>'collectorVersion'=cv.version::text) AS "lastPollAt",
+      (SELECT min(j.available_at) FROM jobs j WHERE j.organization_id=$1 AND j.project_id=$2
+        AND j.aggregate_type='collector' AND j.aggregate_id=c.id AND j.kind='collector.poll'
+        AND j.status='QUEUED' AND j.payload->>'collectorVersion'=cv.version::text) AS "nextPollAt",
       (SELECT e.id FROM monitor_events e WHERE e.organization_id=$1 AND e.project_id=$2
          AND e.rule_version_id=rv.id AND e.collector_version_id=cv.id AND e.status<>'RESOLVED'
          ORDER BY e.last_seen_at DESC LIMIT 1) AS "eventId"

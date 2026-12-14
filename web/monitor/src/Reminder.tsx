@@ -37,7 +37,7 @@ function loadReminder(key: string) {
   } catch { return; }
 }
 
-export function useReminders(enabled: boolean, visible: boolean, refresh: () => void, scope: string, panel = false, refreshRevision = 0, target?: ReviewTarget) {
+export function useReminders(enabled: boolean, visible: boolean, refresh: () => void, scope: string, panel = false, refreshRevision: number | string = 0, target?: ReviewTarget) {
   const [list, setList] = useState<Connection[]>([]);
   const [draft, setDraft] = useState<ReminderDraft | undefined>(() => enabled ? loadReminder(scope + "reminder:new") : undefined);
   const draftId = useRef(scope + "reminder:new");
@@ -109,7 +109,10 @@ export function useReminders(enabled: boolean, visible: boolean, refresh: () => 
           }
           if (latest.failure && latest.failure === afterConflict) setError("");
           if (latest.eventId || !isLive(latest)) setWaiting(false);
-          if (latest.eventId) setNote("");
+          if (latest.eventId) {
+            setNote("");
+            if (waiting) refresh();
+          }
         }
       } else if (panel) {
         const pinned = readDraft(scope + "focus");
@@ -158,6 +161,17 @@ export function useReminders(enabled: boolean, visible: boolean, refresh: () => 
     }, 30000);
     return () => { window.clearInterval(timer); window.clearTimeout(stop); };
   }, [visible, waiting, selected?.ruleId, enabled]);
+
+  // Re-read the actual job result after the scheduled run, even without an alert.
+  useEffect(() => {
+    if (!visible || !enabled || !selected?.active || waiting || busy || !loaded) return;
+    const due = selected.nextPollAt ? Date.parse(selected.nextPollAt) : 0;
+    const delay = due > Date.now() ? due - Date.now() + 1500 : selected.lastPollAt ? 30000 : 4000;
+    const timer = window.setTimeout(() => { if (!document.hidden) void reload(); }, Math.min(delay, 310000));
+    const resume = () => { if (!document.hidden) void reload(); };
+    document.addEventListener("visibilitychange",resume);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange",resume); };
+  },[visible, enabled, selected, waiting, busy, loaded]);
 
   function select(row?: Connection) {
     ++revision.current;
@@ -245,6 +259,10 @@ export function Reminder(props: DecisionProps) {
   return <Decision key={key} {...props} scope={scope} />;
 }
 
+const pollTime = (value:string) => new Date(value).toLocaleString("zh-CN", {
+  month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false,
+});
+
 function Decision({ state, openEvent, answer, review, scope, panel }: DecisionProps) {
   const { selected: item, draft, list, apply, select, loaded, justApproved, busy, waiting } = state;
   const [change, setChange] = useState<Connection>();
@@ -292,7 +310,11 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
           <button disabled={busy} key={choice} onClick={() => answer?.(choice)}>{choice}</button>)}</div>
       </> : <>
         <strong>{reminderTitle(input)}时，提醒管理员。</strong>
-        <small>每 5 分钟读取模拟连接记录。试跑不发送通知。</small>
+        <small>每 5 分钟检查一次，告警发到站内。试跑不会发送通知。</small>
+        {!/demo-user-0[12]/.test(draft.text) && <label>模拟用户 <select aria-label="模拟用户" disabled={pending} value={draft.userId}
+          onChange={e=>{ setChange(undefined); state.remember({...draft,userId:e.target.value}); }}>
+          <option>demo-user-01</option><option>demo-user-02</option>
+        </select></label>}
         <label><input type="checkbox" checked={!!input.recoveryNotification}
           onChange={(event) => state.remember({ ...draft, recoveryNotification: event.target.checked })} disabled={pending} /> 风险恢复时通知管理员</label>
         {loaded && (same ? <>
@@ -322,6 +344,11 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
           {title} · v{item.ruleVersion}
         </span>
       </div>
+      {live && <small>
+        {item.lastPollAt ? "最近采集 " + pollTime(item.lastPollAt) : "等待首次采集"}
+        {item.nextPollAt && Date.parse(item.nextPollAt)>Date.now() && " · 下次计划 " + pollTime(item.nextPollAt)}
+        {!panel && " · 关闭网页后仍会运行"}
+      </small>}
       {item.recoveryNotification && <small>恢复时也会通知管理员</small>}
       {item.runningVersion != null && item.runningVersion !== item.ruleVersion &&
         <p>原版本 v{item.runningVersion}（{item.runningMinutes} 分钟内 {item.runningCount} 次）{item.paused ? "已暂停" : "仍在运行"}。本版尚未启用。</p>}
@@ -376,6 +403,7 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
         {!confirm && <div>
           {(status === "已退回" || item.failure) && <button disabled={pending} onClick={() => apply(() => connectionApi.trial(item, "edit", item))}>重新试跑</button>}
           {!panel && <button disabled={pending} onClick={() => state.edit(item)}>修改监控</button>}
+          {!panel && (live || paused) && <button disabled={busy} onClick={()=>select()}>收起</button>}
           {panel && review && <button aria-label="在对话中查看连接监控" disabled={pending} onClick={review}>在对话中打开</button>}
         </div>}
       </div>

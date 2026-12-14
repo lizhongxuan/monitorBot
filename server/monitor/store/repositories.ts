@@ -1982,6 +1982,7 @@ export async function listNotifications(
          SELECT reason FROM verdicts AS verdict_row
           WHERE verdict_row.organization_id = event_row.organization_id
             AND verdict_row.project_id = event_row.project_id AND verdict_row.event_id = event_row.id
+            AND verdict_row.created_at <= notification_row.created_at
           ORDER BY verdict_row.created_at DESC, verdict_row.id DESC LIMIT 1
        ) AS latest_verdict ON true
       WHERE notification_row.organization_id = $1 AND notification_row.project_id = $2

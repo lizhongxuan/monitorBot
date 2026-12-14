@@ -284,6 +284,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     } finally { await chatOnly.close(); }
   });
 
+  it("keeps synthetic connection history local and limited to demo administrators", async () => {
+    const before = posts.length;
+    const question = "查一下 demo-user-01 最近的连接记录";
+    const operator = await login("fixture-operator");
+    const reply = (await send(question, undefined, randomUUID(), operator)).json<ChatDetail>();
+    expect(reply.messages.at(-1)?.content).toContain("不能查看模拟连接明细");
+    const empty = (await send(question)).json<ChatDetail>();
+    expect(empty.messages.at(-1)?.content).toContain("暂无匹配记录");
+    expect((await send("查询 demo-user-01 和 demo-user-02 的连接记录")).json<ChatDetail>()
+      .messages.at(-1)?.content).toContain("请指定一位");
+    expect(posts.length).toBe(before);
+  });
+
   it("routes clear project lookups locally and distinguishes an empty search from a missing source", async () => {
     const question = (await send("为什么连接失败？")).json<ChatDetail>();
     expect(question.messages.at(-1)?.content).toBe("回答 为什么连接失败？");

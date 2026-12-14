@@ -113,7 +113,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
   const drawerRevision = useRef(0);
   const historyRevision = useRef(0);
   const sessionRevision = useRef(0);
-  const reminder = useReminders(simulator, visible, refresh, scope);
+  const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e=>e.id + ":" + e.status).join(","));
   const textKey = chat?.id ?? "new";
   const goalKey = scope + "goal:" + textKey;
   const text = texts[textKey] ?? "";
@@ -282,14 +282,14 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
       : undefined);
   }
 
-  function refs(links: ChatReference[] = []) {
+  function refs(links: ChatReference[] = [], inline = false) {
     return links.length > 0 && <div className="mb-refs">{links.map((ref) =>
       ref.kind === "news" ? <a className="mb-headline" key={ref.id} href={ref.url} target="_blank" rel="noopener noreferrer">
         <span>{ref.title} ↗</span>
         <small>{ref.source} · {new Date(ref.publishedAt).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})}</small>
       </a> :
       <button key={ref.kind + ref.id} onClick={() => ref.kind === "task" ? viewTask(ref.id) : viewEvent(ref.id)}>
-        {ref.kind === "task" ? "任务详情" : "查看事件"} · {ref.title}
+        {ref.kind === "task" ? "任务详情 · " + ref.title : !inline ? "查看事件 · " + ref.title : links.length===1 ? "查看证据" : "查看第 " + (links.indexOf(ref)+1) + " 条证据"}
       </button>)}</div>;
   }
 
@@ -436,7 +436,10 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     if (!element || !visible || busy === "读取中…") return;
     element.scrollTop = element.scrollHeight - (priorBottom.current ?? 0);
     priorBottom.current = null;
-  }, [chat?.messages.at(-1)?.id, active, busy, visible, problem, reminder.note, reminder.justApproved, reminder.error]);
+    // The duplicate check inserts the trial buttons after the draft first renders.
+  }, [chat?.messages.at(-1)?.id, reminder.draft, reminder.draft && reminder.loaded,
+    reminder.selected?.ruleId, reminder.selected?.ruleVersion, reminder.selected?.active, reminder.selected?.eventId,
+    busy, visible, problem, reminder.note, reminder.justApproved, reminder.error]);
   useEffect(() => {
     if (!field.current) return;
     field.current.style.height = "auto";
@@ -466,8 +469,12 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
   </button>;
   const waitingRows = reminder.list.filter((row) => !row.active && !(row.paused && row.runningVersion === row.ruleVersion));
   const pendingCount = pending + risks.length + waitingRows.length + pendingGoalCount;
+  const shownRule = (row: (typeof reminder.list)[number]) =>
+    drawer === "持续监控" && row.runningVersion && row.runningVersion !== row.ruleVersion
+      ? { ...row, minutes: row.runningMinutes ?? row.minutes, count: row.runningCount ?? row.count }
+      : row;
   const filteredRules = (drawer === "持续监控" ? reminder.list.filter((row) => row.active || row.paused || row.runningVersion) : waitingRows)
-    .filter((row) => match(row.ruleId, reminderTitle(row))
+    .filter((row) => match(row.ruleId, reminderTitle(shownRule(row)))
       && (drawer !== "持续监控" || tab === "全部" || tab === (row.paused ? "已暂停" : "运行中")));
   const tabs = drawer === "长任务" ? ["全部", "进行中", "已结束", "目标任务", ...(chat ? ["本对话"] : [])] : drawer === "待处理" ? ["全部", "风险", "审核", ...(pendingGoalCount || pendingGoals.items.length ? ["任务"] : [])] :
     drawer === "持续监控" ? ["全部", "运行中", "已暂停"] : [];
@@ -506,7 +513,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {chat?.messages.map((m) => <article className={m.role === "USER" ? "mb-mine" : "mb-reply"} key={m.id}>
             {m.role === "ASSISTANT" && <span className="mb-bot"><Icon name="bot" /></span>}
-            <div>{m.role === "ASSISTANT" ? replyText(m.content) : m.content}{refs(m.references)}</div>
+            <div>{m.role === "ASSISTANT" ? replyText(m.content) : m.content}{refs(m.references,true)}</div>
             <button className="mb-more" aria-label="消息操作" onClick={() => {
               setChosen(m.content); setCopied(false); open("消息操作");
             }}>⋯</button>
@@ -640,8 +647,9 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
             {reminder.error && <p role="alert" className="mb-error">{reminder.error}</p>}
             {(drawer === "持续监控" || showReviews) && filteredRules.map((row) =>
               <button key={row.ruleId} disabled={reminder.busy} onClick={() => { reminder.select(row); close(); }}>
-                <span>{reminderTitle(row)}</span>
-                <small>v{row.ruleVersion} · {phase(row)}{row.runningVersion && row.runningVersion !== row.ruleVersion ? " · 当前 v" + row.runningVersion : ""}</small>
+                <span>{reminderTitle(shownRule(row))}</span>
+                <small>{row.runningVersion && row.runningVersion !== row.ruleVersion &&
+                  <>v{row.runningVersion} · {row.paused ? "已暂停" : "运行中"} · </>}v{row.ruleVersion} · {phase(row)}</small>
               </button>)}
             {drawer === "持续监控" && !filteredRules.length && !reminder.error && simulator && <small>暂无匹配的连接监控</small>}
             {drawer === "待处理" && !loading && !drawerProblem && !reminder.error && noPending &&

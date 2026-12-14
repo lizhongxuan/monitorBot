@@ -437,3 +437,8 @@ dialog.detail-drawer { margin: 0 0 0 auto; max-height: 100dvh; max-width: 100%; 
   .list-filters button { padding: 7px 5px; }
 }
 .table-wrap summary { cursor: pointer; color: var(--accent); font-size: 12px; margin-top: 4px; }
+
+.incoming-alert { color: #9f3828; border-color: #f1d0c9; background: #fff9f7; }
+.incoming-alert button:first-child { font-size: 14px; text-align: left; overflow-wrap: anywhere; font-weight: 600; }
+.incoming-alert button:first-child:hover { text-decoration: underline; }
+.drawer-action small { color: var(--subtle); font-size: 13px; }

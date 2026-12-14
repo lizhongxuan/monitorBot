@@ -173,7 +173,7 @@ export async function evaluateConnectionEvent(tx: StoreTransaction, job: StoredJ
   await createVerdict(tx, { eventId, ticketId, ruleVersionId: source.ruleVersionId, outcome: verdict.outcome,
     reason: verdict.reason, evidenceIds, modelId:"connection-window", modelVersion:"1" });
   if (notify) await enqueueInAppNotification(tx, { ticketId, notificationKey:"event:" + eventId + ":initial",
-    summary: { summary: "模拟连接 · " + verdict.reason, outcome: verdict.outcome, evidenceAt: source.receivedAt.toISOString() } });
+    summary: { summary: "模拟连接 · " + verdict.reason, reason: verdict.reason, outcome: verdict.outcome, evidenceAt: source.receivedAt.toISOString() } });
   await appendAudit(tx, { action:"connection.evaluate", objectType:"event", objectId:eventId,
     outcome:"SUCCEEDED", details:{ ruleVersion:source.version, collectorVersion:source.collectorVersion, result:verdict.outcome } });
   return { status:"DONE", results:[{ eventId, outcome:verdict.outcome }] };

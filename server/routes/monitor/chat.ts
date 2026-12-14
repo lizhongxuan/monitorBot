@@ -10,6 +10,7 @@ import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from 
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
 import { isWebSearch, searchPrefix } from "../../../web/monitor/src/web-search.ts";
 import { searchWeb } from "../../monitor/adapters/openmausbot/search.ts";
+import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
@@ -117,7 +118,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
   const refs = chat ? await lookupReferences(tx, id, message, chat.refs) : [];
   const profile = profileAnswer(message);
-  const local = profile ? { content: profile, references: [] } : await readProjectData(tx, message, refs);
+  const canReadSamples = actor.authMode === "fixture" && config.localFixtureAuth &&
+    isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
+  const local = profile ? { content: profile, references: [] } : await readProjectData(tx, message, refs, canReadSamples);
   if (!local && (body.localOnly || (chat && chat.status !== "READY" && chat.status !== "FAILED"))) {
     reject(409, "当前只能查询本项目的告警、长任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
   }

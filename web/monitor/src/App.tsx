@@ -511,6 +511,60 @@ export function App() {
   },[]);
 
   const actor = data.session.state === "ready" ? data.session.value.actor : undefined;
+  // Keep the inbox fresh without replacing drafts or reloading all eight resources.
+  const [incoming,setIncoming] = useState<MonitorEvent>();
+  const seenEvents = useRef<Set<string> | undefined>(undefined);
+  const actorScope = actor && draftKey(actor);
+  useEffect(() => {
+    seenEvents.current = undefined;
+    setIncoming(undefined);
+  },[actorScope]);
+  useEffect(() => {
+    if (data.events.state!=="ready") return;
+    const rows = data.events.value;
+    const seen = seenEvents.current;
+    seenEvents.current = new Set(rows.map(row=>row.id));
+    if (!seen) return;
+    const arrived = rows.find(row => !seen.has(row.id) && activeEvent(row) && row.verdict!=="PASS" &&
+      row.status!=="SILENCED" && (!row.silencedUntil || Date.parse(row.silencedUntil)<=Date.now()));
+    if (arrived) setIncoming(arrived);
+    else setIncoming(old=>old && rows.some(row=>row.id===old.id && activeEvent(row) && row.status!=="SILENCED") ? old : undefined);
+  },[data.events]);
+  useEffect(()=>{
+    if (!incoming) return;
+    const timer = window.setTimeout(()=>setIncoming(undefined),15000);
+    return ()=>clearTimeout(timer);
+  },[incoming]);
+  useEffect(()=>{
+    if (!actorScope || refreshing || leaving) return;
+    let disposed = false;
+    let reading = false;
+    const controller = new AbortController();
+    const options = {signal:controller.signal,timeoutMs:10000};
+    async function sync(){
+      if (disposed || reading || document.hidden || mutation.current) return;
+      reading = true;
+      const rev = revision.current;
+      const stale = () => disposed || rev!==revision.current || mutation.current;
+      try {
+        const current = await monitorApi.session(options);
+        if (stale()) return;
+        if (draftKey(current.actor)!==actorScope) { void refresh(); return; }
+        const [events,notifications] = await Promise.all([
+          monitorApi.events(options),
+          destination==="notifications" || destination==="overview" ? monitorApi.notifications(options) : undefined,
+        ]);
+        if (stale()) return;
+        setData(old=>({...old,events:{state:"ready",value:events.items},
+          notifications:notifications ? {state:"ready",value:notifications.items} : old.notifications}));
+      } catch(e) {
+        if (!stale() && e instanceof MonitorApiError && [401,403].includes(e.status)) void refresh();
+      } finally { reading=false; }
+    }
+    document.addEventListener("visibilitychange",sync);
+    const timer = window.setInterval(sync,12000);
+    return ()=>{ disposed=true; controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange",sync); };
+  },[actorScope,refreshing,leaving,destination,generation]);
   const isAdmin = Boolean(actor && (actor.roles.includes("super_admin") || actor.roles.includes("admin")));
   const canReview = Boolean(actor && (isAdmin || actor.roles.includes("reviewer")));
   const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
@@ -589,6 +643,7 @@ export function App() {
   }
 
   function openEventDetails(id: string) {
+    setIncoming(undefined);
     setSelectedEventId(id);
   }
 
@@ -1266,6 +1321,11 @@ export function App() {
       <Header view={chatOpen?"chat":view} actor={actor} role={roleLabel({actor})} navigate={navigate}
         canChat={canChat} count={activeEvents.length} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {!editor && toast}
+      {!editor && !selectedEventId && !notice && incoming && destination!=="events" &&
+        <div className="toast incoming-alert" role="status">
+          <button type="button" onClick={()=>openEventDetails(incoming.id)}>新告警 · {incoming.title}</button>
+          <button type="button" aria-label="收起告警提示" onClick={()=>setIncoming(undefined)}>×</button>
+        </div>}
       {canChat && actor && <div hidden={!chatOpen}>
         <ChatWorkspace
           key={draftKey(actor)}
@@ -1543,6 +1603,23 @@ function EventDetailDrawer({
     void capture(monitorApi.eventDetails(eventId)).then(data => { if (current) setResource(data); });
     return () => { current = false; };
   }, [eventId, revision]);
+  const pendingDelivery = resource.state==="ready" && resource.value.notifications[0]?.status==="PENDING";
+  useEffect(()=>{
+    if (!pendingDelivery) return;
+    let stopped=false;
+    let attempts=0;
+    async function check(){
+      const detail=await capture(monitorApi.eventDetails(eventId));
+      if (stopped) return;
+      if (detail.state==="ready") {
+        setResource(detail);
+        if (detail.value.notifications[0]?.status!=="PENDING") return;
+      }
+      if (++attempts<6) timer=window.setTimeout(check,5000);
+    }
+    let timer=window.setTimeout(check,1200);
+    return ()=>{ stopped=true; clearTimeout(timer); };
+  },[eventId,pendingDelivery,revision]);
   const [result, setResult] = useState("");
   const [saving, setSaving] = useState(false);
   const [reason, setReason] = useState("");
@@ -1558,11 +1635,11 @@ function EventDetailDrawer({
         const row = (await connectionApi.list()).find((pair) => pair.active && pair.eventId === eventId);
         if (!row) throw new Error("此工单没有关联当前已启用的模拟版本。请核对规则版本。");
         await connectionApi.action(row, "simulateRecovery");
-        setResult("已提交一条成功连接，等待采集完成后再运行复评。");
+        setResult("已提交模拟连接。填写复评依据后点“运行复评”。");
       } else {
         const outcome = await monitorApi.eventAction(eventId, actionName, reason.trim(), Number(minutes)) as { outcome?: string; reason?: string };
         setResult(actionName === "recheck"
-          ? (outcome.outcome === "PASS" ? "复评通过" : "未确认恢复") + " · " + (outcome.reason || "请核对最新研判记录。")
+          ? (outcome.outcome === "PASS" ? "复评通过，本次告警已关闭。" : "尚未确认恢复，工单保持打开。")
           : actionName === "recover" && resource.state==="ready" && resource.value.event.objectType==="connection_attempt" ? "已报告恢复，等待复评。" : "处置记录已保存。");
         setReason("");
         setAction("action");
@@ -1601,8 +1678,9 @@ function EventDetailDrawer({
                   {action==="silence" && !resource.value.ticket.recoveryReportedAt && <label>静默时长（分钟）
                     <input type="number" min="1" max="10080" required disabled={saving} value={minutes} onChange={e=>setMinutes(e.target.value)}/>
                   </label>}
+                  {resource.value.ticket.recoveryReportedAt && <small>核对报告恢复后的新记录。只有确认连接成功才会关闭告警。</small>}
                   <textarea disabled={saving} aria-label="处置或复评依据" value={reason} onChange={(e) => setReason(e.target.value)}
-                    required maxLength={1000} placeholder="填写跟进记录、恢复或复评依据" />
+                    required maxLength={1000} placeholder={resource.value.ticket.recoveryReportedAt ? "填写复评依据，如已重新连接，请核对最新请求" : "填写处置说明"} />
                   <div className="button-group">
                     <button className="button button-primary" disabled={saving || !reason.trim()}>
                       {resource.value.ticket.recoveryReportedAt ? "运行复评" : "保存记录"}</button>
@@ -1631,15 +1709,17 @@ function EvidenceSummary({ detail }: { detail: EventDetail }) {
       <span>{latest ? "最近研判 " + formatDate(latest.createdAt) : "最近发现 " + formatDate(event.observedAt)}</span>
     </div>
     {silenced && <p>静默至 {formatDate(silenced)}</p>}
-    {notice && notice.status !== "DELIVERED" && <p>最近通知 · {deliveryLabel(notice.status)}</p>}
+    {notice && <p>站内通知 · {deliveryLabel(notice.status)}</p>}
     {reason && <p>{reason}</p>}
-    <h3>{latest ? "本次依据" : "近期证据"}{total > 0 && <span>{total > rows.length ? "显示 " + rows.length + " / " : ""}{total} 条</span>}</h3>
+    <h3>{ticket?.recoveryReportedAt && !total ? "复评依据" : latest ? "本次依据" : "近期证据"}{total > 0 && <span>{total > rows.length ? "显示 " + rows.length + " / " : ""}{total} 条</span>}</h3>
     {rows.map(row => <div className="evidence-line" key={row.id}>
       <time dateTime={row.at}>{formatDate(row.at, true)}</time>
       <span>{row.text}</span>
     </div>)}
     {missing > 0 ? <p>当前列表未包含其中 {missing} 条证据。</p>
-      : !total && <p>本次暂无可见证据。</p>}
+      : !total && <p>{ticket?.recoveryReportedAt && detail.evidence.length
+          ? "本次复评没有新证据。此前的连接记录可在下方「查看原始证据」中找到。"
+          : "本次暂无可见证据。"}</p>}
   </section>;
 }
 

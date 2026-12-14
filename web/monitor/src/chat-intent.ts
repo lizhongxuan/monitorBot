@@ -31,14 +31,16 @@ export function isReminder(text: string, editing = false) {
   if (/^(?:帮我|请|给我|我想)*(?:写|改写|润色|举个|模拟一下|搜索|搜一下|举例|复述)/.test(input)) return false;
   if (/^(?:帮我|请|给我|我想)*(?:查|看看|找|分析|帮忙查|告诉我|了解|列出|查看)/.test(input)) return false;
   if (editing && /^(?:\d+|(?:模拟用户)?demo-user-\d+|不限时|不设时间|(?:改为|改成|调整为|连续|修改为)?(?:[-.−\d]+(?:次|分钟|小时|秒)(?:内)?(?:连续)?)+(?:连接失败)?)[。!]*$/.test(input)) return true;
-  return /连接/.test(text) && (/^(?:请|帮我|我想|给我)*(?:设置提醒|持续检查|持续监控|新建监控|创建监控|监控(?:一下)?(?=模拟用户|demo-user-|连接失败$))/.test(input)
+  return /连接/.test(text) && (/^(?:请|帮我|我想|给我)*(?:设置提醒|持续检查|持续监控|新建监控|创建监控|监控(?:一下)?(?=模拟用户|用户demo-user-|demo-user-|连接失败(?:$|[,。!]|时|后|\d)))/.test(input)
     || /(?:时|后|次|就|则|立即|及时|再|请|,|失败)(?:提醒|通知|告警)(?:管理员|我|[\u4e00-\u9fa5]{2,5})?[。!]*$/.test(input));
 }
 
 export function parseReminder(text: string, previous?: ReminderDraft): ReminderDraft {
-  const input = normalize(text).trim();
+  const original = normalize(text).trim();
+  const input = original.replace(/[,。!\s]+(?:风险|连接)?恢复(?:时|后)?(?:也|再)?(?:提醒|通知)(?:管理员|我)?[。!]*$/, "");
   const next = { ...previous, userId: previous?.userId ?? "demo-user-01", text: previous ? previous.text + "\n" + text : text };
   delete next.error;
+  if (original !== input) next.recoveryNotification = true;
   const invalid = (error: string) => ({ ...previous, userId: previous?.userId ?? "", text: previous?.text ?? "", error });
   if (next.text.length > 2000) return invalid("提醒条件太长。请取消后用更短的描述重新设置。");
   const condition = input.replace(/^(?:请|帮我|我想|给我|麻烦|设置提醒|[,，:：\s])+/, "");

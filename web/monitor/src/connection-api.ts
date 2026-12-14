@@ -18,6 +18,8 @@ export interface Connection extends ConnectionInput {
   active: boolean;
   paused: boolean;
   eventId?: string;
+  lastPollAt?: string | null;
+  nextPollAt?: string | null;
   runningVersion?: number;
   runningMinutes?: number;
   runningCount?: number;

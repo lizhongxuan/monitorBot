@@ -191,7 +191,7 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
 | GET `/chats/tasks`、`/chats/tasks/:id` | 列表可加 `status=active` 或 `status=ended`，先筛选再按 `before` 翻页。提交未知保留在进行中。详情含 `status/steps/summary/references`，查询不启动任务。 |
-| GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。 |
+| GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。每项可含 `lastPollAt`（本采集版本最近完成时间）和 `nextPollAt`（已排队的下一次采集计划），均为 ISO 时间或 `null`。计划时间不代表已执行。 |
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
 
@@ -218,6 +218,8 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 `POST /api/monitor/chats/messages` 可指定 `"localOnly":true`。等待底座返回、授权或核实提交时，工作台仅允许查询授权项目记录。未识别为本地查询时返回 409，不再向模型发送。查询后的会话状态仍指向原未完成回合，`refresh` 只回查该回合。序号追问沿用最近列表的 ID，最多回看 25 轮，详情再次校验权限。
 
 对话与健康明细允许 admin、operator、reviewer 及超级管理员。viewer 沿用原授权事件与证据入口。对应类型见 [chat-contract.ts](../web/monitor/src/chat-contract.ts)。
+
+在 `POST /api/monitor/chats/messages` 发送 `{"requestId":"demo-connections-01","message":"查一下 demo-user-01 今天的连接失败记录"}`，回复正文示例为“demo-user-01 · 今日模拟连接 · 仅失败 · 共 1 条（北京时间）”及时间、结果和采集方式。仅本地演示管理员可查当前项目内已验证的单个模拟用户，显示总数和最近 5 条。记录包含示例操作。告警查询单独统计事件，复评后可追问原告警依据。
 
 连接监控创建示例
 

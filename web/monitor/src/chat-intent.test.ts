@@ -38,6 +38,16 @@ describe("对话与连接监控", () => {
     expect(isReminder("改为 10 分钟内连续 4 次", true)).toBe(true);
     expect(asInput(parseReminder("改为 10 分钟内连续 4 次", state))).toMatchObject({ minutes: 10, count: 4 });
   });
+  it("恢复通知需要明确表达，且不掩盖不支持的接收人", () => {
+    const base = "帮我监控连接失败，五分钟内连续三次";
+    expect(isReminder(base)).toBe(true);
+    expect(asInput(parseReminder(base))?.recoveryNotification).toBe(false);
+    const message = base + "就提醒我，恢复后也通知我";
+    expect(isReminder(message)).toBe(true);
+    expect(asInput(parseReminder(message))).toMatchObject({ text:message, recoveryNotification:true, count:3, minutes:5 });
+    expect(asInput(parseReminder(base + "提醒小明，恢复后通知我"))).toBeUndefined();
+    expect(asInput(parseReminder(base + "提醒我，恢复后通知小明"))).toBeUndefined();
+  });
   it("用户必须保持一致", () => {
     expect(isReminder(reminderExample)).toBe(true);
     expect(asInput(parseReminder(reminderExample))).toMatchObject({ userId: "demo-user-01", count: 3, minutes: 5 });

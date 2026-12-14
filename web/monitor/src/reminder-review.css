@@ -46,7 +46,7 @@
 .mb-decision summary { color: var(--monitor-subtle); cursor: pointer; width: fit-content; }
 .mb-decision summary:hover { color: var(--monitor-accent); }
 .mb-decision details[open] summary { margin-bottom: 6px; }
-.mb-decision input:not([type=checkbox]), .mb-review-panel select, .mb-sample select {
+.mb-decision input:not([type=checkbox]), .mb-review-panel select, .mb-decision select {
   min-width: 0; max-width: 100%; padding: 7px 10px; color: #192238;
   background: #fff; border-radius: 8px; border: 1px solid var(--monitor-edge);
   font: inherit; font-size: 14px;

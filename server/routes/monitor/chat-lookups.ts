@@ -162,13 +162,44 @@ async function emptyEvents(tx: StoreTransaction, connection: boolean, user?: str
     [tx.scope.organizationId, tx.scope.projectId, connection, user]);
   const state = sources.rows[0]!;
   const scope = [user, connection ? "连接记录" : ""].filter(Boolean).join(" · ");
-  const status = state.active ? "没有匹配的可见事件。仅查询已入库记录，不代表来源正常。"
-    : state.registered ? "相关数据源当前不可用，没有匹配的可见事件。" : "尚未接入相关数据源，无法判断是否出现异常。";
-  return answer(`当前项目 · 事件记录 · ${scope ? scope + " · " : ""}共 0 条（北京时间 ${formatDate(new Date())}）。${status}`);
+  const status = state.active ? "没有匹配的告警。仅覆盖已接入的数据。"
+    : state.registered ? "没有匹配的告警，相关数据源当前不可用。" : "尚未接入相关数据源，无法判断是否出现异常。";
+  return answer(`当前项目 · 事件记录 · ${scope ? scope + " · " : ""}共 0 条\n${status}`);
+}
+
+// Keep simulated attempts separate from incidents. Only project a timestamp, outcome and origin.
+async function connectionRecords(tx: StoreTransaction, message: string, user: string) {
+  const today = /今天|今日/.test(message);
+  const result = /失败/.test(message) === /成功/.test(message) ? null : /失败/.test(message) ? "failed" : "success";
+  const { rows } = await tx.query<{ at: Date; outcome: string; scheduled: boolean; total: number }>(
+    `WITH attempts AS (
+       SELECT s.happened_at AS at, s.source_event_id LIKE 'connection-%' AS scheduled,
+         CASE WHEN s.payload->'complete'='true'::jsonb THEN s.payload->>'result' END AS outcome
+       FROM source_events s
+       WHERE s.organization_id=$1 AND s.project_id=$2 AND s.payload->>'userId'=$3
+         AND s.payload->>'objectType'='connection_attempt' AND s.payload->'synthetic'='true'::jsonb
+         AND s.happened_at IS NOT NULL AND (NOT $4 OR s.happened_at>=date_trunc('day',now(),'Asia/Shanghai'))
+         AND EXISTS (
+           SELECT 1 FROM connection_trials t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_ref=$3
+             AND t.verified_at IS NOT NULL AND t.capability_id::text=s.source_id AND t.capability_version=s.capability_version
+             AND t.collector_version_id=s.collector_version_id AND t.rule_version_id=ANY(s.running_rule_version_ids)
+         )
+     )
+     SELECT *,count(*) OVER()::int AS total FROM attempts
+       WHERE $5::text IS NULL OR outcome=$5 ORDER BY at DESC,scheduled DESC,outcome LIMIT 5`,
+    [tx.scope.organizationId,tx.scope.projectId,user,today,result]);
+  const total = rows[0]?.total ?? 0;
+  const title = [user, today ? "今日模拟连接" : "模拟连接", result === "failed" ? "仅失败" : result === "success" ? "仅成功" : "",
+    "共 " + total + " 条" + (total > 5 ? "，显示最近 5 条" : "")].filter(Boolean).join(" · ");
+  if (!total) return answer(title + "\n暂无匹配记录。可在「持续监控」核对是否已启用并完成采集。");
+  return answer(title + "（北京时间）\n" + rows.map(row => [
+    formatDate(row.at), row.outcome === "success" ? "成功" : row.outcome === "failed" ? "失败" : "结果未知",
+    row.scheduled ? "定时采集" : "示例操作",
+  ].join(" · ")).join("\n"));
 }
 
 // Read only existing records. Never send enterprise lookup results to the model.
-export async function readProjectData(tx: StoreTransaction, message: string, previous: ChatReference[]): Promise<Answer | null> {
+export async function readProjectData(tx: StoreTransaction, message: string, previous: ChatReference[], canReadSamples = false): Promise<Answer | null> {
   const code = message.match(recordId)?.[0]?.toLowerCase();
   const issue = message.match(/\bBUG-\d+\b/i)?.[0];
   const user = message.match(/\bdemo-user-\d+\b/i)?.[0];
@@ -182,19 +213,23 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
     return liveRules(tx, user);
   }
   const digit = message.match(ordinal)?.[1];
-  const index = digit ? (Number(digit) || "零一二三四五".indexOf(digit)) - 1 : /^这[条个项]/.test(message) ? 0 : -1;
+  const singleFollowUp = previous.length === 1 && previous[0]?.kind === "event" && !issue && !user
+    && /^(?:具体|那|请问|到底|能否|请|帮我|看下|看看|是)*(?:哪几次失败|哪几次连接失败|失败时间|失败了几次|几点失败|什么时候失败|为什么告警|为什么触发|有哪些证据|查看证据|有何依据|证据呢|查看依据)[？?。！!]*$/.test(message.trim());
+  const index = digit ? (Number(digit) || "零一二三四五".indexOf(digit)) - 1 : singleFollowUp || /^这[条个项]/.test(message) ? 0 : -1;
   const match = code ? previous.find(item => item.id === code) : previous[index];
   if (match?.kind === "news" && !code && !issue && !user && !/告警|长任务|任务进度|异常记录/.test(message)) {
     return answer("这是上次查询中的报道。可打开原文核对内容。", [match]);
   }
   const ref = match?.kind === "news" ? undefined : match;
+  const records = /连接(?:失败|成功)?(?:记录|明细|数据|情况|次数)|(?:成功|失败)的连接记录/.test(message)
+    && !/告警|报警|事件|工单|长任务/.test(message) && (explicitLookup || !!user || /^(查|看看)|有哪些|有几次|多少次/.test(message));
   const connection = /连接失败|连接记录/.test(message);
   const goalQuery = /目标任务|核验任务|目标核验/.test(message);
   const taskQuery = goalQuery || /长任务|任务进度|任务详情|任务列表|查.*任务|任务.*编号/.test(message);
   const eventQuery = /告警|报警|异常记录|事件记录|风险事件|查.*异常|查.*事件/.test(message)
     || (connection && (explicitLookup || /^查/.test(message)));
   const wantsTask = taskQuery || ref?.kind === "task";
-  const wantsEvent = eventQuery || ref?.kind === "event" || !!issue || !!user;
+  const wantsEvent = records || eventQuery || ref?.kind === "event" || !!issue || !!user;
   if (!code && !wantsTask && !wantsEvent) {
     return localOnly || /查.*(?:项目记录|监控数据|监控记录)/.test(message) ? answer(unsupported) : null;
   }
@@ -205,6 +240,12 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   if ((digit || index >= 0) && !id) return answer("请先查询列表，或提供要查看的记录编号。");
   if (!id && /编号|[a-z]+-\d+/i.test(message) && !user && !issue) return answer("请提供完整的任务或事件编号。");
   if (!id && /上周|上月|昨天|本月|最近\s*\d|过去|小时内|分钟内/.test(message)) return answer("目前支持查询全部或今天的项目记录，暂不能按这个时间范围过滤。");
+  if (records && !id && !issue && !wantsTask) {
+    if (!canReadSamples) return answer("当前身份或环境不能查看模拟连接明细。可查询有权限查看的告警。");
+    if (!user || !/^demo-user-0[12]$/i.test(user) || new Set(message.toLowerCase().match(/demo-user-\d+/g)).size !== 1)
+      return answer("请指定一位模拟用户，例如“查一下 demo-user-01 最近的连接记录”。");
+    return connectionRecords(tx, message, user.toLowerCase());
+  }
   if (wantsTask || (id && !wantsEvent)) {
     const filter = /已停止|本地停止/.test(message) ? "STOPPED" : /等待授权|待授权|审批中/.test(message) ? "WAITING_APPROVAL" : /提交未知|结果未知/.test(message) ? "SUBMIT_UNKNOWN" :
       /已结束/.test(message) ? "ended" : /已完成/.test(message) ? "DONE" : /失败/.test(message) ? "FAILED" :
@@ -224,10 +265,10 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   const { organizationId, projectId } = tx.scope;
   const result = await tx.query<{
     id: string; title: string; status: string; outcome: string; reason: string | null; observed: Date; total: number;
-    sources: string[] | null; captured: Date | null; expired: boolean; disabled: boolean;
+    historical: boolean; failures: string[] | null; sources: string[] | null; captured: Date | null; expired: boolean; disabled: boolean;
   }>(
     `WITH page AS (
-     SELECT e.id,e.title,e.status,v.outcome,v.reason,v.evidence_ids,e.last_seen_at AS observed,count(*) OVER()::int AS total
+     SELECT e.id,e.title,e.status,e.object_type,v.outcome,v.reason,v.evidence_ids,e.last_seen_at AS observed,count(*) OVER()::int AS total
      FROM monitor_events e
      LEFT JOIN LATERAL (
        SELECT outcome,reason,evidence_ids FROM verdicts
@@ -241,30 +282,55 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
          AND (NOT $8 OR e.last_seen_at>=date_trunc('day',now(),'Asia/Shanghai'))
          AND ($9::text IS NULL OR ($9='HIGH' AND e.severity IN ('HIGH','CRITICAL')) OR ($9='UNKNOWN' AND COALESCE(v.outcome,'UNKNOWN')='UNKNOWN'))
          AND (NOT $10 OR e.object_type LIKE '%connection%' OR e.title LIKE '%连接%')
-         AND (NOT $11 OR v.outcome IS DISTINCT FROM 'PASS')
+         AND (NOT $11 OR v.outcome IS DISTINCT FROM 'PASS' OR
+           (e.status='RESOLVED' AND EXISTS (
+             SELECT 1 FROM verdicts prior WHERE prior.organization_id=$1 AND prior.project_id=$2
+               AND prior.event_id=e.id AND prior.outcome IN ('RISK','UNKNOWN')
+           )))
        END)
      ORDER BY e.last_seen_at DESC,e.id DESC LIMIT 5
      )
-     SELECT p.*,proof.* FROM page p
+     SELECT p.*,proof.*,triggering.evidence_ids IS NOT NULL AS historical FROM page p
+     LEFT JOIN LATERAL (
+       SELECT evidence_ids FROM verdicts WHERE organization_id=$1 AND project_id=$2 AND event_id=p.id
+         AND p.object_type='connection_attempt' AND p.outcome IS DISTINCT FROM 'RISK'
+         AND outcome='RISK' ORDER BY created_at DESC,id DESC LIMIT 1
+     ) triggering ON true
      LEFT JOIN LATERAL (
        SELECT array_agg(DISTINCT c.name ORDER BY c.name) FILTER (WHERE c.name IS NOT NULL) AS sources,
+              array_agg(ev.content#>>'{attempt,observed}' ORDER BY ev.content#>>'{attempt,observed}')
+                FILTER (WHERE p.object_type='connection_attempt' AND ev.content#>>'{attempt,result}'='failed'
+                  AND ev.content#>>'{attempt,observed}' IS NOT NULL) AS failures,
               max(ev.captured_at) AS captured, bool_or(c.status <> 'ACTIVE') AS disabled,
               bool_or(COALESCE(ev.stale_at,ev.captured_at+c.refresh_seconds*interval '1 second')<=now()) AS expired
        FROM evidence ev LEFT JOIN capabilities c
          ON c.organization_id=$1 AND c.project_id=$2 AND c.id::text=ev.source_id
-       WHERE ev.organization_id=$1 AND ev.project_id=$2 AND ev.event_id=p.id AND ev.id=ANY(p.evidence_ids)
+       WHERE ev.organization_id=$1 AND ev.project_id=$2 AND ev.event_id=p.id AND ev.id=ANY(COALESCE(triggering.evidence_ids,p.evidence_ids))
      ) proof ON true ORDER BY p.observed DESC,p.id DESC`,
     [organizationId, projectId, id, open, resolved, user, issue, /今天|今日/.test(message), group, connection, /告警|报警/.test(message)],
   );
   const rows = result.rows;
   if (!rows.length) return id ? answer(unavailable) : emptyEvents(tx, connection, user);
-  const lines = rows.map(row => {
+  const lines = rows.map((row, i) => {
     const status = row.status === "RESOLVED" ? "已关闭" : verdicts[row.outcome] ?? "待确认";
-    const detail = id || rows.length === 1 || /原因|为什么|依据/.test(message) ? " · " + (row.reason?.slice(0, 500) || "暂无研判依据") : "";
-    const source = row.sources?.slice(0, 3).join("、") ?? (row.captured ? "证据快照" : "事件记录");
-    const warning = [row.expired && "证据已过期，仅供历史核对", row.disabled && "来源当前不可用"].filter(Boolean);
-    const when = row.captured ? " · 采集于 " + formatDate(row.captured) : "";
-    return [formatDate(row.observed), row.title + "（" + status + "）" + detail, "来源 " + source + when, ...warning].join(" · ");
+    const details = id || rows.length === 1 || /原因|为什么|依据|证据/.test(message);
+    const reason = row.reason?.trim().slice(0,500);
+    const title = (rows.length > 1 ? (i+1)+". " : "") + row.title + "（" + status + "）";
+    const parts = [title];
+    if (details && reason && !row.title.includes(reason)) parts.push(reason);
+    const failures = (row.failures ?? []).map(t=>new Date(t)).filter(t=>Number.isFinite(t.getTime()));
+    if (details && failures.length) {
+      const day = formatDate(row.captured ?? row.observed).split(" ")[0];
+      const labels = failures.slice(-5).map(t => {
+        const stamp = formatDate(t);
+        return stamp.startsWith(day + " ") ? stamp.split(" ").pop() : stamp;
+      });
+      parts.push((row.historical ? "原告警依据 · " : "本次依据 · ") + failures.length + " 次连接失败" + (failures.length>5 ? "，最近 5 次" : "") + " · " + labels.join("、"));
+    }
+    const source = row.sources?.filter(name=>!row.title.includes(name)).slice(0,3).join("、");
+    const when = row.captured ? (row.historical ? "告警证据采集于 " : "采集于 ") + formatDate(row.captured) : "记录于 " + formatDate(row.observed);
+    parts.push([details && source && "来源 " + source, when, row.expired && "证据已过期，仅供历史核对", row.disabled && "来源当前不可用"].filter(Boolean).join(" · "));
+    return parts.join("\n");
   });
   const total = rows[0]!.total;
   return answer(`当前项目 · 事件记录 · 共 ${total} 条${total > 5 ? "，显示最近 5 条" : ""}（北京时间）\n` + lines.join("\n"),
