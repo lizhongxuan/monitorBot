@@ -12,9 +12,9 @@
 | GET | `/api/monitor/auth/oidc/callback` | 验证 state、nonce、PKCE 和 ID Token 后创建工作区会话。 |
 | POST | `/api/monitor/logout` | CSRF 校验后清理会话 Cookie。 |
 | GET/POST | `/api/monitor/requests` | 查询/登记需求。写入接受 `requestId`、描述、对象、范围、时间窗口及期望风险/时效。 |
-| GET | `/api/monitor/requests/:id` | 获取需求、试跑状态和关联缺口。 |
+| GET | `/api/monitor/requests/:id` | 获取需求、关联缺口和按时间排序的持久消息。`messages[]` 含 `id`、`role`、`content`、`requestVersion`、`operationId`、`createdAt` 和受限 `metadata`；Bot 草稿结果可含 Bot ID、thread 及规则/采集器版本引用。 |
 | POST | `/api/monitor/requests/:id/trials` | 使用获准的能力/样本试跑，持久化 operation。 |
-| POST | `/api/monitor/requests/:id/clarifications` | 对待澄清需求追加答复并自动复试；记录答复人、时间和前序描述，返回 operation ID；相同 requestId 幂等。 |
+| POST | `/api/monitor/requests/:id/clarifications` | 对待澄清需求追加用户消息并自动复试；记录答复人、时间和前序描述，返回 operation ID；相同 requestId 幂等。用户答复、试跑状态和完成摘要在同一请求时间线持久关联。 |
 | GET | `/api/monitor/operations/:id` | 查 `QUEUED/RUNNING/SUBMITTING/WAITING_APPROVAL/SUBMIT_UNKNOWN/DONE/FAILED`。 |
 | POST | `/api/monitor/operations/:id/retries` | 管理员明确确认后，人工重试仍处于活动来源范围内、错误码为 `BOT_BOT_FAILED` 或 `BOT_UNAVAILABLE` 的失败操作；要求 `expectedVersion`，按 `requestId` 幂等。 |
 | GET/POST/PATCH | `/api/monitor/capabilities` | 查阅或管理员维护能力目录；凭证只保存引用。GET 可选按 `domain`、`objectType`、`tag` 和 `status` 精确筛选；`tag` 必须完整匹配一个标签，`status=AVAILABLE` 对应已启用能力。结果始终限定在当前身份的组织/项目权限内，筛选不会扩大可见范围。 |

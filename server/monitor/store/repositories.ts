@@ -62,6 +62,17 @@ export interface CreateMonitorRequestInput {
   groupKey?: string | null;
 }
 
+export interface CreateMonitorRequestMessageInput {
+  id?: string;
+  requestId: string;
+  role: "USER" | "ASSISTANT";
+  content: string;
+  createdBy?: string | null;
+  requestVersion: number;
+  operationId?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
 export interface UpsertCapabilityInput {
   id: string;
   name: string;
@@ -904,6 +915,72 @@ export async function getMonitorRequest(tx: StoreTransaction, id: string): Promi
     [tx.scope.organizationId, tx.scope.projectId, id],
   );
   return result.rows[0] ?? null;
+}
+
+const REQUEST_MESSAGE_COLUMNS = `id, request_id AS "requestId", role, content, created_by AS "createdBy",
+  request_version AS "requestVersion", operation_id AS "operationId", metadata,
+  created_at AS "createdAt", updated_at AS "updatedAt"`;
+
+export async function createMonitorRequestMessage(
+  tx: StoreTransaction,
+  input: CreateMonitorRequestMessageInput,
+): Promise<Record<string, unknown>> {
+  const inserted = await tx.query(
+    `INSERT INTO monitor_request_messages
+       (id, organization_id, project_id, request_id, role, content, created_by, request_version, operation_id, metadata)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+     ${input.role === "ASSISTANT" ? "ON CONFLICT DO NOTHING" : ""}
+     RETURNING ${REQUEST_MESSAGE_COLUMNS}`,
+    [input.id ?? randomUUID(), tx.scope.organizationId, tx.scope.projectId, input.requestId, input.role,
+      input.content, input.createdBy === undefined ? tx.scope.userId : input.createdBy, input.requestVersion, input.operationId ?? null,
+      JSON.stringify(input.metadata ?? {})],
+  );
+  if (inserted.rows[0]) return inserted.rows[0];
+  if (input.role === "ASSISTANT" && input.operationId) {
+    const existing = await tx.query(
+      `SELECT ${REQUEST_MESSAGE_COLUMNS} FROM monitor_request_messages
+        WHERE organization_id = $1 AND project_id = $2 AND operation_id = $3 AND role = 'ASSISTANT'`,
+      [tx.scope.organizationId, tx.scope.projectId, input.operationId],
+    );
+    if (existing.rows[0]) return existing.rows[0];
+  }
+  throw new Error("Monitor request message insert returned no row");
+}
+
+export async function upsertMonitorRequestStatusMessage(
+  tx: StoreTransaction,
+  input: Omit<CreateMonitorRequestMessageInput, "role">,
+): Promise<Record<string, unknown>> {
+  if (!input.operationId) throw new Error("Request status message requires an operation id");
+  const result = await tx.query(
+    `INSERT INTO monitor_request_messages
+       (id, organization_id, project_id, request_id, role, content, created_by, request_version, operation_id, metadata)
+     VALUES ($1, $2, $3, $4, 'SYSTEM', $5, $6, $7, $8, $9::jsonb)
+     ON CONFLICT (organization_id, project_id, operation_id)
+       WHERE role = 'SYSTEM' AND operation_id IS NOT NULL
+     DO UPDATE SET content = EXCLUDED.content, created_by = EXCLUDED.created_by,
+                   request_version = EXCLUDED.request_version, metadata = EXCLUDED.metadata,
+                   updated_at = now()
+     RETURNING ${REQUEST_MESSAGE_COLUMNS}`,
+    [input.id ?? randomUUID(), tx.scope.organizationId, tx.scope.projectId, input.requestId,
+      input.content, input.createdBy === undefined ? tx.scope.userId : input.createdBy, input.requestVersion, input.operationId,
+      JSON.stringify(input.metadata ?? {})],
+  );
+  if (!result.rows[0]) throw new Error("Monitor request status message upsert returned no row");
+  return result.rows[0];
+}
+
+export async function listMonitorRequestMessages(
+  tx: StoreTransaction,
+  requestId: string,
+): Promise<Record<string, unknown>[]> {
+  const result = await tx.query(
+    `SELECT ${REQUEST_MESSAGE_COLUMNS} FROM monitor_request_messages
+      WHERE organization_id = $1 AND project_id = $2 AND request_id = $3
+      ORDER BY created_at ASC, id ASC LIMIT 500`,
+    [tx.scope.organizationId, tx.scope.projectId, requestId],
+  );
+  return result.rows;
 }
 
 export async function updateMonitorRequestStatus(

@@ -43,6 +43,7 @@ export interface MonitorRequest {
 
 export interface MonitorRequestDetail {
   request: MonitorRequest;
+  messages: RequestMessage[];
   gaps: Gap[];
 }
 
@@ -52,6 +53,30 @@ export interface RequestClarificationResult {
   operationId: string;
   status: string;
   requestVersion: number;
+}
+
+export interface RequestMessage {
+  id: string;
+  role: "USER" | "ASSISTANT" | "SYSTEM";
+  content: string;
+  createdBy: string | null;
+  requestVersion: number;
+  operationId: string | null;
+  metadata: {
+    kind?: string;
+    operationStatus?: string;
+    botId?: string;
+    thread?: string;
+    draftStatus?: string;
+    collectorDraftStatus?: string;
+    capabilityId?: string;
+    ruleId?: string;
+    ruleVersion?: number;
+    collectorId?: string;
+    collectorVersion?: number;
+  };
+  createdAt: string | null;
+  updatedAt: string | null;
 }
 
 export interface Capability {

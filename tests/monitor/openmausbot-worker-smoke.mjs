@@ -591,7 +591,8 @@ async function main() {
       && item.status === "needs_approval"), "Bot request-config draft approval thread inspection", [api, worker]);
     approvedThreads.add(repeatedDraftPost.thread);
     const repeatedDraftOperation = await operationUntil(repeatTrial.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
-    assert(repeatedDraftOperation.status === "DONE" && repeatedDraftOperation.result?.draftStatus === "PENDING_REVIEW"
+    assert(repeatedDraftOperation.status === "DONE" && repeatedDraftOperation.result?.status === "READY"
+      && repeatedDraftOperation.result?.draftStatus === "PENDING_REVIEW"
       && repeatedDraftOperation.result?.collectorDraftStatus === "PENDING_REVIEW"
       && repeatedDraftOperation.result?.ruleId === result.botDraftRuleId
       && repeatedDraftOperation.result?.ruleVersion === result.botDraftRuleVersion + 1
@@ -600,6 +601,17 @@ async function main() {
       && repeatedDraftOperation.result?.collectorVersion === result.botDraftCollectorVersion + 1
       && repeatedDraftOperation.result?.collectorEntityStatus === "ACTIVE",
     "An approved Bot thread did not append pending versions to the existing active rule and collector.");
+    const requestConversationResponse = await fetch(`${baseUrl}/api/monitor/requests/${result.requestId}`, { headers: { cookie } });
+    const requestConversation = await requestConversationResponse.json();
+    const trialStatusMessage = requestConversation.messages?.find((message) => message.role === "SYSTEM"
+      && message.operationId === repeatTrial.operationId);
+    const trialOutcomeMessage = requestConversation.messages?.find((message) => message.role === "ASSISTANT"
+      && message.operationId === repeatTrial.operationId);
+    assert(requestConversationResponse.ok && trialStatusMessage?.metadata.operationStatus === "DONE"
+      && trialStatusMessage?.metadata.thread === repeatedDraftPost.thread
+      && trialOutcomeMessage?.content.includes("已找到符合当前需求范围的授权数据能力")
+      && trialOutcomeMessage?.metadata.botId && trialOutcomeMessage?.metadata.thread === repeatedDraftPost.thread,
+    "The completed Bot trial conversation did not retain its readiness result, Bot ID, and approved thread link.");
     const reviewedRulesResponse = await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } });
     const reviewedRules = await reviewedRulesResponse.json();
     const repeatedDraftRule = reviewedRules.items?.find((item) => item.id === result.botDraftRuleId);

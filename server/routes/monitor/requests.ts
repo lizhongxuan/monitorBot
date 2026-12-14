@@ -6,13 +6,16 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import {
   createOperation,
   createMonitorRequest,
+  createMonitorRequestMessage,
   enqueueJob,
   getMonitorRequest,
   getOperation,
   listGaps,
+  listMonitorRequestMessages,
   listMonitorRequests,
   recordMonitorRequestClarification,
   setOperationStatus,
+  upsertMonitorRequestStatusMessage,
   updateMonitorRequestStatus,
 } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, objectBody, requestActor, requestDigest, requireRoles, response, storeScope } from "./shared.ts";
@@ -63,6 +66,32 @@ function publicRequest(row: Record<string, unknown>): Record<string, unknown> {
     clarifications,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
+  };
+}
+
+function publicRequestMessage(row: Record<string, unknown>): Record<string, unknown> | null {
+  if (typeof row.id !== "string" || typeof row.content !== "string"
+    || !["USER", "ASSISTANT", "SYSTEM"].includes(String(row.role))) return null;
+  const metadata = objectBody(row.metadata) ? row.metadata : {};
+  const publicMetadata: Record<string, unknown> = {};
+  for (const key of ["kind", "operationStatus", "botId", "thread", "draftStatus", "collectorDraftStatus", "capabilityId", "ruleId", "collectorId"]) {
+    const value = metadata[key];
+    if (typeof value === "string" && value.length <= 500) publicMetadata[key] = value;
+  }
+  for (const key of ["ruleVersion", "collectorVersion"]) {
+    const value = metadata[key];
+    if (typeof value === "number" && Number.isInteger(value) && value > 0) publicMetadata[key] = value;
+  }
+  return {
+    id: row.id,
+    role: row.role,
+    content: row.content.slice(0, 20_000),
+    createdBy: typeof row.createdBy === "string" ? row.createdBy.slice(0, 200) : null,
+    requestVersion: Number(row.requestVersion),
+    operationId: typeof row.operationId === "string" ? row.operationId : null,
+    metadata: publicMetadata,
+    createdAt: row.createdAt ?? null,
+    updatedAt: row.updatedAt ?? null,
   };
 }
 
@@ -129,6 +158,12 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
         groupKey,
       });
       const item = publicRequest(saved);
+      await createMonitorRequestMessage(tx, {
+        requestId: String(saved.id),
+        role: "USER",
+        content: body.description.trim(),
+        requestVersion: Number(saved.version),
+      });
       await appendAudit(tx, actor, { action: "request.create", objectType: "request", objectId: String(saved.id), outcome: "SUCCEEDED", details: { requestId: body.requestId } });
       return { status: 201, body: item };
     }));
@@ -143,7 +178,12 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       const row = await getMonitorRequest(tx, request.params.id);
       if (!row) return null;
       const gaps = await listGaps(tx, { limit: 200 });
-      return { request: publicRequest(row), gaps: gaps.filter((gap) => Array.isArray(gap.requestIds) && gap.requestIds.includes(request.params.id)) };
+      const messages = await listMonitorRequestMessages(tx, request.params.id);
+      return {
+        request: publicRequest(row),
+        messages: messages.map(publicRequestMessage).filter((message): message is Record<string, unknown> => message !== null),
+        gaps: gaps.filter((gap) => Array.isArray(gap.requestIds) && gap.requestIds.includes(request.params.id)),
+      };
     });
     if (!result) return reply.code(404).send(errorBody("NOT_FOUND", "需求不存在或不可见", request.id));
     return result;
@@ -181,6 +221,13 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
         dedupeKey: `request.trial:${request.params.id}:${requestVersion}`,
         payload: { requestId: request.params.id, organizationId: actor.organizationId, projectId: actor.projectId },
         priority: 10,
+      });
+      await upsertMonitorRequestStatusMessage(tx, {
+        requestId: request.params.id,
+        content: "试跑已提交，等待执行。",
+        requestVersion,
+        operationId,
+        metadata: { kind: "trial_status", operationStatus: operation.status },
       });
       await appendAudit(tx, actor, { action: "request.trial", objectType: "request", objectId: request.params.id, outcome: "SUCCEEDED", details: { operationId } });
       return { status: 202, body: { operationId: operation.id, status: operation.status } };
@@ -231,6 +278,14 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
         operationType: "request.trial",
         input: { requestId: request.params.id, requestVersion, clarificationId },
       });
+      await createMonitorRequestMessage(tx, {
+        id: clarificationId,
+        requestId: request.params.id,
+        role: "USER",
+        content: body.answer.trim(),
+        requestVersion,
+        operationId,
+      });
       await enqueueJob(tx, {
         id: randomUUID(),
         operationId,
@@ -240,6 +295,13 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
         dedupeKey: `request.trial:${request.params.id}:${requestVersion}`,
         payload: { requestId: request.params.id, organizationId: actor.organizationId, projectId: actor.projectId },
         priority: 10,
+      });
+      await upsertMonitorRequestStatusMessage(tx, {
+        requestId: request.params.id,
+        content: "补充答复已提交，正在按更新后的需求重新试跑。",
+        requestVersion,
+        operationId,
+        metadata: { kind: "trial_status", operationStatus: operation.status },
       });
       await appendAudit(tx, actor, {
         action: "request.clarify", objectType: "request", objectId: request.params.id, outcome: "SUCCEEDED",

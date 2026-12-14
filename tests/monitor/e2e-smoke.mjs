@@ -122,6 +122,17 @@ assert(clarifiedRequest.status === 200
   && clarifiedRequest.data.request.clarifications[0].answer === clarificationBody.answer
   && clarifiedRequest.data.request.description.includes(clarificationBody.answer),
   "Clarification history or its request context was not persisted.");
+const conversationMessages = clarifiedRequest.data.messages;
+assert(Array.isArray(conversationMessages)
+  && conversationMessages.some((message) => message.role === "USER" && message.content === requestBody.description)
+  && conversationMessages.some((message) => message.id === clarification.data.clarificationId
+    && message.role === "USER" && message.content === clarificationBody.answer
+    && message.operationId === clarification.data.operationId)
+  && conversationMessages.some((message) => message.role === "SYSTEM"
+    && message.operationId === clarification.data.operationId && message.metadata.operationStatus === "DONE")
+  && conversationMessages.some((message) => message.role === "ASSISTANT"
+    && message.operationId === clarification.data.operationId && message.content.includes("能力或数据缺口")),
+  "Persistent request conversation did not link the original request, clarification, trial state, and result.");
 const gapList = (await call(admin, "GET", "/api/monitor/gaps")).data.items;
 let gap = gapList.find((item) => item.requestIds.includes(created.data.id) && item.requestIds.includes(secondRequest.data.id));
 assert(gap?.status === "OPEN", "One shared open gap was not linked to both raw requests.");

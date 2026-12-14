@@ -273,7 +273,7 @@ function Panel({
   );
 }
 
-function RequestClarificationPanel({
+function RequestConversationPanel({
   requestId,
   canOperate,
   canSubmit,
@@ -310,33 +310,41 @@ function RequestClarificationPanel({
     }
   }
 
-  const clarifications = details?.state === "ready"
-    ? [...(details.value.request.clarifications ?? [])].slice(-5).reverse()
-    : [];
+  const messages = details?.state === "ready" ? details.value.messages : [];
   return (
     <div className="request-clarification">
       <button type="button" className="text-button" onClick={() => setExpanded((value) => !value)}>
-        {expanded ? "收起答复" : "查看答复记录"}
+        {expanded ? "收起对话" : "查看对话记录"}
       </button>
       {expanded && (
-        <div className="request-form">
-          {details?.state === "loading" && <p>正在读取答复记录…</p>}
+        <div className="conversation-panel">
+          {details?.state === "loading" && <p>正在读取对话记录…</p>}
           {details?.state === "error" && <p role="alert" className="form-error">{details.error}</p>}
-          {details?.state === "ready" && (clarifications.length > 0
-            ? <div className="record-list">
-                {clarifications.map((item) => (
-                  <article className="request-row" key={item.id}>
-                    <div className="record-main">
-                      <p>{item.answer}</p>
-                      <div className="meta-line">
-                        <span><b>提交者</b>{item.submittedBy || "未知"}</span>
-                        <span><b>时间</b>{formatDate(item.submittedAt)}</span>
-                      </div>
+          {details?.state === "ready" && (messages.length > 0
+            ? <div className="conversation-list">
+                {messages.map((message) => (
+                  <article className={`conversation-message conversation-message-${message.role.toLowerCase()}`} key={message.id}>
+                    <div className="conversation-heading">
+                      <strong>{message.role === "USER" ? "用户" : message.role === "ASSISTANT" ? "监控助手" : "流程状态"}</strong>
+                      <span>{formatDate(message.createdAt ?? undefined)}</span>
+                    </div>
+                    <p>{message.content}</p>
+                    <div className="meta-line">
+                      <span><b>需求版本</b>v{message.requestVersion}</span>
+                      {message.createdBy && <span><b>提交者</b>{message.createdBy}</span>}
+                      {message.operationId && <span title={message.operationId}><b>操作</b>{message.operationId.slice(0, 8)}</span>}
+                      {message.metadata.operationStatus && <span><b>状态</b>{message.metadata.operationStatus}</span>}
+                      {message.metadata.botId && <span><b>Bot</b>{message.metadata.botId}</span>}
+                      {message.metadata.thread && <span title={message.metadata.thread}><b>线程</b>{message.metadata.thread.slice(0, 12)}</span>}
+                      {message.metadata.draftStatus && <span><b>规则草稿</b>{message.metadata.draftStatus}</span>}
+                      {message.metadata.collectorDraftStatus && <span><b>采集器草稿</b>{message.metadata.collectorDraftStatus}</span>}
+                      {message.metadata.ruleId && <span title={message.metadata.ruleId}><b>规则</b>{message.metadata.ruleId.slice(0, 8)}{message.metadata.ruleVersion ? ` · v${message.metadata.ruleVersion}` : ""}</span>}
+                      {message.metadata.collectorId && <span title={message.metadata.collectorId}><b>采集器</b>{message.metadata.collectorId.slice(0, 8)}{message.metadata.collectorVersion ? ` · v${message.metadata.collectorVersion}` : ""}</span>}
                     </div>
                   </article>
                 ))}
               </div>
-            : <p>还没有补充答复。</p>)}
+            : <p>还没有对话消息。</p>)}
           {canSubmit && (
             <form className="request-form" onSubmit={(event) => void submit(event)}>
               <label>补充答复<textarea
@@ -352,8 +360,8 @@ function RequestClarificationPanel({
               </button>
             </form>
           )}
-          {!canOperate && <p>当前身份为只读，可查看答复记录。</p>}
-          {canOperate && !canSubmit && <p>仅待澄清需求可以提交补充答复。</p>}
+          {!canOperate && <p>当前身份为只读，可查看对话记录。</p>}
+          {canOperate && !canSubmit && <p>仅待澄清需求可以继续补充。</p>}
         </div>
       )}
     </div>
@@ -576,7 +584,7 @@ export function App() {
                 <span><b>范围</b>{item.scope || "未提供"}</span>
                 <span><b>登记</b>{formatDate(item.createdAt)}</span>
               </div>
-              <RequestClarificationPanel
+              <RequestConversationPanel
                 requestId={item.id}
                 canOperate={canOperate}
                 canSubmit={canOperate && item.status === "GAPS"}

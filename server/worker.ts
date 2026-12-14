@@ -27,6 +27,7 @@ import {
   claimJobs,
   completeJob,
   createCollectorWithVersion,
+  createMonitorRequestMessage,
   createCollectorVersion,
   createEvidence,
   createOrMergeMonitorEvent,
@@ -53,6 +54,7 @@ import {
   reserveBotApiAttempt,
   rescheduleJob,
   setOperationStatus,
+  upsertMonitorRequestStatusMessage,
   updateMonitorRequestStatus,
   upsertGap,
 } from "./monitor/store/repositories.ts";
@@ -1175,10 +1177,105 @@ async function completeRequestTrialJob(
   result: Record<string, unknown>,
 ): Promise<void> {
   if (!job.lease_token) throw new Error("LEASE_MISSING");
-  const done = await database.transaction(scope, (tx) => completeJob(tx, {
-    jobId: job.id, leaseToken: job.lease_token!, result,
-  }));
+  const done = await database.transaction(scope, async (tx) => {
+    const completed = await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result });
+    if (!completed || !job.operation_id) return completed;
+    await persistRequestTrialStatusMessage(tx, job.operation_id, "DONE", result);
+    await persistRequestTrialOutcomeMessage(tx, job.operation_id, result);
+    return true;
+  });
   if (!done) throw new Error("LEASE_LOST");
+}
+
+function requestTrialOutcomeText(result: Record<string, unknown>): string {
+  const status = safeText(result.readinessStatus ?? result.status, 40);
+  const gapCount = Array.isArray(result.gapIds) ? result.gapIds.length : 0;
+  let summary = status === "READY"
+    ? "试跑完成：已找到符合当前需求范围的授权数据能力。"
+    : status === "GAPS" || status === "NEEDS_CLARIFICATION"
+      ? `试跑完成：仍有 ${Math.max(1, gapCount)} 项能力或数据缺口，请查看关联缺口并补充信息后再试跑。`
+      : "试跑未能形成结论，请查看操作状态后处理。";
+  if (result.draftStatus === "PENDING_REVIEW" || result.collectorDraftStatus === "PENDING_REVIEW") {
+    summary += " 规则和采集器草稿已进入审核。";
+  } else if (result.draftStatus === "REJECTED" || result.collectorDraftStatus === "REJECTED") {
+    summary += " Bot 草稿未通过结构或授权校验，未进入审核。";
+  }
+  return summary;
+}
+
+async function persistRequestTrialStatusMessage(
+  tx: StoreTransaction,
+  operationId: string,
+  operationStatus: string,
+  result: Record<string, unknown>,
+): Promise<void> {
+  const operation = await getOperation(tx, operationId);
+  if (!operation) throw new Error("REQUEST_TRIAL_OPERATION_MISSING");
+  const input = record(operation.input);
+  const requestId = safeText(input.requestId, 80);
+  if (!requestId) throw new Error("REQUEST_TRIAL_REQUEST_LINK_MISSING");
+  const request = await getMonitorRequest(tx, requestId);
+  if (!request) throw new Error("REQUEST_TRIAL_REQUEST_MISSING");
+  const requestedVersion = Number(input.requestVersion);
+  const requestVersion = Number.isInteger(requestedVersion) && requestedVersion > 0
+    ? requestedVersion : Number(request.version ?? 1);
+  const statusText: Record<string, string> = {
+    QUEUED: "试跑已提交，等待执行。",
+    SUBMITTING: "试跑中，正在请求 OpenMausBot 生成配置草稿。",
+    RUNNING: "试跑正在执行，等待处理结果。",
+    WAITING_APPROVAL: "OpenMausBot 需要审批，系统会保留线程并继续检查。",
+    SUBMIT_UNKNOWN: "暂时无法确认 OpenMausBot 是否收到请求，需要管理员核对操作状态。",
+    FAILED: "Bot 草稿步骤失败；请查看操作状态和错误记录。",
+    DONE: "试跑已完成。",
+  };
+  const metadata: Record<string, unknown> = { kind: "trial_status", operationStatus };
+  for (const key of ["botId", "thread", "draftStatus", "collectorDraftStatus", "ruleId", "collectorId"]) {
+    if (typeof result[key] === "string") metadata[key] = result[key];
+  }
+  for (const key of ["ruleVersion", "collectorVersion"]) {
+    if (typeof result[key] === "number" && Number.isInteger(result[key])) metadata[key] = result[key];
+  }
+  await upsertMonitorRequestStatusMessage(tx, {
+    requestId,
+    content: statusText[operationStatus] ?? "试跑状态已更新。",
+    createdBy: null,
+    requestVersion,
+    operationId,
+    metadata,
+  });
+}
+
+async function persistRequestTrialOutcomeMessage(
+  tx: StoreTransaction,
+  operationId: string,
+  result: Record<string, unknown>,
+): Promise<void> {
+  const operation = await getOperation(tx, operationId);
+  if (!operation) throw new Error("REQUEST_TRIAL_OPERATION_MISSING");
+  const input = record(operation.input);
+  const requestId = safeText(input.requestId, 80);
+  if (!requestId) throw new Error("REQUEST_TRIAL_REQUEST_LINK_MISSING");
+  const request = await getMonitorRequest(tx, requestId);
+  if (!request) throw new Error("REQUEST_TRIAL_REQUEST_MISSING");
+  const requestedVersion = Number(input.requestVersion);
+  const requestVersion = Number.isInteger(requestedVersion) && requestedVersion > 0
+    ? requestedVersion : Number(request.version ?? 1);
+  const metadata: Record<string, unknown> = {};
+  for (const key of ["botId", "thread", "draftStatus", "collectorDraftStatus", "ruleId", "collectorId"]) {
+    if (typeof result[key] === "string") metadata[key] = result[key];
+  }
+  for (const key of ["ruleVersion", "collectorVersion"]) {
+    if (typeof result[key] === "number" && Number.isInteger(result[key])) metadata[key] = result[key];
+  }
+  await createMonitorRequestMessage(tx, {
+    requestId,
+    role: "ASSISTANT",
+    content: requestTrialOutcomeText(result),
+    createdBy: null,
+    requestVersion,
+    operationId,
+    metadata,
+  });
 }
 
 async function finishRequestDraftOperation(
@@ -1201,22 +1298,39 @@ async function finishRequestDraftOperation(
         if (!marked) return false;
         const operation = await getOperation(tx, job.operation_id!);
         if (!operation) throw new Error("BOT_DRAFT_OPERATION_MISSING");
-        return setOperationStatus(tx, {
+        const updated = await setOperationStatus(tx, {
           operationId: job.operation_id!, status: "SUBMIT_UNKNOWN", expectedVersion: Number(operation.version),
           result: input.result, error: detail,
         });
+        if (!updated) return false;
+        await persistRequestTrialStatusMessage(tx, job.operation_id!, input.status, input.result);
+        return true;
       });
     }
-    return database.transaction(scope, (tx) => finishExternalSubmission(tx, {
-      jobId: job.id, operationStatus: input.status as "RUNNING" | "WAITING_APPROVAL" | "DONE" | "FAILED",
-      result: input.result, ...(input.error === undefined ? {} : { error: input.error }),
-    }));
+    return database.transaction(scope, async (tx) => {
+      const finished = await finishExternalSubmission(tx, {
+        jobId: job.id, operationStatus: input.status as "RUNNING" | "WAITING_APPROVAL" | "DONE" | "FAILED",
+        result: input.result, ...(input.error === undefined ? {} : { error: input.error }),
+      });
+      if (!finished) return false;
+      await persistRequestTrialStatusMessage(tx, job.operation_id!, input.status, input.result);
+      if (input.status === "DONE" || input.status === "FAILED") {
+        await persistRequestTrialOutcomeMessage(tx, job.operation_id!, input.result);
+      }
+      return true;
+    });
   }
   if (!job.lease_token || !job.operation_id) throw new Error("BOT_DRAFT_INSPECTION_LINK_MISSING");
   return database.transaction(scope, async (tx) => {
     const changed = await updateOperationCAS(tx, job.operation_id!, input.status, input.result, input.error);
     if (!changed) return false;
-    return completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { status: input.status, error: input.error } });
+    const completed = await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { status: input.status, error: input.error } });
+    if (!completed) return false;
+    await persistRequestTrialStatusMessage(tx, job.operation_id!, input.status, input.result);
+    if (input.status === "DONE" || input.status === "FAILED") {
+      await persistRequestTrialOutcomeMessage(tx, job.operation_id!, input.result);
+    }
+    return true;
   });
 }
 
@@ -1280,12 +1394,19 @@ async function finalizeRequestDraftReply(
         jobId: job.id, operationStatus: "DONE", result,
         ...(code ? { error: { code } } : {}),
       });
+      if (!finished) return false;
+      await persistRequestTrialStatusMessage(tx, job.operation_id!, "DONE", result);
+      await persistRequestTrialOutcomeMessage(tx, job.operation_id!, result);
       return finished;
     }
     const updated = await updateOperationCAS(tx, job.operation_id!, "DONE", result, code ? { code } : null);
     if (!updated) return false;
     if (!job.lease_token) throw new Error("LEASE_MISSING");
-    return completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result });
+    const completed = await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result });
+    if (!completed) return false;
+    await persistRequestTrialStatusMessage(tx, job.operation_id!, "DONE", result);
+    await persistRequestTrialOutcomeMessage(tx, job.operation_id!, result);
+    return true;
   });
   if (!complete) throw new Error("BOT_DRAFT_COMPLETION_CONFLICT");
 }
@@ -1361,6 +1482,7 @@ async function processRequestTrial(
       operationId: job.operation_id!, status: "SUBMITTING", expectedVersion: Number(operation.version),
       result, error: null,
     }))) throw new Error("BOT_DRAFT_OPERATION_CHANGED");
+    await persistRequestTrialStatusMessage(tx, job.operation_id!, "SUBMITTING", result);
     return { kind: "ready" as const };
   });
   if (begin.kind === "lease_lost") throw new Error("LEASE_LOST");
@@ -1383,11 +1505,13 @@ async function processRequestTrial(
         payload: { requestId: plan.requestId, operationId: job.operation_id, thread: submitted.thread },
         priority: 30, availableAt: new Date(Date.now() + 1_500), maxAttempts: BOT_INSPECTION_MAX_ATTEMPTS,
       });
+      const result = { ...publicBase, status: "RUNNING", botId: config.openMausBotBotId,
+        readinessStatus: publicBase.status, thread: submitted.thread, draftAttempt: attempt, attemptId, botRequestConfigDraftPlan: plan };
       const finished = await finishExternalSubmission(tx, {
         jobId: job.id, operationStatus: "RUNNING",
-        result: { ...publicBase, status: "RUNNING", botId: config.openMausBotBotId,
-          readinessStatus: publicBase.status, thread: submitted.thread, draftAttempt: attempt, attemptId, botRequestConfigDraftPlan: plan },
+        result,
       });
+      if (finished) await persistRequestTrialStatusMessage(tx, job.operation_id!, "RUNNING", result);
       return inspect.inserted && finished;
     });
     if (!queued) throw new Error("BOT_DRAFT_INSPECTION_ENQUEUE_FAILED");
@@ -1395,7 +1519,7 @@ async function processRequestTrial(
   }
   if (submitted.status === "unknown") {
     const detail = { code: "BOT_DRAFT_SUBMIT_UNKNOWN", reason: submitted.reason, attemptId };
-    const result = { ...publicBase, status: "SUBMIT_UNKNOWN", botId: config.openMausBotBotId,
+    const result = { ...publicBase, status: "SUBMIT_UNKNOWN", readinessStatus: publicBase.status, botId: config.openMausBotBotId,
       draftAttempt: attempt, attemptId, botRequestConfigDraftPlan: plan };
     if (!(await finishRequestDraftOperation(database, scope, job, {
       mode: "submission", status: "SUBMIT_UNKNOWN", result, error: detail,
@@ -1403,7 +1527,7 @@ async function processRequestTrial(
     return;
   }
   if (submitted.status === "needs_approval") {
-    const result = { ...publicBase, status: "WAITING_APPROVAL", botId: config.openMausBotBotId,
+    const result = { ...publicBase, status: "WAITING_APPROVAL", readinessStatus: publicBase.status, botId: config.openMausBotBotId,
       thread: submitted.thread, draftAttempt: attempt, attemptId, botRequestConfigDraftPlan: plan };
     const scheduled = await database.transaction(scope, async (tx) => {
       const inspect = await enqueueJob(tx, {
@@ -1416,6 +1540,7 @@ async function processRequestTrial(
       const finished = await finishExternalSubmission(tx, {
         jobId: job.id, operationStatus: "WAITING_APPROVAL", result,
       });
+      if (finished) await persistRequestTrialStatusMessage(tx, job.operation_id!, "WAITING_APPROVAL", result);
       return inspect.inserted && finished;
     });
     if (!scheduled) throw new Error("BOT_DRAFT_APPROVAL_INSPECTION_ENQUEUE_FAILED");
@@ -1434,12 +1559,14 @@ async function processRequestTrial(
         payload: { requestId: plan.requestId, draftAttempt: nextAttempt },
         priority: 25, availableAt: new Date(Date.now() + delayMs), maxAttempts: BOT_SUBMISSION_MAX_ATTEMPTS,
       });
+      const result = { ...publicBase, status: "RETRY_QUEUED", readinessStatus: publicBase.status, botId: config.openMausBotBotId,
+        draftAttempt: attempt, nextDraftAttempt: nextAttempt, attemptId, botRequestConfigDraftPlan: plan };
       const finished = await finishExternalSubmission(tx, {
         jobId: job.id, operationStatus: "RUNNING",
-        result: { ...publicBase, status: "RETRY_QUEUED", botId: config.openMausBotBotId,
-          draftAttempt: attempt, nextDraftAttempt: nextAttempt, attemptId, botRequestConfigDraftPlan: plan },
+        result,
         error: { code: submitted.status === "busy" ? "BOT_BUSY" : "BOT_RATE_LIMITED", delayMs },
       });
+      if (finished) await persistRequestTrialStatusMessage(tx, job.operation_id!, "RUNNING", result);
       return successor.inserted && finished;
     });
     if (!scheduled) throw new Error("BOT_DRAFT_RETRY_ENQUEUE_FAILED");
@@ -1449,12 +1576,17 @@ async function processRequestTrial(
   const reason = submitted.status === "failed" ? `BOT_${submitted.code.toUpperCase()}`
     : submitted.status === "busy" || submitted.status === "rate_limited" ? "BOT_DRAFT_BUDGET_EXHAUSTED"
       : "BOT_DRAFT_SUBMISSION_FAILED";
-  const failed = await database.transaction(scope, (tx) => finishExternalSubmission(tx, {
-    jobId: job.id, operationStatus: "FAILED",
-    result: { ...publicBase, status: "FAILED", botId: config.openMausBotBotId,
-      draftAttempt: attempt, attemptId, draftStatus: "NOT_CREATED", collectorDraftStatus: "NOT_CREATED" },
-    error: { code: reason },
-  }));
+  const failed = await database.transaction(scope, async (tx) => {
+    const result = { ...publicBase, status: "FAILED", readinessStatus: publicBase.status, botId: config.openMausBotBotId,
+      draftAttempt: attempt, attemptId, draftStatus: "NOT_CREATED", collectorDraftStatus: "NOT_CREATED" };
+    const finished = await finishExternalSubmission(tx, {
+      jobId: job.id, operationStatus: "FAILED", result, error: { code: reason },
+    });
+    if (!finished) return false;
+    await persistRequestTrialStatusMessage(tx, job.operation_id!, "FAILED", result);
+    await persistRequestTrialOutcomeMessage(tx, job.operation_id!, result);
+    return true;
+  });
   if (!failed) throw new Error("BOT_DRAFT_SUBMISSION_STATE_CHANGED");
 }
 
@@ -1548,6 +1680,7 @@ async function processRequestDraftInspect(
       }
       const updated = await updateOperationCAS(tx, operationId, operationStatus, nextResult);
       if (!updated) return false;
+      await persistRequestTrialStatusMessage(tx, operationId, operationStatus, nextResult);
       return rescheduleJob(tx, {
         jobId: job.id, leaseToken: job.lease_token!, delayMs,
         error: { code: inspected.status === "needs_approval" ? "BOT_DRAFT_WAITING_APPROVAL" : "BOT_DRAFT_INSPECTION_PENDING", delayMs },

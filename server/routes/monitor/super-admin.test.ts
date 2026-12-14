@@ -288,6 +288,14 @@ const superAdminScope = {
     requestResourceIds.push(requestId);
     const visibleRequest = await app.inject({ method: "GET", url: `/api/monitor/requests/${requestId}`, headers: { cookie } });
     expect(visibleRequest.statusCode).toBe(200);
+    expect(visibleRequest.json()).toMatchObject({
+      messages: [{
+        role: "USER",
+        content: "Synthetic request created to verify administrative access.",
+        requestVersion: 1,
+        operationId: null,
+      }],
+    });
 
     const collector = await app.inject({
       method: "POST",

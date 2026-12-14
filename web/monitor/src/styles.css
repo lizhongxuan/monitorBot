@@ -310,6 +310,17 @@ td small { margin-top: 4px; color: #9aa4b0; font-size: 9px; }
 .notice-strip p { margin: 1px 0; color: #6680a1; font-size: 10px; line-height: 1.5; }
 
 .request-form { display: flex; flex-direction: column; gap: 12px; }
+.request-clarification { margin-top: 10px; }
+.conversation-panel { display: grid; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid #e8edf3; border-radius: 6px; background: #fafbfd; }
+.conversation-list { display: grid; gap: 8px; max-height: 360px; overflow-y: auto; }
+.conversation-message { min-width: 0; padding: 9px 10px; border: 1px solid #e8edf3; border-radius: 6px; background: #fff; }
+.conversation-message-user { background: #f5f9ff; border-color: #e0eaf8; }
+.conversation-message-system { background: #f8f8f7; }
+.conversation-heading { display: flex; justify-content: space-between; gap: 10px; color: #758193; font-size: 9px; }
+.conversation-heading strong { color: #46556a; font-size: 10px; }
+.conversation-message > p { margin: 7px 0; color: #48566a; font-size: 10px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation-message .meta-line { gap: 5px 12px; font-size: 8px; }
+.conversation-panel > p { margin: 0; color: #8994a2; font-size: 10px; }
 .form-row { display: grid; gap: 12px; }
 .form-row-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form-row-three { grid-template-columns: 1.2fr 1fr 1fr; }
