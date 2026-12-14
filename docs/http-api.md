@@ -195,6 +195,12 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
 
+**公开新闻**　`POST /api/monitor/chats/messages` 传 `{"requestId":"news-0001","message":"查今天科技新闻"}`。回答的 `references` 可含 `{"kind":"news","id":"…","source":"IT之家","title":"…","url":"https://www.ithome.com/…","publishedAt":"2026-12-14T10:00:00.000Z"}`。只读取固定来源，按北京时间筛选当天、昨天或近 48 小时的订阅标题。每次最多 5 条。外部来源只收到固定 URL 请求。开发环境启用本地模拟登录时默认开启，其他环境需显式设置 `MONITOR_PUBLIC_NEWS=true`。关闭、源不可用和无匹配会分别提示。`localOnly` 不发起网络查询。
+
+**消息状态**　工作台收到 `WORKING` 自动刷新回复，`SUBMITTING` 仅查本地历史，`WAITING_APPROVAL` 提示在 OpenMausBot 处理后刷新。读取已有回复与新提交分开计入本地限流。不会自动重发消息。
+
+**事件详情**　`GET /api/monitor/events/:id` 对仅有 viewer 权限的用户返回 `ticket:null`、`actions:[]`、`notifications:[]`。授权的事件、研判和证据仍可查阅。
+
 **单次目标核验**　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
 
 ```json

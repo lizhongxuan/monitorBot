@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
@@ -395,6 +395,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
 
   const goalPost = (path: string, payload: Record<string, unknown>, auth = headers) =>
     app.inject({method:"POST",url:base+"/goals"+path,headers:auth,payload});
+
+  it("reads only fixed public feeds, preserves news links on replay and never sends a query to the Bot", async () => {
+    const initial = posts.length;
+    const off = (await send("查今天的科技新闻")).json<ChatDetail>();
+    expect(off.messages.at(-1)?.content).toContain("未开启");
+    const service = await createMonitorApp({database,webRoot:"/nonexistent",config:{...config,publicNews:true}});
+    const fetcher = vi.fn(async () => new Response(`<rss><channel><item><title>AI 科技更新</title>
+      <pubDate>${new Date(Date.now()-30000).toUTCString()}</pubDate><link>https://www.ithome.com/1/123/456.htm</link>
+      </item></channel></rss>`));
+    vi.stubGlobal("fetch",fetcher);
+    try {
+      const payload = {message:"查最近的 AI 科技新闻",requestId:randomUUID()};
+      const request = () => service.inject({method:"POST",url:base+"/messages",headers,payload});
+      const first = (await request()).json<ChatDetail>();
+      expect(first.messages.at(-1)?.references?.[0]).toMatchObject({kind:"news",source:"IT之家",title:"AI 科技更新"});
+      expect((await request()).json()).toEqual(first);
+      expect((await get("/"+first.id)).json()).toEqual(first);
+      expect((await send("第一条的链接",first.id)).json().messages.at(-1).references).toEqual(first.messages.at(-1)?.references);
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith("https://www.ithome.com/rss/",expect.objectContaining({redirect:"error"}));
+      expect(posts.length).toBe(initial);
+    } finally { vi.unstubAllGlobals(); await service.close(); }
+  });
 
   it("leaves no orphan turns or goals when Bot transport is unavailable", async () => {
     const {openMausBotBotId, openMausBotApiKey, ...noBot} = config;

@@ -69,7 +69,7 @@ export function GoalTask({ task, disabled, label, change, resume }: DetailProps)
         </>
       : <p>{task.summary}</p>}
     {task.status === "STOPPED" && goal.upstreamStatus === "DONE" && goal.answer &&
-      <small>本地已停止，以上为原线程返回的结果。</small>}
+      <small>本地已停止，以上为 OpenMausBot 返回的结果。</small>}
     {goal.upstreamStatus === "FAILED" && goal.answer && <p className="mb-error">{goal.answer}</p>}
     <details>
       <summary>核验配置与原线程</summary>
@@ -81,7 +81,7 @@ export function GoalTask({ task, disabled, label, change, resume }: DetailProps)
     </details>
     {confirming ? <div className="mb-stop">
       <strong>停止本地任务？</strong>
-      <p>保留已有结果和原线程。已提交的请求可能继续在 OpenMausBot 执行，持续监控不受影响。</p>
+      <p>保留已有结果和对话。已提交的请求可能继续在 OpenMausBot 执行，持续监控不受影响。</p>
       <div className="mb-actions">
         <button type="button" disabled={disabled} onClick={() => setConfirming(false)}>返回</button>
         <button type="button" className="mb-primary" disabled={disabled}
@@ -89,7 +89,7 @@ export function GoalTask({ task, disabled, label, change, resume }: DetailProps)
       </div>
     </div> : <div className="mb-actions">
       {goal.canRefresh && <button type="button" className="mb-primary" disabled={disabled}
-        onClick={() => change("refresh")}>回查原线程</button>}
+        onClick={() => change("refresh")}>刷新结果</button>}
       <button type="button" disabled={disabled} onClick={() => resume(goal.chatId)}>返回发起对话</button>
       {goal.canStop && <button type="button" disabled={disabled} onClick={() => setConfirming(true)}>停止本地任务</button>}
     </div>}

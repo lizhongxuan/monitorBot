@@ -4,6 +4,15 @@
 
 项目自动化验证使用合成身份/数据和本机 PostgreSQL 18.7；大多数依赖通过 loopback/mock 隔离。另有真实模型联调：本机隔离 OpenMausBot 调用 DeepSeek，只处理合成对话、规则、采集器和事件。未连接企业身份源、真实业务数据或外部通知，未启用 Acts as me，仅向 DeepSeek 提交合成文本用于推理；未向外发送项目文件、源码、日志、截图或真实业务数据。OpenMausBot 源码目录只读。
 
+## 对话和事件页体验修复
+
+2026-12-14 19:17（上海）｜本地 `release`。`npm run typecheck`、`npm run build`、`npm test` 通过，独立 PostgreSQL 测试库 **37 个文件，332/332 项**。`npm run e2e:workbench` 两组 Chrome 脚本通过。Vite 有主包体积提示。
+
+- **输入和菜单**　聚焦时 textarea 无 outline 和边框，外框颜色不变。实测“＋”只显示目标任务、查今日新闻、查当前告警。示例只填入，已有草稿不被覆盖。侧栏和待处理仍可找持续监控。
+- **回复**　[浏览器回归](../tests/monitor/reuse-goals-workbench.mjs)验证普通消息 1 次提交、1 次自动查询，回复出现后等待提示消失，期间输入保留。底座等待授权时提示用户去确认，无自动代批。
+- **新闻**　本机 OpenMausBot 的原客户端使用登录会话，MonitorBot 使用受限 Bot API 和 openaiCompat 对话助手。本次未改底座或启用所有者权限。用“你能搜索今天有什么新闻吗？”实测 5 条，继续查科技新闻得到 5 条 IT 之家报道。重开会话可见原来源和链接。仅限中新网和 IT 之家已发布的公开订阅标题，缓存 120 秒。未将聊天、文件或关键词传给订阅站点。[解析、日期和失败用例](../server/routes/monitor/public-news.test.ts)覆盖不误拦普通提问、北京时间跨日、去重、无结果、错误链接及来源故障。
+- **事件**　[抽屉实图](images/user-guide/event-summary.png)只显示最近一次研判关联的 3 条失败记录，历史 6 条在详情中展开。375px 下抽屉和内容均宽 375px。已有恢复报告时直接显示复评。管理员与只读身份对照测试通过，隐藏内部处置记录。
+
 ## 三轮验收与复现
 
 2026-12-14 18:33（上海）｜本地 `release`。使用专用 PostgreSQL 测试库、合成身份和模拟来源。演示库新增 019、020 两项迁移，第二次运行返回新增 0、已有 20。`npm run typecheck`、`npm run build` 和 `npm test` 通过，共 **35 个测试文件，324/324 项**。Vite 主包 627.72 kB，gzip 177.97 kB，仍有体积提示。

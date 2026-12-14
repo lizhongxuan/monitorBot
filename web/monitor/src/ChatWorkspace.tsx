@@ -66,6 +66,11 @@ const statusNames: Record<string, string> = {
   FAILED: "失败", DONE: "已完成", QUEUED: "已排队", RUNNING: "运行中", COMPLETED: "已完成", CANCELLED: "已取消", STOPPED: "本地已停止",
 };
 const label = (status: string) => statusNames[status] ?? status;
+// Only style emphasis. Keep model output as escaped text, including any HTML.
+function replyText(content: string) {
+  return content.split(/\*\*([^*\n]+)\*\*/g).map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part);
+}
+
 const errorText = (e: unknown) => e instanceof Error ? e.message : "读取失败，请稍后再试。";
 function appendPage<T extends { id: string }>(current: ChatPage<T>, next: ChatPage<T>): ChatPage<T> {
   return { ...next, items: [...new Map([...current.items, ...next.items].map((v) => [v.id, v])).values()] };
@@ -112,6 +117,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
   const active = reminder.selected || reminder.draft;
   const empty = !chat && !active && !busy && !problem && !reminder.error;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
+  const autoWaiting = chat?.status === "WORKING" || chat?.status === "SUBMITTING";
   const waiting = chat?.status === "WORKING" || chat?.status === "WAITING_APPROVAL";
   const locked = !!busy || reminder.busy;
 
@@ -250,6 +256,10 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
 
   function refs(links: ChatReference[] = []) {
     return links.length > 0 && <div className="mb-refs">{links.map((ref) =>
+      ref.kind === "news" ? <a className="mb-headline" key={ref.id} href={ref.url} target="_blank" rel="noopener noreferrer">
+        <span>{ref.title} ↗</span>
+        <small>{ref.source} · {new Date(ref.publishedAt).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})}</small>
+      </a> :
       <button key={ref.kind + ref.id} onClick={() => ref.kind === "task" ? viewTask(ref.id) : viewEvent(ref.id)}>
         {ref.kind === "task" ? "任务详情" : "查看事件"} · {ref.title}
       </button>)}</div>;
@@ -304,7 +314,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
 
   function check() {
     if (!chat || busy) return;
-    void exchange(waiting ? chatApi.refresh(chat.id) : chatApi.history(chat.id), "正在回查…");
+    void exchange(waiting ? chatApi.refresh(chat.id) : chatApi.history(chat.id), "正在刷新回复…");
   }
 
   async function copyMessage() {
@@ -348,10 +358,33 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
     clearTarget();
   }, [visible, target]);
   useEffect(() => {
-    if (!visible || !chat || busy || problem || !["WORKING", "SUBMITTING"].includes(chat.status)) return;
-    const timer = setTimeout(check, 4000);
-    return () => clearTimeout(timer);
-  }, [chat, visible, busy, problem]);
+    if (!visible || !chat || !autoWaiting || busy || problem) return;
+    const rev = sessionRevision.current;
+    let cancelled = false;
+    let delay = 3000;
+    async function poll(current: ChatDetail) {
+      if (cancelled || rev !== sessionRevision.current) return;
+      try {
+        const next = current.status === "WORKING" ? await chatApi.refresh(current.id) : await chatApi.history(current.id);
+        if (cancelled || rev !== sessionRevision.current) return;
+        if (next.status !== current.status || next.messages.at(-1)?.id !== current.messages.at(-1)?.id) {
+          setChat(next);
+          void loadHistory();
+          return;
+        }
+        delay = Math.min(delay * 2, 12000);
+      } catch (e) {
+        if (cancelled || rev !== sessionRevision.current) return;
+        if (!(e instanceof MonitorApiError && e.status === 429)) {
+          revoke(e); setProblem(errorText(e)); return;
+        }
+        delay = 15000;
+      }
+      timer = setTimeout(() => void poll(current), delay);
+    }
+    let timer = setTimeout(() => void poll(chat), delay);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [chat, visible, busy, problem, autoWaiting]);
   useEffect(() => { if (drawer && !dialog.current?.open) dialog.current?.showModal(); }, [drawer]);
   useEffect(() => {
     const element = transcript.current;
@@ -417,15 +450,23 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {chat?.messages.map((m) => <article className={m.role === "USER" ? "mb-mine" : "mb-reply"} key={m.id}>
             {m.role === "ASSISTANT" && <span className="mb-bot"><Icon name="bot" /></span>}
-            <div>{m.content}{refs(m.references)}</div>
+            <div>{m.role === "ASSISTANT" ? replyText(m.content) : m.content}{refs(m.references)}</div>
             <button className="mb-more" aria-label="消息操作" onClick={() => {
               setChosen(m.content); setCopied(false); open("消息操作");
             }}>⋯</button>
           </article>)}
           {busy && <p role="status">{busy}</p>}
-          {problem && <p role="alert" className="mb-error">{problem} 请先在历史对话核对结果。</p>}
-          {blocked && <div className="mb-line"><span>{label(chat.status)}{chat.status === "WAITING_APPROVAL" ? "，请到 OpenMausBot 原应用确认。" : ""}</span>
-            <button disabled={locked} onClick={check}>回查原线程</button></div>}
+          {problem && <p role="alert" className="mb-error">{problem}</p>}
+          {blocked && !busy && <div className="mb-progress" role="status">
+            {autoWaiting && !problem ? <span>正在等待回复，收到后会自动显示。</span>
+              : chat.status === "WAITING_APPROVAL" ? <>
+                <span>请在 OpenMausBot 中处理授权，完成后刷新回复。</span>
+                <button onClick={check}>刷新回复</button>
+              </> : chat.status === "SUBMIT_UNKNOWN" ? <>
+                <span>暂时无法确认消息是否送达。请在 OpenMausBot 中核对，避免重复发送。</span>
+                <button onClick={() => switchTo()}>另开对话</button>
+              </> : <button onClick={check}>重新获取回复</button>}
+          </div>}
           {(active || reminder.error) && <Reminder scope={scope + textKey} state={reminder} openEvent={viewEvent} answer={send} review={() => go("reviews")} />}
         </div>}
       </div>
@@ -458,7 +499,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         <strong>直接提问，按需设置提醒</strong>
         <p>问“现在有哪些未关闭的告警？”，再问“第一条为什么告警？”。可以打开对应事件核对证据。</p>
         <strong>核验一次，稍后看结果</strong>
-        <p>从“＋”进入目标任务，写明要核对的内容。任务详情可返回发起对话。等待授权时请在原应用处理，再回查原线程。</p>
+        <p>从“＋”进入目标任务，写明要核对的内容。任务详情可返回发起对话。等待授权时请在 OpenMausBot 中处理，再点“刷新结果”。</p>
         <button disabled={locked} onClick={() => open("目标任务")}>{readDraft(goalKey) ? "继续填写任务目标" : "填写核验目标"}</button>
         <button onClick={() => open("长任务")}>查看长任务和运行结果</button>
         {simulator && <>
@@ -482,12 +523,9 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         <button disabled={!!text.trim()} onClick={() => fill(chosen)}>重新编辑</button>
       </div> : drawer === "对话工具" ? <div className="mb-list">
         <button disabled={locked} onClick={() => open("目标任务")}>目标任务</button>
-        <button onClick={() => go("capabilities")}>能力目录与技能</button>
-        <button onClick={() => open("使用指南")}>使用指南</button>
-        <button onClick={() => open("历史对话")}>历史对话</button>
-        <button onClick={() => open("持续监控")}>持续监控</button>
-        <button onClick={() => go("requests")}>登记其他监控需求</button>
-        {simulator && <button disabled={!!text.trim()} onClick={() => fill(reminderExample)}>连接失败 · 使用示例</button>}
+        <button disabled={locked || !!text.trim() || !!blocked} onClick={() => fill("今天有什么新闻？")}>查今日新闻</button>
+        <button disabled={locked || !!text.trim()} onClick={() => fill("现在有哪些未关闭的告警？")}>查当前告警</button>
+        {text.trim() && <small>输入框有草稿，清空或发送后可填入示例。</small>}
       </div> : drawer === "任务详情" ? <>
         {task && <div className="mb-job">
           <strong>{task.goal ? "目标核验 · " + label(task.status) : task.title}</strong>

@@ -125,7 +125,7 @@ export function registerGoalRoutes(app: FastifyInstance, deps: Dependencies) {
       if (!row.thread || !["RUNNING","WAITING_APPROVAL","SUBMIT_UNKNOWN"].includes(row.status)) return;
       const binding = deps.checkBot(deps.config,row.binding);
       if (configVersion(binding) !== row.config) reject(409,"核验配置已变化，请核对原任务。");
-      await deps.reserve(tx,deps.config,binding);
+      await deps.reserve(tx,deps.config,"inspect:" + binding);
       return {id,thread:row.thread,revision:row.revision};
     });
     if (call) await run(actor,deps,call);

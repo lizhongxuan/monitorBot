@@ -7,6 +7,7 @@ import { ChatWorkspace, WorkHeader } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { connectionApi } from "./connection-api";
 import { MonitorApiError, monitorApi } from "./api";
+import { evidencePreview } from "./EventEvidence";
 import { ReuseEvidence } from "./ReuseEvidence";
 import type { CapabilityFilters } from "./api";
 import { reviewAssociation, reviewVersion as currentReviewVersion, reusableCollectorCandidates, reuseSelectionKey, runningCollector, type ReviewItem } from "./review-associations";
@@ -125,7 +126,7 @@ function orderReviewItems(itemsToOrder: ReviewItem[], order: ReviewOrder): Revie
     || left.id.localeCompare(right.id));
 }
 
-function formatDate(value?: string): string {
+function formatDate(value?: string, includeSeconds = false): string {
   if (!value) return "时间未提供";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "时间未提供";
@@ -135,6 +136,7 @@ function formatDate(value?: string): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    ...(includeSeconds ? {second: "2-digit"} : {}),
   }).format(date);
 }
 
@@ -146,6 +148,7 @@ function labelForStatus(status?: string): string {
     READY: "待配置",
     OPEN: "待处理",
     RESOLVED: "已解决",
+    ACKNOWLEDGED: "已确认",
     IN_PROGRESS: "跟进中",
     CLOSED: "已关闭",
     DRAFT: "草稿",
@@ -459,7 +462,6 @@ export function App() {
   const [operation, setOperation] = useState<Operation | null>(null);
   const [operationReadError, setOperationReadError] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [eventDetails, setEventDetails] = useState<Load<EventDetail> | null>(null);
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
   const [reviewReuseCollectors, setReviewReuseCollectors] = useState<Record<string, string>>({});
@@ -485,7 +487,6 @@ export function App() {
       const signedOut = { ...emptySnapshot(), session };
       setData(signedOut);
       setOperation(null);
-      setEventDetails(null);
       setSelectedEventId(null);
       setUpdatedAt(undefined);
       setRefreshing(false);
@@ -616,14 +617,8 @@ export function App() {
     }
   }
 
-  async function openEventDetails(id: string) {
+  function openEventDetails(id: string) {
     setSelectedEventId(id);
-    setEventDetails({ state: "loading" });
-    try {
-      setEventDetails({ state: "ready", value: await monitorApi.eventDetails(id) });
-    } catch (error) {
-      setEventDetails({ state: "error", error: errorText(error) });
-    }
   }
 
   async function previewRule(item: ReviewedConfiguration, previewKey: string) {
@@ -662,7 +657,6 @@ export function App() {
       setOperation(null);
       setOperationReadError(null);
       setSelectedEventId(null);
-      setEventDetails(null);
     } catch (error) {
       setNotice({ kind: "error", text: errorText(error) });
     }
@@ -1465,9 +1459,8 @@ export function App() {
               canSimulate={isAdmin && actor?.authMode === "fixture"}
               refresh={() => void refresh()}
               eventId={selectedEventId}
-              resource={eventDetails ?? { state: "loading" }}
-              onRetry={() => void openEventDetails(selectedEventId)}
-              onClose={() => { setSelectedEventId(null); setEventDetails(null); }}
+              canInspectHistory={canOperate || canReview}
+              onClose={() => setSelectedEventId(null)}
             />
           )}
     </div>
@@ -1681,18 +1674,26 @@ function SimulatedUserCollectorForm({
 function EventDetailDrawer({
   canOperate, canSimulate, refresh,
   eventId,
-  resource,
-  onRetry,
+  canInspectHistory,
   onClose,
 }: {
   canOperate: boolean;
   canSimulate: boolean;
   refresh: () => void;
   eventId: string;
-  resource: Load<EventDetail>;
-  onRetry: () => void;
+  canInspectHistory: boolean;
   onClose: () => void;
 }) {
+  // Keep an in-flight response attached to this keyed drawer, even if a
+  // different event is opened before the previous fetch completes.
+  const [resource, setResource] = useState<Load<EventDetail>>({state: "loading"});
+  const [revision, setRevision] = useState(0);
+  const onRetry = () => { setResource({state: "loading"}); setRevision(n => n + 1); };
+  useEffect(() => {
+    let current = true;
+    void capture(monitorApi.eventDetails(eventId)).then(data => { if (current) setResource(data); });
+    return () => { current = false; };
+  }, [eventId, revision]);
   const [result, setResult] = useState("");
   const [saving, setSaving] = useState(false);
   const [reason, setReason] = useState("");
@@ -1707,7 +1708,7 @@ function EventDetailDrawer({
         const row = (await connectionApi.list()).find((pair) => pair.active && pair.eventId === eventId);
         if (!row) throw new Error("此工单没有关联当前已启用的模拟版本。请核对规则版本。");
         await connectionApi.action(row, "simulateRecovery");
-        setResult("已投递一条成功连接，请等待 Worker 处理后再运行复评。");
+        setResult("已提交一条成功连接，等待采集完成后再运行复评。");
       } else {
         const outcome = await monitorApi.eventAction(eventId, actionName, reason.trim()) as { outcome?: string; reason?: string };
         setResult(actionName === "recheck"
@@ -1728,7 +1729,7 @@ function EventDetailDrawer({
     }}>
       <aside className="detail-drawer" role="dialog" aria-modal="true" aria-label="事件证据详情">
         <header className="drawer-header">
-          <div><span className="eyebrow">事件证据</span><h2>{resource.state === "ready" ? resource.value.event.title : "事件详情"}</h2><small>{eventId}</small></div>
+          <div><span className="eyebrow">事件证据</span><h2>{resource.state === "ready" ? resource.value.event.title : "事件详情"}</h2></div>
           <button className="drawer-close" onClick={onClose} disabled={saving} aria-label="关闭详情">×</button>
         </header>
         {result && <p className="mb-result" role="status">{result}</p>}
@@ -1736,15 +1737,11 @@ function EventDetailDrawer({
         {resource.state === "error" && <LoadState state="error" error={resource.error} onRetry={onRetry} />}
         {resource.state === "ready" && (
           <div className="drawer-content">
-            <div className="drawer-summary">
-              <div><span>研判结论</span><StatusPill status={resource.value.event.verdict} /></div>
-              <div><span>事件状态</span><StatusPill status={resource.value.event.status} /></div>
-              <div><span>规则版本</span><strong>{resource.value.event.ruleVersion == null ? "未知" : "v" + resource.value.event.ruleVersion}</strong></div>
-            </div>
+            <EvidenceSummary detail={resource.value} />
             {canOperate && resource.value.event.objectType === "connection_attempt" && resource.value.ticket
               && !["RESOLVED", "CLOSED"].includes(resource.value.ticket.status) && (
-              <section className="drawer-section">
-                <div className="drawer-section-title"><h3>{resource.value.ticket.recoveryReportedAt ? "已报告恢复，等待复评" : "记录处置"}</h3></div>
+              <details className="drawer-action" open={!!resource.value.ticket.recoveryReportedAt}>
+                <summary>{resource.value.ticket.recoveryReportedAt ? "已报告恢复，等待复评" : "记录处置"}</summary>
                 <form className="mb-recovery" onSubmit={(e) => {
                   e.preventDefault();
                   if (reason.trim()) void record(resource.value.ticket?.recoveryReportedAt ? "recheck" : action);
@@ -1761,49 +1758,83 @@ function EventDetailDrawer({
                       <button type="button" className="button button-quiet" disabled={saving} onClick={() => void record("simulateRecovery")}>模拟成功连接</button>}
                   </div>
                 </form>
-              </section>)}
-            <section className="drawer-section">
-              <div className="drawer-section-title"><h3>研判记录</h3><span>{resource.value.verdicts.length} 项</span></div>
-              {resource.value.verdicts.length
-                ? resource.value.verdicts.map((verdict, index) => (
-                  <article className="evidence-card verdict-card" key={index}>
-                    <div className="record-title-line"><StatusPill status={verdict.status} /><small>{formatDate(verdict.createdAt)}</small></div>
-                    <p>{verdict.reason || "服务端未提供判断说明。"}</p>
-                    <small>规则版本 {verdict.ruleVersion == null ? "未知" : "v" + verdict.ruleVersion} · 关联证据 {verdict.evidenceIds.length} 项</small>
-                  </article>
-                ))
-                : <p className="drawer-empty">没有研判明细；结论保持为服务端返回状态。</p>}
-            </section>
-            <section className="drawer-section">
-              <div className="drawer-section-title"><h3>证据</h3><span>{resource.value.evidence.length} 项</span></div>
-              {resource.value.evidence.length
-                ? resource.value.evidence.map((item) => (
-                  <article className="evidence-card" key={item.id}>
-                    <div className="evidence-heading"><strong>{item.title}</strong><span className="evidence-id">{item.id}</span></div>
-                    <div className="evidence-meta"><span>{item.source || "来源未提供"}</span><span>{formatDate(item.observedAt)}</span><span>版本 {item.version ?? "未知"}</span></div>
-                    <p>{item.excerpt || "服务端未提供证据摘要。"}</p>
-                  </article>
-                ))
-                : <p className="drawer-empty">未返回可见证据；不能据此将未知判断显示为通过。</p>}
-            </section>
-            <section className="drawer-section">
-              <div className="drawer-section-title"><h3>处置工单</h3><span>{resource.value.ticket ? "1 项" : "0 项"}</span></div>
-              {resource.value.ticket
-                ? <article className="ticket-card"><div><strong>{resource.value.ticket.title ?? resource.value.ticket.id}</strong><StatusPill status={resource.value.ticket.status} /></div><small>负责人：{resource.value.ticket.assignee || "待分配"} · 更新于 {formatDate(resource.value.ticket.updatedAt)}</small>{resource.value.ticket.silencedUntil && <small>静默至 {formatDate(resource.value.ticket.silencedUntil)}</small>}</article>
-                : <p className="drawer-empty">当前没有关联工单。</p>}
-            </section>
-            <section className="drawer-section">
-              <div className="drawer-section-title"><h3>通知与操作</h3><span>{resource.value.notifications.length + resource.value.actions.length} 项</span></div>
-              {[...resource.value.notifications.map((item) => ({ id: item.id, title: item.title, status: item.status, detail: formatDate(item.createdAt) })), ...resource.value.actions.map((item) => ({ id: item.id, title: item.action + " · " + item.actorName, status: "DONE", detail: item.reason + " · " + formatDate(item.createdAt) }))].length
-                ? <div className="detail-timeline">
-                  {resource.value.notifications.map((item) => <div className="timeline-row" key={"notice-" + item.id}><span /><div><strong>{item.title}</strong><small>{formatDate(item.createdAt)}</small></div><StatusPill status={item.status} /></div>)}
-                  {resource.value.actions.map((item) => <div className="timeline-row" key={"action-" + item.id}><span /><div><strong>{item.action === "REPORT_RECOVERY" ? "报告恢复" : item.action === "RECHECK" ? "复评" : item.action} · {item.actorName}</strong><small>{item.reason} · {formatDate(item.createdAt)}</small></div><StatusPill status="DONE" /></div>)}
-                </div>
-                : <p className="drawer-empty">没有通知或处置记录。</p>}
-            </section>
+              </details>)}
+            <EvidenceDetails detail={resource.value} canInspectHistory={canInspectHistory} />
           </div>
         )}
       </aside>
     </div>
   );
+}
+
+function EvidenceSummary({ detail }: { detail: EventDetail }) {
+  const { event, ticket, notifications } = detail;
+  const { latest, reason, rows, total, missing } = evidencePreview(detail);
+  const silenced = ticket?.silencedUntil || event.silencedUntil;
+  const notice = notifications[0];
+  return <section className="drawer-summary">
+    <div className="drawer-status">
+      <StatusPill status={event.verdict} />
+      <StatusPill status={ticket?.status ?? event.status} />
+      <span>{latest ? "最近研判 " + formatDate(latest.createdAt) : "最近发现 " + formatDate(event.observedAt)}</span>
+    </div>
+    {silenced && <p>静默至 {formatDate(silenced)}</p>}
+    {notice && notice.status !== "DELIVERED" && <p>最近通知 · {labelForStatus(notice.status)}</p>}
+    {reason && <p>{reason}</p>}
+    <h3>{latest ? "本次依据" : "近期证据"}{total > 0 && <span>{total > rows.length ? "显示 " + rows.length + " / " : ""}{total} 条</span>}</h3>
+    {rows.map(row => <div className="evidence-line" key={row.id}>
+      <time dateTime={row.at}>{formatDate(row.at, true)}</time>
+      <span>{row.text}</span>
+    </div>)}
+    {missing > 0 ? <p>当前列表未包含其中 {missing} 条证据。</p>
+      : !total && <p>本次暂无可见证据。</p>}
+  </section>;
+}
+
+const actionLabels: Record<string, string> = {
+  REPORT_RECOVERY: "报告恢复", RECHECK: "复评", START: "继续跟进", ACKNOWLEDGE: "人工复核",
+  SILENCE: "静默事件", RESOLVE: "记录恢复", REOPEN: "重新打开", COMMENT: "备注",
+};
+
+function EvidenceDetails({ detail, canInspectHistory }: { detail: EventDetail; canInspectHistory: boolean }) {
+  const { event, evidence, ticket, verdicts, actions, notifications } = detail;
+  return <div className="drawer-details">
+    <details>
+      <summary>查看原始证据 · {evidence.length} 条</summary>
+      <div className="evidence-detail">
+        <small>事件编号 {event.id}</small>
+        {event.ruleVersion != null && <small>规则 v{event.ruleVersion}</small>}
+      </div>
+      {evidence.map(item => <article className="evidence-detail" key={item.id}>
+        <strong>{item.title}</strong> · {formatDate(item.observedAt)}
+        {item.excerpt && <p>{item.excerpt}</p>}
+        <small>证据编号 {item.id}</small>
+        {item.source && <small>来源 {item.source}</small>}
+        {item.version != null && <small>版本 {item.version}</small>}
+      </article>)}
+    </details>
+    {(verdicts.length > 0 || (canInspectHistory && (ticket || actions.length > 0 || notifications.length > 0))) &&
+      <details>
+        <summary>{canInspectHistory ? "研判与处置记录" : "研判记录"}</summary>
+        {canInspectHistory && ticket && <div className="evidence-detail">
+          <strong>处置工单</strong> · {labelForStatus(ticket.status)}
+          {ticket.title && ticket.title !== event.title && <p>{ticket.title}</p>}
+          <small>工单编号 {ticket.id}</small>
+          <small>负责人 {ticket.assignee || "待分配"} · 更新于 {formatDate(ticket.updatedAt)}</small>
+        </div>}
+        {canInspectHistory && actions.map(item => <article className="evidence-detail" key={item.id}>
+          <strong>{actionLabels[item.action] ?? item.action}</strong> · {item.actorName} · {formatDate(item.createdAt)}
+          <p>{item.reason}</p>
+        </article>)}
+        {verdicts.map((item, index) => <article className="evidence-detail" key={index}>
+          <StatusPill status={item.status} /> {formatDate(item.createdAt)}
+          <p>{item.reason}</p>
+          <small>{item.ruleVersion != null && "规则 v" + item.ruleVersion + " · "}关联证据 {item.evidenceIds.length} 条</small>
+        </article>)}
+        {canInspectHistory && notifications.map(item => <article className="evidence-detail" key={item.id}>
+          <strong>通知</strong> · {labelForStatus(item.status)} · {formatDate(item.createdAt)}
+          <p>{item.title}</p>
+        </article>)}
+      </details>}
+  </div>;
 }

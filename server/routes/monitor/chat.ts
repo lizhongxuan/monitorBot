@@ -8,6 +8,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
+import { createNewsReader, newsQuery } from "./public-news.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 
@@ -94,7 +95,9 @@ async function reserve(tx: StoreTransaction, config: AppConfig, botId: string) {
   if (!attempt.reserved) reject(429, `Bot 繁忙，请在 ${Math.ceil(attempt.retryAfterMs / 1000)} 秒后重试。`);
 }
 
-async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody): Promise<string | Outgoing> {
+interface NewsTurn { id:string; turnId:string; news:NonNullable<ReturnType<typeof newsQuery>> }
+
+async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody): Promise<string | Outgoing | NewsTurn> {
   const digest = requestDigest(body);
   // Protect first-send retries even when the first response (and thus the chat ID) was lost.
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest([...owner(tx), body.requestId])]);
@@ -112,11 +115,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
   const refs = chat ? await lookupReferences(tx, id, message, chat.refs) : [];
-  const local = await readProjectData(tx, message, refs);
+  const news = body.localOnly ? undefined : newsQuery(message);
+  const local = news ? undefined : await readProjectData(tx, message, refs);
   if (!local && (body.localOnly || (chat && chat.status !== "READY" && chat.status !== "FAILED"))) {
     reject(409, "当前只能查询本项目的告警、长任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
   }
-  const botId = local ? null : checkBot(config, chat?.botId);
+  const botId = local || news ? null : checkBot(config, chat?.botId);
   if (botId) await reserve(tx, config, botId);
   if (!chat) {
     await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,bot_id)
@@ -131,9 +135,10 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)`,
     [...owner(tx), id, turnId, body.requestId, digest, message, local ? "READY" : "SUBMITTING", local?.content, JSON.stringify(local?.references ?? [])]);
   await appendAudit(tx, actor, {
-    action: local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
+    action: news ? "chat.news" : local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
     outcome: local ? "SUCCEEDED" : "ALLOWED", details: { turnId, references: local?.references.map(r => r.id) ?? [] }
   });
+  if (news) return {id,turnId,news};
   if (!botId) return id;
   return { id, turnId, botId, version: 1, thread: chat?.thread ?? null, message };
 }
@@ -145,7 +150,7 @@ function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitR
   switch (result.status) {
     case "completed": return { status: "READY", thread: result.thread, answer: result.reply.replaceAll("\0", "") || "Bot 未返回文字。" };
     case "working": return { status: "WORKING", thread: result.thread, answer: null };
-    case "needs_approval": return { status: "WAITING_APPROVAL", thread: result.thread, answer: "请在 OpenMausBot 原会话确认权限，然后回查结果。" };
+    case "needs_approval": return { status: "WAITING_APPROVAL", thread: result.thread, answer: "这次操作需要你在 OpenMausBot 中确认权限。" };
     case "not_found": return { status: "SUBMIT_UNKNOWN", answer: "未找到原会话，请先核实提交结果。" };
     case "unknown":
       if (!out.message) return null;
@@ -168,7 +173,7 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
   });
   const result = out.message ? await bot.submit({ message: out.message, ...(out.thread ? { thread: out.thread } : {}) }) : await bot.inspect(out.thread!);
   const state = resultFor(out, result);
-  if (!state) reject(409, "暂时无法回查原会话，请稍后刷新。");
+  if (!state) reject(409, "暂时无法获取回复，请稍后刷新。");
   return state;
 }
 
@@ -200,6 +205,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     ? { ...base, openMausBotBotId: base.chatBotId, openMausBotApiKey: base.chatBotApiKey }
     : base;
   const deps = { database, config };
+  const readNews = createNewsReader();
   await app.register(async routes => {
     routes.addHook("preHandler", async (request, reply) => {
       const actor = requestActor(request);
@@ -250,7 +256,18 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     }, async request => {
       const actor = requestActor(request);
       const turn = await database.transaction(storeScope(actor), tx => prepare(tx, actor, config, request.body));
-      if (typeof turn !== "string") await runTurn(deps, actor, turn);
+      if (typeof turn !== "string") {
+        if ("news" in turn) {
+          // Fetch outside the transaction, after access and idempotency checks.
+          const answer = config.publicNews ? await readNews(turn.news)
+            : {content:"当前工作区未开启公开新闻查询。请联系管理员启用，或粘贴新闻内容让我帮你整理。",references:[]};
+          await database.transaction(storeScope(actor), tx => tx.query(
+            `UPDATE monitor_chat_turns SET status='READY',answer=$5,refs=$6::jsonb,
+              version=version+1,updated_at=clock_timestamp()
+              WHERE ${scoped} AND id=$4 AND status='SUBMITTING'`,
+            [actor.organizationId,actor.projectId,actor.userId,turn.turnId,answer.content,JSON.stringify(answer.references)]));
+        } else await runTurn(deps, actor, turn);
+      }
       return database.transaction(storeScope(actor), tx => detail(tx, typeof turn === "string" ? turn : turn.id));
     });
     routes.post<Resource>("/api/monitor/chats/:id/refresh", { schema: { params } }, async request => {
@@ -260,7 +277,8 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         if (!chat) reject(404, "对话不存在或不可见。");
         if (!chat.thread || !["WORKING", "WAITING_APPROVAL"].includes(chat.status)) return;
         const botId = checkBot(config, chat.botId);
-        await reserve(tx, config, botId);
+        // Reading the existing thread must not consume the budget for sending messages.
+        await reserve(tx, config, "inspect:" + botId);
         return { id: chat.id, turnId: chat.turnId, version: chat.version, thread: chat.thread, botId };
       });
       if (turn) await runTurn(deps, actor, turn);

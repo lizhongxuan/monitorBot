@@ -20,6 +20,7 @@ export interface AppConfig {
   openMausBotBaseUrl?: string;
   openMausBotSocketPath?: string;
   openMausBotBotId?: string;
+  publicNews?: boolean;
   chatBotId?: string;
   chatBotApiKey?: string;
   /** Runtime-only secret: obtained from the process environment, never logged or persisted. */
@@ -247,6 +248,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
+    publicNews: env.MONITOR_PUBLIC_NEWS === undefined
+      ? nodeEnv === "development" && localFixtureAuth
+      : boolean(env.MONITOR_PUBLIC_NEWS),
     ...(oidc ? { oidc } : {}),
     botApiRateLimit: botApiRatePolicyConfig.limit,
     botApiRateWindowMs: botApiRatePolicyConfig.windowMs,

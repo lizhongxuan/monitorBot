@@ -121,6 +121,26 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("authorized connectio
       `SELECT (SELECT count(*) FROM tickets) tickets,(SELECT count(*) FROM notifications) notices,
                (SELECT count(*) FROM evidence) evidence`)).rows[0]);
     expect(counts).toEqual({tickets:"2",notices:"2",evidence:"6"});
+
+    // Check the same event as both roles after an internal note exists.
+    const url = "/api/monitor/events/" + v2.eventId;
+    const reason = "内部跟进记录 " + randomUUID();
+    const note = await app.inject({method:"POST", url:url+"/actions", headers,
+      payload:{requestId:randomUUID(), action:"action", reason}});
+    expect(note.statusCode, note.body).toBe(201);
+    const admin = (await app.inject({url, headers})).json();
+    expect(admin.ticket.status).toBe("IN_PROGRESS");
+    expect(admin.actions[0].reason).toBe(reason);
+    expect(admin.notifications).toHaveLength(1);
+    expect(admin.evidence).toHaveLength(3);
+    const viewer = await login("fixture-viewer");
+    const detail = await app.inject({url, headers:viewer});
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toMatchObject({event:admin.event, evidence:admin.evidence, verdicts:admin.verdicts,
+      ticket:null, notifications:[], actions:[]});
+    expect(detail.body).not.toContain(reason);
+    expect(detail.body).not.toContain(admin.ticket.id);
+    expect(detail.body).not.toContain(admin.notifications[0].id);
   });
   it("preserves failed batches across sessions and rejects stale activation after resampling or revocation", async () => {
     const first = await post("new", { ...input, minutes: 9, text: "9 分钟内连续 3 次提醒" });

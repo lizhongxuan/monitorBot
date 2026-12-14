@@ -23,6 +23,10 @@ const bot = createServer(async (req, res) => {
   for await (const chunk of req) body += chunk;
   calls.push({method:req.method, url:req.url, body});
   res.setHeader("Content-Type", "application/json");
+  if (body.includes("测试自动回复")) return res.writeHead(202).end(JSON.stringify({thread:"normal_chat",status:"working"}));
+  if (req.method === "GET" && req.url.includes("normal_chat")) {
+    return res.end(JSON.stringify({thread:"normal_chat",reply:"**自动回复**已送达"}));
+  }
   if (req.method === "POST") return res.writeHead(202).end(JSON.stringify({thread,status:"needs_approval"}));
   res.end(JSON.stringify({thread, reply:"合成回执 · 三次失败在五分钟内"}));
 });
@@ -113,8 +117,20 @@ try {
 
   await click("Bot 对话");
   const input = page.getByLabel("给 Bot 发消息");
+  const border = () => input.evaluate(el => getComputedStyle(el.closest("form")).borderColor);
+  const rest = await border();
+  await input.click();
+  assert.equal(await border(),rest);
+  assert.equal(await input.evaluate(el => getComputedStyle(el).outlineStyle),"none");
+  await click("对话工具");
+  const tools = page.getByRole("dialog",{name:"对话工具"});
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["目标任务","查今日新闻","查当前告警"]);
+  await click("查今日新闻");
+  assert.equal(await input.inputValue(),"今天有什么新闻？");
+  assert.equal(calls.length,0);
   await input.fill("不要把这条未发草稿传到目标线程");
   await click("对话工具");
+  assert(await by("查今日新闻").isDisabled());
   await click("目标任务");
   const target = "核验模拟请求是否符合五分钟内三次失败";
   await page.getByLabel("任务目标").fill(target);
@@ -136,7 +152,7 @@ try {
   await click("确认停止本地任务");
   await dialog.getByText(/目标核验 · 本地已停止/).waitFor();
   assert.equal(calls.length,1);
-  await click("回查原线程");
+  await click("刷新结果");
   await dialog.getByText(/合成回执/).first().waitFor();
   await dialog.getByText(/实际告警以监控规则和采集证据为准/).waitFor();
   assert.deepEqual(calls.map(c=>c.method),["POST","GET"]);
@@ -146,7 +162,17 @@ try {
   await click("返回发起对话");
   await page.locator(".mb-transcript").getByText(target,{exact:false}).first().waitFor();
   assert.equal((await pool.query("SELECT count(*) FROM monitor_requests")).rows[0].count,"0");
+  await input.fill("测试自动回复");
+  await input.press("Enter");
+  await page.getByText(/收到后会自动显示/).waitFor();
+  assert(!await page.getByText("回查原线程").count());
+  await input.fill("等待期间继续输入");
+  await page.locator(".mb-reply strong").getByText("自动回复").waitFor({timeout:10000});
+  assert.equal(await input.inputValue(),"等待期间继续输入");
+  assert.deepEqual(calls.slice(2).map(call=>call.method),["POST","GET"]);
+  assert(!await page.locator(".mb-progress").count());
   assert.deepEqual(errors,[]);
+  console.log("PASS: composer focus, chat-only tools, automatic reply without resubmission, pending draft");
   console.log("PASS: draft separation, pending approval, reload, local stop, original thread receipt, source chat");
 } finally {
   await browser?.close();

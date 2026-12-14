@@ -72,7 +72,13 @@
 .mb-compose { width: min(calc(100% - 32px),730px); padding-bottom: max(18px, env(safe-area-inset-bottom)); }
 .mb-empty .mb-compose { margin-bottom: auto; padding-bottom: clamp(32px,12vh,138px); }
 .mb-compose form { padding: 10px; display: flex; align-items: flex-end; gap: 10px; border-radius: 19px; border: 1px solid #dce0ea; box-shadow: 0 4px 24px #2d34600d, 0 1px 3px #2d346008; }
-.mb-compose form:focus-within { border-color: #a59ee9; box-shadow: 0 0 0 3px #f5f4ff; }
+.mb-compose textarea:focus { outline: none; border: 0; box-shadow: none; }
+.mb-compose form:focus-within { box-shadow: 0 4px 22px #20283b18; }
+.mb-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--subtle); }
+.mb-progress button { color: var(--accent); }
+.mb-refs .mb-headline { display: grid; width: 100%; text-decoration: none; color: inherit; padding: 9px 0; border-bottom: 1px solid var(--edge); line-height: 1.55; }
+.mb-headline:hover span, .mb-headline:focus-visible span { color: var(--accent); text-decoration: underline; }
+.mb-headline small { margin-top: 2px; }
 .mb-compose textarea { flex: 1; min-width: 0; min-height: 38px; max-height: 23dvh; line-height: 24px; font-size: 15px; padding: 7px 0; outline: none; resize: none; }
 .mb-workspace button.mb-primary { background: var(--accent); color: white; padding-inline: 15px; white-space: nowrap; }
 .mb-workspace button.mb-primary:enabled:hover { background: #4036bc; color: #fff; }

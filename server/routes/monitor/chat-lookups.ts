@@ -9,7 +9,7 @@ const kinds: Record<string, string> = {
 };
 const states: Record<string, string> = {
   QUEUED: "已排队", RUNNING: "执行中", DONE: "已完成", FAILED: "执行失败", SUBMITTING: "正在提交",
-  WAITING_APPROVAL: "请在 OpenMausBot 原应用完成授权，再回查结果。", SUBMIT_UNKNOWN: "提交结果未知，请勿重复提交。",
+  WAITING_APPROVAL: "请在 OpenMausBot 原应用完成授权，再刷新结果。", SUBMIT_UNKNOWN: "提交结果未知，请勿重复提交。",
 };
 // A stopped task can still receive an upstream result. Never conflate the two states.
 type GoalFields = Omit<ChatGoal,"canRefresh"|"canStop"> & { stoppedAt?: string; hasThread: boolean; upstreamAt: string };
@@ -183,7 +183,11 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   }
   const digit = message.match(ordinal)?.[1];
   const index = digit ? (Number(digit) || "零一二三四五".indexOf(digit)) - 1 : /^这[条个项]/.test(message) ? 0 : -1;
-  const ref = code ? previous.find(item => item.id === code) : previous[index];
+  const match = code ? previous.find(item => item.id === code) : previous[index];
+  if (match?.kind === "news" && !code && !issue && !user && !/告警|长任务|任务进度|异常记录/.test(message)) {
+    return answer("这是上次查询中的报道。可打开原文核对内容。", [match]);
+  }
+  const ref = match?.kind === "news" ? undefined : match;
   const connection = /连接失败|连接记录/.test(message);
   const goalQuery = /目标任务|核验任务|目标核验/.test(message);
   const taskQuery = goalQuery || /长任务|任务进度|任务详情|任务列表|查.*任务|任务.*编号/.test(message);

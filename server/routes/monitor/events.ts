@@ -252,12 +252,16 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
                   captured_at AS "capturedAt", content, content_sha256 AS "contentHash"
              FROM evidence WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
             ORDER BY observed_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, request.params.id]);
-      const ticketRows = await tx.query<Record<string, unknown>>(
+      // Viewers can inspect the event and evidence, but the ticket, follow-up
+      // notes, internal actors and delivery history belong to the handling team.
+      const ticketRows = requireRoles(actor, "admin", "operator", "reviewer")
+        ? await tx.query<Record<string, unknown>>(
           `SELECT id, title, status, assignee_user_id AS assignee, version, silenced_until AS "silencedUntil",
                   opened_at AS "createdAt", updated_at AS "updatedAt", recovery_reported_at AS "recoveryReportedAt"
              FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
-            ORDER BY created_at DESC LIMIT 1`, [actor.organizationId, actor.projectId, request.params.id]);
-      const ticket = ticketRows.rows[0] ?? null;
+            ORDER BY created_at DESC LIMIT 1`, [actor.organizationId, actor.projectId, request.params.id])
+        : undefined;
+      const ticket = ticketRows?.rows[0] ?? null;
       let notifications: Record<string, unknown>[] = [];
       let actions: Record<string, unknown>[] = [];
       if (ticket) {

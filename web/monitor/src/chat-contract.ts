@@ -1,5 +1,12 @@
 // Routes below are relative to /api/monitor. Use the normal authenticated/CSRF client.
-export interface ChatReference {
+export type ChatReference = {
+  kind: "news";
+  id: string;
+  title: string;
+  publishedAt: string;
+  source: string;
+  url: string;
+} | {
   kind: "event" | "task";
   id: string;
   title: string;
