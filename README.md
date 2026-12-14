@@ -31,7 +31,7 @@ API 和 Worker 使用同一套 PostgreSQL 持久状态，可独立启动。Vite 
 
 普通聊天默认使用已配置的 OpenMausBot。如果研判 Bot 只接受结构化消息，另配同服务的 `OPENMAUSBOT_CHAT_BOT_ID` 和 `OPENMAUSBOT_CHAT_API_KEY`，两者须同时设置。回环合成来源仅用于开发和测试。对话中的记录查询不依赖模型。
 
-**公开新闻**　直接问“今天有什么新闻？”或“查今天科技新闻”。固定读取中新网和 IT 之家的公开订阅，在本机按标题筛选。仅本地开发模拟登录默认启用，`MONITOR_PUBLIC_NEWS=false` 可关闭。详见[接口说明](docs/http-api.md#对话连接监控与健康明细)。
+**网页搜索**　可直接问“今天有什么新闻？”，也可以点“＋ → 网页搜索”再输入主题。由本机独立 OpenMausBot 在临时浏览器里选站查询并返回来源。仅在本地模拟登录环境显式配置，不绑定个人账号。详见[接口与配置](docs/http-api.md#对话连接监控与健康明细)。
 
 **浏览器回归**　构建后运行 `npm run e2e:workbench`。环境需提供 `MONITOR_TEST_DATABASE_URL`（本机、库名以 `_test` 结尾）、Chrome 和 Playwright。若使用外部安装的 Playwright，将 `PLAYWRIGHT_MODULE` 指向本机模块。两组脚本在独立 schema 中验证分审与重试、采集器复用、目标任务找回和停止后的原线程回查，完成后清理。
 

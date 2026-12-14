@@ -1,3 +1,4 @@
+import { isWebSearch, searchPrefix } from "./web-search";
 import { useEffect, useRef, useState } from "react";
 import { readDraft, saveDraft } from "./draft-storage";
 import { chatApi, MonitorApiError } from "./api";
@@ -66,9 +67,16 @@ const statusNames: Record<string, string> = {
   FAILED: "失败", DONE: "已完成", QUEUED: "已排队", RUNNING: "运行中", COMPLETED: "已完成", CANCELLED: "已取消", STOPPED: "本地已停止",
 };
 const label = (status: string) => statusNames[status] ?? status;
-// Only style emphasis. Keep model output as escaped text, including any HTML.
+// Keep model output escaped. Links are inert until clicked, and show their destination.
 function replyText(content: string) {
-  return content.split(/\*\*([^*\n]+)\*\*/g).map((part, i) => i % 2 ? <strong key={i}>{part}</strong> : part);
+  return content.split(/(\*\*[^*\n]+\*\*|https?:\/\/[^\s<>。，“”！？、【】（）\]]+)/gi).map((value, i) => {
+    if (!(i % 2)) return value;
+    if (value.startsWith("**")) return <strong key={i}>{value.slice(2, -2)}</strong>;
+    const href = value.replace(/[),.;!?]+$/, "");
+    const url = URL.parse(href);
+    if (!url || !["http:","https:"].includes(url.protocol) || url.username || url.password) return value;
+    return <span key={i}><a href={url.href} target="_blank" rel="noopener noreferrer">{href}</a>{value.slice(href.length)}</span>;
+  });
 }
 
 const errorText = (e: unknown) => e instanceof Error ? e.message : "读取失败，请稍后再试。";
@@ -333,7 +341,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
 
   function send(raw = text) {
     const message = raw.trim();
-    if (!message || locked) return;
+    if (!message || message === searchPrefix || locked) return;
     if (reminder.draft && /^(取消|算了|不用监控|不想监控|不要监控)[。！!]*$/.test(message)) {
       reminder.select(); setText(""); return;
     }
@@ -455,7 +463,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
               setChosen(m.content); setCopied(false); open("消息操作");
             }}>⋯</button>
           </article>)}
-          {busy && <p role="status">{busy}</p>}
+          {busy && <p role="status">{busy === "正在发送…" && isWebSearch(text) ? "正在搜索网页并核对来源…" : busy}</p>}
           {problem && <p role="alert" className="mb-error">{problem}</p>}
           {blocked && !busy && <div className="mb-progress" role="status">
             {autoWaiting && !problem ? <span>正在等待回复，收到后会自动显示。</span>
@@ -481,7 +489,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
                 e.preventDefault(); send();
               }
             }} />
-          <button className="mb-primary" type="submit" disabled={!text.trim() || locked}>{blocked ? "查询" : "发送"}</button>
+          <button className="mb-primary" type="submit" disabled={!text.trim() || text.trim() === searchPrefix || locked}>{blocked ? "查询" : "发送"}</button>
         </form>
         {empty && <div className="mb-starters" style={{ visibility: text.trim() ? "hidden" : "visible" }}>
           <button onClick={() => fill("连接超时和连接被拒绝有什么区别？")}><Icon name="chat" />问个问题</button>
@@ -523,7 +531,7 @@ export function ChatWorkspace({ scope, target, clearTarget, visible, simulator, 
         <button disabled={!!text.trim()} onClick={() => fill(chosen)}>重新编辑</button>
       </div> : drawer === "对话工具" ? <div className="mb-list">
         <button disabled={locked} onClick={() => open("目标任务")}>目标任务</button>
-        <button disabled={locked || !!text.trim() || !!blocked} onClick={() => fill("今天有什么新闻？")}>查今日新闻</button>
+        <button disabled={locked || !!text.trim() || !!blocked} onClick={() => fill(searchPrefix)}>网页搜索</button>
         <button disabled={locked || !!text.trim()} onClick={() => fill("现在有哪些未关闭的告警？")}>查当前告警</button>
         {text.trim() && <small>输入框有草稿，清空或发送后可填入示例。</small>}
       </div> : drawer === "任务详情" ? <>

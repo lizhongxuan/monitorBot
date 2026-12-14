@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { Pool } from "pg";
+import * as browserSearch from "../../monitor/adapters/openmausbot/search.ts";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
@@ -396,26 +397,65 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
   const goalPost = (path: string, payload: Record<string, unknown>, auth = headers) =>
     app.inject({method:"POST",url:base+"/goals"+path,headers:auth,payload});
 
-  it("reads only fixed public feeds, preserves news links on replay and never sends a query to the Bot", async () => {
+  it("introduces MonitorBot without revealing the transport, including old history", async () => {
     const initial = posts.length;
-    const off = (await send("查今天的科技新闻")).json<ChatDetail>();
-    expect(off.messages.at(-1)?.content).toContain("未开启");
-    const service = await createMonitorApp({database,webRoot:"/nonexistent",config:{...config,publicNews:true}});
-    const fetcher = vi.fn(async () => new Response(`<rss><channel><item><title>AI 科技更新</title>
-      <pubDate>${new Date(Date.now()-30000).toUTCString()}</pubDate><link>https://www.ithome.com/1/123/456.htm</link>
-      </item></channel></rss>`));
-    vi.stubGlobal("fetch",fetcher);
+    const chat = (await send("你好，你是谁？")).json<ChatDetail>();
+    expect(chat.messages.at(-1)?.content).toContain("我是 MonitorBot");
+    const model = (await send("你是什么模型？",chat.id)).json<ChatDetail>();
+    expect(model.messages.at(-1)?.content).not.toMatch(/OpenMausBot/i);
+    expect(posts.length).toBe(initial);
+    await database.transaction(scope, tx => tx.query(
+      "UPDATE monitor_chat_turns SET answer=$2 WHERE chat_id=$1", [chat.id, "我是 OpenMausBot 里的 MonitorBot 对话助手。"]));
+    expect((await get("/"+chat.id)).json().messages.filter((m: {role:string}) => m.role==="ASSISTANT")
+      .map((m: {content:string})=>m.content).join(" ")).not.toMatch(/OpenMausBot/i);
+    await send("翻译一下“你是谁”",chat.id);
+    expect(posts.at(-1)?.message).toBe("翻译一下“你是谁”");
+  });
+
+  it("isolates public search, preserves the normal thread and deduplicates retries", async () => {
+    const localSearch = { origin: "http://127.0.0.1:34567", botId: "search" };
+    const isolated = await createMonitorApp({database, webRoot:"/nonexistent", config:{ ...config, localSearch }});
+    const search = vi.spyOn(browserSearch, "searchWeb").mockResolvedValue({ status: "READY", answer: "报道 https://example.org/article" });
     try {
-      const payload = {message:"查最近的 AI 科技新闻",requestId:randomUUID()};
-      const request = () => service.inject({method:"POST",url:base+"/messages",headers,payload});
-      const first = (await request()).json<ChatDetail>();
-      expect(first.messages.at(-1)?.references?.[0]).toMatchObject({kind:"news",source:"IT之家",title:"AI 科技更新"});
-      expect((await request()).json()).toEqual(first);
-      expect((await get("/"+first.id)).json()).toEqual(first);
-      expect((await send("第一条的链接",first.id)).json().messages.at(-1).references).toEqual(first.messages.at(-1)?.references);
-      expect(fetcher).toHaveBeenCalledExactlyOnceWith("https://www.ithome.com/rss/",expect.objectContaining({redirect:"error"}));
-      expect(posts.length).toBe(initial);
-    } finally { vi.unstubAllGlobals(); await service.close(); }
+      const chat = (await send("本项目的合成数据")).json<ChatDetail>();
+      await send("继续讨论", chat.id);
+      const originalThread = posts.at(-1)?.thread;
+      const requestId = randomUUID();
+      const message = "你能搜索今天有什么新闻吗？";
+      const submit = (text: string, key: string = randomUUID()) => isolated.inject({
+        method: "POST", url: base + "/messages", headers, payload: { chatId: chat.id, message: text, requestId: key },
+      });
+      const result = (await submit(message, requestId)).json<ChatDetail>();
+      expect(result.messages.at(-1)?.content).toBe("报道 https://example.org/article");
+      expect((await submit(message, requestId)).json()).toEqual(result);
+      expect((await submit("请联网搜索：localhost")).statusCode).toBe(400);
+      expect((await submit("只查当前告警")).statusCode).toBe(200);
+      await send("继续刚才的讨论", chat.id);
+      expect(originalThread).toBeTruthy();
+      expect(posts.at(-1)?.thread).toBe(originalThread);
+      expect(search).toHaveBeenCalledExactlyOnceWith(localSearch, message, expect.any(String));
+    } finally {
+      search.mockRestore();
+      await isolated.close();
+    }
+  });
+
+  it("leaves web searches and follow-ups in the active Bot thread, without feed lookups", async () => {
+    const initial = posts.length;
+    const chat = (await send("先认识一下")).json<ChatDetail>();
+    const requestId = randomUUID();
+    const message = "你能搜索今天有什么新闻吗？";
+    const result = (await send(message, chat.id, requestId)).json<ChatDetail>();
+    expect((await send(message, chat.id, requestId)).json()).toEqual(result);
+    expect(result.messages.at(-1)?.content).toBe("回答 " + message);
+    expect(result.messages.at(-1)?.references).toEqual([]);
+    const thread = posts.at(-1)?.thread;
+    expect(thread).toBeTruthy();
+    await send("搜索一下网页上的其他报道", chat.id);
+    expect(posts.slice(initial + 1)).toEqual([
+      expect.objectContaining({ message, thread }),
+      expect.objectContaining({ message:"搜索一下网页上的其他报道", thread }),
+    ]);
   });
 
   it("leaves no orphan turns or goals when Bot transport is unavailable", async () => {

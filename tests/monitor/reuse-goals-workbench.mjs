@@ -25,7 +25,7 @@ const bot = createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (body.includes("测试自动回复")) return res.writeHead(202).end(JSON.stringify({thread:"normal_chat",status:"working"}));
   if (req.method === "GET" && req.url.includes("normal_chat")) {
-    return res.end(JSON.stringify({thread:"normal_chat",reply:"**自动回复**已送达"}));
+    return res.end(JSON.stringify({thread:"normal_chat",reply:"**自动回复**已送达。来源 https://example.org/report。javascript:bad()"}));
   }
   if (req.method === "POST") return res.writeHead(202).end(JSON.stringify({thread,status:"needs_approval"}));
   res.end(JSON.stringify({thread, reply:"合成回执 · 三次失败在五分钟内"}));
@@ -124,13 +124,13 @@ try {
   assert.equal(await input.evaluate(el => getComputedStyle(el).outlineStyle),"none");
   await click("对话工具");
   const tools = page.getByRole("dialog",{name:"对话工具"});
-  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["目标任务","查今日新闻","查当前告警"]);
-  await click("查今日新闻");
-  assert.equal(await input.inputValue(),"今天有什么新闻？");
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["目标任务","网页搜索","查当前告警"]);
+  await click("网页搜索");
+  assert.equal(await input.inputValue(),"请联网搜索并附上来源链接：");
   assert.equal(calls.length,0);
   await input.fill("不要把这条未发草稿传到目标线程");
   await click("对话工具");
-  assert(await by("查今日新闻").isDisabled());
+  assert(await by("网页搜索").isDisabled());
   await click("目标任务");
   const target = "核验模拟请求是否符合五分钟内三次失败";
   await page.getByLabel("任务目标").fill(target);
@@ -169,6 +169,13 @@ try {
   await input.fill("等待期间继续输入");
   await page.locator(".mb-reply strong").getByText("自动回复").waitFor({timeout:10000});
   assert.equal(await input.inputValue(),"等待期间继续输入");
+  const sources = page.locator(".mb-reply a");
+  assert.equal(await sources.count(),1);
+  assert.equal(await sources.first().getAttribute("href"),"https://example.org/report");
+  await input.fill("你是谁？");
+  await input.press("Enter");
+  await page.locator(".mb-reply").getByText(/我是 MonitorBot/).waitFor();
+  assert(!/OpenMausBot/i.test(await page.locator(".mb-reply").last().innerText()));
   assert.deepEqual(calls.slice(2).map(call=>call.method),["POST","GET"]);
   assert(!await page.locator(".mb-progress").count());
   assert.deepEqual(errors,[]);

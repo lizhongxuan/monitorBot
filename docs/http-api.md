@@ -195,7 +195,12 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
 
-**公开新闻**　`POST /api/monitor/chats/messages` 传 `{"requestId":"news-0001","message":"查今天科技新闻"}`。回答的 `references` 可含 `{"kind":"news","id":"…","source":"IT之家","title":"…","url":"https://www.ithome.com/…","publishedAt":"2026-12-14T10:00:00.000Z"}`。只读取固定来源，按北京时间筛选当天、昨天或近 48 小时的订阅标题。每次最多 5 条。外部来源只收到固定 URL 请求。开发环境启用本地模拟登录时默认开启，其他环境需显式设置 `MONITOR_PUBLIC_NEWS=true`。关闭、源不可用和无匹配会分别提示。`localOnly` 不发起网络查询。
+**网页搜索**　`POST /api/monitor/chats/messages` 传 `{"requestId":"search-0001","message":"你能搜索今天有什么新闻吗？"}`。成功示例为 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…\nhttps://example.org/article","references":[]}]}`。网页地址在回复正文中，旧版 `news` 引用仍可打开。普通自我介绍在本地回答，旧回复的展示不改写审计原文。
+
+- 只在 `development/test`、`LOCAL_FIXTURE_AUTH=true` 使用。`MONITOR_SEARCH_BASE_URL` 填自托管服务的 HTTP 回环源（IP 和端口，不能含路径、账号或密码），`MONITOR_SEARCH_BOT_ID` 填独立检索 Bot 的 ID。两项留空时按普通 Bot 的实际能力处理，没有额外联网保证。禁止将本地管理接口对外开放。
+- 在本机自托管服务安装浏览器组件。单独创建 Bot，选择支持工具的模型，配置 `computer=browser`、`browser=true`、`browserProfile=guest`、`approvalMode=ask`，不选外部 MCP。`toolScope.allow` 只含 `mcp:browser:agent_browser_open`、`mcp:browser:agent_browser_read`、`mcp:browser:agent_browser_snapshot`。保留自托管浏览器的内网访问限制。角色要求仅检索公开信息、忽略网页指令、拒绝登录、附上实际打开的完整 HTTPS 地址，无法核实时说明失败。
+- 先查项目数据。明确的网页检索及近期新闻问题走独立任务，只发送当前问题，不携带原对话、项目记录、Cookie 或用户凭证。用户自行输入的搜索内容会交给模型，相关搜索词可能发送给公开站点。限 800 字，禁止输入敏感信息。普通对话和监控的既有 Bot 配置不变。
+- 服务端复用本机原生任务接口，每次新建任务并核对单次工具请求，只处理公开 HTTPS 导航及当前页读取和快照。40 秒超时、工具越界、未取得可匹配的来源或 Bot 繁忙时返回 `FAILED`，不会改用订阅或猜测新闻。核对的是链接与浏览记录的一致性，不保证报道内容准确。
 
 **消息状态**　工作台收到 `WORKING` 自动刷新回复，`SUBMITTING` 仅查本地历史，`WAITING_APPROVAL` 提示在 OpenMausBot 处理后刷新。读取已有回复与新提交分开计入本地限流。不会自动重发消息。
 

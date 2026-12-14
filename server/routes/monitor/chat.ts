@@ -8,7 +8,9 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
-import { createNewsReader, newsQuery } from "./public-news.ts";
+import { isWebSearch, searchPrefix } from "../../../web/monitor/src/web-search.ts";
+import { searchWeb } from "../../monitor/adapters/openmausbot/search.ts";
+import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 
@@ -33,6 +35,7 @@ interface Outgoing {
   thread: string | null;
   botId: string;
   message?: string;
+  search?: NonNullable<AppConfig["localSearch"]>;
 }
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -69,7 +72,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string): Promis
   const messages: ChatMessage[] = [];
   for (const row of turns) {
     messages.push({ id: row.id, role: "USER", content: row.message, createdAt: row.createdAt });
-    if (row.answer) messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: row.answer, createdAt: row.updatedAt, references: row.refs });
+    if (row.answer) messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: presentReply(row.message, row.answer), createdAt: row.updatedAt, references: row.refs });
   }
   return {
     id, title: chat.title, status: chat.status, updatedAt: chat.updatedAt, messages,
@@ -95,9 +98,7 @@ async function reserve(tx: StoreTransaction, config: AppConfig, botId: string) {
   if (!attempt.reserved) reject(429, `Bot 繁忙，请在 ${Math.ceil(attempt.retryAfterMs / 1000)} 秒后重试。`);
 }
 
-interface NewsTurn { id:string; turnId:string; news:NonNullable<ReturnType<typeof newsQuery>> }
-
-async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody): Promise<string | Outgoing | NewsTurn> {
+async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody): Promise<string | Outgoing> {
   const digest = requestDigest(body);
   // Protect first-send retries even when the first response (and thus the chat ID) was lost.
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest([...owner(tx), body.requestId])]);
@@ -115,12 +116,18 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
   const refs = chat ? await lookupReferences(tx, id, message, chat.refs) : [];
-  const news = body.localOnly ? undefined : newsQuery(message);
-  const local = news ? undefined : await readProjectData(tx, message, refs);
+  const profile = profileAnswer(message);
+  const local = profile ? { content: profile, references: [] } : await readProjectData(tx, message, refs);
   if (!local && (body.localOnly || (chat && chat.status !== "READY" && chat.status !== "FAILED"))) {
     reject(409, "当前只能查询本项目的告警、长任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
   }
-  const botId = local || news ? null : checkBot(config, chat?.botId);
+  if (message === searchPrefix) reject(400, "请补充要搜索的内容。");
+  const search = !local && isWebSearch(message) ? config.localSearch : undefined;
+  if (search && (message.length > 800 || /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|密码|密钥|令牌|内网|localhost|127\.0\.0\.1)/i.test(message))) {
+    reject(400, "请只输入简短的公开搜索词，不含内部地址或凭证。");
+  }
+  if (search) await reserve(tx, config, "search:" + search.botId);
+  const botId = local || search ? null : checkBot(config, chat?.botId);
   if (botId) await reserve(tx, config, botId);
   if (!chat) {
     await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,bot_id)
@@ -135,10 +142,10 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)`,
     [...owner(tx), id, turnId, body.requestId, digest, message, local ? "READY" : "SUBMITTING", local?.content, JSON.stringify(local?.references ?? [])]);
   await appendAudit(tx, actor, {
-    action: news ? "chat.news" : local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
+    action: search ? "chat.search" : profile ? "chat.profile" : local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
     outcome: local ? "SUCCEEDED" : "ALLOWED", details: { turnId, references: local?.references.map(r => r.id) ?? [] }
   });
-  if (news) return {id,turnId,news};
+  if (search) return { id, turnId, version: 1, botId: search.botId, thread: null, message, search };
   if (!botId) return id;
   return { id, turnId, botId, version: 1, thread: chat?.thread ?? null, message };
 }
@@ -179,7 +186,9 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
 
 async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
   const { config, database } = deps;
-  const state = await exchange(config, out);
+  const state = out.search && out.message
+    ? { ...await searchWeb(out.search, out.message, out.turnId), thread: null }
+    : await exchange(config, out);
   await database.transaction(storeScope(actor), async tx => {
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,version=version+1,updated_at=clock_timestamp()
@@ -205,7 +214,6 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     ? { ...base, openMausBotBotId: base.chatBotId, openMausBotApiKey: base.chatBotApiKey }
     : base;
   const deps = { database, config };
-  const readNews = createNewsReader();
   await app.register(async routes => {
     routes.addHook("preHandler", async (request, reply) => {
       const actor = requestActor(request);
@@ -256,18 +264,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     }, async request => {
       const actor = requestActor(request);
       const turn = await database.transaction(storeScope(actor), tx => prepare(tx, actor, config, request.body));
-      if (typeof turn !== "string") {
-        if ("news" in turn) {
-          // Fetch outside the transaction, after access and idempotency checks.
-          const answer = config.publicNews ? await readNews(turn.news)
-            : {content:"当前工作区未开启公开新闻查询。请联系管理员启用，或粘贴新闻内容让我帮你整理。",references:[]};
-          await database.transaction(storeScope(actor), tx => tx.query(
-            `UPDATE monitor_chat_turns SET status='READY',answer=$5,refs=$6::jsonb,
-              version=version+1,updated_at=clock_timestamp()
-              WHERE ${scoped} AND id=$4 AND status='SUBMITTING'`,
-            [actor.organizationId,actor.projectId,actor.userId,turn.turnId,answer.content,JSON.stringify(answer.references)]));
-        } else await runTurn(deps, actor, turn);
-      }
+      if (typeof turn !== "string") await runTurn(deps, actor, turn);
       return database.transaction(storeScope(actor), tx => detail(tx, typeof turn === "string" ? turn : turn.id));
     });
     routes.post<Resource>("/api/monitor/chats/:id/refresh", { schema: { params } }, async request => {

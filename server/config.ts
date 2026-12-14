@@ -20,7 +20,7 @@ export interface AppConfig {
   openMausBotBaseUrl?: string;
   openMausBotSocketPath?: string;
   openMausBotBotId?: string;
-  publicNews?: boolean;
+  localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
   /** Runtime-only secret: obtained from the process environment, never logged or persisted. */
@@ -218,6 +218,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const openMausBotSocketPath = env.OPENMAUSBOT_UNIX_SOCKET_PATH?.trim() ?? "";
   const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
   const openMausBotApiKey = env.OPENMAUSBOT_API_KEY ?? "";
+  const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
+  const botId = env.MONITOR_SEARCH_BOT_ID?.trim() ?? "";
+  if (origin || botId) {
+    const url = URL.parse(origin);
+    if (nodeEnv === "production" || !localFixtureAuth || !url || url.origin !== origin
+        || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname)
+        || !/^[a-zA-Z0-9_-]{1,100}$/.test(botId) || botId === openMausBotBotId || botId === env.OPENMAUSBOT_CHAT_BOT_ID?.trim()) {
+      throw new Error("Local search requires a loopback HTTP origin, fixture auth and a dedicated Bot ID");
+    }
+  }
   const chatBotId = env.OPENMAUSBOT_CHAT_BOT_ID?.trim() ?? "";
   const chatBotApiKey = env.OPENMAUSBOT_CHAT_API_KEY ?? "";
   if (Boolean(chatBotId) !== Boolean(chatBotApiKey) || /[\r\n]/.test(chatBotApiKey)
@@ -248,9 +258,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
-    publicNews: env.MONITOR_PUBLIC_NEWS === undefined
-      ? nodeEnv === "development" && localFixtureAuth
-      : boolean(env.MONITOR_PUBLIC_NEWS),
     ...(oidc ? { oidc } : {}),
     botApiRateLimit: botApiRatePolicyConfig.limit,
     botApiRateWindowMs: botApiRatePolicyConfig.windowMs,
@@ -259,6 +266,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sourcePushCredentials: sourcePushCredentials(env),
     ...(openMausBotBaseUrl ? { openMausBotBaseUrl } : {}),
     ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
+    ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),
   };

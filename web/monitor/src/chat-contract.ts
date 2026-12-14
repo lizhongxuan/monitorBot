@@ -1,4 +1,5 @@
 // Routes below are relative to /api/monitor. Use the normal authenticated/CSRF client.
+// Retain read access to previously persisted headline cards. New searches use the Bot thread.
 export type ChatReference = {
   kind: "news";
   id: string;
