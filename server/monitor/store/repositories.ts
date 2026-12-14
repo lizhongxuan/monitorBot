@@ -13,6 +13,12 @@ import type {
 } from "./types.ts";
 import type { SkillSnapshot } from "../skill.ts";
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
+}
+
 export interface InsertSourceEventInput {
   id?: string;
   sourceId: string;
@@ -896,14 +902,22 @@ export async function createMonitorRequest(
 
 export async function listMonitorRequests(
   tx: StoreTransaction,
-  options: { limit?: number; status?: string } = {},
+  options: { limit?: number; status?: string; groupKey?: string; ids?: readonly string[] } = {},
 ): Promise<Record<string, unknown>[]> {
-  const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
+  if (options.ids?.some((id) => !isUuid(id))) return [];
+  const hasExactSelector = options.groupKey !== undefined || options.ids !== undefined;
+  const limit = options.limit === undefined && hasExactSelector
+    ? null
+    : Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
     `SELECT ${REQUEST_COLUMNS} FROM monitor_requests
-      WHERE organization_id = $1 AND project_id = $2 AND ($3::text IS NULL OR status = $3)
-      ORDER BY created_at DESC, id DESC LIMIT $4`,
-    [tx.scope.organizationId, tx.scope.projectId, options.status ?? null, limit],
+      WHERE organization_id = $1 AND project_id = $2
+        AND ($3::text IS NULL OR status = $3)
+        AND ($4::text IS NULL OR group_key = $4)
+        AND ($5::uuid[] IS NULL OR id = ANY($5::uuid[]))
+      ORDER BY created_at DESC, id DESC LIMIT $6`,
+    [tx.scope.organizationId, tx.scope.projectId, options.status ?? null,
+      options.groupKey ?? null, options.ids ?? null, limit],
   );
   return result.rows;
 }
@@ -1024,9 +1038,11 @@ const CAPABILITY_COLUMNS = `id, organization_id AS "organizationId", project_id 
 
 export async function listCapabilities(
   tx: StoreTransaction,
-  options: { limit?: number; status?: string; domain?: string; objectType?: string; tag?: string } = {},
+  options: { limit?: number; status?: string; domain?: string; objectType?: string; tag?: string; scope?: Record<string, unknown> } = {},
 ): Promise<Record<string, unknown>[]> {
-  const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
+  const limit = options.limit === undefined && options.scope !== undefined
+    ? null
+    : Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
     `SELECT ${CAPABILITY_COLUMNS} FROM capabilities
       WHERE organization_id = $1 AND project_id = $2
@@ -1034,9 +1050,11 @@ export async function listCapabilities(
         AND ($4::text IS NULL OR business_domain = $4)
         AND ($5::text IS NULL OR object_type = $5)
         AND ($6::text IS NULL OR $6 = ANY(tags))
-      ORDER BY business_domain, name LIMIT $7`,
+        AND ($7::jsonb IS NULL OR scope = $7::jsonb)
+      ORDER BY business_domain, name LIMIT $8`,
     [tx.scope.organizationId, tx.scope.projectId, options.status ?? null,
-      options.domain ?? null, options.objectType ?? null, options.tag ?? null, limit],
+      options.domain ?? null, options.objectType ?? null, options.tag ?? null,
+      options.scope === undefined ? null : JSON.stringify(options.scope), limit],
   );
   return result.rows;
 }
@@ -1102,14 +1120,24 @@ const GAP_COLUMNS = `id, organization_id AS "organizationId", project_id AS "pro
 
 export async function listGaps(
   tx: StoreTransaction,
-  options: { limit?: number; status?: string } = {},
+  options: { limit?: number; status?: string; id?: string; gapKey?: string; requestId?: string } = {},
 ): Promise<Record<string, unknown>[]> {
-  const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
+  if ((options.id !== undefined && !isUuid(options.id))
+    || (options.requestId !== undefined && !isUuid(options.requestId))) return [];
+  const hasExactSelector = options.id !== undefined || options.gapKey !== undefined || options.requestId !== undefined;
+  const limit = options.limit === undefined && hasExactSelector
+    ? null
+    : Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
     `SELECT ${GAP_COLUMNS} FROM gaps
-      WHERE organization_id = $1 AND project_id = $2 AND ($3::text IS NULL OR status = $3)
-      ORDER BY updated_at DESC, id LIMIT $4`,
-    [tx.scope.organizationId, tx.scope.projectId, options.status ?? null, limit],
+      WHERE organization_id = $1 AND project_id = $2
+        AND ($3::text IS NULL OR status = $3)
+        AND ($4::uuid IS NULL OR id = $4::uuid)
+        AND ($5::text IS NULL OR gap_key = $5)
+        AND ($6::uuid IS NULL OR $6::uuid = ANY(related_request_ids))
+      ORDER BY updated_at DESC, id LIMIT $7`,
+    [tx.scope.organizationId, tx.scope.projectId, options.status ?? null,
+      options.id ?? null, options.gapKey ?? null, options.requestId ?? null, limit],
   );
   return result.rows;
 }
@@ -1141,8 +1169,23 @@ const VERSIONED_CONFIG_COLUMNS = `config.id, config.organization_id AS "organiza
   config.approved_version AS "approvedVersion", config.owner_user_id AS "ownerUserId",
   config.created_by AS "createdBy", config.created_at AS "createdAt", config.updated_at AS "updatedAt"`;
 
-export async function listRules(tx: StoreTransaction, limitInput = 100): Promise<Record<string, unknown>[]> {
-  const limit = Math.max(1, Math.min(200, Math.trunc(limitInput)));
+export interface ListRulesOptions {
+  limit?: number;
+  id?: string;
+  summary?: string;
+  activeCapability?: { capabilityId: string; objectType: string };
+}
+
+export async function listRules(tx: StoreTransaction, input: number | ListRulesOptions = 100): Promise<Record<string, unknown>[]> {
+  const options = typeof input === "number" ? { limit: input } : input;
+  if (options.id !== undefined && !isUuid(options.id)) return [];
+  const hasExactSelector = options.id !== undefined || options.summary !== undefined || options.activeCapability !== undefined;
+  const limit = options.limit === undefined && hasExactSelector
+    ? null
+    : Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
+  if (options.activeCapability && (!options.activeCapability.capabilityId || !options.activeCapability.objectType)) {
+    throw new Error("Active rule lookup requires a capability and object type");
+  }
   const result = await tx.query(
     `SELECT ${VERSIONED_CONFIG_COLUMNS},
             COALESCE(jsonb_agg(jsonb_build_object(
@@ -1159,8 +1202,23 @@ export async function listRules(tx: StoreTransaction, limitInput = 100): Promise
          ON version_row.organization_id = config.organization_id
         AND version_row.project_id = config.project_id AND version_row.rule_id = config.id
       WHERE config.organization_id = $1 AND config.project_id = $2
-      GROUP BY config.id ORDER BY config.updated_at DESC, config.id LIMIT $3`,
-    [tx.scope.organizationId, tx.scope.projectId, limit],
+        AND ($3::uuid IS NULL OR config.id = $3::uuid)
+        AND ($4::text IS NULL OR config.summary = $4)
+        AND ($5::text IS NULL OR (
+          config.status = 'ACTIVE' AND config.approved_version IS NOT NULL AND EXISTS (
+            SELECT 1 FROM rule_versions AS active_version
+             WHERE active_version.organization_id = config.organization_id
+               AND active_version.project_id = config.project_id
+               AND active_version.rule_id = config.id
+               AND active_version.version = config.approved_version
+               AND active_version.review_status = 'APPROVED'
+               AND active_version.definition->>'capabilityId' = $5
+               AND active_version.definition->>'objectType' = $6
+          )
+        ))
+      GROUP BY config.id ORDER BY config.updated_at DESC, config.id LIMIT $7`,
+    [tx.scope.organizationId, tx.scope.projectId, options.id ?? null, options.summary ?? null,
+      options.activeCapability?.capabilityId ?? null, options.activeCapability?.objectType ?? null, limit],
   );
   return result.rows;
 }
@@ -1287,8 +1345,14 @@ export async function setRuleAction(
   return result.rows[0] ?? null;
 }
 
-export async function listCollectors(tx: StoreTransaction, limitInput = 100): Promise<Record<string, unknown>[]> {
-  const limit = Math.max(1, Math.min(200, Math.trunc(limitInput)));
+export async function listCollectors(
+  tx: StoreTransaction,
+  input: number | { limit?: number; name?: string } = 100,
+): Promise<Record<string, unknown>[]> {
+  const options = typeof input === "number" ? { limit: input } : input;
+  const limit = options.limit === undefined && options.name !== undefined
+    ? null
+    : Math.max(1, Math.min(200, Math.trunc(options.limit ?? 100)));
   const result = await tx.query(
     `SELECT config.id, config.organization_id AS "organizationId", config.project_id AS "projectId",
             config.name, config.source_type AS "sourceType", config.status,
@@ -1304,8 +1368,9 @@ export async function listCollectors(tx: StoreTransaction, limitInput = 100): Pr
          ON version_row.organization_id = config.organization_id
         AND version_row.project_id = config.project_id AND version_row.collector_id = config.id
       WHERE config.organization_id = $1 AND config.project_id = $2
-      GROUP BY config.id ORDER BY config.updated_at DESC, config.id LIMIT $3`,
-    [tx.scope.organizationId, tx.scope.projectId, limit],
+        AND ($3::text IS NULL OR config.name = $3)
+      GROUP BY config.id ORDER BY config.updated_at DESC, config.id LIMIT $4`,
+    [tx.scope.organizationId, tx.scope.projectId, options.name ?? null, limit],
   );
   return result.rows;
 }

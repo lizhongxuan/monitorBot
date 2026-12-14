@@ -6,19 +6,19 @@
 
 ## 环境
 
-- Node.js `v26.13.0`；PostgreSQL `18.7`；项目分支 `release`。仓库配置了 `origin`，但本地 `release` 无 upstream，本轮未推送。
+- Node.js `v26.13.0`；PostgreSQL `18.7`；项目分支 `release` 跟踪 `origin/release`。本轮代码仅本地提交，不推送。
 - 项目 `.env` 为本地忽略文件，权限 `0600`，含 MonitorBot 本机 URL、Bot ID/API key 等连接配置；DeepSeek 模型凭证保存在 OpenMausBot 隔离数据目录的应用配置中。两侧凭证均不写入版本库或验证文档，也不在日志回显。
 - OpenMausBot 本机源码部署版本 0.1.198，由 com.openmausbot.serve LaunchAgent 运行；专用数据目录与默认用户目录隔离，并创建 MonitorBot 专用 Bot。OpenMausBot 官方 API 定向测试仍使用独立临时 fixture。
 
 ## 已完成验证
 
-> 当前全量基线：截至 2026-12-14，项目 `npm test` 为 **22 个测试文件、209 项通过**（见下表“项目测试套件”）。下方功能记录中标为“历史全量测试快照”的计数仅保留当时结果，不代表当前全量总数；专项测试计数只表示对应专项。
+> 当前全量基线：截至 2026-12-14，项目 `npm test` 为 **23 个测试文件、213 项通过**（见本轮增补）。下方功能记录中标为“历史全量测试快照”的计数仅保留当时结果，不代表当前全量总数；专项测试计数只表示对应专项。
 
 | 验证 | 结果 |
 | --- | --- |
 | OpenMausBot 官方隔离 API 定向测试（独立 fixture，不计入项目套件） | `pnpm exec vitest run server/bot-api.e2e.test.ts server/bot-api.test.ts`：2 个测试文件、26 项通过。覆盖正常回复、thread 查询/续聊、禁用/错误 key、限流、审批及受限执行；该官方 fixture 本身没有 Unix socket、多 Bot 持续容量及进程重启隔离测量。 |
 | MonitorBot Bot API 私有 Unix socket | `server/monitor/adapters/openmausbot/client.test.ts` 和 `server/config.test.ts` 定向共 25 项通过，覆盖 socket POST/GET、Bearer 认证、无重定向、配置互斥及路径边界。`npm run e2e:openmausbot-smoke` 的第一段常驻 Worker 流程使用临时 Unix socket mock 完成需求/规则/事件处理，后续 HTTP mock 场景继续覆盖审批、补查、恢复与模拟用户闭环。实际 OpenMausBot socket 路径、文件权限及容器挂载未验收。 |
-| 项目测试套件（当前最新全量结果） | 截至 2026-12-14，`npm test`：22 个测试文件、209 项通过（一次性 PostgreSQL 18 容器，显式使用 loopback `MONITOR_TEST_DATABASE_URL`）。覆盖超级管理员与只读用户权限、组织/项目等权轮转及 12:1 积压下的无饥饿调度、并发来源事件容量拒绝与事务回滚、前端 API 超时/取消/错误处理、规则字段类型与数值比较、Bot 联合规则/采集器草稿合同、来源刷新周期到证据过期时间的推导、新鲜度健康状态，以及采集轮询审计成功率、最近一次来源轮询失败/恢复、凭证拒绝/脱敏/恢复、Bot 明确 502 故障与成功后恢复、排队等待、Bot 限流策略配置、受影响规则健康指标；新增模拟用户来源单测和 Worker 入库集成验证、OIDC Worker scope 解析测试、超级管理员权限路由及 Unix socket 配置/HTTP 传输测试、管理员规则预览 RISK/PASS/UNKNOWN 与只读副作用断言、能力目录筛选与状态校验；原有租户 RLS、幂等、租约恢复、来源游标、通知和证据生命周期测试均通过。 |
+| 项目测试套件（当前最新全量结果） | 截至 2026-12-14，`npm test`：23 个测试文件、213 项通过（本机 loopback PostgreSQL 18.7 disposable 项目库，经 `.env` 的 `DATABASE_URL` 连接）。覆盖超级管理员与只读用户权限、组织/项目等权轮转及 12:1 积压下的无饥饿调度、并发来源事件容量拒绝与事务回滚、前端 API 超时/取消/错误处理、规则字段类型与数值比较、Bot 联合规则/采集器草稿合同、来源刷新周期到证据过期时间的推导、新鲜度健康状态，以及采集轮询审计成功率、最近一次来源轮询失败/恢复、凭证拒绝/脱敏/恢复、Bot 明确 502 故障与成功后恢复、排队等待、Bot 限流策略配置、受影响规则健康指标；新增模拟用户来源单测和 Worker 入库集成验证、OIDC Worker scope 解析测试、超级管理员权限路由及 Unix socket 配置/HTTP 传输测试、管理员规则预览 RISK/PASS/UNKNOWN 与只读副作用断言、能力目录筛选与状态校验，以及超过 100 条无关规则时的精确规则匹配回归；原有租户 RLS、幂等、租约恢复、来源游标、通知和证据生命周期测试均通过。 |
 | 本机真实 OpenMausBot + DeepSeek E2E（仅合成数据） | 临时 PostgreSQL 18 上由 MonitorBot API/Worker 真实调用本机 OpenMausBot 0.1.198 专用 Bot。模型生成的规则/采集器联合配置分别写为 PENDING_REVIEW 版本；合成事件结果为 RISK、UNKNOWN、UNKNOWN，RISK 事件有证据、工单及已送达站内通知，严重级别与模型返回一致。UNKNOWN 样例包含模型草稿中未明确通过的检查，按当前判定规则继续保留 UNKNOWN。Viewer 可读授权证据，写入返回 403，跨范围能力/健康查询为 0；登出返回 204，随后匿名请求返回 401。该次通过验证实际 Bot/API/模型调用和待审配置落库，不证明模型准确率、真实数据源或生产容量。临时 API/Worker 与 PostgreSQL 已清理，常驻 OpenMausBot 服务保留。 |
 | T07 本机真实多字段 `needs_data` E2E（仅合成数据） | 隔离 PostgreSQL 18.7 上的本地 API/Worker 实际调用本机 OpenMausBot 0.1.198 与配置模型。合成已批准规则要求 `supplementalNote` 和 `approvalState` 同时满足；Worker 从已批准 fixture 采集器仅返回这两个获准字段，脚本核对持久化 `supportingEvidence` 无额外字段、补查轮数与补充证据数一致且不超过 2。结果为 `dataRound=1`、一份合并字段的补充证据、总证据 2 份、`RISK`、工单已创建、`validation=accepted`。真实模型选择在一轮合并两个字段；尝试要求顺序两轮时仍返回合并请求，因此不记为双轮验收。临时 API/Worker 和数据库均已清理。精确双轮、需审批续查和故障恢复仍只有 mock 证据，不代表真实来源或生产效果。 |
 | T14 合成单/双 Bot Worker 对照（非生产容量验收） | 在两份独立临时 PostgreSQL 数据库中使用相同参数：100 个合成 viewer 各跑 1 轮、20 个监控任务、提交间隔 50ms（λ≈20/s）、Worker 轮询 50ms、每次合成 Bot 回复延迟 150ms。N=1：20/20 完成、20 次 Bot POST、操作观测耗时 P50/P95=1,646/2,886ms、混合运行 3,868ms；N=2：两个不同 Bot ID 均收到任务，20/20 完成、20 次 Bot POST、P50/P95=821/1,034ms、混合运行 1,991ms。两组均为 0 失败/UNKNOWN。该结果说明在本机 mock 延迟和本次小样本下增加 Worker/Bot 可缩短队列等待；样本短、延迟人工设定、测试阈值未配置，不代表真实 Bot、稳定吞吐、线性扩容或生产容量。复现可分别设置 `MONITOR_LOAD_BOT_COUNT=1` 和 `2`，并用 `MONITOR_LOAD_REQUIRE_ALL_BOTS=true` 验证每个 mock 实例实际收到请求。 |
@@ -66,6 +66,11 @@
 - 新增 migration 009，为 source event 保存接收时 `capability_version`。来源凭证引用在 Bot 请求等待期间变化（能力仍 ACTIVE）时，迟到 verdict 为 UNKNOWN、evidence ID 为 0；规则版本变化和来源设为 UNAVAILABLE 两项竞态也保持 UNKNOWN 且不引用证据。跨 capability 规则隔离由 PostgreSQL integration 和 Bot Worker E2E 覆盖。
 - 最新 30 秒混合负载命令：`MONITOR_LOAD_DURATION_MS=30000 MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS=250 npm run e2e:openmausbot-smoke`，`acceptancePassed:true`。100 个 viewer 各 30 轮，3,000/3,000 工作流成功、6,000 GET、0 失败；4/4 监控任务 DONE，λ≈0.13/s、N=1、每任务 1 次 Bot POST。健康采样 85 次、0 失败，队列峰值 14、运行任务峰值 1、活跃操作峰值 1、Bot 限流 0。viewer P50/P95/P99=125/148/154ms、最大 158ms；来源提交=17/102/102ms；操作终态观测=343/530/530ms。混合工作流约 100.1/s、viewer API 约 200 GET/s。压测脚本 RSS 起始/峰值/结束=49,517,224/122,171,536/106,311,056 bytes，CPU 约 6.4% 单核、0.64% 宿主归一值；宿主负载 3.67/3.00/3.10（10 核）。这些资源数据不包含 API、Worker 或 PostgreSQL；未设置生产阈值，不能外推生产容量。
 - 验证未外发文件或真实业务数据。真实企业 IdP、业务源/凭证、外部通知与容量 SLO 仍未接入或确认。
+
+- T05 查询完整性：需求同组查找、能力完整 scope 匹配、缺口复检和需求详情关联均改为数据库精确查询；没有可用的精确匹配能力时试跑只创建/更新缺口，结果为 `GAPS`，规则与采集器目录不增加无绑定草稿。`npm run e2e:openmausbot-smoke` 中的 API smoke 验证了需求/澄清/复检及无草稿边界。真实业务来源和业务口径仍未接入。
+- T09 规则查找：研判只查询当前 capability、objectType 及 ACTIVE/已批准版本的规则。PostgreSQL 回归先插入 120 条无关草稿，再处理目标来源事件，仍得到 `RISK`；避免旧实现只扫描前 100 条而漏掉目标规则。受影响的 Gap、Rule、Collector 和关联 Request 详情路由也使用精确筛选；无效 UUID 在数据库查询前返回空结果。
+- 本轮验证：全量 `npm test` 23 个文件/213 项通过；针对性 Store 与规则评估测试 2 个文件/23 项通过；`npm run typecheck`、`npm run build`、`git diff --check` 通过。`npm run e2e:openmausbot-smoke` 使用 loopback mock Bot 和项目 `.env` PostgreSQL，通过完整 `e2e:smoke`；100 个只读身份各完成 1 轮（100/100 工作流、200 次读取），4/4 监控任务完成，模拟用户 5/5 风险事件均有证据、工单与已送达站内通知，总计 15 次 mock Bot POST。该次不是 30 秒容量验收。
+- 单独运行 `npm run e2e:smoke` 曾在 10 秒内观察到一项 operation 仍为 `QUEUED`；当时数据库存在先前的 `collector.poll` 工作，但无法确认它是根因。该单独运行不作为通过证据；同一 smoke 脚本随后在 `npm run e2e:openmausbot-smoke` 的 mock Worker 场景中通过。共享本地预览库的旧任务会影响独立 smoke 的可重复性，后续独立验收应使用干净的 loopback PostgreSQL。
 
 ## 明确限制和未验证项
 

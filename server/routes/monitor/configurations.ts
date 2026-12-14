@@ -378,8 +378,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     }, async () => {
       const action = body.action === "enable" ? "activate" : body.action;
       if (action === "activate" || action === "rollback") {
-        const configs = await listRules(tx);
-        const config = configs.find((item) => item.id === request.params.id);
+        const config = (await listRules(tx, { id: request.params.id }))[0];
         const targetVersion = action === "rollback" ? body.targetVersion : body.expectedVersion;
         const versions = Array.isArray(config?.versions) ? config.versions as Array<Record<string, unknown>> : [];
         const version = versions.find((item) => Number(item.version) === targetVersion && item.status === "APPROVED");

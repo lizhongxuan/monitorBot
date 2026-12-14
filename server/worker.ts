@@ -763,10 +763,15 @@ async function trialRequest(
     const request = await getMonitorRequest(tx, requestId);
     if (!request) return { status: "FAILED", reason: "需求记录不存在。" };
     const groupKey = requestGroupKey(request);
-    const related = (await listMonitorRequests(tx, { limit: 200 }))
-      .filter((item) => item.groupKey === groupKey);
+    const related = groupKey
+      ? await listMonitorRequests(tx, { groupKey })
+      : [request];
     const requestIds = related.map((item) => String(item.id));
-    const capabilities = await listCapabilities(tx, { limit: 200, objectType: String(request.objectType ?? "") });
+    const capabilities = await listCapabilities(tx, {
+      objectType: String(request.objectType ?? ""),
+      status: "ACTIVE",
+      scope: record(request.scope),
+    });
     const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
     const available = readiness.capability;
     const groupId = groupKey ?? String(request.id);
@@ -788,23 +793,37 @@ async function trialRequest(
           supportedSourceRefSchemes: ["fixture://"] }],
       });
       gaps.push(String(gap.id));
-    } else {
-      const existingGap = (await listGaps(tx, { limit: 200 })).find((candidate) => candidate.gapKey === gapKey);
-      if (existingGap && existingGap.status !== "RESOLVED") {
-        await upsertGap(tx, {
-          id: String(existingGap.id), gapKey, kind: String(existingGap.kind), title: String(existingGap.title),
-          reason: String(existingGap.reason), impact: String(existingGap.impact ?? ""), recommendation: String(existingGap.recommendation ?? ""),
-          relatedRequestIds: requestIds, evidence: Array.isArray(existingGap.evidence) ? existingGap.evidence : [], status: "RESOLVED",
-        });
+      const finalStatus = "NEEDS_CLARIFICATION";
+      for (const item of related) {
+        const current = Number(item.version ?? request.version);
+        if (item.status !== finalStatus) {
+          await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current });
+        }
       }
+      await appendAudit(tx, { action: "request.trial.complete", objectType: "request", objectId: requestId, outcome: "SUCCEEDED", details: { status: "GAPS", capabilityId: null, gapIds: gaps, draftsCreated: false } });
+      return {
+        status: "GAPS",
+        capabilityId: null,
+        gapIds: gaps,
+        draftStatus: "NOT_CREATED",
+        collectorDraftStatus: "NOT_CREATED",
+      };
     }
 
-    const rules = await listRules(tx);
+    const existingGap = (await listGaps(tx, { gapKey }))[0];
+    if (existingGap && existingGap.status !== "RESOLVED") {
+      await upsertGap(tx, {
+        id: String(existingGap.id), gapKey, kind: String(existingGap.kind), title: String(existingGap.title),
+        reason: String(existingGap.reason), impact: String(existingGap.impact ?? ""), recommendation: String(existingGap.recommendation ?? ""),
+        relatedRequestIds: requestIds, evidence: Array.isArray(existingGap.evidence) ? existingGap.evidence : [], status: "RESOLVED",
+      });
+    }
+
     const ruleName = `自动草稿 · ${String(request.title).slice(0, 140)}`;
     const ruleDefinition = {
       origin: "local_synthetic_trial",
       objectType: request.objectType,
-      ...(available ? { capabilityId: available.id } : {}),
+      capabilityId: available.id,
       checks: [
         { id: "risk-flag-true", field: "riskFlag", operator: "equals", value: true, outcome: "RISK", reason: "来源证据将该对象标记为需要关注。" },
         { id: "risk-flag-false", field: "riskFlag", operator: "equals", value: false, outcome: "PASS", reason: "来源证据明确标记为无风险。" },
@@ -813,7 +832,7 @@ async function trialRequest(
     const rulePolicy = { channel: "in-app", mode: "manual-review" };
     let rule: Record<string, unknown> | undefined;
     if (!botDraftEnabled) {
-      rule = rules.find((candidate) => candidate.summary === `request-group:${groupId}`);
+      rule = (await listRules(tx, { summary: `request-group:${groupId}` }))[0];
       if (!rule) {
         rule = await createRuleWithVersion(tx, {
           name: ruleName,
@@ -841,9 +860,8 @@ async function trialRequest(
       }
     }
 
-    const collectors = await listCollectors(tx);
     const collectorName = `自动采集器 · ${groupId.slice(0, 12)}`;
-    let collector = collectors.find((candidate) => candidate.name === collectorName);
+    let collector = (await listCollectors(tx, { name: collectorName }))[0];
     if (!collector) {
       collector = await createCollectorWithVersion(tx, {
         name: collectorName,
@@ -878,14 +896,14 @@ async function trialRequest(
       }
     }
 
-    const finalStatus = available ? "READY" : "NEEDS_CLARIFICATION";
+    const finalStatus = "READY";
     for (const item of related.length ? related : [request]) {
       const current = Number(item.version ?? request.version);
       if (item.status !== finalStatus) {
         await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current });
       }
     }
-    const allowedFieldTypes = available ? safeRuleDraftFieldTypes(available.outputContract) : {};
+    const allowedFieldTypes = safeRuleDraftFieldTypes(available.outputContract);
     const allowedFields = Object.keys(allowedFieldTypes);
     const collectorSourceRef = typeof available?.sourceRef === "string" ? available.sourceRef : "";
     const collectorInputContract = record(available?.inputContract);
@@ -895,14 +913,13 @@ async function trialRequest(
     const currentCollectorCanVersion = (collector.status === "DRAFT"
       && ["PENDING_REVIEW", "PENDING"].includes(String(currentCollectorVersionStatus)))
       || (["ACTIVE", "PAUSED"].includes(String(collector.status)) && currentCollectorVersionStatus === "APPROVED");
-    const collectorDraftReady = available != null
-      && available.sourceType === "DATA_SOURCE"
+    const collectorDraftReady = available.sourceType === "DATA_SOURCE"
       && collectorSourceRef.startsWith("fixture://")
       && !available.credentialRef
       && currentCollectorCanVersion
       && validateInputContract(collectorInputContract).ok
       && validateConnectorParameters(collectorInputContract, {}).ok;
-    const draftPlan: BotRequestConfigDraftPlan | undefined = botDraftEnabled && available && collectorDraftReady
+    const draftPlan: BotRequestConfigDraftPlan | undefined = botDraftEnabled && collectorDraftReady
       && allowedFields.length > 0 && job.operation_id
       ? {
         operationId: job.operation_id,
@@ -999,7 +1016,11 @@ async function persistBotRequestConfigDraft(
     [tx.scope.organizationId, tx.scope.projectId, plan.capabilityId],
   );
   if (!capabilityLock.rowCount) return null;
-  const capabilities = await listCapabilities(tx, { limit: 200, objectType: plan.objectType });
+  const capabilities = await listCapabilities(tx, {
+    objectType: plan.objectType,
+    status: "ACTIVE",
+    scope: record(request.scope),
+  });
   const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
   const capability = readiness.capability;
   if (!capability || String(capability.id) !== plan.capabilityId
@@ -1055,7 +1076,7 @@ async function persistBotRequestConfigDraft(
     || parsed.collector.cadenceSeconds < 10 || parsed.collector.cadenceSeconds > 86_400) return null;
 
   const summary = `bot-request-trial:${plan.requestId}:${plan.capabilityId}`;
-  const existing = (await listRules(tx, 200)).find((candidate) => candidate.summary === summary);
+  const existing = (await listRules(tx, { summary }))[0];
   const definition = {
     origin: "bot_request_trial",
     requestId: plan.requestId,
@@ -1705,12 +1726,16 @@ async function processRequestDraftInspect(
 async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
   const gapId = safeText(record(job.payload).gapId, 80);
   return database.transaction(scope, async (tx) => {
-    const gap = (await listGaps(tx, { limit: 200 })).find((item) => item.id === gapId);
+    const gap = (await listGaps(tx, { id: gapId }))[0];
     if (!gap) return { status: "FAILED", reason: "缺口记录不存在。" };
     const requestIds = Array.isArray(gap.requestIds) ? gap.requestIds.filter((id): id is string => typeof id === "string") : [];
-    const requests = await listMonitorRequests(tx, { limit: 200 });
-    const request = requests.find((candidate) => requestIds.includes(String(candidate.id)));
-    const capabilities = await listCapabilities(tx, { limit: 200, objectType: String(request?.objectType ?? "") });
+    const requests = await listMonitorRequests(tx, { ids: requestIds });
+    const request = requests[0];
+    const capabilities = request ? await listCapabilities(tx, {
+      objectType: String(request.objectType ?? ""),
+      status: "ACTIVE",
+      scope: record(request.scope),
+    }) : [];
     const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
     const available = readiness.capability !== null;
     const blockerText = capabilityBlockerText(readiness.blocker);
@@ -1723,7 +1748,7 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
         checkedAt: new Date().toISOString() }],
       status: available ? "RESOLVED" : "OPEN",
     });
-    for (const candidate of requests.filter((item) => requestIds.includes(String(item.id)))) {
+    for (const candidate of requests) {
       await updateMonitorRequestStatus(tx, {
         id: String(candidate.id), status: available ? "READY" : "NEEDS_CLARIFICATION", expectedVersion: Number(candidate.version),
       });
@@ -1774,7 +1799,7 @@ async function prepareBotJudgment(
     }
     const staleAt = evidenceStaleAt(receivedAt, source.freshnessSeconds);
 
-    const rules = await listRules(tx);
+    const rules = await listRules(tx, { activeCapability: { capabilityId: String(source.sourceId), objectType } });
     const matching = rules.flatMap((config) => {
       if (config.status !== "ACTIVE" || !Array.isArray(config.versions)) return [];
       const version = (config.versions as unknown[]).map(record).find((item) =>
@@ -2407,8 +2432,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
     if (!receivedAt) return { status: "UNKNOWN", reason: "来源接收时间缺失，不能建立可追溯证据。" };
     const staleAt = evidenceStaleAt(receivedAt, source.freshnessSeconds);
     const eventPayload = record(source.payload);
-    const rules = await listRules(tx);
-    const activeRules = rules.filter((item) => item.status === "ACTIVE" && Array.isArray(item.versions));
+    const activeRules = await listRules(tx, { activeCapability: { capabilityId: String(source.sourceId), objectType } });
     const matching: Array<{ config: Record<string, unknown>; version: Record<string, unknown> }> = [];
     for (const config of activeRules) {
       const versions = config.versions as unknown[];

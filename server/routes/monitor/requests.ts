@@ -177,12 +177,12 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     const result = await deps.database.transaction(storeScope(actor), async (tx) => {
       const row = await getMonitorRequest(tx, request.params.id);
       if (!row) return null;
-      const gaps = await listGaps(tx, { limit: 200 });
+      const gaps = await listGaps(tx, { requestId: request.params.id });
       const messages = await listMonitorRequestMessages(tx, request.params.id);
       return {
         request: publicRequest(row),
         messages: messages.map(publicRequestMessage).filter((message): message is Record<string, unknown> => message !== null),
-        gaps: gaps.filter((gap) => Array.isArray(gap.requestIds) && gap.requestIds.includes(request.params.id)),
+        gaps,
       };
     });
     if (!result) return reply.code(404).send(errorBody("NOT_FOUND", "需求不存在或不可见", request.id));

@@ -98,10 +98,24 @@ const secondRequest = await call(admin, "POST", "/api/monitor/requests", {
 });
 assert(secondRequest.status === 201 && secondRequest.data.id !== created.data.id, "Second source request was not retained separately.");
 
+const rulesBeforeBlockedTrial = await call(admin, "GET", "/api/monitor/rules");
+const collectorsBeforeBlockedTrial = await call(admin, "GET", "/api/monitor/collectors");
+assert(rulesBeforeBlockedTrial.status === 200 && collectorsBeforeBlockedTrial.status === 200,
+  "Could not establish the configuration baseline before a blocked trial.");
 const trial = await call(admin, "POST", `/api/monitor/requests/${created.data.id}/trials`, { requestId: `e2e-trial-${runId}` });
 assert(trial.status === 202, `Trial submit failed (${trial.status}).`);
 const missingCapabilityTrial = await waitForOperation(admin, trial.data.operationId);
 assert(missingCapabilityTrial.status === "DONE" && missingCapabilityTrial.result?.status === "GAPS", "Missing capability did not produce a gap result.");
+assert(missingCapabilityTrial.result?.draftStatus === "NOT_CREATED"
+  && missingCapabilityTrial.result?.collectorDraftStatus === "NOT_CREATED"
+  && !missingCapabilityTrial.result?.ruleId && !missingCapabilityTrial.result?.collectorId,
+  "A trial without a usable capability returned or created unbound configuration drafts.");
+const rulesAfterBlockedTrial = await call(admin, "GET", "/api/monitor/rules");
+const collectorsAfterBlockedTrial = await call(admin, "GET", "/api/monitor/collectors");
+assert(rulesAfterBlockedTrial.status === 200 && collectorsAfterBlockedTrial.status === 200
+  && rulesAfterBlockedTrial.data.items.length === rulesBeforeBlockedTrial.data.items.length
+  && collectorsAfterBlockedTrial.data.items.length === collectorsBeforeBlockedTrial.data.items.length,
+  "A trial without a usable capability changed the rule or collector catalog.");
 const clarificationBody = {
   requestId: `e2e-clarification-${runId}`,
   answer: "只监控当前项目，并在缺少候选版本关联时保留为待确认。",

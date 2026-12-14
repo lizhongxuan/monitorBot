@@ -214,8 +214,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
       operationType: "monitor.gap.recheck", requestId: body.requestId,
       body: { ...body, gapId: request.params.id },
     }, async () => {
-      const gaps = await listGaps(tx, { limit: 200 });
-      const gap = gaps.find((item) => item.id === request.params.id);
+      const gap = (await listGaps(tx, { id: request.params.id }))[0];
       if (!gap) return { status: 404, body: errorBody("NOT_FOUND", "缺口不存在或不可见") };
       if (body.expectedVersion !== undefined && Number(gap.version) !== body.expectedVersion) {
         return { status: 409, body: errorBody("VERSION_CONFLICT", "缺口已更新，请刷新后重试") };

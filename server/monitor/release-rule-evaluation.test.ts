@@ -1101,4 +1101,28 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
     expect(persisted[0]).toMatchObject({ status: "RESOLVED", occurrenceCount: 3, ticketStatus: "RESOLVED", verdictCount: 3, evidenceCount: 3, sourceCount: 3 });
     expect(persisted[1]).toMatchObject({ status: "OPEN", occurrenceCount: 1, ticketStatus: "OPEN", verdictCount: 1, evidenceCount: 1, sourceCount: 1 });
   });
+
+  it("finds the active rule after more than one page of newer unrelated rules", async () => {
+    await database.transaction(scope, (tx) => tx.query(
+      `INSERT INTO rules (id, organization_id, project_id, name, summary, created_by)
+       SELECT gen_random_uuid(), $1, $2, 'Unrelated rule ' || number, 'unrelated:' || number, $3
+         FROM generate_series(1, 120) AS gs(number)`,
+      [scope.organizationId, scope.projectId, scope.userId],
+    ));
+
+    const source = await database.transaction(scope, (tx) => insertSourceEvent(tx, {
+      sourceId,
+      sourceEventId: "release-rule-beyond-list-page",
+      eventKey: "release-rule-beyond-list-page",
+      objectRef: "release-rule-beyond-list-page",
+      payload: scenarios[0]!.payload,
+      happenedAt: new Date(),
+    }));
+    const result = await evaluateSourceEvent(database, scope, {
+      id: randomUUID(),
+      payload: { sourceEventId: source.id, objectType: "release", objectRef: "release-rule-beyond-list-page" },
+    } as unknown as StoredJob);
+
+    expect(result).toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+  });
 });
