@@ -4,6 +4,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  deliverNotification,
   evaluateSourceEvent,
   parseBotVerdict,
   writeBotVerdicts,
@@ -115,6 +116,25 @@ const scenarios: Scenario[] = [
     },
   },
 ];
+
+async function deliverRecoveryNotification(
+  database: MonitorDatabase,
+  scope: StoreScope,
+  notificationId: string,
+): Promise<Record<string, unknown>> {
+  const job = await database.transaction(scope, async (tx) => {
+    const result = await tx.query<{ id: string; payload: Record<string, unknown> }>(
+      `SELECT id, payload FROM jobs
+        WHERE organization_id = $1 AND project_id = $2
+          AND kind = 'notification.deliver' AND aggregate_id = $3
+        ORDER BY created_at DESC LIMIT 1`,
+      [scope.organizationId, scope.projectId, notificationId],
+    );
+    return result.rows[0];
+  });
+  if (!job) throw new Error("Recovery notification delivery job was not enqueued.");
+  return deliverNotification(database, scope, job as unknown as StoredJob);
+}
 
 const releaseRuleDefinition = {
   objectType: "release",
@@ -917,8 +937,8 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
     ));
     expect(verdicts).toEqual([{ eventId: row.eventId, outcome: "PASS" }]);
 
-    const notices = await database.transaction(scope, (tx) => tx.query<{ status: string; summary: Record<string, unknown> }>(
-      `SELECT notification_row.status, notification_row.summary
+    const notices = await database.transaction(scope, (tx) => tx.query<{ id: string; status: string; summary: Record<string, unknown> }>(
+      `SELECT notification_row.id, notification_row.status, notification_row.summary
          FROM notifications notification_row
          JOIN tickets ticket_row ON ticket_row.organization_id = notification_row.organization_id
           AND ticket_row.project_id = notification_row.project_id AND ticket_row.id = notification_row.ticket_id
@@ -933,6 +953,13 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
       status: "PENDING",
       summary: { summary: `已恢复：${objectRef}`, notificationKind: "RECOVERY", outcome: "PASS" },
     });
+    await expect(deliverRecoveryNotification(database, scope, notices.rows[0]!.id)).resolves.toMatchObject({ status: "DELIVERED" });
+    const delivered = await database.transaction(scope, (tx) => tx.query<{ status: string; deliveryRef: string | null }>(
+      `SELECT status, delivery_ref AS "deliveryRef" FROM notifications
+        WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+      [scope.organizationId, scope.projectId, notices.rows[0]!.id],
+    ));
+    expect(delivered.rows[0]).toMatchObject({ status: "DELIVERED", deliveryRef: expect.stringContaining("local-in-app:") });
   });
 
   it("merges sustained risk by object, resolves its ticket on PASS, and opens a new event after recurrence", async () => {
@@ -1007,11 +1034,13 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
     expect(recurrence.result).toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
 
     const recoveryNotices = await database.transaction(scope, (tx) => tx.query<{
+      notificationId: string;
       notificationKey: string;
       status: string;
       summary: Record<string, unknown>;
     }>(
-      `SELECT notification_row.notification_key AS "notificationKey", notification_row.status, notification_row.summary
+      `SELECT notification_row.id AS "notificationId", notification_row.notification_key AS "notificationKey",
+              notification_row.status, notification_row.summary
          FROM notifications notification_row
          JOIN tickets ticket_row ON ticket_row.organization_id = notification_row.organization_id
           AND ticket_row.project_id = notification_row.project_id AND ticket_row.id = notification_row.ticket_id
@@ -1033,6 +1062,8 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
       },
     });
     expect(recoveryNotices.rows[0]?.notificationKey).toContain(":recovery:");
+    await expect(deliverRecoveryNotification(database, scope, recoveryNotices.rows[0]!.notificationId))
+      .resolves.toMatchObject({ status: "DELIVERED" });
 
     const persisted = await database.transaction(scope, async (tx) => {
       const result = await tx.query<{
