@@ -2,7 +2,8 @@ import type { FastifyInstance } from "fastify";
 
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { getHealthSummary, listAudit, listNotifications } from "../../monitor/store/repositories.ts";
-import { requestActor, storeScope } from "./shared.ts";
+import type { StoreTransaction } from "../../monitor/store/types.ts";
+import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 
 function summaryRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -200,7 +201,118 @@ export function buildHealthResponse(
   return { status, observedAt: summary.observedAt ?? null, metrics, issues };
 }
 
+const recoveryCategories = ["credential", "source", "unknown", "failed", "limited", "due", "future"] as const;
+type RecoveryCategory = typeof recoveryCategories[number];
+interface RecoveryRow {
+  category: RecoveryCategory;
+  id: string;
+  operationId: string | null;
+  kind: string;
+  subject: string | null;
+  updatedAt: Date;
+  scheduledAt: Date | null;
+  expectedVersion: number | null;
+  ruleVersions: number[] | null;
+  total: number;
+  observedAt: Date;
+}
+
+// Bucket each queued job once. A rate limited job whose delay has elapsed is due,
+// not still awaiting a future time. Existing health counters keep their original definitions.
+async function recoverySnapshot(tx: StoreTransaction, admin: boolean, category?: RecoveryCategory, offset = 0) {
+  const result = await tx.query<RecoveryRow>(`
+    WITH latest AS (
+      SELECT DISTINCT ON (object_id) object_id,outcome,occurred_at,details->>'errorCode' AS reason
+        FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND action='collector.poll'
+          AND outcome IN ('SUCCEEDED','FAILED')
+        ORDER BY object_id,occurred_at DESC,id DESC
+    ), issues AS (
+      SELECT CASE WHEN j.available_at<=now() THEN 'due'
+                  WHEN j.last_error->>'code'='BOT_API_RATE_LIMITED' THEN 'limited' ELSE 'future' END AS category,
+             j.id::text AS id,j.operation_id,j.kind,coalesce(req.title,col.name,src.object_ref) AS subject,
+             j.updated_at, j.available_at AS scheduled_at,NULL::integer AS retry_version,NULL::jsonb AS versions
+        FROM jobs j
+        LEFT JOIN monitor_requests req ON req.organization_id=$1 AND req.project_id=$2
+          AND j.aggregate_type='request' AND req.id=j.aggregate_id
+        LEFT JOIN collectors col ON col.organization_id=$1 AND col.project_id=$2
+          AND j.aggregate_type='collector' AND col.id=j.aggregate_id
+        LEFT JOIN source_events src ON src.organization_id=$1 AND src.project_id=$2
+          AND j.aggregate_type='source_event' AND src.id=j.aggregate_id
+       WHERE j.organization_id=$1 AND j.project_id=$2 AND j.status='QUEUED'
+      UNION ALL
+      SELECT CASE WHEN l.reason='SOURCE_CREDENTIAL_INVALID' THEN 'credential' ELSE 'source' END,
+             l.object_id,NULL,'collector.poll',col.name,l.occurred_at,
+             (SELECT min(available_at) FROM jobs j WHERE j.organization_id=$1 AND j.project_id=$2
+               AND j.aggregate_type='collector' AND j.aggregate_id=col.id AND j.kind='collector.poll' AND j.status='QUEUED'),
+             NULL,NULL
+        FROM latest l LEFT JOIN collectors col ON col.organization_id=$1 AND col.project_id=$2 AND col.id::text=l.object_id
+       WHERE l.outcome='FAILED'
+      UNION ALL
+      SELECT CASE WHEN op.status='SUBMIT_UNKNOWN' THEN 'unknown' ELSE 'failed' END,
+             op.id::text,op.id,op.operation_type,coalesce(req.title,src.object_ref),op.updated_at,NULL,
+             CASE WHEN $3 AND op.status='FAILED' AND op.operation_type='source.event.evaluate'
+               AND op.error->>'code' IN ('BOT_BOT_FAILED','BOT_UNAVAILABLE')
+               AND op.result->>'sourceEventId'=src.id::text AND op.result#>>'{judgmentPlan,sourceEventId}'=src.id::text
+               AND op.result#>>'{judgmentPlan,sourceId}'=src.source_id
+               AND op.result#>>'{judgmentPlan,objectRef}'=src.object_ref AND src.object_ref<>''
+               AND op.result#>>'{judgmentPlan,objectType}'=src.payload->>'objectType'
+               AND op.result#>'{judgmentPlan,targets,0}' IS NOT NULL
+               AND EXISTS (SELECT 1 FROM capabilities c WHERE c.organization_id=$1 AND c.project_id=$2
+                    AND c.id::text=src.source_id AND c.object_type=src.payload->>'objectType'
+                    AND c.source_type IN ('DATA_SOURCE','API') AND c.status='ACTIVE')
+               AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.organization_id=$1 AND j.project_id=$2
+                    AND j.operation_id=op.id AND j.kind='source.event.bot_submit' AND j.status IN ('QUEUED','RUNNING'))
+               THEN op.version END,
+             jsonb_path_query_array(op.result,'$.judgmentPlan.targets[*].ruleVersion ? (@.type() == "number")')
+        FROM operations op
+        LEFT JOIN monitor_requests req ON req.organization_id=$1 AND req.project_id=$2 AND req.id::text=op.input->>'requestId'
+        LEFT JOIN source_events src ON src.organization_id=$1 AND src.project_id=$2 AND src.id::text=op.input->>'sourceEventId'
+       WHERE op.organization_id=$1 AND op.project_id=$2 AND op.status IN ('SUBMIT_UNKNOWN','FAILED')
+    ), ranked AS (
+      SELECT *,count(*) OVER(PARTITION BY category)::integer AS total,
+             row_number() OVER(PARTITION BY category ORDER BY scheduled_at ASC NULLS LAST,updated_at DESC,id) AS rn
+        FROM issues
+    )
+    SELECT category,id,operation_id AS "operationId",kind,left(subject,180) AS subject,
+           updated_at AS "updatedAt",scheduled_at AS "scheduledAt",retry_version AS "expectedVersion",
+           versions AS "ruleVersions",total,now() AS "observedAt"
+      FROM ranked
+     WHERE rn=1 OR rn BETWEEN (CASE WHEN category=$4 THEN $5::integer ELSE 0 END)+1
+                       AND (CASE WHEN category=$4 THEN $5::integer ELSE 0 END)+10
+     ORDER BY category,rn`, [tx.scope.organizationId, tx.scope.projectId, admin, category, offset]);
+  const groups = recoveryCategories.map(key => {
+    const rows = result.rows.filter(row => row.category === key);
+    const skip = key === category ? offset : 0;
+    const items = rows.slice(skip ? 1 : 0).map(row => ({
+      id: row.id, operationId: row.operationId, kind: row.kind, subject: row.subject,
+      updatedAt: row.updatedAt, scheduledAt: row.scheduledAt,
+      expectedVersion: row.expectedVersion, ruleVersions: row.ruleVersions ?? [],
+    }));
+    return { category: key, total: rows[0]?.total ?? 0, offset: skip, items };
+  });
+  return { groups, observedAt: result.rows[0]?.observedAt ?? new Date() };
+}
+
 export async function registerHealthRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
+  app.get<{ Querystring: { category?: RecoveryCategory; offset?: number } }>("/api/monitor/health/issues", {
+    schema: {
+      querystring: {
+        type: "object", properties: {
+          category: { type: "string", enum: recoveryCategories }, offset: { type: "integer", minimum: 0, maximum: 10_000_000 },
+        }
+      }
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    reply.header("Cache-Control", "no-store");
+    if (!requireRoles(actor, "admin", "operator", "reviewer")) {
+      return denyRole(deps.database, actor, reply, { action: "health.issues", objectType: "health" });
+    }
+    return deps.database.transaction(storeScope(actor), tx => recoverySnapshot(
+      tx, requireRoles(actor, "admin"), request.query.category, request.query.offset,
+    ));
+  });
+
   app.get("/api/monitor/notifications", async (request) => {
     const actor = requestActor(request);
     const rows = await deps.database.transaction(storeScope(actor), (tx) => listNotifications(tx, { limit: 200 }));

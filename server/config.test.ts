@@ -28,6 +28,15 @@ function oidcFixture(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 }
 
 describe("OpenMausBot runtime configuration", () => {
+  it("requires paired conversation credentials on the same Bot transport", () => {
+    const base = { OPENMAUSBOT_BASE_URL: "http://127.0.0.1:28800", OPENMAUSBOT_BOT_ID: "judgment",
+      OPENMAUSBOT_API_KEY: "test-only", OPENMAUSBOT_CHAT_BOT_ID: "conversation" };
+    expect(() => loadConfig(fixture(base))).toThrow(/CHAT/);
+    const config = loadConfig(fixture({ ...base, OPENMAUSBOT_CHAT_API_KEY: "chat-only" }));
+    expect(config).toMatchObject({ openMausBotBotId: "judgment", chatBotId: "conversation" });
+    expect(() => loadConfig(fixture({ ...base, OPENMAUSBOT_CHAT_API_KEY: "test\ninvalid" }))).toThrow(/CHAT/);
+  });
+
   it("allows the local deterministic fixture only when Bot credentials are absent", () => {
     const config = loadConfig(fixture());
     expect(config.localFixtureAuth).toBe(true);

@@ -2,6 +2,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import type { AppConfig, SourcePushCredential } from "../../config.ts";
+import { recheckConnection } from "../../monitor/connection-recovery.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import {
@@ -25,7 +26,7 @@ interface SourceEventBody {
 
 interface EventActionBody {
   requestId: string;
-  action: "review" | "action" | "silence" | "recover";
+  action: "review" | "action" | "silence" | "recover" | "recheck";
   reason: string;
   silenceMinutes?: number;
 }
@@ -253,7 +254,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
             ORDER BY observed_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticketRows = await tx.query<Record<string, unknown>>(
           `SELECT id, title, status, assignee_user_id AS assignee, version, silenced_until AS "silencedUntil",
-                  opened_at AS "createdAt", updated_at AS "updatedAt"
+                  opened_at AS "createdAt", updated_at AS "updatedAt", recovery_reported_at AS "recoveryReportedAt"
              FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
             ORDER BY created_at DESC LIMIT 1`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticket = ticketRows.rows[0] ?? null;
@@ -300,7 +301,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
   app.post<{ Params: { id: string }; Body: EventActionBody }>("/api/monitor/events/:id/actions", {
     schema: {
       params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
-      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 } } },
+      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover", "recheck"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 } } },
     },
   }, async (request, reply) => {
     const actor = requestActor(request);
@@ -309,18 +310,64 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.event.action", requestId: body.requestId, body: { ...body, eventId: request.params.id },
     }, async () => {
-      const event = await tx.query<{ id: string; status: string }>(
-        `SELECT id, status FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,
+      const event = await tx.query<{ id: string; status: string; objectType: string }>(
+        `SELECT id, status, object_type AS "objectType" FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,
         [actor.organizationId, actor.projectId, request.params.id],
       );
       if (!event.rowCount) return { status: 404, body: errorBody("NOT_FOUND", "事件不存在或不可见") };
-      const ticketResult = await tx.query<{ id: string; version: number; status: string; silencedFromStatus: string | null; silencedFromEventStatus: string | null }>(
-        `SELECT id, version, status, silenced_from_status AS "silencedFromStatus",
+      const ticketResult = await tx.query<{ id: string; version: number; status: string; recoveryReportedAt: Date | null; silencedFromStatus: string | null; silencedFromEventStatus: string | null }>(
+        `SELECT id, version, status, recovery_reported_at AS "recoveryReportedAt", silenced_from_status AS "silencedFromStatus",
                 silenced_from_event_status AS "silencedFromEventStatus"
            FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
           ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticket = ticketResult.rows[0];
       if (!ticket) return { status: 409, body: errorBody("TICKET_MISSING", "事件尚无工单，不能记录处置") };
+      const isConnection = event.rows[0]!.objectType === "connection_attempt";
+      if (!body.reason.trim()) return { status: 422, body: errorBody("REASON_REQUIRED", "请填写处置说明") };
+      if (isConnection && ["RESOLVED", "CLOSED"].includes(ticket.status)) {
+        return { status: 409, body: errorBody("TICKET_NOT_ACTIVE", "该连接工单已结束") };
+      }
+      if (body.action === "recheck" || (isConnection && body.action === "recover")) {
+        const eventId = request.params.id;
+        if (!isConnection || (body.action === "recheck" && !ticket.recoveryReportedAt)) {
+          return { status: 409, body: errorBody("RECOVERY_REPORT_REQUIRED", "请先在连接工单中报告恢复，再复评") };
+        }
+        const result = body.action === "recheck" ? await recheckConnection(tx, eventId, ticket.id) : null;
+        if (body.action === "recheck" && !result) {
+          return { status: 409, body: errorBody("RECOVERY_BINDING_MISSING", "无法确认原规则和采集版本，工单继续跟进") };
+        }
+        const pass = result?.outcome === "PASS";
+        const status = pass ? "RESOLVED" : ticket.status === "SILENCED" ? "SILENCED" : "IN_PROGRESS";
+        const scope = [actor.organizationId, actor.projectId];
+        await tx.query(
+          `UPDATE tickets SET version=version+1, updated_at=now(), status=$4,
+             recovery_reported_at=CASE WHEN $5 THEN NULL WHEN $6 THEN now() ELSE recovery_reported_at END,
+             resolved_at=CASE WHEN $5 THEN now() ELSE resolved_at END,
+             silenced_until=CASE WHEN $5 THEN NULL ELSE silenced_until END,
+             silenced_from_status=CASE WHEN $5 THEN NULL ELSE silenced_from_status END,
+             silenced_from_event_status=CASE WHEN $5 THEN NULL ELSE silenced_from_event_status END
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [...scope, ticket.id, status, pass, body.action === "recover"],
+        );
+        if (pass) {
+          await tx.query(
+            `UPDATE monitor_events SET status='RESOLVED', updated_at=now(), version=version+1
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`, [...scope, eventId],
+          );
+        }
+        const actionId = randomUUID();
+        await tx.query(
+          `INSERT INTO ticket_actions (id, organization_id, project_id, ticket_id, user_id, action, comment, expected_version)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [actionId, ...scope, ticket.id, actor.userId, result ? "RECHECK" : "REPORT_RECOVERY",
+            result ? body.reason.trim() + " · " + result.reason : body.reason.trim(), ticket.version],
+        );
+        await appendAudit(tx, actor, {
+          action: "connection." + body.action, objectType: "event", objectId: eventId, outcome: "SUCCEEDED",
+          details: { ticketId: ticket.id, actionId, status, ...result },
+        });
+        return { status: 201, body: { id: actionId, ticketId: ticket.id, status, ...result } };
+      }
       if (body.action === "silence" && ["RESOLVED", "CLOSED"].includes(ticket.status)) {
         return { status: 409, body: errorBody("TICKET_NOT_ACTIVE", "已恢复或关闭的工单不能静默") };
       }

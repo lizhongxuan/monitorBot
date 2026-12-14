@@ -13,6 +13,8 @@ import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
+import { enqueueInAppNotification } from "./monitor/in-app.ts";
+import { inspectNotificationReceipt, type ReceiptLookup } from "./monitor/notification-receipt.ts";
 import { recoveryNotificationEnabled } from "./monitor/notification-policy.ts";
 import { MAX_BOT_SKILL_GUIDANCE_CHARS, parseSkillSnapshot, type SkillSnapshot } from "./monitor/skill.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
@@ -31,7 +33,6 @@ import {
   createCollectorVersion,
   createEvidence,
   createOrMergeMonitorEvent,
-  createNotification,
   createOperation,
   createRuleWithVersion,
   createRuleVersion,
@@ -80,35 +81,6 @@ function getPath(value: unknown, path: unknown): unknown {
     current = (current as Record<string, unknown>)[part];
   }
   return current;
-}
-
-async function enqueueInAppNotification(
-  tx: StoreTransaction,
-  input: { ticketId: string; notificationKey: string; summary: Record<string, unknown> },
-): Promise<void> {
-  const notification = await createNotification(tx, {
-    ticketId: input.ticketId,
-    notificationKey: input.notificationKey,
-    channel: "in-app",
-    summary: input.summary,
-  });
-  if (!notification.inserted) return;
-  await appendOutboxEvent(tx, {
-    eventType: "monitor.notification.created",
-    aggregateType: "notification",
-    aggregateId: String(notification.notification.id),
-    dedupeKey: "notification.created:" + notification.notification.id,
-    payload: { notificationId: notification.notification.id },
-  });
-  await enqueueJob(tx, {
-    id: randomUUID(),
-    kind: "notification.deliver",
-    aggregateType: "notification",
-    aggregateId: String(notification.notification.id),
-    dedupeKey: "notification.deliver:" + notification.notification.id,
-    payload: { notificationId: notification.notification.id },
-    priority: 2,
-  });
 }
 
 async function enqueueRecoveryNotifications(
@@ -822,6 +794,7 @@ async function trialRequest(
     const ruleName = `自动草稿 · ${String(request.title).slice(0, 140)}`;
     const ruleDefinition = {
       origin: "local_synthetic_trial",
+      requestIds,
       objectType: request.objectType,
       capabilityId: available.id,
       checks: [
@@ -871,6 +844,7 @@ async function trialRequest(
           cadenceSeconds: 60,
           definition: {
             origin: "local_synthetic_trial",
+            requestIds,
             objectType: request.objectType,
             ...(available ? { capabilityId: available.id } : {}),
             timeWindow: request.timeWindow,
@@ -888,7 +862,7 @@ async function trialRequest(
           content: {
             version: currentVersion + 1,
             cadenceSeconds: 60,
-            definition: { origin: "local_synthetic_trial", objectType: request.objectType, capabilityId: available.id, timeWindow: request.timeWindow, sampleEvents: [] },
+            definition: { origin: "local_synthetic_trial", requestIds, objectType: request.objectType, capabilityId: available.id, timeWindow: request.timeWindow, sampleEvents: [] },
           },
         });
         if (!next) throw new Error("COLLECTOR_VERSION_CONFLICT");
@@ -1036,8 +1010,8 @@ async function persistBotRequestConfigDraft(
     || Object.keys(parsed.collector.parameters).length > 0
     || parsed.capabilityId !== String(capability.id) || parsed.objectType !== String(capability.objectType)) return null;
 
-  const collectorLock = await tx.query<{ currentVersion: number; approvedVersion: number | null; status: string; sourceType: string }>(
-    `SELECT current_version AS "currentVersion", approved_version AS "approvedVersion",
+  const collectorLock = await tx.query<{ currentVersion: number; runningVersion: number | null; status: string; sourceType: string }>(
+    `SELECT current_version AS "currentVersion", running_version AS "runningVersion",
             status, source_type AS "sourceType"
        FROM collectors
       WHERE organization_id = $1 AND project_id = $2 AND id = $3
@@ -1049,7 +1023,7 @@ async function persistBotRequestConfigDraft(
     || !["DRAFT", "ACTIVE", "PAUSED"].includes(currentCollector.status)
     || currentCollector.sourceType !== "DATA_SOURCE"
     || ((currentCollector.status === "ACTIVE" || currentCollector.status === "PAUSED")
-      && Number(currentCollector.approvedVersion) !== plan.collectorVersion)) return null;
+      && Number(currentCollector.runningVersion) !== plan.collectorVersion)) return null;
   const collectorVersionResult = await tx.query<{
     definition: Record<string, unknown>;
     credentialRef: string | null;
@@ -1130,6 +1104,7 @@ async function persistBotRequestConfigDraft(
       cadenceSeconds: parsed.collector.cadenceSeconds,
       definition: {
         origin: "bot_request_trial",
+        requestId: plan.requestId,
         capabilityId: plan.capabilityId,
         objectType: plan.objectType,
         timeWindow: plan.timeWindow,
@@ -1758,6 +1733,13 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
   });
 }
 
+// A retry may span a cutover. Never feed an old sample to a newly activated
+// rule or to another collector. Null snapshots only exist for pre-migration data.
+function capturedByRuntime(source: Record<string, unknown>, config: Record<string, unknown>, versionId: unknown): boolean {
+  return (!Array.isArray(source.ruleVersions) || source.ruleVersions.includes(versionId))
+    && (!source.collectorVersionId || !config.runningCollectorVersionId || source.collectorVersionId === config.runningCollectorVersionId);
+}
+
 async function prepareBotJudgment(
   database: MonitorDatabase,
   scope: StoreScope,
@@ -1769,6 +1751,7 @@ async function prepareBotJudgment(
     const sourceResult = await tx.query<Record<string, unknown>>(
       `SELECT source_events.id AS id, source_events.source_id AS "sourceId",
               source_events.source_event_id AS "sourceEventId", source_events.object_ref AS "objectRef",
+              source_events.running_rule_version_ids AS "ruleVersions", source_events.collector_version_id AS "collectorVersionId",
               source_events.payload AS payload, source_events.happened_at AS "happenedAt",
               source_events.received_at AS "receivedAt",
               capability.refresh_seconds AS "freshnessSeconds"
@@ -1803,8 +1786,8 @@ async function prepareBotJudgment(
     const matching = rules.flatMap((config) => {
       if (config.status !== "ACTIVE" || !Array.isArray(config.versions)) return [];
       const version = (config.versions as unknown[]).map(record).find((item) =>
-        Number(item.version) === Number(config.approvedVersion) && item.status === "APPROVED");
-      if (!version) return [];
+        Number(item.version) === Number(config.runningVersion) && item.status === "APPROVED");
+      if (!version || !capturedByRuntime(source, config, version.id)) return [];
       const definition = record(version.definition);
       if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) return [];
       const ruleVersionId = safeText(version.id, 80);
@@ -1823,6 +1806,7 @@ async function prepareBotJudgment(
       const correlated = await createOrMergeMonitorEvent(tx, {
         eventKey,
         sourceEventId: String(source.id),
+        collectorVersionId: safeText(source.collectorVersionId ?? config.runningCollectorVersionId, 80) || null,
         correlationKey: monitorEventCorrelationKey(objectType, objectRef),
         title: `${objectType} · ${objectRef}`,
         objectType,
@@ -2195,7 +2179,7 @@ async function botSingleEvidenceProblem(
             capability.version AS "currentCapabilityVersion", event_row.object_type AS "eventObjectType",
             event_row.object_ref AS "eventObjectRef", event_row.rule_version_id AS "eventRuleVersionId",
             rule_version.version AS "ruleVersion", rule_version.review_status AS "reviewStatus",
-            rule_config.status AS "ruleStatus", rule_config.approved_version AS "approvedVersion",
+            rule_config.status AS "ruleStatus", rule_config.running_version AS "runningVersion",
             capability.status AS "capabilityStatus", capability.source_type AS "capabilitySourceType"
        FROM evidence AS evidence_row
        JOIN monitor_events AS event_row
@@ -2246,8 +2230,8 @@ async function botSingleEvidenceProblem(
   }
   if (row.reviewStatus !== "APPROVED" || row.ruleStatus !== "ACTIVE"
     || Number(row.ruleVersion) !== Number(target.ruleVersion)
-    || Number(row.approvedVersion) !== Number(target.ruleVersion)) {
-    return "研判证据关联的规则版本不再是当前已批准版本，结论保持待确认。";
+    || Number(row.runningVersion) !== Number(target.ruleVersion)) {
+    return "研判证据关联的规则版本不再是当前运行版本，结论保持待确认。";
   }
   if (content.ruleVersionId !== target.ruleVersionId || content.schemaVersion !== 1
     || typeof content.adapter !== "string" || !row.contentSha256
@@ -2409,10 +2393,15 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
   const sourceEventId = safeText(payload.sourceEventId, 80);
   const objectType = safeText(payload.objectType, 120);
   const objectRef = safeText(payload.objectRef, 500);
+  if (objectType === "connection_attempt") {
+    const { evaluateConnectionEvent } = await import("./monitor/connection.ts");
+    return database.transaction(scope, (tx) => evaluateConnectionEvent(tx, job));
+  }
   return database.transaction(scope, async (tx) => {
     const sourceResult = await tx.query<Record<string, unknown>>(
       `SELECT source_events.id AS id, source_events.source_id AS "sourceId",
               source_events.source_event_id AS "sourceEventId", source_events.payload AS payload,
+              source_events.running_rule_version_ids AS "ruleVersions", source_events.collector_version_id AS "collectorVersionId",
               source_events.happened_at AS "happenedAt", source_events.received_at AS "receivedAt",
               capability.refresh_seconds AS "freshnessSeconds"
          FROM source_events
@@ -2436,8 +2425,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
     const matching: Array<{ config: Record<string, unknown>; version: Record<string, unknown> }> = [];
     for (const config of activeRules) {
       const versions = config.versions as unknown[];
-      const chosen = versions.map(record).find((version) => Number(version.version) === Number(config.approvedVersion) && version.status === "APPROVED");
-      if (!chosen) continue;
+      const chosen = versions.map(record).find((version) => Number(version.version) === Number(config.runningVersion) && version.status === "APPROVED");
+      if (!chosen || !capturedByRuntime(source, config, chosen.id)) continue;
       const definition = record(chosen.definition);
       if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) continue;
       matching.push({ config, version: chosen });
@@ -2453,6 +2442,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       const event = await createOrMergeMonitorEvent(tx, {
         eventKey: `${source.id}:${ruleVersionId}`,
         sourceEventId: String(source.id),
+        collectorVersionId: safeText(source.collectorVersionId ?? config.runningCollectorVersionId, 80) || null,
         correlationKey: monitorEventCorrelationKey(objectType, objectRef),
         title: `${objectType} · ${objectRef}`,
         objectType,
@@ -2543,6 +2533,7 @@ export type NotificationDeliveryOutcome =
   | { status: "UNKNOWN"; errorCode: string };
 
 export interface NotificationDeliveryInput {
+  attempt?: number;
   notificationId: string;
   ticketId: string;
   notificationKey: string;
@@ -2551,12 +2542,14 @@ export interface NotificationDeliveryInput {
 }
 
 export interface NotificationDeliveryAdapter {
+  lookupReceipt?: ReceiptLookup;
   send(input: NotificationDeliveryInput): Promise<NotificationDeliveryOutcome>;
 }
 
 /** The only configured adapter is local in-app delivery; external channels remain unconfigured. */
 export class InAppNotificationAdapter implements NotificationDeliveryAdapter {
   async send(input: NotificationDeliveryInput): Promise<NotificationDeliveryOutcome> {
+    if (input.channel !== "in-app") return { status: "FAILED", errorCode: "CHANNEL_UNCONFIGURED" };
     return { status: "DELIVERED", deliveryRef: `local-in-app:${input.notificationId}` };
   }
 }
@@ -2657,6 +2650,7 @@ async function beginNotificationDelivery(
     marker,
     input: {
       notificationId: row.id,
+      attempt: Number(row.attemptCount) + 1,
       ticketId: row.ticketId,
       notificationKey: row.notificationKey,
       channel: row.channel,
@@ -2775,6 +2769,9 @@ export async function deliverNotification(
       const changed = await database.transaction(scope, (tx) => markNotificationUnknown(tx, notificationId, "NOTIFICATION_ATTEMPT_RECLAIMED"));
       return { status: "UNKNOWN", ...(changed ? { errorCode: "NOTIFICATION_ATTEMPT_RECLAIMED" } : {}) };
     }
+    if (attempt.status === "UNKNOWN" && adapter.lookupReceipt) {
+      return inspectNotificationReceipt(database, scope, notificationId, adapter.lookupReceipt.bind(adapter));
+    }
     if (attempt.status === "MISSING") return { status: "FAILED", reason: "通知记录不存在。" };
     return { status: attempt.status };
   }
@@ -2809,6 +2806,7 @@ export interface CollectorPollOptions {
 
 interface CollectorPollConfiguration {
   collectorId: string;
+  collectorVersionId: string;
   version: number;
   definition: Record<string, unknown>;
   cadenceSeconds: number;
@@ -2884,7 +2882,7 @@ async function saveCollectorPage(
            ON capability.organization_id = collector.organization_id AND capability.project_id = collector.project_id
           AND capability.id = $5
         WHERE collector.organization_id = $1 AND collector.project_id = $2 AND collector.id = $3
-          AND collector.status = 'ACTIVE' AND collector.approved_version = $4
+          AND collector.status = 'ACTIVE' AND collector.running_version = $4
           AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
           AND capability.source_ref = $6 AND capability.source_type = $7
           AND capability.object_type = $8 AND capability.scope = $9::jsonb
@@ -2933,10 +2931,12 @@ async function saveCollectorPage(
     let emitted = 0;
     for (const event of records) {
       const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
-      const eventKey = `${identity.collectorId}:${identity.version}:${event.sourceEventId}`;
+      // Source identity survives a collector cutover. Keep the first runtime snapshot on replay.
+      const eventKey = `poll:${identity.capabilityId}:${event.sourceEventId}`;
       const inserted = await insertSourceEvent(tx, {
         sourceId: identity.capabilityId,
         capabilityVersion: identity.capabilityVersion,
+        collectorVersionId: identity.collectorVersionId,
         sourceEventId: event.sourceEventId,
         eventKey,
         objectRef: event.objectRef ?? "",
@@ -2992,7 +2992,7 @@ export async function pollCollector(
   const collectorId = safeText(record(job.payload).collectorId, 80);
   const configuration = await database.transaction(scope, async (tx): Promise<CollectorPollConfiguration | null> => {
     const result = await tx.query<Record<string, unknown>>(
-      `SELECT collector.id, version_row.version, version_row.definition,
+      `SELECT collector.id, version_row.id AS "collectorVersionId", version_row.version, version_row.definition,
               version_row.cadence_seconds AS "cadenceSeconds",
               capability.id::text AS "capabilityId", capability.source_ref AS "sourceRef",
               capability.source_type AS "sourceType", capability.object_type AS "capabilityObjectType",
@@ -3000,7 +3000,7 @@ export async function pollCollector(
               capability.status AS "capabilityStatus", capability.version AS "capabilityVersion"
          FROM collectors collector JOIN collector_versions version_row
            ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
-          AND version_row.collector_id = collector.id AND version_row.version = collector.approved_version
+          AND version_row.collector_id = collector.id AND version_row.version = collector.running_version
          LEFT JOIN capabilities capability
            ON capability.organization_id = collector.organization_id AND capability.project_id = collector.project_id
           AND capability.id::text = version_row.definition->>'capabilityId'
@@ -3012,6 +3012,7 @@ export async function pollCollector(
     if (!row) return null;
     return {
       collectorId,
+      collectorVersionId: String(row.collectorVersionId),
       version: Number(row.version),
       definition: record(row.definition),
       cadenceSeconds: Number(row.cadenceSeconds ?? 60),
@@ -3026,6 +3027,10 @@ export async function pollCollector(
     };
   });
   if (!configuration) return { status: "SKIPPED", reason: "采集器未启用或版本未批准。" };
+  const scheduledVersion = record(job.payload).collectorVersion;
+  if (scheduledVersion !== undefined && scheduledVersion !== configuration.version) {
+    return { status: "SKIPPED", reason: "排队采集任务对应的版本已不再运行。" };
+  }
 
   const definition = configuration.definition;
   const objectType = safeText(definition.objectType, 120);
@@ -3146,7 +3151,7 @@ export async function pollCollector(
     await enqueueJob(tx, {
       id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: collectorId,
       dedupeKey: `collector.poll:${collectorId}:${configuration.version}:${nextRunAt.toISOString()}`,
-      payload: { collectorId, scheduledFor: nextRunAt.toISOString() }, priority: 1, availableAt: nextRunAt,
+      payload: { collectorId, collectorVersion: configuration.version, scheduledFor: nextRunAt.toISOString() }, priority: 1, availableAt: nextRunAt,
     });
     await appendAudit(tx, {
       action: "collector.poll",
@@ -3286,7 +3291,7 @@ async function loadAuthorizedFixtureDataSource(
        JOIN collector_versions version_row
          ON version_row.organization_id = collector.organization_id
         AND version_row.project_id = collector.project_id AND version_row.collector_id = collector.id
-        AND version_row.version = collector.approved_version
+        AND version_row.version = collector.running_version
       WHERE collector.organization_id = $1 AND collector.project_id = $2
         AND collector.status = 'ACTIVE' AND version_row.review_status = 'APPROVED'
         AND collector.source_type = 'DATA_SOURCE'
@@ -4300,9 +4305,10 @@ async function processJob(
     return;
   }
   if (job.kind === "source.event.evaluate") {
-    if (botAdapter) {
+    const connection = record(job.payload).objectType === "connection_attempt";
+    if (botAdapter && !connection) {
       await processBotSubmission(database, scope, job, config, botAdapter);
-    } else if (config.localFixtureAuth && config.nodeEnv !== "production") {
+    } else if (connection || (config.localFixtureAuth && config.nodeEnv !== "production")) {
       const result = await evaluateSourceEvent(database, scope, job);
       const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
       if (!done) throw new Error("LEASE_LOST");

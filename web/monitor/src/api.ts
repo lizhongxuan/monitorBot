@@ -13,6 +13,7 @@ import type {
   Notification,
   Operation,
   RequestClarificationResult,
+  ReusedCollectorSelection,
   ReviewedConfiguration,
   RulePreviewResult,
   Session,
@@ -74,7 +75,7 @@ function errorDetail(body: unknown, status: number): string {
   return "请求失败（HTTP " + status + "）";
 }
 
-async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
+export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
   const { timeoutMs, signal, headers: initHeaders, ...rest } = init;
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
     throw new RangeError("timeoutMs 必须是 1 至 2147483647 之间的整数。");
@@ -232,7 +233,14 @@ export const monitorApi = {
     { ...options, method: "POST", body: JSON.stringify({ requestId }) },
   ),
 
-  review: (kind: "rules" | "collectors", item: ReviewedConfiguration, decision: "approve" | "reject", comment: string, options?: MonitorRequestOptions) => {
+  review: (
+    kind: "rules" | "collectors",
+    item: ReviewedConfiguration,
+    decision: "approve" | "reject",
+    comment: string,
+    reusedCollector?: ReusedCollectorSelection,
+    options?: MonitorRequestOptions,
+  ) => {
     const path = "/api/monitor/" + kind + "/" + encodeURIComponent(item.id)
       + "/versions/" + encodeURIComponent(String(item.currentVersion)) + "/reviews";
     return request<unknown>(path, {
@@ -243,6 +251,7 @@ export const monitorApi = {
         decision,
         comment,
         expectedVersion: item.currentVersion,
+        ...(reusedCollector ? { reusedCollector } : {}),
       }),
     });
   },
@@ -290,4 +299,21 @@ export const monitorApi = {
   ),
 
   operation: (id: string, options?: MonitorRequestOptions) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id), options),
+};
+
+import type { ChatDetail, ChatPage, ChatSummary, ChatTask, SendChatBody } from "./chat-contract";
+
+const chatPath = "/api/monitor/chats";
+const cursor = (before?: string) => before ? "?before=" + encodeURIComponent(before) : "";
+export const chatApi = {
+  list: (before?: string) => request<ChatPage<ChatSummary>>(chatPath + cursor(before)),
+  history: (id: string, before?: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + cursor(before)),
+  send: (body: SendChatBody) => request<ChatDetail>(chatPath + "/messages", {
+    method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
+  }),
+  refresh: (id: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/refresh", {
+    method: "POST", body: "{}", timeoutMs: 65_000,
+  }),
+  tasks: (before?: string) => request<ChatPage<ChatTask>>(chatPath + "/tasks" + cursor(before)),
+  task: (id: string) => request<ChatTask>(chatPath + "/tasks/" + encodeURIComponent(id)),
 };

@@ -23,6 +23,7 @@ export interface InsertSourceEventInput {
   id?: string;
   sourceId: string;
   capabilityVersion?: number | null;
+  collectorVersionId?: string | null;
   sourceEventId: string;
   eventKey: string;
   objectRef?: string;
@@ -225,12 +226,20 @@ export async function insertSourceEvent(
   const result = await tx.query<InsertSourceEventResult>(
     `INSERT INTO source_events
        (id, organization_id, project_id, source_id, source_event_id, event_key,
-        object_ref, happened_at, payload, capability_version)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+        object_ref, happened_at, payload, capability_version, collector_version_id, running_rule_version_ids)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, ARRAY(
+       SELECT rv.id FROM rules r JOIN rule_versions rv
+         ON rv.organization_id = r.organization_id AND rv.project_id = r.project_id
+        AND rv.rule_id = r.id AND rv.version = r.running_version
+        WHERE r.organization_id = $2 AND r.project_id = $3
+          AND r.status = 'ACTIVE' AND rv.review_status = 'APPROVED'
+          AND rv.definition->>'capabilityId' = $4
+          AND ($11::uuid IS NULL OR r.running_collector_version_id IS NULL OR r.running_collector_version_id = $11)
+     ))
      ON CONFLICT (organization_id, project_id, source_id, source_event_id) DO NOTHING
      RETURNING id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload`,
     [id, tx.scope.organizationId, tx.scope.projectId, input.sourceId, input.sourceEventId,
-      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload), capabilityVersion],
+      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload), capabilityVersion, input.collectorVersionId ?? null],
   );
   const row = result.rows[0];
   if (row) return { ...row, inserted: true };
@@ -245,7 +254,12 @@ export async function insertSourceEvent(
   const duplicate = existing.rows[0];
   if (!duplicate) throw new Error("Duplicate source event was not visible in the caller's tenant scope");
   const stored = duplicate as InsertSourceEventResult & { event_key?: string; object_ref?: string; happened_at?: Date | string | null };
-  if (stored.event_key !== input.eventKey || stored.object_ref !== (input.objectRef ?? "")
+  // Before runtime snapshots, polls keyed identical records by collector ID and version.
+  // Accept that legacy key only for an internal poll, never for external pushes.
+  const legacyPrefix = stored.event_key?.match(/^[a-f0-9-]{36}:[1-9]\d*:/i)?.[0];
+  const legacyPoll = input.collectorVersionId && input.eventKey === `poll:${input.sourceId}:${input.sourceEventId}`
+    && legacyPrefix && stored.event_key === legacyPrefix + input.sourceEventId;
+  if ((!legacyPoll && stored.event_key !== input.eventKey) || stored.object_ref !== (input.objectRef ?? "")
     || stableJson(stored.payload) !== stableJson(input.payload)
     || (stored.happened_at ? new Date(stored.happened_at).toISOString() : null)
       !== (input.happenedAt ? input.happenedAt.toISOString() : null)) {
@@ -1166,7 +1180,8 @@ export async function upsertGap(tx: StoreTransaction, input: UpsertGapInput): Pr
 
 const VERSIONED_CONFIG_COLUMNS = `config.id, config.organization_id AS "organizationId", config.project_id AS "projectId",
   config.name, config.summary, config.status, config.current_version AS "currentVersion",
-  config.approved_version AS "approvedVersion", config.owner_user_id AS "ownerUserId",
+  config.approved_version AS "approvedVersion", config.running_version AS "runningVersion",
+  config.running_collector_version_id AS "runningCollectorVersionId", config.owner_user_id AS "ownerUserId",
   config.created_by AS "createdBy", config.created_at AS "createdAt", config.updated_at AS "updatedAt"`;
 
 export interface ListRulesOptions {
@@ -1195,7 +1210,9 @@ export async function listRules(tx: StoreTransaction, input: number | ListRulesO
               'skillRef', version_row.skill_ref, 'skillSnapshot', version_row.skill_snapshot,
               'notificationPolicy', version_row.notification_policy,
               'createdAt', version_row.created_at, 'reviewedBy', version_row.reviewed_by,
-              'reviewComment', version_row.review_comment
+              'reviewComment', version_row.review_comment,
+              'reusedCollectorVersionId', version_row.reused_collector_version_id,
+              'reusedCapabilityVersion', version_row.reused_capability_version
             ) ORDER BY version_row.version) FILTER (WHERE version_row.id IS NOT NULL), '[]'::jsonb) AS versions
        FROM rules AS config
        LEFT JOIN rule_versions AS version_row
@@ -1205,12 +1222,12 @@ export async function listRules(tx: StoreTransaction, input: number | ListRulesO
         AND ($3::uuid IS NULL OR config.id = $3::uuid)
         AND ($4::text IS NULL OR config.summary = $4)
         AND ($5::text IS NULL OR (
-          config.status = 'ACTIVE' AND config.approved_version IS NOT NULL AND EXISTS (
+          config.status = 'ACTIVE' AND config.running_version IS NOT NULL AND EXISTS (
             SELECT 1 FROM rule_versions AS active_version
              WHERE active_version.organization_id = config.organization_id
                AND active_version.project_id = config.project_id
                AND active_version.rule_id = config.id
-               AND active_version.version = config.approved_version
+               AND active_version.version = config.running_version
                AND active_version.review_status = 'APPROVED'
                AND active_version.definition->>'capabilityId' = $5
                AND active_version.definition->>'objectType' = $6
@@ -1312,12 +1329,12 @@ export async function reviewRuleVersion(
 
 export async function setRuleAction(
   tx: StoreTransaction,
-  input: { ruleId: string; expectedCurrentVersion: number; action: "activate" | "pause" | "rollback"; targetVersion?: number },
+  input: { ruleId: string; expectedCurrentVersion: number; collectorVersionId?: string; action: "activate" | "pause" | "rollback"; targetVersion?: number },
 ): Promise<Record<string, unknown> | null> {
   if (input.action === "rollback") {
     if (input.targetVersion === undefined) return null;
     const result = await tx.query(
-      `UPDATE rules AS config SET status = 'ACTIVE', approved_version = $4,
+      `UPDATE rules AS config SET status = 'ACTIVE', running_version = $4, running_collector_version_id = $6,
            updated_at = now()
         WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
           AND config.current_version = $5
@@ -1326,13 +1343,15 @@ export async function setRuleAction(
               AND version_row.project_id = config.project_id AND version_row.rule_id = config.id
               AND version_row.version = $4 AND version_row.review_status = 'APPROVED')
         RETURNING ${VERSIONED_CONFIG_COLUMNS}`,
-      [tx.scope.organizationId, tx.scope.projectId, input.ruleId, input.targetVersion, input.expectedCurrentVersion],
+      [tx.scope.organizationId, tx.scope.projectId, input.ruleId, input.targetVersion, input.expectedCurrentVersion, input.collectorVersionId ?? null],
     );
     return result.rows[0] ?? null;
   }
   const status = input.action === "activate" ? "ACTIVE" : "PAUSED";
   const result = await tx.query(
-    `UPDATE rules AS config SET status = $4, updated_at = now()
+    `UPDATE rules AS config SET status = $4, updated_at = now(),
+           running_version = CASE WHEN $4 = 'ACTIVE' THEN config.current_version ELSE config.running_version END,
+           running_collector_version_id = CASE WHEN $4 = 'ACTIVE' THEN $6 ELSE config.running_collector_version_id END
       WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
         AND config.current_version = $5
         AND ($4 <> 'ACTIVE' OR (config.approved_version = config.current_version AND EXISTS (
@@ -1340,7 +1359,7 @@ export async function setRuleAction(
             AND version_row.project_id = config.project_id AND version_row.rule_id = config.id
             AND version_row.version = config.approved_version AND version_row.review_status = 'APPROVED')))
       RETURNING ${VERSIONED_CONFIG_COLUMNS}`,
-    [tx.scope.organizationId, tx.scope.projectId, input.ruleId, status, input.expectedCurrentVersion],
+    [tx.scope.organizationId, tx.scope.projectId, input.ruleId, status, input.expectedCurrentVersion, input.collectorVersionId ?? null],
   );
   return result.rows[0] ?? null;
 }
@@ -1357,6 +1376,7 @@ export async function listCollectors(
     `SELECT config.id, config.organization_id AS "organizationId", config.project_id AS "projectId",
             config.name, config.source_type AS "sourceType", config.status,
             config.current_version AS "currentVersion", config.approved_version AS "approvedVersion",
+            config.running_version AS "runningVersion",
             COALESCE(jsonb_agg(jsonb_build_object(
               'id', version_row.id, 'version', version_row.version,
               'status', CASE version_row.review_status WHEN 'PENDING' THEN 'PENDING_REVIEW' ELSE version_row.review_status END,
@@ -1466,7 +1486,7 @@ export async function setCollectorAction(
   if (input.action === "rollback") {
     if (input.targetVersion === undefined) return null;
     const result = await tx.query(
-      `UPDATE collectors AS config SET status = 'ACTIVE', approved_version = $4,
+      `UPDATE collectors AS config SET status = 'ACTIVE', running_version = $4,
            updated_at = now()
         WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
           AND config.current_version = $5
@@ -1475,14 +1495,15 @@ export async function setCollectorAction(
               AND version_row.project_id = config.project_id AND version_row.collector_id = config.id
               AND version_row.version = $4 AND version_row.review_status = 'APPROVED')
         RETURNING id, name, source_type AS "sourceType", status, current_version AS "currentVersion",
-          approved_version AS "approvedVersion"`,
+          approved_version AS "approvedVersion", running_version AS "runningVersion"`,
       [tx.scope.organizationId, tx.scope.projectId, input.collectorId, input.targetVersion, input.expectedCurrentVersion],
     );
     return result.rows[0] ?? null;
   }
   const status = input.action === "activate" ? "ACTIVE" : "PAUSED";
   const result = await tx.query(
-    `UPDATE collectors AS config SET status = $4, updated_at = now()
+    `UPDATE collectors AS config SET status = $4, updated_at = now(),
+           running_version = CASE WHEN $4 = 'ACTIVE' THEN config.current_version ELSE config.running_version END
       WHERE config.organization_id = $1 AND config.project_id = $2 AND config.id = $3
         AND config.current_version = $5
         AND ($4 <> 'ACTIVE' OR (config.approved_version = config.current_version AND EXISTS (
@@ -1490,7 +1511,7 @@ export async function setCollectorAction(
             AND version_row.project_id = config.project_id AND version_row.collector_id = config.id
             AND version_row.version = config.approved_version AND version_row.review_status = 'APPROVED')))
       RETURNING id, name, source_type AS "sourceType", status, current_version AS "currentVersion",
-        approved_version AS "approvedVersion"`,
+        approved_version AS "approvedVersion", running_version AS "runningVersion"`,
     [tx.scope.organizationId, tx.scope.projectId, input.collectorId, status, input.expectedCurrentVersion],
   );
   return result.rows[0] ?? null;

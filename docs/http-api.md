@@ -162,3 +162,27 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 静态 `fixture://` 与本地模拟用户适配器都严格检查授权范围、新鲜度和稳定事件 ID，并使用有上限的分页游标；重复轮询同一源事件不重复建任务。Worker 将每页事件、评估任务和游标保存在同一 PostgreSQL 事务中。游标/崩溃恢复专项集成测试验证使用新数据库会话从已提交游标继续读取，并在轮询子进程被 SIGKILL 后由新进程重新领取到期任务、续采和完成；该专项测试调用生产 `claimJobs` / `completeJob` 仓储操作及轮询函数，本身不启动常驻 Worker 主循环。另有 `npm run e2e:openmausbot-smoke` loopback E2E 会启动 API、常驻 Worker 与合成 Bot，核验模拟用户来源经过采集、研判、事件、证据、工单和站内通知。模拟用户适配器仅限 development/test 环境；它不代表真实用户连接。企业源授权、回填语义和真实数据新鲜度仍未验证。未配置适配器的真实来源返回 `UNKNOWN`；fixture 不能证明企业数据源可用。
 
 事件证据的 `stale_at` 使用登记能力的 `refresh_seconds` 从捕获时间推导；没有刷新周期时不推测过期时间。健康页也不会把缺少周期或成功样本的来源判为新鲜。真实适配器需确认其观测时间与刷新周期语义。
+
+## 对话、连接监控与健康明细
+
+以下路径统一加 `/api/monitor`。用户登录后调用，POST 另带 `x-csrf-token` 与 JSON。身份和项目由会话派生。示例响应节选字段，ID 每次由服务端生成。
+
+| 方法和路径 | 输入与结果 |
+| --- | --- |
+| GET `/chats`、`/chats/:id` | 前者按更新时间列出本人会话，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
+| POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
+| POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
+| GET `/chats/tasks`、`/chats/tasks/:id` | 分页参数同上。详情含 `status/steps/summary/references`，查询不启动任务。 |
+| GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。 |
+| POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
+| GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
+
+对话与健康明细允许 admin、operator、reviewer 及超级管理员。viewer 沿用原授权事件与证据入口。对应类型见 [chat-contract.ts](../web/monitor/src/chat-contract.ts)。
+
+连接监控创建示例
+
+```json
+{"action":"new","requestId":"c059a797-e30a-4c6e-9fa0-6af229c5590b","userId":"demo-user-01","minutes":5,"count":3,"text":"模拟用户在 5 分钟内连续 3 次连接失败时，提醒管理员。","recoveryNotification":true}
+```
+
+支持 `demo-user-01`、`demo-user-02`，窗口 1–60 分钟，连续次数 2–30，采集周期 300 秒。试跑响应节选 `{"ruleId":"…","ruleVersion":1,"collectorVersion":1,"active":false}`。后续每次带新的 UUID `requestId` 和 `{ruleId,version:ruleVersion,collectorVersion}`。`edit/merge` 另带完整条件。`approveRule/approveCollector` 分别批准，`rejectRule/rejectCollector` 退回需 `comment`。`enable` 重新读取并验证后切版，`pause/resume` 暂停或恢复。`simulate/simulateRecovery` 投递模拟失败或成功记录，告警由 Worker 异步判断。过时版本及验证失败返回 409，刷新核对后再操作。

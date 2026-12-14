@@ -20,6 +20,8 @@ export interface AppConfig {
   openMausBotBaseUrl?: string;
   openMausBotSocketPath?: string;
   openMausBotBotId?: string;
+  chatBotId?: string;
+  chatBotApiKey?: string;
   /** Runtime-only secret: obtained from the process environment, never logged or persisted. */
   openMausBotApiKey?: string;
 }
@@ -215,6 +217,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const openMausBotSocketPath = env.OPENMAUSBOT_UNIX_SOCKET_PATH?.trim() ?? "";
   const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
   const openMausBotApiKey = env.OPENMAUSBOT_API_KEY ?? "";
+  const chatBotId = env.OPENMAUSBOT_CHAT_BOT_ID?.trim() ?? "";
+  const chatBotApiKey = env.OPENMAUSBOT_CHAT_API_KEY ?? "";
+  if (Boolean(chatBotId) !== Boolean(chatBotApiKey) || /[\r\n]/.test(chatBotApiKey)
+    || (chatBotId && !openMausBotBotId)) {
+    throw new Error("Configure OPENMAUSBOT_CHAT_BOT_ID and OPENMAUSBOT_CHAT_API_KEY together on the existing Bot transport");
+  }
   const hasBotConfiguration = [openMausBotBaseUrl, openMausBotSocketPath, openMausBotBotId, openMausBotApiKey].some(Boolean);
   if (hasBotConfiguration && (
     Boolean(openMausBotBaseUrl) === Boolean(openMausBotSocketPath)
@@ -247,6 +255,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sourcePushCredentials: sourcePushCredentials(env),
     ...(openMausBotBaseUrl ? { openMausBotBaseUrl } : {}),
     ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
+    ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),
   };
 }

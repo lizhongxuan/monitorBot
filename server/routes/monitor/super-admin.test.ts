@@ -350,7 +350,7 @@ const superAdminScope = {
         name: "Super admin synthetic rule",
         definition: {
           capabilityId: "10000000-0000-4000-8000-000000000001",
-          objectType: "super_admin_test_event",
+          objectType: "release",
           checks: [{ id: "super-admin-isolated", field: "synthetic", operator: "equals", value: true, outcome: "PASS" }],
         },
         severity: "HIGH",
@@ -493,14 +493,46 @@ const superAdminScope = {
     });
     expect(viewerPreview.statusCode).toBe(403);
 
+    const mismatchedReuse = await app.inject({
+      method: "POST",
+      url: `/api/monitor/rules/${createdRuleId}/versions/${ruleVersion!.version}/reviews`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: {
+        requestId: nextRequestId("rule-review-stale-reuse"), expectedVersion: ruleVersion!.version, decision: "approve",
+        reusedCollector: { collectorId: createdCollectorId, version: collectorVersion!.version + 1, reason: "The stale version must be rejected." },
+      },
+    });
+    expect(mismatchedReuse.statusCode).toBe(409);
+
     const ruleReview = await app.inject({
       method: "POST",
       url: `/api/monitor/rules/${createdRuleId}/versions/${ruleVersion!.version}/reviews`,
       headers: { cookie, "x-csrf-token": session.csrfToken },
-      payload: { requestId: nextRequestId("rule-review"), expectedVersion: ruleVersion!.version, decision: "approve" },
+      payload: {
+        requestId: nextRequestId("rule-review"), expectedVersion: ruleVersion!.version, decision: "approve",
+        reusedCollector: { collectorId: createdCollectorId, version: collectorVersion!.version, reason: "It reads the same authorized release scope and fields." },
+      },
     });
     expect(ruleReview.statusCode).toBe(200);
-    expect(ruleReview.json()).toMatchObject({ reviewStatus: "APPROVED" });
+    expect(ruleReview.json()).toMatchObject({
+      reviewStatus: "APPROVED",
+      reviewComment: expect.stringContaining(`复用已核验采集器 ${createdCollectorId} v${collectorVersion!.version}`),
+    });
+
+    const reuseAudit = await database.transaction(superAdminScope, (tx) => tx.query<{
+      details: Record<string, unknown>;
+    }>(
+      `SELECT details FROM audit_log
+        WHERE organization_id = $1 AND project_id = $2 AND action = 'rule.review' AND object_id = $3
+          AND details->>'version' = $4 AND details ? 'reusedCollectorId'
+        ORDER BY occurred_at DESC LIMIT 1`,
+      [superAdminScope.organizationId, superAdminScope.projectId, createdRuleId, String(ruleVersion!.version)],
+    ));
+    expect(reuseAudit.rows[0]?.details).toMatchObject({
+      reusedCollectorId: createdCollectorId,
+      reusedCollectorVersion: collectorVersion!.version,
+      reuseReason: "It reads the same authorized release scope and fields.",
+    });
 
     const ruleActivation = await app.inject({
       method: "POST",

@@ -2,7 +2,38 @@
 
 验证时间：2026-12-14（Asia/Shanghai）
 
-项目自动化验证使用合成身份/数据和本机 PostgreSQL 18.7；大多数依赖通过 loopback/mock 隔离。另有两次真实模型联调：本机隔离 OpenMausBot 调用 DeepSeek，只处理合成规则、采集器和事件。未连接企业身份源、真实业务数据或外部通知，未启用 Acts as me，仅向 DeepSeek 提交合成配置/事件用于推理；未向外发送项目文件、源码、日志、截图或真实业务数据。OpenMausBot 源码目录只读。
+项目自动化验证使用合成身份/数据和本机 PostgreSQL 18.7；大多数依赖通过 loopback/mock 隔离。另有真实模型联调：本机隔离 OpenMausBot 调用 DeepSeek，只处理合成对话、规则、采集器和事件。未连接企业身份源、真实业务数据或外部通知，未启用 Acts as me，仅向 DeepSeek 提交合成文本用于推理；未向外发送项目文件、源码、日志、截图或真实业务数据。OpenMausBot 源码目录只读。
+
+## 工作台与连接监控回归
+
+2026-12-14 18:02（上海），本地 `release`。Node 26.13.0、PostgreSQL 18.7、全新隔离库迁移 17 项。以下 ID 是当次临时库的核对记录，重跑会生成新 ID。
+
+| 范围 | 操作与结果 |
+| --- | --- |
+| 工程 | `npm run typecheck`、`npm run build` 通过。`npm test` 含 PostgreSQL 集成，31 个文件、268 项通过，无跳过。Vite 提示主 JS 约 605 kB，gzip 约 172 kB。 |
+| 对话 | 本机 OpenMausBot + DeepSeek。原研判 Bot 限制结构化请求，因此单独配置受限对话 Bot。用虚构代号做两轮追问，第二次能复述首轮代号。会话 `198b5e63-fc53-4696-ae60-9a6c4459bff1` 随后查未结告警、追问第一条、查长任务，分别返回 4、1、5 个引用。三次只读查询走本地服务。另以 [集成测试](../server/routes/monitor/chat.test.ts) 验证权限、幂等、等待状态及业务表无副作用。 |
+| 工作台 | Chrome 桌面、375px 窄屏，核对草稿找回、角色、待处理、任务和故障入口。桌面用手册原句实走试跑、分审、验证、示例告警、报告恢复与复评。[工作台截图](images/user-guide/workbench.png) 与离线稿分开。 |
+| 切版 | [Worker 测试](../server/monitor/runtime-versions.test.ts) 从 source_events 联查 monitor_events 及两类版本。`1-approved-rule`、`2-stale-cutover`、`3-success` 实际依次为 1/1、1/1、2/2，事件关联采集快照全部相同。另测来源失效拒绝切版、恢复后验证、暂停、并发、回退与旧任务迟到。 |
+| 采集续跑 | 发现同一周期升级时，旧键含采集器版本，造成同一事件误报内容冲突。修正为来源与事件 ID，保留旧键兼容及内容校验。[同周期切版回归](../server/routes/monitor/connections.test.ts) 先复现失败，修正后首轮 5 条、同批新版 0 条新增、下一周期 5 条新增。两个原失败采集器补测均读取 5 条并产生下一轮调度。 |
+| 时间与恢复 | [连接样本](../server/monitor/connection.test.ts) 覆盖恰好 5 分钟、超窗、中途成功、重复、跨用户、乱序、缺段和冲突。模拟发生时间改用数据库事务时钟，解决毫秒偏差导致的未来事件，演练批次与随机记录隔离。恢复无新证据不关闭，仍有风险继续跟进，成功才结案。[回执测试](../server/monitor/notification-contract.test.ts) 用模拟通道核对提交未知后只查原回执。 |
+
+**一次实际告警链路**　`demo-user-01` 在 17:45:59、17:47:39、17:49:19 连接失败，均为合成记录。投递只写源事件，由常驻 Worker 生成 1 张工单和 3 条证据。17:49:22 新成功记录支持复评，工单 `RESOLVED`，风险与恢复站内通知均为 `DELIVERED`。
+
+- 来源 `e9d1323a-256f-4f64-8204-8f3fefb381bc`，验证批次 `61c4c86d-a474-43a3-80b5-2568b506642d`，首条操作 `80e2182e-aaf3-4905-bb33-66603b3ecdf4`。
+- 规则版本 `bd6a3109-8d81-412e-993f-84b5c5a24cc1`，采集版本 `8e3074c2-e382-4084-a5f1-a9e5236f9bb2`，事件 `bbcfb0ae-ef2d-4a7e-8db5-8f6880c6ef51`，工单 `1386ffbe-893b-4a40-a766-9ab2ac1a3920`。
+- 失败请求 `c980d1ea-c787-4068-bb07-c965e6a8bf34` 加后缀 `-1/-2/-3`，成功请求 `0c7dac67-043e-4396-a45a-bd16484ff82a-1`。通知 `a8a03feb-6d0d-4067-9e15-f7b9bde815ef` 与 `b07d6c63-abc1-4097-b755-441c4e73d42a`。
+
+**重启续算实测**　独立演示库用 API 新建并分审启用 `demo-user-02`。在来源入库层依次写入 `restart-drill-1214-1/2`，两项运行结果为 PASS，工单和通知均为 0。停止常驻 Worker 并启动新进程，以原采集器版本投递 `restart-drill-1214-3` 两次，首次 inserted=true，重放 false。第三项 Worker 结果 RISK，事件 `a05fbf0f-fd89-474b-a9b3-2e8ea103616f`。按来源引用联查 evidence、notifications，1 个事件、1 张工单、3 条证据、1 条 DELIVERED 通知。此项验证进程切换后重建窗口，未模拟数据库断电。
+
+**混合负载复验**　使用独立回环测试库和合成 Bot。普通冒烟通过。双 Bot 初次将 12 个任务间隔设为 1700ms，未覆盖 30 秒，时长检查拒绝。保留原断言改用 2600ms，首次通过 3100/3100 轮。切版修复后全链路重跑 30033ms，100 个只读身份 3025/3025 轮、6050 次 GET，用户流程 P50/P95/P99 为 73/100/118ms。两个 Bot 均参与，12/12 任务收敛，每个任务仅一次 POST，未知 0，任务观测 P50/P95/P99 为 218/323/323ms。92 次健康采样无失败，排队峰值 1。真实生产容量和延迟门槛仍待业务负载验证。
+
+```sh
+MONITOR_LOAD_BOT_COUNT=2 MONITOR_LOAD_DURATION_MS=30000 MONITOR_LOAD_VIEWER_INTERVAL_MS=1000 \
+MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS=300 MONITOR_LOAD_TASKS=12 MONITOR_LOAD_TASK_INTERVAL_MS=2600 \
+MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run e2e:openmausbot-smoke
+```
+
+**未验范围**　真实身份源、企业数据与外部送达、首次使用者无引导测试、生产 SLO、多业务域和全量交互矩阵。完整分期见 [实施 TODO](../企业监控Bot实施任务todo清单文档.md)。
 
 ## 环境
 
@@ -102,3 +133,10 @@ npm run load:smoke
 `load:smoke` 默认为只读；混合负载可在本地已有 ACTIVE 规则及对应数据能力、API 和 Worker 时运行 `MONITOR_LOAD_MODE=mixed npm run load:smoke`。集成命令会自动使用单个合成 Bot 测量，并由脚本记录 Bot POST 次数；独立运行时除非已知 Bot 数，否则 N 报为未知。
 
 停止本地服务后再停止 PostgreSQL 容器。自动化脚本会拒绝非 loopback 地址；只对隔离 fixture 执行。
+
+### T06 分步审核界面（2026-12-14）
+
+- 审核页默认规则优先，可在“审核详情”切换成采集方式优先；队列按类型、对象、名称排序。审核意见、退回错误和规则预览以类型/配置 ID/当前版本为键，提交仍调用对应类型、ID 和 `expectedVersion`。
+- 每次只开放队列第一项。成功提交后，下一项需点击“继续审核下一项”才可提交；退回未填写原因时由页面阻止提交。规则说明要求复用时记录已核验采集器 ID、版本和原因，并继续独立审批规则。
+- 内置浏览器在本机合成超级管理员会话中验证默认顺序、反向切换、单项审批、下一项锁定/解锁和退回原因必填。为检查提交后的锁定状态，批准了一条合成规则 v1；本地开发 fixture 数据由 28 项待审变为 27 项，未调用 OpenMausBot 或发送外部数据。
+- `npm test` 23 个测试文件/213 项通过；`npm run typecheck`、`npm run build`、`git diff --check` 通过。T06 仍未完成：审核页尚未读取试跑消息中的规则/采集器 ID 与版本来呈现复用关联，也未要求退回修改后重新试跑；真实业务来源未接入。

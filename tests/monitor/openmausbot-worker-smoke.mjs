@@ -393,6 +393,8 @@ async function main() {
   const database = new Pool({ connectionString: process.env.DATABASE_URL });
   const botDisabledEnv = {
     ...process.env,
+    OPENMAUSBOT_CHAT_BOT_ID: "",
+    OPENMAUSBOT_CHAT_API_KEY: "",
     OPENMAUSBOT_BASE_URL: "",
     OPENMAUSBOT_UNIX_SOCKET_PATH: "",
     OPENMAUSBOT_BOT_ID: "",
@@ -400,6 +402,8 @@ async function main() {
   };
   const workerBaseEnv = {
     ...process.env,
+    OPENMAUSBOT_CHAT_BOT_ID: "",
+    OPENMAUSBOT_CHAT_API_KEY: "",
     MONITOR_BOT_APPROVAL_POLL_MS: "1000",
     MONITOR_BOT_API_RATE_LIMIT: process.env.MONITOR_BOT_API_RATE_LIMIT ?? "500",
   };
@@ -615,21 +619,30 @@ async function main() {
     const reviewedRulesResponse = await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } });
     const reviewedRules = await reviewedRulesResponse.json();
     const repeatedDraftRule = reviewedRules.items?.find((item) => item.id === result.botDraftRuleId);
+    const repeatedRuleVersion = repeatedDraftRule?.versions?.find((version) => version.version === result.botDraftRuleVersion + 1);
     assert(reviewedRulesResponse.ok && repeatedDraftRule?.status === "ACTIVE"
       && repeatedDraftRule.currentVersion === result.botDraftRuleVersion + 1
       && repeatedDraftRule.approvedVersion === result.botDraftRuleVersion
+      && repeatedDraftRule.runningVersion === result.botDraftRuleVersion
       && repeatedDraftRule.versions.some((version) => version.version === result.botDraftRuleVersion + 1
         && version.status === "PENDING_REVIEW"),
     "A repeated trial did not preserve the active version while creating a pending next version.");
     const reviewedCollectorsResponse = await fetch(`${baseUrl}/api/monitor/collectors`, { headers: { cookie } });
     const reviewedCollectors = await reviewedCollectorsResponse.json();
     const repeatedDraftCollector = reviewedCollectors.items?.find((item) => item.id === result.botDraftCollectorId);
+    const repeatedCollectorVersion = repeatedDraftCollector?.versions?.find((version) => version.version === result.botDraftCollectorVersion + 1);
     assert(reviewedCollectorsResponse.ok && repeatedDraftCollector?.status === "ACTIVE"
       && repeatedDraftCollector.currentVersion === result.botDraftCollectorVersion + 1
       && repeatedDraftCollector.approvedVersion === result.botDraftCollectorVersion
+      && repeatedDraftCollector.runningVersion === result.botDraftCollectorVersion
       && repeatedDraftCollector.versions.some((version) => version.version === result.botDraftCollectorVersion + 1
         && version.status === "PENDING_REVIEW" && version.cadenceSeconds === 60),
     "A repeated trial did not preserve the active collector while creating a pending next version.");
+    assert(repeatedRuleVersion?.definition?.requestId === result.requestId
+      && repeatedCollectorVersion?.definition?.requestId === result.requestId
+      && repeatedRuleVersion.definition.capabilityId === repeatedCollectorVersion.definition.capabilityId
+      && repeatedRuleVersion.definition.objectType === repeatedCollectorVersion.definition.objectType,
+    "The repeated rule and collector drafts did not retain an exact request/capability/object association.");
 
     const approvalEvent = await createEvent("approval");
     const waitingApprovalOperation = await operationUntil(approvalEvent.operationId, ["WAITING_APPROVAL"]);
@@ -649,13 +662,25 @@ async function main() {
     });
     assert(approveSecondRuleVersion.status === 200,
       `Could not approve the pending rule version used for the stale-response test (${approveSecondRuleVersion.status}).`);
+    const approvedRules = await (await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } })).json();
+    const approvedOnly = approvedRules.items.find((rule) => rule.id === result.botDraftRuleId);
+    assert(approvedOnly.approvedVersion === pendingRuleVersion && approvedOnly.runningVersion === result.botDraftRuleVersion,
+      "Approval changed the active rule before activation.");
+    async function activateRuleVersion(expectedVersion) {
+      const response = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/actions`, {
+        method: "POST", headers: authHeaders,
+        body: JSON.stringify({ requestId: `t07-rule-activate-${randomUUID()}`, expectedVersion, action: "activate" }),
+      });
+      assert(response.ok && (await response.json()).runningVersion === expectedVersion, "Rule activation did not change the running version.");
+    }
+    await activateRuleVersion(pendingRuleVersion);
     const ruleVersionEvent = await createEvent("rule-version-change");
     await waitFor(() => typeof pendingRuleVersionChangeResponse === "function",
       "Bot response to pause while its approved rule version changes", [api, worker]);
     const rulesBeforeVersionChangeResponse = await (await fetch(`${baseUrl}/api/monitor/rules`, { headers: { cookie } })).json();
     const activeRule = rulesBeforeVersionChangeResponse.items?.find((item) => item.id === result.botDraftRuleId);
     const approvedRuleVersion = activeRule?.versions?.find((item) => item.version === pendingRuleVersion);
-    assert(activeRule?.status === "ACTIVE" && activeRule.approvedVersion === pendingRuleVersion
+    assert(activeRule?.status === "ACTIVE" && activeRule.runningVersion === pendingRuleVersion
       && approvedRuleVersion?.status === "APPROVED" && approvedRuleVersion.definition,
     "The expected rule version was not active before the delayed Bot response.");
     const newerRuleVersionResponse = await fetch(`${baseUrl}/api/monitor/rules/${result.botDraftRuleId}/versions`, {
@@ -679,10 +704,11 @@ async function main() {
     });
     assert(approveNewerRuleVersion.status === 200,
       `Could not approve the replacement rule version (${approveNewerRuleVersion.status}).`);
+    await activateRuleVersion(nextRuleVersion);
     pendingRuleVersionChangeResponse();
     const staleRuleVersionOperation = await operationUntil(ruleVersionEvent.operationId, ["DONE", "FAILED", "SUBMIT_UNKNOWN"]);
     assert(staleRuleVersionOperation.status === "DONE" && staleRuleVersionOperation.result?.judgmentOutcome === "UNKNOWN",
-      "A delayed Bot verdict was accepted after its approved rule version changed.");
+      "A delayed Bot verdict was accepted after its running rule version changed.");
     const staleRuleVersionVerdict = await database.query(
       `SELECT verdict_row.outcome, verdict_row.evidence_ids AS "evidenceIds",
               rule_version.version AS "ruleVersion"

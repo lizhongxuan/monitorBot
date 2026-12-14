@@ -49,6 +49,11 @@ describe("notification delivery contract", () => {
     });
   });
 
+  it("does not report an external channel as a local in-app receipt", async () => {
+    await expect(invokeNotificationAdapter(new InAppNotificationAdapter(), { ...notification, channel: "unconfigured" }))
+      .resolves.toEqual({ status: "FAILED", errorCode: "CHANNEL_UNCONFIGURED" });
+  });
+
   it("preserves a definitive adapter failure without converting it to success", async () => {
     await expect(invokeNotificationAdapter(adapter(async () => ({
       status: "FAILED", errorCode: "CHANNEL_REJECTED",
@@ -258,6 +263,53 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
     await expect(delivering).resolves.toMatchObject({ status: "UNKNOWN" });
     await expect(deliverNotification(database, scope, fixture.job, adapter)).resolves.toEqual({ status: "UNKNOWN" });
     expect(sends).toBe(1);
+  });
+
+  it("reconciles the original ambiguous attempt by read-only receipt lookup, even with competing checks", async () => {
+    const { notificationId, job } = await createFixtureNotification("receipt");
+    let sends = 0;
+    let queries = 0;
+    const channel = "fixture-external";
+    const adapter: NotificationDeliveryAdapter = {
+      async send(input) {
+        sends++;
+        expect(input).toMatchObject({ notificationId, channel, attempt: 1 });
+        return { status: "UNKNOWN", errorCode: "RECEIPT_TIMEOUT" };
+      },
+      async lookupReceipt(identity) {
+        queries++;
+        const receipt = { ...identity, status: "DELIVERED" as const, deliveryRef: "mock-receipt" };
+        switch (queries) {
+          case 1: throw new Error("synthetic query timeout");
+          case 2: return { status: "UNKNOWN" };
+          case 3: return { ...receipt, notificationId: randomUUID() };
+          case 4: return { ...receipt, attempt: 2 };
+          case 5: return { ...receipt, channel: "different-channel" };
+          case 6: return { ...receipt, deliveryRef: " " };
+          default: return receipt;
+        }
+      },
+    };
+    const inspect = () => deliverNotification(database, scope, job, adapter);
+    expect(await inspect()).toEqual({ status: "UNKNOWN", errorCode: "RECEIPT_TIMEOUT" });
+    expect(queries).toBe(0);
+    for (let i = 0; i < 6; i++) expect(await inspect()).toEqual({ status: "UNKNOWN" });
+    // A different adapter without read access cannot use a new send to guess the outcome.
+    expect(await deliverNotification(database, scope, job)).toEqual({ status: "UNKNOWN" });
+    expect(queries).toBe(6);
+    expect(await Promise.all([inspect(), inspect()])).toEqual([{ status: "DELIVERED" }, { status: "DELIVERED" }]);
+    const atDelivery = queries;
+    expect(await inspect()).toEqual({ status: "DELIVERED" });
+    expect(queries).toBe(atDelivery);
+    expect(sends).toBe(1);
+    const row = await database.transaction(scope, async tx => (await tx.query(
+      `SELECT n.id, n.status, n.delivery_ref, n.attempt_count, n.last_error, n.sent_at IS NOT NULL AS confirmed,
+              (SELECT count(*)::int FROM audit_log WHERE object_id=n.id::text AND action='notification.receipt.delivered') AS audits,
+              (SELECT count(*)::int FROM outbox_events WHERE aggregate_id=n.id AND event_type='monitor.notification.delivered') AS receipts
+         FROM notifications n WHERE n.id=$1`, [notificationId],
+    )).rows[0]);
+    expect(row).toEqual({ id: notificationId, status: "DELIVERED", delivery_ref: "mock-receipt",
+      attempt_count: 1, last_error: null, confirmed: true, audits: 1, receipts: 1 });
   });
 
   it("persists a definitive failure and does not automatically send it again", async () => {

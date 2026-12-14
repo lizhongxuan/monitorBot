@@ -1,8 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
+import { HealthIssues } from "./HealthIssues";
+import { ChatWorkspace, WorkHeader } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
+import { connectionApi } from "./connection-api";
 import { monitorApi } from "./api";
 import type { CapabilityFilters } from "./api";
+import { reviewAssociation, reviewVersion as currentReviewVersion, reusableCollectorCandidates, type ReviewItem } from "./review-associations";
 import type {
   AuthOptions,
   Capability,
@@ -15,6 +20,7 @@ import type {
   MonitorRequestDetail,
   Notification,
   Operation,
+  ReusedCollectorSelection,
   ReviewedConfiguration,
   RulePreviewResult,
   Session,
@@ -38,6 +44,14 @@ interface Snapshot {
 }
 
 type View = "overview" | "requests" | "capabilities" | "reviews" | "events" | "notifications" | "health";
+type ReviewOrder = "rules-first" | "collectors-first";
+
+interface ReviewAdvance {
+  kind: ReviewItem["kind"];
+  id: string;
+  version: number;
+  name: string;
+}
 
 const navItems: Array<{ id: View; label: string; icon: string; group: string }> = [
   { id: "overview", label: "运行总览", icon: "◫", group: "监控" },
@@ -77,6 +91,38 @@ function items<T>(resource: Load<{ items: T[] }>): Load<T[]> {
   return resource;
 }
 
+function reviewItemsFromSnapshot(snapshot: Snapshot): ReviewItem[] {
+  return [
+    ...(snapshot.rules.state === "ready" ? snapshot.rules.value.map((item) => ({ ...item, kind: "rules" as const })) : []),
+    ...(snapshot.collectors.state === "ready" ? snapshot.collectors.value.map((item) => ({ ...item, kind: "collectors" as const })) : []),
+  ];
+}
+
+function reviewItemStatus(item: ReviewItem): string {
+  return currentReviewVersion(item)?.status ?? item.status;
+}
+
+function reviewObjectType(item: ReviewItem): string {
+  const value = currentReviewVersion(item)?.definition?.objectType;
+  return typeof value === "string" && value.trim() ? value.trim() : "未绑定对象";
+}
+
+function reviewItemKey(item: ReviewItem): string {
+  return `${item.kind}:${item.id}:v${item.currentVersion}`;
+}
+
+function orderReviewItems(itemsToOrder: ReviewItem[], order: ReviewOrder): ReviewItem[] {
+  const kindRank = order === "rules-first"
+    ? { rules: 0, collectors: 1 }
+    : { collectors: 0, rules: 1 };
+  return [...itemsToOrder].sort((left, right) =>
+    kindRank[left.kind] - kindRank[right.kind]
+    || reviewObjectType(left).localeCompare(reviewObjectType(right), "zh-CN")
+    || left.name.localeCompare(right.name, "zh-CN")
+    || left.currentVersion - right.currentVersion
+    || left.id.localeCompare(right.id));
+}
+
 function formatDate(value?: string): string {
   if (!value) return "时间未提供";
   const date = new Date(value);
@@ -98,6 +144,8 @@ function labelForStatus(status?: string): string {
     READY: "待配置",
     OPEN: "待处理",
     RESOLVED: "已解决",
+    IN_PROGRESS: "跟进中",
+    CLOSED: "已关闭",
     DRAFT: "草稿",
     PENDING_REVIEW: "待审核",
     APPROVED: "已批准",
@@ -397,7 +445,10 @@ function getLoad<T, U>(resource: Load<T>, map: (value: T) => U): Load<U> {
 
 export function App() {
   const [view, setView] = useState<View>("overview");
+  const [reviewTarget, setReviewTarget] = useState<ReviewAdvance>();
+  const [chatOpen, setChatOpen] = useState(true);
   const [data, setData] = useState<Snapshot>(emptySnapshot);
+  const revision = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<string | undefined>();
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
@@ -408,6 +459,10 @@ export function App() {
   const [eventDetails, setEventDetails] = useState<Load<EventDetail> | null>(null);
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [reviewErrors, setReviewErrors] = useState<Record<string, string>>({});
+  const [reviewReuseCollectors, setReviewReuseCollectors] = useState<Record<string, string>>({});
+  const [reviewReuseReasons, setReviewReuseReasons] = useState<Record<string, string>>({});
+  const [reviewOrder, setReviewOrder] = useState<ReviewOrder>("rules-first");
+  const [reviewAdvance, setReviewAdvance] = useState<ReviewAdvance | null>(null);
   const [rollbackTargets, setRollbackTargets] = useState<Record<string, string>>({});
   const [rulePreviews, setRulePreviews] = useState<Record<string, Load<RulePreviewResult>>>({});
   const [capabilityFilterDraft, setCapabilityFilterDraft] = useState<CapabilityFilters>({});
@@ -417,10 +472,23 @@ export function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  async function refresh(capabilityFilters: CapabilityFilters = appliedCapabilityFilters) {
+  async function refresh(capabilityFilters: CapabilityFilters = appliedCapabilityFilters): Promise<Snapshot> {
+    const current = ++revision.current;
     setRefreshing(true);
-    const [session, requests, capabilities, gaps, rules, collectors, events, notifications, health] = await Promise.all([
-      capture(monitorApi.session()),
+    // Never fan out private API requests until the current identity is known.
+    const session = await capture(monitorApi.session());
+    if (current !== revision.current) return emptySnapshot();
+    if (session.state !== "ready") {
+      const signedOut = { ...emptySnapshot(), session };
+      setData(signedOut);
+      setOperation(null);
+      setEventDetails(null);
+      setSelectedEventId(null);
+      setUpdatedAt(undefined);
+      setRefreshing(false);
+      return signedOut;
+    }
+    const [requests, capabilities, gaps, rules, collectors, events, notifications, health] = await Promise.all([
       capture(monitorApi.requests()),
       capture(monitorApi.capabilities(capabilityFilters)),
       capture(monitorApi.gaps()),
@@ -430,7 +498,7 @@ export function App() {
       capture(monitorApi.notifications()),
       capture(monitorApi.health()),
     ]);
-    setData({
+    const snapshot: Snapshot = {
       session,
       requests: items(requests),
       capabilities: items(capabilities),
@@ -440,14 +508,22 @@ export function App() {
       events: items(events),
       notifications: items(notifications),
       health,
-    });
+    };
+    if (current !== revision.current) return emptySnapshot();
+    setData(snapshot);
     setUpdatedAt(new Date().toISOString());
     setRefreshing(false);
+    return snapshot;
   }
 
   useEffect(() => {
-    void refresh();
-    void monitorApi.authOptions().then(setAuthOptions).catch(() => setAuthOptions(null));
+    let mounted = true;
+    queueMicrotask(() => {
+      if (!mounted) return;
+      void refresh();
+      void monitorApi.authOptions().then(setAuthOptions).catch(() => setAuthOptions(null));
+    });
+    return () => { mounted = false; ++revision.current; };
   }, []);
 
   useEffect(() => {
@@ -467,7 +543,10 @@ export function App() {
   const isAdmin = Boolean(actor && (actor.roles.includes("super_admin") || actor.roles.includes("admin")));
   const canReview = Boolean(actor && (isAdmin || actor.roles.includes("reviewer")));
   const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
+  const canChat = !!actor && (canReview || canOperate);
   const activeNav = navItems.find((item) => item.id === view) ?? navItems[0]!;
+
+  if (data.session.state === "loading") return <LoadState state="loading" onRetry={() => void refresh()} />;
 
   if (data.session.state === "error" && (authOptions?.fixtureLoginEnabled || authOptions?.oidcLoginEnabled)) {
     const authError = new URLSearchParams(window.location.search).get("auth");
@@ -502,7 +581,12 @@ export function App() {
     );
   }
 
-  async function perform(id: string, action: () => Promise<unknown>, success: string): Promise<boolean> {
+  async function perform(
+    id: string,
+    action: () => Promise<unknown>,
+    success: string,
+    afterRefresh?: (snapshot: Snapshot) => void,
+  ): Promise<boolean> {
     setBusyId(id);
     setNotice(null);
     try {
@@ -517,7 +601,8 @@ export function App() {
       } else {
         setNotice({ kind: "success", text: success });
       }
-      await refresh();
+      const snapshot = await refresh();
+      afterRefresh?.(snapshot);
       return true;
     } catch (error) {
       setNotice({ kind: "error", text: errorText(error) });
@@ -537,24 +622,42 @@ export function App() {
     }
   }
 
-  async function previewRule(item: ReviewedConfiguration) {
-    setRulePreviews((current) => ({ ...current, [item.id]: { state: "loading" } }));
+  async function previewRule(item: ReviewedConfiguration, previewKey: string) {
+    setRulePreviews((current) => ({ ...current, [previewKey]: { state: "loading" } }));
     try {
       const result = await monitorApi.previewRule(item.id, item.currentVersion);
-      setRulePreviews((current) => ({ ...current, [item.id]: { state: "ready", value: result } }));
+      setRulePreviews((current) => ({ ...current, [previewKey]: { state: "ready", value: result } }));
     } catch (error) {
-      setRulePreviews((current) => ({ ...current, [item.id]: { state: "error", error: errorText(error) } }));
+      setRulePreviews((current) => ({ ...current, [previewKey]: { state: "error", error: errorText(error) } }));
     }
   }
 
   async function logout() {
     try {
+      ++revision.current;
       await monitorApi.logout();
+      ++revision.current;
+      setData({ ...emptySnapshot(), session: { state: "error", error: "已退出登录。" } });
+      setRefreshing(false);
+      setUpdatedAt(undefined);
+      if (actor) clearDrafts(actor);
+      setChatOpen(true);
+      setView("overview");
+      setReviewTarget(undefined);
+      setReviewComments({});
+      setReviewErrors({});
+      setReviewReuseReasons({});
+      setReviewReuseCollectors({});
+      setReviewAdvance(null);
+      setCapabilityFilterDraft({});
+      setAppliedCapabilityFilters({});
+      setRollbackTargets({});
+      setRulePreviews({});
+      setNotice(null);
       setOperation(null);
       setOperationReadError(null);
       setSelectedEventId(null);
       setEventDetails(null);
-      await refresh();
     } catch (error) {
       setNotice({ kind: "error", text: errorText(error) });
     }
@@ -564,11 +667,10 @@ export function App() {
   const gapList = data.gaps.state === "ready" ? data.gaps.value : [];
   const eventList = data.events.state === "ready" ? data.events.value : [];
   const noticeList = data.notifications.state === "ready" ? data.notifications.value : [];
-  const reviewItems = [
-    ...(data.rules.state === "ready" ? data.rules.value.map((item) => ({ ...item, kind: "rules" as const })) : []),
-    ...(data.collectors.state === "ready" ? data.collectors.value.map((item) => ({ ...item, kind: "collectors" as const })) : []),
-  ];
-  const pendingReviewCount = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(item.status)).length;
+  const reviewItems = orderReviewItems(reviewItemsFromSnapshot(data), reviewOrder);
+  const waitingReviewItems = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(item)));
+  const activeReviewKey = waitingReviewItems[0] ? reviewItemKey(waitingReviewItems[0]) : null;
+  const pendingReviewCount = waitingReviewItems.length;
   function renderRequests(resource: Load<MonitorRequest[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
     if (resource.value.length === 0) return <EmptyState title="还没有监控需求" detail="登记需要关注的业务对象、范围和时间窗口，系统会基于已授权能力进行试跑。" />;
@@ -674,41 +776,115 @@ export function App() {
     }
     if (reviewItems.length === 0) return <EmptyState title="还没有规则或采集器" detail="需求试跑通过后可生成草稿。规则与采集器需要分别审核并保留版本。" />;
     return (
-      <div className="review-grid">
+      <>
+        <details className="review-order-details">
+          <summary>审核详情 · 查看和调整审核顺序</summary>
+          <div className="review-order-body">
+            <fieldset>
+              <legend>待审核配置顺序</legend>
+              <label><input type="radio" name="review-order" value="rules-first"
+                checked={reviewOrder === "rules-first"} onChange={() => setReviewOrder("rules-first")} />提醒规则优先</label>
+              <label><input type="radio" name="review-order" value="collectors-first"
+                checked={reviewOrder === "collectors-first"} onChange={() => setReviewOrder("collectors-first")} />采集方式优先</label>
+            </fieldset>
+            <p>每次只开放队列中的一项。提交后先确认结果，再继续下一项；每次审核绑定配置类型、对象和当前版本。</p>
+            <p>如果规则复用已核验采集器，请在审核意见中记录采集器 ID、版本和复用原因。规则仍需单独审核，系统不会自动批准新规则。</p>
+          </div>
+        </details>
+        <div className="review-queue-status" role="status">
+          <span>待审核 {waitingReviewItems.length} 项{waitingReviewItems[0]
+            ? ` · 下一项：${waitingReviewItems[0].kind === "rules" ? "提醒规则" : "采集方式"} · ${reviewObjectType(waitingReviewItems[0])} · v${waitingReviewItems[0].currentVersion}`
+            : " · 当前没有待审核配置"}</span>
+          {reviewAdvance && waitingReviewItems.length > 0 && (
+            <div className="review-advance-prompt">
+              <p>已提交“{reviewAdvance.kind === "rules" ? "提醒规则" : "采集方式"} · {reviewAdvance.name} · v{reviewAdvance.version}”的审核。确认后再处理下一项。</p>
+              <button className="button button-secondary" type="button" onClick={() => setReviewAdvance(null)}>继续审核下一项</button>
+            </div>
+          )}
+        </div>
+        <div className="review-grid">
         {reviewItems.map((item) => {
-          const version = item.versions.find((candidate) => candidate.version === item.currentVersion);
-          const previewState = rulePreviews[item.id];
+          const version = currentReviewVersion(item);
+          const reviewKey = reviewItemKey(item);
+          const commentKey = actor ? draftKey(actor) + "review:" + reviewKey : "";
+          const commentDraft = actor && canReview ? reviewComments[commentKey] ?? readDraft(commentKey) : "";
+          const association = reviewAssociation(item, reviewItems);
+          const reuseCandidates = reusableCollectorCandidates(item, reviewItems);
+          const selectedReuseCollectorId = reviewReuseCollectors[reviewKey] ?? "";
+          const selectedReuseCollector = reuseCandidates.find((candidate) => candidate.id === selectedReuseCollectorId);
+          const previewState = rulePreviews[reviewKey];
           const reviewStatus = version?.status ?? item.status;
           const waiting = ["DRAFT", "PENDING_REVIEW"].includes(reviewStatus);
-          const canActivate = item.approvedVersion === item.currentVersion
-            && reviewStatus === "APPROVED" && item.status !== "ACTIVE";
-          const canResumeApproved = item.approvedVersion != null
+          const waitingIndex = waitingReviewItems.findIndex((candidate) => reviewItemKey(candidate) === reviewKey);
+          const isNextReview = waiting && reviewKey === activeReviewKey;
+          const reviewDisabled = !canReview || busyId !== null || Boolean(reviewAdvance) || !isNextReview;
+          const reviewDisabledReason = !canReview
+            ? "规则和采集器审核仅对服务端授权的审核角色开放"
+            : reviewAdvance
+              ? "请先确认上一项审核结果，再继续队列"
+              : !isNextReview
+                ? "请按队列顺序先处理前一项"
+                : undefined;
+          const dedicated = reviewObjectType(item) === "connection_attempt";
+          const canActivate = !dedicated && item.approvedVersion === item.currentVersion
+            && reviewStatus === "APPROVED" && (item.status !== "ACTIVE" || item.runningVersion !== item.currentVersion);
+          const canResumeApproved = !dedicated && item.approvedVersion != null
             && item.approvedVersion !== item.currentVersion && item.status !== "ACTIVE";
           const rollbackVersions = item.versions
-            .filter((candidate) => candidate.status === "APPROVED" && candidate.version !== item.approvedVersion)
+            .filter((candidate) => candidate.status === "APPROVED" && candidate.version !== item.runningVersion && !dedicated)
             .sort((left, right) => right.version - left.version);
           const selectedRollbackVersion = rollbackTargets[item.id] ?? String(rollbackVersions[0]?.version ?? "");
           const kindLabel = item.kind === "rules" ? "监控规则" : "数据采集器";
           const submitReview = (decision: "approve" | "reject") => {
-            const comment = (reviewComments[item.id] ?? "").trim();
+            if (!isNextReview || reviewAdvance || busyId !== null) return;
+            const comment = commentDraft.trim();
+            const reuseReason = (reviewReuseReasons[reviewKey] ?? "").trim();
             if (decision === "reject" && !comment) {
-              setReviewErrors((current) => ({ ...current, [item.id]: "退回时请填写原因。" }));
+              setReviewErrors((current) => ({ ...current, [reviewKey]: "退回时请填写原因。" }));
               return;
             }
+            if (decision === "approve" && selectedReuseCollector && !reuseReason) {
+              setReviewErrors((current) => ({ ...current, [reviewKey]: "选择复用采集器时请填写复用原因。" }));
+              return;
+            }
+            const reusedCollector: ReusedCollectorSelection | undefined = decision === "approve" && selectedReuseCollector
+              ? { collectorId: selectedReuseCollector.id, version: selectedReuseCollector.runningVersion!, reason: reuseReason }
+              : undefined;
             setReviewErrors((current) => {
               const next = { ...current };
-              delete next[item.id];
+              delete next[reviewKey];
               return next;
             });
-            void perform(item.id, () => monitorApi.review(item.kind, item, decision, comment),
-              decision === "reject" ? "已提交退回意见" : "已提交审核");
+            void perform(item.id, () => monitorApi.review(item.kind, item, decision, comment, reusedCollector),
+              decision === "reject" ? "已提交退回意见" : "已提交审核",
+              (snapshot) => {
+                saveDraft(commentKey);
+                setReviewComments((current) => ({ ...current, [commentKey]: "" }));
+                const nextPending = reviewItemsFromSnapshot(snapshot)
+                  .filter((candidate) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(candidate)));
+                setReviewAdvance(nextPending.length > 0 ? {
+                  kind: item.kind, id: item.id, version: item.currentVersion, name: item.name,
+                } : null);
+              });
           };
           return (
-            <article className="review-card" key={item.kind + item.id}>
-              <div className="review-topline"><span className="eyebrow">{kindLabel}</span><StatusPill status={reviewStatus} /></div>
+            <article className={"review-card" + (isNextReview ? " review-card-next" : "")} key={reviewKey}>
+              <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
-              <div className="review-version"><span>当前版本</span><strong>v{item.currentVersion}</strong></div>
-              {item.approvedVersion != null && <p className="review-running-version">运行版本：v{item.approvedVersion}</p>}
+              <div className="review-version"><span>审核对象 · {reviewObjectType(item)}</span><strong>v{item.currentVersion}</strong></div>
+              {association.requestIds.length > 0 && (
+                <div className="review-association">
+                  <span>试跑需求：{association.requestIds.join("、")}</span>
+                  {association.peer
+                    ? <span>关联{association.peer.kind === "rules" ? "规则" : "采集方式"}：{association.peer.name} · ID {association.peer.id} · v{association.peer.currentVersion}</span>
+                    : <span>{association.ambiguous ? "存在多个候选配置，无法唯一关联" : "未找到同需求、同能力和同对象的对应配置"}</span>}
+                </div>
+              )}
+              {item.approvedVersion != null && <p className="review-running-version">已批准 v{item.approvedVersion} · {item.runningVersion == null ? "尚未启用" : (item.status === "ACTIVE" ? "运行版本" : "暂停版本") + " v" + item.runningVersion}</p>}
+              {dedicated && isAdmin && actor?.authMode === "fixture" && <button className="text-button" onClick={() => {
+                setReviewTarget({ kind: item.kind, id: item.id, version: item.currentVersion, name: item.name });
+                setChatOpen(true);
+              }}>在对话中查看连接监控</button>}
               <p>版本状态：{labelForStatus(reviewStatus)}。{waiting ? "批准前不会进入运行。" : "版本状态以服务端记录为准。"}</p>
               {item.kind === "rules" && version?.skillSnapshot && (
                 <details className="skill-guidance-review">
@@ -724,7 +900,7 @@ export function App() {
                     <button className="button button-quiet" type="button"
                       disabled={!isAdmin || previewState?.state === "loading"}
                       title={!isAdmin ? "规则预览仅对管理员开放" : undefined}
-                      onClick={() => void previewRule(item)}>
+                      onClick={() => void previewRule(item, reviewKey)}>
                       {previewState?.state === "loading" ? "试算中…" : "预览命中"}
                     </button>
                   </div>
@@ -760,32 +936,62 @@ export function App() {
                 </section>
               )}
               {waiting && (
+                item.kind === "rules" && (
+                  <div className="review-reuse">
+                    <label htmlFor={"review-reuse-collector-" + reviewKey}>复用已核验采集器（可选）</label>
+                    <select id={"review-reuse-collector-" + reviewKey} value={selectedReuseCollectorId}
+                      onChange={(event) => {
+                        setReviewReuseCollectors((current) => ({ ...current, [reviewKey]: event.target.value }));
+                        if (!event.target.value) setReviewReuseReasons((current) => ({ ...current, [reviewKey]: "" }));
+                        setReviewErrors((current) => { const next = { ...current }; delete next[reviewKey]; return next; });
+                      }}>
+                      <option value="">不指定复用采集器</option>
+                      {reuseCandidates.map((candidate) => (
+                        <option key={candidate.id} value={candidate.id}>{candidate.name} · ID {candidate.id} · v{candidate.runningVersion}</option>
+                      ))}
+                    </select>
+                    {reuseCandidates.length === 0
+                      ? <small>只会显示同一数据能力和对象类型、当前运行且已批准的采集器。</small>
+                      : selectedReuseCollector && <>
+                        <label htmlFor={"review-reuse-reason-" + reviewKey}>复用原因 <span>（批准时必填）</span></label>
+                        <textarea id={"review-reuse-reason-" + reviewKey} rows={2} maxLength={500}
+                          value={reviewReuseReasons[reviewKey] ?? ""}
+                          onChange={(event) => {
+                            setReviewReuseReasons((current) => ({ ...current, [reviewKey]: event.target.value }));
+                            if (event.target.value.trim()) setReviewErrors((current) => { const next = { ...current }; delete next[reviewKey]; return next; });
+                          }} placeholder="说明该规则为何可复用此采集器。" />
+                      </>}
+                  </div>
+                )
+              )}
+              {waiting && (
                 <div className="review-opinion">
-                  <label htmlFor={"review-comment-" + item.id}>审核意见 <span>（退回必填）</span></label>
-                  <textarea id={"review-comment-" + item.id} rows={2} maxLength={1000}
-                    value={reviewComments[item.id] ?? ""}
-                    aria-describedby={reviewErrors[item.id] ? "review-error-" + item.id : undefined}
+                  <label htmlFor={"review-comment-" + reviewKey}>审核意见 <span>（退回必填）</span></label>
+                  <textarea id={"review-comment-" + reviewKey} rows={2} maxLength={1000}
+                    disabled={!canReview || busyId !== null} value={commentDraft}
+                    aria-describedby={reviewErrors[reviewKey] ? "review-error-" + reviewKey : undefined}
                     onChange={(event) => {
-                      setReviewComments((current) => ({ ...current, [item.id]: event.target.value }));
+                      saveDraft(commentKey, event.target.value);
+                      setReviewComments((current) => ({ ...current, [commentKey]: event.target.value }));
                       if (event.target.value.trim()) setReviewErrors((current) => {
                         const next = { ...current };
-                        delete next[item.id];
+                        delete next[reviewKey];
                         return next;
                       });
                     }}
-                    placeholder="记录审核依据；批准意见可留空。" />
-                  {reviewErrors[item.id] && <small id={"review-error-" + item.id} role="alert" className="form-error">{reviewErrors[item.id]}</small>}
+                    placeholder="填写审核依据；退回须写明原因。" />
+                  {reviewErrors[reviewKey] && <small id={"review-error-" + reviewKey} role="alert" className="form-error">{reviewErrors[reviewKey]}</small>}
                 </div>
               )}
               <div className="review-footer">
                 <span>{item.versions.length} 个版本</span>
                 {waiting && (
                   <div className="button-group">
-                    <button className="button button-quiet" disabled={!canReview || busyId === item.id}
-                      title={!canReview ? "规则和采集器审核仅对服务端授权的审核角色开放" : undefined}
+                    <button className="button button-quiet" disabled={reviewDisabled}
+                      title={reviewDisabledReason}
                       onClick={() => submitReview("reject")}>退回</button>
-                    <button className="button button-primary" disabled={!canReview || busyId === item.id}
-                      title={!canReview ? "规则和采集器审核仅对服务端授权的审核角色开放" : undefined}
+                    <button className="button button-primary" disabled={reviewDisabled}
+                      title={reviewDisabledReason}
                       onClick={() => submitReview("approve")}>批准版本</button>
                   </div>
                 )}
@@ -798,10 +1004,10 @@ export function App() {
                   <button className="button button-secondary" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "启用配置仅对管理员开放" : "重新启用当前已批准的运行版本"}
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", item.approvedVersion!), "启用已批准运行版本请求已提交")}>
-                    启用运行版本 v{item.approvedVersion}
+                    启用已批准版本 v{item.approvedVersion}
                   </button>
                 )}
-                {item.status === "ACTIVE" && (
+                {!dedicated && item.status === "ACTIVE" && (
                   <button className="button button-quiet" disabled={!isAdmin || busyId === item.id}
                     title={!isAdmin ? "暂停配置仅对管理员开放" : undefined}
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "pause"), "暂停请求已提交")}>暂停</button>
@@ -810,7 +1016,7 @@ export function App() {
               </div>
               {rollbackVersions.length > 0 && (
                 <div className="review-action-row">
-                  <label htmlFor={"rollback-version-" + item.id}>恢复到已批准版本</label>
+                  <label htmlFor={"rollback-version-" + item.id}>选择已批准版本</label>
                   <select id={"rollback-version-" + item.id} className="rollback-select"
                     value={selectedRollbackVersion}
                     disabled={!isAdmin || busyId === item.id}
@@ -822,7 +1028,7 @@ export function App() {
                     onClick={() => void perform(item.id, () => monitorApi.configurationAction(item.kind, item, "rollback", Number(selectedRollbackVersion)), "回滚并启用请求已提交")}>回滚并启用</button>
                 </div>
               )}
-              <ConfigurationVersionEditor
+              {!dedicated && <ConfigurationVersionEditor
                 key={item.kind + item.id + item.currentVersion}
                 kind={item.kind}
                 item={item}
@@ -833,11 +1039,12 @@ export function App() {
                   () => monitorApi.createConfigurationVersion(item.kind, item, draft),
                   "新版本已保存，等待独立审核",
                 )}
-              />
+              />}
             </article>
           );
         })}
-      </div>
+        </div>
+      </>
     );
   }
 
@@ -871,10 +1078,11 @@ export function App() {
                     const action = String(new FormData(form).get("action") ?? "review");
                     const silenceMinutes = Number(new FormData(form).get("silenceMinutes") ?? 60);
                     if (!reason) return;
-                    void perform(event.id, () => monitorApi.eventAction(event.id, action, reason, silenceMinutes), "处置记录已保存");
-                    form.reset();
+                    void perform(event.id, () => monitorApi.eventAction(event.id, action, reason, silenceMinutes),
+                      event.objectType === "connection_attempt" && action === "recover" ? "已报告恢复，请查看证据并运行复评" : "处置记录已保存")
+                      .then((saved) => { if (saved) form.reset(); });
                   }}>
-                    <label>操作<select name="action" defaultValue="review"><option value="review">人工复核</option><option value="action">记录处置</option><option value="silence">静默事件</option><option value="recover">记录恢复</option></select></label>
+                    <label>操作<select name="action" defaultValue="review"><option value="review">人工复核</option><option value="action">记录处置</option><option value="silence">静默事件</option><option value="recover">{event.objectType === "connection_attempt" ? "报告已恢复，等待复评" : "记录恢复"}</option></select></label>
                     <label>静默时长（分钟，1–10080）<input name="silenceMinutes" type="number" min={1} max={10_080} step={1} defaultValue={60} /></label>
                     <label>处置说明<textarea name="reason" required rows={3} maxLength={1000} /></label>
                     <button className="button button-primary" type="submit" disabled={busyId === event.id}>保存记录</button>
@@ -924,6 +1132,7 @@ export function App() {
           <div><span className="eyebrow">服务端健康状态</span><h3>{labelForStatus(resource.value.status)}</h3></div>
           <StatusPill status={resource.value.status} />
         </div>
+        {actor && canChat && <HealthIssues key={draftKey(actor)} />}
         {metrics.length === 0 ? (
           <EmptyState title="健康指标尚未返回" detail="系统不会用估算值替代真实队列、采集和 Bot 状态。" />
         ) : (
@@ -1112,9 +1321,19 @@ export function App() {
     pageContent = <div className="health-page">{renderHealth(data.health)}</div>;
   }
 
+  function navigate(destination: View | "chat") {
+    setChatOpen(destination === "chat");
+    if (destination !== "chat") {
+      setView(destination);
+      void refresh();
+    }
+  }
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
+    <div className={canChat ? "work-shell" : "app-shell"}>
+      {canChat && actor ? (
+        <WorkHeader actor={actor} view={chatOpen ? "chat" : view} navigate={navigate} logout={logout} />
+      ) : <aside className="sidebar">
         <div className="brand"><div className="brand-mark"><span />M</div><div><strong>Monitor</strong><small>企业监控平台</small></div></div>
         <div className="workspace-chip"><span className="workspace-dot" /><div><small>工作空间</small><strong>{actor?.projectId ?? "未连接项目"}</strong></div><span className="chevron">⌄</span></div>
         <nav aria-label="主导航">
@@ -1137,17 +1356,34 @@ export function App() {
           </div>
           <div className="sidebar-footnote">仅展示服务端授权范围内的信息</div>
         </div>
-      </aside>
-
-      <main className="main-area">
+      </aside>}
+      {canChat && actor && <div hidden={!chatOpen}>
+        <ChatWorkspace
+          key={draftKey(actor)}
+          scope={draftKey(actor)}
+          target={reviewTarget}
+          clearTarget={() => setReviewTarget(undefined)}
+          visible={chatOpen}
+          simulator={actor.authMode === "fixture" && isAdmin}
+          pending={pendingReviewCount}
+          events={eventList}
+          refresh={() => void refresh()}
+          openEvent={(id) => void openEventDetails(id)}
+          navigate={navigate}
+        />
+      </div>}
+      <main className="main-area" hidden={canChat && chatOpen}>
         <header className="topbar">
-          <div className="breadcrumbs"><span>监控平台</span><b>/</b><strong>{activeNav.label}</strong></div>
+          {canChat ? <nav className="work-subnav" aria-label="工作台">
+            {navItems.map((item) => <button key={item.id} aria-current={item.id === view ? "page" : undefined}
+              onClick={() => setView(item.id)}>{item.label}</button>)}
+          </nav> : <div className="breadcrumbs"><span>监控平台</span><b>/</b><strong>{activeNav.label}</strong></div>}
           <div className="topbar-actions">
             <button className="refresh-button" onClick={() => void refresh()} disabled={refreshing} aria-label="刷新数据">
               <span className={refreshing ? "refresh-icon rotating" : "refresh-icon"}>↻</span><span>{refreshing ? "刷新中" : "刷新"}</span>
             </button>
             <span className="topbar-divider" />
-            <div className="user-menu">
+            {!canChat && <div className="user-menu">
               <div className="avatar">{actor?.displayName?.slice(0, 1) ?? "?"}</div>
               <div className="user-copy">
                 <strong>{actor?.displayName ?? "身份未确认"}</strong>
@@ -1155,7 +1391,7 @@ export function App() {
               </div>
               {actor && <button className="text-button" onClick={() => void logout()}>退出</button>}
               <span className="chevron">⌄</span>
-            </div>
+            </div>}
           </div>
         </header>
 
@@ -1177,20 +1413,24 @@ export function App() {
           )}
           {notice && <div className={"toast toast-" + notice.kind} role="status"><span>{notice.kind === "success" ? "✓" : "!"}</span><p>{notice.text}</p><button onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
           {pageContent}
-          {selectedEventId && (
-            <EventDetailDrawer
-              eventId={selectedEventId}
-              resource={eventDetails ?? { state: "loading" }}
-              onRetry={() => void openEventDetails(selectedEventId)}
-              onClose={() => { setSelectedEventId(null); setEventDetails(null); }}
-            />
-          )}
           <footer className="content-footer">
             <span>Monitor Bot</span>
             <span>只展示服务端已返回的事实；缺失或超时数据保持未知。</span>
           </footer>
         </div>
       </main>
+          {selectedEventId && (
+            <EventDetailDrawer
+              key={selectedEventId}
+              canOperate={canOperate}
+              canSimulate={isAdmin && actor?.authMode === "fixture"}
+              refresh={() => void refresh()}
+              eventId={selectedEventId}
+              resource={eventDetails ?? { state: "loading" }}
+              onRetry={() => void openEventDetails(selectedEventId)}
+              onClose={() => { setSelectedEventId(null); setEventDetails(null); }}
+            />
+          )}
     </div>
   );
 }
@@ -1400,25 +1640,59 @@ function SimulatedUserCollectorForm({
 }
 
 function EventDetailDrawer({
+  canOperate, canSimulate, refresh,
   eventId,
   resource,
   onRetry,
   onClose,
 }: {
+  canOperate: boolean;
+  canSimulate: boolean;
+  refresh: () => void;
   eventId: string;
   resource: Load<EventDetail>;
   onRetry: () => void;
   onClose: () => void;
 }) {
+  const [result, setResult] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [reason, setReason] = useState("");
+  const [action, setAction] = useState("action");
+
+  async function record(actionName: string) {
+    if (saving || !canOperate) return;
+    setSaving(true);
+    setResult("");
+    try {
+      if (actionName === "simulateRecovery" && canSimulate) {
+        const row = (await connectionApi.list()).find((pair) => pair.active && pair.eventId === eventId);
+        if (!row) throw new Error("此工单没有关联当前已启用的模拟版本。请核对规则版本。");
+        await connectionApi.action(row, "simulateRecovery");
+        setResult("已投递一条成功连接，请等待 Worker 处理后再运行复评。");
+      } else {
+        const outcome = await monitorApi.eventAction(eventId, actionName, reason.trim()) as { outcome?: string; reason?: string };
+        setResult(actionName === "recheck"
+          ? (outcome.outcome === "PASS" ? "复评通过" : "未确认恢复") + " · " + (outcome.reason || "请核对最新研判记录。")
+          : actionName === "recover" ? "已报告恢复，等待复评。" : "处置记录已保存。");
+        setReason("");
+        setAction("action");
+      }
+      onRetry();
+      refresh();
+    } catch (e) {
+      setResult(errorText(e));
+    } finally { setSaving(false); }
+  }
   return (
     <div className="drawer-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+      if (!saving && event.target === event.currentTarget) onClose();
     }}>
       <aside className="detail-drawer" role="dialog" aria-modal="true" aria-label="事件证据详情">
         <header className="drawer-header">
           <div><span className="eyebrow">事件证据</span><h2>{resource.state === "ready" ? resource.value.event.title : "事件详情"}</h2><small>{eventId}</small></div>
-          <button className="drawer-close" onClick={onClose} aria-label="关闭详情">×</button>
+          <button className="drawer-close" onClick={onClose} disabled={saving} aria-label="关闭详情">×</button>
         </header>
+        {result && <p className="mb-result" role="status">{result}</p>}
         {resource.state === "loading" && <LoadState state="loading" onRetry={onRetry} />}
         {resource.state === "error" && <LoadState state="error" error={resource.error} onRetry={onRetry} />}
         {resource.state === "ready" && (
@@ -1428,6 +1702,27 @@ function EventDetailDrawer({
               <div><span>事件状态</span><StatusPill status={resource.value.event.status} /></div>
               <div><span>规则版本</span><strong>{resource.value.event.ruleVersion == null ? "未知" : "v" + resource.value.event.ruleVersion}</strong></div>
             </div>
+            {canOperate && resource.value.event.objectType === "connection_attempt" && resource.value.ticket
+              && !["RESOLVED", "CLOSED"].includes(resource.value.ticket.status) && (
+              <section className="drawer-section">
+                <div className="drawer-section-title"><h3>{resource.value.ticket.recoveryReportedAt ? "已报告恢复，等待复评" : "记录处置"}</h3></div>
+                <form className="mb-recovery" onSubmit={(e) => {
+                  e.preventDefault();
+                  if (reason.trim()) void record(resource.value.ticket?.recoveryReportedAt ? "recheck" : action);
+                }}>
+                  {!resource.value.ticket.recoveryReportedAt && <select aria-label="处置操作" value={action} onChange={(e) => setAction(e.target.value)}>
+                    <option value="action">继续跟进</option><option value="recover">报告已恢复，等待复评</option>
+                  </select>}
+                  <textarea aria-label="处置或复评依据" value={reason} onChange={(e) => setReason(e.target.value)}
+                    required maxLength={1000} placeholder="填写跟进记录、恢复或复评依据" />
+                  <div className="button-group">
+                    <button className="button button-primary" disabled={saving || !reason.trim()}>
+                      {resource.value.ticket.recoveryReportedAt ? "运行复评" : "保存记录"}</button>
+                    {canSimulate && resource.value.ticket.recoveryReportedAt &&
+                      <button type="button" className="button button-quiet" disabled={saving} onClick={() => void record("simulateRecovery")}>模拟成功连接</button>}
+                  </div>
+                </form>
+              </section>)}
             <section className="drawer-section">
               <div className="drawer-section-title"><h3>研判记录</h3><span>{resource.value.verdicts.length} 项</span></div>
               {resource.value.verdicts.length
@@ -1463,7 +1758,7 @@ function EventDetailDrawer({
               {[...resource.value.notifications.map((item) => ({ id: item.id, title: item.title, status: item.status, detail: formatDate(item.createdAt) })), ...resource.value.actions.map((item) => ({ id: item.id, title: item.action + " · " + item.actorName, status: "DONE", detail: item.reason + " · " + formatDate(item.createdAt) }))].length
                 ? <div className="detail-timeline">
                   {resource.value.notifications.map((item) => <div className="timeline-row" key={"notice-" + item.id}><span /><div><strong>{item.title}</strong><small>{formatDate(item.createdAt)}</small></div><StatusPill status={item.status} /></div>)}
-                  {resource.value.actions.map((item) => <div className="timeline-row" key={"action-" + item.id}><span /><div><strong>{item.action} · {item.actorName}</strong><small>{item.reason} · {formatDate(item.createdAt)}</small></div><StatusPill status="DONE" /></div>)}
+                  {resource.value.actions.map((item) => <div className="timeline-row" key={"action-" + item.id}><span /><div><strong>{item.action === "REPORT_RECOVERY" ? "报告恢复" : item.action === "RECHECK" ? "复评" : item.action} · {item.actorName}</strong><small>{item.reason} · {formatDate(item.createdAt)}</small></div><StatusPill status="DONE" /></div>)}
                 </div>
                 : <p className="drawer-empty">没有通知或处置记录。</p>}
             </section>

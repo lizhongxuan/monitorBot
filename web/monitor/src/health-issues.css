@@ -1,0 +1,16 @@
+.mb-issues { background: #fff; padding: 16px; border: 1px solid #e8ecf1; border-radius: 10px; margin-bottom: 16px; color: #29394d; font-size: 13px; }
+.mb-issues header, .mb-issues-tabs, .mb-issues article, .mb-issues footer, .mb-issues-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mb-issues header h3 { font-size: 15px; margin: 0 auto 0 0; }
+.mb-issues small { display: block; color: #617188; font-size: 12px; line-height: 1.7; }
+.mb-issues button { padding: 6px 10px; font-size: 12px; border: 1px solid #dae0eb; border-radius: 7px; background: white; color: #475573; }
+.mb-issues button[aria-pressed=true], .mb-issues button:hover:not(:disabled) { color: #4137ac; border-color: #b4afe8; background: #f4f2ff; }
+.mb-issues-tabs { margin-top: 14px; }
+.mb-issues-tabs b { margin-left: 4px; }
+.mb-issues p { line-height: 1.7; margin: 10px 0 4px; }
+.mb-issues p[role=alert] { color: #a72c30; }
+.mb-issues p[role=status] { color: #3d4298; }
+.mb-issues article { border-top: 1px solid #edf0f5; margin-top: 10px; padding-top: 10px; }
+.mb-issues article > div:first-child { min-width: 0; flex: 1 1 290px; overflow-wrap: anywhere; }
+.mb-issues-confirm { width: 100%; background: #fffaef; padding: 10px; border-radius: 8px; }
+.mb-issues-confirm span { margin-right: auto; }
+.mb-issues footer { margin-top: 8px; justify-content: end; }

@@ -141,7 +141,14 @@ export interface ReviewedConfiguration {
   status: string;
   currentVersion: number;
   approvedVersion?: number | null;
+  runningVersion?: number | null;
   versions: VersionSummary[];
+}
+
+export interface ReusedCollectorSelection {
+  collectorId: string;
+  version: number;
+  reason: string;
 }
 
 export interface RulePreviewResult {
@@ -212,6 +219,7 @@ export interface EventAction {
 }
 
 export interface Ticket {
+  recoveryReportedAt?: string | null;
   id: string;
   status: string;
   silencedUntil?: string | null;

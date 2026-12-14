@@ -81,6 +81,7 @@ function seedFor(sourceId: string, userId: string, window: number): () => number
 export class SimulatedUserSourceAdapter implements SourceAdapter {
   readonly sourceId: string;
   readonly userId: string;
+  readonly objectType: string;
   readonly scope: JsonRecord;
   readonly observedAt: string | null;
   readonly freshnessSeconds: number | null;
@@ -91,7 +92,7 @@ export class SimulatedUserSourceAdapter implements SourceAdapter {
     const userId = parseSimulatedUserSourceRef(options.sourceRef);
     const freshnessSeconds = options.freshnessSeconds ?? null;
     const cadenceSeconds = options.cadenceSeconds ?? 60;
-    if (!userId || options.objectType !== SIMULATED_USER_OBJECT_TYPE
+    if (!userId || (options.objectType !== SIMULATED_USER_OBJECT_TYPE && options.objectType !== "connection_attempt")
       || !options.scope || typeof options.scope !== "object" || Array.isArray(options.scope)
       || options.scope.userId !== userId
       || (freshnessSeconds !== null && (!Number.isInteger(freshnessSeconds) || freshnessSeconds < 0))
@@ -100,6 +101,7 @@ export class SimulatedUserSourceAdapter implements SourceAdapter {
       throw new SourceAdapterError("SOURCE_CONFIGURATION_INVALID", "Simulated user source configuration is invalid.");
     }
     this.sourceId = options.sourceId;
+    this.objectType = options.objectType;
     this.userId = userId;
     this.scope = { ...options.scope };
     this.observedAt = options.observedAt == null ? null : new Date(options.observedAt).toISOString();
@@ -119,6 +121,20 @@ export class SimulatedUserSourceAdapter implements SourceAdapter {
     return Array.from({ length: EVENT_COUNT }, (_, index) => {
       const eventKey = `${this.sourceId}\n${this.userId}\n${window}\n${index}`;
       const digest = createHash("sha256").update(eventKey).digest("hex").slice(0, 32);
+      if (this.objectType === "connection_attempt") {
+        // Each attempt has a stable identity across retries of this time bucket.
+        const happenedAt = new Date(observedMs - (EVENT_COUNT - 1 - index) * Math.floor(maxAgeMs / EVENT_COUNT)).toISOString();
+        return {
+          sourceEventId: `connection-${digest}`,
+          objectType: this.objectType,
+          objectRef: `sim-user/${this.userId}/${window}/${index}`,
+          happenedAt,
+          payload: {
+            synthetic: true, userId: this.userId, attemptId: digest, happenedAt,
+            result: random() < 0.3 ? "failed" : "success", complete: true,
+          },
+        };
+      }
       const happenedAt = new Date(observedMs - Math.floor(random() * maxAgeMs)).toISOString();
       return {
         sourceEventId: `sim-user-${digest}`,

@@ -97,7 +97,7 @@ if (mode === "mixed") {
   const capabilities = capabilitiesResult.data.items;
   const activeRules = rulesResult.data.items.filter((rule) => rule.status === "ACTIVE");
   for (const rule of activeRules) {
-    const version = rule.versions?.find((item) => item.version === rule.approvedVersion && item.status === "APPROVED");
+    const version = rule.versions?.find((item) => item.version === rule.runningVersion && item.status === "APPROVED");
     const definition = version?.definition;
     const capabilityId = definition && typeof definition === "object" ? definition.capabilityId : undefined;
     const capability = capabilities.find((item) => item.id === capabilityId

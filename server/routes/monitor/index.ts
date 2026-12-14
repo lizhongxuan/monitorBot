@@ -3,6 +3,8 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { registerCatalogRoutes } from "./catalog.ts";
+import { registerChatRoutes } from "./chat.ts";
+import { registerConnectionRoutes } from "./connections.ts";
 import { registerConfigurationRoutes } from "./configurations.ts";
 import { registerEventRoutes } from "./events.ts";
 import { registerHealthRoutes } from "./health.ts";
@@ -12,6 +14,8 @@ export async function registerMonitorRoutes(
   app: FastifyInstance,
   deps: { config: AppConfig; database: MonitorDatabase },
 ): Promise<void> {
+  await registerChatRoutes(app, deps);
+  await registerConnectionRoutes(app, deps);
   await registerRequestRoutes(app, deps);
   await registerCatalogRoutes(app, deps);
   await registerConfigurationRoutes(app, deps);
