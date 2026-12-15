@@ -130,3 +130,13 @@ export interface SessionList {
   items: SessionView[];
   nextCursor?: string;
 }
+// SessionView.id is the monitor_chats id: open a session with GET /chats/:id
+// and send to the main session with POST /chats/messages {chatId: main.id}.
+// POST /sessions/main body {} -> SessionView. Creates the single main session
+// once (concurrent calls return the same one) and routes new alerts to it.
+
+// GET /assistant -> AssistantProfile. PATCH /assistant {name} -> AssistantProfile.
+// The main Bot's local display name: default "moni", trimmed, 1-32 characters,
+// no control characters. Renaming never changes the upstream Bot's settings.
+export interface AssistantProfile { name: string }
+export const DEFAULT_ASSISTANT_NAME = "moni";

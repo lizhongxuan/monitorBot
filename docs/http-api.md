@@ -212,7 +212,7 @@ POST /api/monitor/chats/bots
 {"id":"<botId>","name":"资料助手","instanceId":"<engine.id>","model":"<model.id>","intensity":""}
 
 POST /api/monitor/chats/messages
-{"requestId":"demo-native-001","nativeBot":"<botId>","message":"你找一下 TypeScript 的 CLI"}
+{"requestId":"demo-native-001","chatId":"<主会话 id>","message":"你找一下 TypeScript 的 CLI"}
 
 {"id":"<chatId>","nativeBot":"<botId>","status":"WORKING"}
 
@@ -222,7 +222,7 @@ POST /api/monitor/chats/<chatId>/refresh
 {"id":"<chatId>","nativeBot":"<botId>","status":"READY","messages":[{"role":"USER","steps":[{"label":"调用工具","tool":"browser_agent_browser_read","result":"成功"}]},{"role":"ASSISTANT","content":"…"}]}
 ```
 
-新对话选择 `nativeBot` 后，普通提问由该助手自行决定是否检索。续问传 `chatId` 和新请求号。运行中只刷新原会话，`WAITING_APPROVAL` 在当前对话核对，`SUBMIT_UNKNOWN` 不自动重发。`READY` 表示可以继续对话，整项任务结论看任务详情。
+服务端选定主 Bot（本人第一个已绑定的助手），请求里不能带 `nativeBot`（400）；响应里的 `nativeBot` 只表示会话已绑定的助手。普通提问由该助手自行决定是否检索。续问传 `chatId` 和新请求号。运行中只刷新原会话，`WAITING_APPROVAL` 在当前对话核对，`SUBMIT_UNKNOWN` 不自动重发。`READY` 表示可以继续对话，整项任务结论看任务详情。
 
 **工具与审批**　所有已连接、可用且提供模型的服务均可选。新建不传 `toolScope`，编辑使用 `toolScope: null`，默认启用 OpenMausBot 已提供的全部工具。电脑环境自动选择，开启访客浏览器。用户自定义的工具策略不会被静默覆盖。原有 MonitorBot 的网页或仅对话配置在保存或首次发送时升级，刷新不改配置。接口不再需要 `browser` 或单独授权 Kiro 的 ID。未连接的工具、账号和模型不会自动安装或授权。
 
@@ -327,14 +327,27 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - 服务端以 `bot.tasks[].createdAt` 作为历史 `since`，按 `roots` 和 `parentId` 归组。每次重查授权目录和父子线程，节点点击时再读子线程活动。无确定根时只显示线程活动。单次工具成功、返回消息和空闲都不表示整次完成。
 - 长目标按 `nextBefore` 读取并按 `runId` 去重。计划的 `nextRunAt`、回执的 `scheduledFor`、`startedAt` 和 `finishedAt` 分别是下一次、原定、实际开始和结束。目标及计划只展示其回执，不按时间拼接其他线程的步骤。上游未返回的结果、不可见的子任务和截断的历史无法复原。
 
-## 个人助理任务与会话（契约）
+## 个人助理任务与会话
 
-类型见 [task-contract.ts](../web/monitor/src/task-contract.ts)。字段只追加、不改名。以下路径统一加 `/api/monitor`，权限同对话（admin、operator、reviewer）。当前为桩路由，返回固定数据，真实实现随 PA-01 合入后更新本节。
+类型见 [task-contract.ts](../web/monitor/src/task-contract.ts)，字段只追加、不改名。执行迁移 `023_personal_tasks.sql`。以下路径统一加 `/api/monitor`，权限同对话（admin、operator、reviewer，viewer 返回 403），数据按组织、项目和本人隔离（RLS）。POST/PATCH 带 `x-csrf-token`。所有写接口对不认识的字段返回 400（不会静默丢弃），用户不能指定执行的 Bot 或线程。
 
 | 方法和路径 | 输入与结果 |
 | --- | --- |
-| POST `/tasks` | `AcceptTaskBody`：`{"requestId":"task-20261215-01","message":"做订单导出 S1"}`，可选 `title`、`sessionId`（默认主会话）、`dependsOn`。返回 `{"task":TaskView,"replayed":false}`。不认识的字段（如 `nativeBot`）返回 400。 |
-| GET `/tasks?since=<cursor>` | 返回 `{"items":[TaskView],"counts":TaskCounts,"cursor":"…"}`。省略 `since` 取当前列表；带上次的 `cursor` 只取之后变化的任务，可能重复，按 `id` 合并。 |
+| POST `/tasks` | `{"requestId":"task-20261215-01","message":"做订单导出 S1"}`，可选 `title`（≤120）、`sessionId`（默认主会话，子会话 403）、`dependsOn`（本人已有任务，≤32）。只写本机库，不等执行端。返回 `{"task":TaskView,"replayed":false}`。同 requestId 同内容返回原任务且 `replayed:true`，内容不同 409；并发同 requestId 只落一行。受理号 `receipt` 如 `T-000042` 由服务端生成。 |
+| GET `/tasks` | 返回 `{"items":[TaskView],"counts":TaskCounts,"cursor":"…"}`，最近更新的 200 条。 |
+| GET `/tasks?since=<cursor>` | 只返回上次 `cursor` 之后变化的任务（最多 500 条）。可能重复，按 `id` 合并、保留较新的 `updatedAt`；不会漏掉晚提交的变更。`counts` 总是全量：`running` 含 PAUSING，`unknown` 为待核对。 |
 | GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。 |
-| POST `/tasks/:id/commands` | `{"requestId":"…","kind":"pause|resume|revise","expectedRevision":1}`，`revise` 另带 `message`。返回 `{"task":TaskView,"command":TaskCommandView}`。 |
-| GET `/sessions` | 返回 `{"main":SessionView|null,"items":[SessionView]}`，`items` 只有子会话。 |
+| POST `/tasks/:id/commands` | `{"requestId":"…","kind":"revise","expectedRevision":1,"message":"S1 加客户名称列"}`。`expectedRevision` 不是当前版本返回 409，同 requestId 重放返回原结果。返回 `{"task":TaskView,"command":TaskCommandView}`。见下方三种命令。 |
+| GET `/sessions?before=<id>` | `{"main":SessionView|null,"items":[SessionView],"nextCursor"?}`。`items` 只有子会话，每页 20 条，按最后活动倒序。`SessionView.id` 就是 `monitor_chats.id`，用 `GET /chats/:id` 打开。 |
+| POST `/sessions/main` | 传 `{}`。创建唯一主会话（并发只成一个），之后的站内告警归入主会话。返回 `SessionView`。 |
+| GET `/assistant`、PATCH `/assistant` | `{"name":"moni"}`。改名 trim 后 1–32 字，空或含控制字符返回 400，写审计 `assistant.rename`。只改本机显示名，不改 OpenMausBot 的 Bot 配置。主会话 `owner.name` 与任务 `owner.name` 读它。 |
+
+**命令**
+
+- `revise`：新增需求版本，`acceptance` 回到 `NONE`，旧版本的未用确认作废，任务重新排队执行。旧版本仍在跑的结果晚到时只追加到旧版本的归档，不改状态和验收。
+- `pause`：未派发的任务直接 `PAUSED`。已派发的进入 `PAUSING`（命令 `ACCEPTED`），Worker 调 `POST bots/:id/interrupt {threadId}` 只停这一条线程，再读该线程 job，确认不在运行才写 `PAUSED`（命令 `APPLIED`）。30 秒内未确认则为 `UNKNOWN`（命令 `UNKNOWN`），不重发、不报已暂停。同 Bot 的其他线程不受影响，不使用 `turns/stop`。
+- `resume`：只接受 `PAUSED`。同一子会话、尝试号 +1，优先在原线程续发（保留上下文和工作区文件），原线程不可用时开新线程并写明保留的产物位置。不显示“从断点恢复”。
+
+**执行与恢复**　受理后由 Worker 的任务循环（`task.dispatch`、`task.refresh`、`task.pause`）处理，与监控作业分两个循环，慢执行端不拖采集和通知。上游幂等键 `sendId=<taskId>:<revision>:<attempt>`。发送前先落“提交中”，进程中断后任务进 `UNKNOWN`，先按 sendId 查原线程：找到就继续跟踪，找不到才用同一 sendId 补发一次。作业每 10 秒续租，续租失败不写回。执行端超出线程上限时回 `queued:true`，任务显示 `QUEUED`（摘要“执行端排队中”）直到开始。完成后 `status=DONE`、`acceptance=NONE`，独立验收另行写入。
+
+**对话忙时受理**　主会话里上一条消息还在执行时，再发执行类消息不再返回 409，而是受理为任务，回复“已受理任务 T-…”。`localOnly:true` 仍只做本地查询。`POST /chats/messages` 不再接受 `nativeBot`（400），服务端固定使用本人第一个已绑定的助手作为主 Bot；任务子会话只读（403）。

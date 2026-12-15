@@ -96,7 +96,8 @@ try{
   if(process.env.MONITOR_VISUAL_CHECK)await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/pc-local.png"});
   await page.getByLabel("这台电脑",{exact:true}).click();
   for(const name of ["资料助手","写作助手"])await post("/bots",{name,instanceId:"kiro",model:"default"});
-  const started=await post("/messages",{requestId:randomUUID(),nativeBot:[...bots.keys()][0],message:"查一下今天的 AI 新闻"});
+  // The server picks the main Bot (the first one bound); the request cannot name one.
+  const started=await post("/messages",{requestId:randomUUID(),message:"查一下今天的 AI 新闻"});
   const poll=()=>post("/"+started.id+"/refresh",{});
   assert.equal((await poll()).status,"WORKING");
   assert.deepEqual(decisions,[{behavior:"allow",requestId:"only-once"}]);

@@ -18,6 +18,8 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
+import { acceptTask } from "../../monitor/tasks.ts";
+import { strictKeys } from "./tasks.ts";
 
 const uuid = { type: "string", format: "uuid" };
 const params = { type: "object", required: ["id"], properties: { id: uuid } };
@@ -67,9 +69,9 @@ async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefi
             (SELECT b.profile->>'name' FROM monitor_native_bots b
               WHERE b.organization_id=c.organization_id AND b.project_id=c.project_id AND b.user_id=c.user_id
                 AND c.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS "assistantName",
-            last.native_run AS run,last.status,last.id AS "turnId",last.version,last.message AS "lastMessage",last.answer=$5 AS "requestedDetails",
-            (SELECT refs FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1) AS refs
-       FROM monitor_chats c JOIN LATERAL (
+            last.native_run AS run,coalesce(last.status,'READY') AS status,last.id AS "turnId",last.version,last.message AS "lastMessage",last.answer=$5 AS "requestedDetails",
+            coalesce((SELECT refs FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1),'[]'::jsonb) AS refs
+       FROM monitor_chats c LEFT JOIN LATERAL (
          SELECT id,${currentStatus} AS status,version,answer,message,native_run FROM monitor_chat_turns
           WHERE chat_id=c.id ${turnPriority}
        ) last ON true
@@ -148,7 +150,11 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     return old.chat_id;
   }
   const id = body.chatId ?? randomUUID();
-  if (body.chatId) await tx.query(`SELECT id FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
+  if (body.chatId) {
+    const locked = await tx.query<{ task_id: string | null }>(`SELECT task_id FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
+    // A task's sub-session is read-only: changes go through the main session.
+    if (locked.rows[0]?.task_id) reject(403, "子会话只读，请回到主会话交代或修改。");
+  }
   const chat = body.chatId ? await head(tx, id) : undefined;
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
   const message = body.message.trim();
@@ -163,18 +169,19 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
         Buffer.from(data,"base64").toString("base64")!==data) reject(400,"附件无效或超过 8 MB。");
   }
   const origin=config.localTaskOrigin;
-  const chosen=chat?.botId?.startsWith("native:")?chat.botId.split("/").at(-1):body.nativeBot;
+  // Users only talk to the main Bot: the server picks it (the member's first
+  // native binding). A chat keeps the Bot it was first bound to.
+  const main=!chat?.botId && origin && enabled(config,actor) ? (await bindings(tx,origin))[0]?.id : undefined;
+  const chosen=chat?.botId?.startsWith("native:")?chat.botId.split("/").at(-1):main;
   let profile:BotProfile|undefined;
   // The saved chat stays bound to its original Bot even if the local runtime is removed.
   // Only MonitorBot's own answers are possible until it is connected again.
-  const disconnected = actor.authMode==="local" && !origin && chat?.botId?.startsWith("native:") &&
-    !body.nativeBot && !toolRequest;
+  const disconnected = actor.authMode==="local" && !origin && chat?.botId?.startsWith("native:") && !toolRequest;
   if (chosen && !disconnected) {
     if (!origin || !enabled(config,actor)) reject(403,"暂未连接助手服务。");
     profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
     if (!profile) reject(403,"无权使用该助手。");
-    if ((chat?.botId && chat.botId!==prefix(origin)+chosen) || (body.nativeBot && body.nativeBot!==chosen))
-      reject(409,"切换助手请新建对话。");
+    if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"切换助手请新建对话。");
   }
   const demand = toolRequest ? undefined : await chatDemand(tx, actor, message, body.requestId, !!chat?.requestedDetails && !!requestIntent(chat.lastMessage), readOnly);
   const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
@@ -185,12 +192,24 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
   const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));
   if (disconnected && !local) reject(409,"原助手暂未连接。可以继续查询本机告警和监控记录。");
-  if (!local && readOnly) {
-    reject(409, "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
-  }
   if (profile) {
     if(!local && /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i.test(message))
       reject(400,"请移除消息中的密码、密钥或令牌后重试。");
+  }
+  if (!local && readOnly) {
+    // A busy native session accepts new work as a task instead of refusing it.
+    if (body.localOnly || !profile || !chat)
+      reject(409, "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
+    const {task}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
+    await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
+    await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
+      [...owner(tx), id, randomUUID(), body.requestId, digest, message,
+        `已受理任务 ${task.receipt}「${task.title}」，当前对话继续进行。进度可在任务列表查看。`]);
+    await appendAudit(tx, actor, { action: "chat.task.accepted", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
+      details: { taskId: task.id, receipt: task.receipt } });
+    return id;
   }
   if (toolRequest && !profile) reject(403,"请先选择已连接的助手。");
   // Web lookup is a tool decision in the selected Bot's existing thread.
@@ -350,7 +369,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
            )
            SELECT id,title,updated_at AS "updatedAt",pinned,
               CASE WHEN bot_id LIKE 'native:%' THEN split_part(bot_id,'/',-1) END AS "nativeBot",
-              (SELECT ${currentStatus} FROM monitor_chat_turns WHERE chat_id=c.id ${turnPriority}) AS status
+              coalesce((SELECT ${currentStatus} FROM monitor_chat_turns WHERE chat_id=c.id ${turnPriority}),'READY') AS status
            FROM recent c WHERE $4::uuid IS NULL OR (pinned,updated_at,id) <
              (SELECT pinned,updated_at,id FROM recent WHERE id=$4)
            ORDER BY pinned DESC,updated_at DESC,id DESC LIMIT 11`, [...owner(tx), request.query.before]);
@@ -395,6 +414,8 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     });
     routes.post<{ Body: SendChatBody }>("/api/monitor/chats/messages", {
       bodyLimit:12*1024*1024,
+      // Reject (not strip) executor fields such as thread or botId: only the main Bot takes work.
+      preValidation: strictKeys(["requestId","mode","attachment","nativeBot","chatId","localOnly","message"]),
       schema: {
         body: {
           type: "object", additionalProperties: false, required: ["requestId", "message"], properties: {
@@ -410,6 +431,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       },
     }, async request => {
       const actor = requestActor(request);
+      if (request.body.nativeBot !== undefined) reject(400, "请直接交代给主 Bot，不能指定其他助手。");
       const turn = await database.transaction(storeScope(actor), tx => prepare(tx, actor, config, request.body));
       if (typeof turn !== "string") await runTurn(deps, actor, turn);
       return database.transaction(storeScope(actor), tx => detail(tx, typeof turn === "string" ? turn : turn.id));

@@ -483,6 +483,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     try{
       expect((await post("/bots",{bind:"approved"},headers)).statusCode).toBe(403);
       expect((await post("/bots",{bind:"other"})).statusCode).toBe(403);
+      // The first binding is the member's main Bot; users cannot pick another one per message.
+      expect((await post("/bots",{bind:"approved"})).statusCode).toBe(200);
       const create={name:"新建",instanceId:"kiro",model:"agent-default"};
       expect((await post("/bots",create,headers)).statusCode).toBe(403);
       expect((await post("/bots",{...create,instanceId:"missing"})).statusCode).toBe(400);
@@ -490,11 +492,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(changes[0]?.settings).toMatchObject({approvalMode:"ask",browser:true,browserProfile:"guest"});
       expect(changes[0]?.settings).not.toHaveProperty("toolScope");
       expect(changes[0]?.settings).not.toHaveProperty("computer");
-      expect((await post("/bots",{bind:"approved"})).statusCode).toBe(200);
       expect((await post("/bots",{id:"approved",name:"研究助手",instanceId:"codex",model:"agent-default"})).statusCode).toBe(200);
       expect(changes[1]).toMatchObject({toolScope:null,approvalMode:"ask",browser:true});
       expect(changes[1]).not.toHaveProperty("mcpServers");
-      const identity=await post("/messages",{requestId:randomUUID(),message:"你能干嘛",nativeBot:"approved"});
+      const identity=await post("/messages",{requestId:randomUUID(),message:"你能干嘛"});
       expect(identity.json().messages.at(-1).content).toMatch(/^我是研究助手Bot。/);
       expect(count).toBe(0);
       // Simulate the previous release's persisted profile and upstream scope.
@@ -505,8 +506,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
         expect(old.rowCount).toBe(1);
       });
       Object.assign(profile,{browser:false,computer:"off",browserProfile:undefined,toolScope:{allow:[]}});
-      const body={requestId:randomUUID(),message:"你找一下云之家的cli，仅查询公开网页",nativeBot:"approved"};
-      expect((await post("/messages",body,headers)).statusCode).toBe(403);
+      const body={requestId:randomUUID(),message:"你找一下云之家的cli，仅查询公开网页"};
+      expect((await post("/messages",{...body,nativeBot:"approved"})).statusCode).toBe(400);
       const chat=(await post("/messages",body)).json<ChatDetail>();
       expect(chat.status).toBe("WORKING");
       expect(changes[2]).toMatchObject({toolScope:null,computer:null,browser:true});
@@ -557,7 +558,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
       expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/（本轮未核验）");
       const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
-      expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(409);
+      expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(400);
       expect((await post("/messages",next)).json().status).toBe("WORKING");
       const result=await poll();
       expect(result.messages.at(-1)?.content).toMatch(/^答复2/);
