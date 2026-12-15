@@ -25,3 +25,17 @@ describe("R6 P2-5: the main Bot's upstream id is fixed per member", async () => 
     expect(mainBotUpstreamId({ ...a, userId: "you" })).not.toBe(mainBotUpstreamId(a));
   });
 });
+
+describe("R6 P2-7 / P2-16: requirement size and secrets", async () => {
+  const { revisedSpec, MAX_SPEC } = await import("../tasks.ts");
+  const { redactSecrets, SECRET } = await import("../../routes/monitor/shared.ts");
+  it("stops a requirement that grew past the cap instead of growing the planning prompt", () => {
+    expect(revisedSpec("旧需求", 2, "加一列")).toContain("【第 2 版修改");
+    expect(() => revisedSpec("x".repeat(MAX_SPEC), 3, "再改")).toThrow(/累计需求已超过/);
+  });
+  it("masks keys and passwords before a requirement is kept as a regression sample", () => {
+    const text = redactSecrets("用 sk-abcdefghijklmnopqrstu 登录，密码：hunter2，Bearer abc.def 也行");
+    expect(text).not.toMatch(/abcdefghijklmnop|hunter2|abc\.def/);
+    expect(SECRET.test(text.replace(/\*\*\*/g, ""))).toBe(true); // the labels stay; only values are masked
+  });
+});

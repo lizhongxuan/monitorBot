@@ -190,6 +190,10 @@ describe("R5 line H: MONITOR_SANDBOX_FALLBACK=unisolated", () => {
     const pass = await verify(home, [{ kind: "exit_code", command: ["/usr/bin/true"] }], 0);
     expect(pass).toMatchObject({ verdict: "PASSED", checks: [{ ok: true }] });
     expect(pass.checks[0]!.detail).toBe(UNISOLATED + "；退出码 0");
+    // R6 P1-11: one total budget for all commands of a run; what is left is the next command's timeout.
+    const slow = await verify(home, [{ kind: "exit_code", command: ["/bin/sleep", "5"] }, { kind: "exit_code", command: ["/usr/bin/true"] }], 0,
+      undefined, { deadline: Date.now() + 1_500 });
+    expect(slow.checks.map(c => c.detail?.replace(UNISOLATED + "；", ""))).toEqual(["命令超时，已终止", "检查总时长已用完，未运行"]);
     const fail = await verify(home, [{ kind: "exit_code", command: ["/usr/bin/false"] }], 0);
     expect(fail).toMatchObject({ verdict: "FAILED", checks: [{ ok: false }] });
     expect(fail.checks[0]!.detail).toMatch(new RegExp("^" + UNISOLATED.replace(/[()]/g, "\\$&") + "；退出码 1"));
