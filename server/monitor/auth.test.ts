@@ -134,6 +134,9 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
     app.post("/api/monitor/tasks/:id/confirmations/:cid", async () => ({ answered: true }));
     app.post("/api/monitor/chats/:id/respond", async () => ({ answered: true }));
     app.post("/api/monitor/tasks", async () => ({ accepted: true }));
+    app.post("/api/monitor/memory/decisions", async () => ({ counted: true }));
+    app.post("/api/monitor/memory/preferences", async () => ({ created: true }));
+    app.patch("/api/monitor/memory/preferences/:id", async () => ({ preference: {} }));
     return app;
   }
   const host = { host: "127.0.0.1:4170" };
@@ -153,6 +156,13 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
       expect(forged.statusCode).toBe(403);
       expect((await app.inject({ method: "POST", url: "/api/monitor/chats/x/respond", headers: { ...browser, "x-csrf-token": csrf },
         payload: {} })).statusCode).toBe(403);
+      // R4 integration: a script must not plant "own" decisions (PA-08 delegation) or preferences (main Bot prompt).
+      for (const [method, url] of [["POST", "/api/monitor/memory/decisions"], ["POST", "/api/monitor/memory/preferences"],
+        ["PATCH", "/api/monitor/memory/preferences/00000000-0000-4000-8000-000000000003"]] as const) {
+        const res = await app.inject({ method, url, headers: { ...browser, "x-csrf-token": csrf }, payload: {} });
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
+      }
       // A wrong launch token, or a claim without sec-fetch-site, sets nothing.
       expect((await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...browser, "x-csrf-token": csrf },
         payload: { token: "guess" } })).statusCode).toBe(403);

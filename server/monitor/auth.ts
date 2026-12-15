@@ -216,6 +216,9 @@ const LOCAL_COOKIE="monitor_local";
 const CONFIRM_ROUTES=[
   /^\/api\/monitor\/tasks\/[^/]+\/confirmations\/[^/]+$/, // 扩权、合并、发布、告警、执行端卡片
   /^\/api\/monitor\/chats\/[^/]+\/respond$/,             // 对话里的执行端卡片
+  // PA-08: an owner's "own" decision counts towards delegation, and a
+  // preference goes into the main Bot's prompt; neither may come from a script.
+  /^\/api\/monitor\/memory\//,
 ];
 interface LocalSecrets { launch: string; browser: string }
 const localSecrets=new WeakMap<FastifyInstance,LocalSecrets>();
@@ -284,7 +287,7 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
         return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
       if(!["GET","HEAD","OPTIONS"].includes(request.method) && request.headers["x-csrf-token"]!==csrf)
         return reply.code(403).send({error:{code:"CSRF_REJECTED",message:"本机服务已更新，请刷新页面。"}});
-      if(request.method==="POST" && CONFIRM_ROUTES.some(r=>r.test(path)) &&
+      if(!["GET","HEAD","OPTIONS"].includes(request.method) && CONFIRM_ROUTES.some(r=>r.test(path)) &&
           (site!=="same-origin" || !localBrowserConfirmed(app,request)))
         return reply.code(403).send({error:{code:"LOCAL_CONFIRM_REQUIRED",
           message:"确认只能在本机浏览器里完成：请用启动时给出的本机链接打开页面后再确认。"}});
