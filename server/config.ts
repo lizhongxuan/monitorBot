@@ -27,6 +27,8 @@ export interface AppConfig {
   /** PA-02b: the one fixed folder tasks may use by default; each task gets its own subfolder. */
   workspaceRoot?: string;
   nativeBotIds?: string[];
+  /** PA-05: sub-Bots on (MONITOR_MANAGED_BOTS=1); always the PA-02 fixed folder. Unset = tasks run on the main Bot. */
+  managedRoot?: string;
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -234,6 +236,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       || URL.parse(taskOrigin)?.origin !== taskOrigin)) {
     throw new Error("Task history requires a loopback HTTP origin and local mode");
   }
+  const managedFlag = env.MONITOR_MANAGED_BOTS?.trim() ?? "";
+  if (!["", "0", "1"].includes(managedFlag)) throw new Error("MONITOR_MANAGED_BOTS must be 0 or 1");
+  if (managedFlag === "1" && !taskOrigin) throw new Error("MONITOR_MANAGED_BOTS needs MONITOR_TASKS_BASE_URL");
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
   const botId = env.MONITOR_SEARCH_BOT_ID?.trim() ?? "";
   if (origin || botId) {
@@ -291,6 +296,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(taskOrigin ? {localTaskOrigin: taskOrigin} : {}),
     workspaceRoot: resolve(workspaceRoot),
     ...(taskOrigin ? { nativeBotIds: (env.MONITOR_NATIVE_BOT_IDS ?? "").split(",").map(v=>v.trim()).filter(v=>/^[\w-]{1,128}$/.test(v)) } : {}),
+    // Sub-Bots work in the same fixed folder as every task (one scope, PA-02).
+    ...(managedFlag === "1" ? { managedRoot: resolve(workspaceRoot) } : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),

@@ -13,7 +13,8 @@ import { mainBotId, reject } from "./tasks.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
-import { enqueueDispatch, enqueueRefresh, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, type TaskJobPayload } from "./tasks.ts";
+import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_CHECK, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
+import { enqueueManaged, hasCriteria, managedBinding, managedMessage, processManagedJob, respondRework } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
@@ -21,14 +22,15 @@ import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 // is conditional on (revision, holder_seq): an older revision or a retired
 // holder can only append to the archive of its own revision.
 
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot">; pauseConfirmMs?: number };
+// managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 const MAX_UNSENT_RETRIES = 5;
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
-  workspace_path: string | null;
+  workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
 }
 
 function payloadOf(job: StoredJob): TaskJobPayload {
@@ -38,10 +40,11 @@ function payloadOf(job: StoredJob): TaskJobPayload {
   return p as TaskJobPayload;
 }
 
-export const sendIdOf = (p: Pick<TaskJobPayload, "taskId" | "revision" | "attempt">) => `${p.taskId}:${p.revision}:${p.attempt}`;
+export { sendIdOf } from "./tasks.ts";
+import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow | undefined> {
-  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,t.workspace_path,
+  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
@@ -49,15 +52,21 @@ async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow |
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0];
 }
 
-async function profileFor(tx: StoreTransaction, origin: string | undefined, botId: string | null) {
+async function profileFor(tx: StoreTransaction, origin: string | undefined, botId: string | null,
+  managed?: { managed_bot_id: string | null; managed_version: number | null }) {
   if (!origin || !botId) return;
+  // A managed sub-Bot is resolved from its registered version, never from the user's bindings.
+  if (managed?.managed_bot_id) {
+    const b = await managedBinding(tx, managed.managed_bot_id, managed.managed_version);
+    return b && prefix(origin) + b.id === botId ? b : undefined;
+  }
   return (await bindings(tx, origin)).find(b => prefix(origin) + b.id === botId);
 }
 
 export interface WriteBack { status?: TaskStatus; summary?: string; thread?: string | null; run?: NativeRun | null; attempt?: number }
 
 /** Conditional write. On a stale (revision, holder) a terminal result is archived under its own revision. */
-export async function writeBack(tx: StoreTransaction, key: { taskId: string; revision: number; holderSeq: number }, patch: WriteBack): Promise<boolean> {
+export async function writeBack(tx: StoreTransaction, key: { taskId: string; revision: number; holderSeq: number; attempt?: number }, patch: WriteBack): Promise<boolean> {
   const scope = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.holderSeq];
   const updated = await tx.query(`UPDATE monitor_tasks SET status=coalesce($7,status),summary=coalesce($8,summary),
       thread_id=coalesce($9,thread_id),native_run=coalesce($10::jsonb,native_run),attempt=coalesce($11,attempt)
@@ -73,9 +82,9 @@ export async function writeBack(tx: StoreTransaction, key: { taskId: string; rev
   if (current.rowCount) return true; // nothing changed
   if (patch.status === "DONE" || patch.status === "FAILED") {
     await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
-        'kind','late_receipt','status',$7::text,'summary',$8::text,'holderSeq',$6::bigint,'at',clock_timestamp()))
+        'kind','late_receipt','status',$7::text,'summary',$8::text,'holderSeq',$6::bigint,'attempt',$9::int,'at',clock_timestamp()))
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND revision=$5`,
-      [...scope, patch.status, patch.summary?.slice(0, 2000) ?? ""]);
+      [...scope, patch.status, patch.summary?.slice(0, 2000) ?? "", key.attempt ?? null]);
     await appendAudit(tx, { action: "task.receipt.archived", objectType: "task", objectId: key.taskId, outcome: "SUCCEEDED",
       details: { revision: key.revision, holderSeq: key.holderSeq, status: patch.status } });
   }
@@ -86,10 +95,14 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if (job.kind === TASK_DISPATCH) return dispatchTask(deps, scope, job, signal);
   if (job.kind === TASK_REFRESH) return refreshTask(deps, scope, job);
   if (job.kind === TASK_PAUSE) return pauseTask(deps, scope, job);
+  if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
+    if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
+    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed }, scope, job);
+  }
   throw new Error("UNKNOWN_JOB_KIND");
 }
 
-async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: StoredJob, signal?: AbortSignal) {
+async function dispatchTask({ database, config, managed }: Deps, scope: StoreScope, job: StoredJob, signal?: AbortSignal) {
   const p = payloadOf(job);
   const token = job.lease_token!;
   const user = { ...scope, userId: p.userId };
@@ -113,6 +126,14 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
         { id: p.taskId, revision: p.revision, workspacePath: where }, { root, grants: [] }).decision !== "auto")
         return { refuse: "任务文件夹不在授权范围内，未派发" };
     }
+    // PA-05: a revision runs on a sub-Bot only after the main Bot planned it
+    // (acceptance checks fixed) and the server bound a trial-passed sub-Bot.
+    if (managed && origin && !(task.managed_bot_id && await hasCriteria(tx, p.taskId, p.revision))) {
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { assign: true } })) throw new Error("LEASE_LOST");
+      const { userId: _u, ...rest } = p;
+      await enqueueManaged(tx, TASK_ASSIGN, rest);
+      return { handed: true as const };
+    }
     if (!task.bot_id && origin) {
       // Accepted before any Bot was connected: bind the recorded main Bot now.
       const first = await mainBotId(tx, origin);
@@ -122,11 +143,13 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
           AND bot_id IS NULL AND holder_seq=$6`, [user.organizationId, user.projectId, user.userId, p.taskId, task.bot_id, p.holderSeq]);
       }
     }
-    const profile = await profileFor(tx, origin, task.bot_id);
+    const profile = await profileFor(tx, origin, task.bot_id, task);
     if (!profile) return { wait: "等待可用的执行助手" };
-    return { task, profile };
+    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt) : undefined;
+    return { task, profile, brief };
   });
-  const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq };
+  const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
+  if ("handed" in ctx) return;
   if ("stale" in ctx) {
     await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
     return;
@@ -154,7 +177,7 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
     });
     return;
   }
-  const { task, profile } = ctx;
+  const { task, profile, brief } = ctx;
   let begun = false;
   let holderSeq = p.holderSeq;
   let abort: "LEASE_LOST" | "TASK_CHANGED" | undefined;
@@ -186,10 +209,14 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
   // Resume: continue in the paused thread (context and workspace files are
   // kept). If that thread is unusable, a new thread names the kept work.
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
-  const resume = p.reason === "revise"
-    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}请按下面的新需求继续，旧需求作废；已完成且仍符合新需求的部分不要重做。\n\n需求：\n${task.spec}`
-    : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n需求：\n${task.spec}`;
-  let state = await submit(p.continueThread ?? null, p.continueThread ? resume : task.spec);
+  const fresh = brief ?? task.spec;
+  const resume = p.reason === "rework"
+    ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变，不要修改验收要求。\n\n${fresh}`
+    : p.reason === "revise"
+    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}请按下面的新需求继续，旧需求作废；已完成且仍符合新需求的部分不要重做。\n\n${brief ? fresh : "需求：\n" + task.spec}`
+    : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n${brief ? fresh : "需求：\n" + task.spec}`;
+  // A rework on a new configuration version starts a new thread on its own Bot, with the full task.
+  let state = await submit(p.continueThread ?? null, p.continueThread || p.reason === "rework" ? resume : fresh);
   if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
     state = await submit(null, resume);
   if (!begun) {
@@ -249,7 +276,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     // QUEUED here means accepted but queued by the executor (over its thread limit).
     if (!task || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq ||
         !(["RUNNING", "NEEDS_CONFIRM", "UNKNOWN"].includes(task.status) || (task.status === "QUEUED" && task.native_run))) return;
-    return { task, profile: await profileFor(tx, origin, task.bot_id) };
+    return { task, profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!ctx) {
     await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
@@ -304,9 +331,11 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     else status = "QUEUED";
   }
   const live = status === "RUNNING" || status === "NEEDS_CONFIRM" || status === "QUEUED";
-  const summary = status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
-    : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
   await database.transaction(user, async tx => {
+    // PA-05: a reported completion only triggers the independent verifier.
+    if (status === "DONE" && await hasCriteria(tx, p.taskId, p.revision)) status = "CHECKING";
+    const summary = status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
+      : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
@@ -315,6 +344,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
     else if (status !== "NEEDS_CONFIRM") await voidCardConfirmations(tx, p.taskId, null, "执行端已不再等待这次确认");
+    if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt });
   });
 }
 
@@ -337,6 +367,8 @@ async function openConfirmation(tx: StoreTransaction, input: { taskId: string; r
 export async function respondTask(deps: Deps, user: StoreScope, taskId: string, confirmationId: string, body: TaskConfirmationBody) {
   const { database, config } = deps;
   const origin = config.localTaskOrigin;
+  // PA-05: an over-budget rework card is answered locally; it never reaches the executor.
+  if (await respondRework(deps, user, taskId, confirmationId, body)) return;
   const taken = await database.transaction(user, async tx => {
     const task = (await tx.query<TaskRow & { holder_seq: string }>(`SELECT t.*, '' AS spec, 0 AS pending FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE`,
@@ -360,17 +392,19 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
     await enqueueRefresh(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt }, 30_000);
     await appendAudit(tx, { action: "task.confirmation.answered", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, behavior: body.behavior, revision: task.revision } });
-    return { task, decision, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id) };
+    return { task, decision, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!taken.profile || !origin) reject(409, "无法确认原助手。");
   const { task, decision, sendId, holderSeq } = taken;
   const state = await nativeTurn(origin, { profile: taken.profile, thread: task.thread_id, turnId: sendId, run: task.native_run!,
     decision, task: { id: taskId, revision: task.revision } });
-  const status = FROM_TURN[state.status] ?? "UNKNOWN";
+  let status = FROM_TURN[state.status] ?? "UNKNOWN";
   const run = "run" in state && state.run ? state.run : undefined;
   await database.transaction(user, async tx => {
-    const key = { taskId, revision: task.revision, holderSeq };
-    if (!await writeBack(tx, key, { status, summary: status === "DONE" ? "已完成，待验收" : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
+    const key = { taskId, revision: task.revision, holderSeq, attempt: task.attempt };
+    if (status === "DONE" && await hasCriteria(tx, taskId, task.revision)) status = "CHECKING";
+    if (!await writeBack(tx, key, { status, summary: status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
+    if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
     if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId, revision: task.revision, thread: task.thread_id!, sendId, action: run.pending });
     // The answer is recorded: bring the safety-net refresh forward so polling resumes now.
@@ -397,7 +431,7 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
         extract(epoch from clock_timestamp()-requested_at)*1000 AS age FROM monitor_task_commands
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.commandId])).rows[0];
     if (!task || !command || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "PAUSING") return;
-    return { task, command, profile: await profileFor(tx, origin, task.bot_id) };
+    return { task, command, profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!ctx) {
     await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
@@ -415,6 +449,11 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     if (!await writeBack(tx, key, { status, summary })) return;
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,
       attempt: task.attempt + 1, continueThread: task.thread_id!, reason: "revise" });
+    // The paused attempt's place in the history (TaskView.archived).
+    if (status === "PAUSED") await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
+        'kind','paused','attempt',$6::int,'summary',$7::text,'at',clock_timestamp()))
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND revision=$5`,
+      [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, task.attempt, summary]);
     await tx.query(`UPDATE monitor_task_commands SET status=$5,acked_at=clock_timestamp(),upstream_receipt=coalesce(upstream_receipt,'{}'::jsonb)||$6::jsonb
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='ACCEPTED'`,
       [user.organizationId, user.projectId, user.userId, p.commandId, outcome === "STOPPED" ? "APPLIED" : "UNKNOWN", JSON.stringify(receipt)]);

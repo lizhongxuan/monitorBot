@@ -36,16 +36,16 @@ interface Instance {
   instanceId:string;displayName:string;snapshot:{state:string;authenticated:boolean};
   models?:{options:{id:string;label:string;effortLevels?:string[];variants?:{id:string}[]}[]}
 }
-async function engines(origin:string):Promise<BotDirectory["engines"]> {
+export async function engines(origin:string):Promise<BotDirectory["engines"]> {
   const {instances}=await native<{instances:Instance[]}>(origin,"instances");
   return instances.filter(i=>i.snapshot.state==="available" && i.snapshot.authenticated && i.models?.options?.length)
     .map(i=>({id:i.instanceId,name:clean(i.displayName)||i.instanceId,
       models:i.models!.options.map(m=>({id:m.id,label:m.label||m.id,
         levels:m.effortLevels?.map(x=>"effort:"+x)??m.variants?.map(v=>"variant:"+v.id)??[]}))}));
 }
-interface Upstream {
+export interface Upstream {
   id:string; name:string; approvalMode:string; soul?:string; computer?:string; browser?:boolean; browserProfile?:string;
-  busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]};
+  busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]}; cwd?:string|null;
   modelSelection:{instanceId:string;model:string;effort?:string;variant?:string};
   tasks:{threadId:string;busy?:boolean;modelSelection?:Upstream["modelSelection"]}[];
 }
@@ -64,9 +64,24 @@ function projectBot(b:Upstream,allowLegacy=false):BotProfile|undefined {
   return {id:b.id,name:clean(b.name,40)||"专用助手",instanceId,model,intensity:intensity(b.modelSelection)};
 }
 
+// PA-05: a server-managed sub-Bot is never a user Bot. Its tool scope and
+// folder are restricted on purpose, so the user-Bot rule (all tools) does not
+// apply; instead the upstream Bot must match the registered version exactly.
+export interface ManagedExpect { toolScope:{allow:string[];deny:string[]}; cwd:string; soulHash:string }
+const sorted=(a?:string[])=>[...(a??[])].sort();
+function managedBot(b:Upstream,m:ManagedExpect):BotProfile|undefined {
+  if(!validId(b.id)||!b.modelSelection||b.approvalMode!=="ask"||b.autoApprove||b.alwaysAllow?.length)return;
+  if(b.browser!==false||b.computer!=null||b.cwd!==m.cwd)return;
+  if(JSON.stringify(sorted(b.toolScope?.allow))!==JSON.stringify(sorted(m.toolScope.allow))||
+    JSON.stringify(sorted(b.toolScope?.deny))!==JSON.stringify(sorted(m.toolScope.deny)))return;
+  if(!b.soul||createHash("sha256").update(b.soul).digest("hex")!==m.soulHash)return;
+  const {instanceId,model}=b.modelSelection;
+  return {id:b.id,name:clean(b.name,40)||"子 Bot",instanceId,model,intensity:intensity(b.modelSelection)};
+}
+
 // Only upgrade MonitorBot's historical browser-only / chat-only profiles.
 // Never overwrite a custom tool policy or a user-edited system prompt.
-type Binding=BotProfile & {browser?:boolean};
+export type Binding=BotProfile & {browser?:boolean;managed?:ManagedExpect};
 function legacy(b:Upstream,p:Binding) {
   if(typeof p.browser!=="boolean" || b.browser!==p.browser || b.computer!==(p.browser?"browser":"off") ||
     (p.browser && b.browserProfile!=="guest") || (!p.browser && b.browserProfile) || b.toolScope?.deny?.length)return false;
@@ -89,8 +104,8 @@ export const prefix=(origin:string)=>"native:"+origin+"/bots/";
 export async function verify(origin:string,p:Binding,thread?:string|null,mode:"edit"|"send"|"check"="edit"):Promise<Upstream> {
   if(!validId(p.id))refuse(403,"助手不可用");
   const {bot}=await native<{bot:Upstream}>(origin,"bots/"+p.id+"?messages=0");
-  const old=legacy(bot,p);
-  const current=projectBot(bot,old);
+  const old=!p.managed&&legacy(bot,p);
+  const current=p.managed?managedBot(bot,p.managed):projectBot(bot,old);
   if(!current||current.id!==p.id||current.instanceId!==p.instanceId||
     current.model!==p.model||current.intensity!==p.intensity)refuse(409,"助手权限或模型已变更，请在 Bot 设置中核对。");
   if(thread){
@@ -100,8 +115,9 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
     if(s&&(s.instanceId!==p.instanceId||s.model!==p.model||intensity(s)!==p.intensity))
       refuse(409,"原线程使用不同的模型，请新建对话。");
   }
-  if (mode==="send" && (old || managedPrompt(bot))){
-    if(bot.busy)refuse(409,"请等待助手完成当前任务。");
+  // Upgrading a legacy profile only resets its own defaults; other threads of
+  // the Bot may keep running (PA-01 6.2: a busy Bot no longer blocks a send).
+  if (mode==="send" && !p.managed && (old || managedPrompt(bot))){
     await native(origin,"bots/"+p.id,old ? upgrade(bot) : {soul:instruction},"PATCH");
     const {browser,...updated}=p;
     return verify(origin,updated,thread,"check");
@@ -127,8 +143,12 @@ function upgrade(bot:Upstream) {
 export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:MonitorDatabase) {
   const path="/api/monitor/chats/bots";
   const origin=config.localTaskOrigin!;
-  const candidates=async()=>{
-    const allowed=config.nativeBotIds?.filter(id=>validId(id)&&![config.openMausBotBotId,config.chatBotId,config.localSearch?.botId].includes(id));
+  // Managed sub-Bots are never offered to, or bound by, the user (PA-05).
+  const managedIds=async(actor:Actor)=>new Set((await db.transaction(storeScope(actor),tx=>tx.query<{upstream_bot_id:string}>(
+    `SELECT upstream_bot_id FROM monitor_managed_bot_versions`))).rows.map(r=>r.upstream_bot_id));
+  const candidates=async(actor:Actor)=>{
+    const managed=await managedIds(actor);
+    const allowed=config.nativeBotIds?.filter(id=>validId(id)&&!managed.has(id)&&![config.openMausBotBotId,config.chatBotId,config.localSearch?.botId].includes(id));
     if(!allowed?.length)return [];
     const {bots}=await native<{bots:Upstream[]}>(origin,"bots?messages=0");
     return bots.filter(b=>allowed.includes(b.id)).flatMap(b=>projectBot(b)??[]);
@@ -137,7 +157,7 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     const actor=requestActor(request);
     if(!enabled(config,actor))return {items:[],engines:[],candidates:[]};
     const items=await db.transaction(storeScope(actor),tx=>bindings(tx,origin));
-    const [available,providers]=await Promise.all([candidates(),engines(origin)]);
+    const [available,providers]=await Promise.all([candidates(actor),engines(origin)]);
     return {items:items.map(({browser,...profile})=>profile),engines:providers,candidates:available.filter(b=>!items.some(i=>i.id===b.id)),settings:origin+"/?connect=ai"};
   });
   routes.post<{Body:Partial<BotProfile>&{bind?:string}}>(path,{schema:{body:{type:"object",additionalProperties:false,properties:{
@@ -151,7 +171,7 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     const items=await db.transaction(scope,tx=>bindings(tx,origin));
     let profile:BotProfile|undefined;
     if(bind){
-      profile=(await candidates()).find(b=>b.id===bind);
+      profile=(await candidates(actor)).find(b=>b.id===bind);
       if(!profile||items.some(b=>b.id===bind))refuse(403,"该助手未获绑定授权。");
     } else {
       const prev=items.find(p=>p.id===id);

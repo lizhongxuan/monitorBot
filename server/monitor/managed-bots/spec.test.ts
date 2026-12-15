@@ -1,0 +1,103 @@
+import { mkdtemp, mkdir, rm, symlink, utimes, writeFile, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { csvHeader, verify } from "./acceptance.ts";
+import { ALWAYS_DENY, extractJson, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateSpec } from "./spec.ts";
+
+const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
+
+describe("sub-Bot spec (PA-05)", () => {
+  const root = "/srv/moni";
+  const ctx = { scope: { folders: [root], tools: ["native:*"] }, models };
+  const good = {
+    name: "订单导出", duty: "导出订单 CSV", instructions: "按需求导出，完成前核对表头。", capabilities: ["csv-export"],
+    model: { instanceId: "opencode", model: "m1" }, tools: { allow: ["native:shell"] }, folder: root,
+    trial: { prompt: "在 {workspace} 写 a.csv", checks: [{ kind: "csv_header", path: "a.csv", columns: ["订单号"] }] },
+  };
+
+  it("accepts a complete spec, fills limits and always denies agents and browser tools", () => {
+    const r = validateSpec(good, ctx);
+    expect("spec" in r && r.spec).toMatchObject({ name: "订单导出", limits: { concurrency: 4, reworkBudget: 2 }, tools: { allow: ["native:shell"] } });
+    if ("spec" in r) for (const d of ALWAYS_DENY) expect(r.spec.tools.deny).toContain(d);
+    expect(Object.keys(SUB_BOT_SPEC_SCHEMA.properties)).toEqual(expect.arrayContaining(["name", "duty", "instructions", "model", "tools", "folder", "limits", "trial"]));
+  });
+
+  it.each([
+    ["no name", { name: "" }, "name"],
+    ["no duty", { duty: undefined }, "duty"],
+    ["tools wider than the grant", { tools: { allow: ["mcp:github:*"] } }, "超出授权范围"],
+    ["folder outside the grant", { folder: "/etc" }, "folder 超出授权范围"],
+    ["folder escaping with ..", { folder: root + "/../etc" }, "folder 超出授权范围"],
+    ["a model not on the list", { model: { instanceId: "opencode", model: "gpt-x" } }, "允许列表"],
+    ["an unknown field", { approvalMode: "full" }, "不支持的字段 approvalMode"],
+    ["concurrency over 16", { limits: { concurrency: 17 } }, "limits.concurrency"],
+    ["a check path outside the workspace", { trial: { prompt: "x", checks: [{ kind: "file_exists", path: "../x" }] } }, "相对路径"],
+  ])("refuses %s", (_label, patch, message) => {
+    const r = validateSpec({ ...good, ...patch }, ctx);
+    expect("problems" in r && r.problems.join("|")).toContain(message);
+  });
+
+  it("parses the main Bot's plan and never lets task acceptance trust the reply", () => {
+    const reply = "好的\n```json\n" + JSON.stringify({ capability: "csv-export", subBot: null,
+      acceptance: { checks: [{ kind: "csv_header", path: "out.csv", columns: ["客户名称"] }], reworkBudget: 1 } }) + "\n```";
+    expect(parsePlan(reply)).toMatchObject({ plan: { capability: "csv-export", reworkBudget: 1 } });
+    const lying = JSON.stringify({ capability: "csv-export", acceptance: { checks: [{ kind: "reply_contains", text: "完成" }] } });
+    expect("problems" in parsePlan(lying) && (parsePlan(lying) as { problems: string[] }).problems.join()).toContain("不能依据子 Bot 的回复");
+    expect("problems" in parsePlan("没有 JSON")).toBe(true);
+    expect(parseImprovement('```json\n{"kind":"rework","message":"补上客户名称列"}\n```')).toEqual({ improvement: { kind: "rework", message: "补上客户名称列" } });
+    expect("problems" in parseImprovement('{"kind":"config"}')).toBe(true);
+    expect(extractJson("a {bad} ```json\n{\"x\":1}\n```")).toEqual({ x: 1 });
+  });
+
+  it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {
+    for (const s of ["何时复用", "何时新建", "name", "duty", "instructions", "model", "tools", "folder", "limits", "trial", "acceptance"]) expect(MAIN_BOT_GUIDE).toContain(s);
+    const prompt = planPrompt({ spec: "导出订单", revision: 2, workspace: "/srv/moni/tasks/T-000001", existing: [], scope: ctx.scope, models });
+    expect(prompt).toContain("第 2 版");
+    expect(prompt).toContain('"native:*"');
+  });
+});
+
+describe("independent verifier (PA-05)", () => {
+  let ws = "", outside = "";
+  const since = Date.now() - 60_000;
+  beforeAll(async () => {
+    ws = await realpath(await mkdtemp(join(tmpdir(), "pa05-ws-")));
+    outside = await mkdtemp(join(tmpdir(), "pa05-out-"));
+    await writeFile(join(ws, "empty.csv"), "\n1001,张三\n");
+    await writeFile(join(ws, "missing.csv"), "订单号,金额\n1001,9\n");
+    await writeFile(join(ws, "good.csv"), '\uFEFF订单号,"客户名称",金额\r\n1001,张三,9\r\n');
+    await writeFile(join(ws, "old.csv"), "订单号,客户名称\n");
+    await utimes(join(ws, "old.csv"), new Date(since - 3_600_000), new Date(since - 3_600_000));
+    await writeFile(join(outside, "secret.csv"), "订单号,客户名称\n");
+    await symlink(join(outside, "secret.csv"), join(ws, "link.csv"));
+    await mkdir(join(ws, "reports"));
+    await writeFile(join(ws, "reports", "vitest.json"), JSON.stringify({ numPassedTests: 12, numFailedTests: 0, success: true }));
+    await writeFile(join(ws, "reports", "red.json"), JSON.stringify({ numPassedTests: 11, numFailedTests: 1, success: false }));
+    await writeFile(join(ws, "exit.jsonl"), '{"command":"npm test","exitCode":0}\n{"command":"npm run lint","exitCode":2}\n');
+  });
+  afterAll(async () => { await rm(ws, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); });
+  const col = (path: string) => [{ kind: "csv_header" as const, path, columns: ["订单号", "客户名称"] }];
+
+  it("rejects an empty header and a missing column, accepts quoted headers with a BOM", async () => {
+    expect((await verify(ws, col("empty.csv"), since)).checks[0]).toMatchObject({ ok: false, detail: "表头为空" });
+    expect((await verify(ws, col("missing.csv"), since)).checks[0]!.detail).toMatch(/^缺少列：客户名称/);
+    expect((await verify(ws, col("good.csv"), since)).verdict).toBe("PASSED");
+    expect(csvHeader('"a,b",c\n')).toEqual(["a,b", "c"]);
+  });
+
+  it("never passes a result older than the revision, a symlink out of the workspace or a missing file", async () => {
+    expect((await verify(ws, col("old.csv"), since)).checks[0]!.detail).toContain("旧结果");
+    expect((await verify(ws, col("link.csv"), since)).checks[0]!.detail).toBe("文件指向工作区之外");
+    expect((await verify(ws, [{ kind: "file_exists", path: "nope.txt" }], since)).verdict).toBe("FAILED");
+  });
+
+  it("reads test reports and exit-code records, and ignores the reply for artifact checks", async () => {
+    expect((await verify(ws, [{ kind: "test_report", path: "reports/vitest.json", minPassed: 10 }], since)).verdict).toBe("PASSED");
+    expect((await verify(ws, [{ kind: "test_report", path: "reports/red.json" }], since)).checks[0]!.detail).toBe("失败 1 项");
+    expect((await verify(ws, [{ kind: "exit_code", path: "exit.jsonl" }], since)).checks[0]!.detail).toContain("npm run lint=2");
+    const r = await verify(ws, [{ kind: "file_exists", path: "nope.txt" }], since, "我已完成，文件都在");
+    expect(r.verdict).toBe("FAILED");
+    expect((await verify(ws, [{ kind: "reply_contains", text: "TRIAL-OK" }], since, "TRIAL-OK 7")).verdict).toBe("PASSED");
+  });
+});

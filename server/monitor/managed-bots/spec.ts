@@ -1,0 +1,330 @@
+import { createHash } from "node:crypto";
+import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
+import type { AuthorizedScope } from "./scope.ts";
+
+// PA-05: the structured sub-Bot spec the main Bot designs, its validation,
+// the acceptance-check vocabulary, and the main Bot's instruction for planning.
+// The main Bot only ever proposes; the server validates and creates.
+
+export type Check =
+  | { kind: "file_exists"; path: string }
+  | { kind: "csv_header"; path: string; columns: string[] }
+  | { kind: "file_contains"; path: string; text: string }
+  | { kind: "json_field"; path: string; field: string; equals: string | number | boolean }
+  | { kind: "test_report"; path: string; minPassed?: number }
+  | { kind: "exit_code"; path: string; expected?: number }
+  // Trials only: the reply of a trial run. Task acceptance never trusts the reply.
+  | { kind: "reply_contains"; text: string };
+export const CHECK_KINDS = ["file_exists", "csv_header", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"] as const;
+
+export interface ModelChoice { instanceId: string; model: string; intensity?: string }
+export interface SubBotLimits { concurrency: number; maxTokensPerTask: number; reworkBudget: number; idleReclaimMinutes: number }
+export interface SubBotSpec {
+  name: string;
+  duty: string;
+  instructions: string;
+  capabilities: string[];
+  model: ModelChoice;
+  tools: { allow: string[]; deny: string[] };
+  folder: string;
+  limits: SubBotLimits;
+  trial: { prompt: string; checks: Check[] };
+}
+
+// Concurrency is threads of one upstream Bot (OpenMausBot runs up to 16 per Bot and queues the rest).
+export const LIMIT_DEFAULTS: SubBotLimits = { concurrency: 4, maxTokensPerTask: 200_000, reworkBudget: 2, idleReclaimMinutes: 1440 };
+// Always denied: a sub-Bot never builds or directs other Bots, and never drives a browser.
+export const ALWAYS_DENY = ["mcp:agents:*", "mcp:browser:*"];
+const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
+const TOOL = /^[a-z][a-z0-9_-]{0,31}(?::[a-zA-Z0-9_.*-]{1,64}){0,2}$/;
+
+const checkSchema = {
+  type: "object", required: ["kind"],
+  properties: {
+    kind: { enum: CHECK_KINDS }, path: { type: "string", maxLength: 200 }, columns: { type: "array", items: { type: "string", maxLength: 80 }, minItems: 1, maxItems: 40 },
+    text: { type: "string", minLength: 1, maxLength: 200 }, field: { type: "string", maxLength: 120 }, equals: { type: ["string", "number", "boolean"] },
+    minPassed: { type: "integer", minimum: 0 }, expected: { type: "integer" },
+  },
+};
+/** JSON Schema of a sub-Bot spec, shown to the main Bot verbatim. validateSpec is the authority. */
+export const SUB_BOT_SPEC_SCHEMA = {
+  $schema: "https://json-schema.org/draft/2020-12/schema", title: "SubBotSpec", type: "object", additionalProperties: false,
+  required: ["name", "duty", "instructions", "capabilities", "model", "tools", "folder", "trial"],
+  properties: {
+    name: { type: "string", minLength: 1, maxLength: 24, description: "短名，如 订单导出" },
+    duty: { type: "string", minLength: 1, maxLength: 200, description: "一句话职责" },
+    instructions: { type: "string", minLength: 1, maxLength: 4000, description: "子 Bot 的工作说明：做法、自检步骤、产物约定、禁止事项" },
+    capabilities: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", pattern: CAPABILITY.source }, description: "能力标签，第一个是主能力" },
+    model: { type: "object", required: ["instanceId", "model"], additionalProperties: false,
+      properties: { instanceId: { type: "string" }, model: { type: "string" }, intensity: { type: "string" } } },
+    tools: { type: "object", required: ["allow"], additionalProperties: false,
+      properties: { allow: { type: "array", maxItems: 16, items: { type: "string" } }, deny: { type: "array", maxItems: 16, items: { type: "string" } } } },
+    folder: { type: "string", description: "工作根目录，绝对路径，必须在授权范围内" },
+    limits: { type: "object", additionalProperties: false, properties: {
+      concurrency: { type: "integer", minimum: 1, maximum: 16 }, maxTokensPerTask: { type: "integer", minimum: 1000, maximum: 2_000_000 },
+      reworkBudget: { type: "integer", minimum: 0, maximum: 5 }, idleReclaimMinutes: { type: "integer", minimum: 5, maximum: 10080 } } },
+    trial: { type: "object", required: ["prompt", "checks"], additionalProperties: false, properties: {
+      prompt: { type: "string", minLength: 1, maxLength: 2000, description: "试跑样例；用 {workspace} 指代试跑目录" },
+      checks: { type: "array", minItems: 1, maxItems: 8, items: checkSchema } } },
+  },
+} as const;
+
+export type Problems = string[];
+const str = (v: unknown, min: number, max: number) => typeof v === "string" && !v.includes("\0") && v.trim().length >= min && v.length <= max;
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const only = (o: Record<string, unknown>, keys: string[], where: string, out: Problems) => {
+  for (const k of Object.keys(o)) if (!keys.includes(k)) out.push(`${where}: 不支持的字段 ${k}`);
+};
+
+/** A workspace-relative path: no absolute path, no "..", no hidden control characters. */
+export function safeRelative(p: unknown): string | undefined {
+  if (typeof p !== "string" || !p.trim() || p.length > 200 || /[\0\r\n]/.test(p) || isAbsolute(p) || p.startsWith("~")) return;
+  const n = normalize(p);
+  if (n === "." || n.split(/[\\/]/).includes("..")) return;
+  return n;
+}
+
+export function validateChecks(raw: unknown, where: string, out: Problems, allowReply: boolean): Check[] {
+  if (!Array.isArray(raw) || !raw.length || raw.length > 16) { out.push(`${where}: 需要 1 到 16 项检查`); return []; }
+  const checks: Check[] = [];
+  raw.forEach((c, i) => {
+    const at = `${where}[${i}]`;
+    if (!isObject(c) || !CHECK_KINDS.includes(c.kind as never)) { out.push(`${at}: 未知检查类型`); return; }
+    const path = c.kind === "reply_contains" ? "" : safeRelative(c.path);
+    if (c.kind !== "reply_contains" && !path) { out.push(`${at}: path 必须是工作区内的相对路径`); return; }
+    switch (c.kind) {
+      case "file_exists": only(c, ["kind", "path"], at, out); checks.push({ kind: "file_exists", path: path! }); break;
+      case "csv_header": {
+        only(c, ["kind", "path", "columns"], at, out);
+        const columns = Array.isArray(c.columns) ? c.columns.filter(x => str(x, 1, 80)).map(x => (x as string).trim()) : [];
+        if (!columns.length || columns.length !== (c.columns as unknown[]).length || columns.length > 40) out.push(`${at}: columns 需要 1 到 40 个非空列名`);
+        else checks.push({ kind: "csv_header", path: path!, columns });
+        break;
+      }
+      case "file_contains":
+        only(c, ["kind", "path", "text"], at, out);
+        if (!str(c.text, 1, 200)) out.push(`${at}: text 需要 1 到 200 字`); else checks.push({ kind: "file_contains", path: path!, text: c.text as string });
+        break;
+      case "json_field":
+        only(c, ["kind", "path", "field", "equals"], at, out);
+        if (!str(c.field, 1, 120) || !/^[\w-]+(?:\.[\w-]+)*$/.test(c.field as string) || !["string", "number", "boolean"].includes(typeof c.equals))
+          out.push(`${at}: 需要 field（点分路径）和 equals`);
+        else checks.push({ kind: "json_field", path: path!, field: c.field as string, equals: c.equals as string | number | boolean });
+        break;
+      case "test_report":
+        only(c, ["kind", "path", "minPassed"], at, out);
+        if (c.minPassed !== undefined && !(Number.isInteger(c.minPassed) && (c.minPassed as number) >= 0)) out.push(`${at}: minPassed 必须是非负整数`);
+        else checks.push({ kind: "test_report", path: path!, ...(c.minPassed !== undefined ? { minPassed: c.minPassed as number } : {}) });
+        break;
+      case "exit_code":
+        only(c, ["kind", "path", "expected"], at, out);
+        if (c.expected !== undefined && !Number.isInteger(c.expected)) out.push(`${at}: expected 必须是整数`);
+        else checks.push({ kind: "exit_code", path: path!, ...(c.expected !== undefined ? { expected: c.expected as number } : {}) });
+        break;
+      case "reply_contains":
+        only(c, ["kind", "text"], at, out);
+        if (!allowReply) out.push(`${at}: 任务验收不能依据子 Bot 的回复，只能检查工作区产物`);
+        else if (!str(c.text, 1, 200)) out.push(`${at}: text 需要 1 到 200 字`);
+        else checks.push({ kind: "reply_contains", text: c.text as string });
+        break;
+    }
+  });
+  return checks;
+}
+
+export function within(root: string, path: string) {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel) && !rel.split(sep).includes(".."));
+}
+
+/** A tool pattern is covered when the authorized list holds it or a wildcard over it. */
+export function toolCovered(tool: string, authorized: string[]) {
+  return authorized.some(a => a === tool || (a.endsWith("*") && tool.startsWith(a.slice(0, -1))));
+}
+
+export interface SpecContext { scope: AuthorizedScope; models: ModelChoice[] }
+
+/**
+ * Validate a spec the main Bot proposed. Name and duty are required; tools and
+ * folder may not exceed the PA-02 authorized scope; the model must be one of
+ * the available, allowed models. Returns the normalized spec or the problems.
+ */
+export function validateSpec(raw: unknown, ctx: SpecContext): { spec: SubBotSpec } | { problems: Problems } {
+  const out: Problems = [];
+  if (!isObject(raw)) return { problems: ["子 Bot 规格必须是 JSON 对象"] };
+  only(raw, Object.keys(SUB_BOT_SPEC_SCHEMA.properties), "spec", out);
+  if (!str(raw.name, 1, 24) || /[\p{Cc}\p{Cf}]/u.test(String(raw.name))) out.push("name 必填，1 到 24 字，不含控制字符");
+  if (!str(raw.duty, 1, 200)) out.push("duty（职责）必填，1 到 200 字");
+  if (!str(raw.instructions, 1, 4000)) out.push("instructions 必填，1 到 4000 字");
+  const caps = Array.isArray(raw.capabilities) ? raw.capabilities : [];
+  if (!caps.length || caps.length > 8 || !caps.every(c => typeof c === "string" && CAPABILITY.test(c)) || new Set(caps).size !== caps.length)
+    out.push("capabilities 需要 1 到 8 个不重复的标签（小写字母、数字、连字符）");
+  const m = raw.model;
+  let model: ModelChoice | undefined;
+  if (!isObject(m) || typeof m.instanceId !== "string" || typeof m.model !== "string" || (m.intensity !== undefined && typeof m.intensity !== "string"))
+    out.push("model 需要 instanceId 和 model");
+  else {
+    model = ctx.models.find(x => x.instanceId === m.instanceId && x.model === m.model && (x.intensity ?? "") === ((m.intensity as string | undefined) ?? ""));
+    if (!model) out.push(`model 不在允许列表内：${m.instanceId}/${m.model}`);
+  }
+  const t = raw.tools;
+  let tools: SubBotSpec["tools"] | undefined;
+  if (!isObject(t) || !Array.isArray(t.allow) || (t.deny !== undefined && !Array.isArray(t.deny))) out.push("tools 需要 allow 列表");
+  else {
+    only(t, ["allow", "deny"], "tools", out);
+    const allow = [...new Set(t.allow as unknown[])], deny = [...new Set((t.deny ?? []) as unknown[])];
+    if (![...allow, ...deny].every(x => typeof x === "string" && TOOL.test(x))) out.push("tools 里有无效的工具名");
+    else {
+      const wider = (allow as string[]).filter(x => !toolCovered(x, ctx.scope.tools));
+      if (wider.length) out.push("tools.allow 超出授权范围：" + wider.join(","));
+      tools = { allow: (allow as string[]).sort(), deny: [...new Set([...(deny as string[]), ...ALWAYS_DENY])].sort() };
+    }
+  }
+  let folder: string | undefined;
+  if (typeof raw.folder !== "string" || !isAbsolute(raw.folder) || /[\0\r\n]/.test(raw.folder)) out.push("folder 必须是绝对路径");
+  else {
+    folder = resolve(raw.folder);
+    if (!ctx.scope.folders.some(f => within(f, folder!))) out.push("folder 超出授权范围");
+  }
+  const l = raw.limits === undefined ? {} : raw.limits;
+  const limits = { ...LIMIT_DEFAULTS };
+  if (!isObject(l)) out.push("limits 必须是对象");
+  else {
+    only(l, Object.keys(LIMIT_DEFAULTS), "limits", out);
+    const range: Record<keyof SubBotLimits, [number, number]> = { concurrency: [1, 16], maxTokensPerTask: [1000, 2_000_000], reworkBudget: [0, 5], idleReclaimMinutes: [5, 10080] };
+    for (const k of Object.keys(range) as (keyof SubBotLimits)[]) {
+      if (l[k] === undefined) continue;
+      const v = l[k];
+      if (!Number.isInteger(v) || (v as number) < range[k][0] || (v as number) > range[k][1]) out.push(`limits.${k} 需在 ${range[k][0]} 到 ${range[k][1]} 之间`);
+      else limits[k] = v as number;
+    }
+  }
+  const tr = raw.trial;
+  let trial: SubBotSpec["trial"] | undefined;
+  if (!isObject(tr) || !str(tr.prompt, 1, 2000)) out.push("trial 需要 prompt（试跑样例）和 checks");
+  else {
+    only(tr, ["prompt", "checks"], "trial", out);
+    const checks = validateChecks(tr.checks, "trial.checks", out, true);
+    if (checks.length > 8) out.push("trial.checks 最多 8 项");
+    trial = { prompt: (tr.prompt as string).trim(), checks };
+  }
+  if (out.length || !model || !tools || !folder || !trial) return { problems: out.length ? out : ["规格不完整"] };
+  return { spec: { name: (raw.name as string).trim(), duty: (raw.duty as string).trim(), instructions: (raw.instructions as string).trim(),
+    capabilities: caps as string[], model: { instanceId: model.instanceId, model: model.model, ...(model.intensity ? { intensity: model.intensity } : {}) },
+    tools, folder, limits, trial } };
+}
+
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (isObject(v)) return Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])]));
+  return v;
+}
+export const specHash = (spec: SubBotSpec) => createHash("sha256").update(JSON.stringify(canonical(spec))).digest("hex");
+
+/** The sub-Bot's system prompt. The fixed rules come first and cannot be overridden by the spec. */
+export function soulOf(spec: SubBotSpec) {
+  return [
+    `你是 moni 管理的子 Bot「${spec.name}」。职责：${spec.duty}`,
+    "固定规则：只在每项任务给出的工作目录里读写；不创建、不调度其他 Bot；不改验收标准；做不到就如实说明，不要声称完成。",
+    "工作说明：", spec.instructions,
+  ].join("\n");
+}
+
+export const upstreamModel = (m: ModelChoice) => {
+  const [kind, value] = (m.intensity ?? "").split(":");
+  return { instanceId: m.instanceId, model: m.model, ...(kind && value ? { [kind]: value } : {}) };
+};
+
+/**
+ * The main Bot's instruction for designing and assigning sub-Bots. It is sent
+ * as the opening of every planning request (a dedicated thread per plan), so
+ * the main Bot's chat prompt, shared with the user's own Bots, stays unchanged.
+ */
+export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。
+
+何时复用：已有子 Bot 的主能力与任务一致、目录在其工作根目录内、所需工具不超过它的工具范围时，复用它（capability 写它的主能力，subBot 写 null）。
+何时新建：没有能力匹配的子 Bot，或已有子 Bot 的工具或目录不够时，设计一个新的（subBot 写完整规格）。不要为一次性的小差别新建；同一能力只保留一个子 Bot。
+参数怎么定：
+- name：短名，体现职责，如“订单导出”。duty：一句话职责。
+- instructions：写清做法、产物放在哪里、完成前的自检步骤（逐项对照需求核对产物，例如表头列名、测试是否全部通过），以及禁止事项。
+- capabilities：小写连字符标签，第一个是主能力，如 csv-export。
+- model：只能从“可用模型”里选。要读写文件或跑命令选 CLI 引擎；纯文字可选 API 模型。
+- tools：allow 只列需要的工具，不得超出“授权工具”；agents 与 browser 工具服务端一律禁止。
+- folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
+- limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
+- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录，checks 检查它产出的文件。试跑通过才会派活。
+验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
+file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{path,minPassed}（vitest/jest JSON 报告）、exit_code{path,expected}（JSON {"command","exitCode"}）。
+只回复一个 \`\`\`json 代码块，不要别的文字。`;
+
+export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":"给子 Bot 的任务说明（可选）","acceptance":{"checks":[...],"reworkBudget":2}}`;
+
+export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[] }
+
+export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[] }) {
+  return [MAIN_BOT_GUIDE, "",
+    "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
+    "回复格式：", PLAN_SCHEMA_HINT, "",
+    "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",
+    "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
+    "可用模型：" + JSON.stringify(input.models),
+    `任务工作区（验收路径相对它）：${input.workspace}`, "",
+    `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
+}
+
+export interface Plan { capability: string; subBot: unknown | null; brief?: string; checks: Check[]; reworkBudget: number }
+
+/** Pull the last JSON object out of a reply (a ```json block, or the whole text). */
+export function extractJson(text: string): unknown {
+  const blocks = [...text.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/g)].map(m => m[1]!);
+  for (const candidate of [...blocks.reverse(), text]) {
+    const start = candidate.indexOf("{"), end = candidate.lastIndexOf("}");
+    if (start < 0 || end <= start) continue;
+    try { return JSON.parse(candidate.slice(start, end + 1)); } catch { /* try the next one */ }
+  }
+  return undefined;
+}
+
+export function parsePlan(text: string): { plan: Plan } | { problems: Problems } {
+  const raw = extractJson(text);
+  const out: Problems = [];
+  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象"] };
+  if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
+  const acc = raw.acceptance;
+  let checks: Check[] = [];
+  let budget = LIMIT_DEFAULTS.reworkBudget;
+  if (!isObject(acc)) out.push("acceptance 必填，含 checks");
+  else {
+    checks = validateChecks(acc.checks, "acceptance.checks", out, false);
+    if (acc.reworkBudget !== undefined) {
+      if (!Number.isInteger(acc.reworkBudget) || (acc.reworkBudget as number) < 0 || (acc.reworkBudget as number) > 5) out.push("acceptance.reworkBudget 需在 0 到 5 之间");
+      else budget = acc.reworkBudget as number;
+    }
+  }
+  if (raw.brief !== undefined && !str(raw.brief, 0, 4000)) out.push("brief 最多 4000 字");
+  if (out.length) return { problems: out };
+  return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(raw.brief ? { brief: (raw.brief as string).trim() } : {}), checks, reworkBudget: budget } };
+}
+
+export type Improvement = { kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string };
+
+export function improvePrompt(input: { spec: string; revision: number; attempt: number; evidence: { name: string; ok: boolean; detail?: string }[];
+  bot: SubBotSpec; version: number; left: number }) {
+  return [`你是主 Bot moni。子 Bot「${input.bot.name}」（第 ${input.version} 版配置）完成的任务没有通过服务端的独立验收。`,
+    "先判断原因：只是这一次做漏了，就给返工指令；子 Bot 的做法本身会反复漏检（例如自检步骤没覆盖这项），就给新的工作说明，服务端会生成新版本配置，先用旧失败样本、正常样本试跑通过才启用，旧版本不受影响。",
+    "验收标准不能放宽，也不要让子 Bot 改验收。",
+    `剩余返工次数：${input.left}`,
+    "只回复一个 ```json 代码块：{\"kind\":\"rework\",\"message\":\"返工指令\"} 或 {\"kind\":\"config\",\"instructions\":\"完整的新工作说明\",\"reason\":\"为什么要改配置\"}", "",
+    "验收证据：", JSON.stringify(input.evidence), "",
+    "当前工作说明：", input.bot.instructions, "",
+    `任务需求（第 ${input.revision} 版，第 ${input.attempt} 次尝试）：`, input.spec].join("\n");
+}
+
+export function parseImprovement(text: string): { improvement: Improvement } | { problems: Problems } {
+  const raw = extractJson(text);
+  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象"] };
+  if (raw.kind === "rework" && str(raw.message, 1, 4000)) return { improvement: { kind: "rework", message: (raw.message as string).trim() } };
+  if (raw.kind === "config" && str(raw.instructions, 1, 4000) && str(raw.reason, 1, 500))
+    return { improvement: { kind: "config", instructions: (raw.instructions as string).trim(), reason: (raw.reason as string).trim() } };
+  return { problems: ["kind 必须是 rework（含 message）或 config（含 instructions 和 reason）"] };
+}

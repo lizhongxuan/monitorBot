@@ -387,3 +387,13 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 **TaskView 追加字段**　`confirmation.category`：`permission`、`question`、`expand_scope`、`alert_rule`、`alert_recipient`、`code_merge`、`prod_release`。`confirmation.target`：一行说明要动什么（权限卡片显示真实路径）。执行端卡片优先显示；没有卡片时也会显示待处理的服务端请求（扩权、合并、发布、告警），此时 `action` 为 `{kind:"permission",tool:"scope.expand"…,input:target,canAllow:true}`。`lastConfirmation`：`{state,reason?,at}`，最近一张已不再待处理的确认，`state` 为 `approved`、`rejected`、`expired`（原因"超过有效期未处理"）或 `voided`（原因如"授权已撤销""任务需求已改为第 2 版""任务已改派给其他执行者""执行端的待确认请求已变化"）。
 
 **给 PA-05 的服务端函数**（`server/monitor/authorization.ts`）　`decide(action, task, ctx?)` 返回 `"auto"|"ask"`，`evaluate()` 另给原因和所用授权；`taskWorkspace(root, taskId)`、`ensureTaskWorkspace(root, taskId)`；`authorizationContext(tx, root, taskId)` 读出任务绑定和有效授权；`requestActionConfirmation` / `consumeActionConfirmation` 处理四类逐次确认（绑定版本、执行者、目标和分支，只能用一次）。
+
+## 受管子 Bot 与独立验收（PA-05）
+
+只在 worker 配了 `MONITOR_MANAGED_ROOT`（授权的固定文件夹，绝对路径，需同时有 `MONITOR_TASKS_BASE_URL`）时启用；不配则任务仍由主 Bot 执行，行为与 PA-01 相同。
+
+- `GET /api/monitor/managed-bots` → `{items:[{id,capability,name,duty,status,activeVersion,lastUsedAt,versions:[{version,status,specHash,reason,createdAt,promotedAt,trial:[{sample,verdict}]}],usage:{runs,tasks,tokens,maxRework,avgDurationMs}}]}`。只读，角色同任务接口。没有创建、修改、绑定或直接对话子 Bot 的接口；`POST /chats/bots` 的 `bind`/`id` 指向受管子 Bot 时 403，候选列表不含受管子 Bot。
+- `TaskView.acceptanceEvidence?`：`{revision, verdict:'PASSED'|'FAILED', checks:[{name,ok,detail?}], checkedAt}`，只给当前修订的最新一次验收；新修订在验收前没有这个字段。
+- `TaskView.archived?`：`[{revision, attempt, reason:'superseded'|'late_receipt'|'paused', summary?, at}]`，来自各修订的 `monitor_task_revisions.archived`，按时间先后。旧的迟到回执若没有尝试号记为 0。
+- 状态：子 Bot 报告完成后任务进 `CHECKING`，服务端检查工作区产物后进 `DONE`（`acceptance:PASSED`）；未通过时 `acceptance:FAILED`，在返工预算内回到 `QUEUED` 由主 Bot 安排返工，超出预算进 `NEEDS_CONFIRM`，卡片是 `question`，选项 `再返工一次` / `按现状结束`，用 `POST /tasks/:id/confirmations/:cid` 回答（`{behavior:"answer",message:"再返工一次"}` 或 `{behavior:"deny"}`），一次有效。
+- 任务派发的上游 sendId 为 `<taskId>_r<修订>_a<尝试>`（OpenMausBot 只收 `^[A-Za-z0-9_-]{16,80}$`）。
