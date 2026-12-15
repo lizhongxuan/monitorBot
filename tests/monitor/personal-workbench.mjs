@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { Pool } from "pg";
 import { createMonitorApp } from "../../server/main.ts";
 import { loadConfig } from "../../server/config.ts";
+import { issueLaunchToken } from "../../server/monitor/auth.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
 
@@ -77,8 +78,15 @@ try{
   assert.deepEqual(actor.roles,[]);
   assert.equal(actor.displayName,"我");
   const path="/api/monitor/chats";
+  // R5 line S: every write needs the cookie of a page that opened a one-time launch link; this script acts as such a page.
+  const claim=await fetch(url+"/api/monitor/session/claim",{method:"POST",headers:{"Content-Type":"application/json","x-csrf-token":csrfToken,"sec-fetch-site":"same-origin"},
+    body:JSON.stringify({token:issueLaunchToken(app)})});
+  assert.equal(claim.status,200);
+  const writeHeaders={"Content-Type":"application/json","x-csrf-token":csrfToken,"sec-fetch-site":"same-origin",cookie:claim.headers.get("set-cookie").split(";")[0]};
+  // Without that cookie a write is refused even with the CSRF token.
+  assert.equal((await fetch(url+path+"/bots",{method:"POST",headers:{...writeHeaders,cookie:""},body:"{}"})).status,403);
   const post=async(route,data)=>{
-    const res=await fetch(url+path+route,{method:"POST",headers:{"Content-Type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify(data)});
+    const res=await fetch(url+path+route,{method:"POST",headers:writeHeaders,body:JSON.stringify(data)});
     assert.equal(res.status,200,route+" "+(res.ok?"":await res.text()));
     return res.json();
   };
@@ -89,7 +97,7 @@ try{
   page.setDefaultTimeout(7500);
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
-  await page.goto(url+"/#chat/main");
+  await page.goto(url+"/?launch="+issueLaunchToken(app)+"#chat/main");
   await page.locator(".mb-compose textarea").waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(),/演示角色|登录|超级管理|企业账号|提醒管理员/);
   await page.getByLabel("这台电脑",{exact:true}).click();
@@ -100,7 +108,7 @@ try{
   for(const name of ["资料助手","写作助手"])await post("/bots",{name,instanceId:"kiro",model:"default"});
   // The server picks the main Bot (the first one bound); the request cannot name one.
   // The workbench sends to the one main session (POST /sessions/main creates it once).
-  const mainSession=await fetch(url+"/api/monitor/sessions/main",{method:"POST",headers:{"Content-Type":"application/json","x-csrf-token":csrfToken},body:"{}"});
+  const mainSession=await fetch(url+"/api/monitor/sessions/main",{method:"POST",headers:writeHeaders,body:"{}"});
   assert.equal(mainSession.status,200,await mainSession.clone().text());
   const started=await post("/messages",{requestId:randomUUID(),chatId:(await mainSession.json()).id,message:"查一下今天的 AI 新闻"});
   const poll=()=>post("/"+started.id+"/refresh",{});
@@ -109,7 +117,7 @@ try{
   assert.equal((await poll()).status,"READY");
   await app.close();
   url=await start();
-  await page.goto(url+"/#chat/main");
+  await page.goto(url+"/?launch="+issueLaunchToken(app)+"#chat/main");
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   // The member talks to one main Bot (moni); there is no Bot picker or direct chat.
   assert.equal(await page.locator(".native-picker,.new-thread").count(),0);
@@ -123,7 +131,7 @@ try{
   await app.close();
   app=await createMonitorApp({config:loadConfig({NODE_ENV:"production",DATABASE_URL:databaseUrl}),database});
   url=await app.listen({host:"127.0.0.1",port:0});
-  await page.goto(url+"/#chat/main");
+  await page.goto(url+"/?launch="+issueLaunchToken(app)+"#chat/main");
   const composer=page.locator(".mb-compose textarea");
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   await composer.fill("现在有哪些未关闭的告警？");

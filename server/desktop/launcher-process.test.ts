@@ -112,6 +112,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
   let dir = "";
   let env: NodeJS.ProcessEnv = {};
   let base = "";
+  let localCookie = "";
 
   function launch(command = "start", extra: string[] = []) {
     const child = spawn(process.execPath, ["--experimental-strip-types", LAUNCHER, command, ...extra], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -136,7 +137,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
     dir = await mkdtemp(join(tmpdir(), "pa18-run-"));
     await mkdir(join(dir, "workspace"));
     const opener = join(dir, "open.sh");
-    await writeFile(opener, `#!/bin/sh\necho "$1" >> "${join(dir, "browser.txt")}"\n`);
+    // R5 line S: the URL comes on stdin, never as an argument (ps would show it); record both to prove it.
+    await writeFile(opener, `#!/bin/sh\nread url\necho "$url" >> "${join(dir, "browser.txt")}"\necho "$#:$*" >> "${join(dir, "argv.txt")}"\n`);
     await chmod(opener, 0o755);
     const port = await freePort();
     base = `http://127.0.0.1:${port}`;
@@ -174,16 +176,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
     expect(serverLog + a.output()).not.toContain(token);
     const browser = { "sec-fetch-site": "same-origin" };
     const csrf = (await (await fetch(base + "/api/monitor/session", { headers: browser })).json() as { csrfToken: string }).csrfToken;
-    const claim = await fetch(base + "/api/monitor/session/claim", { method: "POST",
-      headers: { ...browser, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ token }) });
-    expect(claim.status).toBe(200);
+    const claimWith = (t: string) => fetch(base + "/api/monitor/session/claim", { method: "POST",
+      headers: { ...browser, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ token: t }) });
+    expect((await claimWith(token)).status).toBe(200);
+    // One-time: the same link (browser history, a copy) does not work a second time.
+    expect((await claimWith(token)).status).toBe(403);
+    expect(await readFile(join(dir, "argv.txt"), "utf8")).toBe("0:\n");
     expect(a.output()).toMatch(/数据库就绪：新应用 \d+ 个迁移/);
+    expect(a.output()).toMatch(/旧任务只读 \d+ 个/);
 
     const b = launch();
     expect(await b.exited).toBe(0);
     expect(b.output()).toContain("已在运行");
-    // The second launch asks the running launcher, which reopens the same launch link.
-    expect(await until("the reopen", async () => { const l = await browserLines(); return l.length === 2 ? l : undefined; })).toEqual([opened, opened]);
+    // The second launch asks the running launcher, which gets a NEW one-time link from the server over IPC.
+    const lines = await until("the reopen", async () => { const l = await browserLines(); return l.length === 2 ? l : undefined; });
+    expect(lines[1]).toMatch(new RegExp("^" + base + "/\\?launch=[A-Za-z0-9_-]{20,}$"));
+    const second = new URL(lines[1]!).searchParams.get("launch")!;
+    expect(second).not.toBe(token);
+    expect((await readFile(join(dir, "home", "logs", "server.log"), "utf8")) + a.output() + b.output()).not.toContain(second);
+    const claimed = await claimWith(second);
+    expect(claimed.status).toBe(200);
+    localCookie = claimed.headers.get("set-cookie")!.split(";")[0]!;
+    expect((await claimWith(second)).status).toBe(403);
     expect((await lock()).pid).toBe(a.child.pid);
     expect(alive(info.server) && alive(info.worker)).toBe(true);
   }, 90_000);
@@ -203,8 +217,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
     } finally { client.release(); }
     const session = await (await fetch(base + "/api/monitor/session", { headers: { "sec-fetch-site": "same-origin" } })).json() as { csrfToken: string };
     fake.opt.hold = true;
+    // R5 line S: a write needs the cookie of the page that opened the launch link (the script acts as that page).
     const accepted = await fetch(base + "/api/monitor/tasks", { method: "POST",
-      headers: { "content-type": "application/json", "x-csrf-token": session.csrfToken },
+      headers: { "content-type": "application/json", "x-csrf-token": session.csrfToken, "sec-fetch-site": "same-origin", cookie: localCookie },
       body: JSON.stringify({ requestId: "pa18-" + randomUUID(), message: "整理本周的测试报告" }) });
     expect(accepted.status, await accepted.clone().text()).toBe(200);
     const taskId = (await accepted.json() as { task: { id: string } }).task.id;
@@ -224,6 +239,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
     await ready(c);
     const worker = await readFile(join(dir, "home", "logs", "worker.log"), "utf8");
     expect(worker).toMatch(/monitor worker startup check \[\{"jobs":\{"tasks":/);
+    // R5 line S: the worker entry ran the legacy move and reports it.
+    expect(worker).toMatch(/"legacy":\{"totals":\{"sessions":\d+,"goalRuns":\d+,"monitors":/);
     const thread = await until("the thread", () => [...fake.threads.keys()][0], 5_000);
     fake.finish(thread);
     const task = (id: string) => fetch(base + "/api/monitor/tasks/" + id).then(r => r.json() as Promise<{ status: string; attempt: number }>);

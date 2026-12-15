@@ -7,13 +7,31 @@ ALTER TABLE monitor_managed_bot_versions DROP CONSTRAINT monitor_managed_bot_ver
 ALTER TABLE monitor_managed_bot_versions ADD CONSTRAINT monitor_managed_bot_versions_status_check
   CHECK (status IN ('CREATING','CANDIDATE','ACTIVE','REJECTED','RETIRED','RECLAIMING','RECLAIMED','UNKNOWN'));
 ALTER TABLE monitor_managed_bot_versions ADD COLUMN retired_at timestamptz;
-UPDATE monitor_managed_bot_versions SET retired_at = coalesce(promoted_at, created_at) WHERE status = 'RETIRED';
 
 -- P1-2: misses the verifier caught belong to the capability, so a sub-Bot
 -- created again after an idle reclaim still has to pass them.
 ALTER TABLE monitor_managed_bot_samples ADD COLUMN capability text;
+
+-- R5 line S: 025 forces RLS on these tables, so an owner that is not a
+-- superuser would see no rows here (no app.org is set during migrations):
+-- the backfills would change nothing and SET NOT NULL would then fail on any
+-- old sample. Same pattern as 023/027: lift FORCE for the backfill and put it
+-- back in this one migration transaction. monitor_managed_bots is read by the
+-- join, so it is lifted too.
+ALTER TABLE monitor_managed_bots NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE monitor_managed_bot_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE monitor_managed_bot_samples NO FORCE ROW LEVEL SECURITY;
+UPDATE monitor_managed_bot_versions SET retired_at = coalesce(promoted_at, created_at) WHERE status = 'RETIRED';
+-- Old data: every sample has its Bot (025: FOREIGN KEY ... ON DELETE CASCADE
+-- on the same owner keys), so with RLS lifted every old sample gets the
+-- capability of its Bot and none is left NULL for SET NOT NULL below.
 UPDATE monitor_managed_bot_samples s SET capability = b.capability
-  FROM monitor_managed_bots b WHERE b.id = s.managed_bot_id;
+  FROM monitor_managed_bots b
+ WHERE b.organization_id = s.organization_id AND b.project_id = s.project_id
+   AND b.user_id = s.user_id AND b.id = s.managed_bot_id AND s.capability IS NULL;
+ALTER TABLE monitor_managed_bots FORCE ROW LEVEL SECURITY;
+ALTER TABLE monitor_managed_bot_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE monitor_managed_bot_samples FORCE ROW LEVEL SECURITY;
 ALTER TABLE monitor_managed_bot_samples ALTER COLUMN capability SET NOT NULL;
 CREATE INDEX monitor_managed_bot_samples_capability
   ON monitor_managed_bot_samples (organization_id, project_id, user_id, capability, created_at);

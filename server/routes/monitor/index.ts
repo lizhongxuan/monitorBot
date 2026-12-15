@@ -15,6 +15,7 @@ import { registerManagedBotRoutes } from "./managed-bots.ts";
 import { registerMemoryRoutes } from "./memory.ts";
 import { registerLineB1Routes } from "./line-b1.ts";
 import { registerReminderRoutes } from "./reminders.ts";
+import { registerLegacyRoutes } from "./legacy.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -33,4 +34,6 @@ export async function registerMonitorRoutes(
   await registerHealthRoutes(app, deps);
   await registerLineB1Routes(app, deps);
   await registerReminderRoutes(app, deps);
+  // R5 line S (PA-18): read-only legacy tasks and monitors.
+  await registerLegacyRoutes(app, deps);
 }
