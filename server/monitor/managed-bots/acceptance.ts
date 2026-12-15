@@ -121,7 +121,8 @@ function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: s
   if (run.timedOut) return fail("命令超时，已终止");
   if (c.kind === "exit_code") {
     const expected = c.expected ?? 0;
-    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}；${run.stderr.slice(-160)}`);
+    const tail = run.stderr.trim().slice(-160);
+    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}${tail ? "；" + tail : ""}`);
   }
   const r = reportFrom(run.stdout);
   const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);

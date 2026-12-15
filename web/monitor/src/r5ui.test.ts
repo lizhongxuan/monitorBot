@@ -4,7 +4,8 @@ import { everyMinutes, splitDelegation } from "../../../server/monitor/delegatio
 import { delegationAnswer } from "../../../server/routes/monitor/chat.ts";
 import { buildHealthResponse } from "../../../server/routes/monitor/health.ts";
 import { splitCommand, validateChecks } from "../../../server/monitor/managed-bots/spec.ts";
-import { verify } from "../../../server/monitor/managed-bots/acceptance.ts";
+import { UNISOLATED, verify } from "../../../server/monitor/managed-bots/acceptance.ts";
+import { watchDetail } from "../../../server/monitor/managed-bots/runner.ts";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +51,14 @@ describe("UI P0-1 一句话交办多件事", () => {
       { receipt: "T-000002", title: "监控本机测试", monitor: { everyMinutes: 10, watching: false, runs: 0 } }]);
     expect(text).toContain("拆成 2 件事");
     expect(text).toContain("2. T-000002「监控本机测试」 · 持续监控，跑通后每 10 分钟自动检查一次");
+  });
+});
+
+describe("UI P0-1 监控提醒文字", () => {
+  it("说命令和结果，不带沙箱说明和多余标点", () => {
+    expect(watchDetail([{ name: "npm --prefix calc test 退出码为 0", ok: false, detail: UNISOLATED + "；退出码 1，应为 0" }]))
+      .toBe("npm --prefix calc test：退出码 1，应为 0");
+    expect(watchDetail([{ name: "a", ok: true }, { name: "b", ok: true }])).toBe("2 项检查通过");
   });
 });
 

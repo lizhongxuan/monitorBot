@@ -1,4 +1,4 @@
-import { registerNativeBots, enabled, bindings, prefix, ensureMainBot, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type MainBotState } from "./native-bots.ts";
+import { registerNativeBots, enabled, bindings, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type MainBotState } from "./native-bots.ts";
 import { matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
@@ -256,6 +256,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   // UI P0-2: say why there is no main Bot yet instead of "尚未连接".
   if (!profile && !local && mainState === "offline") reject(409, MAIN_BOT_OFFLINE);
   if (!profile && !local && mainState === "no_model") reject(409, MAIN_BOT_NO_MODEL);
+  if (!profile && !local && mainState === "choose") reject(409, MAIN_BOT_CHOOSE);
   if (toolRequest && !profile) reject(403,"请先选择已连接的助手。");
   // Web lookup is a tool decision in the selected Bot's existing thread.
   const botId = profile ? prefix(origin!)+profile.id : local ? null : checkBot(config, chat?.botId);

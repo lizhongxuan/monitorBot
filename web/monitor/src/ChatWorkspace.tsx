@@ -170,7 +170,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     finally { setConnecting(false); }
   }
   useEffect(() => {
-    if (!visible || autoConnect.current || assistant.service !== "online" || assistant.mainBot || !assistant.canCreate) return;
+    if (!visible || autoConnect.current || assistant.service !== "online" || assistant.mainBot || !assistant.canCreate || assistant.services !== 1) return;
     autoConnect.current = true;
     void connectMain();
   }, [visible, assistant.service, assistant.mainBot, assistant.canCreate]);
@@ -929,7 +929,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <button className="text-link" onClick={() => go("health")}>查看连接</button></p>}
         {assistant.service === "online" && !assistant.mainBot && assistant.canCreate && isMain && <p className="mb-offline" role="status">
           <span>{connecting ? "正在创建主 Bot…" : `还没有主 Bot。${name} 需要一个模型才能回答和安排事情。`}</span>
-          {!connecting && <button className="text-link" onClick={() => void connectMain()}>现在创建</button>}</p>}
+          {!connecting && ((assistant.services ?? 0) > 1
+            ? <button className="text-link" onClick={() => open("Bot 设置")}>选模型</button>
+            : <button className="text-link" onClick={() => void connectMain()}>现在创建</button>)}</p>}
         {isMain && liveCount > 0 && <p className="mb-await" role="status"><span className="sub-dot" data-tone="amber" aria-hidden="true" />
           <span>{liveCount} 件事等你确认</span>
           <button className="text-link" onClick={() => document.querySelector<HTMLElement>(".task-confirms [data-confirm]")?.scrollIntoView({ block: "center" })}>去确认</button></p>}

@@ -17,7 +17,7 @@ import {
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
-import { verify as verifyArtifacts, type CheckResult } from "./acceptance.ts";
+import { UNISOLATED, verify as verifyArtifacts, type CheckResult } from "./acceptance.ts";
 import { authorizedScope, sampleWorkspace, taskWorkspace } from "./scope.ts";
 import {
   improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
@@ -509,7 +509,9 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
 /** One short line about a check run: what failed, or how many passed. */
 export function watchDetail(checks: CheckResult[]): string {
   const failed = checks.filter(c => !c.ok);
-  return (failed.length ? failed.map(c => `${c.name}：${c.detail ?? "未通过"}`).join("；") : `${checks.length} 项检查通过`).slice(0, 300);
+  // A reminder names the command and what it returned; the sandbox note stays in the evidence.
+  const line = (c: CheckResult) => `${c.name.replace(/ 退出码为 -?\d+$/, "")}：${(c.detail ?? "未通过").replace(UNISOLATED + "；", "").replace(/[；;\s]+$/, "")}`;
+  return (failed.length ? failed.map(line).join("；") : `${checks.length} 项检查通过`).slice(0, 300);
 }
 
 // ----- task.watch: a passed monitor re-runs its frozen commands -----

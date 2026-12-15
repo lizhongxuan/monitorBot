@@ -7,6 +7,8 @@ export interface AssistantStatus {
   service: "online" | "offline" | "not_configured" | "unknown";
   mainBot: boolean;
   canCreate: boolean;
+  // Before the main Bot exists: model services to pick from (more than one: the owner picks).
+  services?: number;
 }
 export const STATUS_PATH = "/api/monitor/chats/assistant-status";
 const POLL_MS = 30_000;
@@ -17,7 +19,8 @@ let timer: ReturnType<typeof setInterval> | undefined;
 async function poll() {
   try {
     const next = await request<AssistantStatus>(STATUS_PATH);
-    current = { service: next.service, mainBot: !!next.mainBot, canCreate: !!next.canCreate };
+    current = { service: next.service, mainBot: !!next.mainBot, canCreate: !!next.canCreate,
+      ...(typeof next.services === "number" ? { services: next.services } : {}) };
   } catch {
     // Not reachable at all (or no access): say nothing rather than guess.
     current = { ...current, service: "unknown" };

@@ -143,7 +143,10 @@ function upgrade(bot:Upstream) {
   return {...defaults,computer:null,toolScope:null,...(managed?{soul:instruction}:{})};
 }
 
-export type MainBotState="ok"|"offline"|"no_model"|"disabled";
+// choose: several model services are connected; the owner picks one in Bot 设置
+// (MonitorBot never silently picks which paid service answers).
+export type MainBotState="ok"|"offline"|"no_model"|"choose"|"disabled";
+export const MAIN_BOT_CHOOSE="本机连了几个模型服务。打开「Bot 设置」选一个模型，创建主 Bot 后就能开始。";
 /** UI P0-2: the first model the executor offers, or the one the owner picked. */
 export function pickModel(list:BotDirectory["engines"],want?:{instanceId?:string;model?:string}) {
   for(const e of list)for(const m of e.models)
@@ -171,6 +174,7 @@ async function createMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,wan
   if((await db.transaction(scope,tx=>bindings(tx,origin))).length)return "ok";
   let providers:BotDirectory["engines"];
   try{providers=await engines(origin);}catch{return "offline";}
+  if(!want?.instanceId&&providers.length>1)return "choose";
   const choice=pickModel(providers,want);
   if(!choice)return "no_model";
   const name=clean((await db.transaction(scope,tx=>tx.query<{name:string|null}>(`SELECT name FROM monitor_assistant_profiles
@@ -210,7 +214,10 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     const actor=requestActor(request);
     const service=await executorStatus(config);
     const bound=!!origin&&enabled(config,actor)&&(await db.transaction(storeScope(actor),tx=>bindings(tx,origin))).length>0;
-    return {service,mainBot:bound,canCreate:!!config.personal&&enabled(config,actor),checkedAt:new Date().toISOString()};
+    const canCreate=!!config.personal&&enabled(config,actor);
+    // Only before the main Bot exists: how many model services the owner could pick from.
+    const services=!bound&&canCreate&&service==="online"?(await engines(origin).catch(()=>[])).length:undefined;
+    return {service,mainBot:bound,canCreate,...(services!==undefined?{services}:{}),checkedAt:new Date().toISOString()};
   });
   routes.post<{Body:{instanceId?:string;model?:string}}>(path+"/main",{schema:{body:{type:"object",additionalProperties:false,properties:{
     instanceId:{type:"string",maxLength:200},model:{type:"string",maxLength:500}}}}},async request=>{
@@ -221,6 +228,7 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     // 409, not 503: the client shows a 4xx message as it is (a 5xx becomes a generic line).
     if(state==="offline")refuse(409,MAIN_BOT_OFFLINE);
     if(state==="no_model")refuse(409,MAIN_BOT_NO_MODEL);
+    if(state==="choose")refuse(409,MAIN_BOT_CHOOSE);
     return {state};
   });
   // Managed sub-Bots are never offered to, or bound by, the user (PA-05).
