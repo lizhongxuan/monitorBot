@@ -54,7 +54,10 @@ const FRESH_PLAN_SEQ = 4;
 const MAX_PLAN_SEQ = 6;
 export const PLAN_FAILED = `${MAX_PLAN_SEQ} 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。`;
 const MAX_WAIT = 720; // ~1 hour of 5 s waits
-export const MAX_PLAN_THREADS = 4;
+// R6z (real base, PA-20): 4 made 22 hand-overs plan in six waves (the last started 23 s after the first, after
+// the first had finished), so they never ran together. OpenMausBot runs 16 threads per Bot; 12 keeps 4 of the
+// main Bot's threads for the main chat and improve rounds.
+export const MAX_PLAN_THREADS = 12;
 // Shared with the workbench (PA-21 review P0-2): it hides the text box of these choice cards.
 const REWORK_CARD = CHOICE_CARD_PREFIX;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
