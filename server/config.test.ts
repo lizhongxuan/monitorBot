@@ -273,3 +273,14 @@ describe("PA-05 managed sub-Bots", () => {
     expect(loadConfig(env)).toMatchObject({ workspaceRoot: "/data/mb/ws", managedRoot: "/data/mb/ws" });
   });
 });
+
+describe("R5 line H task limits and sandbox fallback", () => {
+  it("defaults to 16 running tasks and 4 check loops, bounds both, and accepts only unisolated as a fallback", () => {
+    expect(loadConfig(fixture())).toMatchObject({ taskMaxRunning: 16, taskCheckLoops: 4 });
+    expect(loadConfig(fixture({ MONITOR_TASK_MAX_RUNNING: "8", MONITOR_TASK_CHECK_LOOPS: "2" }))).toMatchObject({ taskMaxRunning: 8, taskCheckLoops: 2 });
+    for (const bad of ["0", "1.5", "abc", "1001"]) expect(() => loadConfig(fixture({ MONITOR_TASK_MAX_RUNNING: bad }))).toThrow(/MONITOR_TASK_MAX_RUNNING/);
+    expect(() => loadConfig(fixture({ MONITOR_TASK_CHECK_LOOPS: "9" }))).toThrow(/MONITOR_TASK_CHECK_LOOPS/);
+    expect(() => loadConfig(fixture({ MONITOR_SANDBOX_FALLBACK: "off" }))).toThrow(/MONITOR_SANDBOX_FALLBACK/);
+    expect(() => loadConfig(fixture({ MONITOR_SANDBOX_FALLBACK: "unisolated" }))).not.toThrow();
+  });
+});

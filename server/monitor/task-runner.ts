@@ -13,7 +13,7 @@ import { mainBotId, reject } from "./tasks.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
-import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_CHECK, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
+import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import { enqueueManaged, hasCriteria, managedBinding, managedMessage, processManagedJob, respondRework } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 
@@ -23,7 +23,25 @@ import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 // holder can only append to the archive of its own revision.
 
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+// R5 line H: OpenMausBot's default per-Bot thread limit (PA-04), used when the config names none.
+export const DEFAULT_TASK_MAX_RUNNING = 16;
+const LOCAL_QUEUE_MS = 3_000;
+
+/**
+ * R5 line H: how many of this member's tasks hold a running slot, not counting
+ * `except`. RUNNING and PAUSING tasks, tasks the executor accepted but queued,
+ * and sends in flight (SUBMITTING dispatch jobs) count. Paused tasks, tasks
+ * waiting for approval, CHECKING (the sub-Bot is done) and UNKNOWN do not.
+ */
+export async function runningSlots(tx: StoreTransaction, except: string): Promise<number> {
+  const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, except, TASK_DISPATCH];
+  return (await tx.query<{ n: number }>(`SELECT
+      (SELECT count(*) FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id::text<>$4
+         AND (status IN ('RUNNING','PAUSING') OR (status='QUEUED' AND native_run->>'queued'='true')))::int
+    + (SELECT count(*) FROM jobs WHERE organization_id=$1 AND project_id=$2 AND kind=$5 AND status='SUBMITTING'
+         AND payload->>'userId'=$3 AND payload->>'taskId'<>$4)::int AS n`, keys)).rows[0]!.n;
+}
 const MAX_UNSENT_RETRIES = 5;
 // B3: a sending worker touches its SUBMITTING job this often; a job untouched
 // for SUBMIT_STALE_MS belongs to a process that died mid-send.
@@ -125,6 +143,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const user = { ...scope, userId: p.userId };
   const origin = config.localTaskOrigin;
   const root = config.workspaceRoot;
+  const maxRunning = config.taskMaxRunning ?? DEFAULT_TASK_MAX_RUNNING;
   // PA-02b: every task gets its own folder under the fixed root before it is sent anywhere.
   const folder = root ? await ensureTaskWorkspace(root, p.taskId).catch(() => null) : undefined;
   const ctx = await database.transaction(user, async tx => {
@@ -162,11 +181,22 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     }
     const profile = await profileFor(tx, origin, task.bot_id, task);
     if (!profile) return { wait: "等待可用的执行助手" };
+    // Cheap early look; the send boundary below checks again under a lock.
+    if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
     const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt) : undefined;
     return { task, profile, brief };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
+  // Over the local limit the task stays QUEUED and looks again shortly. This
+  // wait is not bounded by MAX_WAIT_CLAIMS: a long local queue is normal.
+  // shortcut: claims made here still count in job.attempts, so a later dependency
+  // or Bot wait on the same job times out sooner; reset attempts if that shows up.
+  const queueLocally = () => database.transaction(user, async tx => {
+    if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: LOCAL_QUEUE_MS, error: { code: "TASK_LOCAL_LIMIT" } })) throw new Error("LEASE_LOST");
+    await writeBack(tx, key, { summary: `本地排队：同时运行已达 ${maxRunning} 项上限` });
+  });
   if ("handed" in ctx) return;
+  if ("full" in ctx) return queueLocally();
   if ("stale" in ctx) {
     await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
     return;
@@ -197,7 +227,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const { task, profile, brief } = ctx;
   let begun = false;
   let holderSeq = p.holderSeq;
-  let abort: "LEASE_LOST" | "TASK_CHANGED" | undefined;
+  let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | undefined;
   const stop = (reason: typeof abort): never => { abort = reason; throw new Error(reason); };
   const submit = (thread: string | null, message: string) => nativeSubmit(origin!, {
     profile, turnId: sendIdOf(p), message, thread,
@@ -205,6 +235,12 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     before: async () => {
       if (signal?.aborted) stop("LEASE_LOST");
       await database.transaction(user, async tx => {
+        // R5 line H: the limit is checked and the slot taken (this job turns
+        // SUBMITTING) in one transaction under a per-member lock, so two senders
+        // can never both take the last slot.
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+          [requestDigest(["task-slots", user.organizationId, user.projectId, user.userId])]);
+        if (await runningSlots(tx, p.taskId) >= maxRunning) stop("TASK_LIMIT");
         // The irreversible boundary: from here a restart only checks, never resends blindly.
         if (!await beginExternalSubmission(tx, { jobId: job.id, leaseToken: token })) stop("LEASE_LOST");
         const taken = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=$5,holder_seq=holder_seq+1,attempt=$6,
@@ -257,6 +293,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   }
   if (!begun) {
     if (abort === "LEASE_LOST") return; // another worker owns this job now
+    if (abort === "TASK_LIMIT") return queueLocally();
     if (abort === "TASK_CHANGED") {
       await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
       return;
@@ -506,7 +543,7 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
       : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
     if (!await writeBack(tx, key, { status, summary })) return;
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,
-      attempt: task.attempt + 1, continueThread: task.thread_id!, reason: "revise" });
+      attempt: task.attempt + 1, continueThread: task.thread_id!, reason: "revise" }, 0, TASK_COMMAND_PRIORITY);
     // The paused attempt's place in the history (TaskView.archived).
     if (status === "PAUSED") await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
         'kind','paused','attempt',$6::int,'summary',$7::text,'at',clock_timestamp()))

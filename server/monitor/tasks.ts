@@ -23,6 +23,13 @@ export const TASK_IMPROVE = "task.improve";
 export const MANAGED_SWEEP = "managed.sweep";
 export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP] as const;
 export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
+// R5 line H: the task loop only sends, polls and stops. Acceptance checks and
+// trial runs (a frozen command may run 300 s) go to their own check loops, so
+// a pause or a change never waits behind them.
+export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
+export const TASK_CHECK_LOOP_KINDS = MANAGED_JOB_KINDS;
+// Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
+export const TASK_COMMAND_PRIORITY = 10;
 // Dispatch waits (dependencies, a busy Bot) and refresh polls are bounded by
 // time, not by the generic 8-claim limit.
 export const TASK_JOB_MAX_ATTEMPTS = 1_000_000_000;
@@ -287,11 +294,11 @@ export function parseSendId(id: string): { taskId: string; revision: number; att
   return m ? { taskId: m[1]!, revision: Number(m[2]), attempt: Number(m[3]) } : undefined;
 }
 
-export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
+export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0, priority = 0) {
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
   await enqueueJob(tx, { id: randomUUID(), kind: TASK_DISPATCH, aggregateType: "task", aggregateId: input.taskId,
     dedupeKey: `${TASK_DISPATCH}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
-    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(priority ? { priority } : {}), ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
 }
 
 export async function enqueueRefresh(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
@@ -302,7 +309,8 @@ async function enqueueTaskJob(tx: StoreTransaction, kind: string, input: Omit<Ta
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
   await enqueueJob(tx, { id: randomUUID(), kind, aggregateType: "task", aggregateId: input.taskId,
     dedupeKey: `${kind}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
-    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(kind === TASK_PAUSE ? { priority: TASK_COMMAND_PRIORITY } : {}),
+    ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
 }
 
 // Exported so the workbench fallback (web countTasks) is tested against it.
@@ -492,7 +500,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     } else {
       await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行'`, [revision]);
       await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1,
-        ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) });
+        ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) }, 0, TASK_COMMAND_PRIORITY);
     }
   } else if (body.kind === "pause") {
     if (task.status === "QUEUED" && !dispatched) {

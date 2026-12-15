@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runSandboxed, sandboxDir } from "../sandbox.ts";
+import { runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
 
@@ -104,8 +104,17 @@ async function runCheck(workspace: string, c: Extract<Check, { kind: "test_repor
   const dir = join(sandboxDir(), "checks");
   const log = join(dir, `${Date.now()}-${randomUUID()}.json`);
   await mkdir(dir, { recursive: true, mode: 0o700 }).then(() => writeFile(log, JSON.stringify({ workspace: root, command: c.command,
-    exitCode: run.exitCode, timedOut: run.timedOut, stdout: run.stdout.slice(-200_000), stderr: run.stderr.slice(-50_000) }), { mode: 0o600 }))
+    sandboxed: run.sandboxed, exitCode: run.exitCode, timedOut: run.timedOut, stdout: run.stdout.slice(-200_000), stderr: run.stderr.slice(-50_000) }), { mode: 0o600 }))
     .catch(() => undefined);
+  const result = judge(c, name, run);
+  // R5 line H: a run without the sandbox is named in the evidence the workbench shows.
+  return run.sandboxed ? result : { ...result, detail: UNISOLATED + (result.detail ? "；" + result.detail : "") };
+}
+
+export const UNISOLATED = "未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）";
+
+function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, run: SandboxRun): CheckResult {
+  const fail = (detail: string) => ({ name, ok: false, detail });
   if (run.timedOut) return fail("命令超时，已终止");
   if (c.kind === "exit_code") {
     const expected = c.expected ?? 0;
