@@ -12,6 +12,7 @@ export const groups = [
     scheduledJobs: "未到期（含限流）",
     oldestReadyJobWaitSeconds: "最长等待", expiredLeases: "任务超时", failedJobs: "失败任务",
     activeOperations: "进行中操作", failedOperations: "失败操作", unknownBotSubmissions: "提交结果待确认",
+    failedTasks24h: "24 小时失败任务",
     botConnectivity: "助手连接", currentUnavailableBots: "不可用助手", botRateLimitedJobs: "限流任务",
     botRateLimitEvents24h: "24 小时限流次数", botNextRetryAt: "下次限流重试",
   }],
@@ -44,6 +45,8 @@ export function metric(metrics: Health["metrics"], key: string) {
     return value.toLocaleString("zh-CN") + (key.endsWith("Seconds") ? " 秒" : "");
   }
   switch (value) {
+    case "ONLINE": return "在线";
+    case "OFFLINE": return "离线";
     case "INVALID": return "无效";
     case "UNAVAILABLE": return "不可用";
     case "FRESH": return "按时更新";
@@ -53,8 +56,16 @@ export function metric(metrics: Health["metrics"], key: string) {
   }
 }
 
+/** UI P1-6: failed monitoring operations plus failed tasks, last 24 hours. */
+export function failedTotal(metrics: Health["metrics"]) {
+  const n = (key: string) => { const raw = metrics[key]; const v = raw && typeof raw === "object" ? raw.value : raw; return typeof v === "number" && Number.isFinite(v) ? v : 0; };
+  return (n("failedOperations24h") + n("failedTasks24h")).toLocaleString("zh-CN");
+}
+
 type Issue = Health["issues"][number];
 export function issueTitle(issue: Issue) {
+  if (issue.id === "assistant-offline") return "本机助手服务离线";
+  if (issue.id === "failed-tasks") return "有任务没完成";
   if (issue.id === "bot-connectivity") return "助手服务不可用";
   if (issue.id === "queued-jobs") return "有任务等待执行";
   if (issue.id === "expired-leases") return "后台任务超时";

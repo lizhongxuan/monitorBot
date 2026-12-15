@@ -5,6 +5,8 @@ import { getHealthSummary, listAudit, listNotifications } from "../../monitor/st
 import { reminderReceipts } from "../../monitor/local-reminders.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { executorStatus } from "./native-bots.ts";
+import type { AppConfig } from "../../config.ts";
 
 function summaryRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -67,6 +69,8 @@ function percentage(summary: Record<string, unknown>, key: string): number | nul
 export function buildHealthResponse(
   summary: Record<string, unknown>,
   recentAudit: Record<string, unknown>[],
+  // UI P1-3 / P1-6: the local executor's reachability and the member's failed tasks.
+  local: { assistant?: "online" | "offline" | "not_configured"; failedTasks24h?: number } = {},
 ) {
   const activeDataSources = count(summary, "activeDataSources");
   const freshDataSources = count(summary, "freshDataSources");
@@ -119,9 +123,22 @@ export function buildHealthResponse(
     credentialValidity: currentInvalidSourceCredentials > 0 ? "INVALID" as const : "UNKNOWN" as const,
     sourceFreshness,
     lastAuditAt: recentAudit[0]?.occurredAt ?? null,
+    failedTasks24h: local.failedTasks24h ?? 0,
+    ...(local.assistant && local.assistant !== "not_configured" ? { assistantService: local.assistant === "online" ? "ONLINE" as const : "OFFLINE" as const } : {}),
   };
 
   const issues: HealthIssue[] = [];
+  const offline = local.assistant === "offline";
+  if (offline) issues.push({
+    id: "assistant-offline", title: "本机助手服务离线",
+    message: "连不上本机助手服务。新交代的事会先排队，服务恢复后自动继续；对话里的提问要等恢复后再发。",
+    severity: "error", status: "OFFLINE",
+  });
+  if (metrics.failedTasks24h > 0) issues.push({
+    id: "failed-tasks", title: "有任务没完成",
+    message: `最近 24 小时有 ${metrics.failedTasks24h} 个任务没完成。打开对应子会话可以看原因，点「修改」可以重做。`,
+    severity: "warning", status: "FAILED",
+  });
   if (metrics.failedJobs > 0) issues.push({
     id: "failed-jobs", title: "后台任务失败",
     message: `${metrics.failedJobs} 项任务失败，查看任务和关联审计记录。`,
@@ -197,8 +214,8 @@ export function buildHealthResponse(
     severity: "unknown", status: "UNKNOWN",
   });
 
-  const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications;
-  const warningCount = metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
+  const failedCount = metrics.failedJobs + metrics.failedOperations + metrics.failedNotifications + (offline ? 1 : 0);
+  const warningCount = metrics.failedTasks24h + metrics.expiredLeases + metrics.queuedJobs + metrics.openGaps
     + metrics.unknownBotSubmissions + metrics.unknownNotifications + staleDataSources
     + metrics.botRateLimitedJobs + currentInvalidSourceCredentials + currentUnavailableBots;
   const status = failedCount > 0 ? "error"
@@ -298,7 +315,7 @@ async function recoverySnapshot(tx: StoreTransaction, admin: boolean, category?:
   return { groups, observedAt: result.rows[0]?.observedAt ?? new Date() };
 }
 
-export async function registerHealthRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
+export async function registerHealthRoutes(app: FastifyInstance, deps: { database: MonitorDatabase; config?: AppConfig }): Promise<void> {
   app.get<{ Querystring: { category?: RecoveryCategory; offset?: number } }>("/api/monitor/health/issues", {
     schema: {
       querystring: {
@@ -345,11 +362,14 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
 
   app.get("/api/monitor/health", async (request) => {
     const actor = requestActor(request);
-    const data = await deps.database.transaction(storeScope(actor), async (tx) => {
+    const [data, assistant] = await Promise.all([deps.database.transaction(storeScope(actor), async (tx) => {
       const summary = await getHealthSummary(tx);
       const recentAudit = await listAudit(tx, { limit: 50 });
-      return { summary, recentAudit };
-    });
-    return buildHealthResponse(data.summary, data.recentAudit);
+      const failed = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
+        AND user_id=$3 AND status='FAILED' AND updated_at >= now() - interval '24 hours'`,
+        [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId]);
+      return { summary, recentAudit, failedTasks24h: failed.rows[0]?.n ?? 0 };
+    }), deps.config ? executorStatus(deps.config) : Promise.resolve(undefined)]);
+    return buildHealthResponse(data.summary, data.recentAudit, { failedTasks24h: data.failedTasks24h, ...(assistant ? { assistant } : {}) });
   });
 }

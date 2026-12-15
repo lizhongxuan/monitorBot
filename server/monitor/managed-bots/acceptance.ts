@@ -69,6 +69,9 @@ export function csvHeader(text: string): string[] {
   return cells.map(c => c.trim());
 }
 
+/** NFKC folds full-width ASCII (？！：，ＡＢ１２) onto the plain forms. */
+export const sameText = (s: string) => s.normalize("NFKC");
+
 function field(value: unknown, path: string): unknown {
   return path.split(".").reduce<unknown>((v, k) => v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined, value);
 }
@@ -132,7 +135,7 @@ async function one(workspace: string, c: Check, since: number, reply?: string): 
   const name = checkName(c);
   if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name);
   if (c.kind === "reply_contains") {
-    const ok = typeof reply === "string" && reply.includes(c.text);
+    const ok = typeof reply === "string" && sameText(reply).includes(sameText(c.text));
     return { name, ok, ...(ok ? {} : { detail: reply === undefined ? "没有试跑回复" : "回复里没有该内容" }) };
   }
   const file = await readInside(workspace, c.path, since);
@@ -146,7 +149,8 @@ async function one(workspace: string, c: Check, since: number, reply?: string): 
       const missing = c.columns.filter(col => !header.includes(col));
       return missing.length ? fail("缺少列：" + missing.join("、") + "；实际表头：" + header.join(",").slice(0, 200)) : { name, ok: true };
     }
-    case "file_contains": return file.text.includes(c.text) ? { name, ok: true } : fail("未找到该内容");
+    // UI P1-5: full-width and half-width forms count as the same text (？ = ?, ： = :).
+    case "file_contains": return sameText(file.text).includes(sameText(c.text)) ? { name, ok: true } : fail("未找到该内容");
     case "json_field": {
       const value = parseJson(file.text);
       if (value === undefined) return fail("不是有效的 JSON");

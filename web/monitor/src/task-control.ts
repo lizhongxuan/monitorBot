@@ -21,10 +21,16 @@ export const UNCONFIRMED_STOP = "未确认是否已停止";
 
 // Mirrors server/monitor/tasks.ts commandTask: pause from QUEUED, RUNNING or
 // NEEDS_CONFIRM; resume only from PAUSED; revise in any state.
-export function taskControls(task: Pick<TaskView, "status">, inFlight: TaskCommandKind | null, last?: Pick<TaskCommandView, "kind" | "status">): Controls {
+export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskView["monitor"] }, inFlight: TaskCommandKind | null,
+  last?: Pick<TaskCommandView, "kind" | "status">): Controls {
   const s = task.status;
   const idle = !inFlight;
   const revise = { enabled: idle, label: inFlight === "revise" ? "正在提交修改…" : "修改" };
+  // R5 line U: a monitor that keeps watching pauses and resumes its checks only.
+  if (task.monitor?.watching) return { primary: { kind: "pause", enabled: idle, label: inFlight === "pause" ? "正在暂停…" : "暂停监控" }, revise,
+    note: `监控中，每 ${task.monitor.everyMinutes} 分钟检查一次，不调用模型。` };
+  if (task.monitor && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" }, revise,
+    note: "监控已暂停。继续后马上检查一次。" };
   if (s === "PAUSED")
     return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续" }, revise,
       note: "已暂停，已有产物保留。继续会在同一个子会话里接着做。" };
@@ -114,14 +120,28 @@ export const CRITICAL: Partial<Record<TaskConfirmationCategory, string>> = {
 };
 export const NOT_PROVIDED = "后端未提供";
 
+// UI P1-2: a time on another day carries its date ("明天 17:25", "12月17日 17:25"),
+// and a long wait is said in hours, so the two halves never contradict.
+function moment(end: number, now: number) {
+  const at = new Date(end), base = new Date(now);
+  const time = at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diff = Math.round((day(at) - day(base)) / 86_400_000);
+  if (diff === 0) return time;
+  if (diff === 1) return "明天 " + time;
+  if (diff === -1) return "昨天 " + time;
+  return `${at.getMonth() + 1}月${at.getDate()}日 ${time}`;
+}
 export function timeLeft(expiresAt: string, now: number) {
   const end = Date.parse(expiresAt);
   if (!Number.isFinite(end)) return { expired: false, text: "有效期" + NOT_PROVIDED };
-  const at = new Date(end).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const at = moment(end, now);
   const ms = end - now;
   if (ms <= 0) return { expired: true, text: "已于 " + at + " 过期" };
   const min = Math.floor(ms / 60000);
-  return { expired: false, text: (min < 1 ? "不到 1 分钟" : "还剩 " + min + " 分钟") + "（" + at + " 前有效）" };
+  const left = min < 1 ? "不到 1 分钟" : min < 60 ? "还剩 " + min + " 分钟"
+    : "还剩 " + Math.floor(min / 60) + " 小时" + (min % 60 ? " " + (min % 60) + " 分钟" : "");
+  return { expired: false, text: left + "（" + at + " 前有效）" };
 }
 
 export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation }
@@ -196,6 +216,9 @@ export function acceptanceView(t: Pick<TaskView, "status" | "acceptance" | "revi
   const stale = e && e.revision !== t.revision ? e : undefined;
   const base = { ...(current ? { evidence: current } : {}), ...(stale ? { staleEvidence: stale } : {}) };
   if (t.acceptance === "PASSED") return { label: t.status === "DONE" ? "已交付 · 验收通过" : "验收通过", tone: "green", delivered: t.status === "DONE", ...base };
+  // UI P1-5: while a rework is under way the last miss is history, not the verdict.
+  if (t.acceptance === "FAILED" && t.status !== "DONE" && t.status !== "FAILED")
+    return { label: "上次验收没通过，正在返工", tone: "gray", delivered: false, ...base };
   if (t.acceptance === "FAILED") return { label: "验收未通过", tone: "red", delivered: false, ...base };
   return { label: t.status === "DONE" ? "已完成，未验收" : t.status === "CHECKING" ? "验收中" : "未验收", tone: "gray", delivered: false, ...base };
 }

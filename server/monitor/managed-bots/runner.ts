@@ -12,14 +12,15 @@ import { authorizationContext, evaluate, permissionAction, requestConfirmation, 
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
-  enqueueDispatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_JOB_MAX_ATTEMPTS, type TaskJobPayload,
+  DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
+  TASK_JOB_MAX_ATTEMPTS, TASK_WATCH, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { verify as verifyArtifacts, type CheckResult } from "./acceptance.ts";
 import { authorizedScope, sampleWorkspace, taskWorkspace } from "./scope.ts";
 import {
-  improvePrompt, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
 } from "./spec.ts";
 
@@ -34,7 +35,12 @@ export { MANAGED_JOB_KINDS } from "../tasks.ts";
 
 export interface ManagedDeps { database: MonitorDatabase; origin: string; root: string; sweepEveryMs?: number }
 
-const MAX_PLAN_SEQ = 3;
+// UI P1-1: three tries in one planning thread, then three more in a fresh
+// thread (a thread that went wrong tends to stay wrong). Only then does the
+// task stop, with a plain line for the owner; the problems stay in the plan rows.
+const FRESH_PLAN_SEQ = 4;
+const MAX_PLAN_SEQ = 6;
+export const PLAN_FAILED = `${MAX_PLAN_SEQ} 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。`;
 const MAX_WAIT = 720; // ~1 hour of 5 s waits
 const REWORK_CARD = "moni-rework:";
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
@@ -43,6 +49,7 @@ interface TaskRow {
   id: string; receipt: string; status: string; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; workspace_path: string | null; managed_bot_id: string | null;
   managed_version: number | null; acceptance: string; spec: string; revision_at: Date; chat_id: string | null;
+  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; title: string;
 }
 interface BotRow { id: string; capability: string; name: string; duty: string; status: string; active_version: number | null;
   creator_task_id: string | null; idle_reclaim_minutes: number; last_used_at: Date }
@@ -61,7 +68,8 @@ function payloadOf(job: StoredJob): TaskJobPayload {
 
 async function loadTask(tx: StoreTransaction, taskId: string, lock = false): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.receipt,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,
-      t.workspace_path,t.managed_bot_id,t.managed_version,t.acceptance,t.chat_id,r.spec,r.created_at AS revision_at
+      t.workspace_path,t.managed_bot_id,t.managed_version,t.acceptance,t.chat_id,r.spec,r.created_at AS revision_at,
+      t.kind,t.watch_every_minutes,t.watch_state,t.title
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4${lock ? " FOR UPDATE OF t" : ""}`, [...owner(tx), taskId])).rows[0];
 }
@@ -107,7 +115,10 @@ async function models(origin: string): Promise<ModelChoice[]> {
 
 // ----- one request/response exchange with a Bot (plans, trials, samples) -----
 
-type Outcome = { state: "pending" } | { state: "done"; text: string } | { state: "failed"; reason: string };
+// offline: the executor could not be reached at all. The work waits for it
+// instead of failing (UI P1-4): nothing was sent, so nothing is lost.
+type Outcome = { state: "pending"; offline?: true } | { state: "done"; text: string } | { state: "failed"; reason: string };
+export const OFFLINE_WAIT = "本机助手服务暂时连不上，恢复后自动继续";
 
 type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promise<boolean>;
 
@@ -123,6 +134,7 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       const res = await nativeSubmit(origin, { profile, turnId: ex.send_id, message, thread: ex.thread_id, task: null,
         onThread: async thread => { if (!await save({ thread })) throw new Error("EXCHANGE_CHANGED"); } });
       if (res.status === "WORKING" && "run" in res && res.run) { await save({ thread: res.thread!, run: res.run }); return { state: "pending" }; }
+      if ("offline" in res && res.offline) return { state: "pending", offline: true };
       return attempts < 10 ? { state: "pending" } : { state: "failed", reason: res.answer ?? "无法发送" };
     }
     const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}) };
@@ -131,9 +143,17 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
     if (state.status === "WORKING") { if ("run" in state && state.run) await save({ run: state.run }); return { state: "pending" }; }
     if (state.status === "WAITING_APPROVAL") return { state: "failed", reason: "执行中请求了需要确认的操作，未自动批准" };
     return { state: "failed", reason: state.answer ?? "执行失败" };
-  } catch {
+  } catch (e) {
+    // A refusal the executor sent (it is reachable) still ends after 60 tries.
+    if (!reachableError(e)) return { state: "pending", offline: true };
     return attempts < 60 ? { state: "pending" } : { state: "failed", reason: "无法连接执行端" };
   }
+}
+
+/** True when the error is an answer from the executor, not a failed connection. */
+function reachableError(e: unknown) {
+  const code = (e as { statusCode?: number })?.statusCode;
+  return typeof code === "number" && code !== 503;
 }
 
 // ----- upstream sub-Bot lifecycle -----
@@ -235,7 +255,8 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
   if (row.status === "ACTIVE" || row.status === "RETIRED") return "passed";
   if (row.status === "CREATING") {
     const made = await ensureUpstream(origin, row);
-    if (made === "retry") return attempts < 60 ? "pending" : { failed: "无法连接执行端" };
+    // UI P1-4: an unreachable executor is waited for; nothing was created yet.
+    if (made === "retry") return "pending";
     if (made !== "ok") {
       await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET status='UNKNOWN',reason=$3
         WHERE managed_bot_id=$1 AND version=$2 AND status='CREATING'`, [botId, v, made.failed]));
@@ -406,7 +427,7 @@ const correction = (problems: string[]) => `上一条回复不能使用：${prob
  */
 async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId: string; revision: number; purpose: "assign" | "improve"; round: number;
   profile: Binding; first: () => Promise<string>; parse: (text: string) => Promise<{ ok: T } | { problems: string[] }> }, attempts: number)
-  : Promise<{ state: "pending" } | { state: "done"; value: T } | { state: "failed"; reason: string }> {
+  : Promise<{ state: "pending"; offline?: true } | { state: "done"; value: T } | { state: "failed"; reason: string }> {
   const { database, origin } = deps;
   let plan = await database.transaction(user, async tx => {
     const found = await latestPlan(tx, input.taskId, input.revision, input.purpose, input.round);
@@ -420,13 +441,14 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   if (plan.status === "INVALID") {
     const prev = plan;
     plan = await database.transaction(user, async tx => {
-      await newPlan(tx, input.taskId, input.revision, input.purpose, input.round, prev.seq + 1, prev.thread_id);
+      await newPlan(tx, input.taskId, input.revision, input.purpose, input.round, prev.seq + 1,
+        prev.seq + 1 === FRESH_PLAN_SEQ ? null : prev.thread_id);
       return latestPlan(tx, input.taskId, input.revision, input.purpose, input.round);
     });
     if (!plan || plan.status !== "SENDING") return { state: "pending" };
   }
   // The message is only built when it still has to be sent, not on every poll.
-  const message = plan.native_run ? "" : plan.seq === 1 ? await input.first() : correction(JSON.parse((await database.transaction(user, tx => tx.query<{ error: string }>(
+  const message = plan.native_run ? "" : plan.seq === 1 || plan.seq === FRESH_PLAN_SEQ ? await input.first() : correction(JSON.parse((await database.transaction(user, tx => tx.query<{ error: string }>(
     `SELECT error FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4 AND seq=$5`,
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
@@ -440,7 +462,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   if ("problems" in parsed) {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='INVALID',error=$2,updated_at=clock_timestamp() WHERE id=$1`,
       [p.id, JSON.stringify(parsed.problems.slice(0, 12))]));
-    return p.seq >= MAX_PLAN_SEQ ? { state: "failed", reason: "主 Bot 的回复三次都不可用：" + parsed.problems.slice(0, 3).join("；") } : { state: "pending" };
+    return p.seq >= MAX_PLAN_SEQ ? { state: "failed", reason: "主 Bot 的回复都不可用：" + parsed.problems.slice(0, 3).join("；") } : { state: "pending" };
   }
   await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='DONE',output=$2::jsonb,updated_at=clock_timestamp() WHERE id=$1`,
     [p.id, JSON.stringify({ value: parsed.ok })]));
@@ -461,14 +483,17 @@ async function finish(deps: ManagedDeps, scope: StoreScope, job: StoredJob, resu
   await deps.database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, ...(result ? { result } : {}) }));
 }
 
-/** End the task for this revision without dispatching. Conditional on (revision, holder). */
-async function failTask(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload, summary: string, from: string) {
+/**
+ * End the task for this revision without dispatching. Conditional on (revision, holder).
+ * summary is what the owner reads; detail (internal reasons) goes to the audit log only.
+ */
+async function failTask(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload, summary: string, from: string, detail?: string) {
   await deps.database.transaction(user, async tx => {
     if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
     const r = await tx.query(`UPDATE monitor_tasks SET status='FAILED',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
       AND id=$4 AND revision=$6 AND holder_seq=$7 AND status=$8`, [...owner(tx), p.taskId, summary.slice(0, 500), p.revision, p.holderSeq, from]);
     if (r.rowCount) await appendAudit(tx, { action: "task.managed.failed", objectType: "task", objectId: p.taskId, outcome: "FAILED",
-      details: { revision: p.revision, reason: summary.slice(0, 300) } });
+      details: { revision: p.revision, reason: (detail ?? summary).slice(0, 300) } });
   });
 }
 
@@ -477,7 +502,64 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
   if (job.kind === TASK_CHECK) return check(deps, scope, job);
   if (job.kind === TASK_IMPROVE) return improve(deps, scope, job);
   if (job.kind === MANAGED_SWEEP) return sweepJob(deps, scope, job);
+  if (job.kind === TASK_WATCH) return watch(deps, scope, job);
   throw new Error("UNKNOWN_JOB_KIND");
+}
+
+/** One short line about a check run: what failed, or how many passed. */
+export function watchDetail(checks: CheckResult[]): string {
+  const failed = checks.filter(c => !c.ok);
+  return (failed.length ? failed.map(c => `${c.name}：${c.detail ?? "未通过"}`).join("；") : `${checks.length} 项检查通过`).slice(0, 300);
+}
+
+// ----- task.watch: a passed monitor re-runs its frozen commands -----
+
+/**
+ * No Bot is involved: the server re-runs the command checks the main Bot fixed
+ * for this revision, in the task folder inside the sandbox, records the result
+ * and reminds the owner only when it changes (failed, or recovered).
+ */
+async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
+  const { database } = deps;
+  const p = payloadOf(job);
+  const user = { ...scope, userId: p.userId };
+  const live = (t: TaskRow | undefined) => current(t, p, "DONE") && t!.kind === "monitor" && t!.acceptance === "PASSED" && !t!.watch_state?.paused;
+  const ctx = await database.transaction(user, async tx => {
+    const task = await loadTask(tx, p.taskId);
+    if (!live(task)) return;
+    const criteria = (await tx.query<{ checks: Check[]; workspace_path: string }>(`SELECT checks,workspace_path FROM monitor_task_acceptance_criteria
+      WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
+    return criteria && { task: task!, criteria };
+  });
+  if (!ctx) return finish(deps, scope, job, { stale: true });
+  const commands = ctx.criteria.checks.filter(c => c.kind === "exit_code" || c.kind === "test_report");
+  // Files written by the first run stay valid evidence of the setup; only commands are re-run.
+  const verdict = await verifyArtifacts(ctx.criteria.workspace_path, commands.length ? commands : ctx.criteria.checks, 0);
+  const ok = verdict.verdict === "PASSED";
+  const every = ctx.task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
+  const detail = watchDetail(verdict.checks);
+  await database.transaction(user, async tx => {
+    const locked = await loadTask(tx, p.taskId, true);
+    if (!live(locked)) {
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { stale: true } })) throw new Error("LEASE_LOST");
+      return;
+    }
+    if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: job.lease_token!, delayMs: every * 60_000 })) throw new Error("LEASE_LOST");
+    const prev = locked!.watch_state;
+    const runs = (prev?.runs ?? 0) + 1;
+    const state: WatchState = { runs, lastRunAt: new Date().toISOString(), lastOk: ok, lastDetail: detail,
+      nextAt: new Date(Date.now() + every * 60_000).toISOString() };
+    await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+      [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
+    if (prev?.lastOk === ok) return;
+    // The result changed: one reminder, named after the task (PA-15 RESULT reminders carry the task).
+    await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), `watch:${p.taskId}:r${p.revision}:${runs}`, p.taskId, p.revision,
+        `${locked!.title.slice(0, 260)} · ${ok ? "已恢复正常" : "发现问题"}`, detail]);
+    await appendAudit(tx, { action: "task.watch.changed", objectType: "task", objectId: p.taskId, outcome: ok ? "SUCCEEDED" : "FAILED",
+      details: { revision: p.revision, runs, ok } });
+  });
 }
 
 export async function enqueueManaged(tx: StoreTransaction, kind: string, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
@@ -516,10 +598,12 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round: 0, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
-      existing: await database.transaction(user, existingBots) }),
+      existing: await database.transaction(user, existingBots),
+      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }),
     parse: async text => {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
+      if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
         WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')`, [parsed.plan.capability])).then(r => r.rows[0]);
       if (live) return { ok: { plan: parsed.plan, spec: null } };
@@ -530,8 +614,9 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if (!within(checked.spec.folder, workspace!)) return { problems: ["subBot.folder 必须包含任务工作区 " + workspace] };
       return { ok: { plan: parsed.plan, spec: checked.spec } };
     } }, job.attempts);
-  if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在安排执行者", p);
-  if (planned.state === "failed") return failTask(deps, user, job, p, "主 Bot 未给出可用的安排：" + planned.reason, "QUEUED");
+  if (planned.state === "pending") return planned.offline ? wait(deps, user, job, 10_000, OFFLINE_WAIT, p)
+    : wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p);
+  if (planned.state === "failed") return failTask(deps, user, job, p, "主 Bot " + PLAN_FAILED, "QUEUED", planned.reason);
   const { plan, spec } = planned.value;
   // 2. Fix the revision's checks, then reuse or claim creation under a per-capability lock.
   const claim = await database.transaction(user, async tx => {
@@ -706,6 +791,17 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       outcome: recorded.verdict === "PASSED" ? "SUCCEEDED" : "FAILED", details: { revision: p.revision, attempt: task.attempt,
         failed: recorded.checks.filter(c => !c.ok).map(c => c.name).slice(0, 8) } });
     if (recorded.verdict === "PASSED") {
+      if (task.kind === "monitor") {
+        // R5 line U: from now on the server re-runs the frozen commands; no Bot is involved.
+        const every = task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
+        const nextAt = new Date(Date.now() + every * 60_000).toISOString();
+        const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7,
+            watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail',$8::text,'nextAt',$9::text)
+          WHERE ${where} RETURNING holder_seq`, [...key, `首次检查通过，之后每 ${every} 分钟自动检查一次`, watchDetail(recorded.checks), nextAt]);
+        if (moved.rows[0]) await enqueueWatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
+          attempt: task.attempt }, every * 60_000);
+        return;
+      }
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7 WHERE ${where}`,
         [...key, `独立验收通过（${recorded.checks.length} 项检查）`]);
       return;

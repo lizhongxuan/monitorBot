@@ -42,8 +42,8 @@ export function Mark() {
   return <span className="work-mark"><Glyph name="health" /></span>;
 }
 type Nav = { view: Destination; navigate: (id:Destination)=>void };
-export function Header({ actor, view, navigate, logout, canChat, role, busy, search }: Nav & {
-  actor: Actor; logout:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void;
+export function Header({ actor, view, navigate, logout, canChat, role, busy, search, healthAlert = false }: Nav & {
+  actor: Actor; logout:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void; healthAlert?:boolean;
 }) {
   const local=actor.authMode==="local";
   const menu = useRef<HTMLDetailsElement>(null);
@@ -63,9 +63,11 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
     <div className="product"><Mark /><strong>MonitorBot</strong>{actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}</div>
     <nav aria-label="主导航">
       {(["chat","events","reviews","health"] as const).map(id => id === "chat" && !canChat ? null :
-        <button key={id} aria-current={group===id ? "page":undefined}
+        <button key={id} aria-current={group===id ? "page":undefined} aria-description={id==="health" && healthAlert ? "有异常" : undefined}
           onClick={()=>navigate(id==="events" && canChat ? "todo" : id)}>
           <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",reviews:"监控",events:"处理台",health:"系统健康"}[id]}
+          {/* The name stays "系统健康"; the dot is announced through the description. */}
+          {id==="health" && healthAlert && <span className="nav-signal" aria-hidden="true" />}
         </button>)}
     </nav>
     <div className="work-user">

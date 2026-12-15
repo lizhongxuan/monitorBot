@@ -13,7 +13,7 @@ function task(status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
   n++;
   return { id: "t" + n, receipt: "T-00000" + n, title: "任务 " + n, status, acceptance: "NONE", revision: 1, attempt: 1,
     owner: { kind: "sub", botId: "b1", name: "代码助手" }, sessionId: "s" + n, parentSessionId: "main", dependsOn: [],
-    summary: "", createdAt: at(0), updatedAt: at(n), ...extra };
+    summary: "", request: "", createdAt: at(0), updatedAt: at(n), ...extra };
 }
 const card = (id = "c1", expiresAt = at(30), extra: Partial<TaskConfirmation> = {}): TaskConfirmation =>
   ({ id, revision: 1, expiresAt, action: { id: "a-" + id, turnId: "u1", kind: "permission", tool: "shell", input: "git merge", canAllow: true }, ...extra });

@@ -18,6 +18,9 @@ export function enabled(config:AppConfig,actor:Actor) {
       f.projectId===actor.projectId && f.roles.includes("super_admin"));
 }
 
+export const MAIN_BOT_OFFLINE="本机助手服务没有启动或连不上，还不能建主 Bot。启动后再试一次。";
+export const MAIN_BOT_NO_MODEL="本机助手服务还没有可用的模型。打开「Bot 设置」里的连接设置，添加模型的 API Key 后再试。";
+
 export function refuse(statusCode:number,message:string):never {
   throw Object.assign(new Error(message),{statusCode});
 }
@@ -140,9 +143,86 @@ function upgrade(bot:Upstream) {
   return {...defaults,computer:null,toolScope:null,...(managed?{soul:instruction}:{})};
 }
 
+export type MainBotState="ok"|"offline"|"no_model"|"disabled";
+/** UI P0-2: the first model the executor offers, or the one the owner picked. */
+export function pickModel(list:BotDirectory["engines"],want?:{instanceId?:string;model?:string}) {
+  for(const e of list)for(const m of e.models)
+    if((!want?.instanceId||want.instanceId===e.id)&&(!want?.model||want.model===m.id))return {instanceId:e.id,model:m.id};
+}
+// shortcut: one creation at a time per member in this process; the local
+// personal client runs a single server. Use a database lock if that changes.
+const creating=new Map<string,Promise<MainBotState>>();
+/**
+ * UI P0-2: personal mode creates the member's main Bot on first use, so a new
+ * install needs no manual API call. Never replaces a bound main Bot.
+ */
+export function ensureMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,want?:{instanceId?:string;model?:string}):Promise<MainBotState> {
+  const key=[actor.organizationId,actor.projectId,actor.userId].join("/");
+  const running=creating.get(key);
+  if(running)return running;
+  const work=createMainBot(config,db,actor,want).finally(()=>creating.delete(key));
+  creating.set(key,work);
+  return work;
+}
+async function createMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,want?:{instanceId?:string;model?:string}):Promise<MainBotState> {
+  const origin=config.localTaskOrigin;
+  if(!origin||!config.personal||!enabled(config,actor))return "disabled";
+  const scope=storeScope(actor);
+  if((await db.transaction(scope,tx=>bindings(tx,origin))).length)return "ok";
+  let providers:BotDirectory["engines"];
+  try{providers=await engines(origin);}catch{return "offline";}
+  const choice=pickModel(providers,want);
+  if(!choice)return "no_model";
+  const name=clean((await db.transaction(scope,tx=>tx.query<{name:string|null}>(`SELECT name FROM monitor_assistant_profiles
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3`,[actor.organizationId,actor.projectId,actor.userId]))).rows[0]?.name??"moni",32)||"moni";
+  let bot:Upstream;
+  try{
+    ({bot}=await native<{bot:Upstream}>(origin,"bots",{id:randomUUID(),useDefaults:false,settings:{name,...defaults,soul:instruction},
+      modelSelection:choice,requireAvailableModel:true}));
+  }catch(e){return (e as {statusCode?:number}).statusCode===503?"offline":"no_model";}
+  const profile=projectBot(bot);
+  if(!profile)return "no_model";
+  await db.transaction(scope,async tx=>{
+    const r=await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+      [actor.organizationId,actor.projectId,actor.userId,origin,profile.id,JSON.stringify(profile)]);
+    if(r.rowCount)await appendAudit(tx,actor,{action:"bot.create",objectType:"bot",objectId:profile.id,outcome:"SUCCEEDED",
+      details:{tools:"all",model:profile.model,approvalMode:"ask",firstUse:true}});
+  });
+  return "ok";
+}
+
+/** UI P1-3: whether the local executor answers right now (no model call). */
+export async function executorStatus(config:AppConfig):Promise<"online"|"offline"|"not_configured"> {
+  const origin=config.localTaskOrigin;
+  if(!origin)return "not_configured";
+  try{
+    const res=await fetch(origin+"/api/instances",{redirect:"error",credentials:"omit",signal:AbortSignal.timeout(2500),headers:{Origin:origin}});
+    await res.body?.cancel();
+    return res.ok?"online":"offline";
+  }catch{return "offline";}
+}
+
 export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:MonitorDatabase) {
   const path="/api/monitor/chats/bots";
   const origin=config.localTaskOrigin!;
+  // UI P1-3 / P0-2: is the executor reachable, and is a main Bot bound.
+  routes.get("/api/monitor/chats/assistant-status",async request=>{
+    const actor=requestActor(request);
+    const service=await executorStatus(config);
+    const bound=!!origin&&enabled(config,actor)&&(await db.transaction(storeScope(actor),tx=>bindings(tx,origin))).length>0;
+    return {service,mainBot:bound,canCreate:!!config.personal&&enabled(config,actor),checkedAt:new Date().toISOString()};
+  });
+  routes.post<{Body:{instanceId?:string;model?:string}}>(path+"/main",{schema:{body:{type:"object",additionalProperties:false,properties:{
+    instanceId:{type:"string",maxLength:200},model:{type:"string",maxLength:500}}}}},async request=>{
+    const actor=requestActor(request);
+    const {instanceId,model}=request.body??{};
+    const state=await ensureMainBot(config,db,actor,{...(instanceId?{instanceId}:{}),...(model?{model}:{})});
+    if(state==="disabled")refuse(403,"此工作区未开放助手。");
+    // 409, not 503: the client shows a 4xx message as it is (a 5xx becomes a generic line).
+    if(state==="offline")refuse(409,MAIN_BOT_OFFLINE);
+    if(state==="no_model")refuse(409,MAIN_BOT_NO_MODEL);
+    return {state};
+  });
   // Managed sub-Bots are never offered to, or bound by, the user (PA-05).
   const managedIds=async(actor:Actor)=>new Set((await db.transaction(storeScope(actor),tx=>tx.query<{upstream_bot_id:string}>(
     `SELECT upstream_bot_id FROM monitor_managed_bot_versions`))).rows.map(r=>r.upstream_bot_id));

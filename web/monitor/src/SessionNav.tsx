@@ -4,7 +4,7 @@ import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { buildSubRows, countTasks, groupRows, mergeTasks, shiftCounts, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { botLoad, buildSubRows, countTasks, groupRows, mergeTasks, rowMeta, shiftCounts, subBots, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -170,7 +170,7 @@ export function useSideUi(scope: string) {
 const filters: [SubFilter, string][] = [["all", "全部"], ["ask", "待确认"], ["run", "进行中"], ["done", "已完成"]];
 
 function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row: SubRow) => void }) {
-  const meta = statusMeta[row.status];
+  const meta = rowMeta(row);
   return <button className="mb-sub-row" data-row={row.id} aria-current={current ? "page" : undefined} title={row.title} onClick={() => open(row)}>
     <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
     <span className="sub-text">
@@ -187,7 +187,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
 }) {
   const { rows } = data;
   const groups = groupRows(rows, ui.q, ui.filter);
-  const ask = rows.filter(r => statusMeta[r.status].group === "ask").length;
+  const ask = rows.filter(r => rowMeta(r).group === "ask").length;
   const many = rows.length > 5 || !!ui.q || ui.filter !== "all";
   const doneOpen = ui.doneOpen || !!ui.q.trim() || ui.filter === "done" || groups.done.some(r => r.id === currentId);
   // ↑ ↓ move between entries, like the design's sidebar.
@@ -246,7 +246,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
 export function MainRail({ data, mainName, filter, pickBot, settings }: {
   data: SessionData; mainName: string; filter: (f: SubFilter) => void; pickBot: (name: string) => void; settings: () => void;
 }) {
-  const n = (g: "ask" | "run" | "done") => data.rows.filter(r => statusMeta[r.status].group === g).length;
+  const n = (g: "ask" | "run" | "done") => data.rows.filter(r => rowMeta(r).group === g).length;
   const c = data.counts;
   const bots = subBots(data.rows);
   const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["待确认", c.needsConfirm], ["暂停", c.paused],
@@ -267,7 +267,7 @@ export function MainRail({ data, mainName, filter, pickBot, settings }: {
       <div className="mb-line rail-title"><h3>子 Bot</h3><button className="text-link" onClick={settings}>Bot 设置</button></div>
       <div className="rail-items">
         {bots.map(b => <button key={b.name} className="rail-bot" onClick={() => pickBot(b.name)}>
-          <span className="grow"><strong>{b.name}</strong><small>{b.live ? b.live + " 个进行中" : "空闲"} · 共 {b.total} 个子会话</small></span>
+          <span className="grow"><strong>{b.name}</strong><small>{botLoad(b)} · 共 {b.total} 个子会话</small></span>
           <span aria-hidden="true">›</span>
         </button>)}
         {!bots.length && <small>暂无子 Bot。{mainName} 需要时会自己创建。</small>}
@@ -279,8 +279,12 @@ export function MainRail({ data, mainName, filter, pickBot, settings }: {
 export function SubRail({ row, mainName, toMain, sayInMain, children }: {
   row: SubRow; mainName: string; toMain: () => void; sayInMain: () => void; children?: ReactNode;
 }) {
-  const meta = statusMeta[row.status];
+  const meta = rowMeta(row);
+  const m = row.monitor;
   const facts: [string, string][] = [
+    ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`] as [string, string],
+      ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "未通过"}` : "还没检查"] as [string, string],
+      ...(m.nextAt ? [["下次检查", clock(m.nextAt)] as [string, string]] : [])] : []),
     ["执行者", row.exec], ["交代人", row.ownerKind === "legacy" ? "—" : mainName], ["编号", row.receipt ?? row.taskId?.slice(-8) ?? row.id.slice(-8)],
     ["最近更新", clock(row.updatedAt) || "—"],
     ...(row.attempt !== undefined ? [["执行次数", row.attempt ? "第 " + row.attempt + " 次" : "尚未开始"] as [string, string]] : []),
@@ -290,6 +294,7 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
     <div className="mb-line rail-title"><h3>任务详情</h3><span className="pill" data-tone={meta.tone}>{meta.label}</span></div>
     <b className="rail-task">{row.title}</b>
     {row.summary && <p className="rail-note">{row.summary}</p>}
+    {m && !m.lastOk && m.lastDetail && <p className="rail-note" data-tone="red">{m.lastDetail}</p>}
     <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
     {children}

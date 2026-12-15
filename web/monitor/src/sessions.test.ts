@@ -12,7 +12,7 @@ function task(status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
   n++;
   return { id: "t" + n, receipt: "T-" + n, title: "任务 " + n, status, acceptance: "NONE", revision: 1, attempt: 1,
     owner: { kind: "sub", botId: "b1", name: "代码助手" }, sessionId: "s" + n, parentSessionId: "main", dependsOn: [],
-    summary: "", createdAt: at(0), updatedAt: at(n), ...extra };
+    summary: "", request: "", createdAt: at(0), updatedAt: at(n), ...extra };
 }
 const chat = (id: string, status: ChatSummary["status"] = "READY", updated = at(1)): ChatSummary => ({ id, title: "旧 " + id, status, updatedAt: updated });
 

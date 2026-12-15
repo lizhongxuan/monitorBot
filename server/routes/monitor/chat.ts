@@ -1,4 +1,4 @@
-import { registerNativeBots, enabled, bindings, prefix } from "./native-bots.ts";
+import { registerNativeBots, enabled, bindings, prefix, ensureMainBot, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type MainBotState } from "./native-bots.ts";
 import { matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
@@ -18,9 +18,11 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
-import { acceptTask, assistantName, mainBotId } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, mainBotId, taskTitle } from "../../monitor/tasks.ts";
+import { splitDelegation } from "../../monitor/delegation.ts";
+import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
-import { strictKeys } from "./tasks.ts";
+import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 
@@ -148,7 +150,7 @@ async function reserve(tx: StoreTransaction, config: AppConfig, botId: string) {
   if (!attempt.reserved) reject(429, `Bot 繁忙，请在 ${Math.ceil(attempt.retryAfterMs / 1000)} 秒后重试。`);
 }
 
-async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody): Promise<string | Outgoing> {
+async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody, mainState?: MainBotState): Promise<string | Outgoing> {
   const digest = requestDigest(body);
   // Protect first-send retries even when the first response (and thus the chat ID) was lost.
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest([...owner(tx), body.requestId])]);
@@ -160,12 +162,14 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     return old.chat_id;
   }
   const id = body.chatId ?? randomUUID();
+  let isMain = false;
   if (body.chatId) {
-    const locked = await tx.query<{ task_id: string | null; legacy: boolean }>(
-      `SELECT task_id,legacy_at IS NOT NULL AS legacy FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
+    const locked = await tx.query<{ task_id: string | null; legacy: boolean; kind: string | null }>(
+      `SELECT task_id,legacy_at IS NOT NULL AS legacy,kind FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
     // A task's sub-session is read-only: changes go through the main session.
     if (locked.rows[0]?.task_id) reject(403, "子会话只读，请回到主会话交代或修改。");
     if (locked.rows[0]?.legacy) reject(403, LEGACY_READ_ONLY);
+    isMain = locked.rows[0]?.kind === "main";
   }
   const chat = body.chatId ? await head(tx, id) : undefined;
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
@@ -195,6 +199,27 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     if (!profile) reject(403,"无权使用该助手。");
     if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"切换助手请新建对话。");
   }
+  // UI P0-1: a hand-over of one or more things in the main session becomes one
+  // task per item, each in its own sub-session, even while the session is busy.
+  const handed = isMain && !toolRequest && !body.localOnly && origin && enabled(config,actor) ? splitDelegation(message) : undefined;
+  if (handed) {
+    if (SECRET.test(message)) reject(400,"请移除消息中的密码、密钥或令牌后重试。");
+    const executor = await mainBot(tx, config, actor);
+    const tasks: TaskView[] = [];
+    for (const [i, item] of handed.items.entries()) {
+      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200), message: item.spec, title: taskTitle(item.title),
+        sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
+        executor)).task);
+    }
+    await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
+    await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
+      [...owner(tx), id, randomUUID(), body.requestId, digest, message, delegationAnswer(tasks)]);
+    await appendAudit(tx, actor, { action: "chat.task.delegated", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
+      details: { tasks: tasks.map(t => t.receipt), monitors: tasks.filter(t => t.monitor).length } });
+    return id;
+  }
   const demand = toolRequest ? undefined : await chatDemand(tx, actor, message, body.requestId, !!chat?.requestedDetails && !!requestIntent(chat.lastMessage), readOnly);
   const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
   const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
@@ -210,7 +235,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));
   if (disconnected && !local) reject(409,"原助手暂未连接。可以继续查询本机告警和监控记录。");
   if (profile) {
-    if(!local && /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i.test(message))
+    if(!local && SECRET.test(message))
       reject(400,"请移除消息中的密码、密钥或令牌后重试。");
   }
   if (!local && readOnly) {
@@ -228,6 +253,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       details: { taskId: task.id, receipt: task.receipt } });
     return id;
   }
+  // UI P0-2: say why there is no main Bot yet instead of "尚未连接".
+  if (!profile && !local && mainState === "offline") reject(409, MAIN_BOT_OFFLINE);
+  if (!profile && !local && mainState === "no_model") reject(409, MAIN_BOT_NO_MODEL);
   if (toolRequest && !profile) reject(403,"请先选择已连接的助手。");
   // Web lookup is a tool decision in the selected Bot's existing thread.
   const botId = profile ? prefix(origin!)+profile.id : local ? null : checkBot(config, chat?.botId);
@@ -253,6 +281,17 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (!botId || local) return id;
   return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
     message: withPreferences(message, preferences) };
+}
+
+const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i;
+
+/** UI P0-1: the main session's reply after a hand-over: one line per sub-session. */
+export function delegationAnswer(tasks: readonly Pick<TaskView, "receipt" | "title" | "monitor">[]): string {
+  const line = (t: (typeof tasks)[number]) => `${t.receipt}「${t.title}」` +
+    (t.monitor ? ` · 持续监控，跑通后每 ${t.monitor.everyMinutes} 分钟自动检查一次，有变化就提醒你` : "");
+  const head = tasks.length === 1 ? "好的，这件事我开了一个子会话：" : `好的，我拆成 ${tasks.length} 件事，各开了一个子会话，同时进行：`;
+  return [head, ...tasks.map((t, i) => tasks.length === 1 ? line(t) : `${i + 1}. ${line(t)}`),
+    "进度在左侧「子会话」里看。做完或需要你拍板时，我回这里告诉你。你可以接着说别的。"].join("\n");
 }
 
 /** PA-08: what MonitorBot remembers, answered locally from the saved preferences only. */
@@ -475,7 +514,11 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     }, async request => {
       const actor = requestActor(request);
       if (request.body.nativeBot !== undefined) reject(400, "请直接交代给主 Bot，不能指定其他助手。");
-      const turn = await database.transaction(storeScope(actor), tx => prepare(tx, actor, config, request.body));
+      // UI P0-2: a new install gets its main Bot on the first message. Offline or
+      // without a model the message still goes on: local answers and hand-overs
+      // (queued until the executor is back) do not need it.
+      const mainState = base.personal && !request.body.localOnly ? await ensureMainBot(base, database, actor) : undefined;
+      const turn = await database.transaction(storeScope(actor), tx => prepare(tx, actor, config, request.body, mainState));
       if (typeof turn !== "string") await runTurn(deps, actor, turn);
       return database.transaction(storeScope(actor), tx => detail(tx, typeof turn === "string" ? turn : turn.id));
     });

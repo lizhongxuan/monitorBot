@@ -107,6 +107,17 @@ export function validateCommand(raw: unknown): string[] | string {
   return argv;
 }
 
+/**
+ * UI P1-1: models often write a command as one string ("npm test"). Split a
+ * plain string on spaces into argv; anything a shell would interpret (quotes,
+ * pipes, redirects, variables) is left as it is and fails validation.
+ */
+export function splitCommand(raw: unknown): unknown {
+  if (typeof raw !== "string" || /["'`\\|&;<>$(){}*?\n\r\0]/.test(raw)) return raw;
+  const argv = raw.trim().split(/\s+/).filter(Boolean);
+  return argv.length ? argv : raw;
+}
+
 const COMMAND_KINDS = new Set(["test_report", "exit_code"]);
 // P2-1: at least one check must look at what was produced, not only that a file exists.
 const CONTENT_KINDS = new Set(["csv_header", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"]);
@@ -119,7 +130,7 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
     if (!isObject(c) || !CHECK_KINDS.includes(c.kind as never)) { out.push(`${at}: 未知检查类型`); return; }
     const path = c.kind === "reply_contains" || COMMAND_KINDS.has(c.kind as string) ? "" : safeRelative(c.path);
     if (c.kind !== "reply_contains" && !COMMAND_KINDS.has(c.kind as string) && !path) { out.push(`${at}: path 必须是工作区内的相对路径`); return; }
-    const command = COMMAND_KINDS.has(c.kind as string) ? validateCommand(c.command) : [];
+    const command = COMMAND_KINDS.has(c.kind as string) ? validateCommand(splitCommand(c.command)) : [];
     if (typeof command === "string") { out.push(`${at}: ${command}`); return; }
     if (c.timeoutMs !== undefined && !(Number.isInteger(c.timeoutMs) && (c.timeoutMs as number) >= 1000 && (c.timeoutMs as number) <= 600_000)) {
       out.push(`${at}: timeoutMs 需在 1000 到 600000 之间`); return;
@@ -297,8 +308,20 @@ export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null �
 
 export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[] }
 
-export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[] }) {
-  return [MAIN_BOT_GUIDE, "",
+/** R5 line U: what a monitor's plan must add to the guide. */
+export const monitorGuide = (everyMinutes: number) =>
+  `这是一项持续监控：子 Bot 只需要把要监控的检查准备好并跑通一次。之后服务端每 ${everyMinutes} 分钟自己重跑 acceptance.checks 里的 exit_code 或 test_report 命令（不再调用任何 Bot），结果变化时提醒主人。` +
+  "所以 acceptance.checks 至少要有一项 exit_code 或 test_report，命令要能在任务工作区里反复运行。";
+
+/** A monitor's plan must leave the server a command it can re-run. */
+export function monitorProblems(checks: Check[]): Problems {
+  return checks.some(c => c.kind === "exit_code" || c.kind === "test_report") ? []
+    : ["持续监控的 acceptance.checks 至少要有一项 exit_code 或 test_report（服务端会定时重跑它）"];
+}
+
+export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
+  monitor?: { everyMinutes: number } }) {
+  return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", PLAN_SCHEMA_HINT, "",
     "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",

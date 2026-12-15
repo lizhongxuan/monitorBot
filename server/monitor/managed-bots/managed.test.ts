@@ -15,7 +15,8 @@ import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
 import { TASK_JOB_KINDS } from "../tasks.ts";
-import { verify } from "../../routes/monitor/native-bots.ts";
+import { ensureMainBot, executorStatus, verify } from "../../routes/monitor/native-bots.ts";
+import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
 import { grantTemporaryTools, rollback, sampleAuthorize, sweepManaged } from "./runner.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -566,15 +567,88 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(trial.filter(r => r.sample === "sample")).toHaveLength(misses);
   });
 
-  it("re-asks the main Bot for an unusable plan, at most three times", async () => {
+  it("re-asks the main Bot for an unusable plan: three times in one thread, three more in a fresh one, then a plain failure (UI P1-1)", async () => {
     let asked = 0;
     plans.set("[乱答]", () => { asked++; return { capability: "Bad Tag" }; });
     const t = await accept("[乱答] 做点什么");
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED" });
-    expect(after!.summary).toContain("三次都不可用");
-    expect(asked).toBe(3);
-    expect(fake.messages.filter(m => m.bot === "main" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(2);
+    expect(after!.summary).toContain("6 次都没排出能执行的安排");
+    // The owner never reads the validator's internal text.
+    expect(after!.summary).not.toMatch(/capability|acceptance|JSON|小写连字符/);
+    expect(asked).toBe(6);
+    expect(fake.messages.filter(m => m.bot === "main" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(4);
+    const threads = await q<{ seq: number; thread_id: string | null }>("SELECT seq,thread_id FROM monitor_task_plans WHERE task_id=$1 ORDER BY seq", [t.id]);
+    expect(threads.map(r => r.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(threads[3]!.thread_id).not.toBe(threads[0]!.thread_id);
+  });
+
+  it("accepts a plan whose check command is one plain string (UI P1-1)", async () => {
+    plans.set("[字符串命令]", () => ({ capability: "string-cmd", subBot: spec("string-cmd"),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }, { kind: "exit_code", command: "node -e 0" }] } }));
+    const t = await accept("[字符串命令] 导出订单");
+    await settle([t.id]);
+    const [c] = await q<{ checks: { kind: string; command?: string[] }[] }>("SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1", [t.id]);
+    expect(c!.checks.find(x => x.kind === "exit_code")!.command).toEqual(["node", "-e", "0"]);
+  });
+
+  it("UI P0-1: one main-session message hands over several things, each in its own sub-session; a monitor keeps watching without a model", async () => {
+    const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR"] as const;
+    const saved = env.map(k => process.env[k]);
+    process.env.MONITOR_SANDBOX = "off";
+    process.env.MONITOR_SANDBOX_FALLBACK = "unisolated";
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox");
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws) => text.includes("ok.flag") ? { files: { "ok.flag": "1" }, reply: "已准备好" } : sub(soul, text, ws);
+    const flag = ["node", "-e", "process.exit(require('fs').existsSync('ok.flag')?0:1)"];
+    plans.set("[交办导出]", () => ({ capability: "hand-export", subBot: spec("hand-export", { instructions: "导出订单，导出后核对表头。" }),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+    plans.set("[交办监控]", () => ({ capability: "test-watch", subBot: spec("test-watch"), acceptance: { checks: [{ kind: "exit_code", command: flag }] } }));
+    try {
+      const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+      const requestId = randomUUID();
+      const sent = await api("POST", "/chats/messages", { requestId, chatId: main,
+        message: "帮我同时做两件事：1) [交办导出] 导出订单；2) [交办监控] 每 5 分钟监控本机测试，保持 ok.flag 存在" });
+      expect(sent.statusCode).toBe(200);
+      const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!;
+      expect(reply.content).toMatch(/拆成 2 件事/);
+      // No chat message went to the main Bot: the hand-over was split locally.
+      expect(fake.messages.some(m => m.bot === "main" && m.text.includes("帮我同时做两件事"))).toBe(false);
+      const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(
+        "SELECT id,kind,watch_every_minutes,chat_id,parent_chat_id FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2 ORDER BY receipt",
+        [main, requestId + ":t%"]);
+      expect(rows.map(r => [r.kind, r.watch_every_minutes])).toEqual([["task", null], ["monitor", 5]]);
+      expect(new Set(rows.map(r => r.chat_id)).size).toBe(2);
+      const [exported, watched] = await settle(rows.map(r => r.id));
+      expect(exported).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect(watched).toMatchObject({ status: "DONE", acceptance: "PASSED", monitor: { everyMinutes: 5, watching: true, runs: 1, lastOk: true } });
+      expect(watched!.request).toContain("ok.flag");
+      // The check runs again on its own: break it, and the next run reminds the owner once.
+      const [{ workspace_path: ws }] = await q<{ workspace_path: string }>("SELECT workspace_path FROM monitor_task_acceptance_criteria WHERE task_id=$1", [watched!.id]) as [{ workspace_path: string }];
+      await rm(join(ws, "ok.flag"));
+      const planned = fake.messages.length;
+      await tick();
+      const broken = await task(watched!.id);
+      expect(broken.monitor).toMatchObject({ watching: true, runs: 2, lastOk: false });
+      expect(broken.status).toBe("DONE");
+      expect(fake.messages.length).toBe(planned); // no model call
+      const reminders = await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'watch:%'", [watched!.id]);
+      expect(reminders.map(r => r.title)).toEqual([expect.stringContaining("发现问题")]);
+      // Pause stops the checks; resume runs one at once.
+      const paused = (await api("POST", `/tasks/${watched!.id}/commands`, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 })).json<{ task: TaskView }>().task;
+      expect(paused).toMatchObject({ status: "PAUSED", monitor: { watching: false } });
+      await tick();
+      expect((await task(watched!.id)).monitor!.runs).toBe(2);
+      await writeFile(join(ws, "ok.flag"), "1");
+      const resumed = (await api("POST", `/tasks/${watched!.id}/commands`, { requestId: randomUUID(), kind: "resume", expectedRevision: 1 })).json<{ task: TaskView }>().task;
+      expect(resumed).toMatchObject({ status: "DONE", monitor: { watching: true } });
+      await tick();
+      expect((await task(watched!.id)).monitor).toMatchObject({ runs: 3, lastOk: true });
+      expect((await q("SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'watch:%'", [watched!.id])).length).toBe(2);
+    } finally {
+      fake.hooks.sub = sub;
+      env.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+    }
   });
 
   it("answers a trial run's permission card inside the fixed folder with an audit, and nothing outside it", async () => {
@@ -595,5 +669,31 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await allow(card("write", { path: join(root, ".moni-samples", randomUUID(), "x"), content: "x" }))).toBe(false);
     const audits = await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE action='managed_bot.trial.permission.auto' AND object_id=$1`, [botId]);
     expect(audits[0]!.n).toBe(1);
+  });
+
+  it("UI P0-2 / P1-3: personal mode creates the main Bot on first use; an offline executor says so", async () => {
+    const local = { authMode: "local", organizationId: ORG, projectId: PROJECT, userId: USER, roles: [] as string[], displayName: "本机" } as unknown as Actor;
+    const personal = { localTaskOrigin: origin, personal: "local" } as AppConfig;
+    const before = await q<{ profile: object }>("SELECT profile FROM monitor_native_bots WHERE bot_id='main'");
+    await database.transaction(user, tx => tx.query("DELETE FROM monitor_native_bots"));
+    try {
+      expect(await executorStatus(personal)).toBe("online");
+      expect(await ensureMainBot({ ...personal, localTaskOrigin: "http://127.0.0.1:1" }, database, local)).toBe("offline");
+      expect(await executorStatus({ ...personal, localTaskOrigin: "http://127.0.0.1:1" })).toBe("offline");
+      const created = fake.log.filter(l => l === "POST bots").length;
+      // Two first messages at once still create one Bot.
+      expect(await Promise.all([ensureMainBot(personal, database, local), ensureMainBot(personal, database, local)])).toEqual(["ok", "ok"]);
+      expect(fake.log.filter(l => l === "POST bots").length).toBe(created + 1);
+      const rows = await q<{ profile: { instanceId: string; model: string; name: string } }>("SELECT profile FROM monitor_native_bots");
+      expect(rows.map(r => r.profile)).toEqual([expect.objectContaining({ instanceId: "opencode", model: "m1" })]);
+      expect(await ensureMainBot(personal, database, local)).toBe("ok");
+      expect(fake.log.filter(l => l === "POST bots").length).toBe(created + 1);
+    } finally {
+      await database.transaction(user, async tx => {
+        await tx.query("DELETE FROM monitor_native_bots");
+        for (const b of before) await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
+          VALUES ($1,$2,$3,$4,'main',$5)`, [ORG, PROJECT, USER, origin, JSON.stringify(b.profile)]);
+      });
+    }
   });
 });

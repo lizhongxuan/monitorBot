@@ -15,7 +15,8 @@ import { BotTasks } from "./BotTasks";
 import { BotSettings } from "./BotSettings";
 import { MemorySettings } from "./MemorySettings";
 import { MainRail, SessionSide, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
-import { appendLine, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { appendLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
@@ -158,6 +159,21 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const drawerRevision = useRef(0);
   const sessionRevision = useRef(0);
   const [ui, setUi] = useSideUi(scope);
+  const assistant = useAssistantStatus(visible);
+  const [connecting, setConnecting] = useState(false);
+  const autoConnect = useRef(false);
+  // UI P0-2: a new install creates its main Bot on first use; the button retries.
+  async function connectMain() {
+    setConnecting(true);
+    try { await createMainBot(); setProblem(""); }
+    catch (e) { setProblem(errorText(e)); }
+    finally { setConnecting(false); }
+  }
+  useEffect(() => {
+    if (!visible || autoConnect.current || assistant.service !== "online" || assistant.mainBot || !assistant.canCreate) return;
+    autoConnect.current = true;
+    void connectMain();
+  }, [visible, assistant.service, assistant.mainBot, assistant.canCreate]);
   const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e => e.id + ":" + e.status).join(","));
   const isMain = active === "main";
 
@@ -381,6 +397,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         setTexts(current => (current[sentKey] ?? sentText) === sentText ? { ...current, [sentKey]: "" } : current);
       }
       if (main && !mainId) { setMainId(next.id); setMainResolved(true); }
+      // A hand-over opens sub-sessions at once (UI P0-1); the first send may also have created the main Bot.
+      if (sentId && main) { setListRevision(n => n + 1); void refreshAssistantStatus(); }
       if (rev !== sessionRevision.current) return;
       if (before && chat) {
         if (transcript.current) priorBottom.current = transcript.current.scrollHeight - transcript.current.scrollTop;
@@ -392,6 +410,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       }
     } catch (e) {
       if (rev === sessionRevision.current) { revoke(e); setProblem(errorText(e)); }
+      if (sentId) void refreshAssistantStatus();
     } finally {
       if (rev === sessionRevision.current) setBusy("");
     }
@@ -484,7 +503,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     const requestId = beginMessage(key, message, false);
     setLoading(true); setDrawerProblem("");
     try {
-      const result = await taskApi.accept({ requestId, message, title: [...message].slice(0, 40).join(""), ...(mainId ? { sessionId: mainId } : {}) });
+      // UI P2-1: the server makes a short title (paths shortened); the full request stays in the task.
+      const result = await taskApi.accept({ requestId, message, ...(mainId ? { sessionId: mainId } : {}) });
       finishMessage(key, requestId, parallelText);
       setParallelText("");
       if ((texts.main ?? readDraft(scope + "input:main")).trim() === message) setTextFor("main", "");
@@ -814,11 +834,14 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const rail = isMain
     ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)} settings={() => open("Bot 设置")} />
     : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain}>{taskPanel(false)}</SubRail> : null;
-  const meta = row && statusMeta[row.status];
+  const meta = row && rowMeta(row);
+  const liveCount = cards.filter(m => m.kind === "live" && !m.expired).length;
 
   return <div className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
     <aside className="mb-side" aria-label="会话">{wide && side}</aside>
-    <section className={"mb-chat" + (empty ? " mb-empty" : "")} aria-label={isMain ? name : row?.title ?? "子会话"}>
+    {/* UI P2-10: the chat is the page's main landmark and has a heading for screen readers. */}
+    <main className={"mb-chat" + (empty ? " mb-empty" : "")} aria-label={isMain ? name : row?.title ?? "子会话"}>
+      <h1 className="sr-only">{isMain ? "主会话 · " + name : "子会话 · " + (row?.title ?? "")}</h1>
       <header className="mb-line mb-chat-head">
         <span className="mb-line grow">
           <button className="side-toggle" aria-label={wide ? (foldSide ? "展开会话栏" : "收起会话栏") : "查看会话"} title={wide ? (foldSide ? "展开会话栏" : "收起会话栏") : "查看会话"}
@@ -837,7 +860,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         </span>
       </header>
       <div className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
-        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
+        {isMain && empty && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
         {empty ? <div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
@@ -845,7 +868,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 个任务在等你确认，但确认已失效（原因后端未提供）。
             <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
         </div> : <div className="mb-stream">
-          {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small><p>{row.title}</p></div>}
+          {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
+            <p className="sub-request">{row.request || row.title}</p></div>}
           {!isMain && !row?.chatId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {chat?.messages.map((m) => m.role === "NOTICE" ?
@@ -861,6 +885,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
                 setChosen(m.content); setCopied(false); open("消息操作");
               }}>⋯</button>
             </article>)}
+          {/* UI P2-6: new results come after the conversation, where the view opens (at the bottom). */}
+          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
           {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
             const id = m.kind === "live" ? m.task.id : m.taskId;
             const t = taskOf(id);
@@ -898,6 +924,15 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           {notice.row && <button onClick={() => { const r = data.rows.find(x => x.id === notice.row); setNotice(undefined); if (r) void openSub(r); else showList(); }}>打开子会话</button>}
           <button aria-label="关闭提示" onClick={() => setNotice(undefined)}><Icon name="close" /></button></p>}
         {problem && <p role="alert" className="mb-error">{problem}</p>}
+        {assistant.service === "offline" && !readOnly && <p className="mb-offline" role="status">
+          <span>本机助手服务连不上。交代的事会先排队，恢复后自动继续；提问要等恢复后再发。</span>
+          <button className="text-link" onClick={() => go("health")}>查看连接</button></p>}
+        {assistant.service === "online" && !assistant.mainBot && assistant.canCreate && isMain && <p className="mb-offline" role="status">
+          <span>{connecting ? "正在创建主 Bot…" : `还没有主 Bot。${name} 需要一个模型才能回答和安排事情。`}</span>
+          {!connecting && <button className="text-link" onClick={() => void connectMain()}>现在创建</button>}</p>}
+        {isMain && liveCount > 0 && <p className="mb-await" role="status"><span className="sub-dot" data-tone="amber" aria-hidden="true" />
+          <span>{liveCount} 件事等你确认</span>
+          <button className="text-link" onClick={() => document.querySelector<HTMLElement>(".task-confirms [data-confirm]")?.scrollIntoView({ block: "center" })}>去确认</button></p>}
         {readOnly ? <div className="sub-readonly" role="note">
           <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : `这是 ${row?.exec ?? "子 Bot"} 的子会话，只读。`}要补充或改方向，回主会话告诉 {name}。</p>
           <button className="mb-primary" onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
@@ -941,7 +976,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <button onClick={() => simulator ? fill(reminderExample) : go("requests")}><Icon name="health" />设个提醒</button>
         </div>}
       </div>
-    </section>
+    </main>
     <aside className="mb-rail" aria-label={isMain ? "进度" : "任务详情"}>{!phone && rail}</aside>
     {visible && <BotTasks dialogOnly go={({ chatId, turnId }) => openChat(chatId, turnId)} fold={() => undefined}
       revision={chat?.updatedAt} showList={activity} closeList={() => setActivity(false)} />}
@@ -993,7 +1028,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => { close(); fileInput.current?.click(); }}><Icon name="paperclip" />附加文件</button>
         <button disabled={!canUseTools || locked || !!blocked || !!tool?.attachment} aria-pressed={!!tool?.goal}
           onClick={() => { close(); updateTool({ goal: !tool?.goal }); }}><Icon name="target" />做到完成</button>
-        <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => void attach()}><Icon name="point" />Show and tell</button>
+        <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => void attach()}><Icon name="point" />截屏说明</button>
         {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
           : tool?.goal || tool?.attachment ? <small>做到完成仅支持文字目标。</small> : null}

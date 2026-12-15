@@ -2,6 +2,7 @@ import { Records } from "./Records";
 import { useEffect, useState, type ReactNode } from "react";
 import { request } from "./api";
 import { Dialog, Glyph, SectionTabs, type Destination } from "./Navigation";
+import { auditLabel } from "./audit-labels";
 
 export type Entry = {id:string; title:string; compactTitle?:string; detail:string; time?:string; kind:string; target:()=>void};
 type Nav = (next:Destination)=>void;
@@ -97,18 +98,6 @@ export function Desk({todo,events,mode,canChat,navigate,refresh,detail,problem}:
 }
 
 interface AuditRow {id:string; actor:string; action:string; outcome:string; occurredAt:string}
-const actions: Record<string,string>={
-  "collector.poll":"定时采集","request.create":"登记需求","request.trial":"试跑需求","gap.recheck":"复检缺口",
-  "rule.review":"审核规则","collector.review":"审核采集方式","capability.create":"登记能力","chat.access":"访问对话",
-  "connection.evaluate":"研判连接风险","connection.enable":"验证并启用监控","connection.simulate":"生成示例告警",
-  "connection.simulateRecovery":"模拟成功连接","connection.resume":"恢复监控","connection.edit":"修改监控",
-  "notification.delivery.delivered":"通知已送达","notification.delivery.started":"开始发送通知","notification.delivery.failed":"通知发送失败",
-  "chat.demand":"对话登记需求","chat.submitted":"提交对话","chat.refreshed":"更新对话结果",
-  "chat.response.claimed":"受理单次操作","chat.response.checked":"核对操作结果","chat.search":"网页搜索","chat.profile":"助手介绍",
-  "chat.send":"发送消息","bot_api.attempt_reserved":"预留助手调用额度",
-  "connection.new":"新建连接监控","connection.activate":"启用连接监控","connection.pause":"暂停连接监控",
-  "connection.approveRule":"审核连接规则","connection.approveCollector":"审核连接采集方式",
-};
 export function Audit({revision}:{revision:number}){
   const [rows,setRows]=useState<AuditRow[]>();
   const [failed,setFailed]=useState(false);
@@ -124,12 +113,12 @@ export function Audit({revision}:{revision:number}){
   if(failed)return <p role="alert">操作记录读取失败，请刷新重试。</p>;
   if(!rows)return <p role="status">正在读取操作记录…</p>;
   const outcomes:Record<string,string>={ALLOWED:"已允许",DENIED:"已拒绝",FAILED:"失败",SUCCEEDED:"成功"};
-  const result=rows.filter(r=>[actions[r.action],r.action,r.actor,r.outcome,outcomes[r.outcome]].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+  const result=rows.filter(r=>[auditLabel(r.action),r.action,r.actor,r.outcome,outcomes[r.outcome]].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   return <section className="audit">
     <input type="search" placeholder="搜索最近 100 条操作" aria-label="搜索操作记录" value={query} onChange={e=>setQuery(e.target.value)}/>
     <Records items={result} key={query} size={10}>{items=><div className="record-table audit-list">
     <div className="record-head"><span>操作</span><span>执行人</span><span>结果</span><span>时间</span></div>
-    {items.map(row=><div className="record-entry" key={row.id}><span>{Object.hasOwn(actions,row.action)?actions[row.action]:row.action}</span>
+    {items.map(row=><div className="record-entry" key={row.id}><span>{auditLabel(row.action)}</span>
       <small>{row.actor}</small><span>{outcomes[row.outcome]??row.outcome}</span>
       <time>{new Date(row.occurredAt).toLocaleString("zh-CN")}</time></div>)}
     </div>}</Records>

@@ -14,7 +14,7 @@ import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contra
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
-import { enqueueManaged, hasCriteria, managedBinding, managedMessage, processManagedJob, respondRework } from "./managed-bots/runner.ts";
+import { enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, respondRework } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
@@ -299,6 +299,14 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       return;
     }
     // Refused before any upstream write (busy Bot, Bot check failed): wait and retry the same job.
+    // UI P1-4: an unreachable executor got nothing, so the task keeps waiting for it.
+    if ("offline" in state && state.offline) {
+      await database.transaction(user, async tx => {
+        if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 10_000, error: { code: "TASK_EXECUTOR_OFFLINE" } })) throw new Error("LEASE_LOST");
+        await writeBack(tx, key, { summary: OFFLINE_WAIT });
+      });
+      return;
+    }
     await database.transaction(user, async tx => {
       if (job.attempts >= MAX_WAIT_CLAIMS) {
         if (!await completeJob(tx, { jobId: job.id, leaseToken: token })) throw new Error("LEASE_LOST");

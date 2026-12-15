@@ -7,6 +7,18 @@ const base = "/api/monitor/memory";
 const when = (iso: string) => new Date(iso).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const errorText = (e: unknown) => e instanceof Error ? e.message : "操作失败，请重试。";
 
+// UI P2-3: decision habits are shown in words, never as internal codes or ids.
+const ACTION_LABEL: Record<string, string> = { "rework.extend": "返工次数用完后，要不要再返工一次" };
+const IMPACT_LABEL: Record<string, string> = { "task-folder": "只动任务自己的文件夹" };
+export const actionLabel = (action: string) => ACTION_LABEL[action] ?? (/^[a-z0-9_.:-]+$/i.test(action) ? "其他决定" : action);
+export const scopeLabel = (project: string) => project === "personal" ? "适用全部任务" : `适用「${project}」这类任务`;
+export const impactLabel = (impact: string) => IMPACT_LABEL[impact] ?? (/^[a-z0-9_.:-]+$/i.test(impact) ? "影响范围已记录" : "影响 " + impact);
+/** "<task id>:r2" -> "一项任务的第 2 版"; anything else is shown as it is. */
+export const itemLabel = (ref: string) => {
+  const m = /^[0-9a-f-]{36}:r(\d+)$/i.exec(ref);
+  return m ? `一项任务的第 ${m[1]} 版` : ref;
+};
+
 // PA-08, inside Bot 设置: what moni remembers. Preferences can be added,
 // changed and deleted; decision habits show the current streak, every
 // delegation with its three bases, and can be forgotten.
@@ -18,6 +30,7 @@ export function MemorySettings({ name }: { name: string }) {
   const [editing, setEditing] = useState<string>();
   const [draft, setDraft] = useState({ topic: "", value: "", project: "" });
   const [confirmForget, setConfirmForget] = useState<string>();
+  const [confirmDelete, setConfirmDelete] = useState<string>();
   const [openBasis, setOpenBasis] = useState<string>();
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -47,7 +60,10 @@ export function MemorySettings({ name }: { name: string }) {
     else await request(base + "/preferences/" + editing, { method: "PATCH", body });
     setEditing(undefined);
   });
-  const remove = (id: string) => run(() => request(base + "/preferences/" + id + "/delete", { method: "POST", body: "{}" }));
+  const remove = (id: string) => run(async () => {
+    await request(base + "/preferences/" + id + "/delete", { method: "POST", body: "{}" });
+    setConfirmDelete(undefined);
+  });
   const forget = (digest: string) => run(async () => {
     await request(base + "/decisions/" + digest + "/forget", { method: "POST", body: "{}" });
     setConfirmForget(undefined);
@@ -67,11 +83,11 @@ export function MemorySettings({ name }: { name: string }) {
   </form>;
 
   const record = (r: DecisionRecordView) => <li key={r.id} className={r.stale ? "is-stale" : ""}>
-    <span>{r.source === "delegated" ? "代办" : "你"} · {r.itemRef} · 选「{r.choice}」<small>{when(r.decidedAt)}{r.stale ? " · 任务已改版，不计入" : ""}</small></span>
+    <span>{r.source === "delegated" ? "代办" : "你"} · {itemLabel(r.itemRef)} · 选「{r.choice}」<small>{when(r.decidedAt)}{r.stale ? " · 任务已改版，不计入" : ""}</small></span>
     {r.basis && <>
       <button className="text-link" aria-expanded={openBasis === r.id} onClick={() => setOpenBasis(openBasis === r.id ? undefined : r.id)}>依据 {r.basis.length} 项</button>
       {openBasis === r.id && <ol className="memory-basis" aria-label="代办依据">
-        {r.basis.map(b => <li key={b.id}>{b.itemRef} · 你选「{b.choice}」 · {when(b.decidedAt)}</li>)}
+        {r.basis.map(b => <li key={b.id}>{itemLabel(b.itemRef)} · 你选「{b.choice}」 · {when(b.decidedAt)}</li>)}
       </ol>}
     </>}
   </li>;
@@ -87,10 +103,14 @@ export function MemorySettings({ name }: { name: string }) {
     <ul className="memory-list" aria-label="偏好列表">
       {prefs?.map(p => editing === p.id ? <li key={p.id}>{form}</li> : <li key={p.id}>
         <span><b>{p.topic}</b>{p.value}<small>{p.project ? "项目 " + p.project : "全部项目"} · {when(p.updatedAt)}</small></span>
-        <span className="memory-row-actions">
+        {/* UI P2-5: deleting asks once, like "忘记" does. */}
+        {confirmDelete === p.id ? <span className="memory-row-actions"><small>删除后 {name} 不再照这条做。</small>
+          <button onClick={() => setConfirmDelete(undefined)} disabled={busy}>取消</button>
+          <button className="mb-primary" onClick={() => void remove(p.id)} disabled={busy}>确认删除</button></span>
+        : <span className="memory-row-actions">
           <button className="text-link" onClick={() => startEdit(p)} disabled={busy}>修改</button>
-          <button className="text-link" onClick={() => void remove(p.id)} disabled={busy} aria-label={"删除偏好 " + p.topic}>删除</button>
-        </span>
+          <button className="text-link" onClick={() => setConfirmDelete(p.id)} disabled={busy} aria-label={"删除偏好 " + p.topic}>删除</button>
+        </span>}
       </li>)}
     </ul>
 
@@ -99,8 +119,8 @@ export function MemorySettings({ name }: { name: string }) {
     <ul className="memory-list" aria-label="习惯决定列表">
       {patterns?.map(v => <li key={v.digest} className="memory-pattern">
         <span>
-          <b>{v.pattern.action}</b>
-          <small>项目 {v.pattern.project} · 影响 {v.pattern.impact}{Object.entries(v.pattern.conditions).map(([k, c]) => ` · ${k}=${c}`).join("")}</small>
+          <b>{actionLabel(v.pattern.action)}</b>
+          <small>{scopeLabel(v.pattern.project)} · {impactLabel(v.pattern.impact)}{Object.keys(v.pattern.conditions).length ? " · 带附加条件" : ""}</small>
           <small className={v.streak.ready && !v.alwaysConfirm ? "memory-ready" : ""}>
             {v.alwaysConfirm ? "这类操作每次都由你确认" : v.streak.ready ? `已连续 ${v.streak.count} 次选「${v.streak.choice}」，下次在授权内照办` : v.streak.reason}
           </small>
@@ -110,7 +130,7 @@ export function MemorySettings({ name }: { name: string }) {
           ? <span className="memory-row-actions"><small>忘记后不再沿用，也不会从旧记录恢复。</small>
             <button onClick={() => setConfirmForget(undefined)} disabled={busy}>取消</button>
             <button className="mb-primary" onClick={() => void forget(v.digest)} disabled={busy}>确认忘记</button></span>
-          : <button className="text-link" onClick={() => setConfirmForget(v.digest)} disabled={busy} aria-label={"忘记 " + v.pattern.action}>忘记</button>}
+          : <button className="text-link" onClick={() => setConfirmForget(v.digest)} disabled={busy} aria-label={"忘记 " + actionLabel(v.pattern.action)}>忘记</button>}
       </li>)}
     </ul>
   </section>;

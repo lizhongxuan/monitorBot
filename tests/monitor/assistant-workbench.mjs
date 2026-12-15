@@ -73,7 +73,8 @@ try {
       if (route.request().method() === "POST") {
         const body = route.request().postDataJSON();
         accepted.push(body);
-        const task = { ...tasks()[1], id: randomUUID(), title: body.title, status: "QUEUED", owner: { kind: "main", botId: null, name: assistantName } };
+        // UI P2-1: the server makes the title (taskTitle); the client sends only the message.
+        const task = { ...tasks()[1], id: randomUUID(), title: body.title ?? body.message, status: "QUEUED", owner: { kind: "main", botId: null, name: assistantName } };
         return route.fulfill({ json: { task, replayed: accepted.filter(a => a.requestId === body.requestId).length > 1 } });
       }
       const items = tasks();
@@ -203,7 +204,8 @@ try {
   await parallel.getByRole("button", { name: "开始" }).click();
   await page.locator(".mb-notice").getByText(/已另开子会话「把今天的消息里需要我回复的筛出来」/).waitFor();
   assert.equal(accepted.length, 1);
-  assert.equal(accepted[0].title, "把今天的消息里需要我回复的筛出来");
+  assert.equal(accepted[0].title, undefined);
+  assert.equal(accepted[0].message, "把今天的消息里需要我回复的筛出来");
   assert.equal(await field().inputValue(), "");
 
   // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
