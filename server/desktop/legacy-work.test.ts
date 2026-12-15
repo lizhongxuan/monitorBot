@@ -80,7 +80,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
 
   it("045 plus the start-up move: old tasks and monitors become legacy, idempotent, nothing else changes", async () => {
     const before = await snapshot();
-    expect((await applyMigrations(pool)).applied).toEqual(["045_legacy_work.sql"]);
+    // 045 and every later migration (048 ...) land on the pre-045 install.
+    const rest = (await readdir(MIGRATIONS)).filter(f => /^\d{3,}_[a-z0-9_]+\.sql$/.test(f) && f >= "045").sort();
+    expect(rest[0]).toBe("045_legacy_work.sql");
+    expect((await applyMigrations(pool)).applied).toEqual(rest);
     const first = await db.transaction(scope, migrateLegacyWork);
     expect(first.sessions.marked).toBe(1);
     expect(first.goalRuns).toEqual({ marked: 1, legacy: 1 });
@@ -138,7 +141,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
       expect(writes.length).toBeGreaterThan(40);
       // The routes the review named are among them.
       for (const named of ["/api/monitor/requests/:id/strategy/actions", "/api/monitor/events/:id/actions", "/api/monitor/tasks/:id/commands",
-        "/api/monitor/chats/messages", "/api/monitor/chats/bots", "/api/monitor/reminders/links", "/api/monitor/combinations/:id/actions"])
+        "/api/monitor/chats/messages", "/api/monitor/chats/bots", "/api/monitor/reminders/links", "/api/monitor/combinations/:id/actions",
+        // R5 merge: line E (PA-17 grants, task-linked requests) and line U (first-use main Bot) write routes.
+        "/api/monitor/rules/:id/field-remap-grants", "/api/monitor/field-remap-grants/:id/revoke", "/api/monitor/requests",
+        "/api/monitor/chats/bots/main"])
         expect(writes.map(w => w.url)).toContain(named);
       expect(writes.some(w => w.url.startsWith("/api/monitor/memory/"))).toBe(true);
       // The one exception: a source push that carries its own Bearer credential reaches its route (which then checks it).
