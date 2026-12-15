@@ -632,6 +632,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         [main, requestId + ":t%"]);
       expect(rows.map(r => [r.kind, r.watch_every_minutes])).toEqual([["task", null], ["monitor", 5]]);
       expect(new Set(rows.map(r => r.chat_id)).size).toBe(2);
+      // PA-21: both items share the one goal of this hand-over, named after the message's request.
+      const goals = await q<{ goal_id: string; request_id: string; chat_id: string }>(`SELECT DISTINCT t.goal_id,g.request_id,g.chat_id FROM monitor_tasks t
+        JOIN monitor_work_goals g ON g.id=t.goal_id WHERE t.id=ANY($1)`, [rows.map(r => r.id)]);
+      expect(goals).toEqual([{ goal_id: expect.any(String), request_id: "chat:" + requestId, chat_id: main }]);
       const [exported, watched] = await settle(rows.map(r => r.id));
       expect(exported).toMatchObject({ status: "DONE", acceptance: "PASSED" });
       expect(watched).toMatchObject({ status: "DONE", acceptance: "PASSED", monitor: { everyMinutes: 5, watching: true, runs: 1, lastOk: true } });

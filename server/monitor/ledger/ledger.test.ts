@@ -1,0 +1,281 @@
+import { randomUUID } from "node:crypto";
+import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seedLocalFixture } from "../seed.ts";
+import { MonitorDatabase } from "../store/database.ts";
+import { applyMigrations } from "../store/migrations.ts";
+import type { StoreTransaction } from "../store/types.ts";
+import { isDisposableTestDatabaseUrl } from "../test-database.ts";
+import { acceptTask, commandTask, createGoal, taskChanges } from "../tasks.ts";
+import { generateTaskResultReminders, listReminders } from "../local-reminders.ts";
+import { goalReminder, settleDueGoals, settleGoal } from "./settle.ts";
+import { stopGoal } from "./goals.ts";
+
+// PA-21 L0+L1+L3: migration 061, the ledger trigger, goals on every accepted
+// task, settling with an injected clock (never a sleep), stop, and the merged reminder.
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+const project = { ...user, userId: "system:monitor-worker" };
+const MIGRATIONS = resolve(import.meta.dirname, "../../../migrations");
+const later = (s = 11) => new Date(Date.now() + s * 1_000);
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", () => {
+  const schema = "pa21_test_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema, max: 6 });
+  const database = new MonitorDatabase(pool);
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>, scope = user) => database.transaction(scope, work);
+  const accept = (message: string, goal?: string) => tx(t => acceptTask(t, { requestId: randomUUID(), message }, null, goal)).then(r => r.task);
+  const handOver = async (n: number) => {
+    const requestId = randomUUID();
+    return tx(async t => {
+      const goal = await createGoal(t, { requestId, title: `${n} 件事`, chatId: null });
+      const ids: string[] = [];
+      for (let i = 0; i < n; i++) ids.push((await acceptTask(t, { requestId: `${requestId}:t${i + 1}`, message: `第 ${i + 1} 件` }, null, goal)).task.id);
+      return { goal, ids };
+    });
+  };
+  const setStatus = (id: string, status: string, extra = "") =>
+    tx(t => t.query(`UPDATE monitor_tasks SET status=$2${extra} WHERE id=$1`, [id, status]));
+  const events = (taskId: string) => tx(t => t.query<{ from_status: string | null; to_status: string }>(
+    "SELECT from_status,to_status FROM monitor_task_events WHERE task_id=$1 ORDER BY xid,id", [taskId])).then(r => r.rows);
+  const goalRow = (id: string) => tx(t => t.query<{ state: string; round: number; reported_round: number }>(
+    "SELECT state,round,reported_round FROM monitor_work_goals WHERE id=$1", [id])).then(r => r.rows[0]!);
+  const goalReminders = (id: string) => tx(t => t.query<{ title: string; body: string; dedupe_key: string }>(
+    "SELECT title,body,dedupe_key FROM monitor_reminders WHERE goal_id=$1 ORDER BY created_at", [id])).then(r => r.rows);
+  const wakes = (goal: string) => tx(t => t.query<{ due: boolean }>("SELECT due_at<=now()+interval '10 seconds' AS due FROM monitor_goal_wakes WHERE goal_id=$1", [goal]), project)
+    .then(r => r.rows);
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+  }, 30_000);
+  afterAll(async () => {
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("061 backfills one goal per old task without touching the task, making events or reminders", async () => {
+    const old = "pa21_mig_" + randomUUID().replaceAll("-", "");
+    const dir = await mkdtemp(join(tmpdir(), "pa21-mig-"));
+    const p = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + old });
+    try {
+      for (const f of (await readdir(MIGRATIONS)).filter(f => f < "061")) await cp(join(MIGRATIONS, f), join(dir, f));
+      await p.query("CREATE SCHEMA " + old);
+      await applyMigrations(p, dir);
+      await seedLocalFixture(p);
+      const db = new MonitorDatabase(p);
+      const ids = [randomUUID(), randomUUID(), randomUUID()];
+      await db.transaction(user, async t => {
+        await t.query(`INSERT INTO monitor_tasks(organization_id,project_id,user_id,id,request_id,request_digest,title,status)
+          VALUES ($1,$2,$3,$4,'r1','d',$5,'DONE'),($1,$2,$3,$6,'r2','d','   ','RUNNING'),($1,$2,$3,$7,'r3','d','x','QUEUED')`,
+          [ORG, PROJECT, USER, ids[0], "长".repeat(300), ids[1], ids[2]]);
+        await t.query("UPDATE monitor_tasks SET updated_at=now()-interval '3 days' WHERE true");
+      });
+      const before = (await db.transaction(user, t => t.query("SELECT id,updated_at,change_xid::text AS x FROM monitor_tasks ORDER BY id"))).rows;
+      expect((await applyMigrations(p)).applied).toEqual(["061_work_ledger.sql"]);
+      const after = (await db.transaction(user, t => t.query("SELECT id,updated_at,change_xid::text AS x FROM monitor_tasks ORDER BY id"))).rows;
+      expect(after).toEqual(before);
+      const goals = (await db.transaction(user, t => t.query<{ id: string; title: string; state: string; request_id: string }>(
+        "SELECT g.id,g.title,g.state,g.request_id FROM monitor_work_goals g JOIN monitor_tasks t ON t.goal_id=g.id ORDER BY g.id"))).rows;
+      expect(goals.map(g => g.id).sort()).toEqual([...ids].sort());
+      const byId = new Map(goals.map(g => [g.id, g]));
+      expect(byId.get(ids[0]!)).toMatchObject({ title: "长".repeat(200), state: "REPORTED", request_id: "task:" + ids[0] });
+      expect(byId.get(ids[1]!)).toMatchObject({ title: "任务", state: "OPEN" });
+      const counts = (await db.transaction(user, t => t.query<{ e: number; w: number }>(
+        "SELECT (SELECT count(*)::int FROM monitor_task_events) AS e,(SELECT count(*)::int FROM monitor_goal_wakes) AS w"))).rows[0];
+      expect(counts).toEqual({ e: 0, w: 0 });
+      const forced = (await p.query<{ relname: string; f: boolean }>(`SELECT relname, relforcerowsecurity AS f FROM pg_class
+        WHERE relnamespace=$1::regnamespace AND relname IN ('monitor_tasks','monitor_work_goals','monitor_task_events','monitor_task_reports','monitor_goal_wakes')`, [old])).rows;
+      expect(forced).toHaveLength(5);
+      expect(forced.every(r => r.f)).toBe(true);
+      const touch = (await p.query<{ e: string }>(`SELECT tgenabled AS e FROM pg_trigger WHERE tgname='monitor_tasks_touch'
+        AND tgrelid=(SELECT oid FROM pg_class WHERE relname='monitor_tasks' AND relnamespace=$1::regnamespace)`, [old])).rows[0];
+      expect(touch?.e).toBe("O");
+    } finally {
+      await p.query("DROP SCHEMA IF EXISTS " + old + " CASCADE").catch(() => undefined);
+      await p.end();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("every accepted task has a goal: on its own a one-item goal with its id, in a hand-over the shared one", async () => {
+    const single = await accept("单独一件");
+    const g = await tx(t => t.query<{ goal_id: string; request_id: string }>(
+      "SELECT t.goal_id,g.request_id FROM monitor_tasks t JOIN monitor_work_goals g ON g.id=t.goal_id WHERE t.id=$1", [single.id]));
+    expect(g.rows[0]).toEqual({ goal_id: single.id, request_id: "task:" + single.id });
+    const { goal, ids } = await handOver(3);
+    const members = await tx(t => t.query<{ id: string }>("SELECT id FROM monitor_tasks WHERE goal_id=$1 ORDER BY id", [goal]));
+    expect(members.rows.map(r => r.id)).toEqual([...ids].sort());
+    // createGoal is idempotent by requestId.
+    const again = await tx(t => createGoal(t, { requestId: "same-" + goal, title: "a", chatId: null }));
+    expect(await tx(t => createGoal(t, { requestId: "same-" + goal, title: "b", chatId: null }))).toBe(again);
+    // The list names the goal only for tasks of a goal with two or more items, and only with the ledger on.
+    const listed = await tx(t => taskChanges(t, undefined, { ledger: true }));
+    expect(listed.items.find(t => t.id === single.id)?.goal).toBeUndefined();
+    expect(listed.items.find(t => t.id === ids[0])?.goal).toEqual({ id: goal, title: "3 件事", total: 3 });
+    expect((await tx(t => taskChanges(t))).items.find(t => t.id === ids[0])?.goal).toBeUndefined();
+  });
+
+  it("the trigger writes one event per status change, none for a summary-only change or a rolled-back one", async () => {
+    const t1 = await accept("事件测试");
+    await setStatus(t1.id, "RUNNING");
+    await tx(t => t.query("UPDATE monitor_tasks SET summary='进行中 50%' WHERE id=$1", [t1.id]));
+    await database.transaction(user, async t => {
+      await t.query("UPDATE monitor_tasks SET status='FAILED' WHERE id=$1", [t1.id]);
+      throw new Error("rollback");
+    }).catch(() => undefined);
+    await setStatus(t1.id, "DONE", ",acceptance='PASSED'");
+    expect(await events(t1.id)).toEqual([
+      { from_status: null, to_status: "QUEUED" }, { from_status: "QUEUED", to_status: "RUNNING" }, { from_status: "RUNNING", to_status: "DONE" },
+    ]);
+    // RLS (another member sees none of it) is checked as a NOBYPASSRLS owner in migrations-owner-rls.test.ts.
+    expect(await wakes(t1.id)).toEqual([{ due: true }]);
+  });
+
+  it("a two-item goal reports once in one merged reminder; a one-item goal keeps only the per-task reminder", async () => {
+    // The first scan only sets the cursor.
+    await generateTaskResultReminders(database, project, { ledger: true });
+    const single = await accept("单件结果");
+    const { goal, ids } = await handOver(2);
+    await setStatus(single.id, "DONE");
+    await setStatus(ids[0]!, "DONE", ",acceptance='PASSED',summary='产物在 out.csv'");
+    await generateTaskResultReminders(database, project, { ledger: true });
+    // Not due yet with the real clock: nothing settles.
+    expect(await settleDueGoals(database, project, new Date(Date.now() - 60_000))).toBe(0);
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toEqual([]);
+    expect((await goalRow(goal)).state).toBe("OPEN");
+    await setStatus(ids[1]!, "FAILED", ",summary='缺少权限'");
+    await generateTaskResultReminders(database, project, { ledger: true });
+    await settleDueGoals(database, project, later());
+    await settleDueGoals(database, project, later());
+    const merged = await goalReminders(goal);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.dedupe_key).toBe(`goal:${goal}:report:1`);
+    expect(merged[0]!.title).toBe("「2 件事」2 件都有结果：1 件完成，1 件没完成");
+    expect(merged[0]!.body).toMatch(/^1\. T-\d{6}「第 1 件」 · 已完成：产物在 out\.csv\n2\. T-\d{6}「第 2 件」 · 没完成：缺少权限$/);
+    expect(await goalRow(goal)).toEqual({ state: "REPORTED", round: 1, reported_round: 1 });
+    const results = await tx(t => t.query<{ task_id: string }>("SELECT task_id FROM monitor_reminders WHERE kind='RESULT' AND task_id IS NOT NULL"));
+    const told = results.rows.map(r => r.task_id);
+    expect(told).toContain(single.id);
+    expect(told).not.toContain(ids[0]);
+    expect(told).not.toContain(ids[1]);
+    const shown = (await tx(t => listReminders(t))).items.find(r => r.goal?.id === goal);
+    expect(shown).toMatchObject({ kind: "RESULT", task: null, goal: { id: goal, title: "2 件事" } });
+    // The single goal is settled too, without a reminder of its own.
+    expect(await goalReminders(single.id)).toEqual([]);
+  });
+
+  it("a revised item reopens a reported goal as round 2, which reports again once", async () => {
+    const { goal, ids } = await handOver(2);
+    for (const id of ids) await setStatus(id, "DONE");
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toHaveLength(1);
+    const t = (await tx(x => taskChanges(x))).items.find(x => x.id === ids[1])!;
+    await tx(x => commandTask(x, t.id, { requestId: randomUUID(), kind: "revise", expectedRevision: t.revision, message: "改一下" }));
+    await settleDueGoals(database, project, later());
+    expect(await goalRow(goal)).toEqual({ state: "OPEN", round: 2, reported_round: 1 });
+    await setStatus(ids[1]!, "DONE");
+    await settleDueGoals(database, project, later());
+    await settleDueGoals(database, project, later());
+    expect((await goalReminders(goal)).map(r => r.dedupe_key)).toEqual([`goal:${goal}:report:1`, `goal:${goal}:report:2`]);
+  });
+
+  it("settling twice or from two workers at once makes one reminder; a crash leaves the wake for the next sweep", async () => {
+    const { goal, ids } = await handOver(2);
+    for (const id of ids) await setStatus(id, "DONE");
+    // A settle that fails mid-way rolls its wake deletion back.
+    await database.transaction(user, async t => {
+      await t.query("DELETE FROM monitor_goal_wakes WHERE goal_id=$1", [goal]);
+      await settleGoal(t, goal);
+      throw new Error("crash");
+    }).catch(() => undefined);
+    expect(await wakes(goal)).toHaveLength(1);
+    expect(await goalReminders(goal)).toEqual([]);
+    await Promise.all([settleDueGoals(database, project, later()), settleDueGoals(database, project, later())]);
+    expect(await goalReminders(goal)).toHaveLength(1);
+    expect(await wakes(goal)).toEqual([]);
+    expect(await tx(t => settleGoal(t, goal))).toBe("unchanged");
+  });
+
+  const open = async () => {
+    const c = await pool.connect();
+    await c.query("BEGIN");
+    await c.query("SELECT set_config('app.org',$1,true),set_config('app.project',$2,true),set_config('app.user',$3,true)", [ORG, PROJECT, USER]);
+    return c;
+  };
+  // Waits for a database condition, never for time: polls until another session is blocked on a lock.
+  const blocked = async () => {
+    for (let i = 0; i < 2_000; i++) {
+      const n = (await pool.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database()
+        AND wait_event_type='Lock' AND query ILIKE '%monitor_tasks%'`)).rows[0]!.n;
+      if (n) return;
+      await new Promise(r => setImmediate(r));
+    }
+    throw new Error("never blocked");
+  };
+
+  it("interleaved commits: a change written first and committed last is settled by a later sweep, never skipped", async () => {
+    const first = await handOver(2), second = await handOver(2);
+    for (const id of [first.ids[1]!, second.ids[1]!]) await setStatus(id, "DONE");
+    await settleDueGoals(database, project, later());
+    const a = await open(), b = await open();
+    try {
+      await a.query("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [first.ids[0]]);
+      await b.query("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [second.ids[0]]);
+      await b.query("COMMIT");
+      // A sweep between the two commits sees only b's goal.
+      await settleDueGoals(database, project, later());
+      expect(await goalReminders(second.goal)).toHaveLength(1);
+      expect(await goalReminders(first.goal)).toHaveLength(0);
+      await a.query("COMMIT");
+    } finally { a.release(); b.release(); }
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(first.goal)).toHaveLength(1);
+  });
+
+  it("stop pauses each item through its own command, skips finished ones, and waits for (never deadlocks with) a concurrent item write", async () => {
+    const { goal, ids } = await handOver(3);
+    await setStatus(ids[2]!, "DONE");
+    const requestId = randomUUID();
+    // An item write holds its task row and the goal's wake row while the stop starts.
+    const a = await open();
+    let stopped: Awaited<ReturnType<typeof stopGoal>>;
+    try {
+      await a.query("UPDATE monitor_tasks SET status='CHECKING' WHERE id=$1", [ids[1]]);
+      const stopping = tx(t => stopGoal(t, goal, requestId));
+      await blocked();
+      await a.query("COMMIT");
+      stopped = await stopping;
+    } finally { a.release(); }
+    expect(stopped.paused.sort()).toEqual([ids[0], ids[1]].sort());
+    expect(stopped.skipped).toEqual([ids[2]]);
+    const st = await tx(t => t.query<{ status: string }>("SELECT status FROM monitor_tasks WHERE id=ANY($1) ORDER BY id", [ids.slice(0, 2)]));
+    expect(st.rows.every(r => r.status === "PAUSED")).toBe(true);
+    expect((await goalRow(goal)).state).toBe("STOPPED");
+    // The same requestId again changes nothing.
+    expect((await tx(t => stopGoal(t, goal, requestId))).paused.sort()).toEqual([ids[0], ids[1]].sort());
+    // A stopped goal is open again once one of its items is resumed.
+    const t0 = (await tx(t => taskChanges(t))).items.find(x => x.id === ids[0])!;
+    await tx(t => commandTask(t, t0.id, { requestId: randomUUID(), kind: "resume", expectedRevision: t0.revision }));
+    await settleDueGoals(database, project, later());
+    expect((await goalRow(goal)).state).toBe("OPEN");
+    await expect(tx(t => stopGoal(t, randomUUID(), randomUUID()))).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it("the merged reminder is plain bounded text", () => {
+    const items = Array.from({ length: 12 }, (_, i) => ({ id: String(i), receipt: "T-00000" + i, title: "标题\n" + "很长".repeat(40), status: "DONE",
+      acceptance: "PASSED", kind: i === 0 ? "monitor" : "task", revision: 1, summary: "摘要\u0007".repeat(80) }));
+    const r = goalReminder({ title: "多件" }, items);
+    expect(r.title.length).toBeLessThanOrEqual(300);
+    expect(r.body.length).toBeLessThanOrEqual(2_000);
+    expect(r.body).not.toMatch(/[\u0000-\u0009\u000b-\u001f]/);
+    expect(r.body.split("\n")[0]).toContain("已完成，持续监控中");
+  });
+});

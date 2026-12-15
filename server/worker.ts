@@ -30,6 +30,7 @@ import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
 import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
+import { settleDueGoals } from "./monitor/ledger/settle.ts";
 import {
   MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
   reportModelBudgetExceeded, sourceEventModelSplit,
@@ -4302,9 +4303,18 @@ async function run(): Promise<void> {
   const reminders = setInterval(() => {
     if (scanning) return;
     scanning = true;
-    void (async () => { for (const scope of scopes) await generateTaskResultReminders(database, scope); })()
+    void (async () => { for (const scope of scopes) await generateTaskResultReminders(database, scope, { ledger: !!config.ledger }); })()
       .catch(() => process.stderr.write("task result reminders failed\n")).finally(() => { scanning = false; });
   }, 5_000);
+  // PA-21 L3: settle due goals every 5 s (database only, no model call). Off with MONITOR_LEDGER=0.
+  // No job kind: each wake is deleted in the transaction that settles its goal, so several workers never settle one twice.
+  let settling = false;
+  const ledger = config.ledger ? setInterval(() => {
+    if (settling) return;
+    settling = true;
+    void (async () => { for (const scope of scopes) await settleDueGoals(database, scope); })()
+      .catch(() => process.stderr.write("goal settle failed\n")).finally(() => { settling = false; });
+  }, 5_000) : undefined;
   await Promise.all([
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
     // PA-12: a slow model must not hold up due checks and notices.
@@ -4318,6 +4328,7 @@ async function run(): Promise<void> {
     runJobLoop({ database, scopes, schedulerKey: `${schedulerKey}:watch`, kinds: TASK_WATCH_LOOP_KINDS, handle, stopped: () => stopping }),
   ]);
   clearInterval(reminders);
+  clearInterval(ledger);
   await database.close();
 }
 

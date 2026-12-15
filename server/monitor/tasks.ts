@@ -8,6 +8,7 @@ import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
   type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskView,
 } from "../../web/monitor/src/task-contract.ts";
+import type { TaskGoalRef } from "../../web/monitor/src/ledger-contract.ts";
 
 // PA-01 store: tasks, sessions and the main Bot's name. Every query is scoped
 // to the member by RLS and by explicit owner columns.
@@ -103,7 +104,15 @@ interface TaskRow {
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
   kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string;
+  goal?: TaskGoalRef | null;
 }
+
+// PA-21: the goal of a task handed over with others (two or more items); read only with the ledger on.
+const GOAL_COLUMN = `,(SELECT jsonb_build_object('id',g.id,'title',g.title,'total',n.total) FROM monitor_work_goals g
+     CROSS JOIN LATERAL (SELECT count(*)::int AS total FROM monitor_tasks x WHERE x.organization_id=t.organization_id
+       AND x.project_id=t.project_id AND x.user_id=t.user_id AND x.goal_id=t.goal_id) n
+    WHERE g.organization_id=t.organization_id AND g.project_id=t.project_id AND g.user_id=t.user_id AND g.id=t.goal_id
+      AND n.total>=2) AS goal`;
 
 /** What the last watch run of a monitor found (monitor_tasks.watch_state). */
 export interface WatchState { runs: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string }
@@ -175,6 +184,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       ...(row.last_confirmation.reason ? { reason: row.last_confirmation.reason } : {}),
       at: new Date(row.last_confirmation.at).toISOString() } } : {}),
     ...(row.kind === "monitor" ? { monitor: monitorView(row)! } : {}),
+    ...(row.goal ? { goal: row.goal } : {}),
   };
 }
 
@@ -239,7 +249,22 @@ export async function ensureMainSession(tx: StoreTransaction): Promise<string> {
   return id;
 }
 
-export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null): Promise<{ task: TaskView; replayed: boolean }> {
+/**
+ * PA-21: the goal one hand-over's tasks share (several items said in one
+ * message). Idempotent by requestId, like the tasks it groups.
+ */
+export async function createGoal(tx: StoreTransaction, input: { requestId: string; title: string; chatId: string | null }): Promise<string> {
+  const keys = owner(tx);
+  const requestId = "chat:" + input.requestId;
+  const title = input.title.trim().slice(0, 200) || "交办";
+  const made = await tx.query<{ id: string }>(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title)
+    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (organization_id,project_id,user_id,request_id) DO NOTHING RETURNING id`,
+    [...keys, randomUUID(), input.chatId, requestId, title]);
+  return made.rows[0]?.id ?? (await tx.query<{ id: string }>(`SELECT id FROM monitor_work_goals WHERE ${scoped} AND request_id=$4`,
+    [...keys, requestId])).rows[0]!.id;
+}
+
+export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null, goalId?: string): Promise<{ task: TaskView; replayed: boolean }> {
   const keys = owner(tx);
   const digest = requestDigest(body);
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task", ...keys, body.requestId])]);
@@ -277,14 +302,18 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   if (monitor && !(Number.isInteger(every) && every >= 1 && every <= 1440)) reject(400, "监控间隔需在 1 到 1440 分钟之间。");
   const id = randomUUID();
   const chatId = randomUUID();
+  // PA-21: a task accepted on its own is a one-item goal with the task's id.
+  const goal = goalId ?? id;
+  if (!goalId) await tx.query(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title)
+    VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, id, parent.id, "task:" + id, title]);
   // The sub-session's FK to the task is deferred, so both rows land together.
   await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
     VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent.id]);
   await tx.query(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id,
-      chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14)`,
+      chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes,goal_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14,$15)`,
     [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, botId ? "已受理，排队中" : "已受理，等待连接助手",
-      monitor ? "monitor" : "task", monitor ? every : null]);
+      monitor ? "monitor" : "task", monitor ? every : null, goal]);
   await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
     VALUES ($1,$2,$3,$4,1,$5,$6)`, [...keys, id, message, body.requestId]);
   await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
@@ -361,14 +390,15 @@ export async function taskCounts(tx: StoreTransaction): Promise<TaskCounts> {
  * below it had finished, so its rows were visible; anything at or above it is
  * returned again next time. Rows may repeat, none are missed.
  */
-export async function taskChanges(tx: StoreTransaction, since?: string): Promise<TaskChanges> {
+export async function taskChanges(tx: StoreTransaction, since?: string, options: { ledger?: boolean } = {}): Promise<TaskChanges> {
   const cursor = (await tx.query<{ c: string }>("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS c")).rows[0]!.c;
   // shortcut: no paging; a full list is the 200 most recent and a change set
   // is capped at 500 rows. Add cursor paging if a member keeps more live tasks.
   const where = "t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3";
+  const columns = TASK_COLUMNS + (options.ledger ? GOAL_COLUMN : "");
   const result = since === undefined
-    ? await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT 200`, owner(tx))
-    : await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t WHERE ${where} AND t.change_xid >= $4::xid8
+    ? await tx.query<TaskRow>(`SELECT ${columns} FROM monitor_tasks t WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT 200`, owner(tx))
+    : await tx.query<TaskRow>(`SELECT ${columns} FROM monitor_tasks t WHERE ${where} AND t.change_xid >= $4::xid8
         ORDER BY t.updated_at DESC,t.id DESC LIMIT 500`, [...owner(tx), since]);
   const name = await assistantName(tx);
   return { items: result.rows.map(r => taskView(r, name)), counts: await taskCounts(tx), cursor };

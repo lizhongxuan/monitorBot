@@ -28,6 +28,8 @@ export interface ReminderView {
   readAt: string | null;
   showAttempts: number;
   lastShowError: string | null;
+  /** PA-21: on the one merged result of several things handed over together (task is then null). */
+  goal?: import("./ledger-contract").ReminderGoalRef;
 }
 
 export interface ReminderList {

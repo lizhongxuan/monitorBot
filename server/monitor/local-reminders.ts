@@ -101,7 +101,10 @@ export class LocalReminderAdapter {
  * Read only on monitor_tasks: one RESULT reminder when a member's task revision ends
  * DONE or FAILED. The first scan only sets the cursor, so old history is not replayed.
  */
-export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope): Promise<number> {
+export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope, options: { ledger?: boolean } = {}): Promise<number> {
+  // PA-21: with the ledger on, a task handed over with others is reported in its goal's one merged reminder (ledger/settle.ts).
+  const single = options.ledger ? ` AND (SELECT count(*) FROM monitor_tasks g WHERE g.organization_id=monitor_tasks.organization_id
+    AND g.project_id=monitor_tasks.project_id AND g.user_id=monitor_tasks.user_id AND g.goal_id=monitor_tasks.goal_id) < 2` : "";
   const members = await database.transaction(projectScope, activeMembers);
   let created = 0;
   for (const userId of members) {
@@ -116,7 +119,7 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
       if (saved !== undefined) {
         const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string }>(
           `SELECT id, revision, status, title, summary, change_xid::text AS xid FROM monitor_tasks
-            WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)
+            WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)${single}
             ORDER BY change_xid, id LIMIT ${SCAN_LIMIT}`, [...owner, saved, [...RESULT_STATUSES]],
         )).rows;
         // shortcut: a full page resumes from its last transaction id; rows at that id repeat and are deduplicated.
@@ -147,6 +150,7 @@ type Row = {
   id: string; kind: ReminderKind; state: ReminderState; title: string; body: string; eventId: string | null;
   notificationId: string | null; taskId: string | null; taskRevision: number | null; receipt: string | null; taskTitle: string | null;
   createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
+  goalId?: string | null; goalTitle?: string | null;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
@@ -155,14 +159,18 @@ function view(row: Row): ReminderView {
     task: row.taskId ? { id: row.taskId, receipt: row.receipt, revision: row.taskRevision, title: row.taskTitle } : null,
     createdAt: row.createdAt.toISOString(), shownAt: iso(row.shownAt), readAt: iso(row.readAt),
     showAttempts: row.showAttempts, lastShowError: row.lastShowError,
+    // PA-21: a goal's merged result names the goal, not one task.
+    ...(row.goalId ? { goal: { id: row.goalId, title: row.goalTitle ?? "这组任务" } } : {}),
   };
 }
 const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId", r.notification_id AS "notificationId",
   r.task_id AS "taskId", coalesce(r.task_revision, t.revision) AS "taskRevision", t.receipt, t.title AS "taskTitle",
   r.created_at AS "createdAt", r.shown_at AS "shownAt", r.read_at AS "readAt", r.show_attempts AS "showAttempts",
-  r.last_show_error AS "lastShowError"`;
+  r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle"`;
 const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
-  AND t.user_id=r.user_id AND t.id=r.task_id`;
+  AND t.user_id=r.user_id AND t.id=r.task_id
+  LEFT JOIN monitor_work_goals g ON g.organization_id=r.organization_id AND g.project_id=r.project_id
+  AND g.user_id=r.user_id AND g.id=r.goal_id`;
 
 /** The member's reminders, newest first, plus in-app notices whose delivery is still UNKNOWN. */
 export async function listReminders(tx: StoreTransaction, limit = 50): Promise<ReminderList> {

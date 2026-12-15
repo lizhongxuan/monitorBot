@@ -9,6 +9,8 @@ import {
   renameAssistant, taskChanges,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
+import { stopGoal } from "../../monitor/ledger/goals.ts";
+import type { GoalStopBody } from "../../../web/monitor/src/ledger-contract.ts";
 import { alwaysConfirm, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, prefix } from "./native-bots.ts";
@@ -52,7 +54,12 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     };
     routes.get<{ Querystring: { since?: string } }>("/api/monitor/tasks", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { since: { type: "string", pattern: "^[0-9]{1,20}$" } } } },
-    }, async request => tx(request, t => taskChanges(t, request.query.since)));
+    }, async request => tx(request, t => taskChanges(t, request.query.since, { ledger: !!config.ledger })));
+    // PA-21: pause every item of a goal; each item goes through its own pause command.
+    if (config.ledger) routes.post<{ Params: { id: string }; Body: GoalStopBody }>("/api/monitor/work-goals/:id/stop", {
+      preValidation: strictKeys(["requestId"]),
+      schema: { params, body: { type: "object", additionalProperties: false, required: ["requestId"], properties: { requestId } } },
+    }, async request => tx(request, t => stopGoal(t, request.params.id, request.body.requestId)));
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => getTask(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Body: AcceptTaskBody }>("/api/monitor/tasks", {

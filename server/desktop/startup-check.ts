@@ -75,7 +75,21 @@ const builtIn: StartupCheck[] = [
       return { ...r, unknown: n.unknown, interrupted: n.interrupted };
     },
   },
+  {
+    // PA-21: the ledger's two triggers on monitor_tasks must exist and be enabled
+    // (without them no goal is ever settled); pending = goal wakes not yet taken.
+    name: "ledger",
+    async run(tx) {
+      const found = (await tx.query<{ name: string }>(`SELECT tgname AS name FROM pg_trigger
+        WHERE tgrelid='monitor_tasks'::regclass AND tgenabled<>'D' AND tgname = ANY($1::text[])`, [LEDGER_TRIGGERS])).rows.map(r => r.name);
+      const missing = LEDGER_TRIGGERS.filter(t => !found.includes(t));
+      const pending = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_goal_wakes WHERE organization_id=$1 AND project_id=$2`,
+        [tx.scope.organizationId, tx.scope.projectId])).rows[0]!.n;
+      return { triggers: missing.length ? "missing" : "ok", ...(missing.length ? { missing } : {}), pending };
+    },
+  },
 ];
+export const LEDGER_TRIGGERS = ["monitor_tasks_ledger_ins", "monitor_tasks_ledger_upd"];
 const extra: StartupCheck[] = [];
 
 export function registerStartupCheck(check: StartupCheck): void {

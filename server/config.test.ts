@@ -284,3 +284,12 @@ describe("R5 line H task limits and sandbox fallback", () => {
     expect(() => loadConfig(fixture({ MONITOR_SANDBOX_FALLBACK: "unisolated" }))).not.toThrow();
   });
 });
+
+describe("PA-21 work ledger switch", () => {
+  it("is on by default, off with MONITOR_LEDGER=0, and refuses anything but 0 or 1", () => {
+    expect(loadConfig(fixture())).toMatchObject({ ledger: true });
+    expect(loadConfig(fixture({ MONITOR_LEDGER: "1" }))).toMatchObject({ ledger: true });
+    expect(loadConfig(fixture({ MONITOR_LEDGER: "0" }))).toMatchObject({ ledger: false });
+    for (const bad of ["off", "true", "2"]) expect(() => loadConfig(fixture({ MONITOR_LEDGER: bad }))).toThrow(/MONITOR_LEDGER/);
+  });
+});
