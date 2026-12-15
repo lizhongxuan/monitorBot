@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MONITOR_JOB_KINDS, pollCollector, processJob, runJobLoop } from "../worker.ts";
 import type { AppConfig } from "../config.ts";
 import type { OpenMausBotAdapter } from "./adapters/openmausbot/index.ts";
+import { MODEL_JOB_KINDS, SOURCE_EVENT_MODEL } from "./model-budget.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import {
   claimJobs, completeJob, createCollectorWithVersion, createRuleWithVersion, enqueueJob,
@@ -106,33 +107,54 @@ const config = (extra: Partial<AppConfig> = {}) => ({
     expect(bot.calls).toHaveLength(0);
   });
 
-  it.fails("gap: a configured Bot is called for every new record, even when the rule decides it", async () => {
+  it("fixed: rules decide what they can; only the undecidable record reaches the model", async () => {
     const bot = fakeBot();
-    await drain(["source.event.evaluate"], bot.adapter);
-    // Only the record with the missing field needs the model.
+    // The monitoring loop decides five records and moves one to the model loop without calling it.
+    expect(await drain(["source.event.evaluate"], bot.adapter)).toBe(6);
+    expect(bot.calls).toHaveLength(0);
+    const moved = (await f.database.transaction(f.scope, (tx) => tx.query<{ kind: string; reasons: string[] }>(
+      `SELECT kind, payload->'modelReasons' AS reasons FROM jobs WHERE kind=$1`, [SOURCE_EVENT_MODEL]))).rows;
+    expect(moved).toEqual([{ kind: SOURCE_EVENT_MODEL, reasons: [expect.stringContaining("无法判定")] }]);
+    expect(await drain([...MODEL_JOB_KINDS], bot.adapter)).toBeGreaterThanOrEqual(1);
     expect(bot.calls).toHaveLength(1);
+    const outcomes = (await f.database.transaction(f.scope, (tx) => tx.query<{ outcome: string; model: string; n: number }>(
+      `SELECT v.outcome, v.model_id AS model, count(*)::int AS n FROM verdicts v JOIN monitor_events e ON e.id=v.event_id
+         JOIN source_events s ON s.id=e.source_event_id WHERE s.source_id=$1 GROUP BY 1,2 ORDER BY 1,2`, [capabilityId]))).rows;
+    expect(outcomes).toEqual([
+      { outcome: "PASS", model: "deterministic-rule-evaluator", n: 3 },
+      { outcome: "RISK", model: "deterministic-rule-evaluator", n: 2 },
+      { outcome: "UNKNOWN", model: "openmausbot:fake-bot", n: 1 },
+    ]);
   });
 
-  it.fails("gap: each model call is recorded with its reason, size and limit", async () => {
-    const rows = (await f.database.transaction(f.scope, (tx) => tx.query<{ reason: string }>(
-      "SELECT reason FROM monitor_model_calls"))).rows;
-    expect(rows.length).toBeGreaterThan(0);
+  it("fixed: each model call is recorded with its reason, size and limit", async () => {
+    const rows = (await f.database.transaction(f.scope, (tx) => tx.query<Record<string, unknown>>(
+      `SELECT purpose, reason, prompt_chars AS "promptChars", reply_chars AS "replyChars", outcome, limits
+         FROM monitor_model_calls`))).rows;
+    expect(rows).toEqual([{
+      purpose: "source.event.judgment", reason: expect.stringContaining("无法判定"), promptChars: expect.any(Number),
+      replyChars: 2, outcome: "COMPLETED", limits: expect.objectContaining({ rateLimit: 1_000, rateWindowMs: 60_000, maxMessageChars: 20_000 }),
+    }]);
+    expect(Number(rows[0]!.promptChars)).toBeGreaterThan(0);
   });
 
-  it.fails("gap: without a Bot, a production worker cannot run deterministic rules at all", async () => {
+  it("fixed: without a Bot, a production worker still runs deterministic rules", async () => {
     const second = await scenario("pa12-nobot");
     const job = { id: randomUUID(), payload: { collectorId: second.collectorId } } as unknown as StoredJob;
     await pollCollector(f.database, f.scope, job);
-    await drain(["source.event.evaluate"], undefined);
-    const decided = (await f.database.transaction(f.scope, (tx) => tx.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM verdicts v JOIN monitor_events e ON e.id=v.event_id
-         JOIN source_events s ON s.id=e.source_event_id WHERE s.source_id=$1`, [second.capabilityId]))).rows[0]!.n;
-    expect(decided).toBe(5);
+    await drain([...MONITOR_JOB_KINDS], undefined);
+    const rows = (await f.database.transaction(f.scope, (tx) => tx.query<{ outcome: string; n: number }>(
+      `SELECT v.outcome, count(*)::int AS n FROM verdicts v JOIN monitor_events e ON e.id=v.event_id
+         JOIN source_events s ON s.id=e.source_event_id WHERE s.source_id=$1 GROUP BY 1 ORDER BY 1`, [second.capabilityId]))).rows;
+    // The undecidable record stays UNKNOWN instead of waiting for a Bot that is not there.
+    expect(rows).toEqual([{ outcome: "PASS", n: 3 }, { outcome: "RISK", n: 2 }, { outcome: "UNKNOWN", n: 1 }]);
   });
 
-  it.fails("gap: a slow model holds up due notifications in the same loop", async () => {
+  it("fixed: a slow model no longer holds up due notifications", async () => {
+    expect(MONITOR_JOB_KINDS.filter((kind) => (MODEL_JOB_KINDS as readonly string[]).includes(kind))).toEqual([]);
     let stopping = false;
     let notifiedAt = 0;
+    let modelStarted = 0;
     const started = Date.now();
     await f.database.transaction(f.scope, async (tx) => {
       await tx.query("UPDATE jobs SET status='DONE' WHERE status IN ('QUEUED','RUNNING')");
@@ -141,16 +163,18 @@ const config = (extra: Partial<AppConfig> = {}) => ({
     });
     const handle = async (scope: typeof f.scope, job: StoredJob) => {
       if (job.kind === "notification.deliver") notifiedAt = Date.now();
-      else await sleep(3_000);
+      else { modelStarted ||= Date.now(); await sleep(3_000); }
       await f.database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! }));
     };
-    const loops = [MONITOR_JOB_KINDS].map((kinds, i) => runJobLoop({
+    // The same two loops run() starts for monitoring and for the model.
+    const loops = [MONITOR_JOB_KINDS, MODEL_JOB_KINDS].map((kinds, i) => runJobLoop({
       database: f.database, scopes: [f.scope], schedulerKey: `pa12-${i}-${started}`, kinds, handle,
       idleMs: 20, leaseMs: 10_000, stopped: () => stopping,
     }));
-    while (!notifiedAt && Date.now() - started < 5_000) await sleep(20);
+    while ((!notifiedAt || !modelStarted) && Date.now() - started < 5_000) await sleep(20);
     stopping = true;
     await Promise.all(loops);
+    expect(modelStarted).toBeGreaterThan(0);
     expect(notifiedAt - started).toBeLessThan(1_500);
   }, 15_000);
 });
