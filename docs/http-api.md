@@ -424,3 +424,21 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | POST `/decisions/:digest/forget` | `{}` → `{"deleted":n}`。删除这类决定的全部记录，之后从零累计，不会从旧记录重建。没有记录 404。 |
 
 **代办**　不走 HTTP。服务端在出现选择时调用 `delegationFor(tx, evaluation, {action, pattern, itemRef, taskId?})`（`server/monitor/memory/decisions.ts`），`evaluation` 是 `evaluate()` 对这个选择所导致动作的结果。只有 `evaluation.decision === "auto"`、动作不属于四类逐次确认、同类最近三件不同的事由本人连续做出相同选择时，才返回 `{delegate:true, choice, basis:[三项], recordId}`，并在同一事务写代办记录和审计 `memory.decision.delegated`。撤权（`monitor_grants.revoked_at`，含 024 触发器在换版本、换执行者时的撤销）之前的决定、所属任务已换版本的决定都不再计入。
+## 监控来源、策略、组合与补采（线 B1：PA-09、PA-10、PA-11、PA-13）
+
+类型见 `web/monitor/src/monitor-b1-contract.ts`。所有判断都是固定规则，不调用模型。
+
+**来源能力（PA-09）**　`POST /api/monitor/capabilities` 可带 `sourceProfile`：`{push: "RELIABLE"|"BEST_EFFORT"|"NONE", incrementalQuery, historyRetentionSeconds|null, rateLimitPerHour|null, identityScope}`；`null` 清除，不传保留。格式不对返回 422 `SOURCE_PROFILE_INVALID`。`GET /api/monitor/capabilities` 每项多出 `sourceProfile` 和 `delivery {mode, label, reason, declared, backfill}`；来源停用、既不推送也不能查询、没有读取适配器时 `label` 为「未启用」。`push: "NONE"` 的来源收到推送返回 409 `SOURCE_PUSH_NOT_SUPPORTED`；`incrementalQuery: false` 的来源轮询结果为 `UNKNOWN`。同一来源事件号先推送再轮询只存一条。
+
+**监控策略（PA-10）**
+- `GET /api/monitor/requests/:id/strategy` → `{strategy, proposal}`。`proposal.missing` 只列缺少的监控对象或范围；`proposal.reused=true` 表示复用已运行的采集器，不新增轮询。
+- `POST /api/monitor/requests/:id/strategy {requestId, expectedVersion?, mode?, cadenceSeconds?}`（admin/operator）。不带 `mode`、`cadenceSeconds` 为自动选择；内容没变返回原版本和 `unchanged: true`，不重复确认。用户选择会保留到下次修改。无可用来源 422 `STRATEGY_UNAVAILABLE`，版本不符 409。
+- `POST /api/monitor/requests/:id/strategy/actions {requestId, expectedVersion, action: "pause"|"resume"|"cancel"}`。暂停和取消会暂停对应规则；没有其他启用策略使用的采集器停止轮询且不再排下一次，重启后保持暂停；恢复重新排一次轮询。取消后不能恢复。
+
+**规则与采集器组合（PA-11，admin）**
+- `POST /api/monitor/rules/:id/combinations {requestId, ruleVersion, collectorId, collectorVersion, ttlMinutes?}` → 201 候选，含 `diff`（与运行中组合的差异）和 `precheck`。同一规则只保留一个候选，旧候选标为 `DISCARDED`。
+- `POST /api/monitor/combinations/:id/actions {requestId, expectedVersion, action: "activate"|"discard"}`。启用前复验：规则和采集器各自批准、读取范围与凭证未变、来源可用且版本未变、采集间隔不超过时效、样本都能按新规则判断、运行中组合未被改动、没有其他运行规则在用将被替换的采集器版本。任一不过返回 409 `PRECHECK_FAILED`，旧组合照常运行；过期返回 409 `CANDIDATE_EXPIRED`。切换在一个事务里完成。
+- `POST /api/monitor/rules/:id/combinations/rollback {requestId}` 回到上一个组合，同样复验。`GET /api/monitor/rules/:id/combinations` 列历史。
+- `GET /api/monitor/source-events/:id/replay` 用事件接收时运行的规则版本重新判断，只读，不写工单。
+
+**采集覆盖（PA-13）**　`GET /api/monitor/collectors/:id/coverage` → `{current, reason, lastTrustedAt, lastAttemptAt, lastAttemptOutcome, gaps[]}`。`current` 只有最近一次读取成功且未超时才为 `OK`；最近一次失败时为 `UNKNOWN`，不看更早的成功。两次读取间隔超过 `max(2×周期, 周期+60 秒)` 记为缺口：来源声明可增量查询且历史保留覆盖缺口时补查（`BACKFILLED`，按来源事件号去重，只补报一次），否则 `MISSING` 并给出原因。不带时区的来源时间记为未知。

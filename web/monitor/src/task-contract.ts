@@ -199,3 +199,10 @@ export interface SessionList {
 // no control characters. Renaming never changes the upstream Bot's settings.
 export interface AssistantProfile { name: string }
 export const DEFAULT_ASSISTANT_NAME = "moni";
+
+// --- line B1 ---
+// PA-09/10/11/13 monitoring shapes live in their own file.
+export type {
+  SourceProfile, SourceDelivery, StrategyPlan, StrategyProposal, MonitorStrategy,
+  CombinationCheck, ConfigCombination, CoverageGap, CollectorCoverage,
+} from "./monitor-b1-contract.ts";

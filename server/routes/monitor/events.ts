@@ -5,6 +5,7 @@ import type { AppConfig, SourcePushCredential } from "../../config.ts";
 import { recheckConnection } from "../../monitor/connection-recovery.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import { acceptsPush } from "../../monitor/source-profile.ts";
 import {
   assertSourceEventCapacity,
   appendOutboxEvent,
@@ -116,9 +117,10 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           credentialRef: string | null;
           status: string;
           version: number;
+          sourceProfile: unknown;
         }>(
           `SELECT id::text, source_type AS "sourceType", object_type AS "objectType",
-                  credential_ref AS "credentialRef", status, version
+                  credential_ref AS "credentialRef", status, version, source_profile AS "sourceProfile"
              FROM capabilities
             WHERE organization_id = $1 AND project_id = $2 AND id = $3
             FOR SHARE`,
@@ -129,6 +131,9 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           || (sourceCredential && source.credentialRef !== sourceCredential.credentialRef)
           || (source.objectType && source.objectType !== body.objectType)) {
           return { status: 403, body: errorBody("SOURCE_NOT_AUTHORIZED", "数据源未登记、未启用或超出当前范围") };
+        }
+        if (!acceptsPush(source)) {
+          return { status: 409, body: errorBody("SOURCE_PUSH_NOT_SUPPORTED", "该来源登记为只可查询，不接收推送") };
         }
         const event = await insertSourceEvent(tx, {
           sourceId: request.params.id,

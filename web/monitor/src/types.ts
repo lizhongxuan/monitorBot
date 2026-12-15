@@ -94,6 +94,8 @@ export interface Capability {
   skillRef?: string;
   skillContent?: string;
   version?: number;
+  /** Line B1 (PA-09). */
+  delivery?: import("./monitor-b1-contract.ts").SourceDelivery;
 }
 
 export interface Gap {

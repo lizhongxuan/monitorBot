@@ -96,6 +96,8 @@ export interface UpsertCapabilityInput {
   credentialRef?: string | null;
   ownerUserId?: string | null;
   status?: string;
+  /** PA-09 source profile. Omitted keeps the stored profile; null clears it. */
+  sourceProfile?: Record<string, unknown> | null;
 }
 
 export interface UpsertGapInput {
@@ -262,7 +264,12 @@ export async function insertSourceEvent(
   const legacyPrefix = stored.event_key?.match(/^[a-f0-9-]{36}:[1-9]\d*:/i)?.[0];
   const legacyPoll = input.collectorVersionId && input.eventKey === `poll:${input.sourceId}:${input.sourceEventId}`
     && legacyPrefix && stored.event_key === legacyPrefix + input.sourceEventId;
-  if ((!legacyPoll && stored.event_key !== input.eventKey) || stored.object_ref !== (input.objectRef ?? "")
+  // PA-09/PA-13: a source that pushes and is also polled for backfill delivers the
+  // same event through both channels. Push and poll key it differently; identical
+  // content under the same source event id is the same event.
+  const pollKey = `poll:${input.sourceId}:${input.sourceEventId}`;
+  const crossChannel = (input.eventKey === pollKey) !== (stored.event_key === pollKey);
+  if ((!legacyPoll && !crossChannel && stored.event_key !== input.eventKey) || stored.object_ref !== (input.objectRef ?? "")
     || stableJson(stored.payload) !== stableJson(input.payload)
     || (stored.happened_at ? new Date(stored.happened_at).toISOString() : null)
       !== (input.happenedAt ? input.happenedAt.toISOString() : null)) {
@@ -1062,7 +1069,8 @@ const CAPABILITY_COLUMNS = `id, organization_id AS "organizationId", project_id 
   name, business_domain AS domain, object_type AS "objectType", tags, source_type AS "sourceType",
   source_ref AS "sourceRef", skill_content AS "skillContent", scope, input_contract AS "inputContract", output_contract AS "outputContract",
   refresh_seconds AS "freshnessSeconds", credential_ref AS "credentialRef", owner_user_id AS "ownerUserId",
-  status, version, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
+  status, version, source_profile AS "sourceProfile",
+  created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 export async function listCapabilities(
   tx: StoreTransaction,
@@ -1119,9 +1127,10 @@ export async function upsertCapability(
     `INSERT INTO capabilities
        (id, organization_id, project_id, name, business_domain, object_type, tags, source_type,
         source_ref, skill_content, scope, input_contract, output_contract, refresh_seconds, credential_ref,
-        owner_user_id, status, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18)
+        owner_user_id, status, created_by, source_profile)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $18, $19::jsonb)
      ON CONFLICT (organization_id, project_id, id) DO UPDATE SET
+       source_profile = CASE WHEN $20::boolean THEN EXCLUDED.source_profile ELSE capabilities.source_profile END,
        name = EXCLUDED.name, business_domain = EXCLUDED.business_domain,
        object_type = EXCLUDED.object_type, tags = EXCLUDED.tags, source_type = EXCLUDED.source_type,
        source_ref = EXCLUDED.source_ref, skill_content = EXCLUDED.skill_content, scope = EXCLUDED.scope,
@@ -1134,7 +1143,8 @@ export async function upsertCapability(
       input.objectType ?? "", input.tags ?? [], input.sourceType, input.sourceRef ?? "", input.skillContent ?? "",
       JSON.stringify(input.scope ?? {}), JSON.stringify(input.inputContract ?? {}),
       JSON.stringify(input.outputContract ?? {}), input.freshnessSeconds ?? null,
-      input.credentialRef ?? null, input.ownerUserId ?? null, input.status ?? "ACTIVE", tx.scope.userId],
+      input.credentialRef ?? null, input.ownerUserId ?? null, input.status ?? "ACTIVE", tx.scope.userId,
+      input.sourceProfile ? JSON.stringify(input.sourceProfile) : null, input.sourceProfile !== undefined],
   );
   const row = result.rows[0];
   if (!row) throw new Error("Capability upsert returned no row");
