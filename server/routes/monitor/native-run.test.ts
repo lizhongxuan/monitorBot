@@ -72,6 +72,10 @@ describe("Kiro ACP integration",()=>{
       [write("w1","/work/t1/a.json",1),answered("c1","w1",2),review("rv","c1",3)],
       [{...write("w1","/work/t1/a.json",1),tool:{...write("w1","/work/t1/a.json",1).tool,clipped:true}},answered("c1","w1",2,"allow"),review("rv","c1",3)],
       [review("rv","call",1)],
+      // P0-3: an allowed write of another request does not count for this one.
+      [{...write("w1","/work/t1/a.json",1),requestMessageId:"other"},{...answered("c1","w1",2,"allow"),requestMessageId:"other"},review("rv","c1",3)],
+      // P0-3: a write without a card of its own and no chained card for it was never allowed.
+      [write("w1","/work/t1/a.json",1),answered("c1","w1",2,"allow"),write("w2","/work/t1/b.json",3),review("rv","c1",4)],
     ])expect(currentAction(bad as never,"t","th",profile as never)).toMatchObject({canAllow:false});
     // Real base (parallel writes): sum.js's card hangs off sum.test.js's card, so sum.js has no card of its own.
     const chained=[write("w1","/work/t1/package.json",1),answered("c1","w1",2,"allow"),write("w2","/work/t1/sum.js",3),write("w3","/work/t1/sum.test.js",4),
