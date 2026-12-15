@@ -13,6 +13,7 @@ import { connectionApi } from "./connection-api";
 import { MonitorApiError, monitorApi } from "./api";
 import { activityRows, describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
 import { ReuseEvidence } from "./ReuseEvidence";
+import { SourceDeliveryCell } from "./SourceDeliveryCell";
 import type { CapabilityFilters } from "./api";
 import { reviewAssociation, reviewVersion as currentReviewVersion, reusableCollectorCandidates, reuseSelectionKey, runningCollector, type ReviewItem } from "./review-associations";
 import type {
@@ -862,7 +863,7 @@ export function App() {
     return (
       <Records items={visible} key={listKey+JSON.stringify(filters.current)}>{items=><div className="table-wrap">
         <table>
-          <thead><tr><th>能力</th><th>业务域 / 对象</th><th>数据范围</th><th>来源类型</th><th>更新时效</th><th>状态</th></tr></thead>
+          <thead><tr><th>能力</th><th>业务域 / 对象</th><th>数据范围</th><th>来源类型</th><th>接入方式</th><th>更新时效</th><th>状态</th></tr></thead>
           <tbody>
             {items.map((item) => (
               <tr key={item.id}>
@@ -870,6 +871,7 @@ export function App() {
                 <td data-label="业务">{display(item.domain)}<small>{display(item.objectType)}</small></td>
                 <td data-label="范围">{item.scope || "—"}</td>
                 <td data-label="来源">{display(item.sourceType) || "—"}</td>
+                <td data-label="接入"><SourceDeliveryCell delivery={item.delivery} /></td>
                 <td data-label="时效">{item.freshnessSeconds == null ? "未知" : item.freshnessSeconds % 60 === 0 ? item.freshnessSeconds/60 + " 分钟" : item.freshnessSeconds + " 秒"}</td>
                 <td><StatusPill status={item.status} /></td>
               </tr>
