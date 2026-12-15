@@ -14,6 +14,9 @@ import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
+// line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
+import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser } from "./monitor/collector-coverage.ts";
+import { acceptsPoll } from "./monitor/source-profile.ts";
 import { enqueueInAppNotification } from "./monitor/in-app.ts";
 import { inspectNotificationReceipt, type ReceiptLookup } from "./monitor/notification-receipt.ts";
 import { recoveryNotificationEnabled } from "./monitor/notification-policy.ts";
@@ -2605,7 +2608,8 @@ const SOURCE_MAX_RECORDS = 1_000;
 const SOURCE_CURSOR_MAX_CHARS = 4_096;
 
 function normalizeSourceTimestamp(value: string | null): Date | null {
-  return value && Number.isFinite(Date.parse(value)) ? new Date(value) : null;
+  // PA-13: a time without a zone could fall on either side of midnight; keep it unknown.
+  return normalizeSourceTime(value);
 }
 
 function sourceEventPayload(event: SourceEventRecord, trustedObjectType: string): Record<string, unknown> {
@@ -2638,6 +2642,7 @@ interface CollectorPollConfiguration {
   capabilityStatus: string;
   capabilityVersion: number;
   freshnessSeconds: number | null;
+  sourceProfile: unknown;
 }
 
 interface CollectorCursorIdentity extends CollectorPollConfiguration {
@@ -2817,7 +2822,8 @@ export async function pollCollector(
               capability.id::text AS "capabilityId", capability.source_ref AS "sourceRef",
               capability.source_type AS "sourceType", capability.object_type AS "capabilityObjectType",
               capability.scope AS "capabilityScope", capability.refresh_seconds AS "freshnessSeconds",
-              capability.status AS "capabilityStatus", capability.version AS "capabilityVersion"
+              capability.status AS "capabilityStatus", capability.version AS "capabilityVersion",
+              capability.source_profile AS "sourceProfile"
          FROM collectors collector JOIN collector_versions version_row
            ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
           AND version_row.collector_id = collector.id AND version_row.version = collector.running_version
@@ -2844,12 +2850,17 @@ export async function pollCollector(
       capabilityStatus: safeText(row.capabilityStatus, 40),
       capabilityVersion: Number(row.capabilityVersion),
       freshnessSeconds: Number.isInteger(row.freshnessSeconds) ? Number(row.freshnessSeconds) : null,
+      sourceProfile: row.sourceProfile ?? null,
     };
   });
   if (!configuration) return { status: "SKIPPED", reason: "采集器未启用或版本未批准。" };
   const scheduledVersion = record(job.payload).collectorVersion;
   if (scheduledVersion !== undefined && scheduledVersion !== configuration.version) {
     return { status: "SKIPPED", reason: "排队采集任务对应的版本已不再运行。" };
+  }
+  // PA-10/PA-13: a user pause stops polling and is not rescheduled; resume enqueues the next poll.
+  if (await database.transaction(scope, (tx) => pollPausedByUser(tx, collectorId))) {
+    return { status: "SKIPPED", reason: "用户已暂停使用此采集器的监控。" };
   }
 
   const definition = configuration.definition;
@@ -2870,6 +2881,9 @@ export async function pollCollector(
     || !Number.isSafeInteger(configuration.capabilityVersion) || configuration.capabilityVersion < 1
     || !objectType || configuration.capabilityObjectType !== objectType) {
     sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
+    errorCode = "SOURCE_NOT_READY";
+  } else if (!acceptsPoll(configuration)) {
+    sourceUnknownReason = "来源登记为不能查询，不能轮询。";
     errorCode = "SOURCE_NOT_READY";
   } else if (sampleEvents !== undefined && !Array.isArray(sampleEvents)) {
     sourceUnknownReason = "合成采集器样本必须是数组。";
@@ -2937,7 +2951,12 @@ export async function pollCollector(
     }
   }
 
+  let coverageGap: { id: string; backfill: boolean } | null = null;
   if (!sourceUnknownReason && identity && adapter) {
+    coverageGap = await database.transaction(scope, (tx) => openCoverageGap(tx, {
+      collectorId, capabilityId: configuration.capabilityId, cadenceSeconds: configuration.cadenceSeconds,
+      sourceProfile: configuration.sourceProfile, now: startedAt,
+    }));
     const seenCursors = new Set<string>();
     try {
       for (let pageIndex = 0; pageIndex < SOURCE_MAX_PAGES; pageIndex += 1) {
@@ -2963,6 +2982,10 @@ export async function pollCollector(
       errorCode = error.code;
       await recordCollectorPollError(database, scope, identity, error.code);
     }
+    const gap = coverageGap;
+    if (gap) {
+      await database.transaction(scope, (tx) => closeCoverageGap(tx, gap.id, { succeeded: !sourceUnknownReason, emitted }));
+    }
   }
 
   const cadenceSeconds = Math.max(10, Math.min(86_400, configuration.cadenceSeconds || 60));
@@ -2985,6 +3008,7 @@ export async function pollCollector(
         emitted,
         read: totalRead,
         lastSourceObservedAt: lastObservedAt,
+        ...(coverageGap ? { coverageGapId: coverageGap.id, backfill: coverageGap.backfill } : {}),
         ...(sourceUnknownReason ? { error: sourceUnknownReason, errorCode } : {}),
       },
     });

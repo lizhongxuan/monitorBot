@@ -12,6 +12,7 @@ import { registerRequestRoutes } from "./requests.ts";
 import { registerTaskRoutes } from "./tasks.ts";
 import { registerGrantRoutes } from "./grants.ts";
 import { registerManagedBotRoutes } from "./managed-bots.ts";
+import { registerLineB1Routes } from "./line-b1.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -27,4 +28,5 @@ export async function registerMonitorRoutes(
   await registerConfigurationRoutes(app, deps);
   await registerEventRoutes(app, deps);
   await registerHealthRoutes(app, deps);
+  await registerLineB1Routes(app, deps);
 }

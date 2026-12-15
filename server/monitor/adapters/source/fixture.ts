@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  normalizeSourceTime,
   SourceAdapterError,
   type JsonRecord,
   type SourceAdapter,
@@ -90,7 +91,8 @@ function normalizeSourceEvent(value: unknown): SourceEventRecord {
     if (typeof value.happenedAt !== "string" || !Number.isFinite(Date.parse(value.happenedAt))) {
       throw new SourceAdapterError("SOURCE_RECORD_INVALID", "happenedAt must be a valid timestamp when provided.");
     }
-    happenedAt = new Date(value.happenedAt).toISOString();
+    // A time without a zone is kept as unknown rather than guessed in the server's zone.
+    happenedAt = normalizeSourceTime(value.happenedAt)?.toISOString() ?? null;
   }
 
   let payload: JsonRecord;

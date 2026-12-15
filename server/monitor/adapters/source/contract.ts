@@ -88,3 +88,13 @@ export class SourceAdapterError extends Error {
     this.code = code;
   }
 }
+
+/**
+ * PA-13: a source time counts only with an explicit zone. "2026-12-15T23:30"
+ * could fall on either side of midnight, so it stays unknown.
+ */
+export function normalizeSourceTime(value: string | null | undefined): Date | null {
+  if (!value || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value.trim())) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms) : null;
+}

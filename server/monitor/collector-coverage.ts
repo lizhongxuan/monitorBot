@@ -1,0 +1,178 @@
+import { randomUUID } from "node:crypto";
+
+import { storedSourceProfile } from "./source-profile.ts";
+import type { StoreTransaction } from "./store/types.ts";
+
+// PA-13: which time spans a collector really read. Fixed rules only, no model.
+
+export { normalizeSourceTime } from "./adapters/source/contract.ts";
+
+/** A poll later than this is a gap: the source was not read in between. */
+export function gapThresholdMs(cadenceSeconds: number): number {
+  const cadence = Math.max(10, Math.min(86_400, cadenceSeconds || 60));
+  return Math.max(2 * cadence, cadence + 60) * 1_000;
+}
+
+export interface CoverageGapRow {
+  id: string;
+  gapStart: Date;
+  gapEnd: Date;
+  cause: "OFFLINE" | "SOURCE_ERROR";
+  status: "BACKFILLING" | "BACKFILLED" | "MISSING";
+  reason: string;
+  backfilledEvents: number;
+  resolvedAt: Date | null;
+}
+
+const GAP_COLUMNS = `id, gap_start AS "gapStart", gap_end AS "gapEnd", cause, status, reason,
+  backfilled_events AS "backfilledEvents", resolved_at AS "resolvedAt"`;
+
+async function lastPoll(tx: StoreTransaction, collectorId: string, outcome: "SUCCEEDED" | null) {
+  const result = await tx.query<{ at: Date; outcome: string }>(
+    `SELECT occurred_at AS at, outcome FROM audit_log
+      WHERE organization_id = $1 AND project_id = $2 AND object_id = $3 AND action = 'collector.poll'
+        AND outcome IN ('SUCCEEDED', 'FAILED') AND ($4::text IS NULL OR outcome = $4)
+      ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+    [tx.scope.organizationId, tx.scope.projectId, collectorId, outcome],
+  );
+  return result.rows[0] ?? null;
+}
+
+/**
+ * The user paused every request that uses this collector. Shared collectors keep
+ * running while any request still wants them; a collector no strategy names is not affected.
+ */
+export async function pollPausedByUser(tx: StoreTransaction, collectorId: string): Promise<boolean> {
+  const result = await tx.query<{ total: number; active: number }>(
+    `SELECT count(*)::integer AS total, count(*) FILTER (WHERE status = 'ACTIVE')::integer AS active
+       FROM monitor_strategies
+      WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, collectorId],
+  );
+  const row = result.rows[0];
+  return Boolean(row && row.total > 0 && row.active === 0);
+}
+
+/**
+ * Called before a poll reads pages. Records [last success, now) when the
+ * collector was not read for longer than its cadence allows (sleep, shutdown,
+ * source errors). Backfill is claimed only when the source declares an
+ * incremental query whose history still covers the start of the gap.
+ */
+export async function openCoverageGap(tx: StoreTransaction, input: {
+  collectorId: string;
+  capabilityId: string;
+  cadenceSeconds: number;
+  sourceProfile: unknown;
+  now: Date;
+}): Promise<{ id: string; backfill: boolean } | null> {
+  const success = await lastPoll(tx, input.collectorId, "SUCCEEDED");
+  if (!success) return null;
+  const start = new Date(success.at);
+  if (input.now.getTime() - start.getTime() <= gapThresholdMs(input.cadenceSeconds)) return null;
+  const failures = await tx.query<{ count: number }>(
+    `SELECT count(*)::integer AS count FROM audit_log
+      WHERE organization_id = $1 AND project_id = $2 AND object_id = $3 AND action = 'collector.poll'
+        AND outcome = 'FAILED' AND occurred_at > $4`,
+    [tx.scope.organizationId, tx.scope.projectId, input.collectorId, start],
+  );
+  const cause = (failures.rows[0]?.count ?? 0) > 0 ? "SOURCE_ERROR" : "OFFLINE";
+  const profile = storedSourceProfile(input.sourceProfile);
+  const spanSeconds = (input.now.getTime() - start.getTime()) / 1_000;
+  const backfill = Boolean(profile?.incrementalQuery && profile.historyRetentionSeconds !== null
+    && profile.historyRetentionSeconds >= spanSeconds);
+  const reason = backfill
+    ? "按游标补查这段时间的事件，按来源事件号去重，只补报一次。"
+    : !profile ? "来源未声明历史保留，不能证明这段时间已补齐。"
+      : !profile.incrementalQuery ? "来源不能回查，这段时间的事件可能缺失。"
+        : "来源历史保留不足以覆盖这段时间，事件可能缺失。";
+  const result = await tx.query<{ id: string; status: string }>(
+    `INSERT INTO collector_coverage_gaps
+       (id, organization_id, project_id, collector_id, capability_id, gap_start, gap_end, cause, status, reason, resolved_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $9 = 'MISSING' THEN now() END)
+     ON CONFLICT (organization_id, project_id, collector_id, gap_start) DO UPDATE SET
+       gap_end = GREATEST(collector_coverage_gaps.gap_end, EXCLUDED.gap_end),
+       cause = CASE WHEN EXCLUDED.cause = 'SOURCE_ERROR' THEN 'SOURCE_ERROR' ELSE collector_coverage_gaps.cause END
+     RETURNING id, status`,
+    [randomUUID(), tx.scope.organizationId, tx.scope.projectId, input.collectorId, input.capabilityId,
+      start, input.now, cause, backfill ? "BACKFILLING" : "MISSING", reason],
+  );
+  const row = result.rows[0]!;
+  return { id: row.id, backfill: row.status === "BACKFILLING" };
+}
+
+/** After the poll: a backfilling gap is closed only by a poll that read to the end. */
+export async function closeCoverageGap(tx: StoreTransaction, gapId: string, input: { succeeded: boolean; emitted: number }): Promise<void> {
+  if (!input.succeeded) return;
+  await tx.query(
+    `UPDATE collector_coverage_gaps
+        SET status = 'BACKFILLED', backfilled_events = backfilled_events + $4, resolved_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'BACKFILLING'`,
+    [tx.scope.organizationId, tx.scope.projectId, gapId, Math.max(0, input.emitted)],
+  );
+}
+
+export interface CollectorCoverage {
+  collectorId: string;
+  /** OK only when the latest read succeeded recently; an older success never counts. */
+  current: "OK" | "UNKNOWN" | "PAUSED" | "NOT_RUNNING";
+  reason: string;
+  lastTrustedAt: string | null;
+  lastAttemptAt: string | null;
+  lastAttemptOutcome: "SUCCEEDED" | "FAILED" | null;
+  gaps: Array<Omit<CoverageGapRow, "gapStart" | "gapEnd" | "resolvedAt"> & { gapStart: string; gapEnd: string; resolvedAt: string | null }>;
+}
+
+export async function collectorCoverage(tx: StoreTransaction, collectorId: string, now = new Date()): Promise<CollectorCoverage | null> {
+  const collector = await tx.query<{ status: string; cadenceSeconds: number | null }>(
+    `SELECT c.status, v.cadence_seconds AS "cadenceSeconds" FROM collectors c
+       LEFT JOIN collector_versions v ON v.organization_id = c.organization_id AND v.project_id = c.project_id
+        AND v.collector_id = c.id AND v.version = c.running_version
+      WHERE c.organization_id = $1 AND c.project_id = $2 AND c.id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, collectorId],
+  );
+  const row = collector.rows[0];
+  if (!row) return null;
+  const [success, latest, gaps, paused] = [
+    await lastPoll(tx, collectorId, "SUCCEEDED"),
+    await lastPoll(tx, collectorId, null),
+    await tx.query<CoverageGapRow>(
+      `SELECT ${GAP_COLUMNS} FROM collector_coverage_gaps
+        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+        ORDER BY gap_start DESC LIMIT 50`,
+      [tx.scope.organizationId, tx.scope.projectId, collectorId],
+    ),
+    await pollPausedByUser(tx, collectorId),
+  ];
+  let current: CollectorCoverage["current"];
+  let reason: string;
+  if (row.status === "PAUSED" || paused) {
+    current = "PAUSED";
+    reason = "用户已暂停，重启后也不会自动恢复。";
+  } else if (row.status !== "ACTIVE") {
+    current = "NOT_RUNNING";
+    reason = "采集器未启用。";
+  } else if (!latest) {
+    current = "UNKNOWN";
+    reason = "还没有读取记录。";
+  } else if (latest.outcome !== "SUCCEEDED") {
+    current = "UNKNOWN";
+    reason = "最近一次读取失败；更早的成功不能说明现在正常。";
+  } else if (now.getTime() - new Date(latest.at).getTime() > gapThresholdMs(row.cadenceSeconds ?? 60)) {
+    current = "UNKNOWN";
+    reason = "超过预期时间没有读取，现状未知。";
+  } else {
+    current = "OK";
+    reason = "最近一次读取成功。";
+  }
+  const iso = (value: Date | null) => value ? new Date(value).toISOString() : null;
+  return {
+    collectorId,
+    current,
+    reason,
+    lastTrustedAt: iso(success?.at ?? null),
+    lastAttemptAt: iso(latest?.at ?? null),
+    lastAttemptOutcome: latest ? latest.outcome as "SUCCEEDED" | "FAILED" : null,
+    gaps: gaps.rows.map((gap) => ({ ...gap, gapStart: iso(gap.gapStart)!, gapEnd: iso(gap.gapEnd)!, resolvedAt: iso(gap.resolvedAt) })),
+  };
+}

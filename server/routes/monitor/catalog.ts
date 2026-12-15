@@ -6,6 +6,7 @@ import { hasRole } from "../../monitor/auth.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { validateInputContract } from "../../monitor/connector-parameters.ts";
 import { skillContentError } from "../../monitor/skill.ts";
+import { parseSourceProfile, sourceDelivery } from "../../monitor/source-profile.ts";
 import { createOperation, enqueueJob, listCapabilities, listGaps, upsertCapability, upsertGap } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
@@ -24,6 +25,7 @@ interface CapabilityBody {
   inputContract?: Record<string, unknown>;
   outputContract?: Record<string, unknown>;
   credentialRef?: string;
+  sourceProfile?: Record<string, unknown> | null;
 }
 
 function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolean): Record<string, unknown> {
@@ -41,6 +43,8 @@ function publicCapability(row: Record<string, unknown>, canViewSkillRefs: boolea
     ...(canViewSkillRefs && row.sourceType === "SKILL" && typeof skillContent === "string" ? { skillContent } : {}),
     scope,
     status,
+    sourceProfile: row.sourceProfile ?? null,
+    delivery: sourceDelivery(row),
   };
 }
 
@@ -77,6 +81,7 @@ const capabilityProperties = {
   inputContract: { type: "object", additionalProperties: true },
   outputContract: { type: "object", additionalProperties: true },
   credentialRef: { type: "string", maxLength: 500 },
+  sourceProfile: { oneOf: [{ type: "null" }, { type: "object", additionalProperties: true }] },
 };
 
 export async function registerCatalogRoutes(app: FastifyInstance, deps: { database: MonitorDatabase }): Promise<void> {
@@ -126,6 +131,12 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
         return reply.code(422).send(errorBody("CONNECTOR_CONTRACT_INVALID", "数据连接器 inputContract 不符合支持的安全结构"));
       }
     }
+    let sourceProfile: Record<string, unknown> | null | undefined;
+    if (body.sourceProfile !== undefined && body.sourceProfile !== null) {
+      const parsed = parseSourceProfile(body.sourceProfile);
+      if (!parsed.ok) return reply.code(422).send(errorBody("SOURCE_PROFILE_INVALID", parsed.error));
+      sourceProfile = { ...parsed.profile };
+    } else if (body.sourceProfile === null) sourceProfile = null;
     const sourceType = ({ api: "API", tool: "TOOL", skill: "SKILL", sample: "DATA_SOURCE" } as Record<string, string>)[body.sourceType] ?? body.sourceType;
     if (body.skillContent !== undefined) {
       const problem = sourceType !== "SKILL" ? "只有 SKILL 能力可以登记 Skill 正文" : skillContentError(body.skillContent);
@@ -182,6 +193,7 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
           ? { credentialRef: body.credentialRef }
           : typeof existingSkillRow?.credentialRef === "string" ? { credentialRef: existingSkillRow.credentialRef } : {}),
         status: body.status === "UNAVAILABLE" ? "UNAVAILABLE" : "ACTIVE",
+        ...(sourceProfile !== undefined ? { sourceProfile } : {}),
       });
       const item = publicCapability(row, true);
       const updatedSkill = Boolean(existingSkill?.rows[0]);

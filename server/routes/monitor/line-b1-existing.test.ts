@@ -78,9 +78,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("line B1 existing cap
       payload: { requestId: randomUUID(), ...event } });
     expect(pushed.statusCode, pushed.body).toBe(202);
     const collectorId = await collectorFor(capabilityId, [{ sourceEventId: "evt-1", objectType: "release", objectRef: "r1", riskFlag: true }]);
-    // The poll sees the same source event id; dedupe is by (source, sourceEventId), but the
-    // pushed payload differs from the polled one, so the store refuses a silent overwrite.
-    await expect(poll(collectorId)).rejects.toThrow(/different content/);
+    // Base c3307e0 threw "different content" here (push and poll keyed the same event
+    // differently). Fixed in line B1: the poll sees it as the same event.
+    expect(await poll(collectorId)).toMatchObject({ status: "DONE", emitted: 0 });
     const refused = await app.inject({ method: "POST", url: `/api/monitor/sources/${offId}/events`, headers,
       payload: { requestId: randomUUID(), ...event } });
     expect(refused.statusCode).toBe(403);
