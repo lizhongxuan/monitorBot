@@ -1,4 +1,5 @@
 import { Records } from "./Records";
+import { REMINDER_STATE_LABEL } from "./local-reminders";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
@@ -1219,7 +1220,8 @@ export function App() {
           <div>{formatDate(item.createdAt)}
             {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <small>证据时间 {formatDate(item.evidenceAt)}</small>}
           </div>
-          <StatusPill status={item.status}>{deliveryLabel(item.status)}</StatusPill>
+          <div><StatusPill status={item.status}>{deliveryLabel(item.status)}</StatusPill>
+            {item.reminder && <small>本机提醒 · {REMINDER_STATE_LABEL[item.reminder.state]}{item.reminder.task?.receipt ? " · 原任务 " + item.reminder.task.receipt : ""}</small>}</div>
           {item.detailsAvailable && <button className="text-button" onClick={()=>openEventDetails(item.eventId)}>查看证据</button>}
         </article>)}
       </div>}</Records>

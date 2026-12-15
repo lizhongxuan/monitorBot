@@ -18,6 +18,7 @@ import { appendLine, sayInMainPrefix, statusMeta, subBots, type SubFilter, type 
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
+import { LocalReminders } from "./LocalReminders";
 import {
   commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, parseTaskCommand, taskControls, type CardModel, type SeenCard,
 } from "./task-control";
@@ -866,6 +867,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
               dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
           })}</div>}
+          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
           {busy && <p className="mb-progress" role="status">{busy}</p>}
           {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked}
             respond={choice => {

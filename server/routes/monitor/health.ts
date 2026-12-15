@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { getHealthSummary, listAudit, listNotifications } from "../../monitor/store/repositories.ts";
+import { reminderReceipts } from "../../monitor/local-reminders.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 
@@ -319,8 +320,15 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
 
   app.get("/api/monitor/notifications", async (request) => {
     const actor = requestActor(request);
-    const rows = await deps.database.transaction(storeScope(actor), (tx) => listNotifications(tx, { limit: 200 }));
-    return { items: rows.map(buildNotificationListItem) };
+    return deps.database.transaction(storeScope(actor), async (tx) => {
+      const rows = await listNotifications(tx, { limit: 200 });
+      // PA-15: this member's local reminder state and the task it belongs to.
+      const receipts = await reminderReceipts(tx, rows.map((row) => String(row.id)));
+      return { items: rows.map((row) => {
+        const reminder = receipts.get(String(row.id));
+        return { ...buildNotificationListItem(row), ...(reminder ? { reminder } : {}) };
+      }) };
+    });
   });
 
   app.get("/api/monitor/health/audit", async (request, reply) => {

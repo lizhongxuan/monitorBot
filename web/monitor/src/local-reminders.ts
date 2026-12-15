@@ -1,0 +1,33 @@
+// Line B2 (PA-15): pure rules for the local reminder stack, kept apart for unit tests.
+import { request } from "./api";
+import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "./reminder-contract";
+
+const base = "/api/monitor/reminders";
+const id = (value: string) => encodeURIComponent(value);
+export const reminderApi = {
+  list: (signal?: AbortSignal) => request<ReminderList>(base, signal ? { signal } : {}),
+  shown: (reminderId: string) => request<ReminderView>(`${base}/${id(reminderId)}/shown`, { method: "POST", body: "{}" }),
+  read: (reminderId: string) => request<ReminderView>(`${base}/${id(reminderId)}/read`, { method: "POST", body: "{}" }),
+  showFailed: (reminderId: string, code: string) =>
+    request<ReminderView>(`${base}/${id(reminderId)}/show-failed`, { method: "POST", body: JSON.stringify({ code }) }),
+};
+
+export const REMINDER_STATE_LABEL: Record<ReminderState, string> = {
+  GENERATED: "已生成", SHOWN: "已展示", READ: "已读", UNKNOWN: "未知",
+};
+export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "告警", RECOVERY: "恢复", RESULT: "结果" };
+
+/** What the stack shows: everything not read yet, newest first, at most `max`. */
+export function visibleReminders(items: readonly ReminderView[], max = 5): { shown: ReminderView[]; more: number } {
+  const open = items.filter((item) => item.state !== "READ");
+  return { shown: open.slice(0, max), more: Math.max(0, open.length - max) };
+}
+
+/**
+ * "Shown" means a person could see it: the page is visible and focused. A collapsed or
+ * background window reports nothing, so the reminder stays GENERATED and is shown later.
+ */
+export function remindersToMarkShown(rendered: readonly ReminderView[], page: { visible: boolean; focused: boolean }, sent: ReadonlySet<string>): string[] {
+  if (!page.visible || !page.focused) return [];
+  return rendered.filter((item) => item.state === "GENERATED" && !sent.has(item.id)).map((item) => item.id);
+}

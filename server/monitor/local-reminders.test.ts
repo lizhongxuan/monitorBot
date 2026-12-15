@@ -6,12 +6,16 @@ import { deliverNotification, reconcileInterruptedNotifications } from "../worke
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { enqueueInAppNotification } from "./in-app.ts";
 import {
+  generateNoticeReminders, generateTaskResultReminders, linkTaskMonitor, listReminders,
+  markReminderRead, markReminderShowFailed, markReminderShown,
+} from "./local-reminders.ts";
+import {
   createMonitorEvent, createRuleWithVersion, createTicket, insertSourceEvent, type StoredJob,
 } from "./store/index.ts";
 
 (hasB2Database ? describe : describe.skip)("PA-15 local reminders", () => {
   let f: B2Fixture;
-  beforeAll(async () => { f = await openB2Fixture("pa15"); });
+  beforeAll(async () => { f = await openB2Fixture("pa15", ["pa15-other"]); });
   afterAll(async () => { await f?.close(); });
 
   /** One ticket with one in-app notice whose text is untrusted source data. */
@@ -27,7 +31,7 @@ import {
       // The same event raised again: the key is the same, so nothing new is queued.
       await enqueueInAppNotification(tx, { ticketId: String(ticket.ticket.id), notificationKey: key, summary: { summary } });
       const row = (await tx.query<{ id: string }>("SELECT id FROM notifications WHERE notification_key=$1", [key])).rows[0]!;
-      return { notificationId: row.id, ticketId: String(ticket.ticket.id), eventId: String(event.event.id) };
+      return { notificationId: row.id, ticketId: String(ticket.ticket.id), eventId: String(event.event.id), ruleId: String(rule.id) };
     });
   }
   const job = (notificationId: string) => ({ id: randomUUID(), payload: { notificationId } }) as unknown as StoredJob;
@@ -55,24 +59,100 @@ import {
     expect(after).toMatchObject({ otherJobs: before.otherJobs, tasks: before.tasks, turns: before.turns, confirmations: before.confirmations });
   });
 
-  it.fails("gap: shown and read are not recorded for a local notice", async () => {
+  const reminders = async (notificationId: string) => (await f.database.transaction(f.scope, (tx) => tx.query<{
+    userId: string; state: string; kind: string; taskId: string | null; title: string; body: string;
+  }>(`SELECT user_id AS "userId", state, kind, task_id AS "taskId", title, body FROM monitor_reminders
+        WHERE notification_id=$1 ORDER BY user_id`, [notificationId]))).rows;
+  const owner = () => f.scope;
+  const other = () => ({ ...f.scope, userId: "pa15-other" });
+
+  it("fixed: a local notice is generated once per member, then shown and read by that member only", async () => {
     const { notificationId } = await notice("states");
     await deliverNotification(f.database, f.scope, job(notificationId));
-    const row = (await f.database.transaction(f.scope, (tx) => tx.query<{ state: string }>(
-      "SELECT state FROM monitor_reminders WHERE notification_id=$1", [notificationId]))).rows[0];
-    expect(row?.state).toBe("GENERATED");
+    await deliverNotification(f.database, f.scope, job(notificationId));
+    expect(await reminders(notificationId)).toEqual([
+      expect.objectContaining({ userId: "pa15-other", state: "GENERATED", kind: "ALERT" }),
+      expect.objectContaining({ userId: "pa15-owner", state: "GENERATED", kind: "ALERT" }),
+    ]);
+    const mine = (await f.database.transaction(owner(), (tx) => listReminders(tx))).items.find((r) => r.notificationId === notificationId)!;
+    const shown = await f.database.transaction(owner(), (tx) => markReminderShown(tx, mine.id));
+    expect(shown).toMatchObject({ state: "SHOWN", shownAt: expect.any(String), readAt: null });
+    // A repeated "shown" from a second window does not move the time or the state.
+    expect(await f.database.transaction(owner(), (tx) => markReminderShown(tx, mine.id))).toMatchObject({ state: "SHOWN", shownAt: shown!.shownAt });
+    expect(await f.database.transaction(owner(), (tx) => markReminderRead(tx, mine.id))).toMatchObject({ state: "READ", readAt: expect.any(String) });
+    // Another member cannot see or change it.
+    expect(await f.database.transaction(other(), (tx) => markReminderRead(tx, mine.id))).toBeUndefined();
+    expect((await reminders(notificationId)).map((r) => r.state)).toEqual(["GENERATED", "READ"]);
   });
 
-  it.fails("gap: after a restart an interrupted local notice stays UNKNOWN; nobody checks the original record", async () => {
-    const { notificationId } = await notice("restart");
+  it("fixed: a failed display keeps the reminder GENERATED and counts the attempt; it can be shown later", async () => {
+    const { notificationId } = await notice("show-failed");
+    await deliverNotification(f.database, f.scope, job(notificationId));
+    const mine = (await f.database.transaction(owner(), (tx) => listReminders(tx))).items.find((r) => r.notificationId === notificationId)!;
+    expect(await f.database.transaction(owner(), (tx) => markReminderShowFailed(tx, mine.id, "RENDER_FAILED")))
+      .toMatchObject({ state: "GENERATED", showAttempts: 1, lastShowError: "RENDER_FAILED" });
+    expect(await f.database.transaction(owner(), (tx) => markReminderShown(tx, mine.id))).toMatchObject({ state: "SHOWN", lastShowError: null });
+    expect(await counts()).toMatchObject({ tasks: 0 });
+  });
+
+  it("fixed: after a restart the original local record is checked first; only a missing reminder is added", async () => {
+    // Crash before the reminder was stored.
+    const lost = await notice("restart-lost");
     await f.database.transaction(f.scope, (tx) => tx.query(
       `UPDATE notifications SET status='SENDING', attempt_count=1, delivery_ref='attempt:lost',
-              updated_at=clock_timestamp()-interval '5 minutes' WHERE id=$1`, [notificationId]));
-    expect(await reconcileInterruptedNotifications(f.database, f.scope, 60_000)).toBe(1);
-    await expect(deliverNotification(f.database, f.scope, job(notificationId))).resolves.toMatchObject({ status: "DELIVERED" });
+              updated_at=clock_timestamp()-interval '5 minutes' WHERE id=$1`, [lost.notificationId]));
+    // Crash after the reminder was stored but before the receipt was written.
+    const stored = await notice("restart-stored");
+    await f.database.transaction(f.scope, async (tx) => {
+      await generateNoticeReminders(tx, stored.notificationId);
+      await tx.query(`UPDATE notifications SET status='SENDING', attempt_count=1, delivery_ref='attempt:stored',
+              updated_at=clock_timestamp()-interval '5 minutes' WHERE id=$1`, [stored.notificationId]);
+    });
+    const listedUnknown = await f.database.transaction(f.scope, (tx) => listReminders(tx));
+    expect(listedUnknown.items.find((r) => r.notificationId === lost.notificationId)).toMatchObject({ state: "UNKNOWN" });
+    expect(await reconcileInterruptedNotifications(f.database, f.scope, 60_000)).toBe(2);
+    for (const { notificationId } of [lost, stored]) {
+      await expect(deliverNotification(f.database, f.scope, job(notificationId))).resolves.toEqual({ status: "DELIVERED" });
+      expect(await reminders(notificationId)).toHaveLength(2);
+      const row = (await f.database.transaction(f.scope, (tx) => tx.query<{ status: string; attempts: number; receipts: number }>(
+        `SELECT status, attempt_count AS attempts,
+                (SELECT count(*)::int FROM audit_log WHERE object_id=$2 AND action='notification.receipt.delivered') AS receipts
+           FROM notifications WHERE id=$1`, [notificationId, notificationId]))).rows[0];
+      expect(row).toEqual({ status: "DELIVERED", attempts: 1, receipts: 1 });
+    }
   });
 
-  it.fails("gap: an alert or a result cannot name the task it belongs to", async () => {
-    await f.database.transaction(f.scope, (tx) => tx.query("SELECT task_id FROM monitor_reminders LIMIT 1"));
+  it("fixed: an alert names the task its rule was set up for; a task result names its task and revision", async () => {
+    const taskId = randomUUID();
+    await f.database.transaction(owner(), (tx) => tx.query(
+      `INSERT INTO monitor_tasks (id, organization_id, project_id, user_id, request_id, request_digest, title, status)
+       VALUES ($1,$2,$3,$4,$5,'digest','监控本机测试','RUNNING')`, [taskId, f.scope.organizationId, f.scope.projectId, f.scope.userId, randomUUID()]));
+    const { notificationId, ruleId } = await notice("linked");
+    expect(await f.database.transaction(other(), (tx) => linkTaskMonitor(tx, taskId, ruleId))).toBe("task_missing");
+    expect(await f.database.transaction(owner(), (tx) => linkTaskMonitor(tx, taskId, ruleId))).toBe("linked");
+    await deliverNotification(f.database, f.scope, job(notificationId));
+    expect(await reminders(notificationId)).toEqual([
+      expect.objectContaining({ userId: "pa15-other", taskId: null }),
+      expect.objectContaining({ userId: "pa15-owner", taskId }),
+    ]);
+    const listed = (await f.database.transaction(owner(), (tx) => listReminders(tx))).items.find((r) => r.notificationId === notificationId)!;
+    expect(listed.task).toMatchObject({ id: taskId, receipt: expect.stringMatching(/^T-\d{6}$/), title: "监控本机测试" });
+
+    // Task results: the first scan only sets the cursor, so history is not replayed.
+    expect(await generateTaskResultReminders(f.database, f.scope)).toBe(0);
+    await f.database.transaction(owner(), (tx) => tx.query("UPDATE monitor_tasks SET status='DONE', summary='报告已生成 · 请批准发布' WHERE id=$1", [taskId]));
+    expect(await generateTaskResultReminders(f.database, f.scope)).toBe(1);
+    expect(await generateTaskResultReminders(f.database, f.scope)).toBe(0);
+    const result = (await f.database.transaction(owner(), (tx) => listReminders(tx))).items.find((r) => r.kind === "RESULT")!;
+    expect(result).toMatchObject({ state: "GENERATED", title: "监控本机测试 · 已完成", body: "报告已生成 · 请批准发布",
+      task: { id: taskId, revision: 1 } });
+    // A new revision that finishes again is a new result.
+    await f.database.transaction(owner(), (tx) => tx.query("UPDATE monitor_tasks SET status='RUNNING', revision=2 WHERE id=$1", [taskId]));
+    await f.database.transaction(owner(), (tx) => tx.query("UPDATE monitor_tasks SET status='FAILED' WHERE id=$1", [taskId]));
+    expect(await generateTaskResultReminders(f.database, f.scope)).toBe(1);
+    // The result text asks for approval; reading it approves nothing and starts nothing.
+    const before = await counts();
+    await f.database.transaction(owner(), (tx) => markReminderRead(tx, result.id));
+    expect(await counts()).toEqual(before);
   });
 });

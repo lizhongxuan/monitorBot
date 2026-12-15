@@ -294,6 +294,8 @@ export interface Notification {
   channel?: string;
   status: "PENDING" | "DELIVERED" | "FAILED" | "UNKNOWN" | "SILENCED";
   createdAt: string;
+  /** Line B2 (PA-15): this member's local reminder and the task it belongs to. */
+  reminder?: { state: "GENERATED" | "SHOWN" | "READ" | "UNKNOWN"; task?: { id: string; receipt: string | null } };
 }
 
 export interface Operation {

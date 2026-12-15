@@ -26,6 +26,7 @@ import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
 import { TASK_JOB_KINDS } from "./monitor/tasks.ts";
+import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
 import { MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelCallReason, recordModelCall, sourceEventModelReasons } from "./monitor/model-budget.ts";
 import {
   appendAudit,
@@ -2556,9 +2557,10 @@ async function markNotificationUnknown(
 }
 
 export async function reconcileInterruptedNotifications(database: MonitorDatabase, scope: StoreScope, olderThanMs: number): Promise<number> {
-  return database.transaction(scope, async (tx) => {
-    const stale = await tx.query<{ id: string }>(
-      `SELECT notification.id
+  const local: string[] = [];
+  const count = await database.transaction(scope, async (tx) => {
+    const stale = await tx.query<{ id: string; channel: string }>(
+      `SELECT notification.id, notification.channel
          FROM notifications AS notification
         WHERE notification.organization_id = $1 AND notification.project_id = $2
           AND notification.status = 'SENDING'
@@ -2576,23 +2578,32 @@ export async function reconcileInterruptedNotifications(database: MonitorDatabas
       [scope.organizationId, scope.projectId, Math.max(1, olderThanMs)],
     );
     for (const row of stale.rows) {
-      await markNotificationUnknown(tx, row.id, "NOTIFICATION_DELIVERY_INTERRUPTED");
+      if (await markNotificationUnknown(tx, row.id, "NOTIFICATION_DELIVERY_INTERRUPTED") && row.channel === "in-app") local.push(row.id);
     }
     return stale.rowCount ?? stale.rows.length;
   });
+  // PA-15: after a restart, check the original local record first; only a missing reminder is added.
+  const lookup = new LocalReminderAdapter(database, scope).lookupReceipt;
+  for (const id of local) await inspectNotificationReceipt(database, scope, id, lookup);
+  return count;
 }
 
 export async function deliverNotification(
   database: MonitorDatabase,
   scope: StoreScope,
   job: StoredJob,
-  adapter: NotificationDeliveryAdapter = new InAppNotificationAdapter(),
+  // PA-15: the in-app channel stores local reminders and can check its own receipts.
+  adapter: NotificationDeliveryAdapter = new LocalReminderAdapter(database, scope),
 ): Promise<Record<string, unknown>> {
   const notificationId = safeText(record(job.payload).notificationId, 80);
   const attempt = await database.transaction(scope, (tx) => beginNotificationDelivery(tx, notificationId));
   if ("status" in attempt) {
     if (attempt.status === "SENDING") {
       const changed = await database.transaction(scope, (tx) => markNotificationUnknown(tx, notificationId, "NOTIFICATION_ATTEMPT_RECLAIMED"));
+      if (changed && adapter.lookupReceipt) {
+        const checked = await inspectNotificationReceipt(database, scope, notificationId, adapter.lookupReceipt.bind(adapter));
+        if (checked.status !== "UNKNOWN") return checked;
+      }
       return { status: "UNKNOWN", ...(changed ? { errorCode: "NOTIFICATION_ATTEMPT_RECLAIMED" } : {}) };
     }
     if (attempt.status === "UNKNOWN" && adapter.lookupReceipt) {
@@ -4217,6 +4228,14 @@ async function run(): Promise<void> {
   // Task jobs wait on a slow local Bot; monitoring jobs must not queue behind them.
   const handle = (scope: StoreScope, job: StoredJob, signal: AbortSignal) =>
     processJob(database, scope, job, pool, config, botAdapter, signal);
+  // PA-15: task results become local reminders within seconds (reads monitor_tasks only).
+  let scanning = false;
+  const reminders = setInterval(() => {
+    if (scanning) return;
+    scanning = true;
+    void (async () => { for (const scope of scopes) await generateTaskResultReminders(database, scope); })()
+      .catch(() => process.stderr.write("task result reminders failed\n")).finally(() => { scanning = false; });
+  }, 5_000);
   await Promise.all([
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
     // PA-12: a slow model must not hold up due checks and notices.
@@ -4224,6 +4243,7 @@ async function run(): Promise<void> {
     runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_JOB_KINDS, handle, stopped: () => stopping,
       sweep: taskSweep, sweepEveryMs: 5_000 }),
   ]);
+  clearInterval(reminders);
   await database.close();
 }
 

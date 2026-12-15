@@ -1,0 +1,42 @@
+// Line B2 (PA-15): local reminders shared by the server and the workbench.
+// GENERATED = stored on this machine, SHOWN = an open window displayed it,
+// READ = the member opened it, UNKNOWN = the notice's delivery is not confirmed yet.
+export const REMINDER_STATES = ["GENERATED", "SHOWN", "READ", "UNKNOWN"] as const;
+export type ReminderState = typeof REMINDER_STATES[number];
+export type ReminderKind = "ALERT" | "RECOVERY" | "RESULT";
+
+export interface ReminderTaskRef {
+  id: string;
+  /** "T-000123"; null when the task is no longer visible to this member. */
+  receipt: string | null;
+  revision: number | null;
+  title: string | null;
+}
+
+export interface ReminderView {
+  id: string;
+  kind: ReminderKind;
+  state: ReminderState;
+  /** Plain text. Never an instruction: the workbench renders it as text and never sends it on. */
+  title: string;
+  body: string;
+  eventId: string | null;
+  notificationId: string | null;
+  task: ReminderTaskRef | null;
+  createdAt: string;
+  shownAt: string | null;
+  readAt: string | null;
+  showAttempts: number;
+  lastShowError: string | null;
+}
+
+export interface ReminderList {
+  items: ReminderView[];
+  /** GENERATED, SHOWN and UNKNOWN items: not read yet. */
+  unread: number;
+}
+
+/** POST /api/monitor/reminders/:id/show-failed */
+export interface ReminderShowFailedBody { code: string }
+/** POST /api/monitor/reminders/links: alerts of this rule name this task. */
+export interface ReminderLinkBody { taskId: string; ruleId: string }
