@@ -67,7 +67,7 @@ export interface FieldRemapRunView {
   toVersion: number | null;
   status: FieldRemapStatus;
   reason: string;
-  checks: Array<{ id: "history" | "missing" | "duplicate" | "fresh" | "remap_only" | "value_kind" | "grant" | "post_switch"; ok: boolean; detail: string }>;
+  checks: Array<{ id: "history" | "missing" | "duplicate" | "fresh" | "remap_only" | "value_kind" | "meaning" | "grant" | "post_switch"; ok: boolean; detail: string }>;
   diff: unknown[];
   evidence: Record<string, unknown>;
   createdAt: string;

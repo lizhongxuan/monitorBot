@@ -98,6 +98,31 @@ export async function modelBudgetLeft(tx: StoreTransaction, limit = modelDailyLi
   return { used, limit, left: Math.max(0, limit - used) };
 }
 
+/**
+ * R6 P1-10: the task side's own daily cap. Every main-Bot plan exchange and
+ * every sub-Bot run (trial, sample, task attempt) started today by this member
+ * counts once. MONITOR_TASK_DAILY_LIMIT, default 300; 0 starts none.
+ */
+export function taskDailyLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MONITOR_TASK_DAILY_LIMIT;
+  if (raw === undefined || raw === "") return 300;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("MONITOR_TASK_DAILY_LIMIT must be a non-negative integer");
+  return value;
+}
+
+export async function taskBudgetLeft(tx: StoreTransaction, limit = taskDailyLimit()): Promise<{ used: number; limit: number; left: number }> {
+  const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+  const used = Number((await tx.query<{ n: number }>(`SELECT
+      (SELECT count(*) FROM monitor_task_plans WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+         AND created_at >= date_trunc('day', clock_timestamp()))::int
+    + (SELECT count(*) FROM monitor_managed_bot_runs WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+         AND started_at >= date_trunc('day', clock_timestamp()))::int AS n`, keys)).rows[0]?.n ?? 0);
+  return { used, limit, left: Math.max(0, limit - used) };
+}
+export const taskBudgetNote = (b: { used: number; limit: number }) =>
+  `今天主 Bot 和子 Bot 已调用 ${b.used} 次，到了每日上限 ${b.limit}（MONITOR_TASK_DAILY_LIMIT），明天自动继续`;
+
 /** Over the daily limit: audited once per day; the event is left to a person by rule (UNKNOWN 待确认). */
 export async function reportModelBudgetExceeded(tx: StoreTransaction, budget: { used: number; limit: number }, sourceEventId: string): Promise<void> {
   const day = (await tx.query<{ day: string }>("SELECT to_char(clock_timestamp(), 'YYYY-MM-DD') AS day")).rows[0]!.day;

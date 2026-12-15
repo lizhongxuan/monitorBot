@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sandboxDir, sandboxFallback, sandboxAvailable } from "../sandbox.ts";
+import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
@@ -561,6 +562,26 @@ async function wait(deps: ManagedDeps, user: StoreScope, job: StoredJob, delayMs
   });
 }
 
+/**
+ * R6 P1-10: over the member's daily task budget, planning, trials and rework
+ * wait (checked again every 10 minutes) and the owner is reminded once a day.
+ * Returns true when the job was parked.
+ */
+async function parkedOverBudget(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload): Promise<boolean> {
+  const budget = await deps.database.transaction(user, tx => taskBudgetLeft(tx));
+  if (budget.left > 0) return false;
+  const note = taskBudgetNote(budget);
+  await wait(deps, user, job, 10 * 60_000, note, p);
+  await deps.database.transaction(user, async tx => {
+    const day = (await tx.query<{ day: string }>("SELECT to_char(clock_timestamp(),'YYYY-MM-DD') AS day")).rows[0]!.day;
+    const r = await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), `task-budget:${day}`, p.taskId, p.revision, "今天的任务调用已到上限", note]);
+    if (r.rowCount) await appendAudit(tx, { action: "task.budget.exceeded", objectType: "task", objectId: p.taskId, outcome: "DENIED", details: budget });
+  });
+  return true;
+}
+
 async function finish(deps: ManagedDeps, scope: StoreScope, job: StoredJob, result?: unknown) {
   await deps.database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, ...(result ? { result } : {}) }));
 }
@@ -699,6 +720,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { task, main } = ctx;
   if (!main) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "没有可用的主 Bot，无法安排子 Bot", "QUEUED")
     : wait(deps, user, job, 5_000, "等待主 Bot 连接", p);
+  if (await parkedOverBudget(deps, user, job, p)) return;
   let workspace = task.workspace_path;
   if (!workspace) {
     workspace = await taskWorkspace(deps.root, task.id);
@@ -1135,6 +1157,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (!ctx) return finish(deps, scope, job, { stale: true });
   const { task, v, evidence, main } = ctx;
   if (!main) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "没有可用的主 Bot，无法安排返工", "QUEUED") : wait(deps, user, job, 5_000, "等待主 Bot 连接", p);
+  if (await parkedOverBudget(deps, user, job, p)) return;
   const failedEvidence = evidence.filter(c => !c.ok);
   const planned = await drivePlan<{ kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string; version?: number }>(deps, user, {
     taskId: p.taskId, revision: p.revision, purpose: "improve", round, profile: main,

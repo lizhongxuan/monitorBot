@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -53,6 +54,7 @@ function fakeUpstream() {
     plan: (_text: string, _first: string): string => "{}",
     sub: (_soul: string, _text: string, _ws: string | undefined): SubResult => ({ reply: "完成" }),
     refuseCreate: undefined as undefined | ((name: string) => boolean),
+    failSubSends: 0,
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
@@ -90,6 +92,8 @@ function fakeUpstream() {
     if (m && req.method === "PATCH") { const b = bots.get(m[1]!)!; Object.assign(b, input); return json({ bot: b }); }
     if (m && req.method === "DELETE") { const had = bots.delete(m[1]!); return json(had ? { ok: true } : { error: "gone" }, had ? 200 : 404); }
     m = /^bots\/([\w-]+)\/tasks$/.exec(path);
+    // R6 P1-5: one transient refusal for a sub-Bot.
+    if (m && req.method === "POST" && m[1] !== "main" && hooks.failSubSends > 0) { hooks.failSubSends--; return json({ error: "busy" }, 500); }
     if (m && req.method === "POST") {
       const id = "th" + (++n);
       threads.set(id, { id, bot: m[1]!, state: "idle", lines: [], sends: new Set() });
@@ -704,6 +708,89 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       simulateSandboxForTests(undefined);
       fake.hooks.sub = sub;
       if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;
+    }
+  });
+
+  it("R6 P1-6: after a revise, a file the sub-Bot rightly kept still passes a check the earlier revision already had", async () => {
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws) => !text.includes("[保留]") ? sub(soul, text, ws)
+      : text.includes("第 2 版") ? { files: { "b.md": "B" }, reply: "只补了 b.md" } : { files: { "a.md": "A" }, reply: "写了 a.md" };
+    plans.set("[保留]", text => {
+      const checks = [{ kind: "file_contains", path: "a.md", text: "A" }, ...(text.includes("第 2 版") ? [{ kind: "file_contains", path: "b.md", text: "B" }] : [])];
+      return { capability: "keep-files", subBot: spec("keep-files"), acceptance: { checks } };
+    });
+    try {
+      const t = await accept("[保留] 写 a.md");
+      expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      await new Promise(r => setTimeout(r, 2_100)); // older than the next revision by more than the clock slack
+      const revised = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一个 b.md" });
+      expect(revised.statusCode, revised.body).toBe(200);
+      const [after] = await settle([t.id], 60);
+      expect(after).toMatchObject({ revision: 2, status: "DONE", acceptance: "PASSED" });
+    } finally { fake.hooks.sub = sub; }
+  });
+
+  it("R6 P1-7: a miss sample runs with the task folder's inputs from before the sub-Bot started", async () => {
+    const sub = fake.hooks.sub;
+    let sampleSawInput: boolean | undefined;
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[输入]")) return sub(soul, text, ws);
+      const input = ws && existsSync(join(ws, "in.csv")) ? readFileSync(join(ws, "in.csv"), "utf8") : "";
+      if (text.startsWith("这是一次试跑")) sampleSawInput = !!input;
+      return { files: { "out.txt": soul.includes("复制输入") && input ? "copied:" + input : "nothing" }, reply: "完成" };
+    };
+    plans.set("[输入]", text => text.includes("没有通过服务端的独立验收")
+      ? { kind: "config", instructions: "复制输入：读 in.csv，写 out.txt", reason: "上次没读输入" }
+      : { capability: "input-copy", subBot: spec("input-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.txt", text: "copied:" }] } });
+    try {
+      const t = await accept("[输入] 把 in.csv 抄到 out.txt");
+      await mkdir(join(root, t.id), { recursive: true, mode: 0o700 });
+      await writeFile(join(root, t.id, "in.csv"), "1,2\n");
+      const [after] = await settle([t.id], 80);
+      expect(sampleSawInput).toBe(true);
+      expect(after).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      const [s] = await q<{ inputs_path: string | null; checks_hash: string | null }>(
+        "SELECT inputs_path,checks_hash FROM monitor_managed_bot_samples WHERE source_task_id=$1", [t.id]);
+      expect(s!.inputs_path).toBeTruthy();
+      expect(s!.checks_hash).toMatch(/^[0-9a-f]{64}$/);
+    } finally { fake.hooks.sub = sub; }
+  });
+
+  it("R6 P1-5: one transient refusal late in a long assign job does not reject a good version", async () => {
+    plans.set("[偶发]", () => ({ capability: "flaky-up", subBot: spec("flaky-up"), acceptance: { checks: [{ kind: "file_contains", path: "orders.csv", text: "1001" }] } }));
+    const t = await accept("[偶发] 导出订单");
+    fake.hooks.failSubSends = 1;
+    let view: TaskView | undefined;
+    for (let i = 0; i < 40; i++) {
+      // The assign job has been claimed many times already (plan, creation, trial polls).
+      await database.transaction(worker, tx => tx.query("UPDATE jobs SET attempts=greatest(attempts,100) WHERE kind='task.assign'"));
+      await tick(3);
+      view = await task(t.id);
+      if (["DONE", "FAILED"].includes(view.status)) break;
+    }
+    expect(fake.hooks.failSubSends).toBe(0);
+    expect(view).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    const [run] = await q<{ errors: number; status: string }>(`SELECT r.errors,r.status FROM monitor_managed_bot_runs r JOIN monitor_managed_bots b ON b.id=r.managed_bot_id
+      WHERE b.capability='flaky-up' AND r.kind='trial'`);
+    expect(run).toMatchObject({ errors: 1, status: "PASSED" });
+  });
+
+  it("R6 P1-10: over the daily task budget nothing is planned or run; the owner is told once", async () => {
+    const saved = process.env.MONITOR_TASK_DAILY_LIMIT;
+    process.env.MONITOR_TASK_DAILY_LIMIT = "0";
+    try {
+      plans.set("[预算]", () => ({ capability: "budget-x", subBot: spec("budget-x"), acceptance: { checks: [{ kind: "file_contains", path: "a.txt", text: "x" }] } }));
+      const sent = fake.messages.length;
+      const t = await accept("[预算] 做点事");
+      await tick();
+      await tick();
+      const view = await task(t.id);
+      expect(view.status).toBe("QUEUED");
+      expect(view.summary).toContain("每日上限");
+      expect(fake.messages.length).toBe(sent);
+      expect(await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key LIKE 'task-budget:%'")).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = saved;
     }
   });
 

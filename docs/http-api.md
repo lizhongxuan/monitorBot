@@ -518,7 +518,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 **巡检**　Worker 每次 sweep 排一条 `patrol.run`，去重键 `patrol:<org>:<project>:<时间段>`（`MONITOR_PATROL_SECONDS`，默认 300）。巡检只读库，不调模型：授权、心跳（`collectorCoverage`）、游标错误、字段样本（最近 20 条，最新 3 条缺字段而更早的有）、用最新一条试算、近一天站内提醒送达。故障按"采集器 → 规则（`running_collector_version_id` 或策略）→ `monitor_task_monitors` → 任务"展开影响。新故障先在每条受影响规则上建事件（`event_key = patrol:<faultId>`）、工单和站内提醒（含影响、最后可信时间、缺口），再用 `acceptTask`（`requestId` = 故障键）建一个修复任务，写入 `monitor_fault_fix_tasks`。之后的巡检合并进原故障，不再提醒。恢复时关闭工单并发恢复提醒，列出补查和未补齐的时间段。送达类故障不再发提醒，只在巡检结果和审计里。
 
-**预授权修复**　动作类别 `collector.field_remap`，不在 `ALWAYS_CONFIRM` 里。只允许"只改字段名"：代码比对 v1/v2，比较方式、阈值、单位、时间窗、严重度、通知策略都不变，新旧字段取值类型一致。字段变化故障被预授权覆盖时排 `patrol.remap`：用历史正反例、缺字段、重复事件、新鲜数据并行复验（只读，不发提醒）；失败仍用 v1；成功后在一个事务里建 v2、按预授权批准、经 `activateCombination` 切换；切换中断 v1 不变；切换后复核失败用 `restoreCombination` 回到 v1。没有预授权、预授权已撤销、规则改过阈值或单位、已有待确认候选时，不自动替换，改为修复任务逐次确认。
+**预授权修复**　动作类别 `collector.field_remap`，不在 `ALWAYS_CONFIRM` 里。只允许"只改字段名"：代码比对 v1/v2，比较方式、阈值、单位、时间窗、严重度、通知策略都不变，新旧字段取值类型一致。字段变化故障被预授权覆盖时排 `patrol.remap`：用历史正反例、缺字段、重复事件、新鲜数据并行复验（只读，不发提醒）；失败仍用 v1；成功后在一个事务里建 v2、按预授权批准、经 `activateCombination` 切换；切换中断 v1 不变；切换后复核失败用 `restoreCombination` 回到 v1。没有预授权、预授权已撤销、规则改过阈值或单位、已有待确认候选时，不自动替换，改为修复任务逐次确认。预授权只在"字段改名、含义和单位都不变"时生效（R6 P1-8）：另有 `meaning` 检查，新旧字段名的单位后缀（`_ms`/`_s`/`_kb`…）不同、数值中位数相差超过 2 倍、或新数据的风险比例与历史相差超过 50 个百分点，都不自动替换，交本人确认。创建预授权的返回里 `note` 写明这一点。
 
 **模型**　一条事件里规则能判的先按规则出结论，只把判不了的规则交给模型；模型的 UNKNOWN 不会覆盖规则的 RISK。`MONITOR_MODEL_DAILY_LIMIT`（默认 200，0 表示不调模型）按 `monitor_model_calls` 统计当天调用；超过后按规则判为待确认交人工，当天审计一次 `model.budget.exceeded`。
 
