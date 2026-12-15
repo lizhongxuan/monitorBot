@@ -4093,7 +4093,7 @@ export async function processTicketSilenceExpiry(database: MonitorDatabase, scop
   });
 }
 
-async function processJob(
+export async function processJob(
   database: MonitorDatabase,
   scope: StoreScope,
   job: StoredJob,
