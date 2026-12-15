@@ -328,6 +328,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-18 with PostgreSQ
     const [report] = await runStartupChecks(database, [worker]);
     expect(report!.jobs).toEqual({ tasks: { orphaned: 1, held: 1, unknown: 1 }, monitoring: { orphaned: 1, held: 0, unknown: 0 } });
     expect(report!.cursors).toMatchObject({ count: 0, failing: 0 });
+    // R4 integration: line B2's reminder states are read at start (no error means 037 is wired in).
+    expect(report!.reminders).toEqual({ generated: 0, shown: 0, read: 0, failedShows: 0, unknown: 0, interrupted: 0 });
     expect(report!["pa18-test-pending"]).toEqual({ pending: 0 });
     expect(report!["pa18-test-broken"]).toHaveProperty("error");
     expect(seen).toEqual([worker.userId]);

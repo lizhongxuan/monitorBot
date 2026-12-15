@@ -10,9 +10,8 @@ import { TASK_JOB_KINDS } from "../monitor/tasks.ts";
  * the existing sweeps, so a restart after quit, kill -9 or power loss never
  * runs a second copy of work another holder still owns.
  *
- * Other lines add their own checks with registerStartupCheck. Line B2 is
- * expected to add "notifications waiting to be shown" here once that state
- * exists; this file does not read or define it.
+ * Other lines add their own checks with registerStartupCheck. "reminders"
+ * reads line B2's local reminder states (generated/shown/read/unknown).
  */
 export interface StartupCheck {
   name: string;
@@ -53,6 +52,27 @@ const builtIn: StartupCheck[] = [
            FROM collector_poll_cursors WHERE organization_id=$1 AND project_id=$2`,
         [tx.scope.organizationId, tx.scope.projectId])).rows[0]!;
       return { count: row.n, oldestSuccessAt: row.oldest?.toISOString() ?? null, failing: row.failing };
+    },
+  },
+  {
+    // R4 integration with line B2 (PA-15): local reminders waiting to be shown.
+    // generated = stored, not yet on screen; shown/read as the window reported.
+    // unknown = an in-app notice whose delivery is UNKNOWN (no reminder row yet);
+    // interrupted = one left SENDING, which reconcileInterruptedNotifications
+    // checks against the original reminder before adding a missing one.
+    name: "reminders",
+    async run(tx) {
+      const r = (await tx.query<{ generated: number; shown: number; read: number; failedShows: number }>(
+        `SELECT count(*) FILTER (WHERE state='GENERATED')::int AS generated, count(*) FILTER (WHERE state='SHOWN')::int AS shown,
+                count(*) FILTER (WHERE state='READ')::int AS read,
+                count(*) FILTER (WHERE state='GENERATED' AND show_attempts>0)::int AS "failedShows"
+           FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2`,
+        [tx.scope.organizationId, tx.scope.projectId])).rows[0]!;
+      const n = (await tx.query<{ unknown: number; interrupted: number }>(
+        `SELECT count(*) FILTER (WHERE status='UNKNOWN')::int AS unknown, count(*) FILTER (WHERE status='SENDING')::int AS interrupted
+           FROM notifications WHERE organization_id=$1 AND project_id=$2 AND channel='in-app'`,
+        [tx.scope.organizationId, tx.scope.projectId])).rows[0]!;
+      return { ...r, unknown: n.unknown, interrupted: n.interrupted };
     },
   },
 ];
