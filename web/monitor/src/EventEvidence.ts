@@ -13,10 +13,11 @@ function connectionAttempt(excerpt: string) {
   if (fields.length === 4 && ["连接成功", "连接未成功"].includes(result)) return { at, user, result };
 }
 
-function describe(item: EventEvidence, connection: boolean) {
+export function describeEvidence(item: EventEvidence, connection: boolean) {
   const attempt = connection && item.excerpt ? connectionAttempt(item.excerpt) : undefined;
   return {
     id: item.id,
+    attempt,
     at: attempt?.at ?? item.observedAt,
     text: attempt ? attempt.user + " · " + attempt.result : item.excerpt?.trim() || "无摘要",
   };
@@ -29,7 +30,7 @@ export function evidencePreview({ event, verdicts, evidence }: EventDetail) {
   const reason = latest?.reason?.trim();
   const ids = latest ? new Set(latest.evidenceIds) : null;
   const matched = ids ? evidence.filter(item => ids.has(item.id)) : evidence;
-  const rows = matched.map(item => describe(item, event.objectType === "connection_attempt"))
+  const rows = matched.map(item => describeEvidence(item, event.objectType === "connection_attempt"))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return {
     latest,
@@ -38,4 +39,36 @@ export function evidencePreview({ event, verdicts, evidence }: EventDetail) {
     total: ids?.size ?? rows.length,
     missing: (ids?.size ?? rows.length) - rows.length,
   };
+}
+
+// Keep the full event title for search and for any unrecognised rule format.
+export function queueTitle(title: string) {
+  const match = /^模拟连接 · (\S+) 在 (\d+) 分钟内连续 (\d+) 次连接失败$/.exec(title);
+  return match ? match[1] + " · 连接失败" : title;
+}
+
+export function activityRows(detail: EventDetail, canInspect: boolean) {
+  const records = detail.verdicts.map((item, index) => ({
+    key: "verdict-" + index, at: item.createdAt, kind: "verdict" as const, item,
+  }));
+  const actions = canInspect ? detail.actions.map(item => ({
+    key: "action-" + item.id, at: item.createdAt, kind: "action" as const, item,
+  })) : [];
+  const notices = canInspect ? detail.notifications.map(item => ({
+    key: "notice-" + item.id, at: item.createdAt, kind: "notice" as const, item,
+  })) : [];
+  const ordered = [...actions, ...records, ...notices].sort((a,b) => Date.parse(b.at) - Date.parse(a.at));
+  // Do not hide a change of verdict, rule or an intervening human decision.
+  const groups: Array<(typeof ordered)[number] & { repeats: typeof records }> = [];
+  for (const row of ordered) {
+    const previous = groups.at(-1);
+    if (previous?.kind === "verdict" && row.kind === "verdict"
+      && previous.item.status === row.item.status && previous.item.reason === row.item.reason
+      && previous.item.ruleVersion === row.item.ruleVersion) {
+      previous.repeats.push(row);
+    } else {
+      groups.push({ ...row, repeats: [] });
+    }
+  }
+  return groups;
 }

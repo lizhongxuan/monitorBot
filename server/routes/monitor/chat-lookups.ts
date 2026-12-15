@@ -9,7 +9,7 @@ const kinds: Record<string, string> = {
 };
 const states: Record<string, string> = {
   QUEUED: "已排队", RUNNING: "执行中", DONE: "已完成", FAILED: "执行失败", SUBMITTING: "正在提交",
-  WAITING_APPROVAL: "请在 OpenMausBot 原应用完成授权，再刷新结果。", SUBMIT_UNKNOWN: "提交结果未知，请勿重复提交。",
+  WAITING_APPROVAL: "任务等待确认，尚未继续执行。", SUBMIT_UNKNOWN: "提交结果未知，请勿重复提交。",
 };
 // A stopped task can still receive an upstream result. Never conflate the two states.
 type GoalFields = Omit<ChatGoal,"canRefresh"|"canStop"> & { stoppedAt?: string; hasThread: boolean; upstreamAt: string };
@@ -30,7 +30,7 @@ function goalTask(row: { id: string; status: string; createdAt: Date; updatedAt:
     steps: [
       { title: "登记目标并固定 Bot 配置", status: "DONE", updatedAt: row.createdAt.toISOString() },
       ...(stoppedAt ? [{ title: "停止本地后续步骤", status: "STOPPED", updatedAt: stoppedAt }] : []),
-      { title: "OpenMausBot 单次核验", status: upstream, updatedAt: upstreamAt },
+      { title: "助手单次核验", status: upstream, updatedAt: upstreamAt },
     ].sort((a,b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt)),
   };
 }
@@ -137,7 +137,7 @@ async function liveRules(tx: StoreTransaction, user?: string): Promise<Answer> {
 
 const ordinal = /第([一二三四五六七八九十]+|\d+)[条个项]/;
 const unavailable = "当前项目查不到该编号，记录不存在或你无权查看。";
-const unsupported = "当前项目可查询告警、长任务和运行中的监控。请说明要查哪类记录。";
+const unsupported = "当前项目可查询告警、任务和运行中的监控。请说明要查哪类记录。";
 
 // A follow-up returns only one link. For a second ordinal question use the IDs
 // from the original list, never a new sort or an older unrelated list.
@@ -191,7 +191,7 @@ async function connectionRecords(tx: StoreTransaction, message: string, user: st
   const total = rows[0]?.total ?? 0;
   const title = [user, today ? "今日模拟连接" : "模拟连接", result === "failed" ? "仅失败" : result === "success" ? "仅成功" : "",
     "共 " + total + " 条" + (total > 5 ? "，显示最近 5 条" : "")].filter(Boolean).join(" · ");
-  if (!total) return answer(title + "\n暂无匹配记录。可在「持续监控」核对是否已启用并完成采集。");
+  if (!total) return answer(title + "\n暂无匹配记录。可在「监控列表」核对是否已启用并完成采集。");
   return answer(title + "（北京时间）\n" + rows.map(row => [
     formatDate(row.at), row.outcome === "success" ? "成功" : row.outcome === "failed" ? "失败" : "结果未知",
     row.scheduled ? "定时采集" : "示例操作",
@@ -203,7 +203,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   const code = message.match(recordId)?.[0]?.toLowerCase();
   const issue = message.match(/\bBUG-\d+\b/i)?.[0];
   const user = message.match(/\bdemo-user-\d+\b/i)?.[0];
-  const localOnly = /只查|只看|仅查|仅看/.test(message);
+  const localOnly = /只查|只看|仅查|仅看/.test(message.replace(/[只仅](?:查询?|看)\s*公开网页/g,""));
   const explicitLookup = localOnly || /查一下|帮我查|查一查|查询|查看|列出/.test(message);
   const conversational = /什么是|是什么|如何|怎么设置|解释一下.*概念|写一|撰写|润色|改写|翻译|举例|设计一|给.*建议|帮我理解/.test(message);
   if (!code && !issue && !user && conversational && !ordinal.test(message)
@@ -253,10 +253,10 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
     const tasks = await taskPage(tx, undefined, id, id ? undefined : filter, !id && /今天|今日/.test(message), true, goalQuery ? {kind: "goal"} : undefined);
     if (tasks.items.length) {
       const rows = tasks.items.map(t => `${formatDate(new Date(t.updatedAt))} · ${t.title} · ${t.summary}`);
-      return answer(`当前项目 · 长任务记录 · 共 ${tasks.total} 项${tasks.total! > 5 ? "，按创建顺序显示最近 5 项" : ""}（更新时间，北京时间）\n` + rows.join("\n"),
+      return answer(`当前项目 · 任务记录 · 共 ${tasks.total} 项${tasks.total! > 5 ? "，按创建顺序显示最近 5 项" : ""}（更新时间，北京时间）\n` + rows.join("\n"),
         tasks.items.map(t => ({ kind: "task", id: t.id, title: t.title })));
     }
-    if (wantsTask) return answer(id ? unavailable : `当前项目 · 长任务记录 · 共 0 项（北京时间 ${formatDate(new Date())}）。没有匹配的可见任务。`);
+    if (wantsTask) return answer(id ? unavailable : `当前项目 · 任务记录 · 共 0 项（北京时间 ${formatDate(new Date())}）。没有匹配的可见任务。`);
   }
   const open = !/已关闭|已解决/.test(message) && /未关闭|未处理|未解决|待处理|未结束|当前|现在/.test(message);
   const group = /高风险/.test(message) ? "HIGH" : /待确认/.test(message) ? "UNKNOWN" : null;

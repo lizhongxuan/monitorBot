@@ -10,7 +10,7 @@ export interface ReminderDraft {
   recoveryNotification?: boolean;
 }
 
-export const reminderExample = "模拟用户在 5 分钟内连续 3 次连接失败时，提醒管理员。";
+export const reminderExample = "模拟用户在 5 分钟内连续 3 次连接失败时，提醒我。";
 export const reminderTitle = (item: ConnectionInput) =>
   item.userId + " · " + item.minutes + " 分钟内连续 " + item.count + " 次连接失败";
 
@@ -54,7 +54,7 @@ export function parseReminder(text: string, previous?: ReminderDraft): ReminderD
     || users?.some((word) => !/^用户\s*(?:在|的|连接|连续|出现|发生)/.test(word))) {
     return invalid("一次只能指定一位已登记用户。请重新输入包含 demo-user-01 或 demo-user-02 的提醒条件。");
   }
-  if (/提醒|通知|告警/.test(condition) && !/(?:提醒|通知|告警)\s*(?:管理员|我)?[。!]*$/.test(condition)) return invalid("目前仅支持提醒管理员，请修改接收人。");
+  if (/提醒|通知|告警/.test(condition) && !/(?:提醒|通知|告警)\s*(?:管理员|我)?[。!]*$/.test(condition)) return invalid("目前仅支持提醒自己。");
   if (/连接/.test(input) && !/失败/.test(input)) return invalid("目前支持连续连接失败提醒，请核对触发条件。");
   if (/不限时|不设时间|小时|秒|单次|累计|不连续|不足|超过|大于|少于|小于|[<>≤≥.负\-−~至到]\s*\d+\s*(?:次|分钟)/.test(input)) return invalid("请用整数分钟和连续失败次数描述条件。");
   if (ids[0]) next.userId = ids[0];

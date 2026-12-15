@@ -1,0 +1,35 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { MarkdownReply } from "./MarkdownReply";
+
+const render = (content: string) => renderToStaticMarkup(<MarkdownReply content={content} />);
+
+it("formats the historical CLI answer and preserves field line breaks", () => {
+  const html = render([
+    "## 查询结果", "", "**name**: `@yunzhijia/cli`", "**version**: `0.1.10`",
+    "", "## 来源依据", "", "- **npm**：https://example.org/report（本轮未核验）",
+  ].join("\n"));
+  expect(html).toContain("<h2>查询结果</h2>");
+  expect(html).toContain("<strong>name</strong>: <code>@yunzhijia/cli</code><br/>");
+  expect(html).toContain("<li><strong>npm</strong>");
+  expect(html).toContain('href="https://example.org/report"');
+  expect(html).toContain("</a>（本轮未核验）");
+});
+
+it("renders GFM tables, quotes, nested lists and literal code", () => {
+  const html = render([
+    "> 说明", "", "1. 步骤", "   - 检查", "", "| 项目 | 值 |", "|---|---|", "| 命令 | cli |",
+    "", "```sh", "echo '**原文**'", "```",
+  ].join("\n"));
+  for (const tag of ["blockquote", "ol", "ul", "table", "pre"]) expect(html).toContain("<"+tag+">");
+  expect(html).toContain("**原文**");
+  expect(html).toContain("<td>cli</td>");
+});
+
+it("keeps HTML and images inert and opens only explicit web links", () => {
+  const html = render('<img src="https://example.org/a"> ![示意图](https://example.org/b) [文档](https://example.org/docs) [其他](javascript:bad) [本地](/admin) [私有](https://u:p@example.org/)');
+  expect(html).not.toContain("<img");
+  expect(html).toContain("示意图");
+  expect(html.match(/<a /g)).toHaveLength(1);
+  expect(html).toContain('rel="noopener noreferrer">文档</a>');
+});

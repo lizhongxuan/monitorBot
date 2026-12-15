@@ -23,22 +23,17 @@
 .mb-bot { display: inline-grid; width: 30px; height: 30px; place-items: center; color: var(--accent); background: var(--wash); border-radius: 50%; flex: none; }
 .mb-side, .mb-chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mb-side { background: #f8f9fc; border-right: 1px solid var(--edge); padding: 18px 14px 12px; }
-.mb-side .mb-start { background: white; border: 1px solid var(--edge); margin: 0 0 18px; justify-content: flex-start; height: 40px; font-weight: 550; }
-.mb-side .mb-start svg { color: var(--accent); }
+.mb-side h2 { margin: 0 9px; font-size: 15px; font-weight: 650; line-height: 36px; }
 .mb-line { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
-.mb-side .mb-line { padding-left: 10px; color: var(--subtle); }
-.mb-side .mb-line svg { width: 16px; }
-.mb-threads { flex: 1; overflow: auto; padding-bottom: 12px; border-bottom: 1px solid var(--edge); margin-bottom: 8px; }
+.mb-threads { flex: 1; overflow: auto; padding-bottom: 12px; }
 .mb-threads > small { display: block; padding: 8px 10px; }
-.mb-side .mb-thread, .mb-side .mb-side-foot { justify-content: flex-start; text-align: left; font-size: 13px; width: 100%; margin-bottom: 2px; min-height: 38px; }
+.mb-side .mb-thread { justify-content: flex-start; text-align: left; font-size: 13px; width: 100%; margin-bottom: 2px; min-height: 38px; }
 .mb-side .mb-thread span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mb-side .mb-thread small { margin-left: auto; flex: none; color: var(--accent); }
 .mb-workspace button[aria-pressed="true"], .mb-workspace .mb-thread[aria-current] { background: var(--wash); color: var(--accent); font-weight: 550; }
-.mb-side .mb-side-foot { color: #505c72; }
 .mb-workspace button.mb-mobile { display: none; }
 .mb-chat { background: #fff; }
 .mb-chat > header { padding: 8px 20px; color: #39445a; font-size: 13px; }
-.mb-chat > header h1 { font-size: 15px; color: #171e31; font-weight: 600; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mb-chat > header button { white-space: nowrap; }
 .mb-chat > header b { border-radius: 8px; padding: 0 6px; color: #4942bb; background: var(--wash); font-size: 12px; font-weight: 550; }
 
@@ -88,6 +83,8 @@
   max-height: 100dvh; height: 100dvh; padding: 0 22px max(env(safe-area-inset-bottom),20px);
   border: 0; background: white; color: #192238; box-shadow: -10px 0 55px #14243a13; overscroll-behavior: contain;
 }
+.mb-dialog[data-view="历史对话"] { inset: 0 auto 0 0; box-shadow: 10px 0 55px #14243a13; }
+.mb-dialog .mb-thread span { flex: 1; min-width: 0; text-align: left; }
 .mb-dialog::backdrop { background: #19223836; }
 .mb-dialog h2 { font-size: 16px; font-weight: 600; }
 .mb-dialog-head { background: white; padding: 12px 0; position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--edge); }
@@ -104,7 +101,8 @@
 .mb-dialog[data-view="对话工具"]::backdrop { background: transparent; }
 .mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) .mb-dialog-head { padding: 5px 0 3px 10px; border: 0; }
 .mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) h2 { font-size: 12px; color: var(--subtle); }
-.mb-dialog input[type=search] { border: 1px solid var(--edge); background: #fafbfe; width: 100%; padding: 9px 12px; border-radius: 9px; margin: 18px 0 10px; }
+.mb-side input[type=search], .mb-dialog input[type=search] { border: 1px solid var(--edge); background: #fafbfe; width: 100%; padding: 9px 12px; border-radius: 9px; margin: 18px 0 10px; }
+.mb-side input[type=search] { font-size: 13px; margin: 10px 0; background: white; min-width: 0; }
 .mb-tabs, .mb-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; color: #516075; }
 .mb-tabs button { font-weight: 500; }
 .mb-filters button { padding: 4px 9px; font-size: 13px; min-height: 32px; }
@@ -122,9 +120,7 @@
   .mb-chat { flex: 1; }
   .mb-chat > header { padding: 6px; gap: 2px; }
   .mb-chat > header button { padding: 5px 8px; gap: 3px; font-size: 13px; }
-  .mb-chat > header button:not(.mb-mobile) svg { display: none; }
   .mb-workspace button.mb-mobile { display: inline-flex; }
-  .mb-chat h1 { min-width: 0; }
   .mb-transcript { padding: 12px 14px 16px; }
   .mb-compose { width: calc(100% - 20px); }
   .mb-compose form { padding: 7px; border-radius: 16px; gap: 4px; }
@@ -163,5 +159,48 @@
   .mb-empty .mb-compose { padding-bottom: max(env(safe-area-inset-bottom),8px); }
   .mb-starters { margin-top: 10px; }
   .mb-side { padding-block: 6px; }
-  .mb-side .mb-start { margin-bottom: 4px; }
 }
+
+.mb-dialog[data-view="对话工具"] {width:min(224px,92vw);padding:7px;border-radius:15px;box-shadow:0 6px 28px #14204018,0 1px 5px #1420400a}
+.mb-dialog[data-view="对话工具"] .mb-list {display:grid;gap:1px}
+.mb-dialog[data-view="对话工具"] .mb-list button {display:flex;align-items:center;justify-content:flex-start;gap:10px;padding:9px 11px;border:0;border-radius:8px;font-size:14px;line-height:1.45}
+.mb-dialog[data-view="对话工具"] button[aria-pressed=true] {color:var(--accent);background:var(--wash)}
+.mb-dialog[data-view="对话工具"] button[aria-pressed=true]:after {content:"✓";margin-left:auto}
+.mb-dialog[data-view="对话工具"] small {padding:5px 10px;line-height:1.6}
+.mb-chat .new-thread {flex:none; margin-inline-start:auto}
+.mb-chat .new-thread button {color:var(--subtle);display:grid;place-items:center;width:34px;height:34px}
+.mb-compose .composer-choice {display:flex;align-items:center;gap:7px;margin:0 0 9px 5px;padding:4px 8px 4px 12px;background:var(--wash);color:var(--accent);border-radius:10px;width:fit-content;max-width:95%;font-size:13px}
+.composer-choice span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.composer-choice img {width:66px;height:48px;object-fit:contain}
+.composer-choice button {flex:none}
+
+.mb-history-row { display:grid; grid-template-columns:minmax(0,1fr) 30px; align-items:center; border-radius:10px; }
+.mb-history-row:has([aria-current]) { background:var(--wash); }
+.mb-workspace .mb-history-row .mb-thread { min-width:0; margin:0; padding-right:4px; }
+.mb-workspace .mb-history-row .mb-thread span { display:block; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.mb-workspace .mb-history-row .mb-thread span small { display:block; color:var(--accent); text-overflow:ellipsis; overflow:hidden; }
+.mb-workspace .mb-history-row .mb-pin { padding:6px; width:28px; min-width:0; color:var(--subtle); }
+.mb-workspace .mb-history-row .mb-pin[aria-pressed="true"] { color:var(--accent); opacity:1; cursor:default; }
+.mb-workspace .mb-history-row .mb-pin svg { width:16px; height:16px; }
+.mb-workspace .mb-history-more { width:100%; margin-top:6px; color:var(--accent); }
+.mb-stream .mb-chat-notice { display:grid; gap:5px; padding:12px 16px; border-left:3px solid var(--accent); background:var(--wash); border-radius:4px 10px 10px 4px; overflow-wrap:anywhere; }
+.mb-chat-notice small { color:var(--subtle); }
+
+.mb-action {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding: 15px 16px;
+  border: 1px solid #dbdcf3; border-radius: 15px; background: white; font-size: 14px;
+  line-height: 1.55; box-shadow: 0 3px 14px #28276907; overflow-wrap: anywhere;
+}
+.mb-action header, .mb-action footer, .mb-options { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.mb-action header svg { color: var(--accent); }
+.mb-action header code { margin-left:auto; font-size: 12px; color: var(--subtle); }
+.mb-action footer { justify-content: flex-end; }
+.mb-action footer button:first-child, .mb-options button { border: 1px solid var(--edge); padding-inline: 15px; }
+.mb-arguments { padding: 10px 12px; background: #f7f8fc; border-radius: 9px; max-height: 28dvh; overflow: auto; }
+.mb-arguments pre, .mb-arguments dl, .mb-arguments dd { margin: 0; white-space: pre-wrap; font-size: 13px; }
+.mb-arguments dl > div { display:grid; grid-template-columns: 4em minmax(0,1fr); gap: 6px; }
+.mb-arguments dl > div + div { margin-top: 5px; }
+.mb-arguments dt { color: var(--subtle); }
+.mb-action p { white-space: pre-wrap; }
+.mb-workspace .mb-action textarea { border:1px solid var(--edge); padding:10px; border-radius:9px; resize:vertical; }
+.mb-receipt { display:block; margin-top: 6px; }

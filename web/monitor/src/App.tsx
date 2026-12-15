@@ -1,14 +1,16 @@
+import { Records } from "./Records";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
 import { HealthPage, HealthBrief } from "./HealthPage";
-import { Header, SideNav, Glyph, Mark, Dialog, locationView, sections, type View, type Destination } from "./Navigation";
+import { Audit, Desk, Finder, Guide, type Entry } from "./WorkViews";
+import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
 import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { connectionApi } from "./connection-api";
-import { MonitorApiError, monitorApi } from "./api";
-import { evidencePreview } from "./EventEvidence";
+import { chatApi, MonitorApiError, monitorApi } from "./api";
+import { activityRows, describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
 import { ReuseEvidence } from "./ReuseEvidence";
 import type { CapabilityFilters } from "./api";
 import { reviewAssociation, reviewVersion as currentReviewVersion, reusableCollectorCandidates, reuseSelectionKey, runningCollector, type ReviewItem } from "./review-associations";
@@ -350,8 +352,24 @@ function useSubmissionId() {
 
 export function App() {
   const [destination, setDestination] = useState<Destination>(locationView);
-  const [editor, setEditor] = useState<"request" | "capability" | "sample">();
-  const [eventFilter, setEventFilter] = useState<"all" | "active" | "closed">("all");
+  const [editor, setEditor] = useState<"capability" | "sample">();
+  const [linkedChat,setLinkedChat]=useState<string>();
+  const [overlay,setOverlay]=useState<"search"|"guide">();
+  const [showFilters,setShowFilters]=useState(false);
+  const [reviewQuery,setReviewQuery]=useState("");
+  const [statusFilter,setStatusFilter]=useState("");
+  const [focusConfig,setFocusConfig]=useState("");
+  const [requestSearch,setRequestSearch]=useState("");
+  const [listStatus,setListStatus]=useState("");
+  useEffect(()=>{
+    const search=(e:KeyboardEvent)=>{
+      if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==="k" && !e.isComposing && !document.querySelector("dialog[open]")) {
+        e.preventDefault(); setOverlay("search");
+      }
+    };
+    document.addEventListener("keydown",search);
+    return ()=>document.removeEventListener("keydown",search);
+  },[]);
   const [failedOnly, setFailedOnly] = useState(false);
   const [retryPoll, setRetryPoll] = useState(0);
   const mutation = useRef(false);
@@ -434,7 +452,7 @@ export function App() {
     if ([requests,capabilities,gaps,rules,collectors,events,notifications,health,filtered]
         .some(row=>row?.state==="error" && row.status===401)) {
       clearSession();
-      setData({...emptySnapshot(),session:{state:"error",status:401,error:"登录已过期。"}});
+      setData({...emptySnapshot(),session:{state:"error",status:401,error:"连接已过期，请刷新页面。"}});
       setRefreshing(false);
       return emptySnapshot();
     }
@@ -498,7 +516,8 @@ export function App() {
 
   useEffect(() => {
     const changed = () => {
-      setDestination(locationView());
+      setDestination(locationView());setRequestSearch("");setListStatus("");
+      setOverlay(undefined); setShowFilters(false); setReviewQuery(""); setStatusFilter(""); setFocusConfig("");
       setPanelTarget(undefined);
       setReviewTarget(undefined);
       setNotice(null);
@@ -513,6 +532,9 @@ export function App() {
   const actor = data.session.state === "ready" ? data.session.value.actor : undefined;
   // Keep the inbox fresh without replacing drafts or reloading all eight resources.
   const [incoming,setIncoming] = useState<MonitorEvent>();
+  useEffect(() => {
+    if (isDesk(destination)) setIncoming(undefined);
+  }, [destination]);
   const seenEvents = useRef<Set<string> | undefined>(undefined);
   const actorScope = actor && draftKey(actor);
   useEffect(() => {
@@ -565,12 +587,13 @@ export function App() {
     const timer = window.setInterval(sync,12000);
     return ()=>{ disposed=true; controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange",sync); };
   },[actorScope,refreshing,leaving,destination,generation]);
-  const isAdmin = Boolean(actor && (actor.roles.includes("super_admin") || actor.roles.includes("admin")));
+  const isAdmin = Boolean(actor && (actor.authMode==="local" || actor.roles.includes("super_admin") || actor.roles.includes("admin")));
   const canReview = Boolean(actor && (isAdmin || actor.roles.includes("reviewer")));
   const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
   const canChat = !!actor && (canReview || canOperate);
   const chatOpen = canChat && destination === "chat";
-  const view: View = destination === "chat" ? "overview" : destination;
+  const view: View = destination==="chat" ? "reviews" : destination==="todo" && !canChat ? "events"
+    : destination==="audit" && !isAdmin ? "health" : destination;
 
   if (data.session.state === "loading" || (!actor && authOptions===undefined)) return <LoadState state="loading" onRetry={() => void refresh()} />;
 
@@ -580,17 +603,17 @@ export function App() {
       <main className="fixture-login" aria-labelledby="fixture-login-title">
         <section className="fixture-login-card">
           <div className="product"><Mark /><strong>MonitorBot</strong></div>
-          <h1 id="fixture-login-title">{authOptions.oidcLoginEnabled ? "登录工作区" : "本地演示"}</h1>
+          <h1 id="fixture-login-title">{authOptions.oidcLoginEnabled ? "登录 MonitorBot" : "本地演示"}</h1>
           {authOptions.fixtureLoginEnabled && <p>使用模拟数据体验监控流程。</p>}
-          {authError === "failed" && <p role="alert" className="form-error">企业身份验证未完成，请重试。</p>}
-          {authError === "not-authorized" && <p role="alert" className="form-error">当前账号已撤销工作区访问权限，请联系超级管理员。</p>}
+          {authError === "failed" && <p role="alert" className="form-error">账号验证未完成，请重试。</p>}
+          {authError === "not-authorized" && <p role="alert" className="form-error">当前账号已撤销工作区访问权限，请检查账号设置。</p>}
           {authOptions?.fixtureLoginEnabled && <label>演示角色
             <select value={fixtureIdentity} onChange={(event) => setFixtureIdentity(event.target.value)} disabled={loggingIn}>
               {authOptions.identities.map((identity) => <option key={identity.id} value={identity.id}>{identity.displayName.replace(/^合成/,"")}</option>)}
             </select>
           </label>}
           {loginError && <p role="alert" className="form-error">{loginError}</p>}
-          {authOptions?.oidcLoginEnabled && <a className="button button-primary" href="/api/monitor/auth/oidc/start">用企业账号继续</a>}
+          {authOptions?.oidcLoginEnabled && <a className="button button-primary" href="/api/monitor/auth/oidc/start">登录 MonitorBot</a>}
           {authOptions?.fixtureLoginEnabled && <button className="button button-primary" disabled={loggingIn || !fixtureIdentity} onClick={() => {
             setLoggingIn(true);
             setLoginError(null);
@@ -642,6 +665,21 @@ export function App() {
     }
   }
 
+  async function askAbout(id:string) {
+    const owner=sessionKey.current;
+    if(mutation.current || !canChat)return;
+    mutation.current=true;
+    setBusyId(id);
+    try {
+      const result=await chatApi.send({message:"请解释告警 "+id+" 的触发原因和证据",requestId:crypto.randomUUID(),localOnly:true});
+      if(owner!==sessionKey.current || !isDesk(locationView()))return;
+      setLinkedChat(result.id);
+      navigate("chat");
+    } catch(error) {
+      if(owner===sessionKey.current)setNotice({kind:"error",text:errorText(error)});
+    } finally { mutation.current=false;setBusyId(null); }
+  }
+
   function openEventDetails(id: string) {
     setIncoming(undefined);
     setSelectedEventId(id);
@@ -679,7 +717,8 @@ export function App() {
       if (currentActor.current) clearDrafts(currentActor.current);
       currentActor.current = undefined;
       setEditor(undefined);
-      setEventFilter("all");
+      setLinkedChat(undefined); setRequestSearch("");setListStatus("");
+      setOverlay(undefined); setStatusFilter(""); setReviewQuery(""); setFocusConfig("");
       setFailedOnly(false);
       setReviewOrder("rules-first");
       setPanelTarget(undefined);
@@ -707,7 +746,7 @@ export function App() {
   const eventList = data.events.state === "ready" ? data.events.value : [];
   const noticeList = data.notifications.state === "ready" ? data.notifications.value : [];
   const allConfigurations = reviewItemsFromSnapshot(data);
-  const canManagePairs = actor.authMode === "fixture" && isAdmin;
+  const canManagePairs = isAdmin && (actor.authMode==="fixture" || (data.session.state==="ready" && data.session.value.localSamples===true));
   const readOnlyPairs = canManagePairs ? [] : allConfigurations.filter(item => item.connectionManaged);
   const reviewItems = orderReviewItems(allConfigurations.filter(item => !item.connectionManaged), reviewOrder);
   const waitingReviewItems = reviewItems.filter((item) => ["DRAFT", "PENDING_REVIEW"].includes(reviewItemStatus(item)));
@@ -716,24 +755,35 @@ export function App() {
   const deliveryProblems = noticeList.filter(n=>["FAILED","UNKNOWN"].includes(n.status));
   const openGaps = gapList.filter(g=>g.status==="OPEN");
   const reload = () => { setNotice(null); void refresh(); };
+  const listMatch=(...values:string[])=>values.join(" ").toLowerCase().includes(requestSearch.trim().toLowerCase());
+  function listTools(name:string,hint:string,choices:Record<string,string>,buttons?:ReactNode) {
+    // Links from chat select an exact id, even when two requests have the same title.
+    const selected = view==="requests" && requestSearch ? requestList.find(r=>r.id===requestSearch) : undefined;
+    return <div className="monitor-search">
+      <input type="search" aria-label={"搜索"+name} placeholder={hint} value={selected?.title ?? requestSearch}
+        onChange={e=>setRequestSearch(e.target.value)}/>
+      <select aria-label={name+"状态"} value={listStatus} onChange={e=>setListStatus(e.target.value)}>
+        <option value="">全部</option>
+        {Object.entries(choices).map(([key,text])=><option value={key} key={key}>{text}</option>)}
+      </select>
+      {(requestSearch||listStatus) && <button className="text-button" onClick={()=>{setRequestSearch("");setListStatus("");}}>清除筛选</button>}
+      {buttons}
+    </div>;
+  }
+  const listKey=JSON.stringify([requestSearch,listStatus]);
   function renderRequests(resource: Load<MonitorRequest[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    if (resource.value.length === 0) return <EmptyState title="还没有监控需求" detail="登记监控对象和条件后即可试跑。" />;
+    if (!resource.value.length && (requestSearch.trim()||listStatus)) return <EmptyState title="没有匹配的需求" detail="请更换搜索词。" />;
+    if (resource.value.length === 0) return <EmptyState title="还没有监控需求" detail="在 Bot 对话中说「添加监控需求」并描述触发条件。" />;
     return (
-      <div className="record-list">
-        {resource.value.map((item) => (
-          <article className="request-row" key={item.id}>
-            <div className="record-main">
-              <div className="record-title-line"><h3>{item.title}</h3><StatusPill status={item.trialStatus ?? item.status}>
-                {item.trialStatus==="FAILED" ? "试跑失败" : item.trialStatus && ["SUBMIT_UNKNOWN","WAITING_APPROVAL","DONE"].includes(item.trialStatus)
-                  ? labelForStatus(item.trialStatus) : labelForStatus(item.status)}
-              </StatusPill></div>
-              {item.description !== item.title && <p>{item.description}</p>}
-              <div className="meta-line">
-                <span><b>对象</b>{item.objectType || "未提供"}</span>
-                <span><b>范围</b>{item.scope || "未提供"}</span>
-                <span>{formatDate(item.timeWindow?.from)} 至 {formatDate(item.timeWindow?.to)}</span>
-              </div>
+      <Records items={resource.value} key={listKey}>{items=><div className="record-table requests-table">
+        <div className="record-head"><span>需求</span><span>原始记录</span><span>监控范围</span><span>状态</span><span>操作</span></div>
+        {items.map((item) => (
+          <article className="record-entry request-row" key={item.id}>
+            <div><h3>{item.title}</h3><small>{item.objectType} · {formatDate(item.createdAt)}</small>
+              {openGaps.some(g=>g.requestIds.includes(item.id)) &&
+                <button className="text-button" onClick={()=>{navigate("gaps");setRequestSearch(item.id)}}>查看 AI 述求</button>}
+            </div>
               <RequestConversationPanel
                 requestId={item.id}
                 generation={generation}
@@ -745,7 +795,12 @@ export function App() {
                   "补充答复已提交",
                 )}
               />
-            </div>
+            <div>{item.scope || "范围待明确"}{item.timeWindow?.from && item.timeWindow.to &&
+              <small>{formatDate(item.timeWindow.from)} 至 {formatDate(item.timeWindow.to)}</small>}</div>
+            <StatusPill status={item.trialStatus ?? item.status}>
+              {item.trialStatus==="FAILED" ? "试跑失败" : item.trialStatus && ["SUBMIT_UNKNOWN","WAITING_APPROVAL","DONE"].includes(item.trialStatus)
+                ? labelForStatus(item.trialStatus) : labelForStatus(item.status)}
+            </StatusPill>
             {canOperate && (item.status !== "TRIALING" || item.trialStatus==="FAILED") && <div className="row-actions">
               <button
                 className="button button-secondary"
@@ -753,28 +808,29 @@ export function App() {
                 onClick={() => void perform(item.id, () => monitorApi.runTrial(item.id, crypto.randomUUID()), "试跑请求已提交")}
               >{busyId === item.id ? "提交中…" : item.trialStatus==="FAILED" ? "重新试跑" : "发起试跑"}</button>
             </div>}
+            {item.description !== item.title && <details className="record-more"><summary>需求说明</summary><p>{item.description}</p></details>}
           </article>
         ))}
-      </div>
+      </div>}</Records>
     );
   }
 
   function renderGapList(resource: Load<Gap[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    const open = resource.value.filter((gap) => gap.status === "OPEN");
-    if (open.length === 0) return <EmptyState title="没有待处理缺口" detail="当能力、权限、字段或数据时效不满足需求时，缺口会在这里列出。" />;
+    const inTab=view==="gaps";
+    const open = !inTab ? resource.value : resource.value.filter(g=>(!listStatus || listStatus===g.status) && listMatch(g.id,g.title,g.reason,...g.requestIds));
+    if(!open.length && inTab && (requestSearch || listStatus)) return <EmptyState title="没有匹配的缺口" detail="请更换筛选条件。" />;
+    if (open.length === 0) return <EmptyState title="暂无缺口" detail="当能力、权限、字段或数据时效不满足需求时，缺口会在这里列出。" />;
     return (
-      <div className="record-list">
-        {open.map((gap) => (
-          <article className="gap-row" key={gap.id}>
-            <div className="gap-mark">!</div>
-            <div className="record-main">
-              <div className="record-title-line"><h3>{gap.title}</h3><StatusPill status={gap.status} /></div>
-              <p>{gap.reason}</p>
-              <div className="gap-details"><span><b>影响</b>{gap.impact || "待确认"}</span><span><b>建议</b>{gap.recommendation || "待确认"}</span></div>
-              <small>关联需求 {gap.requestIds.length} 项</small>
-            </div>
-            {canOperate && <div className="row-actions">
+      <Records items={open} key={listKey}>{items=><div className="record-table gaps-table">
+        {inTab && <div className="record-head"><span>缺口</span><span>受影响需求</span><span>原因与建议</span><span>状态</span><span>操作</span></div>}
+        {items.map(gap=>(
+          <article className="record-entry gap-row" key={gap.id}>
+            <strong>{gap.title}</strong>
+            <span>{gap.requestIds.length} 条</span>
+            <div>{gap.reason}{gap.impact && <small>影响 · {gap.impact}</small>}{gap.recommendation && <small>建议 · {gap.recommendation}</small>}</div>
+            <StatusPill status={gap.status}>{gap.status==="OPEN"?"待处理":"已关闭"}</StatusPill>
+            {canOperate && gap.status==="OPEN" && <div className="row-actions">
               <button className="button button-secondary" disabled={busyId !== null}
                 title={!canOperate ? "当前会话没有复检权限" : undefined}
                 onClick={() => void perform(gap.id, () => monitorApi.recheckGap(gap.id, crypto.randomUUID()), "复检任务已提交")}>
@@ -783,22 +839,23 @@ export function App() {
             </div>}
           </article>
         ))}
-      </div>
+      </div>}</Records>
     );
   }
 
   function renderCapabilityList(resource: Load<Capability[]>) {
     if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={() => void refresh()} />;
-    if (resource.value.length === 0) {
-      const hasFilters = Object.values(filters.current).some(Boolean);
+    const visible=resource.value.filter(c=>(!listStatus || c.status===listStatus) && listMatch(c.name,c.id,c.domain,c.objectType,c.scope,...c.tags));
+    if (!visible.length) {
+      const hasFilters = requestSearch || listStatus || Object.values(filters.current).some(Boolean);
       return <EmptyState title={hasFilters ? "没有匹配的能力" : "能力目录为空"} detail={hasFilters ? "请调整筛选条件。" : "可用的数据接口和工具会显示在这里。"} />;
     }
     return (
-      <div className="table-wrap">
+      <Records items={visible} key={listKey+JSON.stringify(filters.current)}>{items=><div className="table-wrap">
         <table>
           <thead><tr><th>能力</th><th>业务域 / 对象</th><th>数据范围</th><th>来源类型</th><th>更新时效</th><th>状态</th></tr></thead>
           <tbody>
-            {resource.value.map((item) => (
+            {items.map((item) => (
               <tr key={item.id}>
                 <td><strong>{item.name}</strong>{item.tags.length>0 && item.domain !== "monitorbot-synthetic" && <small>{item.tags.map(display).join(" · ")}</small>}{item.skillRef && <details><summary>技能详情{item.version ? " · v"+item.version : ""}</summary><code>{item.skillRef}</code></details>}</td>
                 <td data-label="业务">{display(item.domain)}<small>{display(item.objectType)}</small></td>
@@ -810,10 +867,19 @@ export function App() {
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}</Records>
     );
   }
 
+  function matchesConfig(item:ReviewItem) {
+    if(focusConfig && focusConfig!==item.id)return false;
+    const status=reviewItemStatus(item);
+    if(statusFilter && !(statusFilter==="运行中" && !!item.runningVersion && item.status!=="PAUSED")
+      && !(statusFilter==="待审核" && ["DRAFT","PENDING_REVIEW"].includes(status))
+      && !(statusFilter==="待启用" && status==="APPROVED" && item.runningVersion!==item.currentVersion)
+      && labelForStatus(item.status)!==statusFilter && labelForStatus(status)!==statusFilter)return false;
+    return [item.id,item.name,reviewObjectType(item),labelForStatus(status)].join(" ").toLowerCase().includes(reviewQuery.toLowerCase().trim());
+  }
   function renderReviewList() {
     const configsFailed = data.rules.state === "error" || data.collectors.state === "error";
     if (data.rules.state === "loading" || data.collectors.state === "loading") {
@@ -844,12 +910,13 @@ export function App() {
           {reviewAdvance && waitingReviewItems.length > 0 && (
             <div className="review-advance-prompt">
               <p>已提交“{reviewAdvance.kind === "rules" ? "提醒规则" : "采集方式"} · {reviewAdvance.name} · v{reviewAdvance.version}”的审核。确认后再处理下一项。</p>
-              <button className="button button-secondary" type="button" onClick={() => setReviewAdvance(null)}>继续审核下一项</button>
+              <button className="button button-secondary" type="button" onClick={() => {setReviewAdvance(null);setFocusConfig(waitingReviewItems[0]?.id??"");setReviewQuery("");setStatusFilter("");}}>继续审核下一项</button>
             </div>
           )}
         </div>}
         <div className="review-grid">
-        {reviewItems.map((item) => {
+        {!reviewItems.some(matchesConfig) && <p>没有匹配的配置</p>}
+        {reviewItems.filter(matchesConfig).map((item) => {
           const version = currentReviewVersion(item);
           const reviewKey = reviewItemKey(item);
           const commentKey = actor ? draftKey(actor) + "review:" + reviewKey : "";
@@ -928,7 +995,10 @@ export function App() {
               });
           };
           return (
-            <article className={"review-card" + (isNextReview ? " review-card-next" : "")} key={reviewKey}>
+            <details className="config-record" key={reviewKey} open={focusConfig===item.id}>
+              <summary><strong>{item.name}</strong><small>{kindLabel} · v{item.currentVersion}</small>
+                <StatusPill status={reviewStatus}/><span className="config-toggle"/></summary>
+            <article className={"review-card" + (isNextReview ? " review-card-next" : "")}>
               <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
               <div className="review-version"><span>审核对象 · {display(reviewObjectType(item))}</span><strong>v{item.currentVersion}</strong></div>
@@ -1111,40 +1181,12 @@ export function App() {
                 )}
               />}
             </article>
+            </details>
           );
         })}
         </div>
       </>
     );
-  }
-
-  function renderEvents() {
-    const resource = data.events;
-    if (resource.state !== "ready") return <LoadState state={resource.state} error={resource.state === "error" ? resource.error : undefined} onRetry={reload} />;
-    const selected = eventList.filter(event => eventFilter==="all" || (eventFilter==="active")===activeEvent(event));
-    return <section className="panel">
-      <div className="list-filters" role="group" aria-label="告警状态">
-        {(["all","active","closed"] as const).map(id=><button key={id} aria-pressed={eventFilter===id} onClick={()=>setEventFilter(id)}>
-          {{all:"全部",active:"未关闭",closed:"已关闭"}[id]} <span>{{all:eventList.length,active:activeEvents.length,closed:eventList.length-activeEvents.length}[id]}</span>
-        </button>)}
-      </div>
-      {selected.length === 0 && <EmptyState title="暂无符合条件的告警" detail={eventList.length ? "切换状态查看其他告警。" : ""} />}
-      <div className="record-list">
-        {selected.map(event => <article className="event-row" key={event.id}>
-          <StatusPill status={activeEvent(event) ? event.verdict : event.status} />
-          <div className="record-main">
-            <h3>{event.title}</h3>
-            <div className="meta-line">
-              {activeEvent(event) && <span>{labelForStatus(event.status)}</span>}
-              <span>{formatDate(event.observedAt)}</span>
-              <span>{event.evidenceCount} 条证据</span>
-              {event.silencedUntil && <span>静默至 {formatDate(event.silencedUntil)}</span>}
-            </div>
-          </div>
-          <button className="button button-quiet" onClick={()=>openEventDetails(event.id)}>查看证据</button>
-        </article>)}
-      </div>
-    </section>;
   }
 
   function renderNotifications() {
@@ -1157,26 +1199,28 @@ export function App() {
         <button aria-pressed={failedOnly} onClick={()=>setFailedOnly(true)}>送达异常 <span>{deliveryProblems.length}</span></button>
       </div>
       {selected.length===0 && <EmptyState title={failedOnly?"没有送达异常":"暂无通知"} detail="" />}
-      {selected.map(item=><article key={item.id} className="event-row">
-        <StatusPill status={item.status}>{deliveryLabel(item.status)}</StatusPill>
-        <div className="record-main">
-          <h3>{item.title}</h3>
-          {item.reason && !item.title.includes(item.reason) && <p>{item.reason}</p>}
-          <div className="meta-line">
-            <span>{formatDate(item.createdAt)}</span>
-            {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <span>{item.objectRef}</span>}
-            {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <span>证据时间 {formatDate(item.evidenceAt)}</span>}
+      <Records items={selected} key={String(failedOnly)}>{items=><div className="record-table receipts-table">
+        {!!items.length && <div className="record-head"><span>事件</span><span>通道</span><span>时间</span><span>状态</span><span>操作</span></div>}
+        {items.map(item=><article key={item.id} className="record-entry">
+          <div><strong>{item.title}</strong>
+            {item.reason && !item.title.includes(item.reason) && <small>{item.reason}</small>}
+            {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <small>{item.objectRef}</small>}
           </div>
-        </div>
-        {item.detailsAvailable && <button className="button button-quiet" onClick={()=>openEventDetails(item.eventId)}>查看证据</button>}
-      </article>)}
+          <span>{item.channel ?? "待确认"}</span>
+          <div>{formatDate(item.createdAt)}
+            {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <small>证据时间 {formatDate(item.evidenceAt)}</small>}
+          </div>
+          <StatusPill status={item.status}>{deliveryLabel(item.status)}</StatusPill>
+          {item.detailsAvailable && <button className="text-button" onClick={()=>openEventDetails(item.eventId)}>查看证据</button>}
+        </article>)}
+      </div>}</Records>
     </section>;
   }
 
   function renderOverview() {
     const tiles = [
       {name:"运行中规则",value:data.rules.state==="ready"?data.rules.value.filter(r=>r.status==="ACTIVE").length:null,go:()=>navigate("reviews")},
-      {name:"未关闭告警",value:data.events.state==="ready"?activeEvents.length:null,go:()=>{setEventFilter("active");navigate("events");}},
+      {name:"未关闭告警",value:data.events.state==="ready"?activeEvents.length:null,go:()=>{navigate(canChat?"todo":"events");}},
       {name:"待补充需求",value:data.requests.state==="ready"?requestList.filter(r=>r.status==="GAPS").length:null,go:()=>navigate("requests")},
       {name:"送达异常",value:data.notifications.state==="ready"?deliveryProblems.length:null,go:()=>{setFailedOnly(true);navigate("notifications");}},
     ];
@@ -1186,7 +1230,7 @@ export function App() {
           <strong>{tile.value ?? "—"}</strong></button>)}
       </div>
       <div className="overview-columns">
-        <Panel title="最近告警" action={<button className="text-button" onClick={()=>{setEventFilter("all");navigate("events");}}>查看全部</button>}>
+        <Panel title="最近告警" action={<button className="text-button" onClick={()=>{navigate("events");}}>查看全部</button>}>
           {data.events.state !== "ready" ? <LoadState state={data.events.state} onRetry={reload}/> :
             !eventList.length ? <EmptyState title="暂无告警" detail="" /> :
             eventList.slice(0,5).map(event=><button className="mini-alert" key={event.id} onClick={()=>openEventDetails(event.id)}>
@@ -1200,12 +1244,33 @@ export function App() {
     </>;
   }
 
+  const eventRows: Entry[] = eventList.map(e=>({
+    id:e.id,title:e.title,compactTitle:queueTitle(e.title),
+    detail:e.awaitingRecheck && activeEvent(e) && e.ticketStatus!=="SILENCED" ? "待复评" : labelForStatus(e.ticketStatus ?? e.status),
+    time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"待确认":"风险",
+    target:()=>openEventDetails(e.id),
+  }));
+  function focusReview(r:ReviewItem) {
+    navigate("reviews",r.connectionManaged ? {kind:r.kind,id:r.id,version:r.currentVersion,name:r.name} : undefined);
+    setFocusConfig(r.id);
+  }
+  const configRows:Entry[]=allConfigurations.map(r=>({
+    id:r.id,title:r.name,kind:"审核",detail:(r.kind==="rules"?"提醒规则":"采集方式")+" · v"+r.currentVersion+" · "+labelForStatus(reviewItemStatus(r)),
+    target:()=>focusReview(r),
+  }));
+  const todoRows:Entry[]=[
+    ...eventRows.filter((_,i)=>activeEvent(eventList[i]!) && eventList[i]!.verdict!=="PASS"),
+    ...configRows.filter((_,i)=>canReview && ["DRAFT","PENDING_REVIEW"].includes(reviewItemStatus(allConfigurations[i]!))),
+    ...openGaps.map(g=>({id:g.id,title:g.title,kind:"权限",detail:"影响 "+g.requestIds.length+" 条需求",target:()=>navigate("gaps")})),
+  ];
+  const refreshButton=<button className="refresh-button" disabled={refreshing || busyId!==null} onClick={reload} aria-label="刷新数据" title="刷新数据">
+    <Glyph name="refresh"/>
+  </button>;
   const newItem = (type:NonNullable<typeof editor>) => { setNotice(null); setEditor(type); };
   let pageContent: ReactNode;
   let pageActions: ReactNode;
   if (view === "overview") pageContent = renderOverview();
   else if (view === "requests") {
-    if (canOperate) pageActions = <button className="button button-primary" onClick={()=>newItem("request")}><Glyph name="plus"/>新建需求</button>;
     pageContent = <>
       {operation && <div className="operation-banner" role="status">
         <strong>{operationReadError ? "进度读取失败" : "最近操作 · " + labelForStatus(operation.status)}</strong>
@@ -1214,9 +1279,13 @@ export function App() {
         {["DONE","FAILED","SUBMIT_UNKNOWN"].includes(operation.status) &&
           <button className="text-button" onClick={()=>setOperation(null)}>收起</button>}
       </div>}
-      {(data.gaps.state!=="ready" || !!openGaps.length) && <Panel title="待补充">{renderGapList(data.gaps)}</Panel>}
-      <section className="panel">{renderRequests(data.requests)}</section>
+      {listTools("需求","搜索名称、对象或编号",{RECEIVED:"已登记",TRIALING:"试跑中",GAPS:"存在缺口",READY:"待配置"})}
+      <section className="panel">{renderRequests(data.requests.state==="ready" ? {state:"ready",value:requestList.filter(r=>
+        (!listStatus || r.status===listStatus) && listMatch(r.id,r.title,r.objectType,r.scope,r.description))} : data.requests)}</section>
     </>;
+  } else if (view==="gaps") {
+    pageContent=<>{listTools("缺口","搜索缺口、来源或编号",{OPEN:"待处理",RESOLVED:"已关闭"})}
+      <section className="panel">{renderGapList(data.gaps)}</section></>;
   } else if (view === "capabilities") {
     pageActions = <>
       <button className="button button-quiet" aria-expanded={filterVisible} onClick={()=>setFilterVisible(v=>!v)}>
@@ -1242,24 +1311,12 @@ export function App() {
       void refresh({});
     };
     pageContent = <section className="panel">
+        {listTools("能力","搜索能力、对象或标签",{AVAILABLE:"可用",LIMITED:"受限",UNAVAILABLE:"不可用"},pageActions)}
         {filterVisible &&
           <form className="capability-filters" onSubmit={applyCapabilityFilters}>
             <label className="capability-filter-field"><span>业务域</span><input value={capabilityFilterDraft.domain ?? ""} maxLength={200} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, domain: event.target.value }))} /></label>
             <label className="capability-filter-field"><span>对象类型</span><input value={capabilityFilterDraft.objectType ?? ""} maxLength={120} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, objectType: event.target.value }))} /></label>
             <label className="capability-filter-field"><span>标签</span><input value={capabilityFilterDraft.tag ?? ""} maxLength={80} onChange={(event) => setCapabilityFilterDraft((current) => ({ ...current, tag: event.target.value }))} /></label>
-            <label className="capability-filter-field"><span>状态</span><select value={capabilityFilterDraft.status ?? ""} onChange={(event) => {
-              const value = event.target.value;
-              setCapabilityFilterDraft((current) => {
-                const next = { ...current };
-                delete next.status;
-                return value ? { ...next, status: value as NonNullable<CapabilityFilters["status"]> } : next;
-              });
-            }}>
-              <option value="">全部状态</option>
-              <option value="AVAILABLE">可用</option>
-              <option value="LIMITED">受限</option>
-              <option value="UNAVAILABLE">不可用</option>
-            </select></label>
             <div className="capability-filter-actions">
               <button className="button button-primary" type="submit" disabled={refreshing}>筛选</button>
               <button className="button button-secondary" type="button" onClick={clearCapabilityFilters} disabled={refreshing}>清除</button>
@@ -1268,15 +1325,23 @@ export function App() {
           {renderCapabilityList(filteredCapabilities ?? data.capabilities)}
         </section>;
   } else if (view === "reviews") {
-    if (canOperate) pageActions = <button className="button button-primary" onClick={()=>newItem("request")}><Glyph name="plus"/>新建需求</button>;
     pageContent = (
       <>
+        {(showFilters || focusConfig) && <div className="monitor-search">
+          <input type="search" autoFocus={showFilters} aria-label="搜索监控" placeholder="搜索名称、条件或编号" value={reviewQuery}
+            onChange={e=>{ setShowFilters(true);setReviewQuery(e.target.value);setFocusConfig(""); }}/>
+          <select aria-label="监控状态" value={statusFilter} onChange={e=>{setShowFilters(true);setStatusFilter(e.target.value);setFocusConfig("");}}>
+            {["","运行中","待审核","待启用","已暂停","已退回"].map(key=><option key={key} value={key}>{key||"全部"}</option>)}
+          </select>
+          {focusConfig && <button className="text-button" onClick={()=>{setFocusConfig("");setPanelTarget(undefined);}}>全部监控</button>}
+        </div>}
         {actor && canManagePairs && <ConnectionReviewPanel key={draftKey(actor)} scope={draftKey(actor)}
-          visible={!chatOpen} target={panelTarget} revision={generation} refresh={() => void refresh()}
+          query={reviewQuery} statusFilter={statusFilter} focus={focusConfig} visible={!chatOpen} target={panelTarget} revision={generation} refresh={() => void refresh()}
           openChat={target => { setReviewTarget(target); navigate("chat"); }}
           openEvent={id => void openEventDetails(id)} />}
         {readOnlyPairs.length>0 && <Panel title="连接监控">
-          {readOnlyPairs.map(item=><article className="event-row" key={reviewItemKey(item)}>
+          {!readOnlyPairs.some(matchesConfig) && <p>没有匹配的连接监控</p>}
+          {readOnlyPairs.filter(matchesConfig).map(item=><article className="event-row" key={reviewItemKey(item)}>
             <div className="record-main"><h3>{item.name}</h3>
               <div className="meta-line">{item.kind==="rules"?"规则":"采集器"} · v{item.runningVersion ?? item.currentVersion}</div>
             </div><StatusPill status={item.status}/>
@@ -1287,40 +1352,59 @@ export function App() {
           <section className="panel">{renderReviewList()}</section>}
       </>
     );
-  } else if (view === "events") pageContent = renderEvents();
+  } else if (view==="todo" || view==="events") {
+    pageContent=<Desk key={view} todo={todoRows} events={eventRows} mode={view} canChat={canChat} navigate={navigate}
+      refresh={refreshButton} problem={data.events.state!=="ready" && <LoadState state={data.events.state} onRetry={reload}/>}
+      detail={row=>{
+        const gap=openGaps.find(g=>g.id===row.id);
+        if(gap) return <div className="desk-summary">{renderGapList({state:"ready",value:[gap]})}</div>;
+        if(row.kind==="审核")return <div className="desk-summary"><h2>{row.title}</h2><p>{row.detail}</p>
+          <button className="button button-primary" onClick={row.target}>查看审核详情</button></div>;
+        return <EventDetailDrawer inline ask={canChat?()=>void askAbout(row.id):undefined} asking={!!busyId} key={row.id} canOperate={canOperate} canSimulate={canManagePairs}
+          refresh={completion=>{
+            setNotice(completion ? {kind:"success",text:row.title+" · "+completion} : null);
+            void refresh();
+          }} eventId={row.id} canInspectHistory={canOperate||canReview} onClose={()=>{}}/>;
+      }}/>;
+  }
+  else if (view==="audit") pageContent=<Audit revision={generation}/>;
   else if (view === "notifications") pageContent = renderNotifications();
   else pageContent = data.health.state === "ready"
-    ? <HealthPage key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
+    ? <HealthPage receipts={()=>{setFailedOnly(false);navigate("notifications");}} key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
     : <LoadState state={data.health.state} error={data.health.state==="error"?data.health.error:undefined} onRetry={reload}/>;
 
   function navigate(next: Destination, target?: ReviewAdvance) {
+    setOverlay(undefined);
+    setShowFilters(false);setReviewQuery("");setStatusFilter("");setFocusConfig("");setRequestSearch("");setListStatus("");
     setPanelTarget(target);
     setDestination(next);
     setNotice(null);
-    if (locationView() !== next) history.pushState(null,"","#" + next);
+    if (locationView() !== next) history.pushState(null,"","#" + paths[next]);
     window.scrollTo(0,0);
     if (next !== "chat") void refresh();
   }
 
   const toast = notice && <div className={"toast toast-" + notice.kind} role={notice.kind==="error"?"alert":"status"}>
     <p>{notice.text}</p><button onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>;
-  const title = editor==="request"?"登记监控需求":editor==="sample"?"模拟采集":"登记能力";
+  const title = editor==="sample"?"模拟采集":"登记能力";
   const closeEditor = () => { setNotice(null); setEditor(undefined); };
   const saved = () => {
     setEditor(undefined);
-    if (editor==="request" && view==="reviews") {
-      setDestination("requests");
-      history.pushState(null,"","#requests");
-      window.scrollTo(0,0);
-    }
+    setRequestSearch("");setListStatus("");
   };
 
   return (
     <div className="work-shell">
-      <Header view={chatOpen?"chat":view} actor={actor} role={roleLabel({actor})} navigate={navigate}
-        canChat={canChat} count={activeEvents.length} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+      <Header view={chatOpen?"chat":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
+        canChat={canChat} search={()=>setOverlay("search")} guide={()=>setOverlay("guide")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+      {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
+        ...(Object.keys(paths) as Destination[]).filter(id=>(canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
+          .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id],kind:"页面",detail:"",target:()=>navigate(id)})),
+        ...eventRows,...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
+      ]}/>}
+      {overlay==="guide" && <Guide close={()=>setOverlay(undefined)} canChat={canChat} go={navigate}/>}
       {!editor && toast}
-      {!editor && !selectedEventId && !notice && incoming && destination!=="events" &&
+      {!editor && !selectedEventId && !notice && incoming && !isDesk(destination) &&
         <div className="toast incoming-alert" role="status">
           <button type="button" onClick={()=>openEventDetails(incoming.id)}>新告警 · {incoming.title}</button>
           <button type="button" aria-label="收起告警提示" onClick={()=>setIncoming(undefined)}>×</button>
@@ -1329,48 +1413,52 @@ export function App() {
         <ChatWorkspace
           key={draftKey(actor)}
           scope={draftKey(actor)}
+          linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)}
           target={reviewTarget}
           clearTarget={() => setReviewTarget(undefined)}
           visible={chatOpen}
-          simulator={actor.authMode === "fixture" && isAdmin}
+          simulator={canManagePairs}
           events={eventList}
           refresh={() => void refresh()}
+          openGap={id => { navigate("gaps"); setRequestSearch(id); }}
+          openRequest={id => { navigate("requests"); setRequestSearch(id); }}
           openEvent={(id) => void openEventDetails(id)}
           navigate={navigate}
         />
       </div>}
-      {!chatOpen && <div className="work-body">
-        <SideNav view={view} navigate={navigate}/>
-        <main className="main-area" key={view}>
-          <div className="page-heading">
-            <h1>{sections[view]}</h1>
+      {!chatOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
+        {isDesk(view) ? pageContent : <div className="work-sheet">
+          <div className="tab-strip">
+            <SectionTabs view={view} navigate={navigate} canChat={canChat} canAudit={isAdmin} count={openGaps.length}/>
             <div className="page-actions">
-              {pageActions}
-              <button className="refresh-button" disabled={refreshing || busyId!==null} onClick={reload} aria-label="刷新数据" title="刷新数据">
-                <Glyph name="refresh"/>
-              </button>
+              {view==="reviews" && <button className="refresh-button" aria-expanded={showFilters || !!focusConfig}
+                aria-label={showFilters || focusConfig ? "清除监控筛选" : "搜索与筛选监控"}
+                onClick={()=>{
+                  setShowFilters(!showFilters && !focusConfig);
+                  setStatusFilter(""); setReviewQuery("");
+                  if (focusConfig) { setFocusConfig(""); setPanelTarget(undefined); }
+                }}>{showFilters || focusConfig ? "×" : <Glyph name="search"/>}</button>}
+              {refreshButton}
             </div>
           </div>
-          {pageContent}
-        </main>
-      </div>}
+          <div className="sheet-content">{pageContent}</div>
+        </div>}
+      </main>}
       {editor && <Dialog title={title} busy={!!busyId} close={closeEditor}>
         <button className="drawer-close" aria-label="关闭表单" disabled={!!busyId} onClick={closeEditor}>×</button>
         {toast}
         <fieldset disabled={busyId!==null}>
-          {editor==="request" && canOperate && <RequestForm actor={actor} busy={!!busyId}
-            onSubmit={payload=>perform("new-request",()=>monitorApi.createRequest(payload),"需求已登记，可以试跑",saved)}/>}
           {editor==="capability" && isAdmin && <CapabilityForm busy={!!busyId}
             onSubmit={payload=>perform("new-capability",()=>monitorApi.createCapability(payload),"能力已登记",saved)}/>}
           {editor==="sample" && canManagePairs && <SimulatedUserCollectorForm busy={!!busyId}
-            onSubmit={payload=>perform("simulated-user-collector",()=>monitorApi.createSimulatedUserCollector(payload),"采集器已创建，请到监控项审核",saved)}/>}
+            onSubmit={payload=>perform("simulated-user-collector",()=>monitorApi.createSimulatedUserCollector(payload),"采集器已创建，请到监控列表审核",saved)}/>}
         </fieldset>
       </Dialog>}
           {selectedEventId && (
             <EventDetailDrawer
               key={selectedEventId}
               canOperate={canOperate}
-              canSimulate={isAdmin && actor?.authMode === "fixture"}
+              canSimulate={canManagePairs}
               refresh={() => void refresh()}
               eventId={selectedEventId}
               canInspectHistory={canOperate || canReview}
@@ -1378,76 +1466,6 @@ export function App() {
             />
           )}
     </div>
-  );
-}
-
-function RequestForm({
-  actor,
-  busy,
-  onSubmit,
-}: {
-  actor: Session["actor"] | undefined;
-  busy: boolean;
-  onSubmit: (payload: {
-    requestId: string;
-    title: string;
-    description: string;
-    objectType: string;
-    scope: string;
-    timeWindow: { from: string; to: string };
-  }) => Promise<boolean>;
-}) {
-  const requestKey = useSubmissionId();
-  const [validationError, setValidationError] = useState<string | null>(null);
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const values = new FormData(form);
-    const start = String(values.get("from") ?? "");
-    const end = String(values.get("to") ?? "");
-    if (!start || !end) return;
-    if (["title","description","objectType","scope"].some(key=>!String(values.get(key) ?? "").trim())) {
-      setValidationError("请填写完整，内容不能只有空格。");
-      return;
-    }
-    if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) || Date.parse(end) <= Date.parse(start)) {
-      setValidationError("结束时间必须晚于开始时间。");
-      return;
-    }
-    setValidationError(null);
-    void onSubmit({
-      requestId: requestKey(values),
-      title: String(values.get("title") ?? "").trim(),
-      description: String(values.get("description") ?? "").trim(),
-      objectType: String(values.get("objectType") ?? "").trim(),
-      scope: String(values.get("scope") ?? "").trim(),
-      timeWindow: {
-        from: new Date(start).toISOString(),
-        to: new Date(end).toISOString(),
-      },
-    });
-  }
-
-  return (
-    <Panel title="登记监控需求" description="登记后可试跑，审核通过后再启用。">
-      <form className="request-form" onSubmit={submit}>
-        <div className="form-row form-row-two">
-          <label>需求名称<input name="title" required maxLength={120} placeholder="例如：检查版本发布前的高风险缺陷" /></label>
-          <label>业务对象<input name="objectType" required maxLength={120} placeholder="例如：候选版本、缺陷、测试任务" /></label>
-        </div>
-        <label>监控目标与判断口径<textarea name="description" required rows={3} maxLength={4000} placeholder="描述需要监控的信号、期望发现的问题，以及什么情况应转人工复核。" /></label>
-        <div className="form-row form-row-three">
-          <label>业务范围<input name="scope" required maxLength={240} placeholder="例如：本周计划发布的版本" /></label>
-          <label>开始时间<input type="datetime-local" name="from" required /></label>
-          <label>结束时间<input type="datetime-local" name="to" required /></label>
-        </div>
-        <div className="form-submit">
-          <p>{validationError ? <span className="form-error">{validationError}</span> : null}</p>
-          <button className="button button-primary" type="submit" disabled={!actor || busy}>{busy ? "登记中…" : "登记需求"}</button>
-        </div>
-      </form>
-    </Panel>
   );
 }
 
@@ -1579,14 +1597,17 @@ function SimulatedUserCollectorForm({
 }
 
 function EventDetailDrawer({
-  canOperate, canSimulate, refresh,
+  inline=false, ask, asking, canOperate, canSimulate, refresh,
   eventId,
   canInspectHistory,
   onClose,
 }: {
   canOperate: boolean;
+  inline?:boolean;
+  ask?:(()=>void)|undefined;
+  asking?:boolean;
   canSimulate: boolean;
-  refresh: () => void;
+  refresh: (completion?:string) => void;
   eventId: string;
   canInspectHistory: boolean;
   onClose: () => void;
@@ -1618,6 +1639,7 @@ function EventDetailDrawer({
     let timer=window.setTimeout(check,1200);
     return ()=>{ stopped=true; clearTimeout(timer); };
   },[eventId,pendingDelivery,revision]);
+  const [editing, setEditing] = useState(false);
   const [result, setResult] = useState("");
   const [saving, setSaving] = useState(false);
   const [reason, setReason] = useState("");
@@ -1628,97 +1650,138 @@ function EventDetailDrawer({
     if (saving || !canOperate) return;
     setSaving(true);
     setResult("");
+    let completion:string|undefined;
     try {
       if (actionName === "simulateRecovery" && canSimulate) {
         const row = (await connectionApi.list()).find((pair) => pair.active && pair.eventId === eventId);
         if (!row) throw new Error("此工单没有关联当前已启用的模拟版本。请核对规则版本。");
         await connectionApi.action(row, "simulateRecovery");
-        setResult("已提交模拟连接。填写复评依据后点“运行复评”。");
+        setResult("已提交模拟连接。采集完成后可运行复评。");
       } else {
-        const outcome = await monitorApi.eventAction(eventId, actionName, reason.trim(), Number(minutes)) as { outcome?: string; reason?: string };
-        setResult(actionName === "recheck"
+        // The server appends its actual verdict. A click records only the request to check.
+        const note = actionName === "recheck" ? "核对报告恢复后的连接记录" : reason.trim();
+        const outcome = await monitorApi.eventAction(eventId, actionName, note, Number(minutes)) as { outcome?: string; reason?: string };
+        const closed = (actionName==="recheck" && outcome.outcome==="PASS") ||
+          (actionName==="recover" && resource.state==="ready" && resource.value.event.objectType!=="connection_attempt");
+        if (closed && inline) completion = actionName==="recheck" ? "复评通过，告警已关闭。" : "已记录恢复并结案。";
+        setResult(completion ? "" : actionName === "recheck"
           ? (outcome.outcome === "PASS" ? "复评通过，本次告警已关闭。" : "尚未确认恢复，工单保持打开。")
           : actionName === "recover" && resource.state==="ready" && resource.value.event.objectType==="connection_attempt" ? "已报告恢复，等待复评。" : "处置记录已保存。");
+        setEditing(false);
         setReason("");
         setAction("action");
       }
       onRetry();
-      refresh();
+      refresh(completion);
     } catch (e) {
       setResult(errorText(e));
     } finally { setSaving(false); }
   }
-  return (
-    <Dialog side title="事件证据详情" busy={saving} close={onClose}>
-        <header className="drawer-header">
-          <div><span className="eyebrow">事件证据</span><h2>{resource.state === "ready" ? resource.value.event.title : "事件详情"}</h2></div>
-          <button className="drawer-close" onClick={onClose} disabled={saving} aria-label="关闭详情">×</button>
-        </header>
-        {result && <p className="mb-result" role="status">{result}</p>}
-        {resource.state === "loading" && <LoadState state="loading" onRetry={onRetry} />}
-        {resource.state === "error" && <LoadState state="error" error={resource.error} onRetry={onRetry} />}
-        {resource.state === "ready" && (
-          <div className="drawer-content">
-            <EvidenceSummary detail={resource.value} />
-            {canOperate && resource.value.ticket
-              && !["RESOLVED", "CLOSED"].includes(resource.value.ticket.status) && (
-              <details className="drawer-action" open={!!resource.value.ticket.recoveryReportedAt}>
-                <summary>{resource.value.ticket.recoveryReportedAt ? "已报告恢复，等待复评" : "记录处置"}</summary>
-                <form className="mb-recovery" onSubmit={(e) => {
-                  e.preventDefault();
-                  if (reason.trim()) void record(resource.value.ticket?.recoveryReportedAt ? "recheck" : action);
-                }}>
-                  {!resource.value.ticket.recoveryReportedAt && <select disabled={saving} aria-label="处置操作" value={action} onChange={(e) => setAction(e.target.value)}>
-                    <option value="action">继续跟进</option><option value="review">人工复核</option>
-                    <option value="silence">静默告警</option>
-                    <option value="recover">{resource.value.event.objectType==="connection_attempt" ? "报告已恢复，等待复评" : "记录恢复并结案"}</option>
-                  </select>}
-                  {action==="silence" && !resource.value.ticket.recoveryReportedAt && <label>静默时长（分钟）
-                    <input type="number" min="1" max="10080" required disabled={saving} value={minutes} onChange={e=>setMinutes(e.target.value)}/>
-                  </label>}
-                  {resource.value.ticket.recoveryReportedAt && <small>核对报告恢复后的新记录。只有确认连接成功才会关闭告警。</small>}
-                  <textarea disabled={saving} aria-label="处置或复评依据" value={reason} onChange={(e) => setReason(e.target.value)}
-                    required maxLength={1000} placeholder={resource.value.ticket.recoveryReportedAt ? "填写复评依据，如已重新连接，请核对最新请求" : "填写处置说明"} />
-                  <div className="button-group">
-                    <button className="button button-primary" disabled={saving || !reason.trim()}>
-                      {resource.value.ticket.recoveryReportedAt ? "运行复评" : "保存记录"}</button>
-                    {canSimulate && resource.value.ticket.recoveryReportedAt &&
-                      <button type="button" className="button button-quiet" disabled={saving} onClick={() => void record("simulateRecovery")}>模拟成功连接</button>}
-                  </div>
-                </form>
-              </details>)}
-            <EvidenceDetails detail={resource.value} canInspectHistory={canInspectHistory} />
+  const detail = resource.state==="ready" ? resource.value : undefined;
+  const ticket = detail?.ticket;
+  const actionable = canOperate && ticket && !["RESOLVED","CLOSED"].includes(ticket.status);
+  const awaiting = actionable && ticket.recoveryReportedAt;
+  const dismissEditor = () => {
+    setEditing(false);
+    setResult("");
+    setReason("");
+    setAction("action");
+    setMinutes("60");
+  };
+  const body = <div className="incident">
+    <header className="incident-header">
+      {detail && <div className="desk-meta">
+        <StatusPill status={activeEvent(detail.event) ? detail.event.verdict : detail.event.status}>
+          {activeEvent(detail.event) && detail.event.verdict==="RISK" && ["HIGH","MEDIUM","LOW"].includes(detail.event.severity)
+            ? display(detail.event.severity)+"风险" : undefined}
+        </StatusPill>
+        {activeEvent(detail.event) && <span>{ticket?.recoveryReportedAt ? "待复评" : labelForStatus(ticket?.status ?? detail.event.status)}</span>}
+      </div>}
+      {ask && <button className="text-button ask-event" disabled={asking || saving} onClick={ask}><Glyph name="chat"/>问 Bot</button>}
+      {inline ? <button className="refresh-button" disabled={saving} aria-label="刷新详情" onClick={onRetry}><Glyph name="refresh"/></button>
+        : <button className="drawer-close" onClick={onClose} disabled={saving} aria-label="关闭详情">×</button>}
+    </header>
+    {result && !editing && <p className="mb-result" role="status">{result}</p>}
+    {resource.state === "loading" && <LoadState state="loading" onRetry={onRetry} />}
+    {resource.state === "error" && <LoadState state="error" error={resource.error} onRetry={onRetry} />}
+    {detail && <>
+      <h2>{detail.event.title}</h2>
+      <EvidenceSummary detail={detail}>
+        {actionable && <button className="button button-primary" disabled={saving} onClick={()=>{
+          if (awaiting) void record("recheck");
+          else { setResult(""); setEditing(true); }
+        }}>{awaiting ? "运行复评" : "记录处置"}</button>}
+      </EvidenceSummary>
+      <EvidenceDetails detail={detail} canInspectHistory={canInspectHistory}
+        simulation={awaiting && canSimulate && <button className="button button-secondary" disabled={saving}
+          onClick={()=>void record("simulateRecovery")}>模拟成功连接</button>} />
+      {editing && actionable && !awaiting && <Dialog title="记录处置" busy={saving} close={dismissEditor}>
+        <form className="incident-edit mb-recovery" onSubmit={e=>{
+          e.preventDefault();
+          if(reason.trim()) void record(action);
+        }}>
+          <h2>记录处置</h2>
+          <p>{detail.event.title}</p>
+          <label>处置操作<select disabled={saving} value={action} onChange={e=>setAction(e.target.value)}>
+            <option value="action">继续跟进</option><option value="review">人工复核</option>
+            <option value="silence">静默告警</option>
+            <option value="recover">{detail.event.objectType==="connection_attempt" ? "报告已恢复，等待复评" : "记录恢复并结案"}</option>
+          </select></label>
+          {action==="silence" && <label>静默时长（分钟）
+            <input type="number" min="1" max="10080" required disabled={saving} value={minutes} onChange={e=>setMinutes(e.target.value)}/>
+          </label>}
+          <label>处置说明<textarea rows={2} disabled={saving} value={reason} onChange={e=>setReason(e.target.value)}
+            required maxLength={1000} placeholder="简述已采取的措施" /></label>
+          {result && <span role="alert">{result}</span>}
+          <div className="button-group">
+            <button type="button" className="button button-quiet" disabled={saving} onClick={dismissEditor}>取消</button>
+            <button className="button button-primary" disabled={saving || !reason.trim()}>保存记录</button>
           </div>
-        )}
-    </Dialog>
-  );
+        </form>
+      </Dialog>}
+    </>}
+  </div>;
+  return inline ? body : <Dialog side title="事件证据详情" busy={saving} close={onClose}>{body}</Dialog>;
 }
 
-function EvidenceSummary({ detail }: { detail: EventDetail }) {
+function EvidenceSummary({ detail, children }: { detail: EventDetail; children: ReactNode }) {
   const { event, ticket, notifications } = detail;
   const { latest, reason, rows, total, missing } = evidencePreview(detail);
   const silenced = ticket?.silencedUntil || event.silencedUntil;
   const notice = notifications[0];
-  return <section className="drawer-summary">
-    <div className="drawer-status">
-      <StatusPill status={event.verdict} />
-      {event.severity && <span>{display(event.severity)}优先级</span>}
-      <StatusPill status={ticket?.status ?? event.status} />
+  const connection = event.objectType==="connection_attempt";
+  const first = rows[0];
+  const sameDay = first && rows.every(row=>formatDate(row.at).slice(0,10)===formatDate(first.at).slice(0,10));
+  const repeated = first?.attempt && rows.length>1 && rows.every(row=>row.text===first.text);
+  const timingLabel = first?.attempt && (event.title.includes(first.attempt.user) ? first.attempt.result : first.text);
+  const hint = !connection || !activeEvent(event) ? "" : ticket?.recoveryReportedAt
+    ? "复评将检查新连接，确认成功后才会关闭告警。"
+    : event.verdict==="UNKNOWN" ? "先检查采集是否完整，再判断风险。" : "排查连接异常，修复后请报告恢复。";
+  return <>
+    <div className="incident-meta">
       <span>{latest ? "最近研判 " + formatDate(latest.createdAt) : "最近发现 " + formatDate(event.observedAt)}</span>
+      {notice && <span>站内通知 · {deliveryLabel(notice.status)}</span>}
+      {silenced && <span>静默至 {formatDate(silenced)}</span>}
     </div>
-    {silenced && <p>静默至 {formatDate(silenced)}</p>}
-    {notice && <p>站内通知 · {deliveryLabel(notice.status)}</p>}
     {reason && <p>{reason}</p>}
-    <h3>{ticket?.recoveryReportedAt && !total ? "复评依据" : latest ? "本次依据" : "近期证据"}{total > 0 && <span>{total > rows.length ? "显示 " + rows.length + " / " : ""}{total} 条</span>}</h3>
-    {rows.map(row => <div className="evidence-line" key={row.id}>
-      <time dateTime={row.at}>{formatDate(row.at, true)}</time>
-      <span>{row.text}</span>
-    </div>)}
-    {missing > 0 ? <p>当前列表未包含其中 {missing} 条证据。</p>
-      : !total && <p>{ticket?.recoveryReportedAt && detail.evidence.length
-          ? "本次复评没有新证据。此前的连接记录可在下方「查看原始证据」中找到。"
-          : "本次暂无可见证据。"}</p>}
-  </section>;
+    {first && <section className="incident-proof" aria-label="判断依据">
+      <h3>{repeated ? timingLabel+"时间" : latest ? "本次依据" : "近期证据"}
+        <small>{total > rows.length && "显示 "+rows.length+" / "+total+" 条 · "}{sameDay && formatDate(first.at).slice(0,10)}</small>
+      </h3>
+      <div className={repeated ? "attempts" : "observations"}>
+        {rows.map(row=><div className="evidence-line" key={row.id}
+          data-result={row.attempt?.result==="连接失败" ? "failed" : row.attempt?.result==="连接成功" ? "success" : undefined}>
+          <time dateTime={row.at}>{sameDay ? formatDate(row.at,true).slice(-8) : formatDate(row.at,true)}</time>
+          {!repeated && <span>{row.text}</span>}
+        </div>)}
+      </div>
+    </section>}
+    {missing>0 ? <p>当前列表未包含其中 {missing} 条证据。</p> : !total && <p>
+      {ticket?.recoveryReportedAt && detail.evidence.length ? "本次复评没有新证据。可在原始证据中查看历史记录。" : "本次暂无可见证据。"}</p>}
+    {(hint || children) && <div className="desk-suggestion">
+      {hint && <span>{hint}</span>}{children}
+    </div>}
+  </>;
 }
 
 const actionLabels: Record<string, string> = {
@@ -1726,45 +1789,62 @@ const actionLabels: Record<string, string> = {
   SILENCE: "静默事件", RESOLVE: "记录恢复", REOPEN: "重新打开", COMMENT: "备注",
 };
 
-function EvidenceDetails({ detail, canInspectHistory }: { detail: EventDetail; canInspectHistory: boolean }) {
-  const { event, evidence, ticket, verdicts, actions, notifications } = detail;
-  return <div className="drawer-details">
-    <details>
-      <summary>查看原始证据 · {evidence.length} 条</summary>
-      <div className="evidence-detail">
-        <small>事件编号 {event.id}</small>
-        {event.ruleVersion != null && <small>规则 v{event.ruleVersion}</small>}
+function EvidenceDetails({detail, canInspectHistory, simulation}: {
+  detail: EventDetail; canInspectHistory: boolean; simulation: ReactNode;
+}) {
+  const {event, evidence, ticket} = detail;
+  const [view,setView] = useState("history");
+  const [limit,setLimit] = useState(5);
+  const history = activityRows(detail,canInspectHistory);
+  const count = view==="history" ? history.length : view==="evidence" ? evidence.length : 0;
+  return <section className="incident-log">
+    <div className="log-nav" role="group" aria-label="事件记录">
+      {([["history",canInspectHistory?"处理记录":"研判记录"],["evidence","原始证据"],["info","事件信息"]] as const).map(([key,name])=>
+        <button key={key} aria-pressed={view===key} onClick={()=>{setView(key);setLimit(5);}}>
+          {name}{key==="evidence" && <small>{evidence.length}</small>}
+        </button>)}
+    </div>
+    {view==="history" && history.slice(0,limit).map(row=><details className="log-entry" key={row.key}>
+      <summary>
+        <time dateTime={row.at} title={formatDate(row.at,true)}>{formatDate(row.at).slice(5)}</time>
+        <strong>{row.kind==="verdict" ? labelForStatus(row.item.status)
+          : row.kind==="action" ? actionLabels[row.item.action] ?? row.item.action : "通知"}</strong>
+        <span>{row.repeats.length ? "相同结论 "+(row.repeats.length+1)+" 次" : row.kind==="verdict" ? "关联 "+row.item.evidenceIds.length+" 条证据"
+          : row.kind==="action" ? row.item.actorName : deliveryLabel(row.item.status)}</span>
+      </summary>
+      <div>{row.kind==="notice" ? row.item.title : row.item.reason}
+        {row.kind==="verdict" && <>
+          {row.item.ruleVersion!=null && <small>规则 v{row.item.ruleVersion}</small>}
+          {[row,...row.repeats].map(entry=><small key={entry.key}>{formatDate(entry.at,true)} · 关联 {entry.item.evidenceIds.length} 条证据</small>)}
+        </>}
       </div>
-      {evidence.map(item => <article className="evidence-detail" key={item.id}>
-        <strong>{item.title}</strong> · {formatDate(item.observedAt)}
-        {item.excerpt && <p>{item.excerpt}</p>}
-        <small>证据编号 {item.id}</small>
-        {item.source && <small>来源 {item.source}</small>}
-        {item.version != null && <small>版本 {item.version}</small>}
-      </article>)}
-    </details>
-    {(verdicts.length > 0 || (canInspectHistory && (ticket || actions.length > 0 || notifications.length > 0))) &&
-      <details>
-        <summary>{canInspectHistory ? "研判与处置记录" : "研判记录"}</summary>
-        {canInspectHistory && ticket && <div className="evidence-detail">
-          <strong>处置工单</strong> · {labelForStatus(ticket.status)}
-          {ticket.title && ticket.title !== event.title && <p>{ticket.title}</p>}
-          <small>工单编号 {ticket.id}</small>
-          <small>负责人 {ticket.assignee || "待分配"} · 更新于 {formatDate(ticket.updatedAt)}</small>
-        </div>}
-        {canInspectHistory && actions.map(item => <article className="evidence-detail" key={item.id}>
-          <strong>{actionLabels[item.action] ?? item.action}</strong> · {item.actorName} · {formatDate(item.createdAt)}
-          <p>{item.reason}</p>
-        </article>)}
-        {verdicts.map((item, index) => <article className="evidence-detail" key={index}>
-          <StatusPill status={item.status} /> {formatDate(item.createdAt)}
-          <p>{item.reason}</p>
-          <small>{item.ruleVersion != null && "规则 v" + item.ruleVersion + " · "}关联证据 {item.evidenceIds.length} 条</small>
-        </article>)}
-        {canInspectHistory && notifications.map(item => <article className="evidence-detail" key={item.id}>
-          <strong>通知</strong> · {deliveryLabel(item.status)} · {formatDate(item.createdAt)}
-          <p>{item.title}</p>
-        </article>)}
-      </details>}
-  </div>;
+    </details>)}
+    {view==="evidence" && evidence.slice(0,limit).map(item=>{
+      const row=describeEvidence(item,event.objectType==="connection_attempt");
+      return <details className="log-entry raw" key={item.id}>
+        <summary><time dateTime={row.at}>{formatDate(row.at,true).slice(5)}</time><strong>{row.text}</strong></summary>
+        <div>{item.title}
+          {item.excerpt && <p>{item.excerpt}</p>}
+          <small>记录于 {formatDate(item.observedAt,true)}{item.version!=null && " · 版本 "+item.version}</small>
+          <small>证据编号 {item.id}</small>
+          {item.source && <small>来源 {item.source}</small>}
+        </div>
+      </details>;
+    })}
+    {view==="info" ? <div className="incident-info">
+      <dl>
+        <dt>事件编号</dt><dd>{event.id}</dd>
+        <dt>监控对象</dt><dd>{display(event.objectType)}{event.ruleVersion!=null && " · 规则 v"+event.ruleVersion}</dd>
+        {canInspectHistory && ticket && <>
+          <dt>处置工单</dt><dd>{ticket.title || event.title} · {labelForStatus(ticket.status)}</dd>
+          <dt>工单编号</dt><dd>{ticket.id}</dd>
+          <dt>负责人</dt><dd>{ticket.assignee || "待分配"}</dd>
+          <dt>工单更新</dt><dd>{formatDate(ticket.updatedAt)}</dd>
+          {ticket.recoveryReportedAt && <><dt>报告恢复</dt><dd>{formatDate(ticket.recoveryReportedAt)}</dd></>}
+        </>}
+      </dl>
+      {simulation}
+    </div> : count===0 && <p>暂无记录</p>}
+    {count>limit && <button className="text-button log-more" onClick={()=>setLimit(n=>n+5)}>查看更多</button>}
+  </section>;
 }

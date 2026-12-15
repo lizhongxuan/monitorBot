@@ -1,3 +1,4 @@
+import { Records } from "./Records";
 import { useEffect, useRef, useState } from "react";
 import { MonitorApiError } from "./api";
 import { readDraft, saveDraft } from "./draft-storage";
@@ -228,7 +229,7 @@ export function useReminders(enabled: boolean, visible: boolean, refresh: () => 
         revoke(e);
         setLoaded(false);
         setError(e instanceof MonitorApiError && [401,403].includes(e.status)
-          ? "当前身份或权限已变化，已停止提交。请重新登录并核对权限。" : detail);
+          ? "当前身份或权限已变化，已停止提交。请刷新页面后重试。" : detail);
       }
     } finally {
       writing.current = false;
@@ -309,14 +310,14 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
         <div>{(!draft.count ? ["连续 3 次", "连续 5 次"] : ["5 分钟内", "10 分钟内"]).map((choice) =>
           <button disabled={busy} key={choice} onClick={() => answer?.(choice)}>{choice}</button>)}</div>
       </> : <>
-        <strong>{reminderTitle(input)}时，提醒管理员。</strong>
+        <strong>{reminderTitle(input)}时，提醒我。</strong>
         <small>每 5 分钟检查一次，告警发到站内。试跑不会发送通知。</small>
         {!/demo-user-0[12]/.test(draft.text) && <label>模拟用户 <select aria-label="模拟用户" disabled={pending} value={draft.userId}
           onChange={e=>{ setChange(undefined); state.remember({...draft,userId:e.target.value}); }}>
           <option>demo-user-01</option><option>demo-user-02</option>
         </select></label>}
         <label><input type="checkbox" checked={!!input.recoveryNotification}
-          onChange={(event) => state.remember({ ...draft, recoveryNotification: event.target.checked })} disabled={pending} /> 风险恢复时通知管理员</label>
+          onChange={(event) => state.remember({ ...draft, recoveryNotification: event.target.checked })} disabled={pending} /> 风险恢复时通知我</label>
         {loaded && (same ? <>
           <p>已有相同监控 · v{same.ruleVersion} · {phase(same)}。合并仅追加描述。</p>
           <div><button onClick={() => select(same)} disabled={busy}>查看原记录</button>
@@ -349,7 +350,7 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
         {item.nextPollAt && Date.parse(item.nextPollAt)>Date.now() && " · 下次计划 " + pollTime(item.nextPollAt)}
         {!panel && " · 关闭网页后仍会运行"}
       </small>}
-      {item.recoveryNotification && <small>恢复时也会通知管理员</small>}
+      {item.recoveryNotification && <small>恢复时也会通知我</small>}
       {item.runningVersion != null && item.runningVersion !== item.ruleVersion &&
         <p>原版本 v{item.runningVersion}（{item.runningMinutes} 分钟内 {item.runningCount} 次）{item.paused ? "已暂停" : "仍在运行"}。本版尚未启用。</p>}
       {item.failure && <>
@@ -423,7 +424,7 @@ function ReviewStep({ item, next, reasonKey, pending, apply }: {
     setStored(saveDraft(reasonKey, value));
   }
   return <>
-    <p>{rule ? "中途连接成功会重新计数，达到条件后提醒管理员。"
+    <p>{rule ? "中途连接成功会重新计数，达到条件后提醒我。"
       : "每 5 分钟只读一次 " + item.userId + " 的模拟连接记录，包括请求编号、时间和结果。"}</p>
     <div>
       <button className="mb-primary" disabled={pending || returning} onClick={event => {
@@ -448,27 +449,49 @@ function ReviewStep({ item, next, reasonKey, pending, apply }: {
   </>;
 }
 
-export function ConnectionReviewPanel({ scope, visible = true, refresh, target, openChat, openEvent, revision }: {
-  revision?: number; scope: string; visible?: boolean; refresh: () => void; target?: ReviewTarget | undefined;
+export function ConnectionReviewPanel({ query, statusFilter, focus, scope, visible = true, refresh, target, openChat, openEvent, revision }: {
+  query:string; statusFilter:string; focus:string; revision?: number; scope: string; visible?: boolean; refresh: () => void; target?: ReviewTarget | undefined;
   openChat?: (target: { kind: "rules"; id: string; version: number; name: string }) => void;
   openEvent?: (id: string) => void;
 }) {
   const state = useReminders(true, visible, refresh, scope + "review-panel:", true, revision, target);
   const item = state.selected;
 
-  if (!visible || (!state.list.length && !state.error)) return null;
+  const [expanded,setExpanded]=useState("");
+  const selectedId=expanded || focus;
+  useEffect(()=>{setExpanded(focus || target?.id || "");},[focus,target]);
+  const rows=state.list.filter(row=>{
+    const status=phase(row);
+    const matches=!statusFilter || status.startsWith(statusFilter) || (statusFilter==="待启用" && ["验证失败","待验证并启用"].includes(status))
+      || (statusFilter==="运行中" && !!row.runningVersion && !row.paused);
+    return matches && (!focus || [row.ruleId,row.collectorId].includes(focus)) &&
+      [row.userId,row.text,row.ruleId,row.collectorId,status,reminderTitle(row)].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  });
+  if (!visible || (state.loaded && !state.list.length && !state.error)) return null;
+  const open=item && (selectedId===item.ruleId || selectedId===item.collectorId);
   return <section aria-label="连接监控审核" className="mb-review-panel">
-    <header>
-      <strong>连接监控</strong>
-      {(state.list.length > 1 || !item) && !!state.list.length && <select aria-label="选择连接监控" value={item?.ruleId ?? ""} disabled={!state.loaded || state.busy}
-        onChange={event => state.select(state.list.find(row => row.ruleId === event.currentTarget.value))}>
-        {!item && <option value="">请选择监控</option>}
-        {state.list.map(row => <option key={row.ruleId} value={row.ruleId}>
-          {row.userId} · {row.minutes} 分钟 / {row.count} 次 · {phase(row)}{row.recoveryNotification ? " · 含恢复通知" : ""}
-        </option>)}
-      </select>}
-    </header>
-    {(item || state.error) && <Reminder panel state={state} scope={scope} openEvent={openEvent}
-      review={openChat && item ? () => openChat({ kind: "rules", id: item.ruleId, version: item.ruleVersion, name: reminderTitle(item) }) : undefined} />}
+    {!state.loaded && !state.error && <p role="status">正在读取连接监控…</p>}
+    {!!rows.length && <Records items={rows} key={JSON.stringify([query,statusFilter,focus])}>{pageRows=><div className="monitor-grid">
+      <div className="grid-head"><span>监控 / 范围</span><span>触发条件</span><span>采集方式</span><span>状态</span><span>操作</span></div>
+      {pageRows.map(row=>{
+        const active=open && item.ruleId===row.ruleId;
+        return <div className="grid-record" key={row.ruleId}>
+          <div className="grid-row">
+            <strong>模拟用户连接失败<small>{row.userId}</small></strong>
+            <span>{row.minutes} 分钟内连续失败 ≥ {row.count} 次<small>v{row.ruleVersion}</small></span>
+            <span>每 5 分钟</span>
+            <span><b className="monitor-state" data-phase={phase(row)}>{phase(row)}</b></span>
+            <button className="text-button" aria-expanded={!!active} disabled={!state.loaded||state.busy}
+              onClick={()=>{if(active){setExpanded("closed");return;}state.select(row);setExpanded(row.ruleId);}}>
+              {active?"收起":"管理"}
+            </button>
+          </div>
+          {active && <Reminder panel state={state} scope={scope} openEvent={openEvent}
+            review={openChat ? () => openChat({ kind: "rules", id: row.ruleId, version: row.ruleVersion, name: reminderTitle(row) }) : undefined} />}
+        </div>;
+      })}
+    </div>}</Records>}
+    {!rows.length && state.loaded && !state.error && <p>没有匹配的连接监控</p>}
+    {state.error && (!open || !rows.includes(item)) && <p role="alert">{state.error}</p>}
   </section>;
 }

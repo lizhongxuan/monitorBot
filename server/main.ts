@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfig, type AppConfig } from "./config.ts";
 import { createPool, verifyPostgres18 } from "./db.ts";
 import { installAuthentication } from "./monitor/auth.ts";
+import { initializeLocal } from "./monitor/personal.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
@@ -27,11 +28,12 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
     trustProxy: config.trustedProxies?.length ? config.trustedProxies : false,
     bodyLimit: 256 * 1024,
   });
+  if (config.personal) await initializeLocal(database,config.personal);
   await app.register(cookie);
   installAuthentication(app, config);
   app.addHook("preHandler", async (request, reply) => {
     const actor = request.actor;
-    if (!actor || !request.url.startsWith("/api/monitor/")) return;
+    if (!actor || actor.authMode==="local" || !request.url.startsWith("/api/monitor/")) return;
     const membership = await database.transaction(storeScope(actor), async (tx) => {
       const result = await tx.query<{ role: string }>(
         `SELECT role FROM project_memberships

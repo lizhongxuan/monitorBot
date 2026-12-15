@@ -254,7 +254,7 @@ async function change(tx:StoreTransaction, pair:Pair, body:Input, config:AppConf
 }
 
 export async function registerConnectionRoutes(app:FastifyInstance,deps:{config:AppConfig; database:MonitorDatabase}) {
-  if (!deps.config.localFixtureAuth || !isLocalSyntheticSourceEnvironment(deps.config.nodeEnv)) return;
+  if ((!deps.config.localFixtureAuth && deps.config.personal!=="previous-demo") || !isLocalSyntheticSourceEnvironment(deps.config.nodeEnv)) return;
   app.get(path,async(req,reply)=>{
     const actor=requestActor(req);
     if (!requireRoles(actor,"admin")) return denyRole(deps.database,actor,reply,{action:"connection.list",objectType:"rule"});

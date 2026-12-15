@@ -27,6 +27,19 @@ function oidcFixture(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   });
 }
 
+describe("personal PC defaults",()=>{
+  it("supports local tools without login or a hosted identity service in the production build",()=>{
+    const env={NODE_ENV:"production",DATABASE_URL:"postgres://localhost/monitorbot",MONITOR_TASKS_BASE_URL:"http://127.0.0.1:34569"};
+    expect(loadConfig(env)).toMatchObject({host:"127.0.0.1",personal:"local",localFixtureAuth:false,localTaskOrigin:env.MONITOR_TASKS_BASE_URL});
+    expect(()=>loadConfig({...env,HOST:"0.0.0.0"})).toThrow(/loopback/);
+    expect(()=>loadConfig({...env,MONITOR_TRUSTED_PROXIES:"127.0.0.1"})).toThrow(/loopback/);
+    expect(()=>loadConfig({...env,MONITOR_TASKS_BASE_URL:"http://example.com"})).toThrow(/loopback/);
+    expect(()=>loadConfig({...env,LOCAL_FIXTURE_AUTH:"true"})).toThrow(/disabled/);
+    expect(loadConfig(oidcFixture()).personal).toBeUndefined();
+    expect(loadConfig(fixture()).personal).toBeUndefined();
+  });
+});
+
 describe("OpenMausBot runtime configuration", () => {
   it("requires paired conversation credentials on the same Bot transport", () => {
     const base = { OPENMAUSBOT_BASE_URL: "http://127.0.0.1:28800", OPENMAUSBOT_BOT_ID: "judgment",

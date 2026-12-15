@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AppConfig } from "../config.ts";
+import { localActor } from "./personal.ts";
 import type { Actor, Role } from "./domain.ts";
 
 const COOKIE_NAME = "monitor_session";
@@ -115,13 +116,13 @@ export function actorFromRequest(request: FastifyRequest): Actor {
 }
 
 export function hasRole(actor: Actor, ...allowed: Role[]): boolean {
-  if (actor.roles.includes("super_admin")) return true;
+  if (actor.authMode==="local" || actor.roles.includes("super_admin")) return true;
   return actor.roles.some((role) => allowed.includes(role));
 }
 
 export function publicActor(actor: Actor): Omit<Actor, "csrfToken"> {
   const { csrfToken: _csrfToken, ...publicValue } = actor;
-  return publicValue;
+  return actor.authMode==="local" ? {...publicValue,userId:"me"} : publicValue;
 }
 
 export function setFixtureSession(reply: FastifyReply, config: AppConfig, identity: FixtureIdentity): Actor {
@@ -207,6 +208,34 @@ export function clearSession(reply: FastifyReply, config: AppConfig): void {
 
 export function installAuthentication(app: FastifyInstance, config: AppConfig): void {
   app.decorateRequest("actor", null);
+  const profile=config.personal;
+  if(profile){
+    if(config.oidc || config.localFixtureAuth || config.trustedProxies?.length ||
+        !["127.0.0.1","localhost","::1"].includes(config.host))throw new Error("Invalid personal mode configuration");
+    const csrf=randomBytes(32).toString("base64url");
+    app.addHook("onRequest",async (request,reply)=>{
+      reply.header("X-Frame-Options","DENY");
+      reply.header("Cross-Origin-Resource-Policy","same-origin");
+      const host=request.headers.host?.toLowerCase();
+      const origin=request.headers.origin;
+      const peer=request.raw.socket.remoteAddress;
+      const port=request.raw.socket.localPort || config.port;
+      const authorities=["127.0.0.1","localhost","[::1]"].map(name=>name+(port===80?"":":"+port));
+      if(!peer || !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(peer) || !host || !authorities.includes(host) ||
+          (origin && origin!=="http://"+host)){
+        return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"仅限这台电脑访问"}});
+      }
+      if(!request.url.startsWith("/api/monitor/"))return;
+      reply.header("Cache-Control","no-store");
+      const site=request.headers["sec-fetch-site"];
+      if(site && site!=="same-origin" && site!=="none")
+        return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
+      if(!["GET","HEAD","OPTIONS"].includes(request.method) && request.headers["x-csrf-token"]!==csrf)
+        return reply.code(403).send({error:{code:"CSRF_REJECTED",message:"本机服务已更新，请刷新页面。"}});
+      request.actor=localActor(profile,csrf);
+    });
+    return;
+  }
   app.addHook("preHandler", async (request, reply) => {
     if (!request.url.startsWith("/api/monitor/")) return;
     const path = request.url.split("?", 1)[0];

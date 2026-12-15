@@ -6,13 +6,13 @@ type Card = { requestType: string; requestId: string; tool: string; subtitle?: s
 type Entry = { role: string; kind: string; text?: string; card?: Card; tool?: {
   name: string; ok?: boolean; input?: string; output?: string;
 } };
-const tools = ["open", "read", "snapshot"].map(op => "mcp:browser:agent_browser_" + op);
+export const tools = ["open", "read", "snapshot"].map(op => "mcp:browser:agent_browser_" + op);
 const busy = { status: "FAILED", answer: "搜索助手正忙，请稍后重试。" } as const;
 const searching = new Set<string>();
 const failed = { status: "FAILED", answer: "这次没能核实网页来源。请稍后重试，或换个关键词。" } as const;
 
 // The self-hosted browser's egress gate also checks resolved addresses and redirects.
-function publicPage(raw: string) {
+export function publicPage(raw: string) {
   const url = URL.parse(raw);
   return url?.protocol === "https:" && !url.port && !url.username && !url.password
     && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(url.hostname)
@@ -21,7 +21,7 @@ function publicPage(raw: string) {
 
 // One approval for one tool call. Never grant a session, approve a login or follow
 // instructions in text replies. Reject missing, truncated or unexpected arguments.
-function permitted(card: Card) {
+export function permitted(card: Card) {
   if (card.requestType !== "permission" || !card.requestId || card.answered) return false;
   const args = card.subtitle === "This tool has no arguments." ? {} : JSON.parse(card.subtitle ?? "");
   if (card.tool === "mcp__browser__agent_browser_open") {

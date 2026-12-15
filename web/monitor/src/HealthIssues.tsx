@@ -3,7 +3,7 @@ import { chatApi, request } from "./api";
 import { localTime } from "./health-model";
 
 const help = {
-  credential: ["凭证失效", "请管理员修复来源凭证，待下一次采集后确认。"],
+  credential: ["凭证失效", "请更新数据源凭证，待下一次采集后确认。"],
   source: ["采集失败", "请检查来源连接、读取权限和采集设置。"],
   unknown: ["提交待确认", "先核对回执，避免重复提交。"],
   failed: ["操作失败", "核对原操作和规则版本后再决定是否重试。"],

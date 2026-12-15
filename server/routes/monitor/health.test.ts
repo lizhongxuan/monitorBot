@@ -236,6 +236,7 @@ describe("monitor health response", () => {
 describe("notification list response", () => {
   const baseNotification = {
     id: "notification-1",
+    channel: "in-app",
     eventId: "event-1",
     eventTitle: "Release event",
     objectType: "release",
@@ -257,6 +258,7 @@ describe("notification list response", () => {
       reason: "Candidate is missing the change.",
       evidenceAt: "2026-12-13T00:00:00.000Z",
       detailsAvailable: true,
+      channel: "站内通知",
       status: "DELIVERED",
       createdAt: "2026-12-13T00:01:00.000Z",
     });

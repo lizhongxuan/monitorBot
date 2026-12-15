@@ -70,15 +70,16 @@ try {
   await click("取消");
   await click("新对话");
   await click("设置提醒");
-  assert.equal(await field.inputValue(), "模拟用户在 5 分钟内连续 3 次连接失败时，提醒管理员。");
+  assert.equal(await field.inputValue(), "模拟用户在 5 分钟内连续 3 次连接失败时，提醒我。");
   await field.press("Enter");
   await write("确认并试跑");
   await details();
   await click("先审核采集方式");
   await by("批准采集方式").dblclick();
   await by("继续审核下一项").waitFor();
-  await click("告警");
+  await click("处理台");
   await click("监控");
+  await click("管理");
   await by("继续审核下一项").waitFor();
   assert.equal(await by("批准规则").count(), 0);
   await click("继续审核下一项");
@@ -89,6 +90,7 @@ try {
   assert.equal(await reason.count(), 0);
   await page.reload();
   await click("监控");
+  await click("管理");
   await click("继续审核下一项");
   assert.equal(await reason.inputValue(), "请求编号待确认");
   await click("取消退回");
@@ -97,7 +99,7 @@ try {
   await write("验证并启用");
   await by("生成示例告警").waitFor();
 
-  await field.fill("模拟用户在 6 分钟内连续 3 次连接失败时，提醒管理员。");
+  await field.fill("模拟用户在 6 分钟内连续 3 次连接失败时，提醒我。");
   await click("发送");
   await click("修改已有监控");
   await write("确认并试跑");
@@ -108,8 +110,9 @@ try {
   await sample("expired");
   await write("验证并启用", 409);
   const expired = await batch();
-  await click("告警");
+  await click("处理台");
   await click("监控");
+  await click("管理");
   assert.equal(await batch(), expired);
   await write("重新验证并启用", 409);
   assert.equal(await batch(), expired);
@@ -132,7 +135,7 @@ try {
   assert.match(await text(), /监控已启用 · v2/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   // Identical conditions must lead back to the existing v2, not a second pair.
-  await field.fill("模拟用户在 6 分钟内连续 3 次连接失败时，提醒管理员。");
+  await field.fill("模拟用户在 6 分钟内连续 3 次连接失败时，提醒我。");
   await field.press("Enter");
   await click("查看原记录");
   await by("生成示例告警").waitFor();

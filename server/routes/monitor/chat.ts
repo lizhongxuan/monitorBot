@@ -1,7 +1,10 @@
+import { registerNativeBots, enabled, bindings, prefix } from "./native-bots.ts";
+import { matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
+import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import type { ChatDetail, ChatMessage, ChatReference, ChatSummary, SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
+import type { ChatDecision, ChatDetail, ChatMessage, ChatReference, ChatSummary, SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
@@ -9,11 +12,11 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
-import { isWebSearch, searchPrefix } from "../../../web/monitor/src/web-search.ts";
-import { searchWeb } from "../../monitor/adapters/openmausbot/search.ts";
 import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
+import { chatDemand } from "./chat-demand.ts";
+import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -24,20 +27,29 @@ type Resource = { Params: { id: string } };
 type Status = ChatSummary["status"];
 type Deps = { config: AppConfig; database: MonitorDatabase };
 interface ChatHead extends ChatSummary {
+  assistantName?: string;
   botId: string | null;
   thread: string | null;
   turnId: string;
   version: number;
   refs: ChatReference[];
+  requestedDetails: boolean;
+  lastMessage: string;
+  run: NativeRun|null;
 }
 interface Outgoing {
+  decision?:ChatDecision;
+  manual?:boolean;
   id: string;
   turnId: string;
   version: number;
   thread: string | null;
   botId: string;
   message?: string;
-  search?: NonNullable<AppConfig["localSearch"]>;
+  profile?:BotProfile;
+  run?:NativeRun;
+  mode?:"goal";
+  attachment?:NonNullable<SendChatBody["attachment"]>;
 }
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -51,13 +63,17 @@ const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC
 async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefined> {
   const result = await tx.query<ChatHead>(
     `SELECT c.id,c.title,c.updated_at AS "updatedAt",c.bot_id AS "botId",c.thread_id AS thread,
-            last.status,last.id AS "turnId",last.version,
+            EXISTS(SELECT 1 FROM monitor_chat_pins p WHERE p.chat_id=c.id AND p.ended_at IS NULL) AS pinned,
+            (SELECT b.profile->>'name' FROM monitor_native_bots b
+              WHERE b.organization_id=c.organization_id AND b.project_id=c.project_id AND b.user_id=c.user_id
+                AND c.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS "assistantName",
+            last.native_run AS run,last.status,last.id AS "turnId",last.version,last.message AS "lastMessage",last.answer=$5 AS "requestedDetails",
             (SELECT refs FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1) AS refs
        FROM monitor_chats c JOIN LATERAL (
-         SELECT id,${currentStatus} AS status,version FROM monitor_chat_turns
+         SELECT id,${currentStatus} AS status,version,answer,message,native_run FROM monitor_chat_turns
           WHERE chat_id=c.id ${turnPriority}
        ) last ON true
-      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$4`, [...owner(tx), id]);
+      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$4`, [...owner(tx), id, requestPrompt]);
   return result.rows[0];
 }
 
@@ -65,19 +81,39 @@ async function detail(tx: StoreTransaction, id: string, before?: string): Promis
   const chat = await head(tx, id);
   if (!chat) return;
   const result = await tx.query<{
-    id: string; message: string; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
-  }>(`SELECT id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt"
-      FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND ($5::uuid IS NULL OR seq <
-         (SELECT seq FROM monitor_chat_turns WHERE chat_id=$4 AND id=$5))
-      ORDER BY seq DESC LIMIT 26`, [...owner(tx), id, before]);
+    run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
+  }>(`WITH activity AS NOT MATERIALIZED (
+      SELECT id,message,answer,refs,created_at,updated_at,native_run FROM monitor_chat_turns
+       WHERE ${scoped} AND chat_id=$4
+      UNION ALL
+      SELECT n.id,NULL,concat_ws(' · ',coalesce(nullif(n.summary->>'summary',''),e.title),
+        CASE WHEN position(n.summary->>'reason' in coalesce(n.summary->>'summary',e.title))=0 THEN nullif(n.summary->>'reason','') END),
+        jsonb_build_array(jsonb_build_object('kind','event','id',e.id,'title',e.title)),
+        n.created_at,n.updated_at,NULL
+      FROM monitor_chat_pins p
+      JOIN notifications n ON n.organization_id=p.organization_id AND n.project_id=p.project_id
+        AND n.created_at>=p.pinned_at AND (p.ended_at IS NULL OR n.created_at<p.ended_at)
+      JOIN tickets t ON t.id=n.ticket_id AND t.project_id=p.project_id AND t.organization_id=p.organization_id
+      JOIN monitor_events e ON e.id=t.event_id AND e.project_id=p.project_id AND e.organization_id=p.organization_id
+      WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3 AND p.chat_id=$4
+        AND n.channel='in-app' AND n.status<>'SILENCED'
+    )
+    SELECT native_run AS run,id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt"
+    FROM activity WHERE $5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM activity WHERE id=$5)
+    ORDER BY created_at DESC,id DESC LIMIT 26`, [...owner(tx), id, before]);
   const turns = result.rows.slice(0, 25).reverse();
   const messages: ChatMessage[] = [];
   for (const row of turns) {
-    messages.push({ id: row.id, role: "USER", content: row.message, createdAt: row.createdAt });
-    if (row.answer) messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: presentReply(row.message, row.answer), createdAt: row.updatedAt, references: row.refs });
+    if (row.message===null) {
+      messages.push({id:row.id,role:"NOTICE",content:row.answer ?? "监控事件",createdAt:row.createdAt,references:row.refs});
+      continue;
+    }
+    messages.push({ id: row.id, role: "USER", content: (row.run?.filename ? "附件 · "+row.run.filename+"\n" : row.run?.goal ? "做到完成 · " : "") + row.message, ...(row.run?.receipts?.length?{receipts:row.run.receipts}:{}), ...(row.run?.steps.length?{steps:row.run.steps}:{}), createdAt: row.createdAt });
+    if (row.answer && !(chat.status==="WAITING_APPROVAL" && chat.run?.pending && chat.turnId===row.id)) messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: presentReply(row.message, row.answer, chat.assistantName), createdAt: row.updatedAt, references: row.refs });
   }
   return {
-    id, title: chat.title, status: chat.status, updatedAt: chat.updatedAt, messages,
+    ...(chat.status==="WAITING_APPROVAL" && chat.run?.pending ? {pending:chat.run.pending}:{}),
+    id, pinned:!!chat.pinned, ...(chat.botId?.startsWith("native:")?{nativeBot:chat.botId.split("/").at(-1)!}:{}), title: chat.title, status: chat.status, updatedAt: chat.updatedAt, messages,
     ...(result.rows.length > 25 ? { nextCursor: turns[0]!.id } : {})
   };
 }
@@ -87,11 +123,11 @@ function reject(statusCode: number, message: string): never {
 }
 function checkBot(config: AppConfig, previous?: string | null) {
   const botId = config.openMausBotBotId;
-  if (!botId || !config.openMausBotApiKey) reject(409, "未接入 OpenMausBot。仍可查询项目告警和长任务。");
+  if (!botId || !config.openMausBotApiKey) reject(409, "助手服务尚未连接。仍可查询项目告警和任务。");
   // Use the same transport + bot scope as the worker. A reconfigured endpoint cannot inherit a thread.
   const target = config.openMausBotBaseUrl ? new URL(config.openMausBotBaseUrl).origin : "unix:" + config.openMausBotSocketPath;
   const binding = target + "/bots/" + encodeURIComponent(botId);
-  if (previous && previous !== binding) reject(409, "此对话的 Bot 配置已变更，请新建对话或联系管理员核对原 Bot。");
+  if (previous && previous !== binding) reject(409, "此对话的 Bot 配置已变更，请新建对话或核对原 Bot。");
   return binding;
 }
 
@@ -117,24 +153,44 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
-  const refs = chat ? await lookupReferences(tx, id, message, chat.refs) : [];
+  const readOnly = !!body.localOnly || (!!chat && chat.status !== "READY" && chat.status !== "FAILED");
+  const toolRequest = !!body.mode || !!body.attachment;
+  if (toolRequest && readOnly) reject(409,"请等待当前任务结束后再使用对话工具。");
+  if (body.mode && body.attachment) reject(400,"做到完成仅支持文字目标。");
+  if (body.attachment) {
+    const {name,data} = body.attachment;
+    if (!name.trim() || /[\x00-\x1f/\\]/.test(name) || Buffer.byteLength(data,"base64")>8*1024*1024 ||
+        Buffer.from(data,"base64").toString("base64")!==data) reject(400,"附件无效或超过 8 MB。");
+  }
+  const origin=config.localTaskOrigin;
+  const chosen=chat?.botId?.startsWith("native:")?chat.botId.split("/").at(-1):body.nativeBot;
+  let profile:BotProfile|undefined;
+  if (chosen) {
+    if (!origin || !enabled(config,actor)) reject(403,"此工作区未开放原生助手。");
+    profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
+    if (!profile) reject(403,"无权使用该助手。");
+    if ((chat?.botId && chat.botId!==prefix(origin)+chosen) || (body.nativeBot && body.nativeBot!==chosen))
+      reject(409,"切换助手请新建对话。");
+  }
+  const demand = toolRequest ? undefined : await chatDemand(tx, actor, message, body.requestId, !!chat?.requestedDetails && !!requestIntent(chat.lastMessage), readOnly);
+  const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
   const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
-  const profile = taskHelp ? "长任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message);
-  const canReadSamples = actor.authMode === "fixture" && config.localFixtureAuth &&
+  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message, profile?.name);
+  const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
-  const local = profile ? { content: profile, references: [] } : await readProjectData(tx, message, refs, canReadSamples);
-  if (!local && (body.localOnly || (chat && chat.status !== "READY" && chat.status !== "FAILED"))) {
-    reject(409, "当前只能查询本项目的告警、长任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
+  const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));
+  if (!local && readOnly) {
+    reject(409, "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
   }
-  if (message === searchPrefix) reject(400, "请补充要搜索的内容。");
-  const search = !local && isWebSearch(message) ? config.localSearch : undefined;
-  if (search && (message.length > 800 || /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|密码|密钥|令牌|内网|localhost|127\.0\.0\.1)/i.test(message))) {
-    reject(400, "请只输入简短的公开搜索词，不含内部地址或凭证。");
+  if (profile) {
+    if(!local && /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i.test(message))
+      reject(400,"请移除消息中的密码、密钥或令牌后重试。");
   }
-  if (search) await reserve(tx, config, "search:" + search.botId);
-  const botId = local || search ? null : checkBot(config, chat?.botId);
-  if (botId) await reserve(tx, config, botId);
+  if (toolRequest && !profile) reject(403,"请先选择已连接的助手。");
+  // Web lookup is a tool decision in the selected Bot's existing thread.
+  const botId = profile ? prefix(origin!)+profile.id : local ? null : checkBot(config, chat?.botId);
+  if (botId && !local) await reserve(tx, config, botId);
   if (!chat) {
     await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,bot_id)
       VALUES ($1,$2,$3,$4,left($5,48),$6)`, [...owner(tx), id, message, botId]);
@@ -142,28 +198,29 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     await tx.query(`UPDATE monitor_chats SET bot_id=COALESCE(bot_id,$5),updated_at=clock_timestamp()
       WHERE ${scoped} AND id=$4`, [...owner(tx), id, botId]);
   }
+  if (!chat) await tx.query(`INSERT INTO monitor_chat_pins(organization_id,project_id,user_id,chat_id)
+    VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[...owner(tx),id]);
   const turnId = randomUUID();
   await tx.query(`INSERT INTO monitor_chat_turns
       (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer,refs)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)`,
     [...owner(tx), id, turnId, body.requestId, digest, message, local ? "READY" : "SUBMITTING", local?.content, JSON.stringify(local?.references ?? [])]);
   await appendAudit(tx, actor, {
-    action: search ? "chat.search" : profile ? "chat.profile" : local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
+    action: demand ? "chat.demand" : canned ? "chat.profile" : local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
     outcome: local ? "SUCCEEDED" : "ALLOWED", details: { turnId, references: local?.references.map(r => r.id) ?? [] }
   });
-  if (search) return { id, turnId, version: 1, botId: search.botId, thread: null, message, search };
-  if (!botId) return id;
-  return { id, turnId, botId, version: 1, thread: chat?.thread ?? null, message };
+  if (!botId || local) return id;
+  return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null, message };
 }
 
 function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitResult | BotInspectResult): { status: Status; answer: string | null; thread?: string } | null {
   if ("thread" in result && result.thread && out.thread && result.thread !== out.thread) {
-    return { status: "SUBMIT_UNKNOWN", answer: "Bot 返回的会话不匹配。请联系管理员核对原消息，勿重新发送。" };
+    return { status: "SUBMIT_UNKNOWN", answer: "Bot 返回的会话不匹配。请核对原消息，勿重新发送。" };
   }
   switch (result.status) {
     case "completed": return { status: "READY", thread: result.thread, answer: result.reply.replaceAll("\0", "") || "Bot 未返回文字。" };
     case "working": return { status: "WORKING", thread: result.thread, answer: null };
-    case "needs_approval": return { status: "WAITING_APPROVAL", thread: result.thread, answer: "这次操作需要你在 OpenMausBot 中确认权限。" };
+    case "needs_approval": return { status: "WAITING_APPROVAL", thread: result.thread, answer: "该助手只返回了等待确认的状态，缺少工具和参数，无法授权本次操作。" };
     case "not_found": return { status: "SUBMIT_UNKNOWN", answer: "未找到原会话，请先核实提交结果。" };
     case "unknown":
       if (!out.message) return null;
@@ -173,7 +230,7 @@ function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitR
       if (!out.message) return null;
       return {
         status: "FAILED", answer: result.status === "rate_limited" || result.status === "busy" ?
-          "Bot 正忙，本次消息未受理。请稍后再试。" : "Bot 暂时无法处理消息，请联系管理员核对配置。"
+          "Bot 正忙，本次消息未受理。请稍后再试。" : "Bot 暂时无法处理消息，请核对配置。"
       };
   }
 }
@@ -192,18 +249,43 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
 
 async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
   const { config, database } = deps;
-  const state = out.search && out.message
-    ? { ...await searchWeb(out.search, out.message, out.turnId), thread: null }
+  // Claim a single live request after verifying it, before responding. This
+  // also serializes automatic public reads across tabs. A restart can only
+  // inspect the original thread, never replay the response.
+  let version=out.version;
+  async function claim(run:NativeRun,actionId:string) {
+    await database.transaction(storeScope(actor),async tx=>{
+      const updated=await tx.query(`UPDATE monitor_chat_turns SET status='WORKING',answer=NULL,
+          native_run=$6,version=version+1,updated_at=clock_timestamp()
+        WHERE ${scoped} AND id=$4 AND version=$5 AND status=$7`,
+        [...owner(tx),out.turnId,version,JSON.stringify({...run,respondingAt:Date.now()}),
+          out.decision?"WAITING_APPROVAL":"WORKING"]);
+      if(!updated.rowCount)reject(409,"请求已变化，请核对最新操作。");
+      await appendAudit(tx,actor,{action:"chat.response.claimed",objectType:"chat",objectId:out.id,
+        outcome:"SUCCEEDED",details:{turnId:out.turnId,actionId,behavior:out.decision?.behavior??"public-read"}});
+    });
+    version++;
+  }
+  const state = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
     : await exchange(config, out);
   await database.transaction(storeScope(actor), async tx => {
     const updated = await tx.query(`UPDATE monitor_chat_turns
-      SET status=$6,answer=$7,version=version+1,updated_at=clock_timestamp()
-      WHERE ${scoped} AND id=$4 AND version=$5`, [...owner(tx), out.turnId, out.version, state.status, state.answer]);
+      SET status=$6,answer=$7,native_run=$8,version=version+1,updated_at=clock_timestamp()
+      WHERE ${scoped} AND id=$4 AND version=$5
+        AND NOT (status='WAITING_APPROVAL' AND $6='WAITING_APPROVAL' AND answer IS NOT DISTINCT FROM $7
+          AND native_run IS NOT DISTINCT FROM $8::jsonb)`, [...owner(tx), out.turnId, version, state.status, state.answer, "run" in state ? JSON.stringify(state.run) : null]);
     if (!updated.rowCount) return;
+    // Retire the legacy marker only after a verified native submission. A
+    // later manual scope change must never trigger another upgrade.
+    if(out.message && out.profile && "browser" in out.profile && state.status==="WORKING"){
+      await tx.query(`UPDATE monitor_native_bots SET profile=profile-'browser'
+        WHERE ${scoped} AND origin=$4 AND bot_id=$5 AND profile=$6::jsonb`,
+        [...owner(tx),config.localTaskOrigin,out.profile.id,JSON.stringify(out.profile)]);
+    }
     await tx.query(`UPDATE monitor_chats SET thread_id=COALESCE(thread_id,$5),updated_at=clock_timestamp()
         WHERE ${scoped} AND id=$4`, [...owner(tx), out.id, state.thread]);
     await appendAudit(tx, actor, {
-      action: out.message ? "chat.submitted" : "chat.refreshed", objectType: "chat", objectId: out.id,
+      action: out.decision ? "chat.response.checked" : out.message ? "chat.submitted" : "chat.refreshed", objectType: "chat", objectId: out.id,
       outcome: state.status === "FAILED" || state.status === "SUBMIT_UNKNOWN" ? "FAILED" : "SUCCEEDED", details: { turnId: out.turnId, status: state.status }
     });
   });
@@ -228,23 +310,52 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         return denyRole(database, actor, reply, { action: "chat.access", objectType: "chat" });
       }
     });
-    registerBotTasks(routes, base);
+    registerBotTasks(routes, base, database);
+    registerNativeBots(routes,base,database);
     if (!base.localTaskOrigin) registerGoalRoutes(routes, { ...deps, checkBot, reserve, exchange });
+    // No ID means ensure a default once. Explicit replacement is atomic per member.
+    routes.post<{Body:{chatId?:string}}>("/api/monitor/chats/pin",{
+      schema:{body:{type:"object",additionalProperties:false,properties:{chatId:uuid}}},
+    },async request=>{
+      const actor=requestActor(request);
+      return database.transaction(storeScope(actor),async tx=>{
+        const keys=owner(tx);
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[requestDigest(["pin",...keys])]);
+        const old=(await tx.query<{chat_id:string}>(`SELECT chat_id FROM monitor_chat_pins
+          WHERE ${scoped} AND ended_at IS NULL`,keys)).rows[0]?.chat_id;
+        if(old && (!request.body.chatId || request.body.chatId===old))return {chatId:old};
+        const chatId=(await tx.query<{id:string}>(`SELECT id FROM monitor_chats WHERE ${scoped}
+          AND ($4::uuid IS NULL OR id=$4) ORDER BY updated_at DESC,id DESC LIMIT 1`,[...keys,request.body.chatId])).rows[0]?.id;
+        if(!chatId && request.body.chatId)reject(404,"对话不存在或不可见。");
+        if(!chatId)return {chatId:null};
+        await tx.query(`WITH closed AS (
+          UPDATE monitor_chat_pins SET ended_at=clock_timestamp() WHERE ${scoped} AND ended_at IS NULL RETURNING ended_at
+        ) INSERT INTO monitor_chat_pins(organization_id,project_id,user_id,chat_id,pinned_at)
+          VALUES ($1,$2,$3,$4,coalesce((SELECT ended_at FROM closed),clock_timestamp()))`,[...keys,chatId]);
+        return {chatId};
+      });
+    });
     routes.get<Page>("/api/monitor/chats", { schema: { querystring } }, async request => {
       return database.transaction(storeScope(requestActor(request)), async tx => {
         const result = await tx.query<ChatSummary>(
-          `SELECT c.id,c.title,c.updated_at AS "updatedAt",
+          `WITH recent AS NOT MATERIALIZED (
+             SELECT id,title,updated_at,bot_id,
+               EXISTS(SELECT 1 FROM monitor_chat_pins p WHERE p.chat_id=c.id AND p.ended_at IS NULL) AS pinned
+             FROM monitor_chats c WHERE ${scoped}
+           )
+           SELECT id,title,updated_at AS "updatedAt",pinned,
+              CASE WHEN bot_id LIKE 'native:%' THEN split_part(bot_id,'/',-1) END AS "nativeBot",
               (SELECT ${currentStatus} FROM monitor_chat_turns WHERE chat_id=c.id ${turnPriority}) AS status
-            FROM monitor_chats c WHERE ${scoped} AND ($4::uuid IS NULL OR (updated_at,id) <
-              (SELECT updated_at,id FROM monitor_chats WHERE ${scoped} AND id=$4))
-            ORDER BY updated_at DESC,id DESC LIMIT 26`, [...owner(tx), request.query.before]);
-        const items = result.rows.slice(0, 25);
+           FROM recent c WHERE $4::uuid IS NULL OR (pinned,updated_at,id) <
+             (SELECT pinned,updated_at,id FROM recent WHERE id=$4)
+           ORDER BY pinned DESC,updated_at DESC,id DESC LIMIT 11`, [...owner(tx), request.query.before]);
+        const items = result.rows.slice(0, 10);
         const pending = await tx.query<{count:number}>(
           `SELECT count(*)::int AS count FROM monitor_goal_runs
             WHERE ${scoped} AND stopped_at IS NULL AND (upstream_status IN ('WAITING_APPROVAL','SUBMIT_UNKNOWN')
               OR (upstream_status='SUBMITTING' AND created_at < now()-interval '45 seconds'))`, [...owner(tx)]);
         const pendingGoals = pending.rows[0]!.count;
-        return { items, ...(pendingGoals ? { pendingGoals } : {}), ...(result.rows.length > 25 ? { nextCursor: items.at(-1)!.id } : {}) };
+        return { items, ...(pendingGoals ? { pendingGoals } : {}), ...(result.rows.length > 10 ? { nextCursor: items.at(-1)!.id } : {}) };
       });
     });
     routes.get<{ Querystring: { before?: string; status?: "active" | "ended" | "attention"; kind?: "goal"; chatId?: string } }>("/api/monitor/chats/tasks", {
@@ -255,16 +366,40 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       const page = await database.transaction(storeScope(requestActor(request)), tx => taskPage(tx, undefined, request.params.id));
       return page.items[0] ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见"));
     });
+    // Resolve within the user's project, independent of history pagination.
+    routes.get<{Querystring:{bot?:string;preferred?:string}}>("/api/monitor/chats/resume",{
+      schema:{querystring:{type:"object",properties:{bot:{type:"string",pattern:"^[a-zA-Z0-9_-]{1,128}$"},preferred:uuid}}},
+    }, async request=>{
+      const actor=requestActor(request);
+      const {bot,preferred}=request.query;
+      return database.transaction(storeScope(actor),async tx=>{
+        const origin=config.localTaskOrigin;
+        if(bot && (!origin || !enabled(config,actor) || !(await bindings(tx,origin)).some(p=>p.id===bot)))
+          reject(403,"此助手不在当前工作区。");
+        const key=bot && origin ? prefix(origin)+bot : null;
+        const result=await tx.query<{id:string}>(`SELECT id FROM monitor_chats
+          WHERE ${scoped} AND (CASE WHEN $4::text IS NULL THEN bot_id IS NULL OR bot_id NOT LIKE 'native:%' ELSE bot_id=$4 END)
+          ORDER BY (id=$5::uuid) DESC,updated_at DESC,id DESC LIMIT 1`,[...owner(tx),key,preferred]);
+        const id=result.rows[0]?.id;
+        return {chat:id ? await detail(tx,id) : null};
+      });
+    });
     routes.get<Resource & Page>("/api/monitor/chats/:id", { schema: { params, querystring } }, async (request, reply) => {
       const chat = await database.transaction(storeScope(requestActor(request)), tx => detail(tx, request.params.id, request.query.before));
       return chat ?? reply.code(404).send(errorBody("NOT_FOUND", "对话不存在或不可见"));
     });
     routes.post<{ Body: SendChatBody }>("/api/monitor/chats/messages", {
+      bodyLimit:12*1024*1024,
       schema: {
         body: {
           type: "object", additionalProperties: false, required: ["requestId", "message"], properties: {
             requestId: { type: "string", minLength: 8, maxLength: 200, pattern: "^[a-zA-Z0-9_.:-]+$" },
-            chatId: uuid, localOnly: { type: "boolean" }, message: { type: "string", minLength: 1, maxLength: 20_000 },
+            mode:{type:"string",enum:["goal"]},
+            attachment:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
+              name:{type:"string",minLength:1,maxLength:255},mime:{type:"string",maxLength:120,pattern:"^[a-zA-Z0-9./+_-]*$"},
+              data:{type:"string",minLength:4,maxLength:11184812},
+            }},
+            nativeBot:{type:"string",pattern:"^[a-zA-Z0-9_-]{1,128}$"}, chatId: uuid, localOnly: { type: "boolean" }, message: { type: "string", minLength: 1, maxLength: 20_000 },
           }
         }
       },
@@ -274,12 +409,42 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       if (typeof turn !== "string") await runTurn(deps, actor, turn);
       return database.transaction(storeScope(actor), tx => detail(tx, typeof turn === "string" ? turn : turn.id));
     });
+    routes.post<Resource & {Body:ChatDecision}>("/api/monitor/chats/:id/respond", {
+      schema:{params,body:{type:"object",additionalProperties:false,required:["actionId","behavior"],properties:{
+        actionId:{type:"string",pattern:"^[a-f0-9]{64}$"},behavior:{enum:["allow","deny","answer"]},
+        message:{type:"string",minLength:1,maxLength:4000}
+      }}}
+    }, async request=>{
+      const actor=requestActor(request), decision=request.body, origin=config.localTaskOrigin;
+      if(!origin || !enabled(config,actor))reject(403,"此工作区未开放助手操作。");
+      const turn=await database.transaction(storeScope(actor),async tx=>{
+        const chat=await head(tx,request.params.id);
+        if(!chat)reject(404,"对话不存在或不可见。");
+        if(!chat.thread || !chat.botId || chat.status!=="WAITING_APPROVAL" ||
+          chat.run?.pending?.turnId!==chat.turnId || !matchesAction(chat.run.pending,decision))
+          reject(409,"请求已变化，请核对最新操作。");
+        const profile=(await bindings(tx,origin)).find(p=>prefix(origin)+p.id===chat.botId);
+        if(!profile)reject(409,"无法确认原助手。");
+        return {id:chat.id,turnId:chat.turnId,version:chat.version,thread:chat.thread,botId:chat.botId,
+          profile,run:chat.run,decision};
+      });
+      await runTurn(deps,actor,turn);
+      return database.transaction(storeScope(actor),tx=>detail(tx,turn.id));
+    });
     routes.post<Resource>("/api/monitor/chats/:id/refresh", { schema: { params } }, async request => {
       const actor = requestActor(request);
       const turn = await database.transaction(storeScope(actor), async tx => {
         const chat = await head(tx, request.params.id);
         if (!chat) reject(404, "对话不存在或不可见。");
         if (!chat.thread || !["WORKING", "WAITING_APPROVAL"].includes(chat.status)) return;
+        if(chat.botId?.startsWith("native:")){
+          const origin=config.localTaskOrigin;
+          if(!origin||!enabled(config,actor))reject(403,"此工作区未开放原生助手。");
+          const profile=(await bindings(tx,origin)).find(p=>prefix(origin)+p.id===chat.botId);
+          if(!profile||!chat.run)reject(409,"无法确认原助手。");
+          if(chat.run.respondingAt && Date.now()-chat.run.respondingAt<60000)return;
+          return {manual:chat.status==="WAITING_APPROVAL" || !!chat.run.respondingAt,id:chat.id,turnId:chat.turnId,version:chat.version,thread:chat.thread,botId:chat.botId,profile,run:chat.run};
+        }
         const botId = checkBot(config, chat.botId);
         // Reading the existing thread must not consume the budget for sending messages.
         await reserve(tx, config, "inspect:" + botId);

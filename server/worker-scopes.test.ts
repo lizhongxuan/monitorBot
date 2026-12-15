@@ -53,8 +53,12 @@ describe("Worker workspace scope", () => {
     }]);
   });
 
-  it("does not invent a production or non-fixture tenant scope without OIDC workspace configuration", () => {
-    const config = loadConfig(fixture({ LOCAL_FIXTURE_AUTH: "false" }));
-    expect(() => resolveWorkerScopes(config)).toThrow(/explicitly configured OIDC workspace/);
+  it("uses a single local scope without an account or fixtures", () => {
+    const config=loadConfig(fixture({LOCAL_FIXTURE_AUTH:"false"}));
+    expect(resolveWorkerScopes(config)).toEqual([{
+      organizationId:"71eb44e8-ff86-44df-8875-af5027ec95ee",projectId:"d69ac513-ea96-45d3-af57-3b83a6333369",
+      userId:"system:monitor-worker",
+    }]);
+    expect(()=>resolveWorkerScopes({localFixtureAuth:false})).toThrow(/explicitly configured OIDC workspace/);
   });
 });

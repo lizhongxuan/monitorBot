@@ -185,7 +185,8 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
                 event_row.status, event_row.last_seen_at AS "observedAt",
-                rule_version.version AS "ruleVersion", ticket.silenced_until AS "silencedUntil",
+                rule_version.version AS "ruleVersion", CASE WHEN $3::boolean THEN ticket.status END AS "ticketStatus", ticket.silenced_until AS "silencedUntil",
+                ($3::boolean AND ticket.recovery_reported_at IS NOT NULL AND ticket.status NOT IN ('RESOLVED','CLOSED')) AS "awaitingRecheck",
                 COUNT(DISTINCT evidence_row.id)::int AS "evidenceCount"
            FROM monitor_events event_row
            JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
@@ -198,14 +199,14 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
            LEFT JOIN evidence evidence_row ON evidence_row.organization_id = event_row.organization_id
              AND evidence_row.project_id = event_row.project_id AND evidence_row.event_id = event_row.id
            LEFT JOIN LATERAL (
-             SELECT silenced_until FROM tickets t WHERE t.organization_id = event_row.organization_id
+             SELECT status, silenced_until, recovery_reported_at FROM tickets t WHERE t.organization_id = event_row.organization_id
                AND t.project_id = event_row.project_id AND t.event_id = event_row.id
              ORDER BY t.created_at DESC LIMIT 1
            ) ticket ON true
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2
-          GROUP BY event_row.id, rule_version.version, verdict.outcome, ticket.silenced_until
-          ORDER BY event_row.last_seen_at DESC LIMIT 200`,
-        [actor.organizationId, actor.projectId],
+          GROUP BY event_row.id, rule_version.version, verdict.outcome, ticket.status, ticket.silenced_until, ticket.recovery_reported_at
+          ORDER BY event_row.last_seen_at DESC, event_row.id DESC LIMIT 200`,
+        [actor.organizationId, actor.projectId, requireRoles(actor,"admin","operator","reviewer")],
       );
       return result.rows.map((row) => ({ ...row, verdict: exposeVerdict(row.verdict) }));
     });
@@ -280,6 +281,10 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           createdAt: row.createdAt,
         }));
         actions = ticketActions.rows;
+        if(actor.authMode==="local"){
+          actions=actions.map(row=>({...row,actorName:row.actorName===actor.userId?"我":"系统"}));
+          ticket.assignee="我";
+        }
       }
       const evidence = evidenceRows.rows.map((row) => ({
         id: row.id,

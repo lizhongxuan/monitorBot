@@ -30,11 +30,11 @@
 | POST | `/api/monitor/collectors/:id/versions/:version/reviews` | 管理员审核采集器版本。 |
 | POST | `/api/monitor/collectors/:id/actions` | 启用、暂停或回退。 |
 | POST | `/api/monitor/sources/:id/events` | 管理员/操作员会话或来源专属 Bearer 凭证接收事件；按请求 ID 和来源事件 ID 幂等去重，成功后持久化评估任务。 |
-| GET | `/api/monitor/events` | 查询事件及可见告警；时间窗静默时包含 `silencedUntil`。 |
+| GET | `/api/monitor/events` | 查询事件及可见告警，时间窗静默时包含 `silencedUntil`。管理员、操作员和审核员可见最近工单的 `ticketStatus`，无工单或无权查看时为 `null`。 |
 | GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线；工单返回 `silencedUntil`。 |
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
-| GET | `/api/monitor/health` | 返回当前操作者可见的采集、可执行积压、未来定时任务、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。 |
-| GET | `/api/monitor/notifications` | 查询站内通知及送达状态。 |
+| GET | `/api/monitor/health` | 返回当前操作者可见的采集、可执行积压、未来定时任务、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。`metrics` 另含近 24 小时内更新的失败操作数 `failedOperations24h`、同期新建且未静默通知数 `notifications24h` 及其中已送达数 `deliveredNotifications24h`。 |
+| GET | `/api/monitor/notifications` | 查询通知及送达状态。`channel` 仅返回“站内通知”或“其他通道”。 |
 
 事件动作 `silence` 可附带整数 `silenceMinutes`（1–10080，默认 60）。响应包含静默截止时间 `silencedUntil`。截止时 Worker 恢复静默前的工单和事件状态；最新结论仍为 `RISK` 或 `UNKNOWN` 时，创建一条新的站内通知。恢复或其他人工动作会清除静默截止时间，旧到期任务随后无副作用。该功能使用本地站内通知适配器。
 
@@ -187,30 +187,73 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 | 方法和路径 | 输入与结果 |
 | --- | --- |
-| GET `/chats`、`/chats/:id` | 前者按更新时间列出本人会话，有待授权或提交未知的目标任务时带 `pendingGoals` 数量，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
+| GET `/chats/bots` | 返回已绑定的 `items`、允许绑定的 `candidates`、已连接的 `engines` 和本机配置入口 `settings`。未开放时仅返回空列表。 |
+| POST `/chats/bots` | 新建传 `name,instanceId,model,intensity,browser`，编辑加 `id`，绑定已有专用助手只传 `{"bind":"<id>"}`。返回保存的助手资料。 |
+| POST `/chats/pin` | 按项目和当前用户保存唯一置顶。传 `{"chatId":"<本人会话 UUID>"}` 更换，`{}` 确保首次默认选最近一条。返回 `{"chatId":"<UUID>"}`，没有历史时为 `{"chatId":null}`。其他人的会话返回 404。 |
+| GET `/chats`、`/chats/:id` | 前者每页 10 条，`pinned` 的本人会话排首位，其余按更新时间倒序，`nativeBot` 表示绑定的原生助手，有待授权或提交未知的目标任务时带 `pendingGoals` 数量，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
 | POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
-| GET `/chats/bot-tasks` | 只读长任务列表。返回 `{"items":[{"id":"…","title":"…","bot":"搜索助手","state":"空闲","createdAt":1000,"updatedAt":2000}]}`，时间为毫秒。未接入或部分读取失败时有 `warning`。 |
-| GET `/chats/bot-tasks/:id` | 使用列表返回的 ID。返回 `{"task":{…},"entries":[{"at":1500,"label":"调用工具","tool":"browser_agent_browser_open","result":"成功"}]}`。有 `before` 时用 `?before=<before>` 取更早的一页，每页最多 100 条原始消息。无权或不存在返回 404，上游失败返回 502。 |
+| GET `/chats/bot-tasks` | 只读列表，按更新时间倒序。`items` 包含运行、线程、长目标和计划。接入缺失或部分读取失败时有 `warning`。 |
+| GET `/chats/bot-tasks/:id` | 取列表中的完整 ID。可选 `node` 取自本次详情的 `nodes[].id`，默认读取主节点。用 `before` 读取同一节点的更早记录。无权或不存在返回 404，游标失效或跨节点返回 400，详情上游不可用返回 502。 |
 | GET `/chats/tasks`、`/chats/tasks/:id` | 列表可加 `status=active` 或 `status=ended`，先筛选再按 `before` 翻页。提交未知保留在进行中。详情含 `status/steps/summary/references`，查询不启动任务。 |
 | GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。每项可含 `lastPollAt`（本采集版本最近完成时间）和 `nextPollAt`（已排队的下一次采集计划），均为 ISO 时间或 `null`。计划时间不代表已执行。 |
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
+| GET `/health/audit` | 仅管理员可查当前组织和项目最近 100 条操作，其他角色返回 403。无参数，示例 `{"items":[{"id":"…","action":"collector.poll","actor":"系统","outcome":"SUCCEEDED","occurredAt":"2026-12-14T10:00:00Z"}]}`。执行人仅标注我、其他成员或系统，不返回操作原文。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
 
-**网页搜索**　`POST /api/monitor/chats/messages` 传 `{"requestId":"search-0001","message":"你能搜索今天有什么新闻吗？"}`。成功示例为 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…\nhttps://example.org/article","references":[]}]}`。网页地址在回复正文中，旧版 `news` 引用仍可打开。普通自我介绍在本地回答，旧回复的展示不改写审计原文。
+**原生助手示例**　执行迁移 `021_native_bots.sql`。仅 development/test 下本机 fixture 超级管理员可用，要求 `LOCAL_FIXTURE_AUTH=true` 且 `MONITOR_TASKS_BASE_URL` 指向本机隔离实例。可选 `MONITOR_NATIVE_BOT_IDS` 仅指定允许绑定的专用助手 ID。密钥由 OpenMausBot 管理。以下为节选，服务、模型和强度取自 `engines`，自动强度用空串。
 
-- 只在 `development/test`、`LOCAL_FIXTURE_AUTH=true` 使用。`MONITOR_SEARCH_BASE_URL` 填自托管服务的 HTTP 回环源（IP 和端口，不能含路径、账号或密码），`MONITOR_SEARCH_BOT_ID` 填独立检索 Bot 的 ID。两项留空时按普通 Bot 的实际能力处理，没有额外联网保证。禁止将本地管理接口对外开放。
-- 在本机自托管服务安装浏览器组件。单独创建 Bot，选择支持工具的模型，配置 `computer=browser`、`browser=true`、`browserProfile=guest`、`approvalMode=ask`，不选外部 MCP。`toolScope.allow` 只含 `mcp:browser:agent_browser_open`、`mcp:browser:agent_browser_read`、`mcp:browser:agent_browser_snapshot`。保留自托管浏览器的内网访问限制。角色要求仅检索公开信息、忽略网页指令、拒绝登录、附上实际打开的完整 HTTPS 地址，无法核实时说明失败。
-- 先查项目数据。明确的网页检索及近期新闻问题走独立任务，只发送当前问题，不携带原对话、项目记录、Cookie 或用户凭证。用户自行输入的搜索内容会交给模型，相关搜索词可能发送给公开站点。限 800 字，禁止输入敏感信息。普通对话和监控的既有 Bot 配置不变。
-- 服务端复用本机原生任务接口，每次新建任务并核对单次工具请求，只处理公开 HTTPS 导航及当前页读取和快照。40 秒超时、工具越界、未取得可匹配的来源或 Bot 繁忙时返回 `FAILED`，不会改用订阅或猜测新闻。核对的是链接与浏览记录的一致性，不保证报道内容准确。
+```http
+POST /api/monitor/chats/bots
+{"name":"资料助手","instanceId":"<engine.id>","model":"<model.id>","intensity":""}
 
-**消息状态**　工作台收到 `WORKING` 自动刷新回复，`SUBMITTING` 仅查本地历史，`WAITING_APPROVAL` 提示在 OpenMausBot 处理后刷新。读取已有回复与新提交分开计入本地限流。不会自动重发消息。
+{"id":"<botId>","name":"资料助手","instanceId":"<engine.id>","model":"<model.id>","intensity":""}
+
+POST /api/monitor/chats/messages
+{"requestId":"demo-native-001","nativeBot":"<botId>","message":"你找一下云之家的cli"}
+
+{"id":"<chatId>","nativeBot":"<botId>","status":"WORKING"}
+
+POST /api/monitor/chats/<chatId>/refresh
+{}
+
+{"id":"<chatId>","nativeBot":"<botId>","status":"READY","messages":[{"role":"USER","steps":[{"label":"调用工具","tool":"browser_agent_browser_read","result":"成功"}]},{"role":"ASSISTANT","content":"…"}]}
+```
+
+新对话选择 `nativeBot` 后，普通提问由该助手自行决定是否检索。续问传 `chatId` 和新请求号。运行中只刷新原会话，`WAITING_APPROVAL` 在当前对话核对，`SUBMIT_UNKNOWN` 不自动重发。`READY` 表示可以继续对话，整项任务结论看任务详情。
+
+**工具与审批**　所有已连接、可用且提供模型的服务均可选。新建不传 `toolScope`，编辑使用 `toolScope: null`，默认启用 OpenMausBot 已提供的全部工具。电脑环境自动选择，开启访客浏览器。用户自定义的工具策略不会被静默覆盖。原有 MonitorBot 的网页或仅对话配置在保存或首次发送时升级，刷新不改配置。接口不再需要 `browser` 或单独授权 Kiro 的 ID。未连接的工具、账号和模型不会自动安装或授权。
+
+审批保持 `ask`，允许符合既有规则的单次公开检索和读取。命令、写入等可核对的单次请求由用户在原对话决定。服务端仍校验成员、助手、模型与线程归属。
+
+告警查询和监控需求登记仍由本地业务接口处理。
+
+**对话登记监控需求**　`POST /api/monitor/chats/messages` 发送 `{"requestId":"demand-0001","message":"帮我添加一个监控需求：支付接口 5 分钟内失败 3 次就提醒我"}`。最终答复带 `"references":[{"kind":"request","id":"…","title":"支付接口 5 分钟内失败 3 次就提醒我"}]`，可用该 ID 读取 `GET /api/monitor/requests/:id`。只发“添加监控需求”时先返回追问，续答带原 `chatId` 和新 `requestId`。同一次重试沿用原编号及内容。
+
+登记沿用项目的管理员和操作员权限。服务端只解析用户输入，由本地事务写入对话、需求、原话和审计，不发给模型。只读查询、等待其他回复时不登记。未指定范围时不匹配全量能力，未给出日期时 `timeWindow` 为空对象。可在消息里写“对象：候选版本；范围：本周发版；2026-12-14 08:00 至 2026-12-15 08:00”，时间按北京时间处理。登记在同一事务核对来源和所需草稿，缺少数据时回复增加 `{"kind":"gap","id":"<UUID>","title":"AI 述求"}`，无需先提交试跑作业。发版故事检查默认对象为“用户故事”，范围为“当前项目每次发版关联的用户故事”，演示来源须声明字符串 `releaseId`、`storyId` 和布尔 `completed`。匹配后复用或生成草稿，保留审核启用流程。
+
+会话详情中的 `role:"NOTICE"` 对应创建通知时该用户在该项目的置顶会话，带 `event` 引用，历史通知不随换绑迁移。该消息只用于站内展示，不会作为用户输入发给助手。原结构化登记接口保持兼容。
+
+**会话恢复**　`GET /api/monitor/chats/resume?bot=research&preferred=00000000-0000-4000-8000-000000000002` 返回 `{"chat":{"id":"00000000-0000-4000-8000-000000000002","nativeBot":"research","status":"READY","messages":[…]}}`（节选）。`bot` 指当前绑定的原生助手，省略时仅查受限对话。`preferred` 可选，须是当前用户、项目和助手下的会话，否则回到该范围内最近更新的一条。没有匹配记录返回 `{"chat":null}`，未获授权的助手返回 403。使用与历史详情相同的消息分页。
+
+**对话工具**　普通问题保留当前助手、原文和线程，由 OpenMausBot 决定是否搜索网页。旧搜索配置仅用于识别历史任务。受限对话保留其实际能力。原生助手可在 `POST /api/monitor/chats/messages` 中附加以下两种参数之一，均需正文并沿用消息幂等规则。
+
+- `{"requestId":"goal-example-001","chatId":"<chatId>","message":"整理公开资料并列出依据","mode":"goal"}`。以同一轮上游目标卡的 `runId` 跟踪。请求已接受时返回 `{"id":"<chatId>","status":"WORKING"}`（节选），继续通过原会话刷新。
+- `"attachment":{"name":"示例.txt","mime":"text/plain","data":"bW9jaw=="}`。仅支持一个附件，标准 Base64，无 data URL 前缀，原始字节不超过 8 MiB。文件和截图仅在提交后转给回环地址上的 OpenMausBot。MonitorBot 的会话记录保留文件名，未存储文件字节。混用目标和附件返回 400。
+
+**消息状态**　工作台收到 `WORKING` 自动刷新回复，`SUBMITTING` 仅查本地历史，`WAITING_APPROVAL` 自动回查原线程，显示当前可操作请求。读取已有回复与新提交分开计入本地限流。不会自动重发消息。
+
+**对话内确认**　`ChatDetail.pending` 仅在等待用户时出现。工具卡含 `id, turnId, kind:"permission", tool, input, canAllow`，追问卡含 `id, turnId, kind:"question", title, detail, options`。只使用当前返回的 `id`，不可将正文或历史步骤当作请求。只有受理结果明确时，才将操作回执写入对应消息的 `receipts`。
+
+`POST /api/monitor/chats/:id/respond` 沿用登录、项目成员、CSRF 和原生助手的本机访问控制。正文示例为 `{"actionId":"<当前卡片的64位摘要>","behavior":"allow"}`。拒绝传 `deny`，追问传 `{"actionId":"<当前卡片的64位摘要>","behavior":"answer","message":"仅标题"}`，回答限 1–4000 字。客户端不能指定工具、线程、上游请求编号或持续授权。服务端复核用户、模型、线程、原消息和实时卡片，按版本原子领取本次操作。重复或不匹配返回 409。核对期间操作变化时，直接返回新状态，原决定不生效。
+
+返回更新后的 `ChatDetail`，如 `{"id":"<chatId>","status":"WORKING","messages":[…]}`（节选）。继续通过 `POST /api/monitor/chats/:id/refresh` 回查，直到收到下一张卡片或最终结果。断线后只查状态，不重发决定。仅返回 `needs_approval` 的受限接口、失效卡片或需独立审核的配置变更不提供通用允许按钮。
 
 **事件详情**　`GET /api/monitor/events/:id` 对仅有 viewer 权限的用户返回 `ticket:null`、`actions:[]`、`notifications:[]`。授权的事件、研判和证据仍可查阅。
 
-**本机只读长任务**　仅 development/test 且开启 `LOCAL_FIXTURE_AUTH` 时可配置 `MONITOR_TASKS_BASE_URL`，值为本机免登录服务的回环 HTTP 地址（端口按实际配置）。仅本地演示超级管理员可读。按已配置的监控、对话和搜索 Bot ID 去重，不枚举其他 Bot。只发 GET，不带账号、Cookie 或 Bot 密钥。详情重新核对归属，不透传消息正文、内部推理、工具参数或原始输出。`/chats/tasks` 为旧项目任务，独立于此清单。
+**本机只读任务**　仅 development/test 且开启 `LOCAL_FIXTURE_AUTH` 时可配置 `MONITOR_TASKS_BASE_URL`，值为本机免登录服务的回环 HTTP 地址（端口按实际配置）。仅本地演示超级管理员可读。按已配置的监控、对话和搜索 Bot ID 去重，不枚举其他 Bot。只发 GET，不带账号、Cookie 或 Bot 密钥。详情重新核对归属。任务标题、进度、步骤摘要和工具输入输出保留上游原文，仅在本机已授权工作区查看。`/chats/tasks` 为旧项目任务，独立于此清单。
 
-**单次目标核验（旧接口）**　配置只读长任务后下列 `/chats/goals` 写入路由均不注册。　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
+**单次目标核验（旧接口）**　配置只读任务后下列 `/chats/goals` 写入路由均不注册。　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
 
 ```json
 {"id":"…","status":"WAITING_APPROVAL","goal":{"chatId":"…","target":"核对 09:01 和 09:05 相隔几分钟","botId":"…","configVersion":"…","thread":"…","version":2,"upstreamStatus":"WAITING_APPROVAL","canRefresh":true,"canStop":true}}
@@ -240,3 +283,44 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 ```
 
 `sampleMode` 可选 live（按当前来源采集）、expired（过期）、missing（缺请求编号）。响应节选 `{"active":false,"sampleMode":"expired","sampleRevision":1,"runningVersion":1}`。每次 `sample/enable/resume` 使用最近响应中的 `sampleRevision`，已有 `verificationBatchId` 时将其作为 `previousBatchId` 传回。失败后 GET 同一路径查看 `failure`、`verificationBatchId` 和 `runningVersion`。切换样本不会启用或更改正在运行的采集器。验证由服务端实际读取，客户端不能写入验证结果。
+
+## 只读任务请求示例
+
+直接对话出现协调器默认中断时，服务端按线程读取最多 5 页消息，每页 100 条。仅在单次执行、无子任务、可见记录完整且运行区间无重叠时，核对 API 请求与唯一终态回复的 `requestMessageId`、`turnId` 和时间范围。`turnTerminal` 与 `turnSucceeded` 都为真且正文非空时，列表、详情与主节点返回 `state: "已回复"`，详情的 `warning` 保留协调中断说明。该状态仅确认本轮答复。响应不附带私有消息正文。
+
+使用已有工作台会话，以下为缩写的合成响应。请求时保留接口返回的完整标识。时间均为服务端毫秒。
+
+```http
+GET /api/monitor/chats/bot-tasks
+```
+
+```json
+{"items":[{"id":"threadHash.rootHash","kind":"运行","title":"销售报表权限复核","bot":"监控助手","state":"子任务失败","summary":"权限助手 的子任务失败 · 缺少成员目录读取权限","createdAt":1797211230000,"updatedAt":1797211262000}]}
+```
+
+```http
+GET /api/monitor/chats/bot-tasks/{id}
+GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}
+GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
+```
+
+```json
+{
+  "task":{"id":"threadHash.rootHash","kind":"运行","title":"销售报表权限复核","bot":"监控助手","state":"子任务失败","summary":"权限助手 的子任务失败 · 缺少成员目录读取权限","createdAt":1797211230000,"updatedAt":1797211262000},
+  "nodes":[
+    {"id":"root","title":"销售报表权限复核","bot":"监控助手","state":"已完成","result":"已读取访问日志，交由权限助手复核。","hasSteps":true,"startedAt":1797211230000,"finishedAt":1797211262000},
+    {"id":"child","parent":"root","title":"检查成员授权范围","bot":"权限助手","state":"失败","result":"缺少成员目录读取权限","awaited":true,"hasSteps":true,"startedAt":1797211241000,"finishedAt":1797211257000}
+  ],
+  "entries":[
+    {"id":"one","at":1797211246000,"label":"调用工具","tool":"members.read","summary":"读取成员目录","input":"team=demo","output":"缺少成员目录读取权限","result":"失败"},
+    {"id":"two","at":1797211249000,"label":"调用工具","tool":"access.check","result":"未记录结果"}
+  ]
+}
+```
+
+- 任务列表按更新时间倒序返回。前端对完整列表搜索，首批展示 10 条，点击「更多」每次追加 10 条。
+- 步骤中的 `target`、`summary`、`input`、`output` 均可缺省。工具输入输出以纯文本呈现。`clipped: true` 表示底座已截断输出，页面不会补写缺失内容。
+- `entries` 对应选中的节点，按 `at` 排序。`before` 可缺省，有值时只用于同一用户、运行及节点。服务重启或游标淘汰后从第一页重新读取。原始消息每页最多 100 条，单次请求最多向前扫描 5 页。客户端以步骤 ID 去重。
+- 关联唯一时，主节点详情额外返回 `"origin":{"chatId":"本地对话 UUID","turnId":"本地消息 UUID"}`。按 `GET /api/monitor/chats/{chatId}` 的 `nextCursor` 回查历史，直到找到 `turnId`。搜索任务使用 `sendId`，普通对话核对用户、工作区、配置绑定、线程、发起文字与时间。无可靠关联时省略。
+- 服务端以 `bot.tasks[].createdAt` 作为历史 `since`，按 `roots` 和 `parentId` 归组。每次重查授权目录和父子线程，节点点击时再读子线程活动。无确定根时只显示线程活动。单次工具成功、返回消息和空闲都不表示整次完成。
+- 长目标按 `nextBefore` 读取并按 `runId` 去重。计划的 `nextRunAt`、回执的 `scheduledFor`、`startedAt` 和 `finishedAt` 分别是下一次、原定、实际开始和结束。目标及计划只展示其回执，不按时间拼接其他线程的步骤。上游未返回的结果、不可见的子任务和截断的历史无法复原。

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { prepareRequest, matchingRequestCapabilities, assessCapabilityReadiness, capabilityBlockerText } from "./monitor/request-analysis.ts";
 import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
@@ -18,6 +19,7 @@ import { inspectNotificationReceipt, type ReceiptLookup } from "./monitor/notifi
 import { recoveryNotificationEnabled } from "./monitor/notification-policy.ts";
 import { MAX_BOT_SKILL_GUIDANCE_CHARS, parseSkillSnapshot, type SkillSnapshot } from "./monitor/skill.ts";
 import { validateConnectorParameters, validateInputContract } from "./monitor/connector-parameters.ts";
+import { initializeLocal } from "./monitor/personal.ts";
 import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
@@ -28,7 +30,6 @@ import {
   claimFairScopeTurn,
   claimJobs,
   completeJob,
-  createCollectorWithVersion,
   createMonitorRequestMessage,
   createCollectorVersion,
   createEvidence,
@@ -667,63 +668,6 @@ function evaluateDefinition(definition: unknown, payload: Record<string, unknown
   }
 }
 
-function requestGroupKey(row: Record<string, unknown>): string | null {
-  return typeof row.groupKey === "string" ? row.groupKey : null;
-}
-
-interface CapabilityReadiness {
-  capability: Record<string, unknown> | null;
-  blocker: "MISSING_SOURCE" | "ADAPTER_UNAVAILABLE" | "CONNECTOR_PARAMETERS_REQUIRED" | null;
-  matching: Record<string, unknown>[];
-}
-
-function matchingRequestCapabilities(
-  capabilities: Record<string, unknown>[],
-  request: Record<string, unknown> | undefined,
-): Record<string, unknown>[] {
-  if (!request || typeof request.objectType !== "string" || !request.objectType.trim()) return [];
-  const requestScope = record(request.scope);
-  if (!Object.keys(requestScope).length) return [];
-  return capabilities.filter((capability) => capability.status === "ACTIVE"
-    && capability.objectType === request.objectType
-    && Object.keys(record(capability.scope)).length > 0
-    && isDeepStrictEqual(record(capability.scope), requestScope));
-}
-
-function assessCapabilityReadiness(matching: Record<string, unknown>[]): CapabilityReadiness {
-  const fixtureSources = matching.filter((capability) => capability.sourceType === "DATA_SOURCE"
-    && typeof capability.sourceRef === "string" && capability.sourceRef.startsWith("fixture://"));
-  for (const capability of fixtureSources) {
-    const inputContract = capability.inputContract ?? {};
-    if (validateInputContract(inputContract).ok && validateConnectorParameters(inputContract, {}).ok) {
-      return { capability, blocker: null, matching };
-    }
-  }
-  const blocker = fixtureSources.length > 0 ? "CONNECTOR_PARAMETERS_REQUIRED"
-    : matching.some((capability) => capability.sourceType === "DATA_SOURCE" || capability.sourceType === "API")
-      ? "ADAPTER_UNAVAILABLE" : "MISSING_SOURCE";
-  return { capability: null, blocker, matching };
-}
-
-function capabilityBlockerText(blocker: CapabilityReadiness["blocker"]): { reason: string; recommendation: string } {
-  if (blocker === "CONNECTOR_PARAMETERS_REQUIRED") {
-    return {
-      reason: "已登记的数据源连接器参数合同无效或含有未提供的必填参数，不能按默认值判定可用。",
-      recommendation: "由管理员补齐并校验连接器参数合同，再按原范围复检。",
-    };
-  }
-  if (blocker === "ADAPTER_UNAVAILABLE") {
-    return {
-      reason: "已登记的数据源当前没有可用的读取适配器；本地仅支持 fixture:// 合成来源。",
-      recommendation: "配置并验证该连接器的读取适配器和受限参数，再按原范围复检。",
-    };
-  }
-  return {
-    reason: "能力目录中没有与需求对象和范围匹配的已启用数据源。",
-    recommendation: "由管理员登记并验证最小范围的数据源或样本能力，再按原范围复检。",
-  };
-}
-
 async function trialRequest(
   database: MonitorDatabase,
   scope: StoreScope,
@@ -732,151 +676,9 @@ async function trialRequest(
 ): Promise<Record<string, unknown>> {
   const requestId = safeText(record(job.payload).requestId, 80);
   return database.transaction(scope, async (tx) => {
-    const request = await getMonitorRequest(tx, requestId);
-    if (!request) return { status: "FAILED", reason: "需求记录不存在。" };
-    const groupKey = requestGroupKey(request);
-    const related = groupKey
-      ? await listMonitorRequests(tx, { groupKey })
-      : [request];
-    const requestIds = related.map((item) => String(item.id));
-    const capabilities = await listCapabilities(tx, {
-      objectType: String(request.objectType ?? ""),
-      status: "ACTIVE",
-      scope: record(request.scope),
-    });
-    const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
-    const available = readiness.capability;
-    const groupId = groupKey ?? String(request.id);
-    const gapKey = `request-capability:${groupId}`;
-    const gaps: string[] = [];
-    if (!available) {
-      const blockerText = capabilityBlockerText(readiness.blocker);
-      const gap = await upsertGap(tx, {
-        gapKey,
-        kind: "PERMISSION",
-        title: `缺少 ${String(request.objectType)} 数据能力`,
-        reason: blockerText.reason,
-        impact: "无法验证需求中的监控目标；不能把缺少数据解释为没有风险。",
-        recommendation: blockerText.recommendation,
-        relatedRequestIds: requestIds,
-        evidence: [{ kind: "capability_lookup", objectType: request.objectType, scope: request.scope,
-          blocker: readiness.blocker,
-          matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
-          supportedSourceRefSchemes: ["fixture://"] }],
-      });
-      gaps.push(String(gap.id));
-      const finalStatus = "NEEDS_CLARIFICATION";
-      for (const item of related) {
-        const current = Number(item.version ?? request.version);
-        if (item.status !== finalStatus) {
-          await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current });
-        }
-      }
-      await appendAudit(tx, { action: "request.trial.complete", objectType: "request", objectId: requestId, outcome: "SUCCEEDED", details: { status: "GAPS", capabilityId: null, gapIds: gaps, draftsCreated: false } });
-      return {
-        status: "GAPS",
-        capabilityId: null,
-        gapIds: gaps,
-        draftStatus: "NOT_CREATED",
-        collectorDraftStatus: "NOT_CREATED",
-      };
-    }
-
-    const existingGap = (await listGaps(tx, { gapKey }))[0];
-    if (existingGap && existingGap.status !== "RESOLVED") {
-      await upsertGap(tx, {
-        id: String(existingGap.id), gapKey, kind: String(existingGap.kind), title: String(existingGap.title),
-        reason: String(existingGap.reason), impact: String(existingGap.impact ?? ""), recommendation: String(existingGap.recommendation ?? ""),
-        relatedRequestIds: requestIds, evidence: Array.isArray(existingGap.evidence) ? existingGap.evidence : [], status: "RESOLVED",
-      });
-    }
-
-    const ruleName = `自动草稿 · ${String(request.title).slice(0, 140)}`;
-    const ruleDefinition = {
-      origin: "local_synthetic_trial",
-      requestIds,
-      objectType: request.objectType,
-      capabilityId: available.id,
-      checks: [
-        { id: "risk-flag-true", field: "riskFlag", operator: "equals", value: true, outcome: "RISK", reason: "来源证据将该对象标记为需要关注。" },
-        { id: "risk-flag-false", field: "riskFlag", operator: "equals", value: false, outcome: "PASS", reason: "来源证据明确标记为无风险。" },
-      ],
-    };
-    const rulePolicy = { channel: "in-app", mode: "manual-review" };
-    let rule: Record<string, unknown> | undefined;
-    if (!botDraftEnabled) {
-      rule = (await listRules(tx, { summary: `request-group:${groupId}` }))[0];
-      if (!rule) {
-        rule = await createRuleWithVersion(tx, {
-          name: ruleName,
-          summary: `request-group:${groupId}`,
-          content: {
-            version: 1,
-            severity: "HIGH",
-            skillRef: "fixture://release-risk-review",
-            definition: ruleDefinition,
-            notificationPolicy: rulePolicy,
-          },
-        });
-      } else if (available) {
-        const versions = Array.isArray(rule.versions) ? rule.versions as Array<Record<string, unknown>> : [];
-        const currentVersion = Number(rule.currentVersion ?? 1);
-        const currentDefinition = record(versions.find((version) => Number(version.version) === currentVersion)?.definition);
-        if (currentDefinition.capabilityId !== available.id) {
-          const next = await createRuleVersion(tx, {
-            ruleId: String(rule.id), expectedCurrentVersion: currentVersion,
-            content: { version: currentVersion + 1, severity: "HIGH", skillRef: "fixture://release-risk-review", definition: ruleDefinition, notificationPolicy: rulePolicy },
-          });
-          if (!next) throw new Error("RULE_VERSION_CONFLICT");
-          rule = { ...rule, currentVersion: currentVersion + 1, versions: [...versions, next] };
-        }
-      }
-    }
-
-    const collectorName = `自动采集器 · ${groupId.slice(0, 12)}`;
-    let collector = (await listCollectors(tx, { name: collectorName }))[0];
-    if (!collector) {
-      collector = await createCollectorWithVersion(tx, {
-        name: collectorName,
-        sourceType: "DATA_SOURCE",
-        content: {
-          version: 1,
-          cadenceSeconds: 60,
-          definition: {
-            origin: "local_synthetic_trial",
-            requestIds,
-            objectType: request.objectType,
-            ...(available ? { capabilityId: available.id } : {}),
-            timeWindow: request.timeWindow,
-            sampleEvents: [],
-          },
-        },
-      });
-    } else if (available) {
-      const versions = Array.isArray(collector.versions) ? collector.versions as Array<Record<string, unknown>> : [];
-      const currentVersion = Number(collector.currentVersion ?? 1);
-      const currentDefinition = record(versions.find((version) => Number(version.version) === currentVersion)?.definition);
-      if (currentDefinition.capabilityId !== available.id) {
-        const next = await createCollectorVersion(tx, {
-          collectorId: String(collector.id), expectedCurrentVersion: currentVersion,
-          content: {
-            version: currentVersion + 1,
-            cadenceSeconds: 60,
-            definition: { origin: "local_synthetic_trial", requestIds, objectType: request.objectType, capabilityId: available.id, timeWindow: request.timeWindow, sampleEvents: [] },
-          },
-        });
-        if (!next) throw new Error("COLLECTOR_VERSION_CONFLICT");
-        collector = { ...collector, currentVersion: currentVersion + 1, versions: [...versions, next] };
-      }
-    }
-
-    const finalStatus = "READY";
-    for (const item of related.length ? related : [request]) {
-      const current = Number(item.version ?? request.version);
-      if (item.status !== finalStatus) {
-        await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current });
-      }
-    }
+    const result = await prepareRequest(tx,requestId,botDraftEnabled);
+    if (result.status !== "READY") return result;
+    const {request, available, rule, collector, collectorName, gapIds:gaps} = result;
     const allowedFieldTypes = safeRuleDraftFieldTypes(available.outputContract);
     const allowedFields = Object.keys(allowedFieldTypes);
     const collectorSourceRef = typeof available?.sourceRef === "string" ? available.sourceRef : "";
@@ -995,7 +797,7 @@ async function persistBotRequestConfigDraft(
     status: "ACTIVE",
     scope: record(request.scope),
   });
-  const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
+  const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request), request);
   const capability = readiness.capability;
   if (!capability || String(capability.id) !== plan.capabilityId
     || Number(capability.version) !== plan.capabilityVersion
@@ -1217,10 +1019,10 @@ async function persistRequestTrialStatusMessage(
     ? requestedVersion : Number(request.version ?? 1);
   const statusText: Record<string, string> = {
     QUEUED: "试跑已提交，等待执行。",
-    SUBMITTING: "试跑中，正在请求 OpenMausBot 生成配置草稿。",
+    SUBMITTING: "试跑中，正在请求 助手服务 生成配置草稿。",
     RUNNING: "试跑正在执行，等待处理结果。",
-    WAITING_APPROVAL: "OpenMausBot 需要审批，系统会保留线程并继续检查。",
-    SUBMIT_UNKNOWN: "暂时无法确认 OpenMausBot 是否收到请求，需要管理员核对操作状态。",
+    WAITING_APPROVAL: "助手服务 需要审批，系统会保留线程并继续检查。",
+    SUBMIT_UNKNOWN: "暂时无法确认 助手服务 是否收到请求，请核对操作状态。",
     FAILED: "Bot 草稿步骤失败；请查看操作状态和错误记录。",
     DONE: "试跑已完成。",
   };
@@ -1612,7 +1414,7 @@ async function processRequestDraftInspect(
   const attempt = Number.isInteger(Number(current.draftAttempt)) ? Math.max(1, Number(current.draftAttempt)) : 1;
   const attemptId = safeText(current.attemptId, 80);
   if (!adapter) {
-    const result = { ...current, status: "SUBMIT_UNKNOWN", reason: "OpenMausBot 配置不可用，未重发 POST。" };
+    const result = { ...current, status: "SUBMIT_UNKNOWN", reason: "助手服务 配置不可用，未重发 POST。" };
     if (!(await finishRequestDraftOperation(database, scope, draftJob, {
       mode: "inspection", status: "SUBMIT_UNKNOWN", result, error: { code: "BOT_CONFIG_MISSING" },
     }))) throw new Error("BOT_DRAFT_OPERATION_CHANGED");
@@ -1711,19 +1513,26 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
       status: "ACTIVE",
       scope: record(request.scope),
     }) : [];
-    const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request));
+    const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request), request);
     const available = readiness.capability !== null;
-    const blockerText = capabilityBlockerText(readiness.blocker);
+    const blockerText = capabilityBlockerText(readiness.blocker, request);
+    // Rechecking a conversational request must also prepare the missing drafts.
+    const prepareDrafts = available && request?.source === "chat" && gap.gapKey === `request-capability:${request.groupKey}`;
+    if (prepareDrafts && request) {
+      const prepared = await prepareRequest(tx, String(request.id));
+      if (prepared.status !== "READY") throw new Error("REQUEST_SOURCE_CHANGED");
+    }
     const updated = await upsertGap(tx, {
       id: gapId, gapKey: String(gap.gapKey), kind: String(gap.kind), title: String(gap.title),
       reason: available ? "复检通过：范围内存在可读取、参数已校验的数据能力。" : blockerText.reason,
-      impact: String(gap.impact ?? ""), recommendation: String(gap.recommendation ?? ""),
+      impact: String(gap.impact ?? ""), recommendation: available ? "" : blockerText.recommendation,
       relatedRequestIds: requestIds, evidence: [{ kind: "capability_recheck", available, blocker: readiness.blocker,
         matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
         checkedAt: new Date().toISOString() }],
       status: available ? "RESOLVED" : "OPEN",
     });
     for (const candidate of requests) {
+      if (prepareDrafts) continue;
       await updateMonitorRequestStatus(tx, {
         id: String(candidate.id), status: available ? "READY" : "NEEDS_CLARIFICATION", expectedVersion: Number(candidate.version),
       });
@@ -2439,6 +2248,14 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       if (!ruleVersionId) continue;
       const definition = record(version.definition);
       const verdict = evaluateDefinition(definition, eventPayload);
+      const story = definition.scenario === "release-stories";
+      const releaseId = safeText(eventPayload.releaseId,100);
+      const storyId = safeText(eventPayload.storyId,100);
+      const subject = story && releaseId && storyId ? `发版 ${releaseId} · 用户故事 ${storyId}` : objectRef;
+      if (story && (!releaseId || !storyId)) {
+        verdict.outcome = "UNKNOWN";
+        verdict.reason = "发版记录或关联用户故事编号缺失。";
+      }
       const event = await createOrMergeMonitorEvent(tx, {
         eventKey: `${source.id}:${ruleVersionId}`,
         sourceEventId: String(source.id),
@@ -2517,7 +2334,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         await enqueueInAppNotification(tx, {
           ticketId: String(ticketResult.ticket.id),
           notificationKey: `event:${event.event.id}:initial`,
-          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "待确认"}：${objectRef}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
+          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "待确认"}：${subject}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
         });
       }
       results.push({ eventId: String(event.event.id), outcome: verdict.outcome });
@@ -3901,8 +3718,8 @@ async function processBotSubmission(
 
   const failureCode = submitted.status === "failed" ? submitted.code : submitted.status;
   const failureReason = submitted.status === "failed"
-    ? "OpenMausBot 明确拒绝或无法完成本次受限请求。"
-    : "OpenMausBot 在有限提交次数后仍繁忙或限流，结论保持未知。";
+    ? "助手服务 明确拒绝或无法完成本次受限请求。"
+    : "助手服务 在有限提交次数后仍繁忙或限流，结论保持未知。";
   const failure = await database.transaction(scope, async (tx) => {
     await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", failureReason);
     return finishExternalSubmission(tx, {
@@ -3943,7 +3760,7 @@ async function processInspectJob(
     return;
   }
   if (!adapter) {
-    const missing = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: "OpenMausBot 配置已不可用，未重发 POST。" };
+    const missing = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: "助手服务 配置已不可用，未重发 POST。" };
     await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", missing, { code: "BOT_CONFIG_MISSING" }, plan,
       "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "Bot 配置缺失，未重发 POST，结论保持未知。");
     return;
@@ -4075,7 +3892,7 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
   if (!job.lease_token) throw new Error("LEASE_MISSING");
   if (!job.operation_id) {
     const done = await database.transaction(scope, (tx) => completeJob(tx, {
-      jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "缺少 OpenMausBot 运行配置和 operationId。" },
+      jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "缺少 助手服务 运行配置和 operationId。" },
     }));
     if (!done) throw new Error("LEASE_LOST");
     return;
@@ -4087,7 +3904,7 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
     if (plan) {
       await writeBotVerdicts(tx, scope, plan, null,
         "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "restricted-bot-api",
-        "OpenMausBot 配置不可用，未发起或重发请求，结论保持未知。");
+        "助手服务 配置不可用，未发起或重发请求，结论保持未知。");
     }
     const latest = await getOperation(tx, job.operation_id!);
     if (latest && !["DONE", "FAILED"].includes(String(latest.status))) {
@@ -4095,12 +3912,12 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
         operationId: job.operation_id!,
         status: "FAILED",
         expectedVersion: Number(latest.version),
-        result: { ...current, status: "FAILED", judgmentOutcome: "UNKNOWN", reason: "OpenMausBot 配置不可用；未使用 deterministic fallback。" },
+        result: { ...current, status: "FAILED", judgmentOutcome: "UNKNOWN", reason: "助手服务 配置不可用；未使用 deterministic fallback。" },
         error: { code: "BOT_CONFIG_MISSING" },
       });
       if (!updated) throw new Error("BOT_OPERATION_CHANGED");
     }
-    const done = await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "OpenMausBot 配置不可用。" } });
+    const done = await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "助手服务 配置不可用。" } });
     if (!done) throw new Error("LEASE_LOST");
     return true;
   });
@@ -4352,6 +4169,7 @@ async function run(): Promise<void> {
   const pool = createPool(config);
   const database = new MonitorDatabase(pool);
   await verifyPostgres18(pool);
+  if (config.personal) await initializeLocal(database,config.personal);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
   const scopes = resolveWorkerScopes(config);
   for (const scope of scopes) {

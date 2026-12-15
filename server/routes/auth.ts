@@ -108,6 +108,15 @@ async function provisionOidcMembership(
 }
 
 export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig, database?: MonitorDatabase): Promise<void> {
+  app.get("/api/monitor/session", async (request) => {
+    const actor=actorFromRequest(request);
+    return {actor:publicActor(actor),csrfToken:actor.csrfToken,
+      ...(config.personal ? {localSamples:config.personal==="previous-demo" && config.nodeEnv!=="production"} : {})};
+  });
+  if(config.personal){
+    app.get("/api/monitor/auth/options",async()=>({fixtureLoginEnabled:false,oidcLoginEnabled:false,identities:[]}));
+    return;
+  }
   app.get("/api/monitor/auth/options", async () => ({
     fixtureLoginEnabled: config.localFixtureAuth && config.nodeEnv !== "production",
     oidcLoginEnabled: Boolean(config.oidc),
@@ -136,7 +145,7 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
   });
 
   app.get("/api/monitor/auth/oidc/start", async (_request, reply) => {
-    if (!config.oidc) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "企业登录尚未配置" } });
+    if (!config.oidc) return reply.code(404).send({ error: { code: "NOT_FOUND", message: "账号登录尚未配置" } });
     try {
       const client = await oidcClient(config);
       const state = randomState();
@@ -199,11 +208,6 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
     } catch {
       return reply.redirect("/?auth=failed");
     }
-  });
-
-  app.get("/api/monitor/session", async (request) => {
-    const actor = actorFromRequest(request);
-    return { actor: publicActor(actor), csrfToken: actor.csrfToken };
   });
 
   app.post("/api/monitor/logout", async (_request, reply) => {

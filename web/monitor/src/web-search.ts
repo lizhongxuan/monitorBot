@@ -1,7 +1,5 @@
-export const searchPrefix = "请联网搜索并附上来源链接：";
-
-// Only explicit public-web requests and current-news questions opt in.
-// In particular, "搜索" alone can mean a lookup in the user's project.
+// Prevent web questions from creating monitoring reminders. Only OpenMausBot
+// decides whether to invoke a web tool in an ordinary conversation.
 export function isWebSearch(text: string) {
   const q = text.trim().replace(/^(?:你好[，,！! ]*|请问|请|麻烦|帮我|帮忙|你能不能|你能|你可以|能不能|能否|可以)+/, "");
   return /^(?:联网|上网|在网上|网上|网页|全网)(?:搜索|查|搜|找)|^(?:搜索|搜|查找)(?:一下)?(?:网页|全网|网上)/.test(q)

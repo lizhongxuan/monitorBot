@@ -2134,6 +2134,12 @@ export async function getHealthSummary(tx: StoreTransaction): Promise<Record<str
        (SELECT count(*) FROM operations WHERE organization_id = $1 AND project_id = $2 AND status IN ('QUEUED','RUNNING','SUBMITTING','WAITING_APPROVAL'))::integer AS "activeOperations",
        (SELECT count(*) FROM operations WHERE organization_id = $1 AND project_id = $2 AND status = 'SUBMIT_UNKNOWN')::integer AS "unknownSubmissions",
        (SELECT count(*) FROM operations WHERE organization_id = $1 AND project_id = $2 AND status = 'FAILED')::integer AS "failedOperations",
+       (SELECT count(*) FROM operations WHERE organization_id = $1 AND project_id = $2
+          AND status = 'FAILED' AND updated_at >= now() - interval '24 hours')::integer AS "failedOperations24h",
+       (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2
+          AND status <> 'SILENCED' AND created_at >= now() - interval '24 hours')::integer AS "notifications24h",
+       (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2
+          AND status = 'DELIVERED' AND created_at >= now() - interval '24 hours')::integer AS "deliveredNotifications24h",
        (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2 AND status IN ('PENDING','SENDING'))::integer AS "pendingNotifications",
        (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2 AND status = 'FAILED')::integer AS "failedNotifications",
        (SELECT count(*) FROM notifications WHERE organization_id = $1 AND project_id = $2 AND status = 'UNKNOWN')::integer AS "unknownNotifications",

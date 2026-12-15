@@ -7,7 +7,7 @@ export interface Actor {
   organizationId: string;
   projectId: string;
   roles: Role[];
-  authMode: "fixture" | "oidc" | "source";
+  authMode: "local" | "fixture" | "oidc" | "source";
   csrfToken: string;
 }
 

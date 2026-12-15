@@ -1,0 +1,113 @@
+// A clean personal install, production build, real local DB and stub model runtime.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { Pool } from "pg";
+import { createMonitorApp } from "../../server/main.ts";
+import { loadConfig } from "../../server/config.ts";
+import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
+import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+
+const databaseUrl=process.env.MONITOR_TEST_DATABASE_URL;
+assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname));
+const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+const schema="personal_"+randomUUID().replaceAll("-","");
+const pool=new Pool({connectionString:databaseUrl,options:"-c search_path="+schema});
+const database=new MonitorDatabase(pool);
+const bots=new Map(),decisions=[];
+const threadId="personal-query";
+let messages=[];
+const model=createServer(async(req,res)=>{
+  const path=req.url.split("?")[0];
+  let raw="";
+  for await(const block of req)raw+=block;
+  const body=JSON.parse(raw||"{}");
+  const send=data=>res.end(JSON.stringify(data));
+  if(path==="/api/instances")return send({instances:[{instanceId:"kiro",displayName:"Kiro",snapshot:{state:"available",authenticated:true},models:{options:[{id:"default"}]}}]});
+  if(path==="/api/bots"){
+    const bot={...body.settings,id:body.id,modelSelection:body.modelSelection,tasks:[]};
+    bots.set(bot.id,bot);
+    return send({bot});
+  }
+  const bot=bots.get(path.split("/")[3]);
+  if(path.endsWith("/tasks")){
+    bot.tasks.push({threadId});
+    return send({task:{threadId}});
+  }
+  if(bot && path.endsWith("/messages")){
+    const user={role:"user",kind:"text",id:"user",at:10,sendId:body.sendId,text:body.text};
+    const step={role:"bot",kind:"activity",id:"read",at:11,requestMessageId:user.id,
+      tool:{name:"Fetch URL",input:JSON.stringify({url:"https://example.org/",mode:"selective",searchPhrase:"AI"})}};
+    messages=[user,step,{role:"bot",kind:"options",id:"ask",requestMessageId:user.id,parentId:step.id,at:12,
+      card:{requestType:"permission",requestId:"only-once",tool:"tool",subtitle:"Fetch URL"}}];
+    return send({threadId,message:user});
+  }
+  if(bot)return send({bot});
+  if(path.endsWith("/job"))return send({threadId,now:1,state:decisions.length?"completed":"needs-input",nodes:[]});
+  if(path.endsWith("/messages"))return send({messages});
+  if(path.endsWith("/respond")){
+    decisions.push(body);
+    messages[1].tool.ok=true;
+    messages[2].card.answered="allow";
+    messages.push({role:"bot",kind:"text",id:"result",requestMessageId:"user",at:13,turnTerminal:true,turnSucceeded:true,text:"已查到示例内容"});
+    return send({ok:true,outcome:"allowed-once"});
+  }
+  send({routines:[],runs:[]});
+});
+let app,browser;
+try{
+  await pool.query("CREATE SCHEMA "+schema);
+  await applyMigrations(pool);
+  model.listen(0,"127.0.0.1");
+  await once(model,"listening");
+  const config=loadConfig({NODE_ENV:"production",DATABASE_URL:databaseUrl,MONITOR_TASKS_BASE_URL:"http://127.0.0.1:"+model.address().port});
+  const start=async()=>{
+    app=await createMonitorApp({config,database});
+    return app.listen({host:"127.0.0.1",port:0});
+  };
+  let url=await start();
+  const session=await fetch(url+"/api/monitor/session");
+  assert.equal(session.headers.get("set-cookie"),null);
+  const {actor,csrfToken}=await session.json();
+  assert.equal(actor.authMode,"local");
+  assert.deepEqual(actor.roles,[]);
+  assert.equal(actor.displayName,"我");
+  const path="/api/monitor/chats";
+  const post=async(route,data)=>{
+    const res=await fetch(url+path+route,{method:"POST",headers:{"Content-Type":"application/json","x-csrf-token":csrfToken},body:JSON.stringify(data)});
+    assert.equal(res.status,200,route+" "+(res.ok?"":await res.text()));
+    return res.json();
+  };
+  assert.equal((await fetch(url+path,{headers:{Origin:"https://example.org"}})).status,403);
+  assert.equal((await fetch(url+path+"/messages",{method:"POST"})).status,403);
+  browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||"chrome",headless:true});
+  const page=await browser.newPage({viewport:{width:1280,height:760}});
+  page.setDefaultTimeout(7500);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.goto(url+"/#chat/main");
+  await page.locator(".mb-compose textarea").waitFor();
+  assert.doesNotMatch(await page.locator("body").innerText(),/演示角色|登录|超级管理|企业账号|提醒管理员/);
+  for(const name of ["资料助手","写作助手"])await post("/bots",{name,instanceId:"kiro",model:"default"});
+  const started=await post("/messages",{requestId:randomUUID(),nativeBot:[...bots.keys()][0],message:"查一下今天的 AI 新闻"});
+  const poll=()=>post("/"+started.id+"/refresh",{});
+  assert.equal((await poll()).status,"WORKING");
+  assert.deepEqual(decisions,[{behavior:"allow",requestId:"only-once"}]);
+  assert.equal((await poll()).status,"READY");
+  await app.close();
+  url=await start();
+  await page.goto(url+"/#chat/main");
+  await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
+  await page.locator(".native-picker").click();
+  assert.deepEqual(await page.locator("dialog[open] .native-name strong").allTextContents().then(names=>names.sort()),["资料助手","写作助手"].sort());
+  assert.deepEqual(errors,[]);
+  console.log("PASS: fresh personal PC, no login or roles, two bots, automatic web read, restart and pinned chat");
+}finally{
+  await browser?.close();
+  await app?.close();
+  model.close();
+  await pool.query("DROP SCHEMA IF EXISTS "+schema+" CASCADE");
+  await database.close();
+}

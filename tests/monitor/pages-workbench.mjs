@@ -62,6 +62,65 @@ try {
   });
   await page.goto(url);
   await login("fixture-super-admin");
+  const checkSidebars = async width => {
+    const rail = page.locator(".mb-task-rail");
+    if (width > 760) {
+      await click("收起任务栏");
+      assert(!await rail.isVisible());
+    }
+    const header = page.locator(".mb-chat > header");
+    assert.equal(await header.locator("h1").count(),0);
+    assert.equal((await header.innerText()).trim(),(await header.locator(".native-picker span").innerText()).trim());
+    const right = header.locator(":is(.phone-tasks,.tasks-fold):visible");
+    assert.equal(await right.count(),1);
+    const box = await right.boundingBox();
+    const compose = await header.locator(".new-thread button").boundingBox();
+    const gap = box.x - compose.x - compose.width;
+    assert(gap >= 0 && gap <= 10, "New chat and task toggle must stay together at " + width);
+    assert(box.x + box.width >= width - 24, "Task toggle must stay at the right edge at " + width);
+    assert.equal(await right.innerText(),"");
+    if (process.env.MONITOR_VISUAL_CHECK && [1112,375].includes(width))
+      await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-folded.png"});
+    if (width > 760) {
+      await click("展开任务栏");
+      assert(await rail.isVisible());
+      assert.equal(await right.count(),0);
+    }
+    if (width >= 1160) {
+      await click("收起会话栏");
+      await click("展开会话栏");
+    } else {
+      await click("历史对话");
+    }
+    const history = width >= 1160 ? page.locator(".mb-side") : page.getByRole("dialog",{name:"历史对话"});
+    if (width >= 1160) await click("搜索历史对话");
+    await history.getByRole("searchbox").waitFor();
+    if (width >= 1160) await click("清除历史搜索");
+    assert.equal((await history.boundingBox()).x,0);
+    assert.equal(await history.getByRole("button",{name:/^(新对话|查看任务记录|长任务|Bot 设置|使用指南|工具)$/}).count(),0);
+    if (process.env.MONITOR_VISUAL_CHECK && [1112,375].includes(width))
+      await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-history.png"});
+    if (width < 1160) await page.keyboard.press("Escape");
+  };
+  await click("切换助手与 Bot 设置");
+  const settings=page.getByRole("dialog").filter({hasText:"Bot 设置"});
+  await settings.waitFor();
+  assert.doesNotMatch(await settings.innerText(),/发送方式|按 Enter 发送|对话指南|退出登录后重置/);
+  await page.keyboard.press("Escape");
+  const field=page.getByLabel("给 Bot 发消息");
+  await field.fill("保存未发草稿");
+  await field.press("Shift+Enter");
+  assert.equal(await field.inputValue(),"保存未发草稿\n");
+  await page.keyboard.press("Control+k");
+  await page.getByLabel("搜索工作台").fill("监控列表");
+  await page.getByLabel("搜索工作台").press("Enter");
+  await click("搜索与筛选监控");
+  await page.getByLabel("搜索监控").waitFor();
+  await click("清除监控筛选");
+  await click("使用指南");
+  await click("关闭指南");
+  await click("Bot 对话");
+  assert.equal(await field.inputValue(),"保存未发草稿\n");
   const session = await (await page.request.get(url+"/api/monitor/session")).json();
   const invalid = async (endpoint,data) => {
     const result = await page.request.post(url+"/api/monitor/"+endpoint,{
@@ -73,13 +132,21 @@ try {
   await invalid("requests",{...requestData,title:" ",timeWindow:{from:"2026-12-01",to:"2026-12-10"}});
   await invalid("requests",{...requestData,timeWindow:{from:"2026-12-10",to:"2026-12-01"}});
   await invalid("capabilities",{name:" ",sourceType:"api"});
-  for(const width of [1320,768,375,320]) {
+  for(const width of [1320,1112,768,713,375,320]) {
     await page.setViewportSize({width,height:720});
-    for(const tab of ["对话","监控","运行总览","监控需求","能力目录","系统健康","告警","通知记录"]) {
+    for(const tab of ["Bot 对话","监控","监控需求","AI 述求箱","能力目录","系统健康","通知回执","操作记录","处理台","全部事件"]) {
       await visit(tab);
       assert.equal(await page.locator('nav[aria-label="主导航"] [aria-current]').count(),1);
-      assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="对话"?0:1);
+      assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="Bot 对话"?0:1);
+      if (tab==="Bot 对话") {
+        await checkSidebars(width);
+        assert(!/待处理|持续监控/.test(await page.locator(".mb-chat > header").innerText()));
+      }
       await fits(width);
+      if (process.env.MONITOR_VISUAL_CHECK && [1320,1112].includes(width)) {
+        await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-"+tab+".png",animations:"disabled"});
+      }
+      assert.equal(await page.locator(".page-heading").count(),0);
       if(tab==="能力目录"){
         await click("筛选条件");
         await fits(width);
@@ -88,50 +155,54 @@ try {
     }
   }
   await page.goBack();
-  await page.getByRole("heading",{name:"事件与工单"}).waitFor();
+  await page.getByRole("main",{name:"待处理"}).waitFor();
   await page.reload();
-  await page.getByRole("heading",{name:"事件与工单"}).waitFor();
+  await page.getByRole("main",{name:"待处理"}).waitFor();
   await visit("监控");
   await page.route("**/api/monitor/session",route=>route.fulfill({status:503,body:""}),{times:1});
   await visit("刷新数据");
   await page.getByText(/仍显示上次结果/).waitFor();
   await visit("刷新数据");
-  await click("新建需求");
-  await page.keyboard.press("Escape");
-  assert.equal(await modal.count(),0);
-  await page.locator("button:focus").filter({hasText:"新建需求"}).waitFor();
-  await click("新建需求");
-  await fill("title","  ");
-  await fill("description","检查候选版本是否缺少测试");
-  await fill("objectType","候选版本");
-  await fill("scope","本周发版");
-  await fill("from","2026-12-12T08:00");
-  await fill("to","2026-12-11T08:00");
-  await click("登记需求");
-  assert.match(await text(),/空格/);
-  await fill("title","发版检查");
-  await click("登记需求");
-  assert.match(await text(),/结束时间必须晚于/);
-  await fill("to","2026-12-14T08:00");
+  await visit("监控需求");
+  assert.equal(await by("新建需求").count(),0);
+  await visit("Bot 对话");
+  await field.fill("请帮我添加一个监控需求");
+  await click("发送");
+  await page.getByText(/想监控什么/).waitFor();
+  assert.equal((await pool.query("SELECT count(*) FROM monitor_requests")).rows[0].count,"0");
+  const description="名称：发版检查；对象：候选版本；范围：本周发版；缺少测试时提醒我";
+  await field.fill(description);
   const ids = [];
-  await page.route("**/api/monitor/requests",route=>{
-    if(route.request().method()==="POST"){
-      ids.push(route.request().postDataJSON().requestId);
-      if(ids.length===1) return route.fulfill({status:503,body:""});
+  // Lose the response after the database commit. A retry must reuse the chat turn.
+  await page.route("**/api/monitor/chats/messages",async route=>{
+    ids.push(route.request().postDataJSON().requestId);
+    if (ids.length===1) {
+      const response=await route.fetch();
+      assert.equal(response.status(),200);
+      return route.fulfill({status:503,body:""});
     }
     return route.continue();
   });
-  await click("登记需求");
-  await modal.getByRole("alert").waitFor();
-  assert.equal(await modal.locator('[name="title"]').inputValue(),"发版检查");
-  await click("登记需求");
-  await modal.waitFor({state:"hidden"});
+  await click("发送");
+  await page.locator(".mb-compose [role=alert]").waitFor();
+  assert.equal(await field.inputValue(),description);
+  await click("发送");
+  await by("查看需求 · 发版检查").waitFor();
+  if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/request-chat.png"});
+  await click("查看需求 · 发版检查");
   await page.getByRole("heading",{name:"发版检查"}).waitFor();
+  assert.equal(await page.getByLabel("搜索需求").inputValue(),"发版检查");
   assert.equal(ids.length,2);
   assert.equal(ids[0],ids[1]);
   assert.equal(await page.locator(".request-row").count(),1);
+  assert.equal(await by("新建需求").count(),0);
+  assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='request.trial'")).rows[0].count,"0");
+  if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/request-inbox.png"});
+  await page.getByLabel("需求状态").selectOption("READY");
+  await page.getByText("没有匹配的需求").waitFor();
+  await click("清除筛选");
   await click("发起试跑");
-  await page.getByText("试跑中",{exact:true}).waitFor();
+  await page.locator(".request-row").getByText("试跑中",{exact:true}).waitFor();
   assert.equal(await by("发起试跑").count(),0);
   const trial = (await pool.query("SELECT id,aggregate_id,operation_id FROM jobs WHERE kind='request.trial'")).rows[0];
   const concurrent = await page.request.post(url+"/api/monitor/requests/"+trial.aggregate_id+"/trials",{
@@ -142,7 +213,7 @@ try {
   await pool.query("UPDATE operations SET status='FAILED' WHERE id=$1",[trial.operation_id]);
   await page.reload();
   await click("重新试跑");
-  await page.getByText("试跑中",{exact:true}).waitFor();
+  await page.locator(".request-row").getByText("试跑中",{exact:true}).waitFor();
   assert.equal((await pool.query("SELECT count(*) FROM jobs WHERE kind='request.trial'")).rows[0].count,"2");
   await visit("能力目录");
   await click("登记能力");
@@ -163,14 +234,18 @@ try {
   await click("退出");
   await login("fixture-viewer");
   await settled();
-  assert.equal(await by("对话").count(),0);
+  assert.equal(await by("Bot 对话").count(),0);
+  await visit("系统健康");
+  assert.equal(await by("操作记录").count(),0);
+  assert.equal((await page.request.get(url+"/api/monitor/health/audit")).status(),403);
+  await visit("监控");
   await visit("监控需求");
   assert.equal(await by("新建需求").count(),0);
   await visit("能力目录");
   assert.equal(await by("登记能力").count(),0);
   assert.equal(await by("模拟采集").count(),0);
   assert.deepEqual(errors,[]);
-  console.log("PASS: eight views at four widths, history, validation, retry identity, trial, filtering and viewer access");
+  console.log("PASS: all primary and secondary views at six widths, history, validation, retry identity, trial, filtering and viewer access");
 } finally {
   await browser?.close();
   await app?.close();

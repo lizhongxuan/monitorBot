@@ -9,6 +9,8 @@ export interface AppConfig {
   databaseUrl: string;
   sessionSecret: string;
   localFixtureAuth: boolean;
+  /** Local storage profile. Absent on explicit test fixtures and hosted deployments. */
+  personal?: "local" | "previous-demo";
   oidc?: OidcConfig;
   /** MonitorBot's local safety limit per Bot ID; this is not an OpenMausBot quota. */
   botApiRateLimit: number;
@@ -21,6 +23,7 @@ export interface AppConfig {
   openMausBotSocketPath?: string;
   openMausBotBotId?: string;
   localTaskOrigin?: string;
+  nativeBotIds?: string[];
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -197,19 +200,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (nodeEnv === "production" && localFixtureAuth) {
     throw new Error("LOCAL_FIXTURE_AUTH must be disabled in production");
   }
-  if (nodeEnv === "production" && !oidc) {
-    throw new Error("Production mode requires trusted OIDC configuration and LOCAL_FIXTURE_AUTH=false");
+  const personal = !localFixtureAuth && !oidc;
+  if (personal && env.MONITOR_LOCAL_PROFILE && !["local","previous-demo"].includes(env.MONITOR_LOCAL_PROFILE)) {
+    throw new Error("Unknown local profile");
   }
   if (localFixtureAuth && oidc) {
     throw new Error("LOCAL_FIXTURE_AUTH and OIDC cannot be enabled together");
   }
   const host = env.HOST ?? "127.0.0.1";
+  if (personal && (!["127.0.0.1", "localhost", "::1"].includes(host) || trustedProxies(env).length)) {
+    throw new Error("Personal mode requires loopback without a proxy");
+  }
   if (localFixtureAuth && !["127.0.0.1", "localhost", "::1"].includes(host)) {
     throw new Error("LOCAL_FIXTURE_AUTH may only bind to a loopback address");
   }
   const port = Number(env.PORT ?? "4170");
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PORT must be a valid TCP port");
-  const sessionSecret = env.SESSION_SECRET ?? (nodeEnv === "test" ? randomBytes(32).toString("base64url") : "");
+  const sessionSecret = env.SESSION_SECRET ?? (nodeEnv === "test" || personal ? randomBytes(32).toString("base64url") : "");
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must contain at least 32 characters");
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -220,18 +227,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const openMausBotBotId = env.OPENMAUSBOT_BOT_ID?.trim() ?? "";
   const openMausBotApiKey = env.OPENMAUSBOT_API_KEY ?? "";
   const taskOrigin = env.MONITOR_TASKS_BASE_URL?.trim();
-  if (taskOrigin && (nodeEnv === "production" || !localFixtureAuth || !/^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(taskOrigin)
+  if (taskOrigin && ((!personal && !localFixtureAuth) || !/^http:\/\/(127\.0\.0\.1|\[::1\])(:\d+)?$/.test(taskOrigin)
       || URL.parse(taskOrigin)?.origin !== taskOrigin)) {
-    throw new Error("Task history requires a loopback HTTP origin and local fixture authentication");
+    throw new Error("Task history requires a loopback HTTP origin and local mode");
   }
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
   const botId = env.MONITOR_SEARCH_BOT_ID?.trim() ?? "";
   if (origin || botId) {
     const url = URL.parse(origin);
-    if (nodeEnv === "production" || !localFixtureAuth || !url || url.origin !== origin
+    if ((!personal && !localFixtureAuth) || !url || url.origin !== origin
         || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname)
         || !/^[a-zA-Z0-9_-]{1,100}$/.test(botId) || botId === openMausBotBotId || botId === env.OPENMAUSBOT_CHAT_BOT_ID?.trim()) {
-      throw new Error("Local search requires a loopback HTTP origin, fixture auth and a dedicated Bot ID");
+      throw new Error("Local search requires a loopback HTTP origin, local mode and a dedicated Bot ID");
     }
   }
   const chatBotId = env.OPENMAUSBOT_CHAT_BOT_ID?.trim() ?? "";
@@ -264,6 +271,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl,
     sessionSecret,
     localFixtureAuth,
+    ...(personal ? {personal:env.MONITOR_LOCAL_PROFILE==="previous-demo"?"previous-demo":"local"} : {}),
     ...(oidc ? { oidc } : {}),
     botApiRateLimit: botApiRatePolicyConfig.limit,
     botApiRateWindowMs: botApiRatePolicyConfig.windowMs,
@@ -273,6 +281,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(openMausBotBaseUrl ? { openMausBotBaseUrl } : {}),
     ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
     ...(taskOrigin ? {localTaskOrigin: taskOrigin} : {}),
+    ...(taskOrigin ? { nativeBotIds: (env.MONITOR_NATIVE_BOT_IDS ?? "").split(",").map(v=>v.trim()).filter(v=>/^[\w-]{1,128}$/.test(v)) } : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),

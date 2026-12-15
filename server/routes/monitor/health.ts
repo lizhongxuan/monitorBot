@@ -42,6 +42,7 @@ export function buildNotificationListItem(row: Record<string, unknown>) {
     reason: safeNotificationText(summary.reason, 700) ?? safeNotificationText(row.verdictReason, 700),
     evidenceAt: notificationTime(summary.evidenceAt),
     detailsAvailable: Boolean(eventId),
+    channel: row.channel==="in-app" ? "站内通知" : "其他通道",
     status,
     createdAt: notificationTime(row.createdAt),
   };
@@ -101,6 +102,9 @@ export function buildHealthResponse(
     activeOperations: count(summary, "activeOperations"),
     unknownBotSubmissions: count(summary, "unknownSubmissions"),
     failedOperations: count(summary, "failedOperations"),
+    failedOperations24h: count(summary, "failedOperations24h"),
+    notifications24h: count(summary, "notifications24h"),
+    deliveredNotifications24h: count(summary, "deliveredNotifications24h"),
     pendingNotifications: count(summary, "pendingNotifications"),
     failedNotifications: count(summary, "failedNotifications"),
     unknownNotifications: count(summary, "unknownNotifications"),
@@ -177,11 +181,11 @@ export function buildHealthResponse(
     message: "外部提交或通知结果未知；系统不会自动假定成功。", severity: "warning", status: "UNKNOWN",
   });
   issues.push(currentUnavailableBots > 0 ? {
-    id: "bot-connectivity", title: "OpenMausBot 连接",
+    id: "bot-connectivity", title: "助手服务连接",
     message: `${currentUnavailableBots} 个 Bot 最近一次明确服务响应表明不可用；检查底座服务与受影响操作。明确失败的操作保持 FAILED，不会自动重发；后续成功调用会清除此连接告警。`,
     severity: "warning", status: "UNAVAILABLE",
   } : {
-    id: "bot-connectivity", title: "OpenMausBot 连接",
+    id: "bot-connectivity", title: "助手服务连接",
     message: "当前没有可用于判断 Bot 连接状态的明确服务失败记录；连接状态未知。", severity: "unknown", status: "UNKNOWN",
   });
   issues.push({
@@ -317,6 +321,18 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
     const actor = requestActor(request);
     const rows = await deps.database.transaction(storeScope(actor), (tx) => listNotifications(tx, { limit: 200 }));
     return { items: rows.map(buildNotificationListItem) };
+  });
+
+  app.get("/api/monitor/health/audit", async (request, reply) => {
+    const actor = requestActor(request);
+    reply.header("Cache-Control", "no-store");
+    if (!requireRoles(actor, "admin")) {
+      return denyRole(deps.database, actor, reply, {action:"health.audit", objectType:"health"});
+    }
+    const rows = await deps.database.transaction(storeScope(actor), tx => listAudit(tx, {limit:100}));
+    return {items: rows.map(({id,action,outcome,occurredAt,userId}) => ({
+      id, action, outcome, occurredAt, actor: !userId || userId==="system:monitor-worker" ? "系统" : userId===actor.userId ? "我" : "其他成员",
+    }))};
   });
 
   app.get("/api/monitor/health", async (request) => {

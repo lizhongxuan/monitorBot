@@ -1,13 +1,21 @@
-const introduction = "我是 MonitorBot，你的企业监控助手。可以直接和我聊天，也可以让我查告警、核对证据、查看任务记录或设置提醒。";
-const model = "我是 MonitorBot。当前对话没有提供可核实的模型版本。";
-const english = "I'm MonitorBot, your monitoring assistant. I can answer questions, check alerts and evidence, track tasks, and help set up monitoring.";
+// Use the name of the bot bound to this conversation, even when reading old turns.
+export function botIdentity(name?: string) {
+  const label = name?.trim() || "对话助手";
+  return /bot$/i.test(label) ? label : label + "Bot";
+}
 
-// Product identity belongs to this workspace. Match only a standalone question.
-// Quoted text, translation requests and compound questions remain normal chat.
-export function profileAnswer(message: string): string | undefined {
+export function approvalMessage(name?:string) {
+  return `${botIdentity(name)} 需要你确认本次工具调用。`;
+}
+
+export function profileAnswer(message: string, name?: string): string | undefined {
+  const bot = botIdentity(name);
+  const introduction = `我是${bot}。可以直接和我聊天，也可以让我查告警、核对证据、查看任务记录或设置提醒。`;
+  const model = `我是${bot}。当前对话没有提供可核实的模型版本。`;
+  const english = `I'm ${bot}. I can answer questions, check alerts and evidence, track tasks, and help set up monitoring.`;
   const input = message.normalize("NFKC").trim().replace(/[\s，,。!？?、~！'’]+/g, "")
     .replace(/^(?:你好|您好|请问|请|能否|可以|麻烦|能不能|能|嗨)+/, "")
-    .replace(/[吗呢呀啊吧嘛]+$/, "");
+    .replace(/[吗呢呀啊吧]+$/, "");
   const firstUse = input.replace(/^(?:我)?(?:是)?(?:第一次|首次|刚开始)(?:使用|用|来)(?:你|这个助手|MonitorBot)?/i, "");
   if (/^(?:你|您)?(?:都)?(?:能|可以|会)(?:帮我|为我|替我)?(?:做什么|干嘛|做啥|干什么|做些什么|做哪些事|做点什么)$/.test(firstUse)
       || /^(?:怎么用|如何使用)(?:你|这个助手|MonitorBot)?$/i.test(firstUse)) {
@@ -18,15 +26,25 @@ export function profileAnswer(message: string): string | undefined {
   if (/^(?:[你您](?:到底|究竟)?是谁|你是什么|你是(?:个)?(?:什么|哪个|哪种)(?:机器人|助手|AI|Bot|工具)|你叫什么(?:名字)?|你是(?:谁啊|哪位|MonitorBot|OpenMausBot)|你是干什么的|你是谁你能干嘛|你的(?:名字|身份)(?:是)?(?:什么|谁)|(?:请你|你)?(?:介绍(?:一下|下)?(?:你自己|自己|你)|自我介绍(?:一下|下)?)|你(?:都)?(?:能|可以|会)(?:做什么|干嘛|做啥|干什么)|你有什么功能|你是谁你能做什么|你是谁能做什么)$/i.test(input)) return introduction;
 }
 
-// The service may identify itself in a legacy answer or after a delayed reply.
-// Never edit the user's message, the raw audit record, or a discussion of other software.
-export function presentReply(message: string, answer: string) {
-  if (!/open[\s_-]*maus[\s_-]*bot/i.test(answer)) return answer;
-  const own = profileAnswer(message);
-  if (own) return own;
-  if (/你(?:到底|究竟)?是谁|介绍.{0,4}自己|你的身份|你的名字|你叫什么|你是.{0,16}(?:助手|机器人|bot)|你.{0,6}模型|who are you|introduce yourself/i.test(message)
-      && !/翻译|引用|改写|写一|讨论/.test(message)) {
-    return /who are you|introduce yourself/i.test(message) ? english : introduction;
-  }
-  return answer;
+// Keep product names in user questions and quoted material. Only rewrite the
+// assistant's introduction and service-generated messages, never the stored text.
+const service = /(?:open[\s_-]*)?maus[\s_-]*bot/gi;
+export function serviceText(text:string, name?:string) {
+  return text.replace(service, () => name ? botIdentity(name) : "助手");
+}
+
+export function presentReply(message:string, answer:string, name?:string) {
+  if (answer.endsWith("需要你确认本次工具调用。请在原应用审批后刷新回复。") ||
+      answer === "此工具需要确认。请在 OpenMausBot 审批本次操作，再刷新回复。" ||
+      answer === "这次操作需要你在 OpenMausBot 中确认权限。") return approvalMessage(name);
+  if (answer === "OpenMausBot 检测到重复调用。请在原应用核对是否继续，再刷新回复。")
+    return "检测到重复调用，等待确认。";
+  if (answer === "目标等待处理，请在 OpenMausBot 中确认。") return "目标等待处理。";
+  const own = profileAnswer(message,name);
+  if (own && /^(?:我是\s*MonitorBot[，。]|I'm MonitorBot\b|我是\s*OpenMausBot)/i.test(answer)) return own;
+  if (!own && /翻译|引用|改写|写一|讨论|(?:open[\s_-]*)?maus[\s_-]*bot/i.test(message)) return answer;
+  const identity = botIdentity(name);
+  const reply = answer.replace(/((?:^|[。！？!?\n])\s*(?:你好[，！!]\s*)?我是)\s*(?:[^，,。\n]{1,60}[，,]\s*)?(?:MonitorBot|(?:Open)?MausBot)\s*(?:的?\s*(?:对话助手|AI助手|助手))?(?=[，,。！!\s]|$)/gi,
+    (_, start:string) => start + identity);
+  return serviceText(reply,identity);
 }

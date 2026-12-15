@@ -306,14 +306,26 @@ export const monitorApi = {
   operation: (id: string, options?: MonitorRequestOptions) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id), options),
 };
 
-import type { ChatDetail, ChatPage, ChatSummary, ChatTask, SendChatBody } from "./chat-contract";
+import type { ChatDecision, ChatDetail, ChatPage, ChatSummary, ChatTask, SendChatBody } from "./chat-contract";
 
 const chatPath = "/api/monitor/chats";
 const cursor = (before?: string) => before ? "?before=" + encodeURIComponent(before) : "";
 export const chatApi = {
+  pin: (chatId?:string) => request<{chatId:string|null}>(chatPath+"/pin", {
+    method:"POST",body:JSON.stringify({chatId}),
+  }),
+  resume: (bot:string,preferred:string) => {
+    const query=new URLSearchParams();
+    if(bot) query.set("bot",bot);
+    if(preferred) query.set("preferred",preferred);
+    return request<{chat:ChatDetail|null}>(chatPath+"/resume?"+query);
+  },
   list: (before?: string) => request<ChatPage<ChatSummary> & { pendingGoals?: number }>(chatPath + cursor(before)),
   history: (id: string, before?: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + cursor(before)),
   send: (body: SendChatBody) => request<ChatDetail>(chatPath + "/messages", {
+    method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
+  }),
+  respond: (id: string, body: ChatDecision) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/respond", {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
   }),
   refresh: (id: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + "/refresh", {

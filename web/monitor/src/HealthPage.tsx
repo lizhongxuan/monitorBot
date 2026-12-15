@@ -8,6 +8,7 @@ interface Props {
   onOpen: () => void;
   revision: number;
   canInspect?: boolean;
+  receipts?: () => void;
 }
 
 function Readings({ health }: Pick<Props, "health">) {
@@ -31,23 +32,39 @@ export function HealthBrief({ health, onOpen }: Props) {
   </button>;
 }
 
-export function HealthPage({ health, revision, canInspect, onOpen }: Props) {
+export function HealthPage({ health, revision, canInspect, onOpen, receipts }: Props) {
   const { title, tone, actions, notes } = healthSummary(health);
   const first = actions[0];
   const metrics = health.metrics ?? {};
   return <div className="hp-page">
-    <section className="hp-box hp-summary" aria-label="运行情况">
-      <h2 className={"hp-state hp-" + tone}>{title}</h2>
+    <section className="hp-box hp-summary" aria-label="健康结论">
+      <div className="mb-line"><h2 className={"hp-state hp-" + tone}>{title}</h2><button className="text-button" onClick={receipts}>查看通知回执</button></div>
       {first && <p>{issueDetail(first)}</p>}
       {actions.slice(1).map((issue, i) => <details className="hp-extra" key={issue.id ?? i}>
         <summary>{issueTitle(issue)}</summary>
         <p>{issueDetail(issue)}</p>
       </details>)}
       {notes.length > 0 && <p>{notes.join("，")}。</p>}
-      <Readings health={health}/>
+
+    </section>
+    <section className="health-overview" aria-label="运行情况">
+      <div className="mb-line"><h3>最近 24 小时</h3><small>积压与数据时效按当前状态显示</small></div>
+      <div className="health-metrics">
+        <div>采集成功率<strong>{metric(metrics,"collectorSuccessRate24h")}</strong>
+          <small>{metric(metrics,"successfulCollectorPollJobs24h")} / {metric(metrics,"collectorPollJobs24h")} 批</small></div>
+        <div>最新数据<strong>{metric(metrics,"latestSourceEventAt")}</strong>
+          <small>{metric(metrics,"staleDataSources")} 个来源超时</small></div>
+        <div>积压任务<strong>{metric(metrics,"queuedJobs")}</strong>
+          <small>{metric(metrics,"runningJobs")} 个执行中</small></div>
+        <div>失败操作<strong>{metric(metrics,"failedOperations24h")}</strong>
+          <small>{metric(metrics,"unknownBotSubmissions")} 项提交待核对</small></div>
+        <div>通知送达<strong>{metrics.notifications24h===0 ? "暂无通知" : metric(metrics,"deliveredNotifications24h")+" / "+metric(metrics,"notifications24h")}</strong>
+          <small>不含已静默通知</small></div>
+      </div>
     </section>
     {canInspect && <HealthIssues revision={revision} onRetried={onOpen} />}
     <section className="hp-box hp-metrics" aria-label="详细指标">
+      <h3>运行明细</h3>
       {groups.map(([label, fields]) => <details key={label}>
         <summary>{label}</summary>
         <dl>{Object.entries(fields).map(([key, name]) =>

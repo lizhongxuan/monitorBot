@@ -11,6 +11,13 @@ export default defineConfig({
   build: {
     outDir: resolve(root, "../../dist/web"),
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "markdown", test: /node_modules[\\/]remark-[^\\/]+[\\/]/ }],
+        },
+      },
+    },
   },
   server: {
     proxy: {

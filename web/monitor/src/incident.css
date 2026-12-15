@@ -1,0 +1,72 @@
+/* Details are shared by the workbench and the chat evidence drawer. */
+.incident {container:incident / inline-size;min-width:0;overflow-wrap:anywhere;color:#1b243a}
+.desk-reader .incident {padding-top:20px}
+.incident-header,.ask-event,.incident-meta,.desk-suggestion,.incident-proof h3,.log-nav {
+  display:flex;align-items:center;gap:12px;
+}
+.incident-header {min-height:34px;gap:8px}
+.incident-header .desk-meta {margin-right:auto;flex-wrap:wrap;gap:9px}
+.ask-event {gap:6px;font-size:13px}
+.incident > h2 {font-size:clamp(18px,2.5cqw,23px);line-height:1.48;margin:12px 0 8px;letter-spacing:-.02em}
+.incident-meta {flex-wrap:wrap;gap:4px 18px;color:var(--subtle);font-size:13px}
+.incident > p {font-size:14px;white-space:pre-wrap}
+.incident-proof {margin-block:24px}
+.incident-proof h3 {font-size:14px;margin:0 0 10px;gap:10px;flex-wrap:wrap}
+.incident-proof small,.log-entry small {font-weight:400;font-size:12px;color:var(--subtle)}
+.attempts {display:flex;max-width:560px;gap:12px}
+.attempts .evidence-line {flex:1;display:flex;align-items:center;gap:9px}
+.attempts .evidence-line:before {
+  content:"";width:7px;height:7px;border-radius:50%;background:#8d94ae;box-shadow:0 0 0 4px #f2f3f7;margin-left:4px;flex:none;
+}
+.attempts [data-result=failed]:before {background:#da4954;box-shadow:0 0 0 4px #fff0f1}
+.attempts [data-result=success]:before {background:#118164;box-shadow:0 0 0 4px #def6ee}
+.attempts .evidence-line:not(:last-child):after {content:"";height:1px;background:#dde2ec;flex:1}
+.evidence-line {font-size:14px;line-height:1.7}
+.evidence-line time {font-variant-numeric:tabular-nums}
+.observations .evidence-line {display:flex;gap:14px;padding:4px 0}
+.observations time {color:var(--subtle);flex:none;max-width:100px}
+.desk-suggestion {margin:20px 0 24px;padding:12px 16px;background:#f5f6ff;border-radius:10px;color:#47457b;font-size:14px;line-height:1.6}
+.desk-suggestion button {margin-left:auto;flex:none}
+.desk-suggestion:not(:has(span)) {padding:0;background:none}
+.log-nav {border-bottom:1px solid var(--edge);gap:24px}
+.log-nav button {display:flex;align-items:center;gap:6px;background:none;border:0;padding:12px 0;color:var(--subtle);font-weight:550;font-size:14px;border-bottom:2px solid transparent}
+.log-nav button[aria-pressed=true] {border-color:var(--accent);color:var(--accent)}
+.log-nav small {padding:1px 6px;background:#eff1f6;border-radius:6px;font-size:12px;font-weight:500}
+.log-entry {border-bottom:1px solid #edf0f5}
+.incident .log-entry summary {cursor:pointer;list-style:none;display:grid;align-items:center;grid-template-columns:104px 90px 1fr 12px;gap:16px;padding:13px 4px;font-size:13px;color:var(--subtle);font-weight:400}
+.log-entry summary::-webkit-details-marker {display:none}
+.incident .raw summary {grid-template-columns:126px 1fr 12px}
+.log-entry summary strong {font-weight:550;color:#2b3752;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.log-entry summary:after {content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
+.log-entry[open] summary:after {transform:rotate(45deg)}
+.log-entry[open] summary strong,.log-entry summary:hover strong,.log-nav button:hover {color:var(--accent)}
+.log-entry > div {padding:10px 14px;margin-bottom:12px;background:#f7f8fc;border-radius:8px;font-size:13px;white-space:pre-wrap;line-height:1.8}
+.log-entry small {display:block}
+.log-more {margin:12px auto;display:block}
+.incident-info dl {display:grid;grid-template-columns:auto 1fr;gap:12px 16px;font-size:13px;padding:6px 0}
+.incident-info dt {color:var(--subtle)}
+.incident-info dd {margin:0}
+.edit-dialog:has(.incident-edit) {width:min(456px,calc(100vw - 28px))}
+.incident-edit {grid-template-columns:minmax(0,1fr);gap:16px}
+.incident-edit h2 {margin:0;font-size:18px}
+.incident-edit p {margin:0;font-size:14px;color:var(--subtle);overflow-wrap:anywhere}
+.incident-edit label {display:grid;gap:6px;font-weight:550;font-size:14px}
+.incident-edit :is(input,select,textarea) {min-width:0;width:100%;padding:10px;border:1px solid var(--edge);border-radius:8px;background:white;color:inherit;font-weight:400}
+.incident-edit .button-group {justify-content:flex-end}
+.incident-edit [role=alert] {color:#b73540}
+@container incident (max-width:500px) {
+  .desk-suggestion {font-size:13px;padding:12px}
+  .log-nav {gap:16px}
+  .incident .log-entry summary {grid-template-columns:auto auto 1fr 10px;gap:10px;font-size:12px;padding-inline:1px}
+  .incident .raw summary {grid-template-columns:auto minmax(0,1fr) 10px}
+  .incident-meta {gap:4px 12px;font-size:12px}
+  .attempts {gap:8px}
+  .attempts .evidence-line {gap:6px;font-size:13px}
+}
+@container incident (max-width:310px) {
+  .attempts {flex-direction:column}
+  .attempts .evidence-line:after {display:none}
+  .log-nav {gap:10px}
+  .log-nav button {font-size:13px}
+  .desk-suggestion {flex-wrap:wrap}
+}

@@ -34,7 +34,8 @@ describe("local browser search", () => {
   it("requires paired loopback settings and a separate Bot", () => {
     const env = { NODE_ENV: "test", DATABASE_URL: "mock", LOCAL_FIXTURE_AUTH: "true", MONITOR_SEARCH_BASE_URL: config.origin, MONITOR_SEARCH_BOT_ID: config.botId };
     expect(loadConfig(env).localSearch).toEqual(config);
-    for (const overrides of [{ LOCAL_FIXTURE_AUTH: "false" }, { MONITOR_SEARCH_BOT_ID: "" }, { MONITOR_SEARCH_BASE_URL: "http://example.org" },
+    expect(loadConfig({...env,LOCAL_FIXTURE_AUTH:"false",NODE_ENV:"production"}).localSearch).toEqual(config);
+    for (const overrides of [{ MONITOR_SEARCH_BOT_ID: "" }, { MONITOR_SEARCH_BASE_URL: "http://example.org" },
       { MONITOR_SEARCH_BASE_URL: "http://u:p@127.0.0.1" }, { OPENMAUSBOT_BOT_ID: config.botId }]) {
       expect(() => loadConfig({ ...env, ...overrides })).toThrow("Local search");
     }

@@ -1,4 +1,5 @@
 import type { AppConfig } from "./config.ts";
+import { localScope } from "./monitor/personal.ts";
 import { fixtureIdentities } from "./monitor/auth.ts";
 import type { StoreScope } from "./monitor/store/types.ts";
 
@@ -6,8 +7,9 @@ const WORKER_USER_ID = "system:monitor-worker";
 
 /** Resolve only the explicitly configured workspace scopes the Worker may process. */
 export function resolveWorkerScopes(
-  config: Pick<AppConfig, "localFixtureAuth" | "oidc">,
+  config: Pick<AppConfig, "localFixtureAuth" | "oidc" | "personal">,
 ): StoreScope[] {
+  if(config.personal)return [{...localScope(config.personal),userId:WORKER_USER_ID}];
   if (config.localFixtureAuth) {
     const seen = new Set<string>();
     return fixtureIdentities.flatMap((identity) => {

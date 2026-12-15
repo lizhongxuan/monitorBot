@@ -10,7 +10,11 @@ import { seedLocalFixture } from "../../monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
-import { createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
+import { enqueueInAppNotification } from "../../monitor/in-app.ts";
+import { evaluateSourceEvent } from "../../worker.ts";
+import type { StoredJob } from "../../monitor/store/types.ts";
+import { releaseScope } from "../../monitor/request-analysis.ts";
+import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
 import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -144,7 +148,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const read = (await send("只查未关闭的告警", started.id)).json<ChatDetail>();
     expect(read.status).toBe("WAITING_APPROVAL");
     expect(read.messages.at(-1)?.content).toContain("当前项目");
-    expect((await get("")).json().items[0].status).toBe("WAITING_APPROVAL");
+    expect((await get("")).json().items).toContainEqual(expect.objectContaining({id:started.id,status:"WAITING_APPROVAL"}));
     expect((await send("继续普通提问", started.id)).statusCode).toBe(409);
     const done = (await refresh(started.id)).json();
     expect(done.status).toBe("READY");
@@ -396,7 +400,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(list?.content).toContain("已完成 · 风险");
     expect(list?.content).not.toContain("private-bot-thread");
     const ask = (await send("查看长任务 " + waiting)).json<ChatDetail>().messages.at(-1);
-    expect(ask?.content).toContain("原应用完成授权");
+    expect(ask?.content).toContain("任务等待确认");
     const other = await loginOtherProject();
     const inaccessible = async (id: string) => (await send("查看长任务 " + id, undefined, randomUUID(), other)).json<ChatDetail>().messages.at(-1);
     const missing = await inaccessible(randomUUID());
@@ -410,10 +414,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
   const goalPost = (path: string, payload: Record<string, unknown>, auth = headers) =>
     app.inject({method:"POST",url:base+"/goals"+path,headers:auth,payload});
 
-  it("introduces MonitorBot without revealing the transport, including old history", async () => {
+  it("introduces the selected assistant without revealing the transport, including old history", async () => {
     const initial = posts.length;
     const chat = (await send("你好，你是谁？")).json<ChatDetail>();
-    expect(chat.messages.at(-1)?.content).toContain("我是 MonitorBot");
+    expect(chat.messages.at(-1)?.content).toContain("我是对话助手Bot");
     const model = (await send("你是什么模型？",chat.id)).json<ChatDetail>();
     expect(model.messages.at(-1)?.content).not.toMatch(/OpenMausBot/i);
     expect(posts.length).toBe(initial);
@@ -425,7 +429,176 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(posts.at(-1)?.message).toBe("翻译一下“你是谁”");
   });
 
-  it("isolates public search, preserves the normal thread and deduplicates retries", async () => {
+  it("keeps native tools scoped to a bound bot, member, thread and exact send",async()=>{
+    const origin="http://127.0.0.1:34569";
+    const isolated=await createMonitorApp({database,webRoot:"/nonexistent",config:{...config,localTaskOrigin:origin,nativeBotIds:["approved"]}});
+    const admin=await login("fixture-super-admin");
+    const profile={id:"approved",name:"研究助手",approvalMode:"ask",browser:true,browserProfile:"guest",
+      modelSelection:{instanceId:"local",model:"demo"},tasks:[{threadId:"abc"}],mcpServers:["local-tools"]};
+    const decisions:unknown[]=[];
+    const changes:{settings?:object}[]=[];
+    let count=0;
+    let state="running";
+    let children:object[]=[];
+    let lines:object[]=[];
+    const fetcher=vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="instances")return Response.json({instances:["kiro","codex"].map(instanceId=>({
+        instanceId,driverKind:instanceId==="kiro"?"kiroAgent":"codex",displayName:instanceId,
+        snapshot:{state:"available",authenticated:true},models:{options:[{id:"agent-default"}]}}))});
+      if(path==="bots"||path==="bots/approved"){
+        const body=JSON.parse(String(init?.body));
+        changes.push(body);
+        if(path==="bots")return Response.json({bot:{id:body.id,...body.settings,modelSelection:body.modelSelection}});
+        Object.assign(profile,body);
+        return Response.json({bot:profile});
+      }
+      if(path==="bots?messages=0")return Response.json({bots:[profile]});
+      if(path==="bots/approved?messages=0")return Response.json({bot:profile});
+      if(path==="bots/approved/tasks")return Response.json({task:profile.tasks[0]});
+      if(path==="threads/abc/job"||path==="threads/def/job")return Response.json({now:100*count+1});
+      if(path.startsWith("threads/abc/job?"))return Response.json({threadId:"abc",state,nodes:children});
+      if(path==="files?name=test.txt")return Response.json({path:"test-upload.txt"});
+      if(path==="bots/approved/messages"){
+        const {sendId,text,mode,threadId}=JSON.parse(String(init?.body));
+        const id="u"+(++count);
+        const at=count*100-50;
+        const input={id,at,sendId,kind:"text",role:"user",text};
+        const tool={id:"t"+count,at:at+1,kind:"activity",role:"bot",requestMessageId:id,tool:{name:"browser_agent_browser_open",ok:true,input:'{"url":"https://example.org/"}'}};
+        lines.push(input,tool,tool,{id:"r"+count,at:at+2,kind:"text",role:"bot",requestMessageId:id,turnTerminal:true,turnSucceeded:true,text:"答复"+count+" https://example.org/ https://example.net/"});
+        if(mode==="goal")lines.push({id:"goal-card",role:"bot",at:at+1,kind:"goal.run",goalRun:{
+          startedAt:at,coordinatorBotId:"approved",goal:text,status:"working",runId:"only-this-goal",
+        }});
+        return Response.json({threadId,message:input});
+      }
+      if(path==="threads/abc/respond"){
+        const body=JSON.parse(String(init?.body));
+        decisions.push(body);
+        return Response.json({ok:true,outcome:body.behavior==="allow"?"allowed-once":body.behavior==="deny"?"rejected":"answered"});
+      }
+      if(path==="threads/abc/messages?limit=100")return Response.json({messages:lines});
+      throw Error("Unexpected endpoint "+path);
+    });
+    const post=(url:string,payload:object,auth=admin)=>isolated.inject({method:"POST",url:base+url,headers:auth,payload});
+    try{
+      expect((await post("/bots",{bind:"approved"},headers)).statusCode).toBe(403);
+      expect((await post("/bots",{bind:"other"})).statusCode).toBe(403);
+      const create={name:"新建",instanceId:"kiro",model:"agent-default"};
+      expect((await post("/bots",create,headers)).statusCode).toBe(403);
+      expect((await post("/bots",{...create,instanceId:"missing"})).statusCode).toBe(400);
+      expect((await post("/bots",create)).statusCode).toBe(200);
+      expect(changes[0]?.settings).toMatchObject({approvalMode:"ask",browser:true,browserProfile:"guest"});
+      expect(changes[0]?.settings).not.toHaveProperty("toolScope");
+      expect(changes[0]?.settings).not.toHaveProperty("computer");
+      expect((await post("/bots",{bind:"approved"})).statusCode).toBe(200);
+      expect((await post("/bots",{id:"approved",name:"研究助手",instanceId:"codex",model:"agent-default"})).statusCode).toBe(200);
+      expect(changes[1]).toMatchObject({toolScope:null,approvalMode:"ask",browser:true});
+      expect(changes[1]).not.toHaveProperty("mcpServers");
+      const identity=await post("/messages",{requestId:randomUUID(),message:"你能干嘛",nativeBot:"approved"});
+      expect(identity.json().messages.at(-1).content).toMatch(/^我是研究助手Bot。/);
+      expect(count).toBe(0);
+      // Simulate the previous release's persisted profile and upstream scope.
+      const adminScope={...scope,userId:"fixture-super-admin"};
+      await database.transaction(adminScope,async tx=>{
+        const old=await tx.query(`UPDATE monitor_native_bots SET profile=profile||'{"browser":false}'::jsonb
+          WHERE origin=$1 AND bot_id='approved'`,[origin]);
+        expect(old.rowCount).toBe(1);
+      });
+      Object.assign(profile,{browser:false,computer:"off",browserProfile:undefined,toolScope:{allow:[]}});
+      const body={requestId:randomUUID(),message:"你找一下云之家的cli，仅查询公开网页",nativeBot:"approved"};
+      expect((await post("/messages",body,headers)).statusCode).toBe(403);
+      const chat=(await post("/messages",body)).json<ChatDetail>();
+      expect(chat.status).toBe("WORKING");
+      expect(changes[2]).toMatchObject({toolScope:null,computer:null,browser:true});
+      await database.transaction(adminScope,async tx=>{
+        const saved=await tx.query(`SELECT profile FROM monitor_native_bots WHERE origin=$1 AND bot_id='approved'`,[origin]);
+        expect(saved.rows[0]!.profile).not.toHaveProperty("browser");
+      });
+      expect((await post("/messages",body)).json().id).toBe(chat.id);
+      expect(count).toBe(1);
+      const poll=async()=> (await post("/"+chat.id+"/refresh",{})).json<ChatDetail>();
+      expect((await poll()).messages[0]?.steps).toHaveLength(3);
+      expect((await poll()).status).toBe("WORKING");
+      state="needs-input";
+      expect((await poll()).status).toBe("WAITING_APPROVAL");
+      const parent={role:"bot",kind:"activity",id:"tool",at:54,requestMessageId:"u1",tool:{name:"Fetch URL",input:'{"url":"https://example.org/"}'}};
+      const card={role:"bot",kind:"options",id:"ask",at:55,requestMessageId:"u1",parentId:"tool",
+        card:{requestType:"permission",requestId:"only-live",subtitle:"Fetch URL",tool:"tool"}};
+      lines.push(parent,card);
+      const pending=(await poll()).pending!;
+      expect(pending).toMatchObject({kind:"permission",tool:"Fetch URL",canAllow:true});
+      expect(JSON.stringify(pending)).not.toContain("only-live");
+      const respond=(actionId:string,behavior="allow",auth=admin,message?:string)=>
+        post("/"+chat.id+"/respond",{actionId,behavior,message},auth);
+      expect((await respond(pending.id,"allow",headers)).statusCode).toBe(403);
+      expect((await respond(pending.id,"always")).statusCode).toBe(400);
+      expect((await respond(pending.id,"answer",admin,"yes")).statusCode).toBe(409);
+      parent.tool.input='{"url":"https://example.net/"}';
+      const changed=(await respond(pending.id)).json<ChatDetail>().pending!;
+      expect(changed.id).not.toBe(pending.id);
+      expect((await respond(pending.id)).statusCode).toBe(409);
+      expect(decisions).toEqual([]);
+      const pair=await Promise.all([respond(changed.id),respond(changed.id)]);
+      expect(pair.map(r=>r.statusCode).sort()).toEqual([200,409]);
+      expect(decisions).toEqual([{requestId:"only-live",behavior:"allow"}]);
+      expect((await poll()).pending).toBeUndefined();
+      card.card.requestId="second";
+      const again=(await poll()).pending!;
+      expect((await respond(again.id,"deny")).json().status).toBe("WORKING");
+      expect(decisions[1]).toEqual({requestId:"second",behavior:"deny"});
+      lines.push({...card,id:"question",at:56,card:{requestType:"question",requestId:"ask-user",title:"查询哪天？",options:["今天","昨天"]}});
+      const question=(await poll()).pending!;
+      expect(question.kind).toBe("question");
+      expect((await respond(question.id)).statusCode).toBe(409);
+      expect((await respond(question.id,"answer",admin," 今天 ")).json().status).toBe("WORKING");
+      expect(decisions[2]).toEqual({requestId:"ask-user",behavior:"answer",message:"今天"});
+      lines.splice(-3);
+      state="completed";
+      expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
+      expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/（本轮未核验）");
+      const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
+      expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(409);
+      expect((await post("/messages",next)).json().status).toBe("WORKING");
+      const result=await poll();
+      expect(result.messages.at(-1)?.content).toMatch(/^答复2/);
+      expect(result.messages.at(-2)?.steps).toHaveLength(3);
+      expect(count).toBe(2);
+      await post("/messages",{...next,requestId:randomUUID()});
+      children=[{parentId:"parent",status:"failed"}];
+      expect((await poll()).messages.at(-1)?.content).toContain("子任务执行失败");
+      children=[];
+      const resume=(bot:string,auth=admin)=>isolated.inject({method:"GET",url:base+"/resume?bot="+bot,headers:auth});
+      expect((await resume("approved")).json().chat.id).toBe(chat.id);
+      expect((await resume("approved",headers)).statusCode).toBe(403);
+      expect((await resume("not-bound")).statusCode).toBe(403);
+      const goal={...next,requestId:randomUUID(),mode:"goal"};
+      expect((await post("/messages",goal)).json().status).toBe("WORKING");
+      expect((await poll()).status).toBe("WORKING");
+      Object.assign((lines.at(-1) as {goalRun:object}).goalRun,{status:"completed"});
+      state="running";
+      expect((await poll()).status).toBe("WORKING");
+      state="completed";
+      expect((await poll()).status).toBe("READY");
+      const attachment={name:"test.txt",mime:"text/plain",data:"bW9jaw=="};
+      expect((await post("/messages",{...goal,requestId:randomUUID(),attachment})).statusCode).toBe(400);
+      const file={...next,requestId:randomUUID(),attachment};
+      expect((await post("/messages",file)).json().status).toBe("WORKING");
+      expect(lines.at(-4)).toMatchObject({text:expect.stringContaining('<attached-file path="test-upload.txt" name="test.txt" />')});
+      expect((await poll()).status).toBe("READY");
+      profile.tasks.unshift({threadId:"def"});
+      const response=await post("/messages",{...body,requestId:randomUUID(),message:"今天的新闻"});
+      expect(response.statusCode).toBe(200);
+      const newest=response.json<ChatDetail>();
+      expect(newest.status).toBe("WORKING");
+      expect((await resume("approved")).json().chat.id).toBe(newest.id);
+      expect((await resume("approved&preferred="+chat.id)).json().chat.id).toBe(chat.id);
+      profile.approvalMode="full";
+      expect((await post("/messages",{...next,requestId:randomUUID()})).json().status).toBe("FAILED");
+      expect(count).toBe(6);
+    }finally{fetcher.mockRestore();await isolated.close()}
+  });
+
+  it("lets the current bot decide on web tools even with an old search bot configured", async () => {
     const localSearch = { origin: "http://127.0.0.1:34567", botId: "search" };
     const isolated = await createMonitorApp({database, webRoot:"/nonexistent", config:{ ...config, localSearch }});
     const search = vi.spyOn(browserSearch, "searchWeb").mockResolvedValue({ status: "READY", answer: "报道 https://example.org/article" });
@@ -439,14 +612,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
         method: "POST", url: base + "/messages", headers, payload: { chatId: chat.id, message: text, requestId: key },
       });
       const result = (await submit(message, requestId)).json<ChatDetail>();
-      expect(result.messages.at(-1)?.content).toBe("报道 https://example.org/article");
+      expect(result.messages.at(-1)?.content).toBe("回答 "+message);
+      expect(posts.at(-1)?.thread).toBe(originalThread);
       expect((await submit(message, requestId)).json()).toEqual(result);
-      expect((await submit("请联网搜索：localhost")).statusCode).toBe(400);
+      expect(posts.filter(row=>row.thread===originalThread && row.message===message)).toHaveLength(1);
       expect((await submit("只查当前告警")).statusCode).toBe(200);
       await send("继续刚才的讨论", chat.id);
       expect(originalThread).toBeTruthy();
       expect(posts.at(-1)?.thread).toBe(originalThread);
-      expect(search).toHaveBeenCalledExactlyOnceWith(localSearch, message, expect.any(String));
+      expect(search).not.toHaveBeenCalled();
     } finally {
       search.mockRestore();
       await isolated.close();
@@ -581,4 +755,118 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect((await goalPost("",lost)).json().id).toBe(transaction.id);
     expect(posts.length).toBe(initial+2);
   });
+  it("registers an explicit monitoring demand once in the chat transaction without posting or running it", async () => {
+    const message = "请帮我添加一个监控需求：支付接口 5 分钟内失败 3 次就提醒我";
+    const id = randomUUID();
+    const before = posts.length;
+    const [a,b] = await Promise.all([send(message,undefined,id),send(message,undefined,id)]);
+    expect(a.statusCode).toBe(200);
+    expect(a.json()).toEqual(b.json());
+    const chat = a.json<ChatDetail>();
+    const ref = chat.messages.at(-1)?.references?.[0];
+    expect(ref).toMatchObject({kind:"request",title:"支付接口 5 分钟内失败 3 次就提醒我"});
+    const detail = (await app.inject({method:"GET",url:"/api/monitor/requests/"+ref!.id,headers})).json();
+    expect(detail.request).toMatchObject({objectType:"支付接口",description:message,scope:"",timeWindow:{},status:"GAPS"});
+    expect(detail.messages).toHaveLength(1);
+    expect(detail.messages[0].content).toBe(message);
+    expect((await send("创建监控需求：另一条",undefined,id)).statusCode).toBe(409);
+    expect(posts.length).toBe(before);
+    expect((await pool.query("SELECT count(*) FROM monitor_requests WHERE description=$1",[message])).rows[0].count).toBe("1");
+    expect((await pool.query("SELECT count(*) FROM jobs WHERE aggregate_id=$1",[ref!.id])).rows[0].count).toBe("0");
+  });
+
+  it("checks release sources, records one actionable gap and prepares reusable drafts only with the required fields",async()=>{
+    const message="我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成.";
+    const ask = async () => (await send(message)).json<ChatDetail>().messages.at(-1)!;
+    const initial=await ask();
+    expect(initial.content).toContain("AI 述求箱");
+    expect(initial.references?.map(x=>x.kind)).toEqual(["request","gap"]);
+    const id=randomUUID();
+    const register=(fields:Record<string,unknown>)=>database.transaction(scope,tx=>upsertCapability(tx,{
+      id,name:"版本故事清单",objectType:"用户故事",scope:{description:releaseScope},
+      sourceType:"DATA_SOURCE",sourceRef:"fixture://release-stories",
+      outputContract:{type:"object",properties:fields}
+    }));
+    const pair={releaseId:{type:"string"},storyId:{type:"string"}};
+    await register(pair);
+    const partial=await ask();
+    expect(partial.references?.[1]?.id).toBe(initial.references?.[1]?.id);
+    expect(partial.content).toContain("无法完整提供");
+    await register({...pair,completed:{type:"boolean"}});
+    expect((await ask()).content).toContain("新建采集器草稿，新建规则草稿");
+    expect((await ask()).content).toContain("复用已有采集器，复用已有规则");
+    const rows=await pool.query("SELECT rule_id,definition FROM rule_versions WHERE definition->>'capabilityId'=$1",[id]);
+    expect(rows.rows).toHaveLength(1);
+    expect(rows.rows[0].definition.checks[0]).toMatchObject({field:"completed",value:false,outcome:"RISK"});
+    expect((await pool.query("SELECT count(*) FROM collector_versions WHERE definition->>'capabilityId'=$1",[id])).rows[0].count).toBe("1");
+    const ruleId=rows.rows[0].rule_id;
+    await database.transaction(scope,async tx=>{
+      expect(await reviewRuleVersion(tx,{ruleId,version:1,decision:"approve",comment:"合成数据测试"})).toBeTruthy();
+      expect(await setRuleAction(tx,{ruleId,expectedCurrentVersion:1,action:"activate"})).toBeTruthy();
+    });
+    const pinned=(await get("")).json().items[0].id;
+    for (const [storyId,completed] of [["S1",false],["S2",true]] as const) {
+      const objectRef="R17/"+storyId;
+      const source=await database.transaction(scope,tx=>insertSourceEvent(tx,{
+        sourceId:id,sourceEventId:objectRef,eventKey:objectRef,objectRef,
+        payload:{releaseId:"R17",storyId,completed}
+      }));
+      const job={id:randomUUID(),payload:{sourceEventId:source.id,objectType:"用户故事",objectRef}} as unknown as StoredJob;
+      const evaluation=await evaluateSourceEvent(database,scope,job);
+      expect(evaluation).toMatchObject({status:"DONE",results:[{outcome:completed?"PASS":"RISK"}]});
+      await evaluateSourceEvent(database,scope,job);
+    }
+    const notices=(await get("/"+pinned)).json<ChatDetail>().messages.filter(m=>m.role==="NOTICE" && m.content.includes("R17"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.content).toContain("用户故事 S1");
+    expect(notices[0]?.content).toContain("尚未完成");
+    expect((await send("现在有哪些用户故事没完成？")).json().messages.at(-1).references).toEqual([]);
+  });
+
+  it("pages ten at a time, keeps a single private pin and never moves old notices",async()=>{
+    const pin=(chatId?:string,auth=headers)=>app.inject({method:"POST",url:base+"/pin",headers:auth,payload:chatId?{chatId}:{}});
+    const first=(await send("你好")).json<ChatDetail>().id;
+    expect((await pin(first)).json()).toEqual({chatId:first});
+    for(let i=0;i<20;i++) expect((await send("你好")).statusCode).toBe(200);
+    const page=(await get("")).json();
+    expect(page.items).toHaveLength(10);
+    expect(page.items[0]).toMatchObject({pinned:true,id:first});
+    const second=(await get("?before="+page.nextCursor)).json();
+    expect(second.items).toHaveLength(10);
+    expect(new Set([...page.items,...second.items].map(x=>x.id)).size).toBe(20);
+    expect((await pin(first,await login("fixture-operator"))).statusCode).toBe(404);
+    const eventId=randomUUID();
+    await database.transaction(scope,async tx=>{
+      const ruleId=randomUUID(), versionId=randomUUID();
+      await tx.query("INSERT INTO rules (organization_id,project_id,id,name,created_by) VALUES($1,$2,$3,'置顶验证','fixture-admin')",[scope.organizationId,scope.projectId,ruleId]);
+      await tx.query("INSERT INTO rule_versions (organization_id,project_id,rule_id,id,version,definition,created_by) VALUES($1,$2,$3,$4,1,'{}','fixture-admin')",[scope.organizationId,scope.projectId,ruleId,versionId]);
+      await createMonitorEvent(tx,{id:eventId,title:"发版 R1",eventKey:eventId,ruleVersionId:versionId});
+      const {ticket}=await createTicket(tx,{eventId,title:"用户故事 S1",severity:"HIGH"});
+      await enqueueInAppNotification(tx,{ticketId:String(ticket.id),notificationKey:eventId,summary:{summary:"发版 R1",reason:"用户故事 S1 未完成"}});
+    });
+    const other=second.items[0].id;
+    expect((await pin(other)).json()).toEqual({chatId:other});
+    expect((await pin()).json()).toEqual({chatId:other});
+    expect((await get("/"+first)).json().messages.at(-1)).toMatchObject({role:"NOTICE",content:"发版 R1 · 用户故事 S1 未完成",references:[{kind:"event",id:eventId}]});
+    expect((await get("/"+other)).json().messages.some((m:{role:string})=>m.role==="NOTICE")).toBe(false);
+  });
+
+  it("does not let questions, read-only turns or unauthorized users write to the inbox",async()=>{
+    const message="新建监控需求：候选版本缺少测试时提醒我";
+    const count=async()=> (await pool.query("SELECT count(*) FROM monitor_requests")).rows[0].count;
+    const before=await count();
+    expect((await send(message,undefined,randomUUID(),await login("fixture-viewer"))).statusCode).toBe(403);
+    const restricted=await app.inject({method:"POST",url:base+"/messages",headers,
+      payload:{message,localOnly:true,requestId:randomUUID()}});
+    expect(restricted.json().messages.at(-1).content).toContain("未登记");
+    for (const q of ["如何新增监控需求？","不要添加监控需求","帮我写一个监控需求的示例","添加监控需求需要什么权限","添加监控需求"]) {
+      expect((await send(q)).json().messages.at(-1).references).toEqual([]);
+    }
+    const pending = (await send("请新建一条监控需求")).json();
+    expect((await send("取消",pending.id)).json().messages.at(-1).content).toContain("未登记");
+    const invalid = await send("新增监控需求：库存异常，2026-02-30 至 2026-03-10");
+    expect(invalid.json().messages.at(-1).content).toContain("未登记");
+    expect(await count()).toBe(before);
+  });
+
 });

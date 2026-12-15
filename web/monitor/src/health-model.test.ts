@@ -41,7 +41,7 @@ it("失败优先于排队，保留不可用的助手及过期数据", () => {
 });
 
 it("每个现有指标在主区或折叠区有中文名称，原始字段名和无效时间不外露", () => {
-  const keys = ["runningJobs", "queuedJobs", "latestSourceEventAt", "collectorSuccessRate24h",
+  const keys = ["notifications24h", "deliveredNotifications24h", "failedOperations24h", "runningJobs", "queuedJobs", "latestSourceEventAt", "collectorSuccessRate24h",
     ...groups.flatMap(([, fields]) => Object.keys(fields))];
   expect(keys.sort()).toEqual(Object.keys(sample().metrics).sort());
   expect(localTime("broken")).toBe("暂无记录");

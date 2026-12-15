@@ -1,0 +1,294 @@
+import { requestDigest } from "./shared.ts";
+import type { ChatAction, ChatDecision, ChatAttachment } from "../../../web/monitor/src/chat-contract.ts";
+import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
+import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
+import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
+import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
+import { approvalMessage } from "./assistant-profile.ts";
+import { native,verify,refuse } from "./native-bots.ts";
+
+export interface NativeRun {
+  pending?:ChatAction;
+  respondingAt?:number;
+  handled?:string[];
+  receipts?:string[];
+  since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string }
+type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number};parentId?:string;card?:Omit<Parameters<typeof permitted>[0],"tool"> & {
+  tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
+};tool?:{input?:string}};
+type Call = {
+  claim?:(run:NativeRun,id:string)=>Promise<void>;
+  decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
+
+function publicQuery(q:unknown) {
+  return typeof q==="string" && q.trim().length>0 &&
+        /^[\p{L}0-9 .+#@_/-]{1,120}$/u.test(q) &&
+        !/(?:内网|内部|密码|令牌|凭证|密钥|token|secret|password|bearer|api.?key|localhost|sk-|[a-z0-9_]{25}|\d{7}|\d+\.\d+\.|\S@|\.\.|(?:^| )\/)/i.test(q);
+}
+
+// Kiro ACP sends a generic permission card. Only its exact pending browser
+// parent in the same request can supply arguments. Never approve by title alone.
+export function browserPermission(lines:Entry[],kiro:boolean) {
+  const last=lines.at(-1);
+  const card=last?.card;
+  if(!card||last?.kind!=="options"||last.role!=="bot"||card.requestType!=="permission"||
+     !card.requestId||card.answered)return false;
+  try {
+    if(!card.tool)return false;
+    const namedRead=["Fetch URL","web_search"].includes(card.tool);
+    if(!namedRead && (!kiro||card.tool!=="tool"))return permitted({...card,tool:card.tool});
+    if(lines.filter(l=>l.card?.requestType==="permission"&&!l.card.answered).length!==1)return false;
+    const parent=lines.at(-2);
+    if(!parent||parent.kind!=="activity"||parent.role!=="bot"||parent.id!==last.parentId||
+        !last.requestMessageId||parent.requestMessageId!==last.requestMessageId||
+        !parent.tool||parent.tool.ok!==undefined||parent.tool.clipped)return false;
+    if(namedRead && card.tool!==parent.tool.name)return false;
+    // ACP omits input entirely for a parameterless read. Only read the current
+    // guest tab when this very request previously opened a public page.
+    if(parent.tool.input===undefined){
+      if(parent.tool.name!==card.subtitle||!["@browser/agent_browser_read","@browser/agent_browser_snapshot"].includes(card.subtitle??""))return false;
+      const opened=lines.findLast(l=>l.tool?.name==="@browser/agent_browser_open");
+      if(opened?.requestMessageId!==last.requestMessageId||!opened.tool?.ok)return false;
+      const url=JSON.parse(opened.tool.input??"{}").url;
+      return typeof url==="string"&&publicPage(url);
+    }
+    const args=JSON.parse(parent.tool.input);
+    if(!args||typeof args!=="object"||Array.isArray(args))return false;
+    if((namedRead || card.subtitle==="Fetch URL") && parent.tool.name==="Fetch URL"){
+      if(args.mode==="selective")return Object.keys(args).every(k=>["url","mode","searchPhrase"].includes(k)) &&
+        typeof args.url==="string" && publicPage(args.url) && publicQuery(args.searchPhrase);
+      return Object.keys(args).every(k=>k==="url"||k==="mode") &&
+        (args.mode===undefined||args.mode==="full"||args.mode==="summary") &&
+        typeof args.url==="string" && publicPage(args.url);
+    }
+    if((namedRead || card.subtitle==="remote/web_search") && parent.tool.name==="web_search"){
+      // Only a short phrase, never a command, internal address or file.
+      const q=args.query;
+      return Object.keys(args).length===1 && publicQuery(q);
+    }
+    if(parent.tool.name!==card.subtitle||!/^@browser\/agent_browser_(open|read|snapshot)$/.test(card.subtitle??""))return false;
+    if(card.subtitle!=="@browser/agent_browser_open" && Object.keys(args).length)return false;
+    return permitted({...card,tool:card.subtitle!.replace("@browser/","mcp__browser__"),subtitle:parent.tool.input});
+  }catch{return false;}
+}
+
+// Trust the live options record, never a prompt, transcript text, or a client
+// supplied tool/target. Special setup cards require a different review protocol.
+function currentAction(lines:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
+  const last=lines.at(-1), card=last?.card;
+  if(!last || last.kind!=="options" || last.role!=="bot" || !card ||
+      typeof card.requestId!=="string" || !card.requestId || card.answered || card.expired ||
+      card.stopped || card.dismissed || Object.keys(card).some(k=>k.endsWith("Request")||k==="lendingLift"))return;
+  const parent=lines.find(l=>l.id===last.parentId);
+  const activity=parent?.role==="bot" && parent.kind==="activity" && parent.requestMessageId===last.requestMessageId
+    ? parent.tool : undefined;
+  const id=requestDigest([thread,turnId,profile.id,profile.instanceId,profile.model,profile.intensity,last.id,last.parentId,card,
+    activity?.name,activity?.input,activity?.clipped]);
+  const text=(x:unknown)=>typeof x==="string" && !x.includes("\0") && x.length<=16384 ? x.trim() : "";
+  if(card.requestType==="question"){
+    const title=text(card.title), detail=text(card.subtitle);
+    if(!title && !detail)return;
+    const options=Array.isArray(card.options) ? card.options.map(text).filter(Boolean).slice(0,12) : [];
+    return {kind:"question",id,turnId,title:title||detail,detail:title?detail:"",options};
+  }
+  if(card.requestType!=="permission" || !card.tool || activity?.ok!==undefined)return;
+  const generic=card.tool==="tool";
+  const tool=text(activity?.name) || (generic?text(card.subtitle):text(card.tool));
+  if(!tool)return;
+  const input=text(activity?.input) || (!generic?text(card.subtitle):"");
+  const canAllow=!!input && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
+    (!generic || !!activity) && (!activity?.input || !!text(activity.input));
+  return {kind:"permission",id,turnId,tool,input,canAllow};
+}
+
+export function matchesAction(action:ChatAction|undefined,decision:ChatDecision) {
+  if(!action || decision.actionId!==action.id)return false;
+  if(decision.behavior==="deny")return true;
+  if(decision.behavior==="allow")return action.kind==="permission" && action.canAllow;
+  return decision.behavior==="answer" && action.kind==="question" && !!decision.message?.trim() && !decision.message.includes("\0");
+}
+
+function opensPage(name?:string) {
+  return browserName(name)==="browser_agent_browser_open" || name==="Fetch URL";
+}
+
+export function sourceSteps(lines:Entry[]) {
+  // Full tool records are read on demand by the task panel. Keep historical
+  // chat snapshots small and independent of the upstream tool payload.
+  return lines.flatMap(line=>activity(line).map(({id,at,label,tool,result,summary})=>{
+    const name=browserName(tool);
+    let brief=clean(summary,120);
+    if(opensPage(tool)){
+      try{
+        const url=JSON.parse(line.tool?.input??"{}")?.url;
+        if(typeof url==="string" && publicPage(url))brief=new URL(url).hostname;
+      }catch { /* No structured address. */ }
+    }
+    return {id,at,label,...(name&&clean(name)?{tool:name}:{}),...(result?{result}:{}),...(brief?{summary:brief}:{})};
+  }));
+}
+
+// A link in generated text is not a browser receipt.
+export function checkedAnswer(text:string,lines:Entry[]) {
+  const opened=new Set<string>();
+  for(const l of lines){
+    if(l.tool?.ok!==true||!opensPage(l.tool.name))continue;
+    try {
+      const url=JSON.parse(l.tool.input??"{}").url;
+      if(typeof url==="string" && publicPage(url))opened.add(new URL(url).href);
+    }catch { /* Missing URL is not evidence. */ }
+  }
+  const answer=text.split("<｜DSML｜")[0]!.replaceAll("\0","").replace(/https?:\/\/[^\s<>。，“”！？、【】（）\]`]+/gi,link=>{
+    const url=URL.parse(link.replace(/[),.;!?]+$/,""));
+    return url&&opened.has(url.href)?link:link+"（本轮未核验）";
+  });
+  return lines.some(l=>l.kind==="activity"&&(opensPage(l.tool?.name)||browserName(l.tool?.name)?.startsWith("browser_agent_")))&&!opened.size
+    ? "本轮未能打开公开网页，以下内容未经网页核实。\n\n"+answer:answer;
+}
+
+// OpenMausBot only accepts paths it issued. Never take a path from the client.
+async function attach(origin:string,file:ChatAttachment) {
+  if(!["localhost","127.0.0.1","[::1]"].includes(new URL(origin).hostname))
+    refuse(403,"附件仅可提交给本机助手。");
+  const image=["image/png","image/jpeg","image/gif","image/webp"].includes(file.mime);
+  const route=image?"attachments":"files?name="+encodeURIComponent(file.name);
+  const response=await fetch(origin+"/api/"+route,{
+    method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+    headers:{Origin:origin,"Content-Type":file.mime||"application/octet-stream"},
+    body:Buffer.from(file.data,"base64"),
+  });
+  if(!response.ok) refuse(409,"本机助手未接受附件，请检查文件格式和大小。");
+  const {path}=await response.json() as {path?:string};
+  if(!path || typeof path!=="string" || /[\r\n]/.test(path))refuse(409,"未获得有效的附件引用。");
+  const escape=(s:string)=>s.replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+  return `<attached-${image?"image":"file"} path="${escape(path)}" name="${escape(file.name)}" />`;
+}
+
+// Keep the original server time AND the user's upstream message id. A thread
+// can contain multiple jobs, and a reply from another send is never evidence.
+export async function nativeTurn(origin:string,out:Call) {
+  const {profile:p,turnId,message}=out;
+  let {thread,run}=out;
+  const base="bots/"+p.id;
+  let sent=false;
+  try {
+    const bot=await verify(origin,p,thread,message?"send":"check");
+    if(message){
+      if(bot.busy)return {status:"FAILED",answer:"该助手正在处理其他任务，请稍后再试。",thread};
+      if(!thread){
+        const {task}=await native<{task:{threadId:string}}>(origin,base+"/tasks",{title:message.slice(0,48),sendId:turnId});
+        if(!validId(task.threadId))refuse(502,"任务编号无效");
+        thread=task.threadId;
+        await verify(origin,p,thread,"check");
+      }
+      const text=out.attachment ? message+"\n\n"+await attach(origin,out.attachment) : message;
+      const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
+      if(!stamp(now))refuse(502,"无法定位本轮执行");
+      run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment?{filename:out.attachment.name}:{})};
+      sent=true;
+      const reply=await native<{threadId:string;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})});
+      if(reply.threadId!==thread)refuse(502,"无法核对原线程");
+      if(validId(reply.message?.id))run.request=reply.message.id;
+      return {status:"WORKING",thread,answer:null,run};
+    }
+    if(!run||!thread)refuse(409,"无法定位原任务。");
+    run={...run};
+    delete run.pending;
+    delete run.respondingAt;
+    const path="threads/"+thread;
+    const job=await native<Job>(origin,path+"/job?since="+run.since);
+    if(job.threadId!==thread||job.nodes.some(n=>!n.parentId&&n.botId&&n.botId!==p.id))refuse(409,"无法确认任务归属。");
+    const rows=new Map<string,Entry>();
+    let cursor="";
+    for(let page=0;page<10;page++){
+      const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,path+"/messages?limit=100"+(cursor?"&before="+cursor:""));
+      for(const l of messages)if(validId(l.id)&&stamp(l.at))rows.set(l.id,l);
+      if(!hasMore||messages.some(l=>l.sendId===turnId))break;
+      const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
+      if(!validId(first?.id)||cursor===first.id)break;
+      cursor=first.id;
+    }
+    const ordered=[...rows.values()].sort((a,b)=>a.at-b.at);
+    const input=ordered.find(l=>l.role==="user" && l.sendId===turnId);
+    if(!input||input.at<run.since||(run.request&&input.id!==run.request)||
+      ordered.some(l=>l.role==="user"&&l.id!==input.id&&l.at>=run!.since))
+      return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
+    run.request=input.id;
+    const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id);
+    run.steps=sourceSteps(lines);
+    const last=lines.at(-1);
+    const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);
+    const partial={thread,run};
+    if(job.state==="needs-input"){
+      const card=last?.card;
+      const action=last?.id===ordered.at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
+      if(!action || !card || job.hidden || ordered.filter(l=>l.card?.requestId===card.requestId).length!==1)
+        return {...partial,status:"WAITING_APPROVAL",answer:"暂时无法核对待处理操作，未授予任何新权限。"};
+      const requestKey=requestDigest([thread,turnId,card.requestId]);
+      if(run.handled?.includes(requestKey))
+        return {...partial,status:"WAITING_APPROVAL",answer:"还未收到新的执行结果，已暂停重复提交。"};
+      const decision=out.decision;
+      // A previously paused turn always requires an explicit answer, including
+      // after an upgrade. Do not apply the last decision to a replacement card.
+      const automatic=!decision && !out.manual && action.kind==="permission" &&
+        lines.filter(l=>l.card?.answered).length<24 && browserPermission(lines,p.instanceId==="kiro");
+      if(!automatic && (!decision || !matchesAction(action,decision))){
+        run.pending=action;
+        return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
+      }
+      const behavior=decision?.behavior??"allow";
+      const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{})};
+      run.handled=[...run.handled??[],requestKey];
+      await out.claim?.(run,action.id);
+      const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
+      const reply=await native<{ok?:boolean;outcome?:string}>(origin,path+"/respond",body).catch(()=>null);
+      if(!reply?.ok || reply.outcome!==expected){
+        if(reply?.outcome==="unavailable")
+          return {...partial,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
+        return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
+      }
+      if(decision){
+        const receipt=behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
+        run.receipts=[...run.receipts??[],receipt+" · "+(action.kind==="permission"?action.tool:action.title)];
+      }
+      return {...partial,status:"WORKING",answer:null};
+    }
+    if(run.goal) {
+      // Goal cards have no requestMessageId. Match the unique coordinator
+      // card after the exact user send, then pin its run ID for subsequent polls.
+      const candidates=ordered.filter(l=>l.kind==="goal.run" && l.goalRun &&
+        l.goalRun.coordinatorBotId===p.id && l.goalRun.startedAt>=input.at &&
+        (run!.goalId ? l.goalRun.runId===run!.goalId : l.goalRun.goal===input.text));
+      const goal=candidates.length===1 ? candidates[0]?.goalRun : undefined;
+      if(!goal) return {...partial,status:"SUBMIT_UNKNOWN",answer:"无法核对本轮目标，请在任务中查看进度。"};
+      run.goalId=goal.runId;
+      if(goal.status==="working") return {...partial,status:"WORKING",answer:null};
+      if(goal.status==="needs-input" || goal.status==="paused")
+        return {...partial,status:"WAITING_APPROVAL",answer:goal.detail||"目标已暂停，尚未收到可处理的请求。"};
+      if(goal.status!=="completed")return {...partial,status:"FAILED",answer:goal.detail||"目标未完成，请查看任务记录。"};
+      if(job.state==="running" || job.state==="queued")return {...partial,status:"WORKING",answer:null};
+      if(job.hidden)return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
+      if(job.nodes.some(n=>n.parentId&&n.status==="failed"))return {...partial,status:"FAILED",answer:"子任务执行失败，请查看任务记录。"};
+      if(job.state==="failed")return {...partial,status:"FAILED",answer:"任务执行失败，请查看任务记录。"};
+      const result=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal&&l.turnSucceeded);
+      return {...partial,status:"READY",answer:result?.text?.trim() ? checkedAnswer(result.text,lines) : goal.detail || "目标已完成，未记录详细结果。"};
+    }
+    if(job.state==="running"||job.state==="queued")return {...partial,status:"WORKING",answer:null};
+    const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
+    const answer=final?.text?.trim()?checkedAnswer(final.text,lines):"";
+    if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
+    if(!childFailed && job.state==="completed" && final?.turnSucceeded===true && answer)
+      return {...partial,status:"READY",answer};
+    const mismatch=job.nodes.filter(n=>!n.parentId).map(toolScopeFailure).find(Boolean);
+    if(mismatch)return {...partial,status:"FAILED",answer:mismatch+"。"};
+    const reason=childFailed?"子任务执行失败":job.state==="completed"?"未记录本轮成功答复":
+      job.nodes.some(n=>n.result?.includes("wasn't allowed"))?"有工具请求未获授权":"任务未完成";
+    return {...partial,status:"FAILED",answer:reason+"，请在任务中查看记录。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
+  } catch(e) {
+    if(!message)throw e;
+    if(sent&&thread&&run)return {status:"WORKING",thread,run,answer:null};
+    if(e instanceof Error && "statusCode" in e && e.statusCode===409)
+      return {status:"FAILED",thread:out.thread,answer:e.message};
+    return {status:"FAILED",thread:out.thread,answer:"无法连接助手或配置已变化，请检查 Bot 设置后重试。"};
+  }
+}

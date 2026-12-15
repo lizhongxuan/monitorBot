@@ -87,7 +87,7 @@ header{background:white;border-bottom:1px solid var(--line)}
 main{flex:1;display:flex;flex-direction:column;min-height:0;padding-bottom:clamp(14px,3vh,32px)}
 main:not(.chat-frame){padding-top:clamp(10px,2vh,20px)}
 .panel{background:white;border:1px solid var(--line);border-radius:15px;box-shadow:0 3px 8px #243a6504,0 1px 2px #243a6504;overflow:hidden}
-.split{display:grid;grid-template-columns:clamp(332px,28vw,415px) minmax(0,1fr);gap:20px;flex:1;min-height:0}
+.split{display:grid;grid-template-columns:clamp(314px,25vw,380px) minmax(0,1fr);gap:14px;flex:1;min-height:0}
 .column{display:flex;flex-direction:column;min-height:0}
 .scroll{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#cbd1df transparent}
 .tools,.foot,.dock{padding:0 20px;border-bottom:1px solid var(--line);min-height:58px;gap:8px}
@@ -291,7 +291,6 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .rail-group .pill{padding:2px 6px;font-weight:500}
 .job-progress{width:100%;accent-color:var(--brand);height:8px}
 .chat-heading{padding:12px 18px;min-height:64px;flex:none;border-bottom:1px solid var(--line);gap:6px;flex-wrap:nowrap}
-.chat-heading h1{font-size:17px;letter-spacing:0;font-weight:650}
 .chat-heading .actions{gap:4px;flex:none;flex-wrap:nowrap}
 .bot-nav{display:none}
 .bot-menu .item{align-items:center;gap:8px;padding:9px}
@@ -310,7 +309,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .thread-item svg{width:15px;height:15px;color:var(--muted)}
 .chat-heading .line{gap:6px}
 .chat-heading .bot-picker{color:var(--text);max-width:160px}
-.chat-heading .bot-picker svg{display:block;transform:rotate(90deg);width:14px}
+
 .write .square{min-height:29px;width:29px;background:var(--soft)}
 .chat-bubble{max-width:93%;display:grid;gap:2px;justify-items:start}
 .chat-bubble.out{justify-self:end;justify-items:end}
@@ -375,6 +374,7 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .chat-main .review-sheet .sample-line{gap:6px}
 .review-sheet .sample-line .link{font-size:12.5px}
 .rail .rail-items{overflow:auto;scrollbar-width:thin;scrollbar-color:#d7dce6 transparent}
+.rail .rail-items [data-do="railMore"],#taskDrawer [data-do="drawerMore"]{width:100%;margin:8px 0}
 .rail .rail-items:focus-within{scroll-padding:5px}
 .rail .rail-items .item[aria-current]{border-color:#dfdcfa;background:#f4f3ff}
 .chat-main .assistant .history{border:0;margin:0;padding:0}
@@ -444,11 +444,11 @@ dialog .table td,dialog .table th{padding:10px 8px}
   .transcript{padding-block:14px}.write-area{padding-block:6px 12px}.write{padding:8px}
   .chat-heading .btn{padding-inline:8px}.chat-heading .btn svg,.write .btn.ghost svg{display:none}
   .write .btn{padding-inline:7px}.write textarea{font-size:16px}
-  .chat-heading .bot-picker{max-width:105px}.chat-heading h1{display:none}
+  .chat-heading .bot-picker{max-width:105px}
   .chat-heading .actions{gap:1px}.chat-heading .square{width:29px}
 }
 @media(max-width:390px){
-  .chat-heading h1{font-size:17px}.chat-heading .actions{gap:2px}
+  .chat-heading .actions{gap:2px}
   .chat-heading .btn{padding-inline:6px}.chat-main{--gutter:10px}.write .btn{font-size:12px}
   .chat-heading .bot-picker{max-width:92px}.chat-heading .line{gap:0}
   .chat-heading .history-trigger{font-size:12px}
@@ -638,7 +638,7 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .chat-heading .entry:hover{background:var(--soft)}
 .chat-heading .entry .count{background:var(--lavender);color:var(--violet);border-radius:8px;font-size:12px}
 .chat-frame .chat-heading{min-height:56px;padding-block:9px;border-bottom:0}
-.chat-frame .chat-heading h1{font-size:15px;font-weight:600}
+
 .chat-main.blank-chat{overflow:auto}
 .blank-chat .chat-heading{position:sticky;top:0;background:white;z-index:2}
 .blank-chat .is-empty{margin-top:auto}
@@ -664,7 +664,13 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .chat-main .chat-bubble:hover .square,.chat-main .chat-bubble:focus-within .square{opacity:1}
 .chat-main .chat-bubble .square svg{width:16px;color:#8993a9}
 .chat-main .assistant .chat-bubble{max-width:100%;position:relative}
-.chat-main .assistant .chat-bubble .bubble{padding:0;background:none;font-size:15px;color:var(--ink)}
+.chat-main .chat-bubble .bubble:not(.mine){font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.chat-main .assistant .chat-bubble .bubble{padding:0;background:none;color:var(--ink)}
+.chat-bubble .reply-md{white-space:normal}
+.chat-bubble .reply-md h2{font-size:16px;line-height:1.5;margin:17px 0 9px}
+.chat-bubble .reply-md h2:first-child{margin-top:0}
+.chat-bubble .reply-md code{background:#f2f3fa;border-radius:4px;padding:2px 4px;font-size:13px}
+.chat-bubble .reply-md ul{margin:0;padding-left:1.5em}
 .chat-main .assistant .chat-bubble .square{position:absolute;right:0;top:-39px}
 .chat-main .chat-bubble+.chat-bubble,.chat-main .chat-bubble+.assistant{margin-top:0}
 .chat-main .assistant .chat-bubble+.decision{margin-top:4px}
@@ -717,7 +723,7 @@ body:has(.chat-frame) #toast{bottom:106px}
   .chat-heading .small-new{display:inline-flex}
 }
 @media(max-width:760px){
-  .chat-heading h1{display:block;min-width:0;font-size:14px}
+  
   .chat-frame .chat-heading{min-height:48px;padding:6px;gap:2px}
   .chat-heading .entry{padding:5px 7px;font-size:13px;gap:3px}
   .chat-heading .actions{gap:0}
@@ -777,6 +783,40 @@ body:has(.chat-frame) #toast{bottom:106px}
   .bar .avatar{width:30px;height:30px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.chat-layout .chat-main .chat-heading .line .bot-picker{display:inline-flex;background:#f1efff;color:#5045cb;border-radius:9px}
+.incident-view{font-size:14px;overflow-wrap:anywhere}
+.incident-view h2{margin:12px 0 6px;font-size:21px}
+.incident-view>p,.incident-view h4{margin:18px 0 10px}
+.incident-view .node{padding:10px;background:transparent;border:0}
+.incident-view .node b{margin-top:2px}
+.incident-next,.attempt-line,.case-tabs{display:flex;align-items:center;gap:14px}
+.incident-next{background:#f5f6ff;color:#47457b;padding:12px 16px;justify-content:space-between;border-radius:10px;margin:20px 0}
+.incident-next button{flex:none}
+.attempt-line{flex-wrap:wrap}
+.attempt-line span:before{content:"";display:inline-block;background:#da4954;border-radius:50%;width:7px;height:7px;margin-right:8px;box-shadow:0 0 0 4px #fff0f1}
+.case-tabs{gap:22px;border-bottom:1px solid var(--line)}
+.case-tabs button{padding:12px 0;font-size:14px;color:var(--muted);border-bottom:2px solid transparent}
+.case-tabs button[aria-pressed=true]{color:var(--violet);border-bottom-color:currentColor}
+.case-section{padding-top:10px}
+.raw-row{border-bottom:1px solid var(--line);padding:10px 0}
+.raw-row summary{cursor:pointer}
+.raw-row p{padding:10px;background:var(--soft)}
+.rail-items .item strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:760px){.incident-view h2{font-size:18px}.incident-next{flex-wrap:wrap}.case-tabs{gap:14px}}
+dialog.plus-menu[open]{margin:0;width:min(218px,94vw);padding:6px;border-radius:15px;gap:0;box-shadow:0 5px 28px #1f25491a}
+dialog.plus-menu::backdrop{background:transparent;backdrop-filter:none}
+.plus-menu .btn{border:0;box-shadow:none;gap:11px;justify-content:flex-start;padding:10px 12px;font-weight:500}
+.plus-menu .btn:hover{background:var(--soft)}
+.chat-heading .small-new{display:inline-flex}
+dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0}
+.assistant-picker{gap:10px}
+.assistant-picker .picker-item{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;border:1px solid var(--line);border-radius:12px;padding:0 6px 0 0}
+.assistant-picker .picker-item[aria-current]{background:#f7f7ff;border-color:#cbc7ff}
+.assistant-picker .btn{color:var(--brand)}
+.assistant-picker .picker-choice{display:flex;align-items:center;gap:10px;min-width:0;padding:13px;text-align:left}
+.assistant-picker em{font-size:11px;font-style:normal;color:var(--brand);background:#ebeaff;padding:1px 6px;border-radius:5px}
+.assistant-picker .picker-choice small{margin-top:3px;display:grid;grid-template-columns:min(80px,46%) minmax(0,1fr);font-size:12px}
+.assistant-picker .picker-choice small span+span{padding-left:9px;border-left:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -792,6 +832,9 @@ body:has(.chat-frame) #toast{bottom:106px}
 const $=s=>document.querySelector(s);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+  attach:'m20 11-8.5 8.5a6 6 0 1 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.5-8.5',
+  goal:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  point:'m9 9 12 5-5 2-2 5zM5 5 3 3m6 1V1m4 5 2-2M4 9H1m5 4-2 2',
   panel:'M3 4h18v16H3z M9 4v16',folder:'M3 6h7l2 2h9v12H3z M3 11h18',
   settings:'M3 7h4m4 0h10M3 17h10m4 0h4 M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   pin:'M9 3h6v2l-1 1v5l3 3v1H7v-1l3-3V6L9 5zM12 15v6',
@@ -838,6 +881,7 @@ const firstReminder='模拟用户在 5 分钟内连续 3 次连接失败时，�
 const sampleText=type=>type==='connection'?firstReminder:specs[type].example;
 // 风险口径与取数口径分开保存。每个版本绑定一个不可变的配置快照。
 const specs={
+  stories:{name:'发版时检查用户故事完成情况',domain:'研发',scope:'当前项目每次发版关联的用户故事',source:'发版与故事完成清单',key:'releaseId + storyId',skill:'故事完成检查',condition:'发版时关联用户故事未完成',example:'我要监控每次发版的时候检查所有用户故事是否都完成了，没有的话通知我有哪些没完成。',sample:'R17 · 用户故事 S1 未完成',push:true,gap:'stories'},
   release:{name:'候选版本完整性',domain:'研发',scope:'灵基 · 标准版本',source:'候选制品清单',key:'releaseId + commit',skill:'发版核对',condition:'应发修复已合并，候选制品未包含',example:'代码已合并但没有进入本次候选版本时，提醒管理员。',sample:'BUG-1842 · 7fa2c9e 未收录',push:true},
   access:{name:'敏感报表异常访问',domain:'安全',scope:'销售汇总报表',source:'用户活动日志',key:'userId + requestId',skill:'异常活动复核',condition:'10 分钟内风险分 ≥ 60',example:'敏感报表访问风险分达到 60 分时提醒。',sample:'未登记设备 · 4 次认证失败 · 80 分',push:true},
   connection:{name:'模拟用户连接失败',domain:'运维',scope:'demo-user-01',source:'连接状态',key:'userId + attemptId',skill:'连接检查',condition:'10 分钟内连续失败 ≥ 5 次',example:'监控模拟用户连接失败，10 分钟内连续 5 次提醒我。',sample:'连续 5 次失败，间隔 1 分钟'},
@@ -877,7 +921,7 @@ function seedMonitor(type,id,time,running=false){
   const spec=specs[type],c=config(type,type==='release'?3:type==='access'?4:1);
   const active=running?approved({...c,recover:true}):null;
   return {type,id,time,active,draft:running?null:c,paused:false,versions:type==='release'?[approved({...c,v:2,fresh:15})]:[],
-    originals:[{text:spec.example,source:'需求邮箱',time}],log:[[time,running?`管理员 · v${c.v} 规则、采集器已审核并验证启用`:spec.gap?'运行身份缺少读取授权':'已试跑 · 生成两个独立草稿']]};
+    originals:[{text:spec.example,source:'监控需求',time}],log:[[time,running?`管理员 · v${c.v} 规则、采集器已审核并验证启用`:spec.gap?'运行身份缺少读取授权':'已试跑 · 生成两个独立草稿']]};
 }
 function makeEvent(id,m,title,time,status,summary,kind=m.type){
   const closed=status==='正常',unknown=status==='待确认';
@@ -915,11 +959,11 @@ function load(){
 }
 let db=load(),view='chat',tab='main',selected='',page=1,query='',filter='',domain='',showSearch=false;
 let dialog=$('#modal'),modalBack=null,toastTimer,returnFocus,work=null;
-let drawerFilter='全部',drawerQuery='',shownMessages=30;
+let drawerFilter='全部',drawerQuery='',shownMessages=30,railLimit=10,drawerLimit=10;
 const monitor=id=>db.monitors.find(m=>m.id===id);
 const incident=id=>db.events.find(e=>e.id===id);
 const gapFor=m=>db.gaps.find(g=>!g.closed&&g.ids.includes(m.id));
-const gapName=g=>g.closed?`已补齐${g.key==='audit'?'审计日志':'报表审批'}读取权限`:g.key==='audit'?'缺少审计日志读取权限':'缺少报表审批读取权限';
+const gapName=g=>g.key==='stories'?(g.closed?'已补齐发版与故事完成清单':'缺少发版与故事完成清单'):g.closed?`已补齐${g.key==='audit'?'审计日志':'报表审批'}读取权限`:g.key==='audit'?'缺少审计日志读取权限':'缺少报表审批读取权限';
 const gapSource=g=>specs[monitor(g.ids[0]).type].source;
 const unavailable=m=>(m.type==='release'&&db.offline)||(m.type==='connection'&&db.badCredential);
 const running=m=>m.active&&!m.paused;
@@ -936,7 +980,7 @@ function phase(m){
 }
 const severity=status=>({'高风险':'red','风险':'red','正常':'green','已恢复':'green','已关闭':'gray','待确认':'amber','待补权限':'amber','数据中断':'amber','已退回':'amber','运行中':'green','已审核':'green','待审核':'purple','待生效':'blue','已送达':'green','回执未知':'amber','失败':'red','待补充':'amber','待审批':'purple','已达上限':'amber','受阻':'red','已完成':'green','已拒绝':'red','试跑受阻':'red','已静默':'blue'}[status]||'gray');
 const badge=s=>pill(s,severity(s));
-const record=(o,text)=>o.log.push([now(),text]);
+const record=(o,text)=>{if(o.id?.startsWith('JOB-'))o.updatedAt=Date.now();o.log.push([now(),text])};
 function save(){
   try{sessionStorage.setItem(storageKey,JSON.stringify(db));$('#storageAlert').textContent='';return true}
   catch{$('#storageAlert').textContent='本次更改仅在内存中，刷新可能丢失。请检查浏览器存储空间。';return false}
@@ -959,6 +1003,7 @@ function modal(title,body,actions='',wide=false,back=null){
 const fail=message=>{const el=dialog.querySelector('.error')||$('.inline-action .error')||$('.write .error');if(!el)return toast(message);el.textContent=message;el.scrollIntoView({block:'nearest'})};
 function closeModal(){
   if(dialog.open)dialog.close();
+  if(dialog.classList.contains('plus-menu')){dialog.style.left='';dialog.style.top='';dialog.className=''}
   dialog.innerHTML='';modalBack=null;
   if(returnFocus?.isConnected)returnFocus.focus({preventScroll:true});
 }
@@ -973,7 +1018,7 @@ function pager(total,size=5){
 function eventRow(e){
   const done=e.closed,check=e.status==='待确认';
   const sub=e.kind==='connection'?`${targetOf(e.version)} · v${e.version.v} · ${conditionTag(e.version)}`:e.kind==='release'&&!done?'6.2.0-rc.3':e.kind==='access'?'demo-user-01':e.kind==='quality'?'发版核对':specs[e.version.type].scope;
-  return {id:e.id,title:e.title,time:e.time,desc:`${sub} · ${done?e.outcome||'正常':e.silent?'已静默':e.follow?'跟进中':e.status}`,color:done?'green':check?'amber':'red',
+  return {id:e.id,title:e.title,time:e.time,desc:done?e.outcome||'正常':e.silent?'已静默':e.recoveryPending?'待复评':e.follow?'跟进中':check?'待确认':'待处理',search:sub,color:done?'green':check?'amber':'red',
     glyph:done?'done':check?'clock':e.kind==='access'?'shield':'risk',group:done?'已结束':check?'待确认':'风险'};
 }
 function gapRow(g){
@@ -1004,7 +1049,7 @@ function todos(){
 }
 function searchMatch(...words){return words.join(' ').toLowerCase().includes(query.trim().toLowerCase())}
 function queueRows(){
-  return (tab==='events'?db.events.map(eventRow):todos()).filter(x=>(!filter||x.group===filter)&&searchMatch(x.id,x.desc,x.title,incident(x.id)?.summary));
+  return (tab==='events'?db.events.map(eventRow):todos()).filter(x=>(!filter||x.group===filter)&&searchMatch(x.id,x.desc,x.title,x.search,incident(x.id)?.summary));
 }
 function desk(){
   const items=queueRows(),{start,end,foot}=pager(items.length),slice=items.slice(start,end);
@@ -1016,7 +1061,7 @@ function desk(){
   return `<div class="split ${reader?'picked':''}"><aside class="panel column inbox" aria-label="处理列表">
     <div class="tools between">${tabs(db.viewer?[['events','事件记录']]:[['todo','待处理',todos().length],['events','全部事件']])}${square(showSearch?'收起并清除筛选':'搜索与筛选',showSearch?'close':'search','search')}</div>
     ${showSearch?`<div class="search line"><input id="query" type="search" aria-label="搜索" placeholder="标题、编号或对象" value="${esc(query)}">${select('filter','筛选',['全部',...filters],filter)}</div>`:''}
-    <div class="scroll queue">${list||empty(query||filter?'没有符合条件的记录':tab==='todo'?'待办已清空':'还没有事件',query||filter?link('清除筛选','clear'):link('查看全部事件','tab:events'))}</div>${foot}
+    <div class="scroll queue">${list||empty(query||filter?'没有符合条件的记录':tab==='todo'?'待办已清空':'还没有事件',query||filter?link('清除筛选','clear'):link('查看全部事件','tab:events'))}</div>${items.length>5?foot:''}
   </aside><article class="panel column reader" aria-label="当前详情">${btn('返回列表','back','ghost mobile','left')}<div tabindex="-1" class="scroll detail">${reader?.body||empty('选择一条记录查看详情')}</div>${reader?.dock?`<div class="dock between">${reader.dock}</div>`:''}</article></div>`;
 }
 function detail(id){
@@ -1049,12 +1094,13 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   }
   if(!db.taskRailOnly){db.foldRail=false;db.taskRailOnly=true}
   db.bots??=[
-    {id:'B1',name:'监控助手',model:'DeepSeek',role:'回答问题、查询记录、跟进任务和设置监控。',main:'main',last:'main'},
+    {id:'B1',name:'资料助手',engine:'OpenAI 兼容服务',model:'deepseek-flash',role:'回答问题、查询记录、跟进任务和设置监控。',main:'main',last:'main'},
     {id:'B2',name:'发版核对助手',model:'企业默认模型',role:'对照发布范围与候选制品，区分遗漏和证据不足。'}
   ];
   db.plans??=[];db.files??=[];db.jobs??=[];
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
   if(!db.chats.some(t=>t.id===db.currentChat))db.currentChat=db.chats[0].id;
+  pinThread(db.chats.find(t=>t.pinned&&!t.archived)||db.chats.find(t=>t.id===db.currentChat));
   for(const item of [...db.chats,...db.jobs])if(!db.bots.some(b=>b.id===item.bot))item.bot='B1';
   for(const t of db.chats)if(t.live&&!monitor(t.ref)?.draft)t.live=false;
 }
@@ -1090,66 +1136,103 @@ function talk(ref,live=false){
   t.live=!!(live&&monitor(ref)?.active&&monitor(ref).draft);
   showChat(t);
 }
+let shownThreads=10;
+function pinThread(thread){
+  for(const other of db.chats)other.pinned=other===thread;
+}
+function notifyPin(event){
+  const thread=db.chats.find(t=>t.pinned);
+  if(thread&&!event.closed)chatMessages(thread).push(['bot','监控通知 · '+event.title+' · '+event.summary,'lookup',[event.id]]);
+}
 function chatHistory(index=0,q=''){
-  const list=botChats().filter(t=>[t.title,threadTitle(t),t.ref,t.input,...chatMessages(t).map(row=>row[1])].join(' ').toLowerCase().includes(q.toLowerCase()))
-    .sort((a,b)=>(b.visited||0)-(a.visited||0));
-  const rows=list.slice(index,index+7);
-  modal('历史对话 · '+currentBot().name,`<input id="findChat" type="search" aria-label="搜索对话与消息" placeholder="搜索对话与消息" value="${esc(q)}">`+(rows.map(t=>`<div class="between pair"><div class="grow"><b>${t.archived?'已归档 · ':''}${esc(threadTitle(t))}</b>
+  const list=db.chats.filter(t=>[t.title,threadTitle(t),t.ref,t.input,...chatMessages(t).map(row=>row[1])].join(' ').toLowerCase().includes(q.toLowerCase()))
+    .sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(b.visited||0)-(a.visited||0));
+  const rows=list.slice(0,index+10);
+  modal('历史对话',`<input id="findChat" type="search" aria-label="搜索对话与消息" placeholder="搜索对话与消息" value="${esc(q)}">`+(rows.map(t=>`<div class="between pair"><div class="grow"><b>${t.archived?'已归档 · ':''}${esc(threadTitle(t))}</b>
     <p>${esc((t.input?'草稿：'+t.input:t.work?'待确认 · '+t.work.turns.at(-1):t.ref?`${t.ref} · ${chatTitle(t.ref)}`:chatMessages(t).at(-1)?.[1]||'尚未发送消息').slice(0,55))}</p></div>
+    ${t.pinned?'置顶 · '+esc(db.bots.find(b=>b.id===t.bot).name):link('置顶','pinChat:'+t.id)}
     ${btn(t===conversation()?'当前对话':t.archived?'恢复对话':'继续对话',`resumeChat:${t.id}`,'compact')}</div>`).join('')||'<p>没有匹配的记录</p>'),
-    square('上一页','left',`history:${index-7}`,index===0)+`${Math.floor(index/7)+1} / ${Math.max(1,Math.ceil(list.length/7))}`+square('下一页','right',`history:${index+7}`,index+7>=list.length));
+    rows.length<list.length?btn('更多',`history:${index+10}`):'');
 }
 function switchBot(id){
   const bot=db.bots.find(b=>b.id===id);
-  let t=db.chats.find(t=>t.id===bot.last&&!t.archived);
+  if(!bot)return;
+  const history=db.chats.filter(t=>t.bot===id&&!t.archived);
+  let t=history.find(t=>t.id===bot.last) || history.sort((a,b)=>(b.visited||0)-(a.visited||0))[0];
   if(!t){
     t=newChat('',id);bot.main=t.id;t.title='主对话';
   }
   showChat(t);
 }
-function botMenu(picker=false){
+function assistantPicker(){
+  const rows=db.bots.map(b=>{
+    const selected=currentBot().id===b.id;
+    const engine=b.engine==='OpenAI 兼容服务'?'OpenAI 兼容':b.engine||'企业服务';
+    return `<div class="picker-item" ${current(selected)}>
+      <button data-do="bot:${b.id}" class="picker-choice">
+        ${tile('chat',selected?'purple':'blue')}
+        <span class="grow">
+          <span class="line"><strong class="truncate">${esc(b.name)}</strong>${selected?'<em>当前</em>':''}<span data-attention="${b.id}">${botAttention(b)}</span></span>
+          <small><span class="truncate">${esc(engine)}</span><span class="truncate">${esc(b.model==='agent-default'?'默认模型':b.model)}</span></small>
+        </span>
+      </button>${btn('编辑',`botEdit:${b.id}`,'compact ghost')}
+    </div>`;
+  }).join('');
+  modal('Bot 设置',`<div class="assistant-picker stack">
+    <div class="between"><strong>工作区助手</strong>${btn('新建助手','botEdit:new','compact','plus')}</div>
+    ${rows}
+    <small>切换时恢复上次对话，助手按需调用工具。</small>
+    <div class="between pair"><strong>模型与工具</strong><small>离线演示</small></div>
+    <small>连接设置 ↗ 可管理 API Key 和本地工具。</small>
+  </div>`);
+}
+function botMenu(){
   const bot=currentBot(),t=conversation();
-  const rank=c=>c.id===bot.main?2:c.pinned?1:0;
-  const list=botChats().filter(c=>!c.archived).sort((a,b)=>rank(b)-rank(a)||(b.visited||0)-(a.visited||0));
+  const rank=c=>c.pinned?1:0;
+  const list=db.chats.filter(c=>!c.archived).sort((a,b)=>rank(b)-rank(a)||(b.visited||0)-(a.visited||0));
   return `<div class="bot-menu"><div class="scroll">
-    ${picker?`<div class="between rail-title"><small>OpenMausBot</small>${square('添加 Bot','plus','botEdit:new')}</div>
-      ${db.bots.map(b=>`<button class="item" data-do="bot:${b.id}" ${current(b===bot)}>${tile(b.id==='B1'?'bot':'shield',b===bot?'purple':'blue')}<span class="grow"><strong class="truncate">${esc(b.name)}</strong><span class="desc truncate">${esc(b.model)}</span></span><span data-attention="${b.id}">${botAttention(b)}</span></button>`).join('')}`:
-      `<button class="bot-switch" data-do="botMenu:pick" title="切换或添加 Bot">${tile('bot','purple')}<b class="grow truncate">${esc(bot.name)}</b>${icon('right')}</button>`}
+    <button class="bot-switch" data-do="botMenu:pick" title="切换或添加 Bot">${tile('bot','purple')}<b class="grow truncate">${esc(bot.name)}</b>${icon('right')}</button>
     ${btn('新对话','newChat','start-thread','plus')}
     <div class="between rail-title"><small>最近对话</small>${link('历史对话','history:0')}</div>
-    ${list.map(c=>`<button class="item thread-item" title="${esc(threadTitle(c))}" data-do="resumeChat:${c.id}" ${current(c===t)}>${icon(c.pinned?'pin':jobFor(c.ref)?'clock':'chat')}<span class="grow truncate">${esc(threadTitle(c))}</span><small>${c.input?'草稿':c.work?'待确认':c.queued?.length?'待发送':c.id===bot.main&&c.title!=='主对话'?'主':''}</small></button>`).join('')}
-    </div><div class="bot-tools">${picker?btn('文件','files','compact ghost','folder')+btn('技能与应用','skills','compact ghost','layers'):btn('工具','chatTools','compact ghost','layers')}${btn('Bot 设置','botEdit','compact ghost','settings')}</div></div>`;
+    ${list.slice(0,shownThreads).map(c=>`<div class="line"><button class="item thread-item grow" title="${esc(threadTitle(c))}" data-do="resumeChat:${c.id}" ${current(c===t)}>${icon(c.pinned?'pin':jobFor(c.ref)?'clock':'chat')}<span class="grow truncate">${esc(threadTitle(c))}</span><small>${c.input?'草稿':c.work?'待确认':c.queued?.length?'待发送':c.id===bot.main&&c.title!=='主对话'?'主':''}</small></button>${c.pinned?'<small>置顶 · '+esc(db.bots.find(b=>b.id===c.bot).name)+'</small>':square('置顶会话','pin','pinChat:'+c.id)}</div>`).join('')}
+    ${list.length>shownThreads?btn('更多','moreThreads','compact ghost'):''}
+    </div><div class="bot-tools">${btn('工具','chatTools','compact ghost','layers')}${btn('Bot 设置','botEdit','compact ghost','settings')}</div></div>`;
 }
-function botSettings(create){
-  const b=create?{name:'',role:'',model:'企业默认模型'}:currentBot();
-  modal(create?'添加 Bot':'Bot 设置 · '+b.name,`<label>名称<input id="botName" maxlength="24" value="${esc(b.name)}"></label>
-    <label>职责与指令<textarea id="botRole" maxlength="500">${esc(b.role)}</textarea></label>
-    ${field('模型（示例）','botModel',['DeepSeek','企业默认模型'],b.model)}
-    ${facts([['工作区','灵基研发 · monitor-reader'],['审批模式','逐次询问 · 仅限授权证据'],['运行环境','受限 Bot API · 电脑、终端、浏览器及直接 MCP 调用不可用']])}
-    <small>本地演示配置独立于真实 Bot。切换模型只影响后续演示轮次。身份、密钥及工具权限由服务端管理。</small>`,
-    btn('技能与连接','skills')+btn('保存',`botSave:${create?'new':b.id}`,'primary'));
+function botSettings(create,id){
+  const b=create?{name:'',role:'',model:'deepseek-flash'}:db.bots.find(b=>b.id===id)||currentBot();
+  const providers={'OpenAI 兼容服务':['deepseek-flash','deepseek-v4-pro'],'Kiro':['agent-default']};
+  const engine=b.engine||'OpenAI 兼容服务';
+  modal(create?'新建助手':'编辑助手 · '+b.name,`<label>助手名称<input id="botName" maxlength="32" value="${esc(b.name)}"></label>
+    ${field('AI 服务商或本地 AI 工具','botEngine',Object.keys(providers),engine)}
+    ${field('模型','botModel',providers[engine],b.model)}
+    ${field('思考强度','botEffort',['自动','低','高','最高'],b.effort||'自动')}
+    <small>默认启用已接入的全部工具，包括网页、文件、终端、技能和 MCP。实际可用范围取决于模型和本机环境，需审批的操作仍按次确认。</small>
+    <p>离线演示 · 如需添加模型服务商的 API Key 或连接 Kiro 等本地 AI 工具，在实际项目点「连接设置」。配置后返回并点「刷新可用模型」。</p>`,
+    btn('保存设置',`botSave:${create?'new':b.id}`,'primary'));
+  $('#botEngine').onchange=()=>{$('#botModel').replaceChildren(...providers[$('#botEngine').value].map(m=>new Option(m,m)));$('#botEffort').value='自动' };
 }
 function saveBot(id){
   const name=$('#botName').value.trim();
   if(!name||db.bots.some(b=>b.id!==id&&b.name===name))return fail('请填写不重复的 Bot 名称。');
-  const b=id==='new'?{id:`B${db.bots.length+1}`} :currentBot();
-  Object.assign(b,{name,role:$('#botRole').value.trim(),model:$('#botModel').value});
+  const b=id==='new'?{id:`B${db.bots.length+1}`} :db.bots.find(b=>b.id===id);
+  Object.assign(b,{name,engine:$('#botEngine').value,model:$('#botModel').value,effort:$('#botEffort').value});
   if(id==='new')db.bots.push(b);
   switchBot(b.id);
 }
 function threadMenu(){
   const t=conversation(),bot=currentBot();
   modal('对话设置',`<label>对话名称<input id="chatName" maxlength="50" value="${esc(t.title)}"></label>
-    <div class="tool-grid">${btn(t.pinned?'取消置顶':'置顶对话','thread:pin','','pin')}${bot.main!==t.id?btn('设为主对话','thread:main')+btn('归档对话','thread:archive'):''}
+    <div class="tool-grid">${btn(t.pinned?'已置顶':'置顶对话','thread:pin','','pin')}${bot.main!==t.id?btn('设为主对话','thread:main')+btn('归档对话','thread:archive'):''}
     ${btn('活动与用量','activity','','health')}${btn('导出对话','thread:export','','doc')}${btn('搜索消息','history:0','','search')}
     ${btn('Bot 设置','botEdit','','settings')}</div>`,btn('完成','thread:rename','primary'));
 }
 function threadAction(key){
   const t=conversation(),bot=currentBot();
   if(key==='rename'){t.title=$('#chatName').value.trim()||t.title;t.renamed=true}
-  if(key==='pin')t.pinned=!t.pinned;
+  if(key==='pin')pinThread(t);
   if(key==='main')bot.main=t.id;
   if(key==='archive'&&bot.main!==t.id){
+    if(t.pinned)return fail("请先置顶另一条会话。");
     t.archived=true;return showChat(db.chats.find(c=>c.id===bot.main));
   }
   if(key==='export'){
@@ -1166,12 +1249,23 @@ function activity(){
   modal('活动与用量',facts([['Bot',currentBot().name],['对话',t.id+' · '+t.title],['关联记录',t.ref||'无'],['已发消息',chatMessages(t).filter(([who])=>who==='me').length+' 条'],['模型用量','本地示例未调用模型']])+(log.length?historyList(log):'<p>暂无执行记录。</p>'),btn('返回对话','close','primary'));
 }
 function chatTools(){
-  modal('对话工具',`<small>附件与跨 Bot 协作为演示功能。</small><div class="tool-grid">
-    ${btn('添加附件','attach','','plus')}${btn('文件与产物','files','','folder')}
-    ${btn('技能与应用','skills','','layers')}
-    ${btn('交给其他 Bot','handoff','','arrow')}${btn('模型与权限','botEdit','','settings')}${btn('活动与用量','activity','','health')}
-  </div><small>也可以在输入框发送 /任务、/技能 或 /文件。</small>`);
+  const trigger=$('.composer-line [data-do="chatTools"]');
+  if(!trigger)return;
+  const box=trigger.getBoundingClientRect();
+  closeModal();
+  returnFocus=trigger;
+  dialog.className='plus-menu';
+  dialog.innerHTML=`<span hidden id="modalTitle">对话工具</span>
+    ${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('Show and tell','showFrame','','point')}`;
+  dialog.showModal();
+  dialog.style.left=Math.max(4,Math.min(box.left,innerWidth-dialog.offsetWidth-6))+'px';
+  dialog.style.top=Math.max(4,box.top-dialog.offsetHeight-6)+'px';
+  dialog.querySelector('[data-do="goalMode"]').disabled=!!conversation().attachment;
+  for(const b of dialog.querySelectorAll('[data-do="attach"],[data-do="showFrame"]'))b.disabled=!!conversation().goalMode;
 }
+dialog.addEventListener('click',ev=>{
+  if(ev.target===dialog&&dialog.classList.contains('plus-menu'))closeModal();
+});
 function skillPanel(){
   modal('技能与应用',`<p>选择 Skill 作为当前对话的监控模板。接口由监控服务按授权取数。</p>
     <div>${Object.entries(specs).filter(([k])=>k!=='stock'||db.stock).map(([k,s])=>`<div class="between pair"><div class="grow"><b>${link(s.skill,`cap:${k}:Skill`)} · v${skillSnapshot(k).v}</b><p>${esc(s.source)} · ${sourceStatus(k)}</p></div>${btn('用于对话',`useSkill:${k}`,'compact')}</div>`).join('')}</div>
@@ -1217,22 +1311,32 @@ function previewFile(id){
   modal(file.name,`<pre class="attachment">${esc(file.text)}</pre><p>示例仅将附件作为对话引用，不作为已核验的告警证据。</p>`,
     btn('关闭','close')+btn('引用到对话',`cite:${id}`,'primary'));
 }
+// The offline examples use headings, bullet lists, emphasis and inline code.
+function demoReply(text){
+  const inline=line=>esc(line).replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+  return '<div class="reply-md">'+String(text??'').split(/\n{2,}/).map(block=>{
+    if(/^## [^\n]+$/.test(block))return '<h2>'+inline(block.slice(3))+'</h2>';
+    const lines=block.split('\n');
+    if(lines.every(l=>l.startsWith('- ')))return '<ul>'+lines.map(l=>'<li>'+inline(l.slice(2))+'</li>').join('')+'</ul>';
+    return '<div>'+lines.map(inline).join('<br>')+'</div>';
+  }).join('')+'</div>';
+}
 function bubble(t,[who,text,kind,refs],i){
-  const links=kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link(id+' · 任务详情','jobInfo:'+id):incident(id)?link(id+' · 查看事件','talk:'+id):'').join('')}</div>`:'';
+  const links=kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link(id+' · 任务详情','jobInfo:'+id):incident(id)?link(id+' · 查看事件','talk:'+id):gapById(id)?link('查看 AI 述求','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
   const mine=who==='me',file=t.attachments?.[i];
-  return `<div class="chat-bubble ${mine?'out':''}"><div class="bubble ${mine?'mine':''}">${esc(text)}${file?`<br>${link(file.name,`preview:${file.id}`)}`:''}${links}</div>
+  return `<div class="chat-bubble ${mine?'out':''}"><div class="bubble ${mine?'mine':''}">${mine||!text?esc(text):demoReply(text)}${file?`<br>${link(file.name,`preview:${file.id}`)}`:''}${links}</div>
     ${square('消息操作','more',`messageMenu:${i}`)}</div>`;
 }
 function contextLine(t){
   const file=db.files.find(f=>f.id===t.attachment);
   const queued=t.queued?.length?`<div class="context between"><span class="truncate grow">${t.queued.length} 条待发送 · ${esc(t.queued[0])}</span>
     ${db.botDown?link('查看连接','nav:health'):link('发送首条','sendQueued')}${link('撤回','withdraw')}</div>`:'';
+  if(t.goalMode)return queued+`<div class="context between">做到完成 ${link('移除','goalMode')}</div>`;
   return queued+(file?`<div class="context between">${link(file.name,`preview:${file.id}`)}${link('移除引用','detach')}</div>`:'');
 }
 function botHeading(){
-  const title=threadTitle(conversation());
-  return `<div class="line grow">${square('Bot 与会话','panel','botMenu')}<h1 class="truncate" title="${esc(title)}" tabindex="-1">${esc(title)}</h1>
-    <button class="btn compact ghost bot-picker" data-do="botMenu:pick" aria-label="切换 Bot 和会话"><span class="truncate">${esc(currentBot().name)}</span>${icon('right')}</button></div>
+  return `<div class="line grow">${square('历史对话','panel','botMenu')}
+    <button class="btn compact ghost bot-picker" data-do="botMenu:pick" aria-label="切换 Bot 和会话"><span class="truncate">${esc(currentBot().name)}</span></button></div>
     <div class="actions">
       <span class="small-new">${square('新对话','plus','newChat')}</span>
       ${square('对话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看任务记录':db.foldRail?'展开任务栏':'收起任务栏','panel','railToggle')}</span></div>`;
@@ -1246,7 +1350,7 @@ function quickResults(text){
     ...db.events.filter(e=>e.closed).map(e=>[e.title,`已归档 · ${e.id}`,`talk:${e.id}`]),
     ...botChats().map(t=>[threadTitle(t),t.archived?'恢复对话':'继续对话',`resumeChat:${t.id}`]),
     ...db.bots.map(b=>[b.name,'切换 Bot',`bot:${b.id}`]),
-    ['新对话','操作','newChat'],['长任务','操作','tasks'],
+    ['新对话','操作','newChat'],['任务','操作','tasks'],
     ['技能与应用','操作','skills'],['文件与产物','操作','files'],['Bot 设置','操作','botEdit'],
     ...Object.entries(pages).map(([k,name])=>[name,'页面',`nav:${k}`])
   ];
@@ -1268,25 +1372,28 @@ function botAttention(bot){
   return count?`<span class="count amber" aria-label="${count} 项任务需要答复">${count}</span>`:bot===currentBot()?icon('check'):'';
 }
 function orderedJobs(){
-  return [...db.jobs].sort((a,b)=>Number(!!a.done)-Number(!!b.done));
+  return [...db.jobs].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
 }
 const jobLine=j=>taskLine(j.id,'clock',j.done?'gray':j.wait?'amber':'purple',j.title,
   [botLabel(j.bot),j.log.at(-1)?.[0]].filter(Boolean).join(' · '),jobStatus(j),'jobInfo');
+function jobRows(jobs,limit,action){
+  return jobs.slice(0,limit).map(jobLine).join('')+(jobs.length>limit?btn('更多',action,'soft wide'):'');
+}
 function taskRail(){
   const jobs=orderedJobs();
-  return `<section class="rail-group"><div class="between rail-title"><h3>长任务 <span class="count">${jobs.length}</span></h3>${square('搜索长任务','search','tasks')}</div>
-    <div class="rail-items">${jobs.map(jobLine).join('')||'<small>暂无任务</small>'}</div></section>`;
+  return `<section class="rail-group"><div class="between rail-title"><h3>任务 <span class="count">${jobs.length}</span></h3>${square('搜索任务','search','tasks')}</div>
+    <div class="rail-items">${jobRows(jobs,railLimit,'railMore')||'<small>暂无任务</small>'}</div></section>`;
 }
 function drawerRows(){
   const needle=drawerQuery.trim().toLowerCase();
-  return orderedJobs().filter(j=>(drawerFilter==='全部'||drawerFilter===(j.done?'已结束':'进行中'))
-    &&[j.title,j.id,botLabel(j.bot),jobStatus(j)].join(' ').toLowerCase().includes(needle))
-    .map(jobLine).join('')||empty('暂无匹配任务');
+  const jobs=orderedJobs().filter(j=>(drawerFilter==='全部'||drawerFilter===(j.done?'已结束':'进行中'))
+    &&[j.title,j.id,botLabel(j.bot),jobStatus(j)].join(' ').toLowerCase().includes(needle));
+  return jobRows(jobs,drawerLimit,'drawerMore')||empty('暂无匹配任务');
 }
 function showDrawer(filter='全部',query=''){
   drawerFilter=filter;drawerQuery=query;
-  modal('长任务',`<div class="task-browser">
-    <input id="findItem" type="search" placeholder="搜索标题、编号或 Bot" aria-label="搜索长任务" value="${esc(query)}">
+  modal('任务',`<div class="task-browser">
+    <input id="findItem" type="search" placeholder="搜索标题、编号或 Bot" aria-label="搜索任务" value="${esc(query)}">
     <div role="group" aria-label="按状态筛选">${['全部','进行中','已结束'].map(f=>`<button class="chip" data-do="drawerFilter:${f}" aria-pressed="${f===filter}">${f}</button>`).join('')}</div>
     <div id="taskDrawer">${drawerRows()}</div></div>`);
 }
@@ -1294,13 +1401,18 @@ function showJob(id){
   const j=jobFor(id);
   if(!j)return toast('任务不存在');
   const back=!!$('#taskDrawer');
-  const rows=j.results.map(r=>[esc(r.ref),esc(r.description),badge(r.actual)]);
+  const steps=j.log.map(([time,description,io])=>{
+    const sample=j.results.find(r=>description.startsWith(r.ref+' · '));
+    const detail=io|| (sample?{input:sample.ref,output:sample.description+' · '+sample.actual}:null);
+    return `<li><time>${esc(time)}</time><span>${esc(description)}${detail?`<details><summary>输入与输出</summary><p>输入　${esc(detail.input)}</p><p>输出　${esc(detail.output)}</p></details>`:''}</span></li>`;
+  });
+  if(j.results.length&&!j.results.some(r=>j.log.some(([,text])=>text.startsWith(r.ref+' · ')))){
+    for(const r of j.results)steps.push(`<li><time></time><span>${esc(j.config.adapter||'标准接口')} · ${esc(r.ref)} · ${esc(r.actual)}<p>${esc(r.description)}</p></span></li>`);
+  }
   modal('任务详情',`<div class="stack tight"><div class="between"><h3>${esc(j.title)}</h3>${badge(jobStatus(j))}</div>
     <small>${esc(botLabel(j.bot))} · ${esc(j.id)} · 离线示例</small>
     <p>${esc(j.goal||j.config.condition)}</p></div>
-    <section><h3>处理过程</h3>${historyList(j.log)}</section>
-    <section class="stack tight"><h3>工具执行</h3>
-      ${rows.length?`<small>${esc(j.config.adapter||"标准接口")} · 样本核对 · ${esc(j.mid)} v${j.config.v}</small>${table(['样本','内容','结果'],rows)}`:'<p>暂无工具执行记录</p>'}</section>`,
+    <section><h3>执行过程 · ${steps.length} 步</h3><ol class="log">${steps.join('')}</ol></section>`,
     btn('关闭','close'),false,back?()=>showDrawer(drawerFilter,drawerQuery):null);
 }
 function taskReturn(t){
@@ -1316,6 +1428,11 @@ function starters(){
   return `<div class="starter-row">${btn('问个问题','prefill:explain','compact','chat')}${btn('查告警','prefill:lookup','compact','search')}${btn('设置提醒','examples','compact','health')}</div>`;
 }
 function chatCard(t){
+  if(t.permission)return `<section class="box stack tight" aria-label="工具确认">
+    <div class="between"><strong>允许读取网页？</strong><small>Fetch URL · 离线演示</small></div>
+    <div class="stack tight"><span>网址　https://example.org/news</span><span>检索词　今日 AI 新闻</span></div>
+    <div class="row" style="justify-content:flex-end">${btn('拒绝','toolDecision:deny')}${btn('仅允许本次','toolDecision:allow','primary')}</div>
+  </section>`;
   if(t.work){
     if(t.work.summary)return summaryCard(t.work);
     const prompt=t.messages.at(-1)?.[1]||'';
@@ -1358,7 +1475,7 @@ function chatPage(){
         <button class="btn primary send-message" title="${db.botDown?'暂存':'发送 · Enter（Shift + Enter 换行）'}" data-do="send">${db.botDown?'暂存':'发送'}</button>
       </div>
     </div>${blank?starters():''}</div></section>
-    <aside class="panel scroll rail" aria-label="长任务">${taskRail()}</aside></div>`;
+    <aside class="panel scroll rail" aria-label="任务">${taskRail()}</aside></div>`;
 }
 function refreshChat(focus=false){
   closeModal();save();render();
@@ -1372,16 +1489,32 @@ function asksForMonitor(text){
   return /^(?:请|帮我|我想|我要|给我)*(?:持续检查|持续监控|监控模拟用户|新建监控|创建监控|设置监控|设置提醒)|^(?:请)?帮我监控/.test(text)||/连接|候选|制品|漏包|合并|发版|审批|报表|访问|权限提升|项目负责人|授予|管理员角色|库存|华东仓/.test(text)&&/(?:时|后|次|就|则|立即|及时|再|请|，|,)\s*(?:提醒|通知|告警)(?:我|管理员)?[。！!]*$/.test(text);
 }
 function demoAnswer(t,text,reply){
+  if(/AI.*新闻|新闻.*AI/i.test(text)){
+    t.permission=true;
+    chatMessages(t).push(['me',text]);
+    return refreshChat();
+  }
+  if(/云之家.*cli/i.test(text)){
+    const time=now(),url='https://registry.npmjs.org/@yunzhijia/cli/latest';
+    db.jobs.unshift({id:`JOB-${db.jobs.length+1}`,title:text,bot:currentBot().id,done:'已完成',seen:true,updatedAt:Date.now(),
+      config:{condition:'已查到 npm 包 @yunzhijia/cli，命令名为 yzj-cli。'},results:[],
+      log:[[time,'收到请求'],[time,'打开网页 · 成功',{input:url,output:'已打开 npm 包信息页'}],
+        [time,'读取页面 · 成功',{input:url,output:'@yunzhijia/cli · yzj-cli'}],[time,'已返回结果']]});
+    return reply('## 查询结果\n\n**包名**  `@yunzhijia/cli`\n**命令**  `yzj-cli`\n\n## 来源依据\n\n- npm 包信息页（离线示例）');
+  }
   const last=t.lastLookup;
   delete t.lastLookup;
   if(/^(你好|您好|嗨|hi|hello)[！!。]?$/i.test(text))return reply('你好！今天想聊点什么？');
-  if(/^(帮助|你能做什么|能做什么)[？?！!。]?$/.test(text))return reply('可以直接提问、查已有记录或看长任务。试试问“现在有哪些未关闭的告警？”');
+  if(/^(帮助|你是谁|你能干嘛|你能做什么|能做什么|介绍一下自己)[？?！!。]?$/.test(text)){
+    const name=currentBot().name.trim();
+    return reply('我是'+name+(/bot$/i.test(name)?'':'Bot')+'。我可以回答问题、查告警、核对证据或设置提醒。');
+  }
   const id=text.match(/\b(?:EVT|JOB)-\d+\b/i)?.[0].toUpperCase();
   if(id?.startsWith('JOB-')||!id&&/长任务|任务进度|任务详情/.test(text)){
     const jobs=db.jobs.filter(j=>id?j.id===id:/已结束|已完成/.test(text)?!!j.done:/运行中|正在跑/.test(text)?jobStatus(j)==='运行中':true);
-    if(!jobs.length)return reply('当前项目没有匹配的长任务。');
+    if(!jobs.length)return reply('当前项目没有匹配的任务。');
     const rows=jobs.slice(0,5);
-    return reply('长任务 · 演示数据 · '+jobs.length+' 项\n'+rows.map(j=>j.title+' · '+jobStatus(j)+' · '+j.results.length+'/3\n'+j.log.at(-1)[1]).join('\n'),rows.map(j=>j.id));
+    return reply('任务 · 演示数据 · '+jobs.length+' 项\n'+rows.map(j=>j.title+' · '+jobStatus(j)+' · '+j.results.length+'/3\n'+j.log.at(-1)[1]).join('\n'),rows.map(j=>j.id));
   }
   if(/^(?:什么是告警|告警是什么意思)[？?。]?$/.test(text))return reply('告警是检查发现异常后发出的提醒。你可以查看对应事件，了解发生了什么和判断依据。');
   const issue=text.match(/\bBUG-\d+\b/i)?.[0].toUpperCase();
@@ -1415,13 +1548,14 @@ function demoAnswer(t,text,reply){
     return reply('连接超时是等到截止时间仍没收到响应。连接被拒绝是对方明确拒绝建立连接。排查时可以先看报错原文和发生时间。');
   }
   if(last?.explain&&/一句话|简单|简短|总结/.test(text))return reply('超时是等不到答复，被拒绝是收到了明确的拒绝。');
-  return reply('这是离线演示，未连接 OpenMausBot，无法回答这个问题。可以试试“连接超时和连接被拒绝有什么区别？”');
+  return reply('这是离线演示，未连接助手服务，无法回答这个问题。可以试试“连接超时和连接被拒绝有什么区别？”');
 }
 function sendMessage(value){
   const t=conversation(),file=value==null&&db.files.find(f=>f.id===t.attachment);
   const text=(value??t.input??'').trim();
   const messages=chatMessages(t);
   const shortcut=({'/':'chatTools','/任务':'tasks','/技能':'skills','/文件':'files'})[text];
+  if(t.permission)return fail('请先确认或拒绝本次操作。');
   if(text.startsWith('/')&&shortcut){if(value==null)t.input='';refreshChat();return action(shortcut)}
   if(db.botDown&&text){
     if(file)return fail('Bot 暂不可用，附件引用和草稿已保留。');
@@ -1436,14 +1570,32 @@ function sendMessage(value){
   if(value==null)t.input='';
   if(!messages.length&&!t.ref&&!t.renamed)t.title=text.slice(0,22);
   const reply=(answer,refs)=>{messages.push(['me',text],refs?['bot',answer,'lookup',refs]:['bot',answer]);refreshChat(true)};
-  if(/^(查看|有哪些|我的)?(长任务|待办|待处理|待审核)(有哪些|列表)?[？?]?$/.test(text)){
-    const tasks=text.includes('长任务');
+  if(t.goalMode){
+    delete t.goalMode;
+    db.jobs.unshift({id:`JOB-${db.jobs.length+1}`,title:text,bot:t.bot,origin:t.id,done:'已完成',seen:true,updatedAt:Date.now(),
+      config:{condition:'离线示例，仅演示目标处理流程。'},results:[],log:[[now(),'收到目标'],[now(),'模拟执行结束']]});
+    return reply('离线演示已结束。实际使用时，当前助手会跟进目标，进度可在任务中查看。');
+  }
+  if(/^(查看|有哪些|我的)?(长任务|任务|待办|待处理|待审核)(有哪些|列表)?[？?]?$/.test(text)){
+    const tasks=text.includes('任务');
     if(!tasks)return reply('可在处理台查看需要跟进的事项。');
     reply('选择任务查看处理过程和工具执行记录。');
     return showDrawer();
   }
-  if(/^(发起|开始|新建)(长任务|回放|历史回放)$/.test(text))return reply('长任务仅供查看，已有任务会自动显示在任务栏。');
+  if(/^(发起|开始|新建)(长任务|任务|回放|历史回放)$/.test(text))return reply('任务仅供查看，已有任务会自动显示在任务栏。');
   if(t.ref&&!t.work&&/^(同意|批准|退回|通过|启用|验证并启用|暂停|恢复|取消)(规则|采集器|采集方式|监控|任务|全部)?[。！!]?$/.test(text))return reply('请核对下方内容，点击对应按钮确认。');
+  if (/^(?:请|帮我|我想|我要|给我)*(?:新建|添加|创建|持续)?监控/.test(text) && /发版|版本发布/.test(text) && /用户故事/.test(text) && /完成/.test(text) && !/不要|不想|怎么|如何|[?？]/.test(text)) {
+    const time=now();
+    let item=db.monitors.find(m=>m.type==='stories');
+    if(!item){
+      item=seedMonitor('stories',`REQ-${String(db.monitors.length+1).padStart(3,'0')}`,time);
+      item.originals=[];db.monitors.unshift(item);
+      db.gaps.unshift({key:'stories',id:`GAP-0${db.gaps.length+1}`,time,ids:[item.id],log:[[time,'需提供发版清单、关联用户故事及完成状态']]});
+    }
+    item.originals.push({text,time,source:'Bot 对话'});
+    const gap=gapFor(item);
+    return gap?reply('已登记监控需求。缺少发版清单、关联用户故事和完成状态，已记录到 AI 述求箱。监控尚未启用。',[item.id,gap.id]):reply('已关联原监控需求。',[item.id]);
+  }
   const request=asksForMonitor(text);
   const editing=m&&/^(?:改成|改为|修改|调整)?\s*\d+\s*(分钟|次)/.test(normalizeQuantity(text))&&!/[？?]/.test(text);
   if(t.work&&/^(取消|算了|不想监控|不要监控|不用监控|不设置了)[。！!]*$/.test(text)){
@@ -1526,7 +1678,7 @@ function readRoute(){
   const choices={desk:['todo','events'],monitors:['rules','requests','gaps','catalog'],health:['overview','notifications','audit']};
   if(db.viewer)return navigate('desk','events',incident(id)?id:'',false);
   if(!key||key==='chat'||key==='tasks'){
-    navigate('chat',section,'',false);
+    navigate('chat',validatingHome?undefined:section,'',false);
     if(key==='tasks')action('tasks');
     return;
   }
@@ -1540,7 +1692,8 @@ function readRoute(){
 function navigate(next,section,id='',remember=true){
   if(db.viewer){next='desk';section='events'}
   if(next==='chat'){
-    const t=db.chats.find(t=>t.id===section)||conversation();
+    if(!section)shownThreads=10;
+    const t=(section?db.chats.find(t=>t.id===section):db.chats.find(t=>t.pinned))||conversation();
     if(db.currentChat!==t.id)shownMessages=30;
     const j=jobFor(t.ref);
     if(j?.done)j.seen=true;
@@ -1658,19 +1811,24 @@ function eventDetail(e,inChat=false){
   const actions=db.viewer?'':e.closed?btn('查看处置记录',`log:${id}`):e.recoveryPending?btn('复评恢复',`recoveryCheck:${id}`,'primary'):isQuality?inChat?btn('模拟恢复并复查',e.kind==='quality'?'recover':'online','primary','refresh'):btn('检查数据源','nav:health','primary','health'):
     e.kind==='access'&&!e.denied&&e.approval!=='已获批'?btn('核实审批',`review:${id}`,'primary','doc'):btn('记录处置',`handle:${id}`,'primary','edit');
   if(inChat&&!db.viewer)return eventCard(e,actions,logs);
-  return {body:`<div class="intro"><div class="between"><div class="row meta">${badge(e.status)}<span class="code">${id}</span><span>${summary}</span></div>
-      ${db.viewer?'':square('跟进、静默与投递演示','more',`more:${id}`)}</div>
-    <h2>${esc(e.title)}</h2><div class="row meta"><span class="line tight">${icon('clock')}${e.time.includes(':')?'今天 ':''}${e.time}</span>
-      <span class="line tight">${icon('user')}${esc(e.owner)}</span><span>${db.viewer?s.name:link(s.name,`open:${e.mid}`)} · v${c.v}</span></div>
-    <p>${esc(e.summary)}</p></div>
-    <section class="section"><div class="between"><h3>判断依据</h3>${db.viewer?'':link('查看原始证据',`evidence:${id}`)}</div>${evidenceFor(e)}</section>
-    ${db.viewer?'<p class="notice">只读摘要 · 内部处置和操作记录仅对处理人员显示。</p>':`
-    <section class="suggestion"><h4 class="line">${icon(e.closed?'done':'bot')}${e.closed?'处理结果':'Bot 建议'}</h4><p>${esc(advice(e))}</p></section>
-    ${!e.closed&&e.note?`<p class="pair">最新进展：${esc(e.note)}</p>`:''}
-    ${recoveryPanel(e)}
+  const times=e.kind==='connection'&&e.attempts?.length?e.attempts.map(attemptTime):[];
+  const showSample=e.recoveryPending&&!db.viewer;
+  return {body:`<div class="incident-view">
+    <div class="between"><div class="row meta">${badge(e.status)}${e.recoveryPending?'待复评':summary}</div>
+    ${db.viewer?'':`<div class="line">${btn('问 Bot',`ask:${id}`,'ghost compact','chat')}${square('跟进、静默与投递演示','more',`more:${id}`)}</div>`}</div>
+    <h2>${esc(e.title)}</h2><small>${esc(e.time)} · ${esc(s.name)}${!db.viewer&&e.deliveries.length?' · 站内通知 '+esc(e.deliveries.at(-1).state):''}</small>
+    ${times.length?`<h4>连接失败时间</h4><div class="attempt-line">${times.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:`<p>${esc(e.summary)}</p>${evidenceFor(e)}`}
     ${silenceLabel(e)}
-    ${fold(`工单与通知记录（${logs.length}）`,`${facts([['完成标准',goal(e)],['时限',`发现 ${c.deadline} 分钟 · 研判 ${c.review} 分钟`],['重复投递',`${e.duplicates} 次 · 同一事件与工单`]])}<div class="section">${historyList(logs)}</div>`,'history')}`}`,
-    dock:`${db.viewer?'<span>仅可查看授权摘要</span>':inChat?link('为什么告警？',`why:${id}`):btn('问 Bot',`ask:${id}`,'','chat')}<div class="actions">${!e.closed&&!db.viewer&&!isQuality&&!e.follow?btn('我来跟进',`take:${id}`,'ghost'):''}${actions}</div>`};
+    ${db.viewer?'':`${e.recoveryPending?'':recoveryPanel(e)}
+    <div class="incident-next"><span>${esc(e.recoveryPending?'复评将核对新记录，确认恢复后才会关闭告警。':advice(e))}</span>
+      ${showSample?btn('运行复评',`verifyRecovery:${id}`,'primary'):actions}</div>
+    <div class="case-tabs" role="group" aria-label="事件记录">${['处理记录','原始证据','事件信息'].map((label,i)=>`<button aria-pressed="${i===0}" data-do="caseTab:${id}:${i}">${label}</button>`).join('')}</div>
+    <div class="case-section">${historyList(logs.reverse().slice(0,5))}${logs.length>5?link('查看更多',`log:${id}`):''}</div>
+    <div class="case-section" hidden>${rawEvidenceContent(e)}</div>
+    <div class="case-section" hidden>${facts([['事件编号',id],['负责人',e.owner],['规则',s.name+' · v'+c.v],['完成标准',goal(e)],['时限',`发现 ${c.deadline} 分钟 · 研判 ${c.review} 分钟`],['重复投递',`${e.duplicates} 次`]])}
+    <div class="row">${link('查看监控',`open:${e.mid}`)}${!e.closed&&!isQuality&&!e.follow?link('我来跟进',`take:${id}`):''}</div>
+    ${showSample?field('复评样本（演示）','outcomeCheck',['证据缺失','仍有风险','证据完整，风险已消除']):''}</div>`}
+  </div>`,dock:''};
 }
 function goal(e){
   if(e.kind==='quality'||e.kind==='outage')return '来源恢复、数据新鲜且关联检查重评完成';
@@ -1679,14 +1837,17 @@ function goal(e){
   return '复核来源与处置结果并留存依据';
 }
 function rawEvidence(e){
+  modal('原始证据 · '+e.id,rawEvidenceContent(e),btn('返回工单','close','primary'));
+}
+function rawEvidenceContent(e){
   const c=e.version,s=specs[c.type];
-  if(db.viewer)return modal('无权查看原始记录','<p>当前只读身份可以查看事件摘要，原始字段超出授权范围。</p>',btn('返回工单','close','primary'));
+  if(db.viewer)return '<p>当前只读身份仅可查看事件摘要。</p>';
   let rows=[['证据索引',`${e.id} / ${c.adapter} / ${s.key}`],['采集身份','monitor-reader · 灵基研发 · 只读'],['生效配置',`${s.name} v${c.v} · ${s.skill} v${c.skill?.v||1} · ${c.cadence}`]];
   if(e.kind==='release'&&e.status!=='正常')rows.push(['发布范围','REL-620 / BUG-1842 · 应发 · 09:36'],['合并记录','MR-316 / 7fa2c9e · merged · 09:38'],['候选清单','build-603 / 6.2.0-rc.3 · 完整快照 128 项 · 09:41:52'],['差集','同一 releaseId · 应发且已合并 − 制品提交 = {7fa2c9e}'],['独立检查',e.unknown?'测试报告 09:10 · 已过期，不能判定通过':'补查报告 TEST-604 · 已覆盖']);
   else if(e.kind==='access'&&e.status!=='正常')rows.push(['访问记录','demo-user-01 · failed_access / blocked'],['设备','demo-device-07 · 未登记'],['认证记录','09:22–09:32 · 4 个不同请求 ID'],['规则','敏感 +25，未登记 +35，认证失败 3–4 次 +20、≥5 次 +40，按最高档计。60 告警，80 优先。']);
   else if(e.kind==='connection'&&e.attempts)rows.push(['用户',targetOf(c)],['规则',c.condition],['合成时钟','按连接发生时间排序，重复请求已去重']);
   else rows.push(['样本',e.summary]);
-  modal('原始证据 · '+e.id,facts(rows)+(e.attempts?attemptsTable(e.attempts):'')+`<small>演示快照 · 查看时按组织、项目、字段重新检查权限。</small>`,btn('返回工单','close','primary'));
+  return rows.map(([k,v])=>fold(k,`<p>${esc(v)}</p>`,'raw-row')).join('')+(e.attempts?attemptsTable(e.attempts):'');
 }
 function review(e){
   modal('这次报表访问获批了吗？',`<p>请核对 demo-user-01 的访问申请。没有审批记录读取权限时，请保留待核实状态。</p>
@@ -1750,15 +1911,15 @@ function verifyRecovery(e){
   const ref=`复评 ${e.id} · v${e.version.v} · ${state}`;
   record(e,ref);
   if(state!=='PASS'){
-    e.lastCheck=state==='RISK'?'仍有风险':'证据不足，待确认';delete e.recoveryPending;
-    return updated('复评未通过，继续跟进');
+    e.lastCheck=state==='RISK'?'仍有风险':'证据不足，待确认';
+    save();if(dialog.open)closeModal();render(true);toast('复评未通过，继续跟进');return;
   }
   finish(e,'已恢复',`${e.note} · ${ref}`);
   if(e.version.recover&&!e.deliveries.some(r=>r.what==='恢复通知')){
     e.deliveries.push({id:`${e.id}-recovery`,time:now(),what:'恢复通知',state:'待发送'});
     record(e,'已创建恢复通知，等待送达回执');
   }
-  save();closeModal();openRecord(e.id);toast('复评通过，工单已恢复');
+  save();if(dialog.open)closeModal();openRecord(e.id);toast('复评通过，工单已恢复');
 }
 function eventMore(e){
   modal('工单操作 · '+e.id,`<p>${esc(goal(e))}</p><div class="row">
@@ -1810,7 +1971,7 @@ function catalog(){
   return rows;
 }
 function library(){
-  const nav=tabs([['rules','监控列表'],['requests','需求邮箱'],['gaps','AI 述求箱',db.gaps.filter(g=>!g.closed).length],['catalog','能力目录']]);
+  const nav=tabs([['rules','监控列表'],['requests','监控需求'],['gaps','AI 述求箱',db.gaps.filter(g=>!g.closed).length],['catalog','能力目录']]);
   let rows,heads,filters=[],placeholder='搜索名称、条件或编号';
   if(tab==='catalog'){
     placeholder='搜索能力、标签或对象';heads=['能力 / 标签','业务域','类型','范围','状态','操作'];filters=['接口','工具','Skill','可用','待补权限','数据中断','凭证失效'];
@@ -1833,10 +1994,10 @@ function library(){
     });
   }
   const {start,end,foot}=pager(rows.length,8);
-  return `<section class="panel column grow"><div class="tools line">${nav}</div>
-    <div class="filters"><input id="query" aria-label="搜索" type="search" placeholder="${placeholder}" value="${esc(query)}">
+  return `<section class="panel column grow"><div class="tools between">${nav}${tab==='rules'?square(showSearch?'清除监控筛选':'搜索与筛选监控',showSearch?'close':'search','search'):''}</div>
+    ${tab==='rules'&&!showSearch&&!query&&!filter?'':`<div class="filters"><input id="query" aria-label="搜索" type="search" placeholder="${placeholder}" value="${esc(query)}">
     ${tab==='catalog'?select('domain','业务域',['全部业务域',...new Set(catalog().map(x=>x.domain))],domain):''}${select('filter','筛选',['全部',...filters],filter)}
-    ${query||filter||domain?link('清除筛选','clear'):''}${tab==='catalog'?btn('登记能力','catalogAdd','primary compact','plus'):''}</div>
+    ${query||filter||domain?link('清除筛选','clear'):''}${tab==='catalog'?btn('登记能力','catalogAdd','primary compact','plus'):''}</div>`}
     <div class="scroll">${rows.length?table(heads,rows.slice(start,end)):empty('没有符合条件的记录',link('清除筛选','clear'))}</div>${foot}</section>`;
 }
 function capability(type,kind){
@@ -2224,7 +2385,7 @@ function gapDetail(g){
     <div class="section"><h3>受影响需求 · ${g.ids.length}</h3>${g.ids.map(id=>`<div class="between pair">${link(specs[monitor(id).type].name,`${view==='chat'?'talk':'inspect'}:${id}`)}<small>${id} · ${phase(monitor(id))}</small></div>`).join('')}</div>
     ${g.closed?'':`<div class="section">${field('模拟外部补齐结果','permission',['尚未授权','授权已补齐，样本缺少操作结果','授权已补齐，样本完整'],g.choice)}</div>`}
     ${fold('历次检测记录',historyList(g.log),'history')}`,
-    dock:g.closed?btn('查看需求邮箱','goto:requests','primary'):`<span>按原身份、原范围检测</span>${btn('重新检测',`recheck:${g.id}`,'primary','refresh')}`};
+    dock:g.closed?btn('查看监控需求','goto:requests','primary'):`<span>按原身份、原范围检测</span>${btn('重新检测',`recheck:${g.id}`,'primary','refresh')}`};
 }
 function recheck(g){
   if(!g||g.closed)return;
@@ -2458,7 +2619,7 @@ function submitRequest(independent=false){
     if(work.chat)return bindRequest(same,true);
     save();closeModal();render();originals(same);return;
   }
-  if(same&&same!==m)return fail('已存在同口径需求，请在需求邮箱关联现有记录。');
+  if(same&&same!==m)return fail('已存在同口径需求，请在监控需求关联现有记录。');
   if(!m){
     m=seedMonitor(c.type,`REQ-${String(db.monitors.length+1).padStart(3,'0')}`,time);
     m.log=[];m.originals=[];m.draft=null;db.monitors.unshift(m);
@@ -2802,7 +2963,7 @@ if(!m?.active)return toast('请先核对运行版本');
   }
   e.demo=true;
   e.unknown=m.type==='release'&&db.stale;
-  db.events.unshift(e);save();openRecord(e.id);toast('已生成示例告警');
+  db.events.unshift(e);notifyPin(e);save();openRecord(e.id);toast('已生成示例告警');
 }
 function deliveries(){
   return db.events.flatMap(e=>e.deliveries.map((d,i)=>({...d,index:i,e})));
@@ -2857,6 +3018,9 @@ function health(){
       ${link('查看工单',`open:${e.id}`)}${btn(e.kind==='quality'?'补采并复评':'恢复并续采',e.kind==='quality'?'recover':'online','compact')}</div>`).join('');
     const queue=(db.botDown?12:0)+waitingTrials().length,ops=healthOperations();
     return `<div class="panel column grow">${tabsBar}<div class="scroll detail">
+      <section class="section"><div class="between"><h3>需要关注</h3>${link('通知回执','tab:notifications')}</div>
+      ${ops}${issues}
+      ${!issues&&!ops?'<p>采集与研判正常，暂无受阻检查。</p>':''}</section>
       <div class="between"><h3>最近 24 小时</h3><small>演示快照 · 上海时间 · 非实时</small></div>
       <div class="metrics" style="margin-top:16px">${metric('采集成功率',`${(100*(1-db.failedBatches/db.totalBatches)).toFixed(1)}%`,`${db.totalBatches-db.failedBatches} / ${db.totalBatches} 批`,db.stale||db.offline)}
       ${metric('最新数据',db.lastBatch||'09:42',`${blocked.length} 个异常来源`,!!blocked.length)}
@@ -2864,9 +3028,6 @@ function health(){
       ${metric('Bot 处理错误',Number(!!db.unknownJob)+Number(!!db.failedJob),db.unknownJob?'1 次回执未知':'无待核对调用',db.unknownJob||db.failedJob)}
       ${metric('通知送达',`${sent} / ${receipts.length}`,`${receipts.length-sent} 条待核对`,sent!==receipts.length)}</div>
       <p class="pair secondary">未来定时任务 ${db.plans.filter(p=>!p.paused&&p.next>Date.now()).length} 项 · 不计入当前积压</p>
-      <section class="section"><div class="between"><h3>需要关注</h3>${link('通知回执','tab:notifications')}</div>
-      ${ops}${issues}
-      ${!issues&&!ops?'<p>采集与研判正常，暂无受阻检查。</p>':''}</section>
       <section class="section"><div class="between"><h3>发现与送达时延</h3><small>同一试点源 · 候选制品清单</small></div>
         ${table(['接入','源事件','采集','触发','研判','送达','源 → 事件 / 事件 → 通知'],[
           ['事件推送','09:41:50','09:41:52','09:41:54','09:42:00','09:42:02','4 秒 / 8 秒'],
@@ -2904,7 +3065,7 @@ function simulate(action){
   if(action==='offline'&&!db.offline){
     db.offline=true;db.failedBatches++;db.totalBatches++;
     const m=monitor('REQ-001');
-    db.events.unshift(makeEvent(`EVT-${db.seq++}`,m,'候选制品来源不可用',now(),'待确认','制品清单已过期，不能判定本轮是否漏包。','outage'));
+    db.events.unshift(makeEvent(`EVT-${db.seq++}`,m,'候选制品来源不可用',now(),'待确认','制品清单已过期，不能判定本轮是否漏包。','outage'));notifyPin(db.events[0]);
     note='来源中断 · 已保存断点与待确认工单';
   }else if(action==='online'&&db.offline){
     db.offline=false;db.cursor=`build-${Number((db.cursor||'build-603').split('-')[1])+1}`;
@@ -2942,11 +3103,11 @@ function guide(){
   const entries=[
     ['审核提醒','先核对条件，继续审核后确认取数。','查看待审核','pending:review'],
     ['处理告警','查看告警依据，记录调查进展。','查看风险','pending:risk'],
-    ['长任务','查看已有任务的执行过程和工具记录。','查看长任务','tasks']
+    ['任务','查看已有任务的执行过程和工具记录。','查看任务','tasks']
   ];
   modal('使用指南',`<div class="guide-intro">
       <b>直接和 Bot 聊天</b>
-      <p>试试问“现在有哪些未关闭的告警？”，再问“第一条为什么告警？”或“查看长任务”。只有需要持续提醒时才设置监控。</p>
+      <p>试试问“现在有哪些未关闭的告警？”，再问“第一条为什么告警？”或“查看任务”。只有需要持续提醒时才设置监控。</p>
       <small>本页用示例回复和本地记录演示，不连接真实模型。</small>
       <b>试一次连接失败提醒</b>
       <p>${item?`已找到「5 分钟内 3 次」的提醒。当前状态：${live?liveStatus(item):phase(item)}。打开原记录继续，不用重新创建。`:unfinished?'上次的练习还没做完。可以回到原对话，继续核对条件。':'发送“5 分钟内连续 3 次连接失败”的需求，选「新建并试跑」。批准规则后点「继续审核下一项」，批准采集方式后点「验证并启用」。启用后可立即生成示例告警。'}</p>
@@ -2956,7 +3117,7 @@ function guide(){
     ${fold('更多练习和演示说明',`<div class="stack">
       <p>预置提醒：${esc(conditionTag(sample.draft||sample.active))}。选择相同条件会提示合并，不会重复创建。</p>
       <div class="row">${link('打开预置提醒','talk:REQ-003')}${link('练习合并','duplicate:REQ-003')}${link('复检权限','talk:GAP-01')}${link('回放发版样本','replay:REQ-001')}${link('库存示例','register')}${link('故障演练','drill')}</div>
-      <p>右侧长任务仅供查看。离线示例展示处理过程和工具执行结果。</p>
+      <p>右侧任务仅供查看。离线示例展示处理过程和工具执行结果。</p>
       <small>本地交互稿 · 2026-12-14 · <a href="../企业监控Bot设计方案-落地补充.md" target="_blank" rel="noopener">设计说明</a> · <a href="../docs/verification.md" target="_blank" rel="noopener">工程验证记录</a></small></div>`,'guide-notes')}
     <div class="between">${manual}${btn('重置示例','reset','compact ghost','refresh')}</div>`);
 }
@@ -3008,10 +3169,10 @@ function action(value){
     }
     case 'history':return chatHistory(Number(id),$('#findChat')?.value||'');
     case 'botMenu':
-      if(!id&&matchMedia('(min-width:1160px)').matches){db.foldBots=!db.foldBots;return refreshChat()}
-      return modal('Bot 与会话',botMenu(true));
+      if(!id)return chatHistory(0,'');
+      return assistantPicker();
     case 'bot':return switchBot(id);
-    case 'botEdit':return botSettings(id==='new');
+    case 'botEdit':return botSettings(id==='new',id);
     case 'botSave':return saveBot(id);
     case 'threadMenu':return threadMenu();
     case 'thread':return threadAction(id);
@@ -3022,6 +3183,12 @@ function action(value){
     case 'handoff':return handoff();
     case 'handoffSave':return handoffSave();
     case 'files':return showFiles();
+    case 'goalMode':conversation().goalMode=!conversation().goalMode;return refreshChat(true);
+    case 'showFrame':{
+      const t=conversation(),id=`F${db.files.length+1}`;
+      db.files.push({id,chat:t.id,bot:t.bot,name:'屏幕截图（示例）',text:'交互稿模拟截屏，没有读取你的屏幕。'});
+      t.attachment=id;return refreshChat(true);
+    }
     case 'attach':closeModal();return $('#localFile').click();
     case 'preview':return previewFile(id);
     case 'cite':conversation().attachment=id;return refreshChat(true);
@@ -3042,7 +3209,16 @@ function action(value){
       t.input=[t.input,who==='me'?text:`引用：${text}\n`].filter(Boolean).join('\n').slice(0,600);
       return refreshChat(true);
     }
+    case 'moreThreads':shownThreads+=10;return render();
+    case 'pinChat':{const thread=db.chats.find(t=>t.id===id);pinThread(thread);return showChat(thread)}
     case 'resumeChat':return showChat(db.chats.find(t=>t.id===id));
+    case 'toolDecision':{
+      const t=conversation();
+      if(!t.permission)return;
+      delete t.permission;
+      chatMessages(t).push(['bot',id==='allow'?'已允许一次 · 网页读取。离线演示已结束，未联网获取新闻。':'已拒绝 · 未访问网页。']);
+      return refreshChat(true);
+    }
     case 'send':return sendMessage();
     case 'answer':return sendMessage(id);
     case 'sendQueued':{
@@ -3071,10 +3247,17 @@ function action(value){
       const t=conversation();delete t.work;t.messages.push(['bot','已取消本次修改。']);return refreshChat(true);
     }
     case 'quick':return quickFind();
-    case 'tasks':return showDrawer();
+    case 'tasks':drawerLimit=10;return showDrawer();
+    case 'railMore':{
+      railLimit+=10;
+      const list=$('.rail .rail-items');
+      list.innerHTML=jobRows(orderedJobs(),railLimit,'railMore');
+      return;
+    }
+    case 'drawerMore':drawerLimit+=10;return refreshDrawer();
     case 'pending':return navigate('desk','todo');
     case 'drawerFilter':
-      drawerFilter=id;
+      drawerFilter=id;drawerLimit=10;
       dialog.querySelectorAll('.chip').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.do===value)));
       return refreshDrawer();
     case 'plans':return plans();
@@ -3088,6 +3271,11 @@ function action(value){
     case 'resetSave':db=initial();initChats();work=null;save();return navigate('chat');
     case 'close':return closeModal();
     case 'modalBack':return modalBack?.();
+    case 'caseTab':{
+      $('.case-tabs').querySelectorAll('button').forEach((button,i)=>button.setAttribute('aria-pressed',String(i===Number(arg))));
+      document.querySelectorAll('.incident-view .case-section').forEach((panel,i)=>panel.hidden=i!==Number(arg));
+      return;
+    }
     case 'pick':{
       const y=$('.queue').scrollTop;selected=id;render();rememberRoute();$('.queue').scrollTop=y;$('.detail').focus({preventScroll:true});return;
     }
@@ -3247,7 +3435,7 @@ document.addEventListener('change',ev=>{
 });
 document.addEventListener('input',ev=>{
   const el=ev.target;
-  if(el.id==='findItem'){drawerQuery=el.value;return refreshDrawer()}
+  if(el.id==='findItem'){drawerQuery=el.value;drawerLimit=10;return refreshDrawer()}
   if(el.id==='reason'&&el.dataset.identity){db.returnDrafts[el.dataset.identity]=el.value;save()}
   if(el.id==='quick')return quickResults(el.value);
   if(el.id==='findChat'&&!ev.isComposing)return searchChats(el);
@@ -3289,7 +3477,7 @@ document.addEventListener('keydown',ev=>{
 dialog.addEventListener('cancel',ev=>{ev.preventDefault();closeModal()});
 matchMedia('(max-width:760px)').addEventListener('change',()=>{if(!dialog.open)render(true)});
 window.addEventListener('hashchange',readRoute);
-initChats();readRoute();tickJobs();setInterval(tickJobs,1000);
+let validatingHome=true;initChats();readRoute();validatingHome=false;tickJobs();setInterval(tickJobs,1000);
 </script>
 </body>
 </html>

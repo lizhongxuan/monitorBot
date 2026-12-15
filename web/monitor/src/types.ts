@@ -6,12 +6,13 @@ export interface Actor {
   organizationId: string;
   projectId: string;
   roles: Role[];
-  authMode: "fixture" | "oidc";
+  authMode: "local" | "fixture" | "oidc";
 }
 
 export interface Session {
   actor: Actor;
   csrfToken?: string;
+  localSamples?: boolean;
 }
 
 export interface AuthOptions {
@@ -35,7 +36,7 @@ export interface MonitorRequest {
   description: string;
   objectType: string;
   scope: string;
-  timeWindow: { from: string; to: string };
+  timeWindow: { from?: string; to?: string };
   status: RequestStatus;
   trialStatus?: string;
   createdAt: string;
@@ -201,6 +202,8 @@ export interface RulePreviewResult {
 }
 
 export interface MonitorEvent {
+  ticketStatus?:string|null;
+  awaitingRecheck?:boolean;
   id: string;
   title: string;
   objectType: string;
@@ -288,6 +291,7 @@ export interface Notification {
   reason?: string | null;
   evidenceAt?: string | null;
   detailsAvailable: boolean;
+  channel?: string;
   status: "PENDING" | "DELIVERED" | "FAILED" | "UNKNOWN" | "SILENCED";
   createdAt: string;
 }

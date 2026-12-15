@@ -8,30 +8,45 @@ export type ChatReference = {
   source: string;
   url: string;
 } | {
-  kind: "event" | "task";
+  kind: "event" | "task" | "request" | "gap";
   id: string;
   title: string;
 }
 export interface ChatMessage {
   id: string;
-  role: "USER" | "ASSISTANT";
+  role: "USER" | "ASSISTANT" | "NOTICE";
   content: string;
   createdAt: string;
+  receipts?: string[];
+  steps?: import('./bot-task').TaskActivity[];
   references?: ChatReference[];
 }
 export interface ChatSummary {
+  pinned?: boolean;
+  nativeBot?: string;
   id: string;
   title: string;
   updatedAt: string;
   status: "READY" | "SUBMITTING" | "WORKING" | "WAITING_APPROVAL" | "SUBMIT_UNKNOWN" | "FAILED";
 }
-// GET /chats?before=<nextCursor> -> ChatPage<ChatSummary> & { pendingGoals?: number }
+// GET /chats?before=<nextCursor> -> 10 chats including the pinned chat on page one. ChatPage<ChatSummary> & { pendingGoals?: number }
 // GET /chats/:id?before=<nextCursor> -> ChatDetail, most recent 50 messages, oldest first.
 export interface ChatPage<T> { items: T[]; nextCursor?: string }
-export interface ChatDetail extends ChatSummary { messages: ChatMessage[]; nextCursor?: string }
+// Only the current turn can have an active action. Its opaque ID binds the
+// displayed operation to the upstream request without exposing the thread.
+export type ChatAction = { id: string; turnId: string } & (
+  | { kind: "permission"; tool: string; input: string; canAllow: boolean }
+  | { kind: "question"; title: string; detail: string; options: string[] }
+);
+export type ChatDecision = { actionId: string } & (
+  | { behavior: "allow" | "deny" }
+  | { behavior: "answer"; message: string }
+);
+export interface ChatDetail extends ChatSummary { pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
-export interface SendChatBody { chatId?: string; localOnly?: boolean; requestId: string; message: string }
+export interface ChatAttachment { name:string; mime:string; data:string }
+export interface SendChatBody { mode?:"goal"; attachment?:ChatAttachment; nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string }
 // POST /chats/goals -> ChatTask, /chats/goals/:id/refresh {} or /stop {version} -> ChatTask
 export interface StartGoalBody { requestId: string; goal: string; chatId?: string }
 export interface ChatGoal {

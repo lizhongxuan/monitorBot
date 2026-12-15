@@ -2,16 +2,29 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Actor } from "./types";
 
 export const sections = {
-  reviews: "规则与采集器", overview: "运行总览", requests: "监控需求",
-  capabilities: "能力目录", health: "系统健康", events: "事件与工单", notifications: "通知记录",
+  reviews: "监控列表", requests: "监控需求", gaps: "AI 述求箱", capabilities: "能力目录",
+  todo: "待处理", events: "全部事件", health: "运行概览", notifications: "通知回执", audit: "操作记录",
+  overview: "运行总览",
 };
 export type View = keyof typeof sections;
 export type Destination = View | "chat";
+export const paths: Record<Destination,string> = {
+  chat:"chat/main", todo:"desk/todo", events:"desk/events", reviews:"monitors/rules",
+  requests:"monitors/requests", gaps:"monitors/gaps", capabilities:"monitors/catalog",
+  health:"health/overview", notifications:"health/notifications", audit:"health/audit", overview:"overview",
+};
 export function locationView(): Destination {
-  const id = location.hash.slice(1);
-  return Object.hasOwn(sections, id) ? id as View : "chat";
+  const path = location.hash.slice(1);
+  const name = (Object.keys(paths) as Destination[]).find(k=>path===paths[k] || path.startsWith(paths[k]+"/"));
+  return name ?? (Object.hasOwn(sections,path) ? path as View : "chat");
 }
+export const isDesk = (view: Destination) => view==="todo" || view==="events";
+export const isHealth = (view: Destination) => ["health","notifications","audit","overview"].includes(view);
 const lines = {
+  risk:"M10 4a2.3 2.3 0 0 1 4 0l8 14a2 2 0 0 1-2 3H4a2 2 0 0 1-2-3zM12 9v4m0 3v.2",
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+  guide:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M10 8l6 4-6 4Z",
+  computer:"M3 4h18v12H3zM12 16v4m-5 0h10",
   chat:"M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.3-4.8a9 9 0 1 1 16.7-4.7M8 10h8m-8 4h5",
   reviews:"M3 4h18v13H3zM12 17v4M8 21h8M6 11h3l2-4 3 7 2-3h2",
   events:"M3 14l3-9h12l3 9v5H3zM3 14h6l1.5 2h3l1.5-2h6",
@@ -30,10 +43,10 @@ export function Mark() {
   return <span className="work-mark"><Glyph name="health" /></span>;
 }
 type Nav = { view: Destination; navigate: (id:Destination)=>void };
-const inbox = (view:Destination) => view === "events" || view === "notifications";
-export function Header({ actor, view, navigate, logout, canChat, count, role, busy }: Nav & {
-  actor: Actor; logout:()=>void; canChat:boolean; count:number; role:string; busy:boolean;
+export function Header({ actor, view, navigate, logout, canChat, role, busy, search, guide }: Nav & {
+  actor: Actor; logout:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void; guide:()=>void;
 }) {
+  const local=actor.authMode==="local";
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const close = (event:Event) => {
@@ -46,33 +59,42 @@ export function Header({ actor, view, navigate, logout, canChat, count, role, bu
       document.removeEventListener("focusin",close);
     };
   },[]);
-  const group = view === "chat" ? "chat" : inbox(view) ? "events" : "reviews";
+  const group = view==="chat" ? "chat" : isDesk(view) ? "events" : isHealth(view) ? "health" : "reviews";
   return <header className="work-header">
-    <div className="product"><Mark /><strong>MonitorBot</strong></div>
+    <div className="product"><Mark /><strong>MonitorBot</strong>{actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}</div>
     <nav aria-label="主导航">
-      {(["chat","reviews","events"] as const).map(id => id === "chat" && !canChat ? null :
-        <button key={id} aria-current={group===id ? "page":undefined} onClick={()=>navigate(id)}>
-          <Glyph name={id} />{{chat:"对话",reviews:"监控",events:"告警"}[id]}
-          {id === "events" && count > 0 && <span className="work-count" aria-hidden="true">{count>99?"99+":count}</span>}
+      {(["chat","events","reviews","health"] as const).map(id => id === "chat" && !canChat ? null :
+        <button key={id} aria-current={group===id ? "page":undefined}
+          onClick={()=>navigate(id==="events" && canChat ? "todo" : id)}>
+          <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",reviews:"监控",events:"处理台",health:"系统健康"}[id]}
         </button>)}
     </nav>
     <div className="work-user">
-      {actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}
+      <button className="nav-search" aria-label="搜索" title="搜索 (⌘ K / Ctrl K)" onClick={search}><Glyph name="search"/><span>搜索</span><kbd>⌘ K</kbd></button>
+      <button className="nav-guide" aria-label="使用指南" onClick={guide}><Glyph name="guide"/><span>使用指南</span></button>
+      {!local && <span className="account-name">{actor.displayName.replace(/^合成/,"")}</span>}
       <details ref={menu} onKeyDown={e=>{if(e.key==="Escape" && menu.current){ menu.current.open=false;menu.current.querySelector("summary")?.focus(); }}}>
-        <summary aria-label="账号菜单">{actor.displayName.replace(/^合成/,"").slice(0,1)}</summary>
+        <summary aria-label={local?"这台电脑":"账号菜单"} className={local?"local-device":""}>
+          {local?<><Glyph name="computer"/><span>这台电脑</span></>:actor.displayName.replace(/^合成/,"").slice(0,1)}
+        </summary>
         <div className="account-sheet">
-          <strong>{actor.displayName}</strong><span>{role}</span>
-          <button type="button" disabled={busy} onClick={logout}>退出</button>
+          {local ? <><strong>这台电脑</strong><span>对话和监控记录保存在本机</span></>
+            : <><strong>{actor.displayName}</strong><span>{role}</span></>}
+          <button onClick={()=>{menu.current!.open=false; guide();}}>使用指南</button>
+          <button onClick={()=>{menu.current!.open=false; navigate("overview");}}>运行总览</button>
+          {!local && <button type="button" disabled={busy} onClick={logout}>退出</button>}
         </div>
       </details>
     </div>
   </header>;
 }
-export function SideNav({view,navigate}:Nav) {
-  const order: View[] = inbox(view) ? ["events","notifications"] : ["reviews","overview","requests","capabilities","health"];
-  return <nav className="section-nav" aria-label={inbox(view)?"告警管理":"监控管理"}>
-    {order.map(id=><button key={id} aria-label={sections[id]} aria-current={id===view?"page":undefined} onClick={()=>navigate(id)}>
-      <Glyph name={id}/><span>{({reviews:"监控项",overview:"总览",requests:"需求",capabilities:"能力",health:"健康",events:"事件",notifications:"通知"})[id]}</span>
+export function SectionTabs({view,navigate,canChat,canAudit,count=0}:Nav & {canChat:boolean;canAudit:boolean;count?:number}) {
+  const order: View[] = isDesk(view) ? (canChat ? ["todo","events"] : ["events"])
+    : isHealth(view) ? [...(view==="overview" ? ["overview" as const] : []),"health","notifications",...(canAudit?["audit" as const]:[])]
+    : ["reviews","requests","gaps","capabilities"];
+  return <nav className="section-nav" aria-label="分类">
+    {order.map(id=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id)}>
+      {sections[id]}{(id==="todo" || id==="gaps") && count>0 && <small aria-hidden="true">{count}</small>}
     </button>)}
   </nav>;
 }

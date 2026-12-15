@@ -1,7 +1,9 @@
+import { serviceText } from "./assistant-profile.ts";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 
 import type { Actor } from "../../monitor/domain.ts";
+import type { StoreTransaction } from "../../monitor/store/types.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import {
   createOperation,
@@ -86,7 +88,7 @@ function publicRequestMessage(row: Record<string, unknown>): Record<string, unkn
   return {
     id: row.id,
     role: row.role,
-    content: row.content.slice(0, 20_000),
+    content: (row.role === "USER" ? row.content : serviceText(row.content)).slice(0, 20_000),
     createdBy: typeof row.createdBy === "string" ? row.createdBy.slice(0, 200) : null,
     requestVersion: Number(row.requestVersion),
     operationId: typeof row.operationId === "string" ? row.operationId : null,
@@ -94,6 +96,44 @@ function publicRequestMessage(row: Record<string, unknown>): Record<string, unkn
     createdAt: row.createdAt ?? null,
     updatedAt: row.updatedAt ?? null,
   };
+}
+
+// Called inside the HTTP or chat turn transaction, after the caller's
+// role check and idempotency guard. Registration never starts a trial.
+export async function registerDemand(tx: StoreTransaction, actor: Actor,
+  body: Omit<RequestBody, "timeWindow"> & { timeWindow: Partial<RequestBody["timeWindow"]> },
+  source: "workbench" | "chat") {
+  const groupKey = requestDigest({
+    ...(source === "chat" ? { description: body.description } : {}),
+    businessDomain: body.businessDomain?.trim() ?? "",
+    objectType: body.objectType,
+    scope: body.scope,
+    timeWindow: body.timeWindow,
+    desiredRisk: body.desiredRisk ?? "",
+    desiredLatency: body.desiredLatency?.trim() ?? "",
+  });
+
+  const saved = await createMonitorRequest(tx, {
+    id: randomUUID(), source,
+    title: body.title.trim(),
+    description: body.description.trim(),
+    ...(body.businessDomain !== undefined ? { businessDomain: body.businessDomain.trim() } : {}),
+    objectType: body.objectType.trim(),
+    scope: typeof body.scope === "string" ? { description: body.scope.trim() } : body.scope,
+    timeWindow: body.timeWindow,
+    ...(body.desiredRisk !== undefined ? { desiredRisk: body.desiredRisk.trim() } : {}),
+    ...(body.desiredLatency !== undefined ? { desiredLatency: body.desiredLatency.trim() } : {}),
+    groupKey,
+  });
+  const item = publicRequest(saved);
+  await createMonitorRequestMessage(tx, {
+    requestId: String(saved.id),
+    role: "USER",
+    content: body.description.trim(),
+    requestVersion: Number(saved.version),
+  });
+  await appendAudit(tx, actor, { action: "request.create", objectType: "request", objectId: String(saved.id), outcome: "SUCCEEDED", details: { requestId: body.requestId } });
+  return item;
 }
 
 function operationScope(actor: Actor) {
@@ -141,38 +181,10 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     if (!(Date.parse(body.timeWindow.from) < Date.parse(body.timeWindow.to))) {
       return reply.code(400).send(errorBody("INVALID_WINDOW", "请检查时间范围，结束时间必须晚于开始时间。"));
     }
-    const groupKey = requestDigest({
-      businessDomain: body.businessDomain?.trim() ?? "",
-      objectType: body.objectType,
-      scope: body.scope,
-      timeWindow: body.timeWindow,
-      desiredRisk: body.desiredRisk ?? "",
-      desiredLatency: body.desiredLatency?.trim() ?? "",
-    });
-
     const result = await deps.database.transaction(operationScope(actor), async (tx) => idempotent(tx, {
       operationType: "monitor.request.create", requestId: body.requestId, body,
     }, async () => {
-      const saved = await createMonitorRequest(tx, {
-        id: randomUUID(),
-        title: body.title.trim(),
-        description: body.description.trim(),
-        ...(body.businessDomain !== undefined ? { businessDomain: body.businessDomain.trim() } : {}),
-        objectType: body.objectType.trim(),
-        scope: typeof body.scope === "string" ? { description: body.scope.trim() } : body.scope,
-        timeWindow: body.timeWindow,
-        ...(body.desiredRisk !== undefined ? { desiredRisk: body.desiredRisk.trim() } : {}),
-        ...(body.desiredLatency !== undefined ? { desiredLatency: body.desiredLatency.trim() } : {}),
-        groupKey,
-      });
-      const item = publicRequest(saved);
-      await createMonitorRequestMessage(tx, {
-        requestId: String(saved.id),
-        role: "USER",
-        content: body.description.trim(),
-        requestVersion: Number(saved.version),
-      });
-      await appendAudit(tx, actor, { action: "request.create", objectType: "request", objectId: String(saved.id), outcome: "SUCCEEDED", details: { requestId: body.requestId } });
+      const item = await registerDemand(tx, actor, body, "workbench");
       return { status: 201, body: item };
     }));
     return response(reply, result);
@@ -395,7 +407,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       const previousErrorCode = previousError.code;
       if (operation.operationType !== "source.event.evaluate" || operation.status !== "FAILED"
         || !["BOT_BOT_FAILED", "BOT_UNAVAILABLE"].includes(String(previousErrorCode))) {
-        return { status: 409, body: errorBody("BOT_RETRY_NOT_ELIGIBLE", "仅明确失败的 Bot 请求允许管理员人工重试") };
+        return { status: 409, body: errorBody("BOT_RETRY_NOT_ELIGIBLE", "只有已明确失败的 Bot 请求可以手动重试") };
       }
 
       const input = objectBody(operation.input) ? operation.input : {};
