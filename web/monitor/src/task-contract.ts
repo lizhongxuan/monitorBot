@@ -53,7 +53,38 @@ export interface TaskView {
   // Only while status is NEEDS_CONFIRM: the one live card the owner may answer
   // from the main session with POST /tasks/:id/confirmations/:confirmation.id.
   confirmation?: TaskConfirmation;
+  // Appended (PA-03b). Independent acceptance of the current revision; only
+  // present once a check ran. Filled by PA-05.
+  acceptanceEvidence?: TaskAcceptanceEvidence;
+  // Results kept for older revisions or attempts; never the current result. PA-05.
+  archived?: TaskArchivedResult[];
+  // How the last card of this task ended, so the main session can say why a
+  // card disappeared. PA-02.
+  lastConfirmation?: TaskConfirmationOutcome;
 }
+
+export interface TaskAcceptanceEvidence {
+  revision: number;
+  verdict: "PASSED" | "FAILED";
+  checks: { name: string; ok: boolean; detail?: string }[];
+  checkedAt: string;
+}
+export interface TaskArchivedResult {
+  revision: number;
+  attempt: number;
+  reason: "superseded" | "late_receipt" | "paused";
+  summary?: string;
+  at: string;
+}
+export interface TaskConfirmationOutcome {
+  state: "approved" | "rejected" | "expired" | "voided";
+  reason?: string;
+  at: string;
+}
+// expand_scope, alert_rule, alert_recipient, code_merge and prod_release are
+// the ALWAYS_CONFIRM classes: never answered automatically.
+export type TaskConfirmationCategory =
+  | "permission" | "expand_scope" | "alert_rule" | "alert_recipient" | "code_merge" | "prod_release" | "question";
 
 // A card bound to one task revision and target; it expires and is used once.
 export interface TaskConfirmation {
@@ -61,6 +92,10 @@ export interface TaskConfirmation {
   revision: number;
   expiresAt: string;
   action: import("./chat-contract").ChatAction;
+  // Appended (PA-03b, filled by PA-02).
+  category?: TaskConfirmationCategory;
+  // What the action touches, in words, e.g. a folder, a branch or a recipient.
+  target?: string;
 }
 // POST /tasks/:id/confirmations/:confirmationId -> TaskView.
 // Body {behavior:"allow"|"deny"} or {behavior:"answer",message}. A stale,

@@ -96,14 +96,25 @@ export function groupRows(rows: SubRow[], query: string, filter: SubFilter) {
 
 // Fallback when the server did not send counts. Never shows an unknown as zero:
 // UNKNOWN keeps its own counter (待核对), PAUSING counts as running.
+export const countKey = { RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking",
+  UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" } as const satisfies Record<TaskStatus, keyof TaskCounts>;
 export function countTasks(tasks: TaskView[]): TaskCounts {
   const c: TaskCounts = { total: tasks.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
   for (const t of tasks) {
-    const key = ({ RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking",
-      UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" } as const)[t.status];
+    const key = countKey[t.status];
     if (key) c[key]++;
   }
   return c;
+}
+
+// A command answer changes one task before the next GET /tasks?since= arrives.
+// Move that task between counters so the numbers follow the click at once.
+export function shiftCounts(counts: TaskCounts, before: TaskView | undefined, after: TaskView): TaskCounts {
+  const next = { ...counts };
+  if (before) next[countKey[before.status]] = Math.max(0, next[countKey[before.status]] - 1);
+  else next.total++;
+  next[countKey[after.status]]++;
+  return next;
 }
 
 // GET /tasks?since= may repeat rows. Merge by id and keep the newer one.

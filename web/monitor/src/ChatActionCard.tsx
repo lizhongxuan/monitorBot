@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ChatAction, ChatDecision } from "./chat-contract";
 
-function displayArgs(input:string,tool:string) {
+export function displayArgs(input:string,tool:string) {
   const modeNames:Record<string,string>={selective:"按关键词提取",full:"读取全文",summary:"提取摘要"};
   try {
     const data=JSON.parse(input);

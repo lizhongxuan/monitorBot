@@ -1,6 +1,6 @@
 import { requestIntent, requestPrompt } from "./request-intent";
 import { captureFrame, prepareAttachment } from "./composer-tools";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply } from "./MarkdownReply";
 import { readDraft, saveDraft, beginMessage, finishMessage } from "./draft-storage";
@@ -16,6 +16,11 @@ import { BotSettings } from "./BotSettings";
 import { MainRail, SessionSide, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
 import { appendLine, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
+import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
+import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
+import {
+  commandKey, confirmBody, confirmCards, createCommandRunner, parseTaskCommand, taskControls, type CardModel, type SeenCard,
+} from "./task-control";
 
 const paths = {
   up: "M12 20V4m-7 7 7-7 7 7",
@@ -123,6 +128,23 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const [activity, setActivity] = useState(false);
   const [parallelText, setParallelText] = useState("");
   const [listRevision, setListRevision] = useState(0);
+  // PA-03b task controls.
+  const [flying, setFlying] = useState<Record<string, TaskCommandKind>>({});
+  const [taskNote, setTaskNote] = useState<{ taskId: string; text: string; error?: boolean }>();
+  const [lastCommand, setLastCommand] = useState<Record<string, TaskCommandView>>({});
+  const [revising, setRevising] = useState<{ taskId: string; title: string; receipt: string; revision: number } | undefined>(() => {
+    try { return JSON.parse(readDraft(scope + "revise")) ?? undefined; } catch { return undefined; }
+  });
+  const [seen, setSeen] = useState<Map<string, SeenCard>>(() => new Map());
+  const [hidden, setHidden] = useState<Set<string>>(() => {
+    try { const v = JSON.parse(readDraft(scope + "cardsHidden")); return new Set(Array.isArray(v) ? v.filter(x => typeof x === "string") : []); }
+    catch { return new Set(); }
+  });
+  const [cardBusy, setCardBusy] = useState<Record<string, boolean>>({});
+  const [cardError, setCardError] = useState<Record<string, string>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const runner = useMemo(() => createCommandRunner({ send: taskApi.command, get: taskApi.get, key: id => commandKey(scope, id) }), [scope]);
+  const answering = useRef(new Set<string>());
   const wide = useWidth("(min-width:1160px)");
   const phone = useWidth("(max-width:760px)");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -150,7 +172,13 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const data = useSessionData(visible, mainId, name, revoke, listRevision);
   const row = isMain ? undefined : data.rows.find(r => r.id === active) ?? (pinnedRow?.id === active ? pinnedRow : undefined);
   const readOnly = !isMain && (row?.readOnly ?? true);
-  const textKey = isMain ? "main" : row?.chatId ?? active;
+  const textKey = isMain ? (revising ? "revise:" + revising.taskId : "main") : row?.chatId ?? active;
+  const taskOf = (id: string | null | undefined) => id ? data.tasks.find(t => t.id === id) : undefined;
+  const activeTask = taskOf(row?.taskId);
+  const cardKey = (m: CardModel) => m.kind === "live" ? m.task.id + "@" + m.confirmation.id : m.taskId + "@ended";
+  // Dismissed per task revision: an ended or expired card stays away, a new live card still shows.
+  const dismissKey = (m: CardModel) => m.kind === "live" ? m.task.id + "#" + m.task.revision : m.taskId + "#" + (taskOf(m.taskId)?.revision ?? 0);
+  const cards = isMain ? confirmCards(data.tasks, seen, now).filter(m => !(hidden.has(dismissKey(m)) && (m.kind === "ended" || m.expired))) : [];
   const text = texts[textKey] ?? readDraft(scope + "input:" + textKey);
   const inputKey = scope + "input:" + textKey;
   const setTextFor = (key: string, value: string) => {
@@ -162,7 +190,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const setText = (value: string) => setTextFor(textKey, value);
   const active_ = reminder.selected || reminder.draft;
   const showReminder = isMain && active_;
-  const empty = isMain && !chat?.messages.length && !showReminder && !busy && !reminder.error;
+  const empty = isMain && !chat?.messages.length && !showReminder && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
   const paused = chat?.status === "WAITING_APPROVAL";
   const autoWaiting = chat?.status === "WORKING" || chat?.status === "SUBMITTING";
@@ -420,6 +448,13 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       return;
     }
     if (message.length > 4000) { setProblem("消息过长，请分段发送。"); return; }
+    if (isMain && revising) { void submitRevise(message); return; }
+    if (isMain) {
+      const parsed = parseTaskCommand(message, data.rows);
+      if (parsed && "error" in parsed) { setProblem(parsed.error); return; }
+      const target = parsed && taskOf(parsed.taskId);
+      if (parsed && target) { void spokenCommand(target, parsed.kind, parsed.message); return; }
+    }
     if (isMain && taskQuery.test(message)) {
       if (raw === text) setText("");
       showList();
@@ -459,6 +494,128 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     finally { setLoading(false); }
   }
 
+  // ---- PA-03b: pause / resume / revise and confirmation cards ----------
+  const doneText = (kind: TaskCommandKind, t: TaskView) => kind === "pause"
+    ? (t.status === "PAUSED" ? "已暂停，已有产物保留。其他任务不变。" : "已发出暂停，等执行端确认停下。其他任务不变。")
+    : kind === "resume" ? "已继续，会在同一个子会话里接着做。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
+  async function command(task: Pick<TaskView, "id" | "revision">, kind: TaskCommandKind, message?: string) {
+    if (runner.busy(task.id)) return undefined;
+    setFlying(f => ({ ...f, [task.id]: kind }));
+    setTaskNote(undefined);
+    const out = await runner.run(task, kind, message);
+    setFlying(f => { const copy = { ...f }; delete copy[task.id]; return copy; });
+    if (out.ok) {
+      data.apply(out.task);
+      setLastCommand(l => ({ ...l, [task.id]: out.command }));
+      setTaskNote({ taskId: task.id, text: doneText(kind, out.task) });
+    } else if (!out.skipped) {
+      if (out.task) data.apply(out.task);
+      setTaskNote({ taskId: task.id, text: out.text, error: true });
+    }
+    data.poke();
+    return out;
+  }
+  const focusEnd = () => requestAnimationFrame(() => {
+    const el = field.current;
+    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+  });
+  // "修改" opens the main session with the task named above the composer;
+  // the text the user writes there becomes the new revision.
+  function startRevise(task: TaskView) {
+    const r = { taskId: task.id, title: task.title, receipt: task.receipt, revision: task.revision };
+    setRevising(r);
+    saveDraft(scope + "revise", JSON.stringify(r));
+    void toMain().then(focusEnd);
+  }
+  function stopRevise() {
+    setRevising(undefined);
+    saveDraft(scope + "revise");
+    focusEnd();
+  }
+  async function submitRevise(message: string) {
+    const r = revising!;
+    const key = "revise:" + r.taskId;
+    setProblem("");
+    const out = await command({ id: r.taskId, revision: r.revision }, "revise", message);
+    if (!out || out.ok === false && out.skipped) return;
+    if (out.ok) {
+      setTextFor(key, "");
+      setRevising(undefined);
+      saveDraft(scope + "revise");
+      setNotice({ text: `${r.receipt}「${r.title}」：${doneText("revise", out.task)}`, row: out.task.sessionId ?? "task:" + out.task.id });
+      return;
+    }
+    // A 409 refreshed the task: the user reads the new state, then may send
+    // again deliberately against the current revision.
+    if (out.conflict && out.task) {
+      const next = { ...r, revision: out.task.revision };
+      setRevising(next);
+      saveDraft(scope + "revise", JSON.stringify(next));
+    }
+    setProblem(out.text);
+  }
+  async function spokenCommand(task: TaskView, kind: TaskCommandKind, message?: string) {
+    const label = `${task.receipt}「${task.title}」`;
+    if (kind !== "revise") {
+      const c = taskControls(task, flying[task.id] ?? null, lastCommand[task.id]);
+      if (c.primary.kind !== kind || !c.primary.enabled) {
+        setProblem(`${label}现在是「${statusMeta[task.status].label}」，不能${kind === "pause" ? "暂停" : "继续"}。${c.note ?? ""}`);
+        return;
+      }
+    }
+    const sent = text;
+    const out = await command(task, kind, message);
+    if (!out || out.ok === false && out.skipped) return;
+    if (out.ok) {
+      if ((texts[textKey] ?? sent) === sent) setText("");
+      setNotice({ text: label + "：" + doneText(kind, out.task), row: task.sessionId ?? "task:" + task.id });
+    } else setProblem(label + "：" + out.text);
+  }
+  function openTaskSession(taskId: string) {
+    const r = data.rows.find(x => x.taskId === taskId);
+    if (r) void openSub(r); else showList();
+  }
+  function goConfirm(taskId: string) {
+    void toMain().then(() => requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-confirm="${CSS.escape(taskId)}"]`)?.scrollIntoView({ block: "center" })));
+  }
+  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string) {
+    const c = m.confirmation, t = m.task;
+    // One answer per card: a second click while the first is in flight is dropped.
+    if (answering.current.has(c.id) || m.expired) return;
+    answering.current.add(c.id);
+    setCardBusy(b => ({ ...b, [t.id]: true }));
+    setCardError(x => { const copy = { ...x }; delete copy[t.id]; return copy; });
+    try {
+      const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
+      setSeen(prev => { const copy = new Map(prev); copy.delete(t.id); return copy; });
+      data.apply(next);
+      setNotice({ text: `${t.receipt}「${t.title}」：${!allow ? "已拒绝" : c.action.kind === "question" ? "已提交回答" : "已同意本次"}，${t.owner.name} 会接着处理。`,
+        row: t.sessionId ?? "task:" + t.id });
+    } catch (e) {
+      revoke(e);
+      const conflict = e instanceof MonitorApiError && e.status === 409;
+      if (conflict) { const latest = await taskApi.get(t.id).catch(() => undefined); if (latest) data.apply(latest); }
+      setCardError(x => ({ ...x, [t.id]: conflict
+        ? "这张确认已失效、已使用或已过期，已刷新到最新状态。" + (e instanceof Error && e.message ? "（" + e.message + "）" : "")
+        : errorText(e) }));
+    } finally {
+      answering.current.delete(c.id);
+      setCardBusy(b => { const copy = { ...b }; delete copy[t.id]; return copy; });
+      data.poke();
+    }
+  }
+  function dismissCard(m: CardModel) {
+    const id = m.kind === "live" ? m.task.id : m.taskId;
+    setSeen(prev => { const copy = new Map(prev); copy.delete(id); return copy; });
+    setHidden(prev => {
+      // shortcut: keeps the latest 200 dismissals; older ones may show again.
+      const next = new Set([...prev, dismissKey(m)].slice(-200));
+      saveDraft(scope + "cardsHidden", JSON.stringify([...next]));
+      return next;
+    });
+  }
+
   function exportChat() {
     const lines = [isMain ? "主会话 · " + name : (row?.title ?? "子会话") + " · " + (row?.exec ?? ""),
       ...(chat?.messages ?? []).map(m => (m.role === "USER" ? "我" : m.role === "NOTICE" ? "通知" : name) + "：" + m.content)];
@@ -468,6 +625,39 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
+
+  // Remember each card shown, so one that disappears can say why.
+  useEffect(() => {
+    setSeen(prev => {
+      let next: Map<string, SeenCard> | undefined;
+      for (const t of data.tasks) {
+        const c = t.confirmation;
+        if (t.status !== "NEEDS_CONFIRM" || !c || prev.get(t.id)?.confirmation.id === c.id) continue;
+        next ??= new Map(prev);
+        next.set(t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: t.revision, confirmation: c });
+      }
+      return next ?? prev;
+    });
+  }, [data.tasks]);
+  // Tick at the next expiry (and every 30 s for the countdown).
+  const liveCards = cards.filter((m): m is Extract<CardModel, { kind: "live" }> => m.kind === "live" && !m.expired);
+  useEffect(() => {
+    if (!liveCards.length) return;
+    const soon = Math.min(...liveCards.map(m => Date.parse(m.confirmation.expiresAt) || Infinity)) - Date.now();
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(50, Math.min(soon + 50, 30_000)));
+    return () => window.clearTimeout(timer);
+  }, [now, liveCards.map(m => m.confirmation.id).join()]);
+  // The last command explains an UNKNOWN ("未确认是否已停止") and shows its result.
+  useEffect(() => {
+    const id = activeTask?.id;
+    if (!visible || !id) return;
+    const controller = new AbortController();
+    taskApi.commands(id, controller.signal).then(r => {
+      const top = r.items[0];
+      if (top) setLastCommand(l => ({ ...l, [id]: top }));
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [visible, activeTask?.id, activeTask?.status, activeTask?.revision]);
 
   const entered = useRef(false);
   useEffect(() => {
@@ -611,9 +801,17 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const side = <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy}
     tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
+  const taskPanel = (compact: boolean) => activeTask && <div className="task-panel">
+    {activeTask.status === "NEEDS_CONFIRM" && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话确认</button>}
+    <TaskControlBar task={activeTask} flying={flying[activeTask.id] ?? null} last={lastCommand[activeTask.id]} compact={compact}
+      run={kind => void command(activeTask, kind)} revise={() => startRevise(activeTask)} />
+    {/* Success is already said by the control note and the status pill; only failures need a line. */}
+    {taskNote?.taskId === activeTask.id && taskNote.error && <p className="mb-error" role="alert">{taskNote.text}</p>}
+    {!compact && <AcceptanceBlock task={activeTask} />}
+  </div>;
   const rail = isMain
     ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)} settings={() => open("Bot 设置")} />
-    : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain} /> : null;
+    : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain}>{taskPanel(false)}</SubRail> : null;
   const meta = row && statusMeta[row.status];
 
   return <div className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
@@ -641,6 +839,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
           <small>{name} · 你的个人助理</small>
+          {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 个任务在等你确认，但确认已失效（原因后端未提供）。
+            <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
         </div> : <div className="mb-stream">
           {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small><p>{row.title}</p></div>}
           {!isMain && !row?.chatId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
@@ -658,6 +858,14 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
                 setChosen(m.content); setCopied(false); open("消息操作");
               }}>⋯</button>
             </article>)}
+          {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
+            const id = m.kind === "live" ? m.task.id : m.taskId;
+            const t = taskOf(id);
+            return <TaskConfirmCard key={cardKey(m)} model={m} exec={t?.owner.kind === "main" ? name : t?.owner.name ?? "子 Bot"} mainName={name}
+              busy={!!cardBusy[id]} {...(cardError[id] ? { error: cardError[id] } : {})}
+              answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
+              dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
+          })}</div>}
           {busy && <p className="mb-progress" role="status">{busy}</p>}
           {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked}
             respond={choice => {
@@ -690,11 +898,16 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         {readOnly ? <div className="sub-readonly" role="note">
           <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : `这是 ${row?.exec ?? "子 Bot"} 的子会话，只读。`}要补充或改方向，回主会话告诉 {name}。</p>
           <button className="mb-primary" onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
+          {phone && taskPanel(true)}
         </div> : <>
           <input hidden ref={fileInput} type="file" aria-label="选择附件" onChange={e => {
             const file = e.target.files?.[0]; e.target.value = "";
             if (file) void attach(file);
           }} />
+          {isMain && revising && <div className="composer-choice revise-choice" role="note">
+            <Icon name="edit" /><span>修改 {revising.receipt}「{revising.title}」 · 基于第 {revising.revision} 版</span>
+            <button aria-label="取消修改" onClick={stopRevise}><Icon name="close" /></button>
+          </div>}
           {(tool?.goal || tool?.attachment) && <div className="composer-choice">
             {tool.attachment?.mime.startsWith("image/") ?
               <img src={`data:${tool.attachment.mime};base64,${tool.attachment.data}`} alt="待发送图片预览" /> :
@@ -705,7 +918,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <form onSubmit={(e) => { e.preventDefault(); send(); }}>
             <button type="button" ref={toolsButton} aria-haspopup="dialog" aria-label="对话工具" title="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
             <textarea ref={field} aria-label={"给 " + name + " 发消息"} rows={1} maxLength={4000}
-              placeholder={tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : blocked ? "可先查告警、任务或监控…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : "交代一件事，或问我任何问题…"}
+              placeholder={isMain && revising ? "写下要怎么改，例如：加一列客户名称" : tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : blocked ? "可先查告警、任务或监控…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : "交代一件事，或问我任何问题…"}
               value={text} onChange={(e) => setText(e.target.value)} readOnly={editingLocked}
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={() => { setTimeout(() => { composing.current = false; }, 0); }}
@@ -716,7 +929,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
                 }
               }} />
             <button className="mb-primary" type="submit" aria-label={blocked ? "查询" : "发送"} title={blocked ? "查询" : "发送 · Enter（Shift + Enter 换行）"}
-              disabled={!text.trim() || locked}>{blocked ? "查询" : "发送"}</button>
+              disabled={!text.trim() || locked || !!(revising && isMain && flying[revising.taskId])}>{isMain && revising ? "提交修改" : blocked ? "查询" : "发送"}</button>
           </form>
         </>}
         {empty && <div className="mb-starters" style={{ visibility: text.trim() || tool?.goal || tool?.attachment ? "hidden" : "visible" }}>

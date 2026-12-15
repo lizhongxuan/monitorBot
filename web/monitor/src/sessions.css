@@ -159,3 +159,55 @@
   .mb-chat-head .pill { padding: 2px 6px; }
 }
 .mb-chat-head button[aria-label="会话设置"] svg { stroke-width: 3.2; }
+
+/* PA-03b task controls, acceptance and confirmation cards. The design has no
+   such controls; they reuse its rail buttons, pills and the .mb-action card. */
+.task-panel { display: grid; gap: 10px; margin: 14px 4px 0; }
+.task-controls { display: grid; gap: 6px; }
+.task-buttons { gap: 8px; }
+.mb-workspace .task-buttons button, .mb-dialog .task-buttons button { flex: 1; border: 1px solid var(--edge); display: inline-flex; justify-content: center; align-items: center; gap: 6px; }
+.mb-workspace .task-buttons button.mb-primary, .mb-dialog .task-buttons button.mb-primary { border-color: transparent; }
+.task-note { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 0; }
+.task-note[data-tone=amber] { color: var(--t-amber); background: var(--t-amber-bg); padding: 6px 9px; border-radius: 8px; }
+.task-last { font-size: 12px; color: var(--muted); }
+.task-panel .mb-error { margin: 0; font-size: 12.5px; }
+.spin { width: 11px; height: 11px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: task-spin .8s linear infinite; }
+@keyframes task-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; border-right-color: currentColor; opacity: .5; } }
+.task-accept { border-top: 1px solid var(--edge); padding-top: 10px; display: grid; gap: 6px; }
+.task-accept h4 { margin: 0; font-size: 13px; flex: 1; }
+.task-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.task-checks li { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.task-checks li[data-ok=true] > span { color: var(--t-green); }
+.task-checks li[data-ok=false] > span { color: var(--t-red); }
+.task-checks small, .task-none { color: var(--muted); font-size: 12px; }
+.task-archive summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.task-archive p { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.sub-readonly .task-panel { margin: 0; }
+
+.task-confirms { display: grid; gap: 12px; }
+.task-confirm { display: grid; gap: 9px; padding: 14px 16px; border: 1px solid #dbdcf3; border-radius: 15px; background: white;
+  font-size: 14px; line-height: 1.55; box-shadow: 0 3px 14px #28276907; overflow-wrap: anywhere; }
+.task-confirm header { gap: 8px; }
+.task-confirm header strong { flex: 1; }
+.task-confirm header svg { width: 18px; height: 18px; color: var(--accent); }
+.task-confirm-of { color: var(--muted); font-size: 12.5px; }
+.task-confirm p { margin: 0; white-space: pre-wrap; }
+.task-confirm-facts { display: grid; gap: 7px; margin: 0; }
+.task-confirm-facts > div { display: grid; grid-template-columns: 4em minmax(0,1fr); gap: 8px; }
+.task-confirm-facts dt { color: var(--muted); }
+.task-confirm-facts dd { margin: 0; display: grid; gap: 6px; }
+.task-confirm-facts dd[data-expired=true] { color: var(--t-red); }
+.task-confirm footer { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.mb-workspace .task-confirm footer button:not(.mb-primary):not(.mb-danger), .mb-workspace .task-confirm .mb-options button { border: 1px solid var(--edge); padding-inline: 14px; }
+.mb-workspace .task-confirm textarea { border: 1px solid var(--edge); padding: 10px; border-radius: 9px; resize: vertical; }
+/* ALWAYS_CONFIRM: a red edge and a red accept button, so it never looks routine. */
+.task-confirm.critical { border: 2px solid var(--t-red); background: linear-gradient(var(--t-red-bg), white 64px); }
+.task-confirm.critical header svg, .task-confirm.critical header strong { color: var(--t-red); }
+.task-critical-note { color: var(--t-red); font-size: 13px; font-weight: 600; }
+.mb-workspace button.mb-danger { background: var(--t-red); color: white; padding-inline: 15px; }
+.mb-workspace button.mb-danger:disabled { background: #f0f2f7; color: var(--subtle); }
+.task-confirm.ended { background: var(--soft); box-shadow: none; border-style: dashed; }
+.task-confirm.ended.critical { border-width: 1px; background: var(--soft); }
+.revise-choice { color: var(--ink); }
+.task-stale-note { font-size: 13px; color: var(--t-amber); margin: 10px 0 0; }

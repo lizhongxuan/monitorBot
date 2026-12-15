@@ -1,0 +1,95 @@
+import { useState } from "react";
+import { displayArgs } from "./ChatActionCard";
+import { clock } from "./SessionNav";
+import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
+import { NOT_PROVIDED, acceptanceView, archiveReason, taskControls, type CardModel } from "./task-control";
+
+const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
+const commandState: Record<TaskCommandView["status"], string> = {
+  ACCEPTED: "等待执行端确认", APPLIED: "已生效", REJECTED: "未执行", UNKNOWN: "未确认结果", SUPERSEDED: "已被后来的修改取代",
+};
+
+// Pause / resume / revise for one task. Commands go through
+// POST /tasks/:id/commands; the user still talks only to the main Bot.
+export function TaskControlBar({ task, flying, last, run, revise, compact }: {
+  task: TaskView; flying: TaskCommandKind | null; last?: TaskCommandView | undefined; compact?: boolean;
+  run: (kind: "pause" | "resume") => void; revise: () => void;
+}) {
+  const c = taskControls(task, flying, last);
+  return <div className={"task-controls" + (compact ? " compact" : "")} role="group" aria-label="任务操作">
+    <div className="mb-line task-buttons">
+      <button className={c.primary.kind === "resume" ? "mb-primary" : ""} disabled={!c.primary.enabled} aria-busy={!!flying || task.status === "PAUSING"}
+        data-command={c.primary.kind} onClick={() => run(c.primary.kind)}>
+        {(flying === c.primary.kind || task.status === "PAUSING") && <span className="spin" aria-hidden="true" />}{c.primary.label}</button>
+      <button disabled={!c.revise.enabled} data-command="revise" title="回主会话写下要怎么改" onClick={revise}>{c.revise.label}</button>
+    </div>
+    {c.note && <p className="task-note" data-tone={task.status === "UNKNOWN" ? "amber" : undefined} role="status">{c.note}</p>}
+    {last && !compact && <small className="task-last">最近操作：{commandName[last.kind]} · {commandState[last.status]} · {clock(last.ackedAt ?? last.requestedAt)}</small>}
+  </div>;
+}
+
+// Acceptance is separate from status: only a passed check of the current
+// revision is "已交付". Results of older revisions are archive only.
+export function AcceptanceBlock({ task }: { task: TaskView }) {
+  const v = acceptanceView(task);
+  return <section className="task-accept" aria-label="验收">
+    <div className="mb-line"><h4>验收</h4><span className="pill" data-tone={v.tone}>{v.label}</span></div>
+    {v.evidence ? <ul className="task-checks">{v.evidence.checks.map((c, i) =>
+      <li key={i} data-ok={c.ok}><span aria-label={c.ok ? "通过" : "未通过"}>{c.ok ? "✓" : "✕"}</span>{c.name}{c.detail && <small>{c.detail}</small>}</li>)}
+      <small>第 {v.evidence.revision} 版 · {clock(v.evidence.checkedAt)}</small></ul>
+      : <small className="task-none">{task.acceptance === "NONE" ? "还没有验收证据。" : "验收证据" + NOT_PROVIDED + "。"}</small>}
+    {(v.staleEvidence || task.archived?.length) ? <details className="task-archive">
+      <summary>旧版本，仅归档</summary>
+      {v.staleEvidence && <p>第 {v.staleEvidence.revision} 版验收：{v.staleEvidence.verdict === "PASSED" ? "通过" : "未通过"} · {clock(v.staleEvidence.checkedAt)}</p>}
+      {task.archived?.map((a, i) => <p key={i}><span className="pill" data-tone="gray">旧版本，仅归档</span>
+        第 {a.revision} 版 · 第 {a.attempt} 次 · {archiveReason[a.reason]}{a.summary ? "：" + a.summary : ""} · {clock(a.at)}</p>)}
+    </details> : task.revision > 1 && <small className="task-none">旧版本结果{NOT_PROVIDED}。</small>}
+  </section>;
+}
+
+const shield = <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z" /><path d="m9 12 2 2 4-5" /></svg>;
+
+export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask }: {
+  model: CardModel; exec: string; mainName: string; busy: boolean; error?: string;
+  answer: (allow: boolean, text?: string) => void; dismiss: () => void; openTask: () => void;
+}) {
+  const [text, setText] = useState("");
+  if (model.kind === "ended") return <section className={"task-confirm ended" + (model.critical ? " critical" : "")} data-confirm={model.taskId} aria-label={"确认" + model.label}>
+    <header className="mb-line">{shield}<strong>{model.critical ? "需本人确认 · " + model.critical : "确认"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
+    <small className="task-confirm-of">{model.receipt} · {model.title}</small>
+    <p>{model.reason}</p>
+    <footer><button onClick={openTask}>打开子会话</button><button onClick={dismiss}>知道了</button></footer>
+  </section>;
+  const { task, confirmation: c, critical, expired, left } = model;
+  const a = c.action;
+  const question = a.kind === "question";
+  const locked = busy || expired;
+  return <section className={"task-confirm" + (critical ? " critical" : "")} data-confirm={task.id} aria-label={critical ? "需本人确认：" + critical : "需要你确认"}>
+    <header className="mb-line">{shield}<strong>{critical ? "需本人确认 · " + critical : question ? "需要你补充信息" : "需要你确认"}</strong>
+      {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</header>
+    <small className="task-confirm-of">{task.receipt} · {task.title} · {exec}</small>
+    <dl className="task-confirm-facts">
+      <div><dt>动作</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p>{a.detail}</p>}</> : <><code>{a.tool}</code>
+        {a.input && <div className="mb-arguments">{displayArgs(a.input, a.tool)}</div>}</>}</dd></div>
+      <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>
+      <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
+    </dl>
+    {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
+    {expired && <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>}
+    {question && !expired && <>
+      {!!a.options.length && <div className="mb-options">{a.options.map((o, i) =>
+        <button key={i} disabled={locked} aria-pressed={text === o} onClick={() => setText(o)}>{o}</button>)}</div>}
+      <textarea rows={2} aria-label="补充回答" placeholder="输入回答…" maxLength={4000} value={text} disabled={locked} onChange={e => setText(e.target.value)} />
+    </>}
+    {error && <p className="mb-error" role="alert">{error}</p>}
+    <footer>
+      <button onClick={openTask}>查看子会话</button>
+      {expired && <button onClick={dismiss}>知道了</button>}
+      <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>
+      {question ? <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>提交回答</button>
+        : <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>
+          {busy ? "正在提交…" : "同意本次"}</button>}
+    </footer>
+    {!question && !a.canAllow && <small>操作参数不完整，暂时不能同意。</small>}
+  </section>;
+}
