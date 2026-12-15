@@ -18,7 +18,7 @@ import {
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { UNISOLATED, verify as verifyArtifacts, type CheckResult } from "./acceptance.ts";
-import { authorizedScope, sampleWorkspace, taskWorkspace } from "./scope.ts";
+import { authorizedScope, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import {
   improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
@@ -603,7 +603,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round: 0, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
-      existing: await database.transaction(user, existingBots),
+      existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }),
     parse: async text => {
       const parsed = parsePlan(text);
@@ -840,6 +840,13 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
 // write to that folder inside the authorized scope. A revision is delegated at
 // most once, so a delegated rework can never loop on its own.
 const REWORK_AGAIN = "再返工一次", REWORK_END = "按现状结束";
+// R6 (real base): rework_granted is capped at 10 by the table (025); the 11th "再返工一次" broke the CHECK and
+// answered 500. The card offers only "按现状结束" once the cap is reached, and the answer is refused plainly.
+const REWORK_GRANT_MAX = 10;
+async function grantsExhausted(tx: StoreTransaction, taskId: string, revision: number) {
+  return ((await tx.query<{ n: number }>(`SELECT rework_granted AS n FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`,
+    [taskId, revision])).rows[0]?.n ?? 0) >= REWORK_GRANT_MAX;
+}
 const reworkItem = (task: Pick<TaskRow, "id" | "revision">) => `${task.id}:r${task.revision}`;
 async function reworkPattern(tx: StoreTransaction, task: Pick<TaskRow, "managed_bot_id">): Promise<DecisionPattern> {
   const capability = task.managed_bot_id ? (await tx.query<{ capability: string }>(
@@ -853,7 +860,8 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   const itemRef = reworkItem(task);
   const delegatedBefore = (await tx.query(`SELECT 1 FROM monitor_decisions WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND pattern_digest=$4 AND item_ref=$5 AND source='delegated'`, [...owner(tx), patternDigest(normalizePattern(pattern)), itemRef])).rowCount;
-  if (!delegatedBefore) {
+  const exhausted = await grantsExhausted(tx, task.id, task.revision);
+  if (!delegatedBefore && !exhausted) {
     const loaded = await authorizationContext(tx, root, task.id);
     const folder = task.workspace_path ?? loaded?.task.workspacePath ?? null;
     const evaluation: Evaluation = loaded && folder && loaded.task.revision === task.revision
@@ -877,7 +885,8 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   }
   const id = `${REWORK_CARD}${task.id}:${task.revision}:${rework}`;
   const action: ChatAction = { kind: "question", id, turnId: sendIdOf({ taskId: task.id, revision: task.revision, attempt: task.attempt }),
-    title: `已返工 ${rework} 次仍未通过验收`, detail: why, options: [REWORK_AGAIN, REWORK_END] };
+    title: `已返工 ${rework} 次仍未通过验收`, detail: exhausted ? `${why}\n已追加 ${REWORK_GRANT_MAX} 次返工，不能再加；请结束，或在主会话里修改需求。` : why,
+    options: exhausted ? [REWORK_END] : [REWORK_AGAIN, REWORK_END] };
   const run = { ...(task.native_run ?? { since: Date.now(), steps: [] }), pending: action };
   const moved = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',acceptance='FAILED',native_run=$7::jsonb,summary=$8 WHERE ${where}`,
     [...key, JSON.stringify(run), `返工 ${rework} 次仍未通过验收，需要你决定`]);
@@ -904,6 +913,8 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
       [...owner(tx), confirmationId, taskId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]), JSON.stringify(body)]);
     if (!used.rowCount) throw Object.assign(new Error("确认已失效、已使用或已过期。"), { statusCode: 409 });
     const again = body.behavior === "answer" && body.message.trim() === REWORK_AGAIN;
+    if (again && await grantsExhausted(tx, taskId, task.revision))
+      throw Object.assign(new Error(`已追加 ${REWORK_GRANT_MAX} 次返工，不能再加。请选「${REWORK_END}」，或在主会话里修改需求。`), { statusCode: 409 });
     // PA-08: the owner's own answer to this matter counts towards delegation.
     await recordDecision(tx, { pattern: await reworkPattern(tx, task), itemRef: reworkItem(task), choice: again ? REWORK_AGAIN : REWORK_END, taskId });
     const { native_run: run } = task;

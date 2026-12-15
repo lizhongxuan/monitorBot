@@ -337,14 +337,15 @@ export function monitorProblems(checks: Check[]): Problems {
 }
 
 export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
-  monitor?: { everyMinutes: number } }) {
+  monitor?: { everyMinutes: number }; sources?: string[] }) {
   return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", PLAN_SCHEMA_HINT, "",
     "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",
     "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
     "可用模型：" + JSON.stringify(input.models),
-    `任务工作区（验收路径相对它）：${input.workspace}`, "",
+    `任务工作区（验收路径相对它）：${input.workspace}`,
+    ...(input.sources?.length ? ["需求里提到的本机文件（验收命令和路径按真实文件名写，不要猜）：", ...input.sources] : []), "",
     `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
 }
 

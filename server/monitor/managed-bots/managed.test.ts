@@ -432,6 +432,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally {
       await q(`UPDATE monitor_managed_bot_versions SET spec=${spec} WHERE managed_bot_id=$1 AND version=$3`, [bot.id, 4, bot.active_version]);
     }
+    // R6 (real base): past 10 extra rounds "再返工一次" is refused plainly (it broke the table's CHECK and answered 500).
+    await q(`UPDATE monitor_task_acceptance_criteria SET rework_granted=10 WHERE task_id=$1`, [t.id]);
+    const over = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再返工一次" });
+    expect(over.statusCode).toBe(409);
+    expect(over.body).toContain("不能再加");
     expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
     expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
   });

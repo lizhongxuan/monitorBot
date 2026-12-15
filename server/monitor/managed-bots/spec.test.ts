@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
+import { sourceListing } from "./scope.ts";
 import { ALWAYS_DENY, extractJson, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
@@ -92,6 +93,12 @@ describe("independent verifier (PA-05)", () => {
   });
   afterAll(async () => { await rm(ws, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); });
   const col = (path: string) => [{ kind: "csv_header" as const, path, columns: ["订单号", "客户名称"] }];
+
+  it("R6: lists the real files under the paths a request names, inside the fixed folder only", async () => {
+    const list = await sourceListing(ws, `把 ${join(ws, "reports")} 复制过去，参考 ${join(outside, "secret.csv")} 和 ${ws}/nope。`);
+    expect(list.sort()).toEqual([join(ws, "reports", "red.json"), join(ws, "reports", "vitest.json")]);
+    expect(await sourceListing(ws, "没有路径")).toEqual([]);
+  });
 
   it("rejects an empty header and a missing column, accepts quoted headers with a BOM", async () => {
     expect((await verify(ws, col("empty.csv"), since)).checks[0]).toMatchObject({ ok: false, detail: "表头为空" });

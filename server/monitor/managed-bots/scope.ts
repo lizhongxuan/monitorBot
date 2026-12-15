@@ -1,4 +1,4 @@
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { decide, ensureTaskWorkspace } from "../authorization.ts";
 
@@ -33,6 +33,30 @@ export async function sampleWorkspace(root: string, runId: string): Promise<stri
   const dir = join(real, ".moni-samples", runId);
   await mkdir(dir, { recursive: true });
   return dir;
+}
+
+/**
+ * R6 (real base): the main Bot wrote checks for files it guessed (node --test calc/test/calc.test.js for a project
+ * whose test is sum.test.js), and a frozen check that names a missing file can never pass. The plan now lists the
+ * files under the absolute paths the request names, only inside the fixed folder, two levels deep, at most 40.
+ */
+export async function sourceListing(root: string, spec: string, max = 40): Promise<string[]> {
+  const realRoot = await realpath(root).catch(() => resolve(root));
+  const out: string[] = [];
+  const walk = async (dir: string, depth: number) => {
+    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (out.length >= max || e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 2) await walk(p, depth + 1); } else if (e.isFile()) out.push(p);
+    }
+  };
+  for (const raw of new Set(spec.match(/\/[^\s，。；：,;:'"`（）()]+/g) ?? [])) {
+    const real = await realpath(raw).catch(() => undefined);
+    if (!real || !(real === realRoot || real.startsWith(realRoot + "/")) || real === realRoot) continue;
+    const info = await stat(real).catch(() => undefined);
+    if (info?.isDirectory()) await walk(real, 0); else if (info?.isFile() && out.length < max) out.push(real);
+  }
+  return [...new Set(out)].slice(0, max);
 }
 
 /** Wider than the authorized scope: PA-02 decides, and it only ever asks. */
