@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditLabel } from "./audit-labels";
 import { actionLabel, impactLabel, itemLabel, scopeLabel } from "./MemorySettings";
-import { engineName } from "./BotSettings";
+import { engineName, mainProfile } from "./BotSettings";
 import { acceptanceView, taskControls, timeLeft } from "./task-control";
 import { botLoad, buildSubRows, groupRows, rowMeta, subBots } from "./sessions";
 import { failedTotal, issueTitle } from "./health-model";
@@ -138,7 +138,9 @@ describe("UI P2-7 状态一致", () => {
   });
   it("监控的按钮是暂停监控 / 继续监控", () => {
     expect(taskControls({ status: "DONE", monitor: { everyMinutes: 5, watching: true, runs: 1 } }, null).primary).toMatchObject({ kind: "pause", enabled: true, label: "暂停监控" });
-    expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, runs: 1 } }, null).primary).toMatchObject({ kind: "resume", label: "继续监控" });
+    expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, paused: true, runs: 1 } }, null).primary).toMatchObject({ kind: "resume", label: "继续监控" });
+    // R6 P2-10: paused before its first pass, it is re-done, not "继续监控".
+    expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, runs: 0 } }, null).primary).toMatchObject({ kind: "resume", label: "继续" });
   });
 });
 
@@ -152,5 +154,34 @@ describe("UI P2-2 / P2-3 / P2-4 不露英文和内部编号", () => {
     for (const code of ["memory.preference.deleted", "managed_bot.reclaimed", "assistant.rename", "task.watch.changed", "combination.rollback", "zzz.unknown"])
       expect(auditLabel(code)).not.toMatch(/[a-z]{3,}/);
     expect(auditLabel("chat.demand")).toBe("对话登记需求");
+  });
+});
+
+describe("R6 P1-2 / P2-4: only an explicit hand-over of several things is split", () => {
+  it("never splits a question or an answer-type request about a list (the review's real runs)", () => {
+    for (const m of ["请总结下面两点：1. 优点 2. 缺点", "请解释一下这两个报错：1) TypeError 2) ReferenceError", "帮我翻译：1. hello 2. world",
+      "请对比：①React ②Vue", "请帮我列出：1. 风险 2. 对策", "麻烦介绍一下：1) A 2) B"]) expect(splitDelegation(m), m).toBeUndefined();
+  });
+  it("still splits an explicit hand-over", () => {
+    expect(splitDelegation("帮我同时做两件事：1) 导出订单 2) 整理周报")!.items).toHaveLength(2);
+    expect(splitDelegation("下面几个任务交给你：1) 导出订单 2) 整理周报")!.items).toHaveLength(2);
+  });
+  it("reads two-digit numbers and refuses more than MAX_ITEMS instead of merging", () => {
+    const ten = "帮我做十件事：" + Array.from({ length: 10 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ");
+    const d = splitDelegation(ten)!;
+    expect(d.items).toHaveLength(10);
+    expect(d.items[8]!.title).toBe("事9");
+    const many = "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ");
+    expect(splitDelegation(many)).toEqual({ items: [], tooMany: 13 });
+  });
+});
+
+describe("R6 P2-11: Bot settings never guess the main Bot", () => {
+  it("uses the recorded one, or the only one, and nothing when several are bound and none is recorded", () => {
+    const a = { id: "a" }, b = { id: "b" };
+    expect(mainProfile([a, b], "b")).toBe(b);
+    expect(mainProfile([a], undefined)).toBe(a);
+    expect(mainProfile([a, b], undefined)).toBeUndefined();
+    expect(mainProfile([a, b], "gone")).toBeUndefined();
   });
 });

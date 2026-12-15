@@ -1,9 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
+import { rollback } from "../../monitor/managed-bots/runner.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 
 // PA-05: the user sees managed sub-Bots read-only. There is no route to create,
 // edit, bind or message one: only the main Bot's plan, through the server, does that.
+// R6 P2-9: the one owner action is rolling back to an earlier verified version
+// (personal mode: local browser cookie only). Temporary tools (grantTemporaryTools)
+// stay unrouted on purpose: widening a sub-Bot's tools is 扩权 and would need a
+// per-use scope.expand confirmation, which a Bot-level grant does not have.
 
 interface Row {
   id: string; capability: string; name: string; duty: string; status: string; active_version: number | null; last_used_at: Date;
@@ -33,5 +38,17 @@ export async function registerManagedBotRoutes(app: FastifyInstance, { database 
       activeVersion: r.active_version, lastUsedAt: r.last_used_at.toISOString(), versions: r.versions,
       usage: { runs: r.runs, tasks: r.tasks, tokens: r.tokens === null ? null : Number(r.tokens), maxRework: r.reworks,
         avgDurationMs: r.avg_ms === null ? null : Math.round(r.avg_ms) } })) };
+  });
+  app.post<{ Params: { id: string }; Body: { version: number } }>("/api/monitor/managed-bots/:id/rollback", {
+    schema: { params: { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string", format: "uuid" } } },
+      body: { type: "object", required: ["version"], additionalProperties: false, properties: { version: { type: "integer", minimum: 1 } } } },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    reply.header("Cache-Control", "no-store");
+    if (!requireRoles(actor, "operator", "admin"))
+      return denyRole(database, actor, reply, { action: "managed_bot.rollback", objectType: "managed_bot" });
+    // New tasks get the chosen version; tasks already running keep theirs (rollback() only moves the pointer).
+    await database.transaction(storeScope(actor), tx => rollback(tx, request.params.id, request.body.version));
+    return { ok: true };
   });
 }

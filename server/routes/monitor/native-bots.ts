@@ -146,7 +146,12 @@ function upgrade(bot:Upstream) {
 // choose: several model services are connected; the owner picks one in Bot 设置
 // (MonitorBot never silently picks which paid service answers).
 export type MainBotState="ok"|"offline"|"no_model"|"choose"|"disabled";
-export const MAIN_BOT_CHOOSE="本机连了几个模型服务。打开「Bot 设置」选一个模型，创建主 Bot 后就能开始。";
+export const MAIN_BOT_CHOOSE="本机有几个可用的模型。打开「Bot 设置」选一个模型，创建主 Bot 后就能开始。";
+/** The member's main Bot id upstream: fixed, so creating it twice finds the first one (UUID-shaped, from a hash). */
+export function mainBotUpstreamId(actor:Pick<Actor,"organizationId"|"projectId"|"userId">):string {
+  const h=createHash("sha256").update(["moni-main",actor.organizationId,actor.projectId,actor.userId].join("/")).digest("hex");
+  return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-${"89ab"[parseInt(h[16]!,16)%4]}${h.slice(17,20)}-${h.slice(20,32)}`;
+}
 /** UI P0-2: the first model the executor offers, or the one the owner picked. */
 export function pickModel(list:BotDirectory["engines"],want?:{instanceId?:string;model?:string}) {
   for(const e of list)for(const m of e.models)
@@ -174,16 +179,26 @@ async function createMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,wan
   if((await db.transaction(scope,tx=>bindings(tx,origin))).length)return "ok";
   let providers:BotDirectory["engines"];
   try{providers=await engines(origin);}catch{return "offline";}
-  if(!want?.instanceId&&providers.length>1)return "choose";
+  // R6 P2-5: more than one model (in one service or several) is the owner's choice; the first one may be the expensive one.
+  const offered=providers.filter(e=>!want?.instanceId||e.id===want.instanceId).reduce((n,e)=>n+e.models.length,0);
+  if(!want?.model&&offered>1)return "choose";
   const choice=pickModel(providers,want);
   if(!choice)return "no_model";
   const name=clean((await db.transaction(scope,tx=>tx.query<{name:string|null}>(`SELECT name FROM monitor_assistant_profiles
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3`,[actor.organizationId,actor.projectId,actor.userId]))).rows[0]?.name??"moni",32)||"moni";
+  // R6 P2-5: one fixed upstream id per member, so a crash between creating it upstream and
+  // recording it here finds the same Bot next time instead of leaving an orphan and making another.
+  const id=mainBotUpstreamId(actor);
   let bot:Upstream;
   try{
-    ({bot}=await native<{bot:Upstream}>(origin,"bots",{id:randomUUID(),useDefaults:false,settings:{name,...defaults,soul:instruction},
+    ({bot}=await native<{bot:Upstream}>(origin,"bots",{id,useDefaults:false,settings:{name,...defaults,soul:instruction},
       modelSelection:choice,requireAvailableModel:true}));
-  }catch(e){return (e as {statusCode?:number}).statusCode===503?"offline":"no_model";}
+  }catch(e){
+    const code=(e as {statusCode?:number}).statusCode;
+    if(code===503)return "offline";
+    if(code!==409)return "no_model";
+    try{({bot}=await native<{bot:Upstream}>(origin,"bots/"+id));}catch{return "offline";}
+  }
   const profile=projectBot(bot);
   if(!profile)return "no_model";
   await db.transaction(scope,async tx=>{

@@ -222,6 +222,8 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
 }
 
 const SERVER_DIRS = new Set([".moni-samples"]);
+// Folders right under the fixed folder that module and package lookups from any task reach.
+const SHARED_TOP = new Set(["node_modules", ".npmrc", ".pnpmfile.cjs", ".yarnrc.yml", "__pycache__", ".venv"]);
 /**
  * Why a write inside the fixed folder still asks: another task's folder (or
  * another trial's), a path that passes through a symbolic link (it could be
@@ -231,6 +233,10 @@ function writeRefusal(raw: string, real: string, realRoot: string, home: string 
   const rel = real.slice(realRoot.length + 1).split(sep);
   if ((TASK_ID.test(rel[0] ?? "") || SERVER_DIRS.has(rel[0] ?? "")) && !(home && insidePath(real, home)))
     return "不能写别的任务的文件夹：" + real.slice(0, 200);
+  // R6 P1-4: the fixed folder's own top level (its package.json, node_modules, any file
+  // right in it) is shared by every task: npm and node look upwards and would pick it up.
+  if (!(home && insidePath(real, home)) && (rel.length === 1 || SHARED_TOP.has(rel[0] ?? "")))
+    return "固定文件夹根目录是所有任务共用的，写这里需要确认：" + real.slice(0, 200);
   // Walk the path as written up to the root: no step below the root may be a link.
   for (let p = resolve(raw.normalize("NFC")); ;) {
     const c = canonicalPath(p);
@@ -286,6 +292,18 @@ const absolute = (p: string, cwd?: string) => isAbsolute(p) ? p : cwd && isAbsol
 // Read-only commands are inspection. Test and build commands run workspace
 // code; git merge/push and publishing are per-use actions.
 const SHELL_META = /[;&|`$<>(){}[\]*?!~\\'"#\n\r\t\0]/;
+// git options that come before the subcommand, with the ones that take a separate value.
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"]);
+/** The git subcommand after any global options (`git -C x -c k=v merge` -> merge), or undefined when it is not git. */
+export function gitSubcommand(words: string[]): string | undefined {
+  if (words[0] !== "git") return;
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i]!;
+    if (GIT_VALUE_OPTIONS.has(w)) { i++; continue; }
+    if (w.startsWith("-")) continue;
+    return w;
+  }
+}
 const SANDBOX_PREFIX = /^(?:\/usr\/bin\/)?sandbox-exec +-f +(\/\S+) +/;
 function shellAction(command: string, cwd: string | undefined): Omit<AuthorizationAction, "tool" | "input"> | null {
   if (SHELL_META.test(command) || command.length > 1000) return null;
@@ -295,7 +313,9 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
   const [a = "", b = ""] = words;
   const two = a + " " + b;
   let kind: string; let executes = false; let skip = 1; let access: PathAccess = "read";
-  if (["git merge", "git push", "git rebase", "gh pr"].includes(two)) return { kind: "code.merge" };
+  // R6 P2-13: `git -C x merge`, `git -c k=v push` and any gh call (gh api .../merges) are code merges too.
+  if (a === "gh" || ["merge", "push", "rebase", "pull", "am", "cherry-pick"].includes(gitSubcommand(words) ?? "")) return { kind: "code.merge" };
+  if (a === "git" && gitSubcommand(words) !== b) return null; // global options before a read-only subcommand: ask
   if (["npm publish", "pnpm publish", "yarn publish", "cargo publish"].includes(two)) return { kind: "production.release" };
   // git runs programs named in the repository's own config (core.fsmonitor,
   // diff.external, core.pager), so even "read-only" git is only automatic inside the sandbox.

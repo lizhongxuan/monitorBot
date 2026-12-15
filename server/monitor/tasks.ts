@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
-import { requestDigest } from "../routes/monitor/shared.ts";
+import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
 import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
@@ -30,7 +30,9 @@ export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAG
 // trial runs (a frozen command may run 300 s) go to their own check loops, so
 // a pause or a change never waits behind them.
 export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
-export const TASK_CHECK_LOOP_KINDS = MANAGED_JOB_KINDS;
+// R6 P1-11: monitor re-runs have their own loop, so slow monitors never hold up a new task's planning or acceptance.
+export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP] as const;
+export const TASK_WATCH_LOOP_KINDS = [TASK_WATCH] as const;
 // Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
 export const TASK_COMMAND_PRIORITY = 10;
 // Dispatch waits (dependencies, a busy Bot) and refresh polls are bounded by
@@ -110,7 +112,7 @@ function monitorView(row: Pick<TaskRow, "kind" | "watch_every_minutes" | "watch_
   if (row.kind !== "monitor") return undefined;
   const w = row.watch_state ?? { runs: 0 };
   return { everyMinutes: row.watch_every_minutes ?? DEFAULT_WATCH_MINUTES,
-    watching: row.status === "DONE" && row.acceptance === "PASSED" && !w.paused, runs: w.runs ?? 0,
+    watching: row.status === "DONE" && row.acceptance === "PASSED" && !w.paused, runs: w.runs ?? 0, ...(w.paused ? { paused: true } : {}),
     ...(w.lastRunAt ? { lastRunAt: w.lastRunAt } : {}), ...(typeof w.lastOk === "boolean" ? { lastOk: w.lastOk } : {}),
     ...(w.lastDetail ? { lastDetail: w.lastDetail.slice(0, 300) } : {}),
     ...(w.nextAt && row.status === "DONE" && !w.paused ? { nextAt: w.nextAt } : {}) };
@@ -249,6 +251,8 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   }
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20_000) reject(400, "请输入有效的任务内容。");
+  // R6 P2-16: a task's requirement goes to the main Bot, a sub-Bot and maybe a regression sample.
+  if (SECRET.test(message)) reject(400, "请移除任务内容中的密码、密钥或令牌后重试。");
   const title = body.title?.trim().slice(0, 48) || taskTitle(message);
   if (title.includes("\0")) reject(400, "任务标题无效。");
   let parent: { id: string; bot_id: string | null };
@@ -440,7 +444,7 @@ export async function listCommands(tx: StoreTransaction, taskId: string): Promis
   return { items: rows.rows.map(commandView) };
 }
 interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown;
-  kind: "task" | "monitor"; acceptance: string; watch_state: WatchState | null }
+  kind: "task" | "monitor"; acceptance: string; watch_state: WatchState | null; sending: boolean }
 
 /**
  * Commands on one task. Each one is idempotent by requestId, checks
@@ -486,8 +490,12 @@ export function taskTitle(message: string): string {
 
 /** The full requirement of a new revision: the previous one plus this change, which wins on conflict. */
 export function revisedSpec(previous: string, revision: number, change: string): string {
-  return previous.trim() ? `${previous.trim()}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
+  const spec = previous.trim() ? `${previous.trim()}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
+  // R6 P2-7: every change carries the whole history, so the planning prompt grows with it; stop at a fixed size.
+  if (spec.length > MAX_SPEC) reject(400, `累计需求已超过 ${MAX_SPEC / 10_000} 万字。请把完整需求整理成一条新任务交代。`);
+  return spec;
 }
+export const MAX_SPEC = 40_000;
 
 export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody) {
   const keys = owner(tx);
@@ -501,9 +509,14 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   }
   const message = body.message?.trim() ?? "";
   if (body.kind === "revise" && (!message || message.includes("\0") || message.length > 20_000)) reject(400, "请填写修改后的需求。");
+  if (body.kind === "revise" && SECRET.test(message)) reject(400, "请移除修改内容中的密码、密钥或令牌后重试。");
   if (body.kind !== "revise" && body.message !== undefined) reject(400, "暂停和继续不接受需求内容。");
-  const task = (await tx.query<LockedTask>(`SELECT revision,holder_seq,status,thread_id,attempt,native_run,kind,acceptance,watch_state FROM monitor_tasks
-    WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
+  // R6 P1-1: a send in flight (its dispatch job is SUBMITTING, or its sender still holds the send lease)
+  // counts as dispatched even before thread_id/native_run name the new run.
+  const task = (await tx.query<LockedTask>(`SELECT t.revision,t.holder_seq,t.status,t.thread_id,t.attempt,t.native_run,t.kind,t.acceptance,t.watch_state,
+      ((t.holder IS NOT NULL AND t.send_lease_until>clock_timestamp()) OR EXISTS (SELECT 1 FROM jobs j WHERE j.organization_id=t.organization_id
+        AND j.project_id=t.project_id AND j.kind=$5 AND j.status='SUBMITTING' AND j.payload->>'taskId'=t.id::text)) AS sending
+    FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE OF t`, [...keys, taskId, TASK_DISPATCH])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
   const holderSeq = Number(task.holder_seq) + 1;
@@ -511,7 +524,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   let status: TaskCommandView["status"] = "APPLIED";
   const set = (sql: string, values: unknown[]) => tx.query(`UPDATE monitor_tasks SET holder=NULL,holder_seq=$5,${sql}
     WHERE ${scoped} AND id=$4`, [...keys, taskId, holderSeq, ...values]);
-  const dispatched = !!task.thread_id && !!task.native_run;
+  const dispatched = (!!task.thread_id && !!task.native_run) || task.sending;
   if (body.kind === "revise") {
     const revision = task.revision + 1;
     await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
@@ -549,6 +562,9 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   } else if (body.kind === "pause") {
     if (task.status === "QUEUED" && !dispatched) {
       await set(`status='PAUSED',summary='已暂停，尚未开始执行'`, []);
+    } else if (task.status === "CHECKING") {
+      // R6 P2-3: the sub-Bot is done; only the verifier runs. Its result goes to the retired holder and is dropped.
+      await set(`status='PAUSED',summary='已暂停，这次验收作废；继续时重新验收'`, []);
     } else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(task.status) && dispatched) {
       status = "ACCEPTED";
       await set(`status='PAUSING',summary='正在暂停，等待执行端确认'`, []);

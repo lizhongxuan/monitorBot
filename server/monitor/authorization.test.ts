@@ -58,9 +58,13 @@ describe("PA-02b scope decisions", () => {
       "~/a.txt",                                   // home expansion
       join(home, "a\0b"),                          // NUL injection
     ]) expect(evaluate(card("fs_write", { path, content: "x" }), task, ctx()), path).toMatchObject({ decision: "ask" });
-    // The default scope is the whole fixed folder (user decision 2026-12-15).
-    expect(decide(card("fs_write", { path: join(root, "shared.txt") }), task, ctx())).toBe("auto");
+    // The default scope is the whole fixed folder (user decision 2026-12-15) ...
+    expect(decide(card("fs_write", { path: join(root, "repo", "shared.txt") }), task, ctx())).toBe("auto");
     expect(decide(card("read", { path: join(root, randomUUID(), "x") }), task, ctx())).toBe("auto");
+    expect(decide(card("read", { path: join(root, "package.json") }), task, ctx())).toBe("auto");
+    // ... except R6 P1-4: the top level every task's npm/node lookup reaches asks before a write.
+    for (const p of [join(root, "shared.txt"), join(root, "package.json"), join(root, "node_modules", "x", "index.js"), join(root, ".npmrc")])
+      expect(evaluate(card("fs_write", { path: p, content: "x" }), task, ctx()), p).toMatchObject({ decision: "ask", reason: expect.stringContaining("共用") });
     // kiro-cli shows its tools by display name (real-base PA-02, 2026-12-15).
     expect(card("Write File", { path: join(home, "k.txt"), text: "x" })).toMatchObject({ kind: "file.write" });
     expect(decide(card("Write File", { path: join(home, "k.txt"), text: "x" }), task, ctx())).toBe("auto");
@@ -177,6 +181,10 @@ describe("PA-02b scope decisions", () => {
     for (const command of ["ls; rm -rf /", "cat $(whoami)", "npm test && curl x", "rm -rf a", "FOO=1 npm test", "cat ../../outside/secret.txt"])
       expect(decide(card("bash", { command, cwd: home }), task, ctx([allowTests])), command).toBe("ask");
     expect(card("bash", { command: "git push origin main", cwd: home }).kind).toBe("code.merge");
+    // R6 P2-13: global options before the subcommand, and gh, are still code merges.
+    for (const command of ["git -C repo merge dev", "git -c core.x=y push origin main", "git --no-pager pull", "gh api repos/o/r/merges", "gh pr merge 3"])
+      expect(card("bash", { command, cwd: home }).kind, command).toBe("code.merge");
+    expect(card("bash", { command: "git -C ../x status", cwd: home }).kind).toBe("tool.permission");
     expect(card("bash", { command: "npm publish", cwd: home }).kind).toBe("production.release");
   });
 

@@ -19,8 +19,8 @@ export interface Controls {
 
 export const UNCONFIRMED_STOP = "未确认是否已停止";
 
-// Mirrors server/monitor/tasks.ts commandTask: pause from QUEUED, RUNNING or
-// NEEDS_CONFIRM; resume only from PAUSED; revise in any state.
+// Mirrors server/monitor/tasks.ts commandTask: pause from QUEUED, RUNNING,
+// NEEDS_CONFIRM or CHECKING; resume only from PAUSED; revise in any state.
 export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskView["monitor"] }, inFlight: TaskCommandKind | null,
   last?: Pick<TaskCommandView, "kind" | "status">): Controls {
   const s = task.status;
@@ -29,7 +29,8 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
   // R5 line U: a monitor that keeps watching pauses and resumes its checks only.
   if (task.monitor?.watching) return { primary: { kind: "pause", enabled: idle, label: inFlight === "pause" ? "正在暂停…" : "暂停监控" }, revise,
     note: `监控中，每 ${task.monitor.everyMinutes} 分钟检查一次，不调用模型。` };
-  if (task.monitor && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" }, revise,
+  // R6 P2-10: only a monitor whose checks were already running resumes as "继续监控"; one paused before its first pass is re-done.
+  if (task.monitor?.paused && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" }, revise,
     note: "监控已暂停。继续后马上检查一次。" };
   if (s === "PAUSED")
     return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续" }, revise,
@@ -41,9 +42,10 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
     note: last?.kind === "pause" && last.status === "UNKNOWN" || last?.kind === "revise" && last.status === "UNKNOWN"
       ? UNCONFIRMED_STOP + "。执行端没有回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
       : "执行状态待核对，核对前不能暂停或继续。" };
-  const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM";
+  // R6 P2-3: acceptance can be paused too; its result is then dropped and checked again after 继续.
+  const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
   return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停" }, revise,
-    ...(s === "CHECKING" ? { note: "正在验收，不能暂停。" } : s === "DONE" || s === "FAILED" ? { note: "已结束。要改结果，点「修改」提新版本。" } : {}) };
+    ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : s === "DONE" || s === "FAILED" ? { note: "已结束。要改结果，点「修改」提新版本。" } : {}) };
 }
 
 // ---- Commands -----------------------------------------------------------

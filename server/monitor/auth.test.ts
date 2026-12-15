@@ -1,5 +1,8 @@
 import cookie from "@fastify/cookie";
 import fastify from "fastify";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { AppConfig } from "../config.ts";
@@ -206,6 +209,33 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
         payload: { behavior: "allow" } })).statusCode).toBe(403);
     } finally {
       await app.close();
+    }
+  });
+
+  it("R6 P1-12: with MONITOR_HOME the page that claimed the cookie keeps working after a server restart", async () => {
+    const saved = process.env.MONITOR_HOME;
+    const home = await mkdtemp(join(tmpdir(), "r6-p112-"));
+    process.env.MONITOR_HOME = home;
+    const first = await personalApp();
+    try {
+      const csrf = (await first.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
+      const claim = await first.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...browser, "x-csrf-token": csrf },
+        payload: { token: localLaunchToken(first) } });
+      const set = String(claim.headers["set-cookie"]);
+      expect(set).toMatch(/Max-Age=2592000/);
+      await first.close();
+      expect((await stat(join(home, "browser-session.json"))).mode & 0o777).toBe(0o600);
+      const restarted = await personalApp();
+      try {
+        const res = await restarted.inject({ method: "POST", url: "/api/monitor/tasks", headers: { ...browser, cookie: set.split(";")[0]!, "x-csrf-token": csrf }, payload: {} });
+        expect(res.statusCode).toBe(200);
+        // The launch token is still new each time and never kept.
+        expect(localLaunchToken(restarted)).not.toBe(localLaunchToken(first));
+        expect(await readFile(join(home, "browser-session.json"), "utf8")).not.toContain(localLaunchToken(restarted)!);
+      } finally { await restarted.close(); }
+    } finally {
+      if (saved === undefined) delete process.env.MONITOR_HOME; else process.env.MONITOR_HOME = saved;
+      await rm(home, { recursive: true, force: true });
     }
   });
 

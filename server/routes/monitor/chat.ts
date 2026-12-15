@@ -11,7 +11,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
-import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
+import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, SECRET, storeScope } from "./shared.ts";
 import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
@@ -19,7 +19,7 @@ import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { acceptTask, assistantName, mainBotId, taskTitle } from "../../monitor/tasks.ts";
-import { demandText, splitDelegation } from "../../monitor/delegation.ts";
+import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { mainBot, strictKeys } from "./tasks.ts";
@@ -203,7 +203,10 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   // task per item, each in its own sub-session, even while the session is busy.
   const handed = isMain && !toolRequest && !body.localOnly && origin && enabled(config,actor) ? splitDelegation(message) : undefined;
   if (handed) {
+    if (handed.tooMany) reject(400,`一次最多交代 ${MAX_ITEMS} 件事（这次是 ${handed.tooMany} 件），请分两次说。`);
     if (SECRET.test(message)) reject(400,"请移除消息中的密码、密钥或令牌后重试。");
+    // R6 P1-3: without sub-Bot management nothing re-runs a monitor's checks, so it is an ordinary task and the reply promises no schedule.
+    if (!config.managedRoot) handed.items = handed.items.map(i => i.kind === "monitor" ? { title: i.title, spec: i.spec, kind: "task" as const } : i);
     const executor = await mainBot(tx, config, actor);
     const tasks: TaskView[] = [];
     const entries: DelegatedEntry[] = [];
@@ -289,8 +292,6 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
     message: withPreferences(message, preferences) };
 }
-
-const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i;
 
 /** One handed-over item in the reply: a task (its own sub-session) or a registered monitor request. */
 export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | { title: string; demand: string };

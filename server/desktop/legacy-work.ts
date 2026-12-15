@@ -42,8 +42,12 @@ export async function migrateLegacyWork(tx: StoreTransaction): Promise<LegacyWor
   const goalTotal = await tx.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM monitor_goal_runs
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND legacy_at IS NOT NULL`, [org, project, user]);
-  const cutoff = `coalesce((SELECT m.created_at FROM monitor_chats m WHERE m.organization_id=$1 AND m.project_id=$2
-      AND m.user_id=$3 AND m.kind='main'), 'infinity'::timestamptz)`;
+  // R6 P2-8: "before the personal assistant" is before the main session or before the upgrade that
+  // brought 045, whichever is earlier. Without a main session it used to be "always", so a monitor
+  // made on the 监控 page before the first visit to the main session was labelled 旧监控 at the next start.
+  const cutoff = `least(coalesce((SELECT m.created_at FROM monitor_chats m WHERE m.organization_id=$1 AND m.project_id=$2
+      AND m.user_id=$3 AND m.kind='main'), 'infinity'::timestamptz),
+    coalesce((SELECT s.applied_at FROM schema_migrations s WHERE s.version='045_legacy_work.sql'), 'infinity'::timestamptz))`;
   const monitors = {} as LegacyWorkResult["monitors"];
   for (const [key, table] of Object.entries(MONITOR_TABLES) as [keyof typeof MONITOR_TABLES, string][]) {
     // Only legacy_at is written; status, versions and recipients are left as they are.

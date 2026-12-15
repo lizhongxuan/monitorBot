@@ -8,7 +8,7 @@ import type { AppConfig } from "../config.ts";
 import type { OpenMausBotAdapter } from "./adapters/openmausbot/index.ts";
 import { changeStrategy, linkRequestTask } from "./monitor-strategy.ts";
 import { MODEL_JOB_KINDS } from "./model-budget.ts";
-import { PATROL_REMAP, PATROL_RUN, detectFieldChange, enqueuePatrol, runPatrol } from "./patrol.ts";
+import { PATROL_REMAP, PATROL_RUN, detectFieldChange, enqueuePatrol, ensureFixTask, runPatrol } from "./patrol.ts";
 import { createRemapGrant, isFieldRemapOnly, renameRuleFields, revokeRemapGrant, runFieldRemap } from "./field-remap.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { acceptTask } from "./tasks.ts";
@@ -237,6 +237,14 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(recovery.reason).toMatch(/未补齐：\d{4}-/);
     expect(await q("SELECT 1 FROM monitor_model_calls")).toHaveLength(modelCalls);
     expect((await q<{ n: number }>("SELECT max(model_calls)::int AS n FROM monitor_patrol_runs"))[0]!.n).toBe(0);
+    // R6 P1-10: the same source failing again later that day is a new fault, but it joins the repair task already made.
+    const again = randomUUID();
+    await q(`INSERT INTO monitor_patrol_faults (id, organization_id, project_id, fault_key, collector_id, kind, started_at, detected_at, last_seen_at, detail, impact)
+      SELECT $1, organization_id, project_id, fault_key || ':again', collector_id, kind, now(), now(), now(), detail, impact FROM monitor_patrol_faults WHERE id=$2`, [again, fault.id]);
+    const tasksBefore = (await q("SELECT 1 FROM monitor_tasks")).length;
+    expect(await ensureFixTask(f.database, f.scope, again)).toEqual({ taskId: fix.taskId, created: false });
+    expect((await q("SELECT 1 FROM monitor_tasks")).length).toBe(tasksBefore);
+    expect(await q<{ taskId: string }>(`SELECT task_id AS "taskId" FROM monitor_fault_fix_tasks WHERE fault_id=$1`, [again])).toEqual([{ taskId: fix.taskId }]);
   });
 
   it("PA-16: rename detection is a fixed rule over the newest events", () => {
@@ -305,7 +313,7 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(done.runs).toEqual([{ ruleId: s.ruleIds[0], status: "SWITCHED" }]);
     const row = await run(faultId);
     expect(row.checks.map((c) => [c.id, c.ok])).toEqual([
-      ["grant", true], ["remap_only", true], ["value_kind", true], ["history", true], ["missing", true], ["duplicate", true], ["fresh", true], ["post_switch", true],
+      ["grant", true], ["remap_only", true], ["value_kind", true], ["meaning", true], ["history", true], ["missing", true], ["duplicate", true], ["fresh", true], ["post_switch", true],
     ]);
     expect(row.diff.length).toBeGreaterThan(0);
     expect(row.evidence).toMatchObject({ before: { ruleVersion: 1 }, after: { ruleVersion: 2 }, rollback: { how: expect.stringContaining("rollback") } });
@@ -335,6 +343,14 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(fault.detail.mapping).toEqual({});
     expect(result.remap).not.toContain(fault.id);
     expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [fault.id])).toHaveLength(1);
+    expect(await running(s.ruleIds[0]!)).toBe(1);
+  });
+
+  it("R6 P1-8: the same type in another scale (ms -> s) is not switched even with a grant", async () => {
+    const { s, faultId } = await grantedFault("scale", (i) => (i === 0 ? 4 : 0.02));
+    const done = await runFieldRemap(f.database, f.scope, faultId);
+    expect(done.runs).toEqual([{ ruleId: s.ruleIds[0], status: "NEEDS_CONFIRM" }]);
+    expect((await run(faultId)).reason).toContain("数值量级变了");
     expect(await running(s.ruleIds[0]!)).toBe(1);
   });
 

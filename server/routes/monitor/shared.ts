@@ -33,6 +33,14 @@ export function requestDigest(value: unknown): string {
   return createHash("sha256").update(stable(value)).digest("hex");
 }
 
+/** A password, key or token written into a message (never sent to a model or stored in a sample). */
+export const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i;
+/** R6 P2-16: the same text with every such value masked. */
+export function redactSecrets(text: string): string {
+  return text.replace(/sk-[a-z0-9_-]{16,}/gi, "sk-***").replace(/(bearer\s+)\S+/gi, "$1***")
+    .replace(/((?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=]\s*)[^\s，。；,;]+/gi, "$1***");
+}
+
 export async function idempotent(
   tx: StoreTransaction,
   input: { operationType: string; requestId: string; body: unknown },

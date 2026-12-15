@@ -28,7 +28,7 @@ import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
-import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS } from "./monitor/tasks.ts";
+import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
 import {
   MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
@@ -4314,6 +4314,8 @@ async function run(): Promise<void> {
     // R5 line H: acceptance checks and trial runs (up to 300 s each) on their own loops.
     ...Array.from({ length: config.taskCheckLoops ?? 4 }, (_, i) => runJobLoop({ database, scopes,
       schedulerKey: `${schedulerKey}:checks:${i}`, kinds: TASK_CHECK_LOOP_KINDS, handle, stopped: () => stopping })),
+    // R6 P1-11: monitor re-runs (at most 5 min each) on their own loop.
+    runJobLoop({ database, scopes, schedulerKey: `${schedulerKey}:watch`, kinds: TASK_WATCH_LOOP_KINDS, handle, stopped: () => stopping }),
   ]);
   clearInterval(reminders);
   await database.close();

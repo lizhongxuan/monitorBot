@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, join, relative, sep } from "node:path";
+import { frozenChecksDir, runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
 
@@ -10,7 +10,18 @@ import { safeRelative, within } from "./spec.ts";
 // command frozen in the criteria, in the workspace, inside the sandbox; the
 // run is logged where no sandboxed process can write. Every file it accepts must be newer
 // than the revision it verifies, so a result left by an older revision cannot
-// pass the new one's checks.
+// pass the new one's checks (R6 P1-6: unless the same check was already part of
+// an earlier revision, whose result the revise prompt tells the sub-Bot to keep).
+//
+// R6 P0-2: what a command check runs is code the sub-Bot wrote. So
+// - the test files, manifests and runner configs it depends on are frozen at
+//   the first check of a revision (verificationInputs); a later check of the
+//   same revision (a rework, every monitor re-run) fails when one of them was
+//   changed or removed, or a config was added;
+// - files the main Bot wrote for the check ({checks}/name) live outside the
+//   workspace, read-only to the sandbox, and their hash is checked before use;
+// - vitest/jest write their JSON report to a file the server names
+//   (--outputFile), and only that file is read.
 
 export interface CheckResult { name: string; ok: boolean; detail?: string }
 export interface Verdict { verdict: "PASSED" | "FAILED"; checks: CheckResult[] }
@@ -108,18 +119,149 @@ export function nodeTestSummary(stdout: string): { passed: number; failed: numbe
   return passed !== undefined && failed !== undefined ? { passed: Number(passed), failed: Number(failed) } : undefined;
 }
 
-async function runCheck(workspace: string, c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string): Promise<CheckResult> {
+// ----- R6 P0-2: frozen verification inputs -----
+
+const SKIP_DIRS = new Set(["node_modules", ".git", ".venv", "venv", "__pycache__", ".pytest_cache", "target", ".next", ".turbo", ".cache"]);
+const CONFIG_NAMES = new Set(["package.json", "pnpm-workspace.yaml", ".npmrc", ".yarnrc.yml", "Makefile", "makefile", "GNUmakefile", "pytest.ini",
+  "tox.ini", "setup.cfg", "setup.py", "pyproject.toml", "conftest.py", "Cargo.toml", "go.mod", "deno.json", "deno.jsonc", "bunfig.toml",
+  "tsconfig.json", ".babelrc", "babel.config.js", ".mocharc.json", ".mocharc.js", ".mocharc.yml", "noxfile.py"]);
+const CONFIG = /^(?:vitest|vite|jest|playwright|babel|karma|mocha|ava|cypress)\.(?:config|workspace|setup)\.[\w.]+$|^(?:vitest|jest)\.setup\.[\w.]+$|^\.mocharc\./;
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$|^test_.*\.py$|_test\.(?:py|go)$|_spec\.rb$/;
+const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec"]);
+const MAX_INPUT_FILES = 2_000;
+
+export type InputKind = "config" | "test";
+/** What kind of verification input a workspace-relative file is, if any. */
+export function inputKind(rel: string): InputKind | undefined {
+  const name = basename(rel);
+  if (CONFIG_NAMES.has(name) || CONFIG.test(name)) return "config";
+  if (TEST_FILE.test(name) || rel.split(/[\\/]/).slice(0, -1).some(d => TEST_DIRS.has(d))) return "test";
+}
+
+/** sha256 of every verification input under the workspace, plus files a command names. Keys are workspace-relative. */
+export async function verificationInputs(workspace: string, checks: Check[]): Promise<Record<string, string>> {
+  const root = await realpath(workspace);
+  const out: Record<string, string> = {};
+  const named = new Set(checks.flatMap(c => c.kind === "test_report" || c.kind === "exit_code" ? c.command.slice(1) : [])
+    .map(a => safeRelative(a.startsWith("-") ? a.replace(/^-+[^=]*=?/, "") : a)).filter((a): a is string => !!a));
+  let seen = 0;
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      if (++seen > MAX_INPUT_FILES * 10) return;
+      const full = join(dir, entry.name);
+      const rel = relative(root, full).split(sep).join("/");
+      if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name)) await walk(full); continue; }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (!inputKind(rel) && !named.has(rel)) continue;
+      if (Object.keys(out).length >= MAX_INPUT_FILES) return;
+      // A link is recorded by where it points, so swapping its target is a change too.
+      const target = await realpath(full).catch(() => full);
+      const info = await lstat(target).catch(() => undefined);
+      out[rel] = !info?.isFile() ? "missing" : info.size > MAX_BYTES ? `size:${info.size}:${info.mtimeMs}`
+        : createHash("sha256").update(target === full ? "" : "link:" + target + "\n").update(await readFile(target)).digest("hex");
+    }
+  };
+  await walk(root);
+  return out;
+}
+
+/**
+ * Changes against the inputs frozen at the first check. A changed or removed
+ * file always counts. New test files are allowed (and frozen from then on). A
+ * new config counts once the project had one (it could deselect tests); a
+ * project that had none yet may still set itself up in a rework.
+ * shortcut: that first setup is trusted; the main Bot's own check files are the guard that does not depend on it.
+ */
+export function inputChanges(frozen: Record<string, string>, now: Record<string, string>): string[] {
+  const changed = Object.keys(frozen).filter(k => now[k] !== frozen[k]).map(k => (k in now ? "改动 " : "删除 ") + k);
+  const hadConfig = Object.keys(frozen).some(k => inputKind(k) === "config");
+  const added = Object.keys(now).filter(k => !(k in frozen) && inputKind(k) === "config" && hadConfig).map(k => "新增 " + k);
+  return [...changed, ...added];
+}
+
+export const INPUTS_CHANGED = "验收依赖的测试或配置文件在第一次验收后被改动";
+
+// ----- R6 P0-2: check files the main Bot wrote -----
+
+/** The folder a revision's frozen check files live in; command arguments name it as {checks}. */
+export const checksDirOf = (workspace: string, revision: number) => join(frozenChecksDir(workspace), `r${revision}`);
+export const CHECKS_PLACEHOLDER = "{checks}";
+
+/** Write the main Bot's check files where no sandboxed run can change them. Returns name -> sha256. */
+export async function freezeCheckFiles(workspace: string, revision: number, files: { name: string; content: string }[]) {
+  const dir = checksDirOf(await realpath(workspace), revision);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const hashes: Record<string, string> = {};
+  for (const f of files) {
+    await writeFile(join(dir, f.name), f.content, { mode: 0o400, flag: "wx" }).catch(async (e: NodeJS.ErrnoException) => {
+      if (e.code !== "EEXIST") throw e;
+    });
+    hashes[f.name] = createHash("sha256").update(f.content).digest("hex");
+  }
+  return hashes;
+}
+
+async function checkFilesProblem(dir: string, hashes: Record<string, string>): Promise<string | undefined> {
+  for (const [name, sum] of Object.entries(hashes)) {
+    const text = await readFile(join(dir, name)).catch(() => undefined);
+    if (!text || createHash("sha256").update(text).digest("hex") !== sum) return `验收脚本 ${name} 缺失或被改动`;
+  }
+}
+
+// ----- running checks -----
+
+/**
+ * vitest and jest are told where to write their JSON report, and `node --test` where to write its TAP summary;
+ * nothing else they print is read. The node flags go right after --test, before any file argument.
+ */
+export function withReportFile(argv: string[]): string[] {
+  const test = argv.indexOf("--test");
+  if (/(^|\/)node$/.test(argv[0] ?? "") && test > 0) {
+    const reporters = argv.filter(a => a === "--test-reporter" || a.startsWith("--test-reporter=")).length;
+    // More than one reporter needs one destination each; such a command is left as it is and read from stdout.
+    if (reporters > 1 || argv.some(a => a.startsWith("--test-reporter-destination"))) return argv;
+    return [...argv.slice(0, test + 1), ...(reporters ? [] : ["--test-reporter=tap"]), "--test-reporter-destination={report}", ...argv.slice(test + 1)];
+  }
+  const runner = argv.findIndex(a => /(^|\/)(?:vitest|jest)(?:\.m?js)?$/.test(a));
+  if (runner < 0 || argv.some(a => a.startsWith("--outputFile"))) return argv;
+  const jest = /jest/.test(argv[runner]!);
+  const format = jest ? (argv.includes("--json") ? [] : ["--json"]) : argv.some(a => a.startsWith("--reporter")) ? [] : ["--reporter=json"];
+  return [...argv, ...format, "--outputFile={report}"];
+}
+
+export interface VerifyOptions {
+  signal?: AbortSignal;
+  /** R6 P1-6: checks an earlier revision already had; an older file still counts for them. */
+  carried?: (c: Check) => boolean;
+  /** R6 P0-2: the main Bot's check files ({checks}/name) and their hashes. */
+  checkFiles?: { dir: string; hashes: Record<string, string> };
+  /** R6 P1-11: epoch ms by which every command must be done; each one gets what is left. */
+  deadline?: number;
+}
+
+async function runCheck(workspace: string, c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, options: VerifyOptions): Promise<CheckResult> {
   const fail = (detail: string) => ({ name, ok: false, detail });
   if (!c.command?.length) return fail("旧格式检查只读子 Bot 自己写的结果文件，不再采信");
   let root: string;
   try { root = await realpath(workspace); } catch { return fail("工作区不存在"); }
-  const run = await runSandboxed(root, c.command, { timeoutMs: c.timeoutMs ?? 300_000 }).catch(e => ({ unavailable: "无法启动命令：" + String(e).slice(0, 120) }));
+  let argv = c.kind === "test_report" ? withReportFile(c.command) : c.command;
+  if (argv.some(a => a.includes(CHECKS_PLACEHOLDER))) {
+    if (!options.checkFiles) return fail("验收脚本不存在");
+    const problem = await checkFilesProblem(options.checkFiles.dir, options.checkFiles.hashes);
+    if (problem) return fail(problem);
+    argv = argv.map(a => a.replaceAll(CHECKS_PLACEHOLDER, options.checkFiles!.dir));
+  }
+  const left = options.deadline === undefined ? Infinity : options.deadline - Date.now();
+  if (left < 1_000) return fail("检查总时长已用完，未运行");
+  const run = await runSandboxed(root, argv, { timeoutMs: Math.min(c.timeoutMs ?? 300_000, left), ...(options.signal ? { signal: options.signal } : {}) })
+    .catch(e => ({ unavailable: "无法启动命令：" + String(e).slice(0, 120) }));
   if ("unavailable" in run) return fail(run.unavailable + "，未运行，不能判定通过");
   const dir = join(sandboxDir(), "checks");
   const log = join(dir, `${Date.now()}-${randomUUID()}.json`);
-  await mkdir(dir, { recursive: true, mode: 0o700 }).then(() => writeFile(log, JSON.stringify({ workspace: root, command: c.command,
+  await mkdir(dir, { recursive: true, mode: 0o700 }).then(() => writeFile(log, JSON.stringify({ workspace: root, command: argv,
     sandboxed: run.sandboxed, exitCode: run.exitCode, timedOut: run.timedOut, stdout: run.stdout.slice(-200_000), stderr: run.stderr.slice(-50_000) }), { mode: 0o600 }))
     .catch(() => undefined);
+  if (run.aborted) return fail("检查被中止（任务已转给别的处理），未判定");
   const result = judge(c, name, run);
   // R5 line H: a run without the sandbox is named in the evidence the workbench shows.
   return run.sandboxed ? result : { ...result, detail: UNISOLATED + (result.detail ? "；" + result.detail : "") };
@@ -135,24 +277,32 @@ function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: s
     const tail = run.stderr.trim().slice(-160);
     return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}${tail ? "；" + tail : ""}`);
   }
-  const json = reportFrom(run.stdout);
-  const node = json ? undefined : nodeTestSummary(run.stdout);
-  const r: Record<string, unknown> | undefined = json ?? (node && { numPassedTests: node.passed, numFailedTests: node.failed });
+  // R6 P0-2: a runner told to write a report file is judged by that file only, never by what the tests print.
+  // shortcut: a command that does not call the runner directly (npm test) is still read from stdout, where the
+  // last summary wins; upgrade by asking the main Bot for direct runner commands only.
+  const fromFile = run.report !== undefined;
+  if (fromFile && run.report === null) return fail(`没有生成测试报告文件（vitest 需要 JSON 报告；退出码 ${run.exitCode}）`);
+  const text = fromFile ? run.report! : run.stdout;
+  let r: Record<string, unknown> | undefined;
+  if (fromFile) { try { r = JSON.parse(text) as Record<string, unknown>; } catch { r = undefined; } }
+  else r = reportFrom(text);
+  const node = r ? undefined : nodeTestSummary(text);
+  if (node) r = { numPassedTests: node.passed, numFailedTests: node.failed };
   const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
   if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告或 node --test 汇总（退出码 ${run.exitCode}）`);
-  const min = c.minPassed ?? 1;
+  const min = Math.max(1, c.minPassed ?? 1);
   if (run.exitCode !== 0 || failed > 0 || r.success === false) return fail(`失败 ${failed} 项，退出码 ${run.exitCode}`);
   return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);
 }
 
-async function one(workspace: string, c: Check, since: number, reply?: string): Promise<CheckResult> {
+async function one(workspace: string, c: Check, since: number, reply: string | undefined, options: VerifyOptions): Promise<CheckResult> {
   const name = checkName(c);
-  if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name);
+  if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name, options);
   if (c.kind === "reply_contains") {
     const ok = typeof reply === "string" && sameText(reply).includes(sameText(c.text));
     return { name, ok, ...(ok ? {} : { detail: reply === undefined ? "没有试跑回复" : "回复里没有该内容" }) };
   }
-  const file = await readInside(workspace, c.path, since);
+  const file = await readInside(workspace, c.path, options.carried?.(c) ? 0 : since);
   if ("error" in file) return { name, ok: false, detail: file.error };
   const fail = (detail: string) => ({ name, ok: false, detail });
   switch (c.kind) {
@@ -178,8 +328,11 @@ async function one(workspace: string, c: Check, since: number, reply?: string): 
  * Run every check. since is the revision's start (epoch ms); reply is only
  * consulted by reply_contains, which task acceptance never contains.
  */
-export async function verify(workspace: string, checks: Check[], since: number, reply?: string): Promise<Verdict> {
+export async function verify(workspace: string, checks: Check[], since: number, reply?: string, options: VerifyOptions = {}): Promise<Verdict> {
   const results: CheckResult[] = [];
-  for (const c of checks) results.push(await one(workspace, c, since, reply).catch(() => ({ name: checkName(c), ok: false, detail: "读取失败" })));
+  for (const c of checks) results.push(await one(workspace, c, since, reply, options).catch(() => ({ name: checkName(c), ok: false, detail: "读取失败" })));
   return { verdict: results.length && results.every(r => r.ok) ? "PASSED" : "FAILED", checks: results };
 }
+
+/** A sentence-free stable key of a check, used to tell whether an earlier revision already had it. */
+export const checkKey = (c: Check) => JSON.stringify(Object.keys(c).sort().map(k => [k, (c as Record<string, unknown>)[k]]));
