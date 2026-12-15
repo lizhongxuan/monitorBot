@@ -326,3 +326,15 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - 关联唯一时，主节点详情额外返回 `"origin":{"chatId":"本地对话 UUID","turnId":"本地消息 UUID"}`。按 `GET /api/monitor/chats/{chatId}` 的 `nextCursor` 回查历史，直到找到 `turnId`。搜索任务使用 `sendId`，普通对话核对用户、工作区、配置绑定、线程、发起文字与时间。无可靠关联时省略。
 - 服务端以 `bot.tasks[].createdAt` 作为历史 `since`，按 `roots` 和 `parentId` 归组。每次重查授权目录和父子线程，节点点击时再读子线程活动。无确定根时只显示线程活动。单次工具成功、返回消息和空闲都不表示整次完成。
 - 长目标按 `nextBefore` 读取并按 `runId` 去重。计划的 `nextRunAt`、回执的 `scheduledFor`、`startedAt` 和 `finishedAt` 分别是下一次、原定、实际开始和结束。目标及计划只展示其回执，不按时间拼接其他线程的步骤。上游未返回的结果、不可见的子任务和截断的历史无法复原。
+
+## 个人助理任务与会话（契约）
+
+类型见 [task-contract.ts](../web/monitor/src/task-contract.ts)。字段只追加、不改名。以下路径统一加 `/api/monitor`，权限同对话（admin、operator、reviewer）。当前为桩路由，返回固定数据，真实实现随 PA-01 合入后更新本节。
+
+| 方法和路径 | 输入与结果 |
+| --- | --- |
+| POST `/tasks` | `AcceptTaskBody`：`{"requestId":"task-20261215-01","message":"做订单导出 S1"}`，可选 `title`、`sessionId`（默认主会话）、`dependsOn`。返回 `{"task":TaskView,"replayed":false}`。不认识的字段（如 `nativeBot`）返回 400。 |
+| GET `/tasks?since=<cursor>` | 返回 `{"items":[TaskView],"counts":TaskCounts,"cursor":"…"}`。省略 `since` 取当前列表；带上次的 `cursor` 只取之后变化的任务，可能重复，按 `id` 合并。 |
+| GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。 |
+| POST `/tasks/:id/commands` | `{"requestId":"…","kind":"pause|resume|revise","expectedRevision":1}`，`revise` 另带 `message`。返回 `{"task":TaskView,"command":TaskCommandView}`。 |
+| GET `/sessions` | 返回 `{"main":SessionView|null,"items":[SessionView]}`，`items` 只有子会话。 |

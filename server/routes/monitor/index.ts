@@ -9,12 +9,14 @@ import { registerConfigurationRoutes } from "./configurations.ts";
 import { registerEventRoutes } from "./events.ts";
 import { registerHealthRoutes } from "./health.ts";
 import { registerRequestRoutes } from "./requests.ts";
+import { registerTaskRoutes } from "./tasks.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
   deps: { config: AppConfig; database: MonitorDatabase },
 ): Promise<void> {
   await registerChatRoutes(app, deps);
+  await registerTaskRoutes(app, deps);
   await registerConnectionRoutes(app, deps);
   await registerRequestRoutes(app, deps);
   await registerCatalogRoutes(app, deps);
