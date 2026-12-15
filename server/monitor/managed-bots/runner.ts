@@ -206,7 +206,8 @@ async function ensureUpstream(origin: string, v: VersionRow): Promise<"ok" | "re
   } catch (e) {
     const code = (e as { statusCode?: number }).statusCode;
     if (code === 503) return "retry";
-    if (code !== 409) return { failed: "执行端未接受子 Bot 配置（模型或参数不可用）" };
+    // R6z: the executor's own words are kept; without them a refused creation could not be told apart.
+    if (code !== 409) return { failed: `执行端未接受子 Bot 配置（${code ?? "无状态码"}：${String((e as Error)?.message ?? e).slice(0, 160)}）` };
     // 409: the id already exists (an earlier attempt landed). Accept it only if it is exactly this version.
   }
   try {

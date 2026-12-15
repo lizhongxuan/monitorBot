@@ -41,6 +41,11 @@ export const LIMIT_DEFAULTS: SubBotLimits = { concurrency: 4, maxTokensPerTask: 
 export const ALWAYS_DENY = ["mcp:agents:*", "mcp:browser:*"];
 const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const TOOL = /^[a-z][a-z0-9_-]{0,31}(?::[a-zA-Z0-9_.*-]{1,64}){0,2}$/;
+// R6z (real base): OpenMausBot only takes native:<name|*> and mcp:<server>:<name|*>; a deny of "agents:*" from the
+// main Bot made every creation of that sub-Bot fail with "toolScope is not valid" (S2 never ran).
+const SELECTOR = /^(?:native:(?:\*|[a-zA-Z0-9_.-]{1,64})|mcp:[a-z][a-z0-9_-]{0,31}:(?:\*|[a-zA-Z0-9_.-]{1,64}))$/;
+/** "agents:*" means the MCP server agents: written as mcp:agents:*. Anything else is kept as given. */
+const selector = (x: unknown) => typeof x === "string" && /^(?!native:|mcp:)[a-z][a-z0-9_-]{0,31}:[^:]+$/.test(x) ? "mcp:" + x : x;
 
 // One argument of a check command (an inline `python3 -c` / `node -e` script fits).
 export const COMMAND_ARG_MAX = 1000;
@@ -227,8 +232,9 @@ export function validateSpec(raw: unknown, ctx: SpecContext): { spec: SubBotSpec
   if (!isObject(t) || !Array.isArray(t.allow) || (t.deny !== undefined && !Array.isArray(t.deny))) out.push("tools 需要 allow 列表");
   else {
     only(t, ["allow", "deny"], "tools", out);
-    const allow = [...new Set(t.allow as unknown[])], deny = [...new Set((t.deny ?? []) as unknown[])];
-    if (![...allow, ...deny].every(x => typeof x === "string" && TOOL.test(x))) out.push("tools 里有无效的工具名");
+    const allow = [...new Set((t.allow as unknown[]).map(selector))], deny = [...new Set(((t.deny ?? []) as unknown[]).map(selector))];
+    const bad = [...allow, ...deny].filter(x => typeof x !== "string" || !TOOL.test(x) || !SELECTOR.test(x));
+    if (bad.length) out.push("tools 里有无效的工具名（只能写 native:名称、native:* 或 mcp:服务:名称）：" + bad.map(String).join(",").slice(0, 120));
     else {
       const wider = (allow as string[]).filter(x => !toolCovered(x, ctx.scope.tools));
       if (wider.length) out.push("tools.allow 超出授权范围：" + wider.join(","));

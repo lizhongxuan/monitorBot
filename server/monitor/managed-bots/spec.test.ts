@@ -38,6 +38,14 @@ describe("sub-Bot spec (PA-05)", () => {
     expect("spec" in narrow && narrow.spec.tools.allow).toEqual(["native:read"]);
   });
 
+  it("R6z: only selectors OpenMausBot takes; agents:* means mcp:agents:*", () => {
+    const r = validateSpec({ ...good, tools: { allow: ["native:*"], deny: ["agents:*", "browser:*", "mcp:browser:*"] } }, ctx);
+    if (!("spec" in r)) throw new Error(JSON.stringify(r));
+    expect(r.spec.tools.deny).toEqual(["mcp:agents:*", "mcp:browser:*"]);
+    const bad = validateSpec({ ...good, tools: { allow: ["native:*"], deny: ["shell"] } }, ctx);
+    expect("problems" in bad && bad.problems.join("|")).toContain("只能写 native:名称");
+  });
+
   it.each([
     ["no name", { name: "" }, "name"],
     ["no duty", { duty: undefined }, "duty"],
