@@ -108,21 +108,50 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-14 rule events, t
     expect(by("build-ok")).toMatchObject({ verdict: "PASS", status: "RESOLVED", ticketStatus: "RESOLVED" });
   });
 
-  it.fails("gap: a person reporting recovery closes a rule ticket without any recheck", async () => {
+  it("fixed: reporting recovery keeps a rule ticket open until a recheck", async () => {
     const result = await ingest("build-manual", { passed: false });
     const eventId = String((result.results as Array<{ eventId: string }>)[0]!.eventId);
+    expect((await action(eventId, { action: "recheck" })).statusCode).toBe(409);
     const recover = await action(eventId, { action: "recover" });
     expect(recover.statusCode).toBe(201);
-    expect((await detail(eventId)).ticket.status).not.toBe("RESOLVED");
+    const shown = await detail(eventId);
+    expect(shown.ticket).toMatchObject({ status: "IN_PROGRESS", recoveryReportedAt: expect.any(String) });
+    expect(shown.event.status).toBe("OPEN");
+    // No new data since the report: the recheck cannot confirm recovery.
+    const early = await action(eventId, { action: "recheck" });
+    expect(early.json()).toMatchObject({ outcome: "UNKNOWN", status: "IN_PROGRESS", evidenceIds: [] });
   });
 
-  it.fails("gap: a rule ticket cannot be rechecked with its original version", async () => {
+  it("fixed: the recheck uses the original rule version on data received after the report", async () => {
     const result = await ingest("build-recheck", { passed: false });
     const eventId = String((result.results as Array<{ eventId: string }>)[0]!.eventId);
     expect((await action(eventId, { action: "recover" })).statusCode).toBe(201);
+    // v2 now runs and would call the same record a risk; the old ticket keeps v1.
+    await db.transaction(scope, async (tx) => {
+      const { createRuleVersion } = await import("../../monitor/store/index.ts");
+      expect(await createRuleVersion(tx, { ruleId, expectedCurrentVersion: 1, content: { ...rule(2, "v2"), definition: { ...rule(2, "v2").definition,
+        checks: [{ id: "any", field: "passed", operator: "exists", outcome: "RISK", reason: "v2 一律判风险" }] } } })).toBeTruthy();
+      expect(await reviewRuleVersion(tx, { ruleId, version: 2, decision: "approve", comment: "pa14 v2" })).toBeTruthy();
+      expect(await setRuleAction(tx, { ruleId, expectedCurrentVersion: 2, action: "activate" })).toBeTruthy();
+    });
+    await ingest("build-recheck", { passed: true });
     const recheck = await action(eventId, { action: "recheck" });
     expect(recheck.statusCode, recheck.body).toBe(201);
-    expect(recheck.json()).toMatchObject({ outcome: "UNKNOWN" });
-    void ruleId;
+    expect(recheck.json()).toMatchObject({ outcome: "PASS", status: "RESOLVED" });
+    expect(recheck.json().reason).toContain("原规则 v1");
+    const shown = await detail(eventId);
+    expect(shown).toMatchObject({ event: { status: "RESOLVED" }, ticket: { status: "RESOLVED" } });
+    expect(shown.notifications.map((n: { title: string }) => n.title)).toContain("已恢复：build-recheck");
+    expect((await action(eventId, { action: "recheck" })).statusCode).toBe(409);
+  });
+
+  it("fixed: closing a false alarm ends the ticket as CLOSED, not recovered", async () => {
+    const result = await ingest("build-false-alarm", { passed: false });
+    const eventId = String((result.results as Array<{ eventId: string }>)[0]!.eventId);
+    const closed = await action(eventId, { action: "close", reason: "误报：测试机断电" });
+    expect(closed.json()).toMatchObject({ status: "CLOSED" });
+    const shown = await detail(eventId);
+    expect(shown).toMatchObject({ event: { verdict: "RISK" }, ticket: { status: "CLOSED" } });
+    expect(shown.actions).toEqual([expect.objectContaining({ action: "CLOSE", reason: "误报：测试机断电" })]);
   });
 });
