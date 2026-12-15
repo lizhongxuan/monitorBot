@@ -3,6 +3,7 @@ import type {
   AcceptTaskBody, AcceptTaskResult, SessionList, SessionView, TaskChanges, TaskCommandBody, TaskCommandResult, TaskCommandView,
   TaskConfirmationBody, TaskView,
 } from "./task-contract";
+import type { GoalStopBody, GoalStopView } from "./ledger-contract";
 
 const base = "/api/monitor";
 const id = (value: string) => encodeURIComponent(value);
@@ -24,4 +25,7 @@ export const taskApi = {
   confirm: (taskId: string, confirmationId: string, body: TaskConfirmationBody) =>
     request<TaskView>(base + "/tasks/" + id(taskId) + "/confirmations/" + id(confirmationId),
       { method: "POST", body: JSON.stringify(body), timeoutMs: 60_000 }),
+  // PA-21: pause every item of one hand-over (each through its own pause command).
+  stopGoal: (goalId: string, body: GoalStopBody) =>
+    request<GoalStopView>(base + "/work-goals/" + id(goalId) + "/stop", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 }),
 };

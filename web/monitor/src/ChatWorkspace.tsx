@@ -434,7 +434,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     });
   }
   function showList(filter?: SubFilter, q?: string) {
-    if (filter || q !== undefined) setUi({ ...(filter ? { filter } : {}), ...(q !== undefined ? { q } : {}) });
+    // A status or Bot filter shows the whole list again, not one hand-over (PA-21).
+    if (filter || q !== undefined) setUi({ ...(filter ? { filter, goal: "" } : {}), ...(q !== undefined ? { q } : {}) });
     close();
     if (!wide) { open("会话"); return; }
     if (foldSide) { setFoldSide(false); saveDraft(scope + "foldSide"); }
@@ -820,8 +821,20 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     setFoldRail(!foldRail);
     saveDraft(scope + "foldRail", foldRail ? "" : "1");
   };
+  // PA-21: one hand-over of several things in the left list, and pausing all of it.
+  function showGoal(goalId: string) {
+    setUi({ goal: goalId, filter: "all", q: "" });
+    showList();
+  }
+  async function stopGoal(goalId: string): Promise<string> {
+    try {
+      const r = await taskApi.stopGoal(goalId, { requestId: "goal-stop-" + crypto.randomUUID() });
+      data.poke();
+      return r.paused.length ? `已暂停 ${r.paused.length} 件${r.skipped.length ? `，${r.skipped.length} 件已结束或正在确认，没动` : ""}。` : "这组没有能暂停的事。";
+    } catch (e) { revoke(e); return errorText(e); }
+  }
   const side = <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
-    onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy}
+    onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal}
     tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
   const taskPanel = (compact: boolean) => activeTask && <div className="task-panel">
     {liveCard(activeTask) && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话确认</button>}
@@ -832,7 +845,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     {!compact && <AcceptanceBlock task={activeTask} />}
   </div>;
   const rail = isMain
-    ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)} settings={() => open("Bot 设置")} />
+    ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)}
+      settings={() => open("Bot 设置")} pickGoal={showGoal} />
     : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain}>{taskPanel(false)}</SubRail> : null;
   const meta = row && rowMeta(row);
   const liveCount = cards.filter(m => m.kind === "live" && !m.expired).length;
@@ -860,7 +874,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         </span>
       </header>
       <div className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
-        {isMain && empty && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
+        {isMain && empty && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}
         {empty ? <div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
@@ -886,7 +900,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               }}>⋯</button>
             </article>)}
           {/* UI P2-6: new results come after the conversation, where the view opens (at the bottom). */}
-          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
+          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}
           {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
             const id = m.kind === "live" ? m.task.id : m.taskId;
             const t = taskOf(id);
@@ -996,7 +1010,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         pickBot={bot => showList("all", bot)} /><MemorySettings name={name} /></>
       : drawer === "会话" ? <div className="mb-session-dialog">{
         <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
-          onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy}
+          onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy} stopGoal={stopGoal}
           tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />}</div>
       : drawer === "详情" ? <div className="mb-rail-dialog">{rail}</div>
       : drawer === "会话设置" ? <div className="mb-list">

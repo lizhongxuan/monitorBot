@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, buildSubRows, countTasks, fromLegacy, groupRows, mergeTasks, sayInMainPrefix, subBots } from "./sessions";
+import { appendLine, batchLabel, buildSubRows, countTasks, fromLegacy, goalBatches, groupRows, mergeTasks, sayInMainPrefix, subBots } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -146,5 +146,29 @@ describe("持久化与改名", () => {
     await expect(assistantApi.save("阿福")).rejects.toThrow();
     await expect(assistantApi.get()).rejects.toThrow();
     expect(assistantApi.cached()).toBe("小助");
+  });
+});
+
+describe("PA-21 这次交办", () => {
+  const g = (id: string, total: number) => ({ goal: { id, title: "交办 " + id, total } });
+  it("只有 2 件及以上才算一组；N/M 用服务端的总数，没结束的组在前", () => {
+    const tasks = [task("DONE", g("a", 3)), task("FAILED", g("a", 3)), task("RUNNING", g("b", 2)), task("DONE", g("b", 2)),
+      task("DONE", g("solo", 1)), task("RUNNING"), task("DONE", g("c", 2)), task("DONE", g("c", 2))];
+    const rows = buildSubRows({ tasks, sessions: [], legacy: [], mainId: "main", mainName: "moni" });
+    expect(rows.find(r => r.goal?.id === "solo")).toBeUndefined();
+    const batches = goalBatches(rows);
+    expect(batches.map(b => b.id)).toEqual(["b", "a", "c"]);
+    expect(batches.find(b => b.id === "a")).toMatchObject({ total: 3, done: 1, failed: 1, live: 0 });
+    expect(batchLabel(batches.find(b => b.id === "a")!)).toBe("这次交办 · 1/3 完成 · 1 件没完成");
+    expect(batchLabel(batches.find(b => b.id === "c")!)).toBe("这次交办 · 2/2 完成");
+    // The list filter shows one hand-over only.
+    expect(groupRows(rows, "", "all", "b").shown).toBe(2);
+    expect(groupRows(rows, "", "all").shown).toBe(rows.length);
+  });
+  it("单个任务的命令回包不带 goal 时保留列表里的 goal", () => {
+    const listed = task("RUNNING", { ...g("a", 2), updatedAt: at(1) });
+    const answered = { ...listed, status: "PAUSED" as const, updatedAt: at(2) };
+    delete (answered as Partial<TaskView>).goal;
+    expect(mergeTasks([listed], [answered])[0]).toMatchObject({ status: "PAUSED", goal: { id: "a" } });
   });
 });
