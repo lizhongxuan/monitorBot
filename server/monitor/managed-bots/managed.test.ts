@@ -17,7 +17,7 @@ import { processTaskJob } from "../task-runner.ts";
 import { TASK_JOB_KINDS } from "../tasks.ts";
 import { verify } from "../../routes/monitor/native-bots.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { grantTemporaryTools, rollback, sweepManaged } from "./runner.ts";
+import { grantTemporaryTools, rollback, sampleAuthorize, sweepManaged } from "./runner.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -465,5 +465,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(after!.summary).toContain("三次都不可用");
     expect(asked).toBe(3);
     expect(fake.messages.filter(m => m.bot === "main" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(2);
+  });
+
+  it("answers a trial run's permission card inside the fixed folder with an audit, and nothing outside it", async () => {
+    const d = { database, origin, root };
+    const ws = join(root, ".moni-samples", randomUUID());
+    await mkdir(ws, { recursive: true });
+    const botId = randomUUID();
+    const card = (tool: string, input: object, canAllow = true) =>
+      ({ kind: "permission" as const, id: randomUUID(), turnId: "t", tool, input: JSON.stringify(input), canAllow });
+    const allow = sampleAuthorize(d, user, botId, 1, ws);
+    expect(await allow(card("write", { path: join(ws, "orders.csv"), content: "x" }))).toBe(true);
+    expect(await allow(card("bash", { command: "npm test", cwd: ws }))).toBe(true);
+    expect(await allow(card("write", { path: join(tmpdir(), "outside-" + randomUUID(), "x"), content: "x" }))).toBe(false);
+    expect(await allow(card("write", { path: join(ws, "a.csv") }, false))).toBe(false);
+    expect(await allow(card("bash", { command: "npm publish", cwd: ws }))).toBe(false);
+    const audits = await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE action='managed_bot.trial.permission.auto' AND object_id=$1`, [botId]);
+    expect(audits[0]!.n).toBe(2);
   });
 });

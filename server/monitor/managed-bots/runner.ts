@@ -6,7 +6,7 @@ import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/re
 import { bindings, engines, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { requestDigest } from "../../routes/monitor/shared.ts";
-import { requestConfirmation } from "../authorization.ts";
+import { evaluate, permissionAction, requestConfirmation } from "../authorization.ts";
 import {
   enqueueDispatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_JOB_MAX_ATTEMPTS, type TaskJobPayload,
 } from "../tasks.ts";
@@ -105,8 +105,10 @@ async function models(origin: string): Promise<ModelChoice[]> {
 
 type Outcome = { state: "pending" } | { state: "done"; text: string } | { state: "failed"; reason: string };
 
+type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promise<boolean>;
+
 async function converse(origin: string, ex: Exchange, profile: Binding, message: string, attempts: number,
-  save: (patch: { thread?: string; run?: NativeRun }) => Promise<boolean>): Promise<Outcome> {
+  save: (patch: { thread?: string; run?: NativeRun }) => Promise<boolean>, authorize?: Authorize): Promise<Outcome> {
   try {
     if (!ex.native_run) {
       if (ex.thread_id) {
@@ -119,7 +121,7 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       if (res.status === "WORKING" && "run" in res && res.run) { await save({ thread: res.thread!, run: res.run }); return { state: "pending" }; }
       return attempts < 10 ? { state: "pending" } : { state: "failed", reason: res.answer ?? "无法发送" };
     }
-    const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null };
+    const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}) };
     const state = await nativeSettle(origin, call, await nativeInspect(origin, call));
     if (state.status === "READY") return { state: "done", text: state.answer ?? "" };
     if (state.status === "WORKING") { if ("run" in state && state.run) await save({ run: state.run }); return { state: "pending" }; }
@@ -253,7 +255,8 @@ async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: string, 
     if (run.status === "PASSED") continue;
     if (run.status === "FAILED" || run.status === "UNKNOWN") return { failed: await rejectVersion(deps, user, botId, v, s.kind, run.id) };
     const ws = run.workspace_path!;
-    const out = await converse(origin, run, profile, runMessage(s.prompt, ws), attempts, patch => saveRun(database, user, run!.id, patch));
+    const out = await converse(origin, run, profile, runMessage(s.prompt, ws), attempts, patch => saveRun(database, user, run!.id, patch),
+      sampleAuthorize(deps, user, botId, v, ws));
     if (out.state === "pending") return "pending";
     const verdict = out.state === "done"
       ? await verifyArtifacts(ws, s.checks, run.started_at.getTime(), out.text)
@@ -270,6 +273,23 @@ async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: string, 
   }
   await promote(database, user, botId, v);
   return "passed";
+}
+
+/**
+ * A trial or sample run asks like any task: a card inside the fixed folder is
+ * answered (and audited) the way PA-02 answers a task's card; anything else
+ * stays unanswered, which fails the run.
+ */
+export function sampleAuthorize(deps: ManagedDeps, user: StoreScope, botId: string, v: number, workspace: string): Authorize {
+  return action => deps.database.transaction(user, async tx => {
+    if (!action.canAllow) return false;
+    const parsed = permissionAction(action.tool, action.input);
+    const result = evaluate(parsed, { id: botId, revision: v, workspacePath: workspace }, { root: deps.root, grants: [] });
+    if (result.decision !== "auto") return false;
+    await appendAudit(tx, { action: "managed_bot.trial.permission.auto", objectType: "managed_bot", objectId: botId, outcome: "ALLOWED",
+      details: { version: v, actionId: action.id, tool: action.tool, kind: parsed.kind, paths: (parsed.paths ?? []).map(p => p.path), reason: result.reason } });
+    return true;
+  });
 }
 
 async function saveRun(database: MonitorDatabase, user: StoreScope, id: string, patch: { thread?: string; run?: NativeRun }) {
