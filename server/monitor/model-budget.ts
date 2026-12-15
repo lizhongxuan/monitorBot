@@ -32,15 +32,31 @@ function fields(definition: Record<string, unknown>): string[] {
  * protected field is never sent to the model, so it never counts as a reason.
  */
 export async function sourceEventModelReasons(tx: StoreTransaction, job: StoredJob): Promise<string[]> {
+  return (await sourceEventModelSplit(tx, job)).reasons;
+}
+
+export interface ModelSplit {
+  reasons: string[];
+  /** Rule versions only the model can decide. Every other running rule is decided by rule now. */
+  modelRuleVersionIds: string[];
+}
+
+/**
+ * Line E (R4 review P2-1): which rules of this event need the model. Rules that
+ * decide on their own keep their result; only the rest goes to the model, so a
+ * model UNKNOWN can never replace a rule's RISK.
+ */
+export async function sourceEventModelSplit(tx: StoreTransaction, job: StoredJob): Promise<ModelSplit> {
   const payload = record(job.payload);
   const source = (await tx.query<{ sourceId: string; payload: Record<string, unknown>; ruleVersions: string[] | null }>(
     `SELECT source_id AS "sourceId", payload, running_rule_version_ids AS "ruleVersions" FROM source_events
       WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
     [tx.scope.organizationId, tx.scope.projectId, String(payload.sourceEventId ?? "")],
   )).rows[0];
-  if (!source) return [];
+  if (!source) return { reasons: [], modelRuleVersionIds: [] };
   const objectType = String(payload.objectType ?? "");
   const reasons: string[] = [];
+  const modelRuleVersionIds: string[] = [];
   for (const config of await listRules(tx, { activeCapability: { capabilityId: source.sourceId, objectType } })) {
     const version = (Array.isArray(config.versions) ? config.versions : []).map(record).find((item) =>
       Number(item.version) === Number(config.runningVersion) && item.status === "APPROVED");
@@ -50,29 +66,73 @@ export async function sourceEventModelReasons(tx: StoreTransaction, job: StoredJ
     if (fields(definition).some((field) => SENSITIVE.test(field))) continue;
     try {
       const result = evaluateRuleDefinition(definition, record(source.payload));
-      if (result.outcome === "UNKNOWN") reasons.push(`规则 v${version.version} 无法判定：${result.reason}`.slice(0, 500));
+      if (result.outcome !== "UNKNOWN") continue;
+      reasons.push(`规则 v${version.version} 无法判定：${result.reason}`.slice(0, 500));
     } catch {
       reasons.push(`规则 v${version.version} 超出确定性判定范围。`);
     }
+    modelRuleVersionIds.push(String(version.id));
   }
-  return reasons;
+  return { reasons, modelRuleVersionIds };
+}
+
+/**
+ * Line E (R4 review P2-2): model calls allowed per calendar day (database time
+ * zone) for this project, all purposes counted from monitor_model_calls.
+ * MONITOR_MODEL_DAILY_LIMIT, default 200; 0 sends nothing to the model.
+ */
+export function modelDailyLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MONITOR_MODEL_DAILY_LIMIT;
+  if (raw === undefined || raw === "") return 200;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("MONITOR_MODEL_DAILY_LIMIT must be a non-negative integer");
+  return value;
+}
+
+export async function modelBudgetLeft(tx: StoreTransaction, limit = modelDailyLimit()): Promise<{ used: number; limit: number; left: number }> {
+  const used = Number((await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM monitor_model_calls
+      WHERE organization_id=$1 AND project_id=$2 AND created_at >= date_trunc('day', clock_timestamp())`,
+    [tx.scope.organizationId, tx.scope.projectId],
+  )).rows[0]?.n ?? 0);
+  return { used, limit, left: Math.max(0, limit - used) };
+}
+
+/** Over the daily limit: audited once per day; the event is left to a person by rule (UNKNOWN 待确认). */
+export async function reportModelBudgetExceeded(tx: StoreTransaction, budget: { used: number; limit: number }, sourceEventId: string): Promise<void> {
+  const day = (await tx.query<{ day: string }>("SELECT to_char(clock_timestamp(), 'YYYY-MM-DD') AS day")).rows[0]!.day;
+  const seen = await tx.query(
+    `SELECT 1 FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND action='model.budget.exceeded' AND object_id=$3 LIMIT 1`,
+    [tx.scope.organizationId, tx.scope.projectId, day],
+  );
+  if (seen.rowCount) return;
+  await appendAudit(tx, {
+    action: "model.budget.exceeded", objectType: "model_budget", objectId: day, outcome: "DENIED",
+    details: { used: budget.used, limit: budget.limit, firstSourceEventId: sourceEventId },
+  });
+}
+
+export function modelBudgetNote(budget: { used: number; limit: number }): string {
+  return `今日模型调用已达上限（${budget.used}/${budget.limit} 次），这条转人工确认。`;
 }
 
 /**
  * Hand the same job (same operation, same payload) to the model loop. The lease check
  * keeps a job that was taken over elsewhere from being moved twice.
  */
-export async function deferToModel(tx: StoreTransaction, job: StoredJob, reasons: string[]): Promise<boolean> {
+export async function deferToModel(tx: StoreTransaction, job: StoredJob, reasons: string[],
+  merged: { ruleResults?: unknown[] } = {}): Promise<boolean> {
   const moved = await tx.query(
     `UPDATE jobs SET kind=$5, status='QUEUED', available_at=now(), lease_owner=NULL, lease_token=NULL, lease_until=NULL,
-            payload = payload || jsonb_build_object('modelReasons', $6::jsonb), version=version+1, updated_at=now()
+            payload = payload || jsonb_build_object('modelReasons', $6::jsonb, 'ruleResults', $7::jsonb), version=version+1, updated_at=now()
       WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND lease_token=$4 AND status='RUNNING' AND lease_until > now()`,
-    [tx.scope.organizationId, tx.scope.projectId, job.id, job.lease_token, SOURCE_EVENT_MODEL, JSON.stringify(reasons)],
+    [tx.scope.organizationId, tx.scope.projectId, job.id, job.lease_token, SOURCE_EVENT_MODEL, JSON.stringify(reasons),
+      JSON.stringify(merged.ruleResults ?? [])],
   );
   if (!moved.rowCount) return false;
   await appendAudit(tx, {
     action: "event.model.requested", objectType: "source_event", objectId: String(record(job.payload).sourceEventId ?? ""),
-    outcome: "SUCCEEDED", details: { reasons },
+    outcome: "SUCCEEDED", details: { reasons, ruleDecided: (merged.ruleResults ?? []).length },
   });
   return true;
 }

@@ -15,6 +15,7 @@ import { registerManagedBotRoutes } from "./managed-bots.ts";
 import { registerMemoryRoutes } from "./memory.ts";
 import { registerLineB1Routes } from "./line-b1.ts";
 import { registerReminderRoutes } from "./reminders.ts";
+import { registerLineERoutes } from "./line-e.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -33,4 +34,6 @@ export async function registerMonitorRoutes(
   await registerHealthRoutes(app, deps);
   await registerLineB1Routes(app, deps);
   await registerReminderRoutes(app, deps);
+  // Line E: PA-16 patrol, PA-17 field-remap grants.
+  await registerLineERoutes(app, deps);
 }

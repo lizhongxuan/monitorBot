@@ -1,11 +1,52 @@
 import { randomUUID } from "node:crypto";
 
 import { storedSourceProfile } from "./source-profile.ts";
+import { enqueueJob } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
 // PA-13: which time spans a collector really read. Fixed rules only, no model.
 
 export { normalizeSourceTime } from "./adapters/source/contract.ts";
+
+/**
+ * Line E (R4 review P1-4): one poll chain per collector. Every poll that is
+ * scheduled (the next poll, a resume, a combination switch or a rollback)
+ * goes through here: under a per-collector transaction lock, a poll of the
+ * same version already queued is reused (moved up when this one is due
+ * sooner) instead of starting a second chain. A queued poll of another version
+ * is left alone: it skips itself when it runs and ends its chain.
+ */
+export async function scheduleCollectorPoll(tx: StoreTransaction, input: {
+  collectorId: string; collectorVersion: number; dedupeKey: string; availableAt?: Date; payload?: Record<string, unknown>;
+  /** The poll that is scheduling its successor; it is never the "other" chain. */
+  excludeJobId?: string;
+}): Promise<"queued" | "reused"> {
+  const scope = [tx.scope.organizationId, tx.scope.projectId];
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+    [`collector.poll:${scope.join(":")}:${input.collectorId}`]);
+  const at = input.availableAt ?? new Date();
+  const queued = await tx.query<{ id: string; availableAt: Date }>(
+    `SELECT id, available_at AS "availableAt" FROM jobs
+      WHERE organization_id = $1 AND project_id = $2 AND kind = 'collector.poll' AND aggregate_id = $3
+        AND status = 'QUEUED' AND payload->>'collectorVersion' = $4 AND id IS DISTINCT FROM $5::uuid
+      ORDER BY available_at, id LIMIT 1 FOR UPDATE`,
+    [...scope, input.collectorId, String(input.collectorVersion), input.excludeJobId ?? null],
+  );
+  const existing = queued.rows[0];
+  if (existing) {
+    if (at < new Date(existing.availableAt)) {
+      await tx.query(`UPDATE jobs SET available_at = $4, updated_at = now() WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+        [...scope, existing.id, at]);
+    }
+    return "reused";
+  }
+  await enqueueJob(tx, {
+    id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: input.collectorId,
+    dedupeKey: input.dedupeKey, priority: 1, availableAt: at,
+    payload: { collectorId: input.collectorId, collectorVersion: input.collectorVersion, ...input.payload },
+  });
+  return "queued";
+}
 
 /** A poll later than this is a gap: the source was not read in between. */
 export function gapThresholdMs(cadenceSeconds: number): number {

@@ -4,7 +4,8 @@ import { diffConfiguration, type ConfigurationChange } from "../../web/monitor/s
 import { createRegisteredSourceAdapter } from "./adapters/source/factory.ts";
 import { evaluateRuleDefinition } from "./rule-evaluator.ts";
 import { acceptsPoll, sourceDelivery } from "./source-profile.ts";
-import { enqueueJob, setCollectorAction, setRuleAction } from "./store/repositories.ts";
+import { scheduleCollectorPoll } from "./collector-coverage.ts";
+import { setCollectorAction, setRuleAction } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
 // PA-11: switch a rule version and a collector version together. The running
@@ -248,6 +249,8 @@ async function finish(tx: StoreTransaction, id: string, status: string, checks: 
  */
 export async function activateCombination(tx: StoreTransaction, id: string, options: {
   expectedVersion?: number; allowStatus?: "SUPERSEDED"; beforeCommit?: () => Promise<void>;
+  /** Line E restore only: pre-check items that do not block putting back the pair that just ran. */
+  ignoreChecks?: readonly string[];
 } = {}): Promise<ActivateResult> {
   const combination = await lockCombination(tx, id);
   if (!combination) return { kind: "conflict", message: "候选组合不存在。" };
@@ -275,7 +278,7 @@ export async function activateCombination(tx: StoreTransaction, id: string, opti
     };
   }
   const checks = await precheck(tx, combination, loaded);
-  if (checks.some((item) => !item.ok)) {
+  if (checks.some((item) => !item.ok && !options.ignoreChecks?.includes(item.id))) {
     if (allowed === "SUPERSEDED") return { kind: "conflict", message: checks.filter((item) => !item.ok).map((item) => item.detail).join(" ") };
     return { kind: "failed", combination: await finish(tx, id, "FAILED", checks) };
   }
@@ -298,10 +301,10 @@ export async function activateCombination(tx: StoreTransaction, id: string, opti
   );
   const activated = await finish(tx, id, "ACTIVE", checks);
   if (collectorSwitch) {
-    await enqueueJob(tx, {
-      id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: collectorId,
+    // Line E: switching back to a version whose old poll is still queued reuses that poll (one chain).
+    await scheduleCollectorPoll(tx, {
+      collectorId, collectorVersion: Number(combination.collectorVersion),
       dedupeKey: `collector.poll:${collectorId}:${String(combination.collectorVersion)}:combination:${id}:${String(activated.version)}`,
-      payload: { collectorId, collectorVersion: Number(combination.collectorVersion) }, priority: 1,
     });
   }
   if (options.beforeCommit) await options.beforeCommit();
@@ -316,6 +319,63 @@ export async function rollbackCombination(tx: StoreTransaction, ruleId: string, 
     [tx.scope.organizationId, tx.scope.projectId, ruleId])).rows[0];
   if (!previous) return { kind: "conflict", message: "没有可回退的旧组合。" };
   return activateCombination(tx, previous.id, { allowStatus: "SUPERSEDED", ...options });
+}
+
+/**
+ * Line E (PA-17): record the pair that runs now as the ACTIVE combination when
+ * none is recorded, so an automatic switch has an exact pair to go back to.
+ * Changes nothing that runs and leaves any owner's candidate alone.
+ */
+export async function ensureRunningCombination(tx: StoreTransaction, ruleId: string): Promise<string | null> {
+  const active = (await tx.query<{ id: string }>(
+    `SELECT id FROM monitor_config_combinations WHERE organization_id = $1 AND project_id = $2 AND rule_id = $3 AND status = 'ACTIVE'`,
+    [tx.scope.organizationId, tx.scope.projectId, ruleId])).rows[0];
+  if (active) return active.id;
+  const running = (await tx.query<{ ruleVersion: number; collectorId: string; collectorVersion: number }>(
+    `SELECT r.running_version AS "ruleVersion", v.collector_id AS "collectorId", v.version AS "collectorVersion"
+       FROM rules r JOIN collector_versions v ON v.organization_id = r.organization_id AND v.project_id = r.project_id
+        AND v.id = r.running_collector_version_id
+      WHERE r.organization_id = $1 AND r.project_id = $2 AND r.id = $3 AND r.running_version IS NOT NULL`,
+    [tx.scope.organizationId, tx.scope.projectId, ruleId])).rows[0];
+  if (!running) return null;
+  const loaded = await load(tx, ruleId, running.ruleVersion, running.collectorId, running.collectorVersion);
+  if (!loaded.rule || !loaded.collector || !loaded.capability || !loaded.collectorVersion) return null;
+  const snapshot = {
+    before: {
+      ruleStatus: loaded.rule.status, ruleRunningVersion: loaded.rule.runningVersion,
+      ruleRunningCollectorVersionId: loaded.rule.runningCollectorVersionId,
+      collectorStatus: loaded.collector.status, collectorRunningVersion: loaded.collector.runningVersion,
+    },
+    capability: { id: loaded.capability.id, version: loaded.capability.version, scope: loaded.capability.scope,
+      credentialRef: loaded.capability.credentialRef ?? null },
+    collectorCredentialRef: loaded.collectorVersion.credentialRef,
+    recordedRunning: true,
+  };
+  const id = randomUUID();
+  await tx.query(
+    `INSERT INTO monitor_config_combinations
+       (id, organization_id, project_id, rule_id, rule_version, collector_id, collector_version, status, snapshot,
+        expires_at, activated_at, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE', $8::jsonb, now(), now(), $9)`,
+    [id, tx.scope.organizationId, tx.scope.projectId, ruleId, running.ruleVersion, running.collectorId,
+      running.collectorVersion, JSON.stringify(snapshot), tx.scope.userId]);
+  return id;
+}
+
+/**
+ * Line E (PA-17): put back the pair an automatic switch replaced. Approval,
+ * binding and authorization are checked again; the sample and freshness items
+ * are not, because that pair was running on this source a moment ago (its
+ * samples are what the new pair was made to fix).
+ */
+export async function restoreCombination(tx: StoreTransaction, previousId: string, failedId: string): Promise<ActivateResult> {
+  const restored = await activateCombination(tx, previousId, { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
+  if (restored.kind === "activated") {
+    await tx.query(`UPDATE monitor_config_combinations SET status = 'FAILED', version = version + 1, updated_at = now()
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3 AND status = 'SUPERSEDED'`,
+    [tx.scope.organizationId, tx.scope.projectId, failedId]);
+  }
+  return restored;
 }
 
 export async function discardCombination(tx: StoreTransaction, id: string): Promise<Record<string, unknown> | null> {
