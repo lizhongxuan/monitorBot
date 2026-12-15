@@ -154,10 +154,17 @@ export async function verificationInputs(workspace: string, checks: Check[]): Pr
   return out;
 }
 
-/** Changes against the inputs frozen at the first check. New test files are allowed (and frozen from then on); a new config is not. */
+/**
+ * Changes against the inputs frozen at the first check. A changed or removed
+ * file always counts. New test files are allowed (and frozen from then on). A
+ * new config counts once the project had one (it could deselect tests); a
+ * project that had none yet may still set itself up in a rework.
+ * shortcut: that first setup is trusted; the main Bot's own check files are the guard that does not depend on it.
+ */
 export function inputChanges(frozen: Record<string, string>, now: Record<string, string>): string[] {
   const changed = Object.keys(frozen).filter(k => now[k] !== frozen[k]).map(k => (k in now ? "改动 " : "删除 ") + k);
-  const added = Object.keys(now).filter(k => !(k in frozen) && inputKind(k) !== "test").map(k => "新增 " + k);
+  const hadConfig = Object.keys(frozen).some(k => inputKind(k) === "config");
+  const added = Object.keys(now).filter(k => !(k in frozen) && inputKind(k) === "config" && hadConfig).map(k => "新增 " + k);
   return [...changed, ...added];
 }
 
@@ -197,7 +204,8 @@ export function withReportFile(argv: string[]): string[] {
   const runner = argv.findIndex(a => /(^|\/)(?:vitest|jest)(?:\.m?js)?$/.test(a));
   if (runner < 0 || argv.some(a => a.startsWith("--outputFile"))) return argv;
   const jest = /jest/.test(argv[runner]!);
-  return [...argv, ...(jest && !argv.includes("--json") ? ["--json"] : []), "--outputFile={report}"];
+  const format = jest ? (argv.includes("--json") ? [] : ["--json"]) : argv.some(a => a.startsWith("--reporter")) ? [] : ["--reporter=json"];
+  return [...argv, ...format, "--outputFile={report}"];
 }
 
 export interface VerifyOptions {

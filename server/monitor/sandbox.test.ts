@@ -80,6 +80,7 @@ describe("R6 P0-2: what the verifier trusts", () => {
   it("tells vitest and jest where to write the report", () => {
     expect(withReportFile(["npx", "vitest", "run", "--reporter=json"])).toEqual(["npx", "vitest", "run", "--reporter=json", "--outputFile={report}"]);
     expect(withReportFile(["npx", "jest"])).toEqual(["npx", "jest", "--json", "--outputFile={report}"]);
+    expect(withReportFile(["npx", "vitest", "run"])).toEqual(["npx", "vitest", "run", "--reporter=json", "--outputFile={report}"]);
     expect(withReportFile(["npm", "test"])).toEqual(["npm", "test"]);
   });
 
@@ -87,6 +88,8 @@ describe("R6 P0-2: what the verifier trusts", () => {
     const frozen = { "package.json": "a", "a.test.js": "b" };
     expect(inputChanges(frozen, { "package.json": "a", "a.test.js": "b", "b.test.js": "c" })).toEqual([]);
     expect(inputChanges(frozen, { "package.json": "x", "vitest.config.ts": "y" })).toEqual(["改动 package.json", "删除 a.test.js", "新增 vitest.config.ts"]);
+    // A project without any config yet may set itself up in a rework.
+    expect(inputChanges({ "a.test.js": "b" }, { "a.test.js": "b", "package.json": "p" })).toEqual([]);
     expect(inputKind("tests/helpers.js")).toBe("test");
     expect(inputKind("conftest.py")).toBe("config");
     expect(inputKind("src/index.js")).toBeUndefined();
