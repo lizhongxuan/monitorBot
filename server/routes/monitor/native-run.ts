@@ -85,7 +85,7 @@ export function browserPermission(lines:Entry[],kiro:boolean) {
 
 // Trust the live options record, never a prompt, transcript text, or a client
 // supplied tool/target. Special setup cards require a different review protocol.
-function currentAction(lines:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
+export function currentAction(lines:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
   const last=lines.at(-1), card=last?.card;
   if(!last || last.kind!=="options" || last.role!=="bot" || !card ||
       typeof card.requestId!=="string" || !card.requestId || card.answered || card.expired ||
@@ -104,12 +104,27 @@ function currentAction(lines:Entry[],turnId:string,thread:string,profile:BotProf
   }
   if(card.requestType!=="permission" || !card.tool || activity?.ok!==undefined)return;
   const generic=card.tool==="tool";
+  // R5 merge (real base, kiro-cli): a shell card is generic ("tool") and the activity's name is the command cut
+  // to ~80 characters, so it never matched the card and every shell card asked. The activity's step says it is a
+  // command and its input holds the full command; the card must show exactly that command to be answerable.
+  const shell=generic && activity?.step?.activity==="command" ? commandOf(activity.input) : undefined;
+  if(shell!==undefined){
+    const input=text(activity!.input);
+    return {kind:"permission",id,turnId,tool:"run_command",input,
+      canAllow:!!input && !!shell && !activity!.clipped && text(card.subtitle)===shell.trim()};
+  }
   const tool=text(activity?.name) || (generic?text(card.subtitle):text(card.tool));
   if(!tool)return;
   const input=text(activity?.input) || (!generic?text(card.subtitle):"");
   const canAllow=!!input && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
     (!generic || !!activity) && (!activity?.input || !!text(activity.input));
   return {kind:"permission",id,turnId,tool,input,canAllow};
+}
+
+/** The "command" string of a shell activity's JSON input, "" when it has none, undefined when the input is not JSON. */
+function commandOf(input:unknown):string|undefined {
+  if(typeof input!=="string")return;
+  try{ const v=JSON.parse(input) as {command?:unknown}; return typeof v?.command==="string" ? v.command : ""; }catch{ return; }
 }
 
 export function matchesAction(action:ChatAction|undefined,decision:ChatDecision) {

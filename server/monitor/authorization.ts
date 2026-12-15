@@ -328,6 +328,38 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
 }
 
 /**
+ * R5 merge (real base, kiro-cli): coding engines look before they write with
+ * one chained line, e.g. `cd <task folder> && ls -la && cat -A in.csv | head -50`.
+ * Such a line is an inspection when it only joins `cd <dir>` and read-only
+ * commands with `&&` or `|`: each part is checked alone (no other shell syntax),
+ * `cd` moves the folder the later parts read, and every folder and file is a
+ * read path. Anything else (`||`, `;`, a test or build, git, a sandbox wrapper)
+ * is not handled here and asks as before.
+ */
+function chainedInspection(command: string, cwd: string | undefined): Omit<AuthorizationAction, "tool" | "input"> | null {
+  if (!/&&|\|/.test(command) || /\|\|/.test(command) || command.length > 1000) return null;
+  let dir = cwd;
+  const paths: { path: string; access: PathAccess }[] = [];
+  for (const part of command.split(/&&|\|/).map(s => s.trim())) {
+    if (!part) return null;
+    const cd = /^cd +(\S+)$/.exec(part);
+    if (cd) {
+      const target = cd[1]!;
+      if (SHELL_META.test(target) || /(^|\/)\.\.(\/|$)/.test(target)) return null;
+      const next = absolute(target, dir);
+      if (!next) return null;
+      dir = next;
+      paths.push({ path: dir, access: "read" });
+      continue;
+    }
+    const one = shellAction(part, dir);
+    if (!one || one.kind !== "inspect" || one.sandbox || !one.paths) return null;
+    paths.push(...one.paths);
+  }
+  return paths.length ? { kind: "inspect", paths, executes: false } : null;
+}
+
+/**
  * What an executor's permission card asks for, read only from its tool name
  * and full input. Anything not recognised is "tool.permission", which asks.
  */
@@ -344,7 +376,7 @@ export function permissionAction(tool: string, input: string): AuthorizationActi
   else if (SHELL_TOOLS.has(name)) parsed.command = input;
   if (parsed.bad) return unknown;
   if (SHELL_TOOLS.has(name)) {
-    const shell = parsed.command && !parsed.paths.length ? shellAction(parsed.command, parsed.cwd) : null;
+    const shell = parsed.command && !parsed.paths.length ? chainedInspection(parsed.command, parsed.cwd) ?? shellAction(parsed.command, parsed.cwd) : null;
     return shell ? { ...base, ...shell } : unknown;
   }
   const access: PathAccess | undefined = READ_TOOLS.has(name) ? "read" : WRITE_TOOLS.has(name) ? "write" : undefined;

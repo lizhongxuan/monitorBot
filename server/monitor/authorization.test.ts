@@ -116,6 +116,27 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("fs_write", { path: upper }), task, ctx())).toBe(caseInsensitive ? "auto" : "ask");
   });
 
+  it("R5 merge: a chained look (cd && ls && cat | head) inside the task folder is an inspection; anything more asks", () => {
+    const run = (command: string, cwd?: string) => card("run_command", { command, run_in_background: false, ...(cwd ? { cwd } : {}) });
+    // kiro-cli's own line: no cwd, the cd names the folder.
+    const look = run(`cd ${home} && ls -la && cat -A a.txt | head -50`);
+    expect(look).toMatchObject({ kind: "inspect", executes: false });
+    expect(decide(look, task, ctx())).toBe("auto");
+    expect(decide(run("ls && wc -l a.txt", home), task, ctx())).toBe("auto");
+    // Out of the folder, through a link, relative escape, or no known folder: ask.
+    expect(decide(run(`cd ${root} && ls`), task, ctx())).toBe("auto"); // the whole fixed folder is readable
+    expect(decide(run("cd /etc && cat hosts"), task, ctx())).toBe("ask");
+    expect(decide(run(`cd ${home} && cat /etc/hosts | head -5`), task, ctx())).toBe("ask");
+    expect(decide(run(`cd ${home} && cat link/secret.txt`), task, ctx())).toBe("ask");
+    expect(decide(run(`cd ${home}/.. && ls`), task, ctx())).toBe("ask");
+    expect(decide(run("ls && cat a.txt"), task, ctx())).toBe("ask");
+    // Other shell syntax or a non-read command anywhere in the chain: ask.
+    for (const bad of [`cd ${home} && rm a.txt`, `cd ${home} && cat a.txt > b.txt`, `cd ${home} && cat a.txt | sh`,
+      `cd ${home} || ls`, `cd ${home} ; ls`, `cd ${home} && npm test`, `cd ${home} && git status`, `cd ${home} && cat a.txt | tee b.txt`,
+      `cd ${home} && ls $(pwd)`, `cd ${home} & ls`])
+      expect(decide(run(bad), task, ctx()), bad).toBe("ask");
+  });
+
   it("runs tests, builds and git inside the task's sandbox by default, otherwise only with a grant (P0-2)", () => {
     const profile = join(base, "sandbox", "task.sb");
     const boxed = (grants: LiveGrant[] = []): AuthorizationContext => ({ root, grants, sandbox: profile });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserPermission, checkedAnswer, nativeTurn, sourceSteps } from "./native-run.ts";
+import { browserPermission, checkedAnswer, currentAction, nativeTurn, sourceSteps } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -13,6 +13,20 @@ const card={...ask,card:permission};
 
 describe("Kiro ACP integration",()=>{
   afterEach(()=>vi.restoreAllMocks());
+  it("R5 merge: reads Kiro's generic shell card from its command activity, answerable only when the card shows that command",()=>{
+    const command="cd /work/t1 && ls -la && cat -A in.csv | head -50";
+    const input=JSON.stringify({command,run_in_background:false});
+    // Kiro names the activity after the command cut to ~80 characters; step.activity says it is a command.
+    const run={...parent,tool:{name:command.slice(0,20),input,step:{activity:"command",target:"ls",detail:command}}};
+    const shellCard={...ask,card:{...permission,subtitle:command}};
+    const action=currentAction([run,shellCard] as never,"t","th",profile as never);
+    expect(action).toMatchObject({kind:"permission",tool:"run_command",input,canAllow:true});
+    // A card that shows something else, a clipped activity, or no command: never answerable.
+    expect(currentAction([run,{...shellCard,card:{...permission,subtitle:"rm -rf /"}}] as never,"t","th",profile as never))
+      .toMatchObject({canAllow:false});
+    expect(currentAction([{...run,tool:{...run.tool,clipped:true}},shellCard] as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+    expect(currentAction([{...run,tool:{...run.tool,input:"{}"}},shellCard] as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+  });
   it("matches a single public browser approval against its actual pending tool and request",()=>{
     expect(browserPermission([open,card],true)).toBe(true);
     expect(browserPermission([open,card],false)).toBe(false);
