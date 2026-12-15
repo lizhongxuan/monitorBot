@@ -58,6 +58,8 @@ export async function pollPausedByUser(tx: StoreTransaction, collectorId: string
  * collector was not read for longer than its cadence allows (sleep, shutdown,
  * source errors). Backfill is claimed only when the source declares an
  * incremental query whose history still covers the start of the gap.
+ * shortcut: only polled collectors get gaps; a push-only source has no poll to
+ * notice its silence. Upgrade when push sources get a heartbeat or probe.
  */
 export async function openCoverageGap(tx: StoreTransaction, input: {
   collectorId: string;
