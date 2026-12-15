@@ -37,6 +37,18 @@
 - **合成上游已验证、真实底座未联调**　暂停只停目标线程并以 `stopped:` 行确认、超时转待核对、继续同子会话尝试号 +1、修改先停旧版本、崩溃后按 sendId 核对再补发、上游排队 `queued:true`、确认卡片一次性。
 - **未做**　工作台还没有暂停、继续、修改和确认卡片的按钮（接口已有）；PA-02b 范围授权；受管子 Bot（PA-05）；独立验收器。
 
+## 个人助理第 4 轮集成（R4）
+
+2026-12-15（上海），release 依次 `--no-ff` 合入 `feat/r3gaps`（线 D，迁移 028）、`feat/pa08`（026）、`feat/pa-mon-b1`（030–033）、`feat/pa-mon-b2`（035–037）、`feat/pa18`（027），并接线。029、034 未使用。
+
+- **全新库**　`monitor_r4int_fresh_test`（127.0.0.1:55433，用户 monitor_test）从 001 一次应用 35 个迁移。新表都开了并强制 RLS。注意：`monitor_test` 是超级用户，带 BYPASSRLS，RLS 在测试库上不生效，隔离靠查询里的用户条件。
+- **自动化**　`npx tsc --noEmit` 通过；`npm test` 60 个文件，555 项通过，2 项跳过（真 launchd、sandbox-exec 实跑）；`NODE_ENV=test npm run e2e:workbench` 11 组通过；`npm run e2e:memory` 通过；`e2e:smoke`（60 秒超时，fixture 模式 server+worker 在 4192）4 秒通过，`notification: DELIVERED`；`load:smoke` 100/100，`acceptancePassed=true`。没读 `.env`，没连 28799/28800。
+- **集成时修的问题**　① PA-08 的 `POST /memory/decisions` 和偏好写入只要 CSRF，本机脚本能伪造"本人决定"凑满三次再拿到代办；现在个人模式下记忆写入要本机浏览器 cookie。规则、采集器审批和 B1 组合切换（改告警标准）同样要 cookie。② PA-18 启动器打开的是不带口令的地址，线 D 之后确认全被拒；现在启动器从 server 标准输出（管道）取启动链接，只在内存里，日志里口令写成 `<已隐藏>`；再次启动通过 SIGUSR1 让在运行的启动器重开同一链接。③ 027 测试假设 027 是最后一个迁移。
+- **接线**　PA-08：超预算返工卡（"再返工一次 / 按现状结束"）出现前先对任务文件夹写入调 `evaluate()`，再调 `delegationFor`；本人回答时调 `recordDecision`（事项 = 任务修订）；同一修订最多代办一次。主会话发给主 Bot 的消息后面附偏好，"你记得什么"本机直接答。执行端自己的问答卡片无法映射成动作，不代办。PA-18：启动核对读 B2 的提醒状态（已生成/已展示/已读/未知/中断）。B2→任务：`tasks.ts` 导出 `linkTaskMonitor`、`taskForEvent`（PA-16 建修复任务从这里开始）；任务建监控的自动关联还没有入口。
+- **只在合成来源或模拟上游测过**　PA-08（真实库，0 次模型调用）、PA-09 至 PA-15（`fixture://` 合成来源）、PA-12 模型循环、PA-18 启动器（替身上游、替身 launchctl）。
+- **真底座**　线 D 在合并前的分支代码上测过 PA-02（kiro-cli 范围内代答、越界交本人）、PA-03（确认、拒绝、暂停/继续接真后端）、PA-05（并发首建、退化被拒、临时权限收回、闲置回收、纠正后的全新任务）。合并后没有再跑真底座。
+- **未验证**　sandbox-exec 实跑（会话本身在沙箱里，`sandbox_apply: Operation not permitted`）：沙箱不可用时测试和构建要一次授权，`test_report`/`exit_code` 验收判不通过。真 launchd 注册和崩溃重启。迁移中磁盘写满。`e2e:openmausbot-smoke`（B2 改了"每条都调 Bot"，断言可能要改）。
+
 ## 个人电脑模式
 
 2026-12-15 · [首次使用截图](images/pc-local.png) · [操作手册](../MonitorBot用户使用手册.md) · [回归脚本](../tests/monitor/personal-workbench.mjs)

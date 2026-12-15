@@ -424,6 +424,9 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | POST `/decisions/:digest/forget` | `{}` → `{"deleted":n}`。删除这类决定的全部记录，之后从零累计，不会从旧记录重建。没有记录 404。 |
 
 **代办**　不走 HTTP。服务端在出现选择时调用 `delegationFor(tx, evaluation, {action, pattern, itemRef, taskId?})`（`server/monitor/memory/decisions.ts`），`evaluation` 是 `evaluate()` 对这个选择所导致动作的结果。只有 `evaluation.decision === "auto"`、动作不属于四类逐次确认、同类最近三件不同的事由本人连续做出相同选择时，才返回 `{delegate:true, choice, basis:[三项], recordId}`，并在同一事务写代办记录和审计 `memory.decision.delegated`。撤权（`monitor_grants.revoked_at`，含 024 触发器在换版本、换执行者时的撤销）之前的决定、所属任务已换版本的决定都不再计入。
+
+**R4 集成**　个人模式下 `/api/monitor/memory/*` 的写入（POST、PATCH）和确认一样要本机浏览器 cookie（`monitor_local`）与 `sec-fetch-site: same-origin`，否则 403 `LOCAL_CONFIRM_REQUIRED`。接线点：超预算返工卡（`managed-bots/runner.ts` `askOwner`，事项 = `<taskId>:r<修订>`，同一修订最多代办一次）；本人回答返工卡时 `recordDecision`；主会话发给主 Bot 的消息末尾附偏好。
+
 ## 监控来源、策略、组合与补采（线 B1：PA-09、PA-10、PA-11、PA-13）
 
 类型见 `web/monitor/src/monitor-b1-contract.ts`。所有判断都是固定规则，不调用模型。
@@ -482,3 +485,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 **启动核对**　Worker 启动后、任何循环领取作业之前，按工作区写一条审计 `worker.startup.check`，`details` 含 `jobs.tasks` / `jobs.monitoring` 的 `orphaned`（租约已过、可接管）、`held`（租约仍有效、归别的进程）、`unknown`（待核对），以及 `cursors` 的数量、最早成功时间和出错数。核对只读不改；接管仍按租约和 sendId 核对，不重复派发。其他线用 `registerStartupCheck({name, run})` 追加检查项（例如待展示提醒），单项出错只记入结果，不阻止启动。
 
 **启动器命令**　`npm run desktop:start | desktop:stop | desktop:status | desktop:uninstall`，登录启动项用 `npm run desktop:agent:install`。退出码：`0` 正常退出或已在运行；`1` 后台进程意外退出（登录启动项会重新拉起）；`70` 升级失败；`75` 磁盘不足或数据库不可用；`78` 配置无效。
+
+**R4 集成**　启动核对多一项 `reminders`：`generated`（已生成未展示）、`shown`、`read`、`failedShows`（展示失败过、仍待展示）、`unknown`（站内通知送达未知）、`interrupted`（停在发送中，由通知核对先查原提醒再补）。个人模式下启动器从 server 的标准输出取线 D 的启动链接（`?launch=<口令>`），只放在内存里，打开浏览器用它；`server.log` 里口令写成 `<已隐藏>`。第二次 `desktop:start` 给正在运行的启动器发 `SIGUSR1`，由它重开同一个带口令的链接（登录启动项下也会打开）。重启 MonitorBot 后旧页面的确认会被拒，再运行一次 `npm run desktop:start` 即可。
+
+**任务关联（线 B2 → tasks.ts）**　`server/monitor/tasks.ts` 导出 `linkTaskMonitor(tx, taskId, ruleId)` 和 `taskForEvent(tx, eventId)`：后者按事件判定所用规则版本找到关联任务 `{taskId, receipt, revision, title, ruleId}`，只返回本人的任务，供 PA-16 建修复任务使用。
