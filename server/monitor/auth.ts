@@ -219,6 +219,11 @@ const CONFIRM_ROUTES=[
   // PA-08: an owner's "own" decision counts towards delegation, and a
   // preference goes into the main Bot's prompt; neither may come from a script.
   /^\/api\/monitor\/memory\//,
+  // R4 integration: approving or switching what alerts run on is "改告警标准",
+  // which only the owner may do on this computer (line B1 adds combinations).
+  /^\/api\/monitor\/(rules|collectors)\/[^/]+\/(actions|versions\/[^/]+\/reviews)$/,
+  /^\/api\/monitor\/combinations\/[^/]+\/actions$/,
+  /^\/api\/monitor\/rules\/[^/]+\/combinations\/rollback$/,
 ];
 interface LocalSecrets { launch: string; browser: string }
 const localSecrets=new WeakMap<FastifyInstance,LocalSecrets>();

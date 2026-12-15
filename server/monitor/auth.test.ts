@@ -137,6 +137,10 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
     app.post("/api/monitor/memory/decisions", async () => ({ counted: true }));
     app.post("/api/monitor/memory/preferences", async () => ({ created: true }));
     app.patch("/api/monitor/memory/preferences/:id", async () => ({ preference: {} }));
+    app.post("/api/monitor/rules/:id/actions", async () => ({}));
+    app.post("/api/monitor/rules/:id/versions/:v/reviews", async () => ({}));
+    app.post("/api/monitor/combinations/:id/actions", async () => ({}));
+    app.post("/api/monitor/rules/:id/combinations/rollback", async () => ({}));
     return app;
   }
   const host = { host: "127.0.0.1:4170" };
@@ -158,7 +162,9 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
         payload: {} })).statusCode).toBe(403);
       // R4 integration: a script must not plant "own" decisions (PA-08 delegation) or preferences (main Bot prompt).
       for (const [method, url] of [["POST", "/api/monitor/memory/decisions"], ["POST", "/api/monitor/memory/preferences"],
-        ["PATCH", "/api/monitor/memory/preferences/00000000-0000-4000-8000-000000000003"]] as const) {
+        ["PATCH", "/api/monitor/memory/preferences/00000000-0000-4000-8000-000000000003"],
+        ["POST", "/api/monitor/rules/r1/actions"], ["POST", "/api/monitor/rules/r1/versions/2/reviews"],
+        ["POST", "/api/monitor/combinations/c1/actions"], ["POST", "/api/monitor/rules/r1/combinations/rollback"]] as const) {
         const res = await app.inject({ method, url, headers: { ...browser, "x-csrf-token": csrf }, payload: {} });
         expect(res.statusCode).toBe(403);
         expect(res.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
