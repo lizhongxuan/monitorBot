@@ -397,3 +397,19 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - `TaskView.archived?`：`[{revision, attempt, reason:'superseded'|'late_receipt'|'paused', summary?, at}]`，来自各修订的 `monitor_task_revisions.archived`，按时间先后。旧的迟到回执若没有尝试号记为 0。
 - 状态：子 Bot 报告完成后任务进 `CHECKING`，服务端检查工作区产物后进 `DONE`（`acceptance:PASSED`）；未通过时 `acceptance:FAILED`，在返工预算内回到 `QUEUED` 由主 Bot 安排返工，超出预算进 `NEEDS_CONFIRM`，卡片是 `question`，选项 `再返工一次` / `按现状结束`，用 `POST /tasks/:id/confirmations/:cid` 回答（`{behavior:"answer",message:"再返工一次"}` 或 `{behavior:"deny"}`），一次有效。
 - 任务派发的上游 sendId 为 `<taskId>_r<修订>_a<尝试>`（OpenMausBot 只收 `^[A-Za-z0-9_-]{16,80}$`）。
+
+## 偏好和三次决策（PA-08）
+
+执行迁移 `026_personal_memory.sql`。路径前缀 `/api/monitor/memory`，角色、RLS、CSRF 和"未知字段 400"同 PA-02b。
+
+| 方法和路径 | 输入与结果 |
+| --- | --- |
+| GET `/preferences` | `{"items":[PreferenceView]}`：`{id,topic,value,project,source,createdAt,updatedAt}`，`project` 为 `""` 表示全部项目。 |
+| POST `/preferences` | `{"topic":"报表格式","value":"CSV","project"?:"orders"}`。同一项目同名偏好只存一条：新建 201，已有则改值 200，都返回 `{preference,created}`。 |
+| PATCH `/preferences/:id` | `{topic?,value?,project?}`，至少一项。同项目重名 409，不存在 404。 |
+| POST `/preferences/:id/delete` | `{}` → `{"deleted":true}`，不存在 404。 |
+| GET `/decisions` | `{"items":[DecisionPatternView]}`：每类决定的 `pattern`、`alwaysConfirm`、当前 `streak:{choice?,count,ready,reason}` 和最近 20 条记录；代办记录带 `basis`（三项依据）。 |
+| POST `/decisions` | 本人对一件事的明确决定：`{"pattern":{"project","action","conditions"?,"impact"},"itemRef":"S1","choice":"CSV","taskId"?}`。同一件事再次提交同样选择不计次（200 `counted:false`）；换了选择就替换旧记录并成为最新一条（`changed:true`），连续计数从这里重来。 |
+| POST `/decisions/:digest/forget` | `{}` → `{"deleted":n}`。删除这类决定的全部记录，之后从零累计，不会从旧记录重建。没有记录 404。 |
+
+**代办**　不走 HTTP。服务端在出现选择时调用 `delegationFor(tx, evaluation, {action, pattern, itemRef, taskId?})`（`server/monitor/memory/decisions.ts`），`evaluation` 是 `evaluate()` 对这个选择所导致动作的结果。只有 `evaluation.decision === "auto"`、动作不属于四类逐次确认、同类最近三件不同的事由本人连续做出相同选择时，才返回 `{delegate:true, choice, basis:[三项], recordId}`，并在同一事务写代办记录和审计 `memory.decision.delegated`。撤权（`monitor_grants.revoked_at`，含 024 触发器在换版本、换执行者时的撤销）之前的决定、所属任务已换版本的决定都不再计入。

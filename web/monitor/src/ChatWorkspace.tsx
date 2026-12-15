@@ -13,6 +13,7 @@ import "./chat.css";
 import "./sessions.css";
 import { BotTasks } from "./BotTasks";
 import { BotSettings } from "./BotSettings";
+import { MemorySettings } from "./MemorySettings";
 import { MainRail, SessionSide, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
 import { appendLine, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
@@ -952,8 +953,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         <h2>{drawer === "Bot 设置" ? "Bot 设置" : drawer === "会话设置" ? (isMain ? "主会话" : "子会话") : drawer}</h2>
         <button aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>}
-      {drawer === "Bot 设置" ? <BotSettings name={name} save={saveAssistantName} nativeBot={isMain ? chat?.nativeBot : undefined} subs={subs}
-        pickBot={bot => showList("all", bot)} />
+      {drawer === "Bot 设置" ? <><BotSettings name={name} save={saveAssistantName} nativeBot={isMain ? chat?.nativeBot : undefined} subs={subs}
+        pickBot={bot => showList("all", bot)} /><MemorySettings name={name} /></>
       : drawer === "会话" ? <div className="mb-session-dialog">{
         <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
           onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy}
