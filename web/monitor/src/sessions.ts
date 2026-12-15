@@ -38,13 +38,18 @@ export interface SubRow {
   // R5 line U: the owner's full request (current revision) and, for a monitor, its watch state.
   request?: string;
   monitor?: TaskMonitorView;
+  /** R6z: a server-side request (扩权等) waits for the owner while the task is in another state. */
+  asks?: boolean;
 }
 
 /**
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+  // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
+  // 进行中, so nothing in the list told the owner a card was waiting.
+  if (row.asks) return statusMeta.NEEDS_CONFIRM;
   const m = row.monitor;
   if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
@@ -86,7 +91,8 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
       exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
-      readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}) });
+      readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
+      ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, buildSubRows, countTasks, fromLegacy, groupRows, mergeTasks, sayInMainPrefix, subBots } from "./sessions";
+import { appendLine, buildSubRows, countTasks, fromLegacy, groupRows, mergeTasks, rowMeta, sayInMainPrefix, subBots } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -48,6 +48,12 @@ describe("子会话分组、排序与筛选", () => {
     expect(rows.find(r => r.id === "chat-m")).toMatchObject({ readOnly: true, exec: "moni", ownerKind: "main" });
     expect(rows.find(r => r.id === "old")).toMatchObject({ readOnly: true, ownerKind: "legacy", status: "RUNNING" });
     expect(rows.find(r => r.id === "task:" + t2.id)?.chatId).toBeNull();
+  });
+  it("R6z：验收中等着扩权卡的任务在列表里算待你确认", () => {
+    const waiting = task("CHECKING", { confirmation: { id: "c1" } as NonNullable<TaskView["confirmation"]> });
+    const [row] = buildSubRows({ tasks: [waiting], sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(rowMeta(row!)).toMatchObject({ label: "待你确认", group: "ask" });
+    expect(rowMeta(buildSubRows({ tasks: [task("CHECKING")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("验收中");
   });
   it("主 Bot 改名后执行者同步", () => {
     const own = task("RUNNING", { owner: { kind: "main", botId: null, name: "moni" } });

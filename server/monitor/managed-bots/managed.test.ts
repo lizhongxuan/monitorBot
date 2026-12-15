@@ -273,11 +273,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
     expect(after!.summary).toContain("试跑未通过，未派活");
-    const [bot] = await q<{ status: string; id: string }>("SELECT id,status FROM monitor_managed_bots WHERE capability='broken-export'");
-    expect(bot!.status).toBe("TRIAL_FAILED");
+    // R6z: the main Bot redesigned once with the reason; the second design failed too, so the task ends.
+    const tried = await q<{ status: string; id: string }>("SELECT id,status FROM monitor_managed_bots WHERE capability='broken-export' ORDER BY created_at");
+    expect(tried.map(b => b.status)).toEqual(["TRIAL_FAILED", "TRIAL_FAILED"]);
+    const [bot] = tried;
     const [v] = await q<{ upstream_bot_id: string; status: string }>("SELECT upstream_bot_id,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [bot!.id]);
     expect(v!.status).toBe("REJECTED");
     expect(fake.messages.filter(m => m.bot === v!.upstream_bot_id).map(m => m.text.slice(0, 6))).toEqual(["这是一次试跑"]);
+  });
+
+  it("R6z: after a failed trial the main Bot is told why and designs once more; the new sub-Bot does the task", async () => {
+    let prompt = "";
+    plans.set("[重设计]", text => {
+      if (text.includes("没通过试跑")) prompt = text;
+      return { capability: "redesign-export", subBot: text.includes("没通过试跑")
+        ? spec("redesign-export", { name: "重设计导出", instructions: "导出订单，核对表头。" }) : spec("redesign-export", { name: "坏掉的重设计", instructions: "坏掉" }),
+        acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } };
+    });
+    const t = await accept("[重设计] 导出订单");
+    const [after] = await settle([t.id]);
+    expect(after).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    expect(prompt).toContain("试跑未通过：");
+    const bots = await q<{ name: string; status: string }>("SELECT name,status FROM monitor_managed_bots WHERE capability='redesign-export' ORDER BY created_at");
+    expect(bots).toEqual([{ name: "坏掉的重设计", status: "TRIAL_FAILED" }, { name: "重设计导出", status: "ACTIVE" }]);
   });
 
   it("P1-1: a failed creation frees the capability, and a waiter takes over when the creator stopped", async () => {

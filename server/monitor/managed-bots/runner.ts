@@ -749,13 +749,16 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       AND user_id=$3 AND id=$4 AND workspace_path IS NULL`, [...owner(tx), p.taskId, workspace]));
   }
   const scopeNow = await authorizedScope(deps.root);
-  // 1. The main Bot plans this revision.
+  // 1. The main Bot plans this revision. Round n > 0 is a redesign after the sub-Bot of round n-1 failed its trial.
+  const round = await database.transaction(user, tx => tx.query<{ n: number }>(`SELECT coalesce(max(round),0)::int AS n FROM monitor_task_plans
+    WHERE task_id=$1 AND task_revision=$2 AND purpose='assign'`, [p.taskId, p.revision])).then(r => r.rows[0]!.n);
   let allowed: ModelChoice[] | undefined;
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
-  const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round: 0, profile: main,
+  const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
-      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }),
+      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }) +
+      (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : ""),
     parse: async text => {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
@@ -808,8 +811,15 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (driven === "pending") return wait(deps, user, job, 2_000, "子 Bot 已创建，正在试跑", p);
     if (driven !== "passed") {
       // P1-1: every failure frees the capability, so the next task can design it again.
-      await database.transaction(user, tx => creationFailed(tx, claim.id, driven.failed));
-      return failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
+      // R6z (real base): a trial check the main Bot guessed ("notes 含 判断") failed S2 for good. The main Bot now
+      // gets the reason and designs once more (the task's own acceptance stays as frozen); a second failure ends it.
+      const again = round < TRIAL_REDESIGNS;
+      await database.transaction(user, async tx => {
+        await creationFailed(tx, claim.id, driven.failed);
+        if (again) await newPlan(tx, p.taskId, p.revision, "assign", round + 1, 1, null);
+      });
+      return again ? wait(deps, user, job, 1_000, "子 Bot 试跑未通过，主 Bot 正在重新设计", p)
+        : failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
     }
   }
   return bind(deps, user, job, p, claim.id, undefined, "交给子 Bot");
@@ -824,6 +834,18 @@ async function takeOverCreation(tx: StoreTransaction, botId: string, taskId: str
   if (r.rowCount) await appendAudit(tx, { action: "managed_bot.creation.taken_over", objectType: "managed_bot", objectId: botId,
     outcome: "SUCCEEDED", details: { taskId } });
   return !!r.rowCount;
+}
+
+/** R6z: how many times one task revision may redesign a sub-Bot whose trial failed. */
+const TRIAL_REDESIGNS = 1;
+
+/** What a redesign round adds to the plan prompt: why the last sub-Bot this task designed failed its trial. */
+async function trialRedesignNote(tx: StoreTransaction, taskId: string): Promise<string> {
+  const why = (await tx.query<{ reason: string | null }>(`SELECT v.reason FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v
+    ON v.managed_bot_id=b.id AND v.version=1 WHERE b.creator_task_id=$1 AND b.status='TRIAL_FAILED' ORDER BY b.updated_at DESC LIMIT 1`, [taskId]))
+    .rows[0]?.reason ?? "未知";
+  return `\n\n上一次你设计的子 Bot 没通过试跑（${why}）。请重新设计 subBot，主要改 trial：试跑 checks 只检查 prompt 里明确要求写出的文件和原样写明的文字，` +
+    "不要猜子 Bot 的措辞。acceptance 沿用上一次的（已冻结，这次写的不会生效），照原样再写一遍即可。";
 }
 
 /** Version 1 never became usable (creation failed, unreadable, or its trial failed): free the capability. */

@@ -316,7 +316,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - tools：allow 写 ["native:*"]，本机工具只能整组开（多数 CLI 引擎不支持只开一部分），范围靠工作目录和权限卡片；agents 与 browser 工具服务端一律禁止。
 - folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
-- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 检查它产出的文件。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
+- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 只查 prompt 里写明要产出的文件和原样文字，不猜子 Bot 的措辞。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
 file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
@@ -394,15 +394,45 @@ export function extractJson(text: string): unknown {
   for (const candidate of [...blocks.reverse(), text]) {
     const start = candidate.indexOf("{"), end = candidate.lastIndexOf("}");
     if (start < 0 || end <= start) continue;
-    try { return JSON.parse(candidate.slice(start, end + 1)); } catch { /* try the next one */ }
+    try { return JSON.parse(candidate.slice(start, end + 1)); } catch { /* try the balanced object, then the next one */ }
+    // R6z (real base, DeepSeek): a plan with a long acceptance.files script closed one brace too many ("}]}}}"),
+    // the reply never parsed and all 6 rounds repeated it. The first balanced object counts when only closing
+    // brackets follow it.
+    const first = balancedEnd(candidate, start);
+    if (first > 0 && /^[\s}\]]*$/.test(candidate.slice(first + 1, end + 1)))
+      try { return JSON.parse(candidate.slice(start, first + 1)); } catch { /* try the next one */ }
   }
   return undefined;
+}
+
+/** Index of the brace that closes the object opening at start (strings and escapes respected), or -1. */
+function balancedEnd(s: string, start: number): number {
+  let depth = 0, quoted = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (quoted) { if (ch === "\\") i++; else if (ch === '"') quoted = false; continue; }
+    if (ch === '"') quoted = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if ((ch === "}" || ch === "]") && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Why the last ```json block did not parse, for the retry message (the model repeats a mistake it is not shown). */
+function jsonProblem(text: string): string {
+  const block = [...text.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/g)].at(-1)?.[1] ?? text;
+  try { JSON.parse(block.trim()); return ""; } catch (e) {
+    const at = Number(/position (\d+)/.exec(String((e as Error).message))?.[1]);
+    const trimmed = block.trim();
+    return Number.isFinite(at) ? `：第 ${at} 个字符附近不是合法 JSON（…${trimmed.slice(Math.max(0, at - 40), at + 20)}…），检查括号是否成对、字符串里的引号和反斜杠是否转义`
+      : "：" + String((e as Error).message).slice(0, 120);
+  }
 }
 
 export function parsePlan(text: string): { plan: Plan } | { problems: Problems } {
   const raw = extractJson(text);
   const out: Problems = [];
-  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象"] };
+  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
   const acc = raw.acceptance;
   let checks: Check[] = [];

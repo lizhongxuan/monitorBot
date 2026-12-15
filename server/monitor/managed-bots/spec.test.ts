@@ -63,6 +63,12 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(parseImprovement('```json\n{"kind":"rework","message":"补上客户名称列"}\n```')).toEqual({ improvement: { kind: "rework", message: "补上客户名称列" } });
     expect("problems" in parseImprovement('{"kind":"config"}')).toBe(true);
     expect(extractJson("a {bad} ```json\n{\"x\":1}\n```")).toEqual({ x: 1 });
+    // R6z (real base): one closing brace too many after a check script with braces inside its strings.
+    expect(extractJson('```json\n{"a":{"files":[{"content":"if (x) { y(\\"}\\"); }"}]}}}\n```')).toEqual({ a: { files: [{ content: 'if (x) { y("}"); }' }] } });
+    // Anything but closing brackets after the object is still refused.
+    expect(extractJson('```json\n{"a":1} x {"b":2}\n```')).toBeUndefined();
+    // The retry message says where the JSON broke.
+    expect(parsePlan('```json\n{"capability":"x","acceptance":{"checks":[]}]\n```')).toMatchObject({ problems: [expect.stringContaining("附近不是合法 JSON")] });
   });
 
   it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {
