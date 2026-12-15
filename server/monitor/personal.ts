@@ -35,4 +35,9 @@ export async function initializeLocal(database:MonitorDatabase,profile:NonNullab
     await tx.query("INSERT INTO project_memberships(organization_id,project_id,user_id,role,status) VALUES ($1,$2,$3,'MEMBER','ACTIVE') ON CONFLICT (organization_id,project_id,user_id) DO NOTHING",
       [organizationId,projectId,userId]);
   });
+  // PA-18 (R5 line S): npm start, npm run worker and the launcher's children all
+  // come through here, so old sessions, tasks and monitors are moved in on every
+  // start (idempotent). Loaded lazily: it registers the worker's "legacy" start-up check.
+  const {runLegacyWork}=await import("../desktop/legacy-work.ts");
+  await runLegacyWork(database,scope);
 }

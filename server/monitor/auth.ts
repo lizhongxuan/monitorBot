@@ -207,36 +207,42 @@ export function clearSession(reply: FastifyReply, config: AppConfig): void {
 }
 
 // P0-1 (personal mode): any process on this computer can call the loopback API
-// and read GET /session, so the CSRF token alone does not prove a person is
-// answering. Answering a confirmation (which is how a grant is approved) or an executor card also needs
-// the browser cookie, which is only set by POST /session/claim with the launch
-// token. The token exists only in memory and in the link printed at start-up;
-// no GET hands it out, and sub-Bots never see it.
+// and read GET /session (sec-fetch-site is just a header a script can set), so
+// the CSRF token alone does not prove a person is acting. R5 line S (P1-3,
+// P2-6): in personal mode EVERY write needs the browser cookie, which is only
+// set by POST /session/claim with a launch token. It is checked here once for
+// all routes instead of a route list. The only exceptions: the claim itself,
+// and a source push that carries its own Bearer credential (the route checks it).
+//
+// R5 line S (P1-1): a launch token works once. The claim that uses it retires
+// it; a new one exists only when the server prints its start-up link or the
+// launcher asks for a fresh link over IPC (each request retires the previous
+// one). No GET hands a token out, and sub-Bots never see one.
 const LOCAL_COOKIE="monitor_local";
-const CONFIRM_ROUTES=[
-  /^\/api\/monitor\/tasks\/[^/]+\/confirmations\/[^/]+$/, // 扩权、合并、发布、告警、执行端卡片
-  /^\/api\/monitor\/chats\/[^/]+\/respond$/,             // 对话里的执行端卡片
-  // PA-08: an owner's "own" decision counts towards delegation, and a
-  // preference goes into the main Bot's prompt; neither may come from a script.
-  /^\/api\/monitor\/memory\//,
-  // R4 integration: approving or switching what alerts run on is "改告警标准",
-  // which only the owner may do on this computer (line B1 adds combinations).
-  /^\/api\/monitor\/(rules|collectors)\/[^/]+\/(actions|versions\/[^/]+\/reviews)$/,
-  /^\/api\/monitor\/combinations\/[^/]+\/actions$/,
-  /^\/api\/monitor\/rules\/[^/]+\/combinations\/rollback$/,
-];
-interface LocalSecrets { launch: string; browser: string }
+/** IPC message types between the launcher and its server child (see launcher.ts requestLaunchLink). */
+export const LAUNCH_LINK_REQUEST="monitorbot:launch-link-request";
+export const LAUNCH_LINK_REPLY="monitorbot:launch-link";
+const SOURCE_PUSH=/^\/api\/monitor\/sources\/[0-9a-fA-F-]{36}\/events$/;
+interface LocalSecrets { launch: string|undefined; browser: string }
 const localSecrets=new WeakMap<FastifyInstance,LocalSecrets>();
 
-const sameSecret=(a: unknown, b: string)=>{
-  if(typeof a!=="string")return false;
+const sameSecret=(a: unknown, b: string|undefined)=>{
+  if(typeof a!=="string" || typeof b!=="string")return false;
   const x=Buffer.from(a),y=Buffer.from(b);
   return x.length===y.length && timingSafeEqual(x,y);
 };
 
-/** The launch token of a personal-mode app (tests and the start-up link only). */
+/** The launch token that would work right now, if any (tests only). */
 export function localLaunchToken(app: FastifyInstance): string|undefined {
   return localSecrets.get(app)?.launch;
+}
+
+/** Make a new one-time launch token; the previous one stops working. */
+export function issueLaunchToken(app: FastifyInstance): string|undefined {
+  const s=localSecrets.get(app);
+  if(!s)return undefined;
+  s.launch=randomBytes(32).toString("base64url");
+  return s.launch;
 }
 
 /** True when this request carries the browser cookie set by a launch-token claim. */
@@ -245,10 +251,11 @@ export function localBrowserConfirmed(app: FastifyInstance, request: FastifyRequ
   return !!s && sameSecret(request.cookies?.[LOCAL_COOKIE],s.browser);
 }
 
-/** Exchange the launch token for the HttpOnly browser cookie. Same-origin POST only. */
+/** Exchange the launch token for the HttpOnly browser cookie, once. Same-origin POST only. */
 export function claimLocalBrowser(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply, token: unknown): boolean {
   const s=localSecrets.get(app);
   if(!s || request.headers["sec-fetch-site"]!=="same-origin" || !sameSecret(token,s.launch))return false;
+  s.launch=undefined; // spent: a copy in the browser history, a log or another process no longer works
   reply.setCookie(LOCAL_COOKIE,s.browser,{httpOnly:true,sameSite:"strict",secure:false,path:"/api/monitor"});
   return true;
 }
@@ -260,13 +267,26 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
     if(config.oidc || config.localFixtureAuth || config.trustedProxies?.length ||
         !["127.0.0.1","localhost","::1"].includes(config.host))throw new Error("Invalid personal mode configuration");
     const csrf=randomBytes(32).toString("base64url");
-    const secrets={launch:randomBytes(32).toString("base64url"),browser:randomBytes(32).toString("base64url")};
+    const secrets: LocalSecrets={launch:randomBytes(32).toString("base64url"),browser:randomBytes(32).toString("base64url")};
     localSecrets.set(app,secrets);
+    let onIpc: ((message: unknown)=>void)|undefined;
     app.addHook("onListen",async()=>{
       const address=app.server.address();
       const port=address && typeof address==="object" ? address.port : config.port;
-      process.stdout.write(`本机链接（只在这台电脑的浏览器打开，不要分享）：http://127.0.0.1:${port}/?launch=${secrets.launch}\n`);
+      const link=(t: string)=>`http://127.0.0.1:${port}/?launch=${t}`;
+      process.stdout.write(`本机链接（只在这台电脑的浏览器打开，不要分享）：${link(secrets.launch ?? issueLaunchToken(app)!)}\n`);
+      // Started by the launcher (an IPC channel exists): it asks for a fresh
+      // link each time it opens the browser, so a token never sits on a command line.
+      if(typeof process.send==="function" && !onIpc){
+        onIpc=(message: unknown)=>{
+          const m=message as {type?: unknown; id?: unknown}|null;
+          if(m?.type!==LAUNCH_LINK_REQUEST || typeof m.id!=="string")return;
+          process.send?.({type:LAUNCH_LINK_REPLY,id:m.id,link:link(issueLaunchToken(app)!)});
+        };
+        process.on("message",onIpc);
+      }
     });
+    app.addHook("onClose",async()=>{ if(onIpc)process.off("message",onIpc); onIpc=undefined; });
     app.addHook("onRequest",async (request,reply)=>{
       reply.header("X-Frame-Options","DENY");
       reply.header("Cross-Origin-Resource-Policy","same-origin");
@@ -290,12 +310,15 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
       // Browsers always send sec-fetch-site on fetch(); a script without it gets no CSRF token.
       if(path==="/api/monitor/session" && site!=="same-origin")
         return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
-      if(!["GET","HEAD","OPTIONS"].includes(request.method) && request.headers["x-csrf-token"]!==csrf)
+      const write=!["GET","HEAD","OPTIONS"].includes(request.method);
+      // A data source authenticates with its own Bearer credential; the route checks it and acts as that source.
+      if(write && request.method==="POST" && SOURCE_PUSH.test(path) &&
+          typeof request.headers.authorization==="string" && request.headers.authorization.startsWith("Bearer "))return;
+      if(write && request.headers["x-csrf-token"]!==csrf)
         return reply.code(403).send({error:{code:"CSRF_REJECTED",message:"本机服务已更新，请刷新页面。"}});
-      if(!["GET","HEAD","OPTIONS"].includes(request.method) && CONFIRM_ROUTES.some(r=>r.test(path)) &&
-          (site!=="same-origin" || !localBrowserConfirmed(app,request)))
+      if(write && path!=="/api/monitor/session/claim" && (site!=="same-origin" || !localBrowserConfirmed(app,request)))
         return reply.code(403).send({error:{code:"LOCAL_CONFIRM_REQUIRED",
-          message:"确认只能在本机浏览器里完成：请用最近一次启动给出的本机链接打开页面（用启动器的话，再运行一次 npm run desktop:start 会自动打开），再确认。"}});
+          message:"修改和确认只能在本机浏览器里完成：请用最近一次启动给出的本机链接打开页面（用启动器的话，再运行一次 npm run desktop:start 会打开新的链接）。"}});
       request.actor=localActor(profile,csrf);
     });
     return;

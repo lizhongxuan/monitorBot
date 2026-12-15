@@ -21,6 +21,7 @@ interface Call { id: string; revision: number; thread: string | null; message?: 
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 const params = {type: "object", required: ["id"], properties: {id: {type: "string", format: "uuid"}}};
 const url = "/api/monitor/chats/goals";
+const LEGACY_READ_ONLY = "这是旧版助手的任务，只读。要继续，请回到主会话交代。";
 const instruction = [
   "仅依据以下目标文字做一次核验，禁止使用工具、访问外部数据或执行操作。",
   "先给结论，再列可复算的依据。证据不够时指出具体缺口，不编造事实。",
@@ -118,10 +119,13 @@ export function registerGoalRoutes(app: FastifyInstance, deps: Dependencies) {
     const actor = requestActor(request);
     const {id} = request.params;
     const call = await deps.database.transaction(storeScope(actor), async tx => {
-      const row = (await tx.query<{thread:string|null; revision:number; binding:string; config:string; status:string}>(
-        `SELECT thread_id AS thread,revision,bot_binding AS binding,config_version AS config,upstream_status AS status
+      const row = (await tx.query<{thread:string|null; revision:number; binding:string; config:string; status:string; legacy:boolean}>(
+        `SELECT thread_id AS thread,revision,bot_binding AS binding,config_version AS config,upstream_status AS status,
+            legacy_at IS NOT NULL AS legacy
           FROM monitor_goal_runs WHERE ${scoped} AND id=$4`,[...owner(actor),id])).rows[0];
       if (!row) reject(404, "任务不存在或不可见。");
+      // PA-18 (045): an old assistant's task is a read-only record; it never polls or drives the old Bot.
+      if (row.legacy) reject(403, LEGACY_READ_ONLY);
       if (!row.thread || !["RUNNING","WAITING_APPROVAL","SUBMIT_UNKNOWN"].includes(row.status)) return;
       const binding = deps.checkBot(deps.config,row.binding);
       if (configVersion(binding) !== row.config) reject(409,"核验配置已变化，请核对原任务。");
@@ -139,10 +143,11 @@ export function registerGoalRoutes(app: FastifyInstance, deps: Dependencies) {
     const actor = requestActor(request);
     const {id} = request.params;
     await deps.database.transaction(storeScope(actor), async tx => {
-      const row = (await tx.query<{revision:number;stopped_at:Date|null;upstream_status:string}>(
-        `SELECT revision,stopped_at,upstream_status FROM monitor_goal_runs WHERE ${scoped} AND id=$4 FOR UPDATE`,
+      const row = (await tx.query<{revision:number;stopped_at:Date|null;upstream_status:string;legacy:boolean}>(
+        `SELECT revision,stopped_at,upstream_status,legacy_at IS NOT NULL AS legacy FROM monitor_goal_runs WHERE ${scoped} AND id=$4 FOR UPDATE`,
         [...owner(actor),id])).rows[0];
       if (!row) reject(404,"任务不存在或不可见。");
+      if (row.legacy) reject(403, LEGACY_READ_ONLY);
       if (row.stopped_at) return;
       if (row.revision !== request.body.version || ["DONE","FAILED"].includes(row.upstream_status)) {
         reject(409,"任务状态已变化，请刷新后核对。");

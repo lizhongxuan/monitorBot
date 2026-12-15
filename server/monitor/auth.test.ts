@@ -3,7 +3,7 @@ import fastify from "fastify";
 import { describe, expect, it } from "vitest";
 
 import type { AppConfig } from "../config.ts";
-import { fixtureIdentityFor, hasRole, installAuthentication, localLaunchToken } from "./auth.ts";
+import { fixtureIdentityFor, hasRole, installAuthentication, issueLaunchToken, localLaunchToken } from "./auth.ts";
 import { registerAuthRoutes } from "../routes/auth.ts";
 
 const config: AppConfig = {
@@ -174,8 +174,10 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
         payload: { token: "guess" } })).statusCode).toBe(403);
       expect((await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...host, "x-csrf-token": csrf },
         payload: { token: localLaunchToken(app) } })).statusCode).toBe(403);
-      // Ordinary writes keep working with the CSRF token.
-      expect((await app.inject({ method: "POST", url: "/api/monitor/tasks", headers: { ...host, "x-csrf-token": csrf }, payload: {} })).statusCode).toBe(200);
+      // R5 line S: ordinary writes need the browser cookie too, not just the CSRF token.
+      const plain = await app.inject({ method: "POST", url: "/api/monitor/tasks", headers: { ...browser, "x-csrf-token": csrf }, payload: {} });
+      expect(plain.statusCode).toBe(403);
+      expect(plain.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
     } finally {
       await app.close();
     }
@@ -185,8 +187,9 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
     const app = await personalApp();
     try {
       const csrf = (await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
+      const token = localLaunchToken(app)!;
       const claim = await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...browser, "x-csrf-token": csrf },
-        payload: { token: localLaunchToken(app) } });
+        payload: { token } });
       expect(claim.statusCode).toBe(200);
       const set = String(claim.headers["set-cookie"]);
       expect(set).toMatch(/HttpOnly/i);
@@ -194,13 +197,88 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
       const cookieValue = set.split(";")[0]!;
       const session = await app.inject({ method: "GET", url: "/api/monitor/session", headers: { ...browser, cookie: cookieValue } });
       expect(session.json().confirmReady).toBe(true);
-      expect(JSON.stringify(session.json())).not.toContain(localLaunchToken(app)!);
+      expect(JSON.stringify(session.json())).not.toContain(token);
       const url = "/api/monitor/tasks/00000000-0000-4000-8000-000000000001/confirmations/00000000-0000-4000-8000-000000000002";
       expect((await app.inject({ method: "POST", url, headers: { ...browser, cookie: cookieValue, "x-csrf-token": csrf },
         payload: { behavior: "allow" } })).statusCode).toBe(200);
       // The cookie alone, replayed by a script without sec-fetch-site, is still refused.
       expect((await app.inject({ method: "POST", url, headers: { ...host, cookie: cookieValue, "x-csrf-token": csrf },
         payload: { behavior: "allow" } })).statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
+
+  // R5 line S (P1-1): a launch token works once, and a new one retires the old one.
+  it("a launch token is spent by its first claim; a forged sec-fetch-site curl with it gets no cookie", async () => {
+    const app = await personalApp();
+    try {
+      const csrf = (await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
+      const token = localLaunchToken(app)!;
+      const claim = (headers: Record<string, string>, t = token) =>
+        app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...headers, "x-csrf-token": csrf }, payload: { token: t } });
+      expect((await claim(browser)).statusCode).toBe(200);
+      // The same token again: the browser's history, a log line or a script that read it all get nothing.
+      const second = await claim(browser);
+      expect(second.statusCode).toBe(403);
+      expect(second.json().error.code).toBe("LAUNCH_TOKEN_REJECTED");
+      expect(second.headers["set-cookie"]).toBeUndefined();
+      // curl -H 'sec-fetch-site: same-origin' with the spent token, or a guess, still sets no cookie,
+      // and without that cookie its writes are refused.
+      const forged = await claim({ ...host, "sec-fetch-site": "same-origin", "user-agent": "curl/8.7.1" });
+      expect(forged.statusCode).toBe(403);
+      expect(forged.headers["set-cookie"]).toBeUndefined();
+      expect((await claim(browser, "x".repeat(43))).headers["set-cookie"]).toBeUndefined();
+      const write = await app.inject({ method: "POST", url: "/api/monitor/tasks",
+        headers: { ...host, "sec-fetch-site": "same-origin", "user-agent": "curl/8.7.1", "x-csrf-token": csrf }, payload: {} });
+      expect(write.statusCode).toBe(403);
+      expect(write.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
+      // A fresh token (start-up link or the launcher's IPC request) works once, and retires the one before it.
+      const older = issueLaunchToken(app)!;
+      const newer = issueLaunchToken(app)!;
+      expect(newer).not.toBe(older);
+      expect((await claim(browser, older)).statusCode).toBe(403);
+      expect((await claim(browser, newer)).statusCode).toBe(200);
+      expect((await claim(browser, newer)).statusCode).toBe(403);
+      expect(localLaunchToken(app)).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  // R5 line S (P1-3, P2-6): every write in personal mode needs the browser cookie, not only confirmations.
+  it("every write needs the browser cookie; the page that claimed one can use them all", async () => {
+    const app = await personalApp();
+    const routes = [
+      ["POST", "/api/monitor/requests/:id/strategy/actions"], ["POST", "/api/monitor/events/:id/actions"],
+      ["POST", "/api/monitor/tasks/:id/commands"], ["POST", "/api/monitor/chats/messages"], ["POST", "/api/monitor/chats/bots"],
+      ["POST", "/api/monitor/reminders/links"], ["POST", "/api/monitor/memory/decisions"], ["DELETE", "/api/monitor/memory/preferences/:id"],
+      ["POST", "/api/monitor/combinations/:id/actions"], ["PATCH", "/api/monitor/assistant"], ["PUT", "/api/monitor/anything/new"],
+    ] as const;
+    for (const [method, url] of routes) if (!app.hasRoute({ method, url })) app.route({ method, url, handler: async () => ({ ok: true }) });
+    app.post("/api/monitor/sources/:id/events", async () => ({ received: true }));
+    try {
+      const csrf = (await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
+      const real = (url: string) => url.replace(":id", "00000000-0000-4000-8000-000000000001");
+      for (const [method, url] of routes) {
+        const res = await app.inject({ method, url: real(url), headers: { ...browser, "x-csrf-token": csrf }, payload: {} });
+        expect(res.statusCode, method + " " + url).toBe(403);
+        expect(res.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
+      }
+      const set = String((await app.inject({ method: "POST", url: "/api/monitor/session/claim",
+        headers: { ...browser, "x-csrf-token": csrf }, payload: { token: localLaunchToken(app) } })).headers["set-cookie"]);
+      const cookieValue = set.split(";")[0]!;
+      for (const [method, url] of routes) {
+        const res = await app.inject({ method, url: real(url), headers: { ...browser, cookie: cookieValue, "x-csrf-token": csrf }, payload: {} });
+        expect(res.statusCode, method + " " + url).toBe(200);
+      }
+      // Reads stay open to the page without the cookie.
+      expect((await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).statusCode).toBe(200);
+      // A source push with its own Bearer credential is the one exception (its route checks the credential);
+      // the same path without one is a member write and needs the cookie.
+      const push = real("/api/monitor/sources/:id/events");
+      expect((await app.inject({ method: "POST", url: push, headers: { ...host, authorization: "Bearer source-secret" }, payload: {} })).statusCode).toBe(200);
+      expect((await app.inject({ method: "POST", url: push, headers: { ...browser, "x-csrf-token": csrf }, payload: {} })).statusCode).toBe(403);
     } finally {
       await app.close();
     }

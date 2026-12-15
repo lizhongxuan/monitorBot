@@ -489,3 +489,16 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 **R4 集成**　启动核对多一项 `reminders`：`generated`（已生成未展示）、`shown`、`read`、`failedShows`（展示失败过、仍待展示）、`unknown`（站内通知送达未知）、`interrupted`（停在发送中，由通知核对先查原提醒再补）。个人模式下启动器从 server 的标准输出取线 D 的启动链接（`?launch=<口令>`），只放在内存里，打开浏览器用它；`server.log` 里口令写成 `<已隐藏>`。第二次 `desktop:start` 给正在运行的启动器发 `SIGUSR1`，由它重开同一个带口令的链接（登录启动项下也会打开）。重启 MonitorBot 后旧页面的确认会被拒，再运行一次 `npm run desktop:start` 即可。
 
 **任务关联（线 B2 → tasks.ts）**　`server/monitor/tasks.ts` 导出 `linkTaskMonitor(tx, taskId, ruleId)` 和 `taskForEvent(tx, eventId)`：后者按事件判定所用规则版本找到关联任务 `{taskId, receipt, revision, title, ruleId}`，只返回本人的任务，供 PA-16 建修复任务使用。
+
+## 本机写入门槛、一次性启动口令与旧任务/旧监控（R5 线 S）
+
+**写入门槛**　个人模式下，所有写请求（POST、PUT、PATCH、DELETE，路径以 `/api/monitor/` 开头）都要：`x-csrf-token`、`sec-fetch-site: same-origin`，以及用启动口令换来的 HttpOnly cookie `monitor_local`。在中间件里统一检查，不再按路由列表。缺 cookie 返回 `403 LOCAL_CONFIRM_REQUIRED`。例外只有两个：`POST /api/monitor/session/claim` 本身（要 CSRF 和 same-origin，不要 cookie）；`POST /api/monitor/sources/:id/events` 带 `Authorization: Bearer <来源凭据>` 时（由该路由自己校验凭据）。不带 Bearer 的同一路径按本人写入处理，要 cookie。GET 不受影响。
+
+**启动口令**　`POST /api/monitor/session/claim {token}` 成功一次后口令立即作废，再用返回 `403 LAUNCH_TOKEN_REJECTED`。同一时间只有一个有效口令：server 启动时打印一个；启动器每次打开浏览器都经 IPC（`{type:"monitorbot:launch-link-request",id}` → `{type:"monitorbot:launch-link",id,link}`）向 server 要一个新的，旧的随之作废。启动器把链接写到打开命令的标准输入（默认 `osascript` 的 `open location`），不放在命令行参数里；`MONITOR_BROWSER_COMMAND` 改为从标准输入读一行网址。
+
+**旧任务与旧监控**　迁移 045 只加 `legacy_at` 列（`monitor_goal_runs`、`monitor_requests`、`rules`、`collectors`）和守护触发器。每次启动（`npm start`、`npm run worker`、启动器）调用 `migrateLegacyWork`，幂等：
+- 旧任务 = 所在对话已是旧会话的 `monitor_goal_runs`。随旧会话出现在子会话列表里，只读；`/chats/goals/:id/refresh`、`/stop` 返回 403，数据库也拒绝改动。
+- 旧监控 = 主会话建立之前（还没有主会话时为全部）建的需求、规则、采集器。只标"旧监控"，状态、审批、接收人都不变，照常运行，不建任务关联，不加授权。
+- worker 启动核对多一项 `legacy`：`totals`（库里旧会话、旧任务、旧监控数）和 `lastRun`（本进程这次新标了多少）。
+
+`GET /api/monitor/legacy`（只读）→ `{goalRuns:[{id,chatId,target,status,stopped,createdAt,readOnly:true}], monitors:{requests|rules|collectors:[{id,title,status,label:"旧监控"}]}}`，每类最多 200 条。

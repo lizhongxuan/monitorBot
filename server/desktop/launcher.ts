@@ -13,7 +13,8 @@ import { verifyPostgres18 } from "../db.ts";
 import { localScope } from "../monitor/personal.ts";
 import { MonitorDatabase } from "../monitor/store/database.ts";
 import { applyMigrations } from "../monitor/store/migrations.ts";
-import { markLegacySessions } from "./legacy-sessions.ts";
+import { LAUNCH_LINK_REPLY, LAUNCH_LINK_REQUEST } from "../monitor/auth.ts";
+import { migrateLegacyWork } from "./legacy-work.ts";
 
 /**
  * PA-18 launcher: one command that brings up the local stack and opens the
@@ -29,7 +30,7 @@ import { markLegacySessions } from "./legacy-sessions.ts";
  *   MONITOR_PG_BIN        folder holding pg_ctl (default: from PATH)
  *   MONITOR_MIN_FREE_MB   refuse to start below this much free disk (default 200)
  *   MONITOR_OPEN_BROWSER  0 = do not open a browser (the LaunchAgent sets this)
- *   MONITOR_BROWSER_COMMAND  command that opens the URL (default: macOS open)
+ *   MONITOR_BROWSER_COMMAND  command that opens the URL, read as one line on stdin (default: osascript `open location`)
  */
 
 export const EXIT = { OK: 0, CHILD_FAILED: 1, UPGRADE_FAILED: 70, UNAVAILABLE: 75, CONFIG: 78 } as const;
@@ -163,8 +164,9 @@ export async function upgrade(config: Pick<AppConfig, "databaseUrl" | "personal"
   const pool = new Pool({ connectionString: config.databaseUrl, max: 2, application_name: "monitorbot-launcher" });
   try {
     const result = await applyMigrations(pool, directory);
+    // PA-18: sessions, old tasks and old monitors (idempotent; the children repeat it at start).
     const legacy = config.personal
-      ? await new MonitorDatabase(pool).transaction(localScope(config.personal), tx => markLegacySessions(tx))
+      ? await new MonitorDatabase(pool).transaction(localScope(config.personal), tx => migrateLegacyWork(tx))
       : undefined;
     await writeFile(statePath, JSON.stringify({ status: "done", at: new Date().toISOString(), applied: result.applied }));
     return { applied: result.applied, alreadyApplied: result.alreadyApplied.length, legacy, recoveredFromInterrupt: interrupted };
@@ -201,7 +203,9 @@ async function waitPortFree(host: string, port: number, ms = 20_000) {
 // R4 integration with line D (P0-1): the server prints its one-time launch link
 // (?launch=<token>) on stdout. The launcher reads the server's stdout through a
 // pipe, keeps the link in memory only, and writes the log line with the token
-// hidden, so no file on disk holds it.
+// hidden, so no file on disk holds it. R5 line S: the launcher then asks the
+// server for a fresh link over IPC (requestLaunchLink), which also retires the
+// printed one; the printed link is only the fallback.
 const LAUNCH_TOKEN = /([?&]launch=)[A-Za-z0-9_-]+/;
 /** The log line with the launch token hidden, and the link it carried (if any). Pure. */
 export function redactLaunchLine(line: string): { line: string; link?: string } {
@@ -254,10 +258,53 @@ export async function checkOpenMausBot(origin: string | undefined): Promise<"onl
   return fetch(origin, { method: "GET", signal: AbortSignal.timeout(2_000), redirect: "manual" }).then(() => "online" as const, () => "offline" as const);
 }
 
+/**
+ * Open the workbench. R5 line S (P1-1): the URL may carry the one-time launch
+ * token, so it never goes on a command line (`ps` shows every argv). It is
+ * written to the opener's standard input instead: by default osascript reads
+ * `open location "<url>"` from stdin and hands the URL to the default browser;
+ * MONITOR_BROWSER_COMMAND, when set, is run without arguments and gets the URL
+ * as one line on stdin. The token is spent by the page's first claim, so the
+ * copy the browser keeps in its history no longer works.
+ */
 export async function openBrowser(url: string, env: NodeJS.ProcessEnv = process.env, force = false) {
   if (env.MONITOR_OPEN_BROWSER === "0" && !force) return false;
-  await execFileAsync(env.MONITOR_BROWSER_COMMAND?.trim() || "open", [url]).catch(error => log(`打不开浏览器：${(error as Error).message}`));
+  // Only our own loopback URLs reach here; refuse anything that could break out of the AppleScript string.
+  if (!/^http:\/\/[A-Za-z0-9.:[\]-]+\/[A-Za-z0-9/?&=#_.-]*$/.test(url)) { log("打不开浏览器：地址格式不对。"); return false; }
+  const custom = env.MONITOR_BROWSER_COMMAND?.trim();
+  // shortcut: macOS only (osascript); add xdg-open with stdin-safe delivery if Linux is ever supported.
+  const [command, input] = custom ? [custom, url + "\n"] : ["osascript", `open location "${url}"\n`];
+  await new Promise<void>(done => {
+    const child = spawn(command, [], { stdio: ["pipe", "ignore", "pipe"] });
+    let error = "";
+    child.stderr!.setEncoding("utf8").on("data", (d: string) => { error += d; });
+    child.once("error", e => { log(`打不开浏览器：${e.message}`); done(); });
+    child.once("exit", code => { if (code) log(`打不开浏览器：${error.trim().slice(0, 200) || "退出码 " + code}`); done(); });
+    child.stdin!.on("error", () => undefined);
+    child.stdin!.end(input);
+  });
   return true;
+}
+
+/**
+ * Ask the running server (over the IPC channel the launcher spawned it with)
+ * for a fresh one-time launch link. The server makes a new token each time and
+ * the previous one stops working. Resolves undefined when the server does not
+ * answer in time.
+ */
+export function requestLaunchLink(server: ChildProcess | undefined, ms = 3_000): Promise<string | undefined> {
+  if (!server?.connected) return Promise.resolve(undefined);
+  const id = Math.random().toString(36).slice(2);
+  return new Promise(done => {
+    const finish = (link?: string) => { clearTimeout(timer); server.off("message", onMessage); done(link); };
+    const onMessage = (m: unknown) => {
+      const reply = m as { type?: string; id?: string; link?: string };
+      if (reply?.type === LAUNCH_LINK_REPLY && reply.id === id && typeof reply.link === "string") finish(reply.link);
+    };
+    const timer = setTimeout(() => finish(), ms);
+    server.on("message", onMessage);
+    try { server.send({ type: LAUNCH_LINK_REQUEST, id }); } catch { finish(); }
+  });
 }
 
 function stopChild(child: ChildProcess, ms = 15_000): Promise<void> {
@@ -281,10 +328,22 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
   await mkdir(paths.logs, { recursive: true, mode: 0o700 });
   const url = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}/`;
   const info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString(), url };
-  let launchLink: string | undefined;
-  // A second launch: open the workbench with the launch link, even under the LaunchAgent (MONITOR_OPEN_BROWSER=0).
+  // The link the server printed at start (read from its stdout pipe), used
+  // only if the server cannot hand out a fresh one over IPC.
+  let printedLink: string | undefined;
+  const children: ChildProcess[] = [];
+  // R5 line S (P1-1): every open gets a fresh one-time link from the server;
+  // a spent or older token is never reused. Falls back to the plain address
+  // (it can view, not confirm or write).
+  const freshLink = async () => {
+    if (!config.personal) return undefined;
+    const link = await requestLaunchLink(children[0]) ?? printedLink;
+    printedLink = undefined;
+    return link;
+  };
+  // A second launch: open the workbench with a new launch link, even under the LaunchAgent (MONITOR_OPEN_BROWSER=0).
   // Installed before the lock is visible: SIGUSR1 with no handler would end this process.
-  const onReopen = () => { void openBrowser(launchLink ?? url, env, true); };
+  const onReopen = () => { void freshLink().then(link => openBrowser(link ?? url, env, true)); };
   process.on("SIGUSR1", onReopen);
   const lock = await acquireLock(paths.lock, info);
   if (!lock.ok) {
@@ -297,7 +356,6 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await openBrowser(lock.holder.url ?? url, env); }
     return EXIT.OK;
   }
-  const children: ChildProcess[] = [];
   let stopping = false;
   const onSignal = () => { stopping = true; };
   process.once("SIGTERM", onSignal);
@@ -309,18 +367,22 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     if (pg.started) log("已启动本机数据库。");
     const upgraded = await upgrade(config, paths.upgrade);
     log(`数据库就绪：新应用 ${upgraded.applied.length} 个迁移，已有 ${upgraded.alreadyApplied} 个` +
-      (upgraded.legacy ? `；旧会话只读 ${upgraded.legacy.legacy} 个（本次新标 ${upgraded.legacy.marked} 个）` : "") + "。");
+      (upgraded.legacy ? `；旧会话只读 ${upgraded.legacy.sessions.legacy} 个（本次新标 ${upgraded.legacy.sessions.marked} 个）` +
+        `，旧任务只读 ${upgraded.legacy.goalRuns.legacy} 个（本次 ${upgraded.legacy.goalRuns.marked} 个）` +
+        `，旧监控 ${Object.values(upgraded.legacy.monitors).reduce((n, m) => n + m.legacy, 0)} 项` +
+        `（本次 ${Object.values(upgraded.legacy.monitors).reduce((n, m) => n + m.marked, 0)} 项，照常运行）` : "") + "。");
     await waitPortFree(config.host, config.port);
     if (stopping) return EXIT.OK;
-    children.push(startChild("server", paths.logs, env, link => { launchLink = link; }), startChild("worker", paths.logs, env));
+    children.push(startChild("server", paths.logs, env, link => { printedLink = link; }), startChild("worker", paths.logs, env));
     await updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! });
     await waitReady(new URL("/readyz", url).href, children);
     const bot = await checkOpenMausBot(config.localTaskOrigin ?? config.openMausBotBaseUrl);
     log(`ready ${JSON.stringify({ url, server: children[0]!.pid, worker: children[1]!.pid, openMausBot: bot })}`);
     if (bot === "offline") log("OpenMausBot 不在线：可以查看记录和监控，交办任务会排队，等它上线后再执行。");
     // Personal mode prints the launch link once it listens; give the pipe a moment.
-    for (let i = 0; i < 20 && !launchLink && config.personal; i++) await new Promise(r => setTimeout(r, 100));
-    if (config.personal && !launchLink) log("没有拿到本机链接：页面可以查看，但不能确认。请重新运行启动器。");
+    for (let i = 0; i < 20 && !printedLink && config.personal; i++) await new Promise(r => setTimeout(r, 100));
+    const launchLink = config.personal ? await freshLink() : undefined;
+    if (config.personal && !launchLink) log("没有拿到本机链接：页面可以查看，但不能确认或修改。请重新运行启动器。");
     await openBrowser(launchLink ?? url, env);
     // Supervise: a quit signal stops cleanly (exit 0); a child that dies makes
     // the launcher exit 1 so the LaunchAgent starts everything again.
