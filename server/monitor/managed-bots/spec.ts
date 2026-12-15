@@ -11,8 +11,12 @@ export type Check =
   | { kind: "csv_header"; path: string; columns: string[] }
   | { kind: "file_contains"; path: string; text: string }
   | { kind: "json_field"; path: string; field: string; equals: string | number | boolean }
-  | { kind: "test_report"; path: string; minPassed?: number }
-  | { kind: "exit_code"; path: string; expected?: number }
+  // P0-3: the server runs command (argv, no shell) in the task folder inside the
+  // sandbox and reads the exit code and report itself. A sub-Bot's own result
+  // file is never evidence. Rows planned before this change still carry path
+  // and no command; they always fail.
+  | { kind: "test_report"; command: string[]; minPassed?: number; timeoutMs?: number; path?: string }
+  | { kind: "exit_code"; command: string[]; expected?: number; timeoutMs?: number; path?: string }
   // Trials only: the reply of a trial run. Task acceptance never trusts the reply.
   | { kind: "reply_contains"; text: string };
 export const CHECK_KINDS = ["file_exists", "csv_header", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"] as const;
@@ -44,6 +48,8 @@ const checkSchema = {
     kind: { enum: CHECK_KINDS }, path: { type: "string", maxLength: 200 }, columns: { type: "array", items: { type: "string", maxLength: 80 }, minItems: 1, maxItems: 40 },
     text: { type: "string", minLength: 1, maxLength: 200 }, field: { type: "string", maxLength: 120 }, equals: { type: ["string", "number", "boolean"] },
     minPassed: { type: "integer", minimum: 0 }, expected: { type: "integer" },
+    command: { type: "array", minItems: 1, maxItems: 32, items: { type: "string", minLength: 1, maxLength: 200 } },
+    timeoutMs: { type: "integer", minimum: 1000, maximum: 600000 },
   },
 };
 /** JSON Schema of a sub-Bot spec, shown to the main Bot verbatim. validateSpec is the authority. */
@@ -84,14 +90,41 @@ export function safeRelative(p: unknown): string | undefined {
   return n;
 }
 
+// The programs a frozen check command may start. No shell: arguments are passed as they are.
+export const CHECK_RUNNERS = ["npm", "npx", "pnpm", "yarn", "node", "python3", "python", "pytest", "go", "cargo", "make", "uv", "deno", "bun"] as const;
+
+/** A check command: argv from the runner list, no shell metacharacters, no path outside the workspace. */
+export function validateCommand(raw: unknown): string[] | string {
+  if (!Array.isArray(raw) || !raw.length || raw.length > 32 || !raw.every(a => typeof a === "string" && a.length >= 1 && a.length <= 200))
+    return "command 需要 1 到 32 个参数（字符串数组，不经 shell）";
+  const argv = raw as string[];
+  if (!(CHECK_RUNNERS as readonly string[]).includes(argv[0]!)) return "command[0] 只能是 " + CHECK_RUNNERS.join("、");
+  for (const a of argv) {
+    if (/[\0\r\n]/.test(a)) return "command 参数不能含控制字符";
+    const value = a.startsWith("-") ? a.replace(/^-+[^=]*=?/, "") : a;
+    if (isAbsolute(value) || value.startsWith("~") || value.split(/[\\/]/).includes("..")) return "command 不能指向工作区之外：" + a.slice(0, 60);
+  }
+  return argv;
+}
+
+const COMMAND_KINDS = new Set(["test_report", "exit_code"]);
+// P2-1: at least one check must look at what was produced, not only that a file exists.
+const CONTENT_KINDS = new Set(["csv_header", "file_contains", "json_field", "test_report", "exit_code", "reply_contains"]);
+
 export function validateChecks(raw: unknown, where: string, out: Problems, allowReply: boolean): Check[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > 16) { out.push(`${where}: 需要 1 到 16 项检查`); return []; }
   const checks: Check[] = [];
   raw.forEach((c, i) => {
     const at = `${where}[${i}]`;
     if (!isObject(c) || !CHECK_KINDS.includes(c.kind as never)) { out.push(`${at}: 未知检查类型`); return; }
-    const path = c.kind === "reply_contains" ? "" : safeRelative(c.path);
-    if (c.kind !== "reply_contains" && !path) { out.push(`${at}: path 必须是工作区内的相对路径`); return; }
+    const path = c.kind === "reply_contains" || COMMAND_KINDS.has(c.kind as string) ? "" : safeRelative(c.path);
+    if (c.kind !== "reply_contains" && !COMMAND_KINDS.has(c.kind as string) && !path) { out.push(`${at}: path 必须是工作区内的相对路径`); return; }
+    const command = COMMAND_KINDS.has(c.kind as string) ? validateCommand(c.command) : [];
+    if (typeof command === "string") { out.push(`${at}: ${command}`); return; }
+    if (c.timeoutMs !== undefined && !(Number.isInteger(c.timeoutMs) && (c.timeoutMs as number) >= 1000 && (c.timeoutMs as number) <= 600_000)) {
+      out.push(`${at}: timeoutMs 需在 1000 到 600000 之间`); return;
+    }
+    const timeout = c.timeoutMs !== undefined ? { timeoutMs: c.timeoutMs as number } : {};
     switch (c.kind) {
       case "file_exists": only(c, ["kind", "path"], at, out); checks.push({ kind: "file_exists", path: path! }); break;
       case "csv_header": {
@@ -112,14 +145,14 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
         else checks.push({ kind: "json_field", path: path!, field: c.field as string, equals: c.equals as string | number | boolean });
         break;
       case "test_report":
-        only(c, ["kind", "path", "minPassed"], at, out);
+        only(c, ["kind", "command", "minPassed", "timeoutMs"], at, out);
         if (c.minPassed !== undefined && !(Number.isInteger(c.minPassed) && (c.minPassed as number) >= 0)) out.push(`${at}: minPassed 必须是非负整数`);
-        else checks.push({ kind: "test_report", path: path!, ...(c.minPassed !== undefined ? { minPassed: c.minPassed as number } : {}) });
+        else checks.push({ kind: "test_report", command, ...timeout, ...(c.minPassed !== undefined ? { minPassed: c.minPassed as number } : {}) });
         break;
       case "exit_code":
-        only(c, ["kind", "path", "expected"], at, out);
+        only(c, ["kind", "command", "expected", "timeoutMs"], at, out);
         if (c.expected !== undefined && !Number.isInteger(c.expected)) out.push(`${at}: expected 必须是整数`);
-        else checks.push({ kind: "exit_code", path: path!, ...(c.expected !== undefined ? { expected: c.expected as number } : {}) });
+        else checks.push({ kind: "exit_code", command, ...timeout, ...(c.expected !== undefined ? { expected: c.expected as number } : {}) });
         break;
       case "reply_contains":
         only(c, ["kind", "text"], at, out);
@@ -129,6 +162,8 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
         break;
     }
   });
+  if (checks.length && !checks.some(c => CONTENT_KINDS.has(c.kind)))
+    out.push(`${where}: 至少要有一项检查产物内容或运行结果（csv_header、file_contains、json_field、test_report、exit_code），不能只有 file_exists`);
   return checks;
 }
 
@@ -254,7 +289,8 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
 - trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录，checks 检查它产出的文件。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
-file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{path,minPassed}（vitest/jest JSON 报告）、exit_code{path,expected}（JSON {"command","exitCode"}）。
+file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区的沙箱里自己运行它：test_report 读它输出的 vitest/jest JSON 报告（如 ["npx","vitest","run","--reporter=json"]），exit_code 看它的退出码。
+至少要有一项检查产物内容或运行结果，不能只有 file_exists。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
 export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":"给子 Bot 的任务说明（可选）","acceptance":{"checks":[...],"reworkBudget":2}}`;

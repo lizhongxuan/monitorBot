@@ -6,7 +6,7 @@ import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/re
 import { bindings, engines, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { requestDigest } from "../../routes/monitor/shared.ts";
-import { evaluate, permissionAction, requestConfirmation } from "../authorization.ts";
+import { evaluate, permissionAction, requestConfirmation, taskSandbox } from "../authorization.ts";
 import {
   enqueueDispatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_JOB_MAX_ATTEMPTS, type TaskJobPayload,
 } from "../tasks.ts";
@@ -210,7 +210,13 @@ async function samplesFor(tx: StoreTransaction, botId: string, spec: SubBotSpec)
     ...misses.rows.map(r => ({ key: r.id, kind: "sample" as const, sampleId: r.id, prompt: r.prompt, checks: r.checks }))];
 }
 
-const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。`;
+/** P0-2: how a sub-Bot runs tests, builds and git without asking. */
+export function sandboxHint(ws: string) {
+  const profile = taskSandbox(ws);
+  return profile ? `\n\n运行测试、构建或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`），` +
+    `工作目录用 ${ws}。沙箱里只能写这个目录和临时目录，不能联网。不加前缀的命令需要用户确认。` : "";
+}
+const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。${sandboxHint(ws)}`;
 
 /**
  * Drive one version through creation and every sample (its trial, then every
@@ -284,7 +290,7 @@ export function sampleAuthorize(deps: ManagedDeps, user: StoreScope, botId: stri
   return action => deps.database.transaction(user, async tx => {
     if (!action.canAllow) return false;
     const parsed = permissionAction(action.tool, action.input);
-    const result = evaluate(parsed, { id: botId, revision: v, workspacePath: workspace }, { root: deps.root, grants: [] });
+    const result = evaluate(parsed, { id: botId, revision: v, workspacePath: workspace }, { root: deps.root, grants: [], sandbox: taskSandbox(workspace) });
     if (result.decision !== "auto") return false;
     await appendAudit(tx, { action: "managed_bot.trial.permission.auto", objectType: "managed_bot", objectId: botId, outcome: "ALLOWED",
       details: { version: v, actionId: action.id, tool: action.tool, kind: parsed.kind, paths: (parsed.paths ?? []).map(p => p.path), reason: result.reason } });
@@ -608,7 +614,7 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
   if (!c) return;
   const brief = plan?.output.value.plan.brief;
   return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
-    (brief ? `\n\n说明：${brief}` : "") + `\n\n需求：\n${spec}`;
+    sandboxHint(c.workspace_path) + (brief ? `\n\n说明：${brief}` : "") + `\n\n需求：\n${spec}`;
 }
 
 // ----- task.check: the independent verifier -----

@@ -128,6 +128,18 @@ export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
   return body as T;
 }
 
+// P0-1: the start-up link carries ?launch=<token>. It is exchanged once for the
+// HttpOnly cookie that confirmations need, then removed from the address bar.
+async function claimLaunchToken(): Promise<void> {
+  if (typeof window === "undefined" || !window.location?.search) return;
+  const url = new URL(window.location.href);
+  const token = url.searchParams.get("launch");
+  if (!token) return;
+  url.searchParams.delete("launch");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  await request<unknown>("/api/monitor/session/claim", { method: "POST", body: JSON.stringify({ token }) }).catch(() => undefined);
+}
+
 async function collection<T>(path: string, options?: MonitorRequestOptions): Promise<ApiList<T>> {
   const response = await request<unknown>(path, options);
   if (Array.isArray(response)) {
@@ -151,6 +163,7 @@ export const monitorApi = {
     const revision = ++authRevision;
     const session = await request<Session>("/api/monitor/session", options);
     if (revision === authRevision) csrfToken = session.csrfToken;
+    await claimLaunchToken();
     return session;
   },
   logout: async (options?: MonitorRequestOptions) => {

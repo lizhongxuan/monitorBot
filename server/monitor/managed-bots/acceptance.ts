@@ -1,10 +1,14 @@
-import { lstat, open, realpath } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { runSandboxed, sandboxDir } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
 
 // PA-05 independent verifier. It reads the task's workspace on this machine
-// and never the sub-Bot's own report. Every file it accepts must be newer
+// and never the sub-Bot's own report. P0-3: test and exit-code checks run the
+// command frozen in the criteria, in the workspace, inside the sandbox; the
+// run is logged where no sandboxed process can write. Every file it accepts must be newer
 // than the revision it verifies, so a result left by an older revision cannot
 // pass the new one's checks.
 
@@ -21,8 +25,8 @@ export function checkName(c: Check): string {
     case "csv_header": return `CSV 表头含 ${c.columns.join("、")}（${c.path}）`;
     case "file_contains": return `${c.path} 含“${c.text}”`;
     case "json_field": return `${c.path} 的 ${c.field} = ${JSON.stringify(c.equals)}`;
-    case "test_report": return `测试报告全部通过（${c.path}）`;
-    case "exit_code": return `命令退出码为 ${c.expected ?? 0}（${c.path}）`;
+    case "test_report": return `测试全部通过（${(c.command ?? [c.path ?? "?"]).join(" ").slice(0, 80)}）`;
+    case "exit_code": return `${(c.command ?? [c.path ?? "?"]).join(" ").slice(0, 80)} 退出码为 ${c.expected ?? 0}`;
     case "reply_contains": return `试跑回复含“${c.text}”`;
   }
 }
@@ -77,8 +81,47 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** The JSON report a vitest/jest run printed (the last object with the counts). */
+export function reportFrom(stdout: string): Record<string, unknown> | undefined {
+  for (let end = stdout.lastIndexOf("}"); end >= 0; end = stdout.lastIndexOf("}", end - 1)) {
+    for (let start = stdout.lastIndexOf("{", end); start >= 0; start = stdout.lastIndexOf("{", start - 1)) {
+      if (stdout.length - start > 2_000_000) return;
+      try {
+        const v = JSON.parse(stdout.slice(start, end + 1)) as Record<string, unknown>;
+        if (v && typeof v === "object" && "numPassedTests" in v) return v;
+      } catch { /* not a complete object */ }
+    }
+  }
+}
+
+async function runCheck(workspace: string, c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string): Promise<CheckResult> {
+  const fail = (detail: string) => ({ name, ok: false, detail });
+  if (!c.command?.length) return fail("旧格式检查只读子 Bot 自己写的结果文件，不再采信");
+  let root: string;
+  try { root = await realpath(workspace); } catch { return fail("工作区不存在"); }
+  const run = await runSandboxed(root, c.command, { timeoutMs: c.timeoutMs ?? 300_000 }).catch(e => ({ unavailable: "无法启动命令：" + String(e).slice(0, 120) }));
+  if ("unavailable" in run) return fail(run.unavailable + "，未运行，不能判定通过");
+  const dir = join(sandboxDir(), "checks");
+  const log = join(dir, `${Date.now()}-${randomUUID()}.json`);
+  await mkdir(dir, { recursive: true, mode: 0o700 }).then(() => writeFile(log, JSON.stringify({ workspace: root, command: c.command,
+    exitCode: run.exitCode, timedOut: run.timedOut, stdout: run.stdout.slice(-200_000), stderr: run.stderr.slice(-50_000) }), { mode: 0o600 }))
+    .catch(() => undefined);
+  if (run.timedOut) return fail("命令超时，已终止");
+  if (c.kind === "exit_code") {
+    const expected = c.expected ?? 0;
+    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}；${run.stderr.slice(-160)}`);
+  }
+  const r = reportFrom(run.stdout);
+  const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
+  if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告（退出码 ${run.exitCode}）`);
+  const min = c.minPassed ?? 1;
+  if (run.exitCode !== 0 || failed > 0 || r.success === false) return fail(`失败 ${failed} 项，退出码 ${run.exitCode}`);
+  return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);
+}
+
 async function one(workspace: string, c: Check, since: number, reply?: string): Promise<CheckResult> {
   const name = checkName(c);
+  if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name);
   if (c.kind === "reply_contains") {
     const ok = typeof reply === "string" && reply.includes(c.text);
     return { name, ok, ...(ok ? {} : { detail: reply === undefined ? "没有试跑回复" : "回复里没有该内容" }) };
@@ -100,23 +143,6 @@ async function one(workspace: string, c: Check, since: number, reply?: string): 
       if (value === undefined) return fail("不是有效的 JSON");
       const actual = field(value, c.field);
       return actual === c.equals ? { name, ok: true } : fail("实际值：" + JSON.stringify(actual ?? null).slice(0, 120));
-    }
-    case "test_report": {
-      const r = parseJson(file.text) as Record<string, unknown> | undefined;
-      const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
-      if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail("不是 vitest/jest JSON 报告");
-      const min = c.minPassed ?? 1;
-      if (failed > 0 || r.success === false) return fail(`失败 ${failed} 项`);
-      return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);
-    }
-    case "exit_code": {
-      const v = parseJson(file.text);
-      const rows = (Array.isArray(v) ? v : [v]) as Record<string, unknown>[];
-      const expected = c.expected ?? 0;
-      if (!rows.length || !rows.every(r => r && typeof r === "object" && Number.isInteger(r.exitCode)))
-        return fail("没有 {command, exitCode} 记录");
-      const bad = rows.filter(r => r.exitCode !== expected);
-      return bad.length ? fail("退出码 " + bad.map(r => `${String(r.command ?? "?").slice(0, 60)}=${r.exitCode}`).join("，")) : { name, ok: true };
     }
   }
 }

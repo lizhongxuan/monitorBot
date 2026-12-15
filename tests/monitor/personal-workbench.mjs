@@ -68,7 +68,9 @@ try{
     return app.listen({host:"127.0.0.1",port:0});
   };
   let url=await start();
-  const session=await fetch(url+"/api/monitor/session");
+  // P0-1: a script without sec-fetch-site gets no CSRF token; the page's fetch() always sends it.
+  assert.equal((await fetch(url+"/api/monitor/session")).status,403);
+  const session=await fetch(url+"/api/monitor/session",{headers:{"sec-fetch-site":"same-origin"}});
   assert.equal(session.headers.get("set-cookie"),null);
   const {actor,csrfToken}=await session.json();
   assert.equal(actor.authMode,"local");

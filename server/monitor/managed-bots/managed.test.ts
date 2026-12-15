@@ -259,7 +259,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("does not dispatch when the trial fails", async () => {
     plans.set("[试跑失败]", () => ({ capability: "broken-export", subBot: spec("broken-export", { name: "坏掉的导出", instructions: "坏掉" }),
-      acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }] } }));
+      acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }, { kind: "file_contains", path: "x.csv", text: "1001" }] } }));
     const t = await accept("[试跑失败] 导出订单");
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
@@ -348,7 +348,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("ends a revision FAILED when the owner declines more rework", async () => {
     plans.set("[拒绝返工]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试" }
-      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_exists", path: "never.txt" }], reworkBudget: 0 } });
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_contains", path: "never.txt", text: "x" }], reworkBudget: 0 } });
     const t = await accept("[拒绝返工] 导出订单");
     const [asked] = await settle([t.id], 40);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
@@ -476,11 +476,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       ({ kind: "permission" as const, id: randomUUID(), turnId: "t", tool, input: JSON.stringify(input), canAllow });
     const allow = sampleAuthorize(d, user, botId, 1, ws);
     expect(await allow(card("write", { path: join(ws, "orders.csv"), content: "x" }))).toBe(true);
-    expect(await allow(card("bash", { command: "npm test", cwd: ws }))).toBe(true);
+    // P0-2: a bare test command runs workspace code outside any sandbox, so a trial never answers it.
+    expect(await allow(card("bash", { command: "npm test", cwd: ws }))).toBe(false);
     expect(await allow(card("write", { path: join(tmpdir(), "outside-" + randomUUID(), "x"), content: "x" }))).toBe(false);
     expect(await allow(card("write", { path: join(ws, "a.csv") }, false))).toBe(false);
     expect(await allow(card("bash", { command: "npm publish", cwd: ws }))).toBe(false);
+    // Another trial's folder is not this run's to write.
+    expect(await allow(card("write", { path: join(root, ".moni-samples", randomUUID(), "x"), content: "x" }))).toBe(false);
     const audits = await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE action='managed_bot.trial.permission.auto' AND object_id=$1`, [botId]);
-    expect(audits[0]!.n).toBe(2);
+    expect(audits[0]!.n).toBe(1);
   });
 });

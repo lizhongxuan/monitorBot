@@ -4,6 +4,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
+import { ensureSandbox } from "./sandbox.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody, TaskConfirmationCategory } from "../../web/monitor/src/task-contract.ts";
@@ -49,6 +50,8 @@ export interface AuthorizationAction {
    * grant for its kind ("test" or "develop").
    */
   executes?: boolean;
+  /** The sandbox-exec profile the command was wrapped in (P0-2). */
+  sandbox?: string;
 }
 export interface AuthorizationTask {
   id: string;
@@ -71,6 +74,12 @@ export interface AuthorizationContext {
   root?: string | null;
   grants: readonly LiveGrant[];
   now?: Date;
+  /**
+   * P0-2: the sandbox profile written for this task's folder, or null when no
+   * sandbox can be applied on this computer. Workspace code runs without a
+   * grant only inside this profile.
+   */
+  sandbox?: string | null;
 }
 export interface Evaluation { decision: AuthorizationDecision; reason: string; grantIds: string[] }
 
@@ -138,6 +147,13 @@ export async function ensureTaskWorkspace(root: string, taskId: string): Promise
   return real;
 }
 
+/** The sandbox profile for a task folder, or null when this computer cannot apply one. */
+export function taskSandbox(folder: string): string | null {
+  const real = canonicalPath(folder);
+  if (!real) return null;
+  try { return ensureSandbox(real); } catch { return null; }
+}
+
 // ---------------------------------------------------------------------------
 // Decision (pure apart from reading the file system to resolve links)
 
@@ -168,7 +184,13 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
   for (const { path, access } of paths) {
     const real = canonicalPath(path);
     if (!real) return ask("路径无效：" + String(path).slice(0, 200));
-    if (realRoot && insidePath(real, realRoot)) continue;
+    if (realRoot && insidePath(real, realRoot)) {
+      if (access === "write" && !action.executes) {
+        const why = writeRefusal(path, real, realRoot, home);
+        if (why) return ask(why);
+      }
+      continue;
+    }
     outside = true;
     const grant = live.find(g => g.kind === "path" && "path" in g.scope && (access === "read" || g.scope.access === "write") &&
       (() => { const granted = canonicalPath((g.scope as { path: string }).path); return !!granted && insidePath(real, granted); })());
@@ -180,14 +202,47 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
     if (!grant) return ask("项目未授权：" + action.project.slice(0, 200));
     used.add(grant.id);
   }
-  // Running workspace code (a test or a build) inside the fixed folder is part
-  // of the default scope; outside it, it also needs an action grant.
-  if ((action.executes && (outside || !paths.length)) || (!paths.length && action.project === undefined)) {
+  // P0-2: running workspace code (a test, a build, git) is automatic only in
+  // the task's own folder and inside this task's sandbox profile, which can
+  // write nothing but that folder and temp, and has no network. Without the
+  // sandbox it needs an action grant: one approval per task revision.
+  const cwd = paths[0] ? canonicalPath(paths[0].path) : null;
+  const sandboxed = !!action.sandbox && !!ctx.sandbox && canonicalPath(action.sandbox) === canonicalPath(ctx.sandbox) &&
+    !!home && !!cwd && insidePath(cwd, home) && !outside;
+  if (action.sandbox && !sandboxed) return ask("沙箱配置不是这个任务的，或不在任务文件夹里运行");
+  if (sandboxed) return { decision: "auto", reason: "在任务沙箱内", grantIds: [...used] };
+  if (action.executes || (!paths.length && action.project === undefined)) {
     const grant = live.find(g => g.kind === "action" && "action" in g.scope && g.scope.action === action.kind);
-    if (!grant) return ask(action.executes ? "运行工作区里的代码需要先授权" : "这类操作未授权");
+    if (!grant) return ask(!action.executes ? "这类操作未授权"
+      : ctx.sandbox ? `请在任务沙箱里运行：sandbox-exec -f ${ctx.sandbox} <命令>；否则需要先授权`
+      : "这台电脑没有可用的沙箱，运行工作区里的代码需要先授权（每个任务一次）");
     used.add(grant.id);
   }
   return { decision: "auto", reason: used.size ? "在已确认的授权范围内" : "在任务文件夹内", grantIds: [...used] };
+}
+
+const SERVER_DIRS = new Set([".moni-samples"]);
+/**
+ * Why a write inside the fixed folder still asks: another task's folder (or
+ * another trial's), a path that passes through a symbolic link (it could be
+ * swapped after this check), or a file with more than one hard link.
+ */
+function writeRefusal(raw: string, real: string, realRoot: string, home: string | null): string | undefined {
+  const rel = real.slice(realRoot.length + 1).split(sep);
+  if ((TASK_ID.test(rel[0] ?? "") || SERVER_DIRS.has(rel[0] ?? "")) && !(home && insidePath(real, home)))
+    return "不能写别的任务的文件夹：" + real.slice(0, 200);
+  // Walk the path as written up to the root: no step below the root may be a link.
+  for (let p = resolve(raw.normalize("NFC")); ;) {
+    const c = canonicalPath(p);
+    if (!c) return "路径无效：" + real.slice(0, 200);
+    if (c === realRoot || !insidePath(c, realRoot)) break;
+    try { if (lstatSync(p).isSymbolicLink()) return "路径经过符号链接，需要确认：" + real.slice(0, 200); } catch { /* not created yet */ }
+    const parent = dirname(p);
+    if (parent === p) break;
+    p = parent;
+  }
+  try { const info = lstatSync(real); if (info.isFile() && info.nlink > 1) return "文件有多个硬链接，需要确认：" + real.slice(0, 200); } catch { /* not created yet */ }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -231,15 +286,20 @@ const absolute = (p: string, cwd?: string) => isAbsolute(p) ? p : cwd && isAbsol
 // Read-only commands are inspection. Test and build commands run workspace
 // code; git merge/push and publishing are per-use actions.
 const SHELL_META = /[;&|`$<>(){}[\]*?!~\\'"#\n\r\t\0]/;
+const SANDBOX_PREFIX = /^(?:\/usr\/bin\/)?sandbox-exec +-f +(\/\S+) +/;
 function shellAction(command: string, cwd: string | undefined): Omit<AuthorizationAction, "tool" | "input"> | null {
   if (SHELL_META.test(command) || command.length > 1000) return null;
-  const words = command.trim().split(/ +/);
+  // P0-2: `sandbox-exec -f <profile> <command>` runs the command in the task's sandbox.
+  const wrapped = SANDBOX_PREFIX.exec(command.trim());
+  const words = command.trim().slice(wrapped ? wrapped[0].length : 0).split(/ +/);
   const [a = "", b = ""] = words;
   const two = a + " " + b;
   let kind: string; let executes = false; let skip = 1; let access: PathAccess = "read";
   if (["git merge", "git push", "git rebase", "gh pr"].includes(two)) return { kind: "code.merge" };
   if (["npm publish", "pnpm publish", "yarn publish", "cargo publish"].includes(two)) return { kind: "production.release" };
-  if (["git status", "git diff", "git log", "git show"].includes(two)) { kind = "inspect"; skip = 2; }
+  // git runs programs named in the repository's own config (core.fsmonitor,
+  // diff.external, core.pager), so even "read-only" git is only automatic inside the sandbox.
+  if (["git status", "git diff", "git log", "git show"].includes(two)) { if (!wrapped) return null; kind = "inspect"; skip = 2; }
   else if (["ls", "pwd", "cat", "head", "tail", "wc"].includes(a)) kind = "inspect";
   else if (["npm test", "pnpm test", "yarn test", "go test", "cargo test", "make test"].includes(two) || a === "pytest" ||
     ((a === "python" || a === "python3") && b === "-m" && words[2] === "pytest") || (a === "npx" && b === "vitest") ||
@@ -252,17 +312,19 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
   for (const word of words.slice(skip)) {
     // Inspection must stay read-only: no option may name an output file.
     if (kind === "inspect" && word.startsWith("-") && (word.includes("=") || /^(-o|--output)$/.test(word))) return null;
-    const value = word.startsWith("-") ? word.split("=").slice(1).join("=") : word;
+    // --opt=value, and a short option with its value attached (make -C/elsewhere, -f./x).
+    const value = word.startsWith("--") ? word.split("=").slice(1).join("=")
+      : word.startsWith("-") ? (word.includes("=") ? word.split("=").slice(1).join("=") : word.slice(2)) : word;
     if (!value) continue;
     if (/(^|\/)\.\.(\/|$)/.test(value)) return null;
     // Every argument of an inspection is a file it may read (a bare name can be a link).
     if (kind === "inspect" || value.includes("/") || value.startsWith(".")) {
       const p = absolute(value, cwd);
       if (!p) return null;
-      paths.push({ path: p, access: "read" });
+      paths.push({ path: p, access: executes ? "write" : "read" });
     }
   }
-  return { kind, paths, executes };
+  return { kind, paths, executes, ...(wrapped ? { sandbox: wrapped[1]! } : {}) };
 }
 
 /**
@@ -585,7 +647,8 @@ export async function authorizationContext(tx: StoreTransaction, root: string | 
   const now = (await tx.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
   return {
     task: { id: task.id, revision: task.revision, workspacePath: task.workspace_path, executor: task.executor },
-    ctx: { root: root ?? null, now, grants: rows.rows.map(r => ({ id: r.id, taskId: r.task_id, revision: r.task_revision,
+    ctx: { root: root ?? null, now, sandbox: root ? taskSandbox(task.workspace_path ?? taskWorkspace(root, task.id)) : null,
+      grants: rows.rows.map(r => ({ id: r.id, taskId: r.task_id, revision: r.task_revision,
       executor: r.executor, kind: r.kind, scope: r.scope, expiresAt: r.expires_at })) },
   };
 }

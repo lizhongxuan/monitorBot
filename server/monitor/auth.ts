@@ -206,6 +206,45 @@ export function clearSession(reply: FastifyReply, config: AppConfig): void {
   });
 }
 
+// P0-1 (personal mode): any process on this computer can call the loopback API
+// and read GET /session, so the CSRF token alone does not prove a person is
+// answering. Answering a confirmation (which is how a grant is approved) or an executor card also needs
+// the browser cookie, which is only set by POST /session/claim with the launch
+// token. The token exists only in memory and in the link printed at start-up;
+// no GET hands it out, and sub-Bots never see it.
+const LOCAL_COOKIE="monitor_local";
+const CONFIRM_ROUTES=[
+  /^\/api\/monitor\/tasks\/[^/]+\/confirmations\/[^/]+$/, // 扩权、合并、发布、告警、执行端卡片
+  /^\/api\/monitor\/chats\/[^/]+\/respond$/,             // 对话里的执行端卡片
+];
+interface LocalSecrets { launch: string; browser: string }
+const localSecrets=new WeakMap<FastifyInstance,LocalSecrets>();
+
+const sameSecret=(a: unknown, b: string)=>{
+  if(typeof a!=="string")return false;
+  const x=Buffer.from(a),y=Buffer.from(b);
+  return x.length===y.length && timingSafeEqual(x,y);
+};
+
+/** The launch token of a personal-mode app (tests and the start-up link only). */
+export function localLaunchToken(app: FastifyInstance): string|undefined {
+  return localSecrets.get(app)?.launch;
+}
+
+/** True when this request carries the browser cookie set by a launch-token claim. */
+export function localBrowserConfirmed(app: FastifyInstance, request: FastifyRequest): boolean {
+  const s=localSecrets.get(app);
+  return !!s && sameSecret(request.cookies?.[LOCAL_COOKIE],s.browser);
+}
+
+/** Exchange the launch token for the HttpOnly browser cookie. Same-origin POST only. */
+export function claimLocalBrowser(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply, token: unknown): boolean {
+  const s=localSecrets.get(app);
+  if(!s || request.headers["sec-fetch-site"]!=="same-origin" || !sameSecret(token,s.launch))return false;
+  reply.setCookie(LOCAL_COOKIE,s.browser,{httpOnly:true,sameSite:"strict",secure:false,path:"/api/monitor"});
+  return true;
+}
+
 export function installAuthentication(app: FastifyInstance, config: AppConfig): void {
   app.decorateRequest("actor", null);
   const profile=config.personal;
@@ -213,6 +252,13 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
     if(config.oidc || config.localFixtureAuth || config.trustedProxies?.length ||
         !["127.0.0.1","localhost","::1"].includes(config.host))throw new Error("Invalid personal mode configuration");
     const csrf=randomBytes(32).toString("base64url");
+    const secrets={launch:randomBytes(32).toString("base64url"),browser:randomBytes(32).toString("base64url")};
+    localSecrets.set(app,secrets);
+    app.addHook("onListen",async()=>{
+      const address=app.server.address();
+      const port=address && typeof address==="object" ? address.port : config.port;
+      process.stdout.write(`本机链接（只在这台电脑的浏览器打开，不要分享）：http://127.0.0.1:${port}/?launch=${secrets.launch}\n`);
+    });
     app.addHook("onRequest",async (request,reply)=>{
       reply.header("X-Frame-Options","DENY");
       reply.header("Cross-Origin-Resource-Policy","same-origin");
@@ -232,8 +278,16 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
       const site=request.headers["sec-fetch-site"];
       if(site && site!=="same-origin" && site!=="none")
         return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
+      const path=request.url.split("?",1)[0]!;
+      // Browsers always send sec-fetch-site on fetch(); a script without it gets no CSRF token.
+      if(path==="/api/monitor/session" && site!=="same-origin")
+        return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
       if(!["GET","HEAD","OPTIONS"].includes(request.method) && request.headers["x-csrf-token"]!==csrf)
         return reply.code(403).send({error:{code:"CSRF_REJECTED",message:"本机服务已更新，请刷新页面。"}});
+      if(request.method==="POST" && CONFIRM_ROUTES.some(r=>r.test(path)) &&
+          (site!=="same-origin" || !localBrowserConfirmed(app,request)))
+        return reply.code(403).send({error:{code:"LOCAL_CONFIRM_REQUIRED",
+          message:"确认只能在本机浏览器里完成：请用启动时给出的本机链接打开页面后再确认。"}});
       request.actor=localActor(profile,csrf);
     });
     return;

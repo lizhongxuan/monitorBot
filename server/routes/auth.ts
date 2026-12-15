@@ -15,7 +15,9 @@ import {
 import type { AppConfig } from "../config.ts";
 import {
   actorFromRequest,
+  claimLocalBrowser,
   clearOidcLoginTransaction,
+  localBrowserConfirmed,
   clearSession,
   fixtureIdentities,
   fixtureIdentityFor,
@@ -111,9 +113,17 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
   app.get("/api/monitor/session", async (request) => {
     const actor=actorFromRequest(request);
     return {actor:publicActor(actor),csrfToken:actor.csrfToken,
-      ...(config.personal ? {localSamples:config.personal==="previous-demo" && config.nodeEnv!=="production"} : {})};
+      ...(config.personal ? {localSamples:config.personal==="previous-demo" && config.nodeEnv!=="production",
+        confirmReady:localBrowserConfirmed(app,request)} : {})};
   });
   if(config.personal){
+    // P0-1: the start-up link's launch token becomes an HttpOnly cookie that confirmations require.
+    app.post<{Body:{token:string}}>("/api/monitor/session/claim",{schema:{body:{type:"object",additionalProperties:false,
+      required:["token"],properties:{token:{type:"string",minLength:1,maxLength:200}}}}},async(request,reply)=>{
+      if(!claimLocalBrowser(app,request,reply,request.body.token))
+        return reply.code(403).send({error:{code:"LAUNCH_TOKEN_REJECTED",message:"本机链接无效或已过期，请用最近一次启动时给出的链接打开。"}});
+      return {confirmReady:true};
+    });
     app.get("/api/monitor/auth/options",async()=>({fixtureLoginEnabled:false,oidcLoginEnabled:false,identities:[]}));
     return;
   }
