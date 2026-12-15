@@ -41,6 +41,11 @@ export const LIMIT_DEFAULTS: SubBotLimits = { concurrency: 4, maxTokensPerTask: 
 export const ALWAYS_DENY = ["mcp:agents:*", "mcp:browser:*"];
 const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const TOOL = /^[a-z][a-z0-9_-]{0,31}(?::[a-zA-Z0-9_.*-]{1,64}){0,2}$/;
+// R6z (real base): OpenMausBot only takes native:<name|*> and mcp:<server>:<name|*>; a deny of "agents:*" from the
+// main Bot made every creation of that sub-Bot fail with "toolScope is not valid" (S2 never ran).
+const SELECTOR = /^(?:native:(?:\*|[a-zA-Z0-9_.-]{1,64})|mcp:[a-z][a-z0-9_-]{0,31}:(?:\*|[a-zA-Z0-9_.-]{1,64}))$/;
+/** "agents:*" means the MCP server agents: written as mcp:agents:*. Anything else is kept as given. */
+const selector = (x: unknown) => typeof x === "string" && /^(?!native:|mcp:)[a-z][a-z0-9_-]{0,31}:[^:]+$/.test(x) ? "mcp:" + x : x;
 
 // One argument of a check command (an inline `python3 -c` / `node -e` script fits).
 export const COMMAND_ARG_MAX = 1000;
@@ -227,12 +232,22 @@ export function validateSpec(raw: unknown, ctx: SpecContext): { spec: SubBotSpec
   if (!isObject(t) || !Array.isArray(t.allow) || (t.deny !== undefined && !Array.isArray(t.deny))) out.push("tools 需要 allow 列表");
   else {
     only(t, ["allow", "deny"], "tools", out);
-    const allow = [...new Set(t.allow as unknown[])], deny = [...new Set((t.deny ?? []) as unknown[])];
-    if (![...allow, ...deny].every(x => typeof x === "string" && TOOL.test(x))) out.push("tools 里有无效的工具名");
+    const allow = [...new Set((t.allow as unknown[]).map(selector))], deny = [...new Set(((t.deny ?? []) as unknown[]).map(selector))];
+    const bad = [...allow, ...deny].filter(x => typeof x !== "string" || !TOOL.test(x) || !SELECTOR.test(x));
+    if (bad.length) out.push("tools 里有无效的工具名（只能写 native:名称、native:* 或 mcp:服务:名称）：" + bad.map(String).join(",").slice(0, 120));
     else {
       const wider = (allow as string[]).filter(x => !toolCovered(x, ctx.scope.tools));
       if (wider.length) out.push("tools.allow 超出授权范围：" + wider.join(","));
-      tools = { allow: (allow as string[]).sort(), deny: [...new Set([...(deny as string[]), ...ALWAYS_DENY])].sort() };
+      // R6 (real base, kiro-cli): native tools are all-or-nothing. kiro, codex, claude, opencode and most CLI
+      // engines refuse a narrowed native selection ("native tool selection is not supported by this engine"),
+      // so every trial of a sub-Bot with allow ["native:read"] or deny ["native:bash"] failed. The fixed folder
+      // (cwd) and the server-answered permission cards are the boundary, not the native tool list.
+      // shortcut: native narrowing is dropped for every engine; keep it per engine once OpenMausBot reports
+      // tool-scope support in /api/instances.
+      const allNative = toolCovered("native:*", ctx.scope.tools);
+      const keep = (x: string) => !allNative || !x.startsWith("native:");
+      tools = { allow: [...(allow as string[]).filter(keep), ...(allNative ? ["native:*"] : [])].sort(),
+        deny: [...new Set([...(deny as string[]).filter(keep), ...ALWAYS_DENY])].sort() };
     }
   }
   let folder: string | undefined;
@@ -301,15 +316,15 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 何时新建：没有能力匹配的子 Bot，或已有子 Bot 的工具或目录不够时，设计一个新的（subBot 写完整规格）。不要为一次性的小差别新建；同一能力只保留一个子 Bot。
 参数怎么定：
 - name：短名，体现职责，如“订单导出”。duty：一句话职责。
-- instructions：写清做法、产物放在哪里、完成前的自检步骤（逐项对照需求核对产物，例如表头列名、测试是否全部通过），以及禁止事项。
+- instructions：写清做法、产物放在哪里、完成前的自检步骤（逐项对照需求核对产物，例如表头列名、测试是否全部通过），以及禁止事项。写明两条：写文件用文件写入工具，不用 shell 的 >、tee、mkdir、cp；核对产物用读文件工具读回来看，不写临时脚本（python3 -c、node -e）核对。这两类 shell 命令每次都要主人点同意。
 - capabilities：小写连字符标签，第一个是主能力，如 csv-export。
 - model：只能从“可用模型”里选。要读写文件或跑命令选 CLI 引擎；纯文字可选 API 模型。
-- tools：allow 只列需要的工具，不得超出“授权工具”；agents 与 browser 工具服务端一律禁止。
+- tools：allow 写 ["native:*"]，本机工具只能整组开（多数 CLI 引擎不支持只开一部分），范围靠工作目录和权限卡片；agents 与 browser 工具服务端一律禁止。
 - folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
-- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录，checks 检查它产出的文件。试跑通过才会派活。
+- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 只查 prompt 里写明要产出的文件和原样文字，不猜子 Bot 的措辞。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
-file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区的沙箱里自己运行它：test_report 读 vitest/jest 的 JSON 报告（直接调用运行器，如 ["npx","vitest","run","--reporter=json"]），exit_code 看它的退出码。
+file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
 至少要有一项检查产物内容或运行结果，不能只有 file_exists。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
@@ -357,15 +372,24 @@ export function monitorProblems(checks: Check[]): Problems {
 }
 
 export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
-  monitor?: { everyMinutes: number } }) {
+  monitor?: { everyMinutes: number }; sources?: string[] }) {
   return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", PLAN_SCHEMA_HINT, "",
     "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",
     "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
-    "可用模型：" + JSON.stringify(input.models),
-    `任务工作区（验收路径相对它）：${input.workspace}`, "",
+    // R6 (real base): every model times every effort level was ~300 objects in each plan; one line per engine is
+    // enough to choose (intensity stays optional, so the plain model id is always on the list).
+    "可用模型（instanceId: model, …）：", ...modelLines(input.models),
+    `任务工作区（验收路径相对它）：${input.workspace}`,
+    ...(input.sources?.length ? ["需求里提到的本机文件（验收命令和路径按真实文件名写，不要猜）：", ...input.sources] : []), "",
     `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
+}
+
+export function modelLines(models: ModelChoice[]): string[] {
+  const by = new Map<string, Set<string>>();
+  for (const m of models) if (!m.intensity) (by.get(m.instanceId) ?? by.set(m.instanceId, new Set()).get(m.instanceId)!).add(m.model);
+  return [...by].map(([id, set]) => `${id}: ${[...set].join(", ")}`);
 }
 
 export interface Plan { capability: string; subBot: unknown | null; brief?: string; checks: Check[]; reworkBudget: number; files?: CheckFile[] }
@@ -376,15 +400,45 @@ export function extractJson(text: string): unknown {
   for (const candidate of [...blocks.reverse(), text]) {
     const start = candidate.indexOf("{"), end = candidate.lastIndexOf("}");
     if (start < 0 || end <= start) continue;
-    try { return JSON.parse(candidate.slice(start, end + 1)); } catch { /* try the next one */ }
+    try { return JSON.parse(candidate.slice(start, end + 1)); } catch { /* try the balanced object, then the next one */ }
+    // R6z (real base, DeepSeek): a plan with a long acceptance.files script closed one brace too many ("}]}}}"),
+    // the reply never parsed and all 6 rounds repeated it. The first balanced object counts when only closing
+    // brackets follow it.
+    const first = balancedEnd(candidate, start);
+    if (first > 0 && /^[\s}\]]*$/.test(candidate.slice(first + 1, end + 1)))
+      try { return JSON.parse(candidate.slice(start, first + 1)); } catch { /* try the next one */ }
   }
   return undefined;
+}
+
+/** Index of the brace that closes the object opening at start (strings and escapes respected), or -1. */
+function balancedEnd(s: string, start: number): number {
+  let depth = 0, quoted = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (quoted) { if (ch === "\\") i++; else if (ch === '"') quoted = false; continue; }
+    if (ch === '"') quoted = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if ((ch === "}" || ch === "]") && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Why the last ```json block did not parse, for the retry message (the model repeats a mistake it is not shown). */
+function jsonProblem(text: string): string {
+  const block = [...text.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/g)].at(-1)?.[1] ?? text;
+  try { JSON.parse(block.trim()); return ""; } catch (e) {
+    const at = Number(/position (\d+)/.exec(String((e as Error).message))?.[1]);
+    const trimmed = block.trim();
+    return Number.isFinite(at) ? `：第 ${at} 个字符附近不是合法 JSON（…${trimmed.slice(Math.max(0, at - 40), at + 20)}…），检查括号是否成对、字符串里的引号和反斜杠是否转义`
+      : "：" + String((e as Error).message).slice(0, 120);
+  }
 }
 
 export function parsePlan(text: string): { plan: Plan } | { problems: Problems } {
   const raw = extractJson(text);
   const out: Problems = [];
-  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象"] };
+  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
   const acc = raw.acceptance;
   let checks: Check[] = [];

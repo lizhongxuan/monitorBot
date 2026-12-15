@@ -82,6 +82,11 @@ describe("R6 P0-2: what the verifier trusts", () => {
     expect(withReportFile(["npx", "jest"])).toEqual(["npx", "jest", "--json", "--outputFile={report}"]);
     expect(withReportFile(["npx", "vitest", "run"])).toEqual(["npx", "vitest", "run", "--reporter=json", "--outputFile={report}"]);
     expect(withReportFile(["npm", "test"])).toEqual(["npm", "test"]);
+    // R6 merge: node --test writes its TAP summary to the file too; the flags go before the file arguments.
+    expect(withReportFile(["node", "--test", "calc/"])).toEqual(["node", "--test", "--test-reporter=tap", "--test-reporter-destination={report}", "calc/"]);
+    expect(withReportFile(["node", "--test", "--test-reporter=spec"])).toEqual(["node", "--test", "--test-reporter-destination={report}", "--test-reporter=spec"]);
+    expect(withReportFile(["node", "--test-reporter=tap", "--test-reporter=spec", "--test"])).toEqual(["node", "--test-reporter=tap", "--test-reporter=spec", "--test"]);
+    expect(withReportFile(["node", "run.js"])).toEqual(["node", "run.js"]);
   });
 
   it("counts a changed or removed frozen file and a new config as a change, a new test file not", () => {
@@ -137,6 +142,17 @@ describe("R6 P0-2 / P2-14 with a simulated sandbox", () => {
       "require('fs').writeFileSync(f.slice(13),JSON.stringify({numPassedTests:2,numFailedTests:0,success:true}))\n", { mode: 0o755 });
     const real = await verify(home, [{ kind: "test_report", command: ["node", "./vitest"] }], 0);
     expect(real).toMatchObject({ verdict: "PASSED", checks: [{ detail: "通过 2 项" }] });
+  });
+
+  it("R6 merge: a node --test check counts the summary node wrote to the report file, not counts a test prints", async () => {
+    const dir = join(home, "nt");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "sum.test.js"), "const t=require('node:test');console.log('ℹ pass 99\\nℹ fail 0\\n# pass 99\\n# fail 0');" +
+      "t.test('adds',()=>{ if(1+1!==2) throw new Error('x'); });\n");
+    const run = await verify(home, [{ kind: "test_report", command: ["node", "--test", "nt/"], minPassed: 2 }], 0);
+    expect(run).toMatchObject({ verdict: "FAILED", checks: [{ detail: "只通过 1 项，少于 2" }] });
+    const ok = await verify(home, [{ kind: "test_report", command: ["node", "--test", "nt/"] }], 0);
+    expect(ok).toMatchObject({ verdict: "PASSED", checks: [{ detail: "通过 1 项" }] });
   });
 
   it("an aborted run kills its whole process group, background children too", async () => {

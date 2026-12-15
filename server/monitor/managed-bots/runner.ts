@@ -28,7 +28,7 @@ import {
   checkKey, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
-import { authorizedScope, sampleWorkspace, taskWorkspace } from "./scope.ts";
+import { authorizedScope, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import {
   improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
@@ -210,7 +210,8 @@ async function ensureUpstream(origin: string, v: VersionRow): Promise<"ok" | "re
   } catch (e) {
     const code = (e as { statusCode?: number }).statusCode;
     if (code === 503) return "retry";
-    if (code !== 409) return { failed: "执行端未接受子 Bot 配置（模型或参数不可用）" };
+    // R6z: the executor's own words are kept; without them a refused creation could not be told apart.
+    if (code !== 409) return { failed: `执行端未接受子 Bot 配置（${code ?? "无状态码"}：${String((e as Error)?.message ?? e).slice(0, 160)}）` };
     // 409: the id already exists (an earlier attempt landed). Accept it only if it is exactly this version.
   }
   try {
@@ -323,7 +324,10 @@ export function sandboxHint(ws: string) {
   return profile ? `\n\n运行测试、构建或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`），` +
     `工作目录用 ${ws}。沙箱里只能写这个目录和临时目录，不能联网。不加前缀的命令需要用户确认。` : "";
 }
-const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。${sandboxHint(ws)}`;
+// R6 (real base, kiro-cli): without a sandbox every command a trial runs (even an inline check script) asks,
+// and nobody can answer a trial's card, so the trial failed. Say so up front.
+const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。` +
+  (sandboxHint(ws) || "\n\n试跑时没人能点同意：只用文件读写工具完成，不运行命令。");
 
 /**
  * Drive one version through creation and every sample (its trial, then every
@@ -750,13 +754,16 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       AND user_id=$3 AND id=$4 AND workspace_path IS NULL`, [...owner(tx), p.taskId, workspace]));
   }
   const scopeNow = await authorizedScope(deps.root);
-  // 1. The main Bot plans this revision.
+  // 1. The main Bot plans this revision. Round n > 0 is a redesign after the sub-Bot of round n-1 failed its trial.
+  const round = await database.transaction(user, tx => tx.query<{ n: number }>(`SELECT coalesce(max(round),0)::int AS n FROM monitor_task_plans
+    WHERE task_id=$1 AND task_revision=$2 AND purpose='assign'`, [p.taskId, p.revision])).then(r => r.rows[0]!.n);
   let allowed: ModelChoice[] | undefined;
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
-  const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round: 0, profile: main,
+  const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
-      existing: await database.transaction(user, existingBots),
-      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }),
+      existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
+      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }) +
+      (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : ""),
     parse: async text => {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
@@ -809,8 +816,15 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (driven === "pending") return wait(deps, user, job, 2_000, "子 Bot 已创建，正在试跑", p);
     if (driven !== "passed") {
       // P1-1: every failure frees the capability, so the next task can design it again.
-      await database.transaction(user, tx => creationFailed(tx, claim.id, driven.failed));
-      return failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
+      // R6z (real base): a trial check the main Bot guessed ("notes 含 判断") failed S2 for good. The main Bot now
+      // gets the reason and designs once more (the task's own acceptance stays as frozen); a second failure ends it.
+      const again = round < TRIAL_REDESIGNS;
+      await database.transaction(user, async tx => {
+        await creationFailed(tx, claim.id, driven.failed);
+        if (again) await newPlan(tx, p.taskId, p.revision, "assign", round + 1, 1, null);
+      });
+      return again ? wait(deps, user, job, 1_000, "子 Bot 试跑未通过，主 Bot 正在重新设计", p)
+        : failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
     }
   }
   return bind(deps, user, job, p, claim.id, undefined, "交给子 Bot");
@@ -825,6 +839,18 @@ async function takeOverCreation(tx: StoreTransaction, botId: string, taskId: str
   if (r.rowCount) await appendAudit(tx, { action: "managed_bot.creation.taken_over", objectType: "managed_bot", objectId: botId,
     outcome: "SUCCEEDED", details: { taskId } });
   return !!r.rowCount;
+}
+
+/** R6z: how many times one task revision may redesign a sub-Bot whose trial failed. */
+const TRIAL_REDESIGNS = 1;
+
+/** What a redesign round adds to the plan prompt: why the last sub-Bot this task designed failed its trial. */
+async function trialRedesignNote(tx: StoreTransaction, taskId: string): Promise<string> {
+  const why = (await tx.query<{ reason: string | null }>(`SELECT v.reason FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v
+    ON v.managed_bot_id=b.id AND v.version=1 WHERE b.creator_task_id=$1 AND b.status='TRIAL_FAILED' ORDER BY b.updated_at DESC LIMIT 1`, [taskId]))
+    .rows[0]?.reason ?? "未知";
+  return `\n\n上一次你设计的子 Bot 没通过试跑（${why}）。请重新设计 subBot，主要改 trial：试跑 checks 只检查 prompt 里明确要求写出的文件和原样写明的文字，` +
+    "不要猜子 Bot 的措辞。acceptance 沿用上一次的（已冻结，这次写的不会生效），照原样再写一遍即可。";
 }
 
 /** Version 1 never became usable (creation failed, unreadable, or its trial failed): free the capability. */
@@ -862,8 +888,11 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
     const row = await version(tx, botId, v);
     if (!row || !["ACTIVE", "RETIRED"].includes(row.status)) return "gone";
     const busy = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-      AND managed_bot_id=$4 AND managed_version=$5 AND id<>$6 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN')`,
-      [...owner(tx), botId, v, p.taskId])).rows[0]!.n;
+      AND managed_bot_id=$4 AND managed_version=$5 AND id<>$6 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN')
+      AND NOT (status='NEEDS_CONFIRM' AND coalesce(native_run->'pending'->>'id','') LIKE $7)`,
+      // R6 (real base): a task whose rework budget ran out waits for the owner with no executor turn; it held the
+      // sub-Bot's only slot, so every later task of that capability queued ("并发已满") until the owner answered.
+      [...owner(tx), botId, v, p.taskId, REWORK_CARD + "%"])).rows[0]!.n;
     if (busy >= row.spec.limits.concurrency) return "full";
     const botKey = prefix(origin) + row.upstream_bot_id;
     const updated = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET owner_kind='sub',managed_bot_id=$5,managed_version=$6,bot_id=$7,
@@ -1090,6 +1119,13 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
 // write to that folder inside the authorized scope. A revision is delegated at
 // most once, so a delegated rework can never loop on its own.
 const REWORK_AGAIN = "再返工一次", REWORK_END = "按现状结束";
+// R6 (real base): rework_granted is capped at 10 by the table (025); the 11th "再返工一次" broke the CHECK and
+// answered 500. The card offers only "按现状结束" once the cap is reached, and the answer is refused plainly.
+const REWORK_GRANT_MAX = 10;
+async function grantsExhausted(tx: StoreTransaction, taskId: string, revision: number) {
+  return ((await tx.query<{ n: number }>(`SELECT rework_granted AS n FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`,
+    [taskId, revision])).rows[0]?.n ?? 0) >= REWORK_GRANT_MAX;
+}
 const reworkItem = (task: Pick<TaskRow, "id" | "revision">) => `${task.id}:r${task.revision}`;
 async function reworkPattern(tx: StoreTransaction, task: Pick<TaskRow, "managed_bot_id">): Promise<DecisionPattern> {
   const capability = task.managed_bot_id ? (await tx.query<{ capability: string }>(
@@ -1105,7 +1141,8 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   const itemRef = reworkItem(task);
   const delegatedBefore = blocked !== undefined || (await tx.query(`SELECT 1 FROM monitor_decisions WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND pattern_digest=$4 AND item_ref=$5 AND source='delegated'`, [...owner(tx), patternDigest(normalizePattern(pattern)), itemRef])).rowCount;
-  if (!delegatedBefore) {
+  const exhausted = await grantsExhausted(tx, task.id, task.revision);
+  if (!delegatedBefore && !exhausted) {
     const loaded = await authorizationContext(tx, root, task.id);
     const folder = task.workspace_path ?? loaded?.task.workspacePath ?? null;
     const evaluation: Evaluation = loaded && folder && loaded.task.revision === task.revision
@@ -1131,7 +1168,8 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   const action: ChatAction = { kind: "question", id, turnId: sendIdOf({ taskId: task.id, revision: task.revision, attempt: task.attempt }),
     ...(blocked !== undefined
       ? { title: "子 Bot 说做不下去", detail: `子 Bot 说：${blocked || "没有说原因"}\n验收没通过：${why}`.slice(0, 600) }
-      : { title: `已返工 ${rework} 次仍未通过验收`, detail: why }), options: [REWORK_AGAIN, REWORK_END] };
+      : { title: `已返工 ${rework} 次仍未通过验收`, detail: exhausted ? `${why}\n已追加 ${REWORK_GRANT_MAX} 次返工，不能再加；请结束，或在主会话里修改需求。` : why }),
+    options: exhausted ? [REWORK_END] : [REWORK_AGAIN, REWORK_END] };
   const run = { ...(task.native_run ?? { since: Date.now(), steps: [] }), pending: action };
   const moved = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',acceptance='FAILED',native_run=$7::jsonb,summary=$8 WHERE ${where}`,
     [...key, JSON.stringify(run), blocked !== undefined ? "子 Bot 说做不下去，需要你决定" : `返工 ${rework} 次仍未通过验收，需要你决定`]);
@@ -1161,8 +1199,10 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
     // the words, so anything but one of the offered options is refused (the transaction rolls back, the card stays open);
     // a change of plan goes through 修改 (a new revision), which keeps the owner's words on record.
     if (body.behavior === "answer" && !(pending.kind === "question" && pending.options.includes(body.message.trim())))
-      throw Object.assign(new Error(`请在「${REWORK_AGAIN}」和「${REWORK_END}」里选一个。要换做法，请在主会话里说「修改」。`), { statusCode: 409 });
+      throw Object.assign(new Error(`请在${(pending.kind === "question" ? pending.options : [REWORK_AGAIN, REWORK_END]).map(o => `「${o}」`).join("和")}里选一个。要换做法，请在主会话里说「修改」。`), { statusCode: 409 });
     const again = body.behavior === "answer" && body.message.trim() === REWORK_AGAIN;
+    if (again && await grantsExhausted(tx, taskId, task.revision))
+      throw Object.assign(new Error(`已追加 ${REWORK_GRANT_MAX} 次返工，不能再加。请选「${REWORK_END}」，或在主会话里修改需求。`), { statusCode: 409 });
     // PA-08: the owner's own answer to this matter counts towards delegation.
     await recordDecision(tx, { pattern: await reworkPattern(tx, task), itemRef: reworkItem(task), choice: again ? REWORK_AGAIN : REWORK_END, taskId });
     const { native_run: run } = task;

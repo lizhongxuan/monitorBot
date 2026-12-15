@@ -43,6 +43,8 @@ export interface SubRow {
   goal?: TaskGoalRef;
   // PA-21: what the sub-Bot said about the current attempt (a valid report block only).
   report?: TaskReportView;
+  /** R6z: a server-side request (扩权等) waits for the owner while the task is in another state. */
+  asks?: boolean;
 }
 
 /** PA-21 P1-5: the line the sub-session's right rail shows for a report, or undefined when there is nothing to say. */
@@ -89,7 +91,10 @@ export const batchLabel = (b: Pick<GoalBatch, "done" | "total" | "failed">) =>
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+  // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
+  // 进行中, so nothing in the list told the owner a card was waiting.
+  if (row.asks) return statusMeta.NEEDS_CONFIRM;
   const m = row.monitor;
   if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
@@ -132,7 +137,8 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
-      ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}) });
+      ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
+      ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;

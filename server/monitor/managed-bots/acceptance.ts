@@ -108,6 +108,17 @@ export function reportFrom(stdout: string): Record<string, unknown> | undefined 
   }
 }
 
+/**
+ * R6 (real base): `node --test` (spec or TAP reporter) prints its counts as "ℹ pass 1 / ℹ fail 0" or "# pass 1 /
+ * # fail 0", never a JSON report, so every test_report check on such a project failed and the main Bot reworked a
+ * finished task twice. The last summary in the output counts; both counts must be present.
+ */
+export function nodeTestSummary(stdout: string): { passed: number; failed: number } | undefined {
+  const last = (key: string) => [...stdout.matchAll(new RegExp(`^(?:ℹ|#) ${key} (\\d+)\\s*$`, "gm"))].at(-1)?.[1];
+  const passed = last("pass"), failed = last("fail");
+  return passed !== undefined && failed !== undefined ? { passed: Number(passed), failed: Number(failed) } : undefined;
+}
+
 // ----- R6 P0-2: frozen verification inputs -----
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".venv", "venv", "__pycache__", ".pytest_cache", "target", ".next", ".turbo", ".cache"]);
@@ -199,8 +210,18 @@ async function checkFilesProblem(dir: string, hashes: Record<string, string>): P
 
 // ----- running checks -----
 
-/** vitest and jest are told where to write their JSON report; nothing else they print is read. */
+/**
+ * vitest and jest are told where to write their JSON report, and `node --test` where to write its TAP summary;
+ * nothing else they print is read. The node flags go right after --test, before any file argument.
+ */
 export function withReportFile(argv: string[]): string[] {
+  const test = argv.indexOf("--test");
+  if (/(^|\/)node$/.test(argv[0] ?? "") && test > 0) {
+    const reporters = argv.filter(a => a === "--test-reporter" || a.startsWith("--test-reporter=")).length;
+    // More than one reporter needs one destination each; such a command is left as it is and read from stdout.
+    if (reporters > 1 || argv.some(a => a.startsWith("--test-reporter-destination"))) return argv;
+    return [...argv.slice(0, test + 1), ...(reporters ? [] : ["--test-reporter=tap"]), "--test-reporter-destination={report}", ...argv.slice(test + 1)];
+  }
   const runner = argv.findIndex(a => /(^|\/)(?:vitest|jest)(?:\.m?js)?$/.test(a));
   if (runner < 0 || argv.some(a => a.startsWith("--outputFile"))) return argv;
   const jest = /jest/.test(argv[runner]!);
@@ -257,13 +278,18 @@ function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: s
     return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}${tail ? "；" + tail : ""}`);
   }
   // R6 P0-2: a runner told to write a report file is judged by that file only, never by what the tests print.
+  // shortcut: a command that does not call the runner directly (npm test) is still read from stdout, where the
+  // last summary wins; upgrade by asking the main Bot for direct runner commands only.
   const fromFile = run.report !== undefined;
-  if (fromFile && run.report === null) return fail(`没有生成测试报告文件（需要 --reporter=json；退出码 ${run.exitCode}）`);
+  if (fromFile && run.report === null) return fail(`没有生成测试报告文件（vitest 需要 JSON 报告；退出码 ${run.exitCode}）`);
+  const text = fromFile ? run.report! : run.stdout;
   let r: Record<string, unknown> | undefined;
-  if (fromFile) { try { r = JSON.parse(run.report!) as Record<string, unknown>; } catch { r = undefined; } }
-  else r = reportFrom(run.stdout);
+  if (fromFile) { try { r = JSON.parse(text) as Record<string, unknown>; } catch { r = undefined; } }
+  else r = reportFrom(text);
+  const node = r ? undefined : nodeTestSummary(text);
+  if (node) r = { numPassedTests: node.passed, numFailedTests: node.failed };
   const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
-  if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告（退出码 ${run.exitCode}）`);
+  if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告或 node --test 汇总（退出码 ${run.exitCode}）`);
   const min = Math.max(1, c.minPassed ?? 1);
   if (run.exitCode !== 0 || failed > 0 || r.success === false) return fail(`失败 ${failed} 项，退出码 ${run.exitCode}`);
   return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);

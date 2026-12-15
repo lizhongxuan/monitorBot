@@ -281,11 +281,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
     expect(after!.summary).toContain("试跑未通过，未派活");
-    const [bot] = await q<{ status: string; id: string }>("SELECT id,status FROM monitor_managed_bots WHERE capability='broken-export'");
-    expect(bot!.status).toBe("TRIAL_FAILED");
+    // R6z: the main Bot redesigned once with the reason; the second design failed too, so the task ends.
+    const tried = await q<{ status: string; id: string }>("SELECT id,status FROM monitor_managed_bots WHERE capability='broken-export' ORDER BY created_at");
+    expect(tried.map(b => b.status)).toEqual(["TRIAL_FAILED", "TRIAL_FAILED"]);
+    const [bot] = tried;
     const [v] = await q<{ upstream_bot_id: string; status: string }>("SELECT upstream_bot_id,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [bot!.id]);
     expect(v!.status).toBe("REJECTED");
     expect(fake.messages.filter(m => m.bot === v!.upstream_bot_id).map(m => m.text.slice(0, 6))).toEqual(["这是一次试跑"]);
+  });
+
+  it("R6z: after a failed trial the main Bot is told why and designs once more; the new sub-Bot does the task", async () => {
+    let prompt = "";
+    plans.set("[重设计]", text => {
+      if (text.includes("没通过试跑")) prompt = text;
+      return { capability: "redesign-export", subBot: text.includes("没通过试跑")
+        ? spec("redesign-export", { name: "重设计导出", instructions: "导出订单，核对表头。" }) : spec("redesign-export", { name: "坏掉的重设计", instructions: "坏掉" }),
+        acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } };
+    });
+    const t = await accept("[重设计] 导出订单");
+    const [after] = await settle([t.id]);
+    expect(after).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    expect(prompt).toContain("试跑未通过：");
+    const bots = await q<{ name: string; status: string }>("SELECT name,status FROM monitor_managed_bots WHERE capability='redesign-export' ORDER BY created_at");
+    expect(bots).toEqual([{ name: "坏掉的重设计", status: "TRIAL_FAILED" }, { name: "重设计导出", status: "ACTIVE" }]);
   });
 
   it("P1-1: a failed creation frees the capability, and a waiter takes over when the creator stopped", async () => {
@@ -436,6 +454,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const t = await accept("[拒绝返工] 导出订单");
     const [asked] = await settle([t.id], 40);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
+    // R6 (real base): a task waiting for the owner's rework decision does not hold the sub-Bot's slot.
+    const spec = `jsonb_set(spec,'{limits,concurrency}',to_jsonb($2::int))`;
+    const bot = (await q<{ id: string; active_version: number }>("SELECT id,active_version FROM monitor_managed_bots WHERE capability='order-export' AND status='ACTIVE'"))[0]!;
+    await q(`UPDATE monitor_managed_bot_versions SET spec=${spec} WHERE managed_bot_id=$1 AND version=$3`, [bot.id, 1, bot.active_version]);
+    try {
+      const next = await accept("[漏检] 导出订单（等待决定期间）");
+      expect((await settle([next.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    } finally {
+      await q(`UPDATE monitor_managed_bot_versions SET spec=${spec} WHERE managed_bot_id=$1 AND version=$3`, [bot.id, 4, bot.active_version]);
+    }
+    // R6 (real base): past 10 extra rounds "再返工一次" is refused plainly (it broke the table's CHECK and answered 500).
+    await q(`UPDATE monitor_task_acceptance_criteria SET rework_granted=10 WHERE task_id=$1`, [t.id]);
+    const over = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再返工一次" });
+    expect(over.statusCode).toBe(409);
+    expect(over.body).toContain("不能再加");
     expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
     expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
   });

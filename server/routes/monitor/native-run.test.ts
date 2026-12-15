@@ -26,6 +26,66 @@ describe("Kiro ACP integration",()=>{
       .toMatchObject({canAllow:false});
     expect(currentAction([{...run,tool:{...run.tool,clipped:true}},shellCard] as never,"t","th",profile as never)).toMatchObject({canAllow:false});
     expect(currentAction([{...run,tool:{...run.tool,input:"{}"}},shellCard] as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+    // R6: kiro cuts the subtitle to 200 characters; exactly the command's first 200 characters still matches.
+    const long="cd /work/"+"x".repeat(250)+" && npm test";
+    const longRun={...run,tool:{...run.tool,input:JSON.stringify({command:long})}};
+    expect(currentAction([longRun,{...shellCard,card:{...permission,subtitle:long.slice(0,200)}}] as never,"t","th",profile as never)).toMatchObject({canAllow:true});
+    expect(currentAction([longRun,{...shellCard,card:{...permission,subtitle:long.slice(0,150)}}] as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+  });
+  it("R6: finds the open card when kiro started more tool calls after it (parallel writes)",()=>{
+    const w=(id:string,path:string)=>({...parent,id,tool:{name:"Write File",input:JSON.stringify({path,text:"x"}),step:{activity:"write",target:path}}});
+    const open={...ask,id:"c1",parentId:"w1",card:{...permission,subtitle:"Write File",requestId:"r1"}};
+    const action=currentAction([w("w1","/work/a.js"),open,w("w2","/work/b.js"),w("w3","/work/c.js")] as never,"t","th",profile as never);
+    expect(action).toMatchObject({kind:"permission",tool:"Write File",canAllow:true});
+    expect(JSON.parse((action as {input:string}).input).path).toBe("/work/a.js");
+    // Anything else after the card (a reply, another request) means the card is not the open one.
+    expect(currentAction([w("w1","/work/a.js"),open,{...parent,id:"t",kind:"text",text:"done"}] as never,"t","th",profile as never)).toBeUndefined();
+    expect(currentAction([w("w1","/work/a.js"),open,{...w("w2","/work/b.js"),requestMessageId:"other"}] as never,"t","th",profile as never)).toBeUndefined();
+  });
+  it("R6: a Write File card chained to the previous card is answerable only through every write still waiting for one",()=>{
+    const w=(id:string,path:string,p?:string)=>({...parent,id,parentId:p,tool:{name:"Write File",input:JSON.stringify({path,text:"x"}),step:{activity:"write",target:path}}});
+    const c=(id:string,p:string,answered?:string)=>({...ask,id,parentId:p,card:{...permission,subtitle:"Write File",requestId:"r"+id,...(answered?{answered}:{})}});
+    // Real base: w3 (run_test.mjs) never got its own card; w4's card was answered; the open card hangs off w4's card.
+    const lines=[w("w1","/s/a.json"),c("c1","w1","allow"),w("w3","/s/run_test.mjs","c1"),w("w4","/s/status.json","w3"),c("c4","w4","allow"),c("open","c4"),w("w5","/s/report.md","open")];
+    const action=currentAction(lines as never,"t","th",profile as never);
+    expect(action).toMatchObject({kind:"permission",tool:"write_file",canAllow:true});
+    // w5 started after the card, so the card cannot be for it.
+    expect(JSON.parse((action as {input:string}).input).paths).toEqual(["/s/run_test.mjs"]);
+    // A waiting write without a path makes the card unanswerable.
+    const noPath=[...lines.slice(0,2),{...w("w3","","c1"),tool:{name:"Write File",input:"{}"}},...lines.slice(3)];
+    expect(currentAction(noPath as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+  });
+  it("R6: reads Kiro's \"Review changes\" card as a write of the files this request's allowed writes touched",()=>{
+    const write=(id:string,path:string,at:number)=>({...parent,id,at,tool:{name:"Write File",input:JSON.stringify({path,text:"x"}),step:{activity:"write",target:path}}});
+    const answered=(id:string,of:string,at:number,answer?:string)=>({...ask,id,at,parentId:of,card:{...permission,subtitle:"Write File",requestId:"w"+id,...(answer?{answered:answer}:{})}});
+    const review=(id:string,of:string,at:number)=>({...ask,id,at,parentId:of,card:{...permission,subtitle:"Review changes",requestId:"r"+id}});
+    const lines=[write("w1","/work/t1/a.json",1),answered("c1","w1",2,"allow"),write("w2","/work/t1/b.json",3),answered("c2","w2",4,"allow"),review("rv","c2",5)];
+    const action=currentAction(lines as never,"t","th",profile as never);
+    expect(action).toMatchObject({kind:"permission",tool:"write_file",canAllow:true});
+    expect(JSON.parse((action as {input:string}).input)).toEqual({paths:["/work/t1/a.json","/work/t1/b.json"]});
+    // Real base: kiro read the file back first, so the review card's parent is a finished Read File activity.
+    const readBack={...parent,id:"rd",at:5,tool:{name:"Read File",input:'{"path":"/work/t1/b.json"}',ok:true}};
+    expect(currentAction([...lines.slice(0,4),readBack,review("rv","rd",6)] as never,"t","th",profile as never)).toMatchObject({canAllow:true});
+    // A write that was denied or never answered, a clipped write, or no write at all: the owner decides.
+    for(const bad of [
+      [write("w1","/work/t1/a.json",1),answered("c1","w1",2,"deny"),review("rv","c1",3)],
+      [write("w1","/work/t1/a.json",1),answered("c1","w1",2),review("rv","c1",3)],
+      [{...write("w1","/work/t1/a.json",1),tool:{...write("w1","/work/t1/a.json",1).tool,clipped:true}},answered("c1","w1",2,"allow"),review("rv","c1",3)],
+      [review("rv","call",1)],
+      // P0-3: an allowed write of another request does not count for this one.
+      [{...write("w1","/work/t1/a.json",1),requestMessageId:"other"},{...answered("c1","w1",2,"allow"),requestMessageId:"other"},review("rv","c1",3)],
+      // P0-3: a write without a card of its own and no chained card for it was never allowed.
+      [write("w1","/work/t1/a.json",1),answered("c1","w1",2,"allow"),write("w2","/work/t1/b.json",3),review("rv","c1",4)],
+    ])expect(currentAction(bad as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+    // Real base (parallel writes): sum.js's card hangs off sum.test.js's card, so sum.js has no card of its own.
+    const chained=[write("w1","/work/t1/package.json",1),answered("c1","w1",2,"allow"),write("w2","/work/t1/sum.js",3),write("w3","/work/t1/sum.test.js",4),
+      answered("c3","w3",5,"allow"),answered("c2","c3",6,"allow"),review("rv","c2",7)];
+    expect(currentAction(chained as never,"t","th",profile as never)).toMatchObject({canAllow:true});
+    expect(currentAction(chained.filter(l=>l.id!=="c2").map(l=>l.id==="rv"?{...l,parentId:"c3"}:l) as never,"t","th",profile as never)).toMatchObject({canAllow:false});
+    // A second review covers only the writes after the first one.
+    const again=[...lines.slice(0,4),{...review("rv0","c2",5),card:{...review("rv0","c2",5).card,answered:"allow"}},
+      write("w3","/work/t1/c.json",6),answered("c3","w3",7,"allow"),review("rv","c3",8)];
+    expect(JSON.parse((currentAction(again as never,"t","th",profile as never) as {input:string}).input)).toEqual({paths:["/work/t1/c.json"]});
   });
   it("matches a single public browser approval against its actual pending tool and request",()=>{
     expect(browserPermission([open,card],true)).toBe(true);

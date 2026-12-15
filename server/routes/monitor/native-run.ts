@@ -85,7 +85,19 @@ export function browserPermission(lines:Entry[],kiro:boolean) {
 
 // Trust the live options record, never a prompt, transcript text, or a client
 // supplied tool/target. Special setup cards require a different review protocol.
-export function currentAction(lines:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
+/**
+ * R6 (real base, kiro-cli): kiro starts several tool calls at once (three Write File in a row); the card for the
+ * first is then followed by the other calls' activities, so the open card is not the last line. The lines up to
+ * the last card when nothing but that request's activities come after it; otherwise all of them.
+ */
+export function upToOpenCard<T extends {kind?:string;role?:string;requestMessageId?:string}>(all:T[]):T[] {
+  const at=all.findLastIndex(l=>l.kind==="options");
+  if(at<0)return all;
+  return all.slice(at+1).every(l=>l.role==="bot" && l.kind==="activity" && l.requestMessageId===all[at]!.requestMessageId) ? all.slice(0,at+1) : all;
+}
+
+export function currentAction(all:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
+  const lines=upToOpenCard(all);
   const last=lines.at(-1), card=last?.card;
   if(!last || last.kind!=="options" || last.role!=="bot" || !card ||
       typeof card.requestId!=="string" || !card.requestId || card.answered || card.expired ||
@@ -102,6 +114,8 @@ export function currentAction(lines:Entry[],turnId:string,thread:string,profile:
     const options=Array.isArray(card.options) ? card.options.map(text).filter(Boolean).slice(0,12) : [];
     return {kind:"question",id,turnId,title:title||detail,detail:title?detail:"",options};
   }
+  // Kiro's review card follows the write's card, or a finished activity when the engine read the file back first.
+  if(card.requestType==="permission" && card.tool==="tool" && text(card.subtitle)==="Review changes")return reviewAction(lines,id,turnId);
   if(card.requestType!=="permission" || !card.tool || activity?.ok!==undefined)return;
   const generic=card.tool==="tool";
   // R5 merge (real base, kiro-cli): a shell card is generic ("tool") and the activity's name is the command cut
@@ -110,15 +124,61 @@ export function currentAction(lines:Entry[],turnId:string,thread:string,profile:
   const shell=generic && activity?.step?.activity==="command" ? commandOf(activity.input) : undefined;
   if(shell!==undefined){
     const input=text(activity!.input);
+    // R6 (real base): kiro cuts the card's subtitle to 200 characters, so a longer command never matched and even the
+    // owner's "同意" was refused (409). A cut subtitle must be exactly the first 200 characters of the command.
+    const shown=text(card.subtitle), full=shell.trim();
     return {kind:"permission",id,turnId,tool:"run_command",input,
-      canAllow:!!input && !!shell && !activity!.clipped && text(card.subtitle)===shell.trim()};
+      canAllow:!!input && !!shell && !activity!.clipped && (shown===full || (shown.length===KIRO_SUBTITLE_MAX && full.startsWith(shown)))};
   }
+  if(generic && !activity && WRITE_ACTIVITY.test(text(card.subtitle)))return unlinkedWrite(lines,text(card.subtitle),id,turnId);
   const tool=text(activity?.name) || (generic?text(card.subtitle):text(card.tool));
   if(!tool)return;
   const input=text(activity?.input) || (!generic?text(card.subtitle):"");
   const canAllow=!!input && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
     (!generic || !!activity) && (!activity?.input || !!text(activity.input));
   return {kind:"permission",id,turnId,tool,input,canAllow};
+}
+
+const KIRO_SUBTITLE_MAX=200;
+const WRITE_ACTIVITY=/^(write[ _-]?file|fs_write|edit(?:[ _-]?file)?|str_replace|create[ _-]?file|multiedit)$/i;
+/**
+ * R6 (real base, kiro-cli): after an approved file write, kiro asks a second generic card "Review changes"
+ * (its turn_approval: keep the files this turn wrote, or roll them back). The card carries no file list and its
+ * parent is the write's own card, so it always asked and every kiro trial failed. It is read as a write of the
+ * files the request's writes since the previous review touched, and only when each of those writes was itself
+ * allowed (by the server or the owner) and its input names a path. The caller still checks every path.
+ */
+function reviewAction(lines:Entry[],id:string,turnId:string):ChatAction {
+  const last=lines.at(-1)!;
+  const mine=(l:Entry)=>l.role==="bot" && l.requestMessageId===last.requestMessageId;
+  const from=lines.findLastIndex((l,i)=>i<lines.length-1 && mine(l) && l.kind==="options" && l.card?.subtitle==="Review changes")+1;
+  const window=lines.slice(from,-1).filter(mine);
+  const writes=window.filter(l=>l.kind==="activity" && WRITE_ACTIVITY.test(String(l.tool?.name??"").trim()));
+  const cards=window.filter(l=>l.kind==="options" && WRITE_ACTIVITY.test(String(l.card?.subtitle??"").trim()));
+  const allowed=(c:Entry)=>typeof c.card?.answered==="string" && /^allow/.test(c.card.answered);
+  // With parallel writes a card may hang off the previous card (see unlinkedWrite): each such allowed card stands
+  // for one write that has no card of its own.
+  const unlinked=writes.filter(w=>!cards.some(c=>c.parentId===w.id)).length;
+  const chained=cards.filter(c=>!writes.some(w=>w.id===c.parentId)).length;
+  const paths=writes.map(pathOf);
+  const complete=cards.every(allowed) && unlinked<=chained && paths.every(Boolean) && !writes.some(w=>w.tool?.clipped);
+  return {kind:"permission",id,turnId,tool:"write_file",input:JSON.stringify({paths:paths.filter(Boolean)}),canAllow:complete && paths.length>0};
+}
+
+const pathOf=(l:Entry)=>{ try{ const p=(JSON.parse(l.tool?.input??"") as {path?:unknown})?.path; return typeof p==="string" && p ? p : undefined; }catch{ return undefined; } };
+/**
+ * R6 (real base, kiro-cli): with parallel writes kiro chains the next "Write File" card to the previous card, not
+ * to its own activity, so the card does not say which file it is for. It is one of this request's writes of that
+ * name that is still running and has no card of its own; it is answerable only when every such write names a path
+ * (the caller checks all of them, so the answer is right whichever one the card is for).
+ */
+function unlinkedWrite(lines:Entry[],name:string,id:string,turnId:string):ChatAction {
+  const last=lines.at(-1)!;
+  const waiting=lines.filter(l=>l.role==="bot" && l.kind==="activity" && l.requestMessageId===last.requestMessageId &&
+    String(l.tool?.name??"").trim()===name && l.tool?.ok===undefined && !lines.some(c=>c.kind==="options" && c.parentId===l.id));
+  const paths=waiting.map(pathOf);
+  const canAllow=paths.length>0 && paths.every(Boolean) && !waiting.some(l=>l.tool?.clipped);
+  return {kind:"permission",id,turnId,tool:"write_file",input:JSON.stringify({paths:paths.filter(Boolean)}),canAllow};
 }
 
 /** The "command" string of a shell activity's JSON input, "" when it has none, undefined when the input is not JSON. */
@@ -294,8 +354,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   // PA-21 L2: the final reply exactly as the Bot wrote it (answer is checkedAnswer's edited copy), for the report block.
   const partial={thread,run,...(typeof final?.text==="string"?{raw:final.text}:{})};
   if(job.state==="needs-input"){
-    const card=last?.card;
-    const action=last?.id===ordered.at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
+    const open=upToOpenCard(lines).at(-1), card=open?.card;
+    const action=open?.id===upToOpenCard(ordered).at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
     if(!action || !card || job.hidden || ordered.filter(l=>l.card?.requestId===card.requestId).length!==1)
       return {...partial,status:"WAITING_APPROVAL",answer:"暂时无法核对待处理操作，未授予任何新权限。"};
     const requestKey=requestDigest([thread,turnId,card.requestId]);

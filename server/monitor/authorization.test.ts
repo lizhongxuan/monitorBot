@@ -70,6 +70,11 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("Write File", { path: join(home, "k.txt"), text: "x" }), task, ctx())).toBe("auto");
     expect(decide(card("Read File", { path: join(home, "k.txt") }), task, ctx())).toBe("auto");
     expect(decide(card("Write File", { path: join(outside, "k.txt"), text: "x" }), task, ctx())).toBe("ask");
+    // P0-3: kiro's "Review changes" card is read as write_file {paths} (native-run reviewAction); every path is checked.
+    expect(decide(card("write_file", { paths: [join(home, "a.txt"), join(home, "b.txt")] }), task, ctx())).toBe("auto");
+    expect(decide(card("write_file", { paths: [join(home, "a.txt"), join(outside, "secret.txt")] }), task, ctx())).toBe("ask");
+    expect(decide(card("write_file", { paths: [join(home, "a.txt"), "b.txt"] }), task, ctx())).toBe("ask");
+    expect(decide(card("write_file", { paths: [] }), task, ctx())).toBe("ask");
     // An extra location hidden in another argument is not ignored.
     expect(decide(card("grep", { path: home, pattern: "x", include: "../../outside/*" }), task, ctx())).toBe("ask");
     expect(decide(card("grep", { path: home, pattern: "x", glob: "/etc/*" }), task, ctx())).toBe("ask");

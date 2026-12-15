@@ -2,8 +2,9 @@ import { mkdtemp, mkdir, rm, symlink, utimes, writeFile, realpath } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { csvHeader, reportFrom, verify } from "./acceptance.ts";
+import { csvHeader, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
+import { sourceListing } from "./scope.ts";
 import { ALWAYS_DENY, extractJson, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
@@ -19,9 +20,30 @@ describe("sub-Bot spec (PA-05)", () => {
 
   it("accepts a complete spec, fills limits and always denies agents and browser tools", () => {
     const r = validateSpec(good, ctx);
-    expect("spec" in r && r.spec).toMatchObject({ name: "订单导出", limits: { concurrency: 4, reworkBudget: 2 }, tools: { allow: ["native:shell"] } });
+    expect("spec" in r && r.spec).toMatchObject({ name: "订单导出", limits: { concurrency: 4, reworkBudget: 2 }, tools: { allow: ["native:*"] } });
     if ("spec" in r) for (const d of ALWAYS_DENY) expect(r.spec.tools.deny).toContain(d);
     expect(Object.keys(SUB_BOT_SPEC_SCHEMA.properties)).toEqual(expect.arrayContaining(["name", "duty", "instructions", "model", "tools", "folder", "limits", "trial"]));
+  });
+
+  it("R6: never narrows native tools (kiro and most CLI engines refuse it), keeps the other entries", () => {
+    for (const tools of [{ allow: ["native:read", "native:write"] }, { allow: [], deny: ["native:bash"] }, { allow: ["native:*"], deny: ["native:shell", "mcp:x:*"] }]) {
+      const r = validateSpec({ ...good, tools }, ctx);
+      if (!("spec" in r)) throw new Error(JSON.stringify(r));
+      expect(r.spec.tools.allow).toEqual(["native:*"]);
+      expect(r.spec.tools.deny.filter(d => d.startsWith("native:"))).toEqual([]);
+      expect(r.spec.tools.deny).toEqual(expect.arrayContaining(ALWAYS_DENY));
+    }
+    // A scope without every native tool is never widened by this rule.
+    const narrow = validateSpec({ ...good, tools: { allow: ["native:read"] } }, { ...ctx, scope: { ...ctx.scope, tools: ["native:read"] } });
+    expect("spec" in narrow && narrow.spec.tools.allow).toEqual(["native:read"]);
+  });
+
+  it("R6z: only selectors OpenMausBot takes; agents:* means mcp:agents:*", () => {
+    const r = validateSpec({ ...good, tools: { allow: ["native:*"], deny: ["agents:*", "browser:*", "mcp:browser:*"] } }, ctx);
+    if (!("spec" in r)) throw new Error(JSON.stringify(r));
+    expect(r.spec.tools.deny).toEqual(["mcp:agents:*", "mcp:browser:*"]);
+    const bad = validateSpec({ ...good, tools: { allow: ["native:*"], deny: ["shell"] } }, ctx);
+    expect("problems" in bad && bad.problems.join("|")).toContain("只能写 native:名称");
   });
 
   it.each([
@@ -49,12 +71,21 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(parseImprovement('```json\n{"kind":"rework","message":"补上客户名称列"}\n```')).toEqual({ improvement: { kind: "rework", message: "补上客户名称列" } });
     expect("problems" in parseImprovement('{"kind":"config"}')).toBe(true);
     expect(extractJson("a {bad} ```json\n{\"x\":1}\n```")).toEqual({ x: 1 });
+    // R6z (real base): one closing brace too many after a check script with braces inside its strings.
+    expect(extractJson('```json\n{"a":{"files":[{"content":"if (x) { y(\\"}\\"); }"}]}}}\n```')).toEqual({ a: { files: [{ content: 'if (x) { y("}"); }' }] } });
+    // Anything but closing brackets after the object is still refused.
+    expect(extractJson('```json\n{"a":1} x {"b":2}\n```')).toBeUndefined();
+    // The retry message says where the JSON broke.
+    expect(parsePlan('```json\n{"capability":"x","acceptance":{"checks":[]}]\n```')).toMatchObject({ problems: [expect.stringContaining("附近不是合法 JSON")] });
   });
 
   it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {
     for (const s of ["何时复用", "何时新建", "name", "duty", "instructions", "model", "tools", "folder", "limits", "trial", "acceptance"]) expect(MAIN_BOT_GUIDE).toContain(s);
     const prompt = planPrompt({ spec: "导出订单", revision: 2, workspace: "/srv/moni/tasks/T-000001", existing: [], scope: ctx.scope, models });
     expect(prompt).toContain("第 2 版");
+    // R6: one line per engine, plain model ids only (the effort variant stays optional).
+    expect(prompt).toContain("\nopencode: m1\n");
+    expect(prompt).not.toContain("effort:high");
     expect(prompt).toContain('"native:*"');
   });
 });
@@ -79,6 +110,12 @@ describe("independent verifier (PA-05)", () => {
   });
   afterAll(async () => { await rm(ws, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); });
   const col = (path: string) => [{ kind: "csv_header" as const, path, columns: ["订单号", "客户名称"] }];
+
+  it("R6: lists the real files under the paths a request names, inside the fixed folder only", async () => {
+    const list = await sourceListing(ws, `把 ${join(ws, "reports")} 复制过去，参考 ${join(outside, "secret.csv")} 和 ${ws}/nope。`);
+    expect(list.sort()).toEqual([join(ws, "reports", "red.json"), join(ws, "reports", "vitest.json")]);
+    expect(await sourceListing(ws, "没有路径")).toEqual([]);
+  });
 
   it("rejects an empty header and a missing column, accepts quoted headers with a BOM", async () => {
     expect((await verify(ws, col("empty.csv"), since)).checks[0]).toMatchObject({ ok: false, detail: "表头为空" });
@@ -105,6 +142,11 @@ describe("independent verifier (PA-05)", () => {
     else expect(run.checks[0]).toMatchObject({ ok: false, detail: expect.stringContaining("沙箱") });
     expect(reportFrom('noise {"x":1}\n{"numPassedTests":3,"numFailedTests":0,"success":true}\n')).toMatchObject({ numPassedTests: 3 });
     expect(reportFrom("no report")).toBeUndefined();
+    // R6: node --test prints counts, no JSON (spec and TAP reporters); the last summary counts.
+    expect(nodeTestSummary("✔ adds (0.5ms)\nℹ tests 1\nℹ pass 1\nℹ fail 0\n")).toEqual({ passed: 1, failed: 0 });
+    expect(nodeTestSummary("# pass 9\n# fail 0\n...\n# pass 2\n# fail 1\n")).toEqual({ passed: 2, failed: 1 });
+    expect(nodeTestSummary("ℹ pass 1\n")).toBeUndefined();
+    expect(nodeTestSummary("log: ℹ pass 5\nℹ fail 0")).toBeUndefined();
   });
 
   it("R5 merge: an inline check script fits, and a bad argument is named so the main Bot can fix it", () => {
