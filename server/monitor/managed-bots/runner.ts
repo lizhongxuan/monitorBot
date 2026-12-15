@@ -8,7 +8,9 @@ import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/re
 import { bindings, engines, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { requestDigest } from "../../routes/monitor/shared.ts";
-import { evaluate, permissionAction, requestConfirmation, taskSandbox } from "../authorization.ts";
+import { authorizationContext, evaluate, permissionAction, requestConfirmation, taskSandbox, type Evaluation } from "../authorization.ts";
+import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
+import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
   enqueueDispatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_JOB_MAX_ATTEMPTS, type TaskJobPayload,
 } from "../tasks.ts";
@@ -723,15 +725,55 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         attempt: task.attempt, round: rework + 1 });
       return;
     }
-    await askOwner(tx, task, where, key, rework, why);
+    await askOwner(tx, deps.root, task, where, key, rework, why);
   });
 }
 
+// PA-08 (R4 integration): the over-budget card is a decision pattern. The
+// matter is the task revision, so the rounds of one revision count once; the
+// pattern is the sub-Bot's capability. "再返工一次" runs the sub-Bot again in
+// the task's own folder, so it may only be delegated when evaluate() puts a
+// write to that folder inside the authorized scope. A revision is delegated at
+// most once, so a delegated rework can never loop on its own.
+const REWORK_AGAIN = "再返工一次", REWORK_END = "按现状结束";
+const reworkItem = (task: Pick<TaskRow, "id" | "revision">) => `${task.id}:r${task.revision}`;
+async function reworkPattern(tx: StoreTransaction, task: Pick<TaskRow, "managed_bot_id">): Promise<DecisionPattern> {
+  const capability = task.managed_bot_id ? (await tx.query<{ capability: string }>(
+    `SELECT capability FROM monitor_managed_bots WHERE id=$1`, [task.managed_bot_id])).rows[0]?.capability : undefined;
+  return { project: capability || "personal", action: "rework.extend", conditions: {}, impact: "task-folder" };
+}
+
 /** Over the rework budget: the owner decides, through a PA-02a confirmation bound to this revision. */
-async function askOwner(tx: StoreTransaction, task: TaskRow, where: string, key: unknown[], rework: number, why: string) {
+async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where: string, key: unknown[], rework: number, why: string) {
+  const pattern = await reworkPattern(tx, task);
+  const itemRef = reworkItem(task);
+  const delegatedBefore = (await tx.query(`SELECT 1 FROM monitor_decisions WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    AND pattern_digest=$4 AND item_ref=$5 AND source='delegated'`, [...owner(tx), patternDigest(normalizePattern(pattern)), itemRef])).rowCount;
+  if (!delegatedBefore) {
+    const loaded = await authorizationContext(tx, root, task.id);
+    const folder = task.workspace_path ?? loaded?.task.workspacePath ?? null;
+    const evaluation: Evaluation = loaded && folder && loaded.task.revision === task.revision
+      ? evaluate({ kind: "develop", paths: [{ path: folder, access: "write" }] }, loaded.task, loaded.ctx)
+      : { decision: "ask", reason: "任务版本已变化或没有任务文件夹", grantIds: [] };
+    const d = await delegationFor(tx, evaluation, { action: { kind: "develop" }, pattern, itemRef, taskId: task.id });
+    if (d.delegate && (d.choice === REWORK_AGAIN || d.choice === REWORK_END)) {
+      const again = d.choice === REWORK_AGAIN;
+      const summary = `${d.reason}（依据：${d.basis.map(b => b.itemRef).join("、")}）`.slice(0, 300);
+      const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status=$7,acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$8
+        WHERE ${where} RETURNING holder_seq`, [...key, again ? "QUEUED" : "FAILED", summary]);
+      if (!moved.rows[0]) return;
+      if (again) {
+        await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1 WHERE task_id=$1 AND task_revision=$2`, [task.id, task.revision]);
+        await enqueueManaged(tx, TASK_IMPROVE, { taskId: task.id, revision: task.revision, holderSeq: Number(moved.rows[0].holder_seq), attempt: task.attempt, round: rework + 1 });
+      }
+      await appendAudit(tx, { action: "task.rework.delegated", objectType: "task", objectId: task.id, outcome: "SUCCEEDED",
+        details: { revision: task.revision, choice: d.choice, basis: d.basis.map(b => b.id), decisionId: d.recordId } });
+      return;
+    }
+  }
   const id = `${REWORK_CARD}${task.id}:${task.revision}:${rework}`;
   const action: ChatAction = { kind: "question", id, turnId: sendIdOf({ taskId: task.id, revision: task.revision, attempt: task.attempt }),
-    title: `已返工 ${rework} 次仍未通过验收`, detail: why, options: ["再返工一次", "按现状结束"] };
+    title: `已返工 ${rework} 次仍未通过验收`, detail: why, options: [REWORK_AGAIN, REWORK_END] };
   const run = { ...(task.native_run ?? { since: Date.now(), steps: [] }), pending: action };
   const moved = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',acceptance='FAILED',native_run=$7::jsonb,summary=$8 WHERE ${where}`,
     [...key, JSON.stringify(run), `返工 ${rework} 次仍未通过验收，需要你决定`]);
@@ -757,7 +799,9 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
         AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
       [...owner(tx), confirmationId, taskId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]), JSON.stringify(body)]);
     if (!used.rowCount) throw Object.assign(new Error("确认已失效、已使用或已过期。"), { statusCode: 409 });
-    const again = body.behavior === "answer" && body.message.trim() === "再返工一次";
+    const again = body.behavior === "answer" && body.message.trim() === REWORK_AGAIN;
+    // PA-08: the owner's own answer to this matter counts towards delegation.
+    await recordDecision(tx, { pattern: await reworkPattern(tx, task), itemRef: reworkItem(task), choice: again ? REWORK_AGAIN : REWORK_END, taskId });
     const { native_run: run } = task;
     const { pending: _p, ...rest } = run!;
     const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status=$5,native_run=$6::jsonb,holder=NULL,holder_seq=holder_seq+1,summary=$7
@@ -846,7 +890,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=NULL,holder_seq=holder_seq+1,summary=$7 WHERE ${where} RETURNING holder_seq`,
           [...key, `新配置 v${next} 未通过样本，已保留 v${v.version}，重新安排返工`]);
         await enqueueManaged(tx, TASK_IMPROVE, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: task.attempt, round: round + 1 });
-      } else await askOwner(tx, task, where, key, round, `新配置 v${next} 未通过样本：${driven.failed}`);
+      } else await askOwner(tx, deps.root, task, where, key, round, `新配置 v${next} 未通过样本：${driven.failed}`);
     });
   }
   return bind(deps, user, job, p, task.managed_bot_id!, next, `按新配置重做，交给子 Bot`, {

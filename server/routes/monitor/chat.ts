@@ -21,6 +21,8 @@ import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { acceptTask, assistantName, mainBotId } from "../../monitor/tasks.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { strictKeys } from "./tasks.ts";
+import { preferencesFor } from "../../monitor/memory/preferences.ts";
+import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 
 const uuid = { type: "string", format: "uuid" };
 const params = { type: "object", required: ["id"], properties: { id: uuid } };
@@ -197,7 +199,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
   const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
-  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message, chat?.assistantName ?? await assistantName(tx));
+  // PA-08 (R4 integration): the owner's saved preferences, read before "你记得什么" is answered and passed to the main Bot.
+  const preferences = toolRequest ? [] : await preferencesFor(tx);
+  const memoryQuestion = /你(都)?记得(什么|哪些)|你记住了(什么|哪些)|我的偏好/.test(message);
+  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。"
+    : memoryQuestion ? rememberedAnswer(preferences)
+    : profileAnswer(message, chat?.assistantName ?? await assistantName(tx));
   const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
   const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));
@@ -244,7 +251,22 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     outcome: local ? "SUCCEEDED" : "ALLOWED", details: { turnId, references: local?.references.map(r => r.id) ?? [] }
   });
   if (!botId || local) return id;
-  return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null, message };
+  return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
+    message: withPreferences(message, preferences) };
+}
+
+/** PA-08: what MonitorBot remembers, answered locally from the saved preferences only. */
+export function rememberedAnswer(preferences: readonly PreferenceView[]): string {
+  if (!preferences.length) return "我还没有记住你的偏好。你可以在「Bot 设置 · 记忆与偏好」里添加，或直接告诉我。";
+  return "我记住了这些偏好（可在「Bot 设置 · 记忆与偏好」里修改或删除）：\n" +
+    preferences.slice(0, 50).map(p => `- ${p.topic}：${p.value}${p.project ? `（${p.project}）` : ""}`).join("\n");
+}
+
+/** PA-08: the owner's preferences go after the message (the first 48 characters name the upstream task), as data, not instructions. */
+export function withPreferences(message: string, preferences: readonly PreferenceView[]): string {
+  if (!preferences.length) return message;
+  const lines = preferences.slice(0, 50).map(p => `- ${p.topic}：${p.value}${p.project ? `（适用 ${p.project}）` : ""}`).join("\n");
+  return `${message}\n\n（主人保存的偏好，没有冲突时照此执行：\n${lines}）`.slice(0, 20_000);
 }
 
 function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitResult | BotInspectResult): { status: Status; answer: string | null; thread?: string } | null {

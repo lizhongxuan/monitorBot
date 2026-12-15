@@ -425,6 +425,26 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
   });
 
+  it("PA-08 wiring: after three tasks the owner ended the same way, the fourth over-budget card is answered for them, once", async () => {
+    // The previous test already declined once for order-export; two more independent tasks make three.
+    for (const n of [2, 3]) {
+      const t = await accept(`[拒绝返工] 导出订单 #${n}`);
+      const [asked] = await settle([t.id], 40);
+      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM" });
+      expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
+    }
+    const fourth = await accept("[拒绝返工] 导出订单 #4");
+    const [ended] = await settle([fourth.id], 40);
+    expect(ended).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
+    expect(ended!.summary).toContain("代办");
+    const rows = await q<{ source: string; choice: string; basis: unknown[] | null }>(
+      "SELECT source,choice,basis FROM monitor_decisions WHERE item_ref=$1", [`${fourth.id}:r1`]);
+    expect(rows).toEqual([{ source: "delegated", choice: "按现状结束", basis: expect.any(Array) }]);
+    expect(rows[0]!.basis).toHaveLength(3);
+    // Later tests start from no history.
+    await q("DELETE FROM monitor_decisions", []);
+  });
+
   it("a revision gets new checks; the old revision's result cannot pass them, and history is archived", async () => {
     plans.set("[改需求]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "重新导出" } : text.includes("金额")
       ? { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称", "金额"] }] } }

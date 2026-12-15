@@ -11,6 +11,7 @@ import type { StoreTransaction } from "../store/types.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { delegateDecision, delegationFor, normalizePattern, patternDigest, recordDecision, type DecisionRecord } from "./decisions.ts";
 import type { DecisionPatternView, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+import { rememberedAnswer, withPreferences } from "../../routes/monitor/chat.ts";
 
 const auto: Evaluation = { decision: "auto", reason: "在任务文件夹内", grantIds: [] };
 const ask: Evaluation = { decision: "ask", reason: "超出授权范围：/etc", grantIds: [] };
@@ -19,6 +20,20 @@ let n = 0;
 const rec = (itemRef: string, choice: string, extra: Partial<DecisionRecord> = {}): DecisionRecord =>
   ({ id: "r" + String(++n).padStart(3, "0"), itemRef, choice, source: "user", decidedAt: new Date(Date.UTC(2026, 11, 15, 0, n)), ...extra });
 const ctx = (history: DecisionRecord[], extra: object = {}) => ({ action: { kind: "develop" }, pattern, itemRef: "S4", history, ...extra });
+
+describe("PA-08 chat wiring (R4 integration)", () => {
+  const pref = (topic: string, value: string, project = ""): PreferenceView =>
+    ({ id: randomUUID(), topic, value, project, source: "settings", createdAt: "", updatedAt: "" });
+  it("adds saved preferences after the message, never before it, and answers 'what do you remember' from them", () => {
+    expect(withPreferences("导出订单", [])).toBe("导出订单");
+    const sent = withPreferences("导出订单", [pref("报表格式", "CSV"), pref("时区", "CST", "orders")]);
+    expect(sent.startsWith("导出订单\n\n")).toBe(true);
+    expect(sent).toContain("- 报表格式：CSV");
+    expect(sent).toContain("（适用 orders）");
+    expect(rememberedAnswer([])).toContain("还没有记住");
+    expect(rememberedAnswer([pref("报表格式", "CSV")])).toContain("- 报表格式：CSV");
+  });
+});
 
 describe("PA-08 delegation rule (pure)", () => {
   it("delegates the fourth independent matter after three identical explicit answers, with the three bases", () => {
