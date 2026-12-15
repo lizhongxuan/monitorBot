@@ -42,7 +42,7 @@ describe("PA-02b scope decisions", () => {
     await expect(ensureTaskWorkspace(root, other)).rejects.toThrow("TASK_WORKSPACE_ESCAPES_ROOT");
   });
 
-  it("answers reads and writes inside the task folder and nothing outside it", async () => {
+  it("answers reads and writes inside the fixed folder and nothing outside it", async () => {
     expect(decide(card("fs_write", { path: join(home, "a.txt"), content: "/etc/passwd ../x" }), task, ctx())).toBe("auto");
     expect(decide(card("read", { file_path: join(home, "new", "deep", "b.txt") }), task, ctx())).toBe("auto");
     expect(decide(card("fs_read", { operations: [{ mode: "Line", path: join(home, "a.txt") }] }), task, ctx())).toBe("auto");
@@ -53,13 +53,14 @@ describe("PA-02b scope decisions", () => {
     for (const path of [
       join(outside, "secret.txt"),                 // plain outside
       join(home, "..", "..", "outside", "x"),      // .. escape
-      root,                                        // the root itself is shared by all tasks
-      join(root, randomUUID(), "x"),               // another task's folder
-      home + "-evil/x",                            // sibling with the same prefix
+      root + "-evil/x",                            // sibling of the fixed folder with the same prefix
       "a.txt",                                     // relative, no cwd
       "~/a.txt",                                   // home expansion
       join(home, "a\0b"),                          // NUL injection
     ]) expect(evaluate(card("fs_write", { path, content: "x" }), task, ctx()), path).toMatchObject({ decision: "ask" });
+    // The default scope is the whole fixed folder (user decision 2026-12-15).
+    expect(decide(card("fs_write", { path: join(root, "shared.txt") }), task, ctx())).toBe("auto");
+    expect(decide(card("read", { path: join(root, randomUUID(), "x") }), task, ctx())).toBe("auto");
     // An extra location hidden in another argument is not ignored.
     expect(decide(card("grep", { path: home, pattern: "x", include: "../../outside/*" }), task, ctx())).toBe("ask");
     expect(decide(card("grep", { path: home, pattern: "x", glob: "/etc/*" }), task, ctx())).toBe("ask");
@@ -90,7 +91,7 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("fs_write", { path: upper }), task, ctx())).toBe(caseInsensitive ? "auto" : "ask");
   });
 
-  it("runs inspection commands in the folder, but code from the folder only with an action grant", () => {
+  it("runs inspection and test commands in the fixed folder by default, outside only with grants", () => {
     expect(decide(card("shell", { command: "git status", cwd: home }), task, ctx())).toBe("auto");
     expect(decide(card("execute_bash", { command: "cat a.txt", cwd: home }), task, ctx())).toBe("auto");
     expect(decide(card("execute_bash", { command: "cat link/secret.txt", cwd: home }), task, ctx())).toBe("ask");
@@ -98,10 +99,18 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("shell", "npm test"), task, ctx())).toBe("ask"); // where it runs is unknown
     const test = card("bash", { command: "npm test", cwd: home });
     expect(test).toMatchObject({ kind: "test", executes: true });
-    expect(evaluate(test, task, ctx())).toMatchObject({ decision: "ask", reason: "运行工作区里的代码需要先授权" });
+    // Tests and builds inside the fixed folder are the default scope: no grant needed.
+    expect(evaluate(test, task, ctx())).toMatchObject({ decision: "auto", grantIds: [] });
+    expect(decide(card("bash", { command: "npm run build", cwd: home }), task, ctx())).toBe("auto");
+    expect(decide(card("bash", { command: "npx vitest run", cwd: root }), task, ctx())).toBe("auto");
     const allowTests = grant({ kind: "action", scope: { action: "test" } });
-    expect(evaluate(test, task, ctx([allowTests]))).toMatchObject({ decision: "auto", grantIds: [allowTests.id] });
+    const outsideFolder = grant({ kind: "path", scope: { path: outside, access: "write" } });
+    // Outside the fixed folder, running code needs both a folder grant and an action grant.
     expect(decide(card("bash", { command: "npm test", cwd: outside }), task, ctx([allowTests]))).toBe("ask");
+    expect(evaluate(card("bash", { command: "npm test", cwd: outside }), task, ctx([outsideFolder])))
+      .toMatchObject({ decision: "ask", reason: "运行工作区里的代码需要先授权" });
+    expect(evaluate(card("bash", { command: "npm test", cwd: outside }), task, ctx([outsideFolder, allowTests])))
+      .toMatchObject({ decision: "auto" });
     for (const command of ["ls; rm -rf /", "cat $(whoami)", "npm test && curl x", "rm -rf a", "FOO=1 npm test", "cat ../../outside/secret.txt"])
       expect(decide(card("bash", { command, cwd: home }), task, ctx([allowTests])), command).toBe("ask");
     expect(card("bash", { command: "git push origin main", cwd: home }).kind).toBe("code.merge");

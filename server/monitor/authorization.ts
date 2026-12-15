@@ -159,13 +159,17 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
   const used = new Set<string>();
   const paths = action.paths ?? [];
   if (file && !paths.length) return ask("没有可核对的路径");
-  const home = ctx.root ? canonicalPath(task.workspacePath ?? taskWorkspace(ctx.root, task.id)) : null;
+  // The default scope is the whole fixed folder (user decision 2026-12-15):
+  // reading, writing and running tests inside it never ask.
   const realRoot = ctx.root ? canonicalPath(ctx.root) : null;
+  const home = ctx.root ? canonicalPath(task.workspacePath ?? taskWorkspace(ctx.root, task.id)) : null;
   if (home && (!realRoot || home === realRoot || !insidePath(home, realRoot))) return ask("任务文件夹不在固定文件夹内");
+  let outside = false;
   for (const { path, access } of paths) {
     const real = canonicalPath(path);
     if (!real) return ask("路径无效：" + String(path).slice(0, 200));
-    if (home && insidePath(real, home)) continue;
+    if (realRoot && insidePath(real, realRoot)) continue;
+    outside = true;
     const grant = live.find(g => g.kind === "path" && "path" in g.scope && (access === "read" || g.scope.access === "write") &&
       (() => { const granted = canonicalPath((g.scope as { path: string }).path); return !!granted && insidePath(real, granted); })());
     if (!grant) return ask("超出授权范围：" + real.slice(0, 200));
@@ -176,7 +180,9 @@ export function evaluate(action: AuthorizationAction, task: AuthorizationTask | 
     if (!grant) return ask("项目未授权：" + action.project.slice(0, 200));
     used.add(grant.id);
   }
-  if (action.executes || (!paths.length && action.project === undefined)) {
+  // Running workspace code (a test or a build) inside the fixed folder is part
+  // of the default scope; outside it, it also needs an action grant.
+  if ((action.executes && (outside || !paths.length)) || (!paths.length && action.project === undefined)) {
     const grant = live.find(g => g.kind === "action" && "action" in g.scope && g.scope.action === action.kind);
     if (!grant) return ask(action.executes ? "运行工作区里的代码需要先授权" : "这类操作未授权");
     used.add(grant.id);

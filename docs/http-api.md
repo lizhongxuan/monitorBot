@@ -360,7 +360,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 执行迁移 `024_personal_grants.sql`。路径前缀、权限、RLS、CSRF 和"未知字段 400"同上一节。
 
-**默认范围**　固定文件夹由 `MONITOR_WORKSPACE_ROOT` 指定，默认 `~/MonitorBot/workspace`，必须是绝对路径，不能是 `/` 或用户主目录。每个任务派发前在其下建自己的子文件夹 `<root>/<taskId>`（权限 0700），路径写入任务的 `workspace_path`。每次派发前核对该文件夹仍在固定文件夹内，不在就不派发，任务 `FAILED`，审计 `task.dispatch.refused`。默认只能读写本任务的子文件夹；固定文件夹本身和其他任务的子文件夹都不在范围内。
+**默认范围**　固定文件夹由 `MONITOR_WORKSPACE_ROOT` 指定，默认 `~/MonitorBot/workspace`，必须是绝对路径，不能是 `/` 或用户主目录。每个任务派发前在其下建自己的子文件夹 `<root>/<taskId>`（权限 0700），路径写入任务的 `workspace_path`。每次派发前核对该文件夹仍在固定文件夹内，不在就不派发，任务 `FAILED`，审计 `task.dispatch.refused`。默认范围是整个固定文件夹：在里面读写文件、跑测试和构建命令都直接放行（用户 2026-12-15 裁定）。固定文件夹外的路径要先扩权。
 
 **自动回应执行端的权限卡片**　Worker 读到待确认卡片时，只看卡片的工具名和完整参数（截断或参数不全一律询问）。判断前把路径还原成真实路径：解开符号链接，悬空链接拒绝；统一 Unicode（NFC）；大小写以文件系统为准；相对路径、`~`、NUL 和换行拒绝；参数里藏的额外路径（例如 `include:"../../x"`）也拒绝。全部路径在范围内才由服务端代答"允许一次"，并在作答前写审计 `task.permission.auto`（工具、类别、真实路径、所用授权）。范围外的卡片照旧进 `NEEDS_CONFIRM`，由本人在主会话回应。
 
@@ -369,7 +369,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | 读文件（`read`、`fs_read`、`grep`、`glob`、`ls` 等） | 所有路径在范围内（只读授权也可以） |
 | 写文件（`write`、`fs_write`、`edit`、`str_replace` 等） | 所有路径在可写范围内 |
 | 命令 `git status/diff/log/show`、`ls`、`cat`、`head`、`tail`、`wc`、`pwd` | 参数里写明 `cwd` 且在范围内，每个参数按路径核对，不能带 `--output` 之类的输出选项 |
-| 测试或构建命令（`npm test`、`npm run`、`pytest`、`go test`、`make` 等） | 除上一行条件外，还要有该任务的 `action:test` 或 `action:develop` 授权。原因：运行工作区里的代码，文件夹检查管不住它会访问什么 |
+| 测试或构建命令（`npm test`、`npm run`、`pytest`、`go test`、`make` 等） | 条件同上一行。`cwd` 和参数都在固定文件夹内就直接放行；在扩权的外部文件夹里运行，还要有该任务的 `action:test` 或 `action:develop` 授权 |
 | `git merge/push/rebase`、`gh pr`、`npm publish` 等 | 归为代码合并或生产发布，永远询问 |
 | 含分号、`&`、管道、`$`、反引号、重定向、通配符、`~`、引号等的命令，以及其他工具 | 永远询问 |
 
@@ -390,7 +390,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 ## 受管子 Bot 与独立验收（PA-05）
 
-只在 worker 配了 `MONITOR_MANAGED_ROOT`（授权的固定文件夹，绝对路径，需同时有 `MONITOR_TASKS_BASE_URL`）时启用；不配则任务仍由主 Bot 执行，行为与 PA-01 相同。
+只在 worker 配了 `MONITOR_MANAGED_BOTS=1`（需同时有 `MONITOR_TASKS_BASE_URL`）时启用。子 Bot 的目录范围就是 PA-02 的固定文件夹 `MONITOR_WORKSPACE_ROOT`，任务工作区是 `<root>/<taskId>`；不配则任务仍由主 Bot 执行，行为与 PA-01 相同。
 
 - `GET /api/monitor/managed-bots` → `{items:[{id,capability,name,duty,status,activeVersion,lastUsedAt,versions:[{version,status,specHash,reason,createdAt,promotedAt,trial:[{sample,verdict}]}],usage:{runs,tasks,tokens,maxRework,avgDurationMs}}]}`。只读，角色同任务接口。没有创建、修改、绑定或直接对话子 Bot 的接口；`POST /chats/bots` 的 `bind`/`id` 指向受管子 Bot 时 403，候选列表不含受管子 Bot。
 - `TaskView.acceptanceEvidence?`：`{revision, verdict:'PASSED'|'FAILED', checks:[{name,ok,detail?}], checkedAt}`，只给当前修订的最新一次验收；新修订在验收前没有这个字段。

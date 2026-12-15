@@ -262,3 +262,14 @@ describe("PA-02b workspace root", () => {
       expect(() => loadConfig(fixture({ MONITOR_WORKSPACE_ROOT: bad })), bad).toThrow(/MONITOR_WORKSPACE_ROOT/);
   });
 });
+
+describe("PA-05 managed sub-Bots", () => {
+  it("are off by default and, when on, use the PA-02 fixed folder", () => {
+    expect(loadConfig(fixture()).managedRoot).toBeUndefined();
+    expect(() => loadConfig(fixture({ MONITOR_MANAGED_BOTS: "1" }))).toThrow(/MONITOR_TASKS_BASE_URL/);
+    expect(() => loadConfig(fixture({ MONITOR_MANAGED_BOTS: "yes" }))).toThrow(/MONITOR_MANAGED_BOTS/);
+    const env = { NODE_ENV: "production", DATABASE_URL: "postgres://localhost/monitorbot", MONITOR_TASKS_BASE_URL: "http://127.0.0.1:34569",
+      MONITOR_WORKSPACE_ROOT: "/data/mb/ws", MONITOR_MANAGED_BOTS: "1" };
+    expect(loadConfig(env)).toMatchObject({ workspaceRoot: "/data/mb/ws", managedRoot: "/data/mb/ws" });
+  });
+});
