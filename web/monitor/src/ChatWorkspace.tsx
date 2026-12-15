@@ -19,7 +19,7 @@ import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import {
-  commandKey, confirmBody, confirmCards, createCommandRunner, parseTaskCommand, taskControls, type CardModel, type SeenCard,
+  commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, parseTaskCommand, taskControls, type CardModel, type SeenCard,
 } from "./task-control";
 
 const paths = {
@@ -632,7 +632,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       let next: Map<string, SeenCard> | undefined;
       for (const t of data.tasks) {
         const c = t.confirmation;
-        if (t.status !== "NEEDS_CONFIRM" || !c || prev.get(t.id)?.confirmation.id === c.id) continue;
+        if (!c || !liveCard(t) || prev.get(t.id)?.confirmation.id === c.id) continue;
         next ??= new Map(prev);
         next.set(t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: t.revision, confirmation: c });
       }
@@ -802,7 +802,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy}
     tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
   const taskPanel = (compact: boolean) => activeTask && <div className="task-panel">
-    {activeTask.status === "NEEDS_CONFIRM" && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话确认</button>}
+    {liveCard(activeTask) && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话确认</button>}
     <TaskControlBar task={activeTask} flying={flying[activeTask.id] ?? null} last={lastCommand[activeTask.id]} compact={compact}
       run={kind => void command(activeTask, kind)} revise={() => startRevise(activeTask)} />
     {/* Success is already said by the control note and the status pill; only failures need a line. */}

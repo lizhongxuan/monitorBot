@@ -132,6 +132,14 @@ export type CardModel =
 const outcome: Record<NonNullable<TaskView["lastConfirmation"]>["state"], string> = {
   approved: "已同意", rejected: "已拒绝", expired: "已过期", voided: "已作废",
 };
+// The server only gives a reason for expired and voided cards; an answer needs none.
+const answered: Partial<Record<NonNullable<TaskView["lastConfirmation"]>["state"], string>> = {
+  approved: "你已同意这次操作。", rejected: "你已拒绝这次操作。",
+};
+const lastReason = (last: NonNullable<TaskView["lastConfirmation"]>, fallback: string) => last.reason ?? answered[last.state] ?? fallback;
+// An executor card is live only while the task waits on it; a server-side
+// request (扩权、合并、发布、告警) is live in any status (PA-02 contract).
+export const liveCard = (t: TaskView | undefined): boolean => !!t?.confirmation && (t.status === "NEEDS_CONFIRM" || !!(t.confirmation.category && CRITICAL[t.confirmation.category]));
 
 // Live cards come from TaskView.confirmation. A card that was on screen and
 // then went away stays as an "ended" card with its reason until dismissed.
@@ -141,7 +149,7 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
   const byId = new Map(tasks.map(t => [t.id, t]));
   for (const t of tasks) {
     const c = t.confirmation;
-    if (t.status !== "NEEDS_CONFIRM" || !c) continue;
+    if (!c || !liveCard(t)) continue;
     const left = timeLeft(c.expiresAt, now);
     out.push({ kind: "live", task: t, confirmation: c, critical: (c.category && CRITICAL[c.category]) ?? null, expired: left.expired, left: left.text });
   }
@@ -149,10 +157,9 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
     out.push({ kind: "ended", taskId, title, receipt, label, reason, critical: (category && CRITICAL[category]) ?? null, ...(unseen ? { unseen } : {}) });
   for (const s of seen.values()) {
     const t = byId.get(s.taskId);
-    if (t?.confirmation?.id === s.confirmation.id && t.status === "NEEDS_CONFIRM") continue;
-    if (t?.status === "NEEDS_CONFIRM" && t.confirmation) continue; // replaced by a newer live card
+    if (liveCard(t)) continue; // still live, or replaced by a newer live card
     const last = t?.lastConfirmation;
-    if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], last.reason ?? "原因" + NOT_PROVIDED);
+    if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
     else if (t && t.revision > s.revision) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已作废", `需求已更新为第 ${t.revision} 版，旧确认不能再用。`);
     else if (Date.parse(s.confirmation.expiresAt) <= now) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已过期", "过期的确认不能再用。");
     else ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已失效", "这张确认已不能使用，原因" + NOT_PROVIDED + "。");
@@ -162,7 +169,7 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
     if (t.status !== "NEEDS_CONFIRM" || t.confirmation || seen.has(t.id)) continue;
     const last = t.lastConfirmation;
     ended(t.id, t.title, t.receipt, undefined, last ? outcome[last.state] : "已失效",
-      last?.reason ?? "这张确认已过期或已作废，原因" + NOT_PROVIDED + "。任务仍在等待，可以在主会话里请主 Bot 重新发起。", true);
+      (last ? lastReason(last, "") : "") || "这张确认已过期或已作废，原因" + NOT_PROVIDED + "。任务仍在等待，可以在主会话里请主 Bot 重新发起。", true);
   }
   return out;
 }

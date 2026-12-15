@@ -152,6 +152,16 @@ describe("确认卡片", () => {
       ["已作废", "执行端换了卡片"],
     ]);
   });
+  it("服务端请求（扩权等）在任何状态都显示；已同意、已拒绝不写后端未提供", () => {
+    const scope = task("RUNNING", { confirmation: card("s1", at(30), { category: "expand_scope", target: "读写 /data/x，8 小时" }) });
+    const plain = task("RUNNING", { confirmation: card("p1") }); // an executor card no longer waited on
+    expect(confirmCards([scope, plain], new Map(), now)).toEqual([expect.objectContaining({ kind: "live", critical: "扩大权限" })]);
+    const seen = (t: TaskView): [string, SeenCard] => [t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: 1, confirmation: card("a" + t.id) }];
+    const ok = task("RUNNING", { lastConfirmation: { state: "approved", at: at(9) } });
+    const no = task("RUNNING", { lastConfirmation: { state: "rejected", at: at(9) } });
+    const out = confirmCards([ok, no], new Map([seen(ok), seen(no)]), now);
+    expect(out.map(o => o.kind === "ended" && [o.label, o.reason])).toEqual([["已同意", "你已同意这次操作。"], ["已拒绝", "你已拒绝这次操作。"]]);
+  });
   it("待确认却没有卡片时如实写后端未提供", () => {
     const [o] = confirmCards([task("NEEDS_CONFIRM")], new Map(), now);
     expect(o).toMatchObject({ kind: "ended", label: "已失效" });
