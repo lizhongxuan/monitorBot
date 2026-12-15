@@ -1,10 +1,10 @@
-// The main Bot's display name is a local preference (default "moni"). It is
-// stored by the server at /api/monitor/assistant and never changes the
+// The main Bot's display name is a local preference (default "moni"). The
+// server stores it at GET/PATCH /api/monitor/assistant; it never changes the
 // upstream Bot configuration.
-import { MonitorApiError, request } from "./api";
+import { request } from "./api";
+import { DEFAULT_ASSISTANT_NAME, type AssistantProfile } from "./task-contract";
 
-export const DEFAULT_ASSISTANT_NAME = "moni";
-export interface AssistantProfile { name: string }
+export { DEFAULT_ASSISTANT_NAME, type AssistantProfile };
 const path = "/api/monitor/assistant";
 const localKey = "monitorBot:assistantName";
 
@@ -23,31 +23,20 @@ function readLocal() {
 function writeLocal(name: string) {
   try { localStorage.setItem(localKey, name); } catch { /* storage disabled: keep the in-memory name */ }
 }
-const missing = (e: unknown) => e instanceof MonitorApiError && (e.status === 404 || e.status === 405);
-
-// shortcut: until the backend ships GET/PATCH /assistant, a 404 falls back to
-// this browser's localStorage; remove the fallback once the route is merged.
+// The server is the source of truth. localStorage only caches the last name
+// the server returned, so the first paint (and an offline reload) shows it
+// before GET answers. A failed save throws: it is never kept locally as if saved.
 export const assistantApi = {
   async get(): Promise<AssistantProfile> {
-    try {
-      const profile = await request<AssistantProfile>(path);
-      const name = typeof profile?.name === "string" && profile.name.trim() ? profile.name : DEFAULT_ASSISTANT_NAME;
-      writeLocal(name);
-      return { name };
-    } catch (e) {
-      if (missing(e)) return { name: readLocal() };
-      throw e;
-    }
+    const profile = await request<AssistantProfile>(path);
+    const name = typeof profile?.name === "string" && profile.name.trim() ? profile.name : DEFAULT_ASSISTANT_NAME;
+    writeLocal(name);
+    return { name };
   },
   async save(name: string): Promise<AssistantProfile> {
-    try {
-      const profile = await request<AssistantProfile>(path, { method: "PATCH", body: JSON.stringify({ name }) });
-      writeLocal(profile.name);
-      return profile;
-    } catch (e) {
-      if (missing(e)) { writeLocal(name); return { name }; }
-      throw e;
-    }
+    const profile = await request<AssistantProfile>(path, { method: "PATCH", body: JSON.stringify({ name }) });
+    writeLocal(profile.name);
+    return profile;
   },
   cached: readLocal,
 };

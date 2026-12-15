@@ -39,13 +39,13 @@ describe("子会话分组、排序与筛选", () => {
     const rows = buildSubRows({
       tasks: [t1, t2], mainId: "main", mainName: "moni",
       sessions: [{ id: "chat-a", kind: "sub", title: "旧标题", owner: t1.owner, taskId: t1.id, receipt: t1.receipt, parentId: "main", status: "QUEUED", createdAt: at(0), updatedAt: at(0) },
-        { id: "chat-m", kind: "sub", title: "另开的", owner: { kind: "main", botId: null, name: "moni" }, taskId: null, receipt: null, parentId: "main", status: "RUNNING", createdAt: at(0), updatedAt: at(9) }],
+        { id: "chat-m", kind: "sub", title: "另开的", owner: { kind: "main", botId: null, name: "moni" }, taskId: "t-m", receipt: "T-m", parentId: "main", status: "RUNNING", createdAt: at(0), updatedAt: at(9) }],
       legacy: [chat("main"), chat("chat-a"), chat("old", "WORKING")],
     });
     expect(rows.map(r => r.id).sort()).toEqual(["chat-a", "chat-m", "old", "task:" + t2.id].sort());
     const a = rows.find(r => r.id === "chat-a")!;
     expect(a).toMatchObject({ status: "RUNNING", title: t1.title, readOnly: true, exec: "代码助手" });
-    expect(rows.find(r => r.id === "chat-m")).toMatchObject({ readOnly: false, exec: "moni", ownerKind: "main" });
+    expect(rows.find(r => r.id === "chat-m")).toMatchObject({ readOnly: true, exec: "moni", ownerKind: "main" });
     expect(rows.find(r => r.id === "old")).toMatchObject({ readOnly: true, ownerKind: "legacy", status: "RUNNING" });
     expect(rows.find(r => r.id === "task:" + t2.id)?.chatId).toBeNull();
   });
@@ -132,16 +132,19 @@ describe("持久化与改名", () => {
     expect(validateAssistantName("代码助手", ["代码助手"])).toHaveProperty("error");
     expect(validateAssistantName("a\u0007")).toHaveProperty("error");
   });
-  it("后端还没有 /assistant 时改名存在本机，有了就用服务端", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
+  it("改名只以服务端为准，本机只缓存服务端返回的名字", async () => {
+    localStorage.removeItem("monitorBot:assistantName");
+    const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ name: "moni" }), { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     expect((await assistantApi.get()).name).toBe("moni");
+    fetch.mockImplementation(async () => new Response(JSON.stringify({ name: "小助" }), { status: 200 }));
     expect((await assistantApi.save("小助")).name).toBe("小助");
-    expect((await assistantApi.get()).name).toBe("小助");
-    fetch.mockImplementation(async () => new Response(JSON.stringify({ name: "阿福" }), { status: 200 }));
-    expect((await assistantApi.get()).name).toBe("阿福");
-    expect(assistantApi.cached()).toBe("阿福");
-    fetch.mockImplementation(async () => new Response(JSON.stringify({ message: "服务暂时不可用" }), { status: 500 }));
-    await expect(assistantApi.save("x")).rejects.toThrow();
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({ name: "小助" });
+    expect(assistantApi.cached()).toBe("小助");
+    // A route that is missing or failing never pretends the rename was saved.
+    fetch.mockImplementation(async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
+    await expect(assistantApi.save("阿福")).rejects.toThrow();
+    await expect(assistantApi.get()).rejects.toThrow();
+    expect(assistantApi.cached()).toBe("小助");
   });
 });

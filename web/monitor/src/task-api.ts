@@ -1,5 +1,5 @@
 import { request } from "./api";
-import type { AcceptTaskBody, AcceptTaskResult, SessionList, TaskChanges } from "./task-contract";
+import type { AcceptTaskBody, AcceptTaskResult, SessionList, SessionView, TaskChanges } from "./task-contract";
 
 const base = "/api/monitor";
 export const taskApi = {
@@ -8,6 +8,8 @@ export const taskApi = {
     request<TaskChanges>(base + "/tasks" + (since ? "?since=" + encodeURIComponent(since) : ""), signal ? { signal } : {}),
   sessions: (before?: string, signal?: AbortSignal) =>
     request<SessionList>(base + "/sessions" + (before ? "?before=" + encodeURIComponent(before) : ""), signal ? { signal } : {}),
+  // Creates the single main session once; concurrent calls return the same one.
+  ensureMain: () => request<SessionView>(base + "/sessions/main", { method: "POST", body: "{}" }),
   accept: (body: AcceptTaskBody) =>
     request<AcceptTaskResult>(base + "/tasks", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 }),
 };

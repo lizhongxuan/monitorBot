@@ -97,7 +97,10 @@ try{
   await page.getByLabel("这台电脑",{exact:true}).click();
   for(const name of ["资料助手","写作助手"])await post("/bots",{name,instanceId:"kiro",model:"default"});
   // The server picks the main Bot (the first one bound); the request cannot name one.
-  const started=await post("/messages",{requestId:randomUUID(),message:"查一下今天的 AI 新闻"});
+  // The workbench sends to the one main session (POST /sessions/main creates it once).
+  const mainSession=await fetch(url+"/api/monitor/sessions/main",{method:"POST",headers:{"Content-Type":"application/json","x-csrf-token":csrfToken},body:"{}"});
+  assert.equal(mainSession.status,200,await mainSession.clone().text());
+  const started=await post("/messages",{requestId:randomUUID(),chatId:(await mainSession.json()).id,message:"查一下今天的 AI 新闻"});
   const poll=()=>post("/"+started.id+"/refresh",{});
   assert.equal((await poll()).status,"WORKING");
   assert.deepEqual(decisions,[{behavior:"allow",requestId:"only-once"}]);

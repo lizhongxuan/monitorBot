@@ -427,7 +427,9 @@ try {
     {kind:"question",id:"b".repeat(64),turnId:"q",title:"需要哪些内容？",detail:"选择范围或补充说明",options:["全部","仅标题"]},
     {kind:"permission",id:"c".repeat(64),turnId:"q",tool:"保存文件",input:"示例.txt",canAllow:true}
   ];
-  await page.route("**/api/monitor/chats/pin",route=>route.fulfill({json:{chatId:pausedId}}));
+  // The paused chat is the member's main session (as GET /sessions reports it).
+  await page.route("**/api/monitor/sessions",route=>route.fulfill({json:{main:{id:pausedId,kind:"main",title:"主会话",
+    owner:{kind:"main",botId:null,name:"moni"},taskId:null,receipt:null,parentId:null,status:"NEEDS_CONFIRM",createdAt:now,updatedAt:now},items:[]}}));
   const path="**/api/monitor/chats/"+pausedId;
   await page.route(path,route=>route.fulfill({json:pendingChat}));
   await page.route(path+"/refresh",route=>{

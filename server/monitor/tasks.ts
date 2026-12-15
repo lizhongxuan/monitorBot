@@ -27,9 +27,10 @@ const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 
 export function validAssistantName(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
-  const name = raw.trim();
+  // Same rule as the Bot settings form (assistant.ts validateAssistantName).
+  const name = raw.normalize("NFKC").trim();
   const length = [...name].length;
-  return length >= 1 && length <= 32 && !/\p{Cc}/u.test(name) ? name : null;
+  return length >= 1 && length <= 32 && !/[\p{Cc}\p{Cf}]/u.test(name) ? name : null;
 }
 
 export async function assistantName(tx: StoreTransaction): Promise<string> {

@@ -273,17 +273,17 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     return rev;
   }
 
-  // The main session is resolved once: the server's main session, else the
-  // chat that already receives notifications (the legacy pin).
+  // The main session is resolved once: the server's main session, created on
+  // first use (POST /sessions/main moves the alert pin to it).
   async function resolveMain(): Promise<string | null> {
     try {
-      const listed = (await taskApi.sessions()).main?.id;
-      if (listed) {
-        try { await chatApi.history(listed); return listed; }
-        catch (e) { if (!(e instanceof MonitorApiError && e.status === 404)) throw e; }
-      }
-    } catch (e) { if (e instanceof MonitorApiError && [401, 403].includes(e.status)) throw e; }
-    return (await chatApi.pin()).chatId;
+      return (await taskApi.sessions()).main?.id ?? (await taskApi.ensureMain()).id;
+    } catch (e) {
+      if (!(e instanceof MonitorApiError && [404, 405].includes(e.status))) throw e;
+      // shortcut: a server without the session routes keeps the chat that
+      // receives notifications (the legacy pin) as main; drop with old servers.
+      return (await chatApi.pin()).chatId;
+    }
   }
   async function toMain(turnId?: string) {
     if (reminder.busy) return;

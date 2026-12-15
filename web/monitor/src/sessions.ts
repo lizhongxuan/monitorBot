@@ -53,10 +53,15 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
 }): SubRow[] {
   const rows = new Map<string, SubRow>();
   const exec = (owner: { kind: "main" | "sub"; name: string }) => owner.kind === "main" ? mainName : owner.name;
+  // Every sub-session is read-only (TODO PA-03; the server answers 403 for a
+  // task's sub-session): changes are said in the main session. A sub session
+  // without a task is a migrated old chat.
   for (const s of sessions) {
     if (s.kind !== "sub" || s.id === mainId) continue;
-    rows.set(s.id, { id: s.id, chatId: s.id, taskId: s.taskId, receipt: s.receipt, title: s.title, exec: exec(s.owner),
-      ownerKind: s.owner.kind, status: s.status, summary: "", updatedAt: s.updatedAt, readOnly: s.owner.kind !== "main" });
+    const legacy = !s.taskId;
+    rows.set(s.id, { id: s.id, chatId: s.id, taskId: s.taskId, receipt: s.receipt, title: s.title || (legacy ? "旧对话" : ""),
+      exec: legacy ? "旧对话" : exec(s.owner), ownerKind: legacy ? "legacy" : s.owner.kind, status: s.status, summary: "",
+      updatedAt: s.updatedAt, readOnly: true });
   }
   for (const t of tasks) {
     if (t.sessionId && t.sessionId === mainId) continue;
@@ -66,7 +71,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
       exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
-      readOnly: t.owner.kind !== "main" });
+      readOnly: true });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;

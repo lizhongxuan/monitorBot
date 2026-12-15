@@ -496,7 +496,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(changes[1]).toMatchObject({toolScope:null,approvalMode:"ask",browser:true});
       expect(changes[1]).not.toHaveProperty("mcpServers");
       const identity=await post("/messages",{requestId:randomUUID(),message:"你能干嘛"});
-      expect(identity.json().messages.at(-1).content).toMatch(/^我是 研究助手，你的个人助理。/);
+      // The introduction uses the main Bot's stored name (GET /assistant), not the bound Bot's upstream name.
+      expect(identity.json().messages.at(-1).content).toMatch(/^我是 moni，你的个人助理。/);
       expect(count).toBe(0);
       // Simulate the previous release's persisted profile and upstream scope.
       const adminScope={...scope,userId:"fixture-super-admin"};

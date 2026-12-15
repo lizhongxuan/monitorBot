@@ -1,7 +1,8 @@
-// The main Bot's display name (AssistantProfile.name, default "moni"). Callers
-// inject it; until GET /api/monitor/assistant is wired, chat.ts passes the
-// bound Bot's name and an empty name falls back to the default.
-export const DEFAULT_ASSISTANT_NAME = "moni";
+// The main Bot's display name (AssistantProfile.name, default "moni"). chat.ts
+// injects the name stored by GET/PATCH /api/monitor/assistant; an empty name
+// falls back to the default.
+import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
+export { DEFAULT_ASSISTANT_NAME };
 export function botIdentity(name?: string) {
   return name?.normalize("NFKC").trim() || DEFAULT_ASSISTANT_NAME;
 }

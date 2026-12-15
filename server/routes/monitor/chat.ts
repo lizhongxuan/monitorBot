@@ -18,7 +18,8 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
-import { acceptTask, mainBotId } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, mainBotId } from "../../monitor/tasks.ts";
+import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { strictKeys } from "./tasks.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -66,16 +67,16 @@ async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefi
   const result = await tx.query<ChatHead>(
     `SELECT c.id,c.title,c.updated_at AS "updatedAt",c.bot_id AS "botId",c.thread_id AS thread,
             EXISTS(SELECT 1 FROM monitor_chat_pins p WHERE p.chat_id=c.id AND p.ended_at IS NULL) AS pinned,
-            (SELECT b.profile->>'name' FROM monitor_native_bots b
-              WHERE b.organization_id=c.organization_id AND b.project_id=c.project_id AND b.user_id=c.user_id
-                AND c.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS "assistantName",
+            -- Every reply, old chats included, speaks as the main Bot's current name (GET /assistant).
+            coalesce((SELECT a.name FROM monitor_assistant_profiles a WHERE a.organization_id=c.organization_id
+              AND a.project_id=c.project_id AND a.user_id=c.user_id),$6) AS "assistantName",
             last.native_run AS run,coalesce(last.status,'READY') AS status,last.id AS "turnId",last.version,last.message AS "lastMessage",last.answer=$5 AS "requestedDetails",
             coalesce((SELECT refs FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1),'[]'::jsonb) AS refs
        FROM monitor_chats c LEFT JOIN LATERAL (
          SELECT id,${currentStatus} AS status,version,answer,message,native_run FROM monitor_chat_turns
           WHERE chat_id=c.id ${turnPriority}
        ) last ON true
-      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$4`, [...owner(tx), id, requestPrompt]);
+      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$4`, [...owner(tx), id, requestPrompt, DEFAULT_ASSISTANT_NAME]);
   return result.rows[0];
 }
 
@@ -187,7 +188,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
   const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
-  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message, profile?.name ?? chat?.assistantName ?? undefined);
+  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message, chat?.assistantName ?? await assistantName(tx));
   const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
   const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));

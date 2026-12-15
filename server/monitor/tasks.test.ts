@@ -18,6 +18,7 @@ import { processTaskJob, reconcileInterruptedTaskDispatches, writeBack } from ".
 import { mainBotId, TASK_JOB_KINDS } from "./tasks.ts";
 import { ALWAYS_CONFIRM, answerConfirmation, consumeConfirmation, decide, requestConfirmation } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
+import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
 import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -248,13 +249,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const count = await database.transaction(user, tx => tx.query("SELECT count(*)::int AS n FROM monitor_chats WHERE kind='main'"));
     expect(count.rows[0]!.n).toBe(1);
     expect((await api("GET", "/assistant")).json()).toEqual({ name: "moni" });
-    for (const bad of ["", "   ", "a\u0007b", "x".repeat(33)]) expect((await api("PATCH", "/assistant", { name: bad })).statusCode).toBe(400);
+    for (const bad of ["", "   ", "a\u0007b", "a\u200bb", "x".repeat(33)]) expect((await api("PATCH", "/assistant", { name: bad })).statusCode).toBe(400);
+    expect((await api("PATCH", "/assistant", { name: "ＡＢ" })).json()).toEqual({ name: "AB" });
     expect((await api("PATCH", "/assistant", { name: "  小莫  " })).json()).toEqual({ name: "小莫" });
+    // The server-side self-introduction in the main session speaks with the stored name.
+    const inMain = (await api("POST", "/chats/messages", { requestId: "intro-" + randomUUID(), chatId: [...ids][0], message: "你是谁？" })).json<ChatDetail>();
+    expect(inMain.messages.at(-1)?.content).toMatch(/^我是 小莫，你的个人助理。/);
     const sessions = (await api("GET", "/sessions")).json<SessionList>();
     expect(sessions.main).toMatchObject({ id: [...ids][0], kind: "main", owner: { kind: "main", name: "小莫" } });
     expect(sessions.items.every(s => s.kind === "sub")).toBe(true);
     const audit = await database.transaction(user, tx => tx.query("SELECT count(*)::int AS n FROM audit_log WHERE action='assistant.rename'"));
-    expect(audit.rows[0]!.n).toBe(1);
+    expect(audit.rows[0]!.n).toBe(2);
     await api("PATCH", "/assistant", { name: "moni" });
   });
 
