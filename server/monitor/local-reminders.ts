@@ -1,0 +1,252 @@
+// PA-15 (line B2): local reminders for alerts, recovery notices and task results.
+// A reminder is generated once per member (unique dedupe key), shown when an open window
+// displays it and read when the member opens it. Its text is source or task data: it is
+// stored and displayed as text, never sent to a Bot and never turned into a task.
+import { randomUUID } from "node:crypto";
+import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "../../web/monitor/src/reminder-contract.ts";
+import type { ReceiptLookup } from "./notification-receipt.ts";
+import type { MonitorDatabase } from "./store/database.ts";
+import { appendAudit } from "./store/repositories.ts";
+import type { StoreScope, StoreTransaction } from "./store/types.ts";
+
+const RESULT_STATUSES = ["DONE", "FAILED"] as const;
+const SCAN_LIMIT = 500;
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+// Control characters are dropped so stored text cannot fake structure in a terminal or log.
+function text(value: unknown, max: number): string {
+  return typeof value === "string" ? value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, max) : "";
+}
+
+async function activeMembers(tx: StoreTransaction): Promise<string[]> {
+  return (await tx.query<{ userId: string }>(
+    `SELECT user_id AS "userId" FROM project_memberships WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`,
+    [tx.scope.organizationId, tx.scope.projectId],
+  )).rows.map((row) => row.userId);
+}
+
+/**
+ * Store one reminder per active member for an in-app notice. Idempotent: running it again
+ * (a retry, a receipt check after a restart) only fills in what is missing.
+ * Returns how many reminders exist for the notice afterwards.
+ */
+export async function generateNoticeReminders(tx: StoreTransaction, notificationId: string): Promise<number> {
+  const scope = [tx.scope.organizationId, tx.scope.projectId];
+  const notice = (await tx.query<{ summary: unknown; eventId: string; eventTitle: string; linkUser: string | null; taskId: string | null }>(
+    `SELECT n.summary, e.id AS "eventId", e.title AS "eventTitle", link.user_id AS "linkUser", link.task_id AS "taskId"
+       FROM notifications n
+       JOIN tickets t ON t.organization_id=n.organization_id AND t.project_id=n.project_id AND t.id=n.ticket_id
+       JOIN monitor_events e ON e.organization_id=t.organization_id AND e.project_id=t.project_id AND e.id=t.event_id
+       LEFT JOIN rule_versions rv ON rv.organization_id=e.organization_id AND rv.project_id=e.project_id AND rv.id=e.rule_version_id
+       LEFT JOIN monitor_task_monitors link ON link.organization_id=rv.organization_id AND link.project_id=rv.project_id AND link.rule_id=rv.rule_id
+      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.id=$3 AND n.channel='in-app'`, [...scope, notificationId],
+  )).rows[0];
+  if (!notice) return 0;
+  const summary = record(notice.summary);
+  const kind: ReminderKind = summary.notificationKind === "RECOVERY" ? "RECOVERY" : "ALERT";
+  const title = text(summary.summary, 300) || text(notice.eventTitle, 300) || "监控提醒";
+  const body = text(summary.reason, 2000);
+  for (const userId of await activeMembers(tx)) {
+    // The linked task belongs to one member; only that member's reminder names it.
+    const taskId = notice.linkUser === userId ? notice.taskId : null;
+    await tx.query(
+      `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, notification_id, event_id, task_id, title, body)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
+      [randomUUID(), ...scope, userId, kind, "notification:" + notificationId, notificationId, notice.eventId, taskId, title, body],
+    );
+  }
+  return Number((await tx.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND notification_id=$3",
+    [...scope, notificationId],
+  )).rows[0]?.n ?? 0);
+}
+
+type Outcome = { status: "DELIVERED"; deliveryRef?: string } | { status: "FAILED"; errorCode: string } | { status: "UNKNOWN"; errorCode: string };
+
+/**
+ * The local in-app channel. Delivering a notice means storing its reminders on this
+ * machine. The receipt check reads those rows; when the original attempt left none, it
+ * fills them in ("retry only adds the reminder"): the evaluation, the ticket and the
+ * notice itself are never redone, and the unique key prevents a second copy.
+ */
+export class LocalReminderAdapter {
+  private readonly database: MonitorDatabase;
+  private readonly scope: StoreScope;
+  constructor(database: MonitorDatabase, scope: StoreScope) {
+    this.database = database;
+    this.scope = scope;
+  }
+
+  async send(input: { notificationId: string; channel: string }): Promise<Outcome> {
+    if (input.channel !== "in-app") return { status: "FAILED", errorCode: "CHANNEL_UNCONFIGURED" };
+    const count = await this.database.transaction(this.scope, (tx) => generateNoticeReminders(tx, input.notificationId));
+    return count > 0
+      ? { status: "DELIVERED", deliveryRef: `local-in-app:${input.notificationId}` }
+      : { status: "FAILED", errorCode: "NO_LOCAL_RECIPIENT" };
+  }
+
+  lookupReceipt: ReceiptLookup = async (identity) => {
+    if (identity.channel !== "in-app") return { status: "UNKNOWN" };
+    const count = await this.database.transaction(this.scope, (tx) => generateNoticeReminders(tx, identity.notificationId));
+    return count > 0
+      ? { ...identity, status: "DELIVERED", deliveryRef: `local-in-app:${identity.notificationId}` }
+      : { status: "UNKNOWN" };
+  };
+}
+
+/**
+ * Read only on monitor_tasks: one RESULT reminder when a member's task revision ends
+ * DONE or FAILED. The first scan only sets the cursor, so old history is not replayed.
+ */
+export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope): Promise<number> {
+  const members = await database.transaction(projectScope, activeMembers);
+  let created = 0;
+  for (const userId of members) {
+    created += await database.transaction({ ...projectScope, userId }, async (tx) => {
+      const owner = [tx.scope.organizationId, tx.scope.projectId, userId];
+      const now = (await tx.query<{ c: string }>("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS c")).rows[0]!.c;
+      const saved = (await tx.query<{ c: string }>(
+        "SELECT task_cursor::text AS c FROM monitor_reminder_cursors WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 FOR UPDATE", owner,
+      )).rows[0]?.c;
+      let next = now;
+      let inserted = 0;
+      if (saved !== undefined) {
+        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string }>(
+          `SELECT id, revision, status, title, summary, change_xid::text AS xid FROM monitor_tasks
+            WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)
+            ORDER BY change_xid, id LIMIT ${SCAN_LIMIT}`, [...owner, saved, [...RESULT_STATUSES]],
+        )).rows;
+        // shortcut: a full page resumes from its last transaction id; rows at that id repeat and are deduplicated.
+        if (rows.length === SCAN_LIMIT) next = rows.at(-1)!.xid;
+        for (const task of rows) {
+          const result = await tx.query(
+            `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, task_id, task_revision, title, body)
+             VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9)
+             ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
+            [randomUUID(), ...owner, `task:${task.id}:r${task.revision}:${task.status}`, task.id, task.revision,
+              `${text(task.title, 260) || "任务"} · ${task.status === "DONE" ? "已完成" : "未完成"}`, text(task.summary, 2000)],
+          );
+          inserted += result.rowCount ?? 0;
+        }
+      }
+      await tx.query(
+        `INSERT INTO monitor_reminder_cursors (organization_id, project_id, user_id, task_cursor) VALUES ($1,$2,$3,$4::xid8)
+         ON CONFLICT (organization_id, project_id, user_id) DO UPDATE SET task_cursor=EXCLUDED.task_cursor, updated_at=clock_timestamp()`,
+        [...owner, next],
+      );
+      return inserted;
+    });
+  }
+  return created;
+}
+
+type Row = {
+  id: string; kind: ReminderKind; state: ReminderState; title: string; body: string; eventId: string | null;
+  notificationId: string | null; taskId: string | null; taskRevision: number | null; receipt: string | null; taskTitle: string | null;
+  createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
+};
+const iso = (value: Date | null) => value ? value.toISOString() : null;
+function view(row: Row): ReminderView {
+  return {
+    id: row.id, kind: row.kind, state: row.state, title: row.title, body: row.body, eventId: row.eventId, notificationId: row.notificationId,
+    task: row.taskId ? { id: row.taskId, receipt: row.receipt, revision: row.taskRevision, title: row.taskTitle } : null,
+    createdAt: row.createdAt.toISOString(), shownAt: iso(row.shownAt), readAt: iso(row.readAt),
+    showAttempts: row.showAttempts, lastShowError: row.lastShowError,
+  };
+}
+const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId", r.notification_id AS "notificationId",
+  r.task_id AS "taskId", coalesce(r.task_revision, t.revision) AS "taskRevision", t.receipt, t.title AS "taskTitle",
+  r.created_at AS "createdAt", r.shown_at AS "shownAt", r.read_at AS "readAt", r.show_attempts AS "showAttempts",
+  r.last_show_error AS "lastShowError"`;
+const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
+  AND t.user_id=r.user_id AND t.id=r.task_id`;
+
+/** The member's reminders, newest first, plus in-app notices whose delivery is still UNKNOWN. */
+export async function listReminders(tx: StoreTransaction, limit = 50): Promise<ReminderList> {
+  const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+  const rows = (await tx.query<Row>(
+    `SELECT ${COLUMNS} FROM ${FROM} WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3
+      ORDER BY r.created_at DESC, r.id DESC LIMIT $4`, [...owner, limit],
+  )).rows;
+  const unknown = (await tx.query<Row>(
+    `SELECT n.id, CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END AS kind, 'UNKNOWN' AS state,
+            left(coalesce(nullif(n.summary->>'summary',''), e.title), 300) AS title, left(coalesce(n.summary->>'reason',''), 2000) AS body,
+            e.id AS "eventId", n.id AS "notificationId", NULL AS "taskId", NULL::int AS "taskRevision", NULL AS receipt, NULL AS "taskTitle",
+            n.created_at AS "createdAt", NULL::timestamptz AS "shownAt", NULL::timestamptz AS "readAt", 0 AS "showAttempts", n.last_error AS "lastShowError"
+       FROM notifications n
+       JOIN tickets tk ON tk.organization_id=n.organization_id AND tk.project_id=n.project_id AND tk.id=n.ticket_id
+       JOIN monitor_events e ON e.organization_id=tk.organization_id AND e.project_id=tk.project_id AND e.id=tk.event_id
+      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.channel='in-app' AND n.status IN ('UNKNOWN','SENDING')
+        AND NOT EXISTS (SELECT 1 FROM monitor_reminders r WHERE r.organization_id=n.organization_id AND r.project_id=n.project_id
+          AND r.user_id=$3 AND r.notification_id=n.id)
+      ORDER BY n.created_at DESC, n.id DESC LIMIT $4`, [...owner, limit],
+  )).rows;
+  const items = [...unknown, ...rows].map(view).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
+  const unread = Number((await tx.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND state<>'READ'", owner,
+  )).rows[0]!.n) + unknown.length;
+  return { items, unread };
+}
+
+async function one(tx: StoreTransaction, id: string): Promise<ReminderView | undefined> {
+  const row = (await tx.query<Row>(`SELECT ${COLUMNS} FROM ${FROM} WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.id=$4`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, id])).rows[0];
+  return row && view(row);
+}
+
+/** GENERATED -> SHOWN. A repeat, or a reminder already read, changes nothing. */
+export async function markReminderShown(tx: StoreTransaction, id: string) {
+  await tx.query(`UPDATE monitor_reminders SET state='SHOWN', shown_at=clock_timestamp(), last_show_error=NULL, updated_at=clock_timestamp()
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND state='GENERATED'`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, id]);
+  return one(tx, id);
+}
+
+/** Any state -> READ. A reminder read without being shown first also records shown_at. */
+export async function markReminderRead(tx: StoreTransaction, id: string) {
+  await tx.query(`UPDATE monitor_reminders SET state='READ', read_at=coalesce(read_at, clock_timestamp()),
+      shown_at=coalesce(shown_at, clock_timestamp()), updated_at=clock_timestamp()
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND state<>'READ'`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, id]);
+  return one(tx, id);
+}
+
+/** The window could not display it: the reminder stays GENERATED and is shown again later. */
+export async function markReminderShowFailed(tx: StoreTransaction, id: string, code: string) {
+  const updated = await tx.query(`UPDATE monitor_reminders SET show_attempts=show_attempts+1, last_show_error=$5, updated_at=clock_timestamp()
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND state='GENERATED'`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, id, code]);
+  if (updated.rowCount) {
+    await appendAudit(tx, { action: "reminder.show.failed", objectType: "reminder", objectId: id, outcome: "FAILED", details: { code } });
+  }
+  return one(tx, id);
+}
+
+/** Alerts of this rule name this task from now on. Reads monitor_tasks only to check ownership. */
+export async function linkTaskMonitor(tx: StoreTransaction, taskId: string, ruleId: string): Promise<"linked" | "task_missing" | "rule_missing" | "conflict"> {
+  const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+  if (!(await tx.query("SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4", [...owner, taskId])).rowCount) return "task_missing";
+  if (!(await tx.query("SELECT 1 FROM rules WHERE organization_id=$1 AND project_id=$2 AND id=$3", [owner[0], owner[1], ruleId])).rowCount) return "rule_missing";
+  const saved = await tx.query<{ taskId: string }>(
+    `INSERT INTO monitor_task_monitors (organization_id, project_id, rule_id, user_id, task_id) VALUES ($1,$2,$5,$3,$4)
+     ON CONFLICT (organization_id, project_id, rule_id) DO UPDATE SET rule_id=EXCLUDED.rule_id
+     RETURNING task_id AS "taskId"`, [...owner, taskId, ruleId]);
+  if (saved.rows[0]?.taskId !== taskId) return "conflict";
+  await appendAudit(tx, { action: "reminder.task_link", objectType: "rule", objectId: ruleId, outcome: "SUCCEEDED", details: { taskId } });
+  return "linked";
+}
+
+/** For the receipts page: this member's reminder state and task for each notice. */
+export async function reminderReceipts(tx: StoreTransaction, notificationIds: string[]) {
+  const rows = notificationIds.length ? (await tx.query<{ notificationId: string; state: ReminderState; taskId: string | null; receipt: string | null }>(
+    `SELECT r.notification_id AS "notificationId", r.state, r.task_id AS "taskId", t.receipt FROM ${FROM}
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.notification_id = ANY($4::uuid[])`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, notificationIds],
+  )).rows : [];
+  return new Map(rows.map((row) => [row.notificationId, {
+    state: row.state, ...(row.taskId ? { task: { id: row.taskId, receipt: row.receipt } } : {}),
+  }]));
+}

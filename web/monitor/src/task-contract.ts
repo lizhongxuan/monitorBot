@@ -206,3 +206,8 @@ export type {
   SourceProfile, SourceDelivery, StrategyPlan, StrategyProposal, MonitorStrategy,
   CombinationCheck, ConfigCombination, CoverageGap, CollectorCoverage,
 } from "./monitor-b1-contract.ts";
+
+// --- line B2 ---
+// PA-15 local reminders (alerts, recovery notices, task results). Shapes live in
+// reminder-contract.ts; GET /api/monitor/reminders -> ReminderList.
+export type { ReminderKind, ReminderList, ReminderState, ReminderTaskRef, ReminderView } from "./reminder-contract.ts";

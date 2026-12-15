@@ -29,6 +29,8 @@ import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
 import { TASK_JOB_KINDS } from "./monitor/tasks.ts";
+import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
+import { MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelCallReason, recordModelCall, sourceEventModelReasons } from "./monitor/model-budget.ts";
 import {
   appendAudit,
   appendOutboxEvent,
@@ -1295,6 +1297,11 @@ async function processRequestTrial(
   let submitted: BotSubmitResult;
   try { submitted = await adapter.submit({ message }); }
   catch { submitted = { status: "unknown", reason: "connection" }; }
+  await recordModelCall(database, scope, {
+    purpose: "request.config_draft", reason: "用户请求为监控需求起草规则与采集器。", operationId: job.operation_id,
+    promptChars: message.length, replyChars: submitted.status === "completed" ? submitted.reply.length : null, outcome: submitted.status,
+    limits: { rateLimit: config.botApiRateLimit, rateWindowMs: config.botApiRateWindowMs, maxMessageChars: BOT_MESSAGE_MAX_CHARS },
+  });
   const modelId = `openmausbot:${config.openMausBotBotId}`;
   if (submitted.status === "completed") {
     await finalizeRequestDraftReply(database, scope, job, submitted.reply, submitted.thread, modelId,
@@ -2553,9 +2560,10 @@ async function markNotificationUnknown(
 }
 
 export async function reconcileInterruptedNotifications(database: MonitorDatabase, scope: StoreScope, olderThanMs: number): Promise<number> {
-  return database.transaction(scope, async (tx) => {
-    const stale = await tx.query<{ id: string }>(
-      `SELECT notification.id
+  const local: string[] = [];
+  const count = await database.transaction(scope, async (tx) => {
+    const stale = await tx.query<{ id: string; channel: string }>(
+      `SELECT notification.id, notification.channel
          FROM notifications AS notification
         WHERE notification.organization_id = $1 AND notification.project_id = $2
           AND notification.status = 'SENDING'
@@ -2573,23 +2581,32 @@ export async function reconcileInterruptedNotifications(database: MonitorDatabas
       [scope.organizationId, scope.projectId, Math.max(1, olderThanMs)],
     );
     for (const row of stale.rows) {
-      await markNotificationUnknown(tx, row.id, "NOTIFICATION_DELIVERY_INTERRUPTED");
+      if (await markNotificationUnknown(tx, row.id, "NOTIFICATION_DELIVERY_INTERRUPTED") && row.channel === "in-app") local.push(row.id);
     }
     return stale.rowCount ?? stale.rows.length;
   });
+  // PA-15: after a restart, check the original local record first; only a missing reminder is added.
+  const lookup = new LocalReminderAdapter(database, scope).lookupReceipt;
+  for (const id of local) await inspectNotificationReceipt(database, scope, id, lookup);
+  return count;
 }
 
 export async function deliverNotification(
   database: MonitorDatabase,
   scope: StoreScope,
   job: StoredJob,
-  adapter: NotificationDeliveryAdapter = new InAppNotificationAdapter(),
+  // PA-15: the in-app channel stores local reminders and can check its own receipts.
+  adapter: NotificationDeliveryAdapter = new LocalReminderAdapter(database, scope),
 ): Promise<Record<string, unknown>> {
   const notificationId = safeText(record(job.payload).notificationId, 80);
   const attempt = await database.transaction(scope, (tx) => beginNotificationDelivery(tx, notificationId));
   if ("status" in attempt) {
     if (attempt.status === "SENDING") {
       const changed = await database.transaction(scope, (tx) => markNotificationUnknown(tx, notificationId, "NOTIFICATION_ATTEMPT_RECLAIMED"));
+      if (changed && adapter.lookupReceipt) {
+        const checked = await inspectNotificationReceipt(database, scope, notificationId, adapter.lookupReceipt.bind(adapter));
+        if (checked.status !== "UNKNOWN") return checked;
+      }
       return { status: "UNKNOWN", ...(changed ? { errorCode: "NOTIFICATION_ATTEMPT_RECLAIMED" } : {}) };
     }
     if (attempt.status === "UNKNOWN" && adapter.lookupReceipt) {
@@ -3559,6 +3576,11 @@ async function processBotSubmission(
   if (begin.kind !== "ready") return;
 
   const submitted: BotSubmitResult = await adapter.submit({ message, ...(continuationThread ? { thread: continuationThread } : {}) });
+  await recordModelCall(database, scope, {
+    purpose: "source.event.judgment", reason: modelCallReason(job), operationId: job.operation_id, sourceEventId: plan.sourceEventId,
+    promptChars: message.length, replyChars: submitted.status === "completed" ? submitted.reply.length : null, outcome: submitted.status,
+    limits: { rateLimit: config.botApiRateLimit, rateWindowMs: config.botApiRateWindowMs, maxMessageChars: BOT_MESSAGE_MAX_CHARS, maxDataRounds: BOT_DATA_ROUND_MAX },
+  });
   const modelId = "openmausbot:" + String(config.openMausBotBotId ?? "configured-bot");
   if (continuationThread && "thread" in submitted && submitted.thread !== continuationThread) {
     const detail = { code: "BOT_THREAD_MISMATCH", sourceEventId: plan.sourceEventId, attemptId };
@@ -4117,7 +4139,7 @@ export async function processTicketSilenceExpiry(database: MonitorDatabase, scop
   });
 }
 
-async function processJob(
+export async function processJob(
   database: MonitorDatabase,
   scope: StoreScope,
   job: StoredJob,
@@ -4154,17 +4176,23 @@ async function processJob(
     else await failBotContinuationWithoutConfig(database, scope, job);
     return;
   }
-  if (job.kind === "source.event.evaluate") {
+  if (job.kind === "source.event.evaluate" || job.kind === SOURCE_EVENT_MODEL) {
+    // PA-12: approved rules decide first, with or without a Bot. Only what they cannot
+    // decide moves to the model loop; without a Bot it stays UNKNOWN by rule.
     const connection = record(job.payload).objectType === "connection_attempt";
-    if (botAdapter && !connection) {
+    if (botAdapter && !connection && job.kind === SOURCE_EVENT_MODEL) {
       await processBotSubmission(database, scope, job, config, botAdapter);
-    } else if (connection || (config.localFixtureAuth && config.nodeEnv !== "production")) {
-      const result = await evaluateSourceEvent(database, scope, job);
-      const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
-      if (!done) throw new Error("LEASE_LOST");
-    } else {
-      throw new Error("BOT_CONFIGURATION_REQUIRED");
+      return;
     }
+    const reasons = botAdapter && !connection && job.kind === "source.event.evaluate"
+      ? await database.transaction(scope, (tx) => sourceEventModelReasons(tx, job)) : [];
+    if (reasons.length) {
+      if (!(await database.transaction(scope, (tx) => deferToModel(tx, job, reasons)))) throw new Error("LEASE_LOST");
+      return;
+    }
+    const result = await evaluateSourceEvent(database, scope, job);
+    const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
+    if (!done) throw new Error("LEASE_LOST");
     return;
   }
   if (job.kind === "notification.deliver") {
@@ -4224,19 +4252,29 @@ async function run(): Promise<void> {
   // Task jobs wait on a slow local Bot; monitoring jobs must not queue behind them.
   const handle = (scope: StoreScope, job: StoredJob, signal: AbortSignal) =>
     processJob(database, scope, job, pool, config, botAdapter, signal);
+  // PA-15: task results become local reminders within seconds (reads monitor_tasks only).
+  let scanning = false;
+  const reminders = setInterval(() => {
+    if (scanning) return;
+    scanning = true;
+    void (async () => { for (const scope of scopes) await generateTaskResultReminders(database, scope); })()
+      .catch(() => process.stderr.write("task result reminders failed\n")).finally(() => { scanning = false; });
+  }, 5_000);
   await Promise.all([
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
+    // PA-12: a slow model must not hold up due checks and notices.
+    runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":model", kinds: MODEL_JOB_KINDS, handle, stopped: () => stopping }),
     runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_JOB_KINDS, handle, stopped: () => stopping,
       sweep: taskSweep, sweepEveryMs: 5_000 }),
   ]);
+  clearInterval(reminders);
   await database.close();
 }
 
-// Every job kind processJob handles outside the task loop. A kind missing here
-// is never claimed, so add new monitoring kinds to this list.
+// Every job kind processJob handles outside the task and model loops. A kind missing
+// here (or in MODEL_JOB_KINDS) is never claimed, so add new monitoring kinds to this list.
 export const MONITOR_JOB_KINDS = [
-  "request.trial", "request.trial.inspect", "gap.recheck", "source.event.inspect", "source.event.bot_submit",
-  "source.event.evaluate", "notification.deliver", "ticket.silence.expire", "collector.poll",
+  "gap.recheck", "source.event.evaluate", "notification.deliver", "ticket.silence.expire", "collector.poll",
 ] as const;
 
 /**

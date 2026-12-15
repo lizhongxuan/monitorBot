@@ -1,0 +1,92 @@
+// Line B2 (PA-15): local reminders in the main session, styled like the design's
+// "监控通知 · 标题 · 摘要" lines. The text is shown as plain text and nothing here sends it on.
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReminderView } from "./reminder-contract";
+import { REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import "./local-reminders.css";
+
+const POLL_MS = 15_000;
+const SHOWN_AFTER_MS = 1_000;
+
+class DisplayGuard extends Component<{ onFail: () => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.onFail(); }
+  render() { return this.state.failed ? <p className="mb-reminder-failed" role="status">提醒暂时无法显示，稍后会重新显示。</p> : this.props.children; }
+}
+
+function time(value: string) {
+  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" }).format(new Date(value));
+}
+
+export function LocalReminders({ openTask, openEvent }: { openTask: (taskId: string) => void; openEvent: (eventId: string) => void }) {
+  const [items, setItems] = useState<ReminderView[]>([]);
+  const [failed, setFailed] = useState(false);
+  const sent = useRef(new Set<string>());
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try { setItems((await reminderApi.list(signal)).items); setFailed(false); }
+    catch { if (!signal?.aborted) setFailed(true); }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(controller.signal); }, POLL_MS);
+    const wake = () => { if (document.visibilityState === "visible") void load(controller.signal); };
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", wake); window.removeEventListener("focus", wake); };
+  }, [load]);
+
+  const { shown, more } = visibleReminders(items);
+  // Report "shown" only after the list stayed on screen for a second in a visible,
+  // focused window; a flash during loading or a collapsed window reports nothing.
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    let timer = 0;
+    const report = () => {
+      const onScreen = !!box.current?.getClientRects().length;
+      const ids = remindersToMarkShown(onScreen ? shown : [], { visible: document.visibilityState === "visible", focused: document.hasFocus() }, sent.current);
+      for (const reminderId of ids) {
+        sent.current.add(reminderId);
+        void reminderApi.shown(reminderId).then((next) => setItems((old) => old.map((item) => item.id === next.id ? next : item)))
+          .catch(() => sent.current.delete(reminderId));
+      }
+    };
+    const later = () => { window.clearTimeout(timer); timer = window.setTimeout(report, SHOWN_AFTER_MS); };
+    later();
+    document.addEventListener("visibilitychange", later);
+    window.addEventListener("focus", later);
+    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", later); window.removeEventListener("focus", later); };
+  });
+
+  const displayFailed = () => {
+    for (const item of shown) if (item.state === "GENERATED") void reminderApi.showFailed(item.id, "RENDER_FAILED").catch(() => undefined);
+  };
+  const read = async (item: ReminderView) => {
+    if (item.state === "UNKNOWN") return;
+    try { const next = await reminderApi.read(item.id); setItems((old) => old.map((x) => x.id === next.id ? next : x)); } catch { /* stays unread */ }
+  };
+
+  if (!shown.length && !failed) return null;
+  return <section ref={box} className="mb-reminders" aria-label="本机提醒">
+    {failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
+    <DisplayGuard onFail={displayFailed}>
+      {shown.map((item) => <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
+        <header>
+          <span className="mb-reminder-kind">{REMINDER_KIND_LABEL[item.kind]}</span>
+          <strong>{item.title}</strong>
+          <small>{time(item.createdAt)} · {REMINDER_STATE_LABEL[item.state]}</small>
+        </header>
+        {item.body && <p>{item.body}</p>}
+        <footer>
+          {item.task && <button onClick={() => { void read(item); openTask(item.task!.id); }}>原任务 {item.task.receipt ?? ""}</button>}
+          {item.eventId && <button onClick={() => { void read(item); openEvent(item.eventId!); }}>查看证据</button>}
+          {item.state === "UNKNOWN" ? <span className="mb-reminder-note">送达未确认，正在核对原记录</span>
+            : <button onClick={() => void read(item)}>标为已读</button>}
+        </footer>
+      </article>)}
+      {more > 0 && <p className="mb-reminder-more">还有 {more} 条未读提醒，可在“运行概览 · 通知回执”查看。</p>}
+    </DisplayGuard>
+  </section>;
+}

@@ -1,0 +1,17 @@
+/* Line B2 (PA-15): local reminders, matching the task confirm cards in the main session. */
+.mb-reminders { display: grid; gap: 8px; margin: 4px 0 12px; }
+.mb-reminder { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid #dbdcf3; border-left: 3px solid var(--accent);
+  border-radius: 12px; background: white; font-size: 13.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.mb-reminder.is-alert { border-left-color: var(--t-red); }
+.mb-reminder.is-recovery { border-left-color: var(--t-green); }
+.mb-reminder.is-result { border-left-color: var(--violet); }
+.mb-reminder[data-state=UNKNOWN] { border-style: dashed; border-left-style: solid; background: var(--soft); }
+.mb-reminder header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.mb-reminder header strong { flex: 1; min-width: 12em; }
+.mb-reminder header small, .mb-reminder-note, .mb-reminder-more, .mb-reminder-failed { color: var(--muted); font-size: 12px; }
+.mb-reminder-kind { padding: 0 7px; border-radius: 999px; background: var(--soft); font-size: 12px; }
+.mb-reminder.is-alert .mb-reminder-kind { background: var(--t-red-bg); color: var(--t-red); }
+.mb-reminder p { margin: 0; white-space: pre-wrap; color: var(--muted); }
+.mb-reminder footer { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.mb-workspace .mb-reminder footer button { color: var(--accent); min-height: 28px; padding: 2px 8px; border: 1px solid var(--edge); border-radius: 8px; }
+.mb-reminder-more, .mb-reminder-failed { margin: 0; }

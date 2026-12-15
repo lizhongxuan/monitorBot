@@ -680,7 +680,15 @@ const superAdminScope = {
       payload: { requestId: nextRequestId("event-recover"), action: "recover", reason: "Resolve synthetic alert." },
     });
     expect(recover.statusCode).toBe(201);
-    expect(recover.json()).toMatchObject({ ticketId: createdTicketId, status: "RESOLVED" });
+    // PA-14: a reported recovery waits for a recheck; it does not close the ticket.
+    expect(recover.json()).toMatchObject({ ticketId: createdTicketId, status: "IN_PROGRESS" });
+    const close = await app.inject({
+      method: "POST",
+      url: `/api/monitor/events/${createdEventId}/actions`,
+      headers: { cookie, "x-csrf-token": session.csrfToken },
+      payload: { requestId: nextRequestId("event-close"), action: "close", reason: "Close synthetic alert." },
+    });
+    expect(close.json()).toMatchObject({ ticketId: createdTicketId, status: "CLOSED" });
 
     const recoveredDetail = await app.inject({
       method: "GET",
@@ -690,7 +698,7 @@ const superAdminScope = {
     expect(recoveredDetail.statusCode).toBe(200);
     expect(recoveredDetail.json()).toMatchObject({
       event: { status: "RESOLVED" },
-      ticket: { status: "RESOLVED" },
+      ticket: { status: "CLOSED" },
     });
   });
 

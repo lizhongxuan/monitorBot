@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 
 import type { AppConfig, SourcePushCredential } from "../../config.ts";
 import { recheckConnection } from "../../monitor/connection-recovery.ts";
+import { recheckRuleEvent } from "../../monitor/rule-recheck.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { acceptsPush } from "../../monitor/source-profile.ts";
@@ -27,7 +28,7 @@ interface SourceEventBody {
 
 interface EventActionBody {
   requestId: string;
-  action: "review" | "action" | "silence" | "recover" | "recheck";
+  action: "review" | "action" | "silence" | "recover" | "recheck" | "close";
   reason: string;
   silenceMinutes?: number;
 }
@@ -315,7 +316,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
   app.post<{ Params: { id: string }; Body: EventActionBody }>("/api/monitor/events/:id/actions", {
     schema: {
       params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
-      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover", "recheck"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 } } },
+      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover", "recheck", "close"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 } } },
     },
   }, async (request, reply) => {
     const actor = requestActor(request);
@@ -338,15 +339,18 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
       if (!ticket) return { status: 409, body: errorBody("TICKET_MISSING", "事件尚无工单，不能记录处置") };
       const isConnection = event.rows[0]!.objectType === "connection_attempt";
       if (!body.reason.trim()) return { status: 422, body: errorBody("REASON_REQUIRED", "请填写处置说明") };
-      if (isConnection && ["RESOLVED", "CLOSED"].includes(ticket.status)) {
-        return { status: 409, body: errorBody("TICKET_NOT_ACTIVE", "该连接工单已结束") };
+      const ended = ["RESOLVED", "CLOSED"].includes(ticket.status);
+      if (ended && (isConnection || ["recover", "recheck", "close"].includes(body.action))) {
+        return { status: 409, body: errorBody("TICKET_NOT_ACTIVE", isConnection ? "该连接工单已结束" : "该工单已结束") };
       }
-      if (body.action === "recheck" || (isConnection && body.action === "recover")) {
+      // PA-14: a person reports recovery; only a recheck with the original version closes the ticket as recovered.
+      if (body.action === "recheck" || body.action === "recover") {
         const eventId = request.params.id;
-        if (!isConnection || (body.action === "recheck" && !ticket.recoveryReportedAt)) {
-          return { status: 409, body: errorBody("RECOVERY_REPORT_REQUIRED", "请先在连接工单中报告恢复，再复评") };
+        if (body.action === "recheck" && !ticket.recoveryReportedAt) {
+          return { status: 409, body: errorBody("RECOVERY_REPORT_REQUIRED", "请先在工单中报告恢复，再复评") };
         }
-        const result = body.action === "recheck" ? await recheckConnection(tx, eventId, ticket.id) : null;
+        const result = body.action === "recheck"
+          ? await (isConnection ? recheckConnection : recheckRuleEvent)(tx, eventId, ticket.id) : null;
         if (body.action === "recheck" && !result) {
           return { status: 409, body: errorBody("RECOVERY_BINDING_MISSING", "无法确认原规则和采集版本，工单继续跟进") };
         }
@@ -377,7 +381,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
             result ? body.reason.trim() + " · " + result.reason : body.reason.trim(), ticket.version],
         );
         await appendAudit(tx, actor, {
-          action: "connection." + body.action, objectType: "event", objectId: eventId, outcome: "SUCCEEDED",
+          action: (isConnection ? "connection." : "event.") + body.action, objectType: "event", objectId: eventId, outcome: "SUCCEEDED",
           details: { ticketId: ticket.id, actionId, status, ...result },
         });
         return { status: 201, body: { id: actionId, ticketId: ticket.id, status, ...result } };
@@ -392,8 +396,9 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
       const restoreEventStatus = ticket.status === "SILENCED"
         ? ticket.silencedFromEventStatus ?? "OPEN"
         : event.rows[0]!.status === "ACKNOWLEDGED" ? "ACKNOWLEDGED" : "OPEN";
-      const actionMap = { review: "ACKNOWLEDGE", action: "START", silence: "SILENCE", recover: "RESOLVE" } as const;
-      const statusMap = { review: "ACKNOWLEDGED", action: "IN_PROGRESS", silence: "SILENCED", recover: "RESOLVED" } as const;
+      // "close" ends a ticket that did not recover (for example a false alarm); it never reads as recovered.
+      const actionMap = { review: "ACKNOWLEDGE", action: "START", silence: "SILENCE", close: "CLOSE" } as const;
+      const statusMap = { review: "ACKNOWLEDGED", action: "IN_PROGRESS", silence: "SILENCED", close: "CLOSED" } as const;
       await tx.query(
         `UPDATE tickets SET status = $4, version = version + 1, updated_at = now(),
                 resolved_at = CASE WHEN $4 = 'RESOLVED' THEN now() ELSE resolved_at END,
@@ -414,7 +419,8 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         await tx.query(
           `UPDATE monitor_events SET status = $4, version = version + 1, updated_at = now()
             WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
-          [actor.organizationId, actor.projectId, request.params.id, statusMap[body.action]],
+          // An event has no CLOSED state: it leaves the active list, the CLOSED ticket says why.
+          [actor.organizationId, actor.projectId, request.params.id, body.action === "close" ? "RESOLVED" : statusMap[body.action]],
         );
       }
       let silencedNotificationCount = 0;
