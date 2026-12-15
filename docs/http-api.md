@@ -397,3 +397,14 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - `TaskView.archived?`：`[{revision, attempt, reason:'superseded'|'late_receipt'|'paused', summary?, at}]`，来自各修订的 `monitor_task_revisions.archived`，按时间先后。旧的迟到回执若没有尝试号记为 0。
 - 状态：子 Bot 报告完成后任务进 `CHECKING`，服务端检查工作区产物后进 `DONE`（`acceptance:PASSED`）；未通过时 `acceptance:FAILED`，在返工预算内回到 `QUEUED` 由主 Bot 安排返工，超出预算进 `NEEDS_CONFIRM`，卡片是 `question`，选项 `再返工一次` / `按现状结束`，用 `POST /tasks/:id/confirmations/:cid` 回答（`{behavior:"answer",message:"再返工一次"}` 或 `{behavior:"deny"}`），一次有效。
 - 任务派发的上游 sendId 为 `<taskId>_r<修订>_a<尝试>`（OpenMausBot 只收 `^[A-Za-z0-9_-]{16,80}$`）。
+
+## 本机确认、沙箱与服务端验收（R4 线 D）
+
+- 个人模式启动时在标准输出打印一次本机链接 `http://127.0.0.1:<端口>/?launch=<口令>`。口令只在内存里，没有任何 GET 返回它。
+- `GET /api/monitor/session` 要求 `sec-fetch-site: same-origin`（浏览器里的 fetch 自动带），否则 403 `LOCAL_ONLY`。个人模式响应多一个 `confirmReady: boolean`。
+- `POST /api/monitor/session/claim {token}`：同源、带 CSRF、口令正确时设 HttpOnly、SameSite=Strict 的 `monitor_local` cookie（路径 `/api/monitor`），返回 `{confirmReady:true}`；否则 403 `LAUNCH_TOKEN_REJECTED`。页面在地址栏带 `?launch=` 时自动调用，并把口令从地址栏去掉。
+- 个人模式下 `POST /tasks/:id/confirmations/:cid` 和 `POST /chats/:id/respond` 还要求这个 cookie 和 `sec-fetch-site: same-origin`，否则 403 `LOCAL_CONFIRM_REQUIRED`。其他写接口不变。
+- 测试、构建和 git 命令只有写成 `sandbox-exec -f <本任务的沙箱配置> <命令>`、在本任务文件夹里运行时才自动放行（沙箱只能写本任务文件夹和临时目录，不能联网）。不加前缀，或这台电脑不能用沙箱时，要一次 `action` 授权（每个任务修订一次）。子 Bot 的任务消息里会给出这条前缀。沙箱配置放在 `MONITOR_SANDBOX_DIR`（默认 `~/.monitorbot/sandbox`）。
+- 写别的任务的文件夹、写经过符号链接的路径、写有多个硬链接的文件，都不会自动放行。
+- 验收检查 `test_report{command,minPassed?,timeoutMs?}`、`exit_code{command,expected?,timeoutMs?}`：`command` 是参数数组（不经 shell，首项限 npm、npx、pnpm、yarn、node、python3、python、pytest、go、cargo、make、uv、deno、bun），服务端在任务文件夹的沙箱里自己运行，运行记录写在 `<MONITOR_SANDBOX_DIR>/checks/`。旧的 `{path}` 形式一律不通过。验收至少要有一项内容类检查，不能只有 `file_exists`。
+- 授权和确认绑定的执行者是 `monitor_task_executor(managed_bot_id, managed_version, bot_id)`：受管任务为 `<managed_bot_id>:v<版本>`，换版本即作废（迁移 028）。

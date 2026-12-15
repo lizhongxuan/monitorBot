@@ -225,7 +225,7 @@ const runMessage = (prompt: string, ws: string) => `这是一次试跑。${promp
  * Drive one version through creation and every sample (its trial, then every
  * miss the verifier caught). The first failure rejects the version.
  */
-async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: string, v: number, attempts: number): Promise<"pending" | "passed" | { failed: string }> {
+export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: string, v: number, attempts: number): Promise<"pending" | "passed" | { failed: string }> {
   const { database, origin } = deps;
   let row = await database.transaction(user, tx => version(tx, botId, v));
   if (!row) return { failed: "配置版本不存在" };

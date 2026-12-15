@@ -332,7 +332,8 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
  * and full input. Anything not recognised is "tool.permission", which asks.
  */
 export function permissionAction(tool: string, input: string): AuthorizationAction {
-  const name = tool.toLowerCase().replace(/^remote\//, "");
+  // Engines name the same tool differently: "write_file", "Write File" (kiro-cli), "write-file".
+  const name = tool.toLowerCase().replace(/^remote\//, "").trim().replace(/[\s-]+/g, "_");
   const base = { tool, input };
   const unknown = { ...base, kind: "tool.permission" };
   let args: unknown;
@@ -492,10 +493,10 @@ export function normalizeGrantScope(kind: unknown, raw: unknown): GrantScope {
 }
 
 function grantTarget(scope: GrantScope, ttlMs: number): string {
-  const hours = Math.round(ttlMs / 360_000) / 10;
+  const hours = ttlMs < 3_600_000 ? 0 : Math.round(ttlMs / 360_000) / 10;
   const what = "path" in scope ? (scope.access === "write" ? "读写 " : "只读 ") + scope.path
     : "project" in scope ? "项目 " + scope.project : "操作 " + scope.action;
-  return (what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + `，${hours} 小时`).slice(0, 200);
+  return (what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + (hours ? `，${hours} 小时` : `，${Math.round(ttlMs / 60_000)} 分钟`)).slice(0, 200);
 }
 const bindingDigest = (task: TaskBinding, request: object) => requestDigest([task.id, task.revision, task.executor, request]);
 

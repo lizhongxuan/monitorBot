@@ -61,6 +61,11 @@ describe("PA-02b scope decisions", () => {
     // The default scope is the whole fixed folder (user decision 2026-12-15).
     expect(decide(card("fs_write", { path: join(root, "shared.txt") }), task, ctx())).toBe("auto");
     expect(decide(card("read", { path: join(root, randomUUID(), "x") }), task, ctx())).toBe("auto");
+    // kiro-cli shows its tools by display name (real-base PA-02, 2026-12-15).
+    expect(card("Write File", { path: join(home, "k.txt"), text: "x" })).toMatchObject({ kind: "file.write" });
+    expect(decide(card("Write File", { path: join(home, "k.txt"), text: "x" }), task, ctx())).toBe("auto");
+    expect(decide(card("Read File", { path: join(home, "k.txt") }), task, ctx())).toBe("auto");
+    expect(decide(card("Write File", { path: join(outside, "k.txt"), text: "x" }), task, ctx())).toBe("ask");
     // An extra location hidden in another argument is not ignored.
     expect(decide(card("grep", { path: home, pattern: "x", include: "../../outside/*" }), task, ctx())).toBe("ask");
     expect(decide(card("grep", { path: home, pattern: "x", glob: "/etc/*" }), task, ctx())).toBe("ask");
