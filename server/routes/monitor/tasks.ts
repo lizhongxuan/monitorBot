@@ -62,7 +62,12 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
         sessionId: uuid, dependsOn: { type: "array", maxItems: 32, uniqueItems: true, items: uuid },
         kind: { enum: ["task", "monitor"] }, everyMinutes: { type: "integer", minimum: 1, maximum: 1440 },
       } } },
-    }, async request => tx(request, async (t, actor) => acceptTask(t, request.body, await mainBot(t, config, actor))));
+    }, async request => {
+      // R6 P1-3: only managed sub-Bots set up a monitor whose checks the server re-runs; without them it would never run.
+      if (request.body.kind === "monitor" && !config.managedRoot)
+        throw Object.assign(new Error("持续监控需要开启子 Bot 管理（MONITOR_MANAGED_BOTS=1），否则不会定时检查。可以先作为普通任务交代。"), { statusCode: 409 });
+      return tx(request, async (t, actor) => acceptTask(t, request.body, await mainBot(t, config, actor)));
+    });
     routes.post<{ Params: { id: string }; Body: TaskCommandBody }>("/api/monitor/tasks/:id/commands", {
       preValidation: strictKeys(["requestId", "kind", "expectedRevision", "message"]),
       schema: { params,

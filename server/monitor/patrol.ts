@@ -343,6 +343,26 @@ export async function ensureFixTask(database: MonitorDatabase, scope: StoreScope
   const { fault, owner } = found;
   if (!fault || fault.existing) return fault?.existing ? { taskId: fault.existing, created: false } : null;
   if (!owner) return null;
+  // R6 P1-10: a source that keeps failing (a new fault every time it is down for longer than
+  // a slot) gets at most one automatic repair task a day; later faults join that task.
+  const merged = fault.collectorId ? await database.transaction(scope, async (tx) => {
+    const recent = (await tx.query<{ taskId: string; userId: string }>(
+      `SELECT f.task_id::text AS "taskId", f.user_id AS "userId" FROM monitor_fault_fix_tasks f
+         JOIN monitor_patrol_faults p ON p.organization_id = f.organization_id AND p.project_id = f.project_id AND p.id = f.fault_id
+        WHERE f.organization_id = $1 AND f.project_id = $2 AND p.collector_id = $3 AND f.created_at > clock_timestamp() - interval '24 hours'
+        ORDER BY f.created_at DESC LIMIT 1`, [scope.organizationId, scope.projectId, fault.collectorId])).rows[0];
+    return recent ?? null;
+  }) : null;
+  if (merged) {
+    await database.transaction({ ...scope, userId: merged.userId }, async (tx) => {
+      const linked = await tx.query(`INSERT INTO monitor_fault_fix_tasks (organization_id, project_id, fault_id, user_id, task_id)
+        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (organization_id, project_id, fault_id) DO NOTHING`,
+        [scope.organizationId, scope.projectId, faultId, merged.userId, merged.taskId]);
+      if (linked.rowCount) await appendAudit(tx, { action: "patrol.fault.fix_task.merged", objectType: "patrol_fault", objectId: faultId, outcome: "SUCCEEDED",
+        details: { taskId: merged.taskId, reason: "同一采集源 24 小时内已有修复任务" } });
+    });
+    return { taskId: merged.taskId, created: false };
+  }
   return database.transaction({ ...scope, userId: owner }, async (tx) => {
     const impact = fault.impact;
     const message = [

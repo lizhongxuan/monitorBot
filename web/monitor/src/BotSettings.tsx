@@ -14,6 +14,14 @@ export function engineName(name: string): string {
   return name;
 }
 
+/**
+ * R6 P2-11: the main Bot among the bound ones: the recorded one, or the only one.
+ * With several bound and none recorded, nothing is guessed (it used to show the first).
+ */
+export function mainProfile<T extends { id: string }>(items: readonly T[], nativeBot: string | undefined): T | undefined {
+  return nativeBot ? items.find(b => b.id === nativeBot) : items.length === 1 ? items[0] : undefined;
+}
+
 // Main Bot: name only (a local display preference). Sub-Bots are created and
 // managed by the main Bot; the member sees them read-only and cannot pick one.
 // UI P0-2: without a main Bot, the owner can create one here.
@@ -38,7 +46,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
       .catch(() => { if (!controller.signal.aborted) setUnreachable(true); });
     return () => controller.abort();
   }, [revision]);
-  const profile = directory?.items.find(b => b.id === nativeBot) ?? directory?.items[0];
+  const profile = mainProfile(directory?.items ?? [], nativeBot);
   const engine = profile && directory?.engines.find(e => e.id === profile.instanceId);
   const options = directory?.engines.flatMap(e => e.models.map(m => ({ key: e.id + "\n" + m.id, label: `${engineName(e.name)} · ${m.label}`, instanceId: e.id, model: m.id }))) ?? [];
   async function submit() {
@@ -76,8 +84,8 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
         </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
       </div>
       : <dl className="rail-facts">
-        <div><dt>模型服务</dt><dd>{engine ? engineName(engine.name) : profile ? profile.instanceId : "本机默认服务"}</dd></div>
-        <div><dt>模型</dt><dd>{profile ? (profile.model === "agent-default" ? "默认模型" : profile.model) : "默认模型"}</dd></div>
+        <div><dt>模型服务</dt><dd>{engine ? engineName(engine.name) : profile ? profile.instanceId : directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
+        <div><dt>模型</dt><dd>{profile ? (profile.model === "agent-default" ? "默认模型" : profile.model) : directory?.items.length ? "—" : "默认模型"}</dd></div>
       </dl>}
     <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
     <div className="mb-line"><strong>子 Bot</strong><small>由 {name} 管理 · 只读</small></div>

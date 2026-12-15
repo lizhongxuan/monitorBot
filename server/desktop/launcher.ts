@@ -391,7 +391,9 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
         `（本次 ${Object.values(upgraded.legacy.monitors).reduce((n, m) => n + m.marked, 0)} 项，照常运行）` : "") + "。");
     await waitPortFree(config.host, config.port);
     if (stopping) return EXIT.OK;
-    children.push(startChild("server", paths.logs, env, link => { printedLink = link; }), startChild("worker", paths.logs, env));
+    // R6 P1-12: the server keeps the browser session under MONITOR_HOME, so a restart does not leave open pages view-only.
+    const childEnv = { ...env, MONITOR_HOME: paths.home };
+    children.push(startChild("server", paths.logs, childEnv, link => { printedLink = link; }), startChild("worker", paths.logs, childEnv));
     await updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! });
     await waitReady(new URL("/readyz", url).href, children);
     const bot = await checkOpenMausBot(config.localTaskOrigin ?? config.openMausBotBaseUrl);

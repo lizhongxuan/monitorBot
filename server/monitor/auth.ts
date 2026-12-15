@@ -1,4 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { AppConfig } from "../config.ts";
@@ -256,8 +258,39 @@ export function claimLocalBrowser(app: FastifyInstance, request: FastifyRequest,
   const s=localSecrets.get(app);
   if(!s || request.headers["sec-fetch-site"]!=="same-origin" || !sameSecret(token,s.launch))return false;
   s.launch=undefined; // spent: a copy in the browser history, a log or another process no longer works
-  reply.setCookie(LOCAL_COOKIE,s.browser,{httpOnly:true,sameSite:"strict",secure:false,path:"/api/monitor"});
+  // R6 P1-12: kept 30 days, so a bookmark still confirms after the browser or the computer restarts.
+  reply.setCookie(LOCAL_COOKIE,s.browser,{httpOnly:true,sameSite:"strict",secure:false,path:"/api/monitor",maxAge:30*86_400});
   return true;
+}
+
+/**
+ * R6 P1-12: with MONITOR_HOME set (the launcher sets it), the browser cookie
+ * secret and the CSRF token survive a restart in a 0600 file there, so a page
+ * that was already open (or a bookmark) keeps working after the LaunchAgent
+ * restarts everything. The launch token stays one-time and in memory only.
+ * A file that is not a private regular file of this user is replaced.
+ */
+export function keptBrowserSession(env: NodeJS.ProcessEnv): { browser: string; csrf: string } | undefined {
+  const home=env.MONITOR_HOME?.trim();
+  if(!home || !isAbsolute(home))return undefined;
+  const file=join(home,"browser-session.json");
+  const ok=(v: unknown): v is {browser:string;csrf:string}=>!!v && typeof v==="object" &&
+    [ (v as {browser?:unknown}).browser,(v as {csrf?:unknown}).csrf ].every(x=>typeof x==="string" && /^[\w-]{43}$/.test(x));
+  try {
+    const info=lstatSync(file);
+    if(info.isFile() && (info.mode & 0o077)===0 && info.uid===process.getuid?.()){
+      const v=JSON.parse(readFileSync(file,"utf8"));
+      if(ok(v))return {browser:v.browser,csrf:v.csrf};
+    }
+  } catch { /* not written yet */ }
+  const fresh={browser:randomBytes(32).toString("base64url"),csrf:randomBytes(32).toString("base64url")};
+  try {
+    mkdirSync(home,{recursive:true,mode:0o700});
+    const tmp=`${file}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp,JSON.stringify(fresh),{mode:0o600,flag:"wx"});
+    renameSync(tmp,file);
+  } catch { /* cannot keep it: this process still works, a restart needs a new launch link */ }
+  return fresh;
 }
 
 export function installAuthentication(app: FastifyInstance, config: AppConfig): void {
@@ -266,8 +299,9 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
   if(profile){
     if(config.oidc || config.localFixtureAuth || config.trustedProxies?.length ||
         !["127.0.0.1","localhost","::1"].includes(config.host))throw new Error("Invalid personal mode configuration");
-    const csrf=randomBytes(32).toString("base64url");
-    const secrets: LocalSecrets={launch:randomBytes(32).toString("base64url"),browser:randomBytes(32).toString("base64url")};
+    const kept=keptBrowserSession(process.env);
+    const csrf=kept?.csrf ?? randomBytes(32).toString("base64url");
+    const secrets: LocalSecrets={launch:randomBytes(32).toString("base64url"),browser:kept?.browser ?? randomBytes(32).toString("base64url")};
     localSecrets.set(app,secrets);
     let onIpc: ((message: unknown)=>void)|undefined;
     app.addHook("onListen",async()=>{

@@ -175,8 +175,9 @@ export async function createRemapGrant(tx: StoreTransaction, input: { ruleId: st
     [randomUUID(), tx.scope.organizationId, tx.scope.projectId, input.ruleId, fields, rule.runningVersion, tx.scope.userId])).rows[0]!;
   await appendAudit(tx, { action: "field_remap.grant.created", objectType: "rule", objectId: input.ruleId, outcome: "SUCCEEDED",
     details: { grantId: grant.id, fields, ruleVersion: rule.runningVersion, category: FIELD_REMAP_ACTION } });
-  return { kind: "created", grant };
+  return { kind: "created", grant: { ...grant, note: REMAP_GRANT_NOTE } };
 }
+export const REMAP_GRANT_NOTE = "只在字段改名、含义和单位都不变时自动替换；单位、量级或风险比例变了，仍交你确认。";
 
 const GRANT_COLUMNS = `id, rule_id AS "ruleId", fields, rule_version AS "ruleVersion", status, created_by AS "createdBy",
   created_at AS "createdAt", revoked_at AS "revokedAt"`;
@@ -275,6 +276,49 @@ function valueKindCheck(p: Prepared): Check {
     ? `字段 ${changed.map(([from, to]) => `${from}→${to}`).join("、")} 的取值类型变了，可能换了单位，不自动替换。` : "新旧字段取值类型一致。" };
 }
 
+// R6 P1-8: the same JS type is not the same meaning. latency_ms (number) -> latency_s
+// (number) passed every check before, and "> 500" on seconds never fires again.
+const UNITS = new Set(["ms", "millis", "milliseconds", "us", "ns", "s", "sec", "secs", "seconds", "min", "mins", "minutes", "h", "hours",
+  "kb", "mb", "gb", "bytes", "b", "pct", "percent", "ratio", "yuan", "cents", "fen"]);
+/** The unit a field name ends with (latency_ms -> ms, durationSec -> sec), lower case, or "". */
+export function unitOf(field: string): string {
+  const last = field.split(".").at(-1)!;
+  const tail = (/_([A-Za-z]+)$/.exec(last) ?? /[a-z0-9]([A-Z][a-z]*)$/.exec(last))?.[1]?.toLowerCase() ?? "";
+  return UNITS.has(tail) ? tail : "";
+}
+const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)]! : NaN; };
+
+/**
+ * Pure: a rename keeps the meaning only when the unit suffix of the name is the
+ * same, numbers keep their magnitude (median ratio within 0.5..2), and the
+ * share of RISK verdicts on fresh data is close to the history's.
+ */
+export function meaningCheck(input: { mapping: Mapping; v2: unknown; history: Array<{ payload: unknown; outcome: string }>;
+  fresh: Array<{ payload: unknown }> }): Check {
+  const problems: string[] = [];
+  for (const [from, to] of Object.entries(input.mapping)) {
+    if (unitOf(from) !== unitOf(to)) { problems.push(`${from}→${to} 的单位后缀不同（${unitOf(from) || "无"}→${unitOf(to) || "无"}）`); continue; }
+    const before = input.history.map((r) => readPath(r.payload, from)).filter((r) => r.present && typeof r.value === "number").map((r) => Math.abs(r.value as number));
+    const after = input.fresh.map((r) => readPath(r.payload, to)).filter((r) => r.present && typeof r.value === "number").map((r) => Math.abs(r.value as number));
+    if (before.length && after.length) {
+      // Disjoint ranges (by more than 2x) mean another scale (ms -> s is 1000x); with enough samples the medians must agree within 4x too.
+      const [lo, hi, flo, fhi] = [Math.min(...before), Math.max(...before), Math.min(...after), Math.max(...after)];
+      const [a, b] = [median(before), median(after)];
+      const ratio = a === 0 && b === 0 ? 1 : a === 0 || b === 0 ? Infinity : b / a;
+      if (fhi * 2 < lo || flo > hi * 2 || (before.length >= 5 && after.length >= 5 && !(ratio >= 0.25 && ratio <= 4)))
+        problems.push(`${from}→${to} 的数值量级变了（历史 ${lo}–${hi}，新数据 ${flo}–${fhi}）`);
+    }
+  }
+  const share = (rows: string[]) => rows.length ? rows.filter((o) => o === "RISK").length / rows.length : 0;
+  const was = share(input.history.map((r) => r.outcome));
+  const now = input.fresh.map((r) => { try { return evaluateRuleDefinition(input.v2, record(r.payload)).outcome; } catch { return "UNKNOWN"; } });
+  if (input.history.length >= 5 && now.length >= 3 && Math.abs(share(now) - was) > 0.5)
+    problems.push(`新数据的风险比例（${Math.round(share(now) * 100)}%）和历史（${Math.round(was * 100)}%）差得太多`);
+  return { id: "meaning", ok: !problems.length, detail: problems.length
+    ? problems.join("；") + "。可能换了单位或含义，不自动替换，请本人确认。"
+    : "字段名单位一致，数值量级和风险比例与历史相近。" };
+}
+
 async function grantCheck(tx: StoreTransaction, p: Prepared): Promise<Check> {
   if (!p.grantId) return { id: "grant", ok: false, detail: "没有有效的预授权（未授权或已撤销），退回逐次确认。" };
   const missing = Object.keys(p.mapping).filter((field) => !p.grantFields.includes(field));
@@ -371,7 +415,7 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
     const remapOnly: Check = { id: "remap_only", ok: isFieldRemapOnly(p.v1, v2, p.mapping),
       detail: "代码比对 v1/v2：只改字段名，比较方式、阈值、单位、时间窗都不变。" };
     const diff = diffConfiguration({ rule: { definition: p.v1 } }, { rule: { definition: v2 } });
-    const gate = [grant, remapOnly, valueKindCheck(p)];
+    const gate = [grant, remapOnly, valueKindCheck(p), meaningCheck({ mapping: p.mapping, v2, history: p.history, fresh: p.fresh })];
     if (gate.some((check) => !check.ok)) {
       await saveRun(database, scope, faultId, p, { status: "NEEDS_CONFIRM", reason: gate.filter((c) => !c.ok).map((c) => c.detail).join(" "), checks: gate, diff });
       outcomes.push({ ruleId, status: "NEEDS_CONFIRM" });

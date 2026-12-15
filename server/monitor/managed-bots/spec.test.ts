@@ -63,6 +63,12 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(parseImprovement('```json\n{"kind":"rework","message":"补上客户名称列"}\n```')).toEqual({ improvement: { kind: "rework", message: "补上客户名称列" } });
     expect("problems" in parseImprovement('{"kind":"config"}')).toBe(true);
     expect(extractJson("a {bad} ```json\n{\"x\":1}\n```")).toEqual({ x: 1 });
+    // R6z (real base): one closing brace too many after a check script with braces inside its strings.
+    expect(extractJson('```json\n{"a":{"files":[{"content":"if (x) { y(\\"}\\"); }"}]}}}\n```')).toEqual({ a: { files: [{ content: 'if (x) { y("}"); }' }] } });
+    // Anything but closing brackets after the object is still refused.
+    expect(extractJson('```json\n{"a":1} x {"b":2}\n```')).toBeUndefined();
+    // The retry message says where the JSON broke.
+    expect(parsePlan('```json\n{"capability":"x","acceptance":{"checks":[]}]\n```')).toMatchObject({ problems: [expect.stringContaining("附近不是合法 JSON")] });
   });
 
   it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {
@@ -164,5 +170,19 @@ describe("independent verifier (PA-05)", () => {
     const r = await verify(ws, [{ kind: "file_exists", path: "nope.txt" }], since, "我已完成，文件都在");
     expect(r.verdict).toBe("FAILED");
     expect((await verify(ws, [{ kind: "reply_contains", text: "TRIAL-OK" }], since, "TRIAL-OK 7")).verdict).toBe("PASSED");
+  });
+});
+
+describe("R6 P0-2: plan check files and minPassed", () => {
+  const plan = (acceptance: object) => "```json\n" + JSON.stringify({ capability: "csv-export", subBot: null, acceptance }) + "\n```";
+  it("accepts check files a command names, and refuses a missing one, a bad name and minPassed 0", () => {
+    const ok = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "{checks}/v.mjs"] }], files: [{ name: "v.mjs", content: "x" }] }));
+    expect(ok).toMatchObject({ plan: { files: [{ name: "v.mjs", content: "x" }] } });
+    const missing = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "{checks}/w.mjs"] }] }));
+    expect((missing as { problems: string[] }).problems.join()).toContain("w.mjs 不在 acceptance.files 里");
+    const bad = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "x.js"] }], files: [{ name: "../x", content: "x" }] }));
+    expect("problems" in bad).toBe(true);
+    const zero = parsePlan(plan({ checks: [{ kind: "test_report", command: ["npx", "vitest", "run"], minPassed: 0 }] }));
+    expect((zero as { problems: string[] }).problems.join()).toContain("minPassed 必须是正整数");
   });
 });
