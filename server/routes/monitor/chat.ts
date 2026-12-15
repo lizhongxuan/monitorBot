@@ -19,7 +19,7 @@ import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { acceptTask, assistantName, mainBotId, taskTitle } from "../../monitor/tasks.ts";
-import { splitDelegation } from "../../monitor/delegation.ts";
+import { demandText, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { mainBot, strictKeys } from "./tasks.ts";
@@ -206,18 +206,24 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     if (SECRET.test(message)) reject(400,"请移除消息中的密码、密钥或令牌后重试。");
     const executor = await mainBot(tx, config, actor);
     const tasks: TaskView[] = [];
+    const entries: DelegatedEntry[] = [];
     for (const [i, item] of handed.items.entries()) {
+      // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
+      const registered = item.kind === "demand"
+        ? await chatDemand(tx, actor, demandText(item.title), `${body.requestId}:m${i + 1}`.slice(0, 200), false, false) : null;
+      if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
       tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200), message: item.spec, title: taskTitle(item.title),
         sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
         executor)).task);
+      entries.push(tasks.at(-1)!);
     }
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-      [...owner(tx), id, randomUUID(), body.requestId, digest, message, delegationAnswer(tasks)]);
+      [...owner(tx), id, randomUUID(), body.requestId, digest, message, delegationAnswer(entries)]);
     await appendAudit(tx, actor, { action: "chat.task.delegated", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
-      details: { tasks: tasks.map(t => t.receipt), monitors: tasks.filter(t => t.monitor).length } });
+      details: { tasks: tasks.map(t => t.receipt), monitors: tasks.filter(t => t.monitor).length, requests: entries.length - tasks.length } });
     return id;
   }
   const demand = toolRequest ? undefined : await chatDemand(tx, actor, message, body.requestId, !!chat?.requestedDetails && !!requestIntent(chat.lastMessage), readOnly);
@@ -286,13 +292,21 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
 
 const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i;
 
-/** UI P0-1: the main session's reply after a hand-over: one line per sub-session. */
-export function delegationAnswer(tasks: readonly Pick<TaskView, "receipt" | "title" | "monitor">[]): string {
-  const line = (t: (typeof tasks)[number]) => `${t.receipt}「${t.title}」` +
+/** One handed-over item in the reply: a task (its own sub-session) or a registered monitor request. */
+export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | { title: string; demand: string };
+
+/** UI P0-1: the main session's reply after a hand-over: one line per sub-session or monitor request. */
+export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
+  const line = (t: DelegatedEntry) => "demand" in t ? `「${t.title}」 · ${t.demand}` : `${t.receipt}「${t.title}」` +
     (t.monitor ? ` · 持续监控，跑通后每 ${t.monitor.everyMinutes} 分钟自动检查一次，有变化就提醒你` : "");
-  const head = tasks.length === 1 ? "好的，这件事我开了一个子会话：" : `好的，我拆成 ${tasks.length} 件事，各开了一个子会话，同时进行：`;
-  return [head, ...tasks.map((t, i) => tasks.length === 1 ? line(t) : `${i + 1}. ${line(t)}`),
-    "进度在左侧「子会话」里看。做完或需要你拍板时，我回这里告诉你。你可以接着说别的。"].join("\n");
+  const sessions = entries.filter(t => !("demand" in t)).length;
+  const head = entries.length === 1
+    ? sessions ? "好的，这件事我开了一个子会话：" : "好的，这件事我登记成了监控需求："
+    : sessions === entries.length ? `好的，我拆成 ${entries.length} 件事，各开了一个子会话，同时进行：`
+      : `好的，我拆成 ${entries.length} 件事，同时进行：`;
+  return [head, ...entries.map((t, i) => entries.length === 1 ? line(t) : `${i + 1}. ${line(t)}`),
+    sessions ? "进度在左侧「子会话」里看。做完或需要你拍板时，我回这里告诉你。你可以接着说别的。"
+      : "监控需求在「监控」页审核后启用。你可以接着说别的。"].join("\n");
 }
 
 /** PA-08: what MonitorBot remembers, answered locally from the saved preferences only. */

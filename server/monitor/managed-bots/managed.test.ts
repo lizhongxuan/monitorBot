@@ -651,6 +651,27 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     }
   });
 
+  it("R5 merge: a business data monitor in a hand-over becomes a monitor request, not a task the main Bot cannot plan", async () => {
+    plans.set("[交办导出二]", () => ({ capability: "hand-export-2", subBot: spec("hand-export-2"),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    const requestId = randomUUID();
+    const sent = await api("POST", "/chats/messages", { requestId, chatId: main,
+      message: "帮我同时做两件事：1) [交办导出二] 导出订单；2) 监控支付接口 5 分钟内失败 3 次时提醒我" });
+    expect(sent.statusCode, sent.body).toBe(200);
+    const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!.content;
+    expect(reply).toMatch(/拆成 2 件事，同时进行/);
+    expect(reply).toMatch(/2\. 「监控支付接口 5 分钟内失败 3 次时提醒我」 · 已登记监控需求/);
+    const tasks = await q<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2", [main, requestId + ":%"]);
+    expect(tasks.map(t => t.kind)).toEqual(["task"]);
+    const requests = await q<{ source: string; title: string }>(
+      "SELECT source, title FROM monitor_requests WHERE description=$1", ["请监控支付接口 5 分钟内失败 3 次时提醒我"]);
+    expect(requests).toEqual([expect.objectContaining({ source: "chat" })]);
+    // A replay of the same message changes nothing.
+    await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我同时做两件事：1) [交办导出二] 导出订单；2) 监控支付接口 5 分钟内失败 3 次时提醒我" });
+    expect((await q("SELECT 1 FROM monitor_requests WHERE description=$1", ["请监控支付接口 5 分钟内失败 3 次时提醒我"])).length).toBe(1);
+  });
+
   it("answers a trial run's permission card inside the fixed folder with an audit, and nothing outside it", async () => {
     const d = { database, origin, root };
     const ws = join(root, ".moni-samples", randomUUID());

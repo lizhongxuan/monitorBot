@@ -3,7 +3,16 @@
 // each in its own sub-session. Deterministic and local: no model call decides
 // whether a message is work. Questions, examples and plain chat are never split.
 
-export interface DelegatedItem { title: string; spec: string; kind: "task" | "monitor"; everyMinutes?: number }
+import { requestIntent } from "../../web/monitor/src/request-intent.ts";
+
+/**
+ * task: a sub-Bot does it. monitor: a sub-Bot sets up a local check (test,
+ * build, command) that the server then re-runs. demand (R5 merge): a business
+ * data monitor ("监控支付接口 5 分钟失败 3 次") has no local command to re-run,
+ * so it is registered as a monitor request (rules and collectors), exactly as
+ * the same sentence on its own would be.
+ */
+export interface DelegatedItem { title: string; spec: string; kind: "task" | "monitor" | "demand"; everyMinutes?: number }
 export interface Delegation { items: DelegatedItem[] }
 
 // "1)" "1）" "1." "1、" "(1)" "（1）" "①" at the start of a line or after a separator.
@@ -18,6 +27,14 @@ const MONITOR = /^(?:请|帮我|麻烦)?\s*(?:持续|一直|定时|定期|长期
 // A single message is a local monitor only when it says what on this machine to watch.
 const LOCAL_MONITOR = /^(?:请|帮我|麻烦)?\s*(?:持续|一直|定时|定期)?\s*(?:监控|盯着|盯住|盯一下)(?:一下)?\s*(?:本机|这台电脑|本地|电脑上)?.{0,40}(?:测试|构建|编译|单测|用例|npm|pytest|脚本|命令)/;
 
+// What makes a monitor item a local check the server can re-run.
+const LOCAL_WORDS = /本机|这台电脑|本地|电脑上|测试|构建|编译|单测|用例|npm|pnpm|yarn|pytest|go test|cargo|脚本|命令|退出码|文件夹|目录/i;
+
+/** A list item as a stand-alone instruction, so requestIntent reads it as one ("监控X" alone is not). */
+export function demandText(item: string): string {
+  return /^(?:请|帮我|麻烦|帮忙)/.test(item) ? item : "请" + item;
+}
+
 /** "每 5 分钟" / "每隔 2 小时" -> minutes (1-1440); undefined for the default. */
 export function everyMinutes(text: string): number | undefined {
   const m = text.match(/每隔?\s*(\d{1,4})\s*(分钟|小时)/);
@@ -30,9 +47,10 @@ function item(raw: string, context: string): DelegatedItem | undefined {
   const text = raw.trim().replace(/^[\s，,：:；;。]+/, "").replace(/[\s；;，,。]+$/, "").trim();
   if ([...text].length < 2) return;
   const monitor = MONITOR.test(text);
-  const every = monitor ? everyMinutes(text) : undefined;
+  const demand = monitor && !LOCAL_WORDS.test(text) && !!requestIntent(demandText(text));
+  const every = monitor && !demand ? everyMinutes(text) : undefined;
   return { title: text, spec: context ? `${text}\n\n（同一次交代里的背景：${context}）` : text,
-    kind: monitor ? "monitor" : "task", ...(every ? { everyMinutes: every } : {}) };
+    kind: demand ? "demand" : monitor ? "monitor" : "task", ...(every ? { everyMinutes: every } : {}) };
 }
 
 /**
