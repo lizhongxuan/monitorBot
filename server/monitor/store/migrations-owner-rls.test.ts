@@ -147,4 +147,49 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("all migrations from 
         AND relname IN ('monitor_managed_bots','monitor_managed_bot_versions','monitor_managed_bot_samples') ORDER BY relname`, [schema]);
     expect(forced.rows.every(r => r.f)).toBe(true);
   }, 60_000);
+
+  it("PA-21: 061 backfills goals of old tasks as this owner; events and goals stay with their member, wakes with the project", async () => {
+    const ledger = "pa21_owner_" + randomUUID().replaceAll("-", "");
+    await admin.query(`CREATE SCHEMA ${ledger} AUTHORIZATION ${OWNER}`);
+    const url = new URL(databaseUrl!);
+    url.searchParams.set("options", `-c role=${OWNER} -c search_path=${ledger}`);
+    const p = new Pool({ connectionString: url.toString(), max: 2 });
+    const dir = await mkdtemp(join(tmpdir(), "pa21-owner-"));
+    try {
+      for (const f of (await readdir(MIGRATIONS)).filter(f => f < "061")) await cp(join(MIGRATIONS, f), join(dir, f));
+      await applyMigrations(p, dir);
+      const me = { organizationId: randomUUID(), projectId: randomUUID(), userId: "me" };
+      const db = new MonitorDatabase(p);
+      const oldTask = randomUUID();
+      await db.transaction(me, async tx => {
+        const k = [me.organizationId, me.projectId, me.userId];
+        await tx.query("INSERT INTO organizations(id,name,slug) VALUES ($1,'o',$2)", [k[0], "o-" + k[0]]);
+        await tx.query("INSERT INTO projects(id,organization_id,name) VALUES ($1,$2,'p')", [k[1], k[0]]);
+        await tx.query("INSERT INTO project_memberships(organization_id,project_id,user_id,role) VALUES ($1,$2,$3,'MEMBER'),($1,$2,'you','MEMBER')", k);
+        await tx.query(`INSERT INTO monitor_tasks(organization_id,project_id,user_id,id,request_id,request_digest,title,status)
+          VALUES ($1,$2,$3,$4,'r','d','旧任务','DONE')`, [...k, oldTask]);
+      });
+      expect((await applyMigrations(p)).applied).toEqual(["061_work_ledger.sql"]);
+      const mine = await db.transaction(me, async tx => ({
+        goal: (await tx.query("SELECT t.goal_id FROM monitor_tasks t WHERE t.id=$1", [oldTask])).rows[0],
+        events: (await tx.query("SELECT 1 FROM monitor_task_events")).rowCount,
+      }));
+      expect(mine).toEqual({ goal: { goal_id: oldTask }, events: 0 });
+      // A change made by the app writes an event and a wake through RLS.
+      await db.transaction(me, tx => tx.query("UPDATE monitor_tasks SET status='FAILED' WHERE id=$1", [oldTask]));
+      const you = { ...me, userId: "you" };
+      const seen = (scope: typeof me) => db.transaction(scope, async tx => ({
+        events: (await tx.query("SELECT 1 FROM monitor_task_events")).rowCount,
+        goals: (await tx.query("SELECT 1 FROM monitor_work_goals")).rowCount,
+        wakes: (await tx.query("SELECT 1 FROM monitor_goal_wakes")).rowCount,
+      }));
+      expect(await seen(me)).toEqual({ events: 1, goals: 1, wakes: 1 });
+      expect(await seen(you)).toEqual({ events: 0, goals: 0, wakes: 1 });
+      expect(await seen({ ...me, projectId: randomUUID() })).toEqual({ events: 0, goals: 0, wakes: 0 });
+    } finally {
+      await p.end();
+      await rm(dir, { recursive: true, force: true });
+      await admin.query(`DROP SCHEMA IF EXISTS ${ledger} CASCADE`);
+    }
+  }, 60_000);
 });

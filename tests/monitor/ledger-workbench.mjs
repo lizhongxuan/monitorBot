@@ -1,0 +1,183 @@
+// PA-21 browser regression: 这次交办 · N/M 完成 under 进度 only for hand-overs of
+// two or more things, the left list filtered to one hand-over with 全部暂停 and
+// 看全部, and one merged result in the main session. The task, reminder and
+// goal routes are mocked with the contract shapes; the server and login are real.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Pool } from "pg";
+import { createMonitorApp } from "../../server/main.ts";
+import { seedLocalFixture } from "../../server/monitor/seed.ts";
+import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
+import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
+assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
+  "Set MONITOR_TEST_DATABASE_URL to a loopback test database ending in _test.");
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+const shots = process.env.MONITOR_PA21_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const schema = "ledger_" + randomUUID().replaceAll("-", "");
+const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+const database = new MonitorDatabase(pool);
+let browser, app;
+
+const iso = (ms = 0) => new Date(Date.now() + ms).toISOString();
+const uid = i => "00000000-0000-4000-8000-" + String(i).padStart(12, "0");
+const KEY = { RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking", UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" };
+const counts = items => {
+  const c = { total: items.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  for (const t of items) c[KEY[t.status]]++;
+  return c;
+};
+
+try {
+  await pool.query("CREATE SCHEMA " + schema);
+  await applyMigrations(pool);
+  await seedLocalFixture(pool);
+  app = await createMonitorApp({ database, config: {
+    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
+    sessionSecret: randomUUID(), botApiRateLimit: 10, botApiRateWindowMs: 60000,
+  } });
+  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(8000);
+  await page.goto(url);
+  await page.locator("select").first().selectOption("fixture-super-admin");
+  await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+
+  const GOAL = uid(900), DONE_GOAL = uid(901);
+  const goal = (id, title, total) => ({ goal: { id, title, total } });
+  const base = (i, title, status, extra = {}) => ({ id: uid(i), receipt: "T-" + String(i).padStart(6, "0"), title, status, acceptance: "NONE",
+    revision: 1, attempt: 1, owner: { kind: "sub", botId: "b1", name: "代码助手" }, sessionId: uid(100 + i), parentSessionId: null, dependsOn: [],
+    summary: "进行中", request: "", createdAt: iso(-3600e3), updatedAt: iso(-60e3 * i), ...extra });
+  const tasks = new Map([
+    base(1, "订单导出加列", "RUNNING", goal(GOAL, "订单导出加列，顺便查依赖", 3)),
+    base(2, "依赖升级检查", "QUEUED", goal(GOAL, "订单导出加列，顺便查依赖", 3)),
+    base(3, "整理变更说明", "DONE", { ...goal(GOAL, "订单导出加列，顺便查依赖", 3), acceptance: "PASSED" }),
+    base(4, "同步日历", "FAILED", goal(DONE_GOAL, "同步日历，整理周报", 2)),
+    base(5, "周报素材", "DONE", goal(DONE_GOAL, "同步日历，整理周报", 2)),
+    base(6, "单独一件事", "RUNNING", { report: { attempt: 1, status: "done", source: "block", why: "", whyClipped: 0, summary: "导出 12 行，见 out.csv",
+      clipped: 30, artifacts: { 表格: "out/orders.csv" }, at: iso(-30e3) } }),
+    base(7, "同步日历", "NEEDS_CONFIRM", { acceptance: "FAILED", summary: "子 Bot 说做不下去，需要你决定", confirmation: { id: uid(707), revision: 1,
+      expiresAt: iso(3600e3), category: "question", action: { kind: "question", id: "moni-rework:" + uid(7) + ":1:0:blocked", turnId: "t7",
+        title: "子 Bot 说做不下去", detail: "子 Bot 说：没有日历权限…（已截去 12 字，原文见子会话）\n验收没通过：待办文件不存在", options: ["再返工一次", "按现状结束"] } } }),
+  ].map(t => [t.id, t]));
+  const answers = [];
+  const stops = [], reads = [];
+  await page.route(/\/api\/monitor\/tasks(\/[^?]*)?(\?.*)?$/, async route => {
+    const path = new URL(route.request().url()).pathname.replace(/^\/api\/monitor\/tasks\/?/, "");
+    const [id, sub2] = path.split("/");
+    if (id && sub2 === "confirmations") {
+      const t = tasks.get(id);
+      answers.push(route.request().postDataJSON());
+      delete t.confirmation;
+      Object.assign(t, { status: "QUEUED", summary: "按你的决定再返工一次", updatedAt: iso() });
+      return route.fulfill({ json: t });
+    }
+    if (path) return route.fallback();
+    const items = [...tasks.values()];
+    return route.fulfill({ json: { items, counts: counts(items), cursor: String(Date.now()) } });
+  });
+  await page.route(/\/api\/monitor\/work-goals\/[^/]+\/stop$/, async route => {
+    const id = route.request().url().split("/").at(-2);
+    stops.push({ id, ...route.request().postDataJSON() });
+    const paused = [], skipped = [];
+    for (const t of tasks.values()) {
+      if (t.goal?.id !== id) continue;
+      if (["RUNNING", "QUEUED"].includes(t.status)) { Object.assign(t, { status: "PAUSED", summary: "已暂停", updatedAt: iso() }); paused.push(t.id); }
+      else skipped.push(t.id);
+    }
+    return route.fulfill({ json: { goalId: id, paused, skipped } });
+  });
+  const reminder = { id: uid(950), kind: "RESULT", state: "GENERATED", title: "「同步日历，整理周报」2 件都有结果：1 件完成，1 件没完成",
+    body: "1. T-000004「同步日历」 · 没完成：没有日历访问权限\n2. T-000005「周报素材」 · 已完成", eventId: null, notificationId: null, task: null,
+    goal: { id: DONE_GOAL, title: "同步日历，整理周报" }, createdAt: iso(-5e3), shownAt: null, readAt: null, showAttempts: 0, lastShowError: null };
+  await page.route(/\/api\/monitor\/reminders(\/.*)?(\?.*)?$/, async route => {
+    const req = route.request();
+    const m = /\/reminders\/([^/]+)\/(shown|read)$/.exec(new URL(req.url()).pathname);
+    if (m) {
+      if (m[2] === "read") { reads.push(m[1]); reminder.state = "READ"; } else if (reminder.state === "GENERATED") reminder.state = "SHOWN";
+      return route.fulfill({ json: reminder });
+    }
+    return route.fulfill({ json: { items: [reminder], unread: reminder.state === "READ" ? 0 : 1 } });
+  });
+  await page.route(/\/api\/monitor\/sessions(\?.*)?$/, route => route.fulfill({ json: { main: null, items: [] } }));
+  await page.reload();
+  await page.getByLabel("给 moni 发消息").waitFor();
+
+  const side = page.locator(".mb-workspace > .mb-side");
+  const rail = page.locator(".mb-workspace > .mb-rail");
+  // Rail: two hand-overs, unfinished first; the single task is not a group.
+  const batches = rail.locator(".rail-batch");
+  await batches.first().waitFor();
+  assert.equal(await batches.count(), 2);
+  assert.match(await batches.nth(0).innerText(), /这次交办 · 1\/3 完成[\s\S]*订单导出加列，顺便查依赖/);
+  assert.match(await batches.nth(1).innerText(), /这次交办 · 1\/2 完成 · 1 件没完成[\s\S]*同步日历，整理周报/);
+  // Merged result: one notice in the main session, plain text.
+  const notice = page.locator(".mb-goal-result");
+  await notice.waitFor();
+  assert.match(await notice.innerText(), /这次交办的结果[\s\S]*2 件都有结果：1 件完成，1 件没完成[\s\S]*T-000004「同步日历」 · 没完成/);
+  if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
+
+  // Click a hand-over: the left list shows only its items, with 全部暂停 and 看全部.
+  await batches.nth(0).click();
+  const bar = side.locator(".batch-bar");
+  await bar.waitFor();
+  assert.equal(await side.locator(".mb-sub-row").count(), 3);
+  await bar.getByRole("button", { name: "全部暂停" }).dblclick();
+  await bar.getByText(/已暂停 2 件，1 件已结束或正在确认，没动/).waitFor();
+  assert.equal(stops.length, 1, "a double click sends one stop");
+  assert.equal(stops[0].id, GOAL);
+  assert.match(stops[0].requestId, /^goal-stop-/);
+  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].filter(r => r.textContent.includes("已暂停")).length === 2, null, { timeout: 15000 });
+  if (shots) await page.screenshot({ path: shots + "/1440-batch.png" });
+  await bar.getByRole("button", { name: "看全部" }).click();
+  await bar.waitFor({ state: "detached" });
+  assert.equal(await side.locator(".mb-sub-row").count() >= 6, true);
+
+  // The notice opens its hand-over in the list and marks itself read.
+  await notice.getByRole("button", { name: "在左侧看这组" }).click();
+  await side.locator(".batch-bar").getByText(/1\/2 完成 · 1 件没完成/).waitFor();
+  assert.equal(await side.locator(".mb-sub-row").count(), 2);
+  assert.deepEqual(reads, [uid(950)]);
+  // A status filter from the rail shows the whole list again.
+  await rail.getByRole("button", { name: /进行中 \d+ 个/ }).click();
+  await side.locator(".batch-bar").waitFor({ state: "detached" });
+
+  // Review P0-2: the "子 Bot 说做不下去" card is a two-way choice: no text box, no 拒绝; the cut is said.
+  const choice = page.locator('.task-confirm.choice-only[data-confirm="' + uid(7) + '"]');
+  await choice.waitFor();
+  assert.match(await choice.innerText(), /需要你决定[\s\S]*子 Bot 说做不下去[\s\S]*没有日历权限…（已截去 12 字，原文见子会话）[\s\S]*只能二选一/);
+  assert.equal(await choice.locator("textarea").count(), 0);
+  assert.equal(await choice.getByRole("button", { name: "拒绝" }).count(), 0);
+  if (shots) await page.screenshot({ path: shots + "/1440-choice.png" });
+  await choice.getByRole("button", { name: "再返工一次" }).click();
+  await choice.waitFor({ state: "detached" });
+  assert.deepEqual(answers, [{ behavior: "answer", message: "再返工一次" }]);
+
+  // P1-5: the sub-session's rail shows what the sub-Bot said, with the cut and its files.
+  await side.locator(".mb-sub-row").filter({ hasText: "单独一件事" }).click();
+  const said = rail.getByLabel("子 Bot 的汇报");
+  await said.waitFor();
+  assert.match(await said.innerText(), /子 Bot 说：导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格：out\/orders\.csv[\s\S]*以独立验收为准/);
+  if (shots) await page.screenshot({ path: shots + "/1440-report.png" });
+  await side.getByRole("button", { name: "主会话 · moni" }).click();
+
+  // 390 px: nothing overflows.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel("给 moni 发消息").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  assert.deepEqual(errors, []);
+  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, choice-only rework card, sub-Bot report in the rail, 390");
+} finally {
+  await browser?.close();
+  await app?.close();
+  await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+  await database.close();
+}

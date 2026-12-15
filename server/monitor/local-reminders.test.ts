@@ -6,6 +6,7 @@ import { deliverNotification, reconcileInterruptedNotifications } from "../worke
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { enqueueInAppNotification } from "./in-app.ts";
 import { taskForEvent } from "./tasks.ts";
+import { oneItemGoal } from "./ledger/test-fixtures.ts";
 import {
   generateNoticeReminders, generateTaskResultReminders, linkTaskMonitor, listReminders,
   markReminderRead, markReminderShowFailed, markReminderShown,
@@ -125,9 +126,12 @@ import {
 
   it("fixed: an alert names the task its rule was set up for; a task result names its task and revision", async () => {
     const taskId = randomUUID();
-    await f.database.transaction(owner(), (tx) => tx.query(
-      `INSERT INTO monitor_tasks (id, organization_id, project_id, user_id, request_id, request_digest, title, status)
-       VALUES ($1,$2,$3,$4,$5,'digest','监控本机测试','RUNNING')`, [taskId, f.scope.organizationId, f.scope.projectId, f.scope.userId, randomUUID()]));
+    await f.database.transaction(owner(), async (tx) => {
+      await oneItemGoal(tx, taskId);
+      await tx.query(
+        `INSERT INTO monitor_tasks (id, organization_id, project_id, user_id, request_id, request_digest, title, status, goal_id)
+         VALUES ($1,$2,$3,$4,$5,'digest','监控本机测试','RUNNING',$1)`, [taskId, f.scope.organizationId, f.scope.projectId, f.scope.userId, randomUUID()]);
+    });
     const { notificationId, ruleId } = await notice("linked");
     expect(await f.database.transaction(other(), (tx) => linkTaskMonitor(tx, taskId, ruleId))).toBe("task_missing");
     expect(await f.database.transaction(owner(), (tx) => linkTaskMonitor(tx, taskId, ruleId))).toBe("linked");

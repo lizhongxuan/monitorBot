@@ -9,6 +9,11 @@ import {
   renameAssistant, taskChanges,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
+import { getGoal, goalEvents, listGoals, stopGoal } from "../../monitor/ledger/goals.ts";
+import type { GoalState, GoalStopBody } from "../../../web/monitor/src/ledger-contract.ts";
+
+// Review P2-2: task changes made by the owner's own command are recorded as actor "person" in task events.
+const person = (t: StoreTransaction) => t.query("SELECT set_config('app.actor','person',true)");
 import { alwaysConfirm, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, prefix } from "./native-bots.ts";
@@ -52,7 +57,24 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     };
     routes.get<{ Querystring: { since?: string } }>("/api/monitor/tasks", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { since: { type: "string", pattern: "^[0-9]{1,20}$" } } } },
-    }, async request => tx(request, t => taskChanges(t, request.query.since)));
+    }, async request => tx(request, t => taskChanges(t, request.query.since, { ledger: !!config.ledger })));
+    // PA-21: pause every item of a goal; each item goes through its own pause command.
+    if (config.ledger) {
+      routes.post<{ Params: { id: string }; Body: GoalStopBody }>("/api/monitor/work-goals/:id/stop", {
+        preValidation: strictKeys(["requestId"]),
+        schema: { params, body: { type: "object", additionalProperties: false, required: ["requestId"], properties: { requestId } } },
+      }, async request => tx(request, async t => { await person(t); return stopGoal(t, request.params.id, request.body.requestId); }));
+      // Plan v2 5.7: read-only views of hand-overs.
+      routes.get<{ Querystring: { state?: GoalState } }>("/api/monitor/work-goals", {
+        schema: { querystring: { type: "object", additionalProperties: false, properties: { state: { enum: ["OPEN", "REPORTED", "STOPPED"] } } } },
+      }, async request => tx(request, t => listGoals(t, request.query.state)));
+      routes.get<{ Params: { id: string } }>("/api/monitor/work-goals/:id", { schema: { params } }, async (request, reply) =>
+        (await tx(request, t => getGoal(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "这组任务不存在或不可见")));
+      routes.get<{ Params: { id: string }; Querystring: { since?: string } }>("/api/monitor/work-goals/:id/events", {
+        schema: { params, querystring: { type: "object", additionalProperties: false, properties: { since: { type: "string", pattern: "^[0-9]{1,20}$" } } } },
+      }, async (request, reply) => (await tx(request, t => goalEvents(t, request.params.id, request.query.since)))
+        ?? reply.code(404).send(errorBody("NOT_FOUND", "这组任务不存在或不可见")));
+    }
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => getTask(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Body: AcceptTaskBody }>("/api/monitor/tasks", {
@@ -66,7 +88,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       // R6 P1-3: only managed sub-Bots set up a monitor whose checks the server re-runs; without them it would never run.
       if (request.body.kind === "monitor" && !config.managedRoot)
         throw Object.assign(new Error("持续监控需要开启子 Bot 管理（MONITOR_MANAGED_BOTS=1），否则不会定时检查。可以先作为普通任务交代。"), { statusCode: 409 });
-      return tx(request, async (t, actor) => acceptTask(t, request.body, await mainBot(t, config, actor)));
+      return tx(request, async (t, actor) => { await person(t); return acceptTask(t, request.body, await mainBot(t, config, actor)); });
     });
     routes.post<{ Params: { id: string }; Body: TaskCommandBody }>("/api/monitor/tasks/:id/commands", {
       preValidation: strictKeys(["requestId", "kind", "expectedRevision", "message"]),
@@ -75,7 +97,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
           requestId, kind: { enum: ["pause", "resume", "revise"] }, expectedRevision: { type: "integer", minimum: 1 },
           message: { type: "string", minLength: 1, maxLength: 20_000 },
         } } },
-    }, async request => tx(request, t => commandTask(t, request.params.id, request.body)));
+    }, async request => tx(request, async t => { await person(t); return commandTask(t, request.params.id, request.body); }));
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {

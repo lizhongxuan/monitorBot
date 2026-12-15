@@ -18,7 +18,8 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
-import { acceptTask, assistantName, mainBotId, taskTitle } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, createGoal, mainBotId, taskTitle } from "../../monitor/tasks.ts";
+import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
@@ -210,14 +211,19 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     const executor = await mainBot(tx, config, actor);
     const tasks: TaskView[] = [];
     const entries: DelegatedEntry[] = [];
+    // PA-21: the tasks of one hand-over share a goal, made with its first task (a monitor request is not an item).
+    let goal: string | undefined;
+    const taskItems = handed.items.filter(i => i.kind !== "demand");
     for (const [i, item] of handed.items.entries()) {
       // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
       const registered = item.kind === "demand"
         ? await chatDemand(tx, actor, demandText(item.title), `${body.requestId}:m${i + 1}`.slice(0, 200), false, false) : null;
       if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
+      // Review P1-3/P2-6: a goal only for two or more tasks, named after its items, not a cut of the message.
+      if (taskItems.length > 1) goal ??= await createGoal(tx, { requestId: body.requestId, title: goalTitle(taskItems.map(t => taskTitle(t.title))), chatId: id });
       tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200), message: item.spec, title: taskTitle(item.title),
         sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
-        executor)).task);
+        executor, goal)).task);
       entries.push(tasks.at(-1)!);
     }
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);

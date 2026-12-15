@@ -33,6 +33,8 @@ export interface AppConfig {
   taskMaxRunning?: number;
   /** R5 line H: parallel worker loops for acceptance checks and trial runs (MONITOR_TASK_CHECK_LOOPS, default 4). */
   taskCheckLoops?: number;
+  /** PA-21 work ledger (MONITOR_LEDGER, default on; 0 = off: nothing reads goals, settles or parses reports). */
+  ledger?: boolean;
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -253,6 +255,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // At most 8: with the three other worker loops, their transactions and lease
   // renewals stay well inside the worker's database pool (DATABASE_POOL_MAX, 20).
   const taskCheckLoops = boundedInteger(env.MONITOR_TASK_CHECK_LOOPS, 4, 1, 8, "MONITOR_TASK_CHECK_LOOPS");
+  const ledgerFlag = env.MONITOR_LEDGER?.trim() ?? "";
+  if (!["", "0", "1"].includes(ledgerFlag)) throw new Error("MONITOR_LEDGER must be 0 or 1");
   // Read by server/monitor/sandbox.ts at run time; checked here so a typo fails at start-up.
   if (!["", "unisolated"].includes(env.MONITOR_SANDBOX_FALLBACK?.trim() ?? "")) throw new Error("MONITOR_SANDBOX_FALLBACK must be empty or unisolated");
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
@@ -316,6 +320,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(managedFlag === "1" ? { managedRoot: resolve(workspaceRoot) } : {}),
     taskMaxRunning,
     taskCheckLoops,
+    ledger: ledgerFlag !== "0",
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),

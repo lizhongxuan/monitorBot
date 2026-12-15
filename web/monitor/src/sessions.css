@@ -222,3 +222,22 @@
 .task-confirm.ended.critical { border-width: 1px; background: var(--soft); }
 .revise-choice { color: var(--ink); }
 .task-stale-note { font-size: 13px; color: var(--t-amber); margin: 10px 0 0; }
+/* PA-21: 这次交办 · N/M 完成 under 进度, and the list bar when one hand-over is shown. */
+.rail-batches { display: grid; gap: 6px; margin: 0 0 10px; }
+.mb-workspace .rail-batch { display: grid; justify-content: stretch; justify-items: start; gap: 2px; width: 100%; padding: 9px 11px; border: 1px solid var(--edge); border-radius: 10px; background: white; text-align: left; }
+.mb-workspace .rail-batch:hover { border-color: #d4d0f7; background: #fbfaff; color: inherit; }
+.rail-batch b { font-size: 13px; color: var(--ink); }
+.rail-batch small { max-width: 100%; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.batch-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 2px 10px; padding: 7px 9px; border-radius: 9px; background: #f1f0ff; font-size: 12.5px; color: var(--violet); }
+.batch-bar .grow { flex: 1 1 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mb-workspace .batch-bar button { min-height: 26px; padding: 2px 8px; font-size: 12px; border-radius: 8px; background: white; color: var(--violet); }
+.batch-bar small { flex: 1 1 100%; color: var(--muted); }
+/* PA-21 review P0-2: the rework choice card - the sub-Bot's words (line breaks kept), two choices, no text box. */
+.task-confirm-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-choice-note { color: var(--muted); font-size: 12px; }
+/* PA-21 P1-5: what the sub-Bot said about the current attempt (right rail of its sub-session). */
+.rail-report { display: grid; gap: 4px; margin: 6px 0 10px; padding: 8px 10px; border-radius: 9px; background: var(--soft); font-size: 12.5px; }
+.rail-report[data-tone=red] { background: var(--t-red-bg, #fdecec); }
+.rail-report p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.rail-report small { color: var(--muted); }
+.rail-report ul { margin: 0; padding-left: 1.2em; }

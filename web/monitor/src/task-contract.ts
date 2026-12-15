@@ -71,6 +71,10 @@ export interface TaskView {
   // R5 line U: only for a monitor. After its first run passes, the server
   // re-runs the frozen command checks every everyMinutes, without a model call.
   monitor?: TaskMonitorView;
+  // PA-21: only when this task is one of several things handed over together.
+  goal?: import("./ledger-contract").TaskGoalRef;
+  // PA-21: a managed task's report block for its current attempt (ledger on). Data, never the verdict.
+  report?: import("./ledger-contract").TaskReportView;
 }
 
 export interface TaskMonitorView {

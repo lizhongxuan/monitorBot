@@ -106,6 +106,16 @@
   - 2026-12-15 R5（线 H）合入 release：验收和试跑移到单独循环，暂停和修改优先，本地运行上限 `MONITOR_TASK_MAX_RUNNING`（上限 8 时 22 项显示 8 运行、14 排队）。**模拟验证**（模拟上游）。22 项真实并发未开始。不勾选。
   - 2026-12-15 R6：**真底座验证，勾选**（隔离 OpenMausBot，主 Bot DeepSeek，子 Bot kiro，`r6-sandbox/pa20.mjs`）。主会话 3 条消息交办 22 件写便签（拆分每条最多 9 项），0.5 秒内全部受理；22 项同时 RUNNING；以 OpenMausBot 消息时间为同一时基，最晚开始 4.5 秒、最早结束 13.0 秒，共同执行 8.5 秒，期间无等待或暂停；22/22 独立验收通过，0 次人工。期间继续交办 2 件（283 毫秒受理）、提问（4.3 秒回复）、暂停 P23（101 毫秒到 PAUSED）、修改 P24（96 毫秒受理，第 2 版通过）。限额 `MONITOR_TASK_MAX_RUNNING=8`：接口 8 运行、14 排队。硬件：10 核、32 GB，峰值时空闲内存 87 MB，load 5.1。Token：DeepSeek 27 回合、输入 1,326,523（每次计划约 4.9 万，已把模型清单压成每个引擎一行，实测降到约 2.9 万）。瓶颈：主 Bot 每件都要一次计划；kiro 子 Bot 的并发受 OpenMausBot 单 Bot 16 线程限制，所以分两个子 Bot。限制：22 件都是写一个文件的小任务；限额时进度面板数字比接口晚一次轮询。
 
+### 5. 台账（工作账本）
+
+- [ ] **PA-21　台账：一组交办、汇报块、结果合并**　方案 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-work-ledger-plan-v2-2026-12-15.md`，开发计划审查 `…/monitorbot-work-ledger-devplan-review-2026-12-15.md`，独立审查 `…/monitorbot-work-ledger-review-2026-12-15.md`。分支 `feat/work-ledger`，迁移 `061_work_ledger.sql`（已钉 `released.sha256`）。开关 `MONITOR_LEDGER`（默认开，0 关）。不勾选：真底座只跑到分组和合并提醒，问题块和"做不下去"分流只在模拟上游测过。
+  - **L0+L1**　目标、事件、待处理三张表加汇报表，都开强制行级权限；事件只由 `monitor_tasks` 上的触发器写（同一事务，回滚不留痕）。回填不改旧任务的 `updated_at`/`change_xid`，不产生事件和提醒。`acceptTask` 的 4 个入口都有目标（单件目标 id = 任务 id）；一句话 2 件及以上共用一个目标，标题用各项标题拼（"A、B 等 3 件"）。整组暂停按任务 id 先加锁，逐件走原暂停命令；本人命令的事件记 `actor=person`。**模拟验证**。
+  - **L3**　每 5 秒结算，0 次模型调用；待处理行在结算事务里删除（SKIP LOCKED），多 worker、崩溃都不重复不丢。2 件及以上每轮 1 条合并提醒，单件只走原提醒；改需求后开第 2 轮再提醒一次。验收通过但子 Bot 说没做成的，提醒里写明。运行中 30 分钟无进展发一次"可能卡住"提醒（每次尝试一次）。事件保留 90 天。开关关闭时只清待处理行。只读接口 `GET /work-goals`、`/work-goals/:id`、`/work-goals/:id/events?since=`。**真底座验证**（独立审查 L6，DeepSeek 主 Bot：3 件一组、每组恰好 1 条合并提醒）；其余**模拟验证**。
+  - **L2**　子 Bot 回复末尾的 `moni-report` 块（纯函数解析，`report.test.ts` 45 项），只在写回成功的同一事务里记，键是被轮询的那次尝试。`blocked`：只在验收 FAILED 后改分流，本修订第一次给本人"做不下去"卡（不耗返工），第二次起按普通失败；卡只认两个选项，其它文字 409。`question`（审查 P0-1）：没有提问工具的引擎（kiro）用块提问，不进验收，变成问题卡，回答作为下一次尝试续发到同一线程。规则按引擎写（约 160 字）。截断处写"已截去 N 字"。子会话右栏显示汇报。**模拟验证**（L6 探针确认 kiro 子 Bot 会写合法块）。
+  - **L4**　设计稿 `design/monitorbot-design.html`：右栏"这次交办 · N/M 完成"、左侧只看一组+全部暂停+看全部、合并结果通知、"做不下去"二选一卡。前端照做；筛选不跨刷新保存。**模拟验证**（`ledger-workbench`）。
+  - **验证**（2026-12-15，worktree，测试库 `monitorbot_ledger2_test`@55432）：`npm test` → 70 个文件、726 过、4 跳过；`npm run build` 通过；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；`MONITOR_BASE_URL=http://127.0.0.1:4293 MONITOR_E2E_OPERATION_TIMEOUT_MS=60000 npm run e2e:smoke`（新库、fixture 模式 server+worker）→ 通过，`notification: DELIVERED`。
+  - **未做**：L5（moni 润色、超预算推荐，方案允许不做）；可观测指标（结算延迟、invalid 占比报警；汇报表按成员隔离，项目级启动自检读不到）；问题块和"做不下去"卡在真底座端到端（等 P0-3 已在 release 修好后补跑）。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓，不计入本期）**

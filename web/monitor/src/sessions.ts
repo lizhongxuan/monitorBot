@@ -2,6 +2,7 @@
 // session plus every other conversation as a sub-session (design 1.2).
 import type { ChatSummary } from "./chat-contract";
 import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskView } from "./task-contract";
+import type { TaskGoalRef, TaskReportView } from "./ledger-contract";
 
 export type SubGroup = "ask" | "run" | "done";
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
@@ -38,9 +39,53 @@ export interface SubRow {
   // R5 line U: the owner's full request (current revision) and, for a monitor, its watch state.
   request?: string;
   monitor?: TaskMonitorView;
+  // PA-21: only for one of several things handed over together.
+  goal?: TaskGoalRef;
+  // PA-21: what the sub-Bot said about the current attempt (a valid report block only).
+  report?: TaskReportView;
   /** R6z: a server-side request (扩权等) waits for the owner while the task is in another state. */
   asks?: boolean;
 }
+
+/** PA-21 P1-5: the line the sub-session's right rail shows for a report, or undefined when there is nothing to say. */
+export function reportLine(row: Pick<SubRow, "status" | "report">): { tone: "red" | "gray"; text: string } | undefined {
+  const r = row.report;
+  if (!r || r.source !== "block") return;
+  const cut = (n: number) => n > 0 ? `…（已截去 ${n} 字，原文见子会话）` : "";
+  if (r.status === "blocked") return { tone: "red", text: (row.status === "DONE" ? "验收通过，但子 Bot 说没做成：" : "子 Bot 说做不下去：") + r.why + cut(r.whyClipped) };
+  if (r.status === "question") return { tone: "gray", text: "子 Bot 问你：" + r.why + cut(r.whyClipped) };
+  if (r.summary) return { tone: "gray", text: "子 Bot 说：" + r.summary + cut(r.clipped) };
+}
+
+/** PA-21: one hand-over of two or more things, as the rail and the list filter show it. */
+export interface GoalBatch { id: string; title: string; total: number; done: number; failed: number; live: number; updatedAt: string }
+
+/**
+ * The hand-overs among the rows, newest first, unfinished before finished.
+ * done counts passed items (a monitor that keeps watching passed); live counts
+ * items that can still be paused. total is the server's count, so a goal whose
+ * other items are not loaded still shows its real size.
+ */
+export function goalBatches(rows: readonly SubRow[]): GoalBatch[] {
+  const byId = new Map<string, GoalBatch>();
+  for (const r of rows) {
+    if (!r.goal) continue;
+    const b = byId.get(r.goal.id) ?? { id: r.goal.id, title: r.goal.title, total: r.goal.total, done: 0, failed: 0, live: 0, updatedAt: r.updatedAt };
+    if (r.status === "DONE" || r.monitor?.watching) b.done++;
+    else if (r.status === "FAILED") b.failed++;
+    // Review P2-5, as the design: running, queued and waiting-for-you items are what 全部暂停 can stop.
+    else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(r.status)) b.live++;
+    if ((Date.parse(r.updatedAt) || 0) > (Date.parse(b.updatedAt) || 0)) b.updatedAt = r.updatedAt;
+    byId.set(b.id, b);
+  }
+  const over = (b: GoalBatch) => b.done + b.failed >= b.total;
+  return [...byId.values()].sort((a, b) => Number(over(a)) - Number(over(b))
+    || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id));
+}
+
+/** "这次交办 · 2/3 完成 · 1 件没完成" */
+export const batchLabel = (b: Pick<GoalBatch, "done" | "total" | "failed">) =>
+  `这次交办 · ${b.done}/${b.total} 完成${b.failed ? ` · ${b.failed} 件没完成` : ""}`;
 
 /**
  * The label, tone and group a row shows. A monitor that keeps watching is
@@ -92,6 +137,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
+      ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
       ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}) });
   }
   for (const c of legacy) {
@@ -109,8 +155,8 @@ export function matchRow(row: SubRow, query: string) {
     .join(" ").toLowerCase().includes(needle);
 }
 
-export function groupRows(rows: SubRow[], query: string, filter: SubFilter) {
-  const shown = rows.filter(r => (filter === "all" || rowMeta(r).group === filter) && matchRow(r, query));
+export function groupRows(rows: SubRow[], query: string, filter: SubFilter, goal = "") {
+  const shown = rows.filter(r => (filter === "all" || rowMeta(r).group === filter) && (!goal || r.goal?.id === goal) && matchRow(r, query));
   const of = (g: SubGroup) => shown.filter(r => rowMeta(r).group === g);
   return { shown: shown.length, ask: of("ask"), run: of("run"), done: of("done") };
 }
@@ -143,7 +189,11 @@ export function mergeTasks(current: TaskView[], changes: TaskView[]) {
   const byId = new Map(current.map(t => [t.id, t]));
   for (const t of changes) {
     const old = byId.get(t.id);
-    if (!old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0)) byId.set(t.id, t);
+    // A single-task answer (a command) carries no ledger fields: keep the listed goal (it never changes)
+    // and the listed report while it is still about the same attempt.
+    if (!old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0)) byId.set(t.id, {
+      ...t, ...(!t.goal && old?.goal ? { goal: old.goal } : {}),
+      ...(!t.report && old?.report && old.revision === t.revision && old.attempt === t.attempt ? { report: old.report } : {}) });
   }
   return [...byId.values()];
 }

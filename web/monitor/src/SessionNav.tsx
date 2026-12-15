@@ -4,7 +4,7 @@ import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { botLoad, buildSubRows, countTasks, groupRows, mergeTasks, rowMeta, shiftCounts, subBots, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, botLoad, buildSubRows, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, subBots, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -149,19 +149,23 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
     apply, poke: () => pokeRef.current() };
 }
 
-export interface SideUi { q: string; filter: SubFilter; doneOpen: boolean }
+// goal: PA-21, only this hand-over's sub-sessions ("" = all).
+export interface SideUi { q: string; filter: SubFilter; doneOpen: boolean; goal: string }
 export function useSideUi(scope: string) {
   const key = scope + "side";
   const [ui, setUi] = useState<SideUi>(() => {
     try {
       const saved = JSON.parse(readDraft(key)) as Partial<SideUi>;
       return { q: typeof saved.q === "string" ? saved.q.slice(0, 80) : "",
-        filter: (["all", "ask", "run", "done"] as const).find(f => f === saved.filter) ?? "all", doneOpen: saved.doneOpen === true };
-    } catch { return { q: "", filter: "all", doneOpen: false }; }
+        filter: (["all", "ask", "run", "done"] as const).find(f => f === saved.filter) ?? "all", doneOpen: saved.doneOpen === true,
+        // Review P2-4: "only this hand-over" is for this visit; a reload opens the whole list.
+        goal: "" };
+    } catch { return { q: "", filter: "all", doneOpen: false, goal: "" }; }
   });
   const update = (change: Partial<SideUi>) => setUi(current => {
     const next = { ...current, ...change };
-    saveDraft(key, JSON.stringify(next));
+    const { goal: _goal, ...kept } = next;
+    saveDraft(key, JSON.stringify(kept));
     return next;
   });
   return [ui, update] as const;
@@ -181,15 +185,29 @@ function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row
   </button>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked }: {
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
   currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; tools: () => void; settings: () => void; locked: boolean;
+  stopGoal?: (goalId: string) => Promise<string>;
 }) {
   const { rows } = data;
-  const groups = groupRows(rows, ui.q, ui.filter);
+  // A goal no longer listed (or a single task) shows the whole list.
+  const batch = ui.goal ? goalBatches(rows).find(b => b.id === ui.goal) : undefined;
+  const groups = groupRows(rows, ui.q, ui.filter, batch?.id ?? "");
   const ask = rows.filter(r => rowMeta(r).group === "ask").length;
   const many = rows.length > 5 || !!ui.q || ui.filter !== "all";
-  const doneOpen = ui.doneOpen || !!ui.q.trim() || ui.filter === "done" || groups.done.some(r => r.id === currentId);
+  const [stopping, setStopping] = useState(false);
+  const inFlight = useRef(false);
+  const [stopNote, setStopNote] = useState("");
+  useEffect(() => setStopNote(""), [ui.goal]);
+  async function stop(id: string) {
+    // A double click sends one stop (the ref is set before React re-renders).
+    if (!stopGoal || inFlight.current) return;
+    inFlight.current = true;
+    setStopping(true);
+    try { setStopNote(await stopGoal(id)); } finally { inFlight.current = false; setStopping(false); }
+  }
+  const doneOpen = ui.doneOpen || !!ui.q.trim() || ui.filter === "done" || !!batch || groups.done.some(r => r.id === currentId);
   // ↑ ↓ move between entries, like the design's sidebar.
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -206,7 +224,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     const body = <div className="sub-rows">{list.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>;
     if (key !== "done") return <section className="sub-group" aria-label={label}><h4>{head}</h4>{body}</section>;
     // Controlled open state: the native toggle event is async, so persist on click.
-    const forced = !!ui.q.trim() || ui.filter === "done";
+    const forced = !!ui.q.trim() || ui.filter === "done" || !!batch;
     return <details className="sub-group" open={doneOpen}>
       <summary onClick={e => { e.preventDefault(); if (!forced) setUi({ doneOpen: !doneOpen }); }}>{head}</summary>{body}</details>;
   };
@@ -229,10 +247,16 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
         </div>
       </div>}
       {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
+      {batch && <div className="batch-bar" role="group" aria-label={"这次交办：" + batch.title}>
+        <span className="grow" title={batch.title}>{batchLabel(batch)}</span>
+        {batch.live > 0 && stopGoal && <button disabled={stopping} onClick={() => void stop(batch.id)}>{stopping ? "正在暂停…" : "全部暂停"}</button>}
+        <button onClick={() => setUi({ goal: "" })}>看全部</button>
+        {stopNote && <small role="status">{stopNote}</small>}
+      </div>}
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
           : !rows.length ? <div className="sub-empty"><p>还没有子会话</p><small>交给 {mainName} 的事需要单独执行时，会在这里出现。</small></div>
-          : !groups.shown ? <div className="sub-empty"><p>没有匹配的子会话</p><button className="text-link" onClick={() => setUi({ q: "", filter: "all" })}>清除筛选</button></div>
+          : !groups.shown ? <div className="sub-empty"><p>没有匹配的子会话</p><button className="text-link" onClick={() => setUi({ q: "", filter: "all", goal: "" })}>清除筛选</button></div>
           : <>{part("ask", "待你确认")}{part("run", "进行中")}{part("done", "已完成")}</>}
       </div>
     </div>
@@ -243,9 +267,12 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
   </div>;
 }
 
-export function MainRail({ data, mainName, filter, pickBot, settings }: {
+export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }: {
   data: SessionData; mainName: string; filter: (f: SubFilter) => void; pickBot: (name: string) => void; settings: () => void;
+  pickGoal?: (goalId: string) => void;
 }) {
+  // PA-21: the latest three hand-overs of two or more things, unfinished first.
+  const batches = goalBatches(data.rows).slice(0, 3);
   const n = (g: "ask" | "run" | "done") => data.rows.filter(r => rowMeta(r).group === g).length;
   const c = data.counts;
   const bots = subBots(data.rows);
@@ -260,6 +287,11 @@ export function MainRail({ data, mainName, filter, pickBot, settings }: {
             <span className="mb-line"><span className="sub-dot" data-tone={tone} aria-hidden="true" /><b>{n(k)}</b></span><small>{l}</small>
           </button>)}
       </div>
+      {pickGoal && batches.length > 0 && <div className="rail-batches">
+        {batches.map(b => <button key={b.id} className="rail-batch" aria-label={`${batchLabel(b)}，${b.title}，在列表中查看`} onClick={() => pickGoal(b.id)}>
+          <b>{batchLabel(b)}</b><small>{b.title}</small>
+        </button>)}
+      </div>}
       <p className="rail-counts" aria-label="任务计数">{parts.map(([l, v]) => <span key={l}>{l} <b>{v}</b></span>)}</p>
       <p className="rail-note">单独执行的事都有自己的子会话。点数字在左侧列表里筛出来。</p>
     </section>
@@ -281,6 +313,7 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
 }) {
   const meta = rowMeta(row);
   const m = row.monitor;
+  const report = reportLine(row);
   const facts: [string, string][] = [
     ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`] as [string, string],
       ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "未通过"}` : "还没检查"] as [string, string],
@@ -295,6 +328,12 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
     <b className="rail-task">{row.title}</b>
     {row.summary && <p className="rail-note">{row.summary}</p>}
     {m && !m.lastOk && m.lastDetail && <p className="rail-note" data-tone="red">{m.lastDetail}</p>}
+    {report && <div className="rail-report" data-tone={report.tone} aria-label="子 Bot 的汇报">
+      <p>{report.text}</p>
+      {!!row.report && Object.keys(row.report.artifacts).length > 0 && <ul aria-label="子 Bot 说的产物">
+        {Object.entries(row.report.artifacts).map(([k, v]) => <li key={k}>{k}：<code>{v}</code></li>)}</ul>}
+      <small>这是子 Bot 自己说的，完成与否以独立验收为准。</small>
+    </div>}
     <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
     {children}

@@ -680,6 +680,21 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .rail-stats .stat small{font-size:12px;color:var(--muted)}
 .rail-stats .stat .sub-dot{margin:0}
 .rail-note{font-size:12.5px;color:var(--muted);line-height:1.6}
+/* 台账：一句话交代的几件事算一组。只有 2 件及以上才出现。 */
+.rail-batches{display:grid;gap:6px;margin:0 0 10px}
+.rail-batch{display:grid;justify-content:stretch;justify-items:start;gap:2px;width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:white;text-align:left}
+.rail-batch:hover{border-color:#d4d0f7;background:#fbfaff}
+.rail-batch b{font-size:13px;color:var(--ink)}
+.rail-batch small{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.batch-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 2px 10px;padding:7px 9px;border-radius:9px;background:#f1f0ff;font-size:12.5px;color:var(--violet)}
+.batch-bar .grow{flex:1 1 100%;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-notice{display:grid;gap:5px;max-width:93%;padding:12px 16px;border-left:3px solid var(--violet);background:#f7f7fd;border-radius:4px 10px 10px 4px;font-size:13.5px;line-height:1.6;overflow-wrap:anywhere}
+.chat-notice small{color:var(--muted)}
+.chat-notice .body{white-space:pre-wrap;color:var(--muted)}
+.blocked-card{max-width:93%;border:1px solid #f0d9a8;background:#fffaf0}
+.blocked-card .said{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+.blocked-card .cut{color:var(--muted)}
+.blocked-card .picked{color:var(--violet);font-weight:600}
 .rail-task{font-size:14.5px;color:var(--ink);line-height:1.5}
 .rail-sub{font-size:12px;color:var(--muted);margin:14px 0 6px}
 .rail-actions{margin-top:14px}
@@ -988,7 +1003,7 @@ const storageKey='monitorbot:design:20261215:6';
 const MAIN_BOT_DEFAULT='moni',nameKey='monitorbot:design:mainBotName';
 // 侧栏的筛选、搜索、已完成分组展开状态存 localStorage，刷新和新标签页都保留。
 const uiKey='monitorbot:design:sidebar';
-const ui=(()=>{const base={q:'',filter:'all',doneOpen:false};try{return {...base,...JSON.parse(localStorage.getItem(uiKey))}}catch{return base}})();
+const ui=(()=>{const base={q:'',filter:'all',doneOpen:false,batch:''};try{return {...base,...JSON.parse(localStorage.getItem(uiKey))}}catch{return base}})();
 const saveUi=()=>{try{localStorage.setItem(uiKey,JSON.stringify(ui))}catch{}};
 function mainName(){try{return localStorage.getItem(nameKey)?.trim()||MAIN_BOT_DEFAULT}catch{return MAIN_BOT_DEFAULT}}
 function load(){
@@ -1142,6 +1157,18 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   db.bots.find(b=>b.id==='B1').name=mainName();
   db.plans??=[];db.files??=[];db.jobs??=[];
   if(!db.agentSeed){db.jobs.push(...seedAgentTasks());db.agentSeed=true}
+  // 台账示例：一句话交代的几件事算“这次交办”。全部有结果后，主会话只收到一条合并结果，不逐件刷屏。
+  if(!db.batchSeed){
+    db.batches=[{id:'G-1',title:'订单导出加列，顺便查依赖升级'},{id:'G-0',title:'同步日历，整理周报素材'}];
+    for(const [id,batch] of [['JOB-2','G-1'],['JOB-5','G-1'],['JOB-7','G-0'],['JOB-8','G-0']]){const j=jobFor(id);if(j)j.batch=batch}
+    mainChat().messages.push(['bot','「同步日历，整理周报素材」2 件都有结果：1 件完成，1 件没完成\n1. 同步明天的日历到待办 · 没完成：没有日历访问权限\n2. 本周周报素材整理 · 已完成：5 条完成项、2 条风险','notice',['G-0']]);
+    db.batchSeed=true;
+  }
+  if(!db.blockedSeed){
+    mainChat().messages.push(['bot','','blocked',['JOB-7','这台电脑没有给我日历的访问权限，系统设置里也找不到能替你打开的入口。我试过读取导出的 .ics 文件，但下载文件夹里没有这样的文件；再往下做只能猜明天的日程，这样同步出来的待办不可信，所以我停在这里。需要你先在系统设置里给日历授权，或者把明天的日历导出成 .ics 放到下载文件夹，',86,'待办文件不存在']]);
+    db.blockedSeed=true;
+  }
+  db.batches??=[];
   for(const j of db.jobs)subFor(j);
   mainChat().bot='B1';mainChat().title='主会话';
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
@@ -1288,10 +1315,13 @@ function subGroups(){
   // 组内先按状态（运行中 → 排队 → 已暂停；失败排在已完成前），再按最近更新。
   const rank=s=>['待你确认','运行中','排队','已暂停','失败','已完成'].indexOf(s);
   const rows=subChats().map(subInfo).sort((a,b)=>rank(a.status)-rank(b.status)||b.order-a.order);
-  const needle=ui.q.trim().toLowerCase();
-  const shown=rows.filter(r=>(ui.filter==='all'||r.group===ui.filter)&&(!needle||[r.title,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle)));
+  const needle=ui.q.trim().toLowerCase(),batch=batchById(ui.batch);
+  const shown=rows.filter(r=>(ui.filter==='all'||r.group===ui.filter)&&(!batch||jobFor(r.t.ref)?.batch===batch.id)&&(!needle||[r.title,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle)));
   if(!rows.length)return `<div class="sub-empty">${icon('chat')}<p>还没有子会话</p><small>交给 ${esc(mainBot().name)} 的事需要单独执行时，会在这里出现。</small></div>`;
-  if(!shown.length)return `<div class="sub-empty"><p>没有匹配的子会话</p>${link('清除筛选','subClear')}</div>`;
+  // 从右栏“这次交办”点进来：只看这一组，可整组暂停。
+  const bar=batch?(c=>`<div class="batch-bar" role="status"><span class="grow" title="${esc(batch.title)}">这次交办 · ${c.done}/${c.total} 完成${c.failed?` · ${c.failed} 件没完成`:''}</span>
+    ${c.live?link('全部暂停','batchPause:'+batch.id):''}${link('看全部','subBatchClear')}</div>`)(batchCount(batch.id)):'';
+  if(!shown.length)return bar+`<div class="sub-empty"><p>没有匹配的子会话</p>${link('清除筛选','subClear')}</div>`;
   const part=(key,label)=>{
     const list=shown.filter(r=>r.group===key);
     if(!list.length)return '';
@@ -1300,7 +1330,14 @@ function subGroups(){
     const open=ui.doneOpen||needle||ui.filter==='done'||list.some(r=>r.t===conversation());
     return `<details class="sub-group" data-group="done" ${open?'open':''}><summary>${head}</summary>${body}</details>`;
   };
-  return part('ask','待你确认')+part('run','进行中')+part('done','已完成');
+  return bar+part('ask','待你确认')+part('run','进行中')+part('done','已完成');
+}
+// 台账：一句话交代的几件事是一组（batch）。单件不算组，界面上不显示。
+const batchById=id=>id?db.batches.find(b=>b.id===id&&db.jobs.filter(j=>j.batch===id).length>=2):undefined;
+function batchCount(id){
+  const jobs=db.jobs.filter(j=>j.batch===id),s=j=>subStatus(subFor(j));
+  return {total:jobs.length,done:jobs.filter(j=>s(j)==='已完成').length,failed:jobs.filter(j=>s(j)==='失败').length,
+    live:jobs.filter(j=>['运行中','排队','待你确认'].includes(s(j))).length};
 }
 function subHead(){
   const subs=subChats(),ask=subs.filter(t=>subStatus(t)==='待你确认').length;
@@ -1481,6 +1518,21 @@ function demoReply(text){
   }).join('')+'</div>';
 }
 function bubble(t,[who,text,kind,refs],i){
+  // 子 Bot 说做不下去（验收也没过）：只能二选一，没有文本框。子 Bot 原话照登，太长就写明截去多少。
+  if(kind==='blocked'){
+    const [jobId,said,cut,check]=refs,j=jobFor(jobId),done=t.picked?.[i];
+    return `<section class="box stack tight blocked-card" aria-label="需要你决定"><div class="between"><strong>需要你决定 · 子 Bot 说做不下去</strong><small>${esc(j?.title||'')}</small></div>
+      <p class="said">子 Bot 说：${esc(said)}${cut?`<span class="cut">…（已截去 ${cut} 字，原文见子会话）</span>`:''}</p>
+      <small>验收没通过：${esc(check)}</small>
+      ${done?`<p class="picked">已选「${esc(done)}」</p>`:`<div class="row tight">${btn('再返工一次',`blockedPick:${i}:again`,'primary compact')}${btn('按现状结束',`blockedPick:${i}:end`,'compact')}${link('查看子会话','jobInfo:'+jobId)}</div>
+      <small>只能二选一，这次不算返工次数。要换做法，在主会话里说「修改」。</small>`}</section>`;
+  }
+  // 一组交办的合并结果：第一行是结论，下面逐件一行。用通知样式，不是 Bot 的回复气泡。
+  if(kind==='notice'){
+    const [head,...rest]=String(text).split('\n'),b=batchById(refs?.[0]);
+    return `<article class="chat-notice"><small>这次交办的结果 · ${esc(now())}</small><b>${esc(head)}</b>${rest.length?`<div class="body">${esc(rest.join('\n'))}</div>`:''}
+      ${b?`<div class="row tight">${link('在左侧看这组','subBatch:'+b.id)}</div>`:''}</article>`;
+  }
   const links=kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('打开子会话 · '+jobFor(id).title,'jobInfo:'+id):incident(id)?link(id+' · 查看事件','talk:'+id):gapById(id)?link('查看 AI 述求','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
   const mine=who==='me',file=t.attachments?.[i];
   return `<div class="chat-bubble ${mine?'out':''}"><div class="bubble ${mine?'mine':''}">${mine||!text?esc(text):demoReply(text)}${file?`<br>${link(file.name,`preview:${file.id}`)}`:''}${links}</div>
@@ -1539,6 +1591,14 @@ const jobLine=j=>taskLine(j.id,'clock',j.done?'gray':j.wait?'amber':'purple',j.t
 function jobRows(jobs,limit,action){
   return jobs.slice(0,limit).map(jobLine).join('')+(jobs.length>limit?btn('更多',action,'soft wide'):'');
 }
+// 进度下的“这次交办 · N/M 完成”：最近 3 组，没结束的在前。点开在左侧只看这一组。
+function railBatches(){
+  const rows=[...db.batches].filter(b=>batchById(b.id)).map(b=>({b,c:batchCount(b.id)}))
+    .sort((x,y)=>Number(x.c.done+x.c.failed===x.c.total)-Number(y.c.done+y.c.failed===y.c.total)).slice(0,3);
+  if(!rows.length)return '';
+  return `<div class="rail-batches">${rows.map(({b,c})=>`<button class="rail-batch" data-do="subBatch:${b.id}" aria-label="这次交办 ${c.done}/${c.total} 完成，${esc(b.title)}，在列表中查看">
+    <b>这次交办 · ${c.done}/${c.total} 完成${c.failed?` · ${c.failed} 件没完成`:''}</b><small>${esc(b.title)}</small></button>`).join('')}</div>`;
+}
 // 右栏是“当前会话的详情”：主会话看进度汇总和子 Bot，子会话看这个任务的执行过程。任务列表只有左侧一份。
 function railPanel(){
   const t=conversation();
@@ -1546,6 +1606,7 @@ function railPanel(){
     const rows=subChats().map(subInfo),n=k=>rows.filter(r=>r.group===k).length;
     return `<section class="rail-group"><div class="between rail-title"><h3>进度</h3><small>${rows.length} 个子会话</small></div>
       <div class="rail-stats">${[['ask','待你确认','amber'],['run','进行中','green'],['done','已完成','gray']].map(([k,l,c])=>`<button class="stat" data-do="subFilter:${k}" aria-label="${l} ${n(k)} 个，在列表中查看"><span class="line"><span class="sub-dot ${c}" aria-hidden="true"></span><b>${n(k)}</b></span><small>${l}</small></button>`).join('')}</div>
+      ${railBatches()}
       <p class="rail-note">单独执行的事都有自己的子会话。点数字在左侧列表里筛出来。</p></section>
       <section class="rail-group"><div class="between rail-title"><h3>子 Bot</h3>${link('Bot 设置','botMenu:pick')}</div>
       <div class="rail-items">${db.bots.filter(b=>b.sub).map(b=>{
@@ -3306,7 +3367,20 @@ function action(value){
       db.foldBots=!db.foldBots;return refreshChat();
     case 'subFilter':ui.filter=id;saveUi();return showSide();
     case 'subBot':ui.q=botLabel(id);ui.filter='all';saveUi();return showSide('.sub-search');
-    case 'subClear':ui.q='';ui.filter='all';saveUi();return showSide('.sub-search');
+    case 'subClear':ui.q='';ui.filter='all';ui.batch='';saveUi();return showSide('.sub-search');
+    case 'subBatch':ui.batch=id;ui.filter='all';ui.q='';saveUi();return showSide();
+    case 'subBatchClear':ui.batch='';saveUi();return showSide();
+    case 'blockedPick':{
+      const t=conversation(),again=arg==='again';
+      t.picked={...t.picked,[id]:again?'再返工一次':'按现状结束'};
+      save();refreshChat();return toast(again?'已安排再返工一次':'已按现状结束');
+    }
+    case 'batchPause':{
+      // 整组暂停：逐件走各自的暂停，已结束或等你确认的不动。
+      const jobs=db.jobs.filter(j=>j.batch===id&&['运行中','排队'].includes(j.state));
+      for(const j of jobs){j.state='已暂停';record(j,'按你的要求整组暂停，进度已保存')}
+      save();render();return toast(jobs.length?`已暂停这组的 ${jobs.length} 件`:'这组没有可暂停的');
+    }
     case 'sayInMain':return sayInMain(id);
     case 'parallel':closeModal();return parallel();
     case 'parallelSave':return parallelSave();

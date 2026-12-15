@@ -351,6 +351,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-18 with PostgreSQ
     expect(report!.cursors).toMatchObject({ count: 0, failing: 0 });
     // R4 integration: line B2's reminder states are read at start (no error means 037 is wired in).
     expect(report!.reminders).toEqual({ generated: 0, shown: 0, read: 0, failedShows: 0, unknown: 0, interrupted: 0 });
+    // PA-21: both ledger triggers are present and enabled.
+    expect(report!.ledger).toEqual({ triggers: "ok", pending: 0 });
     expect(report!["pa18-test-pending"]).toEqual({ pending: 0 });
     expect(report!["pa18-test-broken"]).toHaveProperty("error");
     expect(seen).toEqual([worker.userId]);

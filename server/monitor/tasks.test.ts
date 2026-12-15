@@ -61,7 +61,9 @@ function fakeOpenMausBot() {
   const unexpected: string[] = [];
   const held: ServerResponse[] = [];
   // reject: answer a send with 502 without keeping it; rejectAfterStore: keep it, then 502 (a reply lost after a timeout).
-  const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false, slowMs: 0 };
+  // gate: a send lands only once the test opens it (no timing window, review P2-7).
+  const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false, slowMs: 0,
+    gate: undefined as Promise<void> | undefined };
   let n = 0;
   const bot = { id: "dev", name: "开发助手", approvalMode: "ask", browser: true, browserProfile: "guest",
     modelSelection: { instanceId: "local", model: "demo" } };
@@ -99,6 +101,7 @@ function fakeOpenMausBot() {
     if (req.method === "POST" && path === "bots/dev/messages") {
       // A slow executor: the message only lands after slowMs (R6 P1-1).
       if (opt.slowMs) await sleep(opt.slowMs);
+      if (opt.gate) await opt.gate;
       if (opt.drop) { held.push(res); return; }
       if (opt.reject > 0) { opt.reject--; return json({ error: "upstream refused" }, 502); }
       const t = thread(input.threadId)!;
@@ -713,14 +716,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
   });
 
   it("R6 P1-1: a pause during the send waits for it, then stops what really runs (first send and a resume)", async () => {
+    // Waits for the database condition (the send is held at the gate, so it cannot pass by unseen); the bound only catches a hang.
     const submitting = async (id: string) => {
-      for (let i = 0; i < 100; i++) {
+      const until = Date.now() + 20_000;
+      while (Date.now() < until) {
         const r = await database.transaction(worker, tx => tx.query("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='SUBMITTING' AND payload->>'taskId'=$1", [id]));
         if (r.rowCount) return;
-        await sleep(10);
+        await new Promise(r => setImmediate(r));
       }
       throw new Error("never SUBMITTING");
     };
+    let open = () => {};
     // Run only this task's dispatch, so other tests' leftover jobs do not take the turn.
     const dispatchOnly = async (id: string) => {
       await database.transaction(worker, tx => tx.query(`UPDATE jobs SET available_at=CASE WHEN kind='task.dispatch' AND payload->>'taskId'=$1
@@ -729,9 +735,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       if (job) await processTaskJob(deps(), worker, job);
     };
     const t = await accept("派发中暂停");
-    fake.opt.slowMs = 300;
     try {
       for (const round of [1, 2]) {
+        fake.opt.gate = new Promise<void>(r => { open = r; });
         const sending = dispatchOnly(t.id);
         await submitting(t.id);
         const r = await command(await task(t.id), "pause");
@@ -739,6 +745,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
         expect(r.json()).toMatchObject({ task: { status: "PAUSING" }, command: { status: "ACCEPTED" } });
         await tick(); // the pause job sees the send in flight and waits
         expect((await task(t.id)).status).toBe("PAUSING");
+        open();
+        fake.opt.gate = undefined;
         await sending;
         await tick();
         const after = await task(t.id);
@@ -750,7 +758,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
         expect(audit.rowCount).toBe(round);
         if (round === 1) expect((await command(after, "resume")).json().task).toMatchObject({ status: "QUEUED" });
       }
-    } finally { fake.opt.slowMs = 0; }
+    } finally { open(); fake.opt.gate = undefined; }
   });
 
   it("R6 P1-3: without sub-Bot management a monitor is refused on /tasks and handed over as a plain task, with no schedule promised", async () => {

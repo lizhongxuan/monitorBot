@@ -19,7 +19,9 @@ function time(value: string) {
   return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" }).format(new Date(value));
 }
 
-export function LocalReminders({ openTask, openEvent }: { openTask: (taskId: string) => void; openEvent: (eventId: string) => void }) {
+export function LocalReminders({ openTask, openEvent, openGoal }: {
+  openTask: (taskId: string) => void; openEvent: (eventId: string) => void; openGoal?: (goalId: string) => void;
+}) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
   const sent = useRef(new Set<string>());
@@ -72,7 +74,16 @@ export function LocalReminders({ openTask, openEvent }: { openTask: (taskId: str
   return <section ref={box} className="mb-reminders" aria-label="本机提醒">
     {failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
     <DisplayGuard onFail={displayFailed}>
-      {shown.map((item) => <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
+      {shown.map((item) => item.goal ? <article key={item.id} className="mb-chat-notice mb-goal-result" data-state={item.state}>
+        {/* PA-21: several things handed over together report once, as a notice in the main session. */}
+        <small>这次交办的结果 · {time(item.createdAt)}</small>
+        <strong>{item.title}</strong>
+        {item.body && <p>{item.body}</p>}
+        <footer>
+          {openGoal && <button className="text-link" onClick={() => { void read(item); openGoal(item.goal!.id); }}>在左侧看这组</button>}
+          <button className="text-link" onClick={() => void read(item)}>标为已读</button>
+        </footer>
+      </article> : <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
         <header>
           <span className="mb-reminder-kind">{REMINDER_KIND_LABEL[item.kind]}</span>
           <strong>{item.title}</strong>

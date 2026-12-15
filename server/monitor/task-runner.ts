@@ -18,6 +18,8 @@ import {
   enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
+import { parseReport, recordReport } from "./ledger/report.ts";
+import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
 // reads its thread. Upstream calls run outside transactions. Every write-back
@@ -25,7 +27,7 @@ import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 // holder can only append to the archive of its own revision.
 
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 // R5 line H: OpenMausBot's default per-Bot thread limit (PA-04), used when the config names none.
 export const DEFAULT_TASK_MAX_RUNNING = 16;
 const LOCAL_QUEUE_MS = 3_000;
@@ -134,7 +136,8 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if (job.kind === TASK_PAUSE) return pauseTask(deps, scope, job);
   if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
     if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
-    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}) }, scope, job);
+    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}),
+      ...(deps.config.ledger ? { ledger: true } : {}) }, scope, job);
   }
   throw new Error("UNKNOWN_JOB_KIND");
 }
@@ -185,7 +188,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     if (!profile) return { wait: "等待可用的执行助手" };
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
-    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt) : undefined;
+    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
     return { task, profile, brief };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
@@ -277,7 +280,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   // kept). If that thread is unusable, a new thread names the kept work.
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
   const fresh = brief ?? task.spec;
-  const resume = p.reason === "rework"
+  const resume = p.reason === "answer"
+    ? `${p.note ?? ""}\n\n请按这个回答接着完成任务（第 ${p.attempt} 次尝试）。已做完的部分不要重做。${kept}\n\n${brief ? fresh : "需求：\n" + task.spec}`
+    : p.reason === "rework"
     ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变。测试文件和测试配置在第一次验收时已冻结，改动它们会直接判不通过，只改实现。\n\n${fresh}`
     : p.reason === "revise"
     ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准；已完成且仍符合要求的部分不要重做。\n\n${brief ? fresh : "需求：\n" + task.spec}`
@@ -286,7 +291,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    state = await submit(p.continueThread ?? null, p.continueThread || p.reason === "rework" ? resume : fresh);
+    state = await submit(p.continueThread ?? null, p.continueThread || p.reason === "rework" || p.reason === "answer" ? resume : fresh);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
       state = await submit(null, resume);
   } finally {
@@ -452,17 +457,30 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     else status = "QUEUED";
   }
   const live = status === "RUNNING" || status === "NEEDS_CONFIRM" || status === "QUEUED";
+  const attemptKey = { taskId: p.taskId, revision: p.revision, attempt: task.attempt };
+  // PA-21 L2: the sub-Bot's report block, parsed from the raw final reply of a finished turn.
+  const report = config.ledger && task.managed_bot_id && status === "DONE" ? parseReport("raw" in state ? state.raw : undefined) : undefined;
+  // P0-1: a question block is not a result. It skips the verifier and asks the owner (the turn is over: no more polling).
+  const ask = report?.status === "question" ? askAction(attemptKey, report) : undefined;
   await database.transaction(user, async tx => {
     // PA-05: a reported completion only triggers the independent verifier.
-    if (status === "DONE" && await hasCriteria(tx, p.taskId, p.revision)) status = "CHECKING";
-    const summary = status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
+    if (status === "DONE" && !ask && await hasCriteria(tx, p.taskId, p.revision)) status = "CHECKING";
+    if (ask) status = "NEEDS_CONFIRM";
+    const summary = ask ? "子 Bot 有问题要问你" : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
-    if (!await writeBack(tx, key, { status, summary, ...(run ? { run } : {}) })) return;
-    if (status === "NEEDS_CONFIRM" && run?.pending)
+    const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), pending: ask } : run;
+    if (!await writeBack(tx, key, { status, summary, ...(written ? { run: written } : {}) })) return;
+    // Stored only with this successful write-back (R10), keyed by the attempt the polled sendId belongs to.
+    // It is data for the board and the blocked route, never the verdict.
+    if (report) await recordReport(tx, attemptKey, report);
+    if (ask) {
+      await voidCardConfirmations(tx, p.taskId, ask.id, "子 Bot 改为直接问你");
+      await openAsk(tx, attemptKey, ask);
+    } else if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
     else if (status !== "NEEDS_CONFIRM") await voidCardConfirmations(tx, p.taskId, null, "执行端已不再等待这次确认");
     if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt });
@@ -505,6 +523,8 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
   const origin = config.localTaskOrigin;
   // PA-05: an over-budget rework card is answered locally; it never reaches the executor.
   if (await respondRework(deps, user, taskId, confirmationId, body)) return;
+  // PA-21 P0-1: a sub-Bot's question block is answered locally and continued in its thread.
+  if (await respondAsk(database, user, taskId, confirmationId, body)) return;
   const taken = await database.transaction(user, async tx => {
     const task = (await tx.query<TaskRow & { holder_seq: string }>(`SELECT t.*, '' AS spec, 0 AS pending FROM monitor_tasks t
       WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE`,

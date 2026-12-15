@@ -9,6 +9,7 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
+import { oneItemGoal } from "../ledger/test-fixtures.ts";
 import { delegateDecision, delegationFor, normalizePattern, patternDigest, recordDecision, type DecisionRecord } from "./decisions.ts";
 import type { DecisionPatternView, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 import { rememberedAnswer, withPreferences } from "../../routes/monitor/chat.ts";
@@ -107,8 +108,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
   const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(user, work);
   async function newTask(): Promise<string> {
     const id = randomUUID();
-    await tx(t => t.query(`INSERT INTO monitor_tasks(organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id)
-      VALUES ($1,$2,$3,$4,$5,'d','测试任务','dev')`, [ORG, PROJECT, USER, id, randomUUID()]));
+    await tx(async t => {
+      await oneItemGoal(t, id);
+      await t.query(`INSERT INTO monitor_tasks(organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id,goal_id)
+        VALUES ($1,$2,$3,$4,$5,'d','测试任务','dev',$4)`, [ORG, PROJECT, USER, id, randomUUID()]);
+    });
     return id;
   }
   const decide = (p: object, itemRef: string, choice: string, taskId?: string) =>
