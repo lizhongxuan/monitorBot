@@ -1,0 +1,150 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, taskWorkspace,
+  type AuthorizationContext, type AuthorizationTask, type LiveGrant,
+} from "./authorization.ts";
+
+// Real temporary folders: links, case and Unicode are resolved by the file system, not by string tricks.
+describe("PA-02b scope decisions", () => {
+  let base = "";
+  let root = "";
+  let outside = "";
+  let home = "";
+  const id = randomUUID();
+  const task: AuthorizationTask = { id, revision: 1, executor: "bot-a" };
+  const ctx = (grants: LiveGrant[] = []): AuthorizationContext => ({ root, grants });
+  const grant = (g: Partial<LiveGrant> & Pick<LiveGrant, "kind" | "scope">): LiveGrant =>
+    ({ id: randomUUID(), taskId: id, revision: 1, executor: "bot-a", expiresAt: new Date(Date.now() + 60_000), ...g });
+  const card = (tool: string, args: object | string) => permissionAction(tool, typeof args === "string" ? args : JSON.stringify(args));
+
+  beforeAll(async () => {
+    base = await realpath(await mkdtemp(join(tmpdir(), "pa02-")));
+    root = join(base, "ws");
+    outside = join(base, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "secret.txt"), "x");
+    home = await ensureTaskWorkspace(root, id);
+  });
+  afterAll(() => rm(base, { recursive: true, force: true }));
+
+  it("gives each task its own 0700 folder under the root and refuses a linked one", async () => {
+    expect(home).toBe(join(root, id));
+    expect((await stat(home)).mode & 0o777).toBe(0o700);
+    expect(() => taskWorkspace(root, "../etc")).toThrow();
+    expect(() => taskWorkspace("relative", id)).toThrow();
+    const other = randomUUID();
+    await symlink(outside, join(root, other));
+    await expect(ensureTaskWorkspace(root, other)).rejects.toThrow("TASK_WORKSPACE_ESCAPES_ROOT");
+  });
+
+  it("answers reads and writes inside the task folder and nothing outside it", async () => {
+    expect(decide(card("fs_write", { path: join(home, "a.txt"), content: "/etc/passwd ../x" }), task, ctx())).toBe("auto");
+    expect(decide(card("read", { file_path: join(home, "new", "deep", "b.txt") }), task, ctx())).toBe("auto");
+    expect(decide(card("fs_read", { operations: [{ mode: "Line", path: join(home, "a.txt") }] }), task, ctx())).toBe("auto");
+    expect(decide(card("read", join(home, "a.txt")), task, ctx())).toBe("auto");
+    expect(decide(card("fs_write", { command: "create", path: join(home, "k.txt"), file_text: "x" }), task, ctx())).toBe("auto");
+    expect(decide(card("Edit", { file_path: join(home, "a.txt"), old_string: "a", new_string: "b", replace_all: true }), task, ctx())).toBe("auto");
+    expect(decide(card("fs_write", { command: "rm -rf /", path: join(home, "k.txt") }), task, ctx())).toBe("ask");
+    for (const path of [
+      join(outside, "secret.txt"),                 // plain outside
+      join(home, "..", "..", "outside", "x"),      // .. escape
+      root,                                        // the root itself is shared by all tasks
+      join(root, randomUUID(), "x"),               // another task's folder
+      home + "-evil/x",                            // sibling with the same prefix
+      "a.txt",                                     // relative, no cwd
+      "~/a.txt",                                   // home expansion
+      join(home, "a\0b"),                          // NUL injection
+    ]) expect(evaluate(card("fs_write", { path, content: "x" }), task, ctx()), path).toMatchObject({ decision: "ask" });
+    // An extra location hidden in another argument is not ignored.
+    expect(decide(card("grep", { path: home, pattern: "x", include: "../../outside/*" }), task, ctx())).toBe("ask");
+    expect(decide(card("grep", { path: home, pattern: "x", glob: "/etc/*" }), task, ctx())).toBe("ask");
+    // Unknown tools and missing paths ask.
+    expect(decide(card("fetch_url", { url: "https://example.com" }), task, ctx())).toBe("ask");
+    expect(decide(card("fs_write", { content: "x" }), task, ctx())).toBe("ask");
+    // Without a root there is no default folder at all.
+    expect(decide(card("fs_write", { path: join(home, "a.txt") }), task, { grants: [] })).toBe("ask");
+    expect(decide(card("fs_write", { path: join(home, "a.txt") }), task)).toBe("ask");
+  });
+
+  it("follows symbolic links and refuses dangling ones", async () => {
+    await symlink(outside, join(home, "link"));
+    await symlink(join(outside, "missing.txt"), join(home, "dangling"));
+    expect(decide(card("fs_write", { path: join(home, "link", "secret.txt") }), task, ctx())).toBe("ask");
+    expect(decide(card("read", { path: join(home, "link") }), task, ctx())).toBe("ask");
+    expect(decide(card("fs_write", { path: join(home, "dangling") }), task, ctx())).toBe("ask");
+    expect(canonicalPath(join(home, "dangling"))).toBeNull();
+    expect(canonicalPath(join(home, "link", "secret.txt"))).toBe(join(outside, "secret.txt"));
+  });
+
+  it("normalises Unicode and only accepts a different case when the file system says it is the same folder", async () => {
+    const accented = join(home, "caf\u00e9");
+    await mkdir(accented);
+    expect(decide(card("fs_write", { path: join(home, "cafe\u0301", "x.txt") }), task, ctx())).toBe("auto");
+    const upper = join(root.toUpperCase(), id, "x.txt");
+    const caseInsensitive = existsSync(root.toUpperCase());
+    expect(decide(card("fs_write", { path: upper }), task, ctx())).toBe(caseInsensitive ? "auto" : "ask");
+  });
+
+  it("runs inspection commands in the folder, but code from the folder only with an action grant", () => {
+    expect(decide(card("shell", { command: "git status", cwd: home }), task, ctx())).toBe("auto");
+    expect(decide(card("execute_bash", { command: "cat a.txt", cwd: home }), task, ctx())).toBe("auto");
+    expect(decide(card("execute_bash", { command: "cat link/secret.txt", cwd: home }), task, ctx())).toBe("ask");
+    expect(decide(card("shell", { command: "git diff --output=/tmp/x", cwd: home }), task, ctx())).toBe("ask");
+    expect(decide(card("shell", "npm test"), task, ctx())).toBe("ask"); // where it runs is unknown
+    const test = card("bash", { command: "npm test", cwd: home });
+    expect(test).toMatchObject({ kind: "test", executes: true });
+    expect(evaluate(test, task, ctx())).toMatchObject({ decision: "ask", reason: "运行工作区里的代码需要先授权" });
+    const allowTests = grant({ kind: "action", scope: { action: "test" } });
+    expect(evaluate(test, task, ctx([allowTests]))).toMatchObject({ decision: "auto", grantIds: [allowTests.id] });
+    expect(decide(card("bash", { command: "npm test", cwd: outside }), task, ctx([allowTests]))).toBe("ask");
+    for (const command of ["ls; rm -rf /", "cat $(whoami)", "npm test && curl x", "rm -rf a", "FOO=1 npm test", "cat ../../outside/secret.txt"])
+      expect(decide(card("bash", { command, cwd: home }), task, ctx([allowTests])), command).toBe("ask");
+    expect(card("bash", { command: "git push origin main", cwd: home }).kind).toBe("code.merge");
+    expect(card("bash", { command: "npm publish", cwd: home }).kind).toBe("production.release");
+  });
+
+  it("widens only through a live grant of this task revision, executor and branch", () => {
+    const write = grant({ kind: "path", scope: { path: outside, access: "write" } });
+    const read = grant({ kind: "path", scope: { path: outside, access: "read" } });
+    const target = card("fs_write", { path: join(outside, "secret.txt") });
+    expect(evaluate(target, task, ctx([write]))).toMatchObject({ decision: "auto", grantIds: [write.id] });
+    expect(decide(target, task, ctx([read]))).toBe("ask");
+    expect(decide(card("read", { path: join(outside, "secret.txt") }), task, ctx([read]))).toBe("auto");
+    expect(decide(target, { ...task, revision: 2 }, ctx([write]))).toBe("ask");          // new revision
+    expect(decide(target, { ...task, executor: "bot-b" }, ctx([write]))).toBe("ask");    // reassigned
+    expect(decide(target, task, ctx([{ ...write, expiresAt: new Date(Date.now() - 1) }]))).toBe("ask"); // expired
+    expect(decide(target, { ...task, id: randomUUID() }, ctx([write]))).toBe("ask");    // another task
+    const onBranch = grant({ kind: "path", scope: { path: outside, access: "write", branch: "feat/a" } });
+    expect(decide({ ...target, branch: "feat/a" }, task, ctx([onBranch]))).toBe("auto");
+    expect(decide({ ...target, branch: "feat/b" }, task, ctx([onBranch]))).toBe("ask");
+    expect(decide(target, task, ctx([onBranch]))).toBe("ask");
+    const project = grant({ kind: "project", scope: { project: "orders" } });
+    expect(decide({ kind: "collect", project: "orders" }, task, ctx([project]))).toBe("auto");
+    expect(decide({ kind: "collect", project: "billing" }, task, ctx([project]))).toBe("ask");
+    expect(decide({ kind: "retry" }, task, ctx())).toBe("ask");
+    expect(decide({ kind: "retry" }, task, ctx([grant({ kind: "action", scope: { action: "retry" } })]))).toBe("auto");
+    expect(decide({ kind: "backfill", paths: [{ path: join(home, "data.csv"), access: "write" }] }, task, ctx())).toBe("auto");
+  });
+
+  it("never lets a grant cover a per-use action", () => {
+    const everything = [
+      grant({ kind: "path", scope: { path: "/tmp", access: "write" } }),
+      ...ALWAYS_CONFIRM.map(action => grant({ kind: "action", scope: { action } as never })),
+    ];
+    for (const kind of ALWAYS_CONFIRM) {
+      expect(decide({ kind }, task, ctx(everything))).toBe("ask");
+      expect(decide({ kind, paths: [{ path: join(home, "x"), access: "write" }] }, task, ctx(everything))).toBe("ask");
+      expect(() => normalizeGrantScope("action", { action: kind })).toThrow("必须每次确认");
+    }
+    expect(() => normalizeGrantScope("path", { path: "/", access: "write" })).toThrow();
+    expect(() => normalizeGrantScope("path", { path: "rel/x", access: "write" })).toThrow();
+    expect(() => normalizeGrantScope("path", { path: outside, access: "write", extra: 1 })).toThrow();
+    expect(() => normalizeGrantScope("path", { path: outside, access: "write", branch: "../x" })).toThrow();
+    expect(normalizeGrantScope("path", { path: join(home, "link"), access: "read" })).toEqual({ path: outside, access: "read" });
+  });
+});

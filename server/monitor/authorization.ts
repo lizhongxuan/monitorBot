@@ -1,8 +1,20 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { lstat, mkdir } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { StoreTransaction } from "./store/types.ts";
+import { appendAudit } from "./store/repositories.ts";
+import { requestDigest } from "../routes/monitor/shared.ts";
+import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
+import type { TaskConfirmationBody, TaskConfirmationCategory } from "../../web/monitor/src/task-contract.ts";
 
-// PA-02a: the single place that decides whether an action inside a task may be
+// PA-02: the single place that decides whether an action inside a task may be
 // answered automatically. Callers must treat anything but "auto" as "ask".
+//
+// Default scope: the task's own folder under the fixed workspace root (read
+// and write). A grant widens one task revision for one executor, by path,
+// project or action category, and only after the owner approved a
+// scope.expand confirmation. ALWAYS_CONFIRM actions are never automatic.
 export type AuthorizationDecision = "auto" | "ask";
 
 // These always need the owner's explicit, per-use confirmation on this machine.
@@ -16,21 +28,289 @@ export const ALWAYS_CONFIRM = Object.freeze([
 ] as const);
 export type AlwaysConfirmAction = typeof ALWAYS_CONFIRM[number];
 
-export interface AuthorizationAction { kind: string; tool?: string; input?: string }
-export interface AuthorizationTask { id: string; revision: number; workspacePath?: string | null }
+// 查询、采集、巡检、重试、补采、开发、测试: may run without asking inside the scope.
+export const SCOPED_ACTIONS = Object.freeze(["query", "collect", "inspect", "retry", "backfill", "develop", "test"] as const);
+export type ScopedAction = typeof SCOPED_ACTIONS[number];
+
+export type PathAccess = "read" | "write";
+export interface AuthorizationAction {
+  /** A ScopedAction, "file.read", "file.write", an ALWAYS_CONFIRM action, or anything else (always asks). */
+  kind: string;
+  tool?: string;
+  input?: string;
+  /** Absolute paths the action touches. Every one must be inside the scope. */
+  paths?: { path: string; access: PathAccess }[];
+  /** A monitored project the action works on; needs a project grant. */
+  project?: string;
+  branch?: string;
+  /**
+   * The action runs code that lives in the workspace (a test or build). A
+   * folder check cannot confine running code, so it also needs an action
+   * grant for its kind ("test" or "develop").
+   */
+  executes?: boolean;
+}
+export interface AuthorizationTask {
+  id: string;
+  revision: number;
+  workspacePath?: string | null;
+  /** coalesce(managed_bot_id, bot_id); a grant only holds for the executor it was approved for. */
+  executor?: string | null;
+}
+export type GrantKind = "path" | "project" | "action";
+export type GrantScope =
+  | { path: string; access: PathAccess; branch?: string }
+  | { project: string; branch?: string }
+  | { action: ScopedAction; branch?: string };
+export interface LiveGrant {
+  id: string; taskId: string; revision: number; executor: string | null;
+  kind: GrantKind; scope: GrantScope; expiresAt: Date;
+}
+export interface AuthorizationContext {
+  /** The fixed workspace root. Without it the task has no default folder. */
+  root?: string | null;
+  grants: readonly LiveGrant[];
+  now?: Date;
+}
+export interface Evaluation { decision: AuthorizationDecision; reason: string; grantIds: string[] }
 
 export function alwaysConfirm(kind: string): kind is AlwaysConfirmAction {
   return (ALWAYS_CONFIRM as readonly string[]).includes(kind);
 }
+const scopedAction = (kind: string): kind is ScopedAction => (SCOPED_ACTIONS as readonly string[]).includes(kind);
 
-export function decide(action: AuthorizationAction, _task: AuthorizationTask | null): AuthorizationDecision {
-  if (alwaysConfirm(action.kind)) return "ask";
-  // shortcut: PA-02a has no grants, so everything asks; PA-02b (R3) adds
-  // scoped grants for the default folder here, never for ALWAYS_CONFIRM.
-  return "ask";
+// ---------------------------------------------------------------------------
+// Paths
+
+/**
+ * The real, absolute, NFC path, resolving every symbolic link that exists.
+ * A path that does not exist yet keeps its missing tail under the real
+ * existing parent. Relative paths, "~", NUL or line breaks, and a dangling
+ * symbolic link anywhere on the way are refused (null).
+ */
+export function canonicalPath(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw || raw.length > 4096 || /[\0\r\n]/.test(raw)) return null;
+  const nfc = raw.normalize("NFC");
+  if (!isAbsolute(nfc)) return null;
+  let head = resolve(nfc);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      return join(realpathSync.native(head), ...tail.reverse()).normalize("NFC");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return null;
+      // realpath fails on a link whose target is missing; writing through it would escape.
+      try { lstatSync(head); return null; } catch { /* really missing */ }
+      const parent = dirname(head);
+      if (parent === head) return null;
+      tail.push(basename(head));
+      head = parent;
+    }
+  }
 }
 
+/** Both arguments must already be canonical. */
+export function insidePath(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+const TASK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The task's own folder under the fixed root. Pure: it does not touch the disk. */
+export function taskWorkspace(root: string, taskId: string): string {
+  if (!TASK_ID.test(taskId)) throw new Error("TASK_ID_INVALID");
+  if (!isAbsolute(root)) throw new Error("WORKSPACE_ROOT_INVALID");
+  return join(resolve(root.normalize("NFC")), taskId);
+}
+
+/**
+ * Create (0700) and return the real path of the task's folder. Refuses a
+ * folder that is a symbolic link or that resolves outside the root.
+ */
+export async function ensureTaskWorkspace(root: string, taskId: string): Promise<string> {
+  const dir = taskWorkspace(root, taskId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const real = canonicalPath(dir);
+  const realRoot = canonicalPath(resolve(root));
+  if (!real || !realRoot || (await lstat(dir)).isSymbolicLink() || real === realRoot || !insidePath(real, realRoot))
+    throw new Error("TASK_WORKSPACE_ESCAPES_ROOT");
+  return real;
+}
+
+// ---------------------------------------------------------------------------
+// Decision (pure apart from reading the file system to resolve links)
+
+const ask = (reason: string): Evaluation => ({ decision: "ask", reason, grantIds: [] });
+
+export function decide(action: AuthorizationAction, task: AuthorizationTask | null, ctx?: AuthorizationContext): AuthorizationDecision {
+  return evaluate(action, task, ctx).decision;
+}
+
+export function evaluate(action: AuthorizationAction, task: AuthorizationTask | null, ctx?: AuthorizationContext): Evaluation {
+  if (alwaysConfirm(action.kind)) return ask("这类操作必须每次由你确认");
+  if (!task || !ctx) return ask("没有可用的授权范围");
+  const file = action.kind === "file.read" || action.kind === "file.write";
+  if (!file && !scopedAction(action.kind)) return ask("不在可自动执行的操作类别内");
+  const now = ctx.now ?? new Date();
+  const live = ctx.grants.filter(g => g.taskId === task.id && g.revision === task.revision &&
+    (g.executor ?? null) === (task.executor ?? null) && g.expiresAt > now &&
+    (g.scope.branch === undefined || g.scope.branch === action.branch));
+  const used = new Set<string>();
+  const paths = action.paths ?? [];
+  if (file && !paths.length) return ask("没有可核对的路径");
+  const home = ctx.root ? canonicalPath(task.workspacePath ?? taskWorkspace(ctx.root, task.id)) : null;
+  const realRoot = ctx.root ? canonicalPath(ctx.root) : null;
+  if (home && (!realRoot || home === realRoot || !insidePath(home, realRoot))) return ask("任务文件夹不在固定文件夹内");
+  for (const { path, access } of paths) {
+    const real = canonicalPath(path);
+    if (!real) return ask("路径无效：" + String(path).slice(0, 200));
+    if (home && insidePath(real, home)) continue;
+    const grant = live.find(g => g.kind === "path" && "path" in g.scope && (access === "read" || g.scope.access === "write") &&
+      (() => { const granted = canonicalPath((g.scope as { path: string }).path); return !!granted && insidePath(real, granted); })());
+    if (!grant) return ask("超出授权范围：" + real.slice(0, 200));
+    used.add(grant.id);
+  }
+  if (action.project !== undefined) {
+    const grant = live.find(g => g.kind === "project" && "project" in g.scope && g.scope.project === action.project);
+    if (!grant) return ask("项目未授权：" + action.project.slice(0, 200));
+    used.add(grant.id);
+  }
+  if (action.executes || (!paths.length && action.project === undefined)) {
+    const grant = live.find(g => g.kind === "action" && "action" in g.scope && g.scope.action === action.kind);
+    if (!grant) return ask(action.executes ? "运行工作区里的代码需要先授权" : "这类操作未授权");
+    used.add(grant.id);
+  }
+  return { decision: "auto", reason: used.size ? "在已确认的授权范围内" : "在任务文件夹内", grantIds: [...used] };
+}
+
+// ---------------------------------------------------------------------------
+// Executor permission cards -> AuthorizationAction
+
+const READ_TOOLS = new Set(["read", "read_file", "fs_read", "view", "glob", "grep", "list", "ls", "list_directory", "file_search", "grep_search"]);
+const WRITE_TOOLS = new Set(["write", "write_file", "fs_write", "edit", "edit_file", "multiedit", "str_replace", "create_file"]);
+const SHELL_TOOLS = new Set(["bash", "shell", "execute_bash", "run_command", "terminal"]);
+const PATH_KEYS = new Set(["path", "file_path", "filepath", "filename", "file", "target_file", "dir", "directory", "dir_path", "root"]);
+const PATH_LIST_KEYS = new Set(["paths", "files"]);
+const CWD_KEYS = new Set(["cwd", "workdir", "working_directory", "workingdirectory"]);
+// Free text written into a file or describing the call; never a location.
+const CONTENT_KEYS = new Set(["content", "file_text", "text", "new_str", "old_str", "new_string", "old_string", "newstring", "oldstring",
+  "description", "summary", "explanation", "command"]);
+// A free string elsewhere must not look like a location.
+const locationLike = (v: string) => /(^|[\\/])\.\.([\\/]|$)/.test(v) || /^[~/\\]/.test(v) || /^[a-z]:[\\/]/i.test(v) || /^[a-z][\w+.-]*:\/\//i.test(v);
+
+type Parsed = { paths: string[]; cwd?: string; command?: string; bad?: string };
+
+function collect(value: unknown, out: Parsed, depth = 0): void {
+  if (depth > 4 || out.bad) { out.bad ??= "参数层级过深"; return; }
+  if (Array.isArray(value)) { for (const v of value) collect(v, out, depth + 1); return; }
+  if (!value || typeof value !== "object") return;
+  for (const [rawKey, v] of Object.entries(value)) {
+    const key = rawKey.toLowerCase();
+    if (PATH_KEYS.has(key)) { if (typeof v === "string") out.paths.push(v); else if (v != null) out.bad = "路径参数无效"; continue; }
+    if (PATH_LIST_KEYS.has(key)) {
+      if (Array.isArray(v) && v.every(x => typeof x === "string")) out.paths.push(...v as string[]); else out.bad = "路径参数无效";
+      continue;
+    }
+    if (CWD_KEYS.has(key)) { if (typeof v === "string") out.cwd = v; else out.bad = "工作目录无效"; continue; }
+    if (key === "command") { if (typeof v === "string") out.command = v; else out.bad = "命令无效"; continue; }
+    if (CONTENT_KEYS.has(key) || typeof v === "number" || typeof v === "boolean" || v === null) continue;
+    if (typeof v === "string") { if (locationLike(v)) out.bad = "参数里有额外的路径：" + rawKey; continue; }
+    collect(v, out, depth + 1); // e.g. fs_read {operations:[{mode,path}]}, MultiEdit {edits:[…]}
+  }
+}
+
+const absolute = (p: string, cwd?: string) => isAbsolute(p) ? p : cwd && isAbsolute(cwd) && !/^~/.test(p) ? join(cwd, p) : null;
+
+// Read-only commands are inspection. Test and build commands run workspace
+// code; git merge/push and publishing are per-use actions.
+const SHELL_META = /[;&|`$<>(){}[\]*?!~\\'"#\n\r\t\0]/;
+function shellAction(command: string, cwd: string | undefined): Omit<AuthorizationAction, "tool" | "input"> | null {
+  if (SHELL_META.test(command) || command.length > 1000) return null;
+  const words = command.trim().split(/ +/);
+  const [a = "", b = ""] = words;
+  const two = a + " " + b;
+  let kind: string; let executes = false; let skip = 1; let access: PathAccess = "read";
+  if (["git merge", "git push", "git rebase", "gh pr"].includes(two)) return { kind: "code.merge" };
+  if (["npm publish", "pnpm publish", "yarn publish", "cargo publish"].includes(two)) return { kind: "production.release" };
+  if (["git status", "git diff", "git log", "git show"].includes(two)) { kind = "inspect"; skip = 2; }
+  else if (["ls", "pwd", "cat", "head", "tail", "wc"].includes(a)) kind = "inspect";
+  else if (["npm test", "pnpm test", "yarn test", "go test", "cargo test", "make test"].includes(two) || a === "pytest" ||
+    ((a === "python" || a === "python3") && b === "-m" && words[2] === "pytest") || (a === "npx" && b === "vitest") ||
+    (a === "node" && b === "--test")) { kind = "test"; executes = true; access = "write"; }
+  else if (["npm run", "pnpm run", "yarn run", "go build", "go vet", "cargo build"].includes(two) || (a === "npx" && b === "tsc") || a === "make") {
+    kind = "develop"; executes = true; access = "write";
+  } else return null;
+  if (!cwd || !isAbsolute(cwd)) return null; // where it runs must be known, never assumed
+  const paths: { path: string; access: PathAccess }[] = [{ path: cwd, access }];
+  for (const word of words.slice(skip)) {
+    // Inspection must stay read-only: no option may name an output file.
+    if (kind === "inspect" && word.startsWith("-") && (word.includes("=") || /^(-o|--output)$/.test(word))) return null;
+    const value = word.startsWith("-") ? word.split("=").slice(1).join("=") : word;
+    if (!value) continue;
+    if (/(^|\/)\.\.(\/|$)/.test(value)) return null;
+    // Every argument of an inspection is a file it may read (a bare name can be a link).
+    if (kind === "inspect" || value.includes("/") || value.startsWith(".")) {
+      const p = absolute(value, cwd);
+      if (!p) return null;
+      paths.push({ path: p, access: "read" });
+    }
+  }
+  return { kind, paths, executes };
+}
+
+/**
+ * What an executor's permission card asks for, read only from its tool name
+ * and full input. Anything not recognised is "tool.permission", which asks.
+ */
+export function permissionAction(tool: string, input: string): AuthorizationAction {
+  const name = tool.toLowerCase().replace(/^remote\//, "");
+  const base = { tool, input };
+  const unknown = { ...base, kind: "tool.permission" };
+  let args: unknown;
+  try { args = JSON.parse(input); } catch { args = undefined; }
+  const parsed: Parsed = { paths: [] };
+  if (args && typeof args === "object" && !Array.isArray(args)) collect(args, parsed);
+  else if (READ_TOOLS.has(name) || WRITE_TOOLS.has(name)) parsed.paths.push(input);
+  else if (SHELL_TOOLS.has(name)) parsed.command = input;
+  if (parsed.bad) return unknown;
+  if (SHELL_TOOLS.has(name)) {
+    const shell = parsed.command && !parsed.paths.length ? shellAction(parsed.command, parsed.cwd) : null;
+    return shell ? { ...base, ...shell } : unknown;
+  }
+  const access: PathAccess | undefined = READ_TOOLS.has(name) ? "read" : WRITE_TOOLS.has(name) ? "write" : undefined;
+  // Kiro's fs_write names its mode in "command" (create, str_replace, append); anything longer is not a mode.
+  if (!access || !parsed.paths.length || (parsed.command !== undefined && !/^[a-z_]{1,20}$/.test(parsed.command))) return unknown;
+  const paths: { path: string; access: PathAccess }[] = [];
+  for (const raw of parsed.paths) {
+    const p = absolute(raw, parsed.cwd);
+    if (!p) return unknown;
+    paths.push({ path: p, access });
+  }
+  if (parsed.cwd) paths.push({ path: parsed.cwd, access: "read" });
+  return { ...base, kind: access === "read" ? "file.read" : "file.write", paths };
+}
+
+// ---------------------------------------------------------------------------
+// Confirmations
+
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+
+export const CONFIRMATION_CATEGORY: Record<string, TaskConfirmationCategory> = {
+  "tool.permission": "permission", question: "question", "scope.expand": "expand_scope",
+  "alert.criteria.change": "alert_rule", "alert.recipient.change": "alert_recipient",
+  "code.merge": "code_merge", "production.release": "prod_release",
+};
+
+/** One short line naming what an executor card would touch. */
+export function cardTarget(action: ChatAction): string {
+  if (action.kind === "question") return action.title.slice(0, 200);
+  const parsed = permissionAction(action.tool, action.input);
+  // The resolved location, so a link that leads outside shows where it really goes.
+  const what = parsed.paths?.length ? parsed.paths.map(p => canonicalPath(p.path) ?? p.path).join("、") : action.input;
+  return (action.tool + "：" + what).slice(0, 200);
+}
 
 export interface ConfirmationTarget {
   taskId: string;
@@ -40,20 +320,28 @@ export interface ConfirmationTarget {
   targetDigest: string;
 }
 
-/** Open (or return the already open) confirmation for one action on one task revision. */
-export async function requestConfirmation(tx: StoreTransaction, input: ConfirmationTarget & { ttlMs: number }): Promise<string> {
+/**
+ * Open (or return the already open) confirmation for one action on one task
+ * revision. An open one that has expired is closed as EXPIRED first, so the
+ * owner is asked again with a fresh card and the old answer can never apply.
+ */
+export async function requestConfirmation(tx: StoreTransaction, input: ConfirmationTarget & { ttlMs: number; request?: object }): Promise<string> {
   const ttl = Math.max(1_000, Math.min(86_400_000, Math.trunc(input.ttlMs)));
+  await tx.query(`UPDATE monitor_confirmations SET state='EXPIRED' WHERE ${scoped} AND task_id=$4 AND task_revision=$5
+      AND action_digest=$6 AND target_digest=$7 AND state IN ('PENDING','APPROVED') AND expires_at<=clock_timestamp()`,
+    [...owner(tx), input.taskId, input.revision, input.actionDigest, input.targetDigest]);
   const inserted = await tx.query<{ id: string }>(
     `INSERT INTO monitor_confirmations
-       (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at)
-     SELECT $1,$2,$3,$4,t.id,$6,$7,$8,$9,clock_timestamp()+make_interval(secs=>$10::double precision/1000)
+       (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,request)
+     SELECT $1,$2,$3,$4,t.id,$6,$7,$8,$9,clock_timestamp()+make_interval(secs=>$10::double precision/1000),$11::jsonb
        FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$5 AND t.revision=$6
      ON CONFLICT (task_id,task_revision,action_digest,target_digest) WHERE state IN ('PENDING','APPROVED') DO NOTHING
      RETURNING id`,
-    [...owner(tx), randomUUID(), input.taskId, input.revision, input.action, input.actionDigest, input.targetDigest, ttl]);
+    [...owner(tx), randomUUID(), input.taskId, input.revision, input.action, input.actionDigest, input.targetDigest, ttl,
+      input.request ? JSON.stringify(input.request) : null]);
   if (inserted.rows[0]) return inserted.rows[0].id;
   const open = await tx.query<{ id: string }>(
-    `SELECT id FROM monitor_confirmations WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    `SELECT id FROM monitor_confirmations WHERE ${scoped}
        AND task_id=$4 AND task_revision=$5 AND action_digest=$6 AND target_digest=$7 AND state IN ('PENDING','APPROVED')`,
     [...owner(tx), input.taskId, input.revision, input.actionDigest, input.targetDigest]);
   if (!open.rows[0]) throw Object.assign(new Error("任务版本已变化，无法请求确认。"), { statusCode: 409 });
@@ -64,7 +352,7 @@ export async function requestConfirmation(tx: StoreTransaction, input: Confirmat
 export async function answerConfirmation(tx: StoreTransaction, id: string, approve: boolean): Promise<boolean> {
   const result = await tx.query(
     `UPDATE monitor_confirmations SET state=CASE WHEN $5 THEN 'APPROVED' ELSE 'DENIED' END, decided_at=clock_timestamp()
-      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND state='PENDING' AND expires_at>clock_timestamp()`,
+      WHERE ${scoped} AND id=$4 AND state='PENDING' AND expires_at>clock_timestamp()`,
     [...owner(tx), id, approve]);
   return result.rowCount === 1;
 }
@@ -84,4 +372,232 @@ export async function consumeConfirmation(tx: StoreTransaction, input: Confirmat
         AND c.state='APPROVED' AND c.expires_at>clock_timestamp()`,
     [...owner(tx), input.taskId, input.revision, input.action, input.actionDigest, input.targetDigest]);
   return result.rowCount === 1;
+}
+
+/** Void the open executor-card confirmations of a task, except the one still on screen. */
+export async function voidCardConfirmations(tx: StoreTransaction, taskId: string, keepActionDigest: string | null, reason: string) {
+  await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason=$6
+    WHERE ${scoped} AND task_id=$4 AND action IN ('tool.permission','question') AND state='PENDING'
+      AND action_digest IS DISTINCT FROM $5`, [...owner(tx), taskId, keepActionDigest, reason]);
+}
+
+// ---------------------------------------------------------------------------
+// Grants and per-use confirmations requested by the server
+
+interface TaskBinding { id: string; revision: number; executor: string | null; workspace_path: string | null }
+async function lockTask(tx: StoreTransaction, taskId: string): Promise<TaskBinding> {
+  const task = (await tx.query<TaskBinding>(`SELECT id,revision,coalesce(managed_bot_id,bot_id) AS executor,workspace_path
+    FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), taskId])).rows[0];
+  if (!task) reject(404, "任务不存在或不可见。");
+  return task;
+}
+function reject(statusCode: number, message: string): never {
+  throw Object.assign(new Error(message), { statusCode });
+}
+
+const GRANT_TTL_MS = { min: 60_000, default: 8 * 3_600_000, max: 7 * 86_400_000 };
+const REQUEST_TTL_MS = 30 * 60_000;
+const BRANCH = /^[\w./-]{1,200}$/;
+
+/** Validate and normalise what a grant would cover. Throws 400 on anything unsafe. */
+export function normalizeGrantScope(kind: unknown, raw: unknown): GrantScope {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) reject(400, "授权范围无效。");
+  const s = raw as Record<string, unknown>;
+  const allowed = kind === "path" ? ["path", "access", "branch"] : kind === "project" ? ["project", "branch"] : kind === "action" ? ["action", "branch"] : null;
+  if (!allowed) reject(400, "授权类别无效。");
+  if (Object.keys(s).some(k => !allowed.includes(k))) reject(400, "授权范围有不支持的字段。");
+  const branch = s.branch === undefined ? {} : typeof s.branch === "string" && BRANCH.test(s.branch) && !s.branch.includes("..")
+    ? { branch: s.branch } : reject(400, "分支名无效。");
+  if (kind === "path") {
+    const path = canonicalPath(s.path);
+    if (!path || path === resolve("/") || dirname(path) === path) reject(400, "路径必须是绝对路径，且不能是根目录。");
+    if (s.access !== "read" && s.access !== "write") reject(400, "访问方式只能是 read 或 write。");
+    return { path, access: s.access, ...branch };
+  }
+  if (kind === "project") {
+    if (typeof s.project !== "string" || !/^[\w.:/@-]{1,200}$/.test(s.project)) reject(400, "项目标识无效。");
+    return { project: s.project, ...branch };
+  }
+  if (typeof s.action !== "string" || alwaysConfirm(s.action) || !scopedAction(s.action))
+    reject(400, "这类操作不能被授权，必须每次确认。");
+  return { action: s.action, ...branch };
+}
+
+function grantTarget(scope: GrantScope, ttlMs: number): string {
+  const hours = Math.round(ttlMs / 360_000) / 10;
+  const what = "path" in scope ? (scope.access === "write" ? "读写 " : "只读 ") + scope.path
+    : "project" in scope ? "项目 " + scope.project : "操作 " + scope.action;
+  return (what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + `，${hours} 小时`).slice(0, 200);
+}
+const bindingDigest = (task: TaskBinding, request: object) => requestDigest([task.id, task.revision, task.executor, request]);
+
+export interface ConfirmationRequestView {
+  id: string; taskId: string; revision: number; category: TaskConfirmationCategory; target: string; expiresAt: string;
+}
+async function openRequest(tx: StoreTransaction, task: TaskBinding, action: string, request: Record<string, unknown>): Promise<ConfirmationRequestView> {
+  const id = await requestConfirmation(tx, { taskId: task.id, revision: task.revision, action,
+    actionDigest: requestDigest([action, request]), targetDigest: bindingDigest(task, request), ttlMs: REQUEST_TTL_MS,
+    request: { ...request, executor: task.executor } });
+  const row = (await tx.query<{ expires_at: Date }>(`SELECT expires_at FROM monitor_confirmations WHERE ${scoped} AND id=$4`, [...owner(tx), id])).rows[0]!;
+  await appendAudit(tx, { action: "confirmation.requested", objectType: "task", objectId: task.id, outcome: "SUCCEEDED",
+    details: { confirmationId: id, action, revision: task.revision, target: request.target } });
+  return { id, taskId: task.id, revision: task.revision, category: CONFIRMATION_CATEGORY[action]!, target: String(request.target),
+    expiresAt: row.expires_at.toISOString() };
+}
+
+/** Ask the owner to widen one task's scope. Nothing is granted until they approve it. */
+export async function requestGrant(tx: StoreTransaction, input: { taskId: string; kind: unknown; scope: unknown; expiresInMs?: number }) {
+  const scope = normalizeGrantScope(input.kind, input.scope);
+  const kind = input.kind as GrantKind;
+  const ttl = input.expiresInMs ?? GRANT_TTL_MS.default;
+  if (!Number.isInteger(ttl) || ttl < GRANT_TTL_MS.min || ttl > GRANT_TTL_MS.max) reject(400, "有效期需在 1 分钟到 7 天之间。");
+  const task = await lockTask(tx, input.taskId);
+  return openRequest(tx, task, "scope.expand", { category: "expand_scope", target: grantTarget(scope, ttl), grant: { kind, scope, expiresInMs: ttl } });
+}
+
+/** A per-use action (merge, release, alert criteria or recipient). Each use needs its own approval. */
+export async function requestActionConfirmation(tx: StoreTransaction, input: { taskId: string; action: AlwaysConfirmAction; target: string; branch?: string }) {
+  if (!alwaysConfirm(input.action) || input.action === "scope.expand") reject(400, "操作类别无效。");
+  const target = input.target.trim().slice(0, 200);
+  if (!target || /[\0\r\n]/.test(target)) reject(400, "确认对象无效。");
+  if (input.branch !== undefined && !BRANCH.test(input.branch)) reject(400, "分支名无效。");
+  const task = await lockTask(tx, input.taskId);
+  return openRequest(tx, task, input.action, { category: CONFIRMATION_CATEGORY[input.action], target, ...(input.branch ? { branch: input.branch } : {}) });
+}
+
+/**
+ * Use one approved per-use confirmation. It only matches the same task
+ * revision, executor, target and branch; a replay, another branch, a new
+ * revision or a reassignment returns false.
+ */
+export async function consumeActionConfirmation(tx: StoreTransaction, input: { taskId: string; action: AlwaysConfirmAction; target: string; branch?: string }) {
+  const task = await lockTask(tx, input.taskId);
+  const request = { category: CONFIRMATION_CATEGORY[input.action], target: input.target.trim().slice(0, 200), ...(input.branch ? { branch: input.branch } : {}) };
+  return consumeConfirmation(tx, { taskId: task.id, revision: task.revision, action: input.action,
+    actionDigest: requestDigest([input.action, request]), targetDigest: bindingDigest(task, request) });
+}
+
+/** The action a confirmation is for, or undefined if it is not this task's. */
+export async function confirmationAction(tx: StoreTransaction, taskId: string, id: string): Promise<string | undefined> {
+  return (await tx.query<{ action: string }>(`SELECT action FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND id=$5`,
+    [...owner(tx), taskId, id])).rows[0]?.action;
+}
+
+/**
+ * The owner answers a server-requested confirmation (not an executor card).
+ * scope.expand + allow writes the grant and uses the confirmation up in the
+ * same transaction; a per-use action is only APPROVED and is used by
+ * consumeActionConfirmation. A replay, an expiry, a new revision or another
+ * executor is 409 and changes nothing.
+ */
+export async function answerTaskConfirmation(tx: StoreTransaction, taskId: string, id: string, body: TaskConfirmationBody) {
+  const task = await lockTask(tx, taskId);
+  const c = (await tx.query<{ action: string; state: string; live: boolean; task_revision: number; target_digest: string;
+    request: Record<string, unknown> | null }>(`SELECT action,state,expires_at>clock_timestamp() AS live,task_revision,target_digest,request
+    FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND id=$5 FOR UPDATE`, [...owner(tx), taskId, id])).rows[0];
+  if (!c || !c.request || !alwaysConfirm(c.action)) reject(409, "确认不存在或不是这个任务的。");
+  if (c.state !== "PENDING" || !c.live) reject(409, "确认已失效、已使用或已过期。");
+  const { executor: _executor, ...request } = c.request;
+  if (c.task_revision !== task.revision || c.target_digest !== bindingDigest(task, request)) reject(409, "任务已变化，确认已失效。");
+  if (body.behavior === "answer") reject(409, "这张确认只能同意或拒绝。");
+  const allow = body.behavior === "allow";
+  let grantId: string | undefined;
+  if (allow && c.action === "scope.expand") {
+    const g = request.grant as { kind: GrantKind; scope: GrantScope; expiresInMs: number };
+    grantId = randomUUID();
+    await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$5::jsonb
+      WHERE ${scoped} AND id=$4`, [...owner(tx), id, JSON.stringify(body)]);
+    await tx.query(`INSERT INTO monitor_grants(organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,clock_timestamp()+make_interval(secs=>$11::double precision/1000))`,
+      [...owner(tx), grantId, taskId, task.revision, task.executor, g.kind, JSON.stringify(g.scope), id, g.expiresInMs]);
+  } else {
+    await tx.query(`UPDATE monitor_confirmations SET state=$5,decided_at=clock_timestamp(),decision=$6::jsonb WHERE ${scoped} AND id=$4`,
+      [...owner(tx), id, allow ? "APPROVED" : "DENIED", JSON.stringify(body)]);
+  }
+  await appendAudit(tx, { action: grantId ? "grant.created" : "confirmation.answered", objectType: "task", objectId: taskId,
+    outcome: allow ? "ALLOWED" : "DENIED", authorizationRef: id,
+    details: { confirmationId: id, action: c.action, revision: task.revision, behavior: body.behavior, ...(grantId ? { grantId } : {}) } });
+  return { grantId };
+}
+
+export type GrantState = "active" | "revoked" | "expired" | "stale";
+export interface GrantView {
+  id: string; taskId: string; revision: number; kind: GrantKind; scope: GrantScope; state: GrantState; reason?: string;
+  sourceConfirmationId: string; createdAt: string; expiresAt: string; revokedAt: string | null;
+}
+interface GrantRow {
+  id: string; task_id: string; task_revision: number; executor: string | null; kind: GrantKind; scope: GrantScope;
+  source_confirmation_id: string; created_at: Date; expires_at: Date; revoked_at: Date | null; revoke_reason: string | null;
+  current_revision: number; current_executor: string | null; expired: boolean;
+}
+const GRANT_SQL = `SELECT g.*,t.revision AS current_revision,coalesce(t.managed_bot_id,t.bot_id) AS current_executor,
+    g.expires_at<=clock_timestamp() AS expired
+  FROM monitor_grants g JOIN monitor_tasks t ON t.organization_id=g.organization_id AND t.project_id=g.project_id
+    AND t.user_id=g.user_id AND t.id=g.task_id
+  WHERE g.organization_id=$1 AND g.project_id=$2 AND g.user_id=$3`;
+
+function grantView(r: GrantRow): GrantView {
+  const [state, reason]: [GrantState, string?] = r.revoked_at ? ["revoked", r.revoke_reason ?? "已撤销"]
+    : r.expired ? ["expired", "已过期"]
+    : r.task_revision !== r.current_revision ? ["stale", "任务需求已改为第 " + r.current_revision + " 版"]
+    : r.executor !== r.current_executor ? ["stale", "任务已改派给其他执行者"] : ["active"];
+  return { id: r.id, taskId: r.task_id, revision: r.task_revision, kind: r.kind, scope: r.scope, state, ...(reason ? { reason } : {}),
+    sourceConfirmationId: r.source_confirmation_id, createdAt: r.created_at.toISOString(), expiresAt: r.expires_at.toISOString(),
+    revokedAt: r.revoked_at?.toISOString() ?? null };
+}
+
+export async function listGrants(tx: StoreTransaction, taskId?: string): Promise<{ items: GrantView[] }> {
+  const rows = await tx.query<GrantRow>(GRANT_SQL + ` AND ($4::uuid IS NULL OR g.task_id=$4) ORDER BY g.created_at DESC,g.id DESC LIMIT 200`,
+    [...owner(tx), taskId ?? null]);
+  return { items: rows.rows.map(grantView) };
+}
+
+/** Revoke a grant (idempotent) and void the task's open confirmations with it. */
+export async function revokeGrant(tx: StoreTransaction, id: string, reason = "授权已撤销"): Promise<GrantView> {
+  const text = reason.trim().slice(0, 200) || "授权已撤销";
+  const revoked = await tx.query<{ task_id: string }>(`UPDATE monitor_grants SET revoked_at=clock_timestamp(),revoke_reason=$5
+    WHERE ${scoped} AND id=$4 AND revoked_at IS NULL RETURNING task_id`, [...owner(tx), id, text]);
+  if (revoked.rows[0]) {
+    await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason=$5
+      WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`, [...owner(tx), revoked.rows[0].task_id, text]);
+    await appendAudit(tx, { action: "grant.revoked", objectType: "task", objectId: revoked.rows[0].task_id, outcome: "SUCCEEDED",
+      authorizationRef: id, details: { grantId: id, reason: text } });
+  }
+  const row = (await tx.query<GrantRow>(GRANT_SQL + " AND g.id=$4", [...owner(tx), id])).rows[0];
+  if (!row) reject(404, "授权不存在或不可见。");
+  return grantView(row);
+}
+
+/** The task binding and its live grants, read in the caller's transaction. */
+export async function authorizationContext(tx: StoreTransaction, root: string | null | undefined, taskId: string):
+  Promise<{ task: AuthorizationTask; ctx: AuthorizationContext } | undefined> {
+  const task = (await tx.query<TaskBinding>(`SELECT id,revision,coalesce(managed_bot_id,bot_id) AS executor,workspace_path
+    FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), taskId])).rows[0];
+  if (!task) return;
+  const rows = await tx.query<GrantRow>(GRANT_SQL + ` AND g.task_id=$4 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+    AND g.task_revision=t.revision AND g.executor IS NOT DISTINCT FROM coalesce(t.managed_bot_id,t.bot_id)`, [...owner(tx), taskId]);
+  const now = (await tx.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+  return {
+    task: { id: task.id, revision: task.revision, workspacePath: task.workspace_path, executor: task.executor },
+    ctx: { root: root ?? null, now, grants: rows.rows.map(r => ({ id: r.id, taskId: r.task_id, revision: r.task_revision,
+      executor: r.executor, kind: r.kind, scope: r.scope, expiresAt: r.expires_at })) },
+  };
+}
+
+/**
+ * Decide an executor's permission card for a task inside the caller's
+ * transaction; an automatic answer is written to the audit log first.
+ */
+export async function authorizeCard(tx: StoreTransaction, root: string | null | undefined, key: { taskId: string; revision: number },
+  card: Extract<ChatAction, { kind: "permission" }>): Promise<Evaluation> {
+  const loaded = await authorizationContext(tx, root, key.taskId);
+  if (!loaded || loaded.task.revision !== key.revision) return ask("任务版本已变化");
+  if (!card.canAllow) return ask("请求内容不完整");
+  const action = permissionAction(card.tool, card.input);
+  const result = evaluate(action, loaded.task, loaded.ctx);
+  if (result.decision === "auto")
+    await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: key.taskId, outcome: "ALLOWED",
+      authorizationRef: result.grantIds.join(","), details: { revision: key.revision, actionId: card.id, tool: card.tool, kind: action.kind,
+        paths: (action.paths ?? []).map(p => p.path), grantIds: result.grantIds, reason: result.reason } });
+  return result;
 }

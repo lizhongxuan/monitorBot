@@ -6,7 +6,7 @@ import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
 import { native,verify,refuse } from "./native-bots.ts";
-import { decide,type AuthorizationTask } from "../../monitor/authorization.ts";
+import type { AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
   pending?:ChatAction;
@@ -25,6 +25,9 @@ export type Call = {
   before?:()=>Promise<void>;
   onThread?:(thread:string)=>Promise<void>;
   task?:AuthorizationTask|null;
+  // PA-02b: a task's caller decides a permission card against its scope and
+  // grants, writing the audit before this answers the card. Absent = ask.
+  authorize?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<boolean>;
   decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
 
 function publicQuery(q:unknown) {
@@ -281,11 +284,12 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const decision=out.decision;
     // A previously paused turn always requires an explicit answer, including
     // after an upgrade. Do not apply the last decision to a replacement card.
-    // PA-02a hook: decide() may only widen automatic answers for permission
-    // cards; its default is always "ask", which keeps the previous behaviour.
-    const automatic=!decision && !out.manual && action.kind==="permission" &&
-      lines.filter(l=>l.card?.answered).length<24 && (browserPermission(lines,p.instanceId==="kiro") ||
-        decide({kind:"tool.permission",tool:action.tool,input:action.input},out.task??null)==="auto");
+    // Only permission cards are ever answered automatically: a public-page read,
+    // or (PA-02b) an action the task's scope covers, decided and audited by
+    // out.authorize. A card with clipped or unknown input always asks.
+    const eligible=!decision && !out.manual && action.kind==="permission" && lines.filter(l=>l.card?.answered).length<24;
+    const automatic=eligible && (browserPermission(lines,p.instanceId==="kiro") ||
+      (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false)));
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending=action;
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};

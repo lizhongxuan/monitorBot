@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Pool } from "pg";
@@ -16,7 +16,9 @@ import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, writeBack } from "./task-runner.ts";
 import { mainBotId, TASK_JOB_KINDS } from "./tasks.ts";
-import { ALWAYS_CONFIRM, answerConfirmation, consumeConfirmation, decide, requestConfirmation } from "./authorization.ts";
+import {
+  ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
+} from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
 import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
@@ -127,12 +129,12 @@ function fakeOpenMausBot() {
   return {
     server, threads, sends, interrupts, interruptBodies, responds, unexpected, opt, stop,
     // A live permission card for a shell command on this thread's current send.
-    ask(threadId: string, requestId: string) {
+    ask(threadId: string, requestId: string, tool = "shell", input = "npm test") {
       const t = threads.get(threadId)!;
       const user = lastUser(t);
-      const parent = { id: "p" + (++n), at: Date.now(), role: "bot", kind: "activity", requestMessageId: user.id, tool: { name: "shell", input: "npm test" } };
+      const parent = { id: "p" + (++n), at: Date.now(), role: "bot", kind: "activity", requestMessageId: user.id, tool: { name: tool, input } };
       t.lines.push(parent, { id: "o" + (++n), at: Date.now() + 1, role: "bot", kind: "options", requestMessageId: user.id, parentId: parent.id,
-        card: { requestType: "permission", requestId, tool: "shell", subtitle: "npm test" } } as Line);
+        card: { requestType: "permission", requestId, tool, subtitle: input } } as Line);
       t.state = "needs-input";
     },
     release: () => { for (const r of held.splice(0)) r.destroy(); },
@@ -158,7 +160,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
   let origin = "";
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
   let headers: Record<string, string>;
-  const deps = () => ({ database, config: { localTaskOrigin: origin }, pauseConfirmMs: 400 });
+  // PA-02b tests set a real temporary workspace root; the others run without one.
+  let workspaceRoot: string | undefined;
+  const deps = () => ({ database, config: { localTaskOrigin: origin, ...(workspaceRoot ? { workspaceRoot } : {}) }, pauseConfirmMs: 400 });
 
   async function login(identityId: string) {
     const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId } });
@@ -705,4 +709,178 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(taskStarted).toBeGreaterThan(0);
     expect(monitoredAt - started).toBeLessThan(1_500);
   }, 15_000);
+
+  // ---------------------------------------------------------------- PA-02b
+  async function withRoot(work: (root: string, outside: string) => Promise<void>) {
+    const base = await realpath(await mkdtemp(join(tmpdir(), "pa02-db-")));
+    workspaceRoot = join(base, "ws");
+    const outside = join(base, "outside");
+    await mkdir(outside);
+    try { await work(workspaceRoot, outside); } finally { workspaceRoot = undefined; await rm(base, { recursive: true, force: true }); }
+  }
+  const audits = async (taskId: string, action: string) => (await database.transaction(user, tx => tx.query<{ details: Record<string, unknown>; outcome: string }>(
+    "SELECT details,outcome FROM audit_log WHERE object_id=$1 AND action=$2 ORDER BY occurred_at", [taskId, action]))).rows;
+  const answerCard = (taskId: string, cid: string, behavior = "allow") => api("POST", "/tasks/" + taskId + "/confirmations/" + cid, { behavior });
+  const writeCard = (path: string) => JSON.stringify({ path, content: "x" });
+  const running = async (message: string) => {
+    const t = await accept(message);
+    await tick();
+    const r = (await database.transaction(user, tx => tx.query<{ thread_id: string; workspace_path: string }>(
+      "SELECT thread_id,workspace_path FROM monitor_tasks WHERE id=$1", [t.id]))).rows[0]!;
+    return { t, thread: r.thread_id, home: r.workspace_path };
+  };
+
+  it("PA-02b: answers a card inside the task folder with an audit, and shows a card outside it", () => withRoot(async (root, outside) => {
+    const { t, thread, home } = await running("在任务文件夹里写文件");
+    expect(home).toBe(join(root, t.id));
+    expect((await stat(home)).mode & 0o777).toBe(0o700);
+    const before = fake.responds.length;
+    fake.ask(thread, "in-1", "fs_write", writeCard(join(home, "out.txt")));
+    await tick();
+    expect(fake.responds.slice(before)).toEqual([{ requestId: "in-1", behavior: "allow" }]);
+    expect((await task(t.id)).status).toBe("RUNNING");
+    const [audit] = await audits(t.id, "task.permission.auto");
+    expect(audit).toMatchObject({ outcome: "ALLOWED", details: { tool: "fs_write", kind: "file.write", paths: [join(home, "out.txt")], grantIds: [] } });
+    // A link inside the folder that points outside is outside.
+    await symlink(outside, join(home, "link"));
+    fake.ask(thread, "link-1", "fs_write", writeCard(join(home, "link", "x.txt")));
+    await tick();
+    const linked = await task(t.id);
+    expect(linked).toMatchObject({ status: "NEEDS_CONFIRM", confirmation: { category: "permission", target: "fs_write：" + join(outside, "x.txt") } });
+    // The executor replaces its card: the old confirmation is voided with a reason, never silently gone.
+    fake.ask(thread, "out-1", "fs_write", writeCard(join(home, "..", "..", "outside", "y.txt")));
+    await tick();
+    const out = await task(t.id);
+    expect(out.status).toBe("NEEDS_CONFIRM");
+    expect(out.confirmation).toMatchObject({ category: "permission", target: "fs_write：" + join(outside, "y.txt") });
+    expect(out.confirmation!.id).not.toBe(linked.confirmation!.id);
+    expect(out.lastConfirmation).toMatchObject({ state: "voided", reason: "执行端的待确认请求已变化" });
+    expect(fake.responds.length).toBe(before + 1);
+    expect(await audits(t.id, "task.permission.auto")).toHaveLength(1);
+    // The owner answers it; the task leaves NEEDS_CONFIRM and the answer is recorded.
+    expect((await answerCard(t.id, out.confirmation!.id, "deny")).statusCode).toBe(200);
+    expect((await task(t.id)).lastConfirmation).toMatchObject({ state: "rejected" });
+  }));
+
+  it("PA-02b: a wider scope needs one approval, covers only that task, and ends on revoke", () => withRoot(async (_root, outside) => {
+    const { t, thread } = await running("需要写外部文件夹");
+    const other = await running("另一个任务");
+    for (const bad of [{ kind: "action", scope: { action: "code.merge" } }, { kind: "path", scope: { path: "/", access: "write" } },
+      { kind: "path", scope: { path: "rel", access: "write" } }, { kind: "path", scope: { path: outside, access: "all" } },
+      { kind: "path", scope: { path: outside, access: "write", extra: 1 } }, { kind: "path", scope: { path: outside, access: "write" }, extra: 1 }])
+      expect((await api("POST", "/grants", { taskId: t.id, ...bad })).statusCode, JSON.stringify(bad)).toBe(400);
+    const asked = await api("POST", "/grants", { taskId: t.id, kind: "path", scope: { path: outside, access: "write" } });
+    expect(asked.statusCode).toBe(202);
+    const confirmation = asked.json().confirmation;
+    expect(confirmation).toMatchObject({ taskId: t.id, category: "expand_scope", revision: 1 });
+    // Asking again returns the same open request.
+    expect((await api("POST", "/grants", { taskId: t.id, kind: "path", scope: { path: outside, access: "write" } })).json().confirmation.id).toBe(confirmation.id);
+    const shown = await task(t.id);
+    expect(shown.confirmation).toMatchObject({ id: confirmation.id, category: "expand_scope", target: "读写 " + outside + "，8 小时",
+      action: { kind: "permission", tool: "scope.expand", canAllow: true } });
+    expect((await api("GET", "/grants?taskId=" + t.id)).json().items).toEqual([]);
+    expect((await answerCard(t.id, confirmation.id, "answer")).statusCode).toBe(409);
+    const ok = await answerCard(t.id, confirmation.id);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json().confirmation).toBeUndefined();
+    expect(ok.json().lastConfirmation).toMatchObject({ state: "approved" });
+    expect((await answerCard(t.id, confirmation.id)).statusCode).toBe(409); // replay
+    const grants = (await api("GET", "/grants?taskId=" + t.id)).json().items;
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).toMatchObject({ kind: "path", scope: { path: outside, access: "write" }, state: "active", revision: 1, sourceConfirmationId: confirmation.id });
+    // Covered now, with the grant named in the audit; the other task is not covered.
+    const before = fake.responds.length;
+    fake.ask(thread, "g-1", "fs_write", writeCard(join(outside, "a.txt")));
+    fake.ask(other.thread, "g-2", "fs_write", writeCard(join(outside, "a.txt")));
+    await tick();
+    expect(fake.responds.slice(before)).toEqual([{ requestId: "g-1", behavior: "allow" }]);
+    expect((await audits(t.id, "task.permission.auto")).at(-1)!.details).toMatchObject({ grantIds: [grants[0].id] });
+    expect((await task(other.t.id)).status).toBe("NEEDS_CONFIRM");
+    // Revoke: idempotent, open confirmations end with it, and the next card asks.
+    const pending = (await api("POST", "/grants", { taskId: t.id, kind: "action", scope: { action: "test" } })).json().confirmation;
+    const revoked = await api("POST", "/grants/" + grants[0].id + "/revoke", {});
+    expect(revoked.statusCode, revoked.body).toBe(200);
+    expect(revoked.json()).toMatchObject({ state: "revoked", reason: "授权已撤销" });
+    expect((await api("POST", "/grants/" + grants[0].id + "/revoke", { reason: "再次" })).json()).toMatchObject({ state: "revoked", reason: "授权已撤销" });
+    expect((await api("POST", "/grants/" + randomUUID() + "/revoke", {})).statusCode).toBe(404);
+    expect((await answerCard(t.id, pending.id)).statusCode).toBe(409);
+    expect((await task(t.id)).lastConfirmation).toMatchObject({ state: "voided", reason: "授权已撤销" });
+    fake.ask(thread, "g-3", "fs_write", writeCard(join(outside, "b.txt")));
+    await tick();
+    expect((await task(t.id)).status).toBe("NEEDS_CONFIRM");
+    expect(fake.responds.map(r => r.requestId)).not.toContain("g-3");
+    // Denied and expired requests never become grants.
+    const denied = (await api("POST", "/grants", { taskId: other.t.id, kind: "project", scope: { project: "orders" } })).json().confirmation;
+    expect((await answerCard(other.t.id, denied.id, "deny")).json().lastConfirmation).toMatchObject({ state: "rejected" });
+    const late = (await api("POST", "/grants", { taskId: other.t.id, kind: "project", scope: { project: "orders" } })).json().confirmation;
+    expect(late.id).not.toBe(denied.id);
+    await database.transaction(user, tx => tx.query("UPDATE monitor_confirmations SET expires_at=clock_timestamp() WHERE id=$1", [late.id]));
+    expect((await answerCard(other.t.id, late.id)).statusCode).toBe(409);
+    const expired = await task(other.t.id);
+    expect(expired.lastConfirmation).toMatchObject({ state: "expired", reason: "超过有效期未处理" });
+    expect(expired.confirmation?.category).not.toBe("expand_scope");
+    expect((await api("GET", "/grants?taskId=" + other.t.id)).json().items).toEqual([]);
+  }));
+
+  it("PA-02b: a new revision or another executor ends grants and open confirmations", () => withRoot(async (_root, outside) => {
+    const approve = async (taskId: string, scope: object) => {
+      const c = (await api("POST", "/grants", { taskId, kind: "path", scope })).json().confirmation;
+      expect((await answerCard(taskId, c.id)).statusCode).toBe(200);
+    };
+    const revised = await running("会被修改的任务");
+    await approve(revised.t.id, { path: outside, access: "read" });
+    const open = (await api("POST", "/grants", { taskId: revised.t.id, kind: "path", scope: { path: outside, access: "write" } })).json().confirmation;
+    expect((await command(await task(revised.t.id), "revise", { message: "改需求" })).statusCode).toBe(200);
+    expect((await api("GET", "/grants?taskId=" + revised.t.id)).json().items[0]).toMatchObject({ state: "revoked", reason: "任务需求已改为第 2 版" });
+    expect((await answerCard(revised.t.id, open.id)).statusCode).toBe(409);
+    expect((await task(revised.t.id)).lastConfirmation).toMatchObject({ state: "voided", reason: "任务需求已改为第 2 版" });
+
+    const moved = await running("会被改派的任务");
+    await approve(moved.t.id, { path: outside, access: "write" });
+    const pending = (await api("POST", "/grants", { taskId: moved.t.id, kind: "action", scope: { action: "test" } })).json().confirmation;
+    // PA-05 reassigns by changing the executor; whatever code does it, the trigger ends the old authorizations.
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET managed_bot_id='sub-other',owner_kind='sub' WHERE id=$1", [moved.t.id]));
+    expect((await api("GET", "/grants?taskId=" + moved.t.id)).json().items[0]).toMatchObject({ state: "revoked", reason: "任务已改派给其他执行者" });
+    expect((await answerCard(moved.t.id, pending.id)).statusCode).toBe(409);
+    expect((await task(moved.t.id)).lastConfirmation).toMatchObject({ state: "voided", reason: "任务已改派给其他执行者" });
+  }));
+
+  it("PA-02b: code merge asks every time, even after three approvals in a row", async () => {
+    const { t } = await running("合并分支");
+    const merge = { taskId: t.id, action: "code.merge" as const, target: "feat/x → release", branch: "feat/x" };
+    for (let i = 1; i <= 3; i++) {
+      const c = await database.transaction(user, tx => requestActionConfirmation(tx, merge));
+      expect((await task(t.id)).confirmation).toMatchObject({ id: c.id, category: "code_merge", target: "feat/x → release" });
+      expect((await answerCard(t.id, c.id)).statusCode).toBe(200);
+      expect(await database.transaction(user, tx => consumeActionConfirmation(tx, merge))).toBe(true);
+      expect(await database.transaction(user, tx => consumeActionConfirmation(tx, merge))).toBe(false); // replay
+    }
+    // The fourth time: no grant, preference or history turns it automatic.
+    const loaded = (await database.transaction(user, tx => authorizationContext(tx, "/tmp", t.id)))!;
+    expect(decide({ kind: "code.merge", branch: "feat/x" }, loaded.task, loaded.ctx)).toBe("ask");
+    expect(await database.transaction(user, tx => consumeActionConfirmation(tx, merge))).toBe(false);
+    const fourth = await database.transaction(user, tx => requestActionConfirmation(tx, merge));
+    expect((await task(t.id)).confirmation).toMatchObject({ id: fourth.id, category: "code_merge" });
+    expect((await answerCard(t.id, fourth.id)).statusCode).toBe(200);
+    // Another branch cannot use it; the approved branch can, once.
+    expect(await database.transaction(user, tx => consumeActionConfirmation(tx, { ...merge, branch: "feat/y" }))).toBe(false);
+    expect(await database.transaction(user, tx => consumeActionConfirmation(tx, merge))).toBe(true);
+    expect((await task(t.id)).lastConfirmation).toMatchObject({ state: "approved" });
+    const recipient = await database.transaction(user, tx => requestActionConfirmation(tx, { taskId: t.id, action: "alert.recipient.change", target: "告警发给 张三" }));
+    expect((await task(t.id)).confirmation).toMatchObject({ id: recipient.id, category: "alert_recipient" });
+    const release = await database.transaction(user, tx => requestActionConfirmation(tx, { taskId: t.id, action: "production.release", target: "v1.2" }));
+    const rule = await database.transaction(user, tx => requestActionConfirmation(tx, { taskId: t.id, action: "alert.criteria.change", target: "阈值 3→5" }));
+    expect([release.category, rule.category]).toEqual(["prod_release", "alert_rule"]);
+    await expect(database.transaction(user, tx => requestActionConfirmation(tx, { taskId: t.id, action: "scope.expand", target: "x" }))).rejects.toThrow();
+  });
+
+  it("PA-02b: refuses to dispatch a task whose folder is outside the root", () => withRoot(async (_root, outside) => {
+    const t = await accept("文件夹被改到外面");
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET workspace_path=$2 WHERE id=$1", [t.id, outside]));
+    const sent = fake.sends.length;
+    await tick();
+    expect(await task(t.id)).toMatchObject({ status: "FAILED", summary: "任务文件夹不在授权范围内，未派发" });
+    expect(fake.sends.length).toBe(sent);
+    expect(await audits(t.id, "task.dispatch.refused")).toHaveLength(1);
+  }));
 });

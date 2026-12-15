@@ -250,3 +250,15 @@ describe("OpenMausBot runtime configuration", () => {
     }))).toThrow(/invalid or duplicated/);
   });
 });
+
+describe("PA-02b workspace root", () => {
+  it("defaults under the home folder and refuses relative, root or home paths", async () => {
+    const { homedir } = await import("node:os");
+    const { join } = await import("node:path");
+    expect(loadConfig(fixture()).workspaceRoot).toBe(join(homedir(), "MonitorBot", "workspace"));
+    expect(loadConfig(fixture({ MONITOR_WORKSPACE_ROOT: "" })).workspaceRoot).toBe(join(homedir(), "MonitorBot", "workspace"));
+    expect(loadConfig(fixture({ MONITOR_WORKSPACE_ROOT: "/data/mb/./ws/" })).workspaceRoot).toBe("/data/mb/ws");
+    for (const bad of ["relative/ws", "/", "/..", homedir(), "/data/ws\nx"])
+      expect(() => loadConfig(fixture({ MONITOR_WORKSPACE_ROOT: bad })), bad).toThrow(/MONITOR_WORKSPACE_ROOT/);
+  });
+});
