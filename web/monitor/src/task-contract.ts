@@ -53,7 +53,13 @@ export interface TaskView {
   // Only while status is NEEDS_CONFIRM: the one live card the owner may answer
   // from the main session with POST /tasks/:id/confirmations/:confirmation.id.
   confirmation?: TaskConfirmation;
+  // PA-05: the server's independent verdict on the current revision, from
+  // workspace artifacts, never the sub-Bot's own report. Absent until checked.
+  acceptanceEvidence?: { revision: number; verdict: 'PASSED'|'FAILED'; checks: { name: string; ok: boolean; detail?: string }[]; checkedAt: string };
+  // Older results kept per revision (monitor_task_revisions.archived), oldest first.
+  archived?: { revision: number; attempt: number; reason: 'superseded'|'late_receipt'|'paused'; summary?: string; at: string }[];
 }
+
 
 // A card bound to one task revision and target; it expires and is used once.
 export interface TaskConfirmation {

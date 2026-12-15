@@ -4104,7 +4104,7 @@ async function processJob(
 ): Promise<void> {
   if (!job.lease_token) throw new Error("LEASE_MISSING");
   if ((TASK_JOB_KINDS as readonly string[]).includes(job.kind)) {
-    await processTaskJob({ database, config }, scope, job, signal);
+    await processTaskJob({ database, config, ...(config.managedRoot ? { managed: { root: config.managedRoot } } : {}) }, scope, job, signal);
     return;
   }
   if (job.kind === "request.trial") {

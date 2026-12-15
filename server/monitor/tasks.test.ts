@@ -15,7 +15,7 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, writeBack } from "./task-runner.ts";
-import { mainBotId, TASK_JOB_KINDS } from "./tasks.ts";
+import { mainBotId, parseSendId, SEND_ID, sendIdOf, TASK_JOB_KINDS } from "./tasks.ts";
 import { ALWAYS_CONFIRM, answerConfirmation, consumeConfirmation, decide, requestConfirmation } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
@@ -73,6 +73,11 @@ function fakeOpenMausBot() {
     if (req.method === "GET" && path === "bots/dev" && url.searchParams.get("messages") === "0") {
       const tasks = [...threads.values()].filter(t => !opt.unavailable.has(t.id)).map(t => ({ threadId: t.id, busy: t.state === "running" }));
       return json({ bot: { ...bot, busy: tasks.some(t => t.busy), tasks } });
+    }
+    // OpenMausBot's own rule (send-idempotency.ts): anything else is 400.
+    if (req.method === "POST" && ["bots/dev/tasks", "bots/dev/messages"].includes(path) && !/^[A-Za-z0-9_-]{16,80}$/.test(input.sendId ?? "")) {
+      unexpected.push("bad sendId " + input.sendId);
+      return json({ error: "sendId must be a client-generated id" }, 400);
     }
     if (req.method === "POST" && path === "bots/dev/tasks") {
       const existing = byTaskSend.get(input.sendId);
@@ -263,6 +268,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     await api("PATCH", "/assistant", { name: "moni" });
   });
 
+  it("B1: task sendIds match OpenMausBot's ^[A-Za-z0-9_-]{16,80}$, are stable per revision and attempt, and map back", async () => {
+    const id = randomUUID();
+    const sendId = sendIdOf({ taskId: id, revision: 12, attempt: 3 });
+    expect(sendId).toMatch(SEND_ID);
+    expect(sendIdOf({ taskId: id, revision: 12, attempt: 3 })).toBe(sendId);
+    expect(sendIdOf({ taskId: id, revision: 12, attempt: 4 })).not.toBe(sendId);
+    expect(parseSendId(sendId)).toEqual({ taskId: id, revision: 12, attempt: 3 });
+    expect(sendIdOf({ taskId: id, revision: 2_147_483_647, attempt: 2_147_483_647 })).toMatch(SEND_ID);
+    for (const bad of [id + ":1:1", "x_r1_a1", id + "_r0_a1", id + "_r1_a1_x"]) expect(parseSendId(bad)).toBeUndefined();
+    // End to end through the dispatcher: the fake upstream refuses any other format with 400, like OpenMausBot.
+    const t = await accept("B1 回归：派得出去");
+    await tick();
+    expect(await task(t.id)).toMatchObject({ status: "RUNNING" });
+    expect(fake.sends.find(s => s.sendId === sendIdOf({ taskId: t.id, revision: 1, attempt: 1 }))).toBeTruthy();
+    expect(fake.unexpected.filter(u => u.startsWith("bad sendId"))).toEqual([]);
+    fake.finish((await row(t.id)).thread_id);
+    await tick();
+  });
+
   it("accepts tasks idempotently, one row per requestId under concurrency, never an executor named by the user", async () => {
     const requestId = "accept-" + randomUUID();
     const body = { requestId, message: "做订单导出 S1" };
@@ -338,7 +362,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await task(s1.id)).status).toBe("RUNNING");
     expect((await task(s2.id)).status).toBe("RUNNING");
     expect(t1.thread_id).not.toBe(t2.thread_id);
-    expect(fake.sends.filter(s => s.sendId === s1.id + ":1:1")).toHaveLength(1);
+    expect(fake.sends.filter(s => s.sendId === sendIdOf({ taskId: s1.id, revision: 1, attempt: 1 }))).toHaveLength(1);
     fake.finish(t1.thread_id);
     await tick();
     expect(await task(s1.id)).toMatchObject({ status: "DONE", acceptance: "NONE", attempt: 1 });
@@ -417,7 +441,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     await tick(); // verify: not found -> queue one resend
     await tick(); // the resend
     const mine = fake.sends.filter(s => s.sendId.startsWith(t.id));
-    expect(mine.map(s => s.sendId)).toEqual([t.id + ":1:1"]);
+    expect(mine.map(s => s.sendId)).toEqual([sendIdOf({ taskId: t.id, revision: 1, attempt: 1 })]);
     expect((await task(t.id)).status).toBe("RUNNING");
     fake.release();
     await doomed;
@@ -444,7 +468,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     fake.opt.interruptStops = false;
     await tick(); // interrupt sent, stop not confirmed yet: nothing new is sent
     expect(fake.interrupts.at(-1)).toBe(old.thread_id);
-    expect(fake.sends.filter(s => s.sendId.startsWith(t.id + ":2:"))).toHaveLength(0);
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id + "_r2_"))).toHaveLength(0);
     fake.opt.interruptStops = true;
     fake.stop(old.thread_id);
     fake.finish(old.thread_id, "旧版本完成");
@@ -458,7 +482,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     await tick(); // stop confirmed by the "stopped:" line -> new revision queued, then sent
     await tick();
     expect(await task(t.id)).toMatchObject({ revision: 2, status: "RUNNING", acceptance: "NONE", attempt: 2, sessionId: t.sessionId });
-    const next = fake.sends.filter(s => s.sendId === t.id + ":2:2");
+    const next = fake.sends.filter(s => s.sendId === sendIdOf({ taskId: t.id, revision: 2, attempt: 2 }));
     expect(next).toHaveLength(1);
     expect(next[0]!.threadId).toBe(old.thread_id);
     expect(next[0]!.text).toContain("需求已更新为第 2 版");
@@ -514,7 +538,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     await tick();
     const after = await task(s2.id);
     expect(after).toMatchObject({ status: "RUNNING", attempt: 2, sessionId: s2.sessionId });
-    const second = fake.sends.find(s => s.sendId === s2.id + ":1:2")!;
+    const second = fake.sends.find(s => s.sendId === sendIdOf({ taskId: s2.id, revision: 1, attempt: 2 }))!;
     expect(second.threadId).toBe(r2.thread_id);
     expect(second.text).toContain("继续完成这项任务");
     expect(second.text).not.toContain("断点");
@@ -523,6 +547,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       { status: "DONE", summary: "暂停后迟到完成" }))).toBe(false);
     const archive = await database.transaction(user, tx => tx.query("SELECT archived FROM monitor_task_revisions WHERE task_id=$1", [s2.id]));
     expect(archive.rows[0]!.archived).toContainEqual(expect.objectContaining({ kind: "late_receipt", status: "DONE" }));
+    // TaskView.archived (PA-05 contract): the confirmed pause and the late receipt, oldest first.
+    const history = (await task(s2.id)).archived!;
+    expect(history[0]).toMatchObject({ revision: 1, attempt: 1, reason: "paused", summary: "已暂停，产物已保留" });
+    expect(history.find(a => a.reason === "late_receipt")).toMatchObject({ revision: 1, attempt: 0, summary: "暂停后迟到完成" });
+    expect(history.every(a => Object.keys(a).every(k => ["revision", "attempt", "reason", "summary", "at"].includes(k)) && !Number.isNaN(Date.parse(a.at)))).toBe(true);
     expect((await task(s2.id)).status).toBe("RUNNING");
     // If the paused thread is gone, the next attempt opens a new thread that names the kept work.
     await command(await task(s2.id), "pause");
@@ -530,7 +559,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     fake.opt.unavailable.add(r2.thread_id);
     await command(await task(s2.id), "resume");
     await tick();
-    const third = fake.sends.find(s => s.sendId === s2.id + ":1:3")!;
+    const third = fake.sends.find(s => s.sendId === sendIdOf({ taskId: s2.id, revision: 1, attempt: 3 }))!;
     expect(third.threadId).not.toBe(r2.thread_id);
     expect(third.text).toContain("已完成的产物都保留");
     expect(await task(s2.id)).toMatchObject({ status: "RUNNING", attempt: 3, sessionId: s2.sessionId });

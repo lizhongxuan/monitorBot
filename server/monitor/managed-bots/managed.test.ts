@@ -1,0 +1,469 @@
+import { randomUUID, createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AppConfig } from "../../config.ts";
+import { createMonitorApp } from "../../main.ts";
+import { seedLocalFixture } from "../seed.ts";
+import { isDisposableTestDatabaseUrl } from "../test-database.ts";
+import { MonitorDatabase } from "../store/database.ts";
+import { applyMigrations } from "../store/migrations.ts";
+import { claimJobs } from "../store/repositories.ts";
+import { processTaskJob } from "../task-runner.ts";
+import { TASK_JOB_KINDS } from "../tasks.ts";
+import { verify } from "../../routes/monitor/native-bots.ts";
+import { tools as browserTools } from "../adapters/openmausbot/search.ts";
+import { grantTemporaryTools, rollback, sweepManaged } from "./runner.ts";
+import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monitor-worker" };
+
+type Line = { id: string; at: number; role: string; kind: string; sendId?: string; text?: string; requestMessageId?: string;
+  turnTerminal?: boolean; turnSucceeded?: boolean; tool?: object };
+interface Thread { id: string; bot: string; state: string; lines: Line[]; sends: Set<string> }
+interface StoredBot { id: string; name: string; approvalMode: string; soul?: string; browser?: boolean; browserProfile?: string; computer?: string | null;
+  toolScope?: { allow?: string[]; deny?: string[] } | null; cwd?: string | null; modelSelection: { instanceId: string; model: string } }
+type SubResult = { files?: Record<string, string>; reply: string };
+
+/**
+ * A synthetic OpenMausBot: the main Bot answers plans through `plan`, every
+ * managed sub-Bot acts through `sub` (its behaviour depends on its soul, so a
+ * configuration version really changes what it produces), and it keeps a
+ * usage ledger per thread.
+ */
+function fakeUpstream() {
+  const bots = new Map<string, StoredBot>();
+  const threads = new Map<string, Thread>();
+  const log: string[] = [];
+  const messages: { bot: string; thread: string; text: string }[] = [];
+  let n = 0;
+  const hooks = {
+    plan: (_text: string, _first: string): string => "{}",
+    sub: (_soul: string, _text: string, _ws: string | undefined): SubResult => ({ reply: "完成" }),
+  };
+  bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
+    modelSelection: { instanceId: "local", model: "demo" } });
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://x");
+    const path = url.pathname.replace(/^\/api\//, "");
+    let body = "";
+    for await (const c of req) body += c;
+    const input = body ? JSON.parse(body) : {};
+    const json = (v: unknown, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(v)); };
+    log.push(req.method + " " + path);
+    // OpenMausBot's sendId rule (send-idempotency.ts).
+    if (req.method === "POST" && /^bots\/[\w-]+\/(tasks|messages)$/.test(path) && !/^[A-Za-z0-9_-]{16,80}$/.test(input.sendId ?? ""))
+      return json({ error: "sendId must be a client-generated id" }, 400);
+    if (req.method === "GET" && path === "instances") return json({ instances: [{ instanceId: "opencode", displayName: "OpenCode",
+      snapshot: { state: "available", authenticated: true }, models: { options: [{ id: "m1", label: "M1" }] } }] });
+    if (req.method === "GET" && path === "usage.csv") {
+      const rows = [...threads.values()].flatMap(t => t.lines.filter(l => l.role === "user").map(() => `2026-12-15,${t.bot},m1,x,user,100,20,0,0,est,${t.id},,`));
+      res.writeHead(200, { "Content-Type": "text/csv" });
+      return res.end("time,bot,model,engine,triggered_by,input_tokens,output_tokens,cached_input_tokens,cost_usd,cost_source,thread,department,person\n" + rows.join("\n"));
+    }
+    if (req.method === "POST" && path === "bots") {
+      if (bots.has(input.id)) return json({ error: "a bot with this id already exists here" }, 409);
+      bots.set(input.id, { id: input.id, ...input.settings, modelSelection: input.modelSelection });
+      return json({ bot: bots.get(input.id) }, 201);
+    }
+    let m = /^bots\/([\w-]+)$/.exec(path);
+    if (m && req.method === "GET") {
+      const b = bots.get(m[1]!);
+      if (!b) return json({ error: "no such bot" }, 404);
+      const tasks = [...threads.values()].filter(t => t.bot === b.id).map(t => ({ threadId: t.id, busy: t.state === "running" }));
+      return json({ bot: { ...b, busy: tasks.some(t => t.busy) || (b as { busy?: boolean }).busy === true, tasks } });
+    }
+    if (m && req.method === "PATCH") { const b = bots.get(m[1]!)!; Object.assign(b, input); return json({ bot: b }); }
+    if (m && req.method === "DELETE") { const had = bots.delete(m[1]!); return json(had ? { ok: true } : { error: "gone" }, had ? 200 : 404); }
+    m = /^bots\/([\w-]+)\/tasks$/.exec(path);
+    if (m && req.method === "POST") {
+      const id = "th" + (++n);
+      threads.set(id, { id, bot: m[1]!, state: "idle", lines: [], sends: new Set() });
+      return json({ task: { threadId: id } });
+    }
+    m = /^threads\/([\w-]+)\/job$/.exec(path);
+    if (m && req.method === "GET" && !url.search) return json({ now: Date.now() - 5 });
+    if (m && req.method === "GET") {
+      const t = threads.get(m[1]!)!;
+      return json({ threadId: t.id, state: t.state, nodes: [], roots: [], conversation: { busy: t.state === "running" } });
+    }
+    m = /^threads\/([\w-]+)\/messages$/.exec(path);
+    if (m && req.method === "GET") return json({ messages: threads.get(m[1]!)!.lines, hasMore: false });
+    m = /^bots\/([\w-]+)\/messages$/.exec(path);
+    if (m && req.method === "POST") {
+      const t = threads.get(input.threadId)!;
+      const bot = bots.get(m[1]!)!;
+      const line: Line = { id: "u" + (++n), at: Date.now(), role: "user", kind: "text", sendId: input.sendId, text: input.text };
+      if (!t.sends.has(input.sendId)) {
+        t.sends.add(input.sendId);
+        t.lines.push(line);
+        messages.push({ bot: bot.id, thread: t.id, text: input.text });
+        let reply: string;
+        if (bot.id === "main") reply = hooks.plan(input.text, t.lines.find(l => l.role === "user")!.text!);
+        else {
+          const ws = /工作目录：(.+?)。/.exec(input.text)?.[1];
+          const out = hooks.sub(bot.soul ?? "", input.text, ws);
+          for (const [file, content] of Object.entries(out.files ?? {})) {
+            if (!ws) continue;
+            await mkdir(dirname(join(ws, file)), { recursive: true });
+            await writeFile(join(ws, file), content);
+          }
+          reply = out.reply;
+        }
+        t.lines.push({ id: "r" + (++n), at: Date.now(), role: "bot", kind: "text", requestMessageId: line.id, turnTerminal: true, turnSucceeded: true, text: reply });
+        t.state = "completed";
+      }
+      return json({ threadId: t.id, message: line }, 202);
+    }
+    json({ error: "unexpected " + req.method + " " + path }, 404);
+  });
+  return { server, bots, threads, log, messages, hooks };
+}
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and independent acceptance (PA-05)", () => {
+  const schema = "pa05_test_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  const fake = fakeUpstream();
+  let origin = "", root = "";
+  let app: Awaited<ReturnType<typeof createMonitorApp>>;
+  let headers: Record<string, string>;
+  const deps = () => ({ database, config: { localTaskOrigin: origin }, managed: { root } });
+
+  const api = (method: "GET" | "POST", url: string, payload?: object) =>
+    app.inject({ method, url: "/api/monitor" + url, headers, ...(payload ? { payload } : {}) });
+  const accept = async (message: string) => (await api("POST", "/tasks", { requestId: randomUUID(), message })).json<AcceptTaskResult>().task;
+  const task = async (id: string) => (await api("GET", "/tasks/" + id)).json<TaskView>();
+  const q = async <T extends object>(sql: string, args: unknown[] = []) => (await database.transaction(user, tx => tx.query<T>(sql, args))).rows;
+
+  async function tick(max = 60) {
+    // The reclaim sweep is driven directly by its own test.
+    const kinds = TASK_JOB_KINDS.filter(k => k !== "managed.sweep");
+    await database.transaction(worker, tx => tx.query("UPDATE jobs SET available_at=now() WHERE status='QUEUED' AND kind=ANY($1)", [kinds]));
+    for (let i = 0; i < max; i++) {
+      const [job] = await database.transaction(worker, tx => claimJobs(tx, { workerId: "test", limit: 1, leaseMs: 30_000, kinds }));
+      if (!job) return;
+      await processTaskJob(deps(), worker, job);
+    }
+  }
+  /** Run the task loop until every given task leaves the working states (or rounds run out). */
+  async function settle(ids: string[], rounds = 40, until = (t: TaskView) => ["DONE", "FAILED", "NEEDS_CONFIRM", "PAUSED"].includes(t.status)) {
+    for (let i = 0; i < rounds; i++) {
+      await tick();
+      const views = await Promise.all(ids.map(task));
+      if (views.every(until)) return views;
+    }
+    return Promise.all(ids.map(task));
+  }
+
+  // ----- the scripted main Bot and sub-Bots -----
+  const header = (cols: string[]) => cols.join(",") + "\n1001," + cols.slice(1).map(() => "x").join(",") + "\n";
+  function spec(capability: string, extra: object = {}) {
+    return { name: "订单导出", duty: "按需求导出订单 CSV", instructions: "按需求导出订单，确认下载成功。", capabilities: [capability],
+      model: { instanceId: "opencode", model: "m1" }, tools: { allow: ["native:*"] }, folder: root,
+      limits: { concurrency: 4, reworkBudget: 2, idleReclaimMinutes: 5 },
+      trial: { prompt: "在 {workspace} 写 trial.csv，表头 订单号,客户名称", checks: [{ kind: "csv_header", path: "trial.csv", columns: ["订单号", "客户名称"] }] }, ...extra };
+  }
+  const plans = new Map<string, (text: string) => object>();
+  const reply = (v: object) => "```json\n" + JSON.stringify(v) + "\n```";
+  /** Each scenario is keyed by a tag in the task text. */
+  // A correction in the same thread carries no tag: route it by the thread's first message.
+  fake.hooks.plan = (text, first) => {
+    for (const [tag, f] of plans) if (first.includes(tag)) return reply(f(text));
+    return "不知道";
+  };
+  // A sub-Bot follows its soul: only a configuration that says 核对表头 checks the header it wrote.
+  fake.hooks.sub = (soul, text) => {
+    if (soul.includes("坏掉")) return { reply: "完成了" };
+    const checksHeader = soul.includes("核对表头");
+    const files: Record<string, string> = {};
+    if (text.includes("trial.csv")) files["trial.csv"] = header(["订单号", "客户名称"]);
+    if (text.includes("导出订单")) files["orders.csv"] = checksHeader ? header(["订单号", "客户名称", "金额"]) : "\n1001,张三,9\n";
+    if (text.includes("摘要") && (soul.includes("写摘要") || text.includes("返工"))) files["summary.md"] = "# 摘要\n";
+    return { files, reply: "已完成，自检通过" };
+  };
+
+  beforeAll(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "pa05-root-")));
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    fake.server.listen(0, "127.0.0.1");
+    await once(fake.server, "listening");
+    const addr = fake.server.address();
+    if (!addr || typeof addr === "string") throw new Error("no fake upstream");
+    origin = "http://127.0.0.1:" + addr.port;
+    const config: AppConfig = {
+      nodeEnv: "test", host: "127.0.0.1", port: 4170, databaseUrl: databaseUrl!, localFixtureAuth: true,
+      sessionSecret: "pa05-test-only-session-secret-1234567890123456789",
+      botApiRateLimit: 100, botApiRateWindowMs: 60_000, localTaskOrigin: origin, nativeBotIds: [],
+    };
+    app = await createMonitorApp({ database, webRoot: "/nonexistent", config });
+    const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: USER } });
+    headers = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
+    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
+      VALUES ($1,$2,$3,$4,'main',$5)`, [ORG, PROJECT, USER, origin, JSON.stringify({ id: "main", name: "moni", instanceId: "local", model: "demo", intensity: "" })]));
+  }, 30_000);
+
+  afterAll(async () => {
+    if (app) await app.close();
+    fake.server.close();
+    await rm(root, { recursive: true, force: true });
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("creates a sub-Bot once for concurrent first tasks, trial-runs it before any work and reuses it", async () => {
+    plans.set("[并发]", () => ({ capability: "csv-export", subBot: spec("csv-export", { instructions: "按需求导出订单，导出后核对表头。" }),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+    const tasks = await Promise.all([1, 2, 3].map(i => accept(`[并发] 导出订单 ${i}`)));
+    const done = await settle(tasks.map(t => t.id));
+    expect(done.map(t => [t.status, t.acceptance])).toEqual([["DONE", "PASSED"], ["DONE", "PASSED"], ["DONE", "PASSED"]]);
+    const bots = await q<{ id: string; status: string; active_version: number }>("SELECT id,status,active_version FROM monitor_managed_bots WHERE capability='csv-export'");
+    expect(bots).toHaveLength(1);
+    expect(fake.log.filter(l => l === "POST bots")).toHaveLength(1);
+    const trials = await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind='trial'");
+    expect(trials[0]!.n).toBe(1);
+    // The trial finished before the first task message reached the sub-Bot.
+    const upstream = (await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [bots[0]!.id]))[0]!.upstream_bot_id;
+    const toSub = fake.messages.filter(x => x.bot === upstream);
+    expect(toSub[0]!.text).toMatch(/^这是一次试跑/);
+    expect(toSub.slice(1).every(x => x.text.startsWith("新任务 T-"))).toBe(true);
+    for (const t of done) {
+      expect(t.owner).toMatchObject({ kind: "sub", botId: bots[0]!.id, name: "订单导出" });
+      expect(t.acceptanceEvidence).toMatchObject({ revision: 1, verdict: "PASSED", checks: [{ name: expect.stringContaining("客户名称"), ok: true }] });
+      expect(Date.parse(t.acceptanceEvidence!.checkedAt)).toBeGreaterThan(0);
+    }
+    // The upstream Bot is restricted exactly as registered: no browser, its folder, agents tools denied.
+    expect(fake.bots.get(upstream)).toMatchObject({ approvalMode: "ask", browser: false, cwd: root, toolScope: { allow: ["native:*"], deny: ["mcp:agents:*", "mcp:browser:*"] } });
+    // A later task reuses it without another plan-time creation or trial.
+    const later = await accept("[并发] 导出订单 4");
+    expect((await settle([later.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    expect(fake.log.filter(l => l === "POST bots")).toHaveLength(1);
+    // Usage: duration and tokens per task run.
+    const usage = await q<{ kind: string; duration_ms: string; input_tokens: string; output_tokens: string }>(
+      "SELECT kind,duration_ms,input_tokens,output_tokens FROM monitor_managed_bot_runs WHERE managed_bot_id=$1 AND kind='task'", [bots[0]!.id]);
+    expect(usage).toHaveLength(4);
+    expect(usage.every(u => Number(u.duration_ms) >= 0 && Number(u.input_tokens) === 100 && Number(u.output_tokens) === 20)).toBe(true);
+    const listed = (await api("GET", "/managed-bots")).json();
+    expect(listed.items[0]).toMatchObject({ capability: "csv-export", status: "ACTIVE", activeVersion: 1, usage: { tasks: 4, tokens: 600 } });
+  });
+
+  it("does not dispatch when the trial fails", async () => {
+    plans.set("[试跑失败]", () => ({ capability: "broken-export", subBot: spec("broken-export", { name: "坏掉的导出", instructions: "坏掉" }),
+      acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }] } }));
+    const t = await accept("[试跑失败] 导出订单");
+    const [after] = await settle([t.id]);
+    expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
+    expect(after!.summary).toContain("试跑未通过，未派活");
+    const [bot] = await q<{ status: string; id: string }>("SELECT id,status FROM monitor_managed_bots WHERE capability='broken-export'");
+    expect(bot!.status).toBe("TRIAL_FAILED");
+    const [v] = await q<{ upstream_bot_id: string; status: string }>("SELECT upstream_bot_id,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [bot!.id]);
+    expect(v!.status).toBe("REJECTED");
+    expect(fake.messages.filter(m => m.bot === v!.upstream_bot_id).map(m => m.text.slice(0, 6))).toEqual(["这是一次试跑"]);
+  });
+
+  let exportBot = "";
+  it("catches a missed check (empty header), rejects it, improves the sub-Bot and passes the miss, a normal sample and a new task", async () => {
+    let improvePrompt = "";
+    plans.set("[漏检]", text => text.includes("没有通过服务端的独立验收")
+      ? (improvePrompt = text, { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明只检查下载成功，没有核对表头" })
+      : { capability: "order-export", subBot: spec("order-export"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } });
+    const s1 = await accept("[漏检] S1 导出订单，含客户名称列");
+    const [after] = await settle([s1.id], 60);
+    expect(after).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 1, attempt: 2 });
+    // The verifier, not the sub-Bot's "自检通过", decided the first attempt.
+    const results = await q<{ attempt: number; verdict: string; checks: { detail?: string }[]; managed_version: number }>(
+      "SELECT attempt,verdict,checks,managed_version FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY attempt", [s1.id]);
+    expect(results.map(r => [r.attempt, r.verdict, r.managed_version])).toEqual([[1, "FAILED", 1], [2, "PASSED", 2]]);
+    expect(results[0]!.checks[0]!.detail).toBe("表头为空");
+    expect(improvePrompt).toContain("表头为空");
+    const [bot] = await q<{ id: string; active_version: number }>("SELECT id,active_version FROM monitor_managed_bots WHERE capability='order-export'");
+    exportBot = bot!.id;
+    expect(bot!.active_version).toBe(2);
+    const versions = await q<{ version: number; status: string; trial: { sample: string; verdict: string }[]; parent_version: number | null }>(
+      "SELECT version,status,trial,parent_version FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]);
+    expect(versions.map(v => [v.version, v.status, v.parent_version])).toEqual([[1, "RETIRED", null], [2, "ACTIVE", 1]]);
+    // v2 passed the normal sample (its trial) and the miss (S1 replayed in its own folder) before promotion.
+    expect(versions[1]!.trial.map(t => [t.sample, t.verdict])).toEqual([["trial", "PASSED"], ["sample", "PASSED"]]);
+    expect(await q("SELECT kind,source_task_id FROM monitor_managed_bot_samples WHERE managed_bot_id=$1", [exportBot])).toEqual([{ kind: "miss", source_task_id: s1.id }]);
+    // The rework ran on v2's own upstream Bot in a new thread with the whole task.
+    const v2 = (await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]))[0]!;
+    const rework = fake.messages.filter(m => m.bot === v2.upstream_bot_id && m.text.startsWith("服务端独立验收没有通过"));
+    expect(rework).toHaveLength(1);
+    expect(rework[0]!.text).toContain("需求：");
+    expect(after!.acceptanceEvidence).toMatchObject({ revision: 1, verdict: "PASSED" });
+    // A brand-new task of the same capability gets v2 and passes first time.
+    const s3 = await accept("[漏检] S3 导出订单，含客户名称列");
+    const [fresh] = await settle([s3.id]);
+    expect(fresh).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
+    expect((await q<{ managed_version: number }>("SELECT managed_version FROM monitor_tasks WHERE id=$1", [s3.id]))[0]!.managed_version).toBe(2);
+    const runs = await q<{ rework: number }>("SELECT rework FROM monitor_managed_bot_runs WHERE task_id=$1 ORDER BY attempt", [s1.id]);
+    expect(runs.map(r => r.rework)).toEqual([0, 1]);
+  });
+
+  it("rejects a regressed configuration while the old version keeps serving, then asks the owner when rework runs out", async () => {
+    // S5 needs a summary v2 does not write. The main Bot first proposes a config that drops the header check (a regression).
+    let round = 0;
+    plans.set("[退化]", text => {
+      if (!text.includes("没有通过服务端的独立验收")) return { capability: "order-export", subBot: null,
+        acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }, { kind: "file_exists", path: "summary.md" }], reworkBudget: 1 } };
+      round++;
+      return round === 1 ? { kind: "config", instructions: "按需求导出订单，写摘要。", reason: "加上摘要" }
+        : { kind: "rework", message: "补一份摘要 summary.md" };
+    });
+    const v2Before = (await q<{ upstream_bot_id: string; spec_hash: string }>("SELECT upstream_bot_id,spec_hash FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]))[0]!;
+    const soulBefore = fake.bots.get(v2Before.upstream_bot_id)!.soul;
+    const s5 = await accept("[退化] S5 导出订单并附摘要");
+    const [asked] = await settle([s5.id], 60);
+    expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
+    expect(asked!.confirmation?.action).toMatchObject({ kind: "question", options: ["再返工一次", "按现状结束"] });
+    const versions = await q<{ version: number; status: string; reason: string }>("SELECT version,status,reason FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]);
+    expect(versions.map(v => [v.version, v.status])).toEqual([[1, "RETIRED"], [2, "ACTIVE"], [3, "REJECTED"]]);
+    expect(versions[2]!.reason).toContain("回归样本未通过");
+    // v2 is untouched: same spec, same upstream soul, still active for new tasks.
+    expect(fake.bots.get(v2Before.upstream_bot_id)!.soul).toBe(soulBefore);
+    expect((await q<{ active_version: number }>("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [exportBot]))[0]!.active_version).toBe(2);
+    const other = await accept("[漏检] S6 导出订单，含客户名称列");
+    expect((await settle([other.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    // A stale or replayed answer is refused; the owner's "再返工一次" grants one round and the rework passes.
+    const card = asked!.confirmation!;
+    expect((await api("POST", `/tasks/${s5.id}/confirmations/${randomUUID()}`, { behavior: "answer", message: "再返工一次" })).statusCode).toBe(409);
+    expect((await api("POST", `/tasks/${s5.id}/confirmations/${card.id}`, { behavior: "answer", message: "再返工一次" })).statusCode).toBe(200);
+    expect((await api("POST", `/tasks/${s5.id}/confirmations/${card.id}`, { behavior: "answer", message: "再返工一次" })).statusCode).toBe(409);
+    const [passed] = await settle([s5.id], 60);
+    expect(passed).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    // Checks were never lowered: the same two checks passed.
+    expect(passed!.acceptanceEvidence!.checks.map(c => c.ok)).toEqual([true, true]);
+    expect(fake.messages.filter(m => m.text.includes("补一份摘要"))).toHaveLength(1);
+  });
+
+  it("ends a revision FAILED when the owner declines more rework", async () => {
+    plans.set("[拒绝返工]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试" }
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_exists", path: "never.txt" }], reworkBudget: 0 } });
+    const t = await accept("[拒绝返工] 导出订单");
+    const [asked] = await settle([t.id], 40);
+    expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
+    expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
+    expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
+  });
+
+  it("a revision gets new checks; the old revision's result cannot pass them, and history is archived", async () => {
+    plans.set("[改需求]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "重新导出" } : text.includes("金额")
+      ? { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称", "金额"] }] } }
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } });
+    const t = await accept("[改需求] 导出订单");
+    const [v1] = await settle([t.id]);
+    expect(v1).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 1 });
+    // The sub-Bot "forgets" to write anything for revision 2: the revision-1 file is still there but is older.
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = () => ({ reply: "已经做完了" });
+    // Let the revision-1 file age past the verifier's clock slack.
+    await new Promise(r => setTimeout(r, 2_100));
+    const revised = (await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "[改需求] 导出订单，加金额列" })).json().task as TaskView;
+    expect(revised).toMatchObject({ revision: 2, acceptance: "NONE" });
+    expect(revised.acceptanceEvidence).toBeUndefined();
+    const [v2] = await settle([t.id], 40, x => x.status === "NEEDS_CONFIRM" || x.status === "QUEUED" && x.acceptance === "FAILED" || x.status === "DONE");
+    fake.hooks.sub = sub;
+    const results = await q<{ task_revision: number; verdict: string; checks: { detail?: string }[] }>(
+      "SELECT task_revision,verdict,checks FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY checked_at", [t.id]);
+    expect(results[0]).toMatchObject({ task_revision: 1, verdict: "PASSED" });
+    expect(results[1]).toMatchObject({ task_revision: 2, verdict: "FAILED" });
+    expect(results[1]!.checks[0]!.detail).toContain("旧结果");
+    expect(v2!.acceptanceEvidence?.revision).toBe(2);
+    expect(v2!.archived?.[0]).toMatchObject({ revision: 1, reason: "superseded", attempt: 1 });
+    // The rework under the same, unlowered checks then passes.
+    expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 2 });
+    // Criteria of a revision are frozen.
+    await expect(database.transaction(user, tx => tx.query("UPDATE monitor_task_acceptance_criteria SET checks='[]' WHERE task_id=$1", [t.id]))).rejects.toThrow(/frozen/);
+  }, 30_000);
+
+  it("never lets the user reach a sub-Bot: no binding, no candidate, no executor in a task, no writing to its session", async () => {
+    const [v] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]);
+    const isolated = await createMonitorApp({ database, webRoot: "/nonexistent", config: {
+      nodeEnv: "test", host: "127.0.0.1", port: 4170, databaseUrl: databaseUrl!, localFixtureAuth: true,
+      sessionSecret: "pa05-test-only-session-secret-1234567890123456789", botApiRateLimit: 100, botApiRateWindowMs: 60_000,
+      localTaskOrigin: origin, nativeBotIds: [v!.upstream_bot_id] } });
+    try {
+      const res = await isolated.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: USER } });
+      const h = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
+      const list = await isolated.inject({ method: "GET", url: "/api/monitor/chats/bots", headers: h });
+      expect(list.json().candidates).toEqual([]);
+      expect(list.json().items.map((b: { id: string }) => b.id)).toEqual(["main"]);
+      expect((await isolated.inject({ method: "POST", url: "/api/monitor/chats/bots", headers: h, payload: { bind: v!.upstream_bot_id } })).statusCode).toBe(403);
+      expect((await isolated.inject({ method: "POST", url: "/api/monitor/chats/bots", headers: h, payload: { id: v!.upstream_bot_id, name: "直连", instanceId: "opencode", model: "m1" } })).statusCode).toBe(403);
+    } finally { await isolated.close(); }
+    expect((await api("POST", "/tasks", { requestId: randomUUID(), message: "x", nativeBot: v!.upstream_bot_id })).statusCode).toBe(400);
+    const [sub] = await q<{ chat_id: string }>("SELECT chat_id FROM monitor_tasks WHERE managed_bot_id=$1 LIMIT 1", [exportBot]);
+    expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: sub!.chat_id, message: "直接问子 Bot" })).statusCode).toBe(403);
+    expect((await api("POST", "/managed-bots", {})).statusCode).toBe(404);
+  });
+
+  it("verify accepts only the registered restricted shape for a managed Bot and no longer refuses a busy Bot", async () => {
+    const [row] = await q<{ upstream_bot_id: string; spec: { folder: string } }>("SELECT upstream_bot_id,spec FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]);
+    const b = fake.bots.get(row!.upstream_bot_id)!;
+    const profile = { id: b.id, name: b.name, instanceId: "opencode", model: "m1", intensity: "",
+      managed: { toolScope: { allow: ["native:*"], deny: ["mcp:agents:*", "mcp:browser:*"] }, cwd: root, soulHash: createHash("sha256").update(b.soul!).digest("hex") } };
+    await expect(verify(origin, profile, null, "check")).resolves.toBeTruthy();
+    // Someone widened it upstream: refused, never repaired silently.
+    b.toolScope = { allow: ["native:*", "mcp:github:*"], deny: ["mcp:agents:*", "mcp:browser:*"] };
+    await expect(verify(origin, profile, null, "send")).rejects.toMatchObject({ statusCode: 409 });
+    b.toolScope = { allow: ["native:*"], deny: ["mcp:agents:*", "mcp:browser:*"] };
+    // The same restricted shape is still refused as a user Bot (user-Bot rules unchanged).
+    await expect(verify(origin, { id: b.id, name: b.name, instanceId: "opencode", model: "m1", intensity: "" }, null, "check")).rejects.toMatchObject({ statusCode: 409 });
+    // PA-01 6.2: a legacy user profile is upgraded even while another thread runs.
+    fake.bots.set("legacy", { id: "legacy", name: "旧助手", approvalMode: "ask", browser: true, browserProfile: "guest", computer: "browser",
+      toolScope: { allow: [...browserTools] }, modelSelection: { instanceId: "local", model: "demo" }, busy: true } as StoredBot);
+    await expect(verify(origin, { id: "legacy", name: "旧助手", instanceId: "local", model: "demo", intensity: "", browser: true }, null, "send")).resolves.toBeTruthy();
+    expect(fake.bots.get("legacy")).toMatchObject({ toolScope: null, computer: null });
+  });
+
+  it("revokes expired temporary tools and reclaims idle, retired and rejected sub-Bots; rollback only to kept versions", async () => {
+    const [v2] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]);
+    const d = { database, origin, root };
+    await expect(grantTemporaryTools(d, user, exportBot, 2, ["mcp:github:*"], 60_000)).rejects.toMatchObject({ statusCode: 403 });
+    await grantTemporaryTools(d, user, exportBot, 2, ["native:shell"], 60_000);
+    expect(fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow).toEqual(["native:*", "native:shell"]);
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET temporary_grant=jsonb_set(temporary_grant,'{expiresAt}',to_jsonb((now()-interval '1 minute')::text))
+      WHERE managed_bot_id=$1 AND version=2`, [exportBot]));
+    const first = await sweepManaged(d, user);
+    expect(first.revoked).toBe(1);
+    expect(fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow).toEqual(["native:*"]);
+    // Rejected (v3) and retired (v1, no live task) are reclaimed at once; the active v2 is not idle yet.
+    const versions = await q<{ version: number; status: string }>("SELECT version,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]);
+    expect(versions.map(v => [v.version, v.status])).toEqual([[1, "RECLAIMED"], [2, "ACTIVE"], [3, "RECLAIMED"]]);
+    await database.transaction(user, async tx => {
+      await expect(rollback(tx, exportBot, 1)).rejects.toMatchObject({ statusCode: 409 });
+    });
+    await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bots SET last_used_at=now()-interval '10 minutes' WHERE id=$1", [exportBot]));
+    await sweepManaged(d, user);
+    expect(fake.bots.has(v2!.upstream_bot_id)).toBe(false);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bots WHERE id=$1", [exportBot]))[0]!.status).toBe("RECLAIMED");
+    expect(fake.log.filter(l => l.startsWith("DELETE bots/")).length).toBeGreaterThanOrEqual(3);
+    // The capability is free again: the next task designs and trials a new sub-Bot.
+    plans.set("[回收后]", () => ({ capability: "order-export", subBot: spec("order-export", { instructions: "导出订单，核对表头。" }),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+    const t = await accept("[回收后] 导出订单");
+    expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bots WHERE capability='order-export'"))[0]!.n).toBe(2);
+  });
+
+  it("re-asks the main Bot for an unusable plan, at most three times", async () => {
+    let asked = 0;
+    plans.set("[乱答]", () => { asked++; return { capability: "Bad Tag" }; });
+    const t = await accept("[乱答] 做点什么");
+    const [after] = await settle([t.id]);
+    expect(after).toMatchObject({ status: "FAILED" });
+    expect(after!.summary).toContain("三次都不可用");
+    expect(asked).toBe(3);
+    expect(fake.messages.filter(m => m.bot === "main" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(2);
+  });
+});

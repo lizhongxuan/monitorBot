@@ -14,7 +14,14 @@ import {
 export const TASK_DISPATCH = "task.dispatch";
 export const TASK_REFRESH = "task.refresh";
 export const TASK_PAUSE = "task.pause";
-export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
+// PA-05 (managed-bots/runner.ts): plan and bind, independent acceptance,
+// correction after a miss, and the reclaim sweep.
+export const TASK_ASSIGN = "task.assign";
+export const TASK_CHECK = "task.check";
+export const TASK_IMPROVE = "task.improve";
+export const MANAGED_SWEEP = "managed.sweep";
+export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP] as const;
+export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
 // Dispatch waits (dependencies, a busy Bot) and refresh polls are bounded by
 // time, not by the generic 8-claim limit.
 export const TASK_JOB_MAX_ATTEMPTS = 1_000_000_000;
@@ -78,6 +85,17 @@ interface TaskRow {
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
   created_at: Date; updated_at: Date;
   confirmation: { id: string; revision: number; expiresAt: string } | null; pending: ChatAction | null;
+  evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
+  archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
+}
+
+type AcceptanceCheckView = NonNullable<TaskView["acceptanceEvidence"]>["checks"][number];
+type TaskArchiveEntry = NonNullable<TaskView["archived"]>[number];
+const ARCHIVE_REASONS = ["superseded", "late_receipt", "paused"] as const;
+function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
+  return rows.filter(e => (ARCHIVE_REASONS as readonly string[]).includes(e.kind ?? "")).map(e => ({
+    revision: e.revision, attempt: Number.isInteger(e.attempt) ? e.attempt! : 0, reason: e.kind as TaskArchiveEntry["reason"],
+    ...(e.summary || e.status ? { summary: (e.summary || e.status)!.slice(0, 500) } : {}), at: new Date(e.at).toISOString() }));
 }
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
@@ -85,9 +103,14 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
       AND t.status='NEEDS_CONFIRM' AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
       AND c.action_digest=t.native_run->'pending'->>'id' ORDER BY c.created_at DESC LIMIT 1) AS confirmation,
-  (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=t.organization_id
-     AND b.project_id=t.project_id AND b.user_id=t.user_id AND t.managed_bot_id IS NOT NULL
-     AND t.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS bot_name`;
+  (SELECT m.name FROM monitor_managed_bots m WHERE m.organization_id=t.organization_id
+     AND m.project_id=t.project_id AND m.user_id=t.user_id AND m.id::text=t.managed_bot_id) AS bot_name,
+  (SELECT jsonb_build_object('revision',a.task_revision,'verdict',a.verdict,'checks',a.checks,'checkedAt',a.checked_at)
+     FROM monitor_task_acceptance_results a WHERE a.organization_id=t.organization_id AND a.project_id=t.project_id
+       AND a.user_id=t.user_id AND a.task_id=t.id AND a.task_revision=t.revision ORDER BY a.checked_at DESC,a.attempt DESC LIMIT 1) AS evidence,
+  (SELECT coalesce(jsonb_agg(e.item || jsonb_build_object('revision',r.revision) ORDER BY e.item->>'at'),'[]'::jsonb)
+     FROM monitor_task_revisions r CROSS JOIN LATERAL jsonb_array_elements(r.archived) AS e(item)
+    WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id AND r.task_id=t.id) AS archived`;
 
 function taskView(row: TaskRow, mainName: string): TaskView {
   return {
@@ -97,6 +120,10 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
     sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+    ...(row.evidence ? { acceptanceEvidence: { revision: row.evidence.revision, verdict: row.evidence.verdict,
+      checks: row.evidence.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
+      checkedAt: new Date(row.evidence.checkedAt).toISOString() } } : {}),
+    ...(row.archived?.length && archivedView(row.archived).length ? { archived: archivedView(row.archived) } : {}),
     ...(row.confirmation && row.pending ? { confirmation: { id: row.confirmation.id, revision: row.confirmation.revision,
       expiresAt: new Date(row.confirmation.expiresAt).toISOString(), action: row.pending } } : {}),
   };
@@ -188,8 +215,23 @@ export type TaskJobPayload = {
   // task.pause: what follows a confirmed stop. "revise" dispatches the new revision.
   then?: "pause" | "revise";
   // task.dispatch: why this attempt continues earlier work.
-  reason?: "resume" | "revise";
+  reason?: "resume" | "revise" | "rework";
+  // task.dispatch with reason "rework": the main Bot's instruction and the evidence.
+  note?: string;
+  // task.improve: the correction round of this revision (1-based).
+  round?: number;
 };
+
+// OpenMausBot accepts only client ids matching this (server/send-idempotency.ts);
+// anything else is 400 "sendId must be a client-generated id".
+export const SEND_ID = /^[A-Za-z0-9_-]{16,80}$/;
+/** One upstream sendId per (task, revision, attempt): the same attempt always maps to the same id. */
+export const sendIdOf = (p: Pick<TaskJobPayload, "taskId" | "revision" | "attempt">) => `${p.taskId}_r${p.revision}_a${p.attempt}`;
+/** The task, revision and attempt a task sendId was made for; undefined for any other id. */
+export function parseSendId(id: string): { taskId: string; revision: number; attempt: number } | undefined {
+  const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_r([1-9]\d{0,9})_a(\d{1,10})$/.exec(id);
+  return m ? { taskId: m[1]!, revision: Number(m[2]), attempt: Number(m[3]) } : undefined;
+}
 
 export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
@@ -253,9 +295,11 @@ interface SessionRow {
 const SESSION_SQL = `SELECT c.id,c.kind,c.title,c.task_id,c.parent_chat_id,c.created_at,
     greatest(c.updated_at,coalesce(t.updated_at,c.updated_at)) AS activity,t.receipt,t.status AS task_status,
     t.owner_kind,t.managed_bot_id,
-    (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=c.organization_id
+    coalesce((SELECT m.name FROM monitor_managed_bots m WHERE m.organization_id=c.organization_id AND m.project_id=c.project_id
+       AND m.user_id=c.user_id AND m.id::text=t.managed_bot_id),
+     (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=c.organization_id
        AND b.project_id=c.project_id AND b.user_id=c.user_id
-       AND coalesce(t.bot_id,c.bot_id)='native:'||b.origin||'/bots/'||b.bot_id) AS bot_name,
+       AND coalesce(t.bot_id,c.bot_id)='native:'||b.origin||'/bots/'||b.bot_id)) AS bot_name,
     (SELECT CASE WHEN status='SUBMITTING' AND updated_at < now()-interval '45 seconds' THEN 'SUBMIT_UNKNOWN' ELSE status END
        FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC LIMIT 1) AS turn_status
   FROM monitor_chats c LEFT JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id

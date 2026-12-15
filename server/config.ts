@@ -24,6 +24,8 @@ export interface AppConfig {
   openMausBotBotId?: string;
   localTaskOrigin?: string;
   nativeBotIds?: string[];
+  /** PA-05: the fixed folder managed sub-Bots may work in. Unset = no sub-Bots (tasks run on the main Bot). */
+  managedRoot?: string;
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -231,6 +233,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       || URL.parse(taskOrigin)?.origin !== taskOrigin)) {
     throw new Error("Task history requires a loopback HTTP origin and local mode");
   }
+  const managedRoot = env.MONITOR_MANAGED_ROOT?.trim();
+  if (managedRoot && (!taskOrigin || !isAbsolute(managedRoot) || /[\u0000\r\n]/.test(managedRoot))) {
+    throw new Error("MONITOR_MANAGED_ROOT must be an absolute folder and needs MONITOR_TASKS_BASE_URL");
+  }
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
   const botId = env.MONITOR_SEARCH_BOT_ID?.trim() ?? "";
   if (origin || botId) {
@@ -282,6 +288,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
     ...(taskOrigin ? {localTaskOrigin: taskOrigin} : {}),
     ...(taskOrigin ? { nativeBotIds: (env.MONITOR_NATIVE_BOT_IDS ?? "").split(",").map(v=>v.trim()).filter(v=>/^[\w-]{1,128}$/.test(v)) } : {}),
+    ...(managedRoot ? { managedRoot } : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),
