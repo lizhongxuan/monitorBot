@@ -24,6 +24,8 @@ import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
+import { processTaskJob, reconcileInterruptedTaskDispatches } from "./monitor/task-runner.ts";
+import { TASK_JOB_KINDS } from "./monitor/tasks.ts";
 import {
   appendAudit,
   appendOutboxEvent,
@@ -55,6 +57,7 @@ import {
   monitorEventCorrelationKey,
   reserveBotApiAttempt,
   rescheduleJob,
+  renewJobLease,
   setOperationStatus,
   upsertMonitorRequestStatusMessage,
   updateMonitorRequestStatus,
@@ -3937,6 +3940,7 @@ async function reconcileInterruptedSubmissions(database: MonitorDatabase, scope:
            ON operation.organization_id = job.organization_id AND operation.project_id = job.project_id
           AND operation.id = job.operation_id
         WHERE job.organization_id = $1 AND job.project_id = $2 AND job.status = 'SUBMITTING'
+          AND job.kind <> 'task.dispatch'
           AND job.updated_at <= clock_timestamp() - make_interval(secs => $3::double precision / 1000.0)
         ORDER BY job.updated_at, job.id
         FOR UPDATE OF job SKIP LOCKED`,
@@ -4096,8 +4100,13 @@ async function processJob(
   pool: Pool,
   config: ReturnType<typeof loadConfig>,
   botAdapter: OpenMausBotAdapter | undefined,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!job.lease_token) throw new Error("LEASE_MISSING");
+  if ((TASK_JOB_KINDS as readonly string[]).includes(job.kind)) {
+    await processTaskJob({ database, config }, scope, job, signal);
+    return;
+  }
   if (job.kind === "request.trial") {
     await processRequestTrial(database, scope, job, config, botAdapter);
     return;
@@ -4172,23 +4181,83 @@ async function run(): Promise<void> {
   if (config.personal) await initializeLocal(database,config.personal);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
   const scopes = resolveWorkerScopes(config);
-  for (const scope of scopes) {
-    await reconcileInterruptedSubmissions(database, scope, 60_000);
-    await reconcileInterruptedNotifications(database, scope, 60_000);
-  }
+  const sweep = async () => {
+    for (const scope of scopes) {
+      await reconcileInterruptedTaskDispatches(database, scope, 60_000);
+      await reconcileInterruptedSubmissions(database, scope, 60_000);
+      await reconcileInterruptedNotifications(database, scope, 60_000);
+    }
+  };
   process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} configured project scopes\n`);
   let stopping = false;
-  let nextStaleSweepAt = Date.now() + 60_000;
   const schedulerKey = process.env.MONITOR_WORKER_SCHEDULER_KEY ?? "monitor-worker-default";
   process.once("SIGINT", () => { stopping = true; });
   process.once("SIGTERM", () => { stopping = true; });
-  while (!stopping) {
-    if (Date.now() >= nextStaleSweepAt) {
-      for (const scope of scopes) {
-        await reconcileInterruptedSubmissions(database, scope, 60_000);
-        await reconcileInterruptedNotifications(database, scope, 60_000);
-      }
-      nextStaleSweepAt = Date.now() + 60_000;
+  // Task jobs wait on a slow local Bot; monitoring jobs must not queue behind them.
+  const handle = (scope: StoreScope, job: StoredJob, signal: AbortSignal) =>
+    processJob(database, scope, job, pool, config, botAdapter, signal);
+  await Promise.all([
+    runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
+    runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_JOB_KINDS, handle, stopped: () => stopping }),
+  ]);
+  await database.close();
+}
+
+// Every job kind processJob handles outside the task loop. A kind missing here
+// is never claimed, so add new monitoring kinds to this list.
+export const MONITOR_JOB_KINDS = [
+  "request.trial", "request.trial.inspect", "gap.recheck", "source.event.inspect", "source.event.bot_submit",
+  "source.event.evaluate", "notification.deliver", "ticket.silence.expire", "collector.poll",
+] as const;
+
+/**
+ * Renew the job lease every heartbeatMs while work runs. A failed renewal
+ * aborts the signal; lease-token checks already keep a lost job from writing back.
+ */
+export async function withLeaseHeartbeat<T>(
+  database: MonitorDatabase, scope: StoreScope, job: StoredJob, work: (signal: AbortSignal) => Promise<T>,
+  options: { heartbeatMs?: number; leaseMs?: number } = {},
+): Promise<T> {
+  const controller = new AbortController();
+  let busy = false;
+  const timer = setInterval(() => {
+    if (busy || controller.signal.aborted || !job.lease_token) return;
+    busy = true;
+    database.transaction(scope, (tx) => renewJobLease(tx, { jobId: job.id, leaseToken: job.lease_token!, leaseMs: options.leaseMs ?? leaseMs }))
+      .then((renewed) => { if (!renewed) controller.abort(); }, () => controller.abort())
+      .finally(() => { busy = false; });
+  }, options.heartbeatMs ?? 10_000);
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+export interface JobLoopOptions {
+  database: MonitorDatabase;
+  scopes: StoreScope[];
+  schedulerKey: string;
+  kinds: readonly string[];
+  handle: (scope: StoreScope, job: StoredJob, signal: AbortSignal) => Promise<void>;
+  stopped: () => boolean;
+  sweep?: () => Promise<void>;
+  heartbeatMs?: number;
+  leaseMs?: number;
+  idleMs?: number;
+  workerId?: string;
+}
+
+/** One claim-and-handle loop over the given job kinds. Several loops run side by side. */
+export async function runJobLoop(options: JobLoopOptions): Promise<void> {
+  const { database, scopes, schedulerKey } = options;
+  const owner = options.workerId ?? workerId;
+  const lease = options.leaseMs ?? leaseMs;
+  let nextSweepAt = 0;
+  while (!options.stopped()) {
+    if (options.sweep && Date.now() >= nextSweepAt) {
+      await options.sweep();
+      nextSweepAt = Date.now() + 60_000;
     }
     let processed = 0;
     // A persisted global turn is allocated first, then jobs are claimed only
@@ -4197,10 +4266,11 @@ async function run(): Promise<void> {
     // other organizations. Empty scopes are skipped by taking another turn.
     for (let turn = 0; turn < scopes.length; turn += 1) {
       const scope = await database.transaction(scopes[0]!, (tx) => claimFairScopeTurn(tx, { schedulerKey, scopes }));
-      const [job] = await database.transaction(scope, (tx) => claimJobs(tx, { workerId, limit: 1, leaseMs }));
+      const [job] = await database.transaction(scope, (tx) => claimJobs(tx, { workerId: owner, limit: 1, leaseMs: lease, kinds: [...options.kinds] }));
       if (!job) continue;
       try {
-        await processJob(database, scope, job, pool, config, botAdapter);
+        await withLeaseHeartbeat(database, scope, job, (signal) => options.handle(scope, job, signal),
+          { leaseMs: lease, ...(options.heartbeatMs ? { heartbeatMs: options.heartbeatMs } : {}) });
         processed += 1;
       } catch (error) {
         const code = error instanceof Error && /^[A-Z_]{3,40}$/.test(error.message) ? error.message : "WORKER_ERROR";
@@ -4214,9 +4284,8 @@ async function run(): Promise<void> {
       }
       break;
     }
-    if (processed === 0) await delay(pollMs);
+    if (processed === 0) await delay(options.idleMs ?? pollMs);
   }
-  await database.close();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -134,6 +134,29 @@ describe("Kiro ACP integration",()=>{
     expect(writes).toHaveLength(1);
   });
 
+  it("sends while the Bot runs other threads, refuses only a busy target thread, and keeps an upstream queue flag",async()=>{
+    let queued=false;
+    const sent:string[]=[];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="bots/approved?messages=0")return Response.json({bot:{...profile,approvalMode:"ask",browserProfile:"guest",
+        modelSelection:profile,busy:true,tasks:[{threadId:"thread",busy:false},{threadId:"other",busy:true}]}});
+      if(path.endsWith("/job"))return Response.json({now:42});
+      if(path==="bots/approved/messages"){
+        const {threadId}=JSON.parse(String(init?.body));sent.push(threadId);
+        return Response.json(queued?{ok:true,queued:true}:{threadId});
+      }
+      throw Error("Unexpected call "+path);
+    });
+    expect((await nativeTurn(origin,send)).status).toBe("WORKING");
+    expect(await nativeTurn(origin,{...send,thread:"other"})).toMatchObject({status:"FAILED"});
+    queued=true;
+    const later=await nativeTurn(origin,send);
+    expect(later.status).toBe("WORKING");
+    expect(later.run?.queued).toBe(true);
+    expect(sent).toEqual(["thread","thread"]);
+  });
+
   it("leaves a terminal request pending for the owner without responding",async()=>{
     const fetcher=vi.spyOn(globalThis,"fetch").mockImplementation(async url=>{
       const path=String(url).slice(origin.length+5);

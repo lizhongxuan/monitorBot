@@ -1,0 +1,391 @@
+import { randomUUID } from "node:crypto";
+import type { StoreTransaction } from "./store/types.ts";
+import { appendAudit, enqueueJob } from "./store/repositories.ts";
+import { requestDigest } from "../routes/monitor/shared.ts";
+import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
+import {
+  DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
+  type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskView,
+} from "../../web/monitor/src/task-contract.ts";
+
+// PA-01 store: tasks, sessions and the main Bot's name. Every query is scoped
+// to the member by RLS and by explicit owner columns.
+
+export const TASK_DISPATCH = "task.dispatch";
+export const TASK_REFRESH = "task.refresh";
+export const TASK_PAUSE = "task.pause";
+export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
+// Dispatch waits (dependencies, a busy Bot) and refresh polls are bounded by
+// time, not by the generic 8-claim limit.
+export const TASK_JOB_MAX_ATTEMPTS = 1_000_000_000;
+
+export function reject(statusCode: number, message: string): never {
+  throw Object.assign(new Error(message), { statusCode });
+}
+const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
+const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+
+export function validAssistantName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const name = raw.trim();
+  const length = [...name].length;
+  return length >= 1 && length <= 32 && !/\p{Cc}/u.test(name) ? name : null;
+}
+
+export async function assistantName(tx: StoreTransaction): Promise<string> {
+  const row = await tx.query<{ name: string | null }>(`SELECT name FROM monitor_assistant_profiles WHERE ${scoped}`, owner(tx));
+  return row.rows[0]?.name ?? DEFAULT_ASSISTANT_NAME;
+}
+
+/**
+ * The member's main Bot id, recorded once in monitor_assistant_profiles.
+ * Without a record, the first current binding is chosen and written; a
+ * concurrent first call keeps whichever was written first. A recorded Bot that
+ * is no longer bound returns undefined: the main Bot never silently changes.
+ */
+export async function mainBotId(tx: StoreTransaction, origin: string): Promise<string | undefined> {
+  const bound = await tx.query<{ bot_id: string }>(`SELECT bot_id FROM monitor_native_bots WHERE ${scoped} AND origin=$4
+    ORDER BY created_at,bot_id`, [...owner(tx), origin]);
+  const ids = bound.rows.map(r => r.bot_id);
+  let recorded = (await tx.query<{ main_bot_id: string | null }>(
+    `SELECT main_bot_id FROM monitor_assistant_profiles WHERE ${scoped}`, owner(tx))).rows[0]?.main_bot_id ?? null;
+  if (!recorded && ids[0]) {
+    recorded = (await tx.query<{ main_bot_id: string }>(`INSERT INTO monitor_assistant_profiles(organization_id,project_id,user_id,main_bot_id)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (organization_id,project_id,user_id)
+        DO UPDATE SET main_bot_id=coalesce(monitor_assistant_profiles.main_bot_id,excluded.main_bot_id),updated_at=clock_timestamp()
+      RETURNING main_bot_id`, [...owner(tx), ids[0]])).rows[0]!.main_bot_id;
+    await appendAudit(tx, { action: "assistant.main_bot.recorded", objectType: "assistant", objectId: "main", outcome: "SUCCEEDED",
+      details: { botId: recorded } });
+  }
+  return recorded && ids.includes(recorded) ? recorded : undefined;
+}
+
+export async function renameAssistant(tx: StoreTransaction, raw: unknown): Promise<string> {
+  const name = validAssistantName(raw);
+  if (!name) reject(400, "名称需为 1 到 32 个字，且不能包含控制字符。");
+  const before = await assistantName(tx);
+  await tx.query(`INSERT INTO monitor_assistant_profiles(organization_id,project_id,user_id,name) VALUES ($1,$2,$3,$4)
+    ON CONFLICT (organization_id,project_id,user_id) DO UPDATE SET name=excluded.name,updated_at=clock_timestamp()`, [...owner(tx), name]);
+  await appendAudit(tx, { action: "assistant.rename", objectType: "assistant", objectId: "main", outcome: "SUCCEEDED",
+    details: { from: before, to: name } });
+  return name;
+}
+
+interface TaskRow {
+  id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
+  revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
+  chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
+  created_at: Date; updated_at: Date;
+  confirmation: { id: string; revision: number; expiresAt: string } | null; pending: ChatAction | null;
+}
+const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
+  t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
+  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at) FROM monitor_confirmations c
+    WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
+      AND t.status='NEEDS_CONFIRM' AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
+      AND c.action_digest=t.native_run->'pending'->>'id' ORDER BY c.created_at DESC LIMIT 1) AS confirmation,
+  (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=t.organization_id
+     AND b.project_id=t.project_id AND b.user_id=t.user_id AND t.managed_bot_id IS NOT NULL
+     AND t.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS bot_name`;
+
+function taskView(row: TaskRow, mainName: string): TaskView {
+  return {
+    id: row.id, receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    revision: row.revision, attempt: row.attempt,
+    owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
+      : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
+    sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary,
+    createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+    ...(row.confirmation && row.pending ? { confirmation: { id: row.confirmation.id, revision: row.confirmation.revision,
+      expiresAt: new Date(row.confirmation.expiresAt).toISOString(), action: row.pending } } : {}),
+  };
+}
+
+export async function getTask(tx: StoreTransaction, id: string): Promise<TaskView | undefined> {
+  const result = await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, [...owner(tx), id]);
+  return result.rows[0] && taskView(result.rows[0], await assistantName(tx));
+}
+
+/**
+ * The one long-lived main session. Concurrent callers get the same row (a
+ * partial unique index allows one per member). Alerts created from now on are
+ * routed to it through the existing pin intervals.
+ */
+export async function ensureMainSession(tx: StoreTransaction): Promise<string> {
+  const keys = owner(tx);
+  // Same lock as POST /chats/pin, so pin intervals never overlap.
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["pin", ...keys])]);
+  const existing = await tx.query<{ id: string }>(`SELECT id FROM monitor_chats WHERE ${scoped} AND kind='main'`, keys);
+  if (existing.rows[0]) return existing.rows[0].id;
+  const id = randomUUID();
+  await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind) VALUES ($1,$2,$3,$4,$5,'main')`,
+    [...keys, id, "主会话"]);
+  await tx.query(`WITH closed AS (
+      UPDATE monitor_chat_pins SET ended_at=clock_timestamp() WHERE ${scoped} AND ended_at IS NULL RETURNING ended_at
+    ) INSERT INTO monitor_chat_pins(organization_id,project_id,user_id,chat_id,pinned_at)
+      VALUES ($1,$2,$3,$4,coalesce((SELECT ended_at FROM closed),clock_timestamp()))`, [...keys, id]);
+  await appendAudit(tx, { action: "session.main.created", objectType: "chat", objectId: id, outcome: "SUCCEEDED" });
+  return id;
+}
+
+export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null): Promise<{ task: TaskView; replayed: boolean }> {
+  const keys = owner(tx);
+  const digest = requestDigest(body);
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task", ...keys, body.requestId])]);
+  const old = await tx.query<{ id: string; request_digest: string }>(
+    `SELECT id,request_digest FROM monitor_tasks WHERE ${scoped} AND request_id=$4`, [...keys, body.requestId]);
+  if (old.rows[0]) {
+    if (old.rows[0].request_digest !== digest) reject(409, "请求编号已用于不同内容。");
+    return { task: (await getTask(tx, old.rows[0].id))!, replayed: true };
+  }
+  const message = body.message.trim();
+  if (!message || message.includes("\0") || message.length > 20_000) reject(400, "请输入有效的任务内容。");
+  const title = (body.title?.trim() || message.split("\n")[0]!).slice(0, 48);
+  if (title.includes("\0")) reject(400, "任务标题无效。");
+  let parent: { id: string; bot_id: string | null };
+  if (body.sessionId) {
+    const found = await tx.query<{ id: string; bot_id: string | null; task_id: string | null }>(
+      `SELECT id,bot_id,task_id FROM monitor_chats WHERE ${scoped} AND id=$4`, [...keys, body.sessionId]);
+    if (!found.rows[0]) reject(404, "会话不存在或不可见。");
+    if (found.rows[0].task_id) reject(403, "子会话只读，请回到主会话交代。");
+    parent = found.rows[0];
+  } else {
+    const id = await ensureMainSession(tx);
+    parent = (await tx.query<{ id: string; bot_id: string | null }>(`SELECT id,bot_id FROM monitor_chats WHERE ${scoped} AND id=$4`, [...keys, id])).rows[0]!;
+  }
+  const dependsOn = body.dependsOn ?? [];
+  if (dependsOn.length) {
+    const seen = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE ${scoped} AND id=ANY($4::uuid[])`, [...keys, dependsOn]);
+    if (seen.rows[0]!.n !== new Set(dependsOn).size) reject(400, "依赖的任务不存在或不可见。");
+  }
+  const botId = parent.bot_id?.startsWith("native:") ? parent.bot_id : mainBot;
+  const id = randomUUID();
+  const chatId = randomUUID();
+  // The sub-session's FK to the task is deferred, so both rows land together.
+  await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+    VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent.id]);
+  await tx.query(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id,
+      chat_id,parent_chat_id,depends_on,summary)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12)`,
+    [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, botId ? "已受理，排队中" : "已受理，等待连接助手"]);
+  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
+    VALUES ($1,$2,$3,$4,1,$5,$6)`, [...keys, id, message, body.requestId]);
+  await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
+  await appendAudit(tx, { action: "task.accepted", objectType: "task", objectId: id, outcome: "SUCCEEDED",
+    details: { requestId: body.requestId, parentSessionId: parent.id, dependsOn: dependsOn.length } });
+  return { task: (await getTask(tx, id))!, replayed: false };
+}
+
+// verify: the dispatch result is unknown; look for the original send before
+// anything is resent. retry: dispatches that failed before the message was sent.
+// continueThread: a resume first continues in the paused thread (its context
+// and workspace files are kept). commandId: the pause command being confirmed.
+export type TaskJobPayload = {
+  taskId: string; userId: string; revision: number; holderSeq: number; attempt: number; verify?: boolean; retry?: number;
+  continueThread?: string; commandId?: string;
+  // task.pause: what follows a confirmed stop. "revise" dispatches the new revision.
+  then?: "pause" | "revise";
+  // task.dispatch: why this attempt continues earlier work.
+  reason?: "resume" | "revise";
+};
+
+export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
+  const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
+  await enqueueJob(tx, { id: randomUUID(), kind: TASK_DISPATCH, aggregateType: "task", aggregateId: input.taskId,
+    dedupeKey: `${TASK_DISPATCH}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+}
+
+export async function enqueueRefresh(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
+  await enqueueTaskJob(tx, TASK_REFRESH, input, delayMs);
+}
+
+async function enqueueTaskJob(tx: StoreTransaction, kind: string, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
+  const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
+  await enqueueJob(tx, { id: randomUUID(), kind, aggregateType: "task", aggregateId: input.taskId,
+    dedupeKey: `${kind}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+}
+
+const COUNT_KEYS: Record<TaskStatus, keyof TaskCounts> = {
+  QUEUED: "queued", RUNNING: "running", PAUSING: "running", PAUSED: "paused", NEEDS_CONFIRM: "needsConfirm",
+  CHECKING: "checking", DONE: "done", FAILED: "failed", UNKNOWN: "unknown",
+};
+
+export async function taskCounts(tx: StoreTransaction): Promise<TaskCounts> {
+  const counts: TaskCounts = { total: 0, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  const rows = await tx.query<{ status: TaskStatus; n: number }>(
+    `SELECT status,count(*)::int AS n FROM monitor_tasks WHERE ${scoped} GROUP BY status`, owner(tx));
+  for (const { status, n } of rows.rows) { counts.total += n; counts[COUNT_KEYS[status]] += n; }
+  return counts;
+}
+
+/**
+ * The cursor is the xmin of a snapshot taken before reading. Every transaction
+ * below it had finished, so its rows were visible; anything at or above it is
+ * returned again next time. Rows may repeat, none are missed.
+ */
+export async function taskChanges(tx: StoreTransaction, since?: string): Promise<TaskChanges> {
+  const cursor = (await tx.query<{ c: string }>("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS c")).rows[0]!.c;
+  // shortcut: no paging; a full list is the 200 most recent and a change set
+  // is capped at 500 rows. Add cursor paging if a member keeps more live tasks.
+  const where = "t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3";
+  const result = since === undefined
+    ? await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT 200`, owner(tx))
+    : await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t WHERE ${where} AND t.change_xid >= $4::xid8
+        ORDER BY t.updated_at DESC,t.id DESC LIMIT 500`, [...owner(tx), since]);
+  const name = await assistantName(tx);
+  return { items: result.rows.map(r => taskView(r, name)), counts: await taskCounts(tx), cursor };
+}
+
+const TURN_TO_TASK: Record<string, TaskStatus> = {
+  READY: "DONE", SUBMITTING: "RUNNING", WORKING: "RUNNING", WAITING_APPROVAL: "NEEDS_CONFIRM",
+  SUBMIT_UNKNOWN: "UNKNOWN", FAILED: "FAILED",
+};
+interface SessionRow {
+  id: string; kind: "main" | "sub"; title: string; task_id: string | null; parent_chat_id: string | null;
+  created_at: Date; activity: Date; receipt: string | null; task_status: TaskStatus | null; turn_status: string | null;
+  owner_kind: "main" | "sub" | null; managed_bot_id: string | null; bot_name: string | null;
+}
+const SESSION_SQL = `SELECT c.id,c.kind,c.title,c.task_id,c.parent_chat_id,c.created_at,
+    greatest(c.updated_at,coalesce(t.updated_at,c.updated_at)) AS activity,t.receipt,t.status AS task_status,
+    t.owner_kind,t.managed_bot_id,
+    (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=c.organization_id
+       AND b.project_id=c.project_id AND b.user_id=c.user_id
+       AND coalesce(t.bot_id,c.bot_id)='native:'||b.origin||'/bots/'||b.bot_id) AS bot_name,
+    (SELECT CASE WHEN status='SUBMITTING' AND updated_at < now()-interval '45 seconds' THEN 'SUBMIT_UNKNOWN' ELSE status END
+       FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC LIMIT 1) AS turn_status
+  FROM monitor_chats c LEFT JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id
+    AND t.user_id=c.user_id AND t.id=c.task_id
+  WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3`;
+
+function sessionView(row: SessionRow, mainName: string): SessionView {
+  // Legacy chats have no owner_kind: they were conversations with whichever
+  // Bot they were bound to, shown read-only under that Bot's name.
+  const sub = row.owner_kind === "sub";
+  return {
+    id: row.id, kind: row.kind, title: row.title,
+    owner: sub ? { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" }
+      : { kind: "main", botId: null, name: row.kind === "main" || row.task_id ? mainName : row.bot_name ?? mainName },
+    taskId: row.task_id, receipt: row.receipt, parentId: row.parent_chat_id,
+    status: row.task_status ?? TURN_TO_TASK[row.turn_status ?? "READY"] ?? "UNKNOWN",
+    createdAt: row.created_at.toISOString(), updatedAt: row.activity.toISOString(),
+  };
+}
+
+export async function getSession(tx: StoreTransaction, id: string): Promise<SessionView | undefined> {
+  const row = (await tx.query<SessionRow>(SESSION_SQL + " AND c.id=$4", [...owner(tx), id])).rows[0];
+  return row && sessionView(row, await assistantName(tx));
+}
+
+export async function listSessions(tx: StoreTransaction, before?: string): Promise<SessionList> {
+  const name = await assistantName(tx);
+  const main = (await tx.query<SessionRow>(SESSION_SQL + " AND c.kind='main'", owner(tx))).rows[0];
+  const rows = (await tx.query<SessionRow>(`WITH s AS NOT MATERIALIZED (${SESSION_SQL} AND c.kind='sub')
+    SELECT * FROM s WHERE $4::uuid IS NULL OR (activity,id) < (SELECT activity,id FROM s WHERE id=$4)
+    ORDER BY activity DESC,id DESC LIMIT 21`, [...owner(tx), before ?? null])).rows;
+  const items = rows.slice(0, 20).map(r => sessionView(r, name));
+  return { main: main ? sessionView(main, name) : null, items, ...(rows.length > 20 ? { nextCursor: items.at(-1)!.id } : {}) };
+}
+
+function commandView(row: { id: string; task_id: string; kind: TaskCommandView["kind"]; status: TaskCommandView["status"];
+  expected_revision: number; requested_at: Date; acked_at: Date | null }): TaskCommandView {
+  return { id: row.id, taskId: row.task_id, kind: row.kind, status: row.status, expectedRevision: row.expected_revision,
+    requestedAt: row.requested_at.toISOString(), ackedAt: row.acked_at?.toISOString() ?? null };
+}
+
+type CommandRow = Parameters<typeof commandView>[0];
+
+/** A task's commands, newest first, so a superseded or unknown outcome is visible. */
+export async function listCommands(tx: StoreTransaction, taskId: string): Promise<{ items: TaskCommandView[] } | undefined> {
+  const keys = owner(tx);
+  const exists = await tx.query(`SELECT 1 FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...keys, taskId]);
+  if (!exists.rowCount) return;
+  const rows = await tx.query<CommandRow>(`SELECT * FROM monitor_task_commands WHERE ${scoped} AND task_id=$4
+    ORDER BY requested_at DESC,id DESC LIMIT 50`, [...keys, taskId]);
+  return { items: rows.rows.map(commandView) };
+}
+interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown }
+
+/**
+ * Commands on one task. Each one is idempotent by requestId, checks
+ * expectedRevision, and retires the current holder (holder_seq + 1) so results
+ * still arriving for the previous holder are only archived.
+ * - revise: new requirement version; acceptance back to NONE; open
+ *   confirmations of older revisions revoked; queued again.
+ * - pause: nothing dispatched yet -> PAUSED at once. Otherwise PAUSING until
+ *   the executor confirms the thread stopped (task.pause job), else UNKNOWN.
+ * - resume: only from PAUSED; next attempt in the same sub-session, first in
+ *   the paused thread.
+ */
+export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody) {
+  const keys = owner(tx);
+  const digest = requestDigest({ taskId, ...body });
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task-command", ...keys, body.requestId])]);
+  const old = await tx.query<CommandRow & { request_digest: string }>(
+    `SELECT * FROM monitor_task_commands WHERE ${scoped} AND request_id=$4`, [...keys, body.requestId]);
+  if (old.rows[0]) {
+    if (old.rows[0].request_digest !== digest) reject(409, "请求编号已用于不同内容。");
+    return { task: (await getTask(tx, taskId))!, command: commandView(old.rows[0]) };
+  }
+  const message = body.message?.trim() ?? "";
+  if (body.kind === "revise" && (!message || message.includes("\0") || message.length > 20_000)) reject(400, "请填写修改后的需求。");
+  if (body.kind !== "revise" && body.message !== undefined) reject(400, "暂停和继续不接受需求内容。");
+  const task = (await tx.query<LockedTask>(`SELECT revision,holder_seq,status,thread_id,attempt,native_run FROM monitor_tasks
+    WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
+  if (!task) reject(404, "任务不存在或不可见。");
+  if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
+  const holderSeq = Number(task.holder_seq) + 1;
+  const commandId = randomUUID();
+  let status: TaskCommandView["status"] = "APPLIED";
+  const set = (sql: string, values: unknown[]) => tx.query(`UPDATE monitor_tasks SET holder=NULL,holder_seq=$5,${sql}
+    WHERE ${scoped} AND id=$4`, [...keys, taskId, holderSeq, ...values]);
+  const dispatched = !!task.thread_id && !!task.native_run;
+  if (body.kind === "revise") {
+    const revision = task.revision + 1;
+    await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
+        'kind','superseded','status',$6::text,'thread',$7::text,'attempt',$8::int,'at',clock_timestamp()))
+      WHERE ${scoped} AND task_id=$4 AND revision=$5`, [...keys, taskId, task.revision, task.status, task.thread_id, task.attempt]);
+    await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, message, body.requestId]);
+    await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp()
+      WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
+    // An unfinished pause or an earlier revise still stopping the old run is
+    // taken over by this revise: it gets a final, visible status.
+    await tx.query(`UPDATE monitor_task_commands SET status='SUPERSEDED',acked_at=clock_timestamp()
+      WHERE ${scoped} AND task_id=$4 AND status='ACCEPTED'`, [...keys, taskId]);
+    const live = dispatched && ["RUNNING", "NEEDS_CONFIRM", "PAUSING", "UNKNOWN", "QUEUED"].includes(task.status);
+    if (live) {
+      // The old revision may still run upstream: stop its thread first, then dispatch the new revision.
+      status = "ACCEPTED";
+      await set(`revision=$6,acceptance='NONE',status='PAUSING',summary='需求已更新，正在停止旧版本的执行'`, [revision]);
+      await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision, holderSeq, attempt: task.attempt, commandId, then: "revise" });
+    } else {
+      await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行'`, [revision]);
+      await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1,
+        ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) });
+    }
+  } else if (body.kind === "pause") {
+    if (task.status === "QUEUED" && !dispatched) {
+      await set(`status='PAUSED',summary='已暂停，尚未开始执行'`, []);
+    } else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(task.status) && dispatched) {
+      status = "ACCEPTED";
+      await set(`status='PAUSING',summary='正在暂停，等待执行端确认'`, []);
+      await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision: task.revision, holderSeq, attempt: task.attempt, commandId, then: "pause" });
+    } else reject(409, "当前状态不能暂停。");
+  } else {
+    if (task.status !== "PAUSED") reject(409, "只有已暂停的任务可以继续。");
+    const attempt = task.attempt + 1;
+    await set(`status='QUEUED',summary=$6`, [`继续执行（第 ${attempt} 次尝试）`]);
+    await enqueueDispatch(tx, { taskId, revision: task.revision, holderSeq, attempt,
+      ...(task.thread_id ? { continueThread: task.thread_id, reason: "resume" as const } : {}) });
+  }
+  const command = (await tx.query<CommandRow>(`INSERT INTO monitor_task_commands
+      (organization_id,project_id,user_id,id,task_id,kind,request_id,request_digest,expected_revision,status,acked_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $10='APPLIED' THEN clock_timestamp() END) RETURNING *`,
+    [...keys, commandId, taskId, body.kind, body.requestId, digest, body.expectedRevision, status])).rows[0]!;
+  await appendAudit(tx, { action: "task.command." + body.kind, objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
+    details: { commandId, revision: task.revision, previousStatus: task.status, status } });
+  return { task: (await getTask(tx, taskId))!, command: commandView(command) };
+}

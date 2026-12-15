@@ -6,18 +6,25 @@ import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
 import { native,verify,refuse } from "./native-bots.ts";
+import { decide,type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
   pending?:ChatAction;
   respondingAt?:number;
   handled?:string[];
   receipts?:string[];
-  since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string }
+  since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string; queued?:boolean }
+export const THREAD_BUSY="该会话仍在处理上一条消息，请稍后再试。";
 type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number};parentId?:string;card?:Omit<Parameters<typeof permitted>[0],"tool"> & {
   tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
 };tool?:{input?:string}};
-type Call = {
+export type Call = {
   claim?:(run:NativeRun,id:string)=>Promise<void>;
+  // Task dispatch only: before runs after the Bot check and before the first
+  // upstream write; onThread persists a new thread before the message is sent.
+  before?:()=>Promise<void>;
+  onThread?:(thread:string)=>Promise<void>;
+  task?:AuthorizationTask|null;
   decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
 
 function publicQuery(q:unknown) {
@@ -167,129 +174,168 @@ async function attach(origin:string,file:ChatAttachment) {
 
 // Keep the original server time AND the user's upstream message id. A thread
 // can contain multiple jobs, and a reply from another send is never evidence.
+// submit sends once; inspect only reads; settle maps what was read to a state
+// (and answers an approved card). nativeTurn composes them unchanged.
 export async function nativeTurn(origin:string,out:Call) {
+  if(out.message)return nativeSubmit(origin,{...out,message:out.message});
+  return nativeSettle(origin,out,await nativeInspect(origin,out));
+}
+
+export async function nativeSubmit(origin:string,out:Call & {message:string}) {
   const {profile:p,turnId,message}=out;
   let {thread,run}=out;
   const base="bots/"+p.id;
   let sent=false;
   try {
-    const bot=await verify(origin,p,thread,message?"send":"check");
-    if(message){
-      if(bot.busy)return {status:"FAILED",answer:"该助手正在处理其他任务，请稍后再试。",thread};
-      if(!thread){
-        const {task}=await native<{task:{threadId:string}}>(origin,base+"/tasks",{title:message.slice(0,48),sendId:turnId});
-        if(!validId(task.threadId))refuse(502,"任务编号无效");
-        thread=task.threadId;
-        await verify(origin,p,thread,"check");
-      }
-      const text=out.attachment ? message+"\n\n"+await attach(origin,out.attachment) : message;
-      const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
-      if(!stamp(now))refuse(502,"无法定位本轮执行");
-      run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment?{filename:out.attachment.name}:{})};
-      sent=true;
-      const reply=await native<{threadId:string;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})});
-      if(reply.threadId!==thread)refuse(502,"无法核对原线程");
-      if(validId(reply.message?.id))run.request=reply.message.id;
-      return {status:"WORKING",thread,answer:null,run};
+    const bot=await verify(origin,p,thread,"send");
+    // A Bot runs many threads at once (bot.busy is true while any one runs).
+    // Only this thread being busy blocks a send; the upstream queues the rest.
+    if(thread&&bot.tasks.find(t=>t.threadId===thread)?.busy)return {status:"FAILED",answer:THREAD_BUSY,thread};
+    await out.before?.();
+    if(!thread){
+      const {task}=await native<{task:{threadId:string}}>(origin,base+"/tasks",{title:message.slice(0,48),sendId:turnId});
+      if(!validId(task.threadId))refuse(502,"任务编号无效");
+      thread=task.threadId;
+      await verify(origin,p,thread,"check");
+      await out.onThread?.(thread);
     }
-    if(!run||!thread)refuse(409,"无法定位原任务。");
-    run={...run};
-    delete run.pending;
-    delete run.respondingAt;
-    const path="threads/"+thread;
-    const job=await native<Job>(origin,path+"/job?since="+run.since);
-    if(job.threadId!==thread||job.nodes.some(n=>!n.parentId&&n.botId&&n.botId!==p.id))refuse(409,"无法确认任务归属。");
-    const rows=new Map<string,Entry>();
-    let cursor="";
-    for(let page=0;page<10;page++){
-      const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,path+"/messages?limit=100"+(cursor?"&before="+cursor:""));
-      for(const l of messages)if(validId(l.id)&&stamp(l.at))rows.set(l.id,l);
-      if(!hasMore||messages.some(l=>l.sendId===turnId))break;
-      const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
-      if(!validId(first?.id)||cursor===first.id)break;
-      cursor=first.id;
-    }
-    const ordered=[...rows.values()].sort((a,b)=>a.at-b.at);
-    const input=ordered.find(l=>l.role==="user" && l.sendId===turnId);
-    if(!input||input.at<run.since||(run.request&&input.id!==run.request)||
-      ordered.some(l=>l.role==="user"&&l.id!==input.id&&l.at>=run!.since))
-      return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
-    run.request=input.id;
-    const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id);
-    run.steps=sourceSteps(lines);
-    const last=lines.at(-1);
-    const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);
-    const partial={thread,run};
-    if(job.state==="needs-input"){
-      const card=last?.card;
-      const action=last?.id===ordered.at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
-      if(!action || !card || job.hidden || ordered.filter(l=>l.card?.requestId===card.requestId).length!==1)
-        return {...partial,status:"WAITING_APPROVAL",answer:"暂时无法核对待处理操作，未授予任何新权限。"};
-      const requestKey=requestDigest([thread,turnId,card.requestId]);
-      if(run.handled?.includes(requestKey))
-        return {...partial,status:"WAITING_APPROVAL",answer:"还未收到新的执行结果，已暂停重复提交。"};
-      const decision=out.decision;
-      // A previously paused turn always requires an explicit answer, including
-      // after an upgrade. Do not apply the last decision to a replacement card.
-      const automatic=!decision && !out.manual && action.kind==="permission" &&
-        lines.filter(l=>l.card?.answered).length<24 && browserPermission(lines,p.instanceId==="kiro");
-      if(!automatic && (!decision || !matchesAction(action,decision))){
-        run.pending=action;
-        return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
-      }
-      const behavior=decision?.behavior??"allow";
-      const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{})};
-      run.handled=[...run.handled??[],requestKey];
-      await out.claim?.(run,action.id);
-      const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
-      const reply=await native<{ok?:boolean;outcome?:string}>(origin,path+"/respond",body).catch(()=>null);
-      if(!reply?.ok || reply.outcome!==expected){
-        if(reply?.outcome==="unavailable")
-          return {...partial,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
-        return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
-      }
-      if(decision){
-        const receipt=behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
-        run.receipts=[...run.receipts??[],receipt+" · "+(action.kind==="permission"?action.tool:action.title)];
-      }
-      return {...partial,status:"WORKING",answer:null};
-    }
-    if(run.goal) {
-      // Goal cards have no requestMessageId. Match the unique coordinator
-      // card after the exact user send, then pin its run ID for subsequent polls.
-      const candidates=ordered.filter(l=>l.kind==="goal.run" && l.goalRun &&
-        l.goalRun.coordinatorBotId===p.id && l.goalRun.startedAt>=input.at &&
-        (run!.goalId ? l.goalRun.runId===run!.goalId : l.goalRun.goal===input.text));
-      const goal=candidates.length===1 ? candidates[0]?.goalRun : undefined;
-      if(!goal) return {...partial,status:"SUBMIT_UNKNOWN",answer:"无法核对本轮目标，请在任务中查看进度。"};
-      run.goalId=goal.runId;
-      if(goal.status==="working") return {...partial,status:"WORKING",answer:null};
-      if(goal.status==="needs-input" || goal.status==="paused")
-        return {...partial,status:"WAITING_APPROVAL",answer:goal.detail||"目标已暂停，尚未收到可处理的请求。"};
-      if(goal.status!=="completed")return {...partial,status:"FAILED",answer:goal.detail||"目标未完成，请查看任务记录。"};
-      if(job.state==="running" || job.state==="queued")return {...partial,status:"WORKING",answer:null};
-      if(job.hidden)return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
-      if(job.nodes.some(n=>n.parentId&&n.status==="failed"))return {...partial,status:"FAILED",answer:"子任务执行失败，请查看任务记录。"};
-      if(job.state==="failed")return {...partial,status:"FAILED",answer:"任务执行失败，请查看任务记录。"};
-      const result=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal&&l.turnSucceeded);
-      return {...partial,status:"READY",answer:result?.text?.trim() ? checkedAnswer(result.text,lines) : goal.detail || "目标已完成，未记录详细结果。"};
-    }
-    if(job.state==="running"||job.state==="queued")return {...partial,status:"WORKING",answer:null};
-    const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
-    const answer=final?.text?.trim()?checkedAnswer(final.text,lines):"";
-    if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
-    if(!childFailed && job.state==="completed" && final?.turnSucceeded===true && answer)
-      return {...partial,status:"READY",answer};
-    const mismatch=job.nodes.filter(n=>!n.parentId).map(toolScopeFailure).find(Boolean);
-    if(mismatch)return {...partial,status:"FAILED",answer:mismatch+"。"};
-    const reason=childFailed?"子任务执行失败":job.state==="completed"?"未记录本轮成功答复":
-      job.nodes.some(n=>n.result?.includes("wasn't allowed"))?"有工具请求未获授权":"任务未完成";
-    return {...partial,status:"FAILED",answer:reason+"，请在任务中查看记录。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
+    const text=out.attachment ? message+"\n\n"+await attach(origin,out.attachment) : message;
+    const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
+    if(!stamp(now))refuse(502,"无法定位本轮执行");
+    run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment?{filename:out.attachment.name}:{})};
+    sent=true;
+    const reply=await native<{threadId?:string;queued?:boolean;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})});
+    // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
+    if(reply.queued===true)run.queued=true;
+    if(reply.threadId!==thread && !(run.queued && reply.threadId===undefined))refuse(502,"无法核对原线程");
+    if(validId(reply.message?.id))run.request=reply.message.id;
+    return {status:"WORKING",thread,answer:null,run};
   } catch(e) {
-    if(!message)throw e;
     if(sent&&thread&&run)return {status:"WORKING",thread,run,answer:null};
     if(e instanceof Error && "statusCode" in e && e.statusCode===409)
       return {status:"FAILED",thread:out.thread,answer:e.message};
     return {status:"FAILED",thread:out.thread,answer:"无法连接助手或配置已变化，请检查 Bot 设置后重试。"};
   }
+}
+
+// Find the user's own message by sendId without inferring anything else.
+export async function findSend(origin:string,thread:string,sendId:string):Promise<Line|undefined> {
+  let cursor="";
+  for(let page=0;page<10;page++){
+    const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,"threads/"+thread+"/messages?limit=100"+(cursor?"&before="+cursor:""));
+    const hit=messages.find(l=>l.role==="user"&&l.sendId===sendId&&validId(l.id)&&stamp(l.at));
+    if(hit||!hasMore)return hit;
+    const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
+    if(!validId(first?.id)||cursor===first.id)return;
+    cursor=first.id;
+  }
+}
+
+export interface NativeObservation { run:NativeRun; thread:string; job:Job; ordered:Entry[] }
+
+export async function nativeInspect(origin:string,out:Call):Promise<NativeObservation> {
+  const {profile:p,turnId}=out;
+  const thread=out.thread;
+  await verify(origin,p,thread,"check");
+  if(!out.run||!thread)refuse(409,"无法定位原任务。");
+  const run={...out.run};
+  delete run.pending;
+  delete run.respondingAt;
+  const path="threads/"+thread;
+  const job=await native<Job>(origin,path+"/job?since="+run.since);
+  if(job.threadId!==thread||job.nodes.some(n=>!n.parentId&&n.botId&&n.botId!==p.id))refuse(409,"无法确认任务归属。");
+  const rows=new Map<string,Entry>();
+  let cursor="";
+  for(let page=0;page<10;page++){
+    const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,path+"/messages?limit=100"+(cursor?"&before="+cursor:""));
+    for(const l of messages)if(validId(l.id)&&stamp(l.at))rows.set(l.id,l);
+    if(!hasMore||messages.some(l=>l.sendId===turnId))break;
+    const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
+    if(!validId(first?.id)||cursor===first.id)break;
+    cursor=first.id;
+  }
+  return {run,thread,job,ordered:[...rows.values()].sort((a,b)=>a.at-b.at)};
+}
+
+export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordered}:NativeObservation) {
+  const {profile:p,turnId}=out;
+  const path="threads/"+thread;
+  const input=ordered.find(l=>l.role==="user" && l.sendId===turnId);
+  if(!input||input.at<run.since||(run.request&&input.id!==run.request)||
+    ordered.some(l=>l.role==="user"&&l.id!==input.id&&l.at>=run.since))
+    return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
+  run.request=input.id;
+  const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id);
+  run.steps=sourceSteps(lines);
+  const last=lines.at(-1);
+  const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);
+  const partial={thread,run};
+  if(job.state==="needs-input"){
+    const card=last?.card;
+    const action=last?.id===ordered.at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
+    if(!action || !card || job.hidden || ordered.filter(l=>l.card?.requestId===card.requestId).length!==1)
+      return {...partial,status:"WAITING_APPROVAL",answer:"暂时无法核对待处理操作，未授予任何新权限。"};
+    const requestKey=requestDigest([thread,turnId,card.requestId]);
+    if(run.handled?.includes(requestKey))
+      return {...partial,status:"WAITING_APPROVAL",answer:"还未收到新的执行结果，已暂停重复提交。"};
+    const decision=out.decision;
+    // A previously paused turn always requires an explicit answer, including
+    // after an upgrade. Do not apply the last decision to a replacement card.
+    // PA-02a hook: decide() may only widen automatic answers for permission
+    // cards; its default is always "ask", which keeps the previous behaviour.
+    const automatic=!decision && !out.manual && action.kind==="permission" &&
+      lines.filter(l=>l.card?.answered).length<24 && (browserPermission(lines,p.instanceId==="kiro") ||
+        decide({kind:"tool.permission",tool:action.tool,input:action.input},out.task??null)==="auto");
+    if(!automatic && (!decision || !matchesAction(action,decision))){
+      run.pending=action;
+      return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
+    }
+    const behavior=decision?.behavior??"allow";
+    const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{})};
+    run.handled=[...run.handled??[],requestKey];
+    await out.claim?.(run,action.id);
+    const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
+    const reply=await native<{ok?:boolean;outcome?:string}>(origin,path+"/respond",body).catch(()=>null);
+    if(!reply?.ok || reply.outcome!==expected){
+      if(reply?.outcome==="unavailable")
+        return {...partial,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
+      return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
+    }
+    if(decision){
+      const receipt=behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
+      run.receipts=[...run.receipts??[],receipt+" · "+(action.kind==="permission"?action.tool:action.title)];
+    }
+    return {...partial,status:"WORKING",answer:null};
+  }
+  if(run.goal) {
+    // Goal cards have no requestMessageId. Match the unique coordinator
+    // card after the exact user send, then pin its run ID for subsequent polls.
+    const candidates=ordered.filter(l=>l.kind==="goal.run" && l.goalRun &&
+      l.goalRun.coordinatorBotId===p.id && l.goalRun.startedAt>=input.at &&
+      (run.goalId ? l.goalRun.runId===run.goalId : l.goalRun.goal===input.text));
+    const goal=candidates.length===1 ? candidates[0]?.goalRun : undefined;
+    if(!goal) return {...partial,status:"SUBMIT_UNKNOWN",answer:"无法核对本轮目标，请在任务中查看进度。"};
+    run.goalId=goal.runId;
+    if(goal.status==="working") return {...partial,status:"WORKING",answer:null};
+    if(goal.status==="needs-input" || goal.status==="paused")
+      return {...partial,status:"WAITING_APPROVAL",answer:goal.detail||"目标已暂停，尚未收到可处理的请求。"};
+    if(goal.status!=="completed")return {...partial,status:"FAILED",answer:goal.detail||"目标未完成，请查看任务记录。"};
+    if(job.state==="running" || job.state==="queued")return {...partial,status:"WORKING",answer:null};
+    if(job.hidden)return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
+    if(job.nodes.some(n=>n.parentId&&n.status==="failed"))return {...partial,status:"FAILED",answer:"子任务执行失败，请查看任务记录。"};
+    if(job.state==="failed")return {...partial,status:"FAILED",answer:"任务执行失败，请查看任务记录。"};
+    const result=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal&&l.turnSucceeded);
+    return {...partial,status:"READY",answer:result?.text?.trim() ? checkedAnswer(result.text,lines) : goal.detail || "目标已完成，未记录详细结果。"};
+  }
+  if(job.state==="running"||job.state==="queued")return {...partial,status:"WORKING",answer:null};
+  const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
+  const answer=final?.text?.trim()?checkedAnswer(final.text,lines):"";
+  if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
+  if(!childFailed && job.state==="completed" && final?.turnSucceeded===true && answer)
+    return {...partial,status:"READY",answer};
+  const mismatch=job.nodes.filter(n=>!n.parentId).map(toolScopeFailure).find(Boolean);
+  if(mismatch)return {...partial,status:"FAILED",answer:mismatch+"。"};
+  const reason=childFailed?"子任务执行失败":job.state==="completed"?"未记录本轮成功答复":
+    job.nodes.some(n=>n.result?.includes("wasn't allowed"))?"有工具请求未获授权":"任务未完成";
+  return {...partial,status:"FAILED",answer:reason+"，请在任务中查看记录。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
 }

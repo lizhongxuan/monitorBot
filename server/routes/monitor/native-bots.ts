@@ -47,7 +47,7 @@ interface Upstream {
   id:string; name:string; approvalMode:string; soul?:string; computer?:string; browser?:boolean; browserProfile?:string;
   busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]};
   modelSelection:{instanceId:string;model:string;effort?:string;variant?:string};
-  tasks:{threadId:string;modelSelection?:Upstream["modelSelection"]}[];
+  tasks:{threadId:string;busy?:boolean;modelSelection?:Upstream["modelSelection"]}[];
 }
 const intensity=(s:Upstream["modelSelection"])=>s.effort?"effort:"+s.effort:s.variant?"variant:"+s.variant:"";
 // OpenMausBot's default tool selection is an absent scope. An empty allow
