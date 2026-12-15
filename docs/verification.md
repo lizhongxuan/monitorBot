@@ -1,5 +1,42 @@
 # 本地验证记录
 
+## 个人助理底座实测（PA-04）
+
+2026-12-15 13:38–13:58（上海）。OpenMausBot 0.1.198，从源码起的隔离实例（端口 38799，数据目录在沙箱内），用户自己的 28799 实例未调用。请求头与 MonitorBot `native()` 相同（本机 Origin，无凭证）。模型约 35 次调用，均为合成文本。复现脚本和逐条日志不在仓库内，保存在本机工作目录 `reports/pa04-sandbox/`。
+
+标记：**已实测** 是本次在隔离实例上发请求看到的结果；**源码推断** 只读了 OpenMausBot 源码，没有实际触发。
+
+| 问题 | 请求 | 响应 | 结论 | 依据 |
+| --- | --- | --- | --- | --- |
+| 自建线程能否用 job-stop 停 | `POST threads/:t/job/:id/stop`，id 试了顶层节点、用户消息 id、sendId | 404 `no such hand-off in this conversation` | 只认本线程转交出去的节点，MonitorBot 自建线程停不了 | 已实测 |
+| 只停一条线程 | `POST bots/:id/interrupt {threadId}` | 200 `{ok:true}`；1.5 秒内该线程 idle，出现 `stopped: You stopped this.` 活动行；同 Bot 另两条线程照常写完 | 单任务暂停用它 | 已实测 |
+| interrupt 回执 | 同上连发两次 | 两次都是 `{ok:true}` | 回执不可靠，要看 `stopped:` 行和 job 状态；带 `turnId` 才会判 already-stopped | 已实测；turnId 一项为源码推断 |
+| 按 Bot 停 | `POST /api/turns/stop {botIds:[…]}` | 200 `{stopped:2}`，该 Bot 两条线程都停，别的 Bot 不受影响 | 会停掉同 Bot 全部线程，不能用于单任务暂停 | 已实测 |
+| 主 Bot 派出的任务 | `POST threads/<主线程>/job/<节点>/stop` | 200 `{outcome:"stopped"}`，再发 `already-ended` | 唯一有明确 outcome 的停止方式 | 已实测 |
+| 停止后同线程继续 | `POST bots/:id/messages {threadId}` | 202，回复能引用已停的上下文；工作区文件停时 4 行，继续后补到 10 行 | 上游允许同线程继续，产物保留 | 已实测 |
+| 停止时未落库的流式文字 | 第一段落库前停止 | 线程只有 `stopped` 行，没有部分正文 | 产物只认文件和已落库消息 | 已实测 |
+| 运行中再发一条 | 运行中的线程再 `POST messages` | 202 `{steered:true}`，并进当前回合 | 改需求要先停再发，不能直接往运行中线程追加 | 已实测 |
+| 同 Bot 并行 | 3 线程同时发 | 三条真实重叠；`maxConcurrentPerBot` 默认 16 | 一任务一线程可行 | 已实测；上限公式为源码推断 |
+| 超出线程上限 | 上限设 2，发第 3 条 | 202 `{ok:true,queued:true}`，排队期间 `job.state` 为 running 但 `conversation.busy=false` | 不能只看 job.state 判断在跑 | 已实测 |
+| `bot.busy` | 读 `GET bots` | 任一线程在跑就是 true | 原 `native-run.ts` 见 busy 判 FAILED 会把并行降成串行（PA-01 已改为看线程级 busy） | 已实测 |
+| 服务端建受限子 Bot | `POST bots`，带 `toolScope`、`cwd` 或 `approvalMode:"full"` | 201，原样保存 | 上游能存；拦住它的是 MonitorBot `projectBot` 校验（PA-05 要对受管表放宽） | 已实测 |
+| 主 Bot 的 `create_bot` | Chief of Staff 线程里调用 | 能建，但是 `full`、无 toolScope、无 cwd，每轮 ≤4 | 子 Bot 由服务端创建，主 Bot 只给参数 | 已实测；参数表和 429 上限为源码推断 |
+| 绕过主 Bot 直发子 Bot | 本机 Origin `POST bots/<子Bot>/messages` | 202；`hidden:true` 拦不住；外域 Origin 403；浏览器式请求 401；暂停 Bot 后 409 `bot_held` | 上游没有"只许主 Bot 派活"，拦截放在 MonitorBot API 层（PA-01 已拒绝 `nativeBot`） | 已实测 |
+| 权限卡片（OpenCode `ask`） | 在 cwd 内外写文件 | 都没出卡片，文件都写成了 | "默认只限一个文件夹"不能靠上游 ask，PA-02b 要自己配权限或换引擎 | 已实测 |
+| 限流 | — | `BOT_API_RATE_LIMIT` 10 次/60 秒只在 Bot API key 入口 | MonitorBot 走本机 `/api`，不受这条限制 | 源码推断 |
+
+未测：kiro/codex/claude 引擎的权限卡片、Bot API key 入口的 429、`DELETE bots` 回收、用户实例的默认访问级别、22 线程并发（PA-20）。
+
+## 个人助理任务与工作台集成（R2）
+
+2026-12-15（上海），release 合入 `feat/pa01`（PA-01、PA-02a）与 `feat/pa03`（PA-03），并接线。只用合成数据和测试内的假 OpenMausBot，**没有对真实 OpenMausBot 联调**。
+
+- **接口**　任务受理、变更集、命令（暂停、继续、修改）、确认卡片回应、会话列表、主会话、助手名见 [http-api](http-api.md#个人助理任务与会话)。所有接口对未知顶层字段返回 400。
+- **接线**　服务端自我介绍和对话回复都用 `GET /assistant` 存的名字（默认 moni），不再用绑定 Bot 的原名。前端改名只调 `PATCH /assistant`，失败就报错，不再存本机冒充已保存；本机只缓存服务端返回的名字用于首屏。没有主会话时前端调 `POST /sessions/main` 创建，不再把最近一条旧对话当主会话。所有子会话只读，要改回主会话说。
+- **自动化**　`npm run typecheck`；`npm test` 45 个文件、425 项通过；`NODE_ENV=test npm run e2e:workbench` 6 组通过；`e2e:smoke`（`MONITOR_E2E_OPERATION_TIMEOUT_MS=60000`）和 `load:smoke` 对本机 server+worker 通过。默认 10 秒超时的 `e2e:smoke` 仍会因作业排队超时，与基线相同。测试库 `monitor_int_test`（127.0.0.1:55433）。
+- **合成上游已验证、真实底座未联调**　暂停只停目标线程并以 `stopped:` 行确认、超时转待核对、继续同子会话尝试号 +1、修改先停旧版本、崩溃后按 sendId 核对再补发、上游排队 `queued:true`、确认卡片一次性。
+- **未做**　工作台还没有暂停、继续、修改和确认卡片的按钮（接口已有）；PA-02b 范围授权；受管子 Bot（PA-05）；独立验收器。
+
 ## 个人电脑模式
 
 2026-12-15 · [首次使用截图](images/pc-local.png) · [操作手册](../MonitorBot用户使用手册.md) · [回归脚本](../tests/monitor/personal-workbench.mjs)
