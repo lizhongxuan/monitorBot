@@ -51,7 +51,9 @@
 .sub-group summary:before { content: ""; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; margin: 0 3px 0 1px; }
 .sub-group[open] summary:before { transform: rotate(45deg); }
 @media (prefers-reduced-motion: reduce) { .sub-group summary:before { transition: none; } }
-.sub-rows { display: grid; gap: 2px; }
+.sub-rows { display: grid; grid-template-columns: minmax(0,1fr); gap: 2px; }
+.mb-session-scroll, .sub-groups, .sub-group { min-width: 0; }
+.mb-session-scroll { overflow-x: hidden; }
 .mb-workspace button.mb-sub-row { width: 100%; display: flex; justify-content: flex-start; padding: 8px 9px; gap: 9px; align-items: flex-start; color: var(--text); text-align: left; border-radius: 10px; }
 .mb-workspace button.mb-sub-row:hover:enabled { background: var(--soft); color: var(--text); }
 .mb-workspace button.mb-sub-row[aria-current] { background: #ebeafd; }
@@ -156,3 +158,4 @@
   .sub-heading { max-width: 38vw; }
   .mb-chat-head .pill { padding: 2px 6px; }
 }
+.mb-chat-head button[aria-label="会话设置"] svg { stroke-width: 3.2; }

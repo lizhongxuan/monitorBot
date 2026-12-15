@@ -247,7 +247,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   // Keep the address bar on the open session so a reload or a shared link
   // returns to it. Old #chat/<id> links open that chat as a sub-session.
   function mark(id: string | null) {
-    if (!location.hash.startsWith("#chat")) return;
+    if (location.hash && !location.hash.startsWith("#chat")) return;
     const next = "#chat/" + (id ?? "main");
     if (location.hash !== next) history.replaceState(null, "", next);
   }

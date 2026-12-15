@@ -344,7 +344,7 @@ function RequestConversationPanel({
 
 // #chat/<id> (old links and reloads) opens that conversation; #chat/main is the main session.
 function chatLink() {
-  const id = /^#chat\/([0-9a-f-]{36})$/i.exec(location.hash)?.[1];
+  const id = /^#chat\/(main|[0-9a-f-]{36})$/i.exec(location.hash)?.[1];
   return id?.toLowerCase();
 }
 

@@ -174,10 +174,10 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     const head = <>{label} <span className="count">{list.length}</span></>;
     const body = <div className="sub-rows">{list.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>;
     if (key !== "done") return <section className="sub-group" aria-label={label}><h4>{head}</h4>{body}</section>;
-    return <details className="sub-group" open={doneOpen} onToggle={e => {
-      const now = (e.currentTarget as HTMLDetailsElement).open;
-      if (now !== doneOpen && !ui.q.trim() && ui.filter !== "done") setUi({ doneOpen: now });
-    }}><summary>{head}</summary>{body}</details>;
+    // Controlled open state: the native toggle event is async, so persist on click.
+    const forced = !!ui.q.trim() || ui.filter === "done";
+    return <details className="sub-group" open={doneOpen}>
+      <summary onClick={e => { e.preventDefault(); if (!forced) setUi({ doneOpen: !doneOpen }); }}>{head}</summary>{body}</details>;
   };
   return <div className="mb-session-nav" onKeyDown={keys}>
     <div className="mb-session-scroll">
