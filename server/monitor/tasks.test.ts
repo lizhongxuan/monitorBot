@@ -14,8 +14,8 @@ import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
-import { processTaskJob, reconcileInterruptedTaskDispatches, writeBack } from "./task-runner.ts";
-import { mainBotId, parseSendId, SEND_ID, sendIdOf, TASK_JOB_KINDS } from "./tasks.ts";
+import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
+import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_JOB_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
@@ -60,7 +60,8 @@ function fakeOpenMausBot() {
   };
   const unexpected: string[] = [];
   const held: ServerResponse[] = [];
-  const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>() };
+  // reject: answer a send with 502 without keeping it; rejectAfterStore: keep it, then 502 (a reply lost after a timeout).
+  const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false };
   let n = 0;
   const bot = { id: "dev", name: "开发助手", approvalMode: "ask", browser: true, browserProfile: "guest",
     modelSelection: { instanceId: "local", model: "demo" } };
@@ -97,6 +98,7 @@ function fakeOpenMausBot() {
     if (req.method === "GET" && m) return json({ messages: thread(m[1]!)!.lines, hasMore: false });
     if (req.method === "POST" && path === "bots/dev/messages") {
       if (opt.drop) { held.push(res); return; }
+      if (opt.reject > 0) { opt.reject--; return json({ error: "upstream refused" }, 502); }
       const t = thread(input.threadId)!;
       const line = { id: "u" + (++n), at: Date.now(), role: "user", kind: "text", sendId: input.sendId, text: input.text };
       if (!t.sendIds.has(input.sendId)) {
@@ -109,6 +111,7 @@ function fakeOpenMausBot() {
         t.state = "running";
       }
       if (opt.hold) { held.push(res); return; }
+      if (opt.rejectAfterStore) return json({ error: "gateway timeout" }, 502);
       return json({ threadId: t.id, message: line, ...(opt.queue ? { queued: true } : {}) }, 202);
     }
     if (req.method === "POST" && path === "bots/dev/interrupt") {
@@ -453,6 +456,74 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(1);
   });
 
+  it("B3: a live send keeps its job fresh; a crashed one is taken over after seconds, not a minute", async () => {
+    const t = await accept("B3 崩溃后多久核对");
+    const [job] = await database.transaction(worker, async tx =>
+      (await claimJobs(tx, { workerId: "slow", limit: 50, leaseMs: 30_000, kinds: ["task.dispatch"] })).filter(j => j.aggregate_id === t.id));
+    fake.opt.hold = true;
+    const sending = processTaskJob(deps(), worker, job!);
+    while (!fake.sends.some(s => s.sendId.startsWith(t.id))) await sleep(20);
+    await sleep(4_000); // the send is still in flight and its job was touched meanwhile
+    expect(await reconcileInterruptedTaskDispatches(database, worker, 3_500)).toBe(0);
+    fake.opt.hold = false;
+    fake.release();
+    await sending;
+    expect(SUBMIT_STALE_MS).toBeLessThanOrEqual(15_000);
+    // A process that died mid-send stops touching: its job is reconciled once it is SUBMIT_STALE_MS old.
+    const dead = await accept("B3 进程已死");
+    const [orphan] = await database.transaction(worker, async tx =>
+      (await claimJobs(tx, { workerId: "dead", limit: 50, leaseMs: 30_000, kinds: ["task.dispatch"] })).filter(j => j.aggregate_id === dead.id));
+    await database.transaction(worker, tx => tx.query(`UPDATE jobs SET status='SUBMITTING',lease_owner=NULL,lease_token=NULL,lease_until=NULL,
+      updated_at=now()-make_interval(secs=>$2::double precision/1000+1) WHERE id=$1`, [orphan!.id, SUBMIT_STALE_MS]));
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET holder=$2 WHERE id=$1", [dead.id, orphan!.id]));
+    expect(await reconcileInterruptedTaskDispatches(database, worker, SUBMIT_STALE_MS)).toBe(1);
+    expect((await task(dead.id)).status).toBe("UNKNOWN");
+    await tick();
+    await tick();
+    expect((await task(dead.id)).status).toBe("RUNNING"); // not found upstream -> resent once
+    expect(fake.sends.filter(s => s.sendId.startsWith(dead.id))).toHaveLength(1);
+  }, 20_000);
+
+  it("B2: a send the executor refused is checked again and resent with the same sendId, never left UNKNOWN", async () => {
+    const t = await accept("B2 发送被拒");
+    fake.opt.reject = 2; // the first send and the first resend are refused
+    await tick(); // dispatch: the reply was an error, the outcome is unknown
+    await tick(); // refresh: the send is not in the thread
+    expect((await task(t.id)).status).toBe("UNKNOWN"); // not in the thread: checked later, not given up
+    const jobs = await database.transaction(worker, tx => tx.query<{ kind: string; status: string; payload: { verify?: boolean } }>(
+      "SELECT kind,status,payload FROM jobs WHERE aggregate_id=$1 ORDER BY created_at", [t.id]));
+    expect(jobs.rows.filter(j => j.status === "QUEUED")).toEqual([expect.objectContaining({ kind: "task.refresh", payload: expect.objectContaining({ verify: true }) })]);
+    for (let i = 0; i < 12 && !fake.sends.some(s => s.sendId.startsWith(t.id)); i++) await tick();
+    await tick();
+    expect(await task(t.id)).toMatchObject({ status: "RUNNING", attempt: 1 });
+    expect(fake.opt.reject).toBe(0);
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id)).map(s => s.sendId)).toEqual([sendIdOf({ taskId: t.id, revision: 1, attempt: 1 })]);
+    fake.finish((await row(t.id)).thread_id);
+    await tick();
+    expect((await task(t.id)).status).toBe("DONE");
+  });
+
+  it("B2: a send that landed although the reply failed is found, not resent", async () => {
+    const t = await accept("B2 回包丢失");
+    fake.opt.rejectAfterStore = true;
+    await tick();
+    fake.opt.rejectAfterStore = false;
+    for (let i = 0; i < 6; i++) await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(1);
+  });
+
+  it("B2: a send the executor never accepts ends FAILED after a bounded number of resends", async () => {
+    const t = await accept("B2 一直被拒");
+    fake.opt.reject = 1_000;
+    for (let i = 0; i < 40 && (await task(t.id)).status !== "FAILED"; i++) await tick();
+    fake.opt.reject = 0;
+    expect(await task(t.id)).toMatchObject({ status: "FAILED", summary: expect.stringContaining("已停止重试") });
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(0);
+    const due = await database.transaction(worker, tx => tx.query("SELECT 1 FROM jobs WHERE aggregate_id=$1 AND status='QUEUED'", [t.id]));
+    expect(due.rowCount).toBe(0);
+  });
+
   it("revise voids the old acceptance; late results of the old revision or a retired holder are only archived", async () => {
     const t = await accept("S1 订单导出");
     await tick();
@@ -492,6 +563,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(next[0]!.text).toContain("需求已更新为第 2 版");
     const cmds = (await api("GET", "/tasks/" + t.id + "/commands")).json().items;
     expect(cmds[0]).toMatchObject({ kind: "revise", status: "APPLIED" });
+  });
+
+  it("B4: a revise keeps the original requirement, so a new thread still gets all of it", async () => {
+    const t = await accept("S1 订单导出：把订单导出成 orders.csv，列为订单号、日期、金额");
+    await tick();
+    const old = await row(t.id);
+    fake.finish(old.thread_id);
+    await tick();
+    expect((await task(t.id)).status).toBe("DONE");
+    fake.opt.unavailable.add(old.thread_id); // the old thread can no longer be continued
+    try {
+      expect((await command(await task(t.id), "revise", { message: "加客户名称列" })).statusCode).toBe(200);
+      await tick();
+      const sent = fake.sends.find(s => s.sendId === sendIdOf({ taskId: t.id, revision: 2, attempt: 2 }))!;
+      expect(sent.threadId).not.toBe(old.thread_id);
+      expect(sent.text).toContain("把订单导出成 orders.csv");
+      expect(sent.text).toContain("加客户名称列");
+      expect(sent.text).not.toContain("旧需求作废");
+      const specs = await database.transaction(user, tx => tx.query<{ spec: string }>(
+        "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision", [t.id]));
+      expect(specs.rows[1]!.spec).toBe(revisedSpec(specs.rows[0]!.spec, 2, "加客户名称列"));
+    } finally { fake.opt.unavailable.delete(old.thread_id); }
   });
 
   it("a revise during PAUSING supersedes the pause visibly instead of leaving it ACCEPTED", async () => {
@@ -912,4 +1005,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(fake.sends.length).toBe(sent);
     expect(await audits(t.id, "task.dispatch.refused")).toHaveLength(1);
   }));
+});
+
+describe("B5: task titles made from the request", () => {
+  it("drops local paths, links and openers and keeps the first short clause", () => {
+    expect(taskTitle("在目录 /Users/me/.kiro/crew/workspace/reports/realbase/workspace/s4 里写一个 note.txt，内容是 hello")).toBe("在目录 s4 里写一个 note.txt");
+    expect(taskTitle("请帮我把今天的消息里需要我回复的筛出来，按紧急程度排序")).toBe("把今天的消息里需要我回复的筛出来，按紧急程度排序");
+    expect(taskTitle("S1 订单导出：把订单导出成 orders.csv，列为订单号、日期、金额")).toBe("S1 订单导出");
+    expect(taskTitle("moni，看下 https://example.com/a/b 的报错。顺便总结")).toBe("看下 链接 的报错");
+    expect(taskTitle("x".repeat(80))).toBe("x".repeat(23) + "…");
+    expect(taskTitle(" \n\n ")).toBe("新任务");
+    expect(taskTitle("C:\\Users\\me\\proj 跑测试")).toBe("proj 跑测试");
+  });
 });

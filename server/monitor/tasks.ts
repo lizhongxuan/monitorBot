@@ -202,7 +202,7 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   }
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20_000) reject(400, "请输入有效的任务内容。");
-  const title = (body.title?.trim() || message.split("\n")[0]!).slice(0, 48);
+  const title = body.title?.trim().slice(0, 48) || taskTitle(message);
   if (title.includes("\0")) reject(400, "任务标题无效。");
   let parent: { id: string; bot_id: string | null };
   if (body.sessionId) {
@@ -244,6 +244,8 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
 // and workspace files are kept). commandId: the pause command being confirmed.
 export type TaskJobPayload = {
   taskId: string; userId: string; revision: number; holderSeq: number; attempt: number; verify?: boolean; retry?: number;
+  // B2: how many times this attempt's send was found missing upstream and resent with the same sendId.
+  resend?: number;
   continueThread?: string; commandId?: string;
   // task.pause: what follows a confirmed stop. "revise" dispatches the new revision.
   then?: "pause" | "revise";
@@ -398,6 +400,30 @@ interface LockedTask { revision: number; holder_seq: string; status: TaskStatus;
  * - resume: only from PAUSED; next attempt in the same sub-session, first in
  *   the paused thread.
  */
+/**
+ * B5: a short title made from the request when none was given. Local paths
+ * and links are shortened to their last part, polite openers are dropped, and
+ * the first clause is kept (at most 24 characters).
+ */
+export function taskTitle(message: string): string {
+  const line = message.split("\n").map(l => l.trim()).find(Boolean) ?? "";
+  const plain = line
+    .replace(/https?:\/\/[^\s，。；、）)]+/g, "链接")
+    .replace(/(?:~|[A-Za-z]:)?[\\/][^\s，。；、：:）)"'“”]+/g, p => p.split(/[\\/]/).filter(Boolean).at(-1) ?? "")
+    .replace(/^(?:moni|你好|您好)[，,:：\s]*/i, "")
+    .replace(/^(?:(?:请你|请|帮我|麻烦你|麻烦|帮忙)\s*)+/, "")
+    .replace(/\s+/g, " ").trim();
+  const clause = plain.split(/[。！？!?；;]/)[0]!.trim();
+  const short = clause.length > 24 ? (clause.split(/[，,：:]/)[0]!.trim() || clause) : clause;
+  const title = short.length > 24 ? short.slice(0, 23) + "…" : short;
+  return title || "新任务";
+}
+
+/** The full requirement of a new revision: the previous one plus this change, which wins on conflict. */
+export function revisedSpec(previous: string, revision: number, change: string): string {
+  return previous.trim() ? `${previous.trim()}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
+}
+
 export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody) {
   const keys = owner(tx);
   const digest = requestDigest({ taskId, ...body });
@@ -426,8 +452,12 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
         'kind','superseded','status',$6::text,'thread',$7::text,'attempt',$8::int,'at',clock_timestamp()))
       WHERE ${scoped} AND task_id=$4 AND revision=$5`, [...keys, taskId, task.revision, task.status, task.thread_id, task.attempt]);
+    // B4: a change is usually a delta ("加客户名称列"). The new revision keeps
+    // the full requirement so a fresh thread or a new planner still sees it.
+    const previous = (await tx.query<{ spec: string }>(`SELECT spec FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
+      [...keys, taskId, task.revision])).rows[0]?.spec ?? "";
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, message, body.requestId]);
+      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, revisedSpec(previous, revision, message), body.requestId]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
     // An unfinished pause or an earlier revise still stopping the old run is

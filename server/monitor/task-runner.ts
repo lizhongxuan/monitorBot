@@ -25,6 +25,10 @@ import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
 type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 const MAX_UNSENT_RETRIES = 5;
+// B3: a sending worker touches its SUBMITTING job this often; a job untouched
+// for SUBMIT_STALE_MS belongs to a process that died mid-send.
+const SUBMIT_TOUCH_MS = 3_000;
+export const SUBMIT_STALE_MS = 12_000;
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
@@ -198,6 +202,12 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         holderSeq = Number(taken.rows[0]!.holder_seq);
       });
       begun = true;
+      // B3: while the send is in flight, keep the SUBMITTING job fresh so a
+      // reconciler can tell a live sender from a crashed one within seconds.
+      touching = setInterval(() => {
+        void database.transaction(scope, tx => tx.query(`UPDATE jobs SET updated_at=now() WHERE organization_id=$1 AND project_id=$2
+          AND id=$3 AND status='SUBMITTING'`, [scope.organizationId, scope.projectId, job.id])).catch(() => undefined);
+      }, SUBMIT_TOUCH_MS);
     },
     onThread: async thread => {
       const saved = await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET thread_id=$5
@@ -213,12 +223,18 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const resume = p.reason === "rework"
     ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变，不要修改验收要求。\n\n${fresh}`
     : p.reason === "revise"
-    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}请按下面的新需求继续，旧需求作废；已完成且仍符合新需求的部分不要重做。\n\n${brief ? fresh : "需求：\n" + task.spec}`
+    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准；已完成且仍符合要求的部分不要重做。\n\n${brief ? fresh : "需求：\n" + task.spec}`
     : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n${brief ? fresh : "需求：\n" + task.spec}`;
   // A rework on a new configuration version starts a new thread on its own Bot, with the full task.
-  let state = await submit(p.continueThread ?? null, p.continueThread || p.reason === "rework" ? resume : fresh);
-  if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
-    state = await submit(null, resume);
+  let touching: ReturnType<typeof setInterval> | undefined;
+  let state: Awaited<ReturnType<typeof submit>>;
+  try {
+    state = await submit(p.continueThread ?? null, p.continueThread || p.reason === "rework" ? resume : fresh);
+    if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
+      state = await submit(null, resume);
+  } finally {
+    clearInterval(touching);
+  }
   if (!begun) {
     if (abort === "LEASE_LOST") return; // another worker owns this job now
     if (abort === "TASK_CHANGED") {
@@ -247,7 +263,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       const queued = state.run.queued === true;
       if (await writeBack(tx, held, { status: queued ? "QUEUED" : "RUNNING", summary: queued ? "执行端排队中" : "正在执行",
         thread: state.thread, run: state.run }))
-        await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt }, 2_000);
+        await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt,
+          ...(p.resend ? { resend: p.resend } : {}) }, 2_000);
       return;
     }
     // Failed after the boundary but before the message was sent.
@@ -296,17 +313,23 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token }));
       return;
     }
-    // Check the original send first. Only a send that never arrived is resent, once, with the same sendId.
+    // Check the original send first. Only a send that never arrived is resent, with the same sendId.
     const hit = task.thread_id ? await findSend(origin!, task.thread_id, sendId) : undefined;
+    const resends = p.resend ?? 0;
     await database.transaction(user, async tx => {
       if (hit) {
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 2_000 })) throw new Error("LEASE_LOST");
         await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } });
         return;
       }
-      if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { resend: true } })) throw new Error("LEASE_LOST");
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { resend: resends < MAX_UNSENT_RETRIES } })) throw new Error("LEASE_LOST");
+      // B2: a send the executor keeps refusing must end visibly, not loop or stay UNKNOWN.
+      if (resends >= MAX_UNSENT_RETRIES) {
+        await writeBack(tx, key, { status: "FAILED", summary: `执行端 ${resends + 1} 次都没有收下这次派发，已停止重试` });
+        return;
+      }
       if (await writeBack(tx, key, { status: "QUEUED", summary: "未找到原派发记录，重新派发一次" }))
-        await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt });
+        await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt, resend: resends + 1 });
       await appendAudit(tx, { action: "task.dispatch.resend", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
         details: { revision: p.revision, attempt: task.attempt } });
     });
@@ -345,8 +368,23 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
     else if (status !== "NEEDS_CONFIRM") await voidCardConfirmations(tx, p.taskId, null, "执行端已不再等待这次确认");
     if (status === "CHECKING") await enqueueManaged(tx, TASK_CHECK, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt });
+    // B2: the send is not in the thread (refused, or still in flight after a
+    // timeout). Look again after the send timeout, then resend with the same sendId.
+    // A send that is there but ambiguous (another message after it) stays UNKNOWN for the owner.
+    if (state.status === "SUBMIT_UNKNOWN" && !observed.ordered.some(l => l.role === "user" && l.sendId === sendId)) {
+      const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=NULL,holder_seq=holder_seq+1,
+          summary='没有在执行端找到这次派发，稍后核对，不会重复派发'
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$5 AND holder_seq=$6 AND status='UNKNOWN'
+        RETURNING holder_seq`, [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq]);
+      if (moved.rows[0]) await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
+        attempt: task.attempt, verify: true, ...(p.resend ? { resend: p.resend } : {}) }, SEND_SETTLE_MS);
+    }
   });
 }
+
+// Longer than one upstream call may take (native() times out after 10 s), so a
+// send that was still in flight has landed before it is looked for again.
+const SEND_SETTLE_MS = 12_000;
 
 const CONFIRMATION_TTL_MS = 30 * 60_000;
 

@@ -24,7 +24,7 @@ import { seedLocalFixture } from "./monitor/seed.ts";
 import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
-import { processTaskJob, reconcileInterruptedTaskDispatches } from "./monitor/task-runner.ts";
+import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
 import { TASK_JOB_KINDS } from "./monitor/tasks.ts";
 import {
   appendAudit,
@@ -4183,10 +4183,14 @@ async function run(): Promise<void> {
   const scopes = resolveWorkerScopes(config);
   const sweep = async () => {
     for (const scope of scopes) {
-      await reconcileInterruptedTaskDispatches(database, scope, 60_000);
       await reconcileInterruptedSubmissions(database, scope, 60_000);
       await reconcileInterruptedNotifications(database, scope, 60_000);
     }
+  };
+  // B3: task sends touch their job every few seconds, so a crashed send is
+  // found within SUBMIT_STALE_MS, checked on the task loop, not after a minute.
+  const taskSweep = async () => {
+    for (const scope of scopes) await reconcileInterruptedTaskDispatches(database, scope, SUBMIT_STALE_MS);
   };
   process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} configured project scopes\n`);
   let stopping = false;
@@ -4198,7 +4202,8 @@ async function run(): Promise<void> {
     processJob(database, scope, job, pool, config, botAdapter, signal);
   await Promise.all([
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
-    runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_JOB_KINDS, handle, stopped: () => stopping }),
+    runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_JOB_KINDS, handle, stopped: () => stopping,
+      sweep: taskSweep, sweepEveryMs: 5_000 }),
   ]);
   await database.close();
 }
@@ -4242,6 +4247,7 @@ export interface JobLoopOptions {
   handle: (scope: StoreScope, job: StoredJob, signal: AbortSignal) => Promise<void>;
   stopped: () => boolean;
   sweep?: () => Promise<void>;
+  sweepEveryMs?: number;
   heartbeatMs?: number;
   leaseMs?: number;
   idleMs?: number;
@@ -4257,7 +4263,7 @@ export async function runJobLoop(options: JobLoopOptions): Promise<void> {
   while (!options.stopped()) {
     if (options.sweep && Date.now() >= nextSweepAt) {
       await options.sweep();
-      nextSweepAt = Date.now() + 60_000;
+      nextSweepAt = Date.now() + (options.sweepEveryMs ?? 60_000);
     }
     let processed = 0;
     // A persisted global turn is allocated first, then jobs are claimed only
