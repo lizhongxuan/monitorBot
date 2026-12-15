@@ -1,0 +1,238 @@
+// Pure logic for the workbench task controls (PA-03b): which of pause,
+// resume and revise may be pressed, single-flight commands with a persisted
+// requestId, confirmation cards and the acceptance line.
+import { MonitorApiError } from "./api";
+import { readDraft, saveDraft } from "./draft-storage";
+import type {
+  TaskCommandBody, TaskCommandKind, TaskCommandResult, TaskCommandView, TaskConfirmation, TaskConfirmationBody,
+  TaskConfirmationCategory, TaskView,
+} from "./task-contract";
+
+export interface Control { enabled: boolean; label: string }
+export interface Controls {
+  // The first button: pause, or resume once the task is paused.
+  primary: Control & { kind: "pause" | "resume" };
+  revise: Control;
+  // One honest line about the stop state, when there is one.
+  note?: string;
+}
+
+export const UNCONFIRMED_STOP = "未确认是否已停止";
+
+// Mirrors server/monitor/tasks.ts commandTask: pause from QUEUED, RUNNING or
+// NEEDS_CONFIRM; resume only from PAUSED; revise in any state.
+export function taskControls(task: Pick<TaskView, "status">, inFlight: TaskCommandKind | null, last?: Pick<TaskCommandView, "kind" | "status">): Controls {
+  const s = task.status;
+  const idle = !inFlight;
+  const revise = { enabled: idle, label: inFlight === "revise" ? "正在提交修改…" : "修改" };
+  if (s === "PAUSED")
+    return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续" }, revise,
+      note: "已暂停，已有产物保留。继续会在同一个子会话里接着做。" };
+  if (inFlight === "pause") return { primary: { kind: "pause", enabled: false, label: "正在暂停…" }, revise };
+  if (s === "PAUSING") return { primary: { kind: "pause", enabled: false, label: "正在暂停…" }, revise,
+    note: "已发出暂停，正在等执行端确认停下。" };
+  if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停" }, revise,
+    note: last?.kind === "pause" && last.status === "UNKNOWN" || last?.kind === "revise" && last.status === "UNKNOWN"
+      ? UNCONFIRMED_STOP + "。执行端没有回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
+      : "执行状态待核对，核对前不能暂停或继续。" };
+  const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM";
+  return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停" }, revise,
+    ...(s === "CHECKING" ? { note: "正在验收，不能暂停。" } : s === "DONE" || s === "FAILED" ? { note: "已结束。要改结果，点「修改」提新版本。" } : {}) };
+}
+
+// ---- Commands -----------------------------------------------------------
+
+interface Pending { requestId: string; kind: TaskCommandKind; expectedRevision: number; message?: string }
+export const commandKey = (scope: string, taskId: string) => scope + "cmd:" + taskId;
+export function readPending(key: string): Pending | undefined {
+  try {
+    const p = JSON.parse(readDraft(key)) as Pending;
+    return typeof p?.requestId === "string" ? p : undefined;
+  } catch { return undefined; }
+}
+// The same command (kind, revision, text) reuses its requestId after a lost
+// reply, a reload or a relaunch, so the server replays instead of doing it twice.
+export function beginCommand(key: string, kind: TaskCommandKind, expectedRevision: number, message?: string): Pending {
+  const old = readPending(key);
+  if (old && old.kind === kind && old.expectedRevision === expectedRevision && (old.message ?? "") === (message ?? "")) return old;
+  const next: Pending = { requestId: crypto.randomUUID(), kind, expectedRevision, ...(message !== undefined ? { message } : {}) };
+  saveDraft(key, JSON.stringify(next));
+  return next;
+}
+export function endCommand(key: string, requestId: string) {
+  if (readPending(key)?.requestId === requestId) saveDraft(key);
+}
+
+export type CommandOutcome =
+  | { ok: true; task: TaskView; command: TaskCommandView }
+  | { ok: false; skipped: true }
+  | { ok: false; skipped?: false; text: string; conflict: boolean; retry: boolean; task?: TaskView };
+
+const lostReply = (e: unknown) => !(e instanceof MonitorApiError) || e.status === 408 || e.status === 429 || e.status >= 500;
+
+export const CONFLICT_TEXT = "任务刚有变化（可能在别处改过），已刷新到最新状态。请核对后再操作。";
+export const RETRY_TEXT = "没有收到回复。再点一次会用同一个请求编号重试，不会重复执行。";
+
+// One command per task at a time. The set is checked synchronously, so a
+// double click or a fast second click never sends a second request.
+export function createCommandRunner(deps: {
+  send: (taskId: string, body: TaskCommandBody) => Promise<TaskCommandResult>;
+  get: (taskId: string) => Promise<TaskView>;
+  key: (taskId: string) => string;
+}) {
+  const flying = new Map<string, TaskCommandKind>();
+  return {
+    busy: (taskId: string) => flying.get(taskId) ?? null,
+    async run(task: Pick<TaskView, "id" | "revision">, kind: TaskCommandKind, message?: string): Promise<CommandOutcome> {
+      if (flying.has(task.id)) return { ok: false, skipped: true };
+      flying.set(task.id, kind);
+      const key = deps.key(task.id);
+      const pending = beginCommand(key, kind, task.revision, message);
+      try {
+        const result = await deps.send(task.id, { requestId: pending.requestId, kind, expectedRevision: task.revision,
+          ...(message !== undefined ? { message } : {}) });
+        endCommand(key, pending.requestId);
+        return { ok: true, ...result };
+      } catch (e) {
+        if (lostReply(e)) return { ok: false, text: RETRY_TEXT, conflict: false, retry: true };
+        endCommand(key, pending.requestId);
+        const conflict = e instanceof MonitorApiError && e.status === 409;
+        const latest = conflict ? await deps.get(task.id).catch(() => undefined) : undefined;
+        const server = e instanceof Error && e.message ? e.message : "";
+        return { ok: false, conflict, retry: false, ...(latest ? { task: latest } : {}),
+          text: conflict ? CONFLICT_TEXT + (server ? "（" + server + "）" : "") : server || "操作没有完成，请稍后再试。" };
+      } finally { flying.delete(task.id); }
+    },
+  };
+}
+
+// ---- Confirmation cards -------------------------------------------------
+
+// The ALWAYS_CONFIRM classes. Each is shown with a louder card.
+export const CRITICAL: Partial<Record<TaskConfirmationCategory, string>> = {
+  expand_scope: "扩大权限", alert_rule: "改告警标准", alert_recipient: "改告警接收人", code_merge: "合并代码", prod_release: "生产发布",
+};
+export const NOT_PROVIDED = "后端未提供";
+
+export function timeLeft(expiresAt: string, now: number) {
+  const end = Date.parse(expiresAt);
+  if (!Number.isFinite(end)) return { expired: false, text: "有效期" + NOT_PROVIDED };
+  const at = new Date(end).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const ms = end - now;
+  if (ms <= 0) return { expired: true, text: "已于 " + at + " 过期" };
+  const min = Math.floor(ms / 60000);
+  return { expired: false, text: (min < 1 ? "不到 1 分钟" : "还剩 " + min + " 分钟") + "（" + at + " 前有效）" };
+}
+
+export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation }
+export type CardModel =
+  | { kind: "live"; task: TaskView; confirmation: TaskConfirmation; critical: string | null; expired: boolean; left: string }
+  | { kind: "ended"; taskId: string; title: string; receipt: string; label: string; reason: string; critical: string | null; unseen?: true };
+
+const outcome: Record<NonNullable<TaskView["lastConfirmation"]>["state"], string> = {
+  approved: "已同意", rejected: "已拒绝", expired: "已过期", voided: "已作废",
+};
+
+// Live cards come from TaskView.confirmation. A card that was on screen and
+// then went away stays as an "ended" card with its reason until dismissed.
+// A NEEDS_CONFIRM task without a live card also says why it cannot be answered.
+export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now: number): CardModel[] {
+  const out: CardModel[] = [];
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  for (const t of tasks) {
+    const c = t.confirmation;
+    if (t.status !== "NEEDS_CONFIRM" || !c) continue;
+    const left = timeLeft(c.expiresAt, now);
+    out.push({ kind: "live", task: t, confirmation: c, critical: (c.category && CRITICAL[c.category]) ?? null, expired: left.expired, left: left.text });
+  }
+  const ended = (taskId: string, title: string, receipt: string, category: TaskConfirmationCategory | undefined, label: string, reason: string, unseen?: true) =>
+    out.push({ kind: "ended", taskId, title, receipt, label, reason, critical: (category && CRITICAL[category]) ?? null, ...(unseen ? { unseen } : {}) });
+  for (const s of seen.values()) {
+    const t = byId.get(s.taskId);
+    if (t?.confirmation?.id === s.confirmation.id && t.status === "NEEDS_CONFIRM") continue;
+    if (t?.status === "NEEDS_CONFIRM" && t.confirmation) continue; // replaced by a newer live card
+    const last = t?.lastConfirmation;
+    if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], last.reason ?? "原因" + NOT_PROVIDED);
+    else if (t && t.revision > s.revision) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已作废", `需求已更新为第 ${t.revision} 版，旧确认不能再用。`);
+    else if (Date.parse(s.confirmation.expiresAt) <= now) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已过期", "过期的确认不能再用。");
+    else ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已失效", "这张确认已不能使用，原因" + NOT_PROVIDED + "。");
+  }
+  // Waiting for the user but no card to answer, and none seen in this tab.
+  for (const t of tasks) {
+    if (t.status !== "NEEDS_CONFIRM" || t.confirmation || seen.has(t.id)) continue;
+    const last = t.lastConfirmation;
+    ended(t.id, t.title, t.receipt, undefined, last ? outcome[last.state] : "已失效",
+      last?.reason ?? "这张确认已过期或已作废，原因" + NOT_PROVIDED + "。任务仍在等待，可以在主会话里请主 Bot 重新发起。", true);
+  }
+  return out;
+}
+
+export function confirmBody(c: TaskConfirmation, allow: boolean, answer?: string): TaskConfirmationBody {
+  if (!allow) return { behavior: "deny" };
+  return c.action.kind === "question" ? { behavior: "answer", message: answer?.trim() ?? "" } : { behavior: "allow" };
+}
+
+// ---- Acceptance ---------------------------------------------------------
+
+export interface AcceptanceView {
+  label: string;
+  tone: "gray" | "green" | "red";
+  delivered: boolean;
+  evidence?: TaskView["acceptanceEvidence"];
+  // Evidence for an older revision: shown as archive only.
+  staleEvidence?: TaskView["acceptanceEvidence"];
+}
+// "已交付" only when the current revision passed independent acceptance.
+export function acceptanceView(t: Pick<TaskView, "status" | "acceptance" | "revision" | "acceptanceEvidence">): AcceptanceView {
+  const e = t.acceptanceEvidence;
+  const current = e && e.revision === t.revision ? e : undefined;
+  const stale = e && e.revision !== t.revision ? e : undefined;
+  const base = { ...(current ? { evidence: current } : {}), ...(stale ? { staleEvidence: stale } : {}) };
+  if (t.acceptance === "PASSED") return { label: t.status === "DONE" ? "已交付 · 验收通过" : "验收通过", tone: "green", delivered: t.status === "DONE", ...base };
+  if (t.acceptance === "FAILED") return { label: "验收未通过", tone: "red", delivered: false, ...base };
+  return { label: t.status === "DONE" ? "已完成，未验收" : t.status === "CHECKING" ? "验收中" : "未验收", tone: "gray", delivered: false, ...base };
+}
+
+export const archiveReason: Record<NonNullable<TaskView["archived"]>[number]["reason"], string> = {
+  superseded: "需求已更新", late_receipt: "迟到的结果", paused: "暂停前的结果",
+};
+
+// ---- Natural language in the main session -------------------------------
+
+export interface CommandTarget { taskId: string | null; receipt: string | null; title: string }
+export type ParsedCommand = { taskId: string; kind: TaskCommandKind; message?: string } | { error: string };
+
+const strip = (s: string) => s.trim().replace(/^[「“"]|[」”"]$/g, "").trim();
+function resolve(name: string, rows: CommandTarget[]): string | { error: string } | null {
+  const n = strip(name).toLowerCase();
+  const tasks = rows.filter(r => r.taskId);
+  const byReceipt = tasks.find(r => r.receipt?.toLowerCase() === n);
+  if (byReceipt) return byReceipt.taskId!;
+  const byTitle = tasks.filter(r => r.title.trim().toLowerCase() === n);
+  if (byTitle.length > 1) return { error: `有 ${byTitle.length} 个同名任务，请用编号，例如“只暂停 ${byTitle[0]!.receipt}”。` };
+  return byTitle[0]?.taskId ?? null;
+}
+// "只暂停 T-000002" / "继续「订单导出」" / "给 T-000001 加客户名称列".
+// Returns null when the text is not about a known task: the main Bot answers it.
+export function parseTaskCommand(text: string, rows: CommandTarget[]): ParsedCommand | null {
+  const clean = text.trim().replace(/[。！!\s]+$/, "");
+  const stop = clean.match(/^(?:请|帮我|请帮我)?(?:只)?(暂停|继续|恢复)\s*(.+)$/);
+  if (stop) {
+    const id = resolve(stop[2]!, rows);
+    if (!id) return null;
+    return typeof id === "string" ? { taskId: id, kind: stop[1] === "暂停" ? "pause" : "resume" } : id;
+  }
+  const give = clean.match(/^(?:请|帮我|请帮我)?(?:只)?给\s*(.+)$/);
+  if (!give) return null;
+  const rest = give[1]!;
+  // The longest receipt or title the sentence starts with names the task.
+  let best: { id: string; len: number } | undefined;
+  for (const r of rows) {
+    if (!r.taskId) continue;
+    for (const name of [r.receipt, "「" + r.title + "」", r.title]) {
+      if (name && rest.toLowerCase().startsWith(name.toLowerCase()) && rest.slice(name.length).trim() && (!best || name.length > best.len))
+        best = { id: r.taskId, len: name.length };
+    }
+  }
+  return best ? { taskId: best.id, kind: "revise", message: clean } : null;
+}

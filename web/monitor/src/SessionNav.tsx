@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { buildSubRows, countTasks, groupRows, mergeTasks, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { buildSubRows, countTasks, groupRows, mergeTasks, shiftCounts, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
+// While a pause waits for its receipt, read changes faster so the button and
+// counters follow the executor within a couple of seconds.
+const fastPollMs = 1500;
 // shortcut: lists are read up to these page counts (100 sessions, 50 legacy
 // chats); add incremental paging when a member has more.
 const sessionPages = 10, legacyPages = 5;
@@ -27,6 +30,10 @@ export interface SessionData {
   loaded: boolean;
   warning: string;
   reload: () => void;
+  // A command or confirmation answer returned this task: show it now.
+  apply: (task: TaskView) => void;
+  // Read GET /tasks?since= right away instead of waiting for the next round.
+  poke: () => void;
 }
 
 export function useSessionData(visible: boolean, mainId: string | null, mainName: string, revoke: (e: unknown) => void, revision: unknown): SessionData {
@@ -39,6 +46,9 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
   const [tick, setTick] = useState(0);
   const cursor = useRef<string | undefined>(undefined);
   const known = useRef(new Set<string>());
+  const tasksRef = useRef<TaskView[]>([]);
+  tasksRef.current = tasks;
+  const pokeRef = useRef<() => void>(() => undefined);
 
   async function readSessions(signal: AbortSignal) {
     let page = await taskApi.sessions(undefined, signal);
@@ -88,12 +98,14 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
       else setWarning("");
       setLoaded(true);
     }
+    let running = false, wanted = false;
     async function poll() {
       if (signal.aborted) return;
+      running = true;
       try {
         if (document.hidden) return;
         // Every sixth round rereads everything; otherwise only task changes.
-        if (++round % 6 === 0 || !cursor.current) { await full(); return; }
+        if (++round % 6 === 0 && !tasksRef.current.some(t => t.status === "PAUSING") || !cursor.current) { await full(); return; }
         const next = await taskApi.changes(cursor.current, signal);
         if (signal.aborted) return;
         cursor.current = next.cursor;
@@ -106,8 +118,19 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
           known.current = new Set(s.items.map(i => i.id));
         }
       } catch (e) { fail(e, "子会话状态暂时读不到，稍后会自动重试。"); }
-      finally { if (!signal.aborted) timer = window.setTimeout(() => void poll(), pollMs); }
+      finally {
+        running = false;
+        if (!signal.aborted) timer = window.setTimeout(() => void poll(), wanted ? 0 : next());
+        wanted = false;
+      }
     }
+    const next = () => tasksRef.current.some(t => t.status === "PAUSING") ? fastPollMs : pollMs;
+    pokeRef.current = () => {
+      if (signal.aborted || !cursor.current) return;
+      if (running) { wanted = true; return; }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void poll(), 0);
+    };
     void full().catch(e => fail(e, "子会话暂时读不到。")).finally(() => {
       if (!signal.aborted) timer = window.setTimeout(() => void poll(), pollMs);
     });
@@ -115,7 +138,15 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
   }, [visible, tick, revision]);
 
   const rows = buildSubRows({ tasks, sessions: sessions.items, legacy, mainId: mainId ?? sessions.main?.id ?? null, mainName });
-  return { rows, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, loaded, warning, reload: () => setTick(n => n + 1) };
+  const apply = (task: TaskView) => {
+    const before = tasksRef.current.find(t => t.id === task.id);
+    if (before && (Date.parse(before.updatedAt) || 0) > (Date.parse(task.updatedAt) || 0)) return;
+    tasksRef.current = mergeTasks(tasksRef.current, [task]);
+    setTasks(tasksRef.current);
+    setCounts(c => c && shiftCounts(c, before, task));
+  };
+  return { rows, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, loaded, warning, reload: () => setTick(n => n + 1),
+    apply, poke: () => pokeRef.current() };
 }
 
 export interface SideUi { q: string; filter: SubFilter; doneOpen: boolean }
@@ -245,12 +276,15 @@ export function MainRail({ data, mainName, filter, pickBot, settings }: {
   </>;
 }
 
-export function SubRail({ row, mainName, toMain, sayInMain }: { row: SubRow; mainName: string; toMain: () => void; sayInMain: () => void }) {
+export function SubRail({ row, mainName, toMain, sayInMain, children }: {
+  row: SubRow; mainName: string; toMain: () => void; sayInMain: () => void; children?: ReactNode;
+}) {
   const meta = statusMeta[row.status];
   const facts: [string, string][] = [
     ["执行者", row.exec], ["交代人", row.ownerKind === "legacy" ? "—" : mainName], ["编号", row.receipt ?? row.taskId?.slice(-8) ?? row.id.slice(-8)],
     ["最近更新", clock(row.updatedAt) || "—"],
     ...(row.attempt !== undefined ? [["执行次数", row.attempt ? "第 " + row.attempt + " 次" : "尚未开始"] as [string, string]] : []),
+    ...(row.revision !== undefined && row.revision > 1 ? [["需求版本", "第 " + row.revision + " 版"] as [string, string]] : []),
   ];
   return <section className="rail-group">
     <div className="mb-line rail-title"><h3>任务详情</h3><span className="pill" data-tone={meta.tone}>{meta.label}</span></div>
@@ -258,6 +292,7 @@ export function SubRail({ row, mainName, toMain, sayInMain }: { row: SubRow; mai
     {row.summary && <p className="rail-note">{row.summary}</p>}
     <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
+    {children}
     <div className="rail-actions">
       <button onClick={toMain}>‹ 回主会话</button>
       {row.readOnly && <button onClick={sayInMain}>在主会话里说</button>}

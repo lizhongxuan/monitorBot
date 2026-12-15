@@ -1,0 +1,260 @@
+// PA-03b browser regression: pause one task while another keeps running,
+// resume, revise prefilled from the sub-session (with a 409), confirmation
+// cards (allow, deny, expiry, ALWAYS_CONFIRM), acceptance display and live counts.
+// The task routes are mocked in the browser with the contract shapes; the
+// server, login and chats are real.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Pool } from "pg";
+import { createMonitorApp } from "../../server/main.ts";
+import { seedLocalFixture } from "../../server/monitor/seed.ts";
+import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
+import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
+assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
+  "Set MONITOR_TEST_DATABASE_URL to a loopback test database ending in _test.");
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+const shots = process.env.MONITOR_PA03B_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const schema = "taskctl_" + randomUUID().replaceAll("-", "");
+const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+const database = new MonitorDatabase(pool);
+let browser, app;
+
+const iso = (ms = 0) => new Date(Date.now() + ms).toISOString();
+const uid = i => "00000000-0000-4000-8000-" + String(i).padStart(12, "0");
+const perm = (id, tool, input) => ({ id: "act-" + id, turnId: "turn-" + id, kind: "permission", tool, input, canAllow: true });
+const KEY = { RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking", UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" };
+const counts = items => {
+  const c = { total: items.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  for (const t of items) c[KEY[t.status]]++;
+  return c;
+};
+
+try {
+  await pool.query("CREATE SCHEMA " + schema);
+  await applyMigrations(pool);
+  await seedLocalFixture(pool);
+  app = await createMonitorApp({ database, config: {
+    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
+    sessionSecret: randomUUID(), botApiRateLimit: 10, botApiRateWindowMs: 60000,
+  } });
+  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(8000);
+  await page.goto(url);
+  await page.locator("select").first().selectOption("fixture-super-admin");
+  await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+
+  // Real chats so every sub-session opens a transcript.
+  const csrf = (await (await page.request.get(url + "/api/monitor/session")).json()).csrfToken;
+  const chat = async message => (await (await page.request.post(url + "/api/monitor/chats/messages", { headers: { "x-csrf-token": csrf },
+    data: { requestId: randomUUID(), message } })).json()).id;
+  const chats = [];
+  for (let i = 0; i < 7; i++) chats.push(await chat("现在有哪些未关闭的告警？"));
+
+  const sub = name => ({ kind: "sub", botId: "b-" + name, name });
+  const base = (i, title, status, extra = {}) => ({ id: uid(i), receipt: "T-" + String(i).padStart(6, "0"), title, status, acceptance: "NONE",
+    revision: 1, attempt: 1, owner: sub("代码助手"), sessionId: chats[i - 1], parentSessionId: null, dependsOn: [], summary: "进行中",
+    createdAt: iso(-3600e3), updatedAt: iso(-60e3 * i), ...extra });
+  const tasks = new Map([
+    base(1, "订单导出", "RUNNING"),
+    base(2, "消息筛选", "RUNNING", { owner: sub("测试看护") }),
+    base(3, "合并 feat/export", "NEEDS_CONFIRM", { confirmation: { id: uid(103), revision: 1, expiresAt: iso(30 * 60e3),
+      action: perm(3, "shell", '{"command":"git merge feat/export"}'), category: "code_merge", target: "feat/export → release" } }),
+    base(4, "清理临时文件", "NEEDS_CONFIRM", { confirmation: { id: uid(104), revision: 1, expiresAt: iso(30 * 60e3),
+      action: perm(4, "shell", '{"command":"rm -r ./tmp"}'), category: "permission", target: "./tmp" } }),
+    base(5, "周报整理", "DONE", { revision: 2, acceptance: "PASSED", summary: "已完成",
+      acceptanceEvidence: { revision: 2, verdict: "PASSED", checks: [{ name: "字段齐全", ok: true }, { name: "金额核对", ok: true, detail: "12 条一致" }], checkedAt: iso(-5e3) },
+      archived: [{ revision: 1, attempt: 1, reason: "superseded", summary: "旧版缺客户名称列", at: iso(-7200e3) }] }),
+    base(6, "依赖检查", "DONE", { summary: "已完成，待验收" }),
+    base(7, "读取网页", "NEEDS_CONFIRM", { confirmation: { id: uid(107), revision: 1, expiresAt: iso(25e3),
+      action: perm(7, "Fetch URL", '{"url":"https://example.com"}') } }),
+  ].map(t => [t.id, t]));
+  const commands = [], answers = [], history = new Map();
+  let pauseAt = 0, conflictOnce = false;
+  const touch = (t, change) => { Object.assign(t, change, { updatedAt: iso() }); return t; };
+  const byReceipt = r => [...tasks.values()].find(t => t.receipt === r);
+
+  await page.route(/\/api\/monitor\/tasks(\/[^?]*)?(\?.*)?$/, async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/^\/api\/monitor\/tasks\/?/, "");
+    const [id, sub2, cid] = path.split("/");
+    if (!id) {
+      // Executor side: a pending pause gets its receipt 3 s later.
+      const s2 = byReceipt("T-000002");
+      if (s2.status === "PAUSING" && Date.now() - pauseAt > 3000) touch(s2, { status: "PAUSED", summary: "已暂停" });
+      const s1 = byReceipt("T-000001");
+      if (s1.status === "PAUSING" && Date.now() - pauseAt > 3000) {
+        touch(s1, { status: "UNKNOWN", summary: "暂停未确认" });
+        const last = history.get(s1.id)?.[0];
+        if (last) Object.assign(last, { status: "UNKNOWN", ackedAt: iso() });
+      }
+      const items = [...tasks.values()];
+      return route.fulfill({ json: { items, counts: counts(items), cursor: String(Date.now()) } });
+    }
+    const t = tasks.get(id);
+    if (!t) return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "任务不存在或不可见" } } });
+    if (!sub2) return route.fulfill({ json: t });
+    if (sub2 === "commands" && req.method() === "GET") return route.fulfill({ json: { items: history.get(id) ?? [] } });
+    if (sub2 === "commands") {
+      const body = req.postDataJSON();
+      commands.push({ id, ...body });
+      if (conflictOnce) { conflictOnce = false; touch(t, { revision: t.revision + 1 }); }
+      if (body.expectedRevision !== t.revision)
+        return route.fulfill({ status: 409, json: { error: { code: "CONFLICT", message: "任务已有更新，请核对最新版本后再操作。" } } });
+      let status = "APPLIED";
+      if (body.kind === "pause") { status = "ACCEPTED"; pauseAt = Date.now(); touch(t, { status: "PAUSING", summary: "正在暂停，等待执行端确认" }); }
+      if (body.kind === "resume") touch(t, { status: "QUEUED", attempt: t.attempt + 1, summary: "继续执行" });
+      if (body.kind === "revise") touch(t, { status: "QUEUED", revision: t.revision + 1, acceptance: "NONE", summary: "需求已更新" });
+      const command = { id: randomUUID(), taskId: id, kind: body.kind, status: t.receipt === "T-000001" && body.kind === "pause" ? "ACCEPTED" : status,
+        expectedRevision: body.expectedRevision, requestedAt: iso(), ackedAt: status === "APPLIED" ? iso() : null };
+      history.set(id, [command, ...(history.get(id) ?? [])]);
+      return route.fulfill({ json: { task: t, command } });
+    }
+    if (sub2 === "confirmations") {
+      const body = req.postDataJSON();
+      answers.push({ id, cid, ...body });
+      if (t.confirmation?.id !== cid || Date.parse(t.confirmation.expiresAt) <= Date.now())
+        return route.fulfill({ status: 409, json: { error: { code: "CONFLICT", message: "确认已失效、已使用或已过期。" } } });
+      delete t.confirmation;
+      touch(t, { status: "RUNNING", summary: body.behavior === "deny" ? "已拒绝，换个做法" : "正在执行" });
+      return route.fulfill({ json: t });
+    }
+    return route.fallback();
+  });
+  await page.route(/\/api\/monitor\/sessions(\?.*)?$/, route => route.fulfill({ json: { main: null, items: [] } }));
+  await page.reload();
+  await page.getByLabel("给 moni 发消息").waitFor();
+
+  const side = page.locator(".mb-workspace > .mb-side");
+  const rail = page.locator(".mb-workspace > .mb-rail");
+  const row = title => side.locator(".mb-sub-row").filter({ hasText: title });
+  const stateOf = async title => (await row(title).locator(".sub-state").innerText()).trim();
+  const field = () => page.locator(".mb-compose textarea");
+
+  // Confirmation cards in the main session: action, target, validity; ALWAYS_CONFIRM is loud.
+  const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
+  await merge.waitFor();
+  assert.match(await merge.getAttribute("class"), /critical/);
+  assert.match(await merge.innerText(), /需本人确认 · 合并代码[\s\S]*T-000003 · 合并 feat\/export[\s\S]*动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
+  const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
+  assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
+  const web = page.locator('.task-confirm[data-confirm="' + uid(7) + '"]');
+  assert.match(await web.innerText(), /目标\s*后端未提供/);
+  if (shots) await page.screenshot({ path: shots + "/1440-main-confirm.png" });
+
+  // Allow: answered once even on a double click; the card goes away.
+  await merge.getByRole("button", { name: "同意本次" }).dblclick();
+  await page.locator(".mb-notice").getByText(/T-000003「合并 feat\/export」：已同意本次/).waitFor();
+  assert.equal(answers.filter(a => a.id === uid(3)).length, 1);
+  assert.deepEqual(answers[0], { id: uid(3), cid: uid(103), behavior: "allow" });
+  await merge.waitFor({ state: "detached" });
+  // Deny.
+  await plain.getByRole("button", { name: "拒绝" }).click();
+  await page.locator(".mb-notice").getByText(/T-000004「清理临时文件」：已拒绝/).waitFor();
+  assert.equal(answers.at(-1).behavior, "deny");
+  // Expiry: the card turns into "已过期" and cannot be answered.
+  await web.getByText("已过期", { exact: true }).waitFor({ timeout: 30000 });
+  assert.equal(await web.getByRole("button", { name: "同意本次" }).isDisabled(), true);
+  assert.equal(await web.getByRole("button", { name: "拒绝" }).isDisabled(), true);
+  assert.equal(answers.length, 2);
+  assert.match(await web.innerText(), /过期的确认不能再用。任务仍在等待，可以在这里告诉 moni/);
+  if (shots) await page.screenshot({ path: shots + "/1440-main-expired.png" });
+  await web.getByRole("button", { name: "知道了" }).click();
+  await web.waitFor({ state: "detached" });
+
+  // Pause one task: "正在暂停…" until PAUSED; the other task keeps running.
+  assert.equal(await stateOf("订单导出"), "运行中");
+  await row("消息筛选").click();
+  await rail.getByRole("button", { name: "暂停", exact: true }).dblclick();
+  await rail.getByRole("button", { name: "正在暂停…" }).waitFor();
+  assert.equal(commands.filter(c => c.kind === "pause").length, 1, "a double click sends one pause");
+  await rail.getByText(/已发出暂停/).first().waitFor();
+  assert.equal(await stateOf("消息筛选"), "暂停中");
+  if (shots) await page.screenshot({ path: shots + "/1440-sub-pausing.png" });
+  await rail.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 15000 });
+  assert.equal(await stateOf("消息筛选"), "已暂停");
+  assert.equal(await stateOf("订单导出"), "运行中");
+  assert.match(await page.locator(".mb-workspace > .mb-rail").innerText(), /已暂停，已有产物保留/);
+
+  // Counters follow: back in the main session the paused count shows it.
+  await side.getByRole("button", { name: "主会话 · moni" }).click();
+  await rail.getByLabel("任务计数").waitFor();
+  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3[\s\S]*暂停 1/);
+
+  // Resume by natural language in the main session.
+  await field().fill("继续 T-000002");
+  await field().press("Enter");
+  await page.locator(".mb-notice").getByText(/T-000002「消息筛选」：已继续/).waitFor();
+  assert.deepEqual(commands.at(-1), { id: uid(2), requestId: commands.at(-1).requestId, kind: "resume", expectedRevision: 1 });
+  assert.equal(await field().inputValue(), "");
+  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].some(r => r.textContent.includes("消息筛选") && r.textContent.includes("排队")));
+
+  // Revise from the sub-session: the main session opens with the task named; a 409 is explained.
+  await row("订单导出").click();
+  await rail.getByRole("button", { name: "修改", exact: true }).click();
+  await page.locator(".revise-choice").getByText("修改 T-000001「订单导出」 · 基于第 1 版").waitFor();
+  assert.equal(new URL(page.url()).hash, "#chat/main");
+  assert.equal(await field().getAttribute("placeholder"), "写下要怎么改，例如：加一列客户名称");
+  await field().fill("加一列客户名称");
+  conflictOnce = true;
+  await field().press("Enter");
+  await page.locator(".mb-compose [role=alert]").getByText(/任务刚有变化（可能在别处改过），已刷新到最新状态/).waitFor();
+  await page.locator(".revise-choice").getByText(/基于第 2 版/).waitFor();
+  assert.equal(await field().inputValue(), "加一列客户名称");
+  await field().press("Enter");
+  await page.locator(".mb-notice").getByText(/T-000001「订单导出」：已提交修改，现在是第 3 版需求/).waitFor();
+  const revises = commands.filter(c => c.kind === "revise");
+  assert.equal(revises.length, 2);
+  assert.deepEqual(revises.map(c => c.expectedRevision), [1, 2]);
+  assert.notEqual(revises[0].requestId, revises[1].requestId);
+  assert.equal(revises[1].message, "加一列客户名称");
+  assert.equal(await page.locator(".revise-choice").count(), 0);
+
+  // Acceptance: only a passed check of the current revision is "已交付"; older results are archive only.
+  await side.locator("details.sub-group > summary").click();
+  await row("周报整理").click();
+  await rail.getByText("已交付 · 验收通过").waitFor();
+  assert.match(await rail.innerText(), /字段齐全[\s\S]*金额核对[\s\S]*12 条一致/);
+  await rail.getByText("旧版本，仅归档", { exact: true }).first().click();
+  assert.match(await rail.innerText(), /第 1 版 · 第 1 次 · 需求已更新：旧版缺客户名称列/);
+  await row("依赖检查").click();
+  await rail.getByText("已完成，未验收").waitFor();
+  assert.doesNotMatch(await rail.innerText(), /已交付/);
+  assert.match(await rail.innerText(), /还没有验收证据/);
+
+  // An unconfirmed pause is shown as such, never as paused.
+  await row("订单导出").click();
+  await rail.getByRole("button", { name: "暂停", exact: true }).click();
+  await rail.getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
+  assert.equal(await rail.getByRole("button", { name: "继续", exact: true }).count(), 0);
+  assert.equal(await stateOf("订单导出"), "待核对");
+
+  // 390 px: controls sit in the read-only bar; cards fit the width.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "主会话", exact: true }).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  if (shots) await page.screenshot({ path: shots + "/390-main-confirm.png" });
+  await page.getByRole("button", { name: "查看会话" }).click();
+  await page.getByRole("dialog", { name: "会话" }).locator(".mb-sub-row").filter({ hasText: "消息筛选" }).click();
+  await page.locator(".sub-readonly .task-controls").waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  if (shots) await page.screenshot({ path: shots + "/390-sub-controls.png" });
+  assert.deepEqual(errors, []);
+  console.log("PASS: confirm allow/deny/expiry + ALWAYS_CONFIRM, pause one (other unchanged), resume by words, revise prefill + 409, acceptance, unconfirmed stop, 390");
+} finally {
+  await browser?.close();
+  await app?.close();
+  await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+  await database.close();
+}

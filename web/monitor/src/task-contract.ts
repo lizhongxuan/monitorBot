@@ -58,15 +58,38 @@ export interface TaskView {
   confirmation?: TaskConfirmation;
   // The most recent confirmation that is no longer open, so an expired or
   // voided card does not just disappear. voided: revoked grant, new revision,
-  // reassigned executor or a changed executor request; reason says which.
-  lastConfirmation?: { state: 'approved'|'rejected'|'expired'|'voided'; reason?: string; at: string };
+  // reassigned executor or a changed executor request; reason says which. PA-02.
+  lastConfirmation?: TaskConfirmationOutcome;
   // PA-05: the server's independent verdict on the current revision, from
   // workspace artifacts, never the sub-Bot's own report. Absent until checked.
-  acceptanceEvidence?: { revision: number; verdict: 'PASSED'|'FAILED'; checks: { name: string; ok: boolean; detail?: string }[]; checkedAt: string };
-  // Older results kept per revision (monitor_task_revisions.archived), oldest first.
-  archived?: { revision: number; attempt: number; reason: 'superseded'|'late_receipt'|'paused'; summary?: string; at: string }[];
+  acceptanceEvidence?: TaskAcceptanceEvidence;
+  // Older results kept per revision (monitor_task_revisions.archived), oldest
+  // first; never the current result. PA-05.
+  archived?: TaskArchivedResult[];
 }
 
+export interface TaskAcceptanceEvidence {
+  revision: number;
+  verdict: "PASSED" | "FAILED";
+  checks: { name: string; ok: boolean; detail?: string }[];
+  checkedAt: string;
+}
+export interface TaskArchivedResult {
+  revision: number;
+  attempt: number;
+  reason: "superseded" | "late_receipt" | "paused";
+  summary?: string;
+  at: string;
+}
+export interface TaskConfirmationOutcome {
+  state: "approved" | "rejected" | "expired" | "voided";
+  reason?: string;
+  at: string;
+}
+// expand_scope, alert_rule, alert_recipient, code_merge and prod_release are
+// the ALWAYS_CONFIRM classes: never answered automatically.
+export type TaskConfirmationCategory =
+  | "permission" | "expand_scope" | "alert_rule" | "alert_recipient" | "code_merge" | "prod_release" | "question";
 
 // A card bound to one task revision and target; it expires and is used once.
 export interface TaskConfirmation {
@@ -80,7 +103,6 @@ export interface TaskConfirmation {
   // One short line naming what would be touched or changed.
   target?: string;
 }
-export type TaskConfirmationCategory = 'permission'|'expand_scope'|'alert_rule'|'alert_recipient'|'code_merge'|'prod_release'|'question';
 // POST /tasks/:id/confirmations/:confirmationId -> TaskView.
 // Body {behavior:"allow"|"deny"} or {behavior:"answer",message}. A stale,
 // expired, replayed or mismatched answer is 409 and never reaches the executor.

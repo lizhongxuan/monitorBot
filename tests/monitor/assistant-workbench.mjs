@@ -96,6 +96,8 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
 
   // Personal-assistant home, no guide, no assistant picker or direct chat.
+  // The composer appears before the main transcript finishes loading; wait for the welcome.
+  await page.getByText("今天要我帮你做点什么？").waitFor();
   const body = await page.locator("body").innerText();
   assert.match(body, /今天要我帮你做点什么？/);
   assert.match(body, /moni · 你的个人助理/);
