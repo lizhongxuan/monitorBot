@@ -16,6 +16,7 @@ import { registerMemoryRoutes } from "./memory.ts";
 import { registerLineB1Routes } from "./line-b1.ts";
 import { registerReminderRoutes } from "./reminders.ts";
 import { registerLegacyRoutes } from "./legacy.ts";
+import { registerLineERoutes } from "./line-e.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -36,4 +37,6 @@ export async function registerMonitorRoutes(
   await registerReminderRoutes(app, deps);
   // R5 line S (PA-18): read-only legacy tasks and monitors.
   await registerLegacyRoutes(app, deps);
+  // Line E: PA-16 patrol, PA-17 field-remap grants.
+  await registerLineERoutes(app, deps);
 }

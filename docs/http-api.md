@@ -502,3 +502,24 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - worker 启动核对多一项 `legacy`：`totals`（库里旧会话、旧任务、旧监控数）和 `lastRun`（本进程这次新标了多少）。
 
 `GET /api/monitor/legacy`（只读）→ `{goalRuns:[{id,chatId,target,status,stopped,createdAt,readOnly:true}], monitors:{requests|rules|collectors:[{id,title,status,label:"旧监控"}]}}`，每类最多 200 条。
+
+## 巡检、预授权修复与任务关联（线 E，PA-16/PA-17）
+
+类型见 `web/monitor/src/patrol-contract.ts`，实现见 `server/monitor/patrol.ts`、`server/monitor/field-remap.ts`、`server/routes/monitor/line-e.ts`。迁移 `040_request_task_link.sql`、`041_patrol.sql`、`042_field_remap.sql`。
+
+| 方法与路径 | 请求 | 响应 |
+| --- | --- | --- |
+| `POST /api/monitor/requests` 新增可选 `taskId` | `taskId` 为本人任务的 uuid | 201 正文多 `taskId`；不是本人任务 404 `TASK_NOT_FOUND`。策略写入规则时（`POST /requests/:id/strategy`）同一事务里调 `linkTaskMonitor`；规则已关联别的任务时保留第一个，审计 `task_monitor.link.conflict` |
+| `GET /api/monitor/patrol?status=OPEN\|RECOVERED` | — | `{latest: PatrolRunView\|null, faults: PatrolFaultView[]}`；`modelCalls` 恒为 0 |
+| `GET /api/monitor/patrol/faults/:id/remap-runs` | — | `{items: FieldRemapRunView[]}`：每次自动修复的复验项、v1/v2 差异、前后与回退证据 |
+| `GET /api/monitor/rules/:id/field-remap-grants` | — | `{items: FieldRemapGrantView[]}` |
+| `POST /api/monitor/rules/:id/field-remap-grants` | `{requestId, fields[]}`，仅 admin；个人模式要本机浏览器 cookie | 201 预授权；同一规则只保留一条有效预授权，新的替换旧的。字段不在规则里 409 `FIELDS_NOT_IN_RULE`；没有本机浏览器 403 `LOCAL_CONFIRM_REQUIRED` |
+| `POST /api/monitor/field-remap-grants/:id/revoke` | `{requestId}`，admin/operator | 200 已撤销；不存在或已撤销 409 `GRANT_NOT_ACTIVE` |
+
+**巡检**　Worker 每次 sweep 排一条 `patrol.run`，去重键 `patrol:<org>:<project>:<时间段>`（`MONITOR_PATROL_SECONDS`，默认 300）。巡检只读库，不调模型：授权、心跳（`collectorCoverage`）、游标错误、字段样本（最近 20 条，最新 3 条缺字段而更早的有）、用最新一条试算、近一天站内提醒送达。故障按"采集器 → 规则（`running_collector_version_id` 或策略）→ `monitor_task_monitors` → 任务"展开影响。新故障先在每条受影响规则上建事件（`event_key = patrol:<faultId>`）、工单和站内提醒（含影响、最后可信时间、缺口），再用 `acceptTask`（`requestId` = 故障键）建一个修复任务，写入 `monitor_fault_fix_tasks`。之后的巡检合并进原故障，不再提醒。恢复时关闭工单并发恢复提醒，列出补查和未补齐的时间段。送达类故障不再发提醒，只在巡检结果和审计里。
+
+**预授权修复**　动作类别 `collector.field_remap`，不在 `ALWAYS_CONFIRM` 里。只允许"只改字段名"：代码比对 v1/v2，比较方式、阈值、单位、时间窗、严重度、通知策略都不变，新旧字段取值类型一致。字段变化故障被预授权覆盖时排 `patrol.remap`：用历史正反例、缺字段、重复事件、新鲜数据并行复验（只读，不发提醒）；失败仍用 v1；成功后在一个事务里建 v2、按预授权批准、经 `activateCombination` 切换；切换中断 v1 不变；切换后复核失败用 `restoreCombination` 回到 v1。没有预授权、预授权已撤销、规则改过阈值或单位、已有待确认候选时，不自动替换，改为修复任务逐次确认。
+
+**模型**　一条事件里规则能判的先按规则出结论，只把判不了的规则交给模型；模型的 UNKNOWN 不会覆盖规则的 RISK。`MONITOR_MODEL_DAILY_LIMIT`（默认 200，0 表示不调模型）按 `monitor_model_calls` 统计当天调用；超过后按规则判为待确认交人工，当天审计一次 `model.budget.exceeded`。
+
+**采集单链**　所有补排的 `collector.poll`（下一次、恢复、切换、回退）都走 `scheduleCollectorPoll`：先取采集器级事务锁，同版本已有排队采集就复用（需要时提前），不再起第二条链。

@@ -32,6 +32,8 @@ interface RequestBody {
   timeWindow: { from: string; to: string };
   desiredRisk?: string;
   desiredLatency?: string;
+  /** Line E: the submitter's own task this monitor is for; its rule is linked to the task. */
+  taskId?: string;
 }
 
 function publicRequest(row: Record<string, unknown>): Record<string, unknown> {
@@ -103,6 +105,11 @@ function publicRequestMessage(row: Record<string, unknown>): Record<string, unkn
 export async function registerDemand(tx: StoreTransaction, actor: Actor,
   body: Omit<RequestBody, "timeWindow"> & { timeWindow: Partial<RequestBody["timeWindow"]> },
   source: "workbench" | "chat") {
+  // Line E: only the submitter's own task can own the monitor (checked before anything is written).
+  if (body.taskId && !(await tx.query(
+    "SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4",
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, body.taskId],
+  )).rowCount) return null;
   const groupKey = requestDigest({
     ...(source === "chat" ? { description: body.description } : {}),
     businessDomain: body.businessDomain?.trim() ?? "",
@@ -125,14 +132,19 @@ export async function registerDemand(tx: StoreTransaction, actor: Actor,
     ...(body.desiredLatency !== undefined ? { desiredLatency: body.desiredLatency.trim() } : {}),
     groupKey,
   });
-  const item = publicRequest(saved);
+  if (body.taskId) {
+    await tx.query("UPDATE monitor_requests SET task_id=$4 WHERE organization_id=$1 AND project_id=$2 AND id=$3",
+      [tx.scope.organizationId, tx.scope.projectId, saved.id, body.taskId]);
+  }
+  const item: Record<string, unknown> = { ...publicRequest(saved), ...(body.taskId ? { taskId: body.taskId } : {}) };
   await createMonitorRequestMessage(tx, {
     requestId: String(saved.id),
     role: "USER",
     content: body.description.trim(),
     requestVersion: Number(saved.version),
   });
-  await appendAudit(tx, actor, { action: "request.create", objectType: "request", objectId: String(saved.id), outcome: "SUCCEEDED", details: { requestId: body.requestId } });
+  await appendAudit(tx, actor, { action: "request.create", objectType: "request", objectId: String(saved.id), outcome: "SUCCEEDED",
+    details: { requestId: body.requestId, ...(body.taskId ? { taskId: body.taskId } : {}) } });
   return item;
 }
 
@@ -167,6 +179,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
           },
           desiredRisk: { type: "string", maxLength: 2_000 },
           desiredLatency: { type: "string", maxLength: 200 },
+          taskId: { type: "string", format: "uuid" },
         },
       },
     },
@@ -185,6 +198,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       operationType: "monitor.request.create", requestId: body.requestId, body,
     }, async () => {
       const item = await registerDemand(tx, actor, body, "workbench");
+      if (!item) return { status: 404, body: errorBody("TASK_NOT_FOUND", "任务不存在或不是你的任务") };
       return { status: 201, body: item };
     }));
     return response(reply, result);

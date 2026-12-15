@@ -47,6 +47,7 @@ export async function chatDemand(tx: StoreTransaction, actor: Actor, message: st
     requestId, title: stories ? "发版时检查用户故事完成情况" : title.slice(0, 100), description: message,
     objectType: stories ? "用户故事" : (object || title).slice(0, 120), scope: scope || (stories ? releaseScope : {}), timeWindow,
   }, "chat");
+  if (!item) throw new Error("REQUEST_NOT_REGISTERED");
   references.push({kind:"request",id:String(item.id),title:String(item.title)});
   const plan = await prepareRequest(tx,String(item.id));
   const saved = `已登记监控需求「${item.title}」。`;

@@ -15,7 +15,7 @@ import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-us
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 // line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
-import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser } from "./monitor/collector-coverage.ts";
+import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser, scheduleCollectorPoll } from "./monitor/collector-coverage.ts";
 import { acceptsPoll } from "./monitor/source-profile.ts";
 import { enqueueInAppNotification } from "./monitor/in-app.ts";
 import { inspectNotificationReceipt, type ReceiptLookup } from "./monitor/notification-receipt.ts";
@@ -30,7 +30,10 @@ import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
 import { TASK_JOB_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
-import { MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelCallReason, recordModelCall, sourceEventModelReasons } from "./monitor/model-budget.ts";
+import {
+  MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
+  reportModelBudgetExceeded, sourceEventModelSplit,
+} from "./monitor/model-budget.ts";
 import {
   appendAudit,
   appendOutboxEvent,
@@ -70,6 +73,8 @@ import {
 } from "./monitor/store/repositories.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "./monitor/store/types.ts";
 import { runStartupChecks } from "./desktop/startup-check.ts";
+import { PATROL_REMAP, PATROL_RUN, enqueuePatrol, runPatrol } from "./monitor/patrol.ts";
+import { runFieldRemap } from "./monitor/field-remap.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -2211,7 +2216,12 @@ export async function writeBotVerdicts(
   return results;
 }
 
-export async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope, job: StoredJob): Promise<Record<string, unknown>> {
+export async function evaluateSourceEvent(database: MonitorDatabase, scope: StoreScope, job: StoredJob, options: {
+  /** Line E: rule versions left to the model; every other rule is decided here. */
+  skipRuleVersionIds?: readonly string[];
+  /** Line E: appended to an UNKNOWN reason (the daily model limit was reached). */
+  unknownNote?: string;
+} = {}): Promise<Record<string, unknown>> {
   const payload = record(job.payload);
   const sourceEventId = safeText(payload.sourceEventId, 80);
   const objectType = safeText(payload.objectType, 120);
@@ -2259,9 +2269,10 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
     const results: Array<{ eventId: string; outcome: string }> = [];
     for (const { config, version } of matching) {
       const ruleVersionId = safeText(version.id, 80);
-      if (!ruleVersionId) continue;
+      if (!ruleVersionId || options.skipRuleVersionIds?.includes(ruleVersionId)) continue;
       const definition = record(version.definition);
       const verdict = evaluateDefinition(definition, eventPayload);
+      if (verdict.outcome === "UNKNOWN" && options.unknownNote) verdict.reason = `${verdict.reason} ${options.unknownNote}`.slice(0, 2_000);
       const story = definition.scenario === "release-stories";
       const releaseId = safeText(eventPayload.releaseId,100);
       const storyId = safeText(eventPayload.storyId,100);
@@ -3009,10 +3020,11 @@ export async function pollCollector(
   const cadenceSeconds = Math.max(10, Math.min(86_400, configuration.cadenceSeconds || 60));
   const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
   await database.transaction(scope, async (tx) => {
-    await enqueueJob(tx, {
-      id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: collectorId,
+    // Line E: a second chain (a resume or rollback poll queued meanwhile) is merged, not doubled.
+    await scheduleCollectorPoll(tx, {
+      collectorId, collectorVersion: configuration.version, availableAt: nextRunAt,
       dedupeKey: `collector.poll:${collectorId}:${configuration.version}:${nextRunAt.toISOString()}`,
-      payload: { collectorId, collectorVersion: configuration.version, scheduledFor: nextRunAt.toISOString() }, priority: 1, availableAt: nextRunAt,
+      payload: { scheduledFor: nextRunAt.toISOString() }, excludeJobId: job.id,
     });
     await appendAudit(tx, {
       action: "collector.poll",
@@ -4182,13 +4194,28 @@ export async function processJob(
     // decide moves to the model loop; without a Bot it stays UNKNOWN by rule.
     const connection = record(job.payload).objectType === "connection_attempt";
     if (botAdapter && !connection && job.kind === SOURCE_EVENT_MODEL) {
+      // Line E (P2-2): over the daily model limit the rest is decided by rule (UNKNOWN 待确认) for a person.
+      const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx));
+      if (budget.left <= 0) {
+        const result = await evaluateSourceEvent(database, scope, job, { unknownNote: modelBudgetNote(budget) });
+        const done = await database.transaction(scope, async (tx) => {
+          await reportModelBudgetExceeded(tx, budget, safeText(record(job.payload).sourceEventId, 80));
+          return completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { ...result, modelBudget: budget } });
+        });
+        if (!done) throw new Error("LEASE_LOST");
+        return;
+      }
       await processBotSubmission(database, scope, job, config, botAdapter);
       return;
     }
-    const reasons = botAdapter && !connection && job.kind === "source.event.evaluate"
-      ? await database.transaction(scope, (tx) => sourceEventModelReasons(tx, job)) : [];
-    if (reasons.length) {
-      if (!(await database.transaction(scope, (tx) => deferToModel(tx, job, reasons)))) throw new Error("LEASE_LOST");
+    const split = botAdapter && !connection && job.kind === "source.event.evaluate"
+      ? await database.transaction(scope, (tx) => sourceEventModelSplit(tx, job)) : { reasons: [], modelRuleVersionIds: [] };
+    if (split.reasons.length) {
+      // Line E (P2-1): rules that decide keep their result now; only the rest waits for the model.
+      const decided = await evaluateSourceEvent(database, scope, job, { skipRuleVersionIds: split.modelRuleVersionIds });
+      if (!(await database.transaction(scope, (tx) => deferToModel(tx, job, split.reasons, { ruleResults: (decided.results as unknown[] | undefined) ?? [] })))) {
+        throw new Error("LEASE_LOST");
+      }
       return;
     }
     const result = await evaluateSourceEvent(database, scope, job);
@@ -4204,6 +4231,19 @@ export async function processJob(
   }
   if (job.kind === "ticket.silence.expire") {
     await processTicketSilenceExpiry(database, scope, job);
+    return;
+  }
+  if (job.kind === PATROL_RUN || job.kind === PATROL_REMAP) {
+    // PA-16/PA-17: fixed rules over stored data only; no model call.
+    const result = job.kind === PATROL_RUN
+      ? await runPatrol(database, scope, { taskOrigin: config.localTaskOrigin ?? null })
+      : await runFieldRemap(database, scope, safeText(record(job.payload).faultId, 80), { taskOrigin: config.localTaskOrigin ?? null });
+    const summary = "checks" in result
+      ? { bucket: result.bucket, opened: result.opened.length, merged: result.merged.length, recovered: result.recovered.length,
+        remap: result.remap.length, fixTasks: result.fixTasks.length }
+      : result;
+    const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: summary }));
+    if (!done) throw new Error("LEASE_LOST");
     return;
   }
   if (job.kind === "collector.poll") {
@@ -4238,6 +4278,8 @@ async function run(): Promise<void> {
     for (const scope of scopes) {
       await reconcileInterruptedSubmissions(database, scope, 60_000);
       await reconcileInterruptedNotifications(database, scope, 60_000);
+      // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
+      await database.transaction(scope, (tx) => enqueuePatrol(tx));
     }
   };
   // B3: task sends touch their job every few seconds, so a crashed send is
@@ -4278,6 +4320,7 @@ async function run(): Promise<void> {
 // here (or in MODEL_JOB_KINDS) is never claimed, so add new monitoring kinds to this list.
 export const MONITOR_JOB_KINDS = [
   "gap.recheck", "source.event.evaluate", "notification.deliver", "ticket.silence.expire", "collector.poll",
+  PATROL_RUN, PATROL_REMAP,
 ] as const;
 
 /**

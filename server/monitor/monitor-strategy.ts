@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { matchingRequestCapabilities } from "./request-analysis.ts";
 import { sourceDelivery, storedSourceProfile, type DeliveryMode } from "./source-profile.ts";
-import { enqueueJob, getMonitorRequest, listCapabilities, setRuleAction } from "./store/repositories.ts";
+import { scheduleCollectorPoll } from "./collector-coverage.ts";
+import { linkTaskMonitor } from "./local-reminders.ts";
+import { appendAudit, getMonitorRequest, listCapabilities, setRuleAction } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
 // PA-10: choose subscribe or poll for one monitor request. Fixed rules over the
@@ -240,7 +242,10 @@ export async function saveStrategy(tx: StoreTransaction, requestId: string, inpu
     const same = [current.capabilityId, current.collectorId, current.ruleId, current.reusedCollector, current.mode, current.chosenBy,
       current.cadenceSeconds, current.expectedLatencySeconds, current.pollsPerDay, current.modelCallsPerDay, current.reason,
       JSON.stringify(current.notes)].every((value, index) => (value ?? null) === (values[index] ?? null));
-    if (same) return { kind: "saved", strategy: current, unchanged: true };
+    if (same) {
+      await linkRequestTask(tx, requestId, proposal.ruleId);
+      return { kind: "saved", strategy: current, unchanged: true };
+    }
     const updated = await tx.query(
       `UPDATE monitor_strategies SET capability_id = $4, collector_id = $5, rule_id = $6, reused_collector = $7, mode = $8,
            chosen_by = $9, cadence_seconds = $10, expected_latency_seconds = $11, polls_per_day = $12,
@@ -250,6 +255,7 @@ export async function saveStrategy(tx: StoreTransaction, requestId: string, inpu
         RETURNING ${STRATEGY_COLUMNS}`,
       [tx.scope.organizationId, tx.scope.projectId, requestId, ...values, tx.scope.userId],
     );
+    await linkRequestTask(tx, requestId, proposal.ruleId);
     return { kind: "saved", strategy: updated.rows[0]!, unchanged: false };
   }
   const inserted = await tx.query(
@@ -261,7 +267,37 @@ export async function saveStrategy(tx: StoreTransaction, requestId: string, inpu
      RETURNING ${STRATEGY_COLUMNS}`,
     [randomUUID(), tx.scope.organizationId, tx.scope.projectId, requestId, ...values, tx.scope.userId],
   );
+  await linkRequestTask(tx, requestId, proposal.ruleId);
   return { kind: "saved", strategy: inserted.rows[0]!, unchanged: false };
+}
+
+/**
+ * Line E: a request made for a task links its rule to that task, in the same
+ * transaction that writes the strategy's rule_id. A rule already linked to
+ * another task keeps the first task (one rule, one task: 037's key); the
+ * conflict is audited. Only the task's owner links; others leave it as is.
+ */
+export async function linkRequestTask(tx: StoreTransaction, requestId: string, ruleId: string | null):
+  Promise<"none" | "already" | "linked" | "conflict" | "task_missing" | "rule_missing"> {
+  if (!ruleId) return "none";
+  const request = (await tx.query<{ taskId: string | null }>(
+    `SELECT task_id AS "taskId" FROM monitor_requests WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, requestId],
+  )).rows[0];
+  if (!request?.taskId) return "none";
+  const linked = (await tx.query<{ taskId: string }>(
+    `SELECT task_id AS "taskId" FROM monitor_task_monitors WHERE organization_id = $1 AND project_id = $2 AND rule_id = $3`,
+    [tx.scope.organizationId, tx.scope.projectId, ruleId],
+  )).rows[0];
+  if (linked?.taskId === request.taskId) return "already";
+  const result = await linkTaskMonitor(tx, request.taskId, ruleId);
+  if (result === "conflict") {
+    await appendAudit(tx, {
+      action: "task_monitor.link.conflict", objectType: "rule", objectId: ruleId, outcome: "FAILED",
+      details: { requestId, taskId: request.taskId, keptTaskId: linked?.taskId ?? null },
+    });
+  }
+  return result;
 }
 
 export type StrategyAction = "pause" | "resume" | "cancel";
@@ -321,10 +357,10 @@ export async function changeStrategy(tx: StoreTransaction, requestId: string, in
     );
     const version = running.rows[0]?.version;
     if (version) {
-      await enqueueJob(tx, {
-        id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: current.collectorId,
+      // Line E: a poll still queued from before the pause is moved up instead of starting a second chain.
+      await scheduleCollectorPoll(tx, {
+        collectorId: current.collectorId, collectorVersion: version,
         dedupeKey: `collector.poll:${current.collectorId}:${version}:resume:${String(updated.rows[0]!.version)}`,
-        payload: { collectorId: current.collectorId, collectorVersion: version }, priority: 1,
       });
     }
   }
