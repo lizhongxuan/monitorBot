@@ -202,7 +202,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-18 with PostgreSQ
         `SELECT (SELECT count(*)::int FROM monitor_native_bots) AS bots, (SELECT count(*)::int FROM monitor_grants) AS grants`))).rows[0];
       const before = await rights();
 
-      expect((await applyMigrations(p)).applied).toEqual(["027_legacy_sessions.sql"]);
+      // Every migration from 027 on applies (later lines added 028-037).
+      expect((await applyMigrations(p)).applied).toEqual((await readdir(MIGRATIONS)).filter(f => f >= "027" && f.endsWith(".sql")).sort());
       // Re-running the upgrade is a no-op.
       expect((await applyMigrations(p)).applied).toEqual([]);
       const rows = await db.transaction(user, tx => tx.query<{ kind: string; legacy: boolean; turns: number }>(
