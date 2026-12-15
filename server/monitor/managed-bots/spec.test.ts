@@ -69,6 +69,9 @@ describe("sub-Bot spec (PA-05)", () => {
     for (const s of ["何时复用", "何时新建", "name", "duty", "instructions", "model", "tools", "folder", "limits", "trial", "acceptance"]) expect(MAIN_BOT_GUIDE).toContain(s);
     const prompt = planPrompt({ spec: "导出订单", revision: 2, workspace: "/srv/moni/tasks/T-000001", existing: [], scope: ctx.scope, models });
     expect(prompt).toContain("第 2 版");
+    // R6: one line per engine, plain model ids only (the effort variant stays optional).
+    expect(prompt).toContain("\nopencode: m1\n");
+    expect(prompt).not.toContain("effort:high");
     expect(prompt).toContain('"native:*"');
   });
 });

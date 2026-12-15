@@ -343,10 +343,18 @@ export function planPrompt(input: { spec: string; revision: number; workspace: s
     "回复格式：", PLAN_SCHEMA_HINT, "",
     "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",
     "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
-    "可用模型：" + JSON.stringify(input.models),
+    // R6 (real base): every model times every effort level was ~300 objects in each plan; one line per engine is
+    // enough to choose (intensity stays optional, so the plain model id is always on the list).
+    "可用模型（instanceId: model, …）：", ...modelLines(input.models),
     `任务工作区（验收路径相对它）：${input.workspace}`,
     ...(input.sources?.length ? ["需求里提到的本机文件（验收命令和路径按真实文件名写，不要猜）：", ...input.sources] : []), "",
     `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
+}
+
+export function modelLines(models: ModelChoice[]): string[] {
+  const by = new Map<string, Set<string>>();
+  for (const m of models) if (!m.intensity) (by.get(m.instanceId) ?? by.set(m.instanceId, new Set()).get(m.instanceId)!).add(m.model);
+  return [...by].map(([id, set]) => `${id}: ${[...set].join(", ")}`);
 }
 
 export interface Plan { capability: string; subBot: unknown | null; brief?: string; checks: Check[]; reworkBudget: number }
