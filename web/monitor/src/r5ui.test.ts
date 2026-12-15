@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditLabel } from "./audit-labels";
 import { actionLabel, impactLabel, itemLabel, scopeLabel } from "./MemorySettings";
-import { engineName } from "./BotSettings";
+import { engineName, mainProfile } from "./BotSettings";
 import { acceptanceView, taskControls, timeLeft } from "./task-control";
 import { botLoad, buildSubRows, groupRows, rowMeta, subBots } from "./sessions";
 import { failedTotal, issueTitle } from "./health-model";
@@ -170,5 +170,15 @@ describe("R6 P1-2 / P2-4: only an explicit hand-over of several things is split"
     expect(d.items[8]!.title).toBe("事9");
     const many = "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ");
     expect(splitDelegation(many)).toEqual({ items: [], tooMany: 13 });
+  });
+});
+
+describe("R6 P2-11: Bot settings never guess the main Bot", () => {
+  it("uses the recorded one, or the only one, and nothing when several are bound and none is recorded", () => {
+    const a = { id: "a" }, b = { id: "b" };
+    expect(mainProfile([a, b], "b")).toBe(b);
+    expect(mainProfile([a], undefined)).toBe(a);
+    expect(mainProfile([a, b], undefined)).toBeUndefined();
+    expect(mainProfile([a, b], "gone")).toBeUndefined();
   });
 });

@@ -15,3 +15,13 @@ describe("R6 P2-1 offline means a failed connection", () => {
     expect(offlineError(new SyntaxError("Unexpected token < in JSON"))).toBe(false);
   });
 });
+
+describe("R6 P2-5: the main Bot's upstream id is fixed per member", async () => {
+  const { mainBotUpstreamId } = await import("../../routes/monitor/native-bots.ts");
+  it("is the same every time, UUID-shaped, and differs between members", () => {
+    const a = { organizationId: "o", projectId: "p", userId: "me" };
+    expect(mainBotUpstreamId(a)).toBe(mainBotUpstreamId({ ...a }));
+    expect(mainBotUpstreamId(a)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(mainBotUpstreamId({ ...a, userId: "you" })).not.toBe(mainBotUpstreamId(a));
+  });
+});

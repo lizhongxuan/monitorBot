@@ -51,6 +51,7 @@ const FRESH_PLAN_SEQ = 4;
 const MAX_PLAN_SEQ = 6;
 export const PLAN_FAILED = `${MAX_PLAN_SEQ} 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。`;
 const MAX_WAIT = 720; // ~1 hour of 5 s waits
+export const MAX_PLAN_THREADS = 4;
 const REWORK_CARD = "moni-rework:";
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
 
@@ -128,6 +129,10 @@ async function models(origin: string): Promise<ModelChoice[]> {
 // instead of failing (UI P1-4): nothing was sent, so nothing is lost.
 type Outcome = { state: "pending"; offline?: true } | { state: "done"; text: string } | { state: "failed"; reason: string };
 export const OFFLINE_WAIT = "本机助手服务暂时连不上，恢复后自动继续";
+// R6 P2-2: waiting (offline executor, a trial that never ends) is bounded; past it the task ends with a plain line.
+export const STALL_LIMIT_MS = 24 * 3_600_000;
+export const STALLED = "超过 24 小时没有进展（本机助手服务可能一直连不上），已停止等待。可以点「修改」或回主会话重新交代。";
+
 
 type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promise<boolean>;
 
@@ -510,7 +515,7 @@ const correction = (problems: string[]) => `上一条回复不能使用：${prob
  */
 async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId: string; revision: number; purpose: "assign" | "improve"; round: number;
   profile: Binding; first: () => Promise<string>; parse: (text: string) => Promise<{ ok: T } | { problems: string[] }> })
-  : Promise<{ state: "pending"; offline?: true } | { state: "done"; value: T } | { state: "failed"; reason: string }> {
+  : Promise<{ state: "pending"; offline?: true; offlineMs?: number } | { state: "done"; value: T } | { state: "failed"; reason: string }> {
   const { database, origin } = deps;
   let plan = await database.transaction(user, async tx => {
     const found = await latestPlan(tx, input.taskId, input.revision, input.purpose, input.round);
@@ -530,13 +535,26 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     });
     if (!plan || plan.status !== "SENDING") return { state: "pending" };
   }
+  // R6 P2-15: planning threads on the main Bot are not tasks, so runningSlots never counted them; at most
+  // MAX_PLAN_THREADS of this member's plans wait on the main Bot at once (stale ones from stopped tasks do not count).
+  if (!plan.native_run) {
+    const busy = await database.transaction(user, tx => tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_task_plans
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND status='SENT' AND id<>$4
+        AND updated_at > clock_timestamp()-interval '30 minutes'`, [...owner(tx), plan.id])).then(r => r.rows[0]!.n);
+    if (busy >= MAX_PLAN_THREADS) return { state: "pending" };
+  }
   // The message is only built when it still has to be sent, not on every poll.
   const message = plan.native_run ? "" : plan.seq === 1 || plan.seq === FRESH_PLAN_SEQ ? await input.first() : correction(JSON.parse((await database.transaction(user, tx => tx.query<{ error: string }>(
     `SELECT error FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4 AND seq=$5`,
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
   const out = await converse(origin, p, input.profile, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch));
-  if (out.state === "pending") return out;
+  // R6 P2-2: how long this exchange has been waiting for an unreachable executor.
+  const offline = await database.transaction(user, tx => tx.query<{ ms: number | null }>(`UPDATE monitor_task_plans
+      SET offline_since=CASE WHEN $2 THEN coalesce(offline_since,clock_timestamp()) END WHERE id=$1
+    RETURNING (extract(epoch from clock_timestamp()-offline_since)*1000)::float8 AS ms`, [p.id, out.state === "pending" && !!out.offline]))
+    .then(r => r.rows[0]?.ms ?? 0);
+  if (out.state === "pending") return out.offline ? { ...out, offlineMs: offline } : out;
   if (out.state === "failed") {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error=$2,updated_at=clock_timestamp() WHERE id=$1`, [p.id, out.reason]));
     return out;
@@ -749,8 +767,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if (!within(checked.spec.folder, workspace!)) return { problems: ["subBot.folder 必须包含任务工作区 " + workspace] };
       return { ok: { plan: parsed.plan, spec: checked.spec } };
     } });
-  if (planned.state === "pending") return planned.offline ? wait(deps, user, job, 10_000, OFFLINE_WAIT, p)
-    : wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p);
+  if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p)
+    : (planned.offlineMs ?? 0) > STALL_LIMIT_MS ? failTask(deps, user, job, p, STALLED, "QUEUED") : wait(deps, user, job, 10_000, OFFLINE_WAIT, p);
   if (planned.state === "failed") return failTask(deps, user, job, p, "主 Bot " + PLAN_FAILED, "QUEUED", planned.reason);
   const { plan, spec } = planned.value;
   // R6 P0-2: the main Bot's check files go where no sandboxed run can write; R6 P1-7: the

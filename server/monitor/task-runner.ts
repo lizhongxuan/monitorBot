@@ -14,7 +14,9 @@ import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contra
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
-import { enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, respondRework } from "./managed-bots/runner.ts";
+import {
+  enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, respondRework, STALL_LIMIT_MS, STALLED,
+} from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
@@ -302,6 +304,15 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     // UI P1-4: an unreachable executor got nothing, so the task keeps waiting for it.
     if ("offline" in state && state.offline) {
       await database.transaction(user, async tx => {
+        // R6 P2-2: the summary is written once when the wait starts (writeBack skips unchanged rows), so updated_at is when it began.
+        const since = (await tx.query<{ ms: number }>(`SELECT CASE WHEN summary=$5 THEN extract(epoch from clock_timestamp()-updated_at)*1000 ELSE 0 END::float8 AS ms
+          FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+          [user.organizationId, user.projectId, user.userId, p.taskId, OFFLINE_WAIT])).rows[0]?.ms ?? 0;
+        if (since > STALL_LIMIT_MS) {
+          if (!await completeJob(tx, { jobId: job.id, leaseToken: token })) throw new Error("LEASE_LOST");
+          await writeBack(tx, key, { status: "FAILED", summary: STALLED });
+          return;
+        }
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 10_000, error: { code: "TASK_EXECUTOR_OFFLINE" } })) throw new Error("LEASE_LOST");
         await writeBack(tx, key, { summary: OFFLINE_WAIT });
       });

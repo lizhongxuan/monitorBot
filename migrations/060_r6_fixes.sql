@@ -21,6 +21,8 @@ END $$;
 -- P1-5: failures are counted per exchange (one plan or one trial/sample run),
 -- not by the claims of the long job that drives them.
 ALTER TABLE monitor_task_plans ADD COLUMN errors integer NOT NULL DEFAULT 0;
+-- P2-2: since when this plan exchange has been waiting for an unreachable executor (cleared when it answers).
+ALTER TABLE monitor_task_plans ADD COLUMN offline_since timestamptz;
 ALTER TABLE monitor_managed_bot_runs ADD COLUMN errors integer NOT NULL DEFAULT 0;
 
 -- P1-7 / P2-6: a miss sample keeps a copy of the task folder's inputs from

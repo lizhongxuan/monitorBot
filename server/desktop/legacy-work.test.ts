@@ -174,5 +174,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
       }
     } finally { await app.close(); }
   }, 60_000);
+
+  // Last: it removes the main session.
+  it("R6 P2-8: without a main session, a monitor made after the upgrade (on the 监控 page) is not labelled 旧监控 at the next start", async () => {
+    const fresh = randomUUID();
+    await db.transaction(scope, async tx => {
+      await tx.query("DELETE FROM monitor_chat_pins WHERE chat_id IN (SELECT id FROM monitor_chats WHERE kind='main')");
+      await tx.query("UPDATE monitor_chats SET kind='sub' WHERE kind='main'");
+      await tx.query(`INSERT INTO rules(id,organization_id,project_id,name,created_by,created_at) VALUES ($1,$2,$3,'监控页新建',$4,now())`, [fresh, ORG, PROJECT, USER]);
+    });
+    expect((await db.transaction(scope, tx => tx.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_chats WHERE kind='main'"))).rows[0]!.n).toBe(0);
+    await db.transaction(scope, migrateLegacyWork);
+    expect((await db.transaction(scope, tx => tx.query("SELECT legacy_at FROM rules WHERE id=$1", [fresh]))).rows[0]?.legacy_at).toBeNull();
+    // The old rule from before the upgrade stays labelled.
+    expect((await db.transaction(scope, tx => tx.query("SELECT legacy_at FROM rules WHERE id=$1", [ids.rule]))).rows[0]?.legacy_at).not.toBeNull();
+  });
 });
 
