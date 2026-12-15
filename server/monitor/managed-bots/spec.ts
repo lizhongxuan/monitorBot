@@ -231,7 +231,16 @@ export function validateSpec(raw: unknown, ctx: SpecContext): { spec: SubBotSpec
     else {
       const wider = (allow as string[]).filter(x => !toolCovered(x, ctx.scope.tools));
       if (wider.length) out.push("tools.allow 超出授权范围：" + wider.join(","));
-      tools = { allow: (allow as string[]).sort(), deny: [...new Set([...(deny as string[]), ...ALWAYS_DENY])].sort() };
+      // R6 (real base, kiro-cli): native tools are all-or-nothing. kiro, codex, claude, opencode and most CLI
+      // engines refuse a narrowed native selection ("native tool selection is not supported by this engine"),
+      // so every trial of a sub-Bot with allow ["native:read"] or deny ["native:bash"] failed. The fixed folder
+      // (cwd) and the server-answered permission cards are the boundary, not the native tool list.
+      // shortcut: native narrowing is dropped for every engine; keep it per engine once OpenMausBot reports
+      // tool-scope support in /api/instances.
+      const allNative = toolCovered("native:*", ctx.scope.tools);
+      const keep = (x: string) => !allNative || !x.startsWith("native:");
+      tools = { allow: [...(allow as string[]).filter(keep), ...(allNative ? ["native:*"] : [])].sort(),
+        deny: [...new Set([...(deny as string[]).filter(keep), ...ALWAYS_DENY])].sort() };
     }
   }
   let folder: string | undefined;
@@ -300,15 +309,15 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 何时新建：没有能力匹配的子 Bot，或已有子 Bot 的工具或目录不够时，设计一个新的（subBot 写完整规格）。不要为一次性的小差别新建；同一能力只保留一个子 Bot。
 参数怎么定：
 - name：短名，体现职责，如“订单导出”。duty：一句话职责。
-- instructions：写清做法、产物放在哪里、完成前的自检步骤（逐项对照需求核对产物，例如表头列名、测试是否全部通过），以及禁止事项。
+- instructions：写清做法、产物放在哪里、完成前的自检步骤（逐项对照需求核对产物，例如表头列名、测试是否全部通过），以及禁止事项。写明两条：写文件用文件写入工具，不用 shell 的 >、tee、mkdir、cp；核对产物用读文件工具读回来看，不写临时脚本（python3 -c、node -e）核对。这两类 shell 命令每次都要主人点同意。
 - capabilities：小写连字符标签，第一个是主能力，如 csv-export。
 - model：只能从“可用模型”里选。要读写文件或跑命令选 CLI 引擎；纯文字可选 API 模型。
-- tools：allow 只列需要的工具，不得超出“授权工具”；agents 与 browser 工具服务端一律禁止。
+- tools：allow 写 ["native:*"]，本机工具只能整组开（多数 CLI 引擎不支持只开一部分），范围靠工作目录和权限卡片；agents 与 browser 工具服务端一律禁止。
 - folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
-- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录，checks 检查它产出的文件。试跑通过才会派活。
+- trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 检查它产出的文件。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
-file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区的沙箱里自己运行它：test_report 读它输出的 vitest/jest JSON 报告（如 ["npx","vitest","run","--reporter=json"]），exit_code 看它的退出码。
+file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npm","--prefix","calc","test"]）：test_report 读它输出的 vitest/jest JSON 报告（如 ["npx","vitest","run","--reporter=json"]）或 node --test 的 pass/fail 汇总，exit_code 看它的退出码。
 至少要有一项检查产物内容或运行结果，不能只有 file_exists。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 

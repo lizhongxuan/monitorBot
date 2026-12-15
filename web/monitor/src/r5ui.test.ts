@@ -54,6 +54,9 @@ describe("UI P0-1 一句话交办多件事", () => {
     expect(splitDelegation("帮我安排一件事：把订单导出成 CSV")!.items).toEqual([expect.objectContaining({ kind: "task", spec: "把订单导出成 CSV" })]);
     expect(splitDelegation("监控本机的 npm test 结果")!.items[0]!.kind).toBe("monitor");
     expect(splitDelegation("监控支付接口 5 分钟失败 3 次")).toBeUndefined();
+    // R6 (real base): the interval in front of the verb, as in the list item, also hands over a monitor.
+    expect(splitDelegation("每 2 分钟监控本机测试结果：在 calc 里跑 npm test，失败时提醒我。")!.items[0]).toMatchObject({ kind: "monitor", everyMinutes: 2 });
+    expect(splitDelegation("每 5 分钟监控支付接口失败次数")).toBeUndefined();
     expect(everyMinutes("每隔 2 小时")).toBe(120);
     expect(everyMinutes("每 0 分钟")).toBeUndefined();
   });

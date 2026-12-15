@@ -97,6 +97,17 @@ export function reportFrom(stdout: string): Record<string, unknown> | undefined 
   }
 }
 
+/**
+ * R6 (real base): `node --test` (spec or TAP reporter) prints its counts as "ℹ pass 1 / ℹ fail 0" or "# pass 1 /
+ * # fail 0", never a JSON report, so every test_report check on such a project failed and the main Bot reworked a
+ * finished task twice. The last summary in the output counts; both counts must be present.
+ */
+export function nodeTestSummary(stdout: string): { passed: number; failed: number } | undefined {
+  const last = (key: string) => [...stdout.matchAll(new RegExp(`^(?:ℹ|#) ${key} (\\d+)\\s*$`, "gm"))].at(-1)?.[1];
+  const passed = last("pass"), failed = last("fail");
+  return passed !== undefined && failed !== undefined ? { passed: Number(passed), failed: Number(failed) } : undefined;
+}
+
 async function runCheck(workspace: string, c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string): Promise<CheckResult> {
   const fail = (detail: string) => ({ name, ok: false, detail });
   if (!c.command?.length) return fail("旧格式检查只读子 Bot 自己写的结果文件，不再采信");
@@ -124,9 +135,11 @@ function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: s
     const tail = run.stderr.trim().slice(-160);
     return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}${tail ? "；" + tail : ""}`);
   }
-  const r = reportFrom(run.stdout);
+  const json = reportFrom(run.stdout);
+  const node = json ? undefined : nodeTestSummary(run.stdout);
+  const r: Record<string, unknown> | undefined = json ?? (node && { numPassedTests: node.passed, numFailedTests: node.failed });
   const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
-  if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告（退出码 ${run.exitCode}）`);
+  if (!r || !Number.isFinite(passed) || !Number.isFinite(failed)) return fail(`没有输出 vitest/jest JSON 报告或 node --test 汇总（退出码 ${run.exitCode}）`);
   const min = c.minPassed ?? 1;
   if (run.exitCode !== 0 || failed > 0 || r.success === false) return fail(`失败 ${failed} 项，退出码 ${run.exitCode}`);
   return passed >= min ? { name, ok: true, detail: `通过 ${passed} 项` } : fail(`只通过 ${passed} 项，少于 ${min}`);

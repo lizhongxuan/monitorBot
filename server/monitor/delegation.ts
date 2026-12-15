@@ -25,7 +25,8 @@ const QUESTION = /[?？]|吗[。！!]*$|呢[。！!]*$|怎么|如何|为什么|�
 const SINGLE = /^(?:帮我安排一件事|安排一件事|交办一件事|交代一件事|交办|新任务)\s*[:：]\s*/;
 const MONITOR = /^(?:请|帮我|麻烦)?\s*(?:持续|一直|定时|定期|长期)?\s*(?:监控|盯着|盯住|盯一下|看着|关注|观察|巡检)|持续(?:监控|关注|检查|观察)|一直盯|每隔?\s*\d+\s*(?:分钟|小时)/;
 // A single message is a local monitor only when it says what on this machine to watch.
-const LOCAL_MONITOR = /^(?:请|帮我|麻烦)?\s*(?:持续|一直|定时|定期)?\s*(?:监控|盯着|盯住|盯一下)(?:一下)?\s*(?:本机|这台电脑|本地|电脑上)?.{0,40}(?:测试|构建|编译|单测|用例|npm|pytest|脚本|命令)/;
+// R6 (real base): "每 2 分钟监控本机测试结果……" on its own went to the main Bot's chat instead of becoming a monitor.
+const LOCAL_MONITOR = /^(?:请|帮我|麻烦)?\s*(?:每隔?\s*\d{1,4}\s*(?:分钟|小时)\s*)?(?:持续|一直|定时|定期)?\s*(?:监控|盯着|盯住|盯一下)(?:一下)?\s*(?:本机|这台电脑|本地|电脑上)?.{0,40}(?:测试|构建|编译|单测|用例|npm|pytest|脚本|命令)/;
 
 // What makes a monitor item a local check the server can re-run.
 const LOCAL_WORDS = /本机|这台电脑|本地|电脑上|测试|构建|编译|单测|用例|npm|pnpm|yarn|pytest|go test|cargo|脚本|命令|退出码|文件夹|目录/i;

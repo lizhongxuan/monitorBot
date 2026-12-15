@@ -1,13 +1,15 @@
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 const root = fileURLToPath(new URL("./web/monitor", import.meta.url));
 
 export default defineConfig({
   root,
   plugins: [react()],
+  // `npm test` runs with --root .; a git worktree under .worktrees/ (another branch, same test database) is not ours.
+  test: { exclude: ["**/node_modules/**", "**/.git/**", ".worktrees/**"] },
   build: {
     outDir: resolve(root, "../../dist/web"),
     emptyOutDir: true,

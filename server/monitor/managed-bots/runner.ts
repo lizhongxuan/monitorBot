@@ -241,7 +241,10 @@ export function sandboxHint(ws: string) {
   return profile ? `\n\n运行测试、构建或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`），` +
     `工作目录用 ${ws}。沙箱里只能写这个目录和临时目录，不能联网。不加前缀的命令需要用户确认。` : "";
 }
-const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。${sandboxHint(ws)}`;
+// R6 (real base, kiro-cli): without a sandbox every command a trial runs (even an inline check script) asks,
+// and nobody can answer a trial's card, so the trial failed. Say so up front.
+const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。` +
+  (sandboxHint(ws) || "\n\n试跑时没人能点同意：只用文件读写工具完成，不运行命令。");
 
 /**
  * Drive one version through creation and every sample (its trial, then every
@@ -703,8 +706,11 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
     const row = await version(tx, botId, v);
     if (!row || !["ACTIVE", "RETIRED"].includes(row.status)) return "gone";
     const busy = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-      AND managed_bot_id=$4 AND managed_version=$5 AND id<>$6 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN')`,
-      [...owner(tx), botId, v, p.taskId])).rows[0]!.n;
+      AND managed_bot_id=$4 AND managed_version=$5 AND id<>$6 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN')
+      AND NOT (status='NEEDS_CONFIRM' AND coalesce(native_run->'pending'->>'id','') LIKE $7)`,
+      // R6 (real base): a task whose rework budget ran out waits for the owner with no executor turn; it held the
+      // sub-Bot's only slot, so every later task of that capability queued ("并发已满") until the owner answered.
+      [...owner(tx), botId, v, p.taskId, REWORK_CARD + "%"])).rows[0]!.n;
     if (busy >= row.spec.limits.concurrency) return "full";
     const botKey = prefix(origin) + row.upstream_bot_id;
     const updated = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET owner_kind='sub',managed_bot_id=$5,managed_version=$6,bot_id=$7,

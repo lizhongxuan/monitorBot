@@ -422,6 +422,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const t = await accept("[拒绝返工] 导出订单");
     const [asked] = await settle([t.id], 40);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
+    // R6 (real base): a task waiting for the owner's rework decision does not hold the sub-Bot's slot.
+    const spec = `jsonb_set(spec,'{limits,concurrency}',to_jsonb($2::int))`;
+    const bot = (await q<{ id: string; active_version: number }>("SELECT id,active_version FROM monitor_managed_bots WHERE capability='order-export' AND status='ACTIVE'"))[0]!;
+    await q(`UPDATE monitor_managed_bot_versions SET spec=${spec} WHERE managed_bot_id=$1 AND version=$3`, [bot.id, 1, bot.active_version]);
+    try {
+      const next = await accept("[漏检] 导出订单（等待决定期间）");
+      expect((await settle([next.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    } finally {
+      await q(`UPDATE monitor_managed_bot_versions SET spec=${spec} WHERE managed_bot_id=$1 AND version=$3`, [bot.id, 4, bot.active_version]);
+    }
     expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
     expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
   });
