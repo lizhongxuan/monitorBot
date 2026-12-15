@@ -1085,7 +1085,7 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   db.plans??=[];db.files??=[];db.jobs??=[];
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
   if(!db.chats.some(t=>t.id===db.currentChat))db.currentChat=db.chats[0].id;
-  pinThread(db.chats.find(t=>t.pinned&&!t.archived)||db.chats.find(t=>t.id===db.currentChat));
+  pinThread(db.chats.find(t=>t.id===db.bots[0].main)||db.chats[0]);
   for(const item of [...db.chats,...db.jobs])if(!db.bots.some(b=>b.id===item.bot))item.bot='B1';
   for(const t of db.chats)if(t.live&&!monitor(t.ref)?.draft)t.live=false;
 }
@@ -1097,7 +1097,7 @@ const jobFor=id=>db.jobs.find(j=>j.id===id);
 const gapById=id=>db.gaps.find(g=>g.id===id);
 function chatTitle(ref){
   const m=monitor(ref),g=gapById(ref);
-  return m?specs[m.type].name:g?gapName(g):incident(ref)?.title||jobFor(ref)?.title||'新对话';
+  return m?specs[m.type].name:g?gapName(g):incident(ref)?.title||jobFor(ref)?.title||'并发子会话';
 }
 function newChat(ref='',bot=currentBot().id){
   const t={id:`C${db.chats.length}`,ref,bot,title:chatTitle(ref),messages:[]};
@@ -1121,7 +1121,7 @@ function talk(ref,live=false){
   t.live=!!(live&&monitor(ref)?.active&&monitor(ref).draft);
   showChat(t);
 }
-let shownThreads=10;
+let shownThreads=8;
 function pinThread(thread){
   for(const other of db.chats)other.pinned=other===thread;
 }
@@ -1129,48 +1129,38 @@ function notifyPin(event){
   const thread=db.chats.find(t=>t.pinned);
   if(thread&&!event.closed)chatMessages(thread).push(['bot','监控通知 · '+event.title+' · '+event.summary,'lookup',[event.id]]);
 }
-function chatHistory(index=0,q=''){
-  const list=db.chats.filter(t=>[t.title,threadTitle(t),t.ref,t.input,...chatMessages(t).map(row=>row[1])].join(' ').toLowerCase().includes(q.toLowerCase()))
-    .sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(b.visited||0)-(a.visited||0));
-  const rows=list.slice(0,index+10);
-  modal('历史对话',`<input id="findChat" type="search" aria-label="搜索对话与消息" placeholder="搜索对话与消息" value="${esc(q)}">`+(rows.map(t=>`<div class="between pair"><div class="grow"><b>${t.archived?'已归档 · ':''}${esc(threadTitle(t))}</b>
-    <p>${esc((t.input?'草稿：'+t.input:t.work?'待确认 · '+t.work.turns.at(-1):t.ref?`${t.ref} · ${chatTitle(t.ref)}`:chatMessages(t).at(-1)?.[1]||'尚未发送消息').slice(0,55))}</p></div>
-    ${t.pinned?'置顶 · '+esc(db.bots.find(b=>b.id===t.bot).name):link('置顶','pinChat:'+t.id)}
-    ${btn(t===conversation()?'当前对话':t.archived?'恢复对话':'继续对话',`resumeChat:${t.id}`,'compact')}</div>`).join('')||'<p>没有匹配的记录</p>'),
-    rows.length<list.length?btn('更多',`history:${index+10}`):'');
-}
 function assistantPicker(){
   modal('Bot 设置',`<label>你的个人助理叫什么<input id="botName" maxlength="20" value="${esc(db.bots[0].name)}"></label><small>默认叫 moni，可以改成你喜欢的名字。</small><p>你交代的事我会安排好、跟到底，进度随时能看。需要你拍板的，我会先问你。</p>`+
     '<div class="row">'+btn('记忆与偏好','paPrefs','compact')+'</div>',btn('保存名字','botName','primary')+btn('取消','close'));
 }
+const jobOwner=j=>j.id==='S1'?'导出验收子 Bot':j.id==='S2'?'筛选验收子 Bot':j.pa?'回归核对子 Bot':botLabel(j.bot);
+// 会话模型：一个主会话长期使用。子会话＝一个任务一个会话（子 Bot 执行），或用户主动让主 Bot 并发开的会话。没有历史对话列表。
+function subSessions(){
+  const main=db.bots[0].main,bot=db.bots[0].name;
+  const jobs=orderedJobs().map(j=>({title:j.title,owner:jobOwner(j),task:j.id,status:jobStatus(j),cmd:'jobInfo:'+j.id}));
+  const chats=db.chats.filter(c=>c.id!==main&&!c.archived&&!jobFor(c.ref)).map(c=>({title:threadTitle(c),owner:bot+'（主 Bot 并发）',task:c.ref||'无任务',
+    status:c.work?'待确认':c.input?'草稿':'进行中',cmd:'resumeChat:'+c.id,current:c===conversation()}));
+  return [...chats,...jobs];
+}
 function botMenu(){
-  const bot=currentBot(),t=conversation();
-  const rank=c=>c.pinned?1:0;
-  const list=db.chats.filter(c=>!c.archived).sort((a,b)=>rank(b)-rank(a)||(b.visited||0)-(a.visited||0));
+  const bot=currentBot(),t=conversation(),main=db.chats.find(c=>c.id===bot.main)||db.chats[0],subs=subSessions();
   return `<div class="bot-menu"><div class="scroll">
     <button class="bot-switch" data-do="botMenu:pick" title="Bot 设置">${tile('bot','purple')}<b class="grow truncate">${esc(bot.name)}</b>${icon('right')}</button>
-    ${btn('新对话','newChat','start-thread','plus')}
-    <div class="between rail-title"><small>最近对话</small>${link('历史对话','history:0')}</div>
-    ${list.slice(0,shownThreads).map(c=>`<div class="line"><button class="item thread-item grow" title="${esc(threadTitle(c))}" data-do="resumeChat:${c.id}" ${current(c===t)}>${icon(c.pinned?'pin':jobFor(c.ref)?'clock':'chat')}<span class="grow truncate">${esc(threadTitle(c))}</span><small>${c.input?'草稿':c.work?'待确认':c.queued?.length?'待发送':c.id===bot.main&&c.title!=='主对话'?'主':''}</small></button>${c.pinned?'<small>置顶 · '+esc(db.bots.find(b=>b.id===c.bot).name)+'</small>':square('置顶会话','pin','pinChat:'+c.id)}</div>`).join('')}
-    ${list.length>shownThreads?btn('更多','moreThreads','compact ghost'):''}
+    <button class="item thread-item" data-do="resumeChat:${main.id}" ${current(t===main)}>${icon('chat')}<span class="grow truncate"><b>主会话</b><small style="display:block">${esc(bot.name)} · 长期对话与工作</small></span></button>
+    <div class="between rail-title"><small>子会话 · ${subs.length}</small></div>
+    ${subs.length?'':'<small>子会话是一个任务一个会话，或你让主 Bot 并发开的会话。现在没有。</small>'}
+    ${subs.slice(0,shownThreads).map(c=>`<button class="item thread-item" title="${esc(c.title)}" data-do="${esc(c.cmd)}" ${current(!!c.current)}><span class="grow truncate"><b>${esc(c.title)}</b><small style="display:block">${esc(c.owner)} · ${esc(c.task)}</small></span>${badge(c.status)}</button>`).join('')}
+    ${subs.length>shownThreads?btn('更多','moreThreads','compact ghost'):''}
     </div><div class="bot-tools">${btn('工具','chatTools','compact ghost','layers')}${btn('Bot 设置','botEdit','compact ghost','settings')}</div></div>`;
 }
 function threadMenu(){
   const t=conversation(),bot=currentBot();
-  modal('对话设置',`<label>对话名称<input id="chatName" maxlength="50" value="${esc(t.title)}"></label>
-    <div class="tool-grid">${btn(t.pinned?'已置顶':'置顶对话','thread:pin','','pin')}${bot.main!==t.id?btn('设为主对话','thread:main')+btn('归档对话','thread:archive'):''}
-    ${btn('活动与用量','activity','','health')}${btn('导出对话','thread:export','','doc')}${btn('搜索消息','history:0','','search')}
-    ${btn('Bot 设置','botEdit','','settings')}</div>`,btn('完成','thread:rename','primary'));
+  modal('会话设置',`<p>${t.id===bot.main?'主会话：长期持续使用，不需要新建或归档。':'子会话：任务或并发工作完成后，在子会话列表里查看。'}</p>
+    <div class="tool-grid">${btn('活动与用量','activity','','health')}${btn('导出会话','thread:export','','doc')}
+    ${btn('Bot 设置','botEdit','','settings')}</div>`,btn('完成','close','primary'));
 }
 function threadAction(key){
   const t=conversation(),bot=currentBot();
-  if(key==='rename'){t.title=$('#chatName').value.trim()||t.title;t.renamed=true}
-  if(key==='pin')pinThread(t);
-  if(key==='main')bot.main=t.id;
-  if(key==='archive'&&bot.main!==t.id){
-    if(t.pinned)return fail("请先置顶另一条会话。");
-    t.archived=true;return showChat(db.chats.find(c=>c.id===bot.main));
-  }
   if(key==='export'){
     const data=[t.title,bot.name,...chatMessages(t).map(([who,msg])=>`${who==='me'?'我':bot.name}：${msg}`)];
     const state=$('.assistant .decision,.assistant .chat-card,#jobCard');
@@ -1192,7 +1182,7 @@ function chatTools(){
   returnFocus=trigger;
   dialog.className='plus-menu';
   dialog.innerHTML=`<span hidden id="modalTitle">对话工具</span>
-    ${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('Show and tell','showFrame','','point')}${btn(db.pa?'返回并行任务':'并行开发示例','paDemo','','layers')}`;
+    ${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('Show and tell','showFrame','','point')}${btn(db.pa?'返回并行任务':'并行开发示例','paDemo','','layers')}${btn('开一个并发子会话','newChat','','plus')}`;
   dialog.showModal();
   dialog.style.left=Math.max(4,Math.min(box.left,innerWidth-dialog.offsetWidth-6))+'px';
   dialog.style.top=Math.max(4,box.top-dialog.offsetHeight-6)+'px';
@@ -1257,11 +1247,10 @@ function contextLine(t){
   return queued+(file?`<div class="context between">${link(file.name,`preview:${file.id}`)}${link('移除引用','detach')}</div>`:'');
 }
 function botHeading(){
-  return `<div class="line grow">${square('历史对话','panel','botMenu')}
+  return `<div class="line grow">${square('会话列表','panel','foldBots')}
     <button class="btn compact ghost bot-picker" data-do="botMenu:pick" aria-label="Bot 设置"><span class="truncate">${esc(currentBot().name)}</span></button></div>
     <div class="actions">
-      <span class="small-new">${square('新对话','plus','newChat')}</span>
-      ${square('对话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看任务记录':db.foldRail?'展开任务栏':'收起任务栏','panel','railToggle')}</span></div>`;
+      ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看任务记录':db.foldRail?'展开任务栏':'收起任务栏','panel','railToggle')}</span></div>`;
 }
 function quickResults(text){
   const needle=text.trim().toLowerCase();
@@ -1271,9 +1260,10 @@ function quickResults(text){
     ...db.monitors.filter(m=>m.active).map(m=>[monitorLabel(m.active),`${liveStatus(m)} · v${m.active.v} · ${m.active.condition}`,`live:${m.id}`]),
     ...db.events.filter(e=>e.closed).map(e=>[e.title,`已归档 · ${e.id}`,`talk:${e.id}`]),
     ['记忆与偏好','这台电脑','paPrefs'],
-    ...botChats().map(t=>[threadTitle(t),t.archived?'恢复对话':'继续对话',`resumeChat:${t.id}`]),
+    ['主会话',db.bots[0].name+' · 长期对话',`resumeChat:${db.bots[0].main}`],
+    ...subSessions().map(c=>[c.title,`子会话 · ${c.owner} · ${c.status}`,c.cmd]),
 
-    ['新对话','操作','newChat'],['任务','操作','tasks'],
+    ['任务','操作','tasks'],
     ['技能与应用','操作','skills'],['文件与产物','操作','files'],['Bot 设置','操作','botEdit'],
     ...Object.entries(pages).map(([k,name])=>[name,'页面',`nav:${k}`])
   ];
@@ -1281,7 +1271,7 @@ function quickResults(text){
     .map(([title,desc,command])=>`<button class="item" data-do="${esc(command)}"><span class="grow"><strong>${esc(title)}</strong><small>${esc(desc)}</small></span>${icon('right')}</button>`).join('')||empty('没有匹配的事项或操作');
 }
 function quickFind(){
-  modal('查找事项与操作',`<input id="quick" type="search" placeholder="搜索任务、对话、Bot 或操作" aria-label="查找事项与操作"><div class="quick-results" id="quickResults"></div><small>↑ ↓ 选择　Enter 打开　Esc 关闭</small>`);
+  modal('查找事项与操作',`<input id="quick" type="search" placeholder="搜索任务、会话、Bot 或操作" aria-label="查找事项与操作"><div class="quick-results" id="quickResults"></div><small>↑ ↓ 选择　Enter 打开　Esc 关闭</small>`);
   quickResults('');$('#quick').focus();
 }
 function taskLine(id,glyph,color,title,desc,status='',action='talk'){
@@ -1519,7 +1509,7 @@ function paChange(j,op){
   }else{
     const stop=op==='pause';
     if(!!j.paused===stop)return name+(stop?' 已暂停。':' 正在运行。');
-    j.paused=stop;note=name+(stop?' 已暂停，进度已保存。':' 已从原进度继续。');
+    j.paused=stop;note=name+(stop?' 已暂停：当前执行已停止，已有产物保留。':' 已继续：新开线程，沿用保留的产物接着做。');
   }
   j.updatedAt=Date.now();record(j,note);return note+' 其他任务不变。';
 }
@@ -1557,8 +1547,8 @@ function paJobDetails(j,back){
     '<small>R17 · 离线演示 · 未合并，未发布</small><section><h3>执行过程</h3>'+historyList(j.log)+'</section>';
   const buttons=(j.done?'':btn(j.paused?'继续':'暂停','paJob:'+j.id+':'+(j.paused?'resume':'pause')))+
     (!j.done&&!j.paused&&(s1||s2)?btn(j.retest?'复验四列样例':'完成本机验证','paJob:'+j.id+':check','primary'):'')+
-    btn('回到对话','resumeChat:'+j.origin);
-  modal('任务详情',body,buttons,false,back?()=>showDrawer(drawerFilter,drawerQuery):null);
+    btn('回到主会话','resumeChat:'+j.origin);
+  modal('子会话 · '+jobOwner(j)+' · '+j.id,body,buttons,false,back?()=>showDrawer(drawerFilter,drawerQuery):null);
 }
 function paMonitor(){
   const p=db.pa;
@@ -1588,9 +1578,7 @@ function paAction(key,id,arg){
   if(key==='paDemo'){
     closeModal();
     if(paThread())return showChat(paThread());
-    const current=conversation();
-    const t=(!current.ref&&!current.input&&!current.work&&!current.goalMode&&!current.renamed&&!current.attachment&&!current.queued?.length&&!chatMessages(current).length)?current:newChat();
-    t.title='R17 并行';
+    const t=db.chats.find(c=>c.id===db.bots[0].main)||db.chats[0];
     t.messages.push(['me',paPrompt],['bot',paStart(t),'lookup',['S1','S2']]);return showChat(t);
   }
   if(key==='paPrefs')return paPrefs();
@@ -1723,7 +1711,7 @@ function sendMessage(value){
   }
   if(!t.work){
     t.work={chat:true,id:editing?m.id:'',type:editing?m.type:'',turns:[],source:'Bot 对话',summary:editing?copy(m.draft||m.active):null,base:editing?revision(m):null};
-    if(!t.ref&&!t.renamed)t.title=text.slice(0,22).replace(/[，。！？.!?]+$/,'')||'新对话';
+    if(!t.ref&&!t.renamed)t.title=text.slice(0,22).replace(/[，。！？.!?]+$/,'')||'并发子会话';
   }
   work=t.work;work.source=$('#origin')?.value||work.source;
   t.messages.push(['me',text]);parseTurn(text);
@@ -1785,8 +1773,8 @@ function readRoute(){
 }
 function navigate(next,section,id='',remember=true){
   if(next==='chat'){
-    if(!section)shownThreads=10;
-    const t=(section?db.chats.find(t=>t.id===section):db.chats.find(t=>t.pinned))||conversation();
+    if(!section)shownThreads=8;
+    const t=(section?db.chats.find(t=>t.id===section):db.chats.find(t=>t.id===db.bots[0].main))||conversation();
     if(db.currentChat!==t.id)shownMessages=30;
     const j=jobFor(t.ref);
     if(j?.done)j.seen=true;
@@ -2549,7 +2537,7 @@ function parseTurn(value){
   if(!text)return fail('请描述希望监控的情况，或选择示例。');
   const checks=[['connection',/连接/],['release',/候选|制品|漏包|合并|发版/],['report',/审批/],['access',/报表|访问/],['privilege',/权限提升|项目负责人/],['role',/授予|高权限角色/],['stock',/库存|华东仓/]];
   const type=checks.find(([,re])=>re.test(text))?.[0]||work.type;
-  if(work.id&&type!==work.type)return work.chat?composer('监控对象已改变，请用「新对话」登记独立需求。'):fail('监控对象已改变，请用「新建监控」登记独立需求。');
+  if(work.id&&type!==work.type)return work.chat?composer('监控对象已改变，请在「＋」里开一个并发子会话登记独立需求。'):fail('监控对象已改变，请用「新建监控」登记独立需求。');
   work.turns.push(text);db.savedText='';save();
   if(!type)return composer('这个示例还不能核验该对象。请选择相近场景，原话会保留供核对。');
   if(type!==work.type){
@@ -2920,7 +2908,7 @@ function jobCard(j){
     ${j.wait&&!j.done?`<small>${esc(summary)} · 已核对 ${count}/3 组样本</small>`:`<p class="prompt-line">${esc(summary)}</p>`}
     ${j.done?'':`<progress aria-label="已核对样本" class="job-progress" max="3" value="${count}"></progress>`}
     ${finished?`<p class="secondary">${j.scope==='risk'?'仅展示风险项。':unknown?'部分样本已过期，请补齐后再判断。':'本次回放未发送告警。'}</p>`:''}
-    ${j.origin?link('返回原对话',`resumeChat:${j.origin}`):''}
+    ${j.origin?link('回到主会话',`resumeChat:${j.origin}`):''}
     ${decisionDetails(finished?'查看结果与证据':'任务详情',details)}
   </div>`;
 }
@@ -3230,9 +3218,8 @@ function action(value){
       if(w.id)w.base=revision(monitor(w.id));else w.conflictBase=revision(monitor(w.conflictId));
       return refreshChat();
     }
-    case 'history':return chatHistory(Number(id),$('#findChat')?.value||'');
     case 'botMenu':
-      if(!id)return chatHistory(0,'');
+      if(!id)return render();
       return assistantPicker();
     case 'botEdit':return assistantPicker();
     case 'botName':{
@@ -3273,8 +3260,8 @@ function action(value){
       t.input=[t.input,who==='me'?text:`引用：${text}\n`].filter(Boolean).join('\n').slice(0,600);
       return refreshChat(true);
     }
-    case 'moreThreads':shownThreads+=10;return render();
-    case 'pinChat':{const thread=db.chats.find(t=>t.id===id);pinThread(thread);return showChat(thread)}
+    case 'foldBots':db.foldBots=!db.foldBots;save();return render();
+    case 'moreThreads':shownThreads+=8;return render();
     case 'resumeChat':return showChat(db.chats.find(t=>t.id===id));
     case 'toolDecision':{
       const t=conversation();
@@ -3474,10 +3461,6 @@ function filterList(el){
   input.focus({preventScroll:true});if(cursor!=null)input.setSelectionRange(cursor,cursor);
 }
 $('#localFile').addEventListener('change',ev=>attachLocal(ev.target));
-function searchChats(el){
-  const cursor=el.selectionStart;
-  chatHistory(0,el.value);$('#findChat').focus();$('#findChat').setSelectionRange(cursor,cursor);
-}
 document.addEventListener('change',ev=>{
   if(['domain','filter'].includes(ev.target.id))filterList(ev.target);
   if(ev.target.id==='conflict'&&work){
@@ -3499,7 +3482,6 @@ document.addEventListener('input',ev=>{
   if(el.id==='findItem'){drawerQuery=el.value;drawerLimit=10;return refreshDrawer()}
   if(el.id==='reason'&&el.dataset.identity){db.returnDrafts[el.dataset.identity]=el.value;save()}
   if(el.id==='quick')return quickResults(el.value);
-  if(el.id==='findChat'&&!ev.isComposing)return searchChats(el);
   if(el.id==='query'&&!ev.isComposing)filterList(el);
   if(el.id==='request'){db.savedText=el.value;save()}
   if(el.id==='message'){conversation().input=el.value;updateSend();save()}
@@ -3508,7 +3490,6 @@ document.addEventListener('input',ev=>{
 });
 document.addEventListener('compositionend',ev=>{
   if(ev.target.id==='query')filterList(ev.target);
-  if(ev.target.id==='findChat')searchChats(ev.target);
 });
 document.addEventListener('keydown',ev=>{
   if(!ev.isComposing&&ev.key==='Escape'&&!dialog.open&&$('.inline-action')){
