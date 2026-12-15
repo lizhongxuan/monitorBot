@@ -21,8 +21,18 @@ export const TASK_ASSIGN = "task.assign";
 export const TASK_CHECK = "task.check";
 export const TASK_IMPROVE = "task.improve";
 export const MANAGED_SWEEP = "managed.sweep";
-export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP] as const;
+// R5 line U: a passed monitor re-runs its frozen command checks (no model call).
+export const TASK_WATCH = "task.watch";
+export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP, TASK_WATCH] as const;
+export const DEFAULT_WATCH_MINUTES = 10;
 export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
+// R5 line H: the task loop only sends, polls and stops. Acceptance checks and
+// trial runs (a frozen command may run 300 s) go to their own check loops, so
+// a pause or a change never waits behind them.
+export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
+export const TASK_CHECK_LOOP_KINDS = MANAGED_JOB_KINDS;
+// Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
+export const TASK_COMMAND_PRIORITY = 10;
 // Dispatch waits (dependencies, a busy Bot) and refresh polls are bounded by
 // time, not by the generic 8-claim limit.
 export const TASK_JOB_MAX_ATTEMPTS = 1_000_000_000;
@@ -90,6 +100,20 @@ interface TaskRow {
   last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
+  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string;
+}
+
+/** What the last watch run of a monitor found (monitor_tasks.watch_state). */
+export interface WatchState { runs: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string }
+
+function monitorView(row: Pick<TaskRow, "kind" | "watch_every_minutes" | "watch_state" | "status" | "acceptance">): TaskView["monitor"] {
+  if (row.kind !== "monitor") return undefined;
+  const w = row.watch_state ?? { runs: 0 };
+  return { everyMinutes: row.watch_every_minutes ?? DEFAULT_WATCH_MINUTES,
+    watching: row.status === "DONE" && row.acceptance === "PASSED" && !w.paused, runs: w.runs ?? 0,
+    ...(w.lastRunAt ? { lastRunAt: w.lastRunAt } : {}), ...(typeof w.lastOk === "boolean" ? { lastOk: w.lastOk } : {}),
+    ...(w.lastDetail ? { lastDetail: w.lastDetail.slice(0, 300) } : {}),
+    ...(w.nextAt && row.status === "DONE" && !w.paused ? { nextAt: w.nextAt } : {}) };
 }
 
 type AcceptanceCheckView = NonNullable<TaskView["acceptanceEvidence"]>["checks"][number];
@@ -102,6 +126,9 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
 }
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
+  t.kind,t.watch_every_minutes,t.watch_state,
+  coalesce((SELECT left(r.spec,1000) FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
+     AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=t.revision),'') AS request,
   (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
      FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
@@ -135,7 +162,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
-    sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary,
+    sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request: row.request,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
     ...(row.evidence ? { acceptanceEvidence: { revision: row.evidence.revision, verdict: row.evidence.verdict,
       checks: row.evidence.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
@@ -145,6 +172,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.last_confirmation ? { lastConfirmation: { state: row.last_confirmation.state,
       ...(row.last_confirmation.reason ? { reason: row.last_confirmation.reason } : {}),
       at: new Date(row.last_confirmation.at).toISOString() } } : {}),
+    ...(row.kind === "monitor" ? { monitor: monitorView(row)! } : {}),
   };
 }
 
@@ -240,15 +268,19 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
     if (seen.rows[0]!.n !== new Set(dependsOn).size) reject(400, "依赖的任务不存在或不可见。");
   }
   const botId = parent.bot_id?.startsWith("native:") ? parent.bot_id : mainBot;
+  const monitor = body.kind === "monitor";
+  const every = body.everyMinutes ?? DEFAULT_WATCH_MINUTES;
+  if (monitor && !(Number.isInteger(every) && every >= 1 && every <= 1440)) reject(400, "监控间隔需在 1 到 1440 分钟之间。");
   const id = randomUUID();
   const chatId = randomUUID();
   // The sub-session's FK to the task is deferred, so both rows land together.
   await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
     VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent.id]);
   await tx.query(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id,
-      chat_id,parent_chat_id,depends_on,summary)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12)`,
-    [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, botId ? "已受理，排队中" : "已受理，等待连接助手"]);
+      chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14)`,
+    [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, botId ? "已受理，排队中" : "已受理，等待连接助手",
+      monitor ? "monitor" : "task", monitor ? every : null]);
   await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
     VALUES ($1,$2,$3,$4,1,$5,$6)`, [...keys, id, message, body.requestId]);
   await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
@@ -287,11 +319,11 @@ export function parseSendId(id: string): { taskId: string; revision: number; att
   return m ? { taskId: m[1]!, revision: Number(m[2]), attempt: Number(m[3]) } : undefined;
 }
 
-export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
+export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0, priority = 0) {
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
   await enqueueJob(tx, { id: randomUUID(), kind: TASK_DISPATCH, aggregateType: "task", aggregateId: input.taskId,
     dedupeKey: `${TASK_DISPATCH}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
-    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(priority ? { priority } : {}), ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
 }
 
 export async function enqueueRefresh(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
@@ -302,7 +334,8 @@ async function enqueueTaskJob(tx: StoreTransaction, kind: string, input: Omit<Ta
   const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
   await enqueueJob(tx, { id: randomUUID(), kind, aggregateType: "task", aggregateId: input.taskId,
     dedupeKey: `${kind}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
-    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(kind === TASK_PAUSE ? { priority: TASK_COMMAND_PRIORITY } : {}),
+    ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
 }
 
 // Exported so the workbench fallback (web countTasks) is tested against it.
@@ -406,7 +439,8 @@ export async function listCommands(tx: StoreTransaction, taskId: string): Promis
     ORDER BY requested_at DESC,id DESC LIMIT 50`, [...keys, taskId]);
   return { items: rows.rows.map(commandView) };
 }
-interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown }
+interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown;
+  kind: "task" | "monitor"; acceptance: string; watch_state: WatchState | null }
 
 /**
  * Commands on one task. Each one is idempotent by requestId, checks
@@ -419,6 +453,18 @@ interface LockedTask { revision: number; holder_seq: string; status: TaskStatus;
  * - resume: only from PAUSED; next attempt in the same sub-session, first in
  *   the paused thread.
  */
+/** A monitor whose first run passed and whose checks the server keeps re-running. */
+const watching = (t: Pick<LockedTask, "kind" | "status" | "acceptance" | "watch_state">) =>
+  t.kind === "monitor" && t.status === "DONE" && t.acceptance === "PASSED" && !t.watch_state?.paused;
+
+/** The next watch run of a monitor (one job per task revision and holder). */
+export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
+  const payload: TaskJobPayload = { ...input, userId: tx.scope.userId };
+  await enqueueJob(tx, { id: randomUUID(), kind: TASK_WATCH, aggregateType: "task", aggregateId: input.taskId,
+    dedupeKey: `${TASK_WATCH}:${input.taskId}:${input.revision}:${input.holderSeq}`, payload,
+    maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
+}
+
 /**
  * B5: a short title made from the request when none was given. Local paths
  * and links are shortened to their last part, polite openers are dropped, and
@@ -456,7 +502,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   const message = body.message?.trim() ?? "";
   if (body.kind === "revise" && (!message || message.includes("\0") || message.length > 20_000)) reject(400, "请填写修改后的需求。");
   if (body.kind !== "revise" && body.message !== undefined) reject(400, "暂停和继续不接受需求内容。");
-  const task = (await tx.query<LockedTask>(`SELECT revision,holder_seq,status,thread_id,attempt,native_run FROM monitor_tasks
+  const task = (await tx.query<LockedTask>(`SELECT revision,holder_seq,status,thread_id,attempt,native_run,kind,acceptance,watch_state FROM monitor_tasks
     WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
@@ -490,10 +536,16 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       await set(`revision=$6,acceptance='NONE',status='PAUSING',summary='需求已更新，正在停止旧版本的执行'`, [revision]);
       await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision, holderSeq, attempt: task.attempt, commandId, then: "revise" });
     } else {
-      await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行'`, [revision]);
+      await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行',watch_state=watch_state-'paused'`, [revision]);
       await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1,
-        ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) });
+        ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) }, 0, TASK_COMMAND_PRIORITY);
     }
+  } else if (body.kind === "pause" && watching(task)) {
+    // A passed monitor only stops re-running its checks; nothing runs upstream.
+    await set(`status='PAUSED',summary='监控已暂停，不再定时检查',watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||'{"paused":true}'::jsonb`, []);
+  } else if (body.kind === "resume" && task.kind === "monitor" && task.status === "PAUSED" && task.watch_state?.paused) {
+    await set(`status='DONE',summary='监控已继续，马上检查一次',watch_state=watch_state-'paused'`, []);
+    await enqueueWatch(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
   } else if (body.kind === "pause") {
     if (task.status === "QUEUED" && !dispatched) {
       await set(`status='PAUSED',summary='已暂停，尚未开始执行'`, []);

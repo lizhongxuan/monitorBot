@@ -133,6 +133,7 @@
 .work-header nav {gap:26px;margin-left:26px;}
 .work-header nav button {padding:0 3px;font-weight:550;color:#657289;gap:7px;}
 .work-header nav button[aria-current] {color:var(--accent);font-weight:650;}
+.work-header nav .nav-signal {width:7px;height:7px;border-radius:50%;background:var(--red);flex:none;margin-left:-3px;align-self:flex-start;margin-top:14px;}
 .work-header nav button[aria-current]::after {inset-inline:0;}
 .work-user {gap:15px;}
 .mb-task-rail .mb-task-head h2 {margin-right:auto;}

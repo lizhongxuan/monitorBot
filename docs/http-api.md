@@ -523,3 +523,15 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 **模型**　一条事件里规则能判的先按规则出结论，只把判不了的规则交给模型；模型的 UNKNOWN 不会覆盖规则的 RISK。`MONITOR_MODEL_DAILY_LIMIT`（默认 200，0 表示不调模型）按 `monitor_model_calls` 统计当天调用；超过后按规则判为待确认交人工，当天审计一次 `model.budget.exceeded`。
 
 **采集单链**　所有补排的 `collector.poll`（下一次、恢复、切换、回退）都走 `scheduleCollectorPoll`：先取采集器级事务锁，同版本已有排队采集就复用（需要时提前），不再起第二条链。
+
+## 任务循环、本地运行上限与沙箱回退（R5 线 H）
+
+接口不变，只改 Worker 怎么处理任务作业。
+
+**两类循环**　任务循环只领 `task.dispatch`、`task.refresh`、`task.pause`（`TASK_LOOP_KINDS`）。`task.assign`、`task.check`、`task.improve`、`managed.sweep`（`TASK_CHECK_LOOP_KINDS`，含主 Bot 安排、试跑和独立验收）由单独的验收循环领取，默认 4 个并行（`MONITOR_TASK_CHECK_LOOPS`，1–8）。一条验收命令跑满 300 秒时，其他任务的派工、刷新和暂停照常进行。
+
+**命令优先**　暂停作业（含“修改”先停旧版本）和修改后的重新派发写入 `jobs.priority=10`，比普通派发和刷新先被领取。
+
+**本地运行上限**　`MONITOR_TASK_MAX_RUNNING`（1–1000，默认 16，与 OpenMausBot 每个 Bot 的默认线程上限一致）限制一个成员同时占名额的任务数。占名额：`RUNNING`、`PAUSING`、已发给执行端但被执行端排队的任务，以及正在发送的派发。不占名额：`PAUSED`、`NEEDS_CONFIRM`、`CHECKING`、`UNKNOWN`，以及监控规则。满额时任务保持 `QUEUED`，`summary` 为“本地排队：同时运行已达 N 项上限”，约每 3 秒再看一次，不计入等待超时。名额在发送边界的同一事务里按成员加锁核对，多个 Worker 也不会超额。
+
+**沙箱回退**　`MONITOR_SANDBOX_FALLBACK=unisolated`（默认不设）：`sandbox-exec` 用不了时，`test_report`/`exit_code` 检查仍在任务目录、用冻结命令、用临时 HOME 和精简环境变量运行，只是不套沙箱。每项检查的 `detail` 以“未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）”开头，工作台的验收证据里能直接看到；运行日志多一个字段 `sandboxed:false`。不设时行为不变：命令不运行，检查判不通过。

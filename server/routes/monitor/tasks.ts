@@ -56,10 +56,11 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => getTask(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Body: AcceptTaskBody }>("/api/monitor/tasks", {
-      preValidation: strictKeys(["requestId", "message", "title", "sessionId", "dependsOn"]),
+      preValidation: strictKeys(["requestId", "message", "title", "sessionId", "dependsOn", "kind", "everyMinutes"]),
       schema: { body: { type: "object", additionalProperties: false, required: ["requestId", "message"], properties: {
         requestId, message: { type: "string", minLength: 1, maxLength: 20_000 }, title: { type: "string", minLength: 1, maxLength: 120 },
         sessionId: uuid, dependsOn: { type: "array", maxItems: 32, uniqueItems: true, items: uuid },
+        kind: { enum: ["task", "monitor"] }, everyMinutes: { type: "integer", minimum: 1, maximum: 1440 },
       } } },
     }, async request => tx(request, async (t, actor) => acceptTask(t, request.body, await mainBot(t, config, actor))));
     routes.post<{ Params: { id: string }; Body: TaskCommandBody }>("/api/monitor/tasks/:id/commands", {

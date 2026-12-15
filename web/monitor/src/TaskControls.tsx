@@ -16,11 +16,13 @@ export function TaskControlBar({ task, flying, last, run, revise, compact }: {
   run: (kind: "pause" | "resume") => void; revise: () => void;
 }) {
   const c = taskControls(task, flying, last);
+  // UI P2-7: a finished task has nothing to pause; only "修改" stays.
+  const ended = (task.status === "DONE" || task.status === "FAILED") && !task.monitor?.watching;
   return <div className={"task-controls" + (compact ? " compact" : "")} role="group" aria-label="任务操作">
     <div className="mb-line task-buttons">
-      <button className={c.primary.kind === "resume" ? "mb-primary" : ""} disabled={!c.primary.enabled} aria-busy={!!flying || task.status === "PAUSING"}
+      {!ended && <button className={c.primary.kind === "resume" ? "mb-primary" : ""} disabled={!c.primary.enabled} aria-busy={!!flying || task.status === "PAUSING"}
         data-command={c.primary.kind} onClick={() => run(c.primary.kind)}>
-        {(flying === c.primary.kind || task.status === "PAUSING") && <span className="spin" aria-hidden="true" />}{c.primary.label}</button>
+        {(flying === c.primary.kind || task.status === "PAUSING") && <span className="spin" aria-hidden="true" />}{c.primary.label}</button>}
       <button disabled={!c.revise.enabled} data-command="revise" title="回主会话写下要怎么改" onClick={revise}>{c.revise.label}</button>
     </div>
     {c.note && <p className="task-note" data-tone={task.status === "UNKNOWN" ? "amber" : undefined} role="status">{c.note}</p>}
@@ -78,7 +80,13 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     {expired && <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>}
     {question && !expired && <>
       {!!a.options.length && <div className="mb-options">{a.options.map((o, i) =>
-        <button key={i} disabled={locked} aria-pressed={text === o} onClick={() => setText(o)}>{o}</button>)}</div>}
+        <button key={i} disabled={locked} aria-pressed={text === o} onClick={e => {
+          setText(o);
+          // UI P2-10: picking an option only fills the answer; the submit button is next.
+          const submit = e.currentTarget.closest(".task-confirm")?.querySelector<HTMLButtonElement>("[data-answer=allow]");
+          requestAnimationFrame(() => submit?.focus());
+        }}>{o}</button>)}</div>}
+      {a.options.includes(text) && <small className="task-picked" role="status">已选「{text}」，点「提交回答」后生效。</small>}
       <textarea rows={2} aria-label="补充回答" placeholder="输入回答…" maxLength={4000} value={text} disabled={locked} onChange={e => setText(e.target.value)} />
     </>}
     {error && <p className="mb-error" role="alert">{error}</p>}

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runSandboxed, sandboxDir } from "../sandbox.ts";
+import { runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
 
@@ -69,6 +69,9 @@ export function csvHeader(text: string): string[] {
   return cells.map(c => c.trim());
 }
 
+/** NFKC folds full-width ASCII (？！：，ＡＢ１２) onto the plain forms. */
+export const sameText = (s: string) => s.normalize("NFKC");
+
 function field(value: unknown, path: string): unknown {
   return path.split(".").reduce<unknown>((v, k) => v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined, value);
 }
@@ -104,12 +107,22 @@ async function runCheck(workspace: string, c: Extract<Check, { kind: "test_repor
   const dir = join(sandboxDir(), "checks");
   const log = join(dir, `${Date.now()}-${randomUUID()}.json`);
   await mkdir(dir, { recursive: true, mode: 0o700 }).then(() => writeFile(log, JSON.stringify({ workspace: root, command: c.command,
-    exitCode: run.exitCode, timedOut: run.timedOut, stdout: run.stdout.slice(-200_000), stderr: run.stderr.slice(-50_000) }), { mode: 0o600 }))
+    sandboxed: run.sandboxed, exitCode: run.exitCode, timedOut: run.timedOut, stdout: run.stdout.slice(-200_000), stderr: run.stderr.slice(-50_000) }), { mode: 0o600 }))
     .catch(() => undefined);
+  const result = judge(c, name, run);
+  // R5 line H: a run without the sandbox is named in the evidence the workbench shows.
+  return run.sandboxed ? result : { ...result, detail: UNISOLATED + (result.detail ? "；" + result.detail : "") };
+}
+
+export const UNISOLATED = "未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）";
+
+function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, run: SandboxRun): CheckResult {
+  const fail = (detail: string) => ({ name, ok: false, detail });
   if (run.timedOut) return fail("命令超时，已终止");
   if (c.kind === "exit_code") {
     const expected = c.expected ?? 0;
-    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}；${run.stderr.slice(-160)}`);
+    const tail = run.stderr.trim().slice(-160);
+    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}${tail ? "；" + tail : ""}`);
   }
   const r = reportFrom(run.stdout);
   const passed = Number(r?.numPassedTests), failed = Number(r?.numFailedTests);
@@ -123,7 +136,7 @@ async function one(workspace: string, c: Check, since: number, reply?: string): 
   const name = checkName(c);
   if (c.kind === "test_report" || c.kind === "exit_code") return runCheck(workspace, c, name);
   if (c.kind === "reply_contains") {
-    const ok = typeof reply === "string" && reply.includes(c.text);
+    const ok = typeof reply === "string" && sameText(reply).includes(sameText(c.text));
     return { name, ok, ...(ok ? {} : { detail: reply === undefined ? "没有试跑回复" : "回复里没有该内容" }) };
   }
   const file = await readInside(workspace, c.path, since);
@@ -137,7 +150,8 @@ async function one(workspace: string, c: Check, since: number, reply?: string): 
       const missing = c.columns.filter(col => !header.includes(col));
       return missing.length ? fail("缺少列：" + missing.join("、") + "；实际表头：" + header.join(",").slice(0, 200)) : { name, ok: true };
     }
-    case "file_contains": return file.text.includes(c.text) ? { name, ok: true } : fail("未找到该内容");
+    // UI P1-5: full-width and half-width forms count as the same text (？ = ?, ： = :).
+    case "file_contains": return sameText(file.text).includes(sameText(c.text)) ? { name, ok: true } : fail("未找到该内容");
     case "json_field": {
       const value = parseJson(file.text);
       if (value === undefined) return fail("不是有效的 JSON");

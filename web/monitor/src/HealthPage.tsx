@@ -1,6 +1,6 @@
 import type { Health } from "./types";
 import { HealthIssues } from "./HealthIssues";
-import { groups, healthSummary, issueTitle, metric } from "./health-model";
+import { failedTotal, groups, healthSummary, issueTitle, metric } from "./health-model";
 import "./health-issues.css";
 
 interface Props {
@@ -56,8 +56,9 @@ export function HealthPage({ health, revision, canInspect, onOpen, receipts }: P
           <small>{metric(metrics,"staleDataSources")} 个来源超时</small></div>
         <div>积压任务<strong>{metric(metrics,"queuedJobs")}</strong>
           <small>{metric(metrics,"runningJobs")} 个执行中</small></div>
-        <div>失败操作<strong>{metric(metrics,"failedOperations24h")}</strong>
-          <small>{metric(metrics,"unknownBotSubmissions")} 项提交待核对</small></div>
+        {/* UI P1-6: failed tasks count too, not only monitoring operations. */}
+        <div>失败操作<strong>{failedTotal(metrics)}</strong>
+          <small>其中任务 {metric(metrics,"failedTasks24h")} 项 · {metric(metrics,"unknownBotSubmissions")} 项提交待核对</small></div>
         <div>通知送达<strong>{metrics.notifications24h===0 ? "暂无通知" : metric(metrics,"deliveredNotifications24h")+" / "+metric(metrics,"notifications24h")}</strong>
           <small>不含已静默通知</small></div>
       </div>

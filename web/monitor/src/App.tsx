@@ -6,6 +6,7 @@ import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
 import { HealthPage, HealthBrief } from "./HealthPage";
 import { Audit, Desk, Finder, type Entry } from "./WorkViews";
 import { assistantApi } from "./assistant";
+import { useAssistantStatus } from "./assistant-status";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
 import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
@@ -613,6 +614,10 @@ export function App() {
   const chatOpen = canChat && destination === "chat";
   const view: View = destination==="chat" ? "reviews" : destination==="todo" && !canChat ? "events"
     : destination==="audit" && !isAdmin ? "health" : destination;
+  // UI P1-3: the navigation marks 系统健康 when the local assistant service is offline.
+  const assistantStatus = useAssistantStatus(canChat);
+  // UI P2-10: the window title names the page, as in the design ("页名 · MonitorBot").
+  useEffect(() => { document.title = (chatOpen ? "Bot 对话" : sections[view]) + " · MonitorBot"; }, [chatOpen, view]);
 
   if (data.session.state === "loading" || (!actor && authOptions===undefined)) return <LoadState state="loading" onRetry={() => void refresh()} />;
 
@@ -1409,6 +1414,7 @@ export function App() {
   return (
     <div className="work-shell">
       <Header view={chatOpen?"chat":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
+        healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
         ...(Object.keys(paths) as Destination[]).filter(id=>(canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
@@ -1442,6 +1448,7 @@ export function App() {
         />
       </div>}
       {!chatOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
+        <h1 className="sr-only">{sections[view]}</h1>
         {isDesk(view) ? pageContent : <div className="work-sheet">
           <div className="tab-strip">
             <SectionTabs view={view} navigate={navigate} canChat={canChat} canAudit={isAdmin} count={openGaps.length}/>

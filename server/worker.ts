@@ -28,7 +28,7 @@ import type { Actor } from "./monitor/domain.ts";
 import { MonitorDatabase } from "./monitor/store/database.ts";
 import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
-import { TASK_JOB_KINDS } from "./monitor/tasks.ts";
+import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
 import {
   MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
@@ -4309,8 +4309,11 @@ async function run(): Promise<void> {
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
     // PA-12: a slow model must not hold up due checks and notices.
     runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":model", kinds: MODEL_JOB_KINDS, handle, stopped: () => stopping }),
-    runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_JOB_KINDS, handle, stopped: () => stopping,
+    runJobLoop({ database, scopes, schedulerKey: schedulerKey + ":tasks", kinds: TASK_LOOP_KINDS, handle, stopped: () => stopping,
       sweep: taskSweep, sweepEveryMs: 5_000 }),
+    // R5 line H: acceptance checks and trial runs (up to 300 s each) on their own loops.
+    ...Array.from({ length: config.taskCheckLoops ?? 4 }, (_, i) => runJobLoop({ database, scopes,
+      schedulerKey: `${schedulerKey}:checks:${i}`, kinds: TASK_CHECK_LOOP_KINDS, handle, stopped: () => stopping })),
   ]);
   clearInterval(reminders);
   await database.close();

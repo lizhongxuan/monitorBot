@@ -184,6 +184,7 @@ export async function nativeTurn(origin:string,out:Call) {
   return nativeSettle(origin,out,await nativeInspect(origin,out));
 }
 
+export const OFFLINE_ANSWER="本机助手服务暂时连不上，这条消息没有发出。服务恢复后再发一次即可。";
 export async function nativeSubmit(origin:string,out:Call & {message:string}) {
   const {profile:p,turnId,message}=out;
   let {thread,run}=out;
@@ -217,6 +218,9 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
     if(sent&&thread&&run)return {status:"WORKING",thread,run,answer:null};
     if(e instanceof Error && "statusCode" in e && e.statusCode===409)
       return {status:"FAILED",thread:out.thread,answer:e.message};
+    // UI P1-4: nothing reached the executor. Callers wait for it instead of failing.
+    if(e instanceof Error && "statusCode" in e && e.statusCode===503)
+      return {status:"FAILED",thread:out.thread,answer:OFFLINE_ANSWER,offline:true as const};
     return {status:"FAILED",thread:out.thread,answer:"无法连接助手或配置已变化，请检查 Bot 设置后重试。"};
   }
 }

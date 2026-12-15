@@ -66,20 +66,34 @@ export function ensureSandbox(taskHome: string, dir = sandboxDir()): string | nu
   return path;
 }
 
-export interface SandboxRun { exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; sandboxed: true }
+/**
+ * R5 line H: MONITOR_SANDBOX_FALLBACK=unisolated lets the verifier run its
+ * frozen command without the sandbox when none can be applied (for example a
+ * worker that is itself inside a sandbox). Off by default; such a run is
+ * returned with sandboxed: false and its evidence says so.
+ */
+export function sandboxFallback(): boolean {
+  return process.env.MONITOR_SANDBOX_FALLBACK?.trim() === "unisolated";
+}
+
+export interface SandboxRun { exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; sandboxed: boolean }
 const MAX_OUTPUT = 1024 * 1024;
 
 /**
  * Run argv (no shell) in the task folder under the sandbox. HOME points at a
  * fresh temporary directory, and only PATH and locale come from this process.
+ * Without a sandbox it returns unavailable, unless sandboxFallback() is on:
+ * then the same command runs the same way, only without sandbox-exec.
  */
 export async function runSandboxed(taskHome: string, argv: string[], options: { timeoutMs?: number; dir?: string } = {}): Promise<SandboxRun | { unavailable: string }> {
   const profile = ensureSandbox(taskHome, options.dir);
-  if (!profile) return { unavailable: "这台电脑没有可用的沙箱（sandbox-exec）" };
+  if (!profile && !sandboxFallback()) return { unavailable: "这台电脑没有可用的沙箱（sandbox-exec）" };
+  if (!argv[0]) return { unavailable: "命令为空" };
+  const [command, args] = profile ? [SANDBOX_EXEC, ["-f", profile, ...argv]] : [argv[0], argv.slice(1)];
   const home = mkdtempSync(join(tmpdir(), "moni-check-"));
   try {
     return await new Promise<SandboxRun>((done, fail) => {
-      const child = spawn(SANDBOX_EXEC, ["-f", profile, ...argv], {
+      const child = spawn(command, args, {
         cwd: taskHome, stdio: ["ignore", "pipe", "pipe"],
         env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: home, LANG: process.env.LANG ?? "C.UTF-8", CI: "1" },
       });
@@ -88,7 +102,7 @@ export async function runSandboxed(taskHome: string, argv: string[], options: { 
       child.stderr.on("data", d => { if (stderr.length < MAX_OUTPUT) stderr += d; });
       const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, Math.max(1_000, Math.min(600_000, options.timeoutMs ?? 120_000)));
       child.on("error", e => { clearTimeout(timer); fail(e); });
-      child.on("close", code => { clearTimeout(timer); done({ exitCode: code, stdout, stderr, timedOut, sandboxed: true }); });
+      child.on("close", code => { clearTimeout(timer); done({ exitCode: code, stdout, stderr, timedOut, sandboxed: !!profile }); });
     });
   } finally {
     rmSync(home, { recursive: true, force: true });

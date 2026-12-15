@@ -1,7 +1,7 @@
 // Pure session-list logic for the personal-assistant workbench: one main
 // session plus every other conversation as a sub-session (design 1.2).
 import type { ChatSummary } from "./chat-contract";
-import type { SessionView, TaskCounts, TaskStatus, TaskView } from "./task-contract";
+import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskView } from "./task-contract";
 
 export type SubGroup = "ask" | "run" | "done";
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
@@ -35,6 +35,21 @@ export interface SubRow {
   attempt?: number;
   revision?: number;
   readOnly: boolean;
+  // R5 line U: the owner's full request (current revision) and, for a monitor, its watch state.
+  request?: string;
+  monitor?: TaskMonitorView;
+}
+
+/**
+ * The label, tone and group a row shows. A monitor that keeps watching is
+ * "监控中" under 进行中 (it is not finished); a paused one says so.
+ */
+export function rowMeta(row: Pick<SubRow, "status" | "monitor">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+  const m = row.monitor;
+  if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
+    : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
+  if (m && row.status === "PAUSED") return { ...statusMeta.PAUSED, label: "监控已暂停" };
+  return statusMeta[row.status];
 }
 
 const legacyStatus: Record<ChatSummary["status"], TaskStatus> = {
@@ -71,26 +86,26 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
       exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
-      readOnly: true });
+      readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;
     rows.set(c.id, { id: c.id, chatId: c.id, taskId: null, receipt: null, title: c.title || "旧对话", exec: "旧对话",
       ownerKind: "legacy", status: fromLegacy(c.status), summary: "", updatedAt: c.updatedAt, readOnly: true });
   }
-  return [...rows.values()].sort((a, b) => statusMeta[a.status].rank - statusMeta[b.status].rank
+  return [...rows.values()].sort((a, b) => rowMeta(a).rank - rowMeta(b).rank
     || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id));
 }
 
 export function matchRow(row: SubRow, query: string) {
   const needle = query.trim().toLowerCase();
-  return !needle || [row.title, row.exec, statusMeta[row.status].label, row.receipt ?? "", row.summary]
+  return !needle || [row.title, row.exec, rowMeta(row).label, row.receipt ?? "", row.summary]
     .join(" ").toLowerCase().includes(needle);
 }
 
 export function groupRows(rows: SubRow[], query: string, filter: SubFilter) {
-  const shown = rows.filter(r => (filter === "all" || statusMeta[r.status].group === filter) && matchRow(r, query));
-  const of = (g: SubGroup) => shown.filter(r => statusMeta[r.status].group === g);
+  const shown = rows.filter(r => (filter === "all" || rowMeta(r).group === filter) && matchRow(r, query));
+  const of = (g: SubGroup) => shown.filter(r => rowMeta(r).group === g);
   return { shown: shown.length, ask: of("ask"), run: of("run"), done: of("done") };
 }
 
@@ -128,16 +143,22 @@ export function mergeTasks(current: TaskView[], changes: TaskView[]) {
 }
 
 export function subBots(rows: SubRow[]) {
-  const bots = new Map<string, { name: string; live: number; total: number }>();
+  const bots = new Map<string, { name: string; live: number; paused: number; total: number }>();
   for (const r of rows) {
     if (r.ownerKind !== "sub") continue;
-    const b = bots.get(r.exec) ?? { name: r.exec, live: 0, total: 0 };
+    const b = bots.get(r.exec) ?? { name: r.exec, live: 0, paused: 0, total: 0 };
     b.total++;
-    if (statusMeta[r.status].group !== "done") b.live++;
+    // UI P2-7: a paused task is not "进行中".
+    if (r.status === "PAUSED") b.paused++;
+    else if (rowMeta(r).group !== "done") b.live++;
     bots.set(r.exec, b);
   }
   return [...bots.values()].sort((a, b) => b.live - a.live || a.name.localeCompare(b.name, "zh-CN"));
 }
+
+/** "2 个进行中" / "1 个已暂停" / "空闲" for one sub-Bot. */
+export const botLoad = (b: { live: number; paused?: number }) =>
+  b.live ? b.live + " 个进行中" : b.paused ? b.paused + " 个已暂停" : "空闲";
 
 export const sayInMainPrefix = (title: string) => `关于子会话「${title}」：`;
 export function appendLine(draft: string, line: string) {

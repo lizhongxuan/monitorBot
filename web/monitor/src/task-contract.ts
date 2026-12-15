@@ -48,6 +48,8 @@ export interface TaskView {
   dependsOn: string[];
   // Short, user-facing line for the current state; never upstream raw output.
   summary: string;
+  // R5 line U: what the owner asked for in the current revision (first 1000 characters).
+  request: string;
   createdAt: string;
   updatedAt: string;
   // Only while status is NEEDS_CONFIRM: the one live card the owner may answer
@@ -66,6 +68,21 @@ export interface TaskView {
   // Older results kept per revision (monitor_task_revisions.archived), oldest
   // first; never the current result. PA-05.
   archived?: TaskArchivedResult[];
+  // R5 line U: only for a monitor. After its first run passes, the server
+  // re-runs the frozen command checks every everyMinutes, without a model call.
+  monitor?: TaskMonitorView;
+}
+
+export interface TaskMonitorView {
+  everyMinutes: number;
+  // True while the server keeps re-running the checks (passed and not paused).
+  watching: boolean;
+  runs: number;
+  lastRunAt?: string;
+  lastOk?: boolean;
+  // Short, user-facing line about the last run.
+  lastDetail?: string;
+  nextAt?: string;
 }
 
 export interface TaskAcceptanceEvidence {
@@ -130,6 +147,9 @@ export interface AcceptTaskBody {
   title?: string;
   sessionId?: string;
   dependsOn?: string[];
+  // "monitor": keep watching after the first run passes (default every 10 minutes).
+  kind?: "task" | "monitor";
+  everyMinutes?: number;
 }
 export interface AcceptTaskResult { task: TaskView; replayed: boolean }
 

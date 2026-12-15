@@ -29,6 +29,10 @@ export interface AppConfig {
   nativeBotIds?: string[];
   /** PA-05: sub-Bots on (MONITOR_MANAGED_BOTS=1); always the PA-02 fixed folder. Unset = tasks run on the main Bot. */
   managedRoot?: string;
+  /** R5 line H: at most this many of a member's tasks run at once (MONITOR_TASK_MAX_RUNNING, default 16); the rest wait as QUEUED. */
+  taskMaxRunning?: number;
+  /** R5 line H: parallel worker loops for acceptance checks and trial runs (MONITOR_TASK_CHECK_LOOPS, default 4). */
+  taskCheckLoops?: number;
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -127,6 +131,12 @@ function maxOutstandingSourceEvents(env: NodeJS.ProcessEnv): number {
   if (!Number.isInteger(value) || value < 1 || value > 100_000) {
     throw new Error("MONITOR_SOURCE_EVENT_CAPACITY_PER_PROJECT must be an integer from 1 to 100000");
   }
+  return value;
+}
+
+function boundedInteger(raw: string | undefined, fallback: number, min: number, max: number, name: string): number {
+  const value = Number(raw?.trim() || fallback);
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${name} must be an integer from ${min} to ${max}`);
   return value;
 }
 
@@ -239,6 +249,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const managedFlag = env.MONITOR_MANAGED_BOTS?.trim() ?? "";
   if (!["", "0", "1"].includes(managedFlag)) throw new Error("MONITOR_MANAGED_BOTS must be 0 or 1");
   if (managedFlag === "1" && !taskOrigin) throw new Error("MONITOR_MANAGED_BOTS needs MONITOR_TASKS_BASE_URL");
+  const taskMaxRunning = boundedInteger(env.MONITOR_TASK_MAX_RUNNING, 16, 1, 1000, "MONITOR_TASK_MAX_RUNNING");
+  // At most 8: with the three other worker loops, their transactions and lease
+  // renewals stay well inside the worker's database pool (DATABASE_POOL_MAX, 20).
+  const taskCheckLoops = boundedInteger(env.MONITOR_TASK_CHECK_LOOPS, 4, 1, 8, "MONITOR_TASK_CHECK_LOOPS");
+  // Read by server/monitor/sandbox.ts at run time; checked here so a typo fails at start-up.
+  if (!["", "unisolated"].includes(env.MONITOR_SANDBOX_FALLBACK?.trim() ?? "")) throw new Error("MONITOR_SANDBOX_FALLBACK must be empty or unisolated");
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
   const botId = env.MONITOR_SEARCH_BOT_ID?.trim() ?? "";
   if (origin || botId) {
@@ -298,6 +314,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(taskOrigin ? { nativeBotIds: (env.MONITOR_NATIVE_BOT_IDS ?? "").split(",").map(v=>v.trim()).filter(v=>/^[\w-]{1,128}$/.test(v)) } : {}),
     // Sub-Bots work in the same fixed folder as every task (one scope, PA-02).
     ...(managedFlag === "1" ? { managedRoot: resolve(workspaceRoot) } : {}),
+    taskMaxRunning,
+    taskCheckLoops,
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),

@@ -15,7 +15,7 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
-import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_JOB_KINDS, taskTitle } from "./tasks.ts";
+import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
@@ -32,7 +32,7 @@ const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monito
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 const taskKeys = ["id", "receipt", "title", "status", "acceptance", "revision", "attempt", "owner", "sessionId",
-  "parentSessionId", "dependsOn", "summary", "createdAt", "updatedAt"].sort();
+  "parentSessionId", "dependsOn", "summary", "request", "createdAt", "updatedAt"].sort();
 function expectTaskShape(task: TaskView) {
   expect(Object.keys(task).sort()).toEqual(taskKeys);
   expect(TASK_STATUSES).toContain(task.status);
@@ -170,7 +170,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
   let headers: Record<string, string>;
   // PA-02b tests set a real temporary workspace root; the others run without one.
   let workspaceRoot: string | undefined;
-  const deps = () => ({ database, config: { localTaskOrigin: origin, ...(workspaceRoot ? { workspaceRoot } : {}) }, pauseConfirmMs: 400 });
+  // Tasks earlier tests leave RUNNING would fill the default local limit; the R5 limit test sets its own.
+  let taskMaxRunning = 1000;
+  const deps = () => ({ database, config: { localTaskOrigin: origin, taskMaxRunning, ...(workspaceRoot ? { workspaceRoot } : {}) }, pauseConfirmMs: 400 });
 
   async function login(identityId: string) {
     const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId } });
@@ -1051,6 +1053,113 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(fake.sends.length).toBe(sent);
     expect(await audits(t.id, "task.dispatch.refused")).toHaveLength(1);
   }));
+
+  // ---------------------------------------------------------------- R5 line H
+  const clearTaskJobs = () => database.transaction(worker, tx => tx.query(`UPDATE jobs SET status='DONE',lease_owner=NULL,lease_token=NULL,
+    lease_until=NULL WHERE kind=ANY($1) AND status IN ('QUEUED','RUNNING')`, [[...TASK_JOB_KINDS]]));
+
+  it("R5: an acceptance check stuck for 300 s does not hold up another task's pause", async () => {
+    expect([...TASK_LOOP_KINDS, ...TASK_CHECK_LOOP_KINDS].sort()).toEqual([...TASK_JOB_KINDS].sort());
+    expect(TASK_LOOP_KINDS.filter(k => (TASK_CHECK_LOOP_KINDS as readonly string[]).includes(k))).toEqual([]);
+    await clearTaskJobs();
+    const t = await accept("R5 暂停不被验收卡住");
+    await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    const other = randomUUID();
+    await database.transaction(user, tx => enqueueJob(tx, { id: randomUUID(), kind: TASK_CHECK, aggregateType: "task", aggregateId: other,
+      dedupeKey: "r5-check:" + other, payload: { taskId: other, userId: USER, revision: 1, holderSeq: 0, attempt: 1 } }));
+    let stopping = false, checkStarted = 0, checkEnded = 0;
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    const started = Date.now();
+    // The check stands in for a frozen command that runs its full 300 s.
+    const handle = async (scope: typeof worker, job: StoredJob, signal: AbortSignal) => {
+      if ((TASK_CHECK_LOOP_KINDS as readonly string[]).includes(job.kind)) {
+        checkStarted ||= Date.now();
+        await Promise.race([held, sleep(300_000)]);
+        checkEnded = Date.now();
+        await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! }));
+        return;
+      }
+      await processTaskJob(deps(), scope, job, signal);
+    };
+    const opts = { database, scopes: [worker], idleMs: 20, leaseMs: 5_000, heartbeatMs: 1_000, stopped: () => stopping, handle };
+    const loops = [
+      runJobLoop({ ...opts, schedulerKey: "t-r5-tasks-" + started, kinds: [...TASK_LOOP_KINDS] }),
+      runJobLoop({ ...opts, schedulerKey: "t-r5-checks-" + started, kinds: [...TASK_CHECK_LOOP_KINDS] }),
+    ];
+    try {
+      while (!checkStarted && Date.now() - started < 5_000) await sleep(20);
+      expect(checkStarted).toBeGreaterThan(0);
+      const asked = Date.now();
+      expect((await command(await task(t.id), "pause")).json()).toMatchObject({ task: { status: "PAUSING" } });
+      while ((await task(t.id)).status !== "PAUSED" && Date.now() - asked < 10_000) await sleep(50);
+      expect(await task(t.id)).toMatchObject({ status: "PAUSED" });
+      expect(Date.now() - asked).toBeLessThan(5_000);
+      expect(checkEnded).toBe(0); // the check is still running
+    } finally {
+      stopping = true;
+      release();
+      await Promise.all(loops);
+    }
+  }, 30_000);
+
+  it("R5: pause and revise jobs are claimed before ordinary dispatches and polls", async () => {
+    await clearTaskJobs();
+    const a = await accept("R5 优先 a");
+    await tick();
+    const b = await accept("R5 优先 b");
+    const c = await accept("R5 优先 c");
+    await command(await task(a.id), "pause");
+    await command(await task(b.id), "revise", { message: "改一下" });
+    await database.transaction(worker, tx => tx.query("UPDATE jobs SET available_at=now()-interval '1 minute' WHERE status='QUEUED' AND kind=ANY($1)", [[...TASK_LOOP_KINDS]]));
+    const claimed: { kind: string; taskId: string }[] = [];
+    for (let i = 0; i < 5; i++) {
+      const [job] = await database.transaction(worker, tx => claimJobs(tx, { workerId: "test", limit: 1, leaseMs: 30_000, kinds: [...TASK_LOOP_KINDS] }));
+      if (job) claimed.push({ kind: job.kind, taskId: (job.payload as { taskId: string }).taskId });
+    }
+    // The pause of a and the revise dispatch of b come before c's first dispatch and a's poll.
+    expect(claimed.slice(0, 2).map(j => j.taskId).sort()).toEqual([a.id, b.id].sort());
+    expect(claimed.slice(0, 2).map(j => j.kind).sort()).toEqual(["task.dispatch", "task.pause"]);
+    expect(claimed.slice(2).map(j => j.taskId)).toContain(c.id);
+    await database.transaction(worker, tx => tx.query("UPDATE jobs SET status='QUEUED',lease_token=NULL,lease_owner=NULL,lease_until=NULL WHERE lease_owner='test' AND status='RUNNING'"));
+    await tick();
+  });
+
+  it("R5: with a local limit of 8, 22 tasks show 8 running and 14 queued; paused and waiting ones free their slot", async () => {
+    await clearTaskJobs();
+    // Only these 22 tasks may be live for this member.
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET status='DONE' WHERE status NOT IN ('DONE','FAILED')"));
+    taskMaxRunning = 8;
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 22; i++) ids.push((await accept(`R5 限额 ${i + 1}`)).id);
+      const sent = fake.sends.length;
+      await tick(400);
+      expect(fake.sends.length - sent).toBe(8);
+      const counts = async () => (await api("GET", "/tasks")).json<TaskChanges>().counts;
+      expect(await counts()).toMatchObject({ running: 8, queued: 14 });
+      const views = await Promise.all(ids.map(task));
+      expect(views.filter(v => v.status === "QUEUED").every(v => v.summary === "本地排队：同时运行已达 8 项上限")).toBe(true);
+      // A paused task gives its slot to the next queued one.
+      const first = views.find(v => v.status === "RUNNING")!;
+      await command(first, "pause");
+      await tick(400);
+      await tick(400);
+      expect((await task(first.id)).status).toBe("PAUSED");
+      expect(await counts()).toMatchObject({ running: 8, paused: 1, queued: 13 });
+      // So does a task waiting for the owner's approval.
+      const second = (await Promise.all(ids.map(task))).find(v => v.status === "RUNNING")!;
+      fake.ask((await row(second.id)).thread_id, "r5-limit-card");
+      await tick(400);
+      await tick(400);
+      expect((await task(second.id)).status).toBe("NEEDS_CONFIRM");
+      expect(await counts()).toMatchObject({ running: 8, paused: 1, needsConfirm: 1, queued: 12 });
+      expect(fake.sends.length - sent).toBe(10);
+    } finally {
+      taskMaxRunning = 1000;
+    }
+  }, 60_000);
 });
 
 describe("B5: task titles made from the request", () => {
