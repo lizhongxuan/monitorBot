@@ -691,6 +691,10 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .chat-notice{display:grid;gap:5px;max-width:93%;padding:12px 16px;border-left:3px solid var(--violet);background:#f7f7fd;border-radius:4px 10px 10px 4px;font-size:13.5px;line-height:1.6;overflow-wrap:anywhere}
 .chat-notice small{color:var(--muted)}
 .chat-notice .body{white-space:pre-wrap;color:var(--muted)}
+.blocked-card{max-width:93%;border:1px solid #f0d9a8;background:#fffaf0}
+.blocked-card .said{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+.blocked-card .cut{color:var(--muted)}
+.blocked-card .picked{color:var(--violet);font-weight:600}
 .rail-task{font-size:14.5px;color:var(--ink);line-height:1.5}
 .rail-sub{font-size:12px;color:var(--muted);margin:14px 0 6px}
 .rail-actions{margin-top:14px}
@@ -1160,6 +1164,10 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     mainChat().messages.push(['bot','「同步日历，整理周报素材」2 件都有结果：1 件完成，1 件没完成\n1. 同步明天的日历到待办 · 没完成：没有日历访问权限\n2. 本周周报素材整理 · 已完成：5 条完成项、2 条风险','notice',['G-0']]);
     db.batchSeed=true;
   }
+  if(!db.blockedSeed){
+    mainChat().messages.push(['bot','','blocked',['JOB-7','这台电脑没有给我日历的访问权限，系统设置里也找不到能替你打开的入口。我试过读取导出的 .ics 文件，但下载文件夹里没有这样的文件；再往下做只能猜明天的日程，这样同步出来的待办不可信，所以我停在这里。需要你先在系统设置里给日历授权，或者把明天的日历导出成 .ics 放到下载文件夹，',86,'待办文件不存在']]);
+    db.blockedSeed=true;
+  }
   db.batches??=[];
   for(const j of db.jobs)subFor(j);
   mainChat().bot='B1';mainChat().title='主会话';
@@ -1510,6 +1518,15 @@ function demoReply(text){
   }).join('')+'</div>';
 }
 function bubble(t,[who,text,kind,refs],i){
+  // 子 Bot 说做不下去（验收也没过）：只能二选一，没有文本框。子 Bot 原话照登，太长就写明截去多少。
+  if(kind==='blocked'){
+    const [jobId,said,cut,check]=refs,j=jobFor(jobId),done=t.picked?.[i];
+    return `<section class="box stack tight blocked-card" aria-label="需要你决定"><div class="between"><strong>需要你决定 · 子 Bot 说做不下去</strong><small>${esc(j?.title||'')}</small></div>
+      <p class="said">子 Bot 说：${esc(said)}${cut?`<span class="cut">…（已截去 ${cut} 字，原文见子会话）</span>`:''}</p>
+      <small>验收没通过：${esc(check)}</small>
+      ${done?`<p class="picked">已选「${esc(done)}」</p>`:`<div class="row tight">${btn('再返工一次',`blockedPick:${i}:again`,'primary compact')}${btn('按现状结束',`blockedPick:${i}:end`,'compact')}${link('查看子会话','jobInfo:'+jobId)}</div>
+      <small>只能二选一，这次不算返工次数。要换做法，在主会话里说「修改」。</small>`}</section>`;
+  }
   // 一组交办的合并结果：第一行是结论，下面逐件一行。用通知样式，不是 Bot 的回复气泡。
   if(kind==='notice'){
     const [head,...rest]=String(text).split('\n'),b=batchById(refs?.[0]);
@@ -3353,6 +3370,11 @@ function action(value){
     case 'subClear':ui.q='';ui.filter='all';ui.batch='';saveUi();return showSide('.sub-search');
     case 'subBatch':ui.batch=id;ui.filter='all';ui.q='';saveUi();return showSide();
     case 'subBatchClear':ui.batch='';saveUi();return showSide();
+    case 'blockedPick':{
+      const t=conversation(),again=arg==='again';
+      t.picked={...t.picked,[id]:again?'再返工一次':'按现状结束'};
+      save();refreshChat();return toast(again?'已安排再返工一次':'已按现状结束');
+    }
     case 'batchPause':{
       // 整组暂停：逐件走各自的暂停，已结束或等你确认的不动。
       const jobs=db.jobs.filter(j=>j.batch===id&&['运行中','排队'].includes(j.state));

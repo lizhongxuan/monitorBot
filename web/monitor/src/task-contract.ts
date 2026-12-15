@@ -73,6 +73,8 @@ export interface TaskView {
   monitor?: TaskMonitorView;
   // PA-21: only when this task is one of several things handed over together.
   goal?: import("./ledger-contract").TaskGoalRef;
+  // PA-21: a managed task's report block for its current attempt (ledger on). Data, never the verdict.
+  report?: import("./ledger-contract").TaskReportView;
 }
 
 export interface TaskMonitorView {

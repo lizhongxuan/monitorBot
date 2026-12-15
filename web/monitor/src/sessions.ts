@@ -2,7 +2,7 @@
 // session plus every other conversation as a sub-session (design 1.2).
 import type { ChatSummary } from "./chat-contract";
 import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskView } from "./task-contract";
-import type { TaskGoalRef } from "./ledger-contract";
+import type { TaskGoalRef, TaskReportView } from "./ledger-contract";
 
 export type SubGroup = "ask" | "run" | "done";
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
@@ -41,6 +41,18 @@ export interface SubRow {
   monitor?: TaskMonitorView;
   // PA-21: only for one of several things handed over together.
   goal?: TaskGoalRef;
+  // PA-21: what the sub-Bot said about the current attempt (a valid report block only).
+  report?: TaskReportView;
+}
+
+/** PA-21 P1-5: the line the sub-session's right rail shows for a report, or undefined when there is nothing to say. */
+export function reportLine(row: Pick<SubRow, "status" | "report">): { tone: "red" | "gray"; text: string } | undefined {
+  const r = row.report;
+  if (!r || r.source !== "block") return;
+  const cut = (n: number) => n > 0 ? `…（已截去 ${n} 字，原文见子会话）` : "";
+  if (r.status === "blocked") return { tone: "red", text: (row.status === "DONE" ? "验收通过，但子 Bot 说没做成：" : "子 Bot 说做不下去：") + r.why + cut(r.whyClipped) };
+  if (r.status === "question") return { tone: "gray", text: "子 Bot 问你：" + r.why + cut(r.whyClipped) };
+  if (r.summary) return { tone: "gray", text: "子 Bot 说：" + r.summary + cut(r.clipped) };
 }
 
 /** PA-21: one hand-over of two or more things, as the rail and the list filter show it. */
@@ -59,7 +71,8 @@ export function goalBatches(rows: readonly SubRow[]): GoalBatch[] {
     const b = byId.get(r.goal.id) ?? { id: r.goal.id, title: r.goal.title, total: r.goal.total, done: 0, failed: 0, live: 0, updatedAt: r.updatedAt };
     if (r.status === "DONE" || r.monitor?.watching) b.done++;
     else if (r.status === "FAILED") b.failed++;
-    else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM", "CHECKING"].includes(r.status)) b.live++;
+    // Review P2-5, as the design: running, queued and waiting-for-you items are what 全部暂停 can stop.
+    else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(r.status)) b.live++;
     if ((Date.parse(r.updatedAt) || 0) > (Date.parse(b.updatedAt) || 0)) b.updatedAt = r.updatedAt;
     byId.set(b.id, b);
   }
@@ -119,7 +132,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
-      ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}) });
+      ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;
@@ -170,8 +183,11 @@ export function mergeTasks(current: TaskView[], changes: TaskView[]) {
   const byId = new Map(current.map(t => [t.id, t]));
   for (const t of changes) {
     const old = byId.get(t.id);
-    // A task never changes goal; a single-task answer (a command) carries none, so keep the listed one.
-    if (!old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0)) byId.set(t.id, !t.goal && old?.goal ? { ...t, goal: old.goal } : t);
+    // A single-task answer (a command) carries no ledger fields: keep the listed goal (it never changes)
+    // and the listed report while it is still about the same attempt.
+    if (!old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0)) byId.set(t.id, {
+      ...t, ...(!t.goal && old?.goal ? { goal: old.goal } : {}),
+      ...(!t.report && old?.report && old.revision === t.revision && old.attempt === t.attempt ? { report: old.report } : {}) });
   }
   return [...byId.values()];
 }

@@ -232,3 +232,12 @@
 .batch-bar .grow { flex: 1 1 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mb-workspace .batch-bar button { min-height: 26px; padding: 2px 8px; font-size: 12px; border-radius: 8px; background: white; color: var(--violet); }
 .batch-bar small { flex: 1 1 100%; color: var(--muted); }
+/* PA-21 review P0-2: the rework choice card - the sub-Bot's words (line breaks kept), two choices, no text box. */
+.task-confirm-detail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-choice-note { color: var(--muted); font-size: 12px; }
+/* PA-21 P1-5: what the sub-Bot said about the current attempt (right rail of its sub-session). */
+.rail-report { display: grid; gap: 4px; margin: 6px 0 10px; padding: 8px 10px; border-radius: 9px; background: var(--soft); font-size: 12.5px; }
+.rail-report[data-tone=red] { background: var(--t-red-bg, #fdecec); }
+.rail-report p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.rail-report small { color: var(--muted); }
+.rail-report ul { margin: 0; padding-left: 1.2em; }

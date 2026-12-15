@@ -62,11 +62,24 @@ try {
     base(3, "整理变更说明", "DONE", { ...goal(GOAL, "订单导出加列，顺便查依赖", 3), acceptance: "PASSED" }),
     base(4, "同步日历", "FAILED", goal(DONE_GOAL, "同步日历，整理周报", 2)),
     base(5, "周报素材", "DONE", goal(DONE_GOAL, "同步日历，整理周报", 2)),
-    base(6, "单独一件事", "RUNNING"),
+    base(6, "单独一件事", "RUNNING", { report: { attempt: 1, status: "done", source: "block", why: "", whyClipped: 0, summary: "导出 12 行，见 out.csv",
+      clipped: 30, artifacts: { 表格: "out/orders.csv" }, at: iso(-30e3) } }),
+    base(7, "同步日历", "NEEDS_CONFIRM", { acceptance: "FAILED", summary: "子 Bot 说做不下去，需要你决定", confirmation: { id: uid(707), revision: 1,
+      expiresAt: iso(3600e3), category: "question", action: { kind: "question", id: "moni-rework:" + uid(7) + ":1:0:blocked", turnId: "t7",
+        title: "子 Bot 说做不下去", detail: "子 Bot 说：没有日历权限…（已截去 12 字，原文见子会话）\n验收没通过：待办文件不存在", options: ["再返工一次", "按现状结束"] } } }),
   ].map(t => [t.id, t]));
+  const answers = [];
   const stops = [], reads = [];
   await page.route(/\/api\/monitor\/tasks(\/[^?]*)?(\?.*)?$/, async route => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api\/monitor\/tasks\/?/, "");
+    const [id, sub2] = path.split("/");
+    if (id && sub2 === "confirmations") {
+      const t = tasks.get(id);
+      answers.push(route.request().postDataJSON());
+      delete t.confirmation;
+      Object.assign(t, { status: "QUEUED", summary: "按你的决定再返工一次", updatedAt: iso() });
+      return route.fulfill({ json: t });
+    }
     if (path) return route.fallback();
     const items = [...tasks.values()];
     return route.fulfill({ json: { items, counts: counts(items), cursor: String(Date.now()) } });
@@ -137,12 +150,31 @@ try {
   await rail.getByRole("button", { name: /进行中 \d+ 个/ }).click();
   await side.locator(".batch-bar").waitFor({ state: "detached" });
 
+  // Review P0-2: the "子 Bot 说做不下去" card is a two-way choice: no text box, no 拒绝; the cut is said.
+  const choice = page.locator('.task-confirm.choice-only[data-confirm="' + uid(7) + '"]');
+  await choice.waitFor();
+  assert.match(await choice.innerText(), /需要你决定[\s\S]*子 Bot 说做不下去[\s\S]*没有日历权限…（已截去 12 字，原文见子会话）[\s\S]*只能二选一/);
+  assert.equal(await choice.locator("textarea").count(), 0);
+  assert.equal(await choice.getByRole("button", { name: "拒绝" }).count(), 0);
+  if (shots) await page.screenshot({ path: shots + "/1440-choice.png" });
+  await choice.getByRole("button", { name: "再返工一次" }).click();
+  await choice.waitFor({ state: "detached" });
+  assert.deepEqual(answers, [{ behavior: "answer", message: "再返工一次" }]);
+
+  // P1-5: the sub-session's rail shows what the sub-Bot said, with the cut and its files.
+  await side.locator(".mb-sub-row").filter({ hasText: "单独一件事" }).click();
+  const said = rail.getByLabel("子 Bot 的汇报");
+  await said.waitFor();
+  assert.match(await said.innerText(), /子 Bot 说：导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格：out\/orders\.csv[\s\S]*以独立验收为准/);
+  if (shots) await page.screenshot({ path: shots + "/1440-report.png" });
+  await side.getByRole("button", { name: "主会话 · moni" }).click();
+
   // 390 px: nothing overflows.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   assert.deepEqual(errors, []);
-  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, 390");
+  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, choice-only rework card, sub-Bot report in the rail, 390");
 } finally {
   await browser?.close();
   await app?.close();

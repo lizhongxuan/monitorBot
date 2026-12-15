@@ -8,7 +8,7 @@ import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
   type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskView,
 } from "../../web/monitor/src/task-contract.ts";
-import type { TaskGoalRef } from "../../web/monitor/src/ledger-contract.ts";
+import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
 // PA-01 store: tasks, sessions and the main Bot's name. Every query is scoped
 // to the member by RLS and by explicit owner columns.
@@ -105,14 +105,21 @@ interface TaskRow {
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
   kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string;
   goal?: TaskGoalRef | null;
+  report?: TaskReportView | null;
 }
 
-// PA-21: the goal of a task handed over with others (two or more items); read only with the ledger on.
+/** PA-21: a report row as TaskReportView (alias r). */
+export const REPORT_JSON = `jsonb_build_object('attempt',r.attempt,'status',r.status,'source',r.source,'why',r.why,'whyClipped',r.why_clipped,
+  'summary',r.summary,'clipped',r.clipped,'artifacts',r.artifacts,'at',r.created_at)`;
+// PA-21: the goal of a task handed over with others (two or more items), and the
+// sub-Bot's report on its current attempt; read only with the ledger on.
 const GOAL_COLUMN = `,(SELECT jsonb_build_object('id',g.id,'title',g.title,'total',n.total) FROM monitor_work_goals g
      CROSS JOIN LATERAL (SELECT count(*)::int AS total FROM monitor_tasks x WHERE x.organization_id=t.organization_id
        AND x.project_id=t.project_id AND x.user_id=t.user_id AND x.goal_id=t.goal_id) n
     WHERE g.organization_id=t.organization_id AND g.project_id=t.project_id AND g.user_id=t.user_id AND g.id=t.goal_id
-      AND n.total>=2) AS goal`;
+      AND n.total>=2) AS goal,
+  (SELECT ${REPORT_JSON} FROM monitor_task_reports r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
+     AND r.user_id=t.user_id AND r.task_id=t.id AND r.task_revision=t.revision AND r.attempt=t.attempt) AS report`;
 
 /** What the last watch run of a monitor found (monitor_tasks.watch_state). */
 export interface WatchState { runs: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; nextAt?: string }
@@ -185,6 +192,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       at: new Date(row.last_confirmation.at).toISOString() } } : {}),
     ...(row.kind === "monitor" ? { monitor: monitorView(row)! } : {}),
     ...(row.goal ? { goal: row.goal } : {}),
+    ...(row.report ? { report: { ...row.report, at: new Date(row.report.at).toISOString() } } : {}),
   };
 }
 
@@ -334,7 +342,8 @@ export type TaskJobPayload = {
   // task.pause: what follows a confirmed stop. "revise" dispatches the new revision.
   then?: "pause" | "revise";
   // task.dispatch: why this attempt continues earlier work.
-  reason?: "resume" | "revise" | "rework";
+  // answer (PA-21): the owner answered the sub-Bot's question block; note carries question and answer.
+  reason?: "resume" | "revise" | "rework" | "answer";
   // task.dispatch with reason "rework": the main Bot's instruction and the evidence.
   note?: string;
   // task.improve: the correction round of this revision (1-based).

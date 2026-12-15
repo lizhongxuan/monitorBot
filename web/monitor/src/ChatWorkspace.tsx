@@ -874,14 +874,15 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         </span>
       </header>
       <div className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
-        {isMain && empty && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}
-        {empty ? <div className="mb-welcome">
+        {empty ? <><div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
           <small>{name} · 你的个人助理</small>
           {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 个任务在等你确认，但确认已失效（原因后端未提供）。
             <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
-        </div> : <div className="mb-stream">
+        </div>
+        {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
+        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}</> : <div className="mb-stream">
           {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
             <p className="sub-request">{row.request || row.title}</p></div>}
           {!isMain && !row?.chatId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}

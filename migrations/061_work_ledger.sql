@@ -58,9 +58,13 @@ CREATE TABLE monitor_task_reports (
   task_id uuid NOT NULL,
   task_revision integer NOT NULL CHECK (task_revision > 0),
   attempt integer NOT NULL CHECK (attempt >= 0),
-  status text NOT NULL CHECK (status IN ('done', 'blocked', 'none')),
+  -- question: the sub-Bot has no ask tool (kiro) and asks the owner through the block instead.
+  status text NOT NULL CHECK (status IN ('done', 'blocked', 'question', 'none')),
   source text NOT NULL CHECK (source IN ('block', 'missing', 'invalid')),
-  why text NOT NULL DEFAULT '' CHECK (char_length(why) <= 200),
+  -- blocked: why it cannot go on; question: the question. why_clipped = characters cut off.
+  why text NOT NULL DEFAULT '' CHECK (char_length(why) <= 300),
+  why_clipped integer NOT NULL DEFAULT 0 CHECK (why_clipped >= 0),
+  options jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(options) = 'array' AND jsonb_array_length(options) <= 12),
   summary text NOT NULL DEFAULT '' CHECK (char_length(summary) <= 500),
   clipped integer NOT NULL DEFAULT 0 CHECK (clipped >= 0),
   artifacts jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(artifacts) = 'object'),
@@ -130,18 +134,25 @@ CREATE TRIGGER monitor_tasks_ledger_upd AFTER UPDATE ON monitor_tasks
   EXECUTE FUNCTION monitor_tasks_ledger();
 
 -- L3: a goal of two or more items reports once per round in one RESULT reminder
--- that names the goal instead of a single task.
+-- that names the goal instead of a single task. STALE: a running task with no
+-- progress for 30 minutes, once per attempt (never wakes a model).
 ALTER TABLE monitor_reminders ADD COLUMN goal_id uuid;
 DO $$
 DECLARE c text;
 BEGIN
-  SELECT conname INTO c FROM pg_constraint
+  FOR c IN SELECT conname FROM pg_constraint
    WHERE conrelid = 'monitor_reminders'::regclass AND contype = 'c'
-     AND pg_get_constraintdef(oid) LIKE '%task_revision IS NOT NULL%';
-  IF c IS NULL THEN RAISE EXCEPTION 'monitor_reminders RESULT check not found'; END IF;
-  EXECUTE format('ALTER TABLE monitor_reminders DROP CONSTRAINT %I', c);
+     AND (pg_get_constraintdef(oid) LIKE '%task_revision IS NOT NULL%' OR pg_get_constraintdef(oid) LIKE '%notification_id IS NOT NULL%'
+       OR pg_get_constraintdef(oid) LIKE '%''RECOVERY''%') LOOP
+    EXECUTE format('ALTER TABLE monitor_reminders DROP CONSTRAINT %I', c);
+  END LOOP;
+  IF (SELECT count(*) FROM pg_constraint WHERE conrelid = 'monitor_reminders'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%kind%') > 0 THEN RAISE EXCEPTION 'monitor_reminders kind checks not all found'; END IF;
 END $$;
 ALTER TABLE monitor_reminders
+  ADD CONSTRAINT monitor_reminders_kind CHECK (kind IN ('ALERT', 'RECOVERY', 'RESULT', 'STALE')),
+  ADD CONSTRAINT monitor_reminders_notice CHECK (kind IN ('RESULT', 'STALE') OR notification_id IS NOT NULL),
+  ADD CONSTRAINT monitor_reminders_stale_target CHECK (kind <> 'STALE' OR (task_id IS NOT NULL AND task_revision IS NOT NULL)),
   ADD CONSTRAINT monitor_reminders_result_target CHECK (kind <> 'RESULT'
     OR (task_id IS NOT NULL AND task_revision IS NOT NULL AND goal_id IS NULL)
     OR (goal_id IS NOT NULL AND task_id IS NULL AND task_revision IS NULL)),

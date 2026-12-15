@@ -76,12 +76,12 @@ export function LocalReminders({ openTask, openEvent, openGoal }: {
     <DisplayGuard onFail={displayFailed}>
       {shown.map((item) => item.goal ? <article key={item.id} className="mb-chat-notice mb-goal-result" data-state={item.state}>
         {/* PA-21: several things handed over together report once, as a notice in the main session. */}
-        <small>这次交办的结果 · {time(item.createdAt)} · {REMINDER_STATE_LABEL[item.state]}</small>
+        <small>这次交办的结果 · {time(item.createdAt)}</small>
         <strong>{item.title}</strong>
         {item.body && <p>{item.body}</p>}
         <footer>
-          {openGoal && <button onClick={() => { void read(item); openGoal(item.goal!.id); }}>在左侧看这组</button>}
-          <button onClick={() => void read(item)}>标为已读</button>
+          {openGoal && <button className="text-link" onClick={() => { void read(item); openGoal(item.goal!.id); }}>在左侧看这组</button>}
+          <button className="text-link" onClick={() => void read(item)}>标为已读</button>
         </footer>
       </article> : <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
         <header>

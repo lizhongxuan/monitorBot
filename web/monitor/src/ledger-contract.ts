@@ -24,3 +24,57 @@ export interface GoalStopView {
 
 /** On a merged RESULT reminder: the goal it reports on (ReminderView.goal). */
 export interface ReminderGoalRef { id: string; title: string }
+
+/** What the sub-Bot said about the current attempt (its report block). Data only: never the verdict. */
+export interface TaskReportView {
+  attempt: number;
+  status: "done" | "blocked" | "question" | "none";
+  /** block: a valid block; missing: none was written; invalid: a block was written but voided. */
+  source: "block" | "missing" | "invalid";
+  /** blocked: why it could not go on; question: what it asked. */
+  why: string;
+  /** Characters cut off why / summary; the full text is in the sub-session. */
+  whyClipped: number;
+  summary: string;
+  clipped: number;
+  artifacts: Record<string, string>;
+  at: string;
+}
+
+export type GoalState = "OPEN" | "REPORTED" | "STOPPED";
+/** GET /api/monitor/work-goals?state= : hand-overs of two or more tasks, newest first (at most 50). */
+export interface WorkGoalView {
+  id: string;
+  title: string;
+  state: GoalState;
+  round: number;
+  total: number;
+  passed: number;
+  failed: number;
+  /** Items without a result yet. */
+  open: number;
+  /** Items waiting for the owner (NEEDS_CONFIRM). */
+  needsYou: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export type GoalItemFlag = "stale" | "report_missing" | "blocked";
+/** GET /api/monitor/work-goals/:id */
+export interface WorkGoalDetail extends WorkGoalView {
+  items: {
+    id: string; receipt: string; title: string; status: import("./task-contract").TaskStatus; acceptance: import("./task-contract").TaskAcceptance;
+    revision: number; attempt: number; sessionId: string | null; report?: TaskReportView; flags: GoalItemFlag[];
+  }[];
+}
+/** GET /api/monitor/work-goals/:id/events?since=<cursor> : the task changes of a goal; rows may repeat, none are missed. */
+export interface WorkGoalEvents {
+  items: { taskId: string; revision: number; attempt: number; from: string | null; to: string; acceptance: string; actor: "server" | "moni" | "person"; at: string }[];
+  cursor: string;
+}
+
+/**
+ * Card ids of the local rework cards ("子 Bot 说做不下去" and the over-budget card).
+ * They take one of their options only (review P0-2); the server answers free text with 409.
+ */
+export const CHOICE_CARD_PREFIX = "moni-rework:";
+export const isChoiceCard = (id: string) => id.startsWith(CHOICE_CARD_PREFIX);

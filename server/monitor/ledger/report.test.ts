@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fences, MAX_BLOCK_BYTES, parseReport, REPORT_RULE } from "./report.ts";
+import { clippedNote, fences, MAX_BLOCK_BYTES, parseReport, reportRule } from "./report.ts";
 
 // PA-21 L2: the report block corpus (plan v2 §5.3). Table-driven, no database.
 const block = (json: string, fence = "```") => `${fence}moni-report\n${json}\n${fence}`;
@@ -36,7 +36,8 @@ const cases: Case[] = [
   ["full-width quotes", tail(block("{“status”:“blocked”}")), { status: "none", notes: ["invalid:schema"] }],
   ["array instead of object", tail(block('["blocked"]')), { status: "none", notes: ["invalid:schema"] }],
   ["unknown key", tail(blocked(',"task":"T-000001"')), { status: "none", notes: ["invalid:schema"] }],
-  ["unknown status question", tail(block('{"status":"question","why":"x"}')), { status: "none", notes: ["invalid:schema"] }],
+  ["question with why as the text", tail(block('{"status":"question","why":"x"}')), { status: "question", why: "x" }],
+  ["unknown status ask", tail(block('{"status":"ask","why":"x"}')), { status: "none", notes: ["invalid:schema"] }],
   ["progress is not a status", tail(block('{"status":"progress"}')), { status: "none", notes: ["invalid:schema"] }],
   ["why is a number", tail(block('{"status":"blocked","why":3}')), { status: "none", notes: ["invalid:schema"] }],
   ["artifacts is an array", tail(block('{"status":"done","artifacts":["a"]}')), { status: "none", notes: ["invalid:schema"] }],
@@ -60,10 +61,26 @@ describe("PA-21 report block corpus", () => {
     expect([...r.summary]).toHaveLength(500);
   });
 
-  it("why over 200 characters is clipped with a note", () => {
-    const r = parseReport(tail(block(JSON.stringify({ status: "blocked", why: "因".repeat(250) }))));
-    expect([...r.why]).toHaveLength(200);
-    expect(r.notes).toContain("why_clipped");
+  it("why over 300 characters keeps 300 and counts what was cut (shown as 已截去 N 字)", () => {
+    const r = parseReport(tail(block(JSON.stringify({ status: "blocked", why: "因".repeat(350) }))));
+    expect([...r.why]).toHaveLength(300);
+    expect(r.whyClipped).toBe(50);
+    expect(clippedNote(r.whyClipped)).toBe("…（已截去 50 字，原文见子会话）");
+    expect(clippedNote(0)).toBe("");
+  });
+
+  it("question blocks (review P0-1): a question with up to 12 options; anything else voids the block", () => {
+    expect(parseReport(tail(block('{"status":"question","question":"导出成 CSV 还是 JSON？","options":["CSV","JSON","CSV"]}'))))
+      .toMatchObject({ status: "question", source: "block", why: "导出成 CSV 还是 JSON？", options: ["CSV", "JSON"] });
+    expect(parseReport(tail(block('{"status":"question","why":"用哪个库？"}')))).toMatchObject({ status: "question", why: "用哪个库？", options: [] });
+    expect(parseReport(tail(block('{"status":"question","options":["a"]}'))).notes).toEqual(["invalid:schema"]);
+    expect(parseReport(tail(block(JSON.stringify({ status: "question", question: "q", options: Array.from({ length: 13 }, (_, i) => "o" + i) })))).notes)
+      .toEqual(["invalid:schema"]);
+    expect(parseReport(tail(block('{"status":"question","question":"q","options":[1]}'))).notes).toEqual(["invalid:schema"]);
+    // options belong to questions only.
+    expect(parseReport(tail(block('{"status":"blocked","why":"x","options":["a"]}'))).notes).toEqual(["invalid:schema"]);
+    const long = parseReport(tail(block(JSON.stringify({ status: "question", question: "q", options: ["长".repeat(100)] }))));
+    expect([...long.options[0]!]).toHaveLength(80);
   });
 
   it("unsafe artifact paths and keys past 16 are dropped, the rest kept", () => {
@@ -89,8 +106,16 @@ describe("PA-21 report block corpus", () => {
     expect(fences("````\n```\nin\n```\n````")).toHaveLength(1);
   });
 
-  it("the sub-Bot rule stays short (prompts must stay lean) and its example parses as blocked", () => {
-    expect([...REPORT_RULE].length).toBeLessThanOrEqual(120);
-    expect(parseReport("做不下去。\n" + REPORT_RULE.slice(REPORT_RULE.indexOf("```")))).toMatchObject({ status: "blocked", why: "原因" });
+  it("the sub-Bot rule is per engine, stays short (prompts must stay lean), and both examples parse", () => {
+    const kiro = reportRule("kiro"), other = reportRule("opencode");
+    expect(kiro).not.toContain("提问工具");
+    expect(other).toContain("有提问工具就用它问");
+    for (const rule of [kiro, other]) {
+      // Most of it is the two JSON examples; the words around them stay a sentence each.
+      expect([...rule].length).toBeLessThanOrEqual(170);
+      const [, ask, , stop] = rule.split(/(```moni-report\n[^`]*```)/);
+      expect(parseReport("问一下。\n" + ask)).toMatchObject({ status: "question", why: "问题", options: ["选项"] });
+      expect(parseReport("做不下去。\n" + stop)).toMatchObject({ status: "blocked", why: "原因" });
+    }
   });
 });

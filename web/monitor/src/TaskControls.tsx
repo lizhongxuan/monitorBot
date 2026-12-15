@@ -3,6 +3,7 @@ import { displayArgs } from "./ChatActionCard";
 import { clock } from "./SessionNav";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { NOT_PROVIDED, acceptanceView, archiveReason, taskControls, type CardModel } from "./task-control";
+import { isChoiceCard } from "./ledger-contract";
 
 const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
 const commandState: Record<TaskCommandView["status"], string> = {
@@ -65,20 +66,29 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const { task, confirmation: c, critical, expired, left } = model;
   const a = c.action;
   const question = a.kind === "question";
+  // PA-21 review P0-2: a rework card ("子 Bot 说做不下去" or over budget) is a choice between its options only:
+  // no free text (it would not reach anyone) and no 拒绝 (按现状结束 is that choice).
+  const choiceOnly = question && isChoiceCard(a.id);
   const locked = busy || expired;
-  return <section className={"task-confirm" + (critical ? " critical" : "")} data-confirm={task.id} aria-label={critical ? "需本人确认：" + critical : "需要你确认"}>
-    <header className="mb-line">{shield}<strong>{critical ? "需本人确认 · " + critical : question ? "需要你补充信息" : "需要你确认"}</strong>
+  return <section className={"task-confirm" + (critical ? " critical" : "") + (choiceOnly ? " choice-only" : "")} data-confirm={task.id}
+    aria-label={critical ? "需本人确认：" + critical : choiceOnly ? "需要你决定" : "需要你确认"}>
+    <header className="mb-line">{shield}<strong>{critical ? "需本人确认 · " + critical : choiceOnly ? "需要你决定" : question ? "需要你补充信息" : "需要你确认"}</strong>
       {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</header>
     <small className="task-confirm-of">{task.receipt} · {task.title} · {exec}</small>
     <dl className="task-confirm-facts">
-      <div><dt>动作</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p>{a.detail}</p>}</> : <><code>{a.tool}</code>
+      <div><dt>{choiceOnly ? "情况" : "动作"}</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}</> : <><code>{a.tool}</code>
         {a.input && <div className="mb-arguments">{displayArgs(a.input, a.tool)}</div>}</>}</dd></div>
-      <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>
+      {!choiceOnly && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
     </dl>
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
     {expired && <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>}
-    {question && !expired && <>
+    {choiceOnly && !expired && <>
+      <div className="mb-options">{a.options.map((o, i) =>
+        <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} onClick={() => answer(true, o)}>{o}</button>)}</div>
+      <small className="task-choice-note">只能二选一。要换做法，回主会话说「修改」。</small>
+    </>}
+    {question && !choiceOnly && !expired && <>
       {!!a.options.length && <div className="mb-options">{a.options.map((o, i) =>
         <button key={i} disabled={locked} aria-pressed={text === o} onClick={e => {
           setText(o);
@@ -93,8 +103,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     <footer>
       <button onClick={openTask}>查看子会话</button>
       {expired && <button onClick={dismiss}>知道了</button>}
-      <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>
-      {question ? <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>提交回答</button>
+      {!choiceOnly && <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>}
+      {choiceOnly ? null : question ? <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>提交回答</button>
         : <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>
           {busy ? "正在提交…" : "同意本次"}</button>}
     </footer>

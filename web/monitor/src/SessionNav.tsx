@@ -4,7 +4,7 @@ import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, botLoad, buildSubRows, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, subBots, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, botLoad, buildSubRows, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, subBots, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -158,12 +158,14 @@ export function useSideUi(scope: string) {
       const saved = JSON.parse(readDraft(key)) as Partial<SideUi>;
       return { q: typeof saved.q === "string" ? saved.q.slice(0, 80) : "",
         filter: (["all", "ask", "run", "done"] as const).find(f => f === saved.filter) ?? "all", doneOpen: saved.doneOpen === true,
-        goal: typeof saved.goal === "string" && /^[0-9a-f-]{36}$/.test(saved.goal) ? saved.goal : "" };
+        // Review P2-4: "only this hand-over" is for this visit; a reload opens the whole list.
+        goal: "" };
     } catch { return { q: "", filter: "all", doneOpen: false, goal: "" }; }
   });
   const update = (change: Partial<SideUi>) => setUi(current => {
     const next = { ...current, ...change };
-    saveDraft(key, JSON.stringify(next));
+    const { goal: _goal, ...kept } = next;
+    saveDraft(key, JSON.stringify(kept));
     return next;
   });
   return [ui, update] as const;
@@ -311,6 +313,7 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
 }) {
   const meta = rowMeta(row);
   const m = row.monitor;
+  const report = reportLine(row);
   const facts: [string, string][] = [
     ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`] as [string, string],
       ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "未通过"}` : "还没检查"] as [string, string],
@@ -325,6 +328,12 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
     <b className="rail-task">{row.title}</b>
     {row.summary && <p className="rail-note">{row.summary}</p>}
     {m && !m.lastOk && m.lastDetail && <p className="rail-note" data-tone="red">{m.lastDetail}</p>}
+    {report && <div className="rail-report" data-tone={report.tone} aria-label="子 Bot 的汇报">
+      <p>{report.text}</p>
+      {!!row.report && Object.keys(row.report.artifacts).length > 0 && <ul aria-label="子 Bot 说的产物">
+        {Object.entries(row.report.artifacts).map(([k, v]) => <li key={k}>{k}：<code>{v}</code></li>)}</ul>}
+      <small>这是子 Bot 自己说的，完成与否以独立验收为准。</small>
+    </div>}
     <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
     {children}

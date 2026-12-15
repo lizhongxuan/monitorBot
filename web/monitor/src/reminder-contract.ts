@@ -3,7 +3,8 @@
 // READ = the member opened it, UNKNOWN = the notice's delivery is not confirmed yet.
 export const REMINDER_STATES = ["GENERATED", "SHOWN", "READ", "UNKNOWN"] as const;
 export type ReminderState = typeof REMINDER_STATES[number];
-export type ReminderKind = "ALERT" | "RECOVERY" | "RESULT";
+// STALE (PA-21): a running task with no new progress for 30 minutes (names its task).
+export type ReminderKind = "ALERT" | "RECOVERY" | "RESULT" | "STALE";
 
 export interface ReminderTaskRef {
   id: string;

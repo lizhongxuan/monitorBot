@@ -11,8 +11,9 @@ import type { StoreTransaction } from "../store/types.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { acceptTask, commandTask, createGoal, taskChanges } from "../tasks.ts";
 import { generateTaskResultReminders, listReminders } from "../local-reminders.ts";
-import { goalReminder, settleDueGoals, settleGoal } from "./settle.ts";
-import { stopGoal } from "./goals.ts";
+import { flagStale, goalReminder, ledgerPass, settleDueGoals, settleGoal } from "./settle.ts";
+import { getGoal, goalEvents, goalTitle, listGoals, stopGoal } from "./goals.ts";
+import { parseReport, recordReport } from "./report.ts";
 
 // PA-21 L0+L1+L3: migration 061, the ledger trigger, goals on every accepted
 // task, settling with an injected clock (never a sleep), stop, and the merged reminder.
@@ -267,6 +268,75 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     await settleDueGoals(database, project, later());
     expect((await goalRow(goal)).state).toBe("OPEN");
     await expect(tx(t => stopGoal(t, randomUUID(), randomUUID()))).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it("review P1-7: a stop stays a stop while a skipped item waits for the owner; it ends only when an item works again", async () => {
+    const { goal, ids } = await handOver(2);
+    await setStatus(ids[1]!, "NEEDS_CONFIRM");
+    await tx(t => stopGoal(t, goal, randomUUID()));
+    await settleDueGoals(database, project, later());
+    expect((await goalRow(goal)).state).toBe("STOPPED");
+    await setStatus(ids[1]!, "RUNNING");
+    await settleDueGoals(database, project, later());
+    expect((await goalRow(goal)).state).toBe("OPEN");
+  });
+
+  it("review P1-2: a pass the sub-Bot itself called blocked is said in the merged result", async () => {
+    const { goal, ids } = await handOver(2);
+    await tx(t => recordReport(t, { taskId: ids[0]!, revision: 1, attempt: 0 }, { ...parseReport(null), status: "blocked", source: "block", why: "输入文件不存在" }));
+    for (const id of ids) await setStatus(id, "DONE");
+    await settleDueGoals(database, project, later());
+    expect((await goalReminders(goal))[0]!.body).toMatch(/^1\. T-\d{6}「第 1 件」 · 已完成，但子 Bot 说没做成：输入文件不存在$/m);
+  });
+
+  it("review P1-6: a running task with no progress for 30 minutes gets one STALE reminder per attempt; old events are pruned", async () => {
+    const t1 = await accept("会卡住的任务");
+    await setStatus(t1.id, "RUNNING");
+    const stale = () => tx(t => t.query("SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND kind='STALE'", [t1.id])).then(r => r.rowCount);
+    await flagStale(database, project, later(60));
+    expect(await stale()).toBe(0);
+    await flagStale(database, project, later(31 * 60));
+    await flagStale(database, project, later(32 * 60));
+    expect(await stale()).toBe(1);
+    const r = await tx(t => t.query<{ kind: string; title: string; task_revision: number }>("SELECT kind,title,task_revision FROM monitor_reminders WHERE task_id=$1 AND kind='STALE'", [t1.id]));
+    expect(r.rows).toEqual([{ kind: "STALE", title: "「会卡住的任务」30 分钟没有新进展", task_revision: 1 }]);
+    expect((await events(t1.id)).length).toBeGreaterThan(0);
+    await flagStale(database, project, new Date(Date.now() + 91 * 24 * 3_600_000), true);
+    expect(await events(t1.id)).toEqual([]);
+  });
+
+  it("review P2-3: with the ledger off the pass only drops the wakes, settling nothing", async () => {
+    const { goal, ids } = await handOver(2);
+    for (const id of ids) await setStatus(id, "DONE");
+    expect(await wakes(goal)).toHaveLength(1);
+    expect(await ledgerPass(database, project, false)).toMatchObject({ dropped: expect.any(Number) });
+    expect(await wakes(goal)).toEqual([]);
+    expect(await goalReminders(goal)).toEqual([]);
+    expect((await goalRow(goal)).state).toBe("OPEN");
+  });
+
+  it("plan v2 5.7 read views: list, one goal with flags and reports, and events by cursor (actor person when the owner set it)", async () => {
+    const { goal, ids } = await handOver(2);
+    await tx(async t => { await t.query("SELECT set_config('app.actor','person',true)"); await t.query("UPDATE monitor_tasks SET status='RUNNING' WHERE id=$1", [ids[0]]); });
+    await setStatus(ids[1]!, "NEEDS_CONFIRM");
+    const list = (await tx(t => listGoals(t))).items.find(g => g.id === goal);
+    expect(list).toMatchObject({ title: "2 件事", total: 2, passed: 0, failed: 0, open: 2, needsYou: 1, state: "OPEN" });
+    expect((await tx(t => listGoals(t, "REPORTED"))).items.find(g => g.id === goal)).toBeUndefined();
+    const detail = await tx(t => getGoal(t, goal, later(31 * 60)));
+    expect(detail!.items.map(i => i.flags)).toEqual([["stale"], []]);
+    expect(await tx(t => getGoal(t, randomUUID()))).toBeUndefined();
+    const first = (await tx(t => goalEvents(t, goal)))!;
+    expect(first.items.map(e => [e.from, e.to, e.actor])).toEqual([[null, "QUEUED", "server"], [null, "QUEUED", "server"],
+      ["QUEUED", "RUNNING", "person"], ["QUEUED", "NEEDS_CONFIRM", "server"]]);
+    await setStatus(ids[1]!, "RUNNING");
+    const next = (await tx(t => goalEvents(t, goal, first.cursor)))!;
+    expect(next.items.at(-1)).toMatchObject({ from: "NEEDS_CONFIRM", to: "RUNNING" });
+  });
+
+  it("review P1-3: a hand-over is named by its items", () => {
+    expect(goalTitle(["订单导出", "依赖检查"])).toBe("订单导出、依赖检查");
+    expect(goalTitle(["订单导出", "依赖检查", "周报"])).toBe("订单导出、依赖检查 等 3 件");
+    expect(goalTitle([" ", ""])).toBe("交办");
   });
 
   it("the merged reminder is plain bounded text", () => {

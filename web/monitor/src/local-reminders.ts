@@ -15,7 +15,7 @@ export const reminderApi = {
 export const REMINDER_STATE_LABEL: Record<ReminderState, string> = {
   GENERATED: "已生成", SHOWN: "已展示", READ: "已读", UNKNOWN: "未知",
 };
-export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "告警", RECOVERY: "恢复", RESULT: "结果" };
+export const REMINDER_KIND_LABEL: Record<ReminderKind, string> = { ALERT: "告警", RECOVERY: "恢复", RESULT: "结果", STALE: "可能卡住" };
 
 /** What the stack shows: everything not read yet, newest first, at most `max`. */
 export function visibleReminders(items: readonly ReminderView[], max = 5): { shown: ReminderView[]; more: number } {

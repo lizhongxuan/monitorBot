@@ -105,6 +105,8 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
   // PA-21: with the ledger on, a task handed over with others is reported in its goal's one merged reminder (ledger/settle.ts).
   const single = options.ledger ? ` AND (SELECT count(*) FROM monitor_tasks g WHERE g.organization_id=monitor_tasks.organization_id
     AND g.project_id=monitor_tasks.project_id AND g.user_id=monitor_tasks.user_id AND g.goal_id=monitor_tasks.goal_id) < 2` : "";
+  const blockedColumn = options.ledger ? `, (SELECT r.why FROM monitor_task_reports r WHERE r.task_id=monitor_tasks.id
+    AND r.task_revision=monitor_tasks.revision AND r.attempt=monitor_tasks.attempt AND r.status='blocked') AS blocked` : "";
   const members = await database.transaction(projectScope, activeMembers);
   let created = 0;
   for (const userId of members) {
@@ -117,8 +119,8 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
       let next = now;
       let inserted = 0;
       if (saved !== undefined) {
-        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string }>(
-          `SELECT id, revision, status, title, summary, change_xid::text AS xid FROM monitor_tasks
+        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string; blocked?: string | null }>(
+          `SELECT id, revision, status, title, summary, change_xid::text AS xid${blockedColumn} FROM monitor_tasks
             WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)${single}
             ORDER BY change_xid, id LIMIT ${SCAN_LIMIT}`, [...owner, saved, [...RESULT_STATUSES]],
         )).rows;
@@ -130,7 +132,9 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
              VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9)
              ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
             [randomUUID(), ...owner, `task:${task.id}:r${task.revision}:${task.status}`, task.id, task.revision,
-              `${text(task.title, 260) || "任务"} · ${task.status === "DONE" ? "已完成" : "未完成"}`, text(task.summary, 2000)],
+              `${text(task.title, 260) || "任务"} · ${task.status === "DONE" ? "已完成" : "未完成"}`,
+              // PA-21 review P1-2: a pass the sub-Bot itself called blocked says so.
+              task.status === "DONE" && task.blocked ? text(`验收通过，但子 Bot 说没做成：${task.blocked}`, 2000) : text(task.summary, 2000)],
           );
           inserted += result.rowCount ?? 0;
         }
