@@ -6,6 +6,7 @@ import { REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMark
 import "./local-reminders.css";
 
 const POLL_MS = 15_000;
+const SHOWN_AFTER_MS = 1_000;
 
 class DisplayGuard extends Component<{ onFail: () => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -38,20 +39,25 @@ export function LocalReminders({ openTask, openEvent }: { openTask: (taskId: str
   }, [load]);
 
   const { shown, more } = visibleReminders(items);
-  // Report "shown" only after the browser painted the list in a visible, focused window.
+  // Report "shown" only after the list stayed on screen for a second in a visible,
+  // focused window; a flash during loading or a collapsed window reports nothing.
+  const box = useRef<HTMLElement>(null);
   useEffect(() => {
+    let timer = 0;
     const report = () => {
-      const ids = remindersToMarkShown(shown, { visible: document.visibilityState === "visible", focused: document.hasFocus() }, sent.current);
+      const onScreen = !!box.current?.getClientRects().length;
+      const ids = remindersToMarkShown(onScreen ? shown : [], { visible: document.visibilityState === "visible", focused: document.hasFocus() }, sent.current);
       for (const reminderId of ids) {
         sent.current.add(reminderId);
         void reminderApi.shown(reminderId).then((next) => setItems((old) => old.map((item) => item.id === next.id ? next : item)))
           .catch(() => sent.current.delete(reminderId));
       }
     };
-    const frame = window.requestAnimationFrame(report);
-    document.addEventListener("visibilitychange", report);
-    window.addEventListener("focus", report);
-    return () => { window.cancelAnimationFrame(frame); document.removeEventListener("visibilitychange", report); window.removeEventListener("focus", report); };
+    const later = () => { window.clearTimeout(timer); timer = window.setTimeout(report, SHOWN_AFTER_MS); };
+    later();
+    document.addEventListener("visibilitychange", later);
+    window.addEventListener("focus", later);
+    return () => { window.clearTimeout(timer); document.removeEventListener("visibilitychange", later); window.removeEventListener("focus", later); };
   });
 
   const displayFailed = () => {
@@ -63,7 +69,7 @@ export function LocalReminders({ openTask, openEvent }: { openTask: (taskId: str
   };
 
   if (!shown.length && !failed) return null;
-  return <section className="mb-reminders" aria-label="本机提醒">
+  return <section ref={box} className="mb-reminders" aria-label="本机提醒">
     {failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
     <DisplayGuard onFail={displayFailed}>
       {shown.map((item) => <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>

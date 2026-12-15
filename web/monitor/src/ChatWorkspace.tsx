@@ -836,6 +836,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         </span>
       </header>
       <div className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
+        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
         {empty ? <div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
@@ -867,7 +868,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
               dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
           })}</div>}
-          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} />}
           {busy && <p className="mb-progress" role="status">{busy}</p>}
           {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked}
             respond={choice => {
