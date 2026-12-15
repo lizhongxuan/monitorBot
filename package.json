@@ -20,7 +20,12 @@
     "db:migrate": "node --env-file-if-exists=.env --experimental-strip-types server/migrate.ts",
     "start": "node --env-file-if-exists=.env --experimental-strip-types server/main.ts",
     "e2e:openmausbot-real-needs-data": "node --env-file-if-exists=.env tests/monitor/openmausbot-real-needs-data.mjs",
-    "e2e:memory": "node --experimental-strip-types tests/monitor/memory-workbench.mjs"
+    "e2e:memory": "node --experimental-strip-types tests/monitor/memory-workbench.mjs",
+    "desktop:start": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts start",
+    "desktop:stop": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts stop",
+    "desktop:status": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts status",
+    "desktop:agent:install": "node --experimental-strip-types server/desktop/launch-agent.ts install",
+    "desktop:uninstall": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts uninstall"
   },
   "dependencies": {
     "@fastify/cookie": "11.1.5",

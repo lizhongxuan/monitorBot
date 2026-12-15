@@ -1,0 +1,348 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
+import { mkdir, open, readFile, rm, statfs, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { Pool } from "pg";
+
+import { loadConfig, type AppConfig } from "../config.ts";
+import { verifyPostgres18 } from "../db.ts";
+import { localScope } from "../monitor/personal.ts";
+import { MonitorDatabase } from "../monitor/store/database.ts";
+import { applyMigrations } from "../monitor/store/migrations.ts";
+import { markLegacySessions } from "./legacy-sessions.ts";
+
+/**
+ * PA-18 launcher: one command that brings up the local stack and opens the
+ * workbench. Order: single-instance lock -> free disk -> PostgreSQL (start it
+ * when MONITOR_PG_DATA is set) -> migrations + legacy sessions -> server and
+ * worker -> /readyz -> OpenMausBot reachability (reported, never required) ->
+ * browser. It then supervises both children; see exit codes below.
+ *
+ * Commands: start (default) | stop | status | uninstall.
+ * Environment: the app's own variables (.env), plus
+ *   MONITOR_HOME          launcher state, lock and logs (default ~/Library/Application Support/MonitorBot)
+ *   MONITOR_PG_DATA       a PostgreSQL data folder to start with pg_ctl when the database is down
+ *   MONITOR_PG_BIN        folder holding pg_ctl (default: from PATH)
+ *   MONITOR_MIN_FREE_MB   refuse to start below this much free disk (default 200)
+ *   MONITOR_OPEN_BROWSER  0 = do not open a browser (the LaunchAgent sets this)
+ *   MONITOR_BROWSER_COMMAND  command that opens the URL (default: macOS open)
+ */
+
+export const EXIT = { OK: 0, CHILD_FAILED: 1, UPGRADE_FAILED: 70, UNAVAILABLE: 75, CONFIG: 78 } as const;
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+export class LauncherError extends Error {
+  readonly code: "DISK_FULL" | "DATABASE_DOWN" | "UPGRADE_FAILED" | "PORT_BUSY" | "START_FAILED";
+  readonly exitCode: number;
+  constructor(code: LauncherError["code"], message: string, exitCode: number = EXIT.UNAVAILABLE) {
+    super(message);
+    this.code = code;
+    this.exitCode = exitCode;
+  }
+}
+
+export interface LauncherPaths { home: string; lock: string; upgrade: string; logs: string }
+export function launcherPaths(env: NodeJS.ProcessEnv = process.env): LauncherPaths {
+  const home = resolve(env.MONITOR_HOME?.trim() || join(homedir(), "Library", "Application Support", "MonitorBot"));
+  return { home, lock: join(home, "launcher.lock"), upgrade: join(home, "upgrade.json"), logs: join(home, "logs") };
+}
+
+const log = (line: string) => process.stdout.write(`[monitorbot] ${line}\n`);
+
+// --- single instance -------------------------------------------------------
+
+export interface LockInfo { pid: number; startedAt: string; url?: string; server?: number; worker?: number }
+
+function alive(pid: number | undefined): boolean {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+export async function readLock(path: string): Promise<LockInfo | undefined> {
+  try { return JSON.parse(await readFile(path, "utf8")) as LockInfo; } catch { return undefined; }
+}
+
+/**
+ * Take the lock file, or return the live holder. A lock whose pid is gone
+ * (kill -9, power loss) is stale and replaced. shortcut: two launchers that
+ * find the same stale lock at the same instant could both remove it; the
+ * re-read after writing makes the later one yield. Upgrade to an OS file lock
+ * if the launcher ever starts from several places at once.
+ */
+export async function acquireLock(path: string, info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString() }):
+  Promise<{ ok: true } | { ok: false; holder: LockInfo }> {
+  for (let i = 0; i < 3; i++) {
+    try {
+      const file = await open(path, "wx", 0o600);
+      try { await file.writeFile(JSON.stringify(info)); } finally { await file.close(); }
+      await new Promise(r => setTimeout(r, 30));
+      const now = await readLock(path);
+      if (now?.pid === info.pid) return { ok: true };
+      if (now && alive(now.pid)) return { ok: false, holder: now };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const holder = await readLock(path);
+      if (holder && alive(holder.pid) && holder.pid !== info.pid) return { ok: false, holder };
+      await rm(path, { force: true });
+    }
+  }
+  const holder = await readLock(path);
+  return holder ? { ok: false, holder } : { ok: false, holder: { pid: 0, startedAt: "" } };
+}
+
+export async function updateLock(path: string, info: LockInfo) {
+  if ((await readLock(path))?.pid === info.pid) await writeFile(path, JSON.stringify(info), { mode: 0o600 });
+}
+
+export async function releaseLock(path: string, pid = process.pid) {
+  if ((await readLock(path))?.pid === pid) await rm(path, { force: true });
+}
+
+// --- checks before start ---------------------------------------------------
+
+export async function checkDisk(folders: string[], minFreeMb: number) {
+  for (const folder of folders) {
+    const stats = await statfs(folder);
+    const freeMb = Math.floor(Number(stats.bavail) * Number(stats.bsize) / 1024 / 1024);
+    if (freeMb < minFreeMb) {
+      throw new LauncherError("DISK_FULL",
+        `磁盘空间不足：${folder} 只剩 ${freeMb} MB，至少需要 ${minFreeMb} MB。没有改动任何数据，清理空间后重新打开即可。`);
+    }
+  }
+}
+
+const execFileAsync = promisify(execFile);
+
+async function canConnect(databaseUrl: string): Promise<string | undefined> {
+  const pool = new Pool({ connectionString: databaseUrl, max: 1, connectionTimeoutMillis: 3_000, application_name: "monitorbot-launcher" });
+  try { await verifyPostgres18(pool); return undefined; } catch (error) {
+    return error instanceof Error ? (error as NodeJS.ErrnoException).code ?? error.message : "unknown";
+  } finally { await pool.end().catch(() => undefined); }
+}
+
+/** Connect, or start the configured data folder once and connect again. */
+export async function ensurePostgres(config: Pick<AppConfig, "databaseUrl">, env: NodeJS.ProcessEnv, logs: string) {
+  const first = await canConnect(config.databaseUrl);
+  if (!first) return { started: false };
+  const data = env.MONITOR_PG_DATA?.trim();
+  if (!data) throw new LauncherError("DATABASE_DOWN", `连不上本机数据库（${first}）。请先启动 PostgreSQL 18，或设置 MONITOR_PG_DATA 让启动器自动启动。`);
+  const pgCtl = env.MONITOR_PG_BIN?.trim() ? join(env.MONITOR_PG_BIN.trim(), "pg_ctl") : "pg_ctl";
+  const port = new URL(config.databaseUrl).port || "5432";
+  try {
+    await execFileAsync(pgCtl, ["-D", data, "-l", join(logs, "postgres.log"), "-o", `-p ${port} -h 127.0.0.1`, "-w", "-t", "30", "start"]);
+  } catch (error) {
+    throw new LauncherError("DATABASE_DOWN", `启动本机数据库失败：${(error as { stderr?: string }).stderr?.trim().slice(0, 300) || (error as Error).message}`);
+  }
+  const second = await canConnect(config.databaseUrl);
+  if (second) throw new LauncherError("DATABASE_DOWN", `数据库已启动但仍连不上（${second}）。`);
+  return { started: true };
+}
+
+// --- upgrade ---------------------------------------------------------------
+
+function diskFull(error: unknown) {
+  const e = error as { code?: string; message?: string };
+  return e?.code === "53100" || e?.code === "ENOSPC" || /no space left|could not extend file/i.test(e?.message ?? "");
+}
+
+/**
+ * Apply migrations and mark legacy sessions. applyMigrations runs in one
+ * transaction, so a kill or a full disk in the middle leaves the database as
+ * it was before; upgrade.json remembers that it was interrupted, and the next
+ * start says so and simply runs it again.
+ */
+export async function upgrade(config: Pick<AppConfig, "databaseUrl" | "personal">, statePath: string, directory?: string) {
+  const previous = await readFile(statePath, "utf8").then(t => JSON.parse(t) as { status?: string; startedAt?: string; at?: string }, () => undefined);
+  const interrupted = previous?.status === "running" || previous?.status === "failed";
+  if (interrupted) log(`上次升级没有完成（${previous?.startedAt ?? previous?.at ?? "时间未知"}），数据库仍是升级前的状态，现在重新执行。`);
+  await writeFile(statePath, JSON.stringify({ status: "running", startedAt: new Date().toISOString(), pid: process.pid }));
+  const pool = new Pool({ connectionString: config.databaseUrl, max: 2, application_name: "monitorbot-launcher" });
+  try {
+    const result = await applyMigrations(pool, directory);
+    const legacy = config.personal
+      ? await new MonitorDatabase(pool).transaction(localScope(config.personal), tx => markLegacySessions(tx))
+      : undefined;
+    await writeFile(statePath, JSON.stringify({ status: "done", at: new Date().toISOString(), applied: result.applied }));
+    return { applied: result.applied, alreadyApplied: result.alreadyApplied.length, legacy, recoveredFromInterrupt: interrupted };
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 300) : "unknown";
+    await writeFile(statePath, JSON.stringify({ status: "failed", at: new Date().toISOString(), error: message })).catch(() => undefined);
+    if (diskFull(error)) {
+      throw new LauncherError("DISK_FULL", `升级时磁盘写满：${message}。数据库仍是升级前的状态，清理空间后重新打开即可。`, EXIT.UNAVAILABLE);
+    }
+    throw new LauncherError("UPGRADE_FAILED", `升级没有完成：${message}。数据库仍是升级前的状态，可以修复后重新打开。`, EXIT.UPGRADE_FAILED);
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
+}
+
+// --- children --------------------------------------------------------------
+
+async function portFree(host: string, port: number) {
+  return new Promise<boolean>(done => {
+    const probe = createServer().once("error", () => done(false)).once("listening", () => probe.close(() => done(true)));
+    probe.listen(port, host);
+  });
+}
+
+/** After a kill -9 the old children stop on their own (parent-watch); give them a moment. */
+async function waitPortFree(host: string, port: number, ms = 20_000) {
+  const deadline = Date.now() + ms;
+  while (!(await portFree(host, port))) {
+    if (Date.now() > deadline) throw new LauncherError("PORT_BUSY", `端口 ${host}:${port} 被其他程序占用。请关闭它或修改 PORT 后重新打开。`);
+    await new Promise(r => setTimeout(r, 250));
+  }
+}
+
+function startChild(name: "server" | "worker", logs: string, env: NodeJS.ProcessEnv): ChildProcess {
+  const entry = join(REPO, "server", name === "server" ? "main.ts" : "worker.ts");
+  const watch = pathToFileURL(join(REPO, "server", "desktop", "parent-watch.ts")).href;
+  const fd = openSync(join(logs, `${name}.log`), "a", 0o600);
+  try {
+    return spawn(process.execPath, ["--experimental-strip-types", "--import", watch, entry],
+      { cwd: REPO, env, stdio: ["ignore", fd, fd, "ipc"] });
+  } finally { closeSync(fd); }
+}
+
+async function waitReady(url: string, children: ChildProcess[], ms = 30_000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const dead = children.find(c => c.exitCode !== null || c.signalCode !== null);
+    if (dead) throw new LauncherError("START_FAILED", `后台进程启动后立即退出（${dead.spawnargs.at(-1)}），详见日志。`, EXIT.CHILD_FAILED);
+    const ok = await fetch(url, { signal: AbortSignal.timeout(1_000) }).then(r => r.ok, () => false);
+    if (ok) return;
+    await new Promise(r => setTimeout(r, 200));
+  }
+  throw new LauncherError("START_FAILED", `服务 ${ms / 1000} 秒内没有就绪，详见日志。`, EXIT.CHILD_FAILED);
+}
+
+/** Reachability only: no key, no message, no Bot call. A miss never blocks start. */
+export async function checkOpenMausBot(origin: string | undefined): Promise<"online" | "offline" | "not_configured"> {
+  if (!origin) return "not_configured";
+  return fetch(origin, { method: "GET", signal: AbortSignal.timeout(2_000), redirect: "manual" }).then(() => "online" as const, () => "offline" as const);
+}
+
+export async function openBrowser(url: string, env: NodeJS.ProcessEnv = process.env) {
+  if (env.MONITOR_OPEN_BROWSER === "0") return false;
+  await execFileAsync(env.MONITOR_BROWSER_COMMAND?.trim() || "open", [url]).catch(error => log(`打不开浏览器：${(error as Error).message}`));
+  return true;
+}
+
+function stopChild(child: ChildProcess, ms = 15_000): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise(done => {
+    const timer = setTimeout(() => child.kill("SIGKILL"), ms);
+    child.once("exit", () => { clearTimeout(timer); done(); });
+    child.kill("SIGTERM");
+  });
+}
+
+// --- commands --------------------------------------------------------------
+
+export async function start(env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  let config: AppConfig;
+  try { config = loadConfig(env); } catch (error) {
+    log(`配置无效：${(error as Error).message}`);
+    return EXIT.CONFIG;
+  }
+  const paths = launcherPaths(env);
+  await mkdir(paths.logs, { recursive: true, mode: 0o700 });
+  const url = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}/`;
+  const info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString(), url };
+  const lock = await acquireLock(paths.lock, info);
+  if (!lock.ok) {
+    // Second launch (or the window was closed): do not start twice, just show it.
+    log(`MonitorBot 已在运行（pid ${lock.holder.pid}），打开工作台。`);
+    await openBrowser(lock.holder.url ?? url, env);
+    return EXIT.OK;
+  }
+  const children: ChildProcess[] = [];
+  let stopping = false;
+  const onSignal = () => { stopping = true; };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
+  try {
+    await checkDisk([paths.home, ...(env.MONITOR_PG_DATA?.trim() ? [env.MONITOR_PG_DATA.trim()] : [])],
+      Number(env.MONITOR_MIN_FREE_MB ?? 200));
+    const pg = await ensurePostgres(config, env, paths.logs);
+    if (pg.started) log("已启动本机数据库。");
+    const upgraded = await upgrade(config, paths.upgrade);
+    log(`数据库就绪：新应用 ${upgraded.applied.length} 个迁移，已有 ${upgraded.alreadyApplied} 个` +
+      (upgraded.legacy ? `；旧会话只读 ${upgraded.legacy.legacy} 个（本次新标 ${upgraded.legacy.marked} 个）` : "") + "。");
+    await waitPortFree(config.host, config.port);
+    if (stopping) return EXIT.OK;
+    children.push(startChild("server", paths.logs, env), startChild("worker", paths.logs, env));
+    await updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! });
+    await waitReady(new URL("/readyz", url).href, children);
+    const bot = await checkOpenMausBot(config.localTaskOrigin ?? config.openMausBotBaseUrl);
+    log(`ready ${JSON.stringify({ url, server: children[0]!.pid, worker: children[1]!.pid, openMausBot: bot })}`);
+    if (bot === "offline") log("OpenMausBot 不在线：可以查看记录和监控，交办任务会排队，等它上线后再执行。");
+    await openBrowser(url, env);
+    // Supervise: a quit signal stops cleanly (exit 0); a child that dies makes
+    // the launcher exit 1 so the LaunchAgent starts everything again.
+    const code = await new Promise<number>(done => {
+      for (const child of children) child.once("exit", (c, s) => {
+        if (!stopping) { log(`${child === children[0] ? "server" : "worker"} 意外退出（${s ?? c}），整体重启。`); done(EXIT.CHILD_FAILED); }
+      });
+      const poll = setInterval(() => { if (stopping) { clearInterval(poll); done(EXIT.OK); } }, 100);
+    });
+    return code;
+  } catch (error) {
+    if (error instanceof LauncherError) { log(error.message); return error.exitCode; }
+    log(`启动失败：${(error as Error).message}`);
+    return EXIT.CHILD_FAILED;
+  } finally {
+    stopping = true;
+    await Promise.all(children.map(c => stopChild(c)));
+    await releaseLock(paths.lock);
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
+  }
+}
+
+export async function stop(env: NodeJS.ProcessEnv = process.env, ms = 30_000): Promise<number> {
+  const { lock } = launcherPaths(env);
+  const holder = await readLock(lock);
+  if (!holder || !alive(holder.pid)) { await rm(lock, { force: true }); log("MonitorBot 没有在运行。"); return EXIT.OK; }
+  process.kill(holder.pid, "SIGTERM");
+  const deadline = Date.now() + ms;
+  while (alive(holder.pid) && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
+  if (alive(holder.pid)) { log(`pid ${holder.pid} 在 ${ms / 1000} 秒内没有退出。`); return EXIT.CHILD_FAILED; }
+  log("MonitorBot 已完全退出。");
+  return EXIT.OK;
+}
+
+export async function status(env: NodeJS.ProcessEnv = process.env) {
+  const holder = await readLock(launcherPaths(env).lock);
+  return { running: !!holder && alive(holder.pid), ...(holder ?? {}) };
+}
+
+/** Rollback: stop, remove the LaunchAgent, remove launcher state and logs. The database is left alone. */
+export async function uninstall(env: NodeJS.ProcessEnv = process.env, agent: { label?: string; dir?: string } = {}) {
+  const { uninstallAgent, agentOptions } = await import("./launch-agent.ts");
+  if ((await stop(env)) !== EXIT.OK) return EXIT.CHILD_FAILED;
+  await uninstallAgent(agentOptions({ ...agent, env }));
+  await rm(launcherPaths(env).home, { recursive: true, force: true });
+  log("已卸载启动器和登录启动项。数据库内容没有删除。");
+  return EXIT.OK;
+}
+
+function flag(args: string[], name: string) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [command = "start", ...rest] = process.argv.slice(2);
+  const agent = { ...(flag(rest, "--label") ? { label: flag(rest, "--label")! } : {}), ...(flag(rest, "--dir") ? { dir: flag(rest, "--dir")! } : {}) };
+  const run = command === "start" ? start()
+    : command === "stop" ? stop()
+      : command === "status" ? status().then(s => { process.stdout.write(JSON.stringify(s) + "\n"); return s.running ? 0 : 3; })
+        : command === "uninstall" ? uninstall(process.env, agent)
+          : Promise.resolve((log(`未知命令 ${command}；可用 start | stop | status | uninstall`), EXIT.CONFIG));
+  run.then(code => { process.exitCode = code; }, error => { log(`失败：${(error as Error).message}`); process.exitCode = EXIT.CHILD_FAILED; });
+}

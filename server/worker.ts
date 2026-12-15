@@ -69,6 +69,7 @@ import {
   upsertGap,
 } from "./monitor/store/repositories.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "./monitor/store/types.ts";
+import { runStartupChecks } from "./desktop/startup-check.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -4244,6 +4245,8 @@ async function run(): Promise<void> {
   const taskSweep = async () => {
     for (const scope of scopes) await reconcileInterruptedTaskDispatches(database, scope, SUBMIT_STALE_MS);
   };
+  // PA-18: record in-flight work and cursors before any loop claims a job.
+  process.stdout.write(`monitor worker startup check ${JSON.stringify(await runStartupChecks(database, scopes))}\n`);
   process.stdout.write(`monitor worker ${workerId} started for ${scopes.length} configured project scopes\n`);
   let stopping = false;
   const schedulerKey = process.env.MONITOR_WORKER_SCHEDULER_KEY ?? "monitor-worker-default";

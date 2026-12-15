@@ -466,3 +466,19 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | `POST /api/monitor/reminders/links` | `{taskId,ruleId}`，仅 admin/operator | `{taskId,ruleId}`；任务不属于本人或规则不存在 404，规则已关联其他任务 409 `RULE_ALREADY_LINKED` |
 
 别人的提醒返回 404。未知顶层字段返回 400。`GET /api/monitor/notifications` 的每项可带 `reminder: {state, task?: {id, receipt}}`。站内通道投递就是在本机写入提醒；送达未知时先查这些记录，缺了才补写提醒，不重新研判、不重发通知。任务修订以 `DONE`/`FAILED` 结束时，Worker 每 5 秒只读 `monitor_tasks` 生成一条结果提醒；首次扫描只建游标，不回放历史。
+
+## 本机启动器与旧会话（PA-18）
+
+**旧会话只读**　迁移 `027_legacy_sessions.sql` 给升级时已有的、不属于任何任务的子会话写上 `monitor_chats.legacy_at`。启动器每次启动对本机成员重复同一规则：主会话建立之前写下的非任务会话补标，已标的不变，可重复执行。旧会话仍出现在 `GET /api/monitor/sessions` 的 `items` 里，`GET /api/monitor/chats/:id` 照常读取全部记录。
+
+| 方法 | 路径 | 对旧会话的行为 |
+| --- | --- | --- |
+| POST | `/api/monitor/chats/messages` 带旧会话的 `chatId` | `403`，提示“这是旧版的对话，只读。要继续，请回到主会话交代。” |
+| POST | `/api/monitor/chats/:id/respond` | `403`。旧助手留下的待确认卡片不能再答，原有权限不扩大。 |
+| POST | `/api/monitor/chats/:id/refresh` | `200`，只返回已存记录，不再向旧助手查询或驱动它。 |
+
+数据库同样拦截：旧会话插入新回合、清除 `legacy_at`、改成主会话或挂任务都会失败。
+
+**启动核对**　Worker 启动后、任何循环领取作业之前，按工作区写一条审计 `worker.startup.check`，`details` 含 `jobs.tasks` / `jobs.monitoring` 的 `orphaned`（租约已过、可接管）、`held`（租约仍有效、归别的进程）、`unknown`（待核对），以及 `cursors` 的数量、最早成功时间和出错数。核对只读不改；接管仍按租约和 sendId 核对，不重复派发。其他线用 `registerStartupCheck({name, run})` 追加检查项（例如待展示提醒），单项出错只记入结果，不阻止启动。
+
+**启动器命令**　`npm run desktop:start | desktop:stop | desktop:status | desktop:uninstall`，登录启动项用 `npm run desktop:agent:install`。退出码：`0` 正常退出或已在运行；`1` 后台进程意外退出（登录启动项会重新拉起）；`70` 升级失败；`75` 磁盘不足或数据库不可用；`78` 配置无效。

@@ -63,6 +63,13 @@ const currentStatus = `CASE WHEN status='SUBMITTING' AND updated_at < now()-inte
 // resolve follow-up references against the most recent message the user saw.
 const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC LIMIT 1";
 
+// PA-18: chats from before the personal assistant (migration 027) are read-only.
+const LEGACY_READ_ONLY = "这是旧版的对话，只读。要继续，请回到主会话交代。";
+async function isLegacy(tx: StoreTransaction, id: string): Promise<boolean> {
+  const result = await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 AND legacy_at IS NOT NULL`, [...owner(tx), id]);
+  return !!result.rowCount;
+}
+
 async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefined> {
   const result = await tx.query<ChatHead>(
     `SELECT c.id,c.title,c.updated_at AS "updatedAt",c.bot_id AS "botId",c.thread_id AS thread,
@@ -152,9 +159,11 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   }
   const id = body.chatId ?? randomUUID();
   if (body.chatId) {
-    const locked = await tx.query<{ task_id: string | null }>(`SELECT task_id FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
+    const locked = await tx.query<{ task_id: string | null; legacy: boolean }>(
+      `SELECT task_id,legacy_at IS NOT NULL AS legacy FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
     // A task's sub-session is read-only: changes go through the main session.
     if (locked.rows[0]?.task_id) reject(403, "子会话只读，请回到主会话交代或修改。");
+    if (locked.rows[0]?.legacy) reject(403, LEGACY_READ_ONLY);
   }
   const chat = body.chatId ? await head(tx, id) : undefined;
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
@@ -459,6 +468,8 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       const turn=await database.transaction(storeScope(actor),async tx=>{
         const chat=await head(tx,request.params.id);
         if(!chat)reject(404,"对话不存在或不可见。");
+        // PA-18: an old assistant's pending card is never answered from a legacy chat.
+        if(await isLegacy(tx,chat.id))reject(403,LEGACY_READ_ONLY);
         if(!chat.thread || !chat.botId || chat.status!=="WAITING_APPROVAL" ||
           chat.run?.pending?.turnId!==chat.turnId || !matchesAction(chat.run.pending,decision))
           reject(409,"请求已变化，请核对最新操作。");
@@ -475,7 +486,8 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       const turn = await database.transaction(storeScope(actor), async tx => {
         const chat = await head(tx, request.params.id);
         if (!chat) reject(404, "对话不存在或不可见。");
-        if (!chat.thread || !["WORKING", "WAITING_APPROVAL"].includes(chat.status)) return;
+        // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
+        if (!chat.thread || !["WORKING", "WAITING_APPROVAL"].includes(chat.status) || await isLegacy(tx, chat.id)) return;
         if(chat.botId?.startsWith("native:")){
           const origin=config.localTaskOrigin;
           if(!origin||!enabled(config,actor))reject(403,"此工作区未开放原生助手。");
