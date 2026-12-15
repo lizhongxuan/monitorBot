@@ -397,3 +397,27 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - `TaskView.archived?`：`[{revision, attempt, reason:'superseded'|'late_receipt'|'paused', summary?, at}]`，来自各修订的 `monitor_task_revisions.archived`，按时间先后。旧的迟到回执若没有尝试号记为 0。
 - 状态：子 Bot 报告完成后任务进 `CHECKING`，服务端检查工作区产物后进 `DONE`（`acceptance:PASSED`）；未通过时 `acceptance:FAILED`，在返工预算内回到 `QUEUED` 由主 Bot 安排返工，超出预算进 `NEEDS_CONFIRM`，卡片是 `question`，选项 `再返工一次` / `按现状结束`，用 `POST /tasks/:id/confirmations/:cid` 回答（`{behavior:"answer",message:"再返工一次"}` 或 `{behavior:"deny"}`），一次有效。
 - 任务派发的上游 sendId 为 `<taskId>_r<修订>_a<尝试>`（OpenMausBot 只收 `^[A-Za-z0-9_-]{16,80}$`）。
+
+## 线 B2：规则优先、工单复评与本机提醒（PA-12/14/15）
+
+**规则优先（PA-12）**　`source.event.evaluate` 先用已批准规则判定，有无 Bot 都一样。只有规则判为 `UNKNOWN` 的记录才转成同一作业的 `source.event.model`（原 operation 不变），在独立的模型作业循环里调用 Bot。每次模型调用写一行 `monitor_model_calls`：用途、原因、提示与回复字数（OpenMausBot 不回 token 数）、结果、当时的限额。
+
+**工单处置（PA-14）**　`POST /api/monitor/events/:id/actions` 的 `action` 增加 `close`。
+
+| action | 作用 | 失败 |
+| --- | --- | --- |
+| `recover` | 只记录"人工报告恢复"，工单保持打开（规则工单与连接工单相同） | 工单已结束 409 `TICKET_NOT_ACTIVE` |
+| `recheck` | 用事件产生时的规则版本，复评报告后收到的同一对象最新且未过时效的记录；`PASS` 才把工单置 `RESOLVED` 并发恢复通知。响应 `{id,ticketId,status,outcome,reason,verdictId,evidenceIds}` | 未报告恢复 409 `RECOVERY_REPORT_REQUIRED` |
+| `close` | 关闭未恢复的工单（如误报），工单 `CLOSED`，记录 `CLOSE`，不算恢复 | 工单已结束 409 |
+
+**本机提醒（PA-15）**　提醒只属于当前成员。正文是数据，只按文本展示，不发给 Bot、不建任务、不回答确认。
+
+| 方法与路径 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /api/monitor/reminders?limit=1..200` | — | `ReminderList`（`web/monitor/src/reminder-contract.ts`）：`items[]`（`state` 为 `GENERATED`/`SHOWN`/`READ`/`UNKNOWN`，`task` 为原任务 `{id,receipt,revision,title}`）与 `unread` |
+| `POST /api/monitor/reminders/:id/shown` | `{}` | `ReminderView`。只把 `GENERATED` 改为 `SHOWN`，重复调用不变 |
+| `POST /api/monitor/reminders/:id/read` | `{}` | `ReminderView`，状态 `READ` |
+| `POST /api/monitor/reminders/:id/show-failed` | `{code}`，`^[A-Z][A-Z0-9_]{1,63}$` | `ReminderView`，仍为 `GENERATED`，`showAttempts+1` |
+| `POST /api/monitor/reminders/links` | `{taskId,ruleId}`，仅 admin/operator | `{taskId,ruleId}`；任务不属于本人或规则不存在 404，规则已关联其他任务 409 `RULE_ALREADY_LINKED` |
+
+别人的提醒返回 404。未知顶层字段返回 400。`GET /api/monitor/notifications` 的每项可带 `reminder: {state, task?: {id, receipt}}`。站内通道投递就是在本机写入提醒；送达未知时先查这些记录，缺了才补写提醒，不重新研判、不重发通知。任务修订以 `DONE`/`FAILED` 结束时，Worker 每 5 秒只读 `monitor_tasks` 生成一条结果提醒；首次扫描只建游标，不回放历史。
