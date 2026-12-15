@@ -6,8 +6,13 @@ import {
 } from "./store/repositories.ts";
 import { bindings, prefix } from "../routes/monitor/native-bots.ts";
 import { native } from "../routes/monitor/native-bots.ts";
-import { findSend, nativeInspect, nativeSettle, nativeSubmit, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
-import type { Job } from "../routes/monitor/task-model.ts";
+import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
+import { requestDigest } from "../routes/monitor/shared.ts";
+import { requestConfirmation } from "./authorization.ts";
+import { mainBotId, reject } from "./tasks.ts";
+import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
+import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
+import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, type TaskJobPayload } from "./tasks.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 
@@ -94,10 +99,10 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
     if (!task || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "QUEUED") return { stale: true as const };
     if (task.pending) return { wait: "等待依赖任务完成" };
     if (!task.bot_id && origin) {
-      // Accepted before any Bot was connected: bind the main Bot (first binding) now.
-      const first = (await bindings(tx, origin))[0];
+      // Accepted before any Bot was connected: bind the recorded main Bot now.
+      const first = await mainBotId(tx, origin);
       if (first) {
-        task.bot_id = prefix(origin) + first.id;
+        task.bot_id = prefix(origin) + first;
         await tx.query(`UPDATE monitor_tasks SET bot_id=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
           AND bot_id IS NULL AND holder_seq=$6`, [user.organizationId, user.projectId, user.userId, p.taskId, task.bot_id, p.holderSeq]);
       }
@@ -156,7 +161,9 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
   // Resume: continue in the paused thread (context and workspace files are
   // kept). If that thread is unusable, a new thread names the kept work.
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
-  const resume = `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n需求：\n${task.spec}`;
+  const resume = p.reason === "revise"
+    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}请按下面的新需求继续，旧需求作废；已完成且仍符合新需求的部分不要重做。\n\n需求：\n${task.spec}`
+    : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n需求：\n${task.spec}`;
   let state = await submit(p.continueThread ?? null, p.continueThread ? resume : task.spec);
   if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
     state = await submit(null, resume);
@@ -273,7 +280,68 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
-    await writeBack(tx, key, { status, summary, ...(run ? { run } : {}) });
+    if (await writeBack(tx, key, { status, summary, ...(run ? { run } : {}) }) && status === "NEEDS_CONFIRM" && run?.pending)
+      await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
+  });
+}
+
+const CONFIRMATION_TTL_MS = 30 * 60_000;
+
+/** One PA-02a confirmation per live card, bound to the task revision, thread, send and card digest. */
+async function openConfirmation(tx: StoreTransaction, input: { taskId: string; revision: number; thread: string; sendId: string; action: ChatAction }) {
+  await requestConfirmation(tx, { taskId: input.taskId, revision: input.revision,
+    action: input.action.kind === "permission" ? "tool.permission" : "question", actionDigest: input.action.id,
+    targetDigest: requestDigest([input.thread, input.sendId, input.action.id]), ttlMs: CONFIRMATION_TTL_MS });
+}
+
+/**
+ * The owner answers a task's card from the main session. The confirmation is
+ * used up in the same transaction that retires the polling holder, so a
+ * replay, an expired or stale card, or another revision can never reach the
+ * executor. The executor's current card is re-read and must still match.
+ */
+export async function respondTask(deps: Deps, user: StoreScope, taskId: string, confirmationId: string, body: TaskConfirmationBody) {
+  const { database, config } = deps;
+  const origin = config.localTaskOrigin;
+  const taken = await database.transaction(user, async tx => {
+    const task = (await tx.query<TaskRow & { holder_seq: string }>(`SELECT t.*, '' AS spec, 0 AS pending FROM monitor_tasks t
+      WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE`,
+      [user.organizationId, user.projectId, user.userId, taskId])).rows[0];
+    if (!task) reject(404, "任务不存在或不可见。");
+    const pending = task.native_run?.pending;
+    const decision = { actionId: pending?.id ?? "", ...body } as ChatDecision;
+    if (task.status !== "NEEDS_CONFIRM" || !pending || !task.thread_id || !matchesAction(pending, decision))
+      reject(409, "确认已失效，请查看任务的最新状态。");
+    const sendId = sendIdOf({ taskId, revision: task.revision, attempt: task.attempt });
+    const used = await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$9::jsonb
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND task_id=$5 AND task_revision=$6
+        AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
+      [user.organizationId, user.projectId, user.userId, confirmationId, taskId, task.revision, pending.id,
+        requestDigest([task.thread_id, sendId, pending.id]), JSON.stringify(body)]);
+    if (!used.rowCount) reject(409, "确认已失效、已使用或已过期。");
+    const holderSeq = Number(task.holder_seq) + 1;
+    await tx.query(`UPDATE monitor_tasks SET holder=NULL,holder_seq=$5,summary='正在提交你的确认' WHERE organization_id=$1 AND project_id=$2
+      AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, taskId, holderSeq]);
+    // Safety net if this process stops before writing the result back.
+    await enqueueRefresh(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt }, 30_000);
+    await appendAudit(tx, { action: "task.confirmation.answered", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
+      details: { confirmationId, behavior: body.behavior, revision: task.revision } });
+    return { task, decision, sendId, holderSeq, profile: await profileFor(tx, origin, task.bot_id) };
+  });
+  if (!taken.profile || !origin) reject(409, "无法确认原助手。");
+  const { task, decision, sendId, holderSeq } = taken;
+  const state = await nativeTurn(origin, { profile: taken.profile, thread: task.thread_id, turnId: sendId, run: task.native_run!,
+    decision, task: { id: taskId, revision: task.revision } });
+  const status = FROM_TURN[state.status] ?? "UNKNOWN";
+  const run = "run" in state && state.run ? state.run : undefined;
+  await database.transaction(user, async tx => {
+    const key = { taskId, revision: task.revision, holderSeq };
+    if (!await writeBack(tx, key, { status, summary: status === "DONE" ? "已完成，待验收" : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;
+    if (status === "NEEDS_CONFIRM" && run?.pending)
+      await openConfirmation(tx, { taskId, revision: task.revision, thread: task.thread_id!, sendId, action: run.pending });
+    // The answer is recorded: bring the safety-net refresh forward so polling resumes now.
+    await tx.query(`UPDATE jobs SET available_at=clock_timestamp()+interval '2 seconds' WHERE organization_id=$1 AND project_id=$2
+      AND dedupe_key=$3 AND status='QUEUED'`, [user.organizationId, user.projectId, `${TASK_REFRESH}:${taskId}:${task.revision}:${holderSeq}`]);
   });
 }
 
@@ -302,34 +370,62 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     return;
   }
   const { task, command, profile } = ctx;
-  const settle = (status: "PAUSED" | "UNKNOWN", receipt: Record<string, unknown>) => database.transaction(user, async tx => {
-    if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } })) throw new Error("LEASE_LOST");
-    if (!await writeBack(tx, key, { status, summary: status === "PAUSED" ? "已暂停，产物已保留" : "暂停未得到确认，执行端可能仍在运行" })) return;
+  const revise = p.then === "revise";
+  const settle = (outcome: "STOPPED" | "UNKNOWN", receipt: Record<string, unknown>) => database.transaction(user, async tx => {
+    if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { outcome } })) throw new Error("LEASE_LOST");
+    // A confirmed stop either ends as PAUSED or, for a revise, queues the new
+    // revision as the next attempt in the same thread. Unconfirmed stays UNKNOWN.
+    const status: TaskStatus = outcome === "UNKNOWN" ? "UNKNOWN" : revise ? "QUEUED" : "PAUSED";
+    const summary = outcome === "UNKNOWN" ? (revise ? "旧版本未确认停止，新需求暂不执行" : "暂停未得到确认，执行端可能仍在运行")
+      : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
+    if (!await writeBack(tx, key, { status, summary })) return;
+    if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,
+      attempt: task.attempt + 1, continueThread: task.thread_id!, reason: "revise" });
     await tx.query(`UPDATE monitor_task_commands SET status=$5,acked_at=clock_timestamp(),upstream_receipt=coalesce(upstream_receipt,'{}'::jsonb)||$6::jsonb
-      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
-      [user.organizationId, user.projectId, user.userId, p.commandId, status === "PAUSED" ? "APPLIED" : "UNKNOWN", JSON.stringify(receipt)]);
-    await appendAudit(tx, { action: "task.paused", objectType: "task", objectId: p.taskId, outcome: status === "PAUSED" ? "SUCCEEDED" : "FAILED",
-      details: { commandId: p.commandId, ...receipt } });
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='ACCEPTED'`,
+      [user.organizationId, user.projectId, user.userId, p.commandId, outcome === "STOPPED" ? "APPLIED" : "UNKNOWN", JSON.stringify(receipt)]);
+    await appendAudit(tx, { action: revise ? "task.revise.stopped" : "task.paused", objectType: "task", objectId: p.taskId,
+      outcome: outcome === "STOPPED" ? "SUCCEEDED" : "FAILED", details: { commandId: p.commandId, ...receipt } });
   });
   const expired = command.age > pauseConfirmMs;
   if (!profile || !task.thread_id || !task.native_run) return settle("UNKNOWN", { reason: "executor-missing" });
+  const run = task.native_run;
+  const read = () => native<{ messages: Line[] }>(origin!, "threads/" + task.thread_id + "/messages?limit=100").then(r => r.messages, () => undefined);
   if (!command.upstream_receipt) {
+    // Pass the live turn so a repeated interrupt can answer already-stopped.
+    const turnId = (await read())?.findLast(l => l.requestMessageId === run.request && l.turnId)?.turnId;
     try {
-      const reply = await native<{ ok?: boolean }>(origin!, "bots/" + profile.id + "/interrupt", { threadId: task.thread_id });
+      const reply = await native<{ ok?: boolean; outcome?: string }>(origin!, "bots/" + profile.id + "/interrupt",
+        { threadId: task.thread_id, ...(turnId ? { turnId } : {}) });
       await database.transaction(user, tx => tx.query(`UPDATE monitor_task_commands SET upstream_receipt=$5::jsonb
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND upstream_receipt IS NULL`,
-        [user.organizationId, user.projectId, user.userId, p.commandId, JSON.stringify({ interrupt: reply.ok === true })]));
+        [user.organizationId, user.projectId, user.userId, p.commandId,
+          JSON.stringify({ interrupt: reply.ok === true, ...(reply.outcome ? { outcome: reply.outcome } : {}), ...(turnId ? { turnId } : {}) })]));
     } catch {
       if (expired) return settle("UNKNOWN", { reason: "interrupt-failed" });
       await database.transaction(scope, tx => rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 1_500, error: { code: "TASK_INTERRUPT_RETRY" } }));
       return;
     }
   }
-  const state = await native<Job & { conversation?: { busy?: boolean } }>(origin!, "threads/" + task.thread_id + "/job?since=" + task.native_run.since)
-    .catch(() => undefined);
-  const stopped = !!state && state.threadId === task.thread_id && !["running", "queued"].includes(state.state) && state.conversation?.busy !== true;
-  if (stopped) return settle("PAUSED", { jobState: state.state });
-  if (expired) return settle("UNKNOWN", { reason: "not-confirmed", jobState: state?.state ?? null });
+  // The receipt is the thread's own "stopped:" activity after this send. The
+  // job state only corroborates it; an idle job without that line is not a stop.
+  const [lines, state] = await Promise.all([read(),
+    native<Job & { conversation?: { busy?: boolean } }>(origin!, "threads/" + task.thread_id + "/job?since=" + run.since).catch(() => undefined)]);
+  const idle = !!state && state.threadId === task.thread_id && !["running", "queued"].includes(state.state) && state.conversation?.busy !== true;
+  const after = (lines ?? []).filter(l => l.at >= run.since);
+  const stoppedLine = after.some(l => l.role === "bot" && l.kind === "activity" && /^stopped:/i.test(l.tool?.name ?? ""));
+  const finished = after.some(l => l.role === "bot" && l.kind === "text" && l.turnTerminal && l.requestMessageId === run.request);
+  if (idle && (stoppedLine || finished)) {
+    if (!stoppedLine) {
+      // It finished before the interrupt landed: keep that result, archived under the revision it ran for.
+      await database.transaction(user, tx => tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
+          'kind','late_receipt','status','DONE','summary','暂停或修改前已完成','attempt',$6::int,'at',clock_timestamp()))
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND revision=$5`,
+        [user.organizationId, user.projectId, user.userId, p.taskId, revise ? p.revision - 1 : p.revision, task.attempt]));
+    }
+    return settle("STOPPED", { jobState: state.state, receipt: stoppedLine ? "stopped" : "finished-before-stop" });
+  }
+  if (expired) return settle("UNKNOWN", { reason: "not-confirmed", jobState: state?.state ?? null, stoppedLine });
   await database.transaction(scope, tx => rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 1_500, error: { code: "TASK_PAUSE_PENDING" } }));
 }
 

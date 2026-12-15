@@ -30,7 +30,11 @@ CREATE TABLE monitor_assistant_profiles (
   organization_id uuid NOT NULL,
   project_id uuid NOT NULL,
   user_id text NOT NULL,
-  name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 32 AND name = btrim(name) AND name !~ '[[:cntrl:]]'),
+  -- NULL = the default name "moni".
+  name text CHECK (char_length(name) BETWEEN 1 AND 32 AND name = btrim(name) AND name !~ '[[:cntrl:]]'),
+  -- The member's main Bot (an upstream Bot id bound in monitor_native_bots).
+  -- Chosen once, explicitly recorded, never re-derived from binding order.
+  main_bot_id text,
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (organization_id, project_id, user_id),
   FOREIGN KEY (organization_id, project_id, user_id)
@@ -125,7 +129,9 @@ CREATE TABLE monitor_task_commands (
   request_id text NOT NULL,
   request_digest text NOT NULL,
   expected_revision integer NOT NULL,
-  status text NOT NULL CHECK (status IN ('ACCEPTED','APPLIED','REJECTED','UNKNOWN')),
+  -- SUPERSEDED: a later command took over before this one finished (e.g. a
+  -- revise during PAUSING); it is final and never stays ACCEPTED.
+  status text NOT NULL CHECK (status IN ('ACCEPTED','APPLIED','REJECTED','UNKNOWN','SUPERSEDED')),
   upstream_receipt jsonb,
   requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   acked_at timestamptz,
@@ -149,6 +155,8 @@ CREATE TABLE monitor_confirmations (
   expires_at timestamptz NOT NULL,
   decided_at timestamptz,
   consumed_at timestamptz,
+  -- The owner's answer ({behavior, message?}); used once, then CONSUMED.
+  decision jsonb,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   FOREIGN KEY (organization_id, project_id, user_id, task_id)
     REFERENCES monitor_tasks(organization_id, project_id, user_id, id) ON DELETE CASCADE

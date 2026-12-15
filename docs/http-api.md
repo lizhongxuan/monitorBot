@@ -191,7 +191,7 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | --- | --- |
 | GET `/chats/bots` | 返回已绑定的 `items`、允许绑定的 `candidates`、已连接的 `engines` 和本机配置入口 `settings`。未开放时仅返回空列表。 |
 | POST `/chats/bots` | 新建传 `name,instanceId,model,intensity,browser`，编辑加 `id`，绑定已有专用助手只传 `{"bind":"<id>"}`。返回保存的助手资料。 |
-| POST `/chats/pin` | 按项目和当前用户保存唯一置顶。传 `{"chatId":"<本人会话 UUID>"}` 更换，`{}` 确保首次默认选最近一条。返回 `{"chatId":"<UUID>"}`，没有历史时为 `{"chatId":null}`。其他人的会话返回 404。 |
+| POST `/chats/pin` | 按项目和当前用户保存唯一置顶。传 `{"chatId":"<本人会话 UUID>"}` 更换，`{}` 确保首次默认选最近一条。已有主会话时告警固定归主会话：改到其他会话返回 409，`{}` 把置顶放回主会话。返回 `{"chatId":"<UUID>"}`，没有历史时为 `{"chatId":null}`。其他人的会话返回 404。 |
 | GET `/chats`、`/chats/:id` | 前者每页 10 条，`pinned` 的本人会话排首位，其余按更新时间倒序，`nativeBot` 表示绑定的原生助手，有待授权或提交未知的目标任务时带 `pendingGoals` 数量，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
 | POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
@@ -329,7 +329,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 ## 个人助理任务与会话
 
-类型见 [task-contract.ts](../web/monitor/src/task-contract.ts)，字段只追加、不改名。执行迁移 `023_personal_tasks.sql`。以下路径统一加 `/api/monitor`，权限同对话（admin、operator、reviewer，viewer 返回 403），数据按组织、项目和本人隔离（RLS）。POST/PATCH 带 `x-csrf-token`。所有写接口对不认识的字段返回 400（不会静默丢弃），用户不能指定执行的 Bot 或线程。
+类型见 [task-contract.ts](../web/monitor/src/task-contract.ts)，字段只追加、不改名。执行迁移 `023_personal_tasks.sql`。以下路径统一加 `/api/monitor`，权限同对话（admin、operator、reviewer，viewer 返回 403），数据按组织、项目和本人隔离（RLS）。POST/PATCH 带 `x-csrf-token`。全仓所有接口对不认识的顶层字段（请求体、查询参数）返回 400，不再静默丢弃；没有请求体定义的写接口只接受空请求体或 `{}`。用户不能指定执行的 Bot 或线程。
 
 | 方法和路径 | 输入与结果 |
 | --- | --- |
@@ -344,10 +344,14 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 **命令**
 
-- `revise`：新增需求版本，`acceptance` 回到 `NONE`，旧版本的未用确认作废，任务重新排队执行。旧版本仍在跑的结果晚到时只追加到旧版本的归档，不改状态和验收。
-- `pause`：未派发的任务直接 `PAUSED`。已派发的进入 `PAUSING`（命令 `ACCEPTED`），Worker 调 `POST bots/:id/interrupt {threadId}` 只停这一条线程，再读该线程 job，确认不在运行才写 `PAUSED`（命令 `APPLIED`）。30 秒内未确认则为 `UNKNOWN`（命令 `UNKNOWN`），不重发、不报已暂停。同 Bot 的其他线程不受影响，不使用 `turns/stop`。
+- `revise`：新增需求版本，`acceptance` 回到 `NONE`，旧版本的未用确认作废。旧版本仍在上游运行（或状态未知）时，任务先进 `PAUSING`、命令 `ACCEPTED`，按暂停流程停掉旧线程，确认停止后才以新版本派工（同子会话、尝试号 +1、在原线程续发），命令 `APPLIED`；未确认停止则任务 `UNKNOWN`、命令 `UNKNOWN`，新版本不执行。旧版本的结果晚到只追加到旧版本的归档。修改时还没完成的暂停或上一次修改，命令变为 `SUPERSEDED`。
+- `pause`：未派发的任务直接 `PAUSED`。已派发的进入 `PAUSING`（命令 `ACCEPTED`），Worker 调 `POST bots/:id/interrupt {threadId,turnId}`（turnId 取该线程本次执行的回合）只停这一条线程。回执以线程里本次发送之后的 `stopped:` 活动行为准，job 不在运行只作辅证；本次已正常结束（有终态答复）也算停止，结果归档。确认后写 `PAUSED`（命令 `APPLIED`）。30 秒内未确认则为 `UNKNOWN`（命令 `UNKNOWN`），不重发、不报已暂停。同 Bot 的其他线程不受影响，不使用 `turns/stop`。
 - `resume`：只接受 `PAUSED`。同一子会话、尝试号 +1，优先在原线程续发（保留上下文和工作区文件），原线程不可用时开新线程并写明保留的产物位置。不显示“从断点恢复”。
 
 **执行与恢复**　受理后由 Worker 的任务循环（`task.dispatch`、`task.refresh`、`task.pause`）处理，与监控作业分两个循环，慢执行端不拖采集和通知。上游幂等键 `sendId=<taskId>:<revision>:<attempt>`。发送前先落“提交中”，进程中断后任务进 `UNKNOWN`，先按 sendId 查原线程：找到就继续跟踪，找不到才用同一 sendId 补发一次。作业每 10 秒续租，续租失败不写回。执行端超出线程上限时回 `queued:true`，任务显示 `QUEUED`（摘要“执行端排队中”）直到开始。完成后 `status=DONE`、`acceptance=NONE`，独立验收另行写入。
 
-**对话忙时受理**　主会话里上一条消息还在执行时，再发执行类消息不再返回 409，而是受理为任务，回复“已受理任务 T-…”。`localOnly:true` 仍只做本地查询。`POST /chats/messages` 不再接受 `nativeBot`（400），服务端固定使用本人第一个已绑定的助手作为主 Bot；任务子会话只读（403）。
+**对话忙时受理**　主会话里上一条消息还在执行时，再发执行类消息不再返回 409，而是受理为任务，回复“已受理任务 T-…”。`localOnly:true` 仍只做本地查询。`POST /chats/messages` 不再接受 `nativeBot`（400），主 Bot 记录在 `monitor_assistant_profiles.main_bot_id`：没有记录时取当前第一个绑定并写入一次（并发只写一次），之后不随绑定顺序变化；记录的助手解绑后不自动换成别的助手。任务子会话只读（403）。
+
+**回应任务的确认卡片**　任务 `NEEDS_CONFIRM` 时 `TaskView.confirmation` 给出 `{id,revision,expiresAt,action}`（`action` 同对话里的 `ChatAction`）。主会话里回应：`POST /tasks/:id/confirmations/:confirmationId`，`{"behavior":"allow"}`、`{"behavior":"deny"}` 或 `{"behavior":"answer","message":"…"}`。确认绑定任务版本、线程与本次发送、卡片摘要，30 分钟过期，只能用一次；换版本、过期、重放、卡片已变或行为不匹配都返回 409，不会提交给执行端。成功返回更新后的 `TaskView`。
+
+`GET /tasks/:id/commands` 返回该任务最近 50 条命令（新到旧），可看到 `SUPERSEDED`、`UNKNOWN` 等结果。

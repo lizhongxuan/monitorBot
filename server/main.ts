@@ -14,11 +14,14 @@ import { MonitorDatabase } from "./monitor/store/database.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerMonitorRoutes } from "./routes/monitor/index.ts";
 import { storeScope } from "./routes/monitor/shared.ts";
+import { AJV_OPTIONS, rejectUnknownFields } from "./strict-schemas.ts";
 
 export interface MonitorAppOptions {
   config: AppConfig;
   database: MonitorDatabase;
   webRoot?: string;
+  // Test hook: every route with the parts closed to unknown fields and its final schema.
+  onRouteSchema?: (route: string, parts: string[], schema: unknown) => void;
 }
 
 export async function createMonitorApp(options: MonitorAppOptions): Promise<FastifyInstance> {
@@ -27,7 +30,9 @@ export async function createMonitorApp(options: MonitorAppOptions): Promise<Fast
     logger: false,
     trustProxy: config.trustedProxies?.length ? config.trustedProxies : false,
     bodyLimit: 256 * 1024,
+    ajv: AJV_OPTIONS,
   });
+  rejectUnknownFields(app, options.onRouteSchema);
   if (config.personal) await initializeLocal(database,config.personal);
   await app.register(cookie);
   installAuthentication(app, config);

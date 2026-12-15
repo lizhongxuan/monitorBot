@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
+import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
   type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskView,
@@ -32,8 +33,31 @@ export function validAssistantName(raw: unknown): string | null {
 }
 
 export async function assistantName(tx: StoreTransaction): Promise<string> {
-  const row = await tx.query<{ name: string }>(`SELECT name FROM monitor_assistant_profiles WHERE ${scoped}`, owner(tx));
+  const row = await tx.query<{ name: string | null }>(`SELECT name FROM monitor_assistant_profiles WHERE ${scoped}`, owner(tx));
   return row.rows[0]?.name ?? DEFAULT_ASSISTANT_NAME;
+}
+
+/**
+ * The member's main Bot id, recorded once in monitor_assistant_profiles.
+ * Without a record, the first current binding is chosen and written; a
+ * concurrent first call keeps whichever was written first. A recorded Bot that
+ * is no longer bound returns undefined: the main Bot never silently changes.
+ */
+export async function mainBotId(tx: StoreTransaction, origin: string): Promise<string | undefined> {
+  const bound = await tx.query<{ bot_id: string }>(`SELECT bot_id FROM monitor_native_bots WHERE ${scoped} AND origin=$4
+    ORDER BY created_at,bot_id`, [...owner(tx), origin]);
+  const ids = bound.rows.map(r => r.bot_id);
+  let recorded = (await tx.query<{ main_bot_id: string | null }>(
+    `SELECT main_bot_id FROM monitor_assistant_profiles WHERE ${scoped}`, owner(tx))).rows[0]?.main_bot_id ?? null;
+  if (!recorded && ids[0]) {
+    recorded = (await tx.query<{ main_bot_id: string }>(`INSERT INTO monitor_assistant_profiles(organization_id,project_id,user_id,main_bot_id)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (organization_id,project_id,user_id)
+        DO UPDATE SET main_bot_id=coalesce(monitor_assistant_profiles.main_bot_id,excluded.main_bot_id),updated_at=clock_timestamp()
+      RETURNING main_bot_id`, [...owner(tx), ids[0]])).rows[0]!.main_bot_id;
+    await appendAudit(tx, { action: "assistant.main_bot.recorded", objectType: "assistant", objectId: "main", outcome: "SUCCEEDED",
+      details: { botId: recorded } });
+  }
+  return recorded && ids.includes(recorded) ? recorded : undefined;
 }
 
 export async function renameAssistant(tx: StoreTransaction, raw: unknown): Promise<string> {
@@ -52,9 +76,14 @@ interface TaskRow {
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
   created_at: Date; updated_at: Date;
+  confirmation: { id: string; revision: number; expiresAt: string } | null; pending: ChatAction | null;
 }
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
-  t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,
+  t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
+  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at) FROM monitor_confirmations c
+    WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
+      AND t.status='NEEDS_CONFIRM' AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
+      AND c.action_digest=t.native_run->'pending'->>'id' ORDER BY c.created_at DESC LIMIT 1) AS confirmation,
   (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=t.organization_id
      AND b.project_id=t.project_id AND b.user_id=t.user_id AND t.managed_bot_id IS NOT NULL
      AND t.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS bot_name`;
@@ -67,6 +96,8 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
     sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+    ...(row.confirmation && row.pending ? { confirmation: { id: row.confirmation.id, revision: row.confirmation.revision,
+      expiresAt: new Date(row.confirmation.expiresAt).toISOString(), action: row.pending } } : {}),
   };
 }
 
@@ -153,6 +184,10 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
 export type TaskJobPayload = {
   taskId: string; userId: string; revision: number; holderSeq: number; attempt: number; verify?: boolean; retry?: number;
   continueThread?: string; commandId?: string;
+  // task.pause: what follows a confirmed stop. "revise" dispatches the new revision.
+  then?: "pause" | "revise";
+  // task.dispatch: why this attempt continues earlier work.
+  reason?: "resume" | "revise";
 };
 
 export async function enqueueDispatch(tx: StoreTransaction, input: Omit<TaskJobPayload, "userId">, delayMs = 0) {
@@ -261,6 +296,16 @@ function commandView(row: { id: string; task_id: string; kind: TaskCommandView["
 }
 
 type CommandRow = Parameters<typeof commandView>[0];
+
+/** A task's commands, newest first, so a superseded or unknown outcome is visible. */
+export async function listCommands(tx: StoreTransaction, taskId: string): Promise<{ items: TaskCommandView[] } | undefined> {
+  const keys = owner(tx);
+  const exists = await tx.query(`SELECT 1 FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...keys, taskId]);
+  if (!exists.rowCount) return;
+  const rows = await tx.query<CommandRow>(`SELECT * FROM monitor_task_commands WHERE ${scoped} AND task_id=$4
+    ORDER BY requested_at DESC,id DESC LIMIT 50`, [...keys, taskId]);
+  return { items: rows.rows.map(commandView) };
+}
 interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown }
 
 /**
@@ -296,6 +341,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   let status: TaskCommandView["status"] = "APPLIED";
   const set = (sql: string, values: unknown[]) => tx.query(`UPDATE monitor_tasks SET holder=NULL,holder_seq=$5,${sql}
     WHERE ${scoped} AND id=$4`, [...keys, taskId, holderSeq, ...values]);
+  const dispatched = !!task.thread_id && !!task.native_run;
   if (body.kind === "revise") {
     const revision = task.revision + 1;
     await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
@@ -303,25 +349,37 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       WHERE ${scoped} AND task_id=$4 AND revision=$5`, [...keys, taskId, task.revision, task.status, task.thread_id, task.attempt]);
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
       VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, message, body.requestId]);
-    await set(`revision=$6,acceptance='NONE',status='QUEUED',attempt=0,thread_id=NULL,native_run=NULL,summary='需求已更新，等待重新执行'`, [revision]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp()
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
-    await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: 1 });
+    // An unfinished pause or an earlier revise still stopping the old run is
+    // taken over by this revise: it gets a final, visible status.
+    await tx.query(`UPDATE monitor_task_commands SET status='SUPERSEDED',acked_at=clock_timestamp()
+      WHERE ${scoped} AND task_id=$4 AND status='ACCEPTED'`, [...keys, taskId]);
+    const live = dispatched && ["RUNNING", "NEEDS_CONFIRM", "PAUSING", "UNKNOWN", "QUEUED"].includes(task.status);
+    if (live) {
+      // The old revision may still run upstream: stop its thread first, then dispatch the new revision.
+      status = "ACCEPTED";
+      await set(`revision=$6,acceptance='NONE',status='PAUSING',summary='需求已更新，正在停止旧版本的执行'`, [revision]);
+      await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision, holderSeq, attempt: task.attempt, commandId, then: "revise" });
+    } else {
+      await set(`revision=$6,acceptance='NONE',status='QUEUED',summary='需求已更新，等待重新执行'`, [revision]);
+      await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1,
+        ...(task.thread_id ? { continueThread: task.thread_id, reason: "revise" as const } : {}) });
+    }
   } else if (body.kind === "pause") {
-    const dispatched = !!task.thread_id && !!task.native_run;
     if (task.status === "QUEUED" && !dispatched) {
       await set(`status='PAUSED',summary='已暂停，尚未开始执行'`, []);
     } else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(task.status) && dispatched) {
       status = "ACCEPTED";
       await set(`status='PAUSING',summary='正在暂停，等待执行端确认'`, []);
-      await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision: task.revision, holderSeq, attempt: task.attempt, commandId });
+      await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision: task.revision, holderSeq, attempt: task.attempt, commandId, then: "pause" });
     } else reject(409, "当前状态不能暂停。");
   } else {
     if (task.status !== "PAUSED") reject(409, "只有已暂停的任务可以继续。");
     const attempt = task.attempt + 1;
     await set(`status='QUEUED',summary=$6`, [`继续执行（第 ${attempt} 次尝试）`]);
     await enqueueDispatch(tx, { taskId, revision: task.revision, holderSeq, attempt,
-      ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
+      ...(task.thread_id ? { continueThread: task.thread_id, reason: "resume" as const } : {}) });
   }
   const command = (await tx.query<CommandRow>(`INSERT INTO monitor_task_commands
       (organization_id,project_id,user_id,id,task_id,kind,request_id,request_digest,expected_revision,status,acked_at)

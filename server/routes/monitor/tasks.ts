@@ -5,9 +5,12 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import type { AcceptTaskBody, AssistantProfile, TaskCommandBody } from "../../../web/monitor/src/task-contract.ts";
 import {
-  acceptTask, assistantName, commandTask, ensureMainSession, getSession, getTask, listSessions, renameAssistant, taskChanges,
+  acceptTask, assistantName, commandTask, ensureMainSession, getSession, getTask, listCommands, listSessions, mainBotId,
+  renameAssistant, taskChanges,
 } from "../../monitor/tasks.ts";
-import { bindings, enabled, prefix } from "./native-bots.ts";
+import { respondTask } from "../../monitor/task-runner.ts";
+import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
+import { enabled, prefix } from "./native-bots.ts";
 import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
 
 type Deps = { config: AppConfig; database: MonitorDatabase };
@@ -22,12 +25,12 @@ export function strictKeys(allowed: string[]) {
   };
 }
 
-/** The member's main Bot: the first native binding. Users never choose an executor. */
+/** The member's recorded main Bot as a binding key. Users never choose an executor. */
 export async function mainBot(tx: StoreTransaction, config: AppConfig, actor: Actor): Promise<string | null> {
   const origin = config.localTaskOrigin;
   if (!origin || !enabled(config, actor)) return null;
-  const first = (await bindings(tx, origin))[0];
-  return first ? prefix(origin) + first.id : null;
+  const id = await mainBotId(tx, origin);
+  return id ? prefix(origin) + id : null;
 }
 
 const uuid = { type: "string", format: "uuid" };
@@ -66,6 +69,19 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
           message: { type: "string", minLength: 1, maxLength: 20_000 },
         } } },
     }, async request => tx(request, t => commandTask(t, request.params.id, request.body)));
+    routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
+      (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
+    routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {
+      schema: { params: { type: "object", required: ["id", "confirmationId"], properties: { id: uuid, confirmationId: uuid } },
+        body: { type: "object", additionalProperties: false, required: ["behavior"], properties: {
+          behavior: { enum: ["allow", "deny", "answer"] }, message: { type: "string", minLength: 1, maxLength: 4000 },
+        } } },
+    }, async request => {
+      const actor = requestActor(request);
+      if (!enabled(config, actor)) throw Object.assign(new Error("此工作区未开放助手操作。"), { statusCode: 403 });
+      await respondTask({ database, config }, storeScope(actor), request.params.id, request.params.confirmationId, request.body);
+      return tx(request, t => getTask(t, request.params.id));
+    });
     routes.get<{ Querystring: { before?: string } }>("/api/monitor/sessions", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { before: uuid } } },
     }, async request => tx(request, t => listSessions(t, request.query.before)));

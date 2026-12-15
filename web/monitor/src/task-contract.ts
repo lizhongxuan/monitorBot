@@ -50,7 +50,22 @@ export interface TaskView {
   summary: string;
   createdAt: string;
   updatedAt: string;
+  // Only while status is NEEDS_CONFIRM: the one live card the owner may answer
+  // from the main session with POST /tasks/:id/confirmations/:confirmation.id.
+  confirmation?: TaskConfirmation;
 }
+
+// A card bound to one task revision and target; it expires and is used once.
+export interface TaskConfirmation {
+  id: string;
+  revision: number;
+  expiresAt: string;
+  action: import("./chat-contract").ChatAction;
+}
+// POST /tasks/:id/confirmations/:confirmationId -> TaskView.
+// Body {behavior:"allow"|"deny"} or {behavior:"answer",message}. A stale,
+// expired, replayed or mismatched answer is 409 and never reaches the executor.
+export type TaskConfirmationBody = { behavior: "allow" | "deny" } | { behavior: "answer"; message: string };
 
 // Separate counters so nothing unknown is ever shown as zero.
 export interface TaskCounts {
@@ -97,7 +112,10 @@ export interface TaskCommandBody {
   expectedRevision: number;
   message?: string;
 }
-export type TaskCommandStatus = "ACCEPTED" | "APPLIED" | "REJECTED" | "UNKNOWN";
+// SUPERSEDED: a later command took over before this one finished (a revise
+// during PAUSING supersedes the pause). It is final.
+export type TaskCommandStatus = "ACCEPTED" | "APPLIED" | "REJECTED" | "UNKNOWN" | "SUPERSEDED";
+// GET /tasks/:id/commands -> { items: TaskCommandView[] } (newest first, 50).
 export interface TaskCommandView {
   id: string;
   taskId: string;

@@ -18,7 +18,7 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
-import { acceptTask } from "../../monitor/tasks.ts";
+import { acceptTask, mainBotId } from "../../monitor/tasks.ts";
 import { strictKeys } from "./tasks.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -171,7 +171,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const origin=config.localTaskOrigin;
   // Users only talk to the main Bot: the server picks it (the member's first
   // native binding). A chat keeps the Bot it was first bound to.
-  const main=!chat?.botId && origin && enabled(config,actor) ? (await bindings(tx,origin))[0]?.id : undefined;
+  const main=!chat?.botId && origin && enabled(config,actor) ? await mainBotId(tx,origin) : undefined;
   const chosen=chat?.botId?.startsWith("native:")?chat.botId.split("/").at(-1):main;
   let profile:BotProfile|undefined;
   // The saved chat stays bound to its original Bot even if the local runtime is removed.
@@ -347,6 +347,17 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[requestDigest(["pin",...keys])]);
         const old=(await tx.query<{chat_id:string}>(`SELECT chat_id FROM monitor_chat_pins
           WHERE ${scoped} AND ended_at IS NULL`,keys)).rows[0]?.chat_id;
+        // Once a main session exists, alerts belong to it: the pin cannot move
+        // to an old chat or a sub session, and a stray pin returns to main.
+        const main=(await tx.query<{id:string}>(`SELECT id FROM monitor_chats WHERE ${scoped} AND kind='main'`,keys)).rows[0]?.id;
+        if(main){
+          if(request.body.chatId && request.body.chatId!==main)reject(409,"告警固定归主会话，不能改到其他会话。");
+          if(old!==main)await tx.query(`WITH closed AS (
+            UPDATE monitor_chat_pins SET ended_at=clock_timestamp() WHERE ${scoped} AND ended_at IS NULL RETURNING ended_at
+          ) INSERT INTO monitor_chat_pins(organization_id,project_id,user_id,chat_id,pinned_at)
+            VALUES ($1,$2,$3,$4,coalesce((SELECT ended_at FROM closed),clock_timestamp()))`,[...keys,main]);
+          return {chatId:main};
+        }
         if(old && (!request.body.chatId || request.body.chatId===old))return {chatId:old};
         const chatId=(await tx.query<{id:string}>(`SELECT id FROM monitor_chats WHERE ${scoped}
           AND ($4::uuid IS NULL OR id=$4) ORDER BY updated_at DESC,id DESC LIMIT 1`,[...keys,request.body.chatId])).rows[0]?.id;
