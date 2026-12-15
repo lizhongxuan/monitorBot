@@ -132,7 +132,7 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if (job.kind === TASK_PAUSE) return pauseTask(deps, scope, job);
   if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
     if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
-    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed }, scope, job);
+    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}) }, scope, job);
   }
   throw new Error("UNKNOWN_JOB_KIND");
 }
@@ -276,7 +276,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
   const fresh = brief ?? task.spec;
   const resume = p.reason === "rework"
-    ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变，不要修改验收要求。\n\n${fresh}`
+    ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变。测试文件和测试配置在第一次验收时已冻结，改动它们会直接判不通过，只改实现。\n\n${fresh}`
     : p.reason === "revise"
     ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准；已完成且仍符合要求的部分不要重做。\n\n${brief ? fresh : "需求：\n" + task.spec}`
     : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n${brief ? fresh : "需求：\n" + task.spec}`;

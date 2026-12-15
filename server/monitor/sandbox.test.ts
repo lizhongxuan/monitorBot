@@ -1,10 +1,13 @@
-import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runSandboxed, sandboxAvailable, sandboxFallback, sandboxProfile, sandboxProfilePath } from "./sandbox.ts";
-import { UNISOLATED, verify } from "./managed-bots/acceptance.ts";
+import {
+  runSandboxed, SANDBOX_EXEC, sandboxAvailable, sandboxFallback, sandboxProfile, sandboxProfilePath, simulateSandboxForTests, toolchainReads, writeProfile,
+} from "./sandbox.ts";
+import { inputChanges, inputKind, UNISOLATED, verificationInputs, verify, withReportFile } from "./managed-bots/acceptance.ts";
 
 describe("P0-2 sandbox profile", () => {
   it("has no network, writes only the task folder and temp, and keeps profiles read-only", () => {
@@ -19,6 +22,131 @@ describe("P0-2 sandbox profile", () => {
     expect(sandboxProfile('/w/a")(allow file-write* (subpath "/', "/s")).toContain('"/w/a\\")(allow');
     expect(sandboxProfilePath("/w/root/task-1", "/s")).toMatch(/^\/s\/[0-9a-f]{32}\.sb$/);
     expect(sandboxProfilePath("/w/root/task-2", "/s")).not.toBe(sandboxProfilePath("/w/root/task-1", "/s"));
+  });
+});
+
+describe("R6 P0-3: the profile limits reads and escapes", () => {
+  const home = "/Users/me";
+  const text = sandboxProfile("/Users/me/MonitorBot/workspace/task-1", "/Users/me/.monitorbot/sandbox",
+    { home, root: "/Users/me/MonitorBot/workspace", reads: ["/Users/me/.nvm"] });
+
+  it("denies file contents under home and the fixed folder, then allows only the task, its frozen checks and toolchains", () => {
+    const deny = text.indexOf('(deny file-read-data (subpath "/Users/me") (subpath "/Users/me/MonitorBot/workspace"))');
+    const allow = text.indexOf('(allow file-read-data (subpath "/Users/me/MonitorBot/workspace/task-1") (subpath "/Users/me/.monitorbot/sandbox/frozen/');
+    expect(deny).toBeGreaterThan(0);
+    expect(allow).toBeGreaterThan(deny); // last match wins
+    expect(text).toContain('(subpath "/Users/me/.nvm"))');
+    expect(text).not.toMatch(/allow file-read-data[^\n]*\.ssh/);
+  });
+
+  it("blocks open, osascript, launchctl, Apple Events, LaunchServices, signals and process info outside its own sandbox", () => {
+    for (const rule of ['(literal "/usr/bin/open")', '(literal "/usr/bin/osascript")', '(literal "/bin/launchctl")', "(deny appleevent-send)",
+      '(global-name "com.apple.coreservices.launchservicesd")', "(deny signal)\n(allow signal (target same-sandbox))",
+      "(deny process-info* (target others))", '(sysctl-name "kern.procargs2")']) expect(text).toContain(rule);
+  });
+
+  it("toolchain reads never include a secret folder or home itself", () => {
+    const reads = toolchainReads("/Users/me", ["/Users/me/.kiro/bin", "/Users/me/bin", "/Users/me/.nvm/versions/node/v26/bin", "/usr/bin"].join(":"), "/usr/local/bin/node");
+    expect(reads).toContain("/Users/me/.nvm/versions/node/v26");
+    expect(reads).toContain("/Users/me/bin");
+    expect(reads).not.toContain("/Users/me");
+    expect(reads.some(r => r.includes(".kiro"))).toBe(false);
+  });
+
+  // sandbox-exec compiles a profile before it applies it, so a syntax error is caught even inside another sandbox (exit 65).
+  it.skipIf(!existsSync(SANDBOX_EXEC))("compiles with sandbox-exec", () => {
+    const run = spawnSync(SANDBOX_EXEC, ["-p", sandboxProfile(tmpdir(), join(tmpdir(), "moni-profiles")), "/usr/bin/true"], { encoding: "utf8" });
+    expect(run.status, run.stderr).not.toBe(65);
+    expect([0, 71]).toContain(run.status);
+  });
+});
+
+describe("R6 P1-9: a changed profile replaces the read-only one", () => {
+  it("writes the new text over a 0400 file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "r6-p19-"));
+    try {
+      const path = join(dir, "x.sb");
+      writeProfile(path, "(version 1)\n");
+      expect(statSync(path).mode & 0o777).toBe(0o400);
+      writeProfile(path, "(version 1)\n(allow default)\n");
+      expect(readFileSync(path, "utf8")).toBe("(version 1)\n(allow default)\n");
+      expect(statSync(path).mode & 0o777).toBe(0o400);
+      expect(readdirSync(dir)).toEqual(["x.sb"]); // no temp file left
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("R6 P0-2: what the verifier trusts", () => {
+  it("tells vitest and jest where to write the report", () => {
+    expect(withReportFile(["npx", "vitest", "run", "--reporter=json"])).toEqual(["npx", "vitest", "run", "--reporter=json", "--outputFile={report}"]);
+    expect(withReportFile(["npx", "jest"])).toEqual(["npx", "jest", "--json", "--outputFile={report}"]);
+    expect(withReportFile(["npm", "test"])).toEqual(["npm", "test"]);
+  });
+
+  it("counts a changed or removed frozen file and a new config as a change, a new test file not", () => {
+    const frozen = { "package.json": "a", "a.test.js": "b" };
+    expect(inputChanges(frozen, { "package.json": "a", "a.test.js": "b", "b.test.js": "c" })).toEqual([]);
+    expect(inputChanges(frozen, { "package.json": "x", "vitest.config.ts": "y" })).toEqual(["改动 package.json", "删除 a.test.js", "新增 vitest.config.ts"]);
+    expect(inputKind("tests/helpers.js")).toBe("test");
+    expect(inputKind("conftest.py")).toBe("config");
+    expect(inputKind("src/index.js")).toBeUndefined();
+  });
+
+  it("hashes test files, configs and files a command names, not the rest", async () => {
+    const ws = await realpath(await mkdtemp(join(tmpdir(), "r6-inputs-")));
+    try {
+      await writeFile(join(ws, "package.json"), "{}");
+      await writeFile(join(ws, "run.js"), "1");
+      await writeFile(join(ws, "out.csv"), "x");
+      await mkdir(join(ws, "node_modules", "x"), { recursive: true });
+      await writeFile(join(ws, "node_modules", "x", "a.test.js"), "skip");
+      const got = await verificationInputs(ws, [{ kind: "exit_code", command: ["node", "run.js"] }]);
+      expect(Object.keys(got).sort()).toEqual(["package.json", "run.js"]);
+    } finally { await rm(ws, { recursive: true, force: true }); }
+  });
+});
+
+describe("R6 P0-2 / P2-14 with a simulated sandbox", () => {
+  let base = "", home = "";
+  const saved = process.env.MONITOR_SANDBOX_DIR;
+  beforeAll(async () => {
+    base = await realpath(await mkdtemp(join(tmpdir(), "r6-sim-")));
+    home = join(base, "task");
+    await mkdir(home);
+    const exec = join(base, "fake-sandbox-exec.sh");
+    await writeFile(exec, "#!/bin/sh\nshift 2\nexec \"$@\"\n", { mode: 0o755 });
+    simulateSandboxForTests(exec);
+    process.env.MONITOR_SANDBOX_DIR = join(base, "profiles");
+  });
+  afterAll(async () => {
+    simulateSandboxForTests(undefined);
+    if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;
+    await rm(base, { recursive: true, force: true });
+  });
+
+  it("a vitest check is judged by the report file the server named, never by JSON the tests print", async () => {
+    // A fake "vitest" that prints a passing report and exits 0 but writes no file.
+    await writeFile(join(home, "vitest"), "#!/bin/sh\necho '{\"numPassedTests\":9,\"numFailedTests\":0}'\n", { mode: 0o755 });
+    const fake = await verify(home, [{ kind: "test_report", command: ["/bin/sh", "./vitest"] }], 0);
+    expect(fake).toMatchObject({ verdict: "FAILED", checks: [{ detail: expect.stringContaining("没有生成测试报告文件") }] });
+    // The same runner writing the file it was told to write passes.
+    await writeFile(join(home, "vitest"), "#!/usr/bin/env node\nconst f=process.argv.find(a=>a.startsWith('--outputFile='));" +
+      "require('fs').writeFileSync(f.slice(13),JSON.stringify({numPassedTests:2,numFailedTests:0,success:true}))\n", { mode: 0o755 });
+    const real = await verify(home, [{ kind: "test_report", command: ["node", "./vitest"] }], 0);
+    expect(real).toMatchObject({ verdict: "PASSED", checks: [{ detail: "通过 2 项" }] });
+  });
+
+  it("an aborted run kills its whole process group, background children too", async () => {
+    const ctl = new AbortController();
+    const pidFile = join(home, "bg.pid");
+    const started = runSandboxed(home, ["/bin/sh", "-c", `sleep 30 & echo $! > ${pidFile}; wait`], { signal: ctl.signal });
+    for (let i = 0; i < 50 && !existsSync(pidFile); i++) await new Promise(r => setTimeout(r, 50));
+    const bg = Number(readFileSync(pidFile, "utf8"));
+    ctl.abort();
+    const run = await started;
+    expect(run).toMatchObject({ aborted: true });
+    await new Promise(r => setTimeout(r, 100));
+    expect(() => process.kill(bg, 0)).toThrow();
   });
 });
 
@@ -84,5 +212,14 @@ describe.skipIf(!sandboxAvailable())("P0-2 sandbox on this computer", () => {
     expect(await runSandboxed(home, ["/usr/bin/curl", "-sS", "-m", "3", "http://127.0.0.1:9/"], { dir })).not.toMatchObject({ exitCode: 0 });
     expect(await runSandboxed(home, ["/bin/sh", "-c", `echo x > ${join(dir, "x.sb")}`], { dir })).not.toMatchObject({ exitCode: 0 });
     expect(await runSandboxed(home, ["/bin/sh", "-c", `echo x > ${join(tmpdir(), "moni-sandbox-probe")}`], { dir })).toMatchObject({ exitCode: 0 });
+  });
+
+  it("R6 P0-3: cannot read home (~/.ssh, the repo's .env), cannot start open or osascript, can still run node", async () => {
+    const secret = join(homedir(), ".ssh");
+    expect(await runSandboxed(home, ["/bin/ls", secret], { dir })).not.toMatchObject({ exitCode: 0 });
+    expect(await runSandboxed(home, ["/bin/cat", join(process.cwd(), "package.json")], { dir })).not.toMatchObject({ exitCode: 0 });
+    expect(await runSandboxed(home, ["/usr/bin/open", "-a", "Calculator"], { dir })).not.toMatchObject({ exitCode: 0 });
+    expect(await runSandboxed(home, ["/usr/bin/osascript", "-e", "return 1"], { dir })).not.toMatchObject({ exitCode: 0 });
+    expect(await runSandboxed(home, [process.execPath, "-e", "require('fs').writeFileSync('n.txt','1')"], { dir })).toMatchObject({ exitCode: 0 });
   });
 });

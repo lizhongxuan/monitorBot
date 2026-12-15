@@ -15,7 +15,7 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
-import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
@@ -1059,7 +1059,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     lease_until=NULL WHERE kind=ANY($1) AND status IN ('QUEUED','RUNNING')`, [[...TASK_JOB_KINDS]]));
 
   it("R5: an acceptance check stuck for 300 s does not hold up another task's pause", async () => {
-    expect([...TASK_LOOP_KINDS, ...TASK_CHECK_LOOP_KINDS].sort()).toEqual([...TASK_JOB_KINDS].sort());
+    expect([...TASK_LOOP_KINDS, ...TASK_CHECK_LOOP_KINDS, ...TASK_WATCH_LOOP_KINDS].sort()).toEqual([...TASK_JOB_KINDS].sort());
     expect(TASK_LOOP_KINDS.filter(k => (TASK_CHECK_LOOP_KINDS as readonly string[]).includes(k))).toEqual([]);
     await clearTaskJobs();
     const t = await accept("R5 暂停不被验收卡住");

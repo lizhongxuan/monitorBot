@@ -11,7 +11,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
-import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
+import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, SECRET, storeScope } from "./shared.ts";
 import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
@@ -289,8 +289,6 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
     message: withPreferences(message, preferences) };
 }
-
-const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i;
 
 /** One handed-over item in the reply: a task (its own sub-session) or a registered monitor request. */
 export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | { title: string; demand: string };

@@ -50,7 +50,7 @@ const checkSchema = {
   properties: {
     kind: { enum: CHECK_KINDS }, path: { type: "string", maxLength: 200 }, columns: { type: "array", items: { type: "string", maxLength: 80 }, minItems: 1, maxItems: 40 },
     text: { type: "string", minLength: 1, maxLength: 200 }, field: { type: "string", maxLength: 120 }, equals: { type: ["string", "number", "boolean"] },
-    minPassed: { type: "integer", minimum: 0 }, expected: { type: "integer" },
+    minPassed: { type: "integer", minimum: 1 }, expected: { type: "integer" },
     command: { type: "array", minItems: 1, maxItems: 32, items: { type: "string", minLength: 1, maxLength: COMMAND_ARG_MAX } },
     timeoutMs: { type: "integer", minimum: 1000, maximum: 600000 },
   },
@@ -165,7 +165,8 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
         break;
       case "test_report":
         only(c, ["kind", "command", "minPassed", "timeoutMs"], at, out);
-        if (c.minPassed !== undefined && !(Number.isInteger(c.minPassed) && (c.minPassed as number) >= 0)) out.push(`${at}: minPassed 必须是非负整数`);
+        // R6 P0-2: a report with no passed test proves nothing.
+        if (c.minPassed !== undefined && !(Number.isInteger(c.minPassed) && (c.minPassed as number) >= 1)) out.push(`${at}: minPassed 必须是正整数`);
         else checks.push({ kind: "test_report", command, ...timeout, ...(c.minPassed !== undefined ? { minPassed: c.minPassed as number } : {}) });
         break;
       case "exit_code":
@@ -308,11 +309,39 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
 - trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录，checks 检查它产出的文件。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
-file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区的沙箱里自己运行它：test_report 读它输出的 vitest/jest JSON 报告（如 ["npx","vitest","run","--reporter=json"]），exit_code 看它的退出码。
+file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区的沙箱里自己运行它：test_report 读 vitest/jest 的 JSON 报告（直接调用运行器，如 ["npx","vitest","run","--reporter=json"]），exit_code 看它的退出码。
+测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
 至少要有一项检查产物内容或运行结果，不能只有 file_exists。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
-export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":"给子 Bot 的任务说明（可选）","acceptance":{"checks":[...],"reworkBudget":2}}`;
+export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":"给子 Bot 的任务说明（可选）","acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}`;
+
+// R6 P0-2: scripts the main Bot writes for the verifier, stored outside the workspace.
+export interface CheckFile { name: string; content: string }
+const CHECK_FILE_NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
+export const CHECK_FILE_MAX = 20_000;
+
+/** Validate acceptance.files and that every {checks}/name a command uses is one of them. */
+export function validateCheckFiles(raw: unknown, checks: Check[], out: Problems): CheckFile[] {
+  const files: CheckFile[] = [];
+  if (raw !== undefined) {
+    if (!Array.isArray(raw) || raw.length > 4) out.push("acceptance.files 最多 4 个文件");
+    else raw.forEach((f, i) => {
+      if (!isObject(f) || typeof f.name !== "string" || !CHECK_FILE_NAME.test(f.name) || f.name.includes("..") ||
+          typeof f.content !== "string" || !f.content.length || f.content.length > CHECK_FILE_MAX || f.content.includes("\0"))
+        out.push(`acceptance.files[${i}] 需要 name（字母数字._-）和 content（1 到 ${CHECK_FILE_MAX} 字）`);
+      else if (files.some(x => x.name === f.name)) out.push(`acceptance.files[${i}] 重名：${f.name}`);
+      else files.push({ name: f.name, content: f.content });
+    });
+  }
+  for (const c of checks) {
+    if (c.kind !== "test_report" && c.kind !== "exit_code") continue;
+    for (const a of c.command) for (const m of a.matchAll(/\{checks\}\/([^\s/=]+)/g))
+      if (!files.some(f => f.name === m[1])) out.push(`命令引用的验收脚本 ${m[1]} 不在 acceptance.files 里`);
+    if (c.command.some(a => a.includes("{checks}") && !/\{checks\}\/[^\s/=]+/.test(a))) out.push("{checks} 后面要跟脚本文件名");
+  }
+  return files;
+}
 
 export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[] }
 
@@ -339,7 +368,7 @@ export function planPrompt(input: { spec: string; revision: number; workspace: s
     `任务需求（第 ${input.revision} 版）：`, input.spec].join("\n");
 }
 
-export interface Plan { capability: string; subBot: unknown | null; brief?: string; checks: Check[]; reworkBudget: number }
+export interface Plan { capability: string; subBot: unknown | null; brief?: string; checks: Check[]; reworkBudget: number; files?: CheckFile[] }
 
 /** Pull the last JSON object out of a reply (a ```json block, or the whole text). */
 export function extractJson(text: string): unknown {
@@ -359,10 +388,12 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
   const acc = raw.acceptance;
   let checks: Check[] = [];
+  let files: CheckFile[] = [];
   let budget = LIMIT_DEFAULTS.reworkBudget;
   if (!isObject(acc)) out.push("acceptance 必填，含 checks");
   else {
     checks = validateChecks(acc.checks, "acceptance.checks", out, false);
+    files = validateCheckFiles(acc.files, checks, out);
     if (acc.reworkBudget !== undefined) {
       if (!Number.isInteger(acc.reworkBudget) || (acc.reworkBudget as number) < 0 || (acc.reworkBudget as number) > 5) out.push("acceptance.reworkBudget 需在 0 到 5 之间");
       else budget = acc.reworkBudget as number;
@@ -370,7 +401,8 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
   }
   if (raw.brief !== undefined && !str(raw.brief, 0, 4000)) out.push("brief 最多 4000 字");
   if (out.length) return { problems: out };
-  return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(raw.brief ? { brief: (raw.brief as string).trim() } : {}), checks, reworkBudget: budget } };
+  return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(raw.brief ? { brief: (raw.brief as string).trim() } : {}), checks,
+    reworkBudget: budget, ...(files.length ? { files } : {}) } };
 }
 
 export type Improvement = { kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string };

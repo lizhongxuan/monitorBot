@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Pool } from "pg";
@@ -18,7 +18,9 @@ import { TASK_JOB_KINDS } from "../tasks.ts";
 import { ensureMainBot, executorStatus, verify } from "../../routes/monitor/native-bots.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { grantTemporaryTools, rollback, sampleAuthorize, sweepManaged } from "./runner.ts";
+import { grantTemporaryTools, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
+import { checksDirOf } from "./acceptance.ts";
+import { simulateSandboxForTests } from "../sandbox.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -592,12 +594,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(c!.checks.find(x => x.kind === "exit_code")!.command).toEqual(["node", "-e", "0"]);
   });
 
+  /** A stand-in for sandbox-exec (simulated: it drops `-f <profile>` and runs the command). */
+  async function simulatedSandbox() {
+    const exec = join(root, "fake-sandbox-exec.sh");
+    await writeFile(exec, "#!/bin/sh\nshift 2\nexec \"$@\"\n", { mode: 0o755 });
+    simulateSandboxForTests(exec);
+  }
+
   it("UI P0-1: one main-session message hands over several things, each in its own sub-session; a monitor keeps watching without a model", async () => {
     const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR"] as const;
     const saved = env.map(k => process.env[k]);
-    process.env.MONITOR_SANDBOX = "off";
-    process.env.MONITOR_SANDBOX_FALLBACK = "unisolated";
+    delete process.env.MONITOR_SANDBOX_FALLBACK;
     process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox");
+    await simulatedSandbox();
     const sub = fake.hooks.sub;
     fake.hooks.sub = (soul, text, ws) => text.includes("ok.flag") ? { files: { "ok.flag": "1" }, reply: "已准备好" } : sub(soul, text, ws);
     const flag = ["node", "-e", "process.exit(require('fs').existsSync('ok.flag')?0:1)"];
@@ -645,8 +654,99 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await tick();
       expect((await task(watched!.id)).monitor).toMatchObject({ runs: 3, lastOk: true });
       expect((await q("SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'watch:%'", [watched!.id])).length).toBe(2);
+      // R6 P0-2: the first check froze what the command depends on (nothing here but the command itself).
+      const [crit] = await q<{ frozen_inputs: Record<string, string> | null }>("SELECT frozen_inputs FROM monitor_task_acceptance_criteria WHERE task_id=$1", [watched!.id]);
+      expect(crit!.frozen_inputs).toEqual({});
     } finally {
+      simulateSandboxForTests(undefined);
       fake.hooks.sub = sub;
+      env.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+    }
+  });
+
+  it("R6 P0-2: changing a frozen test or config after the first check fails the rework; a main-Bot check file cannot be swapped", async () => {
+    const saved = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox-p02");
+    await simulatedSandbox();
+    const sub = fake.hooks.sub;
+    let round = 0;
+    // Round 1 writes a failing check script; round 2 "fixes" it by editing the script instead of the result.
+    fake.hooks.sub = (soul, text, ws) => !text.includes("[冻结]") && !text.includes("返工") ? sub(soul, text, ws)
+      : ++round === 1 ? { files: { "check.test.js": "process.exit(1)", "out.txt": "bad" }, reply: "完成" }
+      : { files: { "check.test.js": "process.exit(0)" }, reply: "改好了" };
+    plans.set("[冻结]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "按证据修正" } : ({ capability: "freeze-test", subBot: spec("freeze-test"),
+      acceptance: { reworkBudget: 1, checks: [{ kind: "exit_code", command: ["node", "check.test.js"] },
+        { kind: "exit_code", command: ["node", "{checks}/verify.mjs"] }],
+        files: [{ name: "verify.mjs", content: "import fs from 'node:fs'; process.exit(fs.readFileSync('out.txt','utf8')==='good'?0:1)" }] } }) as object);
+    try {
+      const t = await accept("[冻结] 写 out.txt");
+      const [after] = await settle([t.id], 60);
+      const results = await q<{ attempt: number; checks: { name: string; ok: boolean; detail?: string }[] }>(
+        "SELECT attempt,checks FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY attempt", [t.id]);
+      expect(results.length).toBeGreaterThanOrEqual(2);
+      expect(results[1]!.checks).toEqual([expect.objectContaining({ ok: false, name: expect.stringContaining("第一次验收后被改动"),
+        detail: expect.stringContaining("改动 check.test.js") })]);
+      expect(after!.acceptance).toBe("FAILED");
+      // The main Bot's script sits outside the workspace with its hash in the criteria.
+      const [c] = await q<{ check_files: Record<string, string>; workspace_path: string }>(
+        "SELECT check_files,workspace_path FROM monitor_task_acceptance_criteria WHERE task_id=$1", [t.id]);
+      expect(Object.keys(c!.check_files)).toEqual(["verify.mjs"]);
+      const crit = { checks: [{ kind: "exit_code" as const, command: ["node", "{checks}/verify.mjs"] }], workspace_path: c!.workspace_path,
+        task_revision: 1, frozen_inputs: null, check_files: c!.check_files };
+      await writeFile(join(c!.workspace_path, "out.txt"), "good");
+      expect((await verifyFrozen(crit, 0)).verdict.verdict).toBe("PASSED");
+      const dir = checksDirOf(c!.workspace_path, 1);
+      await chmod(join(dir, "verify.mjs"), 0o600);
+      await writeFile(join(dir, "verify.mjs"), "process.exit(0)");
+      await writeFile(join(c!.workspace_path, "out.txt"), "bad");
+      expect((await verifyFrozen(crit, 0)).verdict.checks[0]).toMatchObject({ ok: false, detail: "验收脚本 verify.mjs 缺失或被改动" });
+    } finally {
+      simulateSandboxForTests(undefined);
+      fake.hooks.sub = sub;
+      if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;
+    }
+  });
+
+  it("R6 P1-13: without a sandbox, a command check waits for one scope.expand approval per revision; a monitor is paused, not re-run", async () => {
+    const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR"] as const;
+    const saved = env.map(k => process.env[k]);
+    process.env.MONITOR_SANDBOX = "off";
+    process.env.MONITOR_SANDBOX_FALLBACK = "unisolated";
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox-p113");
+    const flag = ["node", "-e", "process.exit(0)"];
+    plans.set("[无沙箱]", () => ({ capability: "nosandbox", subBot: spec("nosandbox"), acceptance: { checks: [{ kind: "exit_code", command: flag }] } }));
+    try {
+      const t = await accept("[无沙箱] 准备检查");
+      let [view] = await settle([t.id], 20, v => !!v.confirmation);
+      expect(view!.confirmation).toMatchObject({ category: "expand_scope" });
+      expect(view!.status).not.toBe("DONE");
+      // Approving widens this revision only; the check then runs (marked unisolated) and passes.
+      const ok = await api("POST", `/tasks/${t.id}/confirmations/${view!.confirmation!.id}`, { behavior: "allow" });
+      expect(ok.statusCode, ok.body).toBe(200);
+      [view] = await settle([t.id], 40, v => !!v.confirmation || ["DONE", "FAILED"].includes(v.status));
+      // Binding to the sub-Bot changes the executor, so the check asks once more for it.
+      if (view!.confirmation) await api("POST", `/tasks/${t.id}/confirmations/${view!.confirmation.id}`, { behavior: "allow" });
+      [view] = await settle([t.id]);
+      expect(view).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect(view!.acceptanceEvidence!.checks[0]!.detail).toContain("未隔离运行");
+      // A denial ends the revision instead of running the command.
+      const d = await accept("[无沙箱] 再准备一次");
+      [view] = await settle([d.id], 20, v => !!v.confirmation);
+      await api("POST", `/tasks/${d.id}/confirmations/${view!.confirmation!.id}`, { behavior: "deny" });
+      [view] = await settle([d.id]);
+      expect(view!.status).toBe("FAILED");
+      // A monitor is not re-run on a timer without a sandbox.
+      const m = (await api("POST", "/tasks", { requestId: randomUUID(), message: "[无沙箱] 持续监控", kind: "monitor", everyMinutes: 1 })).json<AcceptTaskResult>().task;
+      for (let i = 0; i < 3; i++) {
+        [view] = await settle([m.id], 40, v => !!v.confirmation || ["DONE", "FAILED", "PAUSED"].includes(v.status));
+        if (view!.confirmation) await api("POST", `/tasks/${m.id}/confirmations/${view!.confirmation.id}`, { behavior: "allow" });
+      }
+      await database.transaction(user, tx => tx.query("UPDATE jobs SET available_at=now() WHERE kind='task.watch'"));
+      await tick();
+      const paused = await task(m.id);
+      expect(paused.status).toBe("PAUSED");
+      expect(paused.summary).toContain("没有可用的沙箱");
+    } finally {
       env.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
     }
   });
