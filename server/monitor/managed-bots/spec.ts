@@ -326,7 +326,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
 file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
-至少要有一项检查产物内容或运行结果，不能只有 file_exists。
+至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只写需求或输入文件里原样出现的文字，不要猜（没读到输入就用检查脚本核对）。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
 export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":"给子 Bot 的任务说明（可选）","acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}`;
