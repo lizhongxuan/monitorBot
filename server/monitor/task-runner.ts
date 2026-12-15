@@ -8,7 +8,7 @@ import { bindings, prefix } from "../routes/monitor/native-bots.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
-import { requestConfirmation } from "./authorization.ts";
+import { authorizeCard, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
@@ -21,7 +21,7 @@ import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 // is conditional on (revision, holder_seq): an older revision or a retired
 // holder can only append to the archive of its own revision.
 
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin">; pauseConfirmMs?: number };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot">; pauseConfirmMs?: number };
 const MAX_UNSENT_RETRIES = 5;
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
@@ -94,10 +94,25 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
   const token = job.lease_token!;
   const user = { ...scope, userId: p.userId };
   const origin = config.localTaskOrigin;
+  const root = config.workspaceRoot;
+  // PA-02b: every task gets its own folder under the fixed root before it is sent anywhere.
+  const folder = root ? await ensureTaskWorkspace(root, p.taskId).catch(() => null) : undefined;
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!task || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "QUEUED") return { stale: true as const };
     if (task.pending) return { wait: "等待依赖任务完成" };
+    if (root) {
+      if (folder && !task.workspace_path) {
+        await tx.query(`UPDATE monitor_tasks SET workspace_path=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+          AND workspace_path IS NULL`, [user.organizationId, user.projectId, user.userId, p.taskId, folder]);
+        task.workspace_path = folder;
+      }
+      // Checked before every dispatch: the folder the task works in must be in its scope.
+      const where = task.workspace_path ?? taskWorkspace(root, p.taskId);
+      if (!folder || evaluate({ kind: "develop", paths: [{ path: where, access: "write" }] },
+        { id: p.taskId, revision: p.revision, workspacePath: where }, { root, grants: [] }).decision !== "auto")
+        return { refuse: "任务文件夹不在授权范围内，未派发" };
+    }
     if (!task.bot_id && origin) {
       // Accepted before any Bot was connected: bind the recorded main Bot now.
       const first = await mainBotId(tx, origin);
@@ -114,6 +129,16 @@ async function dispatchTask({ database, config }: Deps, scope: StoreScope, job: 
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq };
   if ("stale" in ctx) {
     await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
+    return;
+  }
+  if ("refuse" in ctx) {
+    const reason = ctx.refuse ?? "任务文件夹不在授权范围内";
+    await database.transaction(user, async tx => {
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { refused: true } })) throw new Error("LEASE_LOST");
+      await writeBack(tx, key, { status: "FAILED", summary: reason });
+      await appendAudit(tx, { action: "task.dispatch.refused", objectType: "task", objectId: p.taskId, outcome: "DENIED",
+        details: { revision: p.revision, reason } });
+    });
     return;
   }
   if (!ctx.task || !ctx.profile) {
@@ -261,7 +286,13 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     return;
   }
   if (!task.thread_id || !task.native_run) throw new Error("TASK_THREAD_MISSING");
-  const call = { profile, thread: task.thread_id, turnId: sendId, run: task.native_run, task: { id: p.taskId, revision: p.revision } };
+  const call = { profile, thread: task.thread_id, turnId: sendId, run: task.native_run, task: { id: p.taskId, revision: p.revision },
+    // PA-02b: only the current holder may answer a card, and only inside the task's scope.
+    authorize: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
+      const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+        AND revision=$5 AND holder_seq=$6 FOR UPDATE`, [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq]);
+      return !!current.rowCount && (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action)).decision === "auto";
+    }) };
   const observed = await nativeInspect(origin!, call);
   const state = await nativeSettle(origin!, call, observed);
   let status = FROM_TURN[state.status] ?? "UNKNOWN";
@@ -280,8 +311,10 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
-    if (await writeBack(tx, key, { status, summary, ...(run ? { run } : {}) }) && status === "NEEDS_CONFIRM" && run?.pending)
+    if (!await writeBack(tx, key, { status, summary, ...(run ? { run } : {}) })) return;
+    if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
+    else if (status !== "NEEDS_CONFIRM") await voidCardConfirmations(tx, p.taskId, null, "执行端已不再等待这次确认");
   });
 }
 
@@ -289,6 +322,7 @@ const CONFIRMATION_TTL_MS = 30 * 60_000;
 
 /** One PA-02a confirmation per live card, bound to the task revision, thread, send and card digest. */
 async function openConfirmation(tx: StoreTransaction, input: { taskId: string; revision: number; thread: string; sendId: string; action: ChatAction }) {
+  await voidCardConfirmations(tx, input.taskId, input.action.id, "执行端的待确认请求已变化");
   await requestConfirmation(tx, { taskId: input.taskId, revision: input.revision,
     action: input.action.kind === "permission" ? "tool.permission" : "question", actionDigest: input.action.id,
     targetDigest: requestDigest([input.thread, input.sendId, input.action.id]), ttlMs: CONFIRMATION_TTL_MS });

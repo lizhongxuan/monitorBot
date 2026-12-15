@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
-import { isAbsolute } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 
 export interface AppConfig {
   nodeEnv: "development" | "test" | "production";
@@ -23,6 +24,8 @@ export interface AppConfig {
   openMausBotSocketPath?: string;
   openMausBotBotId?: string;
   localTaskOrigin?: string;
+  /** PA-02b: the one fixed folder tasks may use by default; each task gets its own subfolder. */
+  workspaceRoot?: string;
   nativeBotIds?: string[];
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
@@ -263,6 +266,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error("OPENMAUSBOT_UNIX_SOCKET_PATH must be an absolute local socket path of at most 103 bytes");
   }
   if (/[\r\n]/.test(openMausBotApiKey)) throw new Error("OPENMAUSBOT_API_KEY contains invalid line breaks");
+  const workspaceRoot = (env.MONITOR_WORKSPACE_ROOT?.trim() || join(homedir(), "MonitorBot", "workspace")).normalize("NFC");
+  if (!isAbsolute(workspaceRoot) || /[\u0000\r\n]/.test(workspaceRoot) || resolve(workspaceRoot) === resolve("/")
+    || resolve(workspaceRoot) === resolve(homedir())) {
+    throw new Error("MONITOR_WORKSPACE_ROOT must be an absolute folder other than / and the home folder");
+  }
 
   return {
     nodeEnv,
@@ -281,6 +289,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(openMausBotBaseUrl ? { openMausBotBaseUrl } : {}),
     ...(openMausBotSocketPath ? { openMausBotSocketPath } : {}),
     ...(taskOrigin ? {localTaskOrigin: taskOrigin} : {}),
+    workspaceRoot: resolve(workspaceRoot),
     ...(taskOrigin ? { nativeBotIds: (env.MONITOR_NATIVE_BOT_IDS ?? "").split(",").map(v=>v.trim()).filter(v=>/^[\w-]{1,128}$/.test(v)) } : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),

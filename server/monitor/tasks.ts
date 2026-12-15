@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
+import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
@@ -77,14 +78,30 @@ interface TaskRow {
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
   created_at: Date; updated_at: Date;
-  confirmation: { id: string; revision: number; expiresAt: string } | null; pending: ChatAction | null;
+  confirmation: { id: string; revision: number; expiresAt: string; action: string; request: { target?: string } | null } | null;
+  pending: ChatAction | null;
+  last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
 }
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
-  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at) FROM monitor_confirmations c
+  (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
+     FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
-      AND t.status='NEEDS_CONFIRM' AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
-      AND c.action_digest=t.native_run->'pending'->>'id' ORDER BY c.created_at DESC LIMIT 1) AS confirmation,
+      AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
+      AND ((t.status='NEEDS_CONFIRM' AND c.request IS NULL AND c.action_digest=t.native_run->'pending'->>'id') OR c.request IS NOT NULL)
+    ORDER BY (c.request IS NULL) DESC, c.created_at LIMIT 1) AS confirmation,
+  (SELECT jsonb_build_object('state',l.state,'reason',l.reason,'at',l.at) FROM (
+     SELECT CASE WHEN c.state='REVOKED' THEN 'voided'
+                 WHEN c.state='EXPIRED' OR (c.state IN ('PENDING','APPROVED') AND c.expires_at<=clock_timestamp()) THEN 'expired'
+                 WHEN c.state='DENIED' OR c.decision->>'behavior'='deny' THEN 'rejected' ELSE 'approved' END AS state,
+            CASE WHEN c.state='REVOKED' THEN coalesce(c.void_reason,'确认已作废')
+                 WHEN c.state='EXPIRED' OR (c.state IN ('PENDING','APPROVED') AND c.expires_at<=clock_timestamp()) THEN '超过有效期未处理' END AS reason,
+            CASE WHEN c.state='EXPIRED' OR (c.state IN ('PENDING','APPROVED') AND c.expires_at<=clock_timestamp()) THEN c.expires_at
+                 ELSE coalesce(c.consumed_at,c.decided_at,c.created_at) END AS at, c.created_at
+       FROM monitor_confirmations c
+      WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
+        AND NOT (c.state='PENDING' AND c.expires_at>clock_timestamp())) l
+    ORDER BY l.at DESC, l.created_at DESC LIMIT 1) AS last_confirmation,
   (SELECT b.profile->>'name' FROM monitor_native_bots b WHERE b.organization_id=t.organization_id
      AND b.project_id=t.project_id AND b.user_id=t.user_id AND t.managed_bot_id IS NOT NULL
      AND t.bot_id='native:'||b.origin||'/bots/'||b.bot_id) AS bot_name`;
@@ -97,9 +114,25 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
     sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary,
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
-    ...(row.confirmation && row.pending ? { confirmation: { id: row.confirmation.id, revision: row.confirmation.revision,
-      expiresAt: new Date(row.confirmation.expiresAt).toISOString(), action: row.pending } } : {}),
+    ...(row.confirmation ? confirmationView(row.confirmation, row.pending) : {}),
+    ...(row.last_confirmation ? { lastConfirmation: { state: row.last_confirmation.state,
+      ...(row.last_confirmation.reason ? { reason: row.last_confirmation.reason } : {}),
+      at: new Date(row.last_confirmation.at).toISOString() } } : {}),
   };
+}
+
+// An executor card carries its own action; a server-side request (扩权,
+// 合并, 发布, 告警) is shown as a permission-like card that names its target.
+function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null): Pick<TaskView, "confirmation"> {
+  const base = { id: c.id, revision: c.revision, expiresAt: new Date(c.expiresAt).toISOString() };
+  if (!c.request) {
+    if (!pending) return {};
+    return { confirmation: { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
+      target: cardTarget(pending) } };
+  }
+  const target = String(c.request.target ?? "");
+  return { confirmation: { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target,
+    action: { kind: "permission", id: c.id, turnId: "", tool: c.action, input: target, canAllow: true } } };
 }
 
 export async function getTask(tx: StoreTransaction, id: string): Promise<TaskView | undefined> {
@@ -351,7 +384,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       WHERE ${scoped} AND task_id=$4 AND revision=$5`, [...keys, taskId, task.revision, task.status, task.thread_id, task.attempt]);
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
       VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, message, body.requestId]);
-    await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp()
+    await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
     // An unfinished pause or an earlier revise still stopping the old run is
     // taken over by this revise: it gets a final, visible status.

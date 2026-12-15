@@ -9,6 +9,7 @@ import {
   renameAssistant, taskChanges,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
+import { alwaysConfirm, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, prefix } from "./native-bots.ts";
 import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
@@ -79,8 +80,15 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     }, async request => {
       const actor = requestActor(request);
       if (!enabled(config, actor)) throw Object.assign(new Error("此工作区未开放助手操作。"), { statusCode: 403 });
-      await respondTask({ database, config }, storeScope(actor), request.params.id, request.params.confirmationId, request.body);
-      return tx(request, t => getTask(t, request.params.id));
+      const { id, confirmationId } = request.params;
+      // A server-side request (扩权, 合并, 发布, 告警) is answered here; an executor card goes back to the executor.
+      const served = await tx(request, async t => {
+        if (!alwaysConfirm(await confirmationAction(t, id, confirmationId) ?? "")) return false;
+        await answerTaskConfirmation(t, id, confirmationId, request.body);
+        return true;
+      });
+      if (!served) await respondTask({ database, config }, storeScope(actor), id, confirmationId, request.body);
+      return tx(request, t => getTask(t, id));
     });
     routes.get<{ Querystring: { before?: string } }>("/api/monitor/sessions", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { before: uuid } } },

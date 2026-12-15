@@ -355,3 +355,35 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 **回应任务的确认卡片**　任务 `NEEDS_CONFIRM` 时 `TaskView.confirmation` 给出 `{id,revision,expiresAt,action}`（`action` 同对话里的 `ChatAction`）。主会话里回应：`POST /tasks/:id/confirmations/:confirmationId`，`{"behavior":"allow"}`、`{"behavior":"deny"}` 或 `{"behavior":"answer","message":"…"}`。确认绑定任务版本、线程与本次发送、卡片摘要，30 分钟过期，只能用一次；换版本、过期、重放、卡片已变或行为不匹配都返回 409，不会提交给执行端。成功返回更新后的 `TaskView`。
 
 `GET /tasks/:id/commands` 返回该任务最近 50 条命令（新到旧），可看到 `SUPERSEDED`、`UNKNOWN` 等结果。
+
+## 个人助理授权范围（PA-02b）
+
+执行迁移 `024_personal_grants.sql`。路径前缀、权限、RLS、CSRF 和"未知字段 400"同上一节。
+
+**默认范围**　固定文件夹由 `MONITOR_WORKSPACE_ROOT` 指定，默认 `~/MonitorBot/workspace`，必须是绝对路径，不能是 `/` 或用户主目录。每个任务派发前在其下建自己的子文件夹 `<root>/<taskId>`（权限 0700），路径写入任务的 `workspace_path`。每次派发前核对该文件夹仍在固定文件夹内，不在就不派发，任务 `FAILED`，审计 `task.dispatch.refused`。默认只能读写本任务的子文件夹；固定文件夹本身和其他任务的子文件夹都不在范围内。
+
+**自动回应执行端的权限卡片**　Worker 读到待确认卡片时，只看卡片的工具名和完整参数（截断或参数不全一律询问）。判断前把路径还原成真实路径：解开符号链接，悬空链接拒绝；统一 Unicode（NFC）；大小写以文件系统为准；相对路径、`~`、NUL 和换行拒绝；参数里藏的额外路径（例如 `include:"../../x"`）也拒绝。全部路径在范围内才由服务端代答"允许一次"，并在作答前写审计 `task.permission.auto`（工具、类别、真实路径、所用授权）。范围外的卡片照旧进 `NEEDS_CONFIRM`，由本人在主会话回应。
+
+| 卡片 | 怎么判断 |
+| --- | --- |
+| 读文件（`read`、`fs_read`、`grep`、`glob`、`ls` 等） | 所有路径在范围内（只读授权也可以） |
+| 写文件（`write`、`fs_write`、`edit`、`str_replace` 等） | 所有路径在可写范围内 |
+| 命令 `git status/diff/log/show`、`ls`、`cat`、`head`、`tail`、`wc`、`pwd` | 参数里写明 `cwd` 且在范围内，每个参数按路径核对，不能带 `--output` 之类的输出选项 |
+| 测试或构建命令（`npm test`、`npm run`、`pytest`、`go test`、`make` 等） | 除上一行条件外，还要有该任务的 `action:test` 或 `action:develop` 授权。原因：运行工作区里的代码，文件夹检查管不住它会访问什么 |
+| `git merge/push/rebase`、`gh pr`、`npm publish` 等 | 归为代码合并或生产发布，永远询问 |
+| 含分号、`&`、管道、`$`、反引号、重定向、通配符、`~`、引号等的命令，以及其他工具 | 永远询问 |
+
+**永远逐次确认**　`scope.expand`（扩权）、`alert.criteria.change`、`alert.recipient.change`、`code.merge`、`production.release`。授权表不能覆盖它们（创建时 400，表上有 CHECK）。连续同意多少次，下一次仍要确认。
+
+| 方法和路径 | 输入与结果 |
+| --- | --- |
+| GET `/grants?taskId=<id>` | `{"items":[GrantView]}`，最近 200 条。`state`：`active`、`revoked`、`expired`、`stale`（任务已换版本或换执行者），非 active 时带 `reason`。 |
+| POST `/grants` | `{"taskId":"…","kind":"path","scope":{"path":"/Users/me/proj","access":"write"},"expiresInMs":28800000}`。`kind` 为 `path`（`access` 为 `read` 或 `write`）、`project`（`{"project":"orders"}`）或 `action`（`{"action":"test"}`，只能是 query、collect、inspect、retry、backfill、develop、test）。三类都可加 `branch`。有效期 1 分钟到 7 天，默认 8 小时。只开一张待确认的扩权请求，返回 202 `{"confirmation":{"id","taskId","revision","category":"expand_scope","target":"读写 /Users/me/proj，8 小时","expiresAt"}}`，30 分钟内有效；同样的请求未处理时返回同一张。路径为根目录、相对路径、多余字段或不可授权的类别返回 400。 |
+| POST `/tasks/:id/confirmations/:confirmationId` | 同上一节。扩权请求 `{"behavior":"allow"}` 后，在同一事务里把确认用掉并写入授权（绑定当时的任务版本和执行者），审计 `grant.created`；`deny` 不写授权。重放、过期、换版本、换执行者返回 409。四类逐次确认的请求只记为已同意，由执行方用一次。 |
+| POST `/grants/:id/revoke` | `{}` 或 `{"reason":"…"}`。撤销授权，同时作废该任务所有未用的确认，审计 `grant.revoked`。重复撤销返回同一结果，不存在 404。 |
+
+**自动失效**　任务换版本（revise）或换执行者（`managed_bot_id`/`bot_id` 改变，首次绑定除外）时，数据库触发器立即撤销该任务的授权并作废未用的确认，原因写进记录。过期的授权不再生效。
+
+**TaskView 追加字段**　`confirmation.category`：`permission`、`question`、`expand_scope`、`alert_rule`、`alert_recipient`、`code_merge`、`prod_release`。`confirmation.target`：一行说明要动什么（权限卡片显示真实路径）。执行端卡片优先显示；没有卡片时也会显示待处理的服务端请求（扩权、合并、发布、告警），此时 `action` 为 `{kind:"permission",tool:"scope.expand"…,input:target,canAllow:true}`。`lastConfirmation`：`{state,reason?,at}`，最近一张已不再待处理的确认，`state` 为 `approved`、`rejected`、`expired`（原因"超过有效期未处理"）或 `voided`（原因如"授权已撤销""任务需求已改为第 2 版""任务已改派给其他执行者""执行端的待确认请求已变化"）。
+
+**给 PA-05 的服务端函数**（`server/monitor/authorization.ts`）　`decide(action, task, ctx?)` 返回 `"auto"|"ask"`，`evaluate()` 另给原因和所用授权；`taskWorkspace(root, taskId)`、`ensureTaskWorkspace(root, taskId)`；`authorizationContext(tx, root, taskId)` 读出任务绑定和有效授权；`requestActionConfirmation` / `consumeActionConfirmation` 处理四类逐次确认（绑定版本、执行者、目标和分支，只能用一次）。

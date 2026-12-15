@@ -52,7 +52,14 @@ export interface TaskView {
   updatedAt: string;
   // Only while status is NEEDS_CONFIRM: the one live card the owner may answer
   // from the main session with POST /tasks/:id/confirmations/:confirmation.id.
+  // PA-02b: also present in any status for a pending server-side request
+  // (expand_scope, alert_rule, alert_recipient, code_merge, prod_release);
+  // an executor card is shown first.
   confirmation?: TaskConfirmation;
+  // The most recent confirmation that is no longer open, so an expired or
+  // voided card does not just disappear. voided: revoked grant, new revision,
+  // reassigned executor or a changed executor request; reason says which.
+  lastConfirmation?: { state: 'approved'|'rejected'|'expired'|'voided'; reason?: string; at: string };
 }
 
 // A card bound to one task revision and target; it expires and is used once.
@@ -61,7 +68,13 @@ export interface TaskConfirmation {
   revision: number;
   expiresAt: string;
   action: import("./chat-contract").ChatAction;
+  // permission/question: an executor card. The others are per-use actions
+  // (ALWAYS_CONFIRM) that no grant can cover.
+  category?: TaskConfirmationCategory;
+  // One short line naming what would be touched or changed.
+  target?: string;
 }
+export type TaskConfirmationCategory = 'permission'|'expand_scope'|'alert_rule'|'alert_recipient'|'code_merge'|'prod_release'|'question';
 // POST /tasks/:id/confirmations/:confirmationId -> TaskView.
 // Body {behavior:"allow"|"deny"} or {behavior:"answer",message}. A stale,
 // expired, replayed or mismatched answer is 409 and never reaches the executor.
