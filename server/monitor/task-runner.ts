@@ -320,6 +320,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     return;
   }
   const held = { ...key, holderSeq };
+  let lateSend: "interrupt" | undefined;
   await database.transaction(user, async tx => {
     // A reconciler may have taken over meanwhile: then this process must not write back.
     if (!await finishExternalSubmission(tx, { jobId: job.id, operationStatus: "DONE" })) return;
@@ -330,6 +331,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         thread: state.thread, run: state.run }))
         await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt,
           ...(p.resend ? { resend: p.resend } : {}), ...carry(p) }, 2_000);
+      else lateSend = await recordLateSend(tx, p, state.thread, state.run);
       return;
     }
     // Failed after the boundary but before the message was sent.
@@ -341,6 +343,26 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     if (await writeBack(tx, held, { summary: state.answer ?? "派发未成功，稍后重试" }))
       await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt, retry, ...carry(p) }, 10_000);
   });
+  // A late send nobody else will stop: stop this one thread now (never the whole Bot).
+  if (lateSend && "thread" in state && state.thread)
+    await native(origin!, "bots/" + profile.id + "/interrupt", { threadId: state.thread }).catch(() => undefined);
+}
+
+/**
+ * R6 P1-1: the message went out after a pause or change retired this sender.
+ * A PAUSING task takes the run, so its pause job interrupts what really runs;
+ * otherwise the caller interrupts the thread. Either way it is archived and audited.
+ */
+async function recordLateSend(tx: StoreTransaction, p: TaskJobPayload, thread: string | null | undefined, run: NativeRun): Promise<"interrupt" | undefined> {
+  const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, p.taskId];
+  const moved = thread ? await tx.query(`UPDATE monitor_tasks SET thread_id=$5,native_run=$6::jsonb
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='PAUSING'`, [...keys, thread, JSON.stringify(run)]) : { rowCount: 0 };
+  await tx.query(`UPDATE monitor_task_revisions SET archived = archived || jsonb_build_array(jsonb_build_object(
+      'kind','late_send','attempt',$6::int,'thread',$7::text,'at',clock_timestamp()))
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND revision=$5`, [...keys, p.revision, p.attempt, thread ?? null]);
+  await appendAudit(tx, { action: "task.dispatch.late_send", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
+    details: { revision: p.revision, attempt: p.attempt, handedToPause: !!moved.rowCount } });
+  return moved.rowCount ? undefined : "interrupt";
 }
 
 const FROM_TURN: Record<string, TaskStatus> = {
@@ -534,13 +556,19 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
         extract(epoch from clock_timestamp()-requested_at)*1000 AS age FROM monitor_task_commands
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.commandId])).rows[0];
     if (!task || !command || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "PAUSING") return;
-    return { task, command, profile: await profileFor(tx, origin, task.bot_id, task) };
+    // R6 P1-1: a send still in flight is waited for; when it lands it records its run here (see dispatchTask), so the stop reaches it.
+    const sends = (await tx.query<{ status: string }>(`SELECT status FROM jobs WHERE organization_id=$1 AND project_id=$2 AND kind=$3
+      AND status IN ('SUBMITTING','SUBMIT_UNKNOWN') AND payload->>'taskId'=$4
+      AND (status='SUBMITTING' OR updated_at > clock_timestamp()-make_interval(secs=>$5::double precision/1000))`,
+      [user.organizationId, user.projectId, TASK_DISPATCH, p.taskId, Number(command.age) + 1_000])).rows;
+    return { task, command, sending: sends.some(s => s.status === "SUBMITTING"), lost: sends.some(s => s.status === "SUBMIT_UNKNOWN"),
+      profile: await profileFor(tx, origin, task.bot_id, task) };
   });
   if (!ctx) {
     await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
     return;
   }
-  const { task, command, profile } = ctx;
+  const { task, command, profile, sending, lost } = ctx;
   const revise = p.then === "revise";
   const settle = (outcome: "STOPPED" | "UNKNOWN", receipt: Record<string, unknown>) => database.transaction(user, async tx => {
     if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { outcome } })) throw new Error("LEASE_LOST");
@@ -564,6 +592,14 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
       outcome: outcome === "STOPPED" ? "SUCCEEDED" : "FAILED", details: { commandId: p.commandId, ...receipt } });
   });
   const expired = command.age > pauseConfirmMs;
+  if (sending) {
+    if (expired) return settle("UNKNOWN", { reason: "send-in-flight" });
+    await database.transaction(scope, tx => rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 1_000, error: { code: "TASK_PAUSE_AFTER_SEND" } }));
+    return;
+  }
+  // The send this pause waited for never reached the executor: nothing runs, so it is a stop.
+  // (A sender that died mid-send may have sent it: that stays UNKNOWN.)
+  if (!task.native_run && !task.thread_id) return lost ? settle("UNKNOWN", { reason: "send-interrupted" }) : settle("STOPPED", { receipt: "not-sent" });
   if (!profile || !task.thread_id || !task.native_run) return settle("UNKNOWN", { reason: "executor-missing" });
   const run = task.native_run;
   const read = () => native<{ messages: Line[] }>(origin!, "threads/" + task.thread_id + "/messages?limit=100").then(r => r.messages, () => undefined);

@@ -61,7 +61,7 @@ function fakeOpenMausBot() {
   const unexpected: string[] = [];
   const held: ServerResponse[] = [];
   // reject: answer a send with 502 without keeping it; rejectAfterStore: keep it, then 502 (a reply lost after a timeout).
-  const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false };
+  const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false, slowMs: 0 };
   let n = 0;
   const bot = { id: "dev", name: "开发助手", approvalMode: "ask", browser: true, browserProfile: "guest",
     modelSelection: { instanceId: "local", model: "demo" } };
@@ -97,6 +97,8 @@ function fakeOpenMausBot() {
     m = /^threads\/([\w-]+)\/messages$/.exec(path);
     if (req.method === "GET" && m) return json({ messages: thread(m[1]!)!.lines, hasMore: false });
     if (req.method === "POST" && path === "bots/dev/messages") {
+      // A slow executor: the message only lands after slowMs (R6 P1-1).
+      if (opt.slowMs) await sleep(opt.slowMs);
       if (opt.drop) { held.push(res); return; }
       if (opt.reject > 0) { opt.reject--; return json({ error: "upstream refused" }, 502); }
       const t = thread(input.threadId)!;
@@ -708,6 +710,79 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(third.threadId).not.toBe(r2.thread_id);
     expect(third.text).toContain("已完成的产物都保留");
     expect(await task(s2.id)).toMatchObject({ status: "RUNNING", attempt: 3, sessionId: s2.sessionId });
+  });
+
+  it("R6 P1-1: a pause during the send waits for it, then stops what really runs (first send and a resume)", async () => {
+    const submitting = async (id: string) => {
+      for (let i = 0; i < 100; i++) {
+        const r = await database.transaction(worker, tx => tx.query("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='SUBMITTING' AND payload->>'taskId'=$1", [id]));
+        if (r.rowCount) return;
+        await sleep(10);
+      }
+      throw new Error("never SUBMITTING");
+    };
+    // Run only this task's dispatch, so other tests' leftover jobs do not take the turn.
+    const dispatchOnly = async (id: string) => {
+      await database.transaction(worker, tx => tx.query(`UPDATE jobs SET available_at=CASE WHEN kind='task.dispatch' AND payload->>'taskId'=$1
+        THEN now() ELSE now()+interval '1 hour' END WHERE status='QUEUED'`, [id]));
+      const [job] = await database.transaction(worker, tx => claimJobs(tx, { workerId: "test", limit: 1, leaseMs: 30_000, kinds: ["task.dispatch"] }));
+      if (job) await processTaskJob(deps(), worker, job);
+    };
+    const t = await accept("派发中暂停");
+    fake.opt.slowMs = 300;
+    try {
+      for (const round of [1, 2]) {
+        const sending = dispatchOnly(t.id);
+        await submitting(t.id);
+        const r = await command(await task(t.id), "pause");
+        // Not PAUSED while the message may still land.
+        expect(r.json()).toMatchObject({ task: { status: "PAUSING" }, command: { status: "ACCEPTED" } });
+        await tick(); // the pause job sees the send in flight and waits
+        expect((await task(t.id)).status).toBe("PAUSING");
+        await sending;
+        await tick();
+        const after = await task(t.id);
+        const { thread_id } = await row(t.id);
+        expect(after.status, `round ${round}`).toBe("PAUSED");
+        expect(fake.threads.get(thread_id)!.state).toBe("idle");
+        expect(fake.sends.filter(s => s.sendId === sendIdOf({ taskId: t.id, revision: 1, attempt: round }))).toHaveLength(1);
+        const audit = await database.transaction(user, tx => tx.query("SELECT details FROM audit_log WHERE action='task.dispatch.late_send' AND object_id=$1", [t.id]));
+        expect(audit.rowCount).toBe(round);
+        if (round === 1) expect((await command(after, "resume")).json().task).toMatchObject({ status: "QUEUED" });
+      }
+    } finally { fake.opt.slowMs = 0; }
+  });
+
+  it("R6 P1-3: without sub-Bot management a monitor is refused on /tasks and handed over as a plain task, with no schedule promised", async () => {
+    const refused = await api("POST", "/tasks", { requestId: randomUUID(), message: "每 5 分钟监控本机测试", kind: "monitor" });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.body).toContain("MONITOR_MANAGED_BOTS");
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    const requestId = randomUUID();
+    const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我同时做两件事：1) 导出订单 2) 每 5 分钟监控本机测试" });
+    expect(sent.statusCode, sent.body).toBe(200);
+    expect(sent.json<ChatDetail>().messages.at(-1)!.content).not.toContain("自动检查");
+    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", [requestId + ":%"]));
+    expect(kinds.rows.map(r => r.kind)).toEqual(["task", "task"]);
+    const many = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main,
+      message: "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ") });
+    expect(many.statusCode).toBe(400);
+    expect(many.body).toContain("一次最多交代 12 件事");
+  });
+
+  it("R6 P2-3: a task under acceptance can be paused; the result is dropped", async () => {
+    const t = await accept("验收中暂停");
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET status='CHECKING' WHERE id=$1", [t.id]));
+    const r = await command(await task(t.id), "pause");
+    expect(r.json()).toMatchObject({ task: { status: "PAUSED" }, command: { status: "APPLIED" } });
+  });
+
+  it("R6 P1-1: a pause before the first send reaches the executor ends PAUSED with nothing sent", async () => {
+    const t = await accept("还没发出去");
+    const r = await command(t, "pause");
+    expect(r.json()).toMatchObject({ task: { status: "PAUSED" } });
+    await tick();
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(0);
   });
 
   it("reports UNKNOWN, never PAUSED, when the stop is not confirmed in time, and never resends", async () => {

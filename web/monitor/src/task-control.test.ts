@@ -23,7 +23,8 @@ describe("按钮状态机", () => {
     const expected: Record<TaskStatus, [string, boolean, string]> = {
       QUEUED: ["pause", true, "暂停"], RUNNING: ["pause", true, "暂停"], NEEDS_CONFIRM: ["pause", true, "暂停"],
       PAUSING: ["pause", false, "正在暂停…"], PAUSED: ["resume", true, "继续"], UNKNOWN: ["pause", false, "暂停"],
-      CHECKING: ["pause", false, "暂停"], DONE: ["pause", false, "暂停"], FAILED: ["pause", false, "暂停"],
+      // R6 P2-3: acceptance can be paused (the result is dropped).
+      CHECKING: ["pause", true, "暂停"], DONE: ["pause", false, "暂停"], FAILED: ["pause", false, "暂停"],
     };
     for (const s of TASK_STATUSES) {
       const c = taskControls({ status: s }, null);

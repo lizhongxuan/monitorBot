@@ -210,7 +210,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const config: AppConfig = {
       nodeEnv: "test", host: "127.0.0.1", port: 4170, databaseUrl: databaseUrl!, localFixtureAuth: true,
       sessionSecret: "pa05-test-only-session-secret-1234567890123456789",
-      botApiRateLimit: 100, botApiRateWindowMs: 60_000, localTaskOrigin: origin, nativeBotIds: [],
+      botApiRateLimit: 100, botApiRateWindowMs: 60_000, localTaskOrigin: origin, nativeBotIds: [], workspaceRoot: root, managedRoot: root,
     };
     app = await createMonitorApp({ database, webRoot: "/nonexistent", config });
     const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: USER } });

@@ -13,13 +13,19 @@ import { requestIntent } from "../../web/monitor/src/request-intent.ts";
  * the same sentence on its own would be.
  */
 export interface DelegatedItem { title: string; spec: string; kind: "task" | "monitor" | "demand"; everyMinutes?: number }
-export interface Delegation { items: DelegatedItem[] }
+export interface Delegation { items: DelegatedItem[]; tooMany?: number }
 
-// "1)" "1）" "1." "1、" "(1)" "（1）" "①" at the start of a line or after a separator.
-const MARKER = /(^|[\n；;。，,：:！!\s])\s*(?:[(（]\s*([1-9])\s*[)）]|([1-9])\s*[)）.．、](?!\d)|([①②③④⑤⑥⑦⑧⑨]))\s*/g;
-const CIRCLED = "①②③④⑤⑥⑦⑧⑨";
-// The lead-in must hand over work; a question about a list is not a hand-over.
-const HAND_OVER = /帮我|帮忙|麻烦|请你?|安排|交办|交代|同时|并行|分别|一起|做|办|处理|搞定|完成|跟进|几件事|件事|任务/;
+// "1)" "1）" "1." "1、" "(1)" "（1）" "①" at the start of a line or after a separator. R6 P2-4: up to two digits ("10)").
+const MARKER = /(^|[\n；;。，,：:！!\s])\s*(?:[(（]\s*([1-9]\d?)\s*[)）]|([1-9]\d?)\s*[)）.．、](?!\d)|([①②③④⑤⑥⑦⑧⑨⑩⑪⑫]))\s*/g;
+const CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫";
+/** R6 P2-4: one message hands over at most this many things; more is refused with a plain line, never merged. */
+export const MAX_ITEMS = 12;
+// R6 P1-2: the lead-in must hand over several pieces of work in so many words
+// ("帮我同时做两件事", "分别处理", "交办：", "安排这些任务"). "请/做/办" alone is not
+// enough: "请总结下面两点：1. 2." is a question to answer, not two tasks.
+const HAND_OVER = /(?:做|办|处理|安排|跟进|搞定|完成|交给你|交代|交办)\s*(?:这|以下|下面|如下)?\s*(?:[一二两三四五六七八九十\d]+|几)\s*(?:件事|件任务|项任务|个任务|件)|几件事|(?:同时|并行|分别|一起)\s*(?:做|办|处理|跟进|完成|进行|安排)|交办|交代(?:一下)?(?:这些|以下|下面)|(?:这些|以下|下面|几个)任务/;
+// An answer-type request about a list (summarise, explain, translate, compare ...) is never split.
+const ANSWER_VERBS = /总结|概括|归纳|解释|翻译|对比|比较|列出|列举|介绍|说明|分析|评价|点评|讲讲|讲解|说说|告诉我|写一?段|润色|改写/;
 const QUESTION = /[?？]|吗[。！!]*$|呢[。！!]*$|怎么|如何|为什么|为何|哪个|哪些|区别|是什么|什么是|能不能|可不可以|是否|举例|例如|比如|示例|步骤是/;
 // A single hand-over: the "交代一件事" starter, or an explicit "交办：".
 const SINGLE = /^(?:帮我安排一件事|安排一件事|交办一件事|交代一件事|交办|新任务)\s*[:：]\s*/;
@@ -81,7 +87,8 @@ export function splitDelegation(message: string): Delegation | undefined {
     return;
   }
   const lead = text.slice(0, marks[0]!.at).trim();
-  if (!HAND_OVER.test(lead) || QUESTION.test(lead)) return;
+  if (!HAND_OVER.test(lead) || QUESTION.test(lead) || ANSWER_VERBS.test(lead)) return;
+  if (marks.length > MAX_ITEMS) return { items: [], tooMany: marks.length };
   const items: DelegatedItem[] = [];
   // The lead-in is shared background when it says more than "帮我同时做三件事".
   const context = lead.replace(/^(?:你好|moni)?[，,\s]*/i, "")
@@ -91,5 +98,5 @@ export function splitDelegation(message: string): Delegation | undefined {
     if (!one) return;
     items.push(one);
   }
-  return { items: items.slice(0, 9) };
+  return { items };
 }

@@ -77,6 +77,8 @@ export interface TaskMonitorView {
   everyMinutes: number;
   // True while the server keeps re-running the checks (passed and not paused).
   watching: boolean;
+  // R6 P2-10: its re-runs were paused (resume re-runs the checks, not the task).
+  paused?: boolean;
   runs: number;
   lastRunAt?: string;
   lastOk?: boolean;
