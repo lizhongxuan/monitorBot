@@ -168,6 +168,25 @@ export async function getTask(tx: StoreTransaction, id: string): Promise<TaskVie
   return result.rows[0] && taskView(result.rows[0], await assistantName(tx));
 }
 
+// R4 integration (line B2 PA-15 -> tasks): a monitoring rule set up for a task
+// is linked with linkTaskMonitor; its alerts and recovery notices then name the task.
+export { linkTaskMonitor } from "./local-reminders.ts";
+
+export interface EventTask { taskId: string; receipt: string; revision: number; title: string; ruleId: string }
+/**
+ * The member's own task a monitoring event belongs to (through the rule version
+ * it was judged by), or undefined. PA-16's "建立修复任务" starts from this; it
+ * only reads and never changes the task.
+ */
+export async function taskForEvent(tx: StoreTransaction, eventId: string): Promise<EventTask | undefined> {
+  return (await tx.query<EventTask>(`SELECT t.id AS "taskId", t.receipt, t.revision, t.title, link.rule_id AS "ruleId"
+      FROM monitor_events e
+      JOIN rule_versions rv ON rv.organization_id=e.organization_id AND rv.project_id=e.project_id AND rv.id=e.rule_version_id
+      JOIN monitor_task_monitors link ON link.organization_id=rv.organization_id AND link.project_id=rv.project_id AND link.rule_id=rv.rule_id
+      JOIN monitor_tasks t ON t.organization_id=link.organization_id AND t.project_id=link.project_id AND t.user_id=link.user_id AND t.id=link.task_id
+     WHERE e.organization_id=$1 AND e.project_id=$2 AND link.user_id=$3 AND e.id=$4`, [...owner(tx), eventId])).rows[0];
+}
+
 /**
  * The one long-lived main session. Concurrent callers get the same row (a
  * partial unique index allows one per member). Alerts created from now on are

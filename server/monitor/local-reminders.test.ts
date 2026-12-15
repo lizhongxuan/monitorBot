@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deliverNotification, reconcileInterruptedNotifications } from "../worker.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { enqueueInAppNotification } from "./in-app.ts";
+import { taskForEvent } from "./tasks.ts";
 import {
   generateNoticeReminders, generateTaskResultReminders, linkTaskMonitor, listReminders,
   markReminderRead, markReminderShowFailed, markReminderShown,
@@ -137,6 +138,10 @@ import {
     ]);
     const listed = (await f.database.transaction(owner(), (tx) => listReminders(tx))).items.find((r) => r.notificationId === notificationId)!;
     expect(listed.task).toMatchObject({ id: taskId, receipt: expect.stringMatching(/^T-\d{6}$/), title: "监控本机测试" });
+    // R4 integration: tasks.ts finds the task of the alert's event (PA-16 starts here); only its owner sees it.
+    expect(await f.database.transaction(owner(), (tx) => taskForEvent(tx, listed.eventId!)))
+      .toMatchObject({ taskId, ruleId, revision: 1, title: "监控本机测试" });
+    expect(await f.database.transaction(other(), (tx) => taskForEvent(tx, listed.eventId!))).toBeUndefined();
 
     // Task results: the first scan only sets the cursor, so history is not replayed.
     expect(await generateTaskResultReminders(f.database, f.scope)).toBe(0);
