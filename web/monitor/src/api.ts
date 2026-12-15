@@ -130,14 +130,16 @@ export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
 
 // P0-1: the start-up link carries ?launch=<token>. It is exchanged once for the
 // HttpOnly cookie that confirmations need, then removed from the address bar.
-async function claimLaunchToken(): Promise<void> {
-  if (typeof window === "undefined" || !window.location?.search) return;
+async function claimLaunchToken(): Promise<boolean> {
+  if (typeof window === "undefined" || !window.location?.search) return false;
   const url = new URL(window.location.href);
   const token = url.searchParams.get("launch");
-  if (!token) return;
+  if (!token) return false;
   url.searchParams.delete("launch");
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-  await request<unknown>("/api/monitor/session/claim", { method: "POST", body: JSON.stringify({ token }) }).catch(() => undefined);
+  const claimed = await request<{ confirmReady?: boolean }>("/api/monitor/session/claim", { method: "POST", body: JSON.stringify({ token }) })
+    .catch(() => undefined);
+  return claimed?.confirmReady === true;
 }
 
 async function collection<T>(path: string, options?: MonitorRequestOptions): Promise<ApiList<T>> {
@@ -163,7 +165,8 @@ export const monitorApi = {
     const revision = ++authRevision;
     const session = await request<Session>("/api/monitor/session", options);
     if (revision === authRevision) csrfToken = session.csrfToken;
-    await claimLaunchToken();
+    // The session was read before the claim, so a successful claim updates it here.
+    if (await claimLaunchToken()) session.confirmReady = true;
     return session;
   },
   logout: async (options?: MonitorRequestOptions) => {

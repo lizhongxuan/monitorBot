@@ -22,6 +22,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("personal-mode launch link", () => {
+  it("claims ?launch= once, removes it from the address bar, and reports the page as able to write", async () => {
+    const replaceState = vi.fn();
+    vi.stubGlobal("window", { location: { href: "http://127.0.0.1:4170/?launch=tok123#chat", search: "?launch=tok123" },
+      history: { state: null, replaceState } });
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ actor: { userId: "me" }, csrfToken: "c", confirmReady: false }))
+      .mockResolvedValueOnce(jsonResponse({ confirmReady: true }));
+    const session = await monitorApi.session();
+    expect(session.confirmReady).toBe(true);
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/#chat");
+    expect(fetchMock.mock.calls[1]![0]).toBe("/api/monitor/session/claim");
+    expect(JSON.parse(String((fetchMock.mock.calls[1]![1] as RequestInit).body))).toEqual({ token: "tok123" });
+  });
+
+  it("a spent or wrong token leaves the page view-only", async () => {
+    vi.stubGlobal("window", { location: { href: "http://127.0.0.1:4170/?launch=old", search: "?launch=old" },
+      history: { state: null, replaceState: vi.fn() } });
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ actor: { userId: "me" }, csrfToken: "c", confirmReady: false }))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: "LAUNCH_TOKEN_REJECTED", message: "x" } }, 403));
+    expect((await monitorApi.session()).confirmReady).toBe(false);
+  });
+});
+
 describe("monitorApi request layer", () => {
   it("uses same-origin credentials and adds JSON/CSRF headers to writes", async () => {
     fetchMock

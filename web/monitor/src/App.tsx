@@ -1416,6 +1416,10 @@ export function App() {
       <Header view={chatOpen?"chat":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+      {/* R5 merge: in personal mode a page without the local browser cookie (a bookmark, or opened before the
+          server restarted) can only view; say so up front instead of failing every change. */}
+      {data.session.state==="ready" && data.session.value.confirmReady===false &&
+        <p className="view-only-banner" role="status">这个页面只能查看。要交代、修改或确认，请再运行一次 npm run desktop:start，它会打开新的本机链接。</p>}
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
         ...(Object.keys(paths) as Destination[]).filter(id=>(canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
           .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id],kind:"页面",detail:"",target:()=>navigate(id)})),

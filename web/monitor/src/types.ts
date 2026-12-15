@@ -13,6 +13,8 @@ export interface Session {
   actor: Actor;
   csrfToken?: string;
   localSamples?: boolean;
+  /** Personal mode only: this page holds the local browser cookie that every write needs (R5 line S). */
+  confirmReady?: boolean;
 }
 
 export interface AuthOptions {
