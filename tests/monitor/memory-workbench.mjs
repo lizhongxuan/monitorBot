@@ -1,0 +1,140 @@
+// PA-08 browser check on the real server and database: preferences are added,
+// changed and deleted in Bot 设置 and survive a server restart; a habit shows
+// its streak, a delegation shows its three bases, per-use actions say they are
+// always confirmed, and forgetting removes the habit.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Pool } from "pg";
+import { createMonitorApp } from "../../server/main.ts";
+import { seedLocalFixture } from "../../server/monitor/seed.ts";
+import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
+import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+import { delegationFor } from "../../server/monitor/memory/decisions.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
+assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
+  "Set MONITOR_TEST_DATABASE_URL to a loopback test database ending in _test.");
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+const shots = process.env.MONITOR_PA08_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const schema = "memory_" + randomUUID().replaceAll("-", "");
+const options = "-c search_path=" + schema;
+let pool = new Pool({ connectionString: databaseUrl, options });
+let database = new MonitorDatabase(pool);
+const owner = { organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", userId: "fixture-super-admin" };
+let browser, app, port = 0;
+
+async function startServer() {
+  app = await createMonitorApp({ database, config: {
+    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
+    sessionSecret: "pa08-memory-workbench-secret-0123456789abcdef", botApiRateLimit: 10, botApiRateWindowMs: 60000,
+  } });
+  const url = await app.listen({ host: "127.0.0.1", port });
+  port = Number(new URL(url).port);
+  return url;
+}
+
+try {
+  await pool.query("CREATE SCHEMA " + schema);
+  await applyMigrations(pool);
+  await seedLocalFixture(pool);
+  const url = await startServer();
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(6500);
+  await page.goto(url);
+  await page.locator("select").first().selectOption("fixture-super-admin");
+  await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+
+  // Three explicit answers to three independent matters (one submitted twice), then a delegation inside the scope.
+  const csrf = (await (await page.request.get(url + "/api/monitor/session")).json()).csrfToken;
+  const post = (path, data) => page.request.post(url + "/api/monitor/memory" + path, { headers: { "x-csrf-token": csrf }, data });
+  const habit = { project: "orders", action: "question.export-format", conditions: { source: "erp" }, impact: "task-folder" };
+  for (const item of ["S1", "S2", "S2", "S3"]) assert((await post("/decisions", { pattern: habit, itemRef: item, choice: "CSV" })).ok());
+  const merge = { project: "orders", action: "code.merge", impact: "main" };
+  for (const item of ["PR-1", "PR-2", "PR-3"]) await post("/decisions", { pattern: merge, itemRef: item, choice: "同意合并" });
+  const auto = { decision: "auto", reason: "在任务文件夹内", grantIds: [] };
+  const delegated = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "develop" }, pattern: habit, itemRef: "S4" }));
+  assert.equal(delegated.delegate, true);
+  const mergeFourth = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "code.merge" }, pattern: merge, itemRef: "PR-4" }));
+  assert.equal(mergeFourth.delegate, false);
+
+  const openSettings = async () => {
+    await page.locator(".bot-pill").click();
+    const dialog = page.getByRole("dialog", { name: "Bot 设置" });
+    await dialog.getByLabel("记忆与偏好").waitFor();
+    return dialog;
+  };
+  let settings = await openSettings();
+  const memory = settings.getByLabel("记忆与偏好");
+  await memory.getByText("还没有记下偏好。").waitFor();
+
+  // Add, then change, a preference.
+  await memory.getByRole("button", { name: "新增", exact: true }).click();
+  await memory.getByLabel("名称").fill("报表格式");
+  await memory.getByLabel("内容").fill("CSV，带表头");
+  await memory.getByRole("button", { name: "保存", exact: true }).click();
+  const prefs = memory.getByLabel("偏好列表");
+  await prefs.getByText("CSV，带表头").waitFor();
+  assert.match(await prefs.innerText(), /报表格式[\s\S]*全部项目/);
+  await prefs.getByRole("button", { name: "修改", exact: true }).click();
+  await memory.getByLabel("内容").fill("Excel");
+  await memory.getByLabel("适用项目").fill("orders");
+  await memory.getByRole("button", { name: "保存", exact: true }).click();
+  await prefs.getByText("Excel").waitFor();
+  assert.match(await prefs.innerText(), /项目 orders/);
+
+  // The habit: streak, delegation and its three bases; merges are always confirmed.
+  const habits = memory.getByLabel("习惯决定列表");
+  const exportRow = habits.locator(".memory-pattern").filter({ hasText: "question.export-format" });
+  await exportRow.getByText("已连续 3 次选「CSV」，下次在授权内照办").waitFor();
+  await exportRow.getByText(/代办 · S4 · 选「CSV」/).waitFor();
+  await exportRow.getByRole("button", { name: "依据 3 项" }).click();
+  assert.deepEqual((await exportRow.getByLabel("代办依据").locator("li").allInnerTexts()).map(t => t.split(" · ")[0]), ["S3", "S2", "S1"]);
+  await habits.locator(".memory-pattern").filter({ hasText: "code.merge" }).getByText("这类操作每次都由你确认").waitFor();
+  if (shots) await settings.screenshot({ path: shots + "/bot-settings-memory.png" });
+  await page.keyboard.press("Escape");
+
+  // Restart the server on the same database and port: everything is still there.
+  await app.close();
+  await database.close();
+  pool = new Pool({ connectionString: databaseUrl, options });
+  database = new MonitorDatabase(pool);
+  await startServer();
+  await page.reload();
+  await page.getByLabel("给 moni 发消息").waitFor();
+  settings = await openSettings();
+  const after = settings.getByLabel("记忆与偏好");
+  await after.getByLabel("偏好列表").getByText("Excel").waitFor();
+  await after.getByLabel("习惯决定列表").getByText("question.export-format").waitFor();
+
+  // Delete the preference; forget the habit (two steps).
+  await after.getByRole("button", { name: "删除偏好 报表格式" }).click();
+  await after.getByText("还没有记下偏好。").waitFor();
+  await after.getByRole("button", { name: "忘记 question.export-format" }).click();
+  await after.getByText("忘记后不再沿用，也不会从旧记录恢复。").waitFor();
+  await after.getByRole("button", { name: "确认忘记" }).click();
+  await after.getByLabel("习惯决定列表").getByText("question.export-format").waitFor({ state: "detached" });
+  await after.getByLabel("习惯决定列表").getByText("code.merge").waitFor();
+  const again = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "develop" }, pattern: habit, itemRef: "S5" }));
+  assert.equal(again.delegate, false);
+
+  // Narrow screen: the dialog fits.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await after.waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  if (shots) await page.screenshot({ path: shots + "/390-bot-settings-memory.png" });
+  assert.deepEqual(errors, []);
+  console.log("PASS: preference add/change/delete across a server restart, streak and delegation with three bases, merges always confirmed, forget");
+} finally {
+  await browser?.close();
+  await app?.close();
+  await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+  await database.close();
+}

@@ -1,0 +1,240 @@
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AppConfig } from "../../config.ts";
+import { createMonitorApp } from "../../main.ts";
+import { ALWAYS_CONFIRM, answerTaskConfirmation, requestGrant, revokeGrant, type Evaluation } from "../authorization.ts";
+import { seedLocalFixture } from "../seed.ts";
+import { MonitorDatabase } from "../store/database.ts";
+import { applyMigrations } from "../store/migrations.ts";
+import type { StoreTransaction } from "../store/types.ts";
+import { isDisposableTestDatabaseUrl } from "../test-database.ts";
+import { delegateDecision, delegationFor, normalizePattern, patternDigest, recordDecision, type DecisionRecord } from "./decisions.ts";
+import type { DecisionPatternView, PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+
+const auto: Evaluation = { decision: "auto", reason: "在任务文件夹内", grantIds: [] };
+const ask: Evaluation = { decision: "ask", reason: "超出授权范围：/etc", grantIds: [] };
+const pattern = normalizePattern({ project: "orders", action: "question.export-format", conditions: { source: "erp" }, impact: "task-folder" });
+let n = 0;
+const rec = (itemRef: string, choice: string, extra: Partial<DecisionRecord> = {}): DecisionRecord =>
+  ({ id: "r" + String(++n).padStart(3, "0"), itemRef, choice, source: "user", decidedAt: new Date(Date.UTC(2026, 11, 15, 0, n)), ...extra });
+const ctx = (history: DecisionRecord[], extra: object = {}) => ({ action: { kind: "develop" }, pattern, itemRef: "S4", history, ...extra });
+
+describe("PA-08 delegation rule (pure)", () => {
+  it("delegates the fourth independent matter after three identical explicit answers, with the three bases", () => {
+    const three = [rec("S1", "CSV"), rec("S2", "CSV"), rec("S3", "CSV")];
+    expect(delegateDecision(auto, ctx(three.slice(0, 2)))).toMatchObject({ delegate: false, basis: [] });
+    const d = delegateDecision(auto, ctx(three));
+    expect(d).toMatchObject({ delegate: true, choice: "CSV" });
+    expect(d.basis.map(b => b.itemRef)).toEqual(["S3", "S2", "S1"]);
+  });
+
+  it("never turns ask into auto and never delegates the per-use actions", () => {
+    const three = [rec("S1", "同意"), rec("S2", "同意"), rec("S3", "同意")];
+    expect(delegateDecision(ask, ctx(three))).toMatchObject({ delegate: false });
+    for (const kind of ALWAYS_CONFIRM) {
+      expect(delegateDecision(auto, ctx(three, { action: { kind } })).delegate, kind).toBe(false);
+      expect(delegateDecision(auto, ctx(three, { pattern: { ...pattern, action: kind } })).delegate, kind).toBe(false);
+    }
+  });
+
+  it("stops at once when the owner chooses differently, and counts again from there", () => {
+    const h = [rec("S1", "CSV"), rec("S2", "CSV"), rec("S3", "CSV"), rec("S4", "Excel")];
+    expect(delegateDecision(auto, ctx(h, { itemRef: "S5" }))).toMatchObject({ delegate: false });
+    h.push(rec("S5", "Excel"), rec("S6", "Excel"));
+    expect(delegateDecision(auto, ctx(h, { itemRef: "S7" }))).toMatchObject({ delegate: true, choice: "Excel" });
+  });
+
+  it("ignores delegated answers, the current matter, revokes and stale task versions", () => {
+    const h = [rec("S1", "CSV"), rec("S2", "CSV"), rec("S4", "CSV", { source: "delegated" })];
+    expect(delegateDecision(auto, ctx(h, { itemRef: "S5" })).delegate).toBe(false);
+    const three = [rec("S1", "CSV"), rec("S2", "CSV"), rec("S3", "CSV")];
+    expect(delegateDecision(auto, ctx(three, { itemRef: "S3" })).reason).toBe("这件事你已经决定过");
+    expect(delegateDecision(auto, ctx(three, { revokedAt: new Date(three[1]!.decidedAt.getTime() + 1) })).delegate).toBe(false);
+    expect(delegateDecision(auto, ctx(three, { revokedAt: new Date(three[0]!.decidedAt.getTime() - 1) })).delegate).toBe(true);
+    const stale = [rec("S1", "CSV"), rec("S2", "CSV", { stale: true }), rec("S3", "CSV"), rec("S5", "CSV")];
+    expect(delegateDecision(auto, ctx(stale, { itemRef: "S6" })).delegate).toBe(false);
+  });
+
+  it("treats another project, condition or impact as another pattern", () => {
+    const d = patternDigest(pattern);
+    expect(patternDigest(normalizePattern({ ...pattern, conditions: { source: "erp" } }))).toBe(d);
+    expect(patternDigest(normalizePattern({ ...pattern, project: "billing" }))).not.toBe(d);
+    expect(patternDigest(normalizePattern({ ...pattern, conditions: { source: "crm" } }))).not.toBe(d);
+    expect(patternDigest(normalizePattern({ ...pattern, impact: "shared" }))).not.toBe(d);
+    expect(() => normalizePattern({ ...pattern, extra: 1 })).toThrow();
+    expect(() => normalizePattern({ ...pattern, project: "a\nb" })).toThrow();
+  });
+});
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the local database", () => {
+  const schema = "pa08_test_" + randomUUID().replaceAll("-", "");
+  const options = "-c search_path=" + schema;
+  let pool = new Pool({ connectionString: databaseUrl, options });
+  let database = new MonitorDatabase(pool);
+  let app: Awaited<ReturnType<typeof createMonitorApp>>;
+  let headers: Record<string, string>;
+  const config = (): AppConfig => ({ nodeEnv: "test", host: "127.0.0.1", port: 4170, databaseUrl: databaseUrl!, localFixtureAuth: true,
+    sessionSecret: "pa08-test-only-session-secret-12345678901234567890", botApiRateLimit: 100, botApiRateWindowMs: 60_000 });
+  async function start() {
+    app = await createMonitorApp({ database, webRoot: "/nonexistent", config: config() });
+    const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: USER } });
+    headers = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
+  }
+  const api = (method: "GET" | "POST" | "PATCH", url: string, payload?: object) =>
+    app.inject({ method, url: "/api/monitor/memory" + url, headers, ...(payload ? { payload } : {}) });
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(user, work);
+  async function newTask(): Promise<string> {
+    const id = randomUUID();
+    await tx(t => t.query(`INSERT INTO monitor_tasks(organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id)
+      VALUES ($1,$2,$3,$4,$5,'d','测试任务','dev')`, [ORG, PROJECT, USER, id, randomUUID()]));
+    return id;
+  }
+  const decide = (p: object, itemRef: string, choice: string, taskId?: string) =>
+    api("POST", "/decisions", { pattern: p, itemRef, choice, ...(taskId ? { taskId } : {}) });
+  const patterns = async () => (await api("GET", "/decisions")).json<{ items: DecisionPatternView[] }>().items;
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    await start();
+  }, 30_000);
+  afterAll(async () => {
+    if (app) await app.close();
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("remembers a preference once and keeps it across a restart, where it can be read, changed and deleted", async () => {
+    const created = await api("POST", "/preferences", { topic: "报表格式", value: "CSV，UTF-8 带表头" });
+    expect(created.statusCode).toBe(201);
+    const again = await api("POST", "/preferences", { topic: "报表格式", value: "CSV，UTF-8 带表头" });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().preference.id).toBe(created.json().preference.id);
+    await api("POST", "/preferences", { topic: "提醒时间", value: "工作日 9 点后", project: "orders" });
+
+    // Restart: a new pool, database and app read the same rows.
+    await app.close();
+    await database.close();
+    pool = new Pool({ connectionString: databaseUrl, options });
+    database = new MonitorDatabase(pool);
+    await start();
+    let items = (await api("GET", "/preferences")).json<{ items: PreferenceView[] }>().items;
+    expect(items.map(p => [p.topic, p.value, p.project]).sort()).toEqual([["报表格式", "CSV，UTF-8 带表头", ""], ["提醒时间", "工作日 9 点后", "orders"]]);
+    const id = items.find(p => p.topic === "报表格式")!.id;
+    const changed = await api("PATCH", "/preferences/" + id, { value: "Excel" });
+    expect(changed.json().preference).toMatchObject({ id, value: "Excel" });
+    expect((await api("PATCH", "/preferences/" + id, { topic: "提醒时间", project: "orders" })).statusCode).toBe(409);
+    expect((await api("PATCH", "/preferences/" + id, { colour: "red" })).statusCode).toBe(400);
+    expect((await api("POST", "/preferences/" + id + "/delete", {})).json()).toEqual({ deleted: true });
+    expect((await api("POST", "/preferences/" + id + "/delete", {})).statusCode).toBe(404);
+    items = (await api("GET", "/preferences")).json<{ items: PreferenceView[] }>().items;
+    expect(items.map(p => p.topic)).toEqual(["提醒时间"]);
+    const audit = await tx(t => t.query<{ action: string }>("SELECT action FROM audit_log WHERE object_type='preference' ORDER BY occurred_at"));
+    expect(audit.rows.map(r => r.action)).toEqual(["memory.preference.created", "memory.preference.updated", "memory.preference.created",
+      "memory.preference.updated", "memory.preference.deleted"]);
+    // Another user sees none of it.
+    const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-admin" } });
+    const other = await app.inject({ method: "GET", url: "/api/monitor/memory/preferences",
+      headers: { cookie: String(login.headers["set-cookie"]).split(";")[0]! } });
+    expect(other.statusCode).toBe(200);
+    expect(other.json().items).toEqual([]);
+  });
+
+  it("counts a repeated submission of one matter once, delegates the fourth inside the scope and keeps the three bases", async () => {
+    const p = { project: "orders", action: "question.export-format", conditions: { source: "erp" }, impact: "task-folder" };
+    const tasks = [await newTask(), await newTask(), await newTask(), await newTask()];
+    expect((await decide(p, "S1", "CSV", tasks[0])).statusCode).toBe(201);
+    for (let i = 0; i < 3; i++) expect((await decide(p, "S1", "CSV", tasks[0])).json()).toMatchObject({ counted: false, changed: false });
+    expect((await decide(p, "S2", "CSV", tasks[1])).statusCode).toBe(201);
+    const pending = await tx(t => delegationFor(t, auto, { action: { kind: "develop" }, pattern: p, itemRef: "S4", taskId: tasks[3] }));
+    expect(pending).toMatchObject({ delegate: false });
+    expect(pending.reason).toContain("已连续 2 次");
+    await decide(p, "S3", "CSV", tasks[2]);
+    // Out of scope: still asks, even with three matching answers.
+    expect(await tx(t => delegationFor(t, ask, { action: { kind: "develop" }, pattern: p, itemRef: "S4" }))).toMatchObject({ delegate: false });
+    const d = await tx(t => delegationFor(t, auto, { action: { kind: "develop" }, pattern: p, itemRef: "S4", taskId: tasks[3] }));
+    expect(d).toMatchObject({ delegate: true, choice: "CSV" });
+    expect(d.basis.map(b => b.itemRef)).toEqual(["S3", "S2", "S1"]);
+    // Asking again for the same matter returns the same delegation, not a second one.
+    const twice = await tx(t => delegationFor(t, auto, { action: { kind: "develop" }, pattern: p, itemRef: "S4", taskId: tasks[3] }));
+    expect(twice.recordId).toBe(d.recordId);
+    const [view] = (await patterns()).filter(v => v.pattern.action === "question.export-format");
+    expect(view!.streak).toMatchObject({ ready: true, choice: "CSV", count: 3 });
+    const delegated = view!.records.filter(r => r.source === "delegated");
+    expect(delegated).toHaveLength(1);
+    expect(delegated[0]!.basis!.map(b => b.itemRef)).toEqual(["S3", "S2", "S1"]);
+    const audit = await tx(t => t.query<{ details: { basis: string[] } }>("SELECT details FROM audit_log WHERE action='memory.decision.delegated'"));
+    expect(audit.rows[0]!.details.basis).toHaveLength(3);
+    // Another project or condition shares nothing.
+    for (const other of [{ ...p, project: "billing" }, { ...p, conditions: { source: "crm" } }])
+      expect((await tx(t => delegationFor(t, auto, { action: { kind: "develop" }, pattern: other, itemRef: "S9" }))).delegate).toBe(false);
+  });
+
+  it("stops at once on a reverse choice, a forget, a revoke and a new task version", async () => {
+    const p = { project: "orders", action: "question.rework", impact: "task-folder" };
+    const tasks = [await newTask(), await newTask(), await newTask(), await newTask()];
+    const three = async (choice: string, prefix: string) => {
+      for (let i = 0; i < 3; i++) await decide(p, prefix + i, choice, tasks[i]);
+    };
+    const next = () => tx(t => delegationFor(t, auto, { action: { kind: "develop" }, pattern: p, itemRef: "next-" + randomUUID() }));
+    await three("返工", "a");
+    expect((await next()).delegate).toBe(true);
+    // The owner changes their answer on one of the same matters: it counts once, and reuse stops.
+    expect((await decide(p, "a2", "接受", tasks[2])).json()).toMatchObject({ counted: false, changed: true });
+    expect((await next()).delegate).toBe(false);
+    await three("接受", "b");
+    expect((await next())).toMatchObject({ delegate: true, choice: "接受" });
+
+    // Revoking a grant voids every decision before it (024's monitor_grants.revoked_at).
+    const confirmation = await tx(t => requestGrant(t, { taskId: tasks[3]!, kind: "action", scope: { action: "query" } }));
+    const { grantId } = await tx(t => answerTaskConfirmation(t, tasks[3]!, confirmation.id, { behavior: "allow" }));
+    expect((await next()).delegate).toBe(true);
+    await tx(t => revokeGrant(t, grantId!, "我收回了"));
+    const afterRevoke = await next();
+    expect(afterRevoke).toMatchObject({ delegate: false });
+    await three("接受", "c");
+    expect((await next()).delegate).toBe(true);
+
+    // A new version of a task a basis belonged to voids it (024's trigger also revokes that task's grants).
+    await tx(t => t.query("UPDATE monitor_tasks SET revision=revision+1 WHERE id=$1", [tasks[1]]));
+    expect((await next()).delegate).toBe(false);
+    // Three new answers, recorded on the current versions, count again.
+    await three("接受", "d");
+    expect((await next()).delegate).toBe(true);
+  });
+
+  it("forgets a pattern so nothing is rebuilt, and never delegates the four per-use kinds after three approvals", async () => {
+    const p = { project: "orders", action: "question.forget-me", impact: "task-folder" };
+    for (const item of ["f1", "f2", "f3"]) await decide(p, item, "是");
+    const digest = patternDigest(normalizePattern(p));
+    expect((await tx(t => delegationFor(t, auto, { action: { kind: "test" }, pattern: p, itemRef: "f4" }))).delegate).toBe(true);
+    expect((await api("POST", "/decisions/" + digest + "/forget", {})).json()).toMatchObject({ deleted: 4 });
+    expect((await patterns()).some(v => v.digest === digest)).toBe(false);
+    expect((await tx(t => delegationFor(t, auto, { action: { kind: "test" }, pattern: p, itemRef: "f5" }))).delegate).toBe(false);
+    expect((await api("POST", "/decisions/" + digest + "/forget", {})).statusCode).toBe(404);
+
+    for (const action of ["code.merge", "production.release", "scope.expand", "alert.criteria.change", "alert.recipient.change"]) {
+      const merge = { project: "orders", action, impact: "main" };
+      for (const item of ["m1", "m2", "m3"]) await decide(merge, item, "同意");
+      const fourth = await tx(t => delegationFor(t, auto, { action: { kind: action }, pattern: merge, itemRef: "m4" }));
+      expect(fourth, action).toMatchObject({ delegate: false, reason: "这类操作必须每次由你确认，不按以往决定代办" });
+      const view = (await patterns()).find(v => v.pattern.action === action)!;
+      expect(view.alwaysConfirm).toBe(true);
+    }
+  });
+
+  it("refuses bad input and other people's tasks", async () => {
+    const p = { project: "orders", action: "question.x", impact: "task-folder" };
+    expect((await decide({ ...p, secret: 1 }, "x", "y")).statusCode).toBe(400);
+    expect((await decide(p, "x", "y", randomUUID())).statusCode).toBe(404);
+    expect((await api("POST", "/decisions", { pattern: p, itemRef: "x", choice: "y", source: "delegated" })).statusCode).toBe(400);
+    expect((await api("POST", "/decisions/" + "0".repeat(64) + "/forget", {})).statusCode).toBe(404);
+  });
+});

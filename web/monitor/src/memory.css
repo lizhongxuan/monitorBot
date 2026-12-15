@@ -1,0 +1,15 @@
+/* PA-08 记忆与偏好, inside the Bot 设置 dialog. Inputs and buttons reuse .bot-settings. */
+.memory-settings { border-top: 1px solid var(--edge); }
+.memory-list, .memory-records, .memory-basis { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.memory-list > li { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 10px; }
+.memory-list > li > span:first-child { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.memory-list small, .memory-records small { color: var(--muted); font-size: 12.5px; }
+.memory-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.memory-records > li { display: grid; gap: 2px; font-size: 13px; }
+.memory-records > li > span { display: flex; flex-wrap: wrap; gap: 6px; }
+.memory-records > li.is-stale { opacity: .6; }
+.memory-records .text-link { justify-self: start; }
+.memory-basis { padding-left: 12px; border-left: 2px solid var(--edge); gap: 4px; font-size: 12.5px; }
+.memory-ready { color: #08775b !important; }
+.memory-form { display: grid; gap: 8px; }
+.memory-actions { justify-content: flex-end; gap: 8px; }
