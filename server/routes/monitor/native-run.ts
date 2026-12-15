@@ -42,7 +42,8 @@ export function browserPermission(lines:Entry[],kiro:boolean) {
     if(!parent||parent.kind!=="activity"||parent.role!=="bot"||parent.id!==last.parentId||
         !last.requestMessageId||parent.requestMessageId!==last.requestMessageId||
         !parent.tool||parent.tool.ok!==undefined||parent.tool.clipped)return false;
-    if(namedRead && card.tool!==parent.tool.name)return false;
+    if(namedRead && (card.tool!==parent.tool.name || (card.subtitle && card.subtitle!==parent.tool.name &&
+       card.subtitle!==parent.tool.input && !(card.tool==="web_search" && card.subtitle==="remote/web_search"))))return false;
     // ACP omits input entirely for a parameterless read. Only read the current
     // guest tab when this very request previously opened a public page.
     if(parent.tool.input===undefined){

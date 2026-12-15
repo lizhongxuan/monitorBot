@@ -165,8 +165,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const origin=config.localTaskOrigin;
   const chosen=chat?.botId?.startsWith("native:")?chat.botId.split("/").at(-1):body.nativeBot;
   let profile:BotProfile|undefined;
-  if (chosen) {
-    if (!origin || !enabled(config,actor)) reject(403,"此工作区未开放原生助手。");
+  // The saved chat stays bound to its original Bot even if the local runtime is removed.
+  // Only MonitorBot's own answers are possible until it is connected again.
+  const disconnected = actor.authMode==="local" && !origin && chat?.botId?.startsWith("native:") &&
+    !body.nativeBot && !toolRequest;
+  if (chosen && !disconnected) {
+    if (!origin || !enabled(config,actor)) reject(403,"暂未连接助手服务。");
     profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
     if (!profile) reject(403,"无权使用该助手。");
     if ((chat?.botId && chat.botId!==prefix(origin)+chosen) || (body.nativeBot && body.nativeBot!==chosen))
@@ -176,10 +180,11 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
   const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
-  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message, profile?.name);
+  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。" : profileAnswer(message, profile?.name ?? chat?.assistantName ?? undefined);
   const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
   const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));
+  if (disconnected && !local) reject(409,"原助手暂未连接。可以继续查询本机告警和监控记录。");
   if (!local && readOnly) {
     reject(409, "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
   }

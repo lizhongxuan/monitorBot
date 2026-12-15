@@ -652,7 +652,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clea
       </div>}
       {drawer === "Bot 设置" ? <div className="mb-job">
         {botError&&<div className="mb-error">{botError}<button onClick={()=>void reloadBots()}>重试</button></div>}
-        {directory?.settings?<NativeBots directory={directory} current={currentBot} choose={chooseBot} reload={reloadBots}/>:!botError&&<small>{directory?"当前工作区使用受限对话，未开放原生工具。":"正在读取助手配置…"}</small>}
+        {directory?.settings?<NativeBots directory={directory} current={currentBot} choose={chooseBot} reload={reloadBots}/>:!botError&&<small>{directory?"暂未连接助手服务。你可以先查本机告警、登记监控需求。":"正在读取助手配置…"}</small>}
       </div> : drawer === "消息操作" ? <div className="mb-list">
         <button onClick={copyMessage}><Icon name="copy" />{copied ? "已复制" : "复制消息"}</button>
         <button disabled={editingLocked || quote.length > 4000} onClick={() => { close(); setText(quote); field.current?.focus(); }}><Icon name="quote" />引用</button>

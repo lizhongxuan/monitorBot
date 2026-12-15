@@ -192,7 +192,7 @@ export function buildHealthResponse(
     id: "source-readiness", title: "数据源、凭证和新鲜度",
     message: currentInvalidSourceCredentials > 0
       ? `当前未执行完整的数据源连接探测；已发现 ${currentInvalidSourceCredentials} 个来源凭证无效，其他凭证状态仍未知，新鲜度按登记的刷新周期单独计算。`
-      : "当前未执行企业数据源连接和凭证有效性探测；连接与凭证状态保持未知，新鲜度按登记的刷新周期单独计算。",
+      : "当前未执行数据源连接和凭证有效性探测；连接与凭证状态保持未知，新鲜度按登记的刷新周期单独计算。",
     severity: "unknown", status: "UNKNOWN",
   });
 
@@ -331,7 +331,7 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
     }
     const rows = await deps.database.transaction(storeScope(actor), tx => listAudit(tx, {limit:100}));
     return {items: rows.map(({id,action,outcome,occurredAt,userId}) => ({
-      id, action, outcome, occurredAt, actor: !userId || userId==="system:monitor-worker" ? "系统" : userId===actor.userId ? "我" : "其他成员",
+      id, action, outcome, occurredAt, actor: !userId || userId==="system:monitor-worker" ? "系统" : userId===actor.userId ? "我" : actor.authMode==="local" ? "历史记录" : "其他成员",
     }))};
   });
 

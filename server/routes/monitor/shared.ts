@@ -71,7 +71,7 @@ export async function appendAudit(
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
     [randomUUID(), actor.organizationId, actor.projectId, actor.userId,
       input.action, input.objectType, input.objectId, input.outcome,
-      input.authorizationRef ?? `fixture-or-session:${actor.roles.join(",")}`, JSON.stringify(input.details ?? {})],
+      input.authorizationRef ?? (actor.authMode==="local" ? "local" : `fixture-or-session:${actor.roles.join(",")}`), JSON.stringify(input.details ?? {})],
   );
 }
 

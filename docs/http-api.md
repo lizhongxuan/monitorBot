@@ -1,12 +1,14 @@
-# HTTP API 合同（首版）
+# MonitorBot 本机 HTTP API
 
-`/api/monitor` 是本项目接口，不属于 OpenMausBot。交互用户身份来自服务端验证的会话；来源推送仅使用服务端配置的机器凭证。客户端不得提交 `userId`、组织或授权范围作为身份依据。所有读取和写入按组织/项目范围校验。JSON 错误使用 `{ "error": { "code", "message", "requestId" } }`。
+个人模式是默认入口。只接收本机回环访问，启动后自动建立个人记录。`GET /api/monitor/session` 不需要登录或 Cookie，返回 `{"actor":{"userId":"me","displayName":"我","roles":[],"authMode":"local"},"csrfToken":"<本次运行的校验值>","localSamples":false}`（节选）。网页写操作使用同源 JSON 请求并带 `x-csrf-token`，服务重启后重新读取。`GET /api/monitor/auth/options` 两个登录开关均关闭，身份列表为空。不注册登录、切换身份或退出接口。
+
+下表中的身份、成员、角色和 OIDC 说明仅适用于显式配置的兼容环境。个人模式始终使用服务器指定的本机数据范围，不接受客户端指定账号。外部来源的机器凭证独立处理。
 
 异步操作仅在持久化后返回 `202 { operationId, status: "QUEUED" }`。重复的 `requestId` 且内容一致返回原资源；相同 ID 不同内容返回 `409`。状态未知不得显示成功。
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| GET | `/api/monitor/session` | 返回后端验证的操作者、角色和可见组织；未配置可信身份时拒绝。 |
+| GET | `/api/monitor/session` | 个人模式直接返回本机使用者和请求校验值。 |
 | GET | `/api/monitor/auth/options` | 返回是否启用本地合成登录或 OIDC 登录；不返回身份提供方凭据。 |
 | GET | `/api/monitor/auth/oidc/start` | 按配置的 OIDC issuer 开始授权码 + PKCE 登录。 |
 | GET | `/api/monitor/auth/oidc/callback` | 验证 state、nonce、PKCE 和 ID Token 后创建工作区会话。 |
@@ -66,7 +68,7 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 开发和测试环境可用 `fixture://simulated-user/<用户标识>` 创建一个纯进程内模拟来源，不访问网络或真实账号。`scope.userId` 必须与来源中的标识相同；`objectType` 固定为 `user_activity`。每次采集生成 5 条模拟活动，包含 `userId`、`displayName`、`department`、`eventType`、`result`、`riskScore` 和 `synthetic: true`。同一用户在同一采集周期内得到稳定事件 ID，重试不会重复入库；下一周期生成新的样本。生产环境拒绝启用该来源。
 
-超级管理员调用 `POST /api/monitor/capabilities` 登记能力（`outputContract` 只开放希望规则和 Bot 读取的字段）：
+调用 `POST /api/monitor/capabilities` 登记能力（`outputContract` 只开放希望规则和 Bot 读取的字段）：
 
 ```json
 {
@@ -183,7 +185,7 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 
 ## 对话、连接监控与健康明细
 
-以下路径统一加 `/api/monitor`。用户登录后调用，POST 另带 `x-csrf-token` 与 JSON。身份和项目由会话派生。示例响应节选字段，ID 每次由服务端生成。
+以下路径统一加 `/api/monitor`。本机直接调用，POST 另带 `x-csrf-token` 与 JSON。身份和项目由会话派生。示例响应节选字段，ID 每次由服务端生成。
 
 | 方法和路径 | 输入与结果 |
 | --- | --- |
@@ -196,12 +198,12 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | GET `/chats/bot-tasks` | 只读列表，按更新时间倒序。`items` 包含运行、线程、长目标和计划。接入缺失或部分读取失败时有 `warning`。 |
 | GET `/chats/bot-tasks/:id` | 取列表中的完整 ID。可选 `node` 取自本次详情的 `nodes[].id`，默认读取主节点。用 `before` 读取同一节点的更早记录。无权或不存在返回 404，游标失效或跨节点返回 400，详情上游不可用返回 502。 |
 | GET `/chats/tasks`、`/chats/tasks/:id` | 列表可加 `status=active` 或 `status=ended`，先筛选再按 `before` 翻页。提交未知保留在进行中。详情含 `status/steps/summary/references`，查询不启动任务。 |
-| GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且启用 fixture 身份的管理员可用。每项可含 `lastPollAt`（本采集版本最近完成时间）和 `nextPollAt`（已排队的下一次采集计划），均为 ISO 时间或 `null`。计划时间不代表已执行。 |
+| GET `/connections`、POST `/connections` | 列出或变更模拟连接监控。仅 development/test 且复用旧示例数据或启用测试身份时可用。每项可含 `lastPollAt`（本采集版本最近完成时间）和 `nextPollAt`（已排队的下一次采集计划），均为 ISO 时间或 `null`。计划时间不代表已执行。 |
 | POST `/events/:id/actions` | 连接告警先 `{"action":"recover","reason":"已修复，等待新连接","requestId":"report-001"}`，取得新证据后换 requestId 提交 `recheck`。仅 PASS 结案。 |
 | GET `/health/audit` | 仅管理员可查当前组织和项目最近 100 条操作，其他角色返回 403。无参数，示例 `{"items":[{"id":"…","action":"collector.poll","actor":"系统","outcome":"SUCCEEDED","occurredAt":"2026-12-14T10:00:00Z"}]}`。执行人仅标注我、其他成员或系统，不返回操作原文。 |
 | GET `/health/issues?category=failed&offset=0` | 返回 `observedAt` 和分组 `groups[{category,total,offset,items}]`，每组最多 10 条。可选 credential、source、unknown、failed、limited、due、future。 |
 
-**原生助手示例**　执行迁移 `021_native_bots.sql`。仅 development/test 下本机 fixture 超级管理员可用，要求 `LOCAL_FIXTURE_AUTH=true` 且 `MONITOR_TASKS_BASE_URL` 指向本机隔离实例。可选 `MONITOR_NATIVE_BOT_IDS` 仅指定允许绑定的专用助手 ID。密钥由 OpenMausBot 管理。以下为节选，服务、模型和强度取自 `engines`，自动强度用空串。
+**原生助手示例**　执行迁移 `021_native_bots.sql`。个人模式要求 `MONITOR_TASKS_BASE_URL` 指向本机助手服务。可选 `MONITOR_NATIVE_BOT_IDS` 仅指定允许绑定的专用助手 ID。密钥由 OpenMausBot 管理。以下为节选，服务、模型和强度取自 `engines`，自动强度用空串。
 
 ```http
 POST /api/monitor/chats/bots
@@ -210,7 +212,7 @@ POST /api/monitor/chats/bots
 {"id":"<botId>","name":"资料助手","instanceId":"<engine.id>","model":"<model.id>","intensity":""}
 
 POST /api/monitor/chats/messages
-{"requestId":"demo-native-001","nativeBot":"<botId>","message":"你找一下云之家的cli"}
+{"requestId":"demo-native-001","nativeBot":"<botId>","message":"你找一下 TypeScript 的 CLI"}
 
 {"id":"<chatId>","nativeBot":"<botId>","status":"WORKING"}
 
@@ -245,13 +247,13 @@ POST /api/monitor/chats/<chatId>/refresh
 
 **对话内确认**　`ChatDetail.pending` 仅在等待用户时出现。工具卡含 `id, turnId, kind:"permission", tool, input, canAllow`，追问卡含 `id, turnId, kind:"question", title, detail, options`。只使用当前返回的 `id`，不可将正文或历史步骤当作请求。只有受理结果明确时，才将操作回执写入对应消息的 `receipts`。
 
-`POST /api/monitor/chats/:id/respond` 沿用登录、项目成员、CSRF 和原生助手的本机访问控制。正文示例为 `{"actionId":"<当前卡片的64位摘要>","behavior":"allow"}`。拒绝传 `deny`，追问传 `{"actionId":"<当前卡片的64位摘要>","behavior":"answer","message":"仅标题"}`，回答限 1–4000 字。客户端不能指定工具、线程、上游请求编号或持续授权。服务端复核用户、模型、线程、原消息和实时卡片，按版本原子领取本次操作。重复或不匹配返回 409。核对期间操作变化时，直接返回新状态，原决定不生效。
+`POST /api/monitor/chats/:id/respond` 沿用 CSRF 和原生助手的本机访问控制。正文示例为 `{"actionId":"<当前卡片的64位摘要>","behavior":"allow"}`。拒绝传 `deny`，追问传 `{"actionId":"<当前卡片的64位摘要>","behavior":"answer","message":"仅标题"}`，回答限 1–4000 字。客户端不能指定工具、线程、上游请求编号或持续授权。服务端复核用户、模型、线程、原消息和实时卡片，按版本原子领取本次操作。重复或不匹配返回 409。核对期间操作变化时，直接返回新状态，原决定不生效。
 
 返回更新后的 `ChatDetail`，如 `{"id":"<chatId>","status":"WORKING","messages":[…]}`（节选）。继续通过 `POST /api/monitor/chats/:id/refresh` 回查，直到收到下一张卡片或最终结果。断线后只查状态，不重发决定。仅返回 `needs_approval` 的受限接口、失效卡片或需独立审核的配置变更不提供通用允许按钮。
 
 **事件详情**　`GET /api/monitor/events/:id` 对仅有 viewer 权限的用户返回 `ticket:null`、`actions:[]`、`notifications:[]`。授权的事件、研判和证据仍可查阅。
 
-**本机只读任务**　仅 development/test 且开启 `LOCAL_FIXTURE_AUTH` 时可配置 `MONITOR_TASKS_BASE_URL`，值为本机免登录服务的回环 HTTP 地址（端口按实际配置）。仅本地演示超级管理员可读。按已配置的监控、对话和搜索 Bot ID 去重，不枚举其他 Bot。只发 GET，不带账号、Cookie 或 Bot 密钥。详情重新核对归属。任务标题、进度、步骤摘要和工具输入输出保留上游原文，仅在本机已授权工作区查看。`/chats/tasks` 为旧项目任务，独立于此清单。
+**本机只读任务**　个人模式可配置 `MONITOR_TASKS_BASE_URL`，值为本机免登录服务的回环 HTTP 地址（端口按实际配置）。按已配置的监控、对话和搜索 Bot ID 去重，不枚举其他 Bot。只发 GET，不带账号、Cookie 或 Bot 密钥。详情重新核对归属。任务标题、进度、步骤摘要和工具输入输出保留上游原文，仅在本机已授权工作区查看。`/chats/tasks` 为旧项目任务，独立于此清单。
 
 **单次目标核验（旧接口）**　配置只读任务后下列 `/chats/goals` 写入路由均不注册。　`POST /api/monitor/chats/goals` 接收 `{"requestId":"goal-demo-001","goal":"核对 09:01 和 09:05 相隔几分钟"}`。目标 1–2000 字。可选 `chatId` 指向本人原会话，省略时新建会话。相同请求重试复用原任务，换内容使用同一编号返回 409。仅发送固定核验指令及目标文本。原会话记录入口，独立线程执行一次。
 
@@ -264,7 +266,7 @@ POST /api/monitor/chats/<chatId>/refresh
 
 `POST /api/monitor/chats/messages` 可指定 `"localOnly":true`。等待底座返回、授权或核实提交时，工作台仅允许查询授权项目记录。未识别为本地查询时返回 409，不再向模型发送。查询后的会话状态仍指向原未完成回合，`refresh` 只回查该回合。序号追问沿用最近列表的 ID，最多回看 25 轮，详情再次校验权限。
 
-对话与健康明细允许 admin、operator、reviewer 及超级管理员。viewer 沿用原授权事件与证据入口。对应类型见 [chat-contract.ts](../web/monitor/src/chat-contract.ts)。
+仅在兼容环境中，对话与健康明细允许 admin、operator、reviewer 及超级管理员。viewer 沿用原授权事件与证据入口。对应类型见 [chat-contract.ts](../web/monitor/src/chat-contract.ts)。
 
 在 `POST /api/monitor/chats/messages` 发送 `{"requestId":"demo-connections-01","message":"查一下 demo-user-01 今天的连接失败记录"}`，回复正文示例为“demo-user-01 · 今日模拟连接 · 仅失败 · 共 1 条（北京时间）”及时间、结果和采集方式。仅本地演示管理员可查当前项目内已验证的单个模拟用户，显示总数和最近 5 条。记录包含示例操作。告警查询单独统计事件，复评后可追问原告警依据。
 

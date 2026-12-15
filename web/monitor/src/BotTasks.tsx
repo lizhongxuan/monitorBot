@@ -192,7 +192,7 @@ export function BotTasks({ revision, showList, closeList, fold, go }: Props) {
         const data = await request<BotTaskPage>(endpoint, {signal});
         if (!signal.aborted) {
           setCatalog(data);
-          if (!data.items.length && data.warning==="当前工作区未接入任务记录") setSelected(undefined);
+          if (!data.items.length && data.warning==="暂未连接任务服务") setSelected(undefined);
         }
       } catch (e) {
         if (!signal.aborted) {

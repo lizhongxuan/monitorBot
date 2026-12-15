@@ -90,6 +90,11 @@ try{
   await page.goto(url+"/#chat/main");
   await page.locator(".mb-compose textarea").waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(),/演示角色|登录|超级管理|企业账号|提醒管理员/);
+  await page.getByLabel("这台电脑",{exact:true}).click();
+  await page.getByText("对话和监控记录保存在本机",{exact:true}).waitFor();
+  assert.doesNotMatch(await page.locator(".account-sheet").innerText(),/退出|切换身份|管理员/);
+  if(process.env.MONITOR_VISUAL_CHECK)await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/pc-local.png"});
+  await page.getByLabel("这台电脑",{exact:true}).click();
   for(const name of ["资料助手","写作助手"])await post("/bots",{name,instanceId:"kiro",model:"default"});
   const started=await post("/messages",{requestId:randomUUID(),nativeBot:[...bots.keys()][0],message:"查一下今天的 AI 新闻"});
   const poll=()=>post("/"+started.id+"/refresh",{});
@@ -102,6 +107,17 @@ try{
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   await page.locator(".native-picker").click();
   assert.deepEqual(await page.locator("dialog[open] .native-name strong").allTextContents().then(names=>names.sort()),["资料助手","写作助手"].sort());
+  // A local model runtime can be added later. A clean PC can still use monitoring.
+  await app.close();
+  app=await createMonitorApp({config:loadConfig({NODE_ENV:"production",DATABASE_URL:databaseUrl}),database});
+  url=await app.listen({host:"127.0.0.1",port:0});
+  await page.goto(url+"/#chat/main");
+  const composer=page.locator(".mb-compose textarea");
+  await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
+  await composer.fill("现在有哪些未关闭的告警？");
+  await composer.press("Enter");
+  await page.getByText(/事件记录 · 共 0 条/).first().waitFor();
+  assert.doesNotMatch(await page.locator("body").innerText(),/演示角色|登录|超级管理|企业账号|提醒管理员/);
   assert.deepEqual(errors,[]);
   console.log("PASS: fresh personal PC, no login or roles, two bots, automatic web read, restart and pinned chat");
 }finally{

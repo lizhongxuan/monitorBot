@@ -46,6 +46,10 @@ describe("Kiro ACP integration",()=>{
     expect(accepts("Fetch URL","Fetch URL",{url:"https://example.org/",mode:"selective",searchPhrase:"密钥"})).toBe(false);
     expect(accepts("Fetch URL","Fetch URL",{url:"https://example.org/",headers:{}})).toBe(false);
     expect(accepts("Fetch URL","Fetch URL",{url:"file:///tmp/data"})).toBe(false);
+    const named={...ask,card:{...permission,tool:"web_search",subtitle:"web_search"}};
+    const search={...parent,tool:{name:"web_search",input:JSON.stringify({query:"天气"})}};
+    expect(browserPermission([search,named],false)).toBe(true);
+    expect(browserPermission([search,{...named,card:{...named.card,subtitle:"write"}}],false)).toBe(false);
     expect(accepts("shell","shell",{command:"echo"})).toBe(false);
     expect(accepts("write","write",{path:"test"})).toBe(false);
   });

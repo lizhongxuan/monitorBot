@@ -185,7 +185,7 @@ export function registerBotTasks(routes:FastifyInstance,config:AppConfig,db:Moni
   const pages = new Map<string,{scope:string;before:string;request?:string}>();
   const invalidCursor = errorBody("BAD_REQUEST","记录位置已失效，请刷新记录");
   routes.get(path,async request=>{
-    if (!enabled(config,requestActor(request))) return {items:[],warning:"当前工作区未接入任务记录"};
+    if (!enabled(config,requestActor(request))) return {items:[],warning:"暂未连接任务服务"};
     return list(await catalog(config,db,requestActor(request)));
   });
   routes.get<{Params:{id:string};Querystring:{before?:string;node?:string}}>(path+"/:id",async (request,reply)=>{

@@ -7,7 +7,7 @@ export function createPool(config: AppConfig): Pool {
     max: Number(process.env.DATABASE_POOL_MAX ?? 20),
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
-    application_name: "enterprise-monitor-bot",
+    application_name: "monitorbot",
   });
   pool.on("error", () => {
     // Do not log connection text: it may contain host names or credentials.

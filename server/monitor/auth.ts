@@ -221,6 +221,8 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
       const peer=request.raw.socket.remoteAddress;
       const port=request.raw.socket.localPort || config.port;
       const authorities=["127.0.0.1","localhost","[::1]"].map(name=>name+(port===80?"":":"+port));
+      // Vite preserves the browser's original Host and Origin on the local dev proxy.
+      if(config.nodeEnv==="development")authorities.push("127.0.0.1:5173");
       if(!peer || !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(peer) || !host || !authorities.includes(host) ||
           (origin && origin!=="http://"+host)){
         return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"仅限这台电脑访问"}});
