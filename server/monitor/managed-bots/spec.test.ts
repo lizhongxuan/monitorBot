@@ -2,8 +2,9 @@ import { mkdtemp, mkdir, rm, symlink, utimes, writeFile, realpath } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { csvHeader, verify } from "./acceptance.ts";
-import { ALWAYS_DENY, extractJson, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateSpec } from "./spec.ts";
+import { csvHeader, reportFrom, verify } from "./acceptance.ts";
+import { sandboxAvailable } from "../sandbox.ts";
+import { ALWAYS_DENY, extractJson, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -92,10 +93,36 @@ describe("independent verifier (PA-05)", () => {
     expect((await verify(ws, [{ kind: "file_exists", path: "nope.txt" }], since)).verdict).toBe("FAILED");
   });
 
-  it("reads test reports and exit-code records, and ignores the reply for artifact checks", async () => {
-    expect((await verify(ws, [{ kind: "test_report", path: "reports/vitest.json", minPassed: 10 }], since)).verdict).toBe("PASSED");
-    expect((await verify(ws, [{ kind: "test_report", path: "reports/red.json" }], since)).checks[0]!.detail).toBe("失败 1 项");
-    expect((await verify(ws, [{ kind: "exit_code", path: "exit.jsonl" }], since)).checks[0]!.detail).toContain("npm run lint=2");
+  it("P0-3: never trusts a result file the sub-Bot wrote; a frozen command runs in the sandbox or fails", async () => {
+    // Criteria planned before P0-3 (path, no command) read a self-written file: always FAILED.
+    const legacy = [{ kind: "test_report", path: "reports/vitest.json", minPassed: 10 }, { kind: "exit_code", path: "exit.jsonl" }] as unknown as Check[];
+    const old = await verify(ws, legacy, since);
+    expect(old.verdict).toBe("FAILED");
+    expect(old.checks.every(c => !c.ok && c.detail!.includes("不再采信"))).toBe(true);
+    const run = await verify(ws, [{ kind: "exit_code", command: ["node", "-e", "process.exit(3)"], expected: 3 }], since);
+    if (sandboxAvailable()) expect(run.verdict).toBe("PASSED");
+    // Without a sandbox the command is not run at all, so nothing can pass.
+    else expect(run.checks[0]).toMatchObject({ ok: false, detail: expect.stringContaining("沙箱") });
+    expect(reportFrom('noise {"x":1}\n{"numPassedTests":3,"numFailedTests":0,"success":true}\n')).toMatchObject({ numPassedTests: 3 });
+    expect(reportFrom("no report")).toBeUndefined();
+  });
+
+  it("P0-3/P2-1: commands are argv from a short runner list, inside the workspace; acceptance needs a content check", () => {
+    expect(validateCommand(["npx", "vitest", "run", "--reporter=json"])).toEqual(["npx", "vitest", "run", "--reporter=json"]);
+    for (const bad of [["sh", "-c", "x"], ["/bin/rm"], ["npm", "--prefix=/etc", "test"], ["node", "../x.js"], [], "npm test"])
+      expect(typeof validateCommand(bad), JSON.stringify(bad)).toBe("string");
+    const out: string[] = [];
+    validateChecks([{ kind: "file_exists", path: "a.csv" }], "acceptance.checks", out, false);
+    expect(out.join()).toContain("不能只有 file_exists");
+    const ok: string[] = [];
+    expect(validateChecks([{ kind: "file_exists", path: "a.csv" }, { kind: "exit_code", command: ["npm", "test"] }], "c", ok, false)).toHaveLength(2);
+    expect(ok).toEqual([]);
+    const legacy: string[] = [];
+    validateChecks([{ kind: "exit_code", path: "exit.jsonl" }], "c", legacy, false);
+    expect(legacy.join()).toContain("command");
+  });
+
+  it("ignores the reply for artifact checks", async () => {
     const r = await verify(ws, [{ kind: "file_exists", path: "nope.txt" }], since, "我已完成，文件都在");
     expect(r.verdict).toBe("FAILED");
     expect((await verify(ws, [{ kind: "reply_contains", text: "TRIAL-OK" }], since, "TRIAL-OK 7")).verdict).toBe("PASSED");

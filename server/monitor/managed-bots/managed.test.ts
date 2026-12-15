@@ -49,6 +49,7 @@ function fakeUpstream() {
   const hooks = {
     plan: (_text: string, _first: string): string => "{}",
     sub: (_soul: string, _text: string, _ws: string | undefined): SubResult => ({ reply: "完成" }),
+    refuseCreate: undefined as undefined | ((name: string) => boolean),
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
@@ -71,6 +72,7 @@ function fakeUpstream() {
       return res.end("time,bot,model,engine,triggered_by,input_tokens,output_tokens,cached_input_tokens,cost_usd,cost_source,thread,department,person\n" + rows.join("\n"));
     }
     if (req.method === "POST" && path === "bots") {
+      if (hooks.refuseCreate?.(input.settings?.name ?? "")) return json({ error: "model unavailable" }, 400);
       if (bots.has(input.id)) return json({ error: "a bot with this id already exists here" }, 409);
       bots.set(input.id, { id: input.id, ...input.settings, modelSelection: input.modelSelection });
       return json({ bot: bots.get(input.id) }, 201);
@@ -259,7 +261,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("does not dispatch when the trial fails", async () => {
     plans.set("[试跑失败]", () => ({ capability: "broken-export", subBot: spec("broken-export", { name: "坏掉的导出", instructions: "坏掉" }),
-      acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }] } }));
+      acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }, { kind: "file_contains", path: "x.csv", text: "1001" }] } }));
     const t = await accept("[试跑失败] 导出订单");
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
@@ -269,6 +271,73 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const [v] = await q<{ upstream_bot_id: string; status: string }>("SELECT upstream_bot_id,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [bot!.id]);
     expect(v!.status).toBe("REJECTED");
     expect(fake.messages.filter(m => m.bot === v!.upstream_bot_id).map(m => m.text.slice(0, 6))).toEqual(["这是一次试跑"]);
+  });
+
+  it("P1-1: a failed creation frees the capability, and a waiter takes over when the creator stopped", async () => {
+    // Creation refused upstream: the version is UNKNOWN, the Bot no longer holds the capability.
+    fake.hooks.refuseCreate = name => name.includes("拒建");
+    plans.set("[拒建]", () => ({ capability: "refused-export", subBot: spec("refused-export", { name: "拒建导出", instructions: "导出订单，核对表头。" }),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    const t = await accept("[拒建] 导出订单");
+    expect((await settle([t.id]))[0]).toMatchObject({ status: "FAILED" });
+    const [bot] = await q<{ id: string; status: string }>("SELECT id,status FROM monitor_managed_bots WHERE capability='refused-export'");
+    expect(bot!.status).toBe("TRIAL_FAILED");
+    expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [bot!.id]))[0]!.status).toBe("UNKNOWN");
+    fake.hooks.refuseCreate = undefined;
+    // The next task designs it again at once, instead of waiting an hour behind a stuck TRIAL.
+    const again = await accept("[拒建] 再导出订单");
+    expect((await settle([again.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    // A creator that left (here: FAILED) is replaced by the waiting task.
+    plans.set("[接手]", () => ({ capability: "handover-export", subBot: spec("handover-export", { instructions: "导出订单，核对表头。" }),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    const gone = await accept("[接手] 先导出");
+    const botId = randomUUID();
+    await database.transaction(user, async tx => {
+      await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id)
+        VALUES ($1,$2,$3,$4,'handover-export','接手导出','导出','TRIAL',60,$5)`, [ORG, PROJECT, USER, botId, gone.id]);
+      await tx.query(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+        VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,'h','CREATING')`, [ORG, PROJECT, USER, botId, randomUUID(), JSON.stringify(spec("handover-export", { instructions: "导出订单，核对表头。" }))]);
+      await tx.query("UPDATE monitor_tasks SET status='FAILED' WHERE id=$1", [gone.id]);
+    });
+    const waiter = await accept("[接手] 导出订单");
+    expect((await settle([waiter.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+    expect((await q<{ creator_task_id: string; status: string }>("SELECT creator_task_id,status FROM monitor_managed_bots WHERE id=$1", [botId]))[0])
+      .toEqual({ creator_task_id: waiter.id, status: "ACTIVE" });
+  });
+
+  it("P1-2/P1-3: bind refuses a RECLAIMING version; UNKNOWN versions are deleted upstream; a new version voids grants", async () => {
+    const [bot] = await q<{ id: string; active_version: number }>("SELECT id,active_version FROM monitor_managed_bots WHERE capability='csv-export'");
+    const [v] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2", [bot!.id, bot!.active_version]);
+    await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bot_versions SET status='RECLAIMING' WHERE managed_bot_id=$1 AND version=$2", [bot!.id, bot!.active_version]));
+    const t = await accept("[并发] 回收中派活");
+    const [after] = await settle([t.id]);
+    expect(after).toMatchObject({ status: "FAILED", summary: expect.stringContaining("子 Bot 已不可用") });
+    // An UNKNOWN version whose upstream Bot did get created after all.
+    const [refused] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='refused-export' AND status='TRIAL_FAILED'");
+    const [unk] = await q<{ upstream_bot_id: string; status: string }>("SELECT upstream_bot_id,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1", [refused!.id]);
+    expect(unk!.status).toBe("UNKNOWN");
+    fake.bots.set(unk!.upstream_bot_id, { id: unk!.upstream_bot_id, name: "late", approvalMode: "ask", modelSelection: { instanceId: "opencode", model: "m1" } });
+    // The sweep finishes the interrupted reclaim and removes the UNKNOWN one (delete upstream, then RECLAIMED).
+    await sweepManaged({ database, origin, root }, user);
+    expect(fake.bots.has(v!.upstream_bot_id)).toBe(false);
+    expect(fake.bots.has(unk!.upstream_bot_id)).toBe(false);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2", [bot!.id, bot!.active_version]))[0]!.status).toBe("RECLAIMED");
+    // P1-3: moving a task to another configuration version of the same sub-Bot revokes its grants.
+    const done = (await q<{ id: string; managed_bot_id: string; managed_version: number }>(
+      "SELECT id,managed_bot_id,managed_version FROM monitor_tasks WHERE managed_bot_id IS NOT NULL AND status='DONE' LIMIT 1"))[0]!;
+    const confirmation = randomUUID(), grant = randomUUID();
+    await database.transaction(user, async tx => {
+      const rev = (await tx.query<{ revision: number }>("SELECT revision FROM monitor_tasks WHERE id=$1", [done.id])).rows[0]!.revision;
+      await tx.query(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,state)
+        VALUES ($1,$2,$3,$4,$5,$6,'scope.expand','a','b',now()+interval '1 hour','CONSUMED')`, [ORG, PROJECT, USER, confirmation, done.id, rev]);
+      await tx.query(`INSERT INTO monitor_grants (organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'action','{"action":"test"}',$8,now()+interval '1 hour')`,
+        [ORG, PROJECT, USER, grant, done.id, rev, `${done.managed_bot_id}:v${done.managed_version}`, confirmation]);
+      await tx.query("UPDATE monitor_tasks SET managed_version=managed_version+1 WHERE id=$1", [done.id]);
+    });
+    const [g] = await q<{ revoked_at: Date | null; revoke_reason: string | null }>("SELECT revoked_at,revoke_reason FROM monitor_grants WHERE id=$1", [grant]);
+    expect(g!.revoked_at).not.toBeNull();
+    expect(g!.revoke_reason).toBe("任务已改派给其他执行者");
   });
 
   let exportBot = "";
@@ -348,7 +417,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("ends a revision FAILED when the owner declines more rework", async () => {
     plans.set("[拒绝返工]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试" }
-      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_exists", path: "never.txt" }], reworkBudget: 0 } });
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_contains", path: "never.txt", text: "x" }], reworkBudget: 0 } });
     const t = await accept("[拒绝返工] 导出订单");
     const [asked] = await settle([t.id], 40);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
@@ -437,23 +506,44 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const first = await sweepManaged(d, user);
     expect(first.revoked).toBe(1);
     expect(fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow).toEqual(["native:*"]);
-    // Rejected (v3) and retired (v1, no live task) are reclaimed at once; the active v2 is not idle yet.
-    const versions = await q<{ version: number; status: string }>("SELECT version,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]);
-    expect(versions.map(v => [v.version, v.status])).toEqual([[1, "RECLAIMED"], [2, "ACTIVE"], [3, "RECLAIMED"]]);
-    await database.transaction(user, async tx => {
-      await expect(rollback(tx, exportBot, 1)).rejects.toMatchObject({ statusCode: 409 });
-    });
+    // Rejected (v3) is reclaimed at once. P1-2: the retired v1 is the newest replaced version
+    // and inside its 24 h rollback window, so it is kept; the active v2 is not idle yet.
+    const statuses = async () => (await q<{ version: number; status: string }>("SELECT version,status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]))
+      .map(v => [v.version, v.status]);
+    expect(await statuses()).toEqual([[1, "RETIRED"], [2, "ACTIVE"], [3, "RECLAIMED"]]);
+    // Rollback works inside the window and back again.
+    await database.transaction(user, tx => rollback(tx, exportBot, 1));
+    await database.transaction(user, tx => rollback(tx, exportBot, 2));
+    // Past the window it is still the newest replaced version: kept.
+    await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bot_versions SET retired_at=now()-interval '25 hours' WHERE managed_bot_id=$1 AND version=1", [exportBot]));
+    await sweepManaged(d, user);
+    expect(await statuses()).toEqual([[1, "RETIRED"], [2, "ACTIVE"], [3, "RECLAIMED"]]);
+    // Finished trial folders are removed; their evidence stays in the run rows.
+    const sampleDirs = await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind IN ('trial','sample') AND workspace_path IS NOT NULL");
+    await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bot_runs SET finished_at=now()-interval '2 hours' WHERE kind IN ('trial','sample') AND finished_at IS NOT NULL"));
+    await sweepManaged(d, user);
+    expect(sampleDirs[0]!.n).toBeGreaterThan(0);
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind IN ('trial','sample') AND finished_at IS NOT NULL AND workspace_path IS NOT NULL"))[0]!.n).toBe(0);
+    // The earlier "never.txt" miss is one no configuration can pass (that test ends it FAILED); keep only real misses.
+    await database.transaction(user, tx => tx.query("DELETE FROM monitor_managed_bot_samples WHERE checks::text LIKE '%never.txt%'"));
+    const misses = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE capability='order-export'"))[0]!.n;
     await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bots SET last_used_at=now()-interval '10 minutes' WHERE id=$1", [exportBot]));
     await sweepManaged(d, user);
     expect(fake.bots.has(v2!.upstream_bot_id)).toBe(false);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bots WHERE id=$1", [exportBot]))[0]!.status).toBe("RECLAIMED");
+    expect((await statuses())[1]).toEqual([2, "RECLAIMED"]);
     expect(fake.log.filter(l => l.startsWith("DELETE bots/")).length).toBeGreaterThanOrEqual(3);
     // The capability is free again: the next task designs and trials a new sub-Bot.
-    plans.set("[回收后]", () => ({ capability: "order-export", subBot: spec("order-export", { instructions: "导出订单，核对表头。" }),
+    plans.set("[回收后]", () => ({ capability: "order-export", subBot: spec("order-export", { instructions: "导出订单，核对表头，写摘要。" }),
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
     const t = await accept("[回收后] 导出订单");
     expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bots WHERE capability='order-export'"))[0]!.n).toBe(2);
+    // P1-2: the misses caught on the reclaimed Bot were replayed against the new one before it was used.
+    expect(misses).toBeGreaterThan(0);
+    const [fresh] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='order-export' AND status='ACTIVE'");
+    const trial = (await q<{ trial: { sample: string }[] }>("SELECT trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [fresh!.id]))[0]!.trial;
+    expect(trial.filter(r => r.sample === "sample")).toHaveLength(misses);
   });
 
   it("re-asks the main Bot for an unusable plan, at most three times", async () => {
@@ -476,11 +566,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       ({ kind: "permission" as const, id: randomUUID(), turnId: "t", tool, input: JSON.stringify(input), canAllow });
     const allow = sampleAuthorize(d, user, botId, 1, ws);
     expect(await allow(card("write", { path: join(ws, "orders.csv"), content: "x" }))).toBe(true);
-    expect(await allow(card("bash", { command: "npm test", cwd: ws }))).toBe(true);
+    // P0-2: a bare test command runs workspace code outside any sandbox, so a trial never answers it.
+    expect(await allow(card("bash", { command: "npm test", cwd: ws }))).toBe(false);
     expect(await allow(card("write", { path: join(tmpdir(), "outside-" + randomUUID(), "x"), content: "x" }))).toBe(false);
     expect(await allow(card("write", { path: join(ws, "a.csv") }, false))).toBe(false);
     expect(await allow(card("bash", { command: "npm publish", cwd: ws }))).toBe(false);
+    // Another trial's folder is not this run's to write.
+    expect(await allow(card("write", { path: join(root, ".moni-samples", randomUUID(), "x"), content: "x" }))).toBe(false);
     const audits = await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE action='managed_bot.trial.permission.auto' AND object_id=$1`, [botId]);
-    expect(audits[0]!.n).toBe(2);
+    expect(audits[0]!.n).toBe(1);
   });
 });

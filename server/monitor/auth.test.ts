@@ -3,7 +3,7 @@ import fastify from "fastify";
 import { describe, expect, it } from "vitest";
 
 import type { AppConfig } from "../config.ts";
-import { fixtureIdentityFor, hasRole, installAuthentication } from "./auth.ts";
+import { fixtureIdentityFor, hasRole, installAuthentication, localLaunchToken } from "./auth.ts";
 import { registerAuthRoutes } from "../routes/auth.ts";
 
 const config: AppConfig = {
@@ -118,6 +118,73 @@ describe("local fixture session", () => {
       const changed = `${name}=${payload}.${replacement}${encodedSignature.slice(1)}`;
       const response = await app.inject({ method: "GET", url: "/api/monitor/session", headers: { cookie: changed } });
       expect(response.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("personal mode: only this computer's browser can confirm (P0-1)", () => {
+  const personal: AppConfig = { ...config, localFixtureAuth: false, personal: "local" };
+  async function personalApp() {
+    const app = fastify({ logger: false });
+    await app.register(cookie);
+    installAuthentication(app, personal);
+    await registerAuthRoutes(app, personal);
+    app.post("/api/monitor/tasks/:id/confirmations/:cid", async () => ({ answered: true }));
+    app.post("/api/monitor/chats/:id/respond", async () => ({ answered: true }));
+    app.post("/api/monitor/tasks", async () => ({ accepted: true }));
+    return app;
+  }
+  const host = { host: "127.0.0.1:4170" };
+  const browser = { ...host, "sec-fetch-site": "same-origin" };
+
+  it("a curl-style request (no Origin, no sec-fetch-site) cannot read the CSRF token or approve a confirmation", async () => {
+    const app = await personalApp();
+    try {
+      expect((await app.inject({ method: "GET", url: "/api/monitor/session", headers: host })).statusCode).toBe(403);
+      // Even with the CSRF token (read the way a page does), the confirmation needs the browser cookie.
+      const csrf = (await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
+      const url = "/api/monitor/tasks/00000000-0000-4000-8000-000000000001/confirmations/00000000-0000-4000-8000-000000000002";
+      const curl = await app.inject({ method: "POST", url, headers: { ...host, "x-csrf-token": csrf }, payload: { behavior: "allow" } });
+      expect(curl.statusCode).toBe(403);
+      expect(curl.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
+      const forged = await app.inject({ method: "POST", url, headers: { ...browser, "x-csrf-token": csrf }, payload: { behavior: "allow" } });
+      expect(forged.statusCode).toBe(403);
+      expect((await app.inject({ method: "POST", url: "/api/monitor/chats/x/respond", headers: { ...browser, "x-csrf-token": csrf },
+        payload: {} })).statusCode).toBe(403);
+      // A wrong launch token, or a claim without sec-fetch-site, sets nothing.
+      expect((await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...browser, "x-csrf-token": csrf },
+        payload: { token: "guess" } })).statusCode).toBe(403);
+      expect((await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...host, "x-csrf-token": csrf },
+        payload: { token: localLaunchToken(app) } })).statusCode).toBe(403);
+      // Ordinary writes keep working with the CSRF token.
+      expect((await app.inject({ method: "POST", url: "/api/monitor/tasks", headers: { ...host, "x-csrf-token": csrf }, payload: {} })).statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("the browser that opened the launch link gets an HttpOnly cookie and can confirm", async () => {
+    const app = await personalApp();
+    try {
+      const csrf = (await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
+      const claim = await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...browser, "x-csrf-token": csrf },
+        payload: { token: localLaunchToken(app) } });
+      expect(claim.statusCode).toBe(200);
+      const set = String(claim.headers["set-cookie"]);
+      expect(set).toMatch(/HttpOnly/i);
+      expect(set).toMatch(/SameSite=Strict/i);
+      const cookieValue = set.split(";")[0]!;
+      const session = await app.inject({ method: "GET", url: "/api/monitor/session", headers: { ...browser, cookie: cookieValue } });
+      expect(session.json().confirmReady).toBe(true);
+      expect(JSON.stringify(session.json())).not.toContain(localLaunchToken(app)!);
+      const url = "/api/monitor/tasks/00000000-0000-4000-8000-000000000001/confirmations/00000000-0000-4000-8000-000000000002";
+      expect((await app.inject({ method: "POST", url, headers: { ...browser, cookie: cookieValue, "x-csrf-token": csrf },
+        payload: { behavior: "allow" } })).statusCode).toBe(200);
+      // The cookie alone, replayed by a script without sec-fetch-site, is still refused.
+      expect((await app.inject({ method: "POST", url, headers: { ...host, cookie: cookieValue, "x-csrf-token": csrf },
+        payload: { behavior: "allow" } })).statusCode).toBe(403);
     } finally {
       await app.close();
     }

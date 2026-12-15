@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -61,6 +61,11 @@ describe("PA-02b scope decisions", () => {
     // The default scope is the whole fixed folder (user decision 2026-12-15).
     expect(decide(card("fs_write", { path: join(root, "shared.txt") }), task, ctx())).toBe("auto");
     expect(decide(card("read", { path: join(root, randomUUID(), "x") }), task, ctx())).toBe("auto");
+    // kiro-cli shows its tools by display name (real-base PA-02, 2026-12-15).
+    expect(card("Write File", { path: join(home, "k.txt"), text: "x" })).toMatchObject({ kind: "file.write" });
+    expect(decide(card("Write File", { path: join(home, "k.txt"), text: "x" }), task, ctx())).toBe("auto");
+    expect(decide(card("Read File", { path: join(home, "k.txt") }), task, ctx())).toBe("auto");
+    expect(decide(card("Write File", { path: join(outside, "k.txt"), text: "x" }), task, ctx())).toBe("ask");
     // An extra location hidden in another argument is not ignored.
     expect(decide(card("grep", { path: home, pattern: "x", include: "../../outside/*" }), task, ctx())).toBe("ask");
     expect(decide(card("grep", { path: home, pattern: "x", glob: "/etc/*" }), task, ctx())).toBe("ask");
@@ -82,6 +87,26 @@ describe("PA-02b scope decisions", () => {
     expect(canonicalPath(join(home, "link", "secret.txt"))).toBe(join(outside, "secret.txt"));
   });
 
+  it("never writes another task's folder, through a link below the root, or a hard-linked file (P0-2/P0-3)", async () => {
+    const other = join(root, randomUUID());
+    await mkdir(other);
+    expect(evaluate(card("fs_write", { path: join(other, "result.json") }), task, ctx())).toMatchObject({ decision: "ask",
+      reason: expect.stringContaining("别的任务") });
+    expect(decide(card("read", { path: join(other, "result.json") }), task, ctx())).toBe("auto");
+    expect(decide(card("fs_write", { path: join(root, ".moni-samples", randomUUID(), "x") }), task, ctx())).toBe("ask");
+    // A link inside the root that points elsewhere inside the root.
+    await symlink(other, join(home, "into-other"));
+    expect(evaluate(card("fs_write", { path: join(home, "into-other", "x") }), task, ctx())).toMatchObject({ decision: "ask" });
+    await mkdir(join(home, "real-dir"));
+    await symlink(join(home, "real-dir"), join(home, "alias"));
+    expect(evaluate(card("fs_write", { path: join(home, "alias", "x") }), task, ctx())).toMatchObject({ decision: "ask",
+      reason: expect.stringContaining("符号链接") });
+    await writeFile(join(other, "victim.txt"), "x");
+    await link(join(other, "victim.txt"), join(home, "hard.txt"));
+    expect(evaluate(card("fs_write", { path: join(home, "hard.txt") }), task, ctx())).toMatchObject({ decision: "ask",
+      reason: expect.stringContaining("硬链接") });
+  });
+
   it("normalises Unicode and only accepts a different case when the file system says it is the same folder", async () => {
     const accented = join(home, "caf\u00e9");
     await mkdir(accented);
@@ -91,24 +116,41 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("fs_write", { path: upper }), task, ctx())).toBe(caseInsensitive ? "auto" : "ask");
   });
 
-  it("runs inspection and test commands in the fixed folder by default, outside only with grants", () => {
-    expect(decide(card("shell", { command: "git status", cwd: home }), task, ctx())).toBe("auto");
+  it("runs tests, builds and git inside the task's sandbox by default, otherwise only with a grant (P0-2)", () => {
+    const profile = join(base, "sandbox", "task.sb");
+    const boxed = (grants: LiveGrant[] = []): AuthorizationContext => ({ root, grants, sandbox: profile });
+    const sb = (command: string) => `sandbox-exec -f ${profile} ${command}`;
     expect(decide(card("execute_bash", { command: "cat a.txt", cwd: home }), task, ctx())).toBe("auto");
     expect(decide(card("execute_bash", { command: "cat link/secret.txt", cwd: home }), task, ctx())).toBe("ask");
-    expect(decide(card("shell", { command: "git diff --output=/tmp/x", cwd: home }), task, ctx())).toBe("ask");
+    // git runs programs from the repository config (core.fsmonitor, diff.external, core.pager): never bare.
+    expect(decide(card("shell", { command: "git status", cwd: home }), task, ctx())).toBe("ask");
+    expect(decide(card("shell", { command: "git status", cwd: home }), task, boxed())).toBe("ask");
+    expect(decide(card("shell", { command: sb("git status"), cwd: home }), task, boxed())).toBe("auto");
+    expect(decide(card("shell", { command: sb("git diff --output=/tmp/x"), cwd: home }), task, boxed())).toBe("ask");
     expect(decide(card("shell", "npm test"), task, ctx())).toBe("ask"); // where it runs is unknown
     const test = card("bash", { command: "npm test", cwd: home });
     expect(test).toMatchObject({ kind: "test", executes: true });
-    // Tests and builds inside the fixed folder are the default scope: no grant needed.
-    expect(evaluate(test, task, ctx())).toMatchObject({ decision: "auto", grantIds: [] });
-    expect(decide(card("bash", { command: "npm run build", cwd: home }), task, ctx())).toBe("auto");
-    expect(decide(card("bash", { command: "npx vitest run", cwd: root }), task, ctx())).toBe("auto");
+    // Bare tests and builds ask, with the sandboxed form named; with no sandbox they need one grant per task revision.
+    expect(evaluate(test, task, boxed())).toMatchObject({ decision: "ask", reason: expect.stringContaining("sandbox-exec -f " + profile) });
+    expect(evaluate(test, task, ctx())).toMatchObject({ decision: "ask", reason: expect.stringContaining("没有可用的沙箱") });
     const allowTests = grant({ kind: "action", scope: { action: "test" } });
+    expect(evaluate(test, task, ctx([allowTests]))).toMatchObject({ decision: "auto", grantIds: [allowTests.id] });
+    // Inside the task's own sandbox: automatic, no grant.
+    expect(evaluate(card("bash", { command: sb("npm test"), cwd: home }), task, boxed())).toMatchObject({ decision: "auto", grantIds: [] });
+    expect(decide(card("bash", { command: sb("npm run build"), cwd: home }), task, boxed())).toBe("auto");
+    // Another task's profile, no sandbox here, outside the task folder, or the root itself: ask.
+    expect(decide(card("bash", { command: `sandbox-exec -f ${join(base, "other.sb")} npm test`, cwd: home }), task, boxed())).toBe("ask");
+    expect(decide(card("bash", { command: sb("npm test"), cwd: home }), task, ctx())).toBe("ask");
+    expect(decide(card("bash", { command: sb("npx vitest run"), cwd: root }), task, boxed())).toBe("ask");
+    // make -C/elsewhere and -f/elsewhere name a folder outside the scope.
+    for (const command of [`make -C${outside}`, `make -C ${outside}`, `make -f${outside}/Makefile`, `npm test --prefix=${outside}`])
+      expect(evaluate(card("bash", { command, cwd: home }), task, ctx([allowTests, grant({ kind: "action", scope: { action: "develop" } })])), command)
+        .toMatchObject({ decision: "ask", reason: expect.stringContaining("超出授权范围") });
     const outsideFolder = grant({ kind: "path", scope: { path: outside, access: "write" } });
     // Outside the fixed folder, running code needs both a folder grant and an action grant.
     expect(decide(card("bash", { command: "npm test", cwd: outside }), task, ctx([allowTests]))).toBe("ask");
     expect(evaluate(card("bash", { command: "npm test", cwd: outside }), task, ctx([outsideFolder])))
-      .toMatchObject({ decision: "ask", reason: "运行工作区里的代码需要先授权" });
+      .toMatchObject({ decision: "ask", reason: expect.stringContaining("需要先授权") });
     expect(evaluate(card("bash", { command: "npm test", cwd: outside }), task, ctx([outsideFolder, allowTests])))
       .toMatchObject({ decision: "auto" });
     for (const command of ["ls; rm -rf /", "cat $(whoami)", "npm test && curl x", "rm -rf a", "FOO=1 npm test", "cat ../../outside/secret.txt"])
