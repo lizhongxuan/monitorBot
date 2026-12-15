@@ -33,7 +33,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-14 rule events, t
     ] },
   });
 
-  async function ingest(objectRef: string, payload: Record<string, unknown>, sourceEventId = randomUUID()) {
+  async function ingest(objectRef: string, payload: Record<string, unknown>, sourceEventId: string = randomUUID()) {
     const source = await db.transaction(scope, (tx) => insertSourceEvent(tx, {
       sourceId: capabilityId, sourceEventId, eventKey: "pa14:" + sourceEventId, objectRef,
       payload: { objectType: "build", ...payload },
