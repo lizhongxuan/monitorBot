@@ -9,7 +9,7 @@ describe("目标输入", () => {
   const first = "workspace:alice:goal:abc";
   beforeEach(() => {
     const store = new Map<string, string>();
-    vi.stubGlobal("sessionStorage", {
+    vi.stubGlobal("localStorage", {
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => store.set(key, value),
       removeItem: (key: string) => store.delete(key),
@@ -17,14 +17,14 @@ describe("目标输入", () => {
   });
 
   it("只读取对应成员和会话的核验草稿，普通输入不参与", () => {
-    sessionStorage.setItem("workspace:alice:input:abc", "普通聊天");
+    localStorage.setItem("workspace:alice:input:abc", "普通聊天");
     expect(loadGoalDraft(first).text).toBe("");
     const draft = editGoalDraft(loadGoalDraft(first), "核对时间范围");
     saveGoalDraft(first, draft);
     expect(loadGoalDraft(first)).toEqual(draft);
     expect(loadGoalDraft("workspace:bob:goal:abc").text).toBe("");
     expect(loadGoalDraft("workspace:alice:goal:def").text).toBe("");
-    expect(sessionStorage.getItem("workspace:alice:input:abc")).toBe("普通聊天");
+    expect(localStorage.getItem("workspace:alice:input:abc")).toBe("普通聊天");
   });
 
   it("响应丢失后原样重试沿用编号，修改后前次请求不能清空新草稿", () => {
@@ -45,7 +45,7 @@ describe("目标输入", () => {
     const draft = loadGoalDraft(first);
     for (const invalid of ["broken", "null", JSON.stringify({text:"a"}),
       JSON.stringify({...draft, text: "x".repeat(2001)})]) {
-      sessionStorage.setItem(first, invalid);
+      localStorage.setItem(first, invalid);
       expect(loadGoalDraft(first).text).toBe("");
     }
   });
@@ -84,7 +84,7 @@ describe("聊天草稿与重试", () => {
   const key = "workspace:alice:input:abc";
   beforeEach(() => {
     const store = new Map<string, string>();
-    vi.stubGlobal("sessionStorage", {
+    vi.stubGlobal("localStorage", {
       getItem: (name: string) => store.get(name) ?? null,
       setItem: (name: string, value: string) => store.set(name, value),
       removeItem: (name: string) => store.delete(name),

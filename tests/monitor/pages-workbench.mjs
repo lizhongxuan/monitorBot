@@ -63,51 +63,49 @@ try {
   await page.goto(url);
   await login("fixture-super-admin");
   const checkSidebars = async width => {
-    const rail = page.locator(".mb-task-rail");
-    if (width > 760) {
-      await click("收起任务栏");
-      assert(!await rail.isVisible());
-    }
     const header = page.locator(".mb-chat > header");
     assert.equal(await header.locator("h1").count(),0);
-    assert.equal((await header.innerText()).trim(),(await header.locator(".native-picker span").innerText()).trim());
-    const right = header.locator(":is(.phone-tasks,.tasks-fold):visible");
-    assert.equal(await right.count(),1);
-    const box = await right.boundingBox();
-    const compose = await header.locator(".new-thread button").boundingBox();
-    const gap = box.x - compose.x - compose.width;
-    assert(gap >= 0 && gap <= 10, "New chat and task toggle must stay together at " + width);
-    assert(box.x + box.width >= width - 24, "Task toggle must stay at the right edge at " + width);
-    assert.equal(await right.innerText(),"");
-    if (process.env.MONITOR_VISUAL_CHECK && [1112,375].includes(width))
-      await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-folded.png"});
+    // One main Bot: no picker, new-chat, history or guide entries.
+    assert.equal(await page.locator(".native-picker,.new-thread,.nav-guide,.mb-history-row").count(),0);
+    assert.equal((await header.locator(".bot-pill").innerText()).trim(),"moni");
+    const toggle = header.locator(".rail-toggle");
+    const box = await toggle.boundingBox();
+    const column = await page.locator(".mb-chat").boundingBox();
+    assert(box.x + box.width >= column.x + column.width - 24, "Detail toggle must stay at the chat's right edge at " + width);
+    const rail = page.locator(".mb-workspace > .mb-rail");
     if (width > 760) {
-      await click("展开任务栏");
       assert(await rail.isVisible());
-      assert.equal(await right.count(),0);
+      await click("收起详情栏");
+      assert(!await rail.isVisible());
+      if (process.env.MONITOR_VISUAL_CHECK && [1112].includes(width))
+        await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-folded.png"});
+      await click("展开详情栏");
+      assert(await rail.isVisible());
+    } else {
+      await click("查看详情");
+      await page.getByRole("dialog",{name:"详情"}).getByText("进度",{exact:true}).waitFor();
+      await page.keyboard.press("Escape");
     }
     if (width >= 1160) {
       await click("收起会话栏");
       await click("展开会话栏");
     } else {
-      await click("历史对话");
+      await click("查看会话");
     }
-    const history = width >= 1160 ? page.locator(".mb-side") : page.getByRole("dialog",{name:"历史对话"});
-    if (width >= 1160) await click("搜索历史对话");
-    await history.getByRole("searchbox").waitFor();
-    if (width >= 1160) await click("清除历史搜索");
-    assert.equal((await history.boundingBox()).x,0);
-    assert.equal(await history.getByRole("button",{name:/^(新对话|查看任务记录|长任务|Bot 设置|使用指南|工具)$/}).count(),0);
+    const side = width >= 1160 ? page.locator(".mb-workspace > .mb-side") : page.getByRole("dialog",{name:"会话"});
+    await side.getByRole("button",{name:"主会话 · moni"}).waitFor();
+    assert.equal((await side.boundingBox()).x,0);
+    assert.equal(await side.getByRole("button",{name:/^(新对话|历史对话|查看任务记录|长任务|使用指南|置顶.*)$/}).count(),0);
     if (process.env.MONITOR_VISUAL_CHECK && [1112,375].includes(width))
-      await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-history.png"});
+      await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-sessions.png"});
     if (width < 1160) await page.keyboard.press("Escape");
   };
-  await click("切换助手与 Bot 设置");
+  await page.locator(".bot-pill").click();
   const settings=page.getByRole("dialog").filter({hasText:"Bot 设置"});
   await settings.waitFor();
   assert.doesNotMatch(await settings.innerText(),/发送方式|按 Enter 发送|对话指南|退出登录后重置/);
   await page.keyboard.press("Escape");
-  const field=page.getByLabel("给 Bot 发消息");
+  const field=page.getByLabel("给 moni 发消息");
   await field.fill("保存未发草稿");
   await field.press("Shift+Enter");
   assert.equal(await field.inputValue(),"保存未发草稿\n");
@@ -117,8 +115,8 @@ try {
   await click("搜索与筛选监控");
   await page.getByLabel("搜索监控").waitFor();
   await click("清除监控筛选");
-  await click("使用指南");
-  await click("关闭指南");
+  // The user guide is gone from the header and the account menu.
+  assert.equal(await page.getByRole("button",{name:"使用指南"}).count(),0);
   await click("Bot 对话");
   assert.equal(await field.inputValue(),"保存未发草稿\n");
   const session = await (await page.request.get(url+"/api/monitor/session")).json();
@@ -245,7 +243,7 @@ try {
   assert.equal(await by("登记能力").count(),0);
   assert.equal(await by("模拟采集").count(),0);
   assert.deepEqual(errors,[]);
-  console.log("PASS: all primary and secondary views at six widths, history, validation, retry identity, trial, filtering and viewer access");
+  console.log("PASS: all primary and secondary views at six widths, sessions, validation, retry identity, trial, filtering and viewer access");
 } finally {
   await browser?.close();
   await app?.close();

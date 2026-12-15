@@ -35,7 +35,7 @@ try {
   const by = name => page.getByRole("button", { name, exact: true }).first();
   const click = name => by(name).click();
   const text = () => page.locator("body").innerText();
-  const field = page.getByLabel("给 Bot 发消息");
+  const field = page.getByLabel("给 moni 发消息");
   const send = async value => {
     await field.fill(value);
     await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
@@ -62,7 +62,7 @@ try {
     }
   }
   await send("你好，我第一次用，你可以帮我做什么？");
-  await visible(/我是对话助手Bot/);
+  await visible(/我是 moni，你的个人助理/);
   await send("现在有哪些未关闭的告警？");
   await visible(/共 0 条/);
   await send("帮我监控连接失败，五分钟内连续三次就提醒我，恢复后也通知我");
@@ -77,8 +77,11 @@ try {
   await visible(/监控已启用/);
   await processJobs("collector.poll", pollCollector);
   await visible(/最近采集 .*下次计划/);
-  await click("生成示例告警");
-  await click("新对话");
+  // The single main session stays open; wait for the sample events before the worker runs.
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/api/monitor/connections") && r.request().method() === "POST"),
+    click("生成示例告警"),
+  ]);
   await processJobs("source.event.evaluate", evaluateSourceEvent);
   await processJobs("notification.deliver", deliverNotification);
   await page.getByRole("button", { name:/^新告警 .*demo-user-02/ }).waitFor({ timeout:18000 });
@@ -89,7 +92,8 @@ try {
   await send("帮我查一下今天有哪些未关闭的告警？");
   await visible(/本次依据 · 3 次连接失败/);
   await send("第一条具体是哪几次失败？");
-  await page.getByRole("button", { name:"查看证据", exact:true }).nth(1).waitFor();
+  // The alert notice in the main session has its own evidence button; wait for the answer itself.
+  await page.waitForFunction(() => (document.querySelector(".mb-stream")?.textContent.match(/\d\d:\d\d:\d\d、\d\d:\d\d:\d\d、\d\d:\d\d:\d\d/g)?.length ?? 0) >= 2);
   const times = (await text()).match(/\d\d:\d\d:\d\d、\d\d:\d\d:\d\d、\d\d:\d\d:\d\d/g);
   assert.equal(times?.length, 2);
   assert.equal(times[0], times[1]);

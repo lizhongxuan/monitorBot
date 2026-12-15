@@ -1,0 +1,129 @@
+// Pure session-list logic for the personal-assistant workbench: one main
+// session plus every other conversation as a sub-session (design 1.2).
+import type { ChatSummary } from "./chat-contract";
+import type { SessionView, TaskCounts, TaskStatus, TaskView } from "./task-contract";
+
+export type SubGroup = "ask" | "run" | "done";
+export type Tone = "amber" | "green" | "blue" | "gray" | "red";
+export type SubFilter = "all" | SubGroup;
+
+export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: SubGroup; rank: number }> = {
+  NEEDS_CONFIRM: { label: "待你确认", tone: "amber", group: "ask", rank: 0 },
+  UNKNOWN: { label: "待核对", tone: "amber", group: "run", rank: 1 },
+  RUNNING: { label: "运行中", tone: "green", group: "run", rank: 2 },
+  PAUSING: { label: "暂停中", tone: "green", group: "run", rank: 3 },
+  CHECKING: { label: "验收中", tone: "blue", group: "run", rank: 4 },
+  QUEUED: { label: "排队", tone: "blue", group: "run", rank: 5 },
+  PAUSED: { label: "已暂停", tone: "gray", group: "run", rank: 6 },
+  FAILED: { label: "失败", tone: "red", group: "done", rank: 7 },
+  DONE: { label: "已完成", tone: "gray", group: "done", rank: 8 },
+};
+
+// Owner "legacy" is a conversation from the previous multi-chat client. It is
+// shown read-only until PA-18 migrates it into /sessions.
+export interface SubRow {
+  id: string;            // stable row key: the chat id, or "task:<id>" before a session exists
+  chatId: string | null; // monitor_chats.id when there is a transcript
+  taskId: string | null;
+  receipt: string | null;
+  title: string;
+  exec: string;
+  ownerKind: "main" | "sub" | "legacy";
+  status: TaskStatus;
+  summary: string;
+  updatedAt: string;
+  attempt?: number;
+  revision?: number;
+  readOnly: boolean;
+}
+
+const legacyStatus: Record<ChatSummary["status"], TaskStatus> = {
+  READY: "DONE", SUBMITTING: "RUNNING", WORKING: "RUNNING", WAITING_APPROVAL: "NEEDS_CONFIRM",
+  SUBMIT_UNKNOWN: "UNKNOWN", FAILED: "FAILED",
+};
+export const fromLegacy = (status: ChatSummary["status"] | null | undefined): TaskStatus =>
+  (status && legacyStatus[status]) || "DONE";
+
+const later = (a: string, b: string) => (Date.parse(a) || 0) >= (Date.parse(b) || 0) ? a : b;
+
+// Merge the three sources. One task has one session; a task row wins over its
+// session row for status because tasks carry the executor's receipts.
+export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
+  tasks: TaskView[]; sessions: SessionView[]; legacy: ChatSummary[]; mainId: string | null; mainName: string;
+}): SubRow[] {
+  const rows = new Map<string, SubRow>();
+  const exec = (owner: { kind: "main" | "sub"; name: string }) => owner.kind === "main" ? mainName : owner.name;
+  for (const s of sessions) {
+    if (s.kind !== "sub" || s.id === mainId) continue;
+    rows.set(s.id, { id: s.id, chatId: s.id, taskId: s.taskId, receipt: s.receipt, title: s.title, exec: exec(s.owner),
+      ownerKind: s.owner.kind, status: s.status, summary: "", updatedAt: s.updatedAt, readOnly: s.owner.kind !== "main" });
+  }
+  for (const t of tasks) {
+    if (t.sessionId && t.sessionId === mainId) continue;
+    const key = t.sessionId ?? "task:" + t.id;
+    const old = rows.get(key) ?? [...rows.values()].find(r => r.taskId === t.id);
+    if (old && old.id !== key) rows.delete(old.id);
+    rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
+      exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
+      updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
+      readOnly: t.owner.kind !== "main" });
+  }
+  for (const c of legacy) {
+    if (c.id === mainId || rows.has(c.id)) continue;
+    rows.set(c.id, { id: c.id, chatId: c.id, taskId: null, receipt: null, title: c.title || "旧对话", exec: "旧对话",
+      ownerKind: "legacy", status: fromLegacy(c.status), summary: "", updatedAt: c.updatedAt, readOnly: true });
+  }
+  return [...rows.values()].sort((a, b) => statusMeta[a.status].rank - statusMeta[b.status].rank
+    || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id));
+}
+
+export function matchRow(row: SubRow, query: string) {
+  const needle = query.trim().toLowerCase();
+  return !needle || [row.title, row.exec, statusMeta[row.status].label, row.receipt ?? "", row.summary]
+    .join(" ").toLowerCase().includes(needle);
+}
+
+export function groupRows(rows: SubRow[], query: string, filter: SubFilter) {
+  const shown = rows.filter(r => (filter === "all" || statusMeta[r.status].group === filter) && matchRow(r, query));
+  const of = (g: SubGroup) => shown.filter(r => statusMeta[r.status].group === g);
+  return { shown: shown.length, ask: of("ask"), run: of("run"), done: of("done") };
+}
+
+// Fallback when the server did not send counts. Never shows an unknown as zero:
+// UNKNOWN keeps its own counter (待核对), PAUSING counts as running.
+export function countTasks(tasks: TaskView[]): TaskCounts {
+  const c: TaskCounts = { total: tasks.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  for (const t of tasks) {
+    const key = ({ RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking",
+      UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" } as const)[t.status];
+    if (key) c[key]++;
+  }
+  return c;
+}
+
+// GET /tasks?since= may repeat rows. Merge by id and keep the newer one.
+export function mergeTasks(current: TaskView[], changes: TaskView[]) {
+  const byId = new Map(current.map(t => [t.id, t]));
+  for (const t of changes) {
+    const old = byId.get(t.id);
+    if (!old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0)) byId.set(t.id, t);
+  }
+  return [...byId.values()];
+}
+
+export function subBots(rows: SubRow[]) {
+  const bots = new Map<string, { name: string; live: number; total: number }>();
+  for (const r of rows) {
+    if (r.ownerKind !== "sub") continue;
+    const b = bots.get(r.exec) ?? { name: r.exec, live: 0, total: 0 };
+    b.total++;
+    if (statusMeta[r.status].group !== "done") b.live++;
+    bots.set(r.exec, b);
+  }
+  return [...bots.values()].sort((a, b) => b.live - a.live || a.name.localeCompare(b.name, "zh-CN"));
+}
+
+export const sayInMainPrefix = (title: string) => `关于子会话「${title}」：`;
+export function appendLine(draft: string, line: string) {
+  return draft.trim() ? draft.replace(/\s*$/, "") + "\n" + line : line;
+}

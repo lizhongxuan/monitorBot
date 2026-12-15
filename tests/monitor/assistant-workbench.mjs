@@ -1,0 +1,293 @@
+// PA-03 browser regression: one main session with moni, read-only sub-sessions,
+// rename, persisted drafts and request IDs, IME, keyboard, narrow screens and old links.
+// The task/session/assistant routes are mocked in the browser with the contract shapes.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Pool } from "pg";
+import { createMonitorApp } from "../../server/main.ts";
+import { seedLocalFixture } from "../../server/monitor/seed.ts";
+import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
+import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
+assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
+  "Set MONITOR_TEST_DATABASE_URL to a loopback test database ending in _test.");
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+const shots = process.env.MONITOR_PA03_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const schema = "assistant_" + randomUUID().replaceAll("-", "");
+const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+const database = new MonitorDatabase(pool);
+let browser, app;
+
+const at = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+let legacyId = null;
+const statuses = ["RUNNING", "QUEUED", "NEEDS_CONFIRM", "PAUSED", "UNKNOWN", "DONE", "FAILED", "CHECKING"];
+const bots = ["代码助手", "测试看护"];
+function tasks() {
+  const items = Array.from({ length: 22 }, (_, i) => ({
+    id: "00000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"), receipt: "T-" + String(i + 1).padStart(6, "0"),
+    title: i === 3 ? "依赖升级检查（vite、typescript、playwright、react、fastify 与其余全部开发依赖的版本核对）" : "示例任务 " + (i + 1),
+    status: statuses[i % statuses.length], acceptance: "NONE", revision: 1, attempt: i % 3,
+    owner: i === 5 ? { kind: "main", botId: null, name: "moni" } : { kind: "sub", botId: "b" + (i % 2), name: bots[i % 2] },
+    sessionId: null, parentSessionId: null, dependsOn: [], summary: "第 " + (i + 1) + " 项的进度", createdAt: at(90), updatedAt: at(60 - i),
+  }));
+  items[0].title = "订单导出加客户名称列";
+  items[0].sessionId = legacyId;
+  return items;
+}
+const counts = items => {
+  const c = { total: items.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  const key = { RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking", UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" };
+  for (const t of items) c[key[t.status]]++;
+  return c;
+};
+
+try {
+  await pool.query("CREATE SCHEMA " + schema);
+  await applyMigrations(pool);
+  await seedLocalFixture(pool);
+  app = await createMonitorApp({ database, config: {
+    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
+    sessionSecret: randomUUID(), botApiRateLimit: 10, botApiRateWindowMs: 60000,
+  } });
+  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
+  let assistantName = "moni";
+  const patches = [], accepted = [], sent = [];
+  const errors = [];
+  async function open(context) {
+    const page = await context.newPage();
+    page.on("pageerror", error => errors.push(error.message));
+    page.setDefaultTimeout(6500);
+    await page.route("**/api/monitor/assistant", async route => {
+      if (route.request().method() === "PATCH") {
+        assistantName = route.request().postDataJSON().name;
+        patches.push(assistantName);
+      }
+      return route.fulfill({ json: { name: assistantName } });
+    });
+    await page.route(/\/api\/monitor\/tasks(\?.*)?$/, route => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        accepted.push(body);
+        const task = { ...tasks()[1], id: randomUUID(), title: body.title, status: "QUEUED", owner: { kind: "main", botId: null, name: assistantName } };
+        return route.fulfill({ json: { task, replayed: accepted.filter(a => a.requestId === body.requestId).length > 1 } });
+      }
+      const items = tasks();
+      return route.fulfill({ json: { items, counts: counts(items), cursor: "1" } });
+    });
+    await page.route(/\/api\/monitor\/sessions(\?.*)?$/, route => route.fulfill({ json: { main: null, items: [] } }));
+    page.on("request", r => { if (r.url().endsWith("/api/monitor/chats/messages") && r.method() === "POST") sent.push(r.postDataJSON()); });
+    return page;
+  }
+  let context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  let page = await open(context);
+  const by = name => page.getByRole("button", { name, exact: true }).first();
+  const click = name => by(name).click();
+  const field = () => page.locator(".mb-compose textarea");
+  // Sending is locked while a session loads; wait for the transcript first.
+  const ready = () => page.waitForFunction(() => document.querySelector(".mb-stream .mb-reply") && !/读取对话/.test(document.querySelector(".mb-stream")?.textContent ?? ""));
+  await page.goto(url);
+  await page.locator("select").first().selectOption("fixture-super-admin");
+  await click("进入本地演示");
+  await page.getByLabel("给 moni 发消息").waitFor();
+
+  // Personal-assistant home, no guide, no assistant picker or direct chat.
+  const body = await page.locator("body").innerText();
+  assert.match(body, /今天要我帮你做点什么？/);
+  assert.match(body, /moni · 你的个人助理/);
+  assert.doesNotMatch(body, /使用指南|今天想聊点什么|查告警|设置提醒|新对话|历史对话|置顶/);
+  assert.deepEqual(await page.locator(".mb-starters button").allTextContents(), ["交代一件事", "看看进度", "设个提醒"]);
+  assert.equal(await field().getAttribute("placeholder"), "交代一件事，或问我任何问题…");
+  assert.equal(await page.locator(".native-picker,.native-select,.new-thread,.nav-guide").count(), 0);
+  await page.getByLabel("这台电脑").or(page.getByLabel("账号菜单")).first().click();
+  assert.doesNotMatch(await page.locator(".account-sheet").innerText(), /使用指南/);
+  await page.keyboard.press("Escape");
+  await page.locator("body").click({ position: { x: 700, y: 400 } });
+
+  // The first message creates the main session; the reply is the personal-assistant introduction.
+  await field().fill("你是谁");
+  await field().press("Enter");
+  await page.locator(".mb-reply").getByText(/^我是 moni，你的个人助理。你交代的事我会安排好、跟到底/).waitFor();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].nativeBot, undefined);
+  // Another chat made outside the main session becomes a read-only sub-session (an old link target).
+  const login = await page.request.get(url + "/api/monitor/session");
+  const csrf = (await login.json()).csrfToken;
+  const legacy = await page.request.post(url + "/api/monitor/chats/messages", { headers: { "x-csrf-token": csrf },
+    data: { requestId: randomUUID(), message: "现在有哪些未关闭的告警？" } });
+  legacyId = (await legacy.json()).id;
+  await page.reload();
+  await page.locator(".mb-reply").getByText(/^我是 moni/).first().waitFor();
+
+  // 20+ sub-sessions: groups, counts, search, filter, long titles.
+  const side = page.locator(".mb-workspace > .mb-side");
+  await side.getByText("待你确认", { exact: false }).first().waitFor();
+  assert.match(await side.locator(".sub-head").innerText(), /子会话\s*22/);
+  assert.match(await side.locator(".sub-head").innerText(), /3 待确认/);
+  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ")), ["待你确认 3", "进行中 14", "已完成 5"]);
+  assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), false);
+  const long = side.locator(".mb-sub-row").filter({ hasText: "依赖升级检查" });
+  assert.equal(await long.getAttribute("title"), tasks()[3].title);
+  assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
+  const rail = page.locator(".mb-workspace > .mb-rail");
+  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*待确认 3.*暂停 3.*验收中 2/s);
+  assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "14", "5"]);
+  await side.getByLabel("搜索子会话").fill("代码助手");
+  assert.equal(await side.locator(".mb-sub-row:visible").count(), 11);
+  await side.getByLabel("搜索子会话").press("Escape");
+  assert.equal(await side.getByLabel("搜索子会话").inputValue(), "");
+  await side.getByRole("button", { name: "待确认", exact: true }).click();
+  assert.equal(await side.locator(".mb-sub-row:visible").count(), 3);
+  await page.reload();
+  await side.locator(".mb-sub-row").first().waitFor();
+  assert.equal(await side.getByRole("button", { name: "待确认", exact: true }).getAttribute("aria-pressed"), "true");
+  await side.getByLabel("搜索子会话").fill("没有这个");
+  await side.getByText("没有匹配的子会话").waitFor();
+  await click("清除筛选");
+  assert.equal(await side.getByRole("button", { name: "全部", exact: true }).getAttribute("aria-pressed"), "true");
+  if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
+
+  // Keyboard: arrows move through the list, Enter opens, focus is visible.
+  await side.getByRole("button", { name: "主会话 · moni" }).focus();
+  await page.keyboard.press("ArrowDown");
+  assert(await page.evaluate(() => document.activeElement?.classList.contains("mb-sub-row")));
+  assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
+  await side.locator(".sub-group").filter({ hasText: "已完成" }).locator("summary").click();
+  await page.reload();
+  assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), true);
+
+  // A sub-Bot's sub-session is read-only; "在主会话里说" returns with a prefilled draft.
+  await field().fill("主会话里的草稿");
+  await side.locator(".mb-sub-row").filter({ hasText: "订单导出加客户名称列" }).click();
+  await page.locator(".mb-chat-head .sub-heading").getByText("订单导出加客户名称列").waitFor();
+  await page.locator(".mb-stream").getByText(/事件记录/).first().waitFor();
+  assert.equal(await page.locator(".mb-compose textarea").count(), 0);
+  await page.locator(".sub-readonly").getByText("这是 代码助手 的子会话，只读。要补充或改方向，回主会话告诉 moni。").waitFor();
+  await rail.getByText("任务详情").waitFor();
+  assert.match(await rail.innerText(), /执行者\s*代码助手[\s\S]*交代人\s*moni[\s\S]*编号\s*T-000001/);
+  assert.equal(new URL(page.url()).hash, "#chat/" + legacyId);
+  if (shots) await page.screenshot({ path: shots + "/1440-sub.png" });
+  await page.locator(".sub-readonly").getByRole("button", { name: "在主会话里说" }).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+  assert.equal(await field().inputValue(), "主会话里的草稿\n关于子会话「订单导出加客户名称列」：");
+  assert.equal(new URL(page.url()).hash, "#chat/main");
+
+  // IME: Enter while composing (and right after compositionend, as Safari fires it) never sends.
+  const before = sent.length;
+  await field().fill("选字中");
+  await field().evaluate(el => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "选字中" }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+  });
+  await page.waitForTimeout(300);
+  assert.equal(sent.length, before);
+  assert.equal(await field().inputValue(), "选字中");
+  await field().press("Shift+Enter");
+  assert.equal(await field().inputValue(), "选字中\n");
+  await field().fill("");
+
+  // Concurrent sub-session from the "+" menu; the draft comes along and the request ID is reused on retry.
+  await field().fill("把今天的消息里需要我回复的筛出来");
+  await click("对话工具");
+  await click("另开子会话");
+  const parallel = page.getByRole("dialog", { name: "另开子会话" });
+  assert.equal(await parallel.locator("textarea").inputValue(), "把今天的消息里需要我回复的筛出来");
+  await parallel.getByRole("button", { name: "开始" }).click();
+  await page.locator(".mb-notice").getByText(/已另开子会话「把今天的消息里需要我回复的筛出来」/).waitFor();
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].title, "把今天的消息里需要我回复的筛出来");
+  assert.equal(await field().inputValue(), "");
+
+  // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
+  await page.locator(".bot-pill").click();
+  const settings = page.getByRole("dialog", { name: "Bot 设置" });
+  assert.match(await settings.innerText(), /主 Bot[\s\S]*子 Bot[\s\S]*只读/);
+  assert.doesNotMatch(await settings.innerText(), /新建助手|切换|绑定并使用|编辑/);
+  await settings.getByLabel("主 Bot 名称").fill("代码助手");
+  await settings.getByRole("button", { name: "保存名字" }).click();
+  await settings.getByText("不能与子 Bot 重名。").waitFor();
+  await settings.getByLabel("主 Bot 名称").fill("小助");
+  await settings.getByRole("button", { name: "保存名字" }).click();
+  await settings.getByText("已保存").waitFor();
+  assert.deepEqual(patches, ["小助"]);
+  await page.keyboard.press("Escape");
+  await page.getByLabel("给 小助 发消息").waitFor();
+  assert.equal((await page.locator(".bot-pill").innerText()).trim(), "小助");
+  await side.getByRole("button", { name: "主会话 · 小助" }).waitFor();
+  await side.locator(".mb-sub-row").filter({ hasText: "示例任务 6" }).getByText(/^小助 ·/).waitFor();
+  await page.reload();
+  await page.getByLabel("给 小助 发消息").waitFor();
+  await ready();
+
+  // Full quit and relaunch: drafts and the pending request ID survive (storage state only).
+  await field().fill("现在有哪些未关闭的告警？");
+  let lost = 0;
+  await page.route("**/api/monitor/chats/messages", async route => {
+    if (lost++ === 0) { await route.fetch(); return route.fulfill({ status: 503, body: "" }); }
+    return route.continue();
+  });
+  await field().press("Enter");
+  await page.locator(".mb-compose [role=alert]").waitFor();
+  const state = await context.storageState();
+  await context.close();
+  context = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: state });
+  page = await open(context);
+  await page.goto(url + "/#chat/main");
+  await page.getByLabel("给 小助 发消息").waitFor();
+  await ready();
+  assert.equal(await field().inputValue(), "现在有哪些未关闭的告警？");
+  await field().press("Enter");
+  // The first attempt was committed before its reply was lost; wait for the retry's reply.
+  await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "", null, { timeout: 20000 });
+  const retries = sent.filter(s => s.message === "现在有哪些未关闭的告警？");
+  assert.equal(retries.length, 2);
+  assert.equal(retries[0].requestId, retries[1].requestId);
+  assert.equal(await page.locator(".mb-mine").filter({ hasText: "现在有哪些未关闭的告警？" }).count(), 1);
+  assert.equal(await field().inputValue(), "");
+
+  // Old links: #chat/<id> opens that chat as a read-only sub-session, #chat/main the main session.
+  await page.goto(url + "/#chat/" + legacyId);
+  await page.locator(".sub-readonly").waitFor();
+  await page.goto(url + "/#chat/main");
+  await page.getByLabel("给 小助 发消息").waitFor();
+
+  // 390 px: sessions dialog, open a sub-session, back keeps the main draft.
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  await field().fill("窄屏草稿");
+  if (shots) await page.screenshot({ path: shots + "/390-main.png" });
+  await click("查看会话");
+  const sessions = page.getByRole("dialog", { name: "会话" });
+  await sessions.locator(".mb-sub-row").first().waitFor();
+  if (shots) await page.screenshot({ path: shots + "/390-sessions.png" });
+  await sessions.locator(".mb-sub-row").filter({ hasText: "订单导出加客户名称列" }).click();
+  await page.locator(".sub-readonly").waitFor();
+  await page.locator(".mb-stream .mb-reply").first().waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  if (shots) await page.screenshot({ path: shots + "/390-sub.png" });
+  await click("主会话");
+  await page.getByLabel("给 小助 发消息").waitFor();
+  assert.equal(await field().inputValue(), "窄屏草稿");
+  await click("查看详情");
+  await page.getByRole("dialog", { name: "详情" }).getByText("进度", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  if (shots) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator(".mb-workspace > .mb-side").getByLabel("搜索子会话").fill("");
+    await page.screenshot({ path: shots + "/1440-many.png", fullPage: false });
+  }
+  await field().fill("");
+  assert.deepEqual(errors, []);
+  console.log("PASS: moni home, no guide or picker, 20+ sub-sessions, read-only sub-session, say-in-main, IME, parallel, rename, relaunch retry, old links, 390 back");
+} finally {
+  await browser?.close();
+  await app?.close();
+  await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+  await database.close();
+}

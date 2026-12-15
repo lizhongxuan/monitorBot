@@ -2,8 +2,7 @@
 :root { --edge:#e2e6f0; --accent:#5347df; --wash:#efefff; background:#f5f7fb; }
 .product small { color:#6657c9;background:var(--wash);padding:3px 6px;font-size:11px;border-radius:5px;letter-spacing:0; }
 .work-header nav button { white-space:nowrap; }
-.work-user .nav-guide,.work-user .nav-search { display:flex;align-items:center;gap:6px;font-weight:550;font-size:13px;padding:8px 12px; }
-.work-user .nav-guide { border-radius:22px; color:var(--accent); background:var(--wash); }
+.work-user .nav-search { display:flex;align-items:center;gap:6px;font-weight:550;font-size:13px;padding:8px 12px; }
 .work-user kbd { font:12px system-ui;border:1px solid var(--edge);border-radius:5px;padding:0 5px; }
 .account-name { padding-left:16px; border-left:1px solid var(--edge); margin:0 6px 0 10px; font-size:13px; }
 .work-sheet,.desk-list,.desk-reader { background:white; border:1px solid var(--edge);border-radius:14px;box-shadow:0 2px 8px #27355804;min-width:0; }
@@ -70,27 +69,14 @@
 .desk-summary {padding-block:20px;}
 .desk-empty {display:grid;place-content:center;justify-items:center;gap:12px;min-height:220px;color:var(--subtle);}
 .desk-back {display:none;}
-.mb-workspace .phone-tasks {display:none;}
-.mb-chat > header :is(.tasks-fold,.phone-tasks) {flex:none;}
-.mb-chat > header :is(.tasks-fold,.phone-tasks) svg {transform:scaleX(-1);}
-@media(min-width:761px) {
-  .mb-workspace.fold-history .mb-side {display:none;}
-  .mb-workspace.fold-history {grid-template-columns:minmax(0,1fr);}
-}
-@media(min-width:1160px) {
-  .mb-workspace:has(.mb-task-panel) {grid-template-columns:var(--history-width,clamp(216px,17.2vw,272px)) minmax(0,1fr) var(--task-width,clamp(292px,23.5vw,360px));}
-  .mb-workspace.fold-history:has(.mb-task-panel) {grid-template-columns:minmax(0,1fr) var(--task-width,clamp(292px,23.5vw,360px));}
-  .mb-workspace.fold-tasks {--task-width:0px;}
-  .fold-tasks .mb-task-rail {display:none;}
-}
 @media(max-width:1049px) {
-  .account-name,.work-user kbd,.work-user .nav-search span,.work-user .nav-guide span {display:none;}
+  .account-name,.work-user kbd,.work-user .nav-search span {display:none;}
   .work-header nav {gap:1px;margin-left:5px;}
   .work-header nav button {padding-inline:9px;}
-  .work-user .nav-search,.work-user .nav-guide {padding:6px;}
+  .work-user .nav-search {padding:6px;}
 }
 @media(max-width:760px) {
-  .product small,.work-user .nav-guide,.mb-workspace .history-fold {display:none;}
+  .product small {display:none;}
   .work-user {gap:4px;}
   .tab-strip {padding:0 10px;gap:0;}
   .section-nav {height:47px;gap:10px;}
@@ -202,11 +188,6 @@
 .health-metrics>div+div {border-left:1px solid var(--edge);}
 .health-metrics strong {display:block;color:var(--ink);font-size:clamp(17px,1.55vw,24px);margin:4px 0;line-height:1.4;}
 .hp-summary .hp-state {font-size:14px;}
-.mb-side {padding:16px 12px 12px;}
-.mb-side .mb-thread {padding:10px;gap:9px;min-height:44px;}
-.mb-side .mb-thread span {white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.55;}
-.mb-side .mb-thread svg {width:15px;height:15px;color:var(--subtle);}
-.mb-side .mb-thread[aria-current] svg {color:inherit;}
 .mb-task-head h2 {margin-right:auto;}
 .mb-task-head button {padding:5px;}
 .mb-task-rail {padding:17px 14px 0;}
@@ -228,13 +209,6 @@
  .work-user kbd {display:none;}
  .desk-split {gap:14px;grid-template-columns:312px minmax(0,1fr);}
 }
-@media(min-width:761px) and (max-width:1159px) {
- .mb-workspace:has(.mb-task-panel) {grid-template-columns:minmax(0,1fr) 288px;}
- .mb-task-rail {display:flex;}
- .mb-workspace .mb-side,.mb-workspace .history-fold,.fold-tasks .mb-task-rail {display:none;}
- .mb-workspace button.mb-mobile,.mb-workspace .tasks-fold {display:inline-flex;}
- .mb-workspace.fold-tasks:has(.mb-task-panel) {grid-template-columns:minmax(0,1fr);}
-}
 @media(max-width:940px){
  :root {--frame-pad:16px;}
  .desk-split {grid-template-columns:284px minmax(0,1fr);}
@@ -251,11 +225,7 @@
  .product {font-size:17px;gap:6px;}
  .work-header nav {order:5;flex-basis:100%;height:46px;justify-content:space-around;gap:4px;margin:0;}
  .work-header nav button {padding:0 3px;font-size:13.5px;}
- .work-user .nav-guide {display:flex;}
- .work-header .work-user .nav-guide span {display:none;}
  .mb-chat>header {min-height:48px;padding:6px;}
- .mb-task-rail,.mb-workspace .tasks-fold {display:none;}
- .mb-workspace .phone-tasks {display:inline-flex;}
  .mb-welcome .mb-bot {width:38px;height:38px;border-radius:12px;}
  .mb-empty .mb-compose form {padding:7px;}
  .mb-workspace .mb-compose textarea::placeholder {white-space:nowrap;text-overflow:ellipsis;}
@@ -294,14 +264,12 @@
 .work-shell:has(>main)>.toast-error button {flex:none;}
 
 
-.history-title {justify-content:space-between;margin-bottom:8px}
-.history-title button {color:var(--subtle);width:34px;height:34px}
-.mb-workspace .mb-side .mb-thread span,.mb-task-rows button[data-task]>span {
+.mb-task-rows button[data-task]>span {
   display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
 }
 .mb-task-rows button[data-task] {border-radius:0;border-bottom-color:#edf0f5;padding:12px 8px}
 .mb-task-rows button[data-task]:hover {border-radius:8px;background:#f6f7fc}
-.mb-task-head button,.history-title button {display:grid;place-items:center}
+.mb-task-head button {display:grid;place-items:center}
 .hp-page .hp-box.hp-summary {padding:0 0 14px;border-top:0;border-bottom:1px solid var(--edge)}
 .hp-page .hp-summary .mb-line {margin-bottom:4px}
 .hp-page .hp-summary .hp-state {font-size:18px}

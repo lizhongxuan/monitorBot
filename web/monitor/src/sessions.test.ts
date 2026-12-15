@@ -1,0 +1,147 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
+import { assistantApi, validateAssistantName } from "./assistant";
+import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
+import { appendLine, buildSubRows, countTasks, fromLegacy, groupRows, mergeTasks, sayInMainPrefix, subBots } from "./sessions";
+import type { ChatSummary } from "./chat-contract";
+import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
+
+const at = (m: number) => new Date(Date.UTC(2026, 11, 15, 2, m)).toISOString();
+let n = 0;
+function task(status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
+  n++;
+  return { id: "t" + n, receipt: "T-" + n, title: "任务 " + n, status, acceptance: "NONE", revision: 1, attempt: 1,
+    owner: { kind: "sub", botId: "b1", name: "代码助手" }, sessionId: "s" + n, parentSessionId: "main", dependsOn: [],
+    summary: "", createdAt: at(0), updatedAt: at(n), ...extra };
+}
+const chat = (id: string, status: ChatSummary["status"] = "READY", updated = at(1)): ChatSummary => ({ id, title: "旧 " + id, status, updatedAt: updated });
+
+describe("计数分类", () => {
+  it("运行、排队、待核对、待确认、暂停分开计数，暂停中按运行算", () => {
+    const tasks = [task("RUNNING"), task("PAUSING"), task("QUEUED"), task("QUEUED"), task("UNKNOWN"),
+      task("NEEDS_CONFIRM"), task("PAUSED"), task("CHECKING"), task("DONE"), task("FAILED")];
+    expect(countTasks(tasks)).toEqual({ total: 10, running: 2, queued: 2, needsConfirm: 1, checking: 1, unknown: 1, paused: 1, done: 1, failed: 1 });
+    expect(countTasks([])).toMatchObject({ total: 0, running: 0, unknown: 0 });
+  });
+  it("每种状态与服务端 GET /tasks 的计数归类一致", () => {
+    for (const status of TASK_STATUSES) {
+      const counts = countTasks([task(status)]);
+      expect(counts.total).toBe(1);
+      expect(counts[COUNT_KEYS[status]]).toBe(1);
+    }
+  });
+});
+
+describe("子会话分组、排序与筛选", () => {
+  it("一任务一会话，主会话不进列表，旧对话只读去重", () => {
+    const t1 = task("RUNNING", { sessionId: "chat-a" });
+    const t2 = task("QUEUED", { sessionId: null });
+    const rows = buildSubRows({
+      tasks: [t1, t2], mainId: "main", mainName: "moni",
+      sessions: [{ id: "chat-a", kind: "sub", title: "旧标题", owner: t1.owner, taskId: t1.id, receipt: t1.receipt, parentId: "main", status: "QUEUED", createdAt: at(0), updatedAt: at(0) },
+        { id: "chat-m", kind: "sub", title: "另开的", owner: { kind: "main", botId: null, name: "moni" }, taskId: null, receipt: null, parentId: "main", status: "RUNNING", createdAt: at(0), updatedAt: at(9) }],
+      legacy: [chat("main"), chat("chat-a"), chat("old", "WORKING")],
+    });
+    expect(rows.map(r => r.id).sort()).toEqual(["chat-a", "chat-m", "old", "task:" + t2.id].sort());
+    const a = rows.find(r => r.id === "chat-a")!;
+    expect(a).toMatchObject({ status: "RUNNING", title: t1.title, readOnly: true, exec: "代码助手" });
+    expect(rows.find(r => r.id === "chat-m")).toMatchObject({ readOnly: false, exec: "moni", ownerKind: "main" });
+    expect(rows.find(r => r.id === "old")).toMatchObject({ readOnly: true, ownerKind: "legacy", status: "RUNNING" });
+    expect(rows.find(r => r.id === "task:" + t2.id)?.chatId).toBeNull();
+  });
+  it("主 Bot 改名后执行者同步", () => {
+    const own = task("RUNNING", { owner: { kind: "main", botId: null, name: "moni" } });
+    expect(buildSubRows({ tasks: [own], sessions: [], legacy: [], mainId: null, mainName: "小助" })[0]!.exec).toBe("小助");
+  });
+  it("先按状态再按最近更新排序，分组和筛选正确", () => {
+    const rows = buildSubRows({ tasks: [task("DONE"), task("QUEUED"), task("RUNNING"), task("NEEDS_CONFIRM"), task("RUNNING"), task("FAILED")],
+      sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(rows.map(r => r.status)).toEqual(["NEEDS_CONFIRM", "RUNNING", "RUNNING", "QUEUED", "FAILED", "DONE"]);
+    const running = rows.filter(r => r.status === "RUNNING");
+    expect(Date.parse(running[0]!.updatedAt)).toBeGreaterThan(Date.parse(running[1]!.updatedAt));
+    const all = groupRows(rows, "", "all");
+    expect([all.ask.length, all.run.length, all.done.length, all.shown]).toEqual([1, 3, 2, 6]);
+    expect(groupRows(rows, "", "done").run).toHaveLength(0);
+    expect(groupRows(rows, "排队", "all").shown).toBe(1);
+    expect(groupRows(rows, "代码助手", "run").shown).toBe(3);
+    expect(groupRows(rows, "不存在", "all").shown).toBe(0);
+  });
+  it("20+ 子会话与子 Bot 汇总", () => {
+    const many = Array.from({ length: 24 }, (_, i) => task(i % 3 ? "RUNNING" : "DONE", { owner: { kind: "sub", botId: "b" + (i % 2), name: i % 2 ? "测试看护" : "代码助手" } }));
+    const rows = buildSubRows({ tasks: many, sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(rows).toHaveLength(24);
+    const bots = subBots(rows);
+    expect(bots.map(b => b.total)).toEqual([12, 12]);
+    expect(bots.reduce((s, b) => s + b.live, 0)).toBe(16);
+  });
+  it("增量合并保留较新的记录", () => {
+    const old = task("RUNNING", { id: "x", updatedAt: at(5) });
+    expect(mergeTasks([old], [{ ...old, status: "DONE", updatedAt: at(6) }])[0]!.status).toBe("DONE");
+    expect(mergeTasks([old], [{ ...old, status: "QUEUED", updatedAt: at(4) }])[0]!.status).toBe("RUNNING");
+  });
+  it("旧对话状态映射，桩会话能建立行", () => {
+    expect(fromLegacy("WAITING_APPROVAL")).toBe("NEEDS_CONFIRM");
+    expect(fromLegacy("SUBMIT_UNKNOWN")).toBe("UNKNOWN");
+    expect(fromLegacy(null)).toBe("DONE");
+    const session = (id: string, kind: "main" | "sub", taskId: string | null): SessionView => ({ id, kind, title: id,
+      owner: { kind: "main", botId: null, name: "moni" }, taskId, receipt: null, parentId: kind === "sub" ? "m" : null,
+      status: "RUNNING", createdAt: at(0), updatedAt: at(1) });
+    const queued = task("QUEUED", { sessionId: null }), running = task("RUNNING", { sessionId: "s-run" });
+    const rows = buildSubRows({ tasks: [queued, running], sessions: [session("m", "main", null), session("s-run", "sub", running.id)],
+      legacy: [chat("m"), chat("s-run")], mainId: "m", mainName: "moni" });
+    // The main session never becomes a row; a session, its task and its /chats entry are one row.
+    expect(rows.map(r => r.id).sort()).toEqual(["s-run", "task:" + queued.id]);
+  });
+  it("在主会话里说：追加到已有草稿", () => {
+    expect(appendLine("", sayInMainPrefix("订单导出"))).toBe("关于子会话「订单导出」：");
+    expect(appendLine("先说一句  ", "关于")).toBe("先说一句\n关于");
+  });
+});
+
+describe("持久化与改名", () => {
+  let store: Map<string, string>;
+  beforeEach(() => {
+    store = new Map();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k),
+    });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it("草稿和 requestId 存在 localStorage，重开后重试仍用原编号", () => {
+    const key = "scope:input:main";
+    saveDraft(key, "整理周报");
+    const first = beginMessage(key, "整理周报", false);
+    expect(store.get(key)).toBe("整理周报");
+    expect(store.get(key + ":pending")).toBe("chat:" + first);
+    // A relaunch only keeps localStorage: the same text retries with the same ID.
+    expect(beginMessage(key, "整理周报", false)).toBe(first);
+    expect(finishMessage(key, first, "整理周报")).toBe(true);
+    expect(readDraft(key)).toBe("");
+  });
+  it("旧版 sessionStorage 草稿升级后仍能读到", () => {
+    vi.stubGlobal("sessionStorage", { getItem: (k: string) => k === "old" ? "旧草稿" : null, removeItem: () => undefined });
+    expect(readDraft("old")).toBe("旧草稿");
+    saveDraft("old", "旧草稿");
+    expect(store.get("old")).toBe("旧草稿");
+  });
+  it("名字校验", () => {
+    expect(validateAssistantName("  小助 ")).toBe("小助");
+    expect(validateAssistantName("")).toEqual({ error: "请填写名字。" });
+    expect(validateAssistantName("a".repeat(33))).toHaveProperty("error");
+    expect(validateAssistantName("代码助手", ["代码助手"])).toHaveProperty("error");
+    expect(validateAssistantName("a\u0007")).toHaveProperty("error");
+  });
+  it("后端还没有 /assistant 时改名存在本机，有了就用服务端", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    expect((await assistantApi.get()).name).toBe("moni");
+    expect((await assistantApi.save("小助")).name).toBe("小助");
+    expect((await assistantApi.get()).name).toBe("小助");
+    fetch.mockImplementation(async () => new Response(JSON.stringify({ name: "阿福" }), { status: 200 }));
+    expect((await assistantApi.get()).name).toBe("阿福");
+    expect(assistantApi.cached()).toBe("阿福");
+    fetch.mockImplementation(async () => new Response(JSON.stringify({ message: "服务暂时不可用" }), { status: 500 }));
+    await expect(assistantApi.save("x")).rejects.toThrow();
+  });
+});

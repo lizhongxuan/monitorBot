@@ -1,51 +1,57 @@
 import { requestIntent, requestPrompt } from "./request-intent";
 import { captureFrame, prepareAttachment } from "./composer-tools";
-import { NativeBots, botPath } from "./NativeBots";
-import type { BotDirectory } from "./native-contract";
 import { useEffect, useRef, useState } from "react";
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply } from "./MarkdownReply";
 import { readDraft, saveDraft, beginMessage, finishMessage } from "./draft-storage";
-import { request, chatApi, MonitorApiError } from "./api";
+import { chatApi, MonitorApiError } from "./api";
 import type { MonitorEvent } from "./types";
-import type { ChatAttachment, ChatDetail, ChatPage, ChatReference, ChatSummary, ChatTask } from "./chat-contract";
+import type { ChatAttachment, ChatDetail, ChatReference, ChatTask } from "./chat-contract";
 import { isReminder, reminderExample, reminderTitle } from "./chat-intent";
 import { Reminder, useReminders } from "./Reminder";
 import "./chat.css";
+import "./sessions.css";
 import { BotTasks } from "./BotTasks";
+import { BotSettings } from "./BotSettings";
+import { MainRail, SessionSide, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
+import { appendLine, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { taskApi } from "./task-api";
 
 const paths = {
-  pin: "M8 3h8l-1 8 4 4H5l4-4zM12 15v7",
   up: "M12 20V4m-7 7 7-7 7 7",
   copy: "M8 8h12v13H8z M15 5V3H4v12h2",
   quote: "M4 6h6v7l-4 5m-2-5h6 M14 6h6v7l-4 5m-2-5h6",
   edit: "M16 4l4 4M3 21l5-1L21 7l-4-4L4 16z",
   paperclip: "M21 11 12 20a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6L9 18a2 2 0 1 1-3-3l9-9",
   point: "M10 10l11 5-5 1-1 5zM6 6 3 3M10 5V2M5 10H2M13 6l2-2M6 13l-2 2",
-  compose: "M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M18 3l3 3-10 10-4 1 1-4z",
   target: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
-  help: "M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 3v.2",
   close: "M6 6l12 12M18 6 6 18",
   chat: "M5 18 3 21l.8-5A9 9 0 1 1 8 20H5z M8 10h8m-8 4h5",
-  inbox: "M4 4h16l2 11v5H2v-5L4 4z M2 14h6l1 3h6l1-3h6",
   health: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M5 12h4l2-5 3 10 2-5h3",
   bot: "M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4",
   plus: "M5 12h14M12 5v14",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
-  clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
-  sliders: "M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
   menu: "M3 4h18v16H3z M9 4v16",
+  rail: "M3 4h18v16H3z M15 4v16",
+  left: "M15 18l-6-6 6-6",
+  doc: "M6 3h9l4 4v14H6zM9 12h7M9 16h5",
+  sliders: "M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+  layers: "M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5",
 };
 function Icon({ name }: { name: keyof typeof paths }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24"><path d={paths[name]} /></svg>;
 }
 
 type Destination = "chat" | "reviews" | "health" | "events" | "requests" | "overview" | "capabilities" | "notifications";
-
-type Drawer = "Bot 设置" | "消息操作" | "历史对话" | "对话工具" | "任务详情";
+type Drawer = "Bot 设置" | "消息操作" | "对话工具" | "任务详情" | "会话" | "详情" | "会话设置" | "另开子会话";
 interface Props {
-  linkedChat: string|undefined;
-  clearLinkedChat:()=>void;
+  linkedChat: string | undefined;
+  clearLinkedChat: () => void;
+  ask: string | undefined;
+  clearAsk: () => void;
+  assistantName: string;
+  saveAssistantName: (name: string) => Promise<void>;
   scope: string;
   target: { kind: string; id: string; version: number } | undefined;
   clearTarget: () => void;
@@ -53,10 +59,10 @@ interface Props {
   simulator: boolean;
   events: MonitorEvent[];
   openEvent: (id: string) => void;
-  openGap: (id:string) => void;
+  openGap: (id: string) => void;
   openRequest: (id: string) => void;
   refresh: () => void;
-  navigate: (destination: Destination, target?: {kind:"rules"; id:string; version:number; name:string}) => void;
+  navigate: (destination: Destination, target?: { kind: "rules"; id: string; version: number; name: string }) => void;
 }
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const statusNames: Record<string, string> = {
@@ -65,9 +71,8 @@ const statusNames: Record<string, string> = {
 };
 const label = (status: string) => statusNames[status] ?? status;
 const errorText = (e: unknown) => e instanceof Error ? e.message : "读取失败，请稍后再试。";
-function appendPage<T extends { id: string }>(current: ChatPage<T>, next: ChatPage<T>): ChatPage<T> {
-  return { ...next, items: [...new Map([...current.items, ...next.items].map((v) => [v.id, v])).values()] };
-}
+const taskQuery = /^(?:请|帮我|请帮我)?(?:查看|查一下|查询|查|列出|有哪些|我的|看看|发起|新建|开始)?(?:全部|所有|我的)?(?:长任务|目标任务|任务|进度)(?:有哪些|列表|进度|详情)?[？?。！!]*$/;
+export const TASK_STARTER = "帮我安排一件事：";
 
 // Polling or sending returns only the latest page. Keep older messages that
 // the user explicitly loaded, replacing the overlap with the latest replies.
@@ -80,119 +85,113 @@ function mergeRecent(current: ChatDetail | undefined, next: ChatDetail): ChatDet
     ...(current.nextCursor ? { nextCursor: current.nextCursor } : {}) };
 }
 
-export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clearTarget, visible, simulator, events, refresh, openEvent, openRequest, openGap, navigate }: Props) {
-  const [history, setHistory] = useState<ChatPage<ChatSummary>>({ items: [] });
+function useWidth(query: string) {
+  const [match, setMatch] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const mq = matchMedia(query);
+    const changed = () => setMatch(mq.matches);
+    mq.addEventListener("change", changed);
+    return () => mq.removeEventListener("change", changed);
+  }, [query]);
+  return match;
+}
+
+export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAsk, assistantName: name, saveAssistantName, target, clearTarget,
+  visible, simulator, events, refresh, openEvent, openRequest, openGap, navigate }: Props) {
+  const [mainId, setMainId] = useState<string | null>(null);
+  const [mainResolved, setMainResolved] = useState(false);
+  const [mainTried, setMainTried] = useState(false);
+  // "main" or the id of a sub-session row.
+  const [active, setActive] = useState("main");
+  const [pinnedRow, setPinnedRow] = useState<SubRow>();
   const [chat, setChat] = useState<ChatDetail>();
-  const [directory,setDirectory]=useState<BotDirectory>();
-  const [botError,setBotError]=useState("");
-  const [selected,setSelected]=useState(()=>readDraft(scope+"selectedBot"));
-  const currentBot=chat ? chat.nativeBot??"" : selected==="restricted"?"":selected||directory?.items[0]?.id||"";
-  const assistant=directory?.items.find(b=>b.id===currentBot);
-  async function reloadBots(){
-    try{setDirectory(await request<BotDirectory>(botPath));setBotError("");}
-    catch{setBotError("助手配置暂不可用，请刷新。");}
-  }
-  useEffect(()=>{if(visible)void reloadBots()},[visible]);
-  function remember(bot:string,chatId?:string) {
-    const key=bot||"restricted";
-    setSelected(key);
-    saveDraft(scope+"selectedBot",key);
-    if(chatId) saveDraft(scope+"lastChat:"+key,chatId);
-  }
-  function chooseBot(id:string) {
-    if(locked)return;
-    if(id===currentBot && chat){close();return;}
-    void switchTo(undefined,undefined,id);
-  }
-  const [tools,setTools]=useState<Record<string,{goal?:boolean;attachment?:ChatAttachment}>>({});
-  const fileInput=useRef<HTMLInputElement>(null);
-  const [preparing,setPreparing]=useState(false);
-  const [texts, setTexts] = useState<Record<string, string>>({ new: readDraft(scope + "input:new") });
+  const [tools, setTools] = useState<Record<string, { goal?: boolean; attachment?: ChatAttachment }>>({});
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [texts, setTexts] = useState<Record<string, string>>({});
   const [problem, setProblem] = useState("");
+  const [notice, setNotice] = useState<{ text: string; row?: string }>();
   const [busy, setBusy] = useState("");
   const [drawer, setDrawer] = useState<Drawer>();
-  const [searchHistory,setSearchHistory] = useState(false);
-  const [filter, setFilter] = useState("");
-  const [foldHistory,setFoldHistory]=useState(false);
-  const [foldTasks,setFoldTasks]=useState(false);
-  const [showTasks, setShowTasks] = useState(false);
+  const [foldSide, setFoldSide] = useState(() => readDraft(scope + "foldSide") === "1");
+  const [foldRail, setFoldRail] = useState(() => readDraft(scope + "foldRail") === "1");
   const [chosen, setChosen] = useState("");
   const [copied, setCopied] = useState(false);
   const [task, setTask] = useState<ChatTask>();
   const [drawerProblem, setDrawerProblem] = useState("");
   const [loading, setLoading] = useState(false);
-  const [historyProblem, setHistoryProblem] = useState("");
+  const [activity, setActivity] = useState(false);
+  const [parallelText, setParallelText] = useState("");
+  const [listRevision, setListRevision] = useState(0);
+  const wide = useWidth("(min-width:1160px)");
+  const phone = useWidth("(max-width:760px)");
   const dialog = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const priorBottom = useRef<number | null>(null);
   const toolsButton = useRef<HTMLButtonElement | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
+  const composing = useRef(false);
   const drawerRevision = useRef(0);
-  const historyRevision = useRef(0);
   const sessionRevision = useRef(0);
-  const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e=>e.id + ":" + e.status).join(","));
-  const textKey = chat?.id ?? (currentBot?"new:"+currentBot:"new");
-  const text = texts[textKey] ?? readDraft(scope+"input:"+textKey);
-  const inputKey = scope + "input:" + textKey;
-  const setText = (value: string) => {
-    setTexts((current) => ({ ...current, [textKey]: value }));
-    if (text.trim() !== value.trim()) saveDraft(inputKey + ":pending");
-    if (!saveDraft(inputKey, value)) setProblem("浏览器无法保存草稿，请在此页完成输入。");
-  };
-  const active = reminder.selected || reminder.draft;
-  const empty = !chat && !active && !busy && !reminder.error;
-  const blocked = chat && !["READY", "FAILED"].includes(chat.status);
-  const paused = chat?.status==="WAITING_APPROVAL";
-  const autoWaiting = chat?.status === "WORKING" || chat?.status === "SUBMITTING";
-  const waiting = chat?.status === "WORKING" || chat?.status === "WAITING_APPROVAL";
-  const locked = !!busy || reminder.busy || preparing;
-  const tool=tools[textKey];
-  function updateTool(value:{goal?:boolean;attachment?:ChatAttachment}) {
-    saveDraft(inputKey+":pending");
-    setTools(prev=>({...prev,[textKey]:value}));
-    field.current?.focus();
-  }
-  async function attach(file?:File) {
-    if(locked || blocked || !assistant)return;
-    close();
-    setPreparing(true);
-    setProblem("");
-    const rev=sessionRevision.current;
-    try {
-      const attachment=await (file ? prepareAttachment(file) : captureFrame());
-      if(rev===sessionRevision.current)updateTool({attachment});
-    } catch(e) {
-      if(rev===sessionRevision.current && !(e instanceof DOMException && e.name==="NotAllowedError"))
-        setProblem(e instanceof Error ? e.message : "无法准备附件。");
-    } finally { setPreparing(false); }
-  }
-  const editingLocked = busy === "正在发送…" || busy === "读取对话…";
+  const [ui, setUi] = useSideUi(scope);
+  const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e => e.id + ":" + e.status).join(","));
+  const isMain = active === "main";
 
   function revoke(e: unknown) {
-    if (e instanceof MonitorApiError && [401,403].includes(e.status)) {
+    if (e instanceof MonitorApiError && [401, 403].includes(e.status)) {
       ++sessionRevision.current;
-      ++historyRevision.current;
       setBusy("");
-      setHistoryLoading(false);
       close();
-      setHistory({ items: [] });
       setChat(undefined);
       setTask(undefined);
       refresh();
     }
   }
+  const data = useSessionData(visible, mainId, name, revoke, listRevision);
+  const row = isMain ? undefined : data.rows.find(r => r.id === active) ?? (pinnedRow?.id === active ? pinnedRow : undefined);
+  const readOnly = !isMain && (row?.readOnly ?? true);
+  const textKey = isMain ? "main" : row?.chatId ?? active;
+  const text = texts[textKey] ?? readDraft(scope + "input:" + textKey);
+  const inputKey = scope + "input:" + textKey;
+  const setTextFor = (key: string, value: string) => {
+    setTexts(current => ({ ...current, [key]: value }));
+    const storageKey = scope + "input:" + key;
+    if ((readDraft(storageKey)).trim() !== value.trim()) saveDraft(storageKey + ":pending");
+    if (!saveDraft(storageKey, value)) setProblem("浏览器无法保存草稿，请在此页完成输入。");
+  };
+  const setText = (value: string) => setTextFor(textKey, value);
+  const active_ = reminder.selected || reminder.draft;
+  const showReminder = isMain && active_;
+  const empty = isMain && !chat?.messages.length && !showReminder && !busy && !reminder.error;
+  const blocked = chat && !["READY", "FAILED"].includes(chat.status);
+  const paused = chat?.status === "WAITING_APPROVAL";
+  const autoWaiting = chat?.status === "WORKING" || chat?.status === "SUBMITTING";
+  const waiting = chat?.status === "WORKING" || chat?.status === "WAITING_APPROVAL";
+  const locked = !!busy || reminder.busy || preparing;
+  const tool = tools[textKey];
+  // Tools need a chat bound to a local Bot profile (the server refuses others).
+  const canUseTools = !!chat?.nativeBot && !readOnly;
+  const editingLocked = busy === "正在发送…" || busy === "读取对话…";
+  const subs = subBots(data.rows);
 
-  async function loadHistory(before?: string) {
-    const rev = ++historyRevision.current;
-    setHistoryLoading(true);
+  function updateTool(value: { goal?: boolean; attachment?: ChatAttachment }) {
+    saveDraft(inputKey + ":pending");
+    setTools(prev => ({ ...prev, [textKey]: value }));
+    field.current?.focus();
+  }
+  async function attach(file?: File) {
+    if (locked || blocked || !canUseTools) return;
+    close();
+    setPreparing(true);
+    setProblem("");
+    const rev = sessionRevision.current;
     try {
-      const next = await chatApi.list(before);
-      if (rev !== historyRevision.current) return;
-      setHistory((prev) => before ? appendPage(prev, next) : next);
-      setHistoryProblem("");
-    } catch (e) { if (rev === historyRevision.current) { revoke(e); setHistoryProblem(errorText(e)); } }
-    finally { if (rev === historyRevision.current) setHistoryLoading(false); }
+      const attachment = await (file ? prepareAttachment(file) : captureFrame());
+      if (rev === sessionRevision.current) updateTool({ attachment });
+    } catch (e) {
+      if (rev === sessionRevision.current && !(e instanceof DOMException && e.name === "NotAllowedError"))
+        setProblem(e instanceof Error ? e.message : "无法准备附件。");
+    } finally { setPreparing(false); }
   }
 
   function close() {
@@ -201,17 +200,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clea
     setLoading(false);
     dialog.current?.close();
   }
-
-  function open(target: Drawer) {
+  function open(next: Drawer) {
     ++drawerRevision.current;
-    setDrawer(target);
+    setDrawer(next);
     dialog.current?.scrollTo(0, 0);
     setDrawerProblem("");
     setLoading(false);
-    if (target === "历史对话") {
-      setFilter("");
-      void loadHistory();
-    }
   }
 
   async function viewTask(id: string) {
@@ -228,7 +222,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clea
       if (rev === drawerRevision.current) setLoading(false);
     }
   }
-
   function viewEvent(id: string) { close(); openEvent(id); }
   function go(to: Destination) {
     close();
@@ -244,230 +237,323 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clea
       ref.kind === "request" ? <button key={ref.id} onClick={() => openRequest(ref.id)}>查看需求 · {ref.title}</button> :
       ref.kind === "news" ? <a className="mb-headline" key={ref.id} href={ref.url} target="_blank" rel="noopener noreferrer">
         <span>{ref.title} ↗</span>
-        <small>{ref.source} · {new Date(ref.publishedAt).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})}</small>
+        <small>{ref.source} · {new Date(ref.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</small>
       </a> :
       <button key={ref.kind + ref.id} onClick={() => ref.kind === "task" ? viewTask(ref.id) : viewEvent(ref.id)}>
-        {ref.kind === "task" ? "任务详情 · " + ref.title : !inline ? "查看事件 · " + ref.title : links.length===1 ? "查看证据" : "查看第 " + (links.indexOf(ref)+1) + " 条证据"}
+        {ref.kind === "task" ? "任务详情 · " + ref.title : !inline ? "查看事件 · " + ref.title : links.length === 1 ? "查看证据" : "查看第 " + (links.indexOf(ref) + 1) + " 条证据"}
       </button>)}</div>;
   }
 
-  const [anchor,setAnchor]=useState<string>();
-  async function switchTo(id?: string, turnId?:string, resumeBot?:string, pin = false) {
-    if (reminder.busy) return;
+  // Keep the address bar on the open session so a reload or a shared link
+  // returns to it. Old #chat/<id> links open that chat as a sub-session.
+  function mark(id: string | null) {
+    if (location.hash && !location.hash.startsWith("#chat")) return;
+    const next = "#chat/" + (id ?? "main");
+    if (location.hash !== next) history.replaceState(null, "", next);
+  }
+
+  const [anchor, setAnchor] = useState<string>();
+  async function load(id: string, turnId?: string) {
+    let value = await chatApi.history(id);
+    const seen = new Set<string>();
+    while (turnId && !value.messages.some(m => m.id === turnId) && value.nextCursor && !seen.has(value.nextCursor)) {
+      seen.add(value.nextCursor);
+      const older = await chatApi.history(id, value.nextCursor);
+      const { nextCursor: _, ...rest } = value;
+      value = { ...rest, messages: [...older.messages, ...value.messages], ...(older.nextCursor ? { nextCursor: older.nextCursor } : {}) };
+    }
+    return value;
+  }
+  function begin() {
     close();
-    setFilter("");
     const rev = ++sessionRevision.current;
     setAnchor(undefined);
     priorBottom.current = null;
     setProblem("");
-    if (pin) document.querySelector(".mb-threads")?.scrollTo(0,0);
-    if (!pin && !id && resumeBot===undefined) {
-      remember(currentBot);
-      reminder.switchDraft("new");
-      setChat(undefined);
-      setBusy("");
-      field.current?.focus();
-      return;
-    }
+    return rev;
+  }
+
+  // The main session is resolved once: the server's main session, else the
+  // chat that already receives notifications (the legacy pin).
+  async function resolveMain(): Promise<string | null> {
+    try {
+      const listed = (await taskApi.sessions()).main?.id;
+      if (listed) {
+        try { await chatApi.history(listed); return listed; }
+        catch (e) { if (!(e instanceof MonitorApiError && e.status === 404)) throw e; }
+      }
+    } catch (e) { if (e instanceof MonitorApiError && [401, 403].includes(e.status)) throw e; }
+    return (await chatApi.pin()).chatId;
+  }
+  async function toMain(turnId?: string) {
+    if (reminder.busy) return;
+    const rev = begin();
+    setActive("main");
+    mark(null);
+    reminder.switchDraft("new");
     setBusy("读取对话…");
     try {
-      if (pin) {
-        const saved = await chatApi.pin(id);
+      let id = mainId;
+      if (!mainResolved) {
+        id = await resolveMain();
         if (rev !== sessionRevision.current) return;
-        void loadHistory();
-        if (saved.chatId) id = saved.chatId;
-        else resumeBot = currentBot;
+        setMainId(id);
+        setMainResolved(true);
       }
-      let value:ChatDetail;
-      if(resumeBot!==undefined){
-        const preferred=readDraft(scope+"lastChat:"+(resumeBot||"restricted"));
-        const result=await chatApi.resume(resumeBot,preferred);
-        if (rev!==sessionRevision.current)return;
-        if (!result.chat) {
-          remember(resumeBot);
-          reminder.switchDraft("new");
-          setChat(undefined);
-          return;
-        }
-        value=result.chat;
-        if((value.nativeBot??"")!==resumeBot)throw new Error("无法确认原对话的助手。");
-      } else value=await chatApi.history(id!);
-      const chatId=value.id;
-      const seen = new Set<string>();
-      while (turnId && !value.messages.some(m=>m.id===turnId) && value.nextCursor && !seen.has(value.nextCursor)) {
-        if (rev !== sessionRevision.current) return;
-        seen.add(value.nextCursor);
-        const older = await chatApi.history(chatId,value.nextCursor);
-        const {nextCursor:_,...rest}=value;
-        value={...rest,messages:[...older.messages,...value.messages],...(older.nextCursor?{nextCursor:older.nextCursor}:{})};
-      }
-      if (rev === sessionRevision.current) {
-        remember(value.nativeBot??"",chatId);
-        const input = readDraft(scope + "input:" + chatId);
-        setTexts((current) => ({ ...current, [chatId]: current[chatId] ?? input }));
-        reminder.switchDraft(chatId);
-        if (turnId && value.messages.some(m=>m.id===turnId)) setAnchor(turnId);
-        else if (turnId) setProblem("已打开原对话，发起消息已不可用。");
-        setChat(value);
-      }
+      const value = id ? await load(id, turnId) : undefined;
+      if (rev !== sessionRevision.current) return;
+      if (turnId && value?.messages.some(m => m.id === turnId)) setAnchor(turnId);
+      setChat(value);
     } catch (e) { if (rev === sessionRevision.current) { revoke(e); setProblem(errorText(e)); } }
-    finally { if (rev === sessionRevision.current) setBusy(""); }
+    finally { if (rev === sessionRevision.current) { setBusy(""); field.current?.focus({ preventScroll: true }); } }
+  }
+  async function openSub(target: SubRow, turnId?: string) {
+    if (reminder.busy) return;
+    if (target.chatId && target.chatId === mainId) { void toMain(turnId); return; }
+    const rev = begin();
+    setActive(target.id);
+    setPinnedRow(target);
+    setChat(undefined);
+    mark(target.chatId);
+    if (!target.chatId) return;
+    reminder.switchDraft(target.chatId);
+    setBusy("读取对话…");
+    try {
+      const value = await load(target.chatId, turnId);
+      if (rev !== sessionRevision.current) return;
+      if (turnId && value.messages.some(m => m.id === turnId)) setAnchor(turnId);
+      else if (turnId) setProblem("已打开原对话，发起消息已不可用。");
+      setChat(value);
+    } catch (e) {
+      if (rev === sessionRevision.current) {
+        revoke(e);
+        setProblem(e instanceof MonitorApiError && e.status === 404 ? "这个子会话还没有可查看的内容。" : errorText(e));
+      }
+    } finally { if (rev === sessionRevision.current) setBusy(""); }
+  }
+  // A chat id from a link, a notification or a task log.
+  function openChat(id: string, turnId?: string) {
+    if (id === "main" || id === mainId) { void toMain(turnId); return; }
+    const known = data.rows.find(r => r.chatId === id);
+    void openSub(known ?? { id, chatId: id, taskId: null, receipt: null, title: "旧对话", exec: "旧对话", ownerKind: "legacy",
+      status: "DONE", summary: "", updatedAt: "", readOnly: true }, turnId);
   }
 
   async function exchange(operation: Promise<ChatDetail>, activity: string, before = false, sentId?: string) {
     const rev = ++sessionRevision.current;
+    const key = inputKey, sentText = text, sentKey = textKey, main = isMain;
     setBusy(activity);
     setProblem("");
     try {
       const next = await operation;
       // A late reply from another conversation may clear only the exact draft it sent.
-      if (sentId && finishMessage(inputKey, sentId, text)) {
-        setTexts(current => current[textKey] === text ? { ...current, [textKey]: "" } : current);
+      if (sentId && finishMessage(key, sentId, sentText)) {
+        setTexts(current => (current[sentKey] ?? sentText) === sentText ? { ...current, [sentKey]: "" } : current);
       }
+      if (main && !mainId) { setMainId(next.id); setMainResolved(true); }
       if (rev !== sessionRevision.current) return;
       if (before && chat) {
         if (transcript.current) priorBottom.current = transcript.current.scrollHeight - transcript.current.scrollTop;
         setChat({ ...next, messages: [...next.messages, ...chat.messages] });
-      }
-      else {
-        if (!chat) reminder.switchDraft(next.id, true);
-        remember(next.nativeBot??"",next.id);
-        if(sentId) setTools(prev=>{const copy={...prev};delete copy[textKey];return copy;});
+      } else {
+        if (sentId) setTools(prev => { const copy = { ...prev }; delete copy[sentKey]; return copy; });
         setChat(mergeRecent(chat, next));
-        if (sentId && next.messages.findLast(m=>m.role!=="NOTICE")?.references?.some(r=>r.kind==="request")) refresh();
+        if (sentId && next.messages.findLast(m => m.role !== "NOTICE")?.references?.some(r => r.kind === "request")) refresh();
       }
     } catch (e) {
       if (rev === sessionRevision.current) { revoke(e); setProblem(errorText(e)); }
     } finally {
       if (rev === sessionRevision.current) setBusy("");
-      if (!before) void loadHistory();
     }
   }
 
   function check() {
     if (!chat || busy) return;
-    void exchange(waiting ? chatApi.refresh(chat.id) : chatApi.history(chat.id), "正在刷新回复…");
+    void exchange(waiting && !readOnly ? chatApi.refresh(chat.id) : chatApi.history(chat.id), "正在刷新回复…");
   }
-
   async function copyMessage() {
-    try {
-      await navigator.clipboard.writeText(chosen);
-      setCopied(true);
-    } catch { setDrawerProblem("复制不可用，请选中原文复制。"); }
+    try { await navigator.clipboard.writeText(chosen); setCopied(true); }
+    catch { setDrawerProblem("复制不可用，请选中原文复制。"); }
   }
-
   function fill(example: string) {
     close();
     if (text.trim()) { field.current?.focus(); return; }
     setText(example);
-    field.current?.focus();
+    requestAnimationFrame(() => {
+      const el = field.current;
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    });
+  }
+  function showList(filter?: SubFilter, q?: string) {
+    if (filter || q !== undefined) setUi({ ...(filter ? { filter } : {}), ...(q !== undefined ? { q } : {}) });
+    close();
+    if (!wide) { open("会话"); return; }
+    if (foldSide) { setFoldSide(false); saveDraft(scope + "foldSide"); }
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".mb-side .mb-sub-row,.mb-side .mb-main-entry")?.focus({ preventScroll: true }));
+  }
+  function sayInMain() {
+    if (!row) return;
+    const key = "main";
+    const current = texts[key] ?? readDraft(scope + "input:" + key);
+    setTextFor(key, appendLine(current, sayInMainPrefix(row.title)));
+    void toMain().then(() => requestAnimationFrame(() => {
+      const el = field.current;
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    }));
   }
 
+  function sendQuery(message: string, requestId: string, localOnly: boolean) {
+    void exchange(chatApi.send({ ...(localOnly ? { localOnly: true } : {}), ...(chat ? { chatId: chat.id } : mainId && isMain ? { chatId: mainId } : {}),
+      requestId, message }), "正在发送…", false, requestId);
+  }
   function send(raw = text) {
     const message = raw.trim();
-    if (!message || locked) return;
-    if(tool?.attachment || tool?.goal) {
-      if(!assistant || blocked){setProblem("请在可发送的原生助手对话中使用该工具。");return;}
-      const requestId=beginMessage(inputKey,message,false);
+    if (!message || locked || readOnly) return;
+    if (!isMain && !chat) { setProblem("这个子会话还没开始，稍后再试。"); return; }
+    if (tool?.attachment || tool?.goal) {
+      if (!canUseTools || blocked) { setProblem("当前会话暂不能使用该工具。"); return; }
+      const requestId = beginMessage(inputKey, message, false);
       void exchange(chatApi.send({
-        ...(chat ? {chatId:chat.id} : {nativeBot:currentBot}), requestId, message,
-        ...(tool.goal ? {mode:"goal"} : {}), ...(tool.attachment ? {attachment:tool.attachment} : {}),
-      }),"正在发送…",false,requestId);
+        chatId: chat!.id, requestId, message,
+        ...(tool.goal ? { mode: "goal" } : {}), ...(tool.attachment ? { attachment: tool.attachment } : {}),
+      }), "正在发送…", false, requestId);
       return;
     }
-    if(!chat&&!directory&&!botError){setProblem("正在读取助手配置，请稍后再发送。");return;}
-    if(!chat && currentBot && !assistant){setProblem("上次选择的助手暂不可用，请在 Bot 设置中刷新或切换助手。");return;}
     if (message.length > 4000) { setProblem("消息过长，请分段发送。"); return; }
-    if (/^(?:请|帮我|请帮我)?(?:查看|查一下|查询|查|列出|有哪些|我的|发起|新建|开始)?(?:全部|所有|我的)?(?:长任务|目标任务|任务)(?:有哪些|列表|进度|详情)?[？?。！!]*$/.test(message)) {
-      setShowTasks(true);
+    if (isMain && taskQuery.test(message)) {
       if (raw === text) setText("");
+      showList();
       return;
     }
-    if (reminder.draft && /^(取消|算了|不用监控|不想监控|不要监控)[。！!]*$/.test(message)) {
+    if (isMain && reminder.draft && /^(取消|算了|不用监控|不想监控|不要监控)[。！!]*$/.test(message)) {
       reminder.select(); setText(""); return;
     }
-    const registering = requestIntent(message)?.explicit || chat?.messages.findLast(m=>m.role!=="NOTICE")?.content === requestPrompt;
-    if (!blocked && simulator && !registering && isReminder(message, Boolean(reminder.draft))) {
+    const registering = requestIntent(message)?.explicit || chat?.messages.findLast(m => m.role !== "NOTICE")?.content === requestPrompt;
+    if (isMain && !blocked && simulator && !registering && isReminder(message, Boolean(reminder.draft))) {
       reminder.describe(message);
       if (raw === text) setText("");
       return;
     }
-    const requestId = beginMessage(inputKey, message, !!blocked);
-    void exchange(chatApi.send({
-      ...(blocked ? {localOnly: true} : {}),
-      ...(chat ? { chatId: chat.id } : currentBot?{nativeBot:currentBot}:{}), requestId, message,
-    }), "正在发送…", false, requestId);
+    sendQuery(message, beginMessage(inputKey, message, !!blocked), !!blocked);
+  }
+
+  // The main Bot opens a concurrent sub-session through the task API. The
+  // request ID is persisted with the draft, so a retry is never a second task.
+  async function startParallel() {
+    const message = parallelText.trim();
+    if (!message) { setDrawerProblem("请写下要做的事。"); return; }
+    const key = scope + "input:parallel";
+    saveDraft(key, parallelText);
+    const requestId = beginMessage(key, message, false);
+    setLoading(true); setDrawerProblem("");
+    try {
+      const result = await taskApi.accept({ requestId, message, title: [...message].slice(0, 40).join(""), ...(mainId ? { sessionId: mainId } : {}) });
+      finishMessage(key, requestId, parallelText);
+      setParallelText("");
+      if ((texts.main ?? readDraft(scope + "input:main")).trim() === message) setTextFor("main", "");
+      close();
+      setNotice({ text: `已另开子会话「${result.task.title}」，${name} 在那边单独处理。你可以继续在这里说别的。`,
+        row: result.task.sessionId ?? "task:" + result.task.id });
+      setListRevision(n => n + 1);
+    } catch (e) { revoke(e); setDrawerProblem(errorText(e)); }
+    finally { setLoading(false); }
+  }
+
+  function exportChat() {
+    const lines = [isMain ? "主会话 · " + name : (row?.title ?? "子会话") + " · " + (row?.exec ?? ""),
+      ...(chat?.messages ?? []).map(m => (m.role === "USER" ? "我" : m.role === "NOTICE" ? "通知" : name) + "：" + m.content)];
+    const a = document.createElement("a");
+    a.download = "monitorbot-" + (chat?.id ?? "main") + ".txt";
+    a.href = URL.createObjectURL(new Blob([lines.join("\n\n")], { type: "text/plain" }));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
   const entered = useRef(false);
-  useEffect(()=>{
-    if (!visible) { entered.current=false; return; }
-    if (entered.current) return;
-    if (linkedChat || target) { entered.current=true; void loadHistory(); return; }
-    if ((!directory && !botError) || reminder.busy) return;
-    entered.current=true;
-    void switchTo(undefined,undefined,undefined,true);
-  },[visible,directory,linkedChat,target,reminder.busy,botError]);
-
   useEffect(() => {
-    if (!visible || (!chat?.pinned && !paused) || autoWaiting || busy) return;
+    if (!visible) { entered.current = false; return; }
+    if (entered.current || reminder.busy) return;
+    entered.current = true;
+    if (!linkedChat) {
+      // Coming back to the tab keeps the open session and rereads it once.
+      if (!mainResolved) void toMain();
+      else if (chat && !busy) void exchange(chatApi.history(chat.id), "");
+      return;
+    }
+    // Resolve the main id first so a #chat/<main id> link opens the main session.
+    void (async () => {
+      try {
+        if (!mainResolved) { const id = await resolveMain(); setMainId(id); setMainResolved(true); }
+      } catch (e) { revoke(e); }
+      finally { setMainTried(true); }
+    })();
+  }, [visible, linkedChat, target, reminder.busy]);
+  useEffect(() => {
+    if (visible && linkedChat && !reminder.busy && (mainResolved || mainTried)) {
+      openChat(linkedChat);
+      clearLinkedChat();
+    }
+  }, [visible, linkedChat, reminder.busy, mainResolved, mainTried]);
+  // A question from the desk goes to the main session as a local query.
+  useEffect(() => {
+    if (!visible || !ask || !mainResolved || busy || reminder.busy) return;
+    if (!isMain) { void toMain(); return; }
+    clearAsk();
+    sendQuery(ask, crypto.randomUUID(), true);
+  }, [visible, ask, mainResolved, busy, reminder.busy, isMain]);
+  useEffect(() => { if (!visible) { close(); setActivity(false); } }, [visible]);
+  useEffect(() => {
+    if (!visible || !target) return;
+    if (!isMain) void toMain();
+    void reminder.reload(target);
+    clearTarget();
+  }, [visible, target]);
+  // Main session: follow notices; read-only sub-session: reread the local
+  // transcript only (the worker refreshes tasks, the view never calls upstream).
+  useEffect(() => {
+    if (!visible || !chat || autoWaiting || busy) return;
+    const live = isMain || (row && statusMeta[row.status].group !== "done");
+    if (!live && !paused) return;
     const rev = sessionRevision.current;
     let cancelled = false;
     const timer = setInterval(async () => {
       if (document.hidden) return;
       try {
-        const next = paused ? await chatApi.refresh(chat.id) : await chatApi.history(chat.id);
+        const next = paused && !readOnly ? await chatApi.refresh(chat.id) : await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
-        if (next.status!==chat.status || next.pinned!==chat.pinned) void loadHistory();
-        if (next.status!==chat.status || next.pinned!==chat.pinned || next.pending?.id!==chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat,next));
+        if (next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
-    },12000);
-    return () => { cancelled=true; clearInterval(timer); };
-  },[visible,chat,autoWaiting,busy,paused]);
-
-  useEffect(()=>{
-    if (visible && linkedChat && !reminder.busy) {
-      void switchTo(linkedChat);
-      clearLinkedChat();
-    }
-  },[visible,linkedChat,reminder.busy]);
-  useEffect(() => { if (!visible) { close(); setShowTasks(false); } }, [visible]);
+    }, isMain ? 12000 : 5000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [visible, chat, autoWaiting, busy, paused, isMain, row?.status]);
   useEffect(() => {
-    if (!visible || !target) return;
-    void reminder.reload(target);
-    clearTarget();
-  }, [visible, target]);
-  useEffect(() => {
-    const hydrate=paused && chat?.nativeBot && !chat.pending;
+    const hydrate = paused && chat?.nativeBot && !chat.pending;
     if (!visible || !chat || (!autoWaiting && !hydrate) || busy || problem) return;
     const rev = sessionRevision.current;
     let cancelled = false;
-    let delay = paused ? 500 : chat.nativeBot ? 1200 : 3000;
+    let delay = readOnly ? 5000 : paused ? 500 : chat.nativeBot ? 1200 : 3000;
     async function poll(current: ChatDetail) {
       if (cancelled || rev !== sessionRevision.current) return;
       try {
-        const next = current.status === "WORKING" || current.status==="WAITING_APPROVAL" ? await chatApi.refresh(current.id) : await chatApi.history(current.id);
+        const next = !readOnly && (current.status === "WORKING" || current.status === "WAITING_APPROVAL") ? await chatApi.refresh(current.id) : await chatApi.history(current.id);
         if (cancelled || rev !== sessionRevision.current) return;
-        if (hydrate && next.status==="WAITING_APPROVAL" && !next.pending &&
-            next.messages.at(-1)?.content===current.messages.at(-1)?.content) return;
+        if (hydrate && next.status === "WAITING_APPROVAL" && !next.pending &&
+          next.messages.at(-1)?.content === current.messages.at(-1)?.content) return;
         if (current.nativeBot || next.pending || next.status !== current.status || next.messages.at(-1)?.id !== current.messages.at(-1)?.id) {
           setChat(mergeRecent(current, next));
-          if(next.status!==current.status)void loadHistory();
           return;
         }
         delay = Math.min(delay * 2, 12000);
       } catch (e) {
         if (cancelled || rev !== sessionRevision.current) return;
-        if (!(e instanceof MonitorApiError && e.status === 429)) {
-          revoke(e); setProblem(errorText(e)); return;
-        }
+        if (!(e instanceof MonitorApiError && e.status === 429)) { revoke(e); setProblem(errorText(e)); return; }
         delay = 15000;
       }
       timer = setTimeout(() => void poll(current), delay);
     }
     let timer = setTimeout(() => void poll(chat), delay);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [chat, visible, busy, problem, autoWaiting, paused]);
+  }, [chat, visible, busy, problem, autoWaiting, paused, readOnly]);
   useEffect(() => {
     const panel = dialog.current;
     if (!drawer || !panel) return;
@@ -484,189 +570,219 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clea
       window.addEventListener("resize", place);
       return () => window.removeEventListener("resize", place);
     }
+    if (drawer === "另开子会话") requestAnimationFrame(() => panel.querySelector("textarea")?.focus());
   }, [drawer]);
+  // The sessions dialog is only for narrow screens.
+  useEffect(() => { if (wide && drawer === "会话") close(); }, [wide]);
   useEffect(() => {
     const element = transcript.current;
     if (!element || !visible || busy === "读取中…") return;
     if (anchor && !busy && element.querySelector(".task-anchor")) {
-      element.querySelector(".task-anchor")?.scrollIntoView({block:"center"});
+      element.querySelector(".task-anchor")?.scrollIntoView({ block: "center" });
       return;
     }
     element.scrollTop = element.scrollHeight - (priorBottom.current ?? 0);
     priorBottom.current = null;
-    // The duplicate check inserts the trial buttons after the draft first renders.
   }, [chat?.pending?.id, chat?.messages.at(-1)?.id, reminder.draft, reminder.draft && reminder.loaded,
     reminder.selected?.ruleId, reminder.selected?.ruleVersion, reminder.selected?.active, reminder.selected?.eventId,
-    busy, visible, problem, reminder.note, reminder.justApproved, reminder.error]);
+    busy, visible, problem, reminder.note, reminder.justApproved, reminder.error, active]);
   useEffect(() => {
     if (!field.current) return;
     field.current.style.height = "auto";
     field.current.style.height = field.current.scrollHeight + "px";
   }, [text, visible]);
-
-  useEffect(()=>{
+  useEffect(() => {
     if (!anchor) return;
-    const timer=window.setTimeout(()=>setAnchor(undefined),4800);
-    return ()=>window.clearTimeout(timer);
-  },[anchor]);
-
-  const match = (...values: string[]) => values.join(" ").toLowerCase().includes(filter.trim().toLowerCase());
-  const threads = history.items.filter((row) => match(row.title, row.id));
-  const historyList = (compact: boolean) => <>
-    {(!compact || searchHistory || filter) && <input type="search" autoFocus={compact} placeholder="搜索已加载的对话" aria-label="搜索已加载的对话" value={filter} onChange={e => setFilter(e.target.value)} />}
-    <div className={compact ? "mb-threads" : "mb-list"}>
-      {historyProblem && <div className="mb-error">{historyProblem} <button onClick={() => loadHistory()}>重试</button></div>}
-      {threads.map((row) => <div className="mb-history-row" key={row.id}>
-        <button className="mb-thread" disabled={reminder.busy}
-          aria-current={chat?.id === row.id ? "page" : undefined} onClick={() => switchTo(row.id)}>
-          <Icon name="chat"/><span title={row.title}>{texts[row.id] && "草稿 · "}{row.title}
-            {row.pinned && <small>置顶 · {row.nativeBot ? directory?.items.find(b=>b.id===row.nativeBot)?.name ?? "原助手" : "对话助手"}</small>}
-          </span>
-          {row.status !== "READY" ? <small>{label(row.status)}</small>
-            : !compact && !row.pinned && <small>{date(row.updatedAt)}</small>}
-        </button>
-        <button className="mb-pin" aria-label={"置顶会话 · "+row.title} aria-pressed={!!row.pinned}
-          title={row.pinned ? "默认打开此会话并接收监控通知" : "置顶并在此会话接收监控通知"}
-          disabled={locked || row.pinned} onClick={()=>switchTo(row.id,undefined,undefined,true)}><Icon name="pin"/></button>
-      </div>)}
-      {!historyProblem && !threads.length && !historyLoading && <small>{filter ? "未找到匹配的对话" : "暂无对话"}</small>}
-      {historyLoading && !threads.length && <small role="status">正在加载…</small>}
-      {history.nextCursor && <button disabled={historyLoading} onClick={() => loadHistory(history.nextCursor)} className="mb-history-more">更多</button>}
-    </div>
-  </>;
+    const timer = window.setTimeout(() => setAnchor(undefined), 4800);
+    return () => window.clearTimeout(timer);
+  }, [anchor]);
 
   const quote = (text ? text + "\n" : "") + "> " + chosen.replaceAll("\n", "\n> ") + "\n";
+  const toggleSide = () => {
+    if (!wide) { open("会话"); return; }
+    setFoldSide(!foldSide);
+    saveDraft(scope + "foldSide", foldSide ? "" : "1");
+  };
+  const toggleRail = () => {
+    if (phone) { open("详情"); return; }
+    setFoldRail(!foldRail);
+    saveDraft(scope + "foldRail", foldRail ? "" : "1");
+  };
+  const side = <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
+    onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy}
+    tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
+  const rail = isMain
+    ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)} settings={() => open("Bot 设置")} />
+    : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain} /> : null;
+  const meta = row && statusMeta[row.status];
 
-  return <div className={"mb-workspace"+(foldHistory?" fold-history":"")+(foldTasks?" fold-tasks":"")}>
-    <aside className="mb-side" aria-label="历史对话">
-      <div className="mb-line history-title">
-        <h2>历史对话</h2>
-        <button aria-expanded={searchHistory || !!filter} aria-label={searchHistory || filter ? "清除历史搜索" : "搜索历史对话"}
-          onClick={()=>{setSearchHistory(!searchHistory && !filter);setFilter("");}}>
-          {searchHistory || filter ? "×" : <Icon name="search"/>}
-        </button>
-      </div>
-      {!foldHistory && historyList(true)}
-    </aside>
-    <section className={"mb-chat" + (empty ? " mb-empty" : "")} aria-label={chat?.title || "新对话"}>
-      <header className="mb-line">
-        <button className="history-fold" aria-expanded={!foldHistory} aria-label={foldHistory?"展开会话栏":"收起会话栏"} title={foldHistory ? "展开历史对话" : "收起历史对话"} onClick={()=>setFoldHistory(!foldHistory)}><Icon name="menu"/></button>
-        <button className="mb-mobile" onClick={() => open("历史对话")} aria-label="历史对话" title="历史对话" aria-haspopup="dialog"><Icon name="menu" /></button>
-        <button className="native-picker" disabled={locked} title={assistant?assistant.model+" · 全部工具 · 需要审批时会提示你":"选择助手和模型"} aria-label="切换助手与 Bot 设置" aria-haspopup="dialog" onClick={()=>open("Bot 设置")}>
-          <span>{assistant?.name||(currentBot?"原助手":"对话助手")}</span>
-        </button>
-        <span className="new-thread"><button disabled={locked} aria-label="新对话" title="新对话" onClick={()=>switchTo()}><Icon name="compose"/></button></span>
-        {foldTasks && <button className="tasks-fold" aria-label="展开任务栏" title="展开任务栏" onClick={() => setFoldTasks(false)}><Icon name="menu" /></button>}
-        <button className="phone-tasks" aria-label="查看任务记录" title="查看任务" aria-haspopup="dialog" onClick={() => setShowTasks(true)}><Icon name="menu" /></button>
+  return <div className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
+    <aside className="mb-side" aria-label="会话">{wide && side}</aside>
+    <section className={"mb-chat" + (empty ? " mb-empty" : "")} aria-label={isMain ? name : row?.title ?? "子会话"}>
+      <header className="mb-line mb-chat-head">
+        <span className="mb-line grow">
+          <button className="side-toggle" aria-label={wide ? (foldSide ? "展开会话栏" : "收起会话栏") : "查看会话"} title={wide ? (foldSide ? "展开会话栏" : "收起会话栏") : "查看会话"}
+            aria-expanded={wide ? !foldSide : undefined} aria-haspopup={wide ? undefined : "dialog"} onClick={toggleSide}><Icon name="menu" /></button>
+          {isMain ? <button className="bot-pill" aria-label={"查看 Bot 信息 · " + name} aria-haspopup="dialog" onClick={() => open("Bot 设置")}><span>{name}</span></button>
+            : <>
+              <button className="back-main" onClick={() => void toMain()}><Icon name="left" />主会话</button>
+              <span className="sub-heading" title={row?.title}>{row?.title ?? "子会话"}</span>
+              {meta && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}
+            </>}
+        </span>
+        <span className="mb-line">
+          <button aria-label="会话设置" title="会话设置" aria-haspopup="dialog" onClick={() => open("会话设置")}><Icon name="more" /></button>
+          <button className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"} title={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
+            aria-expanded={phone ? undefined : !foldRail} aria-haspopup={phone ? "dialog" : undefined} onClick={toggleRail}><Icon name="rail" /></button>
+        </span>
       </header>
       <div className="mb-transcript" ref={transcript} tabIndex={0} aria-label="对话消息" aria-live="polite">
         {empty ? <div className="mb-welcome">
           <span className="mb-bot"><Icon name="bot" /></span>
-          <h2>今天想聊点什么？</h2>
-
+          <h2>今天要我帮你做点什么？</h2>
+          <small>{name} · 你的个人助理</small>
         </div> : <div className="mb-stream">
+          {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small><p>{row.title}</p></div>}
+          {!isMain && !row?.chatId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
-          {chat?.messages.map((m) => m.role==="NOTICE" ?
+          {chat?.messages.map((m) => m.role === "NOTICE" ?
             <article key={m.id} className="mb-chat-notice">
               <small>监控通知 · {date(m.createdAt)}</small>
-              <div>{m.content}{refs(m.references,true)}</div>
-            </article> : <article className={m.role === "USER" ? (anchor===m.id?"mb-mine task-anchor":"mb-mine") : "mb-reply"} key={m.id}>
-            {m.role === "ASSISTANT" && <span className="mb-bot"><Icon name="bot" /></span>}
-            <div>{m.role === "ASSISTANT" ? <MarkdownReply content={m.content} /> : m.content}{refs(m.references,true)}
-              {m.receipts?.map((receipt,i)=><small className="mb-receipt" key={i}>{receipt}</small>)}
-            </div>
-            <button className="mb-more" aria-label="消息操作" onClick={() => {
-              setChosen(m.content); setCopied(false); open("消息操作");
-            }}>⋯</button>
-          </article>)}
+              <div>{m.content}{refs(m.references, true)}</div>
+            </article> : <article className={m.role === "USER" ? (anchor === m.id ? "mb-mine task-anchor" : "mb-mine") : "mb-reply"} key={m.id}>
+              {m.role === "ASSISTANT" && <span className="mb-bot"><Icon name="bot" /></span>}
+              <div>{m.role === "ASSISTANT" ? <MarkdownReply content={m.content} /> : m.content}{refs(m.references, true)}
+                {m.receipts?.map((receipt, i) => <small className="mb-receipt" key={i}>{receipt}</small>)}
+              </div>
+              <button className="mb-more" aria-label="消息操作" onClick={() => {
+                setChosen(m.content); setCopied(false); open("消息操作");
+              }}>⋯</button>
+            </article>)}
           {busy && <p className="mb-progress" role="status">{busy}</p>}
-          {chat?.pending && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked}
-            respond={choice=>{
-              if(locked)return;
-              const operation=chatApi.respond(chat.id,choice).catch(async error=>{
+          {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked}
+            respond={choice => {
+              if (locked) return;
+              const operation = chatApi.respond(chat.id, choice).catch(async error => {
                 // A second tab or a lost reply can invalidate the card. Only
                 // read the current state, never replay an approval.
-                if(error instanceof MonitorApiError && [401,403].includes(error.status))throw error;
-                const next=await chatApi.history(chat.id);
-                if(next.pending?.id===choice.actionId)throw error;
+                if (error instanceof MonitorApiError && [401, 403].includes(error.status)) throw error;
+                const next = await chatApi.history(chat.id);
+                if (next.pending?.id === choice.actionId) throw error;
                 return next;
               });
-              void exchange(operation,"正在提交…");
+              void exchange(operation, "正在提交…");
             }} />}
-          {blocked && !busy && !chat.pending && <div className="mb-progress" role="status">
-            {autoWaiting && !problem ? <span>{chat.nativeBot?"助手正在执行，进度会自动更新。":"正在等待回复，收到后会自动显示。"}</span>
-              : paused ? <>
-                <span>正在等待任务更新</span>
-                <button onClick={check}>重新核对</button>
-              </> : chat.status === "SUBMIT_UNKNOWN" ? <>
-                <span>消息是否送达尚未确认，请勿重复发送。</span>
-                <button onClick={() => switchTo()}>另开对话</button>
-              </> : <button onClick={check}>重新获取回复</button>}
+          {blocked && !busy && (!chat.pending || readOnly) && <div className="mb-progress" role="status">
+            {readOnly ? <span>{chat.status === "WAITING_APPROVAL" ? "等待确认，请回主会话处理。" : "正在执行，进度会自动更新。"}</span>
+              : autoWaiting && !problem ? <span>{chat.nativeBot ? name + " 正在执行，进度会自动更新。" : "正在等待回复，收到后会自动显示。"}</span>
+              : paused ? <><span>正在等待任务更新</span><button onClick={check}>重新核对</button></>
+              : chat.status === "SUBMIT_UNKNOWN" ? <span>消息是否送达尚未确认，请勿重复发送。可以先查询告警或任务。</span>
+              : <button onClick={check}>重新获取回复</button>}
           </div>}
-          {(active || reminder.error) && <Reminder scope={scope + textKey} state={reminder} openEvent={viewEvent} answer={send} review={() => go("reviews")} />}
+          {(showReminder || (isMain && reminder.error)) && <Reminder scope={scope + "new"} state={reminder} openEvent={viewEvent} answer={send} review={() => go("reviews")} />}
         </div>}
       </div>
       <div className="mb-compose">
+        {notice && isMain && <p className="mb-notice" role="status"><span>{notice.text}</span>
+          {notice.row && <button onClick={() => { const r = data.rows.find(x => x.id === notice.row); setNotice(undefined); if (r) void openSub(r); else showList(); }}>打开子会话</button>}
+          <button aria-label="关闭提示" onClick={() => setNotice(undefined)}><Icon name="close" /></button></p>}
         {problem && <p role="alert" className="mb-error">{problem}</p>}
-        <input hidden ref={fileInput} type="file" aria-label="选择附件" onChange={e=>{
-          const file=e.target.files?.[0];e.target.value="";
-          if(file)void attach(file);
-        }}/>
-        {(tool?.goal || tool?.attachment) && <div className="composer-choice">
-          {tool.attachment?.mime.startsWith("image/") ?
-            <img src={`data:${tool.attachment.mime};base64,${tool.attachment.data}`} alt="待发送图片预览"/> :
-            <Icon name={tool.goal?"target":"paperclip"}/>}
-          <span>{tool.goal?"做到完成":tool.attachment?.name}</span>
-          <button disabled={locked} aria-label="移除对话工具" onClick={()=>updateTool({})}><Icon name="close"/></button>
-        </div>}
-        <form onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <button type="button" ref={toolsButton} aria-haspopup="dialog" aria-label="对话工具" title="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
-          <textarea ref={field} aria-label="给 Bot 发消息" rows={1} maxLength={4000}
-            placeholder={tool?.goal?"描述要完成的目标…":tool?.attachment?"说明要对附件做什么…":blocked ? "可先查告警、任务或监控…" : reminder.draft ? "补充或修改提醒条件…" : "直接提问，或查询已有记录…"}
-            value={busy === "读取对话…" ? "" : text} onChange={(e) => setText(e.target.value)} readOnly={editingLocked}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault(); send();
-              }
-            }} />
-          <button className="mb-primary" type="submit" aria-label={blocked ? "查询" : "发送"} title={blocked ? "查询" : "发送"}
-            disabled={!text.trim() || locked}>{blocked ? "查询" : "发送"}</button>
-        </form>
+        {readOnly ? <div className="sub-readonly" role="note">
+          <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : `这是 ${row?.exec ?? "子 Bot"} 的子会话，只读。`}要补充或改方向，回主会话告诉 {name}。</p>
+          <button className="mb-primary" onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
+        </div> : <>
+          <input hidden ref={fileInput} type="file" aria-label="选择附件" onChange={e => {
+            const file = e.target.files?.[0]; e.target.value = "";
+            if (file) void attach(file);
+          }} />
+          {(tool?.goal || tool?.attachment) && <div className="composer-choice">
+            {tool.attachment?.mime.startsWith("image/") ?
+              <img src={`data:${tool.attachment.mime};base64,${tool.attachment.data}`} alt="待发送图片预览" /> :
+              <Icon name={tool.goal ? "target" : "paperclip"} />}
+            <span>{tool.goal ? "做到完成" : tool.attachment?.name}</span>
+            <button disabled={locked} aria-label="移除对话工具" onClick={() => updateTool({})}><Icon name="close" /></button>
+          </div>}
+          <form onSubmit={(e) => { e.preventDefault(); send(); }}>
+            <button type="button" ref={toolsButton} aria-haspopup="dialog" aria-label="对话工具" title="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
+            <textarea ref={field} aria-label={"给 " + name + " 发消息"} rows={1} maxLength={4000}
+              placeholder={tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : blocked ? "可先查告警、任务或监控…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : "交代一件事，或问我任何问题…"}
+              value={text} onChange={(e) => setText(e.target.value)} readOnly={editingLocked}
+              onCompositionStart={() => { composing.current = true; }}
+              onCompositionEnd={() => { setTimeout(() => { composing.current = false; }, 0); }}
+              onKeyDown={(e) => {
+                // Safari fires keydown(Enter) after compositionend; the ref covers it.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !composing.current) {
+                  e.preventDefault(); send();
+                }
+              }} />
+            <button className="mb-primary" type="submit" aria-label={blocked ? "查询" : "发送"} title={blocked ? "查询" : "发送 · Enter（Shift + Enter 换行）"}
+              disabled={!text.trim() || locked}>{blocked ? "查询" : "发送"}</button>
+          </form>
+        </>}
         {empty && <div className="mb-starters" style={{ visibility: text.trim() || tool?.goal || tool?.attachment ? "hidden" : "visible" }}>
-          <button onClick={() => fill("连接超时和连接被拒绝有什么区别？")}><Icon name="chat" />问个问题</button>
-          <button onClick={() => fill("现在有哪些未关闭的告警？")}><Icon name="search" />查告警</button>
-          <button onClick={() => simulator ? fill(reminderExample) : go("requests")}><Icon name="health" />设置提醒</button>
+          <button onClick={() => fill(TASK_STARTER)}><Icon name="chat" />交代一件事</button>
+          <button onClick={() => showList()}><Icon name="search" />看看进度</button>
+          <button onClick={() => simulator ? fill(reminderExample) : go("requests")}><Icon name="health" />设个提醒</button>
         </div>}
       </div>
     </section>
-    {visible && <BotTasks go={({chatId,turnId})=>void switchTo(chatId,turnId)} fold={()=>setFoldTasks(true)} revision={chat?.nativeBot && autoWaiting ? chat.id : chat?.updatedAt} showList={showTasks} closeList={() => setShowTasks(false)} />}
-    <dialog ref={dialog} className="mb-dialog" aria-label={drawer} data-view={drawer} onCancel={close}
+    <aside className="mb-rail" aria-label={isMain ? "进度" : "任务详情"}>{!phone && rail}</aside>
+    {visible && <BotTasks dialogOnly go={({ chatId, turnId }) => openChat(chatId, turnId)} fold={() => undefined}
+      revision={chat?.updatedAt} showList={activity} closeList={() => setActivity(false)} />}
+    <dialog ref={dialog} className="mb-dialog" aria-label={drawer} data-view={drawer} onCancel={close} onClose={() => setDrawer(undefined)}
       onClick={event => {
         if (event.target !== event.currentTarget) return;
         const box = event.currentTarget.getBoundingClientRect();
         if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close();
       }}>
-      {drawer!=="对话工具" && <div className="mb-line mb-dialog-head">
-        <h2>{drawer}</h2>
+      {drawer !== "对话工具" && <div className="mb-line mb-dialog-head">
+        <h2>{drawer === "Bot 设置" ? "Bot 设置" : drawer === "会话设置" ? (isMain ? "主会话" : "子会话") : drawer}</h2>
         <button aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>}
-      {drawer === "Bot 设置" ? <div className="mb-job">
-        {botError&&<div className="mb-error">{botError}<button onClick={()=>void reloadBots()}>重试</button></div>}
-        {directory?.settings?<NativeBots directory={directory} current={currentBot} choose={chooseBot} reload={reloadBots}/>:!botError&&<small>{directory?"暂未连接助手服务。你可以先查本机告警、登记监控需求。":"正在读取助手配置…"}</small>}
-      </div> : drawer === "消息操作" ? <div className="mb-list">
+      {drawer === "Bot 设置" ? <BotSettings name={name} save={saveAssistantName} nativeBot={isMain ? chat?.nativeBot : undefined} subs={subs}
+        pickBot={bot => showList("all", bot)} />
+      : drawer === "会话" ? <div className="mb-session-dialog">{
+        <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
+          onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy}
+          tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />}</div>
+      : drawer === "详情" ? <div className="mb-rail-dialog">{rail}</div>
+      : drawer === "会话设置" ? <div className="mb-list">
+        <p className="mb-dialog-note">{isMain ? `${name} 和你只用这一个会话长期对话。要并行做别的事，点输入框左侧「＋」另开子会话。` : `${row?.title ?? ""} · ${row?.exec ?? ""} · ${meta?.label ?? ""}`}</p>
+        <button onClick={() => { close(); setActivity(true); }}><Icon name="health" />活动与用量</button>
+        <button disabled={!chat?.messages.length} onClick={() => { close(); exportChat(); }}><Icon name="doc" />导出会话</button>
+        <button onClick={() => open("Bot 设置")}><Icon name="sliders" />Bot 设置</button>
+      </div>
+      : drawer === "另开子会话" ? <form className="mb-parallel" onSubmit={e => { e.preventDefault(); void startParallel(); }}>
+        <p>让 {name} 单独开一个子会话做这件事，主会话里你们可以继续聊别的。</p>
+        <label>要做的事<textarea name="parallelTask" maxLength={200} rows={3} value={parallelText} disabled={loading}
+          placeholder="例如：把今天的消息里需要我回复的筛出来" onChange={e => { setParallelText(e.target.value); saveDraft(scope + "input:parallel", e.target.value); }} /></label>
+        <small>子会话出现在左侧「子会话」列表。做完或需要你拍板时，{name} 会回主会话告诉你。</small>
+        <div className="mb-line mb-parallel-actions"><button type="button" onClick={close}>取消</button>
+          <button className="mb-primary" disabled={loading || !parallelText.trim()}>{loading ? "正在开始…" : "开始"}</button></div>
+      </form>
+      : drawer === "消息操作" ? <div className="mb-list">
         <button onClick={copyMessage}><Icon name="copy" />{copied ? "已复制" : "复制消息"}</button>
-        <button disabled={editingLocked || quote.length > 4000} onClick={() => { close(); setText(quote); field.current?.focus(); }}><Icon name="quote" />引用</button>
-        <button disabled={editingLocked || !!text.trim() || chosen.length > 4000} onClick={() => fill(chosen)}><Icon name="edit" />重新编辑</button>
-        {quote.length > 4000 && <small>引用后会超过 4000 字，请复制需要的部分。</small>}
-      </div> : drawer === "对话工具" ? <div className="mb-list">
-        <button disabled={!assistant || locked || !!blocked || !!tool?.goal} onClick={()=>{close();fileInput.current?.click();}}><Icon name="paperclip"/>附加文件</button>
-        <button disabled={!assistant || locked || !!blocked || !!tool?.attachment} aria-pressed={!!tool?.goal}
-          onClick={()=>{close();updateTool({goal:!tool?.goal});}}><Icon name="target"/>做到完成</button>
-        <button disabled={!assistant || locked || !!blocked || !!tool?.goal} onClick={()=>void attach()}><Icon name="point"/>Show and tell</button>
-        {!assistant ? <small>请先在顶部选择已连接的助手。</small>
+        {!readOnly && <>
+          <button disabled={editingLocked || quote.length > 4000} onClick={() => { close(); setText(quote); field.current?.focus(); }}><Icon name="quote" />引用</button>
+          <button disabled={editingLocked || !!text.trim() || chosen.length > 4000} onClick={() => fill(chosen)}><Icon name="edit" />重新编辑</button>
+          {quote.length > 4000 && <small>引用后会超过 4000 字，请复制需要的部分。</small>}
+        </>}
+      </div>
+      : drawer === "对话工具" ? <div className="mb-list">
+        {isMain && <button disabled={locked} onClick={() => {
+          const draft = text.trim();
+          setParallelText(readDraft(scope + "input:parallel") || draft);
+          open("另开子会话");
+        }}><Icon name="plus" />另开子会话</button>}
+        <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => { close(); fileInput.current?.click(); }}><Icon name="paperclip" />附加文件</button>
+        <button disabled={!canUseTools || locked || !!blocked || !!tool?.attachment} aria-pressed={!!tool?.goal}
+          onClick={() => { close(); updateTool({ goal: !tool?.goal }); }}><Icon name="target" />做到完成</button>
+        <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => void attach()}><Icon name="point" />Show and tell</button>
+        {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
           : tool?.goal || tool?.attachment ? <small>做到完成仅支持文字目标。</small> : null}
-      </div> : drawer === "任务详情" ? <>
+      </div>
+      : drawer === "任务详情" ? <>
         {task && <div className="mb-job">
           <strong>{task.goal ? "目标核验 · " + label(task.status) : task.title}</strong>
           {!task.goal && <p>{task.summary || label(task.status)}</p>}
@@ -683,8 +799,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, target, clea
             <small>任务编号 · {task.id}</small>
           </details>
         </div>}
-      </> : drawer === "历史对话" && historyList(false)}
-      {loading && <p role="status">读取中…</p>}
+      </> : null}
+      {loading && drawer !== "另开子会话" && <p role="status">读取中…</p>}
       {drawerProblem && <p className="mb-error" role="alert">{drawerProblem}</p>}
     </dialog>
   </div>;

@@ -195,7 +195,7 @@ try {
   console.log("PASS: reason required, restored binding, stale selection rejected, disabled collector rejected, rechecked batch, one collector");
 
   await click("Bot 对话");
-  const input = page.getByLabel("给 Bot 发消息");
+  const input = page.getByLabel("给 moni 发消息");
   const border = () => input.evaluate(el => getComputedStyle(el.closest("form")).borderColor);
   const rest = await border();
   await input.click();
@@ -203,7 +203,9 @@ try {
   assert.equal(await input.evaluate(el => getComputedStyle(el).outlineStyle),"none");
   await click("对话工具");
   const tools = page.getByRole("dialog",{name:"对话工具"});
-  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["附加文件","做到完成","Show and tell"]);
+  // The main session offers a concurrent sub-session; file tools need a local Bot.
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["另开子会话","附加文件","做到完成","Show and tell"]);
+  assert(await tools.getByRole("button",{name:"附加文件"}).isDisabled());
   assert.equal(await input.inputValue(),"");
   assert.equal(calls.length,0);
   await page.keyboard.press("Escape");
@@ -211,16 +213,16 @@ try {
   await click("对话工具");
   assert.equal(await tools.getByText("网页搜索").count(),0);
   await page.keyboard.press("Escape");
-  await click("历史对话");
-  const history = page.getByRole("dialog",{name:"历史对话"});
-  await history.getByRole("searchbox").fill("不存在的会话标题");
-  await history.getByText("未找到匹配的对话").waitFor();
-  await history.getByRole("button",{name:"关闭",exact:true}).click();
-  assert.equal(await input.inputValue(),"不要把这条未发草稿传到目标线程");
-  await by("查看任务记录").locator("svg").waitFor();
-  await click("查看任务记录");
+  assert.equal(await page.getByRole("button",{name:/^(历史对话|新对话|切换助手与 Bot 设置|置顶会话.*)$/}).count(),0);
+  // Upstream run records moved from the old task rail to "活动与用量".
   const dialog = page.locator(".mb-task-panel[open]");
-  await dialog.locator("[data-task]").first().waitFor();
+  const activity = async () => {
+    await click("会话设置");
+    await click("活动与用量");
+    await dialog.locator("[data-task]").first().waitFor();
+  };
+  const search = dialog.getByLabel("搜索任务");
+  await activity();
   const rows=dialog.locator("[data-task]");
   assert.equal(await rows.count(),10);
   const more=dialog.getByRole("button",{name:"更多",exact:true});
@@ -268,45 +270,49 @@ try {
   await click("关闭");
   assert.equal(await input.inputValue(),"不要把这条未发草稿传到目标线程");
   await page.setViewportSize({width:1280,height:800});
-  const rail = page.locator(".mb-task-rail");
-  await rail.waitFor();
+  // The right column is the current session's detail, not a second task list.
+  const rail = page.locator(".mb-rail");
   const box = await rail.boundingBox();
-  assert(box.x > 900 && box.height > 600, "task rail should occupy the right column");
-  await click("搜索任务");
-  await rail.getByLabel("搜索任务").fill("执行记录 25");
-  assert.equal(await rail.getByRole("button",{name:"更多",exact:true}).count(),0);
-  await rail.getByLabel("搜索任务").fill("");
-  assert.equal(await rail.locator("[data-task]").count(),10);
-  await rail.getByRole("button",{name:"更多",exact:true}).click();
-  assert.equal(await rail.locator("[data-task]").count(),20);
-  await rail.getByLabel("搜索任务").fill("执行记录 25");
-  const direct=rail.locator("[data-task]").filter({hasText:"已回复"});
-  await direct.click();
+  assert(box.x > 900 && box.height > 600, "detail rail should occupy the right column");
+  await rail.getByText("进度",{exact:true}).waitFor();
+  assert.equal(await rail.locator("[data-task]").count(),0);
+  await activity();
+  await search.fill("执行记录 25");
+  assert.equal(await more.count(),0);
+  await search.fill("");
+  assert.equal(await rows.count(),10);
+  await more.click();
+  assert.equal(await rows.count(),20);
+  await search.fill("执行记录 25");
+  await dialog.locator("[data-task]").filter({hasText:"已回复"}).click();
   await dialog.getByText("任务协调记录显示中断，仅确认本轮回复成功。").waitFor();
   assert.equal(await dialog.getByText("已返回结果").count(),1);
   assert(!/模型服务返回错误|不可公开|已完成/.test(await dialog.innerText()));
   await click("关闭");
-  await rail.locator("[data-task]").filter({hasText:"失败"}).click();
+  await activity();
+  await dialog.locator("[data-task]").filter({hasText:"失败"}).click();
   await dialog.getByText("回复未成功").waitFor();
   assert.equal(await dialog.getByText("已返回结果").count(),0);
   await click("关闭");
-  await rail.getByLabel("搜索任务").fill("执行记录 0");
-  await rail.locator("[data-task]").click();
+  await activity();
+  await search.fill("执行记录 0");
+  const id = await dialog.locator("[data-task]").getAttribute("data-task");
+  await dialog.locator("[data-task]").click();
   await dialog.getByText("线程活动",{exact:true}).waitFor();
   await dialog.getByText("已返回结果").waitFor();
   await page.keyboard.press("Escape");
   assert(!/待处理|持续监控|发起长任务|目标任务/.test(await page.locator(".mb-workspace").innerText()));
+  // Asking for tasks shows the sub-session list instead of sending a message.
   await input.fill("发起长任务");
   await input.press("Enter");
-  await dialog.locator("[data-task]").first().waitFor();
-  await click("关闭");
+  assert.equal(await input.inputValue(),"");
+  await page.waitForFunction(()=>!!document.activeElement?.closest(".mb-side"));
   assert.equal((await app.inject({method:"POST",url:"/api/monitor/chats/goals",headers,
     payload:{requestId:randomUUID(),goal:"禁止提交"}})).statusCode,404);
   const path = "/api/monitor/chats/bot-tasks";
   assert.equal((await app.inject({method:"GET",url:path+"/forged",headers})).statusCode,404);
   const viewer = await app.inject({method:"POST",url:"/api/monitor/fixture-login",payload:{identityId:"fixture-admin"}});
   const other = {cookie:String(viewer.headers["set-cookie"]).split(";")[0]};
-  const id = await rail.locator("[data-task]").getAttribute("data-task");
   assert.deepEqual((await app.inject({method:"GET",url:path,headers:other})).json().items,[]);
   assert.equal((await app.inject({method:"GET",url:path+"/"+id,headers:other})).statusCode,404);
   assert(nativeReads.length && nativeReads.every(r=>r.method==="GET" && !r.auth && !r.cookie));
@@ -324,41 +330,39 @@ try {
   assert.equal(await sources.first().getAttribute("href"),"https://example.org/report");
   await input.fill("你是谁？");
   await input.press("Enter");
-  await page.locator(".mb-reply").getByText(/我是对话助手Bot/).waitFor();
+  await page.locator(".mb-reply").getByText(/我是 moni，你的个人助理/).waitFor();
   assert(!/OpenMausBot/i.test(await page.locator(".mb-reply").last().innerText()));
   assert.deepEqual(calls.map(call=>call.method),["POST","GET"]);
   assert(!await page.locator(".mb-progress").count());
-  await click("新对话");
+  // 895 px: the session list is a dialog and the detail rail folds in place.
   await page.setViewportSize({width:895,height:780});
-  await click("收起任务栏");
-  await click("历史对话");
-  await history.getByRole("searchbox").fill("自动回复");
-  const found = history.locator(".mb-thread").filter({hasText:"测试自动回复"});
-  await found.waitFor();
+  await click("收起详情栏");
+  await click("查看会话");
+  const sessions = page.getByRole("dialog",{name:"会话"});
+  await sessions.getByRole("button",{name:"主会话 · moni"}).waitFor();
   if (process.env.MONITOR_VISUAL_CHECK)
-    await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/895-history.png"});
-  await found.click();
-  await page.locator(".mb-reply").getByText(/我是对话助手Bot/).waitFor();
-  assert(!await history.isVisible());
-  assert((await by("展开任务栏").boundingBox()).x > 805);
-  if (process.env.MONITOR_VISUAL_CHECK)
-    await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/895-folded.png"});
-  await click("展开任务栏");
+    await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/895-sessions.png"});
+  await sessions.getByRole("button",{name:"主会话 · moni"}).click();
+  assert(!await sessions.isVisible());
+  await page.locator(".mb-reply").getByText(/我是 moni，你的个人助理/).waitFor();
+  assert((await by("展开详情栏").boundingBox()).x > 805);
+  await click("展开详情栏");
   // The originating turn must still be located outside the newest 25 turns.
   const chatId=(await pool.query("SELECT id FROM monitor_chats WHERE thread_id='normal_chat'")).rows[0].id;
   for(let i=0;i<26;i++) await post("chats/messages",{chatId,message:"你是谁？"});
-  await click("新对话");
   await page.setViewportSize({width:1360,height:960});
-  await rail.getByLabel("搜索任务").fill("销售报表");
-  await rail.locator("[data-task]").filter({hasText:"子任务失败"}).click();
+  await activity();
+  await search.fill("销售报表");
+  await dialog.locator("[data-task]").filter({hasText:"子任务失败"}).click();
   await dialog.getByText("已返回结果").waitFor();
   await click("加载更早记录");
   await dialog.getByText("收到请求").waitFor();
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/tasks-desktop.png"});
   await click("关闭");
-  await rail.getByLabel("搜索任务").fill("测试自动回复");
+  await activity();
+  await search.fill("测试自动回复");
   await click("刷新任务");
-  await rail.locator("[data-task]").click();
+  await dialog.locator("[data-task]").click();
   await dialog.getByRole("button",{name:/回到原对话/}).click();
   await page.locator(".task-anchor").getByText("测试自动回复").waitFor();
   const getTask=async suffix=>app.inject({method:"GET",url:path+suffix,headers});
@@ -377,107 +381,44 @@ try {
   assert.equal((await getTask("/"+bad.id)).statusCode,502);
   assert((await getTask("")).json().warning);
   down=false;
+  // Chats created outside the main session (old clients, API) are read-only sub-sessions.
   for (let n=0;n<20;n++) await post("chats/messages",{message:"你是谁？"});
-  await post("chats/messages",{message:"我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成."});
-  await page.setViewportSize({width:895,height:780});
+  const legacy=await post("chats/messages",{message:"我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成."});
   await page.reload();
-  await click("历史对话");
-  const chatRows = history.locator(".mb-history-row");
-  await history.locator(".mb-history-more").waitFor();
-  assert.equal(await chatRows.count(),10);
-  await history.locator(".mb-history-more").click();
-  await chatRows.nth(19).waitFor();
-  assert.equal(await chatRows.count(),20);
-  await chatRows.filter({hasText:"我要监控每次发版"}).locator(".mb-pin").click();
+  const side = page.locator(".mb-side");
+  await side.getByLabel("搜索子会话").waitFor();
+  assert((await side.locator(".mb-sub-row").count()) >= 20);
+  await side.getByLabel("搜索子会话").fill("我要监控每次发版");
+  await side.locator(".mb-sub-row").first().click();
   await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
-  await click("新对话");
-  await page.reload();
+  assert.equal(await page.getByLabel("给 moni 发消息").count(),0);
+  await page.locator(".sub-readonly").getByText(/只读/).waitFor();
+  assert.equal(new URL(page.url()).hash,"#chat/"+legacy.id);
   await click("查看 AI 述求");
   await page.locator(".gap-row").getByText("缺少 用户故事 数据能力").waitFor();
   await click("Bot 对话");
   await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
+  await page.locator(".sub-readonly").getByRole("button",{name:"在主会话里说"}).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+  assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
+  await side.getByLabel("搜索子会话").fill("");
   if (process.env.MONITOR_VISUAL_CHECK) {
     await page.setViewportSize({width:1536,height:840});
-    await page.reload();
-    await page.locator(".mb-side .mb-history-more").waitFor();
-    await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
     await page.evaluate(()=>document.fonts.ready);
     assert.equal(await page.locator(".mb-chat").evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight+1),true);
-    await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/pin-notice.png",animations:"disabled"});
+    await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/sub-sessions.png",animations:"disabled"});
   }
-  // A workspace with no pinned chat can still resume by preferred assistant.
-  await page.route("**/api/monitor/chats/pin",route=>route.fulfill({json:{chatId:null}}));
-  // Two bound assistants, both with prior messages. Do not contact a model.
-  const assistants=["writing","research"].map(id=>({id,name:id,model:"demo",instanceId:"demo",intensity:""}));
-  const resumes=[];
-  await page.route("**/api/monitor/chats/bots",route=>route.fulfill({json:{
-    items:assistants,candidates:[],engines:[],settings:"http://127.0.0.1/",
-  }}));
-  await page.route("**/api/monitor/chats/resume?*",route=>{
-    const params=new URL(route.request().url()).searchParams;
-    const bot=params.get("bot");
-    if(!bot)return route.continue();
-    const id=bot==="writing"?"00000000-0000-4000-8000-000000000001":"00000000-0000-4000-8000-000000000002";
-    resumes.push({bot,preferred:params.get("preferred"),id});
-    const now=new Date().toISOString();
-    return route.fulfill({json:{chat:{id,title:bot+" 历史",nativeBot:bot,status:"READY",updatedAt:now,
-      messages:[{id,role:"USER",content:bot+" 上次的问题",createdAt:now}]}}});
-  });
-  await page.reload();
-  await page.setViewportSize({width:813,height:681});
-  const pick=async name=>{
-    await click("切换助手与 Bot 设置");
-    await page.locator("dialog[open] .native-item button").filter({hasText:name}).click();
-    await page.locator(".mb-transcript").getByText(name+" 上次的问题").waitFor();
-  };
-  await pick("research");
-  await click("切换助手与 Bot 设置");
-  for(const width of [813,390,320]){
-    await page.setViewportSize({width,height:681});
-    const rows=await page.locator(".native-item").evaluateAll(items=>items.map(item=>
-      [".native-name strong",".native-meta span:first-child",".native-meta span:last-child",".native-action"]
-        .map(selector=>item.querySelector(selector).getBoundingClientRect().left)));
-    assert.equal(rows.length,2);
-    assert.deepEqual(rows[0],rows[1]);
-    assert.equal(await page.locator("dialog[open]").evaluate(el=>el.scrollWidth-el.clientWidth),0);
-  }
-  await page.setViewportSize({width:813,height:681});
-  await click("编辑writing");
-  await page.getByLabel("助手名称").waitFor();
-  await click("返回列表");
-  await click("关闭");
-  await input.fill("资料草稿");
-  await click("对话工具");
-  await click("做到完成");
-  await pick("writing");
-  assert.equal(await input.inputValue(),"");
-  assert.equal(await page.locator(".composer-choice").count(),0);
-  await input.fill("写作草稿");
-  await pick("research");
-  assert.equal(await input.inputValue(),"资料草稿");
-  await click("移除对话工具");
-  await click("新对话");
-  await page.getByRole("region",{name:"新对话",exact:true}).waitFor();
-  await input.fill("新草稿");
-  await pick("writing");
-  assert.equal(await input.inputValue(),"写作草稿");
-  await pick("research");
-  await page.reload();
-  await page.locator(".mb-transcript").getByText("research 上次的问题").waitFor();
-  assert.equal(await input.inputValue(),"资料草稿");
-  assert.equal(resumes.at(-1).preferred,resumes.at(-1).id);
-  await click("新对话");
-  assert.equal(await input.inputValue(),"新草稿");
-  await click("对话工具");
-  const chooser=page.waitForEvent("filechooser");
-  await click("附加文件");
-  await (await chooser).setFiles({name:"示例.txt",mimeType:"text/plain",buffer:Buffer.from("example")});
-  await page.locator(".composer-choice").getByText("示例.txt").waitFor();
-  await click("移除对话工具");
-
+  // An old #chat/<id> link still opens that conversation, read-only.
+  await page.goto(url+"/#chat/"+legacy.id);
+  await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
+  await page.locator(".sub-readonly").waitFor();
+  await page.goto(url+"/#chat/"+chatId);
+  await page.getByLabel("给 moni 发消息").waitFor();
+  assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
+  await input.fill("");
   // Simulate a previous release's paused session. Only the local stub receives decisions.
   {
-  const pausedId=resumes.at(-1).id, now=new Date().toISOString();
+  const pausedId="00000000-0000-4000-8000-000000000002", now=new Date().toISOString();
   const pendingChat={id:pausedId,title:"资料查询",nativeBot:"research",status:"WAITING_APPROVAL",updatedAt:now,
     messages:[{id:"q",role:"USER",content:"帮我看下今天有什么AI新闻",createdAt:now}]};
   const decisions=[];
@@ -514,10 +455,17 @@ try {
   assert.deepEqual(decisions,[{actionId:responses[0].id,behavior:"allow"},
     {actionId:responses[1].id,behavior:"answer",message:"仅标题"},{actionId:responses[2].id,behavior:"deny"}]);
   assert.equal(await page.locator(".mb-action").count(),0);
+  // The main session is bound to a local Bot again: file tools are available.
+  await click("对话工具");
+  const chooser=page.waitForEvent("filechooser");
+  await click("附加文件");
+  await (await chooser).setFiles({name:"示例.txt",mimeType:"text/plain",buffer:Buffer.from("example")});
+  await page.locator(".composer-choice").getByText("示例.txt").waitFor();
+  await click("移除对话工具");
   console.log("PASS: legacy pause, allow once, answer, deny and automatic continuation in one thread");
   }
   assert.deepEqual(errors,[]);
-  console.log("PASS: per-bot history and drafts, explicit new chat, reload, goal and file preview");
+  console.log("PASS: one main session, read-only legacy sub-sessions, say-in-main draft, old links and file preview");
   console.log("PASS: composer focus, chat-only tools, automatic reply without resubmission, pending draft");
   console.log("PASS: read-only task history, pagination, tools, privacy, access control and draft preservation");
 } finally {

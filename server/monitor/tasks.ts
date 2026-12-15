@@ -208,7 +208,8 @@ async function enqueueTaskJob(tx: StoreTransaction, kind: string, input: Omit<Ta
     maxAttempts: TASK_JOB_MAX_ATTEMPTS, ...(delayMs ? { availableAt: new Date(Date.now() + delayMs) } : {}) });
 }
 
-const COUNT_KEYS: Record<TaskStatus, keyof TaskCounts> = {
+// Exported so the workbench fallback (web countTasks) is tested against it.
+export const COUNT_KEYS: Record<TaskStatus, keyof TaskCounts> = {
   QUEUED: "queued", RUNNING: "running", PAUSING: "running", PAUSED: "paused", NEEDS_CONFIRM: "needsConfirm",
   CHECKING: "checking", DONE: "done", FAILED: "failed", UNKNOWN: "unknown",
 };

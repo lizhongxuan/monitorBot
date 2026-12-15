@@ -1,7 +1,9 @@
-// Use the name of the bot bound to this conversation, even when reading old turns.
+// The main Bot's display name (AssistantProfile.name, default "moni"). Callers
+// inject it; until GET /api/monitor/assistant is wired, chat.ts passes the
+// bound Bot's name and an empty name falls back to the default.
+export const DEFAULT_ASSISTANT_NAME = "moni";
 export function botIdentity(name?: string) {
-  const label = name?.trim() || "对话助手";
-  return /bot$/i.test(label) ? label : label + "Bot";
+  return name?.normalize("NFKC").trim() || DEFAULT_ASSISTANT_NAME;
 }
 
 export function approvalMessage(name?:string) {
@@ -10,16 +12,16 @@ export function approvalMessage(name?:string) {
 
 export function profileAnswer(message: string, name?: string): string | undefined {
   const bot = botIdentity(name);
-  const introduction = `我是${bot}。可以直接和我聊天，也可以让我查告警、核对证据、查看任务记录或设置提醒。`;
-  const model = `我是${bot}。当前对话没有提供可核实的模型版本。`;
-  const english = `I'm ${bot}. I can answer questions, check alerts and evidence, track tasks, and help set up monitoring.`;
+  const introduction = `我是 ${bot}，你的个人助理。你交代的事我会安排好、跟到底，进度随时能看；需要你拍板的，我会先问你。`;
+  const model = `我是 ${bot}。当前对话没有提供可核实的模型版本。`;
+  const english = `I'm ${bot}, your personal assistant. I'll organize what you hand me, follow it through, and ask you first when a decision is yours.`;
   const input = message.normalize("NFKC").trim().replace(/[\s，,。!？?、~！'’]+/g, "")
     .replace(/^(?:你好|您好|请问|请|能否|可以|麻烦|能不能|能|嗨)+/, "")
     .replace(/[吗呢呀啊吧]+$/, "");
   const firstUse = input.replace(/^(?:我)?(?:是)?(?:第一次|首次|刚开始)(?:使用|用|来)(?:你|这个助手|MonitorBot)?/i, "");
   if (/^(?:你|您)?(?:都)?(?:能|可以|会)(?:帮我|为我|替我)?(?:做什么|干嘛|做啥|干什么|做些什么|做哪些事|做点什么)$/.test(firstUse)
       || /^(?:怎么用|如何使用)(?:你|这个助手|MonitorBot)?$/i.test(firstUse)) {
-    return introduction + "可以先问“现在有哪些未关闭的告警？”，也可以直接发来要我整理的文字。";
+    return introduction + "有事直接交代给我就行。";
   }
   if (/^(?:whoareyou|whatsyourname|whatisyourname|introduceyourself)$/i.test(input)) return english;
   if (/^(?:你|您)(?:是|用|使用|用的|使用的|的底层是|背后是|用的是|使用的是)?(?:什么|哪个|哪款|哪种)(?:大语言|语言|大|AI)?模型$/i.test(input)) return model;
@@ -45,6 +47,6 @@ export function presentReply(message:string, answer:string, name?:string) {
   if (!own && /翻译|引用|改写|写一|讨论|(?:open[\s_-]*)?maus[\s_-]*bot/i.test(message)) return answer;
   const identity = botIdentity(name);
   const reply = answer.replace(/((?:^|[。！？!?\n])\s*(?:你好[，！!]\s*)?我是)\s*(?:[^，,。\n]{1,60}[，,]\s*)?(?:MonitorBot|(?:Open)?MausBot)\s*(?:的?\s*(?:对话助手|AI助手|助手))?(?=[，,。！!\s]|$)/gi,
-    (_, start:string) => start + identity);
+    (_, start:string) => start + " " + identity);
   return serviceText(reply,identity);
 }
