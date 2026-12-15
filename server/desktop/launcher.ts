@@ -37,7 +37,7 @@ export const EXIT = { OK: 0, CHILD_FAILED: 1, UPGRADE_FAILED: 70, UNAVAILABLE: 7
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 export class LauncherError extends Error {
-  readonly code: "DISK_FULL" | "DATABASE_DOWN" | "UPGRADE_FAILED" | "PORT_BUSY" | "START_FAILED";
+  readonly code: "DISK_FULL" | "DATABASE_DOWN" | "UPGRADE_FAILED" | "PORT_BUSY" | "PORT_BLOCKED" | "START_FAILED";
   readonly exitCode: number;
   constructor(code: LauncherError["code"], message: string, exitCode: number = EXIT.UNAVAILABLE) {
     super(message);
@@ -113,6 +113,23 @@ export async function checkDisk(folders: string[], minFreeMb: number) {
       throw new LauncherError("DISK_FULL",
         `磁盘空间不足：${folder} 只剩 ${freeMb} MB，至少需要 ${minFreeMb} MB。没有改动任何数据，清理空间后重新打开即可。`);
     }
+  }
+}
+
+// UI acceptance P2-9: browsers (and Node's own fetch) refuse these ports, so
+// the workbench would never open and /readyz would only time out after 30 s.
+// The Fetch standard's "bad port" list (https://fetch.spec.whatwg.org/#port-blocking).
+// shortcut: copied by hand; recheck when the standard adds a port.
+const BAD_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103,
+  104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531,
+  532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000,
+  6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
+/** Refuse a PORT the browser will not open, with a plain message instead of a 30-second timeout. */
+export function checkBrowserPort(port: number) {
+  if (BAD_PORTS.has(port)) {
+    throw new LauncherError("PORT_BLOCKED",
+      `端口 ${port} 被浏览器禁用，工作台打不开。请在 .env 里把 PORT 改成别的端口（例如 4170）后重新打开。没有改动任何数据。`, EXIT.CONFIG);
   }
 }
 
@@ -324,6 +341,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     log(`配置无效：${(error as Error).message}`);
     return EXIT.CONFIG;
   }
+  try { checkBrowserPort(config.port); } catch (error) { log((error as LauncherError).message); return EXIT.CONFIG; }
   const paths = launcherPaths(env);
   await mkdir(paths.logs, { recursive: true, mode: 0o700 });
   const url = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}/`;

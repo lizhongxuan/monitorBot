@@ -14,7 +14,7 @@ import { MonitorDatabase } from "../monitor/store/database.ts";
 import { applyMigrations } from "../monitor/store/migrations.ts";
 import { isDisposableTestDatabaseUrl } from "../monitor/test-database.ts";
 import { agentOptions, installAgent, plist, plistPath, uninstallAgent, type Launchctl } from "./launch-agent.ts";
-import { acquireLock, checkDisk, ensurePostgres, LauncherError, readLock, releaseLock, upgrade } from "./launcher.ts";
+import { acquireLock, checkBrowserPort, checkDisk, ensurePostgres, EXIT, LauncherError, readLock, releaseLock, start, upgrade } from "./launcher.ts";
 import { markLegacySessions } from "./legacy-sessions.ts";
 import { registerStartupCheck, runStartupChecks } from "./startup-check.ts";
 
@@ -53,6 +53,27 @@ describe("PA-18 single instance lock", () => {
       expect(await acquireLock(lock, { pid: process.pid, startedAt: "c" })).toEqual({ ok: true });
       expect((await readLock(lock))?.startedAt).toBe("c");
     } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("P2-9: a PORT the browser blocks (4190) is refused at once with a plain message, before anything starts", async () => {
+    for (const port of [4190, 6000, 6667, 10080]) {
+      const error = (() => { try { checkBrowserPort(port); } catch (e) { return e as LauncherError; } })();
+      expect(error, String(port)).toBeInstanceOf(LauncherError);
+      expect(error!.code).toBe("PORT_BLOCKED");
+      expect(error!.exitCode).toBe(EXIT.CONFIG);
+      expect(error!.message).toContain(`端口 ${port} 被浏览器禁用`);
+    }
+    for (const port of [4170, 4192, 28799, 5173]) expect(() => checkBrowserPort(port)).not.toThrow();
+    // The whole launcher: exit 78 within a moment, no lock and no log folder left behind.
+    const home = await mkdtemp(join(tmpdir(), "pa18-port-"));
+    try {
+      const started = Date.now();
+      const code = await start({ NODE_ENV: "test", HOST: "127.0.0.1", PORT: "4190", DATABASE_URL: "postgres://nobody@127.0.0.1:9/none",
+        MONITOR_HOME: join(home, "state"), MONITOR_OPEN_BROWSER: "0" });
+      expect(code).toBe(EXIT.CONFIG);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(await readdir(home)).toEqual([]);
+    } finally { await rm(home, { recursive: true, force: true }); }
   });
 
   it("refuses to start on a full disk with a plain message and touches nothing", async () => {
