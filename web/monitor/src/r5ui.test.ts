@@ -5,7 +5,7 @@ import { delegationAnswer } from "../../../server/routes/monitor/chat.ts";
 import { buildHealthResponse } from "../../../server/routes/monitor/health.ts";
 import { splitCommand, validateChecks } from "../../../server/monitor/managed-bots/spec.ts";
 import { UNISOLATED, verify } from "../../../server/monitor/managed-bots/acceptance.ts";
-import { watchDetail } from "../../../server/monitor/managed-bots/runner.ts";
+import { subBotModels, watchDetail } from "../../../server/monitor/managed-bots/runner.ts";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,6 +62,17 @@ describe("UI P0-1 一句话交办多件事", () => {
       { receipt: "T-000002", title: "监控本机测试", monitor: { everyMinutes: 10, watching: false, runs: 0 } }]);
     expect(text).toContain("拆成 2 件事");
     expect(text).toContain("2. T-000002「监控本机测试」 · 持续监控，跑通后每 10 分钟自动检查一次");
+  });
+});
+
+describe("R5 合并：子 Bot 用主 Bot 的模型服务", () => {
+  it("只列主 Bot 那个服务的模型；主 Bot 的服务不在列表里时才放开", () => {
+    const all = [{ instanceId: "codex", model: "gpt" }, { instanceId: "openai-compat", model: "deepseek-chat" },
+      { instanceId: "openai-compat", model: "deepseek-chat", intensity: "high" }, { instanceId: "kiro", model: "agent-default" }];
+    expect(subBotModels(all, "openai-compat")).toEqual(all.slice(1, 3));
+    expect(subBotModels(all, "gone")).toEqual(all);
+    expect(subBotModels(all, undefined)).toEqual(all);
+    expect(subBotModels([], "kiro")).toEqual([]);
   });
 });
 

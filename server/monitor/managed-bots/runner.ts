@@ -113,6 +113,18 @@ async function models(origin: string): Promise<ModelChoice[]> {
   return list.flatMap(e => e.models.flatMap(m => [{ instanceId: e.id, model: m.id }, ...m.levels.map(l => ({ instanceId: e.id, model: m.id, intensity: l }))]));
 }
 
+/**
+ * R5 merge (real base): sub-Bots use the model service the owner picked for the
+ * main Bot. With every signed-in engine on offer (codex, kiro, ... 100+ models)
+ * the main Bot picked one silently, the same silent pick UI P0-2 removed for the
+ * main Bot, and an engine that asks before each shell command failed its trial.
+ * Falls back to every service only when the main Bot's own is not listed.
+ */
+export function subBotModels(all: readonly ModelChoice[], mainInstance: string | undefined): ModelChoice[] {
+  const same = mainInstance ? all.filter(m => m.instanceId === mainInstance) : [];
+  return same.length ? same : [...all];
+}
+
 // ----- one request/response exchange with a Bot (plans, trials, samples) -----
 
 // offline: the executor could not be reached at all. The work waits for it
@@ -597,7 +609,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const scopeNow = await authorizedScope(deps.root);
   // 1. The main Bot plans this revision.
   let allowed: ModelChoice[] | undefined;
-  const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
+  const allowedModels = async () => allowed ??= subBotModels(await models(origin).catch(() => []), main.instanceId);
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round: 0, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       existing: await database.transaction(user, existingBots),

@@ -42,13 +42,16 @@ export const ALWAYS_DENY = ["mcp:agents:*", "mcp:browser:*"];
 const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const TOOL = /^[a-z][a-z0-9_-]{0,31}(?::[a-zA-Z0-9_.*-]{1,64}){0,2}$/;
 
+// One argument of a check command (an inline `python3 -c` / `node -e` script fits).
+export const COMMAND_ARG_MAX = 1000;
+
 const checkSchema = {
   type: "object", required: ["kind"],
   properties: {
     kind: { enum: CHECK_KINDS }, path: { type: "string", maxLength: 200 }, columns: { type: "array", items: { type: "string", maxLength: 80 }, minItems: 1, maxItems: 40 },
     text: { type: "string", minLength: 1, maxLength: 200 }, field: { type: "string", maxLength: 120 }, equals: { type: ["string", "number", "boolean"] },
     minPassed: { type: "integer", minimum: 0 }, expected: { type: "integer" },
-    command: { type: "array", minItems: 1, maxItems: 32, items: { type: "string", minLength: 1, maxLength: 200 } },
+    command: { type: "array", minItems: 1, maxItems: 32, items: { type: "string", minLength: 1, maxLength: COMMAND_ARG_MAX } },
     timeoutMs: { type: "integer", minimum: 1000, maximum: 600000 },
   },
 };
@@ -95,8 +98,13 @@ export const CHECK_RUNNERS = ["npm", "npx", "pnpm", "yarn", "node", "python3", "
 
 /** A check command: argv from the runner list, no shell metacharacters, no path outside the workspace. */
 export function validateCommand(raw: unknown): string[] | string {
-  if (!Array.isArray(raw) || !raw.length || raw.length > 32 || !raw.every(a => typeof a === "string" && a.length >= 1 && a.length <= 200))
-    return "command 需要 1 到 32 个参数（字符串数组，不经 shell）";
+  if (!Array.isArray(raw) || !raw.length || raw.length > 32) return "command 需要 1 到 32 个参数（字符串数组，不经 shell）";
+  // R5 merge (real base): the main Bot writes inline checks such as `python3 -c "<one line>"`; a bare
+  // "needs 1 to 32 arguments" never told it which argument was wrong, so it repeated the same plan 6 times.
+  const bad = raw.findIndex(a => typeof a !== "string" || !a.length);
+  if (bad >= 0) return `command[${bad}] 必须是非空字符串`;
+  const long = raw.findIndex(a => (a as string).length > COMMAND_ARG_MAX);
+  if (long >= 0) return `command[${long}] 太长（${(raw[long] as string).length} 个字符，最多 ${COMMAND_ARG_MAX}）：拆成几项更短的检查，或改用 json_field、file_contains`;
   const argv = raw as string[];
   if (!(CHECK_RUNNERS as readonly string[]).includes(argv[0]!)) return "command[0] 只能是 " + CHECK_RUNNERS.join("、");
   for (const a of argv) {

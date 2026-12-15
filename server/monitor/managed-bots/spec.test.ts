@@ -107,6 +107,16 @@ describe("independent verifier (PA-05)", () => {
     expect(reportFrom("no report")).toBeUndefined();
   });
 
+  it("R5 merge: an inline check script fits, and a bad argument is named so the main Bot can fix it", () => {
+    const inline = "import json;d=json.load(open('need_reply.json'));assert [m['id'] for m in d]==['m1','m3','m4'],d;" +
+      "assert all(m.get('needs_reply') for m in d);assert all(set(m)>={'id','from','text'} for m in d);assert len(d)==3";
+    expect(inline.length).toBeGreaterThan(200);
+    expect(validateCommand(["python3", "-c", inline])).toEqual(["python3", "-c", inline]);
+    expect(validateCommand(["python3", "-c", "x".repeat(1001)])).toMatch(/^command\[2\] 太长（1001 个字符，最多 1000）/);
+    expect(validateCommand(["npm", ""])).toBe("command[1] 必须是非空字符串");
+    expect(validateCommand(["npm", 3])).toBe("command[1] 必须是非空字符串");
+  });
+
   it("P0-3/P2-1: commands are argv from a short runner list, inside the workspace; acceptance needs a content check", () => {
     expect(validateCommand(["npx", "vitest", "run", "--reporter=json"])).toEqual(["npx", "vitest", "run", "--reporter=json"]);
     for (const bad of [["sh", "-c", "x"], ["/bin/rm"], ["npm", "--prefix=/etc", "test"], ["node", "../x.js"], [], "npm test"])
