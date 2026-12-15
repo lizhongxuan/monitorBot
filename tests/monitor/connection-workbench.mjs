@@ -34,7 +34,7 @@ try {
   const by = name => page.getByRole("button", { name, exact: true }).first();
   const click = name => by(name).click();
   const text = () => page.locator("body").innerText();
-  const field = page.getByLabel("给 Bot 发消息");
+  const field = page.getByLabel("给 moni 发消息");
   const reason = page.getByLabel("退回原因").filter({visible: true});
   const details = () => page.locator("summary:visible").filter({hasText: "审核详情"}).first().click();
   const batch = async () => {
@@ -46,7 +46,7 @@ try {
       page.waitForResponse(r => r.url().endsWith("/api/monitor/connections") && r.request().method() === "POST"),
       click(label),
     ]);
-    assert.equal(result.status(), status, label);
+    assert.equal(result.status(), status, label + " " + (result.status() === status ? "" : await result.text()));
     await page.waitForLoadState("networkidle");
   }
   async function sample(value) {
@@ -68,9 +68,9 @@ try {
   await by("确认并试跑").waitFor();
   assert.equal((await pool.query("SELECT count(*) FROM rules")).rows[0].count, "0");
   await click("取消");
-  await click("新对话");
-  await click("设置提醒");
-  assert.equal(await field.inputValue(), "模拟用户在 5 分钟内连续 3 次连接失败时，提醒我。");
+  // One main session: the cancelled draft is gone and a new request starts clean.
+  assert.equal(await field.inputValue(), "");
+  await field.fill("模拟用户在 5 分钟内连续 3 次连接失败时，提醒我。");
   await field.press("Enter");
   await write("确认并试跑");
   await details();

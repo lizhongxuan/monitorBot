@@ -24,21 +24,6 @@ export function Finder({items, close}: {items:Entry[];close:()=>void}) {
   </Dialog>;
 }
 
-export function Guide({canChat,go,close}: {canChat:boolean;go:Nav;close:()=>void}) {
-  const links: [Destination,string,string][] = [
-    ["chat","Bot 对话","直接提问，或从右侧任务查看执行记录。需要提醒时选择“设置提醒”。"],
-    ["events","处理台","核对告警证据和通知。处理人员可记录跟进情况并复评。"],
-    ["reviews","监控","查看监控状态。通过 Bot 对话登记需求，在监控需求发起试跑。"],
-    ["health","系统健康","检查采集情况、任务积压和通知回执。"],
-  ];
-  return <Dialog title="使用指南" busy={false} close={close}>
-    <div className="finder"><div className="mb-line"><h2>使用指南</h2><button className="drawer-close" aria-label="关闭指南" onClick={close}>×</button></div>
-      <div>{links.filter(([v])=>v!=="chat"||canChat).map(([v,name,hint])=>
-        <button key={v} onClick={()=>{close();go(v);}}><span><strong>{name}</strong><small>{hint}</small></span>›</button>)}</div>
-    </div>
-  </Dialog>;
-}
-
 export function Desk({todo,events,mode,canChat,navigate,refresh,detail,problem}:{
   todo:Entry[];events:Entry[];mode:"todo"|"events";canChat:boolean;navigate:Nav;
   refresh:ReactNode;detail:(row:Entry)=>ReactNode;problem:ReactNode;

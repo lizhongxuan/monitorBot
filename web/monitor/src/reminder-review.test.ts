@@ -43,7 +43,7 @@ describe("连接审核", () => {
   it("按身份、工作区、入口、助手、会话、对象和版本找回草稿", () => {
     const actor: Actor = { organizationId: "org", projectId: "p", userId: "u", roles: ["admin"], displayName: "tester", authMode: "fixture" };
     const memory = new Map<string,string>();
-    vi.stubGlobal("sessionStorage", {
+    vi.stubGlobal("localStorage", {
       setItem: (key: string, text: string) => memory.set(key, text),
       getItem: (key: string) => memory.get(key),
       removeItem: (key: string) => memory.delete(key),

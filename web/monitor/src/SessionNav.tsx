@@ -1,0 +1,266 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { chatApi, MonitorApiError } from "./api";
+import type { ChatSummary } from "./chat-contract";
+import { readDraft, saveDraft } from "./draft-storage";
+import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
+import { taskApi } from "./task-api";
+import { buildSubRows, countTasks, groupRows, mergeTasks, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+
+const pollMs = 5000;
+// shortcut: lists are read up to these page counts (100 sessions, 50 legacy
+// chats); add incremental paging when a member has more.
+const sessionPages = 10, legacyPages = 5;
+
+export const clock = (value: string) => {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return "";
+  const today = new Date().toDateString() === at.toDateString();
+  return at.toLocaleString("zh-CN", today ? { hour: "2-digit", minute: "2-digit", hour12: false }
+    : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+};
+
+export interface SessionData {
+  rows: SubRow[];
+  tasks: TaskView[];
+  counts: TaskCounts;
+  main: SessionView | null;
+  loaded: boolean;
+  warning: string;
+  reload: () => void;
+}
+
+export function useSessionData(visible: boolean, mainId: string | null, mainName: string, revoke: (e: unknown) => void, revision: unknown): SessionData {
+  const [tasks, setTasks] = useState<TaskView[]>([]);
+  const [counts, setCounts] = useState<TaskCounts>();
+  const [sessions, setSessions] = useState<SessionList>({ main: null, items: [] });
+  const [legacy, setLegacy] = useState<ChatSummary[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [warning, setWarning] = useState("");
+  const [tick, setTick] = useState(0);
+  const cursor = useRef<string | undefined>(undefined);
+  const known = useRef(new Set<string>());
+
+  async function readSessions(signal: AbortSignal) {
+    let page = await taskApi.sessions(undefined, signal);
+    const items = [...page.items];
+    for (let i = 1; page.nextCursor && i < sessionPages; i++) {
+      page = await taskApi.sessions(page.nextCursor, signal);
+      items.push(...page.items);
+    }
+    return { main: page.main, items };
+  }
+  async function readLegacy() {
+    let page = await chatApi.list();
+    const items = [...page.items];
+    for (let i = 1; page.nextCursor && i < legacyPages; i++) {
+      page = await chatApi.list(page.nextCursor);
+      items.push(...page.items);
+    }
+    return items;
+  }
+
+  useEffect(() => {
+    if (!visible) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    let round = 0;
+    const fail = (e: unknown, text: string) => {
+      if (signal.aborted) return;
+      revoke(e);
+      setWarning(e instanceof MonitorApiError && [401, 403].includes(e.status) ? "" : text);
+    };
+    async function full() {
+      const [t, s, l] = await Promise.allSettled([taskApi.changes(undefined, signal), readSessions(signal), readLegacy()]);
+      if (signal.aborted) return;
+      if (t.status === "fulfilled") {
+        cursor.current = t.value.cursor;
+        setTasks(t.value.items);
+        setCounts(t.value.counts);
+      }
+      if (s.status === "fulfilled") {
+        setSessions(s.value);
+        known.current = new Set(s.value.items.map(i => i.id));
+      }
+      if (l.status === "fulfilled") setLegacy(l.value);
+      const failed = [t, s, l].find(r => r.status === "rejected") as PromiseRejectedResult | undefined;
+      if (failed) fail(failed.reason, "部分子会话暂时读不到，稍后会自动重试。");
+      else setWarning("");
+      setLoaded(true);
+    }
+    async function poll() {
+      if (signal.aborted) return;
+      try {
+        if (document.hidden) return;
+        // Every sixth round rereads everything; otherwise only task changes.
+        if (++round % 6 === 0 || !cursor.current) { await full(); return; }
+        const next = await taskApi.changes(cursor.current, signal);
+        if (signal.aborted) return;
+        cursor.current = next.cursor;
+        if (next.items.length) setTasks(current => mergeTasks(current, next.items));
+        setCounts(next.counts);
+        if (next.items.some(t => t.sessionId && !known.current.has(t.sessionId))) {
+          const s = await readSessions(signal);
+          if (signal.aborted) return;
+          setSessions(s);
+          known.current = new Set(s.items.map(i => i.id));
+        }
+      } catch (e) { fail(e, "子会话状态暂时读不到，稍后会自动重试。"); }
+      finally { if (!signal.aborted) timer = window.setTimeout(() => void poll(), pollMs); }
+    }
+    void full().catch(e => fail(e, "子会话暂时读不到。")).finally(() => {
+      if (!signal.aborted) timer = window.setTimeout(() => void poll(), pollMs);
+    });
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [visible, tick, revision]);
+
+  const rows = buildSubRows({ tasks, sessions: sessions.items, legacy, mainId: mainId ?? sessions.main?.id ?? null, mainName });
+  return { rows, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, loaded, warning, reload: () => setTick(n => n + 1) };
+}
+
+export interface SideUi { q: string; filter: SubFilter; doneOpen: boolean }
+export function useSideUi(scope: string) {
+  const key = scope + "side";
+  const [ui, setUi] = useState<SideUi>(() => {
+    try {
+      const saved = JSON.parse(readDraft(key)) as Partial<SideUi>;
+      return { q: typeof saved.q === "string" ? saved.q.slice(0, 80) : "",
+        filter: (["all", "ask", "run", "done"] as const).find(f => f === saved.filter) ?? "all", doneOpen: saved.doneOpen === true };
+    } catch { return { q: "", filter: "all", doneOpen: false }; }
+  });
+  const update = (change: Partial<SideUi>) => setUi(current => {
+    const next = { ...current, ...change };
+    saveDraft(key, JSON.stringify(next));
+    return next;
+  });
+  return [ui, update] as const;
+}
+
+const filters: [SubFilter, string][] = [["all", "全部"], ["ask", "待确认"], ["run", "进行中"], ["done", "已完成"]];
+
+function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row: SubRow) => void }) {
+  const meta = statusMeta[row.status];
+  return <button className="mb-sub-row" data-row={row.id} aria-current={current ? "page" : undefined} title={row.title} onClick={() => open(row)}>
+    <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
+    <span className="sub-text">
+      <strong>{row.title}</strong>
+      <span className="sub-meta"><span>{row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</span>
+        <span className="sub-state" data-tone={meta.tone}>{meta.label}</span></span>
+    </span>
+  </button>;
+}
+
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked }: {
+  data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
+  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; tools: () => void; settings: () => void; locked: boolean;
+}) {
+  const { rows } = data;
+  const groups = groupRows(rows, ui.q, ui.filter);
+  const ask = rows.filter(r => statusMeta[r.status].group === "ask").length;
+  const many = rows.length > 5 || !!ui.q || ui.filter !== "all";
+  const doneOpen = ui.doneOpen || !!ui.q.trim() || ui.filter === "done" || groups.done.some(r => r.id === currentId);
+  // ↑ ↓ move between entries, like the design's sidebar.
+  function keys(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>(".mb-main-entry,.mb-sub-row")].filter(el => el.offsetParent);
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (at < 0) return;
+    e.preventDefault();
+    items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+  }
+  const part = (key: "ask" | "run" | "done", label: string) => {
+    const list = groups[key];
+    if (!list.length) return null;
+    const head = <>{label} <span className="count">{list.length}</span></>;
+    const body = <div className="sub-rows">{list.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>;
+    if (key !== "done") return <section className="sub-group" aria-label={label}><h4>{head}</h4>{body}</section>;
+    return <details className="sub-group" open={doneOpen} onToggle={e => {
+      const now = (e.currentTarget as HTMLDetailsElement).open;
+      if (now !== doneOpen && !ui.q.trim() && ui.filter !== "done") setUi({ doneOpen: now });
+    }}><summary>{head}</summary>{body}</details>;
+  };
+  return <div className="mb-session-nav" onKeyDown={keys}>
+    <div className="mb-session-scroll">
+      <button className="mb-main-entry" disabled={locked} aria-current={mainCurrent ? "page" : undefined} aria-label={"主会话 · " + mainName} onClick={onMain}>
+        <span className="mb-bot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4" /></svg></span>
+        <span className="grow"><b>{mainName}</b><small>主会话</small></span>
+      </button>
+      <div className="sub-head">
+        <h3>子会话 <span className="count">{rows.length}</span></h3>
+        {ask > 0 && <span className="count amber" title={ask + " 个待你确认"}>{ask} 待确认</span>}
+      </div>
+      {many && <div className="sub-tools">
+        <input type="search" placeholder="搜索任务或执行者" aria-label="搜索子会话" value={ui.q} maxLength={80}
+          onChange={e => setUi({ q: e.target.value })}
+          onKeyDown={e => { if (e.key === "Escape" && ui.q) { e.preventDefault(); e.stopPropagation(); setUi({ q: "" }); } }} />
+        <div className="sub-filters" role="group" aria-label="按状态筛选">
+          {filters.map(([k, l]) => <button key={k} aria-pressed={ui.filter === k} onClick={() => setUi({ filter: k })}>{l}</button>)}
+        </div>
+      </div>}
+      {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
+      <div className="sub-groups">
+        {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
+          : !rows.length ? <div className="sub-empty"><p>还没有子会话</p><small>交给 {mainName} 的事需要单独执行时，会在这里出现。</small></div>
+          : !groups.shown ? <div className="sub-empty"><p>没有匹配的子会话</p><button className="text-link" onClick={() => setUi({ q: "", filter: "all" })}>清除筛选</button></div>
+          : <>{part("ask", "待你确认")}{part("run", "进行中")}{part("done", "已完成")}</>}
+      </div>
+    </div>
+    <div className="mb-session-tools">
+      <button onClick={tools}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" /></svg>工具</button>
+      <button onClick={settings}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></svg>Bot 设置</button>
+    </div>
+  </div>;
+}
+
+export function MainRail({ data, mainName, filter, pickBot, settings }: {
+  data: SessionData; mainName: string; filter: (f: SubFilter) => void; pickBot: (name: string) => void; settings: () => void;
+}) {
+  const n = (g: "ask" | "run" | "done") => data.rows.filter(r => statusMeta[r.status].group === g).length;
+  const c = data.counts;
+  const bots = subBots(data.rows);
+  const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["待确认", c.needsConfirm], ["暂停", c.paused],
+    ...(c.checking ? [["验收中", c.checking] as [string, number]] : [])];
+  return <>
+    <section className="rail-group">
+      <div className="mb-line rail-title"><h3>进度</h3><small>{data.rows.length} 个子会话</small></div>
+      <div className="rail-stats">
+        {([["ask", "待你确认", "amber"], ["run", "进行中", "green"], ["done", "已完成", "gray"]] as const).map(([k, l, tone]) =>
+          <button key={k} className="stat" aria-label={`${l} ${n(k)} 个，在列表中查看`} onClick={() => filter(k)}>
+            <span className="mb-line"><span className="sub-dot" data-tone={tone} aria-hidden="true" /><b>{n(k)}</b></span><small>{l}</small>
+          </button>)}
+      </div>
+      <p className="rail-counts" aria-label="任务计数">{parts.map(([l, v]) => <span key={l}>{l} <b>{v}</b></span>)}</p>
+      <p className="rail-note">单独执行的事都有自己的子会话。点数字在左侧列表里筛出来。</p>
+    </section>
+    <section className="rail-group">
+      <div className="mb-line rail-title"><h3>子 Bot</h3><button className="text-link" onClick={settings}>Bot 设置</button></div>
+      <div className="rail-items">
+        {bots.map(b => <button key={b.name} className="rail-bot" onClick={() => pickBot(b.name)}>
+          <span className="grow"><strong>{b.name}</strong><small>{b.live ? b.live + " 个进行中" : "空闲"} · 共 {b.total} 个子会话</small></span>
+          <span aria-hidden="true">›</span>
+        </button>)}
+        {!bots.length && <small>暂无子 Bot。{mainName} 需要时会自己创建。</small>}
+      </div>
+    </section>
+  </>;
+}
+
+export function SubRail({ row, mainName, toMain, sayInMain }: { row: SubRow; mainName: string; toMain: () => void; sayInMain: () => void }) {
+  const meta = statusMeta[row.status];
+  const facts: [string, string][] = [
+    ["执行者", row.exec], ["交代人", row.ownerKind === "legacy" ? "—" : mainName], ["编号", row.receipt ?? row.taskId?.slice(-8) ?? row.id.slice(-8)],
+    ["最近更新", clock(row.updatedAt) || "—"],
+    ...(row.attempt !== undefined ? [["执行次数", row.attempt ? "第 " + row.attempt + " 次" : "尚未开始"] as [string, string]] : []),
+  ];
+  return <section className="rail-group">
+    <div className="mb-line rail-title"><h3>任务详情</h3><span className="pill" data-tone={meta.tone}>{meta.label}</span></div>
+    <b className="rail-task">{row.title}</b>
+    {row.summary && <p className="rail-note">{row.summary}</p>}
+    <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+    {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
+    <div className="rail-actions">
+      <button onClick={toMain}>‹ 回主会话</button>
+      {row.readOnly && <button onClick={sayInMain}>在主会话里说</button>}
+    </div>
+  </section>;
+}

@@ -172,9 +172,11 @@ interface Props {
   showList: boolean;
   closeList: () => void;
   fold: () => void;
+  // Only the dialog: the workbench shows these upstream runs under "活动与用量".
+  dialogOnly?: boolean;
 }
 
-export function BotTasks({ revision, showList, closeList, fold, go }: Props) {
+export function BotTasks({ revision, showList, closeList, fold, go, dialogOnly = false }: Props) {
   const [catalog, setCatalog] = useState<BotTaskPage>();
   const [searching,setSearching] = useState(false);
   const [query, setQuery] = useState("");
@@ -186,6 +188,7 @@ export function BotTasks({ revision, showList, closeList, fold, go }: Props) {
     const controller = new AbortController();
     const {signal} = controller;
     let timer: number;
+    if (dialogOnly && !showList) return;
     async function load() {
       try {
         if (document.hidden) return;
@@ -205,7 +208,7 @@ export function BotTasks({ revision, showList, closeList, fold, go }: Props) {
     }
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [revision, refresh, showList]);
+  }, [revision, refresh, showList, dialogOnly]);
 
   useEffect(() => {
     const panel = dialog.current;
@@ -245,12 +248,12 @@ export function BotTasks({ revision, showList, closeList, fold, go }: Props) {
   </>;
   const close = () => { setSelected(undefined); closeList(); };
   return <>
-    {!showList && <aside aria-label="任务" className="mb-task-rail">{list}</aside>}
+    {!showList && !dialogOnly && <aside aria-label="任务" className="mb-task-rail">{list}</aside>}
     <dialog ref={dialog} className="mb-dialog mb-task-panel" aria-label={selected ? "任务执行详情" : "任务"} onCancel={close}
       onClick={e => { if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) close(); }}>
       <div className="mb-line mb-dialog-head">
         {selected ? <button onClick={() => {setSelected(undefined); if (!showList) closeList();}}>‹ 返回任务列表</button>
-          : <h2>任务 {catalog && <small>{catalog.items.length}</small>}</h2>}
+          : <h2>{dialogOnly ? "活动与用量" : "任务"} {catalog && <small>{catalog.items.length}</small>}</h2>}
         {!selected && <button className="task-reload" onClick={()=>setRefresh(r=>r+1)}>刷新任务</button>}
         <button aria-label="关闭" onClick={close}>×</button>
       </div>

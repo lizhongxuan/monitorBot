@@ -105,8 +105,14 @@ try{
   url=await start();
   await page.goto(url+"/#chat/main");
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
-  await page.locator(".native-picker").click();
-  assert.deepEqual(await page.locator("dialog[open] .native-name strong").allTextContents().then(names=>names.sort()),["资料助手","写作助手"].sort());
+  // The member talks to one main Bot (moni); there is no Bot picker or direct chat.
+  assert.equal(await page.locator(".native-picker,.new-thread").count(),0);
+  await page.locator(".bot-pill").click();
+  const settings=page.locator("dialog[open]");
+  assert.equal(await settings.getByLabel("主 Bot 名称").inputValue(),"moni");
+  await settings.getByText("模型服务",{exact:true}).waitFor();
+  assert.doesNotMatch(await settings.innerText(),/新建助手|切换|绑定并使用/);
+  await settings.getByLabel("关闭").click();
   // A local model runtime can be added later. A clean PC can still use monitoring.
   await app.close();
   app=await createMonitorApp({config:loadConfig({NODE_ENV:"production",DATABASE_URL:databaseUrl}),database});

@@ -3,13 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { clearDrafts, draftKey, readDraft, saveDraft } from "./draft-storage";
 import { HealthPage, HealthBrief } from "./HealthPage";
-import { Audit, Desk, Finder, Guide, type Entry } from "./WorkViews";
+import { Audit, Desk, Finder, type Entry } from "./WorkViews";
+import { assistantApi } from "./assistant";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
 import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
 import { connectionApi } from "./connection-api";
-import { chatApi, MonitorApiError, monitorApi } from "./api";
+import { MonitorApiError, monitorApi } from "./api";
 import { activityRows, describeEvidence, evidencePreview, queueTitle } from "./EventEvidence";
 import { ReuseEvidence } from "./ReuseEvidence";
 import type { CapabilityFilters } from "./api";
@@ -311,7 +312,7 @@ function RequestConversationPanel({
                 {messages.map((message) => (
                   <article className={`conversation-message conversation-message-${message.role.toLowerCase()}`} key={message.id}>
                     <div className="conversation-heading">
-                      <strong>{message.role === "USER" ? "用户" : message.role === "ASSISTANT" ? "监控助手" : "流程状态"}</strong>
+                      <strong>{message.role === "USER" ? "用户" : message.role === "ASSISTANT" ? assistantApi.cached() : "流程状态"}</strong>
                       <span>{formatDate(message.createdAt ?? undefined)}</span>
                     </div>
                     <p>{message.content}</p>
@@ -341,6 +342,12 @@ function RequestConversationPanel({
   );
 }
 
+// #chat/<id> (old links and reloads) opens that conversation; #chat/main is the main session.
+function chatLink() {
+  const id = /^#chat\/([0-9a-f-]{36})$/i.exec(location.hash)?.[1];
+  return id?.toLowerCase();
+}
+
 function useSubmissionId() {
   const last = useRef({payload:"", id:""});
   return (values: FormData) => {
@@ -353,8 +360,10 @@ function useSubmissionId() {
 export function App() {
   const [destination, setDestination] = useState<Destination>(locationView);
   const [editor, setEditor] = useState<"capability" | "sample">();
-  const [linkedChat,setLinkedChat]=useState<string>();
-  const [overlay,setOverlay]=useState<"search"|"guide">();
+  const [linkedChat,setLinkedChat]=useState<string|undefined>(chatLink);
+  const [ask,setAsk]=useState<string>();
+  const [assistantName,setAssistantName]=useState(assistantApi.cached);
+  const [overlay,setOverlay]=useState<"search">();
   const [showFilters,setShowFilters]=useState(false);
   const [reviewQuery,setReviewQuery]=useState("");
   const [statusFilter,setStatusFilter]=useState("");
@@ -517,6 +526,8 @@ export function App() {
   useEffect(() => {
     const changed = () => {
       setDestination(locationView());setRequestSearch("");setListStatus("");
+      const link = chatLink();
+      if (link) setLinkedChat(link);
       setOverlay(undefined); setShowFilters(false); setReviewQuery(""); setStatusFilter(""); setFocusConfig("");
       setPanelTarget(undefined);
       setReviewTarget(undefined);
@@ -530,6 +541,12 @@ export function App() {
   },[]);
 
   const actor = data.session.state === "ready" ? data.session.value.actor : undefined;
+  useEffect(() => {
+    if (!actor) return;
+    let current = true;
+    assistantApi.get().then(profile => { if (current) setAssistantName(profile.name); }).catch(() => undefined);
+    return () => { current = false; };
+  }, [actor && draftKey(actor)]);
   // Keep the inbox fresh without replacing drafts or reloading all eight resources.
   const [incoming,setIncoming] = useState<MonitorEvent>();
   useEffect(() => {
@@ -665,19 +682,11 @@ export function App() {
     }
   }
 
-  async function askAbout(id:string) {
-    const owner=sessionKey.current;
-    if(mutation.current || !canChat)return;
-    mutation.current=true;
-    setBusyId(id);
-    try {
-      const result=await chatApi.send({message:"请解释告警 "+id+" 的触发原因和证据",requestId:crypto.randomUUID(),localOnly:true});
-      if(owner!==sessionKey.current || !isDesk(locationView()))return;
-      setLinkedChat(result.id);
-      navigate("chat");
-    } catch(error) {
-      if(owner===sessionKey.current)setNotice({kind:"error",text:errorText(error)});
-    } finally { mutation.current=false;setBusyId(null); }
+  // The question goes to the main session; the workspace sends it once visible.
+  function askAbout(id:string) {
+    if(mutation.current || !canChat || !isDesk(locationView()))return;
+    setAsk("请解释告警 "+id+" 的触发原因和证据");
+    navigate("chat");
   }
 
   function openEventDetails(id: string) {
@@ -717,7 +726,7 @@ export function App() {
       if (currentActor.current) clearDrafts(currentActor.current);
       currentActor.current = undefined;
       setEditor(undefined);
-      setLinkedChat(undefined); setRequestSearch("");setListStatus("");
+      setLinkedChat(undefined); setAsk(undefined); setRequestSearch("");setListStatus("");
       setOverlay(undefined); setStatusFilter(""); setReviewQuery(""); setFocusConfig("");
       setFailedOnly(false);
       setReviewOrder("rules-first");
@@ -1360,7 +1369,7 @@ export function App() {
         if(gap) return <div className="desk-summary">{renderGapList({state:"ready",value:[gap]})}</div>;
         if(row.kind==="审核")return <div className="desk-summary"><h2>{row.title}</h2><p>{row.detail}</p>
           <button className="button button-primary" onClick={row.target}>查看审核详情</button></div>;
-        return <EventDetailDrawer inline ask={canChat?()=>void askAbout(row.id):undefined} asking={!!busyId} key={row.id} canOperate={canOperate} canSimulate={canManagePairs}
+        return <EventDetailDrawer inline ask={canChat?()=>askAbout(row.id):undefined} asking={!!busyId} key={row.id} canOperate={canOperate} canSimulate={canManagePairs}
           refresh={completion=>{
             setNotice(completion ? {kind:"success",text:row.title+" · "+completion} : null);
             void refresh();
@@ -1396,13 +1405,12 @@ export function App() {
   return (
     <div className="work-shell">
       <Header view={chatOpen?"chat":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
-        canChat={canChat} search={()=>setOverlay("search")} guide={()=>setOverlay("guide")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+        canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
         ...(Object.keys(paths) as Destination[]).filter(id=>(canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
           .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id],kind:"页面",detail:"",target:()=>navigate(id)})),
         ...eventRows,...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
       ]}/>}
-      {overlay==="guide" && <Guide close={()=>setOverlay(undefined)} canChat={canChat} go={navigate}/>}
       {!editor && toast}
       {!editor && !selectedEventId && !notice && incoming && !isDesk(destination) &&
         <div className="toast incoming-alert" role="status">
@@ -1414,6 +1422,9 @@ export function App() {
           key={draftKey(actor)}
           scope={draftKey(actor)}
           linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)}
+          ask={ask} clearAsk={()=>setAsk(undefined)}
+          assistantName={assistantName}
+          saveAssistantName={async name=>{ setAssistantName((await assistantApi.save(name)).name); }}
           target={reviewTarget}
           clearTarget={() => setReviewTarget(undefined)}
           visible={chatOpen}

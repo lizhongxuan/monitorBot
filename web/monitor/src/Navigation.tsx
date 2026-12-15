@@ -23,7 +23,6 @@ export const isHealth = (view: Destination) => ["health","notifications","audit"
 const lines = {
   risk:"M10 4a2.3 2.3 0 0 1 4 0l8 14a2 2 0 0 1-2 3H4a2 2 0 0 1-2-3zM12 9v4m0 3v.2",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
-  guide:"M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M10 8l6 4-6 4Z",
   computer:"M3 4h18v12H3zM12 16v4m-5 0h10",
   chat:"M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.3-4.8a9 9 0 1 1 16.7-4.7M8 10h8m-8 4h5",
   reviews:"M3 4h18v13H3zM12 17v4M8 21h8M6 11h3l2-4 3 7 2-3h2",
@@ -43,8 +42,8 @@ export function Mark() {
   return <span className="work-mark"><Glyph name="health" /></span>;
 }
 type Nav = { view: Destination; navigate: (id:Destination)=>void };
-export function Header({ actor, view, navigate, logout, canChat, role, busy, search, guide }: Nav & {
-  actor: Actor; logout:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void; guide:()=>void;
+export function Header({ actor, view, navigate, logout, canChat, role, busy, search }: Nav & {
+  actor: Actor; logout:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void;
 }) {
   const local=actor.authMode==="local";
   const menu = useRef<HTMLDetailsElement>(null);
@@ -71,7 +70,6 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
     </nav>
     <div className="work-user">
       <button className="nav-search" aria-label="搜索" title="搜索 (⌘ K / Ctrl K)" onClick={search}><Glyph name="search"/><span>搜索</span><kbd>⌘ K</kbd></button>
-      <button className="nav-guide" aria-label="使用指南" onClick={guide}><Glyph name="guide"/><span>使用指南</span></button>
       {!local && <span className="account-name">{actor.displayName.replace(/^合成/,"")}</span>}
       <details ref={menu} onKeyDown={e=>{if(e.key==="Escape" && menu.current){ menu.current.open=false;menu.current.querySelector("summary")?.focus(); }}}>
         <summary aria-label={local?"这台电脑":"账号菜单"} className={local?"local-device":""}>
@@ -80,7 +78,6 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
         <div className="account-sheet">
           {local ? <><strong>这台电脑</strong><span>对话和监控记录保存在本机</span></>
             : <><strong>{actor.displayName}</strong><span>{role}</span></>}
-          <button onClick={()=>{menu.current!.open=false; guide();}}>使用指南</button>
           <button onClick={()=>{menu.current!.open=false; navigate("overview");}}>运行总览</button>
           {!local && <button type="button" disabled={busy} onClick={logout}>退出</button>}
         </div>

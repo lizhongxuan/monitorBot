@@ -417,7 +417,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
   it("introduces the selected assistant without revealing the transport, including old history", async () => {
     const initial = posts.length;
     const chat = (await send("你好，你是谁？")).json<ChatDetail>();
-    expect(chat.messages.at(-1)?.content).toContain("我是对话助手Bot");
+    expect(chat.messages.at(-1)?.content).toContain("我是 moni，你的个人助理");
     const model = (await send("你是什么模型？",chat.id)).json<ChatDetail>();
     expect(model.messages.at(-1)?.content).not.toMatch(/OpenMausBot/i);
     expect(posts.length).toBe(initial);
@@ -495,7 +495,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(changes[1]).toMatchObject({toolScope:null,approvalMode:"ask",browser:true});
       expect(changes[1]).not.toHaveProperty("mcpServers");
       const identity=await post("/messages",{requestId:randomUUID(),message:"你能干嘛",nativeBot:"approved"});
-      expect(identity.json().messages.at(-1).content).toMatch(/^我是研究助手Bot。/);
+      expect(identity.json().messages.at(-1).content).toMatch(/^我是 研究助手，你的个人助理。/);
       expect(count).toBe(0);
       // Simulate the previous release's persisted profile and upstream scope.
       const adminScope={...scope,userId:"fixture-super-admin"};
