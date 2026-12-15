@@ -290,7 +290,7 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
       if(!["GET","HEAD","OPTIONS"].includes(request.method) && CONFIRM_ROUTES.some(r=>r.test(path)) &&
           (site!=="same-origin" || !localBrowserConfirmed(app,request)))
         return reply.code(403).send({error:{code:"LOCAL_CONFIRM_REQUIRED",
-          message:"确认只能在本机浏览器里完成：请用启动时给出的本机链接打开页面后再确认。"}});
+          message:"确认只能在本机浏览器里完成：请用最近一次启动给出的本机链接打开页面（用启动器的话，再运行一次 npm run desktop:start 会自动打开），再确认。"}});
       request.actor=localActor(profile,csrf);
     });
     return;

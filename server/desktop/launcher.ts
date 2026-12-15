@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, rm, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
@@ -198,14 +198,42 @@ async function waitPortFree(host: string, port: number, ms = 20_000) {
   }
 }
 
-function startChild(name: "server" | "worker", logs: string, env: NodeJS.ProcessEnv): ChildProcess {
+// R4 integration with line D (P0-1): the server prints its one-time launch link
+// (?launch=<token>) on stdout. The launcher reads the server's stdout through a
+// pipe, keeps the link in memory only, and writes the log line with the token
+// hidden, so no file on disk holds it.
+const LAUNCH_TOKEN = /([?&]launch=)[A-Za-z0-9_-]+/;
+/** The log line with the launch token hidden, and the link it carried (if any). Pure. */
+export function redactLaunchLine(line: string): { line: string; link?: string } {
+  const m = /https?:\/\/\S+[?&]launch=[A-Za-z0-9_-]+/.exec(line);
+  return m ? { line: line.replace(LAUNCH_TOKEN, "$1<已隐藏>"), link: m[0] } : { line };
+}
+
+function startChild(name: "server" | "worker", logs: string, env: NodeJS.ProcessEnv, onLink?: (link: string) => void): ChildProcess {
   const entry = join(REPO, "server", name === "server" ? "main.ts" : "worker.ts");
   const watch = pathToFileURL(join(REPO, "server", "desktop", "parent-watch.ts")).href;
   const fd = openSync(join(logs, `${name}.log`), "a", 0o600);
-  try {
-    return spawn(process.execPath, ["--experimental-strip-types", "--import", watch, entry],
-      { cwd: REPO, env, stdio: ["ignore", fd, fd, "ipc"] });
-  } finally { closeSync(fd); }
+  if (!onLink) {
+    try {
+      return spawn(process.execPath, ["--experimental-strip-types", "--import", watch, entry],
+        { cwd: REPO, env, stdio: ["ignore", fd, fd, "ipc"] });
+    } finally { closeSync(fd); }
+  }
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--import", watch, entry],
+    { cwd: REPO, env, stdio: ["ignore", "pipe", fd, "ipc"] });
+  let rest = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk: string) => {
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop() ?? "";
+    for (const raw of lines) {
+      const { line, link } = redactLaunchLine(raw);
+      if (link) onLink(link);
+      try { writeSync(fd, line + "\n"); } catch { /* log full: keep running */ }
+    }
+  });
+  child.stdout!.on("close", () => { try { if (rest) writeSync(fd, redactLaunchLine(rest).line + "\n"); closeSync(fd); } catch { /* closed */ } });
+  return child;
 }
 
 async function waitReady(url: string, children: ChildProcess[], ms = 30_000) {
@@ -226,8 +254,8 @@ export async function checkOpenMausBot(origin: string | undefined): Promise<"onl
   return fetch(origin, { method: "GET", signal: AbortSignal.timeout(2_000), redirect: "manual" }).then(() => "online" as const, () => "offline" as const);
 }
 
-export async function openBrowser(url: string, env: NodeJS.ProcessEnv = process.env) {
-  if (env.MONITOR_OPEN_BROWSER === "0") return false;
+export async function openBrowser(url: string, env: NodeJS.ProcessEnv = process.env, force = false) {
+  if (env.MONITOR_OPEN_BROWSER === "0" && !force) return false;
   await execFileAsync(env.MONITOR_BROWSER_COMMAND?.trim() || "open", [url]).catch(error => log(`打不开浏览器：${(error as Error).message}`));
   return true;
 }
@@ -253,11 +281,20 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
   await mkdir(paths.logs, { recursive: true, mode: 0o700 });
   const url = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}/`;
   const info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString(), url };
+  let launchLink: string | undefined;
+  // A second launch: open the workbench with the launch link, even under the LaunchAgent (MONITOR_OPEN_BROWSER=0).
+  // Installed before the lock is visible: SIGUSR1 with no handler would end this process.
+  const onReopen = () => { void openBrowser(launchLink ?? url, env, true); };
+  process.on("SIGUSR1", onReopen);
   const lock = await acquireLock(paths.lock, info);
   if (!lock.ok) {
+    process.off("SIGUSR1", onReopen);
     // Second launch (or the window was closed): do not start twice, just show it.
+    // Only the running launcher holds the launch link, so ask it to open the
+    // browser (SIGUSR1); the plain address is the fallback (it can view, not confirm).
     log(`MonitorBot 已在运行（pid ${lock.holder.pid}），打开工作台。`);
-    await openBrowser(lock.holder.url ?? url, env);
+    // shortcut: trusts the lock's pid like acquireLock does; a pid reused after a crash would get the signal. Upgrade with a socket handshake if that shows up.
+    try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await openBrowser(lock.holder.url ?? url, env); }
     return EXIT.OK;
   }
   const children: ChildProcess[] = [];
@@ -275,13 +312,16 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
       (upgraded.legacy ? `；旧会话只读 ${upgraded.legacy.legacy} 个（本次新标 ${upgraded.legacy.marked} 个）` : "") + "。");
     await waitPortFree(config.host, config.port);
     if (stopping) return EXIT.OK;
-    children.push(startChild("server", paths.logs, env), startChild("worker", paths.logs, env));
+    children.push(startChild("server", paths.logs, env, link => { launchLink = link; }), startChild("worker", paths.logs, env));
     await updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! });
     await waitReady(new URL("/readyz", url).href, children);
     const bot = await checkOpenMausBot(config.localTaskOrigin ?? config.openMausBotBaseUrl);
     log(`ready ${JSON.stringify({ url, server: children[0]!.pid, worker: children[1]!.pid, openMausBot: bot })}`);
     if (bot === "offline") log("OpenMausBot 不在线：可以查看记录和监控，交办任务会排队，等它上线后再执行。");
-    await openBrowser(url, env);
+    // Personal mode prints the launch link once it listens; give the pipe a moment.
+    for (let i = 0; i < 20 && !launchLink && config.personal; i++) await new Promise(r => setTimeout(r, 100));
+    if (config.personal && !launchLink) log("没有拿到本机链接：页面可以查看，但不能确认。请重新运行启动器。");
+    await openBrowser(launchLink ?? url, env);
     // Supervise: a quit signal stops cleanly (exit 0); a child that dies makes
     // the launcher exit 1 so the LaunchAgent starts everything again.
     const code = await new Promise<number>(done => {
@@ -301,6 +341,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     await releaseLock(paths.lock);
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
+    process.off("SIGUSR1", onReopen);
   }
 }
 

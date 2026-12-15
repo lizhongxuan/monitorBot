@@ -165,13 +165,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
     expect(info.url).toBe(base + "/");
     expect(info.openMausBot).toBe("online");
     expect((await fetch(base + "/readyz")).status).toBe(200);
-    expect(await until("the browser", async () => { const l = await browserLines(); return l.length ? l : undefined; })).toEqual([base + "/"]);
+    // R4 integration: the launcher opens the server's one-time launch link (line D), and no log on disk holds the token.
+    const [opened] = await until("the browser", async () => { const l = await browserLines(); return l.length ? l : undefined; });
+    expect(opened).toMatch(new RegExp("^" + base + "/\\?launch=[A-Za-z0-9_-]{20,}$"));
+    const token = new URL(opened!).searchParams.get("launch")!;
+    const serverLog = await readFile(join(dir, "home", "logs", "server.log"), "utf8");
+    expect(serverLog).toContain("launch=<已隐藏>");
+    expect(serverLog + a.output()).not.toContain(token);
+    const browser = { "sec-fetch-site": "same-origin" };
+    const csrf = (await (await fetch(base + "/api/monitor/session", { headers: browser })).json() as { csrfToken: string }).csrfToken;
+    const claim = await fetch(base + "/api/monitor/session/claim", { method: "POST",
+      headers: { ...browser, "content-type": "application/json", "x-csrf-token": csrf }, body: JSON.stringify({ token }) });
+    expect(claim.status).toBe(200);
     expect(a.output()).toMatch(/数据库就绪：新应用 \d+ 个迁移/);
 
     const b = launch();
     expect(await b.exited).toBe(0);
     expect(b.output()).toContain("已在运行");
-    expect(await browserLines()).toEqual([base + "/", base + "/"]);
+    // The second launch asks the running launcher, which reopens the same launch link.
+    expect(await until("the reopen", async () => { const l = await browserLines(); return l.length === 2 ? l : undefined; })).toEqual([opened, opened]);
     expect((await lock()).pid).toBe(a.child.pid);
     expect(alive(info.server) && alive(info.worker)).toBe(true);
   }, 90_000);
@@ -189,7 +201,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
         JSON.stringify({ id: "dev", name: "开发助手", instanceId: "local", model: "demo", intensity: "" })]);
       await client.query("COMMIT");
     } finally { client.release(); }
-    const session = await (await fetch(base + "/api/monitor/session")).json() as { csrfToken: string };
+    const session = await (await fetch(base + "/api/monitor/session", { headers: { "sec-fetch-site": "same-origin" } })).json() as { csrfToken: string };
     fake.opt.hold = true;
     const accepted = await fetch(base + "/api/monitor/tasks", { method: "POST",
       headers: { "content-type": "application/json", "x-csrf-token": session.csrfToken },
