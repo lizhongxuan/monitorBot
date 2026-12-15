@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
+import { realpath, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
@@ -88,7 +90,7 @@ async function version(tx: StoreTransaction, botId: string, v: number) {
 export async function managedBinding(tx: StoreTransaction, botId: string | null, v: number | null) {
   if (!botId || !v) return;
   const row = await version(tx, botId, v);
-  return row && !["REJECTED", "RECLAIMED", "UNKNOWN", "CREATING"].includes(row.status) ? managedProfile(row) : undefined;
+  return row && !["REJECTED", "RECLAIMING", "RECLAIMED", "UNKNOWN", "CREATING"].includes(row.status) ? managedProfile(row) : undefined;
 }
 
 /** Acceptance applies to a revision once the main Bot fixed its checks. */
@@ -204,8 +206,9 @@ export async function threadTokens(origin: string, thread: string | null): Promi
 interface Sample { key: string; kind: "trial" | "sample"; sampleId: string | null; prompt: string; checks: Check[] }
 
 async function samplesFor(tx: StoreTransaction, botId: string, spec: SubBotSpec): Promise<Sample[]> {
+  // P1-2: misses belong to the capability, so a sub-Bot created again after a reclaim still passes them.
   const misses = await tx.query<{ id: string; prompt: string; checks: Check[] }>(`SELECT id,prompt,checks FROM monitor_managed_bot_samples
-    WHERE managed_bot_id=$1 ORDER BY created_at,id`, [botId]);
+    WHERE capability=(SELECT capability FROM monitor_managed_bots WHERE id=$1) ORDER BY created_at,id`, [botId]);
   return [{ key: "trial", kind: "trial", sampleId: null, prompt: spec.trial.prompt, checks: spec.trial.checks },
     ...misses.rows.map(r => ({ key: r.id, kind: "sample" as const, sampleId: r.id, prompt: r.prompt, checks: r.checks }))];
 }
@@ -329,7 +332,7 @@ async function promote(database: MonitorDatabase, user: StoreScope, botId: strin
       WHERE managed_bot_id=$1 AND version=$2 AND status='CANDIDATE'`, [botId, v]);
     if (!moved.rowCount) return;
     if (bot.active_version && bot.active_version !== v)
-      await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED' WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
+      await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
     await tx.query(`UPDATE monitor_managed_bots SET status='ACTIVE',active_version=$2,updated_at=clock_timestamp() WHERE id=$1`, [botId, v]);
     await appendAudit(tx, { action: "managed_bot.version.promoted", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
       details: { version: v, previous: bot.active_version } });
@@ -353,8 +356,8 @@ export async function rollback(tx: StoreTransaction, botId: string, to: number) 
   const target = await version(tx, botId, to);
   if (!bot || !target || !["RETIRED", "ACTIVE"].includes(target.status)) throw Object.assign(new Error("只能回退到仍保留的已验证版本。"), { statusCode: 409 });
   if (bot.active_version === to) return;
-  await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED' WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
-  await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2`, [botId, to]);
+  await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
+  await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp(),retired_at=NULL WHERE managed_bot_id=$1 AND version=$2`, [botId, to]);
   await tx.query(`UPDATE monitor_managed_bots SET active_version=$2,status='ACTIVE',updated_at=clock_timestamp() WHERE id=$1`, [botId, to]);
   await appendAudit(tx, { action: "managed_bot.version.rollback", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
     details: { from: bot.active_version, to } });
@@ -550,13 +553,42 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (!claim) return failTask(deps, user, job, p, `没有主能力为 ${plan.capability} 的子 Bot，主 Bot 也没有给出规格`, "QUEUED");
   // 3. A new sub-Bot is created and trial-run by the task that claimed it; others wait.
   if (claim.status !== "ACTIVE") {
-    if (claim.creator_task_id !== p.taskId) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "等待子 Bot 试跑超时", "QUEUED")
+    // P1-1: a creator that stopped (paused, failed, revised away, deleted) hands creation to a waiting task.
+    const mine = claim.creator_task_id === p.taskId || await database.transaction(user, tx => takeOverCreation(tx, claim.id, p.taskId));
+    if (!mine) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "等待子 Bot 试跑超时", "QUEUED")
       : wait(deps, user, job, 3_000, "子 Bot 正在创建和试跑", p);
     const driven = await driveVersion(deps, user, claim.id, 1, job.attempts);
     if (driven === "pending") return wait(deps, user, job, 2_000, "子 Bot 已创建，正在试跑", p);
-    if (driven !== "passed") return failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
+    if (driven !== "passed") {
+      // P1-1: every failure frees the capability, so the next task can design it again.
+      await database.transaction(user, tx => creationFailed(tx, claim.id, driven.failed));
+      return failTask(deps, user, job, p, "子 Bot 试跑未通过，未派活。" + driven.failed, "QUEUED");
+    }
   }
   return bind(deps, user, job, p, claim.id, undefined, "交给子 Bot");
+}
+
+/** Hand creation of a sub-Bot still in CREATING/TRIAL to taskId when its creator is no longer waiting for it. */
+async function takeOverCreation(tx: StoreTransaction, botId: string, taskId: string): Promise<boolean> {
+  const r = await tx.query(`UPDATE monitor_managed_bots b SET creator_task_id=$5,updated_at=clock_timestamp()
+    WHERE b.organization_id=$1 AND b.project_id=$2 AND b.user_id=$3 AND b.id=$4 AND b.status IN ('CREATING','TRIAL')
+      AND NOT EXISTS (SELECT 1 FROM monitor_tasks t WHERE t.organization_id=b.organization_id AND t.project_id=b.project_id
+        AND t.user_id=b.user_id AND t.id=b.creator_task_id AND t.status='QUEUED')`, [...owner(tx), botId, taskId]);
+  if (r.rowCount) await appendAudit(tx, { action: "managed_bot.creation.taken_over", objectType: "managed_bot", objectId: botId,
+    outcome: "SUCCEEDED", details: { taskId } });
+  return !!r.rowCount;
+}
+
+/** Version 1 never became usable (creation failed, unreadable, or its trial failed): free the capability. */
+async function creationFailed(tx: StoreTransaction, botId: string, reason: string) {
+  const r = await tx.query(`UPDATE monitor_managed_bots SET status='TRIAL_FAILED',updated_at=clock_timestamp() WHERE id=$1 AND status IN ('CREATING','TRIAL')`, [botId]);
+  if (r.rowCount) {
+    await tx.query(`UPDATE monitor_managed_bot_versions SET status='UNKNOWN',reason=coalesce(reason,$2) WHERE managed_bot_id=$1 AND status='CREATING'`,
+      [botId, reason.slice(0, 500)]);
+    await appendAudit(tx, { action: "managed_bot.creation.failed", objectType: "managed_bot", objectId: botId, outcome: "FAILED",
+      details: { reason: reason.slice(0, 300) } });
+    await armSweep(tx);
+  }
 }
 
 /**
@@ -574,11 +606,13 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
     }
     const bot = (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1`, [botId])).rows[0];
     const v = pinned ?? bot?.active_version;
-    const row = bot && v ? await version(tx, botId, v) : undefined;
-    if (!bot || !row || !["ACTIVE", "RETIRED"].includes(row.status)) return "gone";
+    if (!bot || !v) return "gone";
     // Serialize binds per version so two tasks never both take the last slot. Bound
-    // tasks that wait for dispatch or a rework count too (conservative).
+    // tasks that wait for dispatch or a rework count too (conservative). The sweep
+    // takes the same lock to mark a version RECLAIMING, so the status is read after it.
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["managed-bind", botId, v])]);
+    const row = await version(tx, botId, v);
+    if (!row || !["ACTIVE", "RETIRED"].includes(row.status)) return "gone";
     const busy = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
       AND managed_bot_id=$4 AND managed_version=$5 AND id<>$6 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN')`,
       [...owner(tx), botId, v, p.taskId])).rows[0]!.n;
@@ -677,8 +711,9 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const failed = recorded.checks.filter(c => !c.ok);
     const why = failed.map(c => `${c.name}：${c.detail ?? "失败"}`).join("；").slice(0, 300);
     // The miss becomes a regression sample every later configuration must pass.
-    if (task.managed_bot_id) await tx.query(`INSERT INTO monitor_managed_bot_samples (organization_id,project_id,user_id,id,managed_bot_id,kind,prompt,checks,source_task_id,source_revision)
-      VALUES ($1,$2,$3,$4,$5,'miss',$6,$7::jsonb,$8,$9) ON CONFLICT (managed_bot_id,source_task_id,source_revision) DO NOTHING`,
+    if (task.managed_bot_id) await tx.query(`INSERT INTO monitor_managed_bot_samples (organization_id,project_id,user_id,id,managed_bot_id,kind,prompt,checks,source_task_id,source_revision,capability)
+      SELECT $1,$2,$3,$4,$5::uuid,'miss',$6,$7::jsonb,$8,$9,b.capability FROM monitor_managed_bots b WHERE b.id=$5::uuid
+      ON CONFLICT (managed_bot_id,source_task_id,source_revision) DO NOTHING`,
       [...owner(tx), randomUUID(), task.managed_bot_id, `完成下面的需求，产物写在 {workspace}。\n\n需求：\n${task.spec}`, JSON.stringify(criteria.checks), p.taskId, p.revision]);
     const allowed = criteria.rework_budget + criteria.rework_granted;
     if (rework < allowed) {
@@ -800,6 +835,9 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // The regression is rejected; v stays active. The round is spent: try again within budget, else ask.
     return database.transaction(user, async tx => {
       if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
+      // A version that never got created is unreadable, so the sweep removes whatever upstream has.
+      await tx.query(`UPDATE monitor_managed_bot_versions SET status='UNKNOWN',reason=coalesce(reason,$3) WHERE managed_bot_id=$1 AND version=$2 AND status='CREATING'`,
+        [task.managed_bot_id, next, driven.failed.slice(0, 500)]);
       const locked = await loadTask(tx, p.taskId, true);
       if (!current(locked, p, "QUEUED")) return;
       const where = `organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$5 AND holder_seq=$6 AND status='QUEUED'`;
@@ -836,19 +874,32 @@ export async function grantTemporaryTools(deps: ManagedDeps, user: StoreScope, b
   await native(deps.origin, "bots/" + row.upstream_bot_id, { toolScope: effectiveTools(row) }, "PATCH");
 }
 
-/** Revoke expired temporary grants and delete idle, retired or rejected upstream Bots. Returns what changed. */
+// P1-2: a replaced version stays available for rollback this long, and the
+// newest replaced version is always kept.
+export const RETIRED_KEEP_MS = 24 * 3_600_000;
+// Trial and sample folders are removed this long after their run finished.
+const SAMPLE_KEEP_MS = 3_600_000;
+
+/**
+ * Revoke expired temporary grants and delete idle, retired (past the rollback
+ * window), rejected or unreadable upstream Bots, and old trial folders.
+ * A version is marked RECLAIMING under the bind lock before its upstream Bot
+ * is deleted, so no task can be bound to it meanwhile. Returns what changed.
+ */
 export async function sweepManaged(deps: ManagedDeps, user: StoreScope) {
   const { database, origin } = deps;
   const done = { revoked: 0, reclaimed: 0, live: 0 };
-  const versions = await database.transaction(user, tx => tx.query<VersionRow & { bot_status: string; active_version: number | null; idle: boolean; live_tasks: number }>(
+  const versions = await database.transaction(user, tx => tx.query<VersionRow & { bot_status: string; active_version: number | null; idle: boolean;
+    keep_retired: boolean }>(
     `SELECT v.*,b.status AS bot_status,b.active_version,
         b.last_used_at < clock_timestamp()-make_interval(mins=>b.idle_reclaim_minutes) AS idle,
-        (SELECT count(*)::int FROM monitor_tasks t WHERE t.organization_id=v.organization_id AND t.project_id=v.project_id AND t.user_id=v.user_id
-           AND t.managed_bot_id=v.managed_bot_id::text AND t.managed_version=v.version AND t.status NOT IN ('DONE','FAILED')) AS live_tasks
+        (v.status='RETIRED' AND (v.retired_at IS NULL OR v.retired_at > clock_timestamp()-make_interval(secs=>$1::double precision/1000)
+          OR NOT EXISTS (SELECT 1 FROM monitor_managed_bot_versions n WHERE n.managed_bot_id=v.managed_bot_id AND n.status='RETIRED'
+            AND n.retired_at > v.retired_at))) AS keep_retired
       FROM monitor_managed_bot_versions v JOIN monitor_managed_bots b ON b.id=v.managed_bot_id
-     WHERE v.status IN ('ACTIVE','RETIRED','REJECTED','CANDIDATE')`)).then(r => r.rows);
+     WHERE v.status IN ('ACTIVE','RETIRED','REJECTED','CANDIDATE','UNKNOWN','RECLAIMING')`, [RETIRED_KEEP_MS])).then(r => r.rows);
   for (const v of versions) {
-    if (v.temporary_grant && Date.parse(v.temporary_grant.expiresAt) <= Date.now()) {
+    if (v.temporary_grant && Date.parse(v.temporary_grant.expiresAt) <= Date.now() && ["ACTIVE", "RETIRED", "CANDIDATE"].includes(v.status)) {
       const ok = await native(origin, "bots/" + v.upstream_bot_id, { toolScope: effectiveTools({ spec: v.spec, temporary_grant: null }) }, "PATCH").then(() => true, () => false);
       if (ok) {
         await database.transaction(user, async tx => {
@@ -860,21 +911,51 @@ export async function sweepManaged(deps: ManagedDeps, user: StoreScope) {
       }
     }
     // A candidate still in its trial is never reclaimed here.
-    const reclaim = v.live_tasks === 0 && (v.status === "REJECTED" || v.status === "RETIRED" || (v.status === "ACTIVE" && v.idle));
-    if (!reclaim) { if (v.status === "ACTIVE") done.live++; continue; }
-    if (!await deleteUpstream(origin, v.upstream_bot_id)) { done.live++; continue; }
-    await database.transaction(user, async tx => {
-      const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='RECLAIMED',reclaimed_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status=$3`,
-        [v.managed_bot_id, v.version, v.status]);
-      if (!r.rowCount) return;
+    const candidate = v.status === "RECLAIMING" || v.status === "REJECTED" || v.status === "UNKNOWN" ||
+      (v.status === "RETIRED" && !v.keep_retired) || (v.status === "ACTIVE" && v.idle);
+    if (!candidate) { if (v.status === "ACTIVE") done.live++; continue; }
+    const marked = v.status === "RECLAIMING" || await database.transaction(user, async tx => {
+      // The same lock bind() takes: a task is either bound before this, or sees RECLAIMING and is refused.
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["managed-bind", v.managed_bot_id, v.version])]);
+      const live = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2
+        AND t.user_id=$3 AND t.managed_bot_id=$4 AND t.managed_version=$5 AND t.status NOT IN ('DONE','FAILED')`,
+        [...owner(tx), v.managed_bot_id, v.version])).rows[0]!.n;
+      if (live) return false;
+      const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='RECLAIMING',reason=coalesce(reason,$4)
+        WHERE managed_bot_id=$1 AND version=$2 AND status=$3`, [v.managed_bot_id, v.version, v.status, "回收前状态 " + v.status]);
+      if (!r.rowCount) return false;
+      // An idle active version takes its Bot with it: the next task of this capability designs a new one.
       if (v.status === "ACTIVE") await tx.query(`UPDATE monitor_managed_bots SET status='RECLAIMED',updated_at=clock_timestamp() WHERE id=$1 AND active_version=$2`,
         [v.managed_bot_id, v.version]);
+      return true;
+    });
+    if (!marked) { if (v.status === "ACTIVE") done.live++; continue; }
+    // A failed delete stays RECLAIMING and is retried by the next sweep.
+    if (!await deleteUpstream(origin, v.upstream_bot_id)) continue;
+    await database.transaction(user, async tx => {
+      const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='RECLAIMED',reclaimed_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='RECLAIMING'`,
+        [v.managed_bot_id, v.version]);
+      if (!r.rowCount) return;
       await appendAudit(tx, { action: "managed_bot.reclaimed", objectType: "managed_bot", objectId: v.managed_bot_id, outcome: "SUCCEEDED",
         details: { version: v.version, from: v.status } });
     });
     done.reclaimed++;
   }
+  await removeSampleFolders(deps, user);
   return done;
+}
+
+/** Delete finished trial/sample folders under <root>/.moni-samples (evidence stays in the run row). */
+async function removeSampleFolders(deps: ManagedDeps, user: StoreScope) {
+  const base = join(await realpath(deps.root).catch(() => resolve(deps.root)), ".moni-samples");
+  const runs = await deps.database.transaction(user, tx => tx.query<{ id: string; workspace_path: string }>(`SELECT id,workspace_path
+    FROM monitor_managed_bot_runs WHERE kind IN ('trial','sample') AND status IN ('PASSED','FAILED','UNKNOWN') AND workspace_path IS NOT NULL
+      AND finished_at < clock_timestamp()-make_interval(secs=>$1::double precision/1000) LIMIT 200`, [SAMPLE_KEEP_MS])).then(r => r.rows);
+  for (const r of runs) {
+    // Only a folder this server created: <root>/.moni-samples/<run id>.
+    if (r.workspace_path === join(base, r.id)) await rm(r.workspace_path, { recursive: true, force: true }).catch(() => undefined);
+    await deps.database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_runs SET workspace_path=NULL WHERE id=$1`, [r.id]));
+  }
 }
 
 async function sweepJob(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
@@ -884,7 +965,7 @@ async function sweepJob(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const result = await sweepManaged(deps, user);
   await deps.database.transaction(user, async tx => {
     // Keep sweeping while anything can still be reclaimed; stop when nothing is left.
-    const left = (await tx.query(`SELECT 1 FROM monitor_managed_bot_versions WHERE status IN ('ACTIVE','RETIRED','REJECTED','CANDIDATE') LIMIT 1`)).rowCount;
+    const left = (await tx.query(`SELECT 1 FROM monitor_managed_bot_versions WHERE status IN ('ACTIVE','RETIRED','REJECTED','CANDIDATE','UNKNOWN','RECLAIMING') LIMIT 1`)).rowCount;
     const ok = left ? await rescheduleJob(tx, { jobId: job.id, leaseToken: job.lease_token!, delayMs: deps.sweepEveryMs ?? 10 * 60_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result });
     if (!ok) throw new Error("LEASE_LOST");

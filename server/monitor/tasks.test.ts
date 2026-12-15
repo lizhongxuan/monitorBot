@@ -14,7 +14,7 @@ import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
-import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
+import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
 import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_JOB_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
@@ -413,6 +413,48 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(taken?.id).toBe(unrenewed!.id);
   });
 
+  // A crashed process forgets its send and stops renewing the send lease.
+  const crash = async (jobId: string, taskId: string) => {
+    forgetInFlightSend(jobId);
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET send_lease_until=now()-interval '1 second' WHERE id=$1", [taskId]));
+  };
+
+  it("P1-4: a stale job is not judged dead while its send lease runs or this process still sends it", async () => {
+    const t = await accept("P1-4 睡眠后恢复");
+    const [job] = await database.transaction(worker, async tx =>
+      (await claimJobs(tx, { workerId: "sleepy", limit: 50, leaseMs: 30_000, kinds: ["task.dispatch"] })).filter(j => j.aggregate_id === t.id));
+    fake.opt.hold = true;
+    const sending = processTaskJob(deps(), worker, job!);
+    while (!fake.sends.some(s => s.sendId.startsWith(t.id))) await sleep(20);
+    // The laptop slept: the job looks a minute old, but this process is still sending it.
+    const age = () => database.transaction(worker, tx => tx.query(`UPDATE jobs SET updated_at=now()-interval '60 seconds' WHERE id=$1`, [job!.id]));
+    await age();
+    expect(await reconcileInterruptedTaskDispatches(database, worker, SUBMIT_STALE_MS)).toBe(0);
+    // Another process (not in this one's memory) with a live send lease is not taken over either.
+    forgetInFlightSend(job!.id);
+    await age();
+    expect(await reconcileInterruptedTaskDispatches(database, worker, SUBMIT_STALE_MS)).toBe(0);
+    expect((await task(t.id)).status).not.toBe("UNKNOWN");
+    fake.opt.hold = false;
+    fake.release();
+    await sending;
+  });
+
+  it("P1-5: a resend after an interrupted 'continue' keeps the original thread and message kind", async () => {
+    const t = await accept("P1-5 续做重发");
+    const [job] = await database.transaction(worker, async tx =>
+      (await claimJobs(tx, { workerId: "dead", limit: 50, leaseMs: 30_000, kinds: ["task.dispatch"] })).filter(j => j.aggregate_id === t.id));
+    await database.transaction(worker, tx => tx.query(`UPDATE jobs SET status='SUBMITTING',lease_owner=NULL,lease_token=NULL,lease_until=NULL,
+      payload=payload||'{"continueThread":"thread-kept","reason":"resume"}'::jsonb,updated_at=now()-interval '1 minute' WHERE id=$1`, [job!.id]));
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET holder=$2 WHERE id=$1", [t.id, job!.id]));
+    expect(await reconcileInterruptedTaskDispatches(database, worker, SUBMIT_STALE_MS)).toBe(1);
+    const payloads = async (kind: string) => (await database.transaction(worker, tx => tx.query<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM jobs WHERE kind=$1 AND aggregate_id=$2 ORDER BY created_at", [kind, t.id]))).rows.map(r => r.payload);
+    expect((await payloads("task.refresh")).at(-1)).toMatchObject({ verify: true, continueThread: "thread-kept", reason: "resume" });
+    await tick(); // verify: the send is not upstream -> one resend
+    expect((await payloads("task.dispatch")).find(p => p.resend === 1)).toMatchObject({ continueThread: "thread-kept", reason: "resume" });
+  });
+
   it("after a crash with the send delivered, checks upstream and never sends again", async () => {
     const t = await accept("崩溃但已送达");
     const [job] = await database.transaction(worker, async tx => {
@@ -423,6 +465,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const doomed = processTaskJob(deps(), worker, job!);
     while (!fake.sends.some(s => s.sendId.startsWith(t.id))) await sleep(20);
     fake.opt.hold = false;
+    // P1-4: while this process still holds the send it is never taken over.
+    expect(await reconcileInterruptedTaskDispatches(database, worker, 0)).toBe(0);
+    await crash(job!.id, t.id);
     expect(await reconcileInterruptedTaskDispatches(database, worker, 0)).toBe(1);
     expect((await task(t.id)).status).toBe("UNKNOWN");
     await tick();
@@ -444,6 +489,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     while (!(await row(t.id)).thread_id) await sleep(20);
     await sleep(100);
     fake.opt.drop = false;
+    await crash(job!.id, t.id);
     await reconcileInterruptedTaskDispatches(database, worker, 0);
     await tick(); // verify: not found -> queue one resend
     await tick(); // the resend

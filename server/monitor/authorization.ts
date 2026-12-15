@@ -57,7 +57,7 @@ export interface AuthorizationTask {
   id: string;
   revision: number;
   workspacePath?: string | null;
-  /** coalesce(managed_bot_id, bot_id); a grant only holds for the executor it was approved for. */
+  /** monitor_task_executor(): managed_bot_id:v<version> for a sub-Bot, else bot_id; a grant only holds for the executor it was approved for. */
   executor?: string | null;
 }
 export type GrantKind = "path" | "project" | "action";
@@ -454,7 +454,7 @@ export async function voidCardConfirmations(tx: StoreTransaction, taskId: string
 
 interface TaskBinding { id: string; revision: number; executor: string | null; workspace_path: string | null }
 async function lockTask(tx: StoreTransaction, taskId: string): Promise<TaskBinding> {
-  const task = (await tx.query<TaskBinding>(`SELECT id,revision,coalesce(managed_bot_id,bot_id) AS executor,workspace_path
+  const task = (await tx.query<TaskBinding>(`SELECT id,revision,monitor_task_executor(managed_bot_id,managed_version,bot_id) AS executor,workspace_path
     FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), taskId])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
   return task;
@@ -598,7 +598,7 @@ interface GrantRow {
   source_confirmation_id: string; created_at: Date; expires_at: Date; revoked_at: Date | null; revoke_reason: string | null;
   current_revision: number; current_executor: string | null; expired: boolean;
 }
-const GRANT_SQL = `SELECT g.*,t.revision AS current_revision,coalesce(t.managed_bot_id,t.bot_id) AS current_executor,
+const GRANT_SQL = `SELECT g.*,t.revision AS current_revision,monitor_task_executor(t.managed_bot_id,t.managed_version,t.bot_id) AS current_executor,
     g.expires_at<=clock_timestamp() AS expired
   FROM monitor_grants g JOIN monitor_tasks t ON t.organization_id=g.organization_id AND t.project_id=g.project_id
     AND t.user_id=g.user_id AND t.id=g.task_id
@@ -639,11 +639,11 @@ export async function revokeGrant(tx: StoreTransaction, id: string, reason = "�
 /** The task binding and its live grants, read in the caller's transaction. */
 export async function authorizationContext(tx: StoreTransaction, root: string | null | undefined, taskId: string):
   Promise<{ task: AuthorizationTask; ctx: AuthorizationContext } | undefined> {
-  const task = (await tx.query<TaskBinding>(`SELECT id,revision,coalesce(managed_bot_id,bot_id) AS executor,workspace_path
+  const task = (await tx.query<TaskBinding>(`SELECT id,revision,monitor_task_executor(managed_bot_id,managed_version,bot_id) AS executor,workspace_path
     FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), taskId])).rows[0];
   if (!task) return;
   const rows = await tx.query<GrantRow>(GRANT_SQL + ` AND g.task_id=$4 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
-    AND g.task_revision=t.revision AND g.executor IS NOT DISTINCT FROM coalesce(t.managed_bot_id,t.bot_id)`, [...owner(tx), taskId]);
+    AND g.task_revision=t.revision AND g.executor IS NOT DISTINCT FROM monitor_task_executor(t.managed_bot_id,t.managed_version,t.bot_id)`, [...owner(tx), taskId]);
   const now = (await tx.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
   return {
     task: { id: task.id, revision: task.revision, workspacePath: task.workspace_path, executor: task.executor },

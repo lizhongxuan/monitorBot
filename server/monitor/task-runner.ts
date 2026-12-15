@@ -29,6 +29,19 @@ const MAX_UNSENT_RETRIES = 5;
 // for SUBMIT_STALE_MS belongs to a process that died mid-send.
 const SUBMIT_TOUCH_MS = 3_000;
 export const SUBMIT_STALE_MS = 12_000;
+// P1-4: the send lease a live sender renews with every touch. A send is only
+// taken over when its job is stale AND this lease has run out, and never while
+// this process still has it in flight (a laptop that slept, a stalled pool).
+export const SEND_LEASE_MS = 30_000;
+const inFlight = new Set<string>();
+/** Tests only: make this process forget a send, as if it had crashed mid-send. */
+export function forgetInFlightSend(jobId: string) { inFlight.delete(jobId); }
+
+// P1-5: what a resend or a re-check must keep from the original dispatch, so a
+// "continue" resend goes to the original thread with the same message.
+const carry = (p: Partial<TaskJobPayload>) => ({
+  ...(p.continueThread ? { continueThread: p.continueThread } : {}), ...(p.reason ? { reason: p.reason } : {}), ...(p.note ? { note: p.note } : {}),
+});
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
@@ -202,12 +215,18 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         holderSeq = Number(taken.rows[0]!.holder_seq);
       });
       begun = true;
+      inFlight.add(job.id);
       // B3: while the send is in flight, keep the SUBMITTING job fresh so a
       // reconciler can tell a live sender from a crashed one within seconds.
-      touching = setInterval(() => {
-        void database.transaction(scope, tx => tx.query(`UPDATE jobs SET updated_at=now() WHERE organization_id=$1 AND project_id=$2
-          AND id=$3 AND status='SUBMITTING'`, [scope.organizationId, scope.projectId, job.id])).catch(() => undefined);
-      }, SUBMIT_TOUCH_MS);
+      const touch = () => database.transaction(user, async tx => {
+        await tx.query(`UPDATE jobs SET updated_at=now() WHERE organization_id=$1 AND project_id=$2
+          AND id=$3 AND status='SUBMITTING'`, [scope.organizationId, scope.projectId, job.id]);
+        await tx.query(`UPDATE monitor_tasks SET send_lease_until=clock_timestamp()+make_interval(secs=>$6::double precision/1000)
+          WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND holder=$5`,
+          [user.organizationId, user.projectId, user.userId, p.taskId, job.id, SEND_LEASE_MS]);
+      }).catch(() => undefined);
+      await touch();
+      touching = setInterval(() => void touch(), SUBMIT_TOUCH_MS);
     },
     onThread: async thread => {
       const saved = await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET thread_id=$5
@@ -234,6 +253,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       state = await submit(null, resume);
   } finally {
     clearInterval(touching);
+    inFlight.delete(job.id);
   }
   if (!begun) {
     if (abort === "LEASE_LOST") return; // another worker owns this job now
@@ -264,7 +284,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       if (await writeBack(tx, held, { status: queued ? "QUEUED" : "RUNNING", summary: queued ? "执行端排队中" : "正在执行",
         thread: state.thread, run: state.run }))
         await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt,
-          ...(p.resend ? { resend: p.resend } : {}) }, 2_000);
+          ...(p.resend ? { resend: p.resend } : {}), ...carry(p) }, 2_000);
       return;
     }
     // Failed after the boundary but before the message was sent.
@@ -274,7 +294,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       return;
     }
     if (await writeBack(tx, held, { summary: state.answer ?? "派发未成功，稍后重试" }))
-      await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt, retry }, 10_000);
+      await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq, attempt: p.attempt, retry, ...carry(p) }, 10_000);
   });
 }
 
@@ -329,7 +349,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
         return;
       }
       if (await writeBack(tx, key, { status: "QUEUED", summary: "未找到原派发记录，重新派发一次" }))
-        await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt, resend: resends + 1 });
+        await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: task.attempt, resend: resends + 1, ...carry(p) });
       await appendAudit(tx, { action: "task.dispatch.resend", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
         details: { revision: p.revision, attempt: task.attempt } });
     });
@@ -377,7 +397,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$5 AND holder_seq=$6 AND status='UNKNOWN'
         RETURNING holder_seq`, [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq]);
       if (moved.rows[0]) await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
-        attempt: task.attempt, verify: true, ...(p.resend ? { resend: p.resend } : {}) }, SEND_SETTLE_MS);
+        attempt: task.attempt, verify: true, ...(p.resend ? { resend: p.resend } : {}), ...carry(p) }, SEND_SETTLE_MS);
     }
   });
 }
@@ -553,7 +573,11 @@ export async function reconcileInterruptedTaskDispatches(database: MonitorDataba
   let count = 0;
   for (const row of stale.rows) {
     const p = row.payload;
+    if (inFlight.has(row.id)) continue; // P1-4: this process is still sending it
     await database.transaction({ ...scope, userId: p.userId }, async tx => {
+      const held = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+        AND holder=$5 AND send_lease_until>clock_timestamp()`, [scope.organizationId, scope.projectId, p.userId, p.taskId, row.id]);
+      if (held.rowCount) return;
       const job = await tx.query(`UPDATE jobs SET status='SUBMIT_UNKNOWN',last_error='{"code":"SUBMISSION_INTERRUPTED"}'::jsonb,
           version=version+1,updated_at=clock_timestamp()
         WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status='SUBMITTING'`, [scope.organizationId, scope.projectId, row.id]);
@@ -563,7 +587,7 @@ export async function reconcileInterruptedTaskDispatches(database: MonitorDataba
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$5 AND holder=$6 AND status='QUEUED'
         RETURNING holder_seq,attempt`, [scope.organizationId, scope.projectId, p.userId, p.taskId, p.revision, row.id]);
       const t = task.rows[0];
-      if (t) await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(t.holder_seq), attempt: t.attempt, verify: true });
+      if (t) await enqueueRefresh(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(t.holder_seq), attempt: t.attempt, verify: true, ...carry(p) });
       await appendAudit(tx, { action: "task.dispatch.interrupted", objectType: "task", objectId: p.taskId, outcome: "FAILED",
         details: { jobId: row.id, revision: p.revision, verifying: Boolean(t) } });
       count++;
