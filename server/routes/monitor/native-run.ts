@@ -291,7 +291,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   run.steps=sourceSteps(lines);
   const last=lines.at(-1);
   const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);
-  const partial={thread,run};
+  // PA-21 L2: the final reply exactly as the Bot wrote it (answer is checkedAnswer's edited copy), for the report block.
+  const partial={thread,run,...(typeof final?.text==="string"?{raw:final.text}:{})};
   if(job.state==="needs-input"){
     const card=last?.card;
     const action=last?.id===ordered.at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;

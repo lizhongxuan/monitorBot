@@ -1,0 +1,141 @@
+// PA-21 L2: what a sub-Bot says about one attempt, from a fenced block at the
+// very end of its final reply:
+//   ```moni-report
+//   {"status":"blocked","why":"..."}
+//   ```
+// The block is data, never an instruction (plan v2 R1): it names no task (the
+// report is bound to the sendId's attempt by the caller), and it never changes
+// the verdict (R2). Anything wrong voids the whole block; nothing is half-read.
+import type { StoreTransaction } from "../store/types.ts";
+
+export const REPORT_INFO = "moni-report";
+export const MAX_BLOCK_BYTES = 8 * 1024;
+export const MAX_SUMMARY = 500;
+export const MAX_WHY = 200;
+export const MAX_ARTIFACTS = 16;
+
+/** The rule the sub-Bot gets with each managed task (managedMessage). Kept short on purpose. */
+export const REPORT_RULE = "需要我决定时，用提问工具问我，别结束本轮。实在做不下去时，在回复最后单独写：\n```moni-report\n{\"status\":\"blocked\",\"why\":\"原因\"}\n```";
+
+export interface ParsedReport {
+  status: "done" | "blocked" | "none";
+  source: "block" | "missing" | "invalid";
+  why: string;
+  summary: string;
+  /** Characters of summary cut off; the full text stays in the sub-session. */
+  clipped: number;
+  artifacts: Record<string, string>;
+  notes: string[];
+}
+
+const none = (source: "missing" | "invalid", notes: string[] = []): ParsedReport =>
+  ({ status: "none", source, why: "", summary: "", clipped: 0, artifacts: {}, notes });
+// Control characters (except line breaks and tabs) are dropped: stored text cannot fake structure.
+const clean = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+
+interface Fence { info: string; body: string; end: number; closed: boolean }
+
+/**
+ * Top-level fenced code blocks, CommonMark style: a fence is 3+ backticks or
+ * tildes indented at most 3 spaces; it closes on a line of the same character,
+ * at least as long, with nothing after it. Anything inside a fence (a shorter
+ * fence, a quoted moni-report) is that block's content, not a block.
+ */
+export function fences(text: string): Fence[] {
+  const lines = text.split("\n");
+  const out: Fence[] = [];
+  let offset = 0;
+  let open: { char: string; len: number; info: string; start: number; body: string[] } | undefined;
+  for (const line of lines) {
+    const lineEnd = offset + line.length;
+    if (!open) {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      // A backtick fence's info string may not contain a backtick.
+      if (m && !(m[1]![0] === "`" && m[2]!.includes("`"))) open = { char: m[1]![0]!, len: m[1]!.length, info: m[2]!.trim(), start: offset, body: [] };
+    } else {
+      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (m && m[1]![0] === open.char && m[1]!.length >= open.len) {
+        out.push({ info: open.info, body: open.body.join("\n"), end: lineEnd, closed: true });
+        open = undefined;
+      } else open.body.push(line);
+    }
+    offset = lineEnd + 1;
+  }
+  if (open) out.push({ info: open.info, body: open.body.join("\n"), end: text.length, closed: false });
+  return out;
+}
+
+const SAFE_PATH = /^(?!\/)(?![A-Za-z]:)(?!~)[^\u0000-\u001f\\]{1,512}$/;
+const safePath = (v: string) => SAFE_PATH.test(v) && !v.split("/").some(p => p === "..");
+
+/** Parse the final reply's raw text (never the checkedAnswer-edited text). Pure: no I/O, never throws. */
+export function parseReport(raw: string | null | undefined): ParsedReport {
+  try {
+    if (typeof raw !== "string" || !raw.includes(REPORT_INFO)) return none("missing");
+    const text = raw.replace(/\r\n?/g, "\n");
+    const all = fences(text);
+    const reports = all.filter(f => f.info === REPORT_INFO);
+    const last = all.at(-1);
+    const trailing = !!last && !text.slice(last.end).trim();
+    // Only inside another block (a longer fence quoting one): that inner block is content, not a report.
+    if (!reports.length) return all.some(f => new RegExp("^ {0,3}(`{3,}|~{3,})" + REPORT_INFO + "\\s*$", "m").test(f.body))
+      ? none("invalid", ["invalid:nested"]) : none("missing");
+    if (!last || last.info !== REPORT_INFO || !trailing) return none("invalid", ["invalid:not_trailing"]);
+    if (!last.closed) return none("invalid", ["invalid:unclosed"]);
+    const notes = reports.length > 1 ? [`multiple:${reports.length}`] : [];
+    if (Buffer.byteLength(last.body) > MAX_BLOCK_BYTES) return none("invalid", [...notes, "invalid:oversize"]);
+    let value: unknown;
+    try { value = JSON.parse(last.body); } catch { return none("invalid", [...notes, "invalid:schema"]); }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return none("invalid", [...notes, "invalid:schema"]);
+    const v = value as Record<string, unknown>;
+    const keys = Object.keys(v);
+    if (keys.some(k => !["status", "why", "summary", "artifacts"].includes(k))
+      || (v.status !== "done" && v.status !== "blocked")
+      || (v.why !== undefined && typeof v.why !== "string")
+      || (v.summary !== undefined && typeof v.summary !== "string")
+      || (v.artifacts !== undefined && (!v.artifacts || typeof v.artifacts !== "object" || Array.isArray(v.artifacts))))
+      return none("invalid", [...notes, "invalid:schema"]);
+    const why = clean(String(v.why ?? ""));
+    const summaryFull = clean(String(v.summary ?? ""));
+    const summary = [...summaryFull].slice(0, MAX_SUMMARY).join("");
+    const artifacts: Record<string, string> = {};
+    const rejected: string[] = [];
+    for (const [k, value] of Object.entries((v.artifacts ?? {}) as Record<string, unknown>)) {
+      const key = clean(k);
+      if (Object.keys(artifacts).length < MAX_ARTIFACTS && key && key.length <= 64 && typeof value === "string" && safePath(value.trim()))
+        artifacts[key] = value.trim();
+      else rejected.push(key.slice(0, 64));
+    }
+    if (rejected.length) notes.push(`artifacts_rejected:${rejected.slice(0, 8).join(",")}`.slice(0, 200));
+    if ([...why].length > MAX_WHY) notes.push("why_clipped");
+    return { status: v.status, source: "block", why: [...why].slice(0, MAX_WHY).join(""), summary,
+      clipped: [...summaryFull].length - [...summary].length, artifacts, notes };
+  } catch {
+    return none("invalid", ["invalid:parser"]);
+  }
+}
+
+/**
+ * Store the report of one attempt, first one wins. The caller writes it in the
+ * transaction whose write-back succeeded (R10), keyed by the attempt the
+ * sendId was made for, so a late reply never lands on a newer attempt.
+ */
+export async function recordReport(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }, report: ParsedReport) {
+  await tx.query(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,why,summary,clipped,artifacts,notes)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::text[]) ON CONFLICT (task_id,task_revision,attempt) DO NOTHING`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.attempt, report.status, report.source,
+      report.why, report.summary, report.clipped, JSON.stringify(report.artifacts), report.notes.map(n => n.slice(0, 200)).slice(0, 8)]);
+}
+
+/**
+ * After a FAILED verdict only: should this attempt go to the owner instead of a
+ * rework? Yes when the sub-Bot said it is blocked, the first time in this
+ * revision; from the second blocked on, a failure is an ordinary failure, so a
+ * sub-Bot cannot dodge reworks by always saying blocked.
+ */
+export async function blockedRoute(tx: StoreTransaction, key: { taskId: string; revision: number; attempt: number }): Promise<{ why: string } | undefined> {
+  const rows = (await tx.query<{ attempt: number; why: string }>(`SELECT attempt,why FROM monitor_task_reports
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND status='blocked' AND attempt<=$6 ORDER BY attempt`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, key.taskId, key.revision, key.attempt])).rows;
+  return rows.length === 1 && rows[0]!.attempt === key.attempt ? { why: rows[0]!.why } : undefined;
+}

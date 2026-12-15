@@ -15,6 +15,7 @@ import {
   authorizationContext, evaluate, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
+import { blockedRoute, REPORT_RULE } from "../ledger/report.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
   DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
@@ -42,7 +43,8 @@ import {
 export { MANAGED_JOB_KINDS } from "../tasks.ts";
 
 // signal: the job's lease; a lost lease stops a running check command (R6 P2-14).
-export interface ManagedDeps { database: MonitorDatabase; origin: string; root: string; sweepEveryMs?: number; signal?: AbortSignal }
+// ledger: PA-21 on (MONITOR_LEDGER): a sub-Bot's "blocked" report may send a failed check to the owner.
+export interface ManagedDeps { database: MonitorDatabase; origin: string; root: string; sweepEveryMs?: number; signal?: AbortSignal; ledger?: boolean }
 
 // UI P1-1: three tries in one planning thread, then three more in a fresh
 // thread (a thread that went wrong tends to stay wrong). Only then does the
@@ -884,7 +886,7 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
 }
 
 /** What a managed task's first message says: the workspace, the brief and the requirement. */
-export async function managedMessage(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string) {
+export async function managedMessage(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string, ledger = false) {
   const c = (await tx.query<{ workspace_path: string }>(`SELECT workspace_path FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`,
     [taskId, revision])).rows[0];
   const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
@@ -892,7 +894,7 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
   if (!c) return;
   const brief = plan?.output.value.plan.brief;
   return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
-    sandboxHint(c.workspace_path) + (brief ? `\n\n说明：${brief}` : "") + `\n\n需求：\n${spec}`;
+    sandboxHint(c.workspace_path) + (ledger ? "\n" + REPORT_RULE : "") + (brief ? `\n\n说明：${brief}` : "") + `\n\n需求：\n${spec}`;
 }
 
 // ----- R6 P1-13: running sub-Bot code without the sandbox asks the owner -----
@@ -1053,6 +1055,14 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       [...owner(tx), randomUUID(), task.managed_bot_id, `完成下面的需求，产物写在 {workspace}。\n\n需求：\n${redactSecrets(task.spec)}`,
         JSON.stringify(criteria.checks), p.taskId, p.revision, ctx.inputs ? inputsDir(p.taskId, p.revision) : null, JSON.stringify(files),
         requestDigest(criteria.checks)]);
+    // PA-21 L2: only after a FAILED verdict, a sub-Bot that said it cannot go on goes to the owner
+    // (no rework spent), the first time per revision; later it is an ordinary failure (plan v2 R2).
+    const blocked = deps.ledger ? await blockedRoute(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }) : undefined;
+    if (blocked) {
+      await appendAudit(tx, { action: "task.blocked.routed", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
+        details: { revision: p.revision, attempt: task.attempt } });
+      return askOwner(tx, deps.root, task, where, key, rework, why, blocked.why);
+    }
     const allowed = criteria.rework_budget + criteria.rework_granted;
     if (rework < allowed) {
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='QUEUED',acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$7
@@ -1080,10 +1090,12 @@ async function reworkPattern(tx: StoreTransaction, task: Pick<TaskRow, "managed_
 }
 
 /** Over the rework budget: the owner decides, through a PA-02a confirmation bound to this revision. */
-async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where: string, key: unknown[], rework: number, why: string) {
+// blocked: PA-21, the sub-Bot said it cannot go on (its words, as data). The owner always sees that card:
+// it is never delegated, and "再返工一次" grants the round it uses, so no rework budget is spent.
+async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where: string, key: unknown[], rework: number, why: string, blocked?: string) {
   const pattern = await reworkPattern(tx, task);
   const itemRef = reworkItem(task);
-  const delegatedBefore = (await tx.query(`SELECT 1 FROM monitor_decisions WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+  const delegatedBefore = blocked !== undefined || (await tx.query(`SELECT 1 FROM monitor_decisions WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND pattern_digest=$4 AND item_ref=$5 AND source='delegated'`, [...owner(tx), patternDigest(normalizePattern(pattern)), itemRef])).rowCount;
   if (!delegatedBefore) {
     const loaded = await authorizationContext(tx, root, task.id);
@@ -1107,12 +1119,14 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
       return;
     }
   }
-  const id = `${REWORK_CARD}${task.id}:${task.revision}:${rework}`;
+  const id = `${REWORK_CARD}${task.id}:${task.revision}:${rework}${blocked !== undefined ? ":blocked" : ""}`;
   const action: ChatAction = { kind: "question", id, turnId: sendIdOf({ taskId: task.id, revision: task.revision, attempt: task.attempt }),
-    title: `已返工 ${rework} 次仍未通过验收`, detail: why, options: [REWORK_AGAIN, REWORK_END] };
+    ...(blocked !== undefined
+      ? { title: "子 Bot 说做不下去", detail: `子 Bot 说：${blocked || "没有说原因"}\n验收没通过：${why}`.slice(0, 600) }
+      : { title: `已返工 ${rework} 次仍未通过验收`, detail: why }), options: [REWORK_AGAIN, REWORK_END] };
   const run = { ...(task.native_run ?? { since: Date.now(), steps: [] }), pending: action };
   const moved = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',acceptance='FAILED',native_run=$7::jsonb,summary=$8 WHERE ${where}`,
-    [...key, JSON.stringify(run), `返工 ${rework} 次仍未通过验收，需要你决定`]);
+    [...key, JSON.stringify(run), blocked !== undefined ? "子 Bot 说做不下去，需要你决定" : `返工 ${rework} 次仍未通过验收，需要你决定`]);
   if (!moved.rowCount) return;
   await requestConfirmation(tx, { taskId: task.id, revision: task.revision, action: "rework.extend", actionDigest: id,
     targetDigest: requestDigest([task.id, task.revision, id]), ttlMs: 24 * 3_600_000 });

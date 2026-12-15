@@ -18,6 +18,7 @@ import {
   enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
+import { parseReport, recordReport } from "./ledger/report.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
 // reads its thread. Upstream calls run outside transactions. Every write-back
@@ -25,7 +26,7 @@ import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 // holder can only append to the archive of its own revision.
 
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 // R5 line H: OpenMausBot's default per-Bot thread limit (PA-04), used when the config names none.
 export const DEFAULT_TASK_MAX_RUNNING = 16;
 const LOCAL_QUEUE_MS = 3_000;
@@ -134,7 +135,8 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if (job.kind === TASK_PAUSE) return pauseTask(deps, scope, job);
   if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
     if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
-    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}) }, scope, job);
+    return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}),
+      ...(deps.config.ledger ? { ledger: true } : {}) }, scope, job);
   }
   throw new Error("UNKNOWN_JOB_KIND");
 }
@@ -185,7 +187,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     if (!profile) return { wait: "等待可用的执行助手" };
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
-    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt) : undefined;
+    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
     return { task, profile, brief };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
@@ -462,6 +464,10 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
     if (!await writeBack(tx, key, { status, summary, ...(run ? { run } : {}) })) return;
+    // PA-21 L2: a sub-Bot's report block, only with this successful write-back (R10) and keyed by
+    // the attempt the polled sendId belongs to. It is data for the board and the blocked route, never the verdict.
+    if (config.ledger && task.managed_bot_id && (status === "CHECKING" || status === "DONE"))
+      await recordReport(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, parseReport("raw" in state ? state.raw : undefined));
     if (status === "NEEDS_CONFIRM" && run?.pending)
       await openConfirmation(tx, { taskId: p.taskId, revision: p.revision, thread: task.thread_id!, sendId, action: run.pending });
     else if (status !== "NEEDS_CONFIRM") await voidCardConfirmations(tx, p.taskId, null, "执行端已不再等待这次确认");

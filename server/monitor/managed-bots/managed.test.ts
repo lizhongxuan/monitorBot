@@ -146,7 +146,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   let origin = "", root = "";
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
   let headers: Record<string, string>;
-  const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root }, managed: { root } });
+  // PA-21 L2: the ledger is off for the PA-05 tests (as before) and on for the blocked-route test.
+  let ledger = false;
+  const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root, ledger }, managed: { root } });
 
   const api = (method: "GET" | "POST", url: string, payload?: object) =>
     app.inject({ method, url: "/api/monitor" + url, headers, ...(payload ? { payload } : {}) });
@@ -908,4 +910,45 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       });
     }
   });
+
+  it("PA-21 L2: a blocked report never changes the verdict; after a FAILED check the first one goes to the owner without spending rework, the second is ordinary", async () => {
+    ledger = true;
+    const sub = fake.hooks.sub;
+    let calls = 0;
+    const said = "```moni-report\n{\"status\":\"blocked\",\"why\":\"没有订单库的读权限\"}\n```";
+    plans.set("[卡住]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试一次" }
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } });
+    plans.set("[说卡住但做完了]", () => ({ capability: "order-export", subBot: null,
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    fake.hooks.sub = (soul, text, ws) => {
+      if (text.includes("[说卡住但做完了]")) return { files: { "orders.csv": header(["订单号"]) }, reply: "做完了\n" + said };
+      if (!text.includes("[卡住]") && !text.includes("再试一次")) return sub(soul, text, ws);
+      calls++;
+      // Attempts 1 and 2 say blocked and write nothing; attempt 3 does the work.
+      return calls >= 3 ? { files: { "orders.csv": header(["订单号"]) }, reply: "这次做完了" } : { reply: "做不下去了。\n" + said };
+    };
+    try {
+      // Saying blocked while the evidence passes: the evidence wins.
+      const ok = await accept("[说卡住但做完了] 导出订单");
+      expect((await settle([ok.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect(await q("SELECT status,source FROM monitor_task_reports WHERE task_id=$1", [ok.id])).toEqual([{ status: "blocked", source: "block" }]);
+
+      const t = await accept("[卡住] 导出订单");
+      const [asked] = await settle([t.id]);
+      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", summary: "子 Bot 说做不下去，需要你决定" });
+      expect(asked!.confirmation!.action).toMatchObject({ kind: "question", title: "子 Bot 说做不下去" });
+      expect((asked!.confirmation!.action as { detail: string }).detail).toContain("没有订单库的读权限");
+      // No rework was planned or spent.
+      expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [t.id])).toEqual([]);
+      // The rule reached the sub-Bot with its task (and only the short rule).
+      expect(fake.messages.some(m => m.text.includes("[卡住]") && m.text.includes("```moni-report"))).toBe(true);
+      // Owner: try again. The second blocked is an ordinary failure: a normal rework follows, then the work passes.
+      expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再返工一次" })).statusCode).toBe(200);
+      const [done] = await settle([t.id], 60, x => x.status === "DONE" || x.status === "FAILED" || (x.status === "NEEDS_CONFIRM" && x.attempt > 2));
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 3 });
+      expect(await q<{ attempt: number; status: string }>("SELECT attempt,status FROM monitor_task_reports WHERE task_id=$1 ORDER BY attempt", [t.id]))
+        .toEqual([{ attempt: 1, status: "blocked" }, { attempt: 2, status: "blocked" }, { attempt: 3, status: "none" }]);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [t.id])).toHaveLength(1);
+    } finally { fake.hooks.sub = sub; ledger = false; }
+  }, 60_000);
 });
