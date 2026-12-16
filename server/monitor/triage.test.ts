@@ -65,6 +65,21 @@ describe("D2 limits and verdict files", () => {
       await processJob(f.database, f.scope, job, f.pool, config, undefined);
     }
   }
+  /** A new record like `fromRef`'s, about `newRef`, with its deferred model job (as the worker queues it). */
+  async function copyRecord(fromRef: string, newRef: string) {
+    const [first] = await q<{ id: string }>("SELECT id FROM source_events WHERE source_id=$1 AND source_event_id=$2", [capabilityId, fromRef]);
+    const sourceEventId = randomUUID();
+    await f.adminPool.query(`INSERT INTO source_events SELECT (jsonb_populate_record(NULL::source_events, to_jsonb(s) || jsonb_build_object('id', $2::uuid,
+        'source_event_id', $3::text, 'payload', s.payload || jsonb_build_object('sourceEventId', $3::text, 'objectRef', $4::text)))).* FROM source_events s WHERE s.id=$1`,
+      [first!.id, sourceEventId, newRef + "-src", newRef]);
+    const [earlier] = await q<{ payload: Record<string, unknown> }>(`SELECT payload FROM jobs WHERE kind=$1 AND payload->>'sourceEventId'=$2
+      ORDER BY created_at LIMIT 1`, [SOURCE_EVENT_MODEL, first!.id]);
+    const { investigated: _none, ...payload } = earlier!.payload;
+    const job = randomUUID();
+    await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: SOURCE_EVENT_MODEL, aggregateType: "source_event", aggregateId: sourceEventId,
+      payload: { ...payload, sourceEventId, objectRef: newRef } }));
+    return { sourceEventId, job };
+  }
   const verdictOf = (ref: string) => q<{ outcome: string; reason: string; model: string }>(`SELECT v.outcome, v.reason, v.model_id AS model FROM verdicts v
     JOIN monitor_events e ON e.id=v.event_id WHERE e.object_ref=$1 ORDER BY v.created_at DESC LIMIT 1`, [ref]);
 
@@ -106,20 +121,26 @@ describe("D2 limits and verdict files", () => {
     await drain(["source.event.evaluate", SOURCE_EVENT_MODEL]);
     // The rule's own RISK never waits for (or goes to) a triage.
     expect(await verdictOf("build-risk")).toEqual([expect.objectContaining({ outcome: "RISK", model: "deterministic-rule-evaluator" })]);
-    const triages = await q<{ object_ref: string; title: string; spec: string; triage: boolean }>(`SELECT i.object_ref, t.title, r.spec FROM monitor_event_investigations i
+    const triages = await q<{ object_ref: string; title: string; spec: string; events: number }>(`SELECT i.object_ref, t.title, r.spec,
+        cardinality(i.source_event_ids) AS events FROM monitor_event_investigations i
       JOIN monitor_tasks t ON t.id=i.task_id JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=1 WHERE i.rule_id=$1 ORDER BY i.object_ref`, [ruleId]);
-    // Limit 2 a day: build-x1 and build-x2 are triaged, build-x3 is not.
-    expect(triages.map(t => [t.object_ref, t.title])).toEqual([["build-x1", "细查：build-x1"], ["build-x2", "细查：build-x2"]]);
+    // Retest P2-V2 (release): the rule's three undecidable records fold into one triage (one task judges the pattern).
+    expect(triages.map(t => [t.object_ref, t.title, t.events])).toEqual([["build-x1", "细查：build-x1", 3]]);
     expect(triages[0]!.spec).toContain("规则为什么判不了");
+    expect(triages[0]!.spec).toContain("同一规则 30 分钟内其它判不了的异常也并到这个研判");
+    // Limit 2 a day: after the window, a second triage opens; a third is past the limit, told once, and goes to 异常.
+    const held = async () => { const id = randomUUID(); await f.database.transaction(f.scope, tx => enqueueJob(tx, { id, kind: "d2.test.held", aggregateType: "source_event", aggregateId: id, payload: {} })); return id; };
+    const closeWindows = () => q("UPDATE monitor_event_investigations SET window_until=clock_timestamp() WHERE rule_id=$1", [ruleId]);
+    const open = async (ref: string) => openInvestigation(f.database, f.scope, { origin, job: { id: await held() }, sourceEventId: randomUUID(), objectRef: ref,
+      objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"] });
+    await closeWindows();
+    expect(await open("build-x9")).toEqual(expect.any(String));
+    await closeWindows();
+    expect(await open("build-x10")).toBeUndefined();
     const limited = await q<{ title: string; body: string }>(`SELECT title, body FROM monitor_reminders WHERE kind='NOTICE' AND notice_event='TRIAGE_LIMIT'`);
     expect(limited).toEqual([{ title: "规则「构建必须通过」今天细查次数用完了，要你看", body: expect.stringContaining("今天细查了 2 次，每条规则每天最多 2 次") }]);
-    // build-x3 went on at once: without a model Bot it stays UNKNOWN by rule for the owner (the 异常 page).
-    expect(await verdictOf("build-x3")).toEqual([expect.objectContaining({ outcome: "UNKNOWN", model: "deterministic-rule-evaluator" })]);
     // Told once a day: another limited triage adds no second line.
-    const job = randomUUID();
-    await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: "d2.test.held", aggregateType: "source_event", aggregateId: job, payload: {} }));
-    expect(await openInvestigation(f.database, f.scope, { origin, job: { id: job }, sourceEventId: randomUUID(), objectRef: "build-x9", objectType: "build",
-      ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"] })).toBeUndefined();
+    expect(await open("build-x11")).toBeUndefined();
     expect(await q(`SELECT 1 FROM monitor_reminders WHERE notice_event='TRIAGE_LIMIT'`)).toHaveLength(1);
     // The tasks are triage tasks: the sub-session list shows them as one 细查记录.
     const listed = await q<{ triage: boolean }>(`SELECT EXISTS (SELECT 1 FROM monitor_event_investigations i WHERE i.task_id=t.id) AS triage
@@ -128,8 +149,14 @@ describe("D2 limits and verdict files", () => {
   }, 60_000);
 
   it("a sub-Bot's RISK alerts, its UNKNOWN goes to the owner (要你看); the owner's 算正常 takes it out of 等你决定", async () => {
-    const rows = await q<{ id: string; object_ref: string; task_id: string }>(`SELECT id, object_ref, task_id FROM monitor_event_investigations
-      WHERE rule_id=$1 ORDER BY object_ref`, [ruleId]);
+    // The folded triage (build-x1..x3) and a new record of another object (build-x5), triaged on its own.
+    const five = await copyRecord("build-x2", "build-x5");
+    const fiveId = await openInvestigation(f.database, f.scope, { origin, job: { id: five.job }, sourceEventId: five.sourceEventId, objectRef: "build-x5",
+      objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: 10 });
+    const folded = (await q<{ id: string; object_ref: string; task_id: string }>(`SELECT id, object_ref, task_id FROM monitor_event_investigations
+      WHERE rule_id=$1 AND object_ref='build-x1'`, [ruleId]))[0]!;
+    const fiveRow = (await q<{ id: string; object_ref: string; task_id: string }>("SELECT id, object_ref, task_id FROM monitor_event_investigations WHERE id=$1", [fiveId]))[0]!;
+    const rows = [folded, fiveRow];
     const ws: string[] = [];
     try {
       for (const [r, v] of [[rows[0]!, { verdict: "RISK", reason: "同一台没登记的设备 10 分钟内认证失败 6 次", evidence: ["登录日志 10:15–10:35"] }],
@@ -141,8 +168,10 @@ describe("D2 limits and verdict files", () => {
       }
       expect(await f.database.transaction(f.scope, tx => sweepInvestigations(tx))).toEqual({ decided: 2, fellBack: 0 });
       await drain([SOURCE_EVENT_MODEL]);
-      expect((await verdictOf("build-x1"))[0]).toMatchObject({ outcome: "RISK", reason: expect.stringMatching(/^细查子 Bot：确认异常。同一台没登记的设备.*证据：登录日志/) });
-      expect((await verdictOf("build-x2"))[0]).toMatchObject({ outcome: "UNKNOWN", reason: expect.stringMatching(/^细查子 Bot：还是判不了。/) });
+      // The folded triage's verdict is written to every event in it (P2-V2).
+      for (const ref of ["build-x1", "build-x2", "build-x3"])
+        expect((await verdictOf(ref))[0], ref).toMatchObject({ outcome: "RISK", reason: expect.stringMatching(/^细查子 Bot：确认异常。同一台没登记的设备.*证据：登录日志/) });
+      expect((await verdictOf("build-x5"))[0]).toMatchObject({ outcome: "UNKNOWN", reason: expect.stringMatching(/^细查子 Bot：还是判不了。/) });
       // RISK: the rule's alert (a notification to the owner); UNKNOWN: one line at once and the 要你看 card.
       expect(await q(`SELECT 1 FROM notifications n JOIN tickets t ON t.id=n.ticket_id JOIN monitor_events e ON e.id=t.event_id WHERE e.object_ref='build-x1'`))
         .not.toHaveLength(0);
@@ -153,11 +182,11 @@ describe("D2 limits and verdict files", () => {
         .toEqual([{ summary: expect.stringContaining("细查结论：RISK") }]);
       const record = await f.database.transaction(f.scope, tx => listTriage(tx));
       expect(record.title).toBe("核查助手 · 细查记录");
-      const unknown = record.items.find(i => i.objectRef === "build-x2")!;
+      const unknown = record.items.find(i => i.objectRef === "build-x5")!;
       expect(unknown).toMatchObject({ verdict: "UNKNOWN", ownerChoice: null, eventIds: [expect.any(String)] });
       const before = await f.database.transaction(f.scope, tx => pendingDecisions(tx));
       await f.database.transaction(f.scope, tx => decideTriage(tx, unknown.id, "pass"));
-      expect((await verdictOf("build-x2"))[0]).toMatchObject({ outcome: "PASS", model: "owner" });
+      expect((await verdictOf("build-x5"))[0]).toMatchObject({ outcome: "PASS", model: "owner" });
       expect((await f.database.transaction(f.scope, tx => pendingDecisions(tx))).anomalies).toBe(before.anomalies - 1);
       // Answered once; a decided triage (RISK) is not the owner's to answer.
       await expect(f.database.transaction(f.scope, tx => decideTriage(tx, unknown.id, "risk"))).rejects.toMatchObject({ statusCode: 409 });
@@ -231,13 +260,18 @@ describe("D2 limits and verdict files", () => {
 
   it("roles review P2-3: two objects of one rule at once open one triage past the limit's last slot; the day is this computer's own", async () => {
     const held = async () => { const id = randomUUID(); await f.database.transaction(f.scope, tx => enqueueJob(tx, { id, kind: "d2.test.held", aggregateType: "source_event", aggregateId: id, payload: {} })); return id; };
+    await q("UPDATE monitor_event_investigations SET window_until=clock_timestamp() WHERE rule_id=$1", [ruleId]);
     const used = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_event_investigations WHERE rule_id=$1", [ruleId]))[0]!.n;
     const [j1, j2] = [await held(), await held()];
-    // One slot left: the count is taken under the rule's lock, so only one of the two gets it.
+    // One slot left, two objects at once: the count and the open are taken under the rule's lock, so one triage opens
+    // and the other joins it (never two triages, never past the limit).
     const both = await Promise.all([j1, j2].map((id, i) => openInvestigation(f.database, f.scope, { origin, job: { id }, sourceEventId: randomUUID(),
       objectRef: "build-race-" + i, objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: used + 1 })));
-    expect(both.filter(Boolean)).toHaveLength(1);
+    expect(both[0]).toEqual(expect.any(String));
+    expect(both[1]).toBe(both[0]);
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_event_investigations WHERE rule_id=$1", [ruleId]))[0]!.n).toBe(used + 1);
     // An injected time tomorrow (this computer's calendar) starts a new count.
+    await q("UPDATE monitor_event_investigations SET window_until=clock_timestamp() WHERE rule_id=$1", [ruleId]);
     expect(await openInvestigation(f.database, f.scope, { origin, job: { id: await held() }, sourceEventId: randomUUID(), objectRef: "build-next-day",
       objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: 1, now: new Date(Date.now() + 86_400_000) })).toBeTruthy();
   });
