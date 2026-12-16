@@ -49,3 +49,8 @@ BEGIN
     'project_id = NULLIF(current_setting(''app.project'', true), '''')::uuid AND ' ||
     'user_id = current_setting(''app.user'', true))';
 END $$;
+
+-- Retest G1 P1-13: a field-remap switch commits with its own SWITCHING run record, finished by the next run if the worker stops.
+ALTER TABLE monitor_field_remap_runs DROP CONSTRAINT monitor_field_remap_runs_status_check;
+ALTER TABLE monitor_field_remap_runs ADD CONSTRAINT monitor_field_remap_runs_status_check
+  CHECK (status IN ('FAILED', 'NEEDS_CONFIRM', 'SWITCH_FAILED', 'SWITCHED', 'ROLLED_BACK', 'SWITCHING'));
