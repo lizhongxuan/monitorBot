@@ -22,6 +22,7 @@ import type { FieldRemapRunView, FieldRemapStatus } from "../../web/monitor/src/
 import {
   activateCombination, ensureRunningCombination, proposeCombination, restoreCombination,
 } from "./config-combinations.ts";
+import { tellNotice } from "./notice-reminders.ts";
 import { ensureFixTask, notifyFault, readPath, ruleFields, valueKind } from "./patrol.ts";
 import { evaluateRuleDefinition } from "./rule-evaluator.ts";
 import { appendAudit, createRuleVersion, reviewRuleVersion } from "./store/repositories.ts";
@@ -491,6 +492,13 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
       continue;
     }
     await saveRun(database, scope, faultId, p, { status: "SWITCHED", reason: "复验全部通过。", checks: [...checks, post], toVersion: done2.toVersion, diff, evidence });
+    // D1: an automatic repair is told on the spot as one NOTICE line (once per rule version).
+    await database.transaction(scope, async (tx) => {
+      const name = (await tx.query<{ name: string }>("SELECT name FROM rules WHERE organization_id=$1 AND project_id=$2 AND id=$3",
+        [scope.organizationId, scope.projectId, ruleId])).rows[0]?.name;
+      await tellNotice(tx, { event: "AUTO_REPAIR", target: { type: "rule", id: ruleId, ...(name ? { name } : {}) }, version: done2.toVersion,
+        detail: `数据来源的字段变了，已按预授权改字段映射并复验通过，现在跑第 ${done2.toVersion} 版。要退回第 ${p.fromVersion} 版，在「监控」页回滚。` });
+    }).catch(() => process.stderr.write("remap notice failed\n"));
     outcomes.push({ ruleId, status: "SWITCHED" });
   }
   // Anything not fixed automatically goes to a person: the PA-16 repair task.

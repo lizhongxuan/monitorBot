@@ -1,0 +1,125 @@
+// D1 一行告知 and 等你决定计数 (roles plan). tellNotice is called in the same transaction as the event it
+// tells about: a 不报 event only writes an audit row; a NOTICE event writes one reminder line per member,
+// told once per thing + event + version, and merged with the same thing's line from the last 10 seconds.
+// The line is shown as a reminder in the main session, never as a chat turn.
+import { randomUUID } from "node:crypto";
+import { pendingSplit, type PendingSplit } from "../../web/monitor/src/pending-contract.ts";
+import { MERGE_WINDOW_MS, noticeDedupeKey, noticeLine, noticeTier, type NoticeEvent } from "./notice-tier.ts";
+import { appendAudit } from "./store/repositories.ts";
+import type { StoreTransaction } from "./store/types.ts";
+
+export type TellResult = { told: "silent" | "elsewhere" } | { told: "notice"; created: number; merged: number; repeated: number };
+
+async function recipients(tx: StoreTransaction, users?: string[]): Promise<string[]> {
+  const { organizationId, projectId, userId } = tx.scope;
+  // Without a named owner the line goes to the scope's member, else to every active member (as alerts do).
+  const wanted = users ?? [userId];
+  const rows = (await tx.query<{ userId: string }>(
+    `SELECT user_id AS "userId" FROM project_memberships WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE'
+      AND ($3::text[] IS NULL OR user_id = ANY($3::text[])) ORDER BY user_id`,
+    [organizationId, projectId, wanted],
+  )).rows.map((r) => r.userId);
+  if (rows.length || users) return rows;
+  return (await tx.query<{ userId: string }>(
+    `SELECT user_id AS "userId" FROM project_memberships WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`,
+    [organizationId, projectId],
+  )).rows.map((r) => r.userId);
+}
+
+/** Cards still waiting on the same task (定法 4: the line then says "另有 N 件要你决定"). */
+async function waitingOn(tx: StoreTransaction, n: NoticeEvent, userId: string): Promise<number> {
+  if (n.target.type !== "task" || !/^[0-9a-f-]{36}$/i.test(n.target.id)) return 0;
+  return Number((await tx.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM monitor_confirmations WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+      AND task_id=$4::uuid AND state='PENDING' AND expires_at > clock_timestamp()`,
+    [tx.scope.organizationId, tx.scope.projectId, userId, n.target.id],
+  )).rows[0]?.n ?? 0);
+}
+
+export async function tellNotice(tx: StoreTransaction, n: NoticeEvent, options: { users?: string[]; now?: Date } = {}): Promise<TellResult> {
+  const tier = noticeTier(n.event);
+  if (tier.tier === "silent") {
+    await appendAudit(tx, { action: "notice.silent", objectType: n.target.type, objectId: n.target.id, outcome: "SUCCEEDED",
+      details: { event: n.event, version: String(n.version), ...(n.detail ? { detail: n.detail.slice(0, 500) } : {}) } });
+    return { told: "silent" };
+  }
+  // Alerts, results and cards keep their own paths; only the NOTICE route is written here.
+  if (tier.route !== "NOTICE") return { told: "elsewhere" };
+  const key = noticeDedupeKey(n);
+  const now = options.now ?? new Date();
+  const body = (n.detail ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, 2000);
+  let created = 0, merged = 0, repeated = 0;
+  for (const userId of await recipients(tx, options.users)) {
+    const owner = [tx.scope.organizationId, tx.scope.projectId, userId];
+    // Told once: the key is on its own row, or on the row it was merged into.
+    const seen = await tx.query(`SELECT 1 FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND dedupe_key=$4
+      UNION ALL SELECT 1 FROM audit_log WHERE organization_id=$1 AND project_id=$2 AND action='notice.merged'
+        AND details->>'userId'=$3 AND details->>'key'=$4 LIMIT 1`, [...owner, key]);
+    if (seen.rowCount) { repeated++; continue; }
+    // A sub-Bot's answers by moni add up on one line for as long as it is unread; everything else merges within 10 s.
+    const windowStart = n.event === "MONI_ANSWERED" ? new Date(0) : new Date(now.getTime() - MERGE_WINDOW_MS);
+    const open = (await tx.query<{ id: string; merged: number; body: string }>(
+      `SELECT id, merged_count AS merged, body FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND kind='NOTICE' AND target_type=$4 AND target_id=$5 AND notice_event=$6 AND state<>'READ' AND created_at >= $7
+        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [...owner, n.target.type, n.target.id, n.event, windowStart],
+    )).rows[0];
+    const waiting = await waitingOn(tx, n, userId);
+    if (open) {
+      const count = open.merged + 1;
+      const nextBody = body ? (open.body ? `${open.body}\n${body}` : body).slice(-2000) : open.body;
+      await tx.query(`UPDATE monitor_reminders SET merged_count=$2, title=$3, body=$4, state='GENERATED', updated_at=clock_timestamp()
+        WHERE id=$1`, [open.id, count, noticeLine(n, count, waiting), nextBody]);
+      // The merged key is kept in the audit so a repeat of it is still told only once.
+      await appendAudit(tx, { action: "notice.merged", objectType: "reminder", objectId: open.id, outcome: "SUCCEEDED", details: { userId, key } });
+      merged++;
+      continue;
+    }
+    const inserted = await tx.query(
+      `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, title, body, target_type, target_id, notice_event,
+         task_id, event_id)
+       VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner, key, noticeLine(n, 1, waiting), body, n.target.type, n.target.id, n.event,
+        n.target.type === "task" ? n.target.id : null, n.target.type === "event" ? n.target.id : null],
+    );
+    if (inserted.rowCount) created++; else repeated++;
+  }
+  return { told: "notice", created, merged, repeated };
+}
+
+/**
+ * The one source of the 等你决定 number. Every place that shows it (main header, jump button, progress
+ * panel, 异常 page) reads this, so the parts always add up to the total.
+ * - main: tool approvals moni asked for itself (monitor_tool_calls.approval_task_id) that wait on the owner;
+ * - tasks: the owner's other tasks waiting on them (NEEDS_CONFIRM, or an open card on the task);
+ * - anomalies: 异常 not handled yet (not RESOLVED, latest verdict not PASS), the same rule as the 异常 page;
+ * - monitors: monitor drafts to review (rule / collector current version PENDING) plus open data-source gaps.
+ */
+export async function pendingDecisions(tx: StoreTransaction): Promise<PendingSplit> {
+  const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+  const row = (await tx.query<{ main: number; tasks: number; anomalies: number; monitors: number }>(
+    `WITH waiting AS (
+       SELECT t.id, EXISTS (SELECT 1 FROM monitor_tool_calls c WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id
+                AND c.user_id=t.user_id AND c.approval_task_id=t.id) AS own
+         FROM monitor_tasks t
+        WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.status NOT IN ('DONE','FAILED','CANCELLED')
+          AND (t.status='NEEDS_CONFIRM' OR EXISTS (SELECT 1 FROM monitor_confirmations c WHERE c.organization_id=t.organization_id
+                AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id AND c.task_revision=t.revision
+                AND c.state='PENDING' AND c.expires_at > clock_timestamp())))
+     SELECT
+       (SELECT count(*) FILTER (WHERE own) FROM waiting)::int AS main,
+       (SELECT count(*) FILTER (WHERE NOT own) FROM waiting)::int AS tasks,
+       (SELECT count(*) FROM monitor_events e WHERE e.organization_id=$1 AND e.project_id=$2 AND e.status<>'RESOLVED'
+          AND COALESCE((SELECT v.outcome FROM verdicts v WHERE v.organization_id=e.organization_id AND v.project_id=e.project_id
+                AND v.event_id=e.id ORDER BY v.created_at DESC LIMIT 1), 'UNKNOWN')<>'PASS')::int AS anomalies,
+       ((SELECT count(*) FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
+           AND v.rule_id=r.id AND v.version=r.current_version
+          WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING')
+        + (SELECT count(*) FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
+           AND v.collector_id=k.id AND v.version=k.current_version
+          WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING')
+        + (SELECT count(*) FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN'))::int AS monitors`,
+    owner,
+  )).rows[0];
+  return pendingSplit(row ?? { main: 0, tasks: 0, anomalies: 0, monitors: 0 });
+}

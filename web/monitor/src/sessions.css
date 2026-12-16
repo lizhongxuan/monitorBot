@@ -268,3 +268,10 @@
 .sub-folder { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .sub-folder code { user-select: all; color: var(--text); }
 .rail-facts dd { overflow-wrap: anywhere; }
+/* D1: 等你决定 — one number in the header, the split in the rail, and a jump button with its own row above the input. */
+.mb-workspace .head-pending { margin-left: 6px; padding: 0 8px; }
+.rail-split { font-size: 12.5px; color: var(--muted); margin: 0 4px 8px; }
+.mb-dock { display: flex; justify-content: center; margin-bottom: 8px; }
+.mb-workspace .mb-jump { min-height: 30px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--edge); color: var(--t-amber); background: var(--t-amber-bg); font-size: 13px; font-weight: 600; }
+.task-confirms [data-confirm].is-flash { outline: 2px solid var(--t-amber); outline-offset: 2px; transition: outline-color .3s; }
+@media (prefers-reduced-motion: reduce) { .task-confirms [data-confirm].is-flash { transition: none; } }

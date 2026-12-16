@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
+import { pendingLabel, type PendingSplit } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
 import { batchLabel, botLoad, buildSubRows, doneHead, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
@@ -269,9 +270,11 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
   </div>;
 }
 
-export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }: {
+export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal, pending }: {
   data: SessionData; mainName: string; filter: (f: SubFilter) => void; pickBot: (name: string) => void; settings: () => void;
   pickGoal?: (goalId: string) => void;
+  /** D1: the one 等你决定 number and its split (GET /api/monitor/pending). */
+  pending?: PendingSplit;
 }) {
   // PA-21: the latest three hand-overs of two or more things, unfinished first.
   const batches = goalBatches(data.rows).slice(0, 3);
@@ -297,6 +300,7 @@ export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }
           <b>{batchLabel(b)}</b><small>{b.title}</small>
         </button>)}
       </div>}
+      {pending && pending.total > 0 && <p className="rail-split" data-total={pending.total}>{pendingLabel(pending, mainName)}</p>}
       <p className="rail-counts" aria-label="任务计数">{parts.map(([l, v]) => <span key={l}>{l} <b>{v}</b></span>)}</p>
       <p className="rail-note">单独执行的事都有自己的子会话。点数字在左侧列表里筛出来。</p>
     </section>

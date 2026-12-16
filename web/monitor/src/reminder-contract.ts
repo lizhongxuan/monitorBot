@@ -32,6 +32,10 @@ export interface ReminderView {
   lastShowError: string | null;
   /** PA-21: on the one merged result of several things handed over together (task is then null). */
   goal?: import("./ledger-contract").ReminderGoalRef;
+  /** D1: what a NOTICE line is about, so it links there (看监控、看这条异常、看子会话). */
+  target?: { type: "rule" | "collector" | "task" | "event" | "bot" | "chat"; id: string };
+  /** D1: how many notices about the same thing this one line stands for (merged within 10 seconds). */
+  mergedCount?: number;
 }
 
 export interface ReminderList {
