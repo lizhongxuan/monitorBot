@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { BARE_REPLY, handoverSpec } from "./tasks.ts";
+import { delegationAnswer } from "../routes/monitor/chat.ts";
+
+describe("R9: a hand-over carries the conversation, not just the last line", () => {
+  it("tells a bare agreement from a request of its own", () => {
+    for (const s of ["可以", "好的", "好", "行", "嗯", "OK", "可以，开始吧", "那就这么办", "好的。", "按你说的办"]) expect(BARE_REPLY.test(s), s).toBe(true);
+    for (const s of ["可以帮我写个记事本吗", "好的，改成 JSON", "帮我开发一个五子棋小游戏"]) expect(BARE_REPLY.test(s), s).toBe(false);
+  });
+  it("puts the recent turns, oldest first, after the line the user said; no history means the line alone", () => {
+    expect(handoverSpec("帮我写记事本", [])).toBe("帮我写记事本");
+    const spec = handoverSpec("可以", [{ said: "你好", answer: "你好！" }, { said: "我想要一个 markdown 记事本", answer: "要我现在做吗？" }], "小莫");
+    expect(spec).toBe(["用户在主会话里最后说：「可以」", "", "之前的对话（从早到晚，用来弄清这句话要做什么）：",
+      "用户：你好", "小莫：你好！", "用户：我想要一个 markdown 记事本", "小莫：要我现在做吗？", "用户：可以"].join("\n"));
+    // At most six earlier turns, each clipped.
+    const many = handoverSpec("可以", Array.from({ length: 9 }, (_, i) => ({ said: `第${i}句` + "长".repeat(700), answer: null })));
+    expect(many).not.toContain("第2句");
+    expect(many).toContain("第3句");
+    expect(many.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
+  });
+  it("the main session's reply does not call the task 可以 while its brief is being written", () => {
+    expect(delegationAnswer([{ receipt: "T-000001", title: "正在整理任务说明" }])).toContain("T-000001 · 我先按前面的对话把任务说明写清楚，再交给子 Bot");
+    expect(delegationAnswer([{ receipt: "T-000002", title: "写记事本" }])).toContain("T-000002「写记事本」");
+  });
+});

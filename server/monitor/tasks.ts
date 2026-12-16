@@ -21,12 +21,14 @@ export const TASK_PAUSE = "task.pause";
 export const TASK_ASSIGN = "task.assign";
 export const TASK_CHECK = "task.check";
 export const TASK_IMPROVE = "task.improve";
+// R9: the main Bot answers a sub-Bot's question from the brief and the main-session context, or passes it to the owner.
+export const TASK_ANSWER = "task.answer";
 export const MANAGED_SWEEP = "managed.sweep";
 // Tool registry (bot_create, bot_configure): create and trial-run one sub-Bot version that no task is waiting for.
 export const MANAGED_CREATE = "managed.create";
 // R5 line U: a passed monitor re-runs its frozen command checks (no model call).
 export const TASK_WATCH = "task.watch";
-export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
+export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
 export const DEFAULT_WATCH_MINUTES = 10;
 export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
 // R5 line H: the task loop only sends, polls and stops. Acceptance checks and
@@ -34,7 +36,7 @@ export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAG
 // a pause or a change never waits behind them.
 export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
 // R6 P1-11: monitor re-runs have their own loop, so slow monitors never hold up a new task's planning or acceptance.
-export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP, MANAGED_CREATE] as const;
+export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, MANAGED_SWEEP, MANAGED_CREATE] as const;
 export const TASK_WATCH_LOOP_KINDS = [TASK_WATCH] as const;
 // Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
 export const TASK_COMMAND_PRIORITY = 10;
@@ -123,7 +125,7 @@ interface TaskRow {
   last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
-  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string;
+  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; brief: string | null;
   goal?: TaskGoalRef | null;
   report?: TaskReportView | null;
 }
@@ -171,6 +173,9 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
   CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN jsonb_array_length(t.native_run->'steps') ELSE 0 END AS step_count,
   coalesce((SELECT left(r.spec,1000) FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
      AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=t.revision),'') AS request,
+  (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
+     AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=t.revision AND p.purpose='assign' AND p.status='DONE'
+    ORDER BY p.round DESC,p.seq DESC LIMIT 1) AS brief,
   (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
      FROM monitor_confirmations c
     WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
@@ -205,6 +210,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
     sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request: row.request,
+    ...(row.brief ? { brief: row.brief.slice(0, 4000) } : {}),
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
     ...(row.evidence ? { acceptanceEvidence: { revision: row.evidence.revision, verdict: row.evidence.verdict,
       checks: row.evidence.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
@@ -369,7 +375,8 @@ export type TaskJobPayload = {
   then?: "pause" | "revise";
   // task.dispatch: why this attempt continues earlier work.
   // answer (PA-21): the owner answered the sub-Bot's question block; note carries question and answer.
-  reason?: "resume" | "revise" | "rework" | "answer";
+  // relay (R9): the main Bot answered the sub-Bot's question; same revision and checks.
+  reason?: "resume" | "revise" | "rework" | "answer" | "relay";
   // task.dispatch with reason "rework": the main Bot's instruction and the evidence.
   note?: string;
   // task.improve: the correction round of this revision (1-based).
@@ -553,6 +560,26 @@ export function taskTitle(message: string): string {
   const short = clause.length > 24 ? (clause.split(/[，,：:]/)[0]!.trim() || clause) : clause;
   const title = short.length > 24 ? short.slice(0, 23) + "…" : short;
   return title || "新任务";
+}
+
+/** R9: a reply that only agrees ("可以", "好的，开始吧") names no work of its own; what it agrees to is earlier in the chat. */
+export const BARE_REPLY = /^(?:(?:那|嗯+|好|行|对|是)?[，,\s]*)?(?:可以|好的?|行|嗯+|对|是的?|没问题|ok|okay|yes|sure|开始吧?|去做吧?|做吧|就这样|就这么办|确定|同意|按你说的(?:办|做)?|照你说的(?:办|做)?)(?:[，,\s]*(?:开始吧?|做吧|去做吧?|弄吧|搞吧|来吧|吧|啊|呀))?[。.!！~～\s]*$/i;
+/** R9: the title a task has until the main Bot's plan names it (the main Bot writes the real one). */
+export const PENDING_TITLE = "正在整理任务说明";
+/** R9: the earlier main-session turns that go with a hand-over, oldest first. */
+export interface HandoverTurn { said: string; answer: string | null }
+const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
+/**
+ * R9 (live 4170): the task was the user's last line only ("可以"), so the title was "可以" and the sub-Bot asked
+ * what to do. The requirement now carries the recent main-session turns as data; the main Bot's plan turns them
+ * into the brief (goal, context, the user's words, deliverable, done, limits) and the title.
+ */
+export function handoverSpec(said: string, history: readonly HandoverTurn[], name = DEFAULT_ASSISTANT_NAME): string {
+  const now = said.trim();
+  if (!history.length) return now;
+  const lines = history.slice(-6).flatMap(t => [`用户：${clipTurn(t.said, 600)}`, ...(t.answer ? [`${name}：${clipTurn(t.answer, 900)}`] : [])]);
+  return [`用户在主会话里最后说：「${now}」`, "",
+    "之前的对话（从早到晚，用来弄清这句话要做什么）：", ...lines, `用户：${now}`].join("\n");
 }
 
 /**

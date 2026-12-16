@@ -340,9 +340,55 @@ file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_f
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
 至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只写需求或输入文件里原样出现的文字，不要猜（没读到输入就用检查脚本核对结果本身）。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
+任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
+- goal：要做什么，一两句，写成子 Bot 能直接照做的话。
+- context：对话里和这件事有关的背景（用户说过的要求、你答应过的做法）。
+- userWords：用户的原话，逐字摘几句最关键的（数组）。
+- deliverable：产物是什么、文件名、放在任务工作区哪里。
+- done：怎么算做完，和 acceptance.checks 一一对应。
+- limits：只在任务工作区里读写；写明这次不做什么。
+title：给主人看的短标题，不超过 16 个字，概括这件事，不要用“可以”“好的”这类回话。
+对话和需求里看不出要做什么、写不出 goal 和 done 时，不要编，也不要派活：只回 {"ask":"要问主人的一句话"}，这句话会在主会话里问主人。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
-export const PLAN_SCHEMA_HINT = `{"capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":"给子 Bot 的任务说明（可选）","acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}`;
+export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":{"goal":"…","context":"…","userWords":["…"],"deliverable":"…","done":"…","limits":"…"},"acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}；信息不够时只回 {"ask":"…"}`;
+
+/**
+ * R9: a sub-Bot's question goes to the main Bot first. It answers from the brief and the main-session context; only a
+ * choice the owner must make (or one neither says anything about) goes on to the owner.
+ */
+export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里，子 Bot 停下来问了一个问题。
+任务说明或主会话的对话里已经有答案时，你替主人答，子 Bot 接着做。答案写成子 Bot 能直接照做的一两句话，不要编主人没说过的偏好。
+说明和对话里都没有答案，或者要主人自己拿主意（选方案、花钱、删除、对外发送、改验收标准）时，交给主人答。
+只回复一个 \`\`\`json 代码块：能答 {"answer":"…"}；要主人答 {"owner":"为什么要主人答，一句话"}。`;
+
+export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[] }) {
+  return [ANSWER_GUIDE, "", "任务说明：", input.brief || "（没有单独的说明，见下面的需求）", "", "任务需求（含主会话的对话）：", input.spec, "",
+    "子 Bot 的问题：", input.question, ...(input.options.length ? ["它给的选项：", ...input.options.map(o => "- " + o)] : [])].join("\n");
+}
+
+export function parseAnswer(text: string): { ok: { answer: string } | { owner: string } } | { problems: Problems } {
+  const raw = extractJson(text);
+  if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
+  const clean = (v: unknown) => typeof v === "string" ? v.replace(/[\0-\x08\x0b-\x1f]/g, "").trim() : "";
+  const answer = clean(raw.answer), owner = clean(raw.owner);
+  if (answer && !owner) return answer.length > 2000 ? { problems: ["answer 最多 2000 字"] } : { ok: { answer } };
+  if (owner && !answer) return { ok: { owner: owner.slice(0, 300) } };
+  return { problems: ["只能给 answer 或 owner 其中一个"] };
+}
+
+/** R9: the parts of a task brief, in the order the sub-Bot reads them. */
+export const BRIEF_PARTS = [["goal", "要做什么"], ["context", "对话里的背景"], ["userWords", "用户原话"], ["deliverable", "产物和位置"],
+  ["done", "怎么算做完"], ["limits", "限制"]] as const;
+/** R9: a structured brief as the text the sub-Bot gets and the owner reads in the sub-session. */
+export function briefText(raw: Record<string, unknown>): string {
+  return BRIEF_PARTS.flatMap(([key, label]) => {
+    const v = raw[key];
+    const value = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()).map(x => `「${x.trim()}」`).join(" ")
+      : typeof v === "string" ? v.trim() : "";
+    return value ? [`${label}：${value}`] : [];
+  }).join("\n");
+}
 
 // R6 P0-2: scripts the main Bot writes for the verifier, stored outside the workspace.
 export interface CheckFile { name: string; content: string }
@@ -405,7 +451,7 @@ export function modelLines(models: ModelChoice[]): string[] {
   return [...by].map(([id, set]) => `${id}: ${[...set].join(", ")}`);
 }
 
-export interface Plan { capability: string; subBot: unknown | null; brief?: string; checks: Check[]; reworkBudget: number; files?: CheckFile[] }
+export interface Plan { capability: string; subBot: unknown | null; brief?: string; title?: string; checks: Check[]; reworkBudget: number; files?: CheckFile[] }
 
 /** Pull the last JSON object out of a reply (a ```json block, or the whole text). */
 export function extractJson(text: string): unknown {
@@ -448,10 +494,15 @@ function jsonProblem(text: string): string {
   }
 }
 
-export function parsePlan(text: string): { plan: Plan } | { problems: Problems } {
+export function parsePlan(text: string): { plan: Plan } | { problems: Problems } | { ask: string } {
   const raw = extractJson(text);
   const out: Problems = [];
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
+  // R9: the main Bot could not tell what to do; it asks the owner in the main session instead of sending an empty task.
+  if (raw.capability === undefined && typeof raw.ask === "string" && raw.ask.trim())
+    return { ask: raw.ask.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, 400) };
+  const title = typeof raw.title === "string" ? raw.title.replace(/[\0-\x1f]/g, "").trim() : "";
+  if (raw.title !== undefined && (!title || [...title].length > 24)) out.push("title 需为 1 到 24 个字");
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
   const acc = raw.acceptance;
   let checks: Check[] = [];
@@ -466,9 +517,14 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
       else budget = acc.reworkBudget as number;
     }
   }
-  if (raw.brief !== undefined && !str(raw.brief, 0, 4000)) out.push("brief 最多 4000 字");
+  // R9: the brief is an object (goal, context, userWords, deliverable, done, limits); a plain string is still read.
+  const brief = isObject(raw.brief) ? briefText(raw.brief) : typeof raw.brief === "string" ? raw.brief.trim() : "";
+  if (isObject(raw.brief) && !(typeof raw.brief.goal === "string" && raw.brief.goal.trim() && typeof raw.brief.done === "string" && raw.brief.done.trim()))
+    out.push("brief 要有 goal（要做什么）和 done（怎么算做完）；看不出要做什么就只回 {\"ask\":\"…\"}");
+  if (raw.brief !== undefined && !isObject(raw.brief) && typeof raw.brief !== "string") out.push("brief 必须是对象");
+  if (brief.length > 4000) out.push("brief 最多 4000 字");
   if (out.length) return { problems: out };
-  return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(raw.brief ? { brief: (raw.brief as string).trim() } : {}), checks,
+  return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(brief ? { brief } : {}), ...(title ? { title } : {}), checks,
     reworkBudget: budget, ...(files.length ? { files } : {}) } };
 }
 

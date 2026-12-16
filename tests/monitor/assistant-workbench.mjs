@@ -170,10 +170,10 @@ try {
 
   // 20+ sub-sessions: groups, counts, search, filter, long titles.
   const side = page.locator(".mb-workspace > .mb-side");
-  await side.getByText("待你确认", { exact: false }).first().waitFor();
+  await side.getByText("等你决定", { exact: false }).first().waitFor();
   assert.match(await side.locator(".sub-head").innerText(), /子会话\s*22/);
-  assert.match(await side.locator(".sub-head").innerText(), /3 待确认/);
-  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ")), ["待你确认 3", "进行中 14", "已完成 3 · 2 件没完成"]);
+  assert.match(await side.locator(".sub-head").innerText(), /3 等你决定/);
+  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ")), ["等你决定 3", "进行中 14", "已完成 3 · 2 件没完成"]);
   // Final verify P2-4: 已完成 counts as 这次交办 and the rail do; failures (and said-not-done) are said apart.
 
   assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), false);
@@ -181,7 +181,7 @@ try {
   assert.equal(await long.getAttribute("title"), tasks()[3].title);
   assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
   const rail = page.locator(".mb-workspace > .mb-rail");
-  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*待确认 3.*暂停 3.*验收中 2/s);
+  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*等你决定 3.*暂停 3.*验收中 2/s);
   assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "14", "3"]);
   // Final verify P2-4: nothing drops out of the rail either: the 2 failures are named under 已完成.
   assert.equal(await rail.locator(".rail-stats .stat-note").innerText(), "另 2 件没完成");
@@ -189,11 +189,11 @@ try {
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 11);
   await side.getByLabel("搜索子会话").press("Escape");
   assert.equal(await side.getByLabel("搜索子会话").inputValue(), "");
-  await side.getByRole("button", { name: "待确认", exact: true }).click();
+  await side.getByRole("button", { name: "等你决定", exact: true }).click();
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 3);
   await page.reload();
   await side.locator(".mb-sub-row").first().waitFor();
-  assert.equal(await side.getByRole("button", { name: "待确认", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await side.getByRole("button", { name: "等你决定", exact: true }).getAttribute("aria-pressed"), "true");
   await side.getByLabel("搜索子会话").fill("没有这个");
   await side.getByText("没有匹配的子会话").waitFor();
   await click("清除筛选");
@@ -215,9 +215,12 @@ try {
   await page.locator(".mb-chat-head .sub-heading").getByText("订单导出加客户名称列").waitFor();
   await page.locator(".mb-stream").getByText(/事件记录/).first().waitFor();
   assert.equal(await page.locator(".mb-compose textarea").count(), 0);
-  await page.locator(".sub-readonly").getByText("这是 代码助手 的子会话，只读。要补充或改方向，回主会话告诉 moni。").waitFor();
+  await page.locator(".sub-readonly").getByText("子会话只读。要补充或改方向，在主会话告诉 moni。").waitFor();
   await rail.getByText("任务详情").waitFor();
   assert.match(await rail.innerText(), /执行者\s*代码助手[\s\S]*交代人\s*moni[\s\S]*编号\s*T-000001/);
+  // R9: one way back (the header's ‹ 主会话) and one way to say something (the read-only bar); the rail has neither.
+  assert.equal(await rail.getByRole("button", { name: /回主会话|在主会话里说/ }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: /回主会话|在主会话里说|主会话$/ }).count(), 2);
   assert.equal(new URL(page.url()).hash, "#chat/" + legacyId);
   if (shots) await page.screenshot({ path: shots + "/1440-sub.png" });
   await page.locator(".sub-readonly").getByRole("button", { name: "在主会话里说" }).click();

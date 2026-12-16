@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
+import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -106,6 +106,28 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(extractJson('```json\n{"a":1} x {"b":2}\n```')).toBeUndefined();
     // The retry message says where the JSON broke.
     expect(parsePlan('```json\n{"capability":"x","acceptance":{"checks":[]}]\n```')).toMatchObject({ problems: [expect.stringContaining("附近不是合法 JSON")] });
+  });
+
+  it("R9: the brief is goal, context, the user's words, deliverable, done and limits; a plan may name the task or ask instead", () => {
+    const acceptance = { checks: [{ kind: "file_contains", path: "notes.html", text: "textarea" }] };
+    const brief = { goal: "写记事本 notes.html", context: "用户想离线记笔记", userWords: ["存到任务文件夹", " "], deliverable: "notes.html", done: "notes.html 存在", limits: "不联网" };
+    expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }))).toMatchObject({ plan: { title: "Markdown 记事本",
+      brief: "要做什么：写记事本 notes.html\n对话里的背景：用户想离线记笔记\n用户原话：「存到任务文件夹」\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
+    // A brief without what to do or when it is done goes back to the main Bot, which may ask the owner instead.
+    expect((parsePlan(JSON.stringify({ capability: "md-notes", brief: { goal: "x" }, acceptance })) as { problems: string[] }).problems.join()).toContain("done");
+    expect(parsePlan('```json\n{"ask":"你说的可以是指哪件事？"}\n```')).toEqual({ ask: "你说的可以是指哪件事？" });
+    expect((parsePlan(JSON.stringify({ title: "这是一个超过二十四个字的很长很长很长很长的任务标题啊", capability: "md-notes", acceptance })) as { problems: string[] }).problems.join()).toContain("title");
+    // The old string brief is still read.
+    expect(parsePlan(JSON.stringify({ capability: "md-notes", brief: "照做", acceptance }))).toMatchObject({ plan: { brief: "照做" } });
+    expect(MAIN_BOT_GUIDE).toContain("userWords");
+  });
+
+  it("R9: the main Bot answers a sub-Bot's question or passes it to the owner, never both", () => {
+    expect(parseAnswer('```json\n{"answer":"存成 notes.md"}\n```')).toEqual({ ok: { answer: "存成 notes.md" } });
+    expect(parseAnswer('{"owner":"要主人选方案"}')).toEqual({ ok: { owner: "要主人选方案" } });
+    expect("problems" in parseAnswer('{"answer":"a","owner":"b"}')).toBe(true);
+    expect("problems" in parseAnswer("不知道")).toBe(true);
+    expect(answerPrompt({ spec: "用户在主会话里最后说：「可以」", question: "存哪？", options: ["A", "B"] })).toMatch(/子 Bot 的问题：\n存哪？\n它给的选项：\n- A\n- B$/);
   });
 
   it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {

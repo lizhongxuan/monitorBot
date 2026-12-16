@@ -12,6 +12,8 @@ import { PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../mon
 
 export interface NativeRun {
   pending?:ChatAction;
+  // R9: a sub-Bot's question the main Bot is looking at first (task.answer); it becomes pending only if the owner must answer.
+  asked?:ChatAction;
   respondingAt?:number;
   handled?:string[];
   receipts?:string[];

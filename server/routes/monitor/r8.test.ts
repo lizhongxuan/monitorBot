@@ -23,7 +23,7 @@ describe("R8 how many things did I hand you", () => {
       { receipt: "T-000002", title: "导出", status: "NEEDS_CONFIRM", acceptance: "NONE" },
       { receipt: "T-000001", title: "订单", status: "DONE", acceptance: "PASSED" },
     ]);
-    expect(text).toMatch(/^你交给我的事一共 3 件：在做 1、等你确认 1、已完成 1。/);
+    expect(text).toMatch(/^你交给我的事一共 3 件：在做 1、等你决定 1、已完成 1。/);
     expect(text).toContain("T-000003「写便签」· 在做");
     expect(text).not.toContain("T-000001");
   });
