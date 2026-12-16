@@ -132,8 +132,9 @@ export async function openInvestigation(database: MonitorDatabase, projectScope:
     const payload = (await tx.query<{ payload: unknown }>(`SELECT payload FROM source_events WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
       [keys[0], keys[1], input.sourceEventId])).rows[0]?.payload;
     const id = randomUUID();
+    // D2: its own task kind, triage.run; the planner may only put it on the triage capability (runner.ts).
     const { task } = await acceptTask(tx, { requestId: "investigate:" + id, title: cut(`细查：${input.objectRef || input.objectType}`, 48),
-      message: triageBrief({ ...input, payload }) }, who.bot);
+      message: triageBrief({ ...input, payload }), kind: "triage.run" }, who.bot);
     await tx.query(`INSERT INTO monitor_event_investigations (id,organization_id,project_id,user_id,dedupe_key,rule_id,object_ref,task_id,
         source_event_ids,jobs,window_until,correlation_key,reasons) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,ARRAY[$9::uuid],$10::jsonb,
         clock_timestamp()+make_interval(secs=>$11::double precision/1000),$12,$13)`,
@@ -199,14 +200,12 @@ export async function sweepInvestigations(tx: StoreTransaction, now = new Date()
       if (verdict.verdict === "PASS") await tellNotice(tx, { event: "TRIAGE_PASS", target, version: r.id, detail: r.object_ref });
       else if (verdict.verdict === "UNKNOWN") await tellNotice(tx, { event: "TRIAGE_UNKNOWN", target, version: r.id,
         detail: `${r.object_ref}：${cut(verdict.reason, 500)}` });
-      // Retest P2-N6 (release): the sub-Bot reads the source's raw data, which could sway it to PASS and silently
-      // suppress a real alert. That direction is never silent: besides D2's audit row, the owner gets one line naming
-      // the rule, how many exceptions it closed and the reason, so a swayed verdict can be caught and the events reopened.
-      if (verdict.verdict === "PASS") await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,title,body)
-          VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
-        [randomUUID(), ...keys, cut(`investigation-false-alarm:${r.id}`, 200),
-          cut(`守触发把${r.rule ? `规则「${r.rule}」的` : ""}${r.source_event_ids.length} 条异常判为误报`, 300),
-          cut(`理由（来自子 Bot，读的是来源原样数据）：${verdict.reason}。看着不对就到「异常」页重新打开。`, 2000)]);
+      // Retest P2-N6 (release): the sub-Bot reads the source's raw data, which could sway it to PASS. Per the roles plan
+      // (D1 tier table and the D2 ruling: 细查判为正常不告知，只记账) this is recorded, not told: no line, no sound, no
+      // channel. What makes a swayed verdict catchable is the record: the audit row below (rule, how many exceptions it
+      // closed, the reason) and the section in 核查助手 · 细查记录, from where the 异常 page can reopen the events.
+      if (verdict.verdict === "PASS") await appendAudit(tx, { action: "event.investigation.false_alarm", objectType: "rule", objectId: r.rule_id ?? r.id,
+        outcome: "SUCCEEDED", details: { investigation: r.id, events: r.source_event_ids.length, reason: cut(verdict.reason, 500) } });
       decided++;
       continue;
     }

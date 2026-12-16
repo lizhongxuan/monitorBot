@@ -13,7 +13,7 @@ import { seedLocalFixture } from "../seed.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
-import { claimJobs } from "../store/repositories.ts";
+import { claimJobs, enqueueJob } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
 import { TASK_JOB_KINDS } from "../tasks.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
@@ -1241,6 +1241,57 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(view.summary).toContain("每日上限");
       expect(fake.messages.length).toBe(sent);
       expect(await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key LIKE 'task-budget:%'")).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = saved;
+    }
+  });
+
+  it("D2: a triage.run task is planned only onto the triage capability (a plan for another one is sent back)", async () => {
+    const prompts: string[] = [];
+    plans.set("[细查分派]", text => {
+      prompts.push(text);
+      return text.includes("例外研判任务的 capability 必须是 triage")
+        ? { capability: "triage", subBot: spec("triage", { name: "核查助手", instructions: "导出订单，核对表头。" }), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }
+        : { capability: "csv-triage-wrong", subBot: spec("csv-triage-wrong"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } };
+    });
+    const t = await accept("[细查分派] 细查：导出订单 build-7 判不了");
+    await q("UPDATE monitor_tasks SET kind='triage.run' WHERE id=$1", [t.id]);
+    const [view] = await settle([t.id]);
+    // The first prompt says it is 例外研判 and names the capability; the wrong plan was refused, never built.
+    expect(prompts[0]).toContain("这是一项例外研判（triage.run）：capability 必须写 triage");
+    expect(await q("SELECT 1 FROM monitor_managed_bots WHERE capability='csv-triage-wrong'")).toEqual([]);
+    expect(await q<{ name: string }>("SELECT name FROM monitor_managed_bots WHERE capability='triage' AND creator_task_id=$1", [t.id])).toEqual([{ name: "核查助手" }]);
+    expect(view).toMatchObject({ status: "DONE", acceptance: "PASSED", triage: true });
+  });
+
+  it("D2: over the daily task budget a triage task is parked like any task, and its held events fall back to the server", async () => {
+    const saved = process.env.MONITOR_TASK_DAILY_LIMIT;
+    process.env.MONITOR_TASK_DAILY_LIMIT = "0";
+    try {
+      plans.set("[细查预算]", () => ({ capability: "triage", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+      const sent = fake.messages.length;
+      const t = await accept("[细查预算] 细查：导出订单 build-8 判不了");
+      await q("UPDATE monitor_tasks SET kind='triage.run' WHERE id=$1", [t.id]);
+      const held = randomUUID(), inv = randomUUID();
+      await database.transaction(user, tx => enqueueJob(tx, { id: held, kind: "d2.test.held", aggregateType: "source_event", aggregateId: held, payload: {},
+        availableAt: new Date(Date.now() + 7_200_000) }));
+      await q(`INSERT INTO monitor_event_investigations (id,organization_id,project_id,user_id,dedupe_key,task_id,source_event_ids,jobs,window_until)
+        VALUES ($1,$2,$3,$4,$5,$6,ARRAY[$7::uuid],$8::jsonb,now()+interval '30 minutes')`, [inv, ORG, PROJECT, USER, "budget-" + inv, t.id, randomUUID(), JSON.stringify([{ id: held }])]);
+      await tick();
+      await tick();
+      const view = await task(t.id);
+      // Parked: nothing planned or run, the reason in the task, the owner told once (the same line as any task).
+      expect(view).toMatchObject({ status: "QUEUED", triage: true });
+      expect(view.summary).toContain("每日上限");
+      expect(fake.messages.length).toBe(sent);
+      expect(await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key LIKE 'task-budget:%'")).toHaveLength(1);
+      // Still parked, the triage waits (its events are held) until FALLBACK_MS; then the server judges them as before.
+      const { FALLBACK_MS, sweepInvestigations } = await import("../investigations.ts");
+      expect(await database.transaction(user, tx => sweepInvestigations(tx, new Date()))).toEqual({ decided: 0, fellBack: 0 });
+      expect(await database.transaction(user, tx => sweepInvestigations(tx, new Date(Date.now() + FALLBACK_MS + 1_000)))).toEqual({ decided: 0, fellBack: 1 });
+      expect(await q<{ status: string; reason: string }>("SELECT status, reason FROM monitor_event_investigations WHERE id=$1", [inv]))
+        .toEqual([{ status: "FALLBACK", reason: "子 Bot 研判超时，改由服务端研判" }]);
+      expect((await q<{ due: boolean }>("SELECT available_at<=now() AS due FROM jobs WHERE id=$1", [held]))[0]!.due).toBe(true);
     } finally {
       if (saved === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = saved;
     }

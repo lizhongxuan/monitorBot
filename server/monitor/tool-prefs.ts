@@ -22,11 +22,16 @@ export const TOOL_LABELS: Readonly<Record<string, [string, string]>> = Object.fr
   data_query: ["查数据", "查监控读到的数据和记录"],
   setting_change: ["说着改设置", "你说一句，改巡检间隔、上限这些"],
   user_profile_write: ["记下你的偏好", "你说「以后先说结论」这类话时记下来"],
+  code_write: ["写代码和文件", "在任务文件夹里新建、修改文件（引擎自带的写文件）"],
 });
 
-/** Tools that have a switch: callable tools that are not resident, not moni_find / moni_call and not a gate. */
+/**
+ * Tools that have a switch: callable tools that are not resident, not moni_find / moni_call and not a gate, plus the
+ * engine-native code_write (refused on the engine's own write card, nativeRefusal).
+ */
 export function switchable(registry: readonly RegistryEntry[] = REGISTRY): RegistryEntry[] {
-  return registry.filter(t => t.kind === "tool" && !t.resident && t.group !== "meta" && t.group !== "gate" && t.roles.length > 0);
+  return registry.filter(t => (t.kind === "tool" && !t.resident && t.group !== "meta" && t.group !== "gate" && t.roles.length > 0)
+    || (t.kind === "native" && t.name === NATIVE_WRITE));
 }
 export const canSwitch = (tool: string, registry: readonly RegistryEntry[] = REGISTRY) => switchable(registry).some(t => t.name === tool);
 /** The resident tools the page lists as 常用，不能关. */
@@ -75,3 +80,25 @@ export async function turnOn(tx: StoreTransaction, tool: string, by: ChangedBy =
 }
 
 export const toolLabel = label;
+
+/** D10: the engine-native tool the switch reaches (registry no. 24): its file writes, answered on the executor's card. */
+export const NATIVE_WRITE = "code_write";
+
+/**
+ * D10 定法 22 for an engine-native tool: code_write runs inside the engine, so the gateway never sees it; what the
+ * server does see is the engine's permission card for each write. When the owner turned code_write off, that card is
+ * refused (moni's own and every sub-Bot's alike), and a task that hit it gets the one card 打开它 / 换个做法.
+ * Returns the reason, or undefined when the card is not a write or the tool is on.
+ */
+export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; input: string }, task?: { id: string; receipt?: string | null }): Promise<string | undefined> {
+  const { permissionAction } = await import("./authorization.ts");
+  if (permissionAction(card.tool, card.input).kind !== "file.write" || !await isOff(tx, NATIVE_WRITE)) return;
+  if (task) {
+    const { openAsk } = await import("./setting-asks.ts");
+    await openAsk(tx, { kind: "tool.blocked", objectKey: NATIVE_WRITE, categories: ["access.widen"], taskId: task.id,
+      title: `要用的工具被你关了：${label(NATIVE_WRITE)}`, payload: { task: task.receipt ?? null, tool: NATIVE_WRITE } });
+  }
+  await appendAudit(tx, { action: "tool.pref.refused", objectType: "tool", objectId: NATIVE_WRITE, outcome: "DENIED",
+    details: { engineTool: card.tool.slice(0, 80), ...(task ? { taskId: task.id } : {}) } });
+  return `这个工具你关了（${label(NATIVE_WRITE)}）`;
+}

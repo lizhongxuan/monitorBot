@@ -12,8 +12,14 @@ import { recordChange, type ChangedBy } from "./settings.ts";
 export type PluginKind = "source" | "channel";
 export type Adapter = "http_poll" | "webhook" | "local";
 export interface Endpoint { method: "GET" | "POST"; url: string; params?: Record<string, string | number>; rateLimitPerMinute?: number; sender?: "server-only" }
+/**
+ * How a channel gets its bearer (a built-in way, like adapter; never code). bearer: the first key is the bearer.
+ * feishu_tenant_token: the app id and secret keys are exchanged at `url` for a tenant_access_token (Feishu's
+ * auth/v3/tenant_access_token/internal), kept until shortly before it expires.
+ */
+export type ChannelAuth = { type: "bearer" } | { type: "feishu_tenant_token"; url: string; appId: string; appSecret: string };
 export interface Manifest {
-  id: string; name: string; version: number; kind: PluginKind; adapter: Adapter;
+  id: string; name: string; version: number; kind: PluginKind; adapter: Adapter; auth?: ChannelAuth;
   provides: { objects?: string[]; fields?: string[]; freshnessSeconds?: number; access?: string; minIntervalSeconds?: number;
     records?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
   endpoints: Endpoint[];
@@ -47,7 +53,7 @@ const posInt = (v: unknown, at: string, min: number, max: number): number | unde
 export function validateManifest(raw: unknown): { ok: true; manifest: Manifest } | { ok: false; reason: string } {
   try {
     if (!isObj(raw)) throw new Error("插件要是一份 JSON 配置。");
-    only(raw, ["id", "name", "version", "kind", "adapter", "provides", "endpoints", "needs"], "插件");
+    only(raw, ["id", "name", "version", "kind", "adapter", "provides", "endpoints", "needs", "auth"], "插件");
     if (typeof raw.id !== "string" || !ID.test(raw.id)) throw new Error("id 用小写字母开头，2–40 位小写字母、数字、- 或 _。");
     if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > 60) throw new Error("name 要写插件的名字（60 字以内）。");
     const version = posInt(raw.version, "version ", 1, 100_000);
@@ -97,7 +103,22 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
         ...(e.sender ? { sender: "server-only" as const } : {}) };
     });
     const needs = strList(raw.needs ?? [], "needs ", KEY_NAME, 5);
-    return { ok: true, manifest: { id: raw.id, name: raw.name.trim(), version, kind: raw.kind, adapter: raw.adapter as Adapter, provides, endpoints, needs } };
+    let auth: ChannelAuth | undefined;
+    if (raw.auth !== undefined) {
+      if (raw.kind !== "channel" || !isObj(raw.auth)) throw new Error("auth 只用于通知渠道，要是一个对象。");
+      const a = raw.auth;
+      if (a.type === "bearer") { only(a, ["type"], "auth "); auth = { type: "bearer" }; }
+      else if (a.type === "feishu_tenant_token") {
+        only(a, ["type", "url", "appId", "appSecret"], "auth ");
+        const url = typeof a.url === "string" ? URL.parse(a.url) : null;
+        if (!url || url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("auth.url 要是 https:// 开头的换取 tenant_access_token 的地址。");
+        if (typeof a.appId !== "string" || typeof a.appSecret !== "string" || !needs.includes(a.appId) || !needs.includes(a.appSecret) || a.appId === a.appSecret)
+          throw new Error("auth.appId 和 auth.appSecret 要写 needs 里两把不同钥匙的名字。");
+        auth = { type: "feishu_tenant_token", url: url.href, appId: a.appId, appSecret: a.appSecret };
+      } else throw new Error("auth.type 只能是 bearer 或 feishu_tenant_token。");
+    }
+    return { ok: true, manifest: { id: raw.id, name: raw.name.trim(), version, kind: raw.kind, adapter: raw.adapter as Adapter, provides, endpoints, needs,
+      ...(auth ? { auth } : {}) } };
   } catch (e) { return { ok: false, reason: (e as Error).message }; }
 }
 
@@ -111,7 +132,7 @@ export function manifestHash(m: Manifest): string {
 export function upgradeCategories(from: Manifest, to: Manifest): string[] {
   const out: string[] = [];
   const set = (xs: unknown[] | undefined) => JSON.stringify([...(xs ?? []).map(x => JSON.stringify(x))].sort());
-  if (set(from.endpoints) !== set(to.endpoints) || set(from.needs) !== set(to.needs)) out.push(to.kind === "channel" ? "notify.recipients.change" : "access.widen");
+  if (set(from.endpoints) !== set(to.endpoints) || set(from.needs) !== set(to.needs) || JSON.stringify(from.auth ?? null) !== JSON.stringify(to.auth ?? null)) out.push(to.kind === "channel" ? "notify.recipients.change" : "access.widen");
   if (set(from.provides.fields) !== set(to.provides.fields) || set(from.provides.objects) !== set(to.provides.objects)
     || from.provides.records !== to.provides.records || from.provides.idField !== to.provides.idField) out.push("alert.criteria.change");
   return out.length ? out : ["access.widen"];

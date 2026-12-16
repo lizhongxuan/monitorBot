@@ -198,13 +198,49 @@ export async function settleAskTrial(tx: StoreTransaction, pluginId: string, ok:
   if (!r) return null;
   if (!ok) {
     await tx.query(`UPDATE monitor_setting_asks SET stage='fail', reason=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), r.id, reason.slice(0, 300)]);
-  } else {
-    await close(tx, r.id, "APPROVED");
-    // 定法 20: the missing source is filled; the same thing ends here (its gap closes in the same transaction).
-    if (r.gap_id) await tx.query(`UPDATE gaps SET status='RESOLVED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status IN ('OPEN','RECHECKING')`,
+  } else if (r.gap_id && r.kind === "plugin.install") {
+    // 定法 20 stage 3b: the owner wanted a monitor (the ask came from a missing source). The source is filled (its gap
+    // closes in the same transaction), and the same ask stays open, now titled for the draft, until the draft is reviewed.
+    const name = ((await getPlugin(tx, pluginId))?.name ?? pluginId).slice(0, 40);
+    await tx.query(`UPDATE monitor_setting_asks SET stage='draft', reason=NULL, title=$5 WHERE ${scoped} AND id=$4`,
+      [...owner(tx), r.id, `${name} 监控草稿等你审`]);
+    await tx.query(`UPDATE gaps SET status='RESOLVED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status IN ('OPEN','RECHECKING')`,
       [tx.scope.organizationId, tx.scope.projectId, r.gap_id]);
+    await settleDraftAsks(tx);
+  } else {
+    // 定法 20: only "装上 GitHub" was asked (no monitor): a good trial read is the end of it.
+    await close(tx, r.id, "APPROVED");
   }
   return view((await reread(tx, r.id))!);
+}
+
+/**
+ * 定法 20 stage 4: a stage-3b ask ends when its monitor draft has been reviewed (no version of a rule or collector on
+ * the plugin's source still waits, and one was reviewed after the plugin read): approved, it is done; rejected (先不建),
+ * it ends too. Either way the one thing leaves 等你决定 in the same transaction as the review. Returns how many ended.
+ */
+export async function settleDraftAsks(tx: StoreTransaction): Promise<number> {
+  const rows = (await tx.query<{ id: string; approved: boolean }>(`SELECT a.id,
+      bool_or(x.review_status='APPROVED') AS approved
+    FROM monitor_setting_asks a JOIN monitor_plugins p ON p.organization_id=a.organization_id AND p.project_id=a.project_id
+      AND p.user_id=a.user_id AND p.id=a.object_key
+    JOIN LATERAL (
+      SELECT v.review_status, v.reviewed_at FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
+        AND v.rule_id=r.id AND v.version=r.current_version WHERE r.organization_id=a.organization_id AND r.project_id=a.project_id
+        AND v.definition->>'capabilityId'=p.capability_id::text
+      UNION ALL
+      SELECT v.review_status, v.reviewed_at FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
+        AND v.collector_id=k.id AND v.version=k.current_version WHERE k.organization_id=a.organization_id AND k.project_id=a.project_id
+        AND v.definition->>'capabilityId'=p.capability_id::text) x ON true
+    WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.kind='plugin.install' AND a.status='OPEN' AND a.stage='draft'
+      AND p.capability_id IS NOT NULL
+    GROUP BY a.id
+    HAVING bool_and(x.review_status<>'PENDING') AND bool_or(x.reviewed_at >= coalesce(p.last_read_at, a.created_at))`, [...owner(tx)])).rows;
+  for (const r of rows) {
+    await close(tx, r.id, r.approved ? "APPROVED" : "DECLINED", "done", r.approved ? null : "草稿没通过");
+    await appendAudit(tx, { action: "setting.ask.draft.reviewed", objectType: "setting_ask", objectId: r.id, outcome: "SUCCEEDED", details: { approved: r.approved } });
+  }
+  return rows.length;
 }
 
 /**

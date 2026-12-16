@@ -248,6 +248,12 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
     return json({ rule: brief(fresh ?? { ...item, currentVersion: v.version }), version: v.version, replay: replay.note,
       note: `已存为第 ${v.version} 版待审草稿；主人审过后用 rule_manage activate 换上（要主人确认）。正在运行的版本不变。` });
   }
+  if (args.action === "cadence") {
+    // D8: how often a collector is checked, through the same path as setting_change (range, D4 card, new collector version).
+    if (type !== "collector" || typeof args.seconds !== "number" || typeof args.words !== "string")
+      throw new ToolError("VALIDATION_ERROR", "cadence 只用于采集器，要给 seconds 和主人的原话 words。");
+    return settingChange(ctx, { key: "monitor.cadence_seconds", value: args.seconds, words: args.words, monitor: id });
+  }
   const action = args.action === "resume" ? "activate" : String(args.action);
   if (action === "rollback" && !args.version) throw new ToolError("VALIDATION_ERROR", "回滚要给目标版本 version。");
   const body = { requestId: requestId(ctx), expectedVersion: args.action === "activate" && args.version ? args.version : item.currentVersion ?? 1, action,

@@ -28,6 +28,7 @@ import {
   TASK_JOB_MAX_ATTEMPTS, TASK_WATCH, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
+import { nativeRefusal } from "../tool-prefs.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import {
   checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
@@ -37,7 +38,7 @@ import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspa
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -78,8 +79,10 @@ interface TaskRow {
   id: string; receipt: string; status: string; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; workspace_path: string | null; managed_bot_id: string | null;
   managed_version: number | null; acceptance: string; spec: string; revision_at: Date; chat_id: string | null;
-  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; title: string;
+  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; title: string;
 }
+/** D2: the capability every triage.run task is planned onto (a 核查助手 is built under it when there is none). */
+export const TRIAGE_CAPABILITY = "triage";
 interface BotRow { id: string; capability: string; name: string; duty: string; status: string; active_version: number | null;
   creator_task_id: string | null; idle_reclaim_minutes: number; last_used_at: Date }
 interface VersionRow { managed_bot_id: string; version: number; upstream_bot_id: string; spec: SubBotSpec; spec_hash: string;
@@ -189,7 +192,9 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       return failure(10, res.answer ?? "无法发送");
     }
     const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}),
-      ...(refuseAll ? { refuseAll: true } : {}) };
+      ...(refuseAll ? { refuseAll: true } : {}),
+      // D10 定法 22: code_write turned off holds for plans, trials and samples too (moni and every sub-Bot).
+      refuse: (action: Extract<ChatAction, { kind: "permission" }>) => db.database.transaction(db.user, tx => nativeRefusal(tx, action)) };
     const state = await nativeSettle(origin, call, await nativeInspect(origin, call));
     if (state.status === "READY") return { state: "done", text: state.answer ?? "", ...("raw" in state && typeof state.raw === "string" ? { raw: state.raw } : {}) };
     if (state.status === "WORKING") { if ("run" in state && state.run) await save({ run: state.run }); return { state: "pending" }; }
@@ -884,7 +889,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
-      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }) +
+      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
+      ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
       (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : ""),
     parse: async text => {
       const parsed = parsePlan(text);
@@ -893,6 +899,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       // R9: a task handed over with a bare "可以" has no title yet; the main Bot names it.
       if (!parsed.plan.title && task.title === PENDING_TITLE) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
+      // D2: 例外研判 goes to the triage capability only (the server checks it; the brief alone is not enough).
+      if (task.kind === "triage.run" && triageProblems(parsed.plan, TRIAGE_CAPABILITY).length) return { problems: triageProblems(parsed.plan, TRIAGE_CAPABILITY) };
       // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
       // Final verify P2-5: nor may any other check (or check script) look for a "could not do it" phrase.
       if (parsed.plan.checks.some(c => c.kind !== "file_exists" && c.kind !== "csv_header")) {

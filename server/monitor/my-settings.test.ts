@@ -33,6 +33,14 @@ const FEISHU = {
   id: "feishu", name: "飞书", version: 1, kind: "channel", adapter: "http_poll", provides: { sends: ["告知档的提醒"], to: "你的飞书私聊" },
   endpoints: [{ method: "POST", url: "https://open.feishu.example/open-apis/im/v1/messages", sender: "server-only" }], needs: ["FEISHU_APP_SECRET"],
 };
+// A Feishu app (自建应用): the app id and secret are exchanged for a tenant_access_token; messages go to one open_id.
+const FEISHU_APP = {
+  id: "feishuapp", name: "飞书", version: 1, kind: "channel", adapter: "http_poll", provides: { sends: ["告知档的提醒"], to: "你的飞书私聊" },
+  endpoints: [{ method: "POST", url: "https://open.feishu.example/open-apis/im/v1/messages", sender: "server-only",
+    params: { receive_id_type: "open_id", receive_id: "ou_7d8a6e" } }],
+  needs: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
+  auth: { type: "feishu_tenant_token", url: "https://open.feishu.example/open-apis/auth/v3/tenant_access_token/internal", appId: "FEISHU_APP_ID", appSecret: "FEISHU_APP_SECRET" },
+};
 
 describe("D8-D10 rules without the database", () => {
   it("red line 11: every setting has a range; out of range is refused with it", () => {
@@ -330,10 +338,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const ok = (await api("POST", "/plugins/github/credentials", { keys: { GITHUB_TOKEN: "ghp_right" } })).json();
     expect(ok).toMatchObject({ ok: true, status: "ACTIVE", read: 1 });
     expect(reads[0]).toMatchObject({ auth: "Bearer ghp_right", url: expect.stringContaining("sha=main") });
+    // Stage 3b: the owner wanted a monitor, so the same thing goes on: the gap is closed, the ask waits for the draft.
+    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "draft", status: "OPEN", title: "GitHub 监控草稿等你审" });
+    expect(await q("SELECT status FROM gaps WHERE id=$1", [gap])).toEqual([{ status: "RESOLVED" }]);
+    expect(await total()).toBe(base);
+    // A data source is in the catalog (plugin://github): a monitor is built on it with no code change.
+    const [cap] = await q<{ id: string; source_ref: string; status: string }>("SELECT id, source_ref, status FROM capabilities WHERE source_ref='plugin://github'");
+    expect(cap).toMatchObject({ source_ref: "plugin://github", status: "ACTIVE" });
+    // moni writes the draft on it: still the one thing (the draft is not counted again).
+    const { createCollectorWithVersion } = await import("./store/repositories.ts");
+    const draft = await tx(t => createCollectorWithVersion(t, { name: "GitHub 提交监控", sourceType: "DATA_SOURCE",
+      content: { version: 1, cadenceSeconds: 300, definition: { capabilityId: cap!.id, objectType: "commit" } } }));
+    expect(await total()).toBe(base);
+    // Stage 4: the owner reviews the draft; the thing ends with it, and every count drops by one together.
+    const reviewed = await api("POST", `/collectors/${String(draft.id)}/versions/1/reviews`, { requestId: randomUUID(), expectedVersion: 1, decision: "approve" });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
     expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "done", status: "APPROVED" });
     expect(await total()).toBe(base - 1);
-    // A data source is in the catalog (plugin://github): a monitor is built on it with no code change.
-    expect(await q("SELECT source_ref, status FROM capabilities WHERE source_ref='plugin://github'")).toEqual([{ source_ref: "plugin://github", status: "ACTIVE" }]);
     expect((await page()).plugins.find(p => p.id === "github")).toMatchObject({ status: "ACTIVE", hasKeys: true, last: { by: "agreed" } });
     // The same manifest again needs nothing; a changed one is an upgrade card.
     expect(JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: GITHUB }))).status).toBe("unchanged");
@@ -396,5 +417,132 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect((await api("POST", `/revoke-cards/${c.id}/revoke`, { key: back.key })).statusCode).toBe(409);
     expect((await api("POST", `/revoke-cards/${c.id}/revoke`, { key: back.key, confirm: true })).statusCode).toBe(200);
     expect(await q("SELECT status FROM monitor_plugins WHERE id='feishu'")).toEqual([{ status: "ACTIVE" }]);
+  });
+
+  it("D8: how often a monitor is checked is a new collector version (setting_change and collector_manage cadence); rules and the poll move with it; 撤回 is a version too", async () => {
+    const store = await import("./store/repositories.ts");
+    const capId = randomUUID();
+    const ids = await tx(async t => {
+      await store.upsertCapability(t, { id: capId, name: "构建记录 d8", businessDomain: "d8", objectType: "build", sourceType: "DATA_SOURCE",
+        sourceRef: "fixture://d8-cadence", scope: { project: "d8" }, freshnessSeconds: 86_400, status: "ACTIVE" });
+      const c = await store.createCollectorWithVersion(t, { id: randomUUID(), name: "构建采集 d8", sourceType: "DATA_SOURCE",
+        content: { version: 1, cadenceSeconds: 300, definition: { capabilityId: capId, objectType: "build" } } });
+      const collectorId = String(c.id);
+      await store.reviewCollectorVersion(t, { collectorId, version: 1, decision: "approve" });
+      await store.setCollectorAction(t, { collectorId, expectedCurrentVersion: 1, action: "activate" });
+      const v1 = (await t.query<{ id: string }>("SELECT id FROM collector_versions WHERE collector_id=$1 AND version=1", [collectorId])).rows[0]!.id;
+      const r = await store.createRuleWithVersion(t, { id: randomUUID(), name: "构建必须通过 d8", summary: "d8", content: { version: 1, severity: "HIGH",
+        definition: { capabilityId: capId, objectType: "build", defaultOutcome: "UNKNOWN", checks: [{ id: "f", field: "passed", operator: "equals", value: false, outcome: "RISK", reason: "失败" }] } } });
+      const ruleId = String(r.id);
+      await store.reviewRuleVersion(t, { ruleId, version: 1, decision: "approve" });
+      await store.setRuleAction(t, { ruleId, expectedCurrentVersion: 1, action: "activate", collectorVersionId: v1 });
+      return { collectorId, ruleId, v1 };
+    });
+    const running = async () => (await q<{ current: number; running: number; cadence: number; bound: string }>(`SELECT c.current_version AS current,
+        c.running_version AS running, v.cadence_seconds AS cadence, (SELECT running_collector_version_id::text FROM rules WHERE id=$2) AS bound
+      FROM collectors c JOIN collector_versions v ON v.collector_id=c.id AND v.version=c.running_version WHERE c.id=$1`, [ids.collectorId, ids.ruleId]))[0]!;
+    const versionId = async (n: number) => (await q<{ id: string }>("SELECT id::text FROM collector_versions WHERE collector_id=$1 AND version=$2", [ids.collectorId, n]))[0]!.id;
+    const out = JSON.parse(text(await moni("setting_change", { key: "monitor.cadence_seconds", value: 60, monitor: "构建采集 d8", words: "构建采集每分钟查一次" })));
+    expect(out.status).toBe("applied");
+    expect(await running()).toEqual({ current: 2, running: 2, cadence: 60, bound: await versionId(2) });
+    expect(await q("SELECT 1 FROM jobs WHERE kind='collector.poll' AND status='QUEUED' AND payload->>'collectorId'=$1 AND payload->>'collectorVersion'='2'", [ids.collectorId])).toHaveLength(1);
+    // collector_manage cadence is the same path (range, D4, a new version).
+    const viaTool = JSON.parse(text(await moni("collector_manage", { action: "cadence", collector: ids.collectorId, seconds: 120, words: "改成两分钟一次" })));
+    expect(viaTool.status).toBe("applied");
+    expect(await running()).toMatchObject({ current: 3, running: 3, cadence: 120 });
+    expect((await moni("collector_manage", { action: "cadence", collector: ids.collectorId, seconds: 5, words: "5 秒一次" })).result!.isError).toBe(true);
+    expect(await running()).toMatchObject({ current: 3 });
+    // 撤回 the last change: back to every minute, as version 4 (what runs and the setting never disagree).
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const card = (await cards()).find(x => x.status === "OPEN")!;
+    const item = card.items.find(i => i.what.includes("构建采集 d8"))!;
+    const done = await api("POST", `/revoke-cards/${card.id}/revoke`, { key: item.key });
+    expect(done.statusCode, done.body).toBe(200);
+    expect(await running()).toMatchObject({ current: 4, running: 4, cadence: 60 });
+  });
+
+  it("D10 定法 22: the switch reaches the engine-native code_write: its write cards are refused, the task gets 打开它 / 换个做法, the owner turns it on", async () => {
+    const { nativeRefusal } = await import("./tool-prefs.ts");
+    expect(canSwitch("code_write")).toBe(true);
+    expect(canSwitch("code_read")).toBe(false);
+    const write = { tool: "write_file", input: JSON.stringify({ path: "/tmp/ws/a.txt", content: "x" }) };
+    const read = { tool: "read_file", input: JSON.stringify({ path: "/tmp/ws/a.txt" }) };
+    expect(await tx(t => nativeRefusal(t, write))).toBeUndefined();
+    expect(JSON.parse(text(await moni("tool_switch", { tool: "code_write", words: "别让它改文件" }))).status).toBe("off");
+    expect((await page()).tools.find(t => t.name === "code_write")).toMatchObject({ off: true, label: "写代码和文件", last: { by: "moni", words: "别让它改文件" } });
+    const t = (await api("POST", "/tasks", { requestId: randomUUID(), message: "改一下 a.txt 的内容" })).json<{ task: { id: string; receipt: string } }>().task;
+    expect(await tx(x => nativeRefusal(x, write, { id: t.id, receipt: t.receipt }))).toBe("这个工具你关了（写代码和文件）");
+    // Reading is not writing: the switch does not touch it.
+    expect(await tx(x => nativeRefusal(x, read, { id: t.id }))).toBeUndefined();
+    const blocked = (await asks()).find(a => a.kind === "tool.blocked" && a.objectKey === "code_write" && a.status === "OPEN")!;
+    expect(blocked).toMatchObject({ taskId: t.id, yes: "打开它", no: "换个做法" });
+    // moni cannot turn it on; the owner's 打开它 does, and the next write card passes the switch.
+    expect((await api("POST", "/tools/code_write/switch", { off: false }, { "x-monitor-internal": "x" })).statusCode).toBe(403);
+    expect((await api("POST", `/setting-asks/${blocked.id}/answer`, { yes: true })).statusCode).toBe(200);
+    expect(await tx(x => nativeRefusal(x, write, { id: t.id }))).toBeUndefined();
+  });
+
+  it("D9 飞书: the app id and secret are exchanged for a tenant_access_token (kept until it nearly expires, taken again when Feishu calls it invalid)", async () => {
+    const { flushChannelSends, forgetChannelTokens } = await import("./channels.ts");
+    const { saveCredentials, writeApproved } = await import("./plugins.ts");
+    const checked = validateManifest(FEISHU_APP);
+    expect(checked.ok).toBe(true);
+    // auth keys must be two of its own keys; auth is for channels only.
+    expect(validateManifest({ ...FEISHU_APP, auth: { ...FEISHU_APP.auth, appSecret: "OTHER_KEY" } }).ok).toBe(false);
+    expect(validateManifest({ ...GITHUB, auth: FEISHU_APP.auth }).ok).toBe(false);
+    if (!checked.ok) return;
+    const secret = "d810-feishu-secret";
+    // Only this channel is on, so the outbox holds only what this test queues.
+    await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
+    await tx(async t => {
+      await writeApproved(t, checked.manifest, "owner");
+      await t.query("UPDATE monitor_plugins SET status='ACTIVE' WHERE id='feishuapp'");
+      await saveCredentials(t, secret, "feishuapp", { FEISHU_APP_ID: "cli_a1b2", FEISHU_APP_SECRET: "app-secret-1" });
+      await queueChannelSend(t, { ref: "alert:fs1", tier: "alert", title: "支付监控 · 单笔 8800 元" });
+    });
+    // A fake Feishu: the token endpoint and im/v1/messages, as their docs describe them.
+    const calls: { url: string; auth: string; body: Record<string, unknown> }[] = [];
+    let issued = 0, refuse = 0;
+    const fake = async (url: string, init: { headers: Record<string, string>; body: string }) => {
+      const body = JSON.parse(init.body) as Record<string, unknown>;
+      calls.push({ url, auth: init.headers.authorization ?? "", body });
+      if (url.includes("tenant_access_token")) {
+        const ok = body.app_id === "cli_a1b2" && body.app_secret === "app-secret-1";
+        return { status: 200, text: async () => JSON.stringify(ok ? { code: 0, msg: "ok", tenant_access_token: `t-${++issued}`, expire: 7200 } : { code: 10014, msg: "app secret invalid" }) };
+      }
+      if (refuse > 0) { refuse--; return { status: 200, text: async () => JSON.stringify({ code: 99991663, msg: "Invalid access token for authorization" }) }; }
+      return { status: 200, text: async () => JSON.stringify(init.headers.authorization === `Bearer t-${issued}` ? { code: 0, msg: "success", data: {} } : { code: 99991663, msg: "bad" }) };
+    };
+    forgetChannelTokens();
+    const now = Date.parse("2026-12-16T10:00:00Z");
+    expect(await flushChannelSends(database, user, secret, fake, now)).toBe(1);
+    expect(calls.map(c => c.url)).toEqual([FEISHU_APP.auth.url, "https://open.feishu.example/open-apis/im/v1/messages?receive_id_type=open_id"]);
+    expect(calls[1]).toMatchObject({ auth: "Bearer t-1", body: { receive_id: "ou_7d8a6e", msg_type: "text", content: JSON.stringify({ text: "支付监控 · 单笔 8800 元" }) } });
+    // Within its life the token is reused; Feishu calling it invalid takes a new one once and sends.
+    await tx(t => queueChannelSend(t, { ref: "alert:fs2", tier: "alert", title: "第二条" }));
+    calls.length = 0;
+    expect(await flushChannelSends(database, user, secret, fake, now + 60_000)).toBe(1);
+    expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([false]);
+    await tx(t => queueChannelSend(t, { ref: "alert:fs3", tier: "alert", title: "第三条" }));
+    calls.length = 0; refuse = 1;
+    expect(await flushChannelSends(database, user, secret, fake, now + 120_000)).toBe(1);
+    expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([false, true, false]);
+    expect(calls[2]!.auth).toBe("Bearer t-2");
+    // Near the end of its life (5 minutes early) it is taken again.
+    await tx(t => queueChannelSend(t, { ref: "alert:fs4", tier: "alert", title: "第四条" }));
+    calls.length = 0;
+    expect(await flushChannelSends(database, user, secret, fake, now + 120_000 + 7200_000 - 4 * 60_000)).toBe(1);
+    expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([true, false]);
+    // A wrong secret: no message is sent, the row says why (and is not retried into a flood).
+    forgetChannelTokens();
+    await tx(async t => {
+      await saveCredentials(t, secret, "feishuapp", { FEISHU_APP_SECRET: "wrong" });
+      await queueChannelSend(t, { ref: "alert:fs5", tier: "alert", title: "第五条" });
+    });
+    calls.length = 0;
+    expect(await flushChannelSends(database, user, secret, fake, now + 10 * 3600_000)).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(await q("SELECT outcome, detail FROM monitor_channel_sends WHERE ref='alert:fs5'"))
+      .toEqual([{ outcome: "FAILED", detail: expect.stringContaining("飞书换取 tenant_access_token 失败：200 code 10014") }]);
   });
 });

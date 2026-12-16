@@ -209,7 +209,8 @@ export interface AcceptTaskBody {
   sessionId?: string;
   dependsOn?: string[];
   // "monitor": keep watching after the first run passes (default every 10 minutes).
-  kind?: "task" | "monitor";
+  // "triage.run": D2 例外研判, opened by the server only (the route takes task / monitor), planned onto a triage sub-Bot.
+  kind?: "task" | "monitor" | "triage.run";
   everyMinutes?: number;
 }
 export interface AcceptTaskResult { task: TaskView; replayed: boolean }

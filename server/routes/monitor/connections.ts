@@ -12,6 +12,7 @@ import { CONNECTION_TYPE, evaluateAttempts, type Condition, type Attempt } from 
 import { SourceAdapterError } from "../../monitor/adapters/source/contract.ts";
 import { createRegisteredSourceAdapter, isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { SIMULATED_USER_SOURCE_BASE } from "../../monitor/adapters/source/simulated-user.ts";
+import { settleDraftAsks } from "../../monitor/setting-asks.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
 
 const path = "/api/monitor/connections";
@@ -251,6 +252,8 @@ async function change(tx:StoreTransaction, pair:Pair, body:Input, config:AppConf
   check(decision==="approve"||comment,"退回时请填写原因。");
   if (action.endsWith("Rule")) check(await reviewRuleVersion(tx,{ruleId,version:ruleVersion,decision,comment}));
   else check(await reviewCollectorVersion(tx,{collectorId,version:collectorVersion,decision,comment}));
+  // 定法 20 stage 4: a reviewed draft ends the plugin's one 等你决定.
+  await settleDraftAsks(tx);
 }
 
 export async function registerConnectionRoutes(app:FastifyInstance,deps:{config:AppConfig; database:MonitorDatabase}) {

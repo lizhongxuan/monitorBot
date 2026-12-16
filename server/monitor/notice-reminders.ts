@@ -104,6 +104,12 @@ export async function tellNotice(tx: StoreTransaction, n: NoticeEvent, options: 
  * - anomalies: 异常 not handled yet (not RESOLVED, latest verdict not PASS), the same rule as the 异常 page;
  * - monitors: monitor drafts to review (rule / collector current version PENDING) plus open data-source gaps.
  */
+/** 定法 20: a draft version (alias) on the source of a plugin whose install ask is at stage 3b: that ask counts it. */
+const OF_DRAFT_ASK = (v: string) => `EXISTS (SELECT 1 FROM monitor_setting_asks a JOIN monitor_plugins p ON p.organization_id=a.organization_id
+    AND p.project_id=a.project_id AND p.user_id=a.user_id AND p.id=a.object_key
+  WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.kind='plugin.install' AND a.status='OPEN' AND a.stage='draft'
+    AND p.capability_id::text=${v}.definition->>'capabilityId')`;
+
 export async function pendingDecisions(tx: StoreTransaction): Promise<PendingSplit> {
   const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   const row = (await tx.query<{ main: number; tasks: number; anomalies: number; monitors: number }>(
@@ -129,12 +135,14 @@ export async function pendingDecisions(tx: StoreTransaction): Promise<PendingSpl
                 AND v.event_id=e.id ORDER BY v.created_at DESC LIMIT 1), 'UNKNOWN')<>'PASS')::int AS anomalies,
        ((SELECT count(*) FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
            AND v.rule_id=r.id AND v.version=r.current_version
-          WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING')
+          WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")})
         + (SELECT count(*) FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
            AND v.collector_id=k.id AND v.version=k.current_version
-          WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING')
+          WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")})
         + (SELECT count(*) FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN')
         -- 定法 20: installing a plugin is the missing source's one thing; only an install with no gap counts on its own.
+        -- At stage 3b (draft) the gap is closed and the ask is that same thing until its draft is reviewed; the draft's
+        -- own versions are not counted again above.
         + (SELECT count(*) FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
             AND a.kind='plugin.install' AND (a.gap_id IS NULL OR NOT EXISTS (SELECT 1 FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2
               AND g.id=a.gap_id AND g.status='OPEN')))

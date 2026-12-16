@@ -86,19 +86,48 @@ export function fitLessons(rows: readonly { lesson: string; hits: number }[]): s
   return out;
 }
 
+/** Pure (D6): the tasks that count towards retiring one lesson, from the capability's acceptance runs. */
+export function retireCount(lesson: { pattern: string; lastHitAt: Date; sourceTaskId: string | null },
+  runs: readonly { taskId: string; taskStatus: string; status: "PASSED" | "FAILED"; finishedAt: Date; failed: readonly { name: string }[] }[]): number {
+  const seen = new Map<string, boolean>();
+  for (const r of runs) {
+    if (r.finishedAt <= lesson.lastHitAt || r.taskId === lesson.sourceTaskId) continue;
+    // The same miss again (even on a task the owner then ended, so no rework counted it): this task never counts.
+    if (r.status === "FAILED" && r.failed.length && patternDigest(r.failed) === lesson.pattern) { seen.set(r.taskId, false); continue; }
+    if (seen.get(r.taskId) === false) continue;
+    // A passed task counts; so does a task that ended without passing (ended by the owner, or out of rework) once an
+    // independent acceptance ran on it without this miss. A task still running waits: a later attempt could still make it.
+    if (r.status === "PASSED" || ["DONE", "FAILED", "CANCELLED"].includes(r.taskStatus)) seen.set(r.taskId, true);
+  }
+  return [...seen.values()].filter(Boolean).length;
+}
+
 /**
- * After a task of the capability passed: lessons whose miss did not come back in RETIRE_AFTER tasks of the
+ * After a task of the capability passed or ended: lessons whose miss did not come back in RETIRE_AFTER tasks of the
  * capability in a row are retired, told at once as one line (D1), and can be taken back with D5.
- * The count: distinct tasks of the capability accepted after the lesson's last hit, other than the one that made it.
- * shortcut: a task that ended without passing (ended by the owner) does not count; count those too if retirement turns out slow.
+ * The count (D6 "连续 30 个同专长任务没再犯"): every task of the capability that had an independent acceptance after
+ * the lesson's last hit and did not make the miss, however it ended (passed, ended by the owner, out of rework), other
+ * than the task that made the lesson. A task with no acceptance at all says nothing about the miss and does not count.
  */
 export async function retireLessons(tx: StoreTransaction, capability: string, bot?: { id: string; name: string }): Promise<number> {
-  const retired = (await tx.query<{ id: string; lesson: string }>(`UPDATE monitor_improvement_records m SET retired_at=clock_timestamp(), updated_at=clock_timestamp()
-    WHERE m.organization_id=$1 AND m.project_id=$2 AND m.user_id=$3 AND m.capability=$4 AND m.retired_at IS NULL AND m.invalidated_at IS NULL
-      AND (SELECT count(DISTINCT r.task_id) FROM monitor_managed_bot_runs r JOIN monitor_managed_bots b ON b.id=r.managed_bot_id
-            WHERE b.capability=m.capability AND r.kind='task' AND r.status='PASSED' AND r.finished_at > m.last_hit_at
-              AND r.task_id IS DISTINCT FROM m.source_task_id) >= $5
-    RETURNING m.id, m.lesson`, [...owner(tx), capability, RETIRE_AFTER])).rows;
+  // A lesson moni wrote itself has no pattern (""): no run matches it, so only the count decides.
+  const live = (await tx.query<{ id: string; pattern_digest: string | null; last_hit_at: Date; source_task_id: string | null }>(`SELECT id, pattern_digest,
+      last_hit_at, source_task_id FROM monitor_improvement_records WHERE ${scoped} AND capability=$4 AND retired_at IS NULL AND invalidated_at IS NULL
+      FOR UPDATE`, [...owner(tx), capability])).rows;
+  if (!live.length) return 0;
+  const since = new Date(Math.min(...live.map(l => l.last_hit_at.getTime())));
+  const runs = (await tx.query<{ task_id: string; task_status: string; status: "PASSED" | "FAILED"; finished_at: Date; evidence: unknown }>(
+    `SELECT r.task_id, t.status AS task_status, r.status, r.finished_at, r.evidence FROM monitor_managed_bot_runs r
+       JOIN monitor_managed_bots b ON b.id=r.managed_bot_id
+       JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id AND t.user_id=r.user_id AND t.id=r.task_id
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND b.capability=$4 AND r.kind='task' AND r.status IN ('PASSED','FAILED')
+        AND r.finished_at > $5 ORDER BY r.finished_at`, [...owner(tx), capability, since])).rows
+    .map(r => ({ taskId: r.task_id, taskStatus: r.task_status, status: r.status, finishedAt: r.finished_at,
+      failed: (Array.isArray(r.evidence) ? r.evidence as { name?: unknown; ok?: unknown }[] : []).filter(c => c && c.ok === false && typeof c.name === "string") as { name: string }[] }));
+  const due = live.filter(l => retireCount({ pattern: l.pattern_digest ?? "", lastHitAt: l.last_hit_at, sourceTaskId: l.source_task_id }, runs) >= RETIRE_AFTER).map(l => l.id);
+  if (!due.length) return 0;
+  const retired = (await tx.query<{ id: string; lesson: string }>(`UPDATE monitor_improvement_records SET retired_at=clock_timestamp(), updated_at=clock_timestamp()
+    WHERE ${scoped} AND id=ANY($4::uuid[]) AND retired_at IS NULL RETURNING id, lesson`, [...owner(tx), due])).rows;
   for (const r of retired) {
     await appendAudit(tx, { action: "improvement.retired", objectType: "capability", objectId: capability, outcome: "SUCCEEDED",
       details: { recordId: r.id, after: RETIRE_AFTER } });
@@ -106,6 +135,14 @@ export async function retireLessons(tx: StoreTransaction, capability: string, bo
       detail: `「${r.lesson}」连续 ${RETIRE_AFTER} 个同类活没再犯，交给它做事时不再带上。说「撤回」可以放回去。` });
   }
   return retired.length;
+}
+
+/** D6: a task of a sub-Bot ended without passing (the owner ended it): it may be the 30th task without the miss. */
+export async function retireAfterEnd(tx: StoreTransaction, taskId: string): Promise<number> {
+  const bot = (await tx.query<{ id: string; name: string; capability: string }>(`SELECT b.id::text AS id, b.name, b.capability FROM monitor_tasks t
+    JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`,
+    [...owner(tx), taskId])).rows[0];
+  return bot ? retireLessons(tx, bot.capability, { id: bot.id, name: bot.name }) : 0;
 }
 
 export interface LessonView { id: string; lesson: string; hits: number; carried: boolean; source: string | null; lastHitAt: string }

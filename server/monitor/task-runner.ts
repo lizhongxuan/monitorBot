@@ -11,6 +11,7 @@ import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nat
 import { requestDigest } from "../routes/monitor/shared.ts";
 import { authorizeCard, cardContentDigest, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
+import { nativeRefusal } from "./tool-prefs.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
@@ -470,6 +471,12 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
         AND revision=$5 AND holder_seq=$6 FOR UPDATE`, [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq]);
       return !!current.rowCount && (await authorizeCard(tx, config.workspaceRoot, { taskId: p.taskId, revision: p.revision }, action)).decision === "auto";
+    }),
+    // D10 定法 22: code_write turned off is refused on the engine's write card; the task's owner gets 打开它 / 换个做法.
+    refuse: (action: Extract<ChatAction, { kind: "permission" }>) => database.transaction(user, async tx => {
+      const receipt = (await tx.query<{ receipt: string }>(`SELECT receipt FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId])).rows[0]?.receipt ?? null;
+      return nativeRefusal(tx, action, { id: p.taskId, receipt });
     }) };
   const observed = await nativeInspect(origin!, call);
   const state = await nativeSettle(origin!, call, observed);
@@ -668,6 +675,8 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
         : cancelling ? "取消未得到确认，执行端可能仍在运行；可以再点一次取消" : "暂停未得到确认，执行端可能仍在运行")
       : cancelling ? ("已取消，产物已保留：" + cancel).slice(0, 500) : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
     if (!await writeBack(tx, key, { status, summary })) return;
+    // D6: the owner's cancel ended it; it may be one more task of the capability without the miss.
+    if (status === "CANCELLED") await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, p.taskId);
     if (status === "QUEUED" && cancel) await tx.query(`UPDATE monitor_tasks SET cancel_reason=NULL WHERE organization_id=$1 AND project_id=$2
       AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId]);
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,

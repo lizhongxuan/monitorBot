@@ -15,7 +15,8 @@ export interface SettingAskView {
   said: string;
   facts: [string, string][];
   words: string | null;
-  stage: "ask" | "key" | "fail" | "done";
+  // draft (定法 20 stage 3b): the plugin reads; the same thing waits for its monitor draft to be reviewed.
+  stage: "ask" | "key" | "fail" | "draft" | "done";
   reason: string | null;
   status: "OPEN" | "APPROVED" | "DECLINED" | "SUPERSEDED";
   /** The button words: this change's verb (定法 16). */

@@ -326,6 +326,27 @@ describe("Kiro ACP integration",()=>{
     expect(result.run?.receipts).toEqual(["不是这个 Bot 能用的工具，已自动拒绝 · mcp__moni0a1b2c3d__task_pause"]);
   });
 
+  it("D10 定法 22: an engine-native write the owner turned off (code_write) is refused by the server, before any automatic allow or owner card",async()=>{
+    const answered:unknown[]=[];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="bots/approved?messages=0")return Response.json({bot:{...profile,approvalMode:"ask",
+        browserProfile:"guest",modelSelection:profile,tasks:[{threadId:"thread"}]}});
+      if(path.startsWith("threads/thread/job?"))return Response.json({threadId:"thread",state:"needs-input",nodes:[]});
+      if(path.startsWith("threads/thread/messages?"))return Response.json({messages:[
+        {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId},
+        {...card,at:3,parentId:undefined,card:{requestType:"permission",requestId:"w",tool:"write_file",subtitle:'{"path":"/tmp/ws/a.txt","content":"x"}'}}]});
+      if(path==="threads/thread/respond"){answered.push(JSON.parse(String(init!.body)));return Response.json({ok:true,outcome:"rejected"});}
+      throw Error("Unexpected call "+path);
+    });
+    const asked:string[]=[];
+    const result=await nativeTurn(origin,{thread:send.thread,turnId:send.turnId,profile,run:{since:1,request:"q",steps:[]},
+      authorize:async()=>true, refuse:async a=>{asked.push(a.tool);return "这个工具你关了（写代码和文件）";}});
+    expect(asked).toEqual(["write_file"]);
+    expect(answered).toEqual([{requestId:"w",behavior:"deny"}]);
+    expect(result.run?.receipts).toEqual(["这个工具你关了（写代码和文件），已自动拒绝 · write_file"]);
+  });
+
   it("leaves a terminal request pending for the owner without responding",async()=>{
     const fetcher=vi.spyOn(globalThis,"fetch").mockImplementation(async url=>{
       const path=String(url).slice(origin.length+5);

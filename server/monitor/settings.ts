@@ -289,12 +289,51 @@ async function changeCadence(tx: StoreTransaction, input: { value: unknown; by: 
         effect: `来源的数据每 ${minutes(m.freshness).slice(2)}更新，改成${minutes(v)}查一次，中间的变化可能来不及提醒你。` }, words: input.words ?? null });
     return { kind: "card", askId: id, notice: `「${m.name}」改成${minutes(v)}会改告警结果，要你点头，卡在主会话。` };
   }
+  // D8: the change is a new collector version (written first: a refusal there leaves the setting untouched).
+  await cadenceVersion(tx, m.id, v);
   const out = await apply(tx, key, name, x => minutes(Number(x)), m.cadence, v, input.by, input.words ?? null);
   return pick.said ? { ...out, notice: `把「${m.name}」改成${minutes(v)}查一次。` } : out;
 }
 
+/**
+ * D8 (collector_manage cadence): how often a monitor is checked is a new collector version, never only an override:
+ * the running version's definition and key with the new cadence. D4 has already judged the change (result-preserving,
+ * or the owner approved the card), so the server approves the version and puts it in service at once; the rules running
+ * on the old version move to it and the poll chain continues on it (the old chain skips itself). Returns the version.
+ * shortcut: the ACTIVE config combination keeps naming the old collector version (same definition, other cadence);
+ * record a new combination here if a combination restore must also bring back the cadence.
+ */
+export async function cadenceVersion(tx: StoreTransaction, collectorId: string, seconds: number): Promise<number> {
+  const { createCollectorVersion, reviewCollectorVersion, setCollectorAction } = await import("./store/repositories.ts");
+  const keys = [tx.scope.organizationId, tx.scope.projectId];
+  const c = (await tx.query<{ current: number; running: number; status: string; definition: Record<string, unknown>; credential_ref: string | null;
+    cadence: number | null; version_id: string }>(`SELECT c.current_version AS current, c.running_version AS running, c.status, v.definition,
+      v.credential_ref, v.cadence_seconds AS cadence, v.id AS version_id FROM collectors c JOIN collector_versions v ON v.organization_id=c.organization_id
+      AND v.project_id=c.project_id AND v.collector_id=c.id AND v.version=c.running_version
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.id=$3 FOR UPDATE OF c`, [...keys, collectorId])).rows[0];
+  if (!c || c.status !== "ACTIVE") fail(409, "这条监控没在运行，改不了多久查一次。");
+  if (c!.cadence === seconds) return c!.running;
+  if (c!.current !== c!.running) fail(409, "这条监控有一版草稿还在等你审。先审完草稿，再改多久查一次。");
+  const next = c!.current + 1;
+  const made = await createCollectorVersion(tx, { collectorId, expectedCurrentVersion: c!.current,
+    content: { version: next, definition: c!.definition, credentialRef: c!.credential_ref, cadenceSeconds: seconds } }) as { id: string } | null;
+  const approved = made && await reviewCollectorVersion(tx, { collectorId, version: next, decision: "approve", comment: `D8：只改多久查一次（${minutes(seconds)}）` });
+  const on = approved && await setCollectorAction(tx, { collectorId, expectedCurrentVersion: next, action: "activate" });
+  if (!made || !on) fail(409, "这条监控刚被改过，请再说一次。");
+  await tx.query(`UPDATE rules SET running_collector_version_id=$4, updated_at=now() WHERE organization_id=$1 AND project_id=$2
+    AND running_collector_version_id=$3`, [...keys, c!.version_id, made!.id]);
+  const { scheduleCollectorPoll } = await import("./collector-coverage.ts");
+  const at = new Date(Date.now() + seconds * 1000);
+  await scheduleCollectorPoll(tx, { collectorId, collectorVersion: next, availableAt: at, dedupeKey: `collector.poll:${collectorId}:${next}:cadence` });
+  await appendAudit(tx, { action: "collector.cadence.version", objectType: "collector", objectId: collectorId, outcome: "SUCCEEDED",
+    details: { from: { version: c!.running, cadenceSeconds: c!.cadence }, to: { version: next, cadenceSeconds: seconds } } });
+  return next;
+}
+
 /** D5: put a setting back to the value before one change (the revoke card; restore applies it again). */
 export async function putSetting(tx: StoreTransaction, key: string, value: SettingValue): Promise<void> {
+  // A monitor's cadence goes back as a collector version too (the setting row and what runs never disagree).
+  if (key.startsWith(CADENCE) && typeof value === "number") await cadenceVersion(tx, key.slice(CADENCE.length), value);
   // The revoke is not a change of its own (定法 13): the value goes back, version and who/when stay.
   await tx.query(`INSERT INTO monitor_settings (organization_id,project_id,user_id,key,value,changed_by) VALUES ($1,$2,$3,$4,$5::jsonb,'owner')
     ON CONFLICT (organization_id,project_id,user_id,key) DO UPDATE SET previous_value=monitor_settings.value, value=EXCLUDED.value`,

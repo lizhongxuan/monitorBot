@@ -38,6 +38,9 @@ export type Call = {
   // PA-02b: a task's caller decides a permission card against its scope and
   // grants, writing the audit before this answers the card. Absent = ask.
   authorize?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<boolean>;
+  // D10 定法 22: the owner turned this engine-native tool off (code_write). A reason = the card is refused by the
+  // server (the Bot hears no, the owner sees no card); undefined = decide as before.
+  refuse?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<string|undefined>;
   // Audit P2-4: the planning Bot of a CLI engine keeps its native tools; any card it raises is refused so it goes on writing the plan.
   refuseAll?:boolean;
   // Retest E P1-9: a chat turn fails at once when the executor refuses the send (a task resends instead, B2).
@@ -585,7 +588,9 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const judged=action.kind==="permission" ? gatewayAction(action,p) : undefined;
     const gateway=judged || undefined;
     const foreign=!gateway && action.kind==="permission" && GATEWAY_TOOL.test(action.tool.trim());
-    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || !!out.refuseAll || !!run.refuseNative);
+    // D10 定法 22: a native tool the owner turned off is refused here, before any owner card or automatic allow.
+    const switchedOff=!decision && action.kind==="permission" && !gateway && !!out.refuse ? await out.refuse(action).catch(()=>undefined) : undefined;
+    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || !!out.refuseAll || !!run.refuseNative || !!switchedOff);
     // A gateway card is the server's own to answer even on a turn already waiting (manual): no owner decision applies to it.
     const automatic=broken || (!!gateway && !decision) || (eligible && (browserPermission(lines,p.instanceId==="kiro") || readsAttachment(action,run) ||
       (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
@@ -621,7 +626,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
     }
     if(decision || broken){
-      const receipt=foreign?"不是这个 Bot 能用的工具，已自动拒绝":broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
+      const receipt=foreign?"不是这个 Bot 能用的工具，已自动拒绝":switchedOff?`${switchedOff}，已自动拒绝`:broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
       run.receipts=[...run.receipts??[],receipt+" · "+(action.kind==="permission"?action.tool:action.title)];
     }
     return {...partial,status:"WORKING",answer:null};

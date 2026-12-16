@@ -62,13 +62,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     return id;
   };
   // One acceptance of one attempt, as runner.check writes it: the run (rework = rounds so far) and the verdict.
-  const accepted = async (botId: string, taskId: string, attempt: number, verdict: "PASSED" | "FAILED", rework: number, revision = 1) => tx(async t => {
+  const accepted = async (botId: string, taskId: string, attempt: number, verdict: "PASSED" | "FAILED", rework: number, revision = 1,
+    evidence: { name: string; ok: boolean }[] = []) => tx(async t => {
     await t.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
       VALUES ($1,$2,$3,$4,$5,'[{"kind":"file_exists","path":"a.csv"}]'::jsonb,2,'/tmp/x') ON CONFLICT DO NOTHING`, [ORG, PROJECT, USER, taskId, revision]);
     await t.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,'[]'::jsonb)`, [ORG, PROJECT, USER, randomUUID(), taskId, revision, attempt, botId, verdict]);
-    await t.query(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,task_id,task_revision,attempt,send_id,status,rework,finished_at)
-      VALUES ($1,$2,$3,$4,$5,1,'task',$6,$7,$8,$9,$10,$11,clock_timestamp())`, [ORG, PROJECT, USER, randomUUID(), botId, taskId, revision, attempt, randomUUID(), verdict, rework]);
+    await t.query(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,task_id,task_revision,attempt,send_id,status,rework,finished_at,evidence)
+      VALUES ($1,$2,$3,$4,$5,1,'task',$6,$7,$8,$9,$10,$11,clock_timestamp(),$12::jsonb)`, [ORG, PROJECT, USER, randomUUID(), botId, taskId, revision, attempt, randomUUID(), verdict, rework,
+      JSON.stringify(evidence)]);
   });
   const header = [{ name: "CSV 表头含 金额（orders.csv）", detail: "缺少列：金额" }];
 
@@ -175,6 +177,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     expect((await tx(recentChanges)).some(c => c.objectId === lesson!.id)).toBe(false);
     await tx(t => restoreRevocation(t, done.revocationId, false));
     expect(await tx(t => carriedLessons(t, "retire-export"))).toEqual([]);
+  });
+
+  it("D6: a task the owner ended counts when an acceptance ran on it without the miss; with the miss, or with no acceptance, it does not", async () => {
+    const id = await bot("ended-export", "结束导出");
+    const source = await task("结束 来源");
+    await tx(t => recordReworkLesson(t, { capability: "ended-export", taskId: source, attempt: 1, revision: 1, round: 1, note: "表头要有金额列", failed: header }));
+    for (let i = 0; i < RETIRE_AFTER - 1; i++) await accepted(id, await task("结束 " + i), 1, "PASSED", 0);
+    const ended = async (title: string, evidence?: { name: string; ok: boolean }[]) => {
+      const t = await task(title);
+      await q("UPDATE monitor_tasks SET managed_bot_id=$2, status='CANCELLED' WHERE id=$1", [t, id]);
+      if (evidence) await accepted(id, t, 1, "FAILED", 0, 1, evidence);
+      return t;
+    };
+    const { retireAfterEnd } = await import("./lessons.ts");
+    // Ended before any acceptance: says nothing about the miss.
+    const none = await ended("结束 没验收");
+    expect(await tx(t => retireAfterEnd(t, none))).toBe(0);
+    // Ended after the same miss again (no rework counted it): never counts.
+    const again = await ended("结束 又犯", [{ name: header[0]!.name, ok: false }, { name: "文件存在 orders.csv", ok: true }]);
+    expect(await tx(t => retireAfterEnd(t, again))).toBe(0);
+    // Ended after a different miss: the 30th task of the capability without this one.
+    const other = await ended("结束 别的错", [{ name: "文件存在 summary.md", ok: false }]);
+    expect(await tx(t => retireAfterEnd(t, other))).toBe(1);
+    expect(await tx(t => carriedLessons(t, "ended-export"))).toEqual([]);
   });
 
   it("D5 takes back 作废 and a new lesson; each object only its last change", async () => {

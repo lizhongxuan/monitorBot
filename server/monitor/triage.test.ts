@@ -165,6 +165,49 @@ describe("D2 limits and verdict files", () => {
     } finally { for (const d of ws) await rm(d, { recursive: true, force: true }); }
   }, 60_000);
 
+  it("D1 不报: a sub-Bot's PASS is only recorded (no line, no sound, no channel), and the event leaves 等你决定 at once", async () => {
+    // A channel is on, so anything told would be queued for it.
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'d2ch','channel','测试渠道',1,'{}'::jsonb,repeat('a',64),'ACTIVE','owner')`, [f.scope.organizationId, f.scope.projectId, f.scope.userId]);
+    // build-x3 went past the day's limit and sits in 异常 (等你决定). A new record of the same object comes in and is
+    // triaged (the earlier one never was): its deferred model job is held for the triage, as the worker does.
+    const [first] = await q<{ id: string }>("SELECT id FROM source_events WHERE source_id=$1 AND source_event_id='build-x3'", [capabilityId]);
+    const again = randomUUID();
+    await f.adminPool.query(`INSERT INTO source_events SELECT (jsonb_populate_record(NULL::source_events, to_jsonb(s) || jsonb_build_object('id', $2::uuid,
+        'source_event_id', 'build-x3-again', 'payload', s.payload || '{"sourceEventId":"build-x3-again"}'::jsonb))).* FROM source_events s WHERE s.id=$1`, [first!.id, again]);
+    const source = { id: again };
+    const [earlier] = await q<{ payload: Record<string, unknown> }>(`SELECT payload FROM jobs WHERE kind=$1 AND payload->>'sourceEventId'=$2
+      ORDER BY created_at LIMIT 1`, [SOURCE_EVENT_MODEL, first!.id]);
+    const { investigated: _none, ...payload } = earlier!.payload;
+    const job = randomUUID();
+    await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: SOURCE_EVENT_MODEL, aggregateType: "source_event", aggregateId: again,
+      payload: { ...payload, sourceEventId: again } }));
+    const id = await openInvestigation(f.database, f.scope, { origin, job: { id: job }, sourceEventId: source!.id, objectRef: "build-x3", objectType: "build",
+      ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: 10 });
+    expect(id).toEqual(expect.any(String));
+    const [row] = await q<{ task_id: string }>("SELECT task_id FROM monitor_event_investigations WHERE id=$1", [id]);
+    const dir = await mkdtemp(join(tmpdir(), "d2-pass-"));
+    try {
+      await writeFile(join(dir, VERDICT_FILE), JSON.stringify({ verdict: "PASS", reason: "runner lost 是演练数据，构建其实通过了" }));
+      await q("UPDATE monitor_tasks SET status='DONE', workspace_path=$2 WHERE id=$1", [row!.task_id, dir]);
+      const before = await f.database.transaction(f.scope, tx => pendingDecisions(tx));
+      const lines = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_reminders"))[0]!.n;
+      expect(await f.database.transaction(f.scope, tx => sweepInvestigations(tx))).toEqual({ decided: 1, fellBack: 0 });
+      await drain([SOURCE_EVENT_MODEL]);
+      expect((await verdictOf("build-x3"))[0]).toMatchObject({ outcome: "PASS", reason: expect.stringMatching(/^细查子 Bot：误报，算正常。/) });
+      // Only recorded: no reminder of any kind, nothing for the channel, one audit row and its section in 细查记录.
+      expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_reminders"))[0]!.n).toBe(lines);
+      expect(await q("SELECT 1 FROM monitor_channel_sends WHERE plugin_id='d2ch'")).toEqual([]);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='event.investigation.false_alarm' AND details->>'investigation'=$1", [id])).toHaveLength(1);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='notice.silent' AND details->>'event'='TRIAGE_PASS' AND details->>'version'=$1", [id])).toHaveLength(1);
+      expect((await f.database.transaction(f.scope, tx => listTriage(tx))).items.find(i => i.id === id)).toMatchObject({ verdict: "PASS" });
+      // Its card was in 等你决定 (an open 异常); it leaves with the same count, from the same source.
+      const after = await f.database.transaction(f.scope, tx => pendingDecisions(tx));
+      expect(after.anomalies).toBe(before.anomalies - 1);
+      expect(after.total).toBe(before.total - 1);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
   it("硬规则: a sub-Bot's PASS never turns the rule's RISK into PASS", async () => {
     const [source] = await q<{ id: string }>("SELECT id FROM source_events WHERE source_id=$1 AND source_event_id='build-risk'", [capabilityId]);
     const job = randomUUID();

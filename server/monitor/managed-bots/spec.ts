@@ -470,9 +470,20 @@ export function monitorProblems(checks: Check[]): Problems {
     : ["持续监控的 acceptance.checks 至少要有一项 exit_code 或 test_report（服务端会定时重跑它）"];
 }
 
+/** D2: a triage.run task goes to the 研判 capability only; without such a sub-Bot one is designed under it. */
+export const triageGuide = (capability: string) =>
+  `这是一项例外研判（triage.run）：capability 必须写 ${capability}。已有主能力为 ${capability} 的子 Bot 就复用它（subBot 写 null）；` +
+  `没有就按组队权设计一个，名字叫「核查助手」，capabilities 第一个写 ${capability}，职责是“规则判不了的事，去查清楚、带上证据交回，不能把规则判出的风险改成正常”。`;
+
+/** D2: the plan of a triage.run task must name the triage capability (checked by the server, not left to the brief). */
+export function triageProblems(plan: Pick<Plan, "capability">, capability: string): Problems {
+  return plan.capability === capability ? [] : [`例外研判任务的 capability 必须是 ${capability}，不能交给别的专长`];
+}
+
 export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
-  monitor?: { everyMinutes: number }; sources?: string[] }) {
-  return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []), "",
+  monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[] }) {
+  return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
+    ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", PLAN_SCHEMA_HINT, "",
     "已有子 Bot（scorecard 是这类活的评价账，只作参考，不要只凭这些数换子 Bot）：", input.existing.length ? JSON.stringify(input.existing) : "无",

@@ -210,13 +210,15 @@ export function SettingAskCards({ name, openTask }: { name: string; openTask: (t
   };
   return <div className="task-confirms mine-cards">{items.map(a => {
     const open = a.status === "OPEN", keying = open && (a.stage === "key" || a.stage === "fail");
-    const head = a.kind === "plugin.install" && a.stage !== "ask" ? (a.stage === "fail" ? `${a.title}：试读没读到` : `${a.title}：填钥匙`) : a.title;
+    const head = a.kind === "plugin.install" && a.stage !== "ask" && a.stage !== "draft" ? (a.stage === "fail" ? `${a.title}：试读没读到` : `${a.title}：填钥匙`) : a.title;
     return <section key={a.id} data-ask={a.id} tabIndex={-1} className={"task-confirm mine-card" + (open ? "" : " ended") + (a.categories.includes("alert.criteria.change") ? " critical" : "")}
       aria-label={(open ? "等你决定 · " : "已答 · ") + head}>
       <header className="mb-line"><strong>{head}</strong><small>{open ? "等你决定" : "已答"} · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>
       {a.said && <p className="said">{a.said.replaceAll("moni", name)}</p>}
       {a.lines.map((l, i) => <p key={i} className="mine-line"><b>{l.head}</b>{l.text}</p>)}
       {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}插件留在试用（TRIAL），这件还在等你。</div>}
+      {/* 定法 20 stage 3b: still this one thing; the card to answer is the monitor draft's own review card. */}
+      {open && a.stage === "draft" && <p className="mine-line">插件装好了。监控草稿审过，这件就完成。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
       {open && a.stage === "ask" && <div className="mb-options">
         <button className="mb-primary compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, true))}>{a.yes}</button>
         <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button>
