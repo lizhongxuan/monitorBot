@@ -182,13 +182,25 @@ async function precheck(tx: StoreTransaction, combination: Record<string, unknow
         ...(Array.isArray(collectorDefinition.sampleEvents) ? { sampleEvents: collectorDefinition.sampleEvents } : {}),
         observedAt: new Date().toISOString(), freshnessSeconds: freshness, cadenceSeconds: cadence,
       });
-      const page = await adapter.readPage({ sourceId: String(capability.id), scope: record(capability.scope), now: new Date(), cursor: null, limit: 25 });
-      const outcomes = page.records.map((event) => evaluateRuleDefinition(ruleDefinition, { ...event.payload, objectType: collectorDefinition.objectType }).outcome);
-      const unknown = outcomes.filter((outcome) => outcome === "UNKNOWN").length;
-      samplesOk = outcomes.length > 0 && unknown === 0;
+      // R8 (real base): a real source's first page is its oldest data (a file's first lines), so a PA-17 rename
+      // switch failed on samples from before the rename. Judge the newest stored events; the first page only
+      // when nothing has been stored yet.
+      const stored = (await tx.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3
+          ORDER BY received_at DESC, id DESC LIMIT 25`, [tx.scope.organizationId, tx.scope.projectId, String(capability.id)])).rows;
+      const payloads = stored.length ? stored.map((row) => row.payload)
+        : (await adapter.readPage({ sourceId: String(capability.id), scope: record(capability.scope), now: new Date(), cursor: null, limit: 25 })).records.map((event) => event.payload);
+      const outcomes = payloads.map((payload) => evaluateRuleDefinition(ruleDefinition, { ...payload, objectType: collectorDefinition.objectType }).outcome);
+      // Stored events are newest first. After a format change the older ones may be in the old format: they are
+      // tolerated only behind at least 3 newest events the new rule can judge, and only when nothing newer fails.
+      const firstUnknown = outcomes.indexOf("UNKNOWN");
+      const older = stored.length && firstUnknown >= 3 && outcomes.slice(firstUnknown).every((o) => o === "UNKNOWN") ? outcomes.length - firstUnknown : 0;
+      const judged = outcomes.slice(0, outcomes.length - older);
+      const unknown = judged.filter((outcome) => outcome === "UNKNOWN").length;
+      samplesOk = judged.length > 0 && unknown === 0;
       sampleDetail = outcomes.length === 0 ? sampleDetail
         : unknown ? `${outcomes.length} 条样本中 ${unknown} 条无法按新规则判断。`
-          : `${outcomes.length} 条样本都能按新规则判断（风险 ${outcomes.filter((o) => o === "RISK").length} 条）。`;
+          : `${older ? `最新 ${judged.length} 条` : `${judged.length} 条`}样本都能按新规则判断（风险 ${judged.filter((o) => o === "RISK").length} 条）${older ? `；更早的 ${older} 条是旧格式` : ""}。`;
     } catch {
       sampleDetail = "样本读取或判断失败。";
     }
@@ -208,11 +220,36 @@ async function precheck(tx: StoreTransaction, combination: Record<string, unknow
     );
     if (others.rowCount) {
       sharedOk = false;
-      sharedDetail = `采集器 v${collector.runningVersion} 还被「${others.rows.map((row) => row.name).join("、")}」使用，切换会改动它们，请为本规则另建采集器。`;
+      // R8: another collector on the same source would miss events (see otherActiveReader), so do not suggest one.
+      sharedDetail = `采集器 v${collector.runningVersion} 还被「${others.rows.map((row) => row.name).join("、")}」使用，切换会改动它们；请先暂停这些规则，或让它们一起切换。`;
     }
   }
   add("shared_collector", sharedOk, sharedDetail);
+  const reader = collectorDefinition.capabilityId
+    ? await otherActiveReader(tx, String(combination.collectorId), String(collectorDefinition.capabilityId), String(collectorDefinition.objectType ?? ""))
+    : null;
+  add("single_reader", !reader, reader
+    ? `这个来源已由运行中的采集器「${reader}」读取。同一来源只能由一个采集器读取，否则先读到的那个会拿走数据、本规则漏判；请改用「${reader}」。`
+    : "这个来源只由本采集器读取。");
   return items;
+}
+
+/**
+ * R8 (found on the real base): a source event is stored once per source and fed only to the rules of the
+ * collector that read it first, so a second active collector on the same source makes its rules miss events.
+ * Returns the name of another active collector already reading this source and object, if any.
+ * shortcut: only combination switches check it. The explicit reuse path (collector-reuse.ts) runs a replacement
+ * collector beside the old one on purpose; with a real source both read the same events and one side's rules miss
+ * them. Upgrade by storing one event per source and handing it to every bound rule, whichever collector read it.
+ */
+export async function otherActiveReader(tx: StoreTransaction, collectorId: string, capabilityId: string, objectType: string): Promise<string | null> {
+  return (await tx.query<{ name: string }>(
+    `SELECT c.name FROM collectors c JOIN collector_versions v ON v.organization_id = c.organization_id
+        AND v.project_id = c.project_id AND v.collector_id = c.id AND v.version = c.running_version
+      WHERE c.organization_id = $1 AND c.project_id = $2 AND c.id <> $3 AND c.status = 'ACTIVE'
+        AND v.definition->>'capabilityId' = $4 AND v.definition->>'objectType' = $5
+      ORDER BY c.name LIMIT 1`,
+    [tx.scope.organizationId, tx.scope.projectId, collectorId, capabilityId, objectType])).rows[0]?.name ?? null;
 }
 
 export async function listCombinations(tx: StoreTransaction, ruleId: string): Promise<Record<string, unknown>[]> {

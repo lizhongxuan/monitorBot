@@ -376,7 +376,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     } catch (e) {
       if (rev === sessionRevision.current) {
         revoke(e);
-        setProblem(e instanceof MonitorApiError && e.status === 404 ? "这个子会话还没有可查看的内容。" : errorText(e));
+        // R8: a link to an id this computer has no record of is not an "old chat that is done".
+        const stub = !data.rows.some(r => r.chatId === target.chatId);
+        setProblem(e instanceof MonitorApiError && e.status === 404
+          ? stub ? "找不到这个对话，链接可能已失效。回主会话继续就好。" : "这个子会话还没有可查看的内容。" : errorText(e));
       }
     } finally { if (rev === sessionRevision.current) setBusy(""); }
   }
@@ -384,8 +387,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   function openChat(id: string, turnId?: string) {
     if (id === "main" || id === mainId) { void toMain(turnId); return; }
     const known = data.rows.find(r => r.chatId === id);
-    void openSub(known ?? { id, chatId: id, taskId: null, receipt: null, title: "旧对话", exec: "旧对话", ownerKind: "legacy",
-      status: "DONE", summary: "", updatedAt: "", readOnly: true }, turnId);
+    // Not in the list yet (an old chat, or a link from elsewhere): its state is unknown until it loads.
+    void openSub(known ?? { id, chatId: id, taskId: null, receipt: null, title: "链接里的对话", exec: "旧对话", ownerKind: "legacy",
+      status: "UNKNOWN", summary: "", updatedAt: "", readOnly: true }, turnId);
   }
 
   async function exchange(operation: Promise<ChatDetail>, activity: string, before = false, sentId?: string) {
@@ -1001,7 +1005,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
                   e.preventDefault(); send();
                 }
               }} />
-            <button className="mb-primary" type="submit" aria-label={blocked ? "查询" : "发送"} title={blocked ? "查询" : "发送 · Enter（Shift + Enter 换行）"}
+            <button className="mb-primary" type="submit" aria-label={isMain && revising ? "提交修改" : blocked ? "查询" : "发送"}
+              title={isMain && revising ? "提交修改 · Enter" : blocked ? "查询" : "发送 · Enter（Shift + Enter 换行）"}
               disabled={!text.trim() || locked || !!(revising && isMain && flying[revising.taskId])}>{isMain && revising ? "提交修改" : blocked ? "查询" : "发送"}</button>
           </form>
         </>}

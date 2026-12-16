@@ -7,6 +7,7 @@ import { NOT_PROVIDED, acceptanceView, archiveReason, taskControls, type CardMod
 import { isChoiceCard } from "./ledger-contract";
 
 const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
+const archivedStatus: Record<string, string> = { DONE: "当时已完成", FAILED: "当时没做成", RUNNING: "当时在做", QUEUED: "当时在排队", PAUSED: "当时已暂停", CHECKING: "当时在验收" };
 const commandState: Record<TaskCommandView["status"], string> = {
   ACCEPTED: "等待执行端确认", APPLIED: "已生效", REJECTED: "未执行", UNKNOWN: "未确认结果", SUPERSEDED: "已被后来的修改取代",
 };
@@ -45,8 +46,9 @@ export function AcceptanceBlock({ task }: { task: TaskView }) {
     {(v.staleEvidence || task.archived?.length) ? <details className="task-archive">
       <summary>旧版本，仅归档</summary>
       {v.staleEvidence && <p>第 {v.staleEvidence.revision} 版验收：{v.staleEvidence.verdict === "PASSED" ? "通过" : "未通过"} · {clock(v.staleEvidence.checkedAt)}</p>}
-      {task.archived?.map((a, i) => <p key={i}><span className="pill" data-tone="gray">旧版本，仅归档</span>
-        第 {a.revision} 版 · 第 {a.attempt} 次 · {archiveReason[a.reason]}{a.summary ? "：" + a.summary : ""} · {clock(a.at)}</p>)}
+      {/* R8: the summary already says "仅归档"; an old attempt's raw status reads as a word. */}
+      {task.archived?.map((a, i) => <p key={i}>
+        第 {a.revision} 版 · 第 {a.attempt} 次 · {archiveReason[a.reason]}{a.summary ? "：" + (archivedStatus[a.summary] ?? a.summary) : ""} · {clock(a.at)}</p>)}
     </details> : task.revision > 1 && <small className="task-none">旧版本结果{NOT_PROVIDED}。</small>}
   </section>;
 }

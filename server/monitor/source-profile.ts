@@ -1,5 +1,6 @@
 // PA-09: what one registered source can do, and how MonitorBot may use it.
 // Every decision here is a fixed rule over stored facts; no model is involved.
+import { isLocalSourceRef } from "./adapters/source/local.ts";
 
 export type PushSupport = "RELIABLE" | "BEST_EFFORT" | "NONE";
 
@@ -63,9 +64,9 @@ export function storedSourceProfile(value: unknown): SourceProfile | null {
   return parsed.ok ? parsed.profile : null;
 }
 
-/** A source MonitorBot can read on its own. Only local synthetic sources have a reader today. */
-export function hasReadAdapter(sourceRef: unknown): boolean {
-  return typeof sourceRef === "string" && sourceRef.startsWith("fixture://");
+/** A source MonitorBot can read on its own: local synthetic sources, and (R8) a local JSON-lines file or git repository. */
+export function hasReadAdapter(sourceRef: unknown): sourceRef is string {
+  return typeof sourceRef === "string" && (sourceRef.startsWith("fixture://") || isLocalSourceRef(sourceRef));
 }
 
 export function sourceDelivery(capability: {

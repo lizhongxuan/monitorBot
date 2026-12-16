@@ -565,10 +565,15 @@ export function normalizeGrantScope(kind: unknown, raw: unknown): GrantScope {
   return { action: s.action, ...branch };
 }
 
+// R8 (real base): the card read "操作 test，8 小时"; say what the action does.
+const ACTION_TEXT: Record<ScopedAction, string> = {
+  query: "查询数据", collect: "采集数据", inspect: "巡检", retry: "重试", backfill: "补采数据", develop: "在任务文件夹里开发",
+  test: "在没有沙箱隔离的情况下运行验收用的检查命令",
+};
 function grantTarget(scope: GrantScope, ttlMs: number): string {
   const hours = ttlMs < 3_600_000 ? 0 : Math.round(ttlMs / 360_000) / 10;
   const what = "path" in scope ? (scope.access === "write" ? "读写 " : "只读 ") + scope.path
-    : "project" in scope ? "项目 " + scope.project : "操作 " + scope.action;
+    : "project" in scope ? "项目 " + scope.project : ACTION_TEXT[scope.action as ScopedAction] ?? "操作 " + scope.action;
   return (what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + (hours ? `，${hours} 小时` : `，${Math.round(ttlMs / 60_000)} 分钟`)).slice(0, 200);
 }
 const bindingDigest = (task: TaskBinding, request: object) => requestDigest([task.id, task.revision, task.executor, request]);
