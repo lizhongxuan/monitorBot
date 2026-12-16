@@ -191,19 +191,19 @@ try {
   // Final verify P2-4: nothing drops out of the rail either: the 2 failures are named under 已完成.
   assert.equal(await rail.locator(".rail-stats .stat-note").innerText(), "另 2 件没完成");
   // The magnifier opens the search box with the cursor in it; Esc closes it and clears the words.
-  assert.equal(await side.getByLabel("搜索任务", { exact: true }).count(), 0);
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
   await side.getByRole("button", { name: "搜索任务" }).click();
-  assert.equal(await side.getByLabel("搜索任务", { exact: true }).evaluate(el => el === document.activeElement), true);
-  await side.getByLabel("搜索任务", { exact: true }).fill("代码助手");
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').evaluate(el => el === document.activeElement), true);
+  await side.locator('input[aria-label="搜索任务"]').fill("代码助手");
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 11);
-  await side.getByLabel("搜索任务", { exact: true }).press("Escape");
-  assert.equal(await side.getByLabel("搜索任务", { exact: true }).count(), 0);
+  await side.locator('input[aria-label="搜索任务"]').press("Escape");
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 17);
   await side.getByRole("button", { name: "搜索任务" }).click();
-  await side.getByLabel("搜索任务", { exact: true }).fill("没有这个");
+  await side.locator('input[aria-label="搜索任务"]').fill("没有这个");
   await side.getByText("没有符合条件的任务").waitFor();
   await click("清除搜索");
-  assert.equal(await side.getByLabel("搜索任务", { exact: true }).count(), 0);
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
   // An old #tasks/<filter> address opens the list at that group (已完成 unfolds).
   await page.evaluate(() => { location.hash = "#tasks/done"; });
   await page.waitForFunction(() => document.querySelector(".mb-side details.sub-group[data-group=done]")?.hasAttribute("open"));
@@ -243,6 +243,9 @@ try {
   const before = sent.length;
   // Retest P2-F1: clear the "在主会话里说" prefill first and let the controlled input settle, so filling the IME
   // text replaces it instead of racing a re-render and ending up with "prefill + text".
+  // The main session's transcript finished loading (the box is locked while it loads) before the box is edited.
+  await ready();
+  await page.waitForFunction(() => !document.querySelector(".mb-compose textarea")?.readOnly);
   await field().fill("");
   await expectValue("");
   await field().fill("选字中");
@@ -348,7 +351,7 @@ try {
   await page.keyboard.press("Escape");
   if (shots) {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const box = page.locator(".mb-workspace > .mb-side").getByLabel("搜索任务", { exact: true });
+    const box = page.locator('.mb-workspace > .mb-side input[aria-label="搜索任务"]');
     if (await box.count()) await box.fill("");
     await page.screenshot({ path: shots + "/1440-many.png", fullPage: false });
   }

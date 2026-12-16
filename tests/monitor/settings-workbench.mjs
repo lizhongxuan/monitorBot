@@ -65,14 +65,19 @@ try {
   await budget.waitFor();
   assert.match(await budget.innerText(), /你说「模型每天最多 500 次」。现在是每天 200 次，改成每天 500 次[\s\S]*每天最多会多花：/);
   assert.doesNotMatch(await budget.innerText(), /告警结果/);
-  const plugin = page.locator(".mine-cards .task-confirm").filter({ hasText: "装 GitHub 插件" });
-  assert.match(await plugin.innerText(), /会多给权限：/);
+  const asked = page.locator(".mine-cards .task-confirm").filter({ hasText: "装 GitHub 插件" });
+  assert.match(await asked.innerText(), /会多给权限：/);
+  // Roles review P2-11: the card's title follows its 定法 20 stage, so it is held by its id, not its words.
+  const plugin = page.locator(`.mine-cards [data-ask="${await asked.getAttribute("data-ask")}"]`);
   if (shots) await page.screenshot({ path: shots + "/1440-main-cards.png" });
   await budget.getByRole("button", { name: "同意调到 500 次" }).dblclick();
   await budget.getByText(/已同意，已生效/).waitFor();
   // The plugin card moves on to its key on the same card (定法 20).
   await plugin.getByRole("button", { name: "同意安装" }).click();
   await plugin.getByLabel("GITHUB_TOKEN").waitFor();
+  assert.match(await plugin.locator("header strong").innerText(), /^等你填 GitHub 钥匙$/);
+  // P1-4: 先不装 is there at this stage too.
+  assert.equal(await plugin.getByRole("button", { name: "先不装" }).count(), 1);
 
   // 定法 21: the header 设置 button opens 「我的设置」.
   await page.getByRole("button", { name: "设置", exact: true }).click();
