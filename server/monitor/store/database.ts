@@ -72,3 +72,25 @@ export function validateScope(scope: StoreScope): void {
   if (!UUID_PATTERN.test(scope.projectId)) throw new Error("projectId must be a UUID");
   if (!scope.userId || scope.userId.length > 512) throw new Error("userId is required and must be at most 512 characters");
 }
+
+/**
+ * Roles review P0-1: one member's part of work that runs in another scope's transaction (the worker telling every
+ * member, a member's quiet hours read while another's line is written). app.user is switched for `work` and put back
+ * after it; the caller passes only a member it found in project_memberships.
+ */
+export async function asMember<T>(tx: StoreTransaction, userId: string, work: (tx: StoreTransaction) => Promise<T>): Promise<T> {
+  if (userId === tx.scope.userId) return work(tx);
+  validateScope({ ...tx.scope, userId });
+  await tx.client.query("SELECT set_config('app.user', $1, true)", [userId]);
+  const back = () => tx.client.query("SELECT set_config('app.user', $1, true)", [tx.scope.userId]);
+  let result: T;
+  try { result = await work(new ScopedTransaction(tx.client, { ...tx.scope, userId })); }
+  catch (error) {
+    // Rereview P2-N8: after a failed statement the transaction is aborted and putting app.user back fails too
+    // ("current transaction is aborted"); that must not hide the real error. The transaction rolls back anyway.
+    await back().catch(() => undefined);
+    throw error;
+  }
+  await back();
+  return result;
+}

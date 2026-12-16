@@ -259,7 +259,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       await p.end();
       await rm(dir, { recursive: true, force: true });
     }
-  });
+    // Rereview P2-N10: it runs every migration twice over on a fresh schema (about 0.3 s alone). Next to the launcher's
+    // process tests in a full run that took over the 5 s default, so it has its own limit: a wait, not a sleep.
+  }, 60_000);
 
   it("creates exactly one main session under concurrency and names it after the assistant", async () => {
     const created = await Promise.all(Array.from({ length: 5 }, () => api("POST", "/sessions/main", {})));

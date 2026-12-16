@@ -478,10 +478,6 @@
     background: #141414 !important;
   }
   /* sessions.css */
-  :root .mb-workspace .sub-filters button[aria-pressed=true] {
-    background: #0e0c2a;
-  }
-  /* sessions.css */
   :root .mb-workspace button.mb-sub-row[aria-current] {
     background: #12112d;
   }

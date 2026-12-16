@@ -27,4 +27,15 @@ describe("released migrations are frozen", () => {
     const files = (await readdir(MIGRATIONS)).filter(n => /^\d{3,}_[a-z0-9_]+\.sql$/.test(n));
     expect(files.filter(n => !manifest.includes(n) && n < last)).toEqual([]);
   });
+
+  // Roles review P0-3: two branches each took 069 (069_lessons, 069_token_estimate). The run order of two files with one
+  // number is only their name order, so no number may be used twice; this branch's numbers start after release's
+  // 069_token_estimate and 070_pause_end_reason.
+  it("no two migration files share a number, and this branch's start after release's 070_pause_end_reason", async () => {
+    const files = (await readdir(MIGRATIONS)).filter(n => /^\d{3,}_[a-z0-9_]+\.sql$/.test(n));
+    const numbers = files.map(n => n.split("_")[0]!);
+    expect(numbers.filter((n, i) => numbers.indexOf(n) !== i)).toEqual([]);
+    expect(files.filter(n => /^(071_lessons|072_triage_proxy|073_settings|074_roles_gaps)\.sql$/.test(n))).toHaveLength(4);
+    expect(files.some(n => /^0(69|70)_(lessons|triage_proxy|settings|roles_gaps)\.sql$/.test(n))).toBe(false);
+  });
 });

@@ -1,0 +1,1003 @@
+// D8 说着改设置, D9 数据来源插件（含通知渠道）, D10「我的设置」 (roles plan), with 定法 14-23 and red lines 11-18.
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AppConfig } from "../config.ts";
+import { createMonitorApp } from "../main.ts";
+import { seedLocalFixture } from "./seed.ts";
+import { MonitorDatabase } from "./store/database.ts";
+import { applyMigrations } from "./store/migrations.ts";
+import type { StoredJob, StoreTransaction } from "./store/types.ts";
+import { isDisposableTestDatabaseUrl } from "./test-database.ts";
+import { ensureMainSession } from "./tasks.ts";
+import { checkSetting, inQuietHours, pickMonitor, settingNumber, type PollMonitor } from "./settings.ts";
+import { seal, unseal, validateManifest, upgradeCategories } from "./plugins.ts";
+import { usePluginFetch } from "./my-settings.ts";
+import { pendingDecisions, tellNotice } from "./notice-reminders.ts";
+import { queueChannelSend, relayToChannels } from "./channels.ts";
+import { enqueuePatrol, patrolBucket } from "./patrol.ts";
+import { modelBudgetLeft } from "./model-budget.ts";
+import { issueTaskKey, issueToken, gatewayEnv } from "./tools/gateway.ts";
+import { versionTools } from "./tools/handlers.ts";
+import { canSwitch } from "./tool-prefs.ts";
+import type { MySettingsView, SettingAskView } from "../../web/monitor/src/my-settings-contract.ts";
+import type { RevokeCardView } from "../../web/monitor/src/revoke-contract.ts";
+
+const GITHUB = {
+  id: "github", name: "GitHub", version: 1, kind: "source", adapter: "http_poll",
+  provides: { objects: ["commit"], fields: ["sha", "author", "time", "message"], freshnessSeconds: 300, access: "定时去查", idField: "sha", timeField: "time" },
+  endpoints: [{ method: "GET", url: "https://api.github.example/repos/zhongxuan-li/monitorBot/commits", params: { sha: "main", per_page: 30 }, rateLimitPerMinute: 30 }],
+  needs: ["GITHUB_TOKEN"],
+};
+const FEISHU = {
+  id: "feishu", name: "飞书", version: 1, kind: "channel", adapter: "http_poll", provides: { sends: ["告知档的提醒"], to: "你的飞书私聊" },
+  endpoints: [{ method: "POST", url: "https://open.feishu.example/open-apis/im/v1/messages", sender: "server-only" }], needs: ["FEISHU_APP_SECRET"],
+};
+// A Feishu app (自建应用): the app id and secret are exchanged for a tenant_access_token; messages go to one open_id.
+const FEISHU_APP = {
+  id: "feishuapp", name: "飞书", version: 1, kind: "channel", adapter: "http_poll", provides: { sends: ["告知档的提醒"], to: "你的飞书私聊" },
+  endpoints: [{ method: "POST", url: "https://open.feishu.example/open-apis/im/v1/messages", sender: "server-only",
+    params: { receive_id_type: "open_id", receive_id: "ou_7d8a6e" } }],
+  needs: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
+  auth: { type: "feishu_tenant_token", url: "https://open.feishu.example/open-apis/auth/v3/tenant_access_token/internal", appId: "FEISHU_APP_ID", appSecret: "FEISHU_APP_SECRET" },
+};
+
+describe("D8-D10 rules without the database", () => {
+  it("red line 11: every setting has a range; out of range is refused with it", () => {
+    expect(checkSetting("patrol.interval_seconds", 600)).toEqual({ ok: true, value: 600 });
+    expect(checkSetting("patrol.interval_seconds", 30)).toMatchObject({ ok: false, reason: expect.stringContaining("1 分钟到 1 天") });
+    expect(checkSetting("patrol.interval_seconds", 90_000).ok).toBe(false);
+    expect(checkSetting("model.daily_limit", 0)).toEqual({ ok: true, value: 0 });
+    expect(checkSetting("model.daily_limit", 1001, {})).toMatchObject({ ok: false, reason: expect.stringContaining("0–1000") });
+    expect(checkSetting("model.daily_limit", 3000, { MONITOR_MODEL_DAILY_MAX: "5000" }).ok).toBe(true);
+    expect(checkSetting("task.daily_limit", -1).ok).toBe(false);
+    expect(checkSetting("triage.per_rule_day", 21)).toMatchObject({ ok: false, reason: expect.stringContaining("0–20") });
+    expect(checkSetting("triage.per_rule_day", 2.5).ok).toBe(false);
+    expect(checkSetting("notice.quiet_hours", { start: "23:00", end: "08:00" }).ok).toBe(true);
+    expect(checkSetting("notice.quiet_hours", null)).toEqual({ ok: true, value: null });
+    expect(checkSetting("notice.quiet_hours", { start: "25:00", end: "08:00" }).ok).toBe(false);
+    expect(checkSetting("notice.quiet_hours", { start: "08:00", end: "08:00" }).ok).toBe(false);
+  });
+
+  it("quiet hours: half-open, and may cross midnight", () => {
+    const at = (hm: string) => new Date(`2026-12-16T${hm}:00Z`);
+    const night = { start: "23:00", end: "08:00" };
+    expect(inQuietHours(night, at("23:00"), "UTC")).toBe(true);
+    expect(inQuietHours(night, at("03:10"), "UTC")).toBe(true);
+    expect(inQuietHours(night, at("08:00"), "UTC")).toBe(false);
+    expect(inQuietHours(night, at("12:00"), "UTC")).toBe(false);
+    const noon = { start: "12:00", end: "13:30" };
+    expect(inQuietHours(noon, at("12:20"), "UTC")).toBe(true);
+    expect(inQuietHours(noon, at("13:30"), "UTC")).toBe(false);
+    expect(inQuietHours(null, at("12:20"), "UTC")).toBe(false);
+  });
+
+  it("定法 17: which monitor 这条 means, four ways, and a pushed monitor is never changed", () => {
+    const m = (id: string, name: string, mode: PollMonitor["mode"], lastActivity = 0): PollMonitor =>
+      ({ id, name, mode, cadence: 300, freshness: 300, floor: 10, floorReason: null, lastActivity });
+    const all = [m("a", "模拟用户连接失败", "POLL", 5), m("b", "库存低于安全线", "POLL", 9), m("c", "支付监控", "SUBSCRIBE", 1),
+      m("d", "角色授予检查", "POLL", 3), m("e", "角色授予检查", "POLL", 2)];
+    expect(pickMonitor(all, { here: "a", words: "这条每 30 秒查一次" })).toMatchObject({ kind: "one", monitor: { id: "a" }, said: false });
+    expect(pickMonitor(all, { words: "库存低于安全线每 30 秒查" })).toMatchObject({ kind: "one", monitor: { id: "b" } });
+    // A shared name counts as no name; the latest card's one monitor is used and moni says its name.
+    expect(pickMonitor(all, { words: "角色授予检查每分钟查", recent: ["a"] })).toMatchObject({ kind: "one", monitor: { id: "a" }, said: true });
+    const ask = pickMonitor(all, { words: "这条每 30 秒查一次" });
+    expect(ask.kind).toBe("ask");
+    expect(ask.kind === "ask" && ask.options.map(o => o.id)).toEqual(["b", "a", "d", "e"]);
+    expect(pickMonitor(all, { words: "「支付监控」每 1 分钟查一次" })).toMatchObject({ kind: "push", monitor: { id: "c" } });
+  });
+
+  it("red line 12: a plugin is configuration only; code, a non-GET source and a channel any Bot could send through are refused", () => {
+    expect(validateManifest(GITHUB).ok).toBe(true);
+    expect(validateManifest(FEISHU).ok).toBe(true);
+    expect(validateManifest({ ...GITHUB, script: "require('child_process')" })).toMatchObject({ ok: false, reason: expect.stringContaining("不带代码") });
+    expect(validateManifest({ ...GITHUB, provides: { ...GITHUB.provides, onRead: "x => x" } }).ok).toBe(false);
+    expect(validateManifest({ ...GITHUB, adapter: "custom_js" }).ok).toBe(false);
+    expect(validateManifest({ ...GITHUB, endpoints: [{ ...GITHUB.endpoints[0], method: "POST" }] }).ok).toBe(false);
+    expect(validateManifest({ ...FEISHU, endpoints: [{ method: "POST", url: FEISHU.endpoints[0]!.url }] }).ok).toBe(false);
+    expect(validateManifest({ ...GITHUB, endpoints: [{ method: "GET", url: "file:///etc/passwd" }] }).ok).toBe(false);
+    expect(validateManifest({ ...GITHUB, needs: ["github token"] }).ok).toBe(false);
+    const v1 = validateManifest(GITHUB), v2 = validateManifest({ ...GITHUB, version: 2, provides: { ...GITHUB.provides, fields: ["sha", "author"] } });
+    if (!v1.ok || !v2.ok) throw new Error("manifests should be valid");
+    expect(upgradeCategories(v1.manifest, v2.manifest)).toEqual(["alert.criteria.change"]);
+    expect(upgradeCategories(v1.manifest, { ...v1.manifest, needs: ["GITHUB_TOKEN", "GITHUB_ORG"] })).toEqual(["access.widen"]);
+  });
+
+  it("keys are sealed with the server secret and only it opens them", () => {
+    const s = seal("secret-a".repeat(5), "ghp_123");
+    expect(s).not.toContain("ghp_123");
+    expect(unseal("secret-a".repeat(5), s)).toBe("ghp_123");
+    expect(unseal("secret-b".repeat(5), s)).toBeNull();
+  });
+
+  it("red line 15: resident tools, moni_find / moni_call and the gates have no switch", () => {
+    for (const t of ["task_progress", "monitor_status", "moni_find", "moni_call", "ledger_query", "approval_create", "budget_gate"]) expect(canSwitch(t), t).toBe(false);
+    for (const t of ["api_call", "sandbox_exec", "setting_change", "user_profile_write", "data_query"]) expect(canSwitch(t), t).toBe(true);
+  });
+});
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local database", () => {
+  const schema = "d810_test_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  let app: Awaited<ReturnType<typeof createMonitorApp>>;
+  let headers: Record<string, string>;
+  let main: string;
+  let mainToken = "";
+  const origin = "http://127.0.0.1:9";
+  const config = (): AppConfig => ({ nodeEnv: "test", host: "127.0.0.1", port: 4171, databaseUrl: databaseUrl!, localFixtureAuth: true,
+    sessionSecret: "d810-test-only-session-secret-123456789012345678901", botApiRateLimit: 100, botApiRateWindowMs: 60_000,
+    localTaskOrigin: origin, nativeBotIds: [], toolGateway: { url: "http://127.0.0.1:4171/api/monitor/tools/mcp" } });
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(user, work);
+  const q = async <T extends object>(sql: string, args: unknown[] = []) => (await tx(t => t.query<T>(sql, args))).rows;
+  const api = (method: "GET" | "POST", url: string, payload?: object, extra: Record<string, string> = {}) =>
+    app.inject({ method, url: "/api/monitor" + url, headers: { ...headers, ...extra }, ...(payload ? { payload } : {}) });
+  const rpc = (token: string, name: string, args: object) => app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + token },
+    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } })
+    .then(r => r.json<{ result?: { content?: { text: string }[]; isError?: boolean } }>());
+  const text = (r: Awaited<ReturnType<typeof rpc>>) => r.result?.content?.[0]?.text ?? "";
+  const moni = (name: string, args: object) => rpc(mainToken, "moni_call", { name, arguments: args });
+  const page = async () => (await api("GET", "/my-settings")).json<MySettingsView>();
+  const asks = async () => (await api("GET", "/setting-asks")).json<{ items: SettingAskView[] }>().items;
+  const cards = async () => (await api("GET", `/chats/${main}/revoke-cards`)).json<{ items: RevokeCardView[] }>().items;
+  const total = async () => (await tx(pendingDecisions)).total;
+  let reads: { url: string; auth: string }[] = [];
+  let reply: { status: number; body: unknown } = { status: 200, body: [] };
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    app = await createMonitorApp({ database, webRoot: "/nonexistent", config: config() });
+    const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: USER } });
+    headers = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
+    main = await tx(ensureMainSession);
+    mainToken = (await tx(t => issueToken(t, { origin, botId: "main", server: "moni00000001", role: "main", roles: ["mode:fixture", "super_admin"] }))).token;
+    usePluginFetch(async (url, init) => {
+      reads.push({ url, auth: init.headers.authorization ?? "" });
+      return { status: reply.status, text: async () => JSON.stringify(reply.body) };
+    });
+  }, 60_000);
+  afterAll(async () => {
+    usePluginFetch(undefined);
+    if (app) await app.close();
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("D8: moni changes the patrol interval on the owner's words; the next patrol slot follows it; out of range is refused with the range", async () => {
+    const ok = JSON.parse(text(await moni("setting_change", { key: "patrol.interval_seconds", value: 600, words: "巡检改成每 10 分钟" })));
+    expect(ok).toMatchObject({ status: "applied", tellOwner: expect.stringContaining("每 5 分钟 → 每 10 分钟") });
+    expect(await tx(t => settingNumber(t, "patrol.interval_seconds"))).toBe(600);
+    // Next patrol uses the new slot width: 10:05 and 10:09 are the same 10-minute slot.
+    expect(patrolBucket(new Date("2026-12-16T10:05:00Z"), 600)).toBe(patrolBucket(new Date("2026-12-16T10:09:59Z"), 600));
+    expect(await tx(t => enqueuePatrol(t, new Date("2026-12-16T10:05:00Z")))).toBe(true);
+    expect(await tx(t => enqueuePatrol(t, new Date("2026-12-16T10:09:00Z")))).toBe(false);
+    const bad = await moni("setting_change", { key: "patrol.interval_seconds", value: 30, words: "巡检改成每 30 秒" });
+    expect(bad.result!.isError).toBe(true);
+    expect(text(bad)).toContain("1 分钟到 1 天");
+    // A key not in the table: refused (red line 11).
+    expect((await moni("setting_change", { key: "sandbox.enabled", value: 1, words: "把沙箱打开" })).result!.isError).toBe(true);
+    // The change is told in one line, and 「我的设置」 says moni changed it with the owner's words.
+    expect(await q("SELECT title FROM monitor_reminders WHERE kind='NOTICE' AND target_type='setting'")).toEqual([{ title: "巡检间隔改成每 10 分钟" }]);
+    const row = (await page()).settings.find(s => s.key === "patrol.interval_seconds")!;
+    expect(row).toMatchObject({ value: "每 10 分钟", isDefault: false, last: { by: "moni", words: "巡检改成每 10 分钟" } });
+    expect(row.last!.changeKey).toBeTruthy();
+  });
+
+  it("D8: lowering a limit is at once; raising it opens moni's card (budget.raise, 定法 16), counted once in 等你决定; yes applies it", async () => {
+    expect(JSON.parse(text(await moni("setting_change", { key: "model.daily_limit", value: 100, words: "模型每天最多 100 次" }))).status).toBe("applied");
+    expect((await tx(t => modelBudgetLeft(t))).limit).toBe(100);
+    const before = await total();
+    const raised = JSON.parse(text(await moni("setting_change", { key: "model.daily_limit", value: 500, words: "模型每天最多 500 次" })));
+    expect(raised.status).toBe("needs_owner");
+    expect((await tx(t => modelBudgetLeft(t))).limit).toBe(100);
+    expect(await total()).toBe(before + 1);
+    // Asking again keeps the same card (one thing, one card).
+    await moni("setting_change", { key: "model.daily_limit", value: 500, words: "模型每天最多 500 次" });
+    expect(await total()).toBe(before + 1);
+    const card = (await asks()).find(a => a.kind === "budget.raise" && a.status === "OPEN")!;
+    expect(card).toMatchObject({ categories: ["budget.raise"], yes: "同意调到 500 次", no: "先不改", lines: [{ head: "每天最多会多花：" }] });
+    expect(card.lines.map(l => l.head).join("")).not.toContain("告警");
+    // A Bot cannot answer it (in-process requests are refused on these routes).
+    expect((await api("POST", `/setting-asks/${card.id}/answer`, { yes: true }, { "x-monitor-internal": "x" })).statusCode).toBe(403);
+    const yes = await api("POST", `/setting-asks/${card.id}/answer`, { yes: true });
+    expect(yes.statusCode, yes.body).toBe(200);
+    expect((await tx(t => modelBudgetLeft(t))).limit).toBe(500);
+    expect(await total()).toBe(before);
+    expect((await page()).settings.find(s => s.key === "model.daily_limit")!.last).toMatchObject({ by: "agreed" });
+    // A vague ask has no number: nothing to change.
+    expect((await moni("setting_change", { key: "model.daily_limit", value: "省点钱", words: "省点钱" })).result!.isError).toBe(true);
+  });
+
+  it("定法 18: in quiet hours a one-line notice shows at once but quiet and is never sent to a channel; alerts and cards still go out", async () => {
+    // A channel to watch the outbox (written directly: its own card flow is tested below).
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'quietch','channel','测试渠道',1,$4::jsonb,repeat('a',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, JSON.stringify({ ...FEISHU, id: "quietch" })]);
+    const nowHm = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const later = new Date(Date.now() + 2 * 3600_000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    expect(JSON.parse(text(await moni("setting_change", { key: "notice.quiet_hours", value: { start: nowHm, end: later }, words: "这两个小时别响" }))).status).toBe("applied");
+    await tx(t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "collector", id: randomUUID(), name: "模拟用户连接失败" }, version: 1 }));
+    const [line] = await q<{ quiet: boolean; id: string }>("SELECT quiet, id FROM monitor_reminders WHERE notice_event='AUTO_REPAIR'");
+    expect(line!.quiet).toBe(true);
+    // Roles review P0-2: every told thing reaches the channel through one relay, by its tier: a result is quiet like a
+    // notice; a 细查 to look at and moni's own ask are cards and go out in quiet hours too.
+    const result = randomUUID();
+    const done = (await api("POST", "/tasks", { requestId: randomUUID(), message: "写一份周报" })).json<{ task: { id: string } }>().task;
+    await q(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,1,'写周报 · 已完成','')`, [result, ORG, PROJECT, USER, "test-result:" + result, done.id]);
+    await tx(t => tellNotice(t, { event: "TRIAGE_UNKNOWN", target: { type: "rule", id: randomUUID(), name: "支付失败" }, version: 1, detail: "判不了" }));
+    const ask = await tx(t => import("./setting-asks.ts").then(m => m.openAsk(t, { kind: "budget.raise", objectKey: "model.daily_limit", categories: ["budget.raise"],
+      title: "调高花钱上限：模型每天 900 次", payload: { key: "model.daily_limit", from: 500, to: 900, fromText: "每天 500 次", toText: "每天 900 次", range: "0–1000 次" } })));
+    // Rereview P2-N1: a task's confirmation card reaches the channel in the page's plain words, not its code ("question").
+    await q(`UPDATE monitor_tasks SET native_run=$2::jsonb WHERE id=$1`, [done.id, JSON.stringify({ pending: { kind: "question", id: "n1-card", turnId: "n1",
+      title: "列名用中文还是英文？", detail: "子 Bot 在问你。", options: [] } })]);
+    const { requestConfirmation } = await import("./authorization.ts");
+    const confirmId = await tx(t => requestConfirmation(t, { taskId: done.id, revision: 1, action: "question", actionDigest: "n1-card", targetDigest: "n1", ttlMs: 60_000 }));
+    expect(await tx(relayToChannels)).toBeGreaterThanOrEqual(5);
+    const [confirmSend] = await q<{ body: string }>("SELECT body FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref=$1", ["confirm:" + confirmId]);
+    expect(confirmSend!.body).toContain("列名用中文还是英文？");
+    expect(confirmSend!.body).not.toMatch(/question|要你确认：/);
+    await q("UPDATE monitor_confirmations SET state='EXPIRED' WHERE id=$1", [confirmId]);
+    const sent = async (ref: string) => (await q<{ tier: string; outcome: string }>("SELECT tier, outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref=$1", [ref]))[0];
+    expect(await sent("reminder:" + line!.id)).toEqual({ tier: "notice", outcome: "SKIPPED_QUIET" });
+    expect(await sent("reminder:" + result)).toEqual({ tier: "result", outcome: "SKIPPED_QUIET" });
+    expect(await sent("ask:" + ask)).toEqual({ tier: "decision", outcome: "PENDING" });
+    const triage = (await q<{ id: string; quiet: boolean }>("SELECT id, quiet FROM monitor_reminders WHERE notice_event='TRIAGE_UNKNOWN'"))[0]!;
+    expect(triage.quiet).toBe(false);
+    expect(await sent("reminder:" + triage.id)).toEqual({ tier: "decision", outcome: "PENDING" });
+    // Relayed once: a second pass writes nothing new.
+    expect(await tx(relayToChannels)).toBe(0);
+    await q("UPDATE monitor_setting_asks SET status='SUPERSEDED' WHERE id=$1", [ask]);
+    // P1-8: the reminder list says a result told in quiet hours is quiet too (never rung); the page rings by that mark.
+    const listed = (await tx(t => import("./local-reminders.ts").then(m => m.listReminders(t)))).items;
+    expect(listed.find(i => i.id === result)).toMatchObject({ quiet: true });
+    await tx(t => queueChannelSend(t, { ref: "alert:x", tier: "alert", title: "支付监控 · 单笔 8800 元", quiet: true }));
+    await tx(t => queueChannelSend(t, { ref: "decision:x", tier: "decision", title: "等你决定", quiet: true }));
+    expect(await q("SELECT ref, outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref IN ('alert:x','decision:x') ORDER BY ref"))
+      .toEqual([{ ref: "alert:x", outcome: "PENDING" }, { ref: "decision:x", outcome: "PENDING" }]);
+    // No catch-up: nothing ever turns a SKIPPED_QUIET row back to PENDING.
+    await moni("setting_change", { key: "notice.quiet_hours", value: null, words: "安静时段关掉" });
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref=$1", ["reminder:" + line!.id])).toEqual([{ outcome: "SKIPPED_QUIET" }]);
+    await tx(t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "collector", id: randomUUID(), name: "另一条" }, version: 1 }));
+    expect(await q("SELECT quiet FROM monitor_reminders WHERE notice_event='AUTO_REPAIR' ORDER BY created_at DESC LIMIT 1")).toEqual([{ quiet: false }]);
+    await q("DELETE FROM monitor_plugins WHERE id='quietch'");
+  });
+
+  it("D5 + 定法 14/15: a row's 撤回 opens the one card with it pinned; only the last change of a setting; two revokes go back two steps", async () => {
+    expect(JSON.parse(text(await moni("setting_change", { key: "patrol.interval_seconds", value: 900, words: "巡检改成每 15 分钟" }))).status).toBe("applied");
+    const key = (await page()).settings.find(s => s.key === "patrol.interval_seconds")!.last!.changeKey!;
+    const opened = await api("POST", "/my-settings/revoke", { key });
+    expect(opened.statusCode, opened.body).toBe(200);
+    const card = (await cards()).find(c => c.id === opened.json().cardId)!;
+    expect(card.picked).toBe(key);
+    // 定法 15: the earlier 300 -> 600 change of the same setting is not listed while 600 -> 900 stands.
+    expect(card.items.filter(i => i.what.startsWith("巡检间隔")).map(i => i.what)).toEqual(["巡检间隔：每 10 分钟 → 每 15 分钟"]);
+    expect((await api("POST", `/revoke-cards/${card.id}/revoke`, { key })).statusCode).toBe(200);
+    expect(await tx(t => settingNumber(t, "patrol.interval_seconds"))).toBe(600);
+    // The one before it is now the last change; a second card takes it back too.
+    const second = (await page()).settings.find(s => s.key === "patrol.interval_seconds")!.last;
+    expect(second).toMatchObject({ revoked: true });
+    const next = (await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() }));
+    expect(next.statusCode).toBeLessThan(300);
+    const open = (await cards()).find(c => c.status === "OPEN")!;
+    const earlier = open.items.find(i => i.what === "巡检间隔：每 5 分钟 → 每 10 分钟")!;
+    expect(earlier).toBeTruthy();
+    expect((await api("POST", `/revoke-cards/${open.id}/revoke`, { key: earlier.key })).statusCode).toBe(200);
+    expect(await tx(t => settingNumber(t, "patrol.interval_seconds"))).toBe(300);
+    // Revoking a lowering of a spending limit raises it again: budget.raise, so the card asks first.
+    await moni("setting_change", { key: "task.daily_limit", value: 50, words: "一天最多开 50 个任务" });
+    await api("POST", "/chats/messages", { chatId: main, message: "不对", requestId: randomUUID() });
+    const c3 = (await cards()).find(c => c.status === "OPEN")!;
+    const lower = c3.items.find(i => i.what.startsWith("一天最多开任务"))!;
+    expect(lower.category).toBe("budget.raise");
+    expect((await api("POST", `/revoke-cards/${c3.id}/revoke`, { key: lower.key })).statusCode).toBe(409);
+    expect((await api("POST", `/revoke-cards/${c3.id}/revoke`, { key: lower.key, confirm: true })).statusCode).toBe(200);
+    expect(await tx(t => settingNumber(t, "task.daily_limit"))).toBe(300);
+  });
+
+  it("D10 定法 22: off for moni and its sub-Bots, not found, refused on the next call; moni cannot turn it on; only the owner can", async () => {
+    expect(JSON.parse(text(await moni("tool_switch", { tool: "api_call", words: "别让它调外部网站" }))).status).toBe("off");
+    expect((await moni("tool_switch", { tool: "moni_find", words: "关掉找工具" })).result!.isError).toBe(true);
+    expect((await moni("tool_switch", { tool: "task_progress", words: "关掉" })).result!.isError).toBe(true);
+    // moni_find no longer finds a tool that is off.
+    await moni("tool_switch", { tool: "gap_recheck", words: "别让它复检" });
+    const found = JSON.parse(text(await rpc(mainToken, "moni_find", { query: "补齐后复检" })));
+    expect(found.matches.map((m: { name: string }) => m.name)).not.toContain("gap_recheck");
+    const r = await moni("gap_recheck", { gap: randomUUID() });
+    expect(text(r)).toContain("主人关了");
+    // A sub-Bot with a valid task key is refused too, and its task's owner gets one card (打开它 / 换个做法).
+    const bot = randomUUID(), up = "up-" + randomUUID();
+    await q(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,active_version)
+      VALUES ($1,$2,$3,$4,'d10-test','开关测试','测试','ACTIVE',60,NULL)`, [ORG, PROJECT, USER, bot]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,'{"moniTools":["api_call"]}','h','ACTIVE')`, [ORG, PROJECT, USER, bot, up]);
+    await q("UPDATE monitor_managed_bots SET active_version=1 WHERE id=$1", [bot]);
+    const task = (await api("POST", "/tasks", { requestId: randomUUID(), message: "查 typescript 新版本的更新说明" })).json<{ task: { id: string; receipt: string } }>().task;
+    await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,owner_kind='sub',managed_bot_id=$1,managed_version=1 WHERE id=$2`, [bot, task.id]);
+    const sub = (await tx(t => issueToken(t, { origin, botId: up, server: "moni0000000d", role: "sub", tools: versionTools(["api_call"]) }))).token;
+    const key = await tx(t => issueTaskKey(t, gatewayEnv(database)!.secret, { origin, botId: up, server: "moni0000000d", taskId: task.id, revision: 1, attempt: 1 }));
+    const denied = await rpc(sub, "api_call", { task_key: key, endpoint: "npm" });
+    expect(denied.result!.isError).toBe(true);
+    expect(text(denied)).toContain("关了");
+    expect(await q("SELECT error_code FROM monitor_tool_calls WHERE role='sub' AND tool='api_call'")).toEqual([{ error_code: "TOOL_OFF" }]);
+    const blocked = (await asks()).find(a => a.kind === "tool.blocked" && a.status === "OPEN")!;
+    // Roles review P2-4: one card per task and tool (two tasks on one tool are two things).
+    expect(blocked).toMatchObject({ objectKey: `api_call:${task.id}`, taskId: task.id, yes: "打开它", no: "换个做法" });
+    // A sub-Bot cannot be given a tool that is off.
+    expect(text(await moni("bot_configure", { bot: bot, moniTools: ["api_call"], reason: "要调接口" }))).toContain("你关了");
+    // moni has no way to turn it on: no tool does it, and the route refuses an in-process request.
+    expect((await moni("tool_switch", { tool: "api_call", words: "把它打开", on: true })).result!.isError).toBe(true);
+    expect((await api("POST", "/tools/api_call/switch", { off: false }, { "x-monitor-internal": "x" })).statusCode).toBe(403);
+    // The owner's 打开它 on the card turns it on; the next call passes the switch.
+    expect((await api("POST", `/setting-asks/${blocked.id}/answer`, { yes: true })).statusCode).toBe(200);
+    expect(text(await rpc(sub, "api_call", { task_key: key, endpoint: "npm" }))).not.toContain("关了");
+    expect((await page()).tools.find(t => t.name === "api_call")).toMatchObject({ off: false, last: { by: "owner" } });
+    expect((await page()).resident.map(r => r.name)).toEqual(expect.arrayContaining(["moni_find", "moni_call", "task_progress"]));
+    // Page switch: off and on by the owner.
+    expect((await api("POST", "/tools/sandbox_exec/switch", { off: true })).statusCode).toBe(200);
+    expect((await page()).tools.find(t => t.name === "sandbox_exec")!.off).toBe(true);
+  });
+
+  it("D9 定法 20: 缺来源 -> card -> keys -> trial fails (stays TRIAL, says why) -> keys again -> ACTIVE; one thing in 等你决定 throughout", async () => {
+    const gap = randomUUID();
+    await q(`INSERT INTO gaps (id,organization_id,project_id,gap_key,kind,title,reason,created_by) VALUES ($1,$2,$3,'github-commits','DATA','GitHub 提交监控','缺 GitHub 数据来源',$4)`,
+      [gap, ORG, PROJECT, USER]);
+    const base = await total();
+    const asked = JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: GITHUB, gap, words: "帮我盯 GitHub 提交" })));
+    expect(asked.status).toBe("needs_owner");
+    expect(await total()).toBe(base);
+    const card = (await asks()).find(a => a.kind === "plugin.install")!;
+    expect(card).toMatchObject({ categories: ["access.widen"], stage: "ask", yes: "同意安装", needs: ["GITHUB_TOKEN"] });
+    expect(card.facts.map(f => f[0])).toEqual(["要读哪些数据", "多久读一次", "用哪把钥匙", "怎么读"]);
+    expect((await api("POST", `/setting-asks/${card.id}/answer`, { yes: true })).json().ask).toMatchObject({ stage: "key", status: "OPEN" });
+    expect(await total()).toBe(base);
+    reply = { status: 403, body: { message: "Resource not accessible" } };
+    const fail = (await api("POST", "/plugins/github/credentials", { keys: { GITHUB_TOKEN: "ghp_wrong" } })).json();
+    expect(fail).toMatchObject({ ok: false, status: "TRIAL", reason: expect.stringContaining("403") });
+    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "fail", status: "OPEN" });
+    expect(await total()).toBe(base);
+    // The key never leaves the server: not in the page, not in the audit.
+    expect(JSON.stringify(await page())).not.toContain("ghp_wrong");
+    expect(JSON.stringify(await q("SELECT details FROM audit_log WHERE object_id='github'"))).not.toContain("ghp_wrong");
+    reply = { status: 200, body: [{ sha: "a91c3e2", author: "li", time: "2026-12-16T03:00:00Z", message: "修登录超时" }] };
+    reads = [];
+    const ok = (await api("POST", "/plugins/github/credentials", { keys: { GITHUB_TOKEN: "ghp_right" } })).json();
+    expect(ok).toMatchObject({ ok: true, status: "ACTIVE", read: 1 });
+    expect(reads[0]).toMatchObject({ auth: "Bearer ghp_right", url: expect.stringContaining("sha=main") });
+    // Stage 3b: the owner wanted a monitor, so the same thing goes on: the gap is closed, the ask waits for the draft.
+    // Rereview P2-N2: 定法 20 3b's own title, named for the monitor asked for.
+    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "draft", status: "OPEN", title: "GitHub 提交监控草稿等你审" });
+    expect(await q("SELECT status FROM gaps WHERE id=$1", [gap])).toEqual([{ status: "RESOLVED" }]);
+    expect(await total()).toBe(base);
+    // A data source is in the catalog (plugin://github): a monitor is built on it with no code change.
+    const [cap] = await q<{ id: string; source_ref: string; status: string }>("SELECT id, source_ref, status FROM capabilities WHERE source_ref='plugin://github'");
+    expect(cap).toMatchObject({ source_ref: "plugin://github", status: "ACTIVE" });
+    // moni writes the draft on it: still the one thing (the draft is not counted again).
+    const { createCollectorWithVersion } = await import("./store/repositories.ts");
+    const draft = await tx(t => createCollectorWithVersion(t, { name: "GitHub 提交监控", sourceType: "DATA_SOURCE",
+      content: { version: 1, cadenceSeconds: 300, definition: { capabilityId: cap!.id, objectType: "commit" } } }));
+    expect(await total()).toBe(base);
+    // Stage 4: the owner reviews the draft; the thing ends with it, and every count drops by one together.
+    const reviewed = await api("POST", `/collectors/${String(draft.id)}/versions/1/reviews`, { requestId: randomUUID(), expectedVersion: 1, decision: "approve" });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "done", status: "APPROVED" });
+    expect(await total()).toBe(base - 1);
+    expect((await page()).plugins.find(p => p.id === "github")).toMatchObject({ status: "ACTIVE", hasKeys: true, last: { by: "agreed" } });
+    // The same manifest again needs nothing; a changed one is an upgrade card.
+    expect(JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: GITHUB }))).status).toBe("unchanged");
+    // Roles review P2-5, D4 replay: no monitor reads the dropped fields, so results stay; the card is still there (always the owner's).
+    const v2 = { ...GITHUB, version: 2, provides: { ...GITHUB.provides, fields: ["sha"] } };
+    const up = JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: v2 })));
+    expect(up.status).toBe("needs_owner");
+    const quiet = (await asks()).find(a => a.kind === "plugin.upgrade" && a.status === "OPEN")!;
+    expect(quiet.categories).not.toContain("alert.criteria.change");
+    expect((await api("POST", `/setting-asks/${quiet.id}/answer`, { yes: false })).statusCode).toBe(200);
+    // A rule on this source reads "author", which v2 no longer gives: the replay says results change.
+    const { createRuleWithVersion } = await import("./store/repositories.ts");
+    const reading = await tx(t => createRuleWithVersion(t, { name: "提交作者 d9", content: { version: 1,
+      definition: { capabilityId: cap!.id, objectType: "commit", checks: [{ field: "author", operator: "exists" }] } } }));
+    expect(text(await moni("plugin_manage", { action: "install", manifest: v2, words: "还是升到第 2 版" }))).toContain("needs_owner");
+    expect((await asks()).filter(a => a.kind === "plugin.upgrade").map(a => [a.status, a.categories])).toContainEqual(["OPEN", expect.arrayContaining(["alert.criteria.change"])]);
+    await q("UPDATE rules SET status='RETIRED' WHERE id=$1", [String(reading.id)]);
+    // Code in a manifest is refused before any card.
+    expect((await moni("plugin_manage", { action: "install", manifest: { ...GITHUB, id: "evil", hook: "rm -rf /" } })).result!.isError).toBe(true);
+  });
+
+  it("定法 19: stopping a plugin, four ways; starting again needs no card and is tried first; a channel coming back needs its card", async () => {
+    // Owner on the page, no monitor reads it: stops at once.
+    let r = await api("POST", "/plugins/github/disable", {});
+    expect(r.statusCode, r.body).toBe(200);
+    expect(await q("SELECT status FROM capabilities WHERE source_ref='plugin://github'")).toEqual([{ status: "DISABLED" }]);
+    // Starting it again: no card, one trial read first.
+    reads = [];
+    r = await api("POST", "/plugins/github/enable");
+    expect(r.json()).toMatchObject({ ok: true, status: "ACTIVE" });
+    expect(reads).toHaveLength(1);
+    // Owner on the page, a monitor reads it: the row asks once; confirm stops it, rules kept, the monitor waits as 数据中断.
+    const cap = (await q<{ id: string }>("SELECT id FROM capabilities WHERE source_ref='plugin://github'"))[0]!.id;
+    const collector = randomUUID();
+    await q(`INSERT INTO collectors (id,organization_id,project_id,name,source_type,status,current_version,created_by) VALUES ($1,$2,$3,'GitHub 提交监控','DATA_SOURCE','ACTIVE',1,$4)`,
+      [collector, ORG, PROJECT, USER]);
+    await q(`INSERT INTO collector_versions (id,organization_id,project_id,collector_id,version,definition,review_status,created_by)
+      VALUES ($1,$2,$3,$4,1,$5::jsonb,'APPROVED',$6)`, [randomUUID(), ORG, PROJECT, collector, JSON.stringify({ capabilityId: cap, objectType: "commit" }), USER]);
+    await q("UPDATE collectors SET running_version=1 WHERE id=$1", [collector]);
+    {
+      const before = await total();
+      r = await api("POST", "/plugins/github/disable", {});
+      expect(r.statusCode).toBe(409);
+      expect(r.json().monitors).toEqual(["GitHub 提交监控"]);
+      expect((await api("POST", "/plugins/github/disable", { confirm: true })).statusCode).toBe(200);
+      expect(await total()).toBe(before + 1);
+      await api("POST", "/plugins/github/enable");
+      // moni on the owner's words, a monitor reads it: the card (alert.criteria.change), never a direct stop.
+      const said = JSON.parse(text(await moni("plugin_manage", { action: "disable", plugin: "github", words: "把 GitHub 停了" })));
+      expect(said.status).toBe("needs_owner");
+      expect((await asks()).find(a => a.kind === "plugin.disable" && a.status === "OPEN")).toMatchObject({ categories: ["alert.criteria.change"], yes: "确认停用" });
+      expect(await q("SELECT status FROM monitor_plugins WHERE id='github'")).toEqual([{ status: "ACTIVE" }]);
+    }
+    // A channel: adding it is the card each time; stopping it narrows (at once); starting it again is its card.
+    expect(JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: FEISHU, words: "告警也发我飞书" }))).status).toBe("needs_owner");
+    const add = (await asks()).find(a => a.kind === "channel.add")!;
+    expect(add.categories).toEqual(["notify.recipients.change"]);
+    await api("POST", `/setting-asks/${add.id}/answer`, { yes: true });
+    expect((await api("POST", "/plugins/feishu/credentials", { keys: { FEISHU_APP_SECRET: "s3cret" } })).json()).toMatchObject({ ok: true, status: "ACTIVE" });
+    // The "飞书加好了" line itself (through the relay, as everything told) and one test message, both the server's own path.
+    await tx(relayToChannels);
+    expect(await q("SELECT tier, outcome FROM monitor_channel_sends WHERE plugin_id='feishu' ORDER BY tier")).toEqual([
+      { tier: "notice", outcome: "PENDING" }, { tier: "test", outcome: "PENDING" }]);
+    expect(JSON.parse(text(await moni("plugin_manage", { action: "disable", plugin: "feishu", words: "飞书别发了" }))).status).toBe("done");
+    expect((await api("POST", "/plugins/feishu/enable")).json()).toMatchObject({ card: expect.any(String) });
+    // 定法 16: taking the stop back is "提醒发到哪会变", never "告警结果"; it asks first.
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const c = (await cards()).find(x => x.status === "OPEN")!;
+    const back = c.items.find(i => i.what.includes("飞书"))!;
+    expect(back.category).toBe("notify.recipients.change");
+    expect(back.effect).not.toContain("告警");
+    expect((await api("POST", `/revoke-cards/${c.id}/revoke`, { key: back.key })).statusCode).toBe(409);
+    expect((await api("POST", `/revoke-cards/${c.id}/revoke`, { key: back.key, confirm: true })).statusCode).toBe(200);
+    expect(await q("SELECT status FROM monitor_plugins WHERE id='feishu'")).toEqual([{ status: "ACTIVE" }]);
+  });
+
+  it("D8: how often a monitor is checked is a new collector version (setting_change and collector_manage cadence); rules and the poll move with it; 撤回 is a version too", async () => {
+    const store = await import("./store/repositories.ts");
+    const capId = randomUUID();
+    const ids = await tx(async t => {
+      await store.upsertCapability(t, { id: capId, name: "构建记录 d8", businessDomain: "d8", objectType: "build", sourceType: "DATA_SOURCE",
+        sourceRef: "fixture://d8-cadence", scope: { project: "d8" }, freshnessSeconds: 86_400, status: "ACTIVE" });
+      const c = await store.createCollectorWithVersion(t, { id: randomUUID(), name: "构建采集 d8", sourceType: "DATA_SOURCE",
+        content: { version: 1, cadenceSeconds: 300, definition: { capabilityId: capId, objectType: "build" } } });
+      const collectorId = String(c.id);
+      await store.reviewCollectorVersion(t, { collectorId, version: 1, decision: "approve" });
+      await store.setCollectorAction(t, { collectorId, expectedCurrentVersion: 1, action: "activate" });
+      const v1 = (await t.query<{ id: string }>("SELECT id FROM collector_versions WHERE collector_id=$1 AND version=1", [collectorId])).rows[0]!.id;
+      const r = await store.createRuleWithVersion(t, { id: randomUUID(), name: "构建必须通过 d8", summary: "d8", content: { version: 1, severity: "HIGH",
+        definition: { capabilityId: capId, objectType: "build", defaultOutcome: "UNKNOWN", checks: [{ id: "f", field: "passed", operator: "equals", value: false, outcome: "RISK", reason: "失败" }] } } });
+      const ruleId = String(r.id);
+      await store.reviewRuleVersion(t, { ruleId, version: 1, decision: "approve" });
+      await store.setRuleAction(t, { ruleId, expectedCurrentVersion: 1, action: "activate", collectorVersionId: v1 });
+      return { collectorId, ruleId, v1 };
+    });
+    const running = async () => (await q<{ current: number; running: number; cadence: number; bound: string }>(`SELECT c.current_version AS current,
+        c.running_version AS running, v.cadence_seconds AS cadence, (SELECT running_collector_version_id::text FROM rules WHERE id=$2) AS bound
+      FROM collectors c JOIN collector_versions v ON v.collector_id=c.id AND v.version=c.running_version WHERE c.id=$1`, [ids.collectorId, ids.ruleId]))[0]!;
+    const versionId = async (n: number) => (await q<{ id: string }>("SELECT id::text FROM collector_versions WHERE collector_id=$1 AND version=$2", [ids.collectorId, n]))[0]!.id;
+    const out = JSON.parse(text(await moni("setting_change", { key: "monitor.cadence_seconds", value: 60, monitor: "构建采集 d8", words: "构建采集每分钟查一次" })));
+    expect(out.status).toBe("applied");
+    expect(await running()).toEqual({ current: 2, running: 2, cadence: 60, bound: await versionId(2) });
+    expect(await q("SELECT 1 FROM jobs WHERE kind='collector.poll' AND status='QUEUED' AND payload->>'collectorId'=$1 AND payload->>'collectorVersion'='2'", [ids.collectorId])).toHaveLength(1);
+    // collector_manage cadence is the same path (range, D4, a new version).
+    const viaTool = JSON.parse(text(await moni("collector_manage", { action: "cadence", collector: ids.collectorId, seconds: 120, words: "改成两分钟一次" })));
+    expect(viaTool.status).toBe("applied");
+    expect(await running()).toMatchObject({ current: 3, running: 3, cadence: 120 });
+    expect((await moni("collector_manage", { action: "cadence", collector: ids.collectorId, seconds: 5, words: "5 秒一次" })).result!.isError).toBe(true);
+    expect(await running()).toMatchObject({ current: 3 });
+    // 撤回 the last change: back to every minute, as version 4 (what runs and the setting never disagree).
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const card = (await cards()).find(x => x.status === "OPEN")!;
+    const item = card.items.find(i => i.what.includes("构建采集 d8"))!;
+    const done = await api("POST", `/revoke-cards/${card.id}/revoke`, { key: item.key });
+    expect(done.statusCode, done.body).toBe(200);
+    expect(await running()).toMatchObject({ current: 4, running: 4, cadence: 60 });
+  });
+
+  it("D10 定法 22: the switch reaches the engine-native code_write: its write cards are refused, the task gets 打开它 / 换个做法, the owner turns it on", async () => {
+    const { nativeRefusal } = await import("./tool-prefs.ts");
+    expect(canSwitch("code_write")).toBe(true);
+    expect(canSwitch("code_read")).toBe(false);
+    const write = { tool: "write_file", input: JSON.stringify({ path: "/tmp/ws/a.txt", content: "x" }) };
+    const read = { tool: "read_file", input: JSON.stringify({ path: "/tmp/ws/a.txt" }) };
+    expect(await tx(t => nativeRefusal(t, write))).toBeUndefined();
+    expect(JSON.parse(text(await moni("tool_switch", { tool: "code_write", words: "别让它改文件" }))).status).toBe("off");
+    expect((await page()).tools.find(t => t.name === "code_write")).toMatchObject({ off: true, label: "写代码和文件", last: { by: "moni", words: "别让它改文件" } });
+    const t = (await api("POST", "/tasks", { requestId: randomUUID(), message: "改一下 a.txt 的内容" })).json<{ task: { id: string; receipt: string } }>().task;
+    expect(await tx(x => nativeRefusal(x, write, { id: t.id, receipt: t.receipt }))).toBe("这个工具你关了（写代码和文件）");
+    // Reading is not writing: the switch does not touch it.
+    expect(await tx(x => nativeRefusal(x, read, { id: t.id }))).toBeUndefined();
+    const blocked = (await asks()).find(a => a.kind === "tool.blocked" && a.objectKey === `code_write:${t.id}` && a.status === "OPEN")!;
+    expect(blocked).toMatchObject({ taskId: t.id, yes: "打开它", no: "换个做法" });
+    // moni cannot turn it on; the owner's 打开它 does, and the next write card passes the switch.
+    expect((await api("POST", "/tools/code_write/switch", { off: false }, { "x-monitor-internal": "x" })).statusCode).toBe(403);
+    expect((await api("POST", `/setting-asks/${blocked.id}/answer`, { yes: true })).statusCode).toBe(200);
+    expect(await tx(x => nativeRefusal(x, write, { id: t.id }))).toBeUndefined();
+  });
+
+  it("D9 飞书: the app id and secret are exchanged for a tenant_access_token (kept until it nearly expires, taken again when Feishu calls it invalid)", async () => {
+    const { flushChannelSends, forgetChannelTokens } = await import("./channels.ts");
+    const { saveCredentials, writeApproved } = await import("./plugins.ts");
+    const checked = validateManifest(FEISHU_APP);
+    expect(checked.ok).toBe(true);
+    // auth keys must be two of its own keys; auth is for channels only.
+    expect(validateManifest({ ...FEISHU_APP, auth: { ...FEISHU_APP.auth, appSecret: "OTHER_KEY" } }).ok).toBe(false);
+    expect(validateManifest({ ...GITHUB, auth: FEISHU_APP.auth }).ok).toBe(false);
+    if (!checked.ok) return;
+    const secret = "d810-feishu-secret";
+    // Only this channel is on, so the outbox holds only what this test queues.
+    await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
+    await tx(async t => {
+      await writeApproved(t, checked.manifest, "owner");
+      await t.query("UPDATE monitor_plugins SET status='ACTIVE' WHERE id='feishuapp'");
+      await saveCredentials(t, secret, "feishuapp", { FEISHU_APP_ID: "cli_a1b2", FEISHU_APP_SECRET: "app-secret-1" });
+      await queueChannelSend(t, { ref: "alert:fs1", tier: "alert", title: "支付监控 · 单笔 8800 元" });
+    });
+    // A fake Feishu: the token endpoint and im/v1/messages, as their docs describe them.
+    const calls: { url: string; auth: string; body: Record<string, unknown> }[] = [];
+    let issued = 0, refuse = 0;
+    const fake = async (url: string, init: { headers: Record<string, string>; body: string }) => {
+      const body = JSON.parse(init.body) as Record<string, unknown>;
+      calls.push({ url, auth: init.headers.authorization ?? "", body });
+      if (url.includes("tenant_access_token")) {
+        const ok = body.app_id === "cli_a1b2" && body.app_secret === "app-secret-1";
+        return { status: 200, text: async () => JSON.stringify(ok ? { code: 0, msg: "ok", tenant_access_token: `t-${++issued}`, expire: 7200 } : { code: 10014, msg: "app secret invalid" }) };
+      }
+      if (refuse > 0) { refuse--; return { status: 200, text: async () => JSON.stringify({ code: 99991663, msg: "Invalid access token for authorization" }) }; }
+      return { status: 200, text: async () => JSON.stringify(init.headers.authorization === `Bearer t-${issued}` ? { code: 0, msg: "success", data: {} } : { code: 99991663, msg: "bad" }) };
+    };
+    forgetChannelTokens();
+    const now = Date.parse("2026-12-16T10:00:00Z");
+    expect(await flushChannelSends(database, user, secret, fake, now)).toBe(1);
+    expect(calls.map(c => c.url)).toEqual([FEISHU_APP.auth.url, "https://open.feishu.example/open-apis/im/v1/messages?receive_id_type=open_id"]);
+    expect(calls[1]).toMatchObject({ auth: "Bearer t-1", body: { receive_id: "ou_7d8a6e", msg_type: "text", content: JSON.stringify({ text: "支付监控 · 单笔 8800 元" }) } });
+    // Within its life the token is reused; Feishu calling it invalid takes a new one once and sends.
+    await tx(t => queueChannelSend(t, { ref: "alert:fs2", tier: "alert", title: "第二条" }));
+    calls.length = 0;
+    expect(await flushChannelSends(database, user, secret, fake, now + 60_000)).toBe(1);
+    expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([false]);
+    await tx(t => queueChannelSend(t, { ref: "alert:fs3", tier: "alert", title: "第三条" }));
+    calls.length = 0; refuse = 1;
+    expect(await flushChannelSends(database, user, secret, fake, now + 120_000)).toBe(1);
+    expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([false, true, false]);
+    expect(calls[2]!.auth).toBe("Bearer t-2");
+    // Near the end of its life (5 minutes early) it is taken again.
+    await tx(t => queueChannelSend(t, { ref: "alert:fs4", tier: "alert", title: "第四条" }));
+    calls.length = 0;
+    expect(await flushChannelSends(database, user, secret, fake, now + 120_000 + 7200_000 - 4 * 60_000)).toBe(1);
+    expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([true, false]);
+    // A wrong secret: no message is sent, the row says why (and is not retried into a flood).
+    forgetChannelTokens();
+    await tx(async t => {
+      await saveCredentials(t, secret, "feishuapp", { FEISHU_APP_SECRET: "wrong" });
+      await queueChannelSend(t, { ref: "alert:fs5", tier: "alert", title: "第五条" });
+    });
+    calls.length = 0;
+    expect(await flushChannelSends(database, user, secret, fake, now + 10 * 3600_000)).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(await q("SELECT outcome, detail FROM monitor_channel_sends WHERE ref='alert:fs5'"))
+      .toEqual([{ outcome: "FAILED", detail: expect.stringContaining("飞书换取 tenant_access_token 失败：200 code 10014") }]);
+  });
+
+  // ----- roles review (2026-12-16) fixes -----
+
+  const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monitor-worker" };
+
+  it("P0-1: the worker's own scope reads the owner's patrol interval, model limit, source plugin, channels and quiet hours", async () => {
+    const { resolveWorkerScopes } = await import("../worker-scopes.ts");
+    expect(resolveWorkerScopes({ localFixtureAuth: true } as never)).toContainEqual(worker);
+    const { ownerScope, memberScopes } = await import("./member-scope.ts");
+    const { ownerLimit, sweepProject } = await import("../worker.ts");
+    const owner = (await ownerScope(database, worker, origin))!;
+    expect((await memberScopes(database, worker)).map(s => s.userId)).toContain(USER);
+    const own = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(owner, work);
+    const { changeSetting } = await import("./settings.ts");
+    await own(t => changeSetting(t, { key: "patrol.interval_seconds", value: 1200, by: "owner" }));
+    // The worker's own scope has no settings of its own: it would read the default (that was the bug).
+    expect(await database.transaction(worker, t => settingNumber(t, "patrol.interval_seconds"))).toBe(300);
+    expect(await ownerLimit(database, worker, config(), "patrol.interval_seconds")).toBe(1200);
+    const now = new Date("2026-12-17T03:21:00Z");
+    await sweepProject(database, worker, config(), now);
+    expect(await q("SELECT 1 FROM jobs WHERE kind='patrol.run' AND dedupe_key=$1", [`patrol:${ORG}:${PROJECT}:${patrolBucket(now, 1200)}`])).toHaveLength(1);
+    await own(t => changeSetting(t, { key: "patrol.interval_seconds", value: 300, by: "owner" }));
+    expect(await ownerLimit(database, worker, config(), "model.daily_limit")).toBe(await own(t => settingNumber(t, "model.daily_limit")));
+    // A source plugin is the owner's row: the worker reads it in the owner's scope, with its key.
+    const { memberPluginSource, pluginSource, saveCredentials, writeApproved } = await import("./plugins.ts");
+    const checked = validateManifest({ ...GITHUB, id: "ghworker" });
+    if (!checked.ok) throw new Error(checked.reason);
+    await own(async t => { await writeApproved(t, checked.manifest, "owner"); await t.query("UPDATE monitor_plugins SET status='ACTIVE' WHERE id='ghworker'");
+      await saveCredentials(t, config().sessionSecret, "ghworker", { GITHUB_TOKEN: "ghp_worker" }); });
+    expect(await database.transaction(worker, t => pluginSource(t, config().sessionSecret, "plugin://ghworker"))).toBeNull();
+    expect(await memberPluginSource(database, worker, config().sessionSecret, "plugin://ghworker")).toMatchObject({ keys: { GITHUB_TOKEN: "ghp_worker" } });
+    await own(t => t.query("DELETE FROM monitor_plugins WHERE id='ghworker'"));
+    // A line the worker tells (巡检自动修好) is quiet for the member in quiet hours, and reaches the member's channel.
+    const nowHm = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const later = new Date(Date.now() + 2 * 3600_000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    // Quiet hours are each recipient's own: the line goes to every member, and USER's is quiet.
+    await tx(t => changeSetting(t, { key: "notice.quiet_hours", value: { start: nowHm, end: later }, by: "owner" }));
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'workerch','channel','工人渠道',1,$4::jsonb,repeat('b',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, JSON.stringify({ ...FEISHU, id: "workerch" })]);
+    const repaired = randomUUID();
+    await database.transaction(worker, t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "collector", id: repaired, name: "巡检修好的" }, version: 1 }));
+    const mine = (await q<{ id: string; quiet: boolean }>("SELECT id, quiet FROM monitor_reminders WHERE target_id=$1 AND user_id=$2", [repaired, USER]))[0]!;
+    expect(mine.quiet).toBe(true);
+    const { channelPass } = await import("./channels.ts");
+    let sends = 0;
+    await channelPass(database, worker, config().sessionSecret, async () => { sends++; return { status: 200, text: async () => "{}" }; });
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE plugin_id='workerch' AND ref=$1", ["reminder:" + mine.id])).toEqual([{ outcome: "SKIPPED_QUIET" }]);
+    expect(sends).toBe(0);
+    await tx(t => changeSetting(t, { key: "notice.quiet_hours", value: null, by: "owner" }));
+    await q("DELETE FROM monitor_plugins WHERE id='workerch'");
+  });
+
+  it("P0-1 (rereview): a model limit the owner changed is the limit in the worker's scope", async () => {
+    const { ownerScope } = await import("./member-scope.ts");
+    const { ownerLimit } = await import("../worker.ts");
+    const { changeSetting } = await import("./settings.ts");
+    const owner = (await ownerScope(database, worker, origin))!;
+    const was = await database.transaction(owner, t => settingNumber(t, "model.daily_limit"));
+    expect(was).not.toBe(7);
+    await database.transaction(owner, t => changeSetting(t, { key: "model.daily_limit", value: 7, by: "owner" }));
+    try {
+      const limit = await ownerLimit(database, worker, config(), "model.daily_limit");
+      expect(limit).toBe(7);
+      // What the worker's model loop does with it (worker.ts processJob): the budget in the worker's own scope.
+      expect(await database.transaction(worker, t => modelBudgetLeft(t, limit))).toMatchObject({ limit: 7 });
+    } finally { await database.transaction(owner, t => changeSetting(t, { key: "model.daily_limit", value: was, by: "owner" })); }
+  });
+
+  it("P0-1 (rereview): a source plugin is read through pollCollector in the worker's scope, with the member's key", async () => {
+    const { pollCollector } = await import("../worker.ts");
+    const { saveCredentials, settleTrial, writeApproved, disablePlugin } = await import("./plugins.ts");
+    const { createCollectorWithVersion, setCollectorAction } = await import("./store/repositories.ts");
+    const checked = validateManifest({ ...GITHUB, id: "ghpoll" });
+    if (!checked.ok) throw new Error(checked.reason);
+    await tx(async t => { await writeApproved(t, checked.manifest, "owner"); await saveCredentials(t, config().sessionSecret, "ghpoll", { GITHUB_TOKEN: "ghp_poll" });
+      await settleTrial(t, "ghpoll", { ok: true, count: 0, reason: "", sample: [] }); });
+    const [cap] = await q<{ id: string }>("SELECT id FROM capabilities WHERE source_ref='plugin://ghpoll'");
+    const c = await tx(t => createCollectorWithVersion(t, { name: "GitHub 提交 poll", sourceType: "DATA_SOURCE",
+      content: { version: 1, cadenceSeconds: 300, definition: { capabilityId: cap!.id, objectType: "commit" } } }));
+    const reviewed = await api("POST", `/collectors/${String(c.id)}/versions/1/reviews`, { requestId: randomUUID(), expectedVersion: 1, decision: "approve" });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    await tx(t => setCollectorAction(t, { collectorId: String(c.id), expectedCurrentVersion: 1, action: "activate" }));
+    const auth: string[] = [];
+    const job = { id: randomUUID(), payload: { collectorId: String(c.id) } } as unknown as StoredJob;
+    const polled = await pollCollector(database, worker, job, { secret: config().sessionSecret, pluginFetch: async (_url, init) => {
+      auth.push(init.headers.authorization ?? "");
+      return { status: 200, text: async () => JSON.stringify([{ sha: "p0poll1", author: "li", time: "2026-12-17T01:00:00Z", message: "修登录超时" }]) };
+    } });
+    expect(polled).toMatchObject({ status: "DONE", emitted: 1 });
+    expect(auth.length).toBeGreaterThan(0);
+    expect(auth.every(a => a === "Bearer ghp_poll")).toBe(true);
+    expect(await q("SELECT count(*)::int AS n FROM source_events WHERE source_id=$1", [cap!.id])).toEqual([{ n: 1 }]);
+    await q("UPDATE collectors SET status='RETIRED' WHERE id=$1", [String(c.id)]);
+    await tx(t => disablePlugin(t, "ghpoll", "owner", null));
+  });
+
+  it("P2-1: a send is claimed: two passes at once send it once; it is sent on the pass the wake starts, not on a 60 s sweep", async () => {
+    const { channelPass } = await import("./channels.ts");
+    await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'claimch','channel','认领渠道',1,$4::jsonb,repeat('c',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, JSON.stringify({ ...FEISHU, id: "claimch", needs: [] })]);
+    await tx(t => queueChannelSend(t, { ref: "alert:claim", tier: "alert", title: "支付监控 · 单笔 9900 元" }));
+    let calls = 0;
+    // The first pass holds its claimed row (its send waits) until the second pass has run to its end: the second finds
+    // the row locked, skips it and sends nothing; then the first finishes. Order comes from the promises, no sleep.
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let claimed!: () => void;
+    const inSend = new Promise<void>(r => { claimed = r; });
+    const send = async () => { calls++; claimed(); await held; return { status: 200, text: async () => "{}" }; };
+    const a = channelPass(database, worker, config().sessionSecret, send);
+    await inSend;
+    const b = await channelPass(database, worker, config().sessionSecret, send);
+    release();
+    const sent = (await a) + b;
+    expect(sent).toBe(1);
+    expect(calls).toBe(1);
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref='alert:claim'")).toEqual([{ outcome: "SENT" }]);
+    // Every table that holds something told notifies the worker on commit (074).
+    const triggers = await q<{ tgname: string }>(`SELECT tgname FROM pg_trigger WHERE tgname LIKE '%_channel_wake'
+      AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = current_schema()::regnamespace) ORDER BY tgname`);
+    expect(triggers.map(t => t.tgname)).toEqual(["collector_versions_channel_wake", "gaps_channel_wake", "monitor_channel_sends_channel_wake",
+      "monitor_confirmations_channel_wake", "monitor_reminders_channel_wake", "monitor_setting_asks_channel_wake", "rule_versions_channel_wake"]);
+    const listener = await pool.connect();
+    try {
+      const woke = new Promise<string>(r => listener.on("notification", n => r(n.channel)));
+      await listener.query("LISTEN monitor_channel_wake");
+      await tx(t => queueChannelSend(t, { ref: "alert:wake", tier: "alert", title: "唤醒" }));
+      expect(await woke).toBe("monitor_channel_wake");
+    } finally { listener.release(); }
+    await q("DELETE FROM monitor_plugins WHERE id='claimch'");
+  });
+
+  it("P1-1 + P2-4: a task on a turned-off tool stops at 做不下去 with its own card; 打开它 goes on from that step; 换个做法 is a new revision", async () => {
+    const { blockTask } = await import("./tool-prefs.ts");
+    const made = async (message: string) => {
+      const t = (await api("POST", "/tasks", { requestId: randomUUID(), message })).json<{ task: { id: string; receipt: string } }>().task;
+      await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,thread_id='thread-'||id::text,native_run='{"run":"r1"}'::jsonb WHERE id=$1`, [t.id]);
+      return t;
+    };
+    const one = await made("查一下 npm 上 vite 的最新版本");
+    const two = await made("查一下 npm 上 react 的最新版本");
+    await moni("tool_switch", { tool: "data_query", words: "别让它查数据" });
+    const before = await total();
+    const [a1, a2] = [await tx(t => blockTask(t, one, "data_query")), await tx(t => blockTask(t, two, "data_query"))];
+    expect(a1).not.toBe(a2);
+    expect(await total()).toBe(before + 2);
+    const status = async (id: string) => (await q<{ status: string; revision: number; summary: string }>("SELECT status, revision, summary FROM monitor_tasks WHERE id=$1", [id]))[0]!;
+    expect(await status(one.id)).toMatchObject({ status: "PAUSING", summary: expect.stringContaining("做不下去") });
+    const viewed = (await api("GET", `/tasks/${one.id}`)).json<{ toolBlocked?: { askId: string; tool: string } }>();
+    expect(viewed.toolBlocked).toEqual({ askId: a1, tool: "data_query" });
+    // While the stop is on its way, 打开它 waits (nothing is turned on yet).
+    expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(409);
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id = ANY($1::uuid[])", [[one.id, two.id]]);
+    // 换个做法 on the second: the tool stays off; "不用这个工具" is in a new revision, planned again.
+    expect((await api("POST", `/setting-asks/${a2}/answer`, { yes: false })).statusCode).toBe(200);
+    expect(await status(two.id)).toMatchObject({ status: "QUEUED", revision: 2 });
+    expect(await q("SELECT 1 FROM monitor_task_revisions WHERE task_id=$1 AND revision=2 AND spec LIKE '%不要用「查数据」%'", [two.id])).toHaveLength(1);
+    expect((await page()).tools.find(t => t.name === "data_query")!.off).toBe(true);
+    // 打开它 on the first: on again, and the stopped task goes on from that step (its thread continues).
+    expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(200);
+    expect(await status(one.id)).toMatchObject({ status: "QUEUED", revision: 1 });
+    expect(await q("SELECT 1 FROM jobs WHERE payload->>'taskId'=$1 AND payload->>'reason'='resume' AND payload->>'continueThread'=$2", [one.id, "thread-" + one.id])).toHaveLength(1);
+    expect((await page()).tools.find(t => t.name === "data_query")!.off).toBe(false);
+    expect(await total()).toBe(before);
+    for (const t of [one, two]) await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1", [t.id]);
+  });
+
+  it("P2-N7: 打开它 on one card leaves a task still stopping with a card that says the tool is on and waits for 继续", async () => {
+    const { blockTask } = await import("./tool-prefs.ts");
+    const made = async (message: string) => {
+      const t = (await api("POST", "/tasks", { requestId: randomUUID(), message })).json<{ task: { id: string; receipt: string } }>().task;
+      await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,thread_id='thread-'||id::text,native_run='{"run":"r1"}'::jsonb WHERE id=$1`, [t.id]);
+      return t;
+    };
+    const one = await made("查一下 npm 上 vue 的最新版本"), two = await made("查一下 npm 上 svelte 的最新版本");
+    await moni("tool_switch", { tool: "data_query", words: "别让它查数据" });
+    const [a1, a2] = [await tx(t => blockTask(t, one, "data_query")), await tx(t => blockTask(t, two, "data_query"))];
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id=$1", [one.id]);
+    expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(200);
+    const left = (await asks()).find(a => a.id === a2)!;
+    expect(left).toMatchObject({ status: "OPEN", yes: "继续", no: "换个做法" });
+    expect(left.said).toContain("已经打开了");
+    expect(left.said).not.toContain("你关了");
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id=$1", [two.id]);
+    expect((await api("POST", `/setting-asks/${a2}/answer`, { yes: true })).statusCode).toBe(200);
+    expect((await asks()).find(a => a.id === a2)).toMatchObject({ status: "APPROVED" });
+    for (const t of [one, two]) await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1", [t.id]);
+  });
+
+  it("P2-N8: a member's part that fails reports its own error, not the aborted transaction's", async () => {
+    const { asMember } = await import("./store/database.ts");
+    await expect(tx(t => asMember(t, "someone-else", s => s.query("SELECT 1/0")))).rejects.toThrow(/division by zero/);
+  });
+
+  it("P1-4 + P2-11: each 定法 20 stage has the server's title; 先不装 at 3a takes the plugin out; 先不建 at 3b ends it", async () => {
+    const gap = randomUUID();
+    await q(`INSERT INTO gaps (id,organization_id,project_id,gap_key,kind,title,reason,created_by) VALUES ($1,$2,$3,'jira-issues','DATA','Jira 问题监控','缺 Jira 数据来源',$4)`,
+      [gap, ORG, PROJECT, USER]);
+    const JIRA = { ...GITHUB, id: "jira", name: "Jira", provides: { ...GITHUB.provides, objects: ["issue"] }, needs: ["JIRA_TOKEN"] };
+    await moni("plugin_manage", { action: "install", manifest: JIRA, gap, words: "帮我盯 Jira" });
+    let card = (await asks()).find(a => a.objectKey === "jira" && a.status === "OPEN")!;
+    expect(card).toMatchObject({ title: "缺 Jira 数据来源", stage: "ask" });
+    await api("POST", `/setting-asks/${card.id}/answer`, { yes: true });
+    card = (await asks()).find(a => a.id === card.id)!;
+    expect(card).toMatchObject({ title: "等你填 Jira 钥匙", stage: "key", no: "先不装" });
+    reply = { status: 401, body: {} };
+    await api("POST", "/plugins/jira/credentials", { keys: { JIRA_TOKEN: "bad" } });
+    card = (await asks()).find(a => a.id === card.id)!;
+    expect(card.title).toMatch(/^Jira 试读失败：Jira 返回 401/);
+    // The same title on 「我的设置」's list of what waits (listAsks is the one source).
+    expect((await page()).asks.find(a => a.id === card.id)!.title).toBe(card.title);
+    const before = await total();
+    expect((await api("POST", `/setting-asks/${card.id}/answer`, { yes: false })).statusCode).toBe(200);
+    expect(await q("SELECT 1 FROM monitor_plugins WHERE id='jira'")).toHaveLength(0);
+    expect(await q("SELECT status FROM gaps WHERE id=$1", [gap])).toEqual([{ status: "REJECTED" }]);
+    expect(await total()).toBe(before - 1);
+    // Stage 3b, 先不建: the plugin stays, the draft on it is rejected, the one thing ends.
+    const gap2 = randomUUID();
+    await q(`INSERT INTO gaps (id,organization_id,project_id,gap_key,kind,title,reason,created_by) VALUES ($1,$2,$3,'jira-2','DATA','Jira 问题监控','缺 Jira 数据来源',$4)`,
+      [gap2, ORG, PROJECT, USER]);
+    await moni("plugin_manage", { action: "install", manifest: JIRA, gap: gap2, words: "还是盯 Jira 吧" });
+    const c2 = (await asks()).find(a => a.objectKey === "jira" && a.status === "OPEN")!;
+    await api("POST", `/setting-asks/${c2.id}/answer`, { yes: true });
+    reply = { status: 200, body: [{ sha: "j1", author: "li", time: "2026-12-16T03:00:00Z", message: "x" }] };
+    await api("POST", "/plugins/jira/credentials", { keys: { JIRA_TOKEN: "good" } });
+    expect((await asks()).find(a => a.id === c2.id)).toMatchObject({ stage: "draft", no: "先不建" });
+    const before2 = await total();
+    expect((await api("POST", `/setting-asks/${c2.id}/answer`, { yes: false })).json().notice).toContain("先不建");
+    expect(await q("SELECT status FROM monitor_plugins WHERE id='jira'")).toEqual([{ status: "ACTIVE" }]);
+    expect(await total()).toBe(before2 - 1);
+  });
+
+  it("P1-2: a sub-Bot's configuration version is on the revoke card; taking it back gives new tasks the parent; 恢复 brings it back", async () => {
+    const bot = randomUUID();
+    await q(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,active_version)
+      VALUES ($1,$2,$3,$4,'p12-test','版本助手','测试','ACTIVE',60,NULL)`, [ORG, PROJECT, USER, bot]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status,retired_at)
+      VALUES ($1,$2,$3,$4,1,$5,'{"moniTools":["api_call"]}','h1','RETIRED',now())`, [ORG, PROJECT, USER, bot, "up-" + randomUUID()]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,parent_version,spec,spec_hash,status,reason,promoted_at)
+      VALUES ($1,$2,$3,$4,2,$5,1,'{}','h2','ACTIVE','收窄工具',now())`, [ORG, PROJECT, USER, bot, "up-" + randomUUID()]);
+    await q("UPDATE monitor_managed_bots SET active_version=2 WHERE id=$1", [bot]);
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const card = (await cards()).find(c => c.status === "OPEN")!;
+    const item = card.items.find(i => i.what.startsWith("子 Bot「版本助手」"))!;
+    // Going back to v1 gives it api_call again: that widens access, so the card asks first.
+    expect(item).toMatchObject({ what: "子 Bot「版本助手」从 v1 换成 v2（收窄工具）", category: "access.widen" });
+    expect((await api("POST", `/revoke-cards/${card.id}/revoke`, { key: item.key })).statusCode).toBe(409);
+    expect((await api("POST", `/revoke-cards/${card.id}/revoke`, { key: item.key, confirm: true })).statusCode).toBe(200);
+    expect(await q("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot])).toEqual([{ active_version: 1 }]);
+    const revocation = (await cards()).find(c => c.id === card.id)!.revocation!;
+    expect((await api("POST", `/revocations/${revocation.id}/restore`, {})).statusCode).toBe(200);
+    expect(await q("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot])).toEqual([{ active_version: 2 }]);
+    await q("UPDATE monitor_managed_bots SET status='RECLAIMED' WHERE id=$1", [bot]);
+  });
+
+  it("P1-5: an open revoke card is moni 要你定的 in the one number; answering it takes it off at once", async () => {
+    await q("UPDATE monitor_revoke_cards SET status='DECLINED' WHERE status='OPEN'");
+    const before = await tx(pendingDecisions);
+    await moni("setting_change", { key: "triage.per_rule_day", value: 3, words: "每条规则每天细查 3 次" });
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const open = (await cards()).find(c => c.status === "OPEN")!;
+    const now = await tx(pendingDecisions);
+    expect(now.main).toBe(before.main + 1);
+    expect(now.total).toBe(before.total + 1);
+    expect((await api("POST", `/revoke-cards/${open.id}/decline`, {})).statusCode).toBe(200);
+    expect(await tx(pendingDecisions)).toEqual(before);
+  });
+
+  it("P1-6: restoring a check cadence slower than the source keeps fresh asks first (D4), like making that change", async () => {
+    const store = await import("./store/repositories.ts");
+    const capId = randomUUID();
+    const ids = await tx(async t => {
+      await store.upsertCapability(t, { id: capId, name: "构建记录 p16", businessDomain: "p16", objectType: "build", sourceType: "DATA_SOURCE",
+        sourceRef: "simulated://p16", scope: {}, freshnessSeconds: 120, status: "ACTIVE" } as never);
+      const c = await store.createCollectorWithVersion(t, { name: "构建采集 p16", sourceType: "DATA_SOURCE",
+        content: { version: 1, cadenceSeconds: 60, definition: { capabilityId: capId, objectType: "build" } } });
+      await store.reviewCollectorVersion(t, { collectorId: String(c.id), version: 1, decision: "approve", comment: "p16" });
+      await store.setCollectorAction(t, { collectorId: String(c.id), expectedCurrentVersion: 1, action: "activate" });
+      return { collectorId: String(c.id) };
+    });
+    // Faster first (60 -> 30): narrowing, applied; its revoke goes back to 60 (still within 120 s): no ask.
+    expect(JSON.parse(text(await moni("setting_change", { key: "monitor.cadence_seconds", value: 30, monitor: ids.collectorId, words: "快一点" }))).status).toBe("applied");
+    // Agreed slower (30 -> 600, past the 120 s freshness): then revoked (back to 30), then restored: 600 is slower than the source.
+    const card = JSON.parse(text(await moni("setting_change", { key: "monitor.cadence_seconds", value: 600, monitor: ids.collectorId, words: "十分钟一次" })));
+    expect(card.status).toBe("needs_owner");
+    const ask = (await asks()).find(a => a.kind === "cadence.change" && a.status === "OPEN")!;
+    expect((await api("POST", `/setting-asks/${ask.id}/answer`, { yes: true })).statusCode).toBe(200);
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const rc = (await cards()).find(c => c.status === "OPEN")!;
+    const item = rc.items.find(i => i.what.includes("构建采集 p16"))!;
+    expect((await api("POST", `/revoke-cards/${rc.id}/revoke`, { key: item.key })).statusCode).toBe(200);
+    const revocation = (await cards()).find(c => c.id === rc.id)!.revocation!;
+    const refused = await api("POST", `/revocations/${revocation.id}/restore`, {});
+    expect(refused.statusCode).toBe(409);
+    expect(refused.body).toContain("会改告警结果");
+    expect((await api("POST", `/revocations/${revocation.id}/restore`, { confirm: true })).statusCode).toBe(200);
+  });
+
+  it("P2-2: a key that no longer opens (the server secret changed) is said as such, not read as \"not filled\"", async () => {
+    const { readCredentials, saveCredentials, writeApproved } = await import("./plugins.ts");
+    const checked = validateManifest({ ...GITHUB, id: "ghsecret" });
+    if (!checked.ok) throw new Error(checked.reason);
+    await tx(async t => { await writeApproved(t, checked.manifest, "owner"); await saveCredentials(t, "secret-one-".repeat(4), "ghsecret", { GITHUB_TOKEN: "ghp_x" }); });
+    await expect(tx(t => readCredentials(t, "secret-two-".repeat(4), "ghsecret"))).rejects.toThrow("钥匙解不开：GITHUB_TOKEN");
+    expect(await tx(t => readCredentials(t, "secret-one-".repeat(4), "ghsecret"))).toEqual({ GITHUB_TOKEN: "ghp_x" });
+    await q("DELETE FROM monitor_plugins WHERE id='ghsecret'");
+  });
+
+  it("P2-5: an ACTIVE source plugin's GET endpoints are in monitor_tool_endpoints (no key), gone when it stops; a webhook source is pushed with its own key", async () => {
+    const endpoints = async () => (await q<{ name: string; url: string; per_minute: number }>(
+      "SELECT name, url, per_minute FROM monitor_tool_endpoints WHERE name LIKE 'github%' AND revoked_at IS NULL ORDER BY name"));
+    expect(await endpoints()).toEqual([{ name: "github", url: "https://api.github.example/repos/zhongxuan-li/monitorBot/commits", per_minute: 30 }]);
+    // Webhook: installed with one key, tried without a read, then pushed to with that key as its bearer.
+    const HOOK = { id: "hook", name: "推送源", version: 1, kind: "source", adapter: "webhook", provides: { objects: ["deploy"], fields: ["env"] },
+      endpoints: [{ method: "GET", url: "https://hook.example/backfill" }], needs: ["HOOK_TOKEN"] };
+    const { readSource, settleTrial, saveCredentials, writeApproved, disablePlugin } = await import("./plugins.ts");
+    const checked = validateManifest({ ...HOOK, endpoints: [{ method: "GET", url: "https://hook.example/never" }] });
+    if (!checked.ok) throw new Error(checked.reason);
+    const pushOnly = { ...checked.manifest, endpoints: checked.manifest.endpoints.filter(() => false) };
+    expect(await readSource(pushOnly, { HOOK_TOKEN: "t" }, async () => { throw new Error("no read for a push-only source"); })).toMatchObject({ ok: true, count: 0 });
+    expect(await readSource(pushOnly, {}, async () => { throw new Error("no read"); })).toMatchObject({ ok: false, reason: expect.stringContaining("HOOK_TOKEN") });
+    await tx(async t => { await writeApproved(t, checked.manifest, "owner"); await saveCredentials(t, config().sessionSecret, "hook", { HOOK_TOKEN: "hook-token-1" }); });
+    await tx(t => settleTrial(t, "hook", { ok: true, count: 0, reason: "", sample: [] }));
+    const cap = (await q<{ id: string; source_profile: { push: string } }>("SELECT id, source_profile FROM capabilities WHERE source_ref='plugin://hook'"))[0]!;
+    expect(cap.source_profile.push).toBe("RELIABLE");
+    const push = (token: string) => app.inject({ method: "POST", url: `/api/monitor/sources/${cap.id}/events`, headers: { authorization: "Bearer " + token },
+      payload: { requestId: "push-" + randomUUID(), sourceEventId: randomUUID(), objectType: "deploy", objectRef: "prod", payload: { env: "prod" } } });
+    expect((await push("wrong")).statusCode).toBe(401);
+    expect((await push("hook-token-1")).statusCode).toBeLessThan(300);
+    // Rereview P2-N9: an unknown Bearer on a source that is no plugin's costs one look, not a walk over every member's keys.
+    const { webhookPluginCredential } = await import("../routes/monitor/events.ts");
+    let opened = 0;
+    const counting = { transaction: (s: Parameters<typeof database.transaction>[0], w: Parameters<typeof database.transaction>[1]) => { opened++; return database.transaction(s, w); },
+      pool: (database as unknown as { pool: unknown }).pool } as unknown as MonitorDatabase;
+    const { resolveWorkerScopes } = await import("../worker-scopes.ts");
+    expect(await webhookPluginCredential(counting, config(), randomUUID(), "Bearer nobody")).toBeUndefined();
+    expect(opened).toBe(resolveWorkerScopes(config()).length);
+    opened = 0;
+    expect(await webhookPluginCredential(counting, config(), cap.id, "Bearer nobody")).toMatchObject({ token: "hook-token-1" });
+    expect(opened).toBeGreaterThan(1);
+    await tx(t => disablePlugin(t, "hook", "owner", null));
+    expect(await q("SELECT 1 FROM monitor_tool_endpoints WHERE name='hook' AND revoked_at IS NULL")).toHaveLength(0);
+  });
+
+  it("P2-6: a repaired rule with its own card waiting says 另有 1 件要你决定", async () => {
+    const { createRuleWithVersion } = await import("./store/repositories.ts");
+    const rule = await tx(t => createRuleWithVersion(t, { name: "订单 p26", content: { version: 1, definition: { objectType: "order" } } }));
+    await tx(t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "rule", id: String(rule.id), name: "订单 p26" }, version: 1 }));
+    expect(await q("SELECT title FROM monitor_reminders WHERE target_id=$1", [String(rule.id)])).toEqual([{ title: "自动修好了规则「订单 p26」；另有 1 件要你决定" }]);
+    await q("UPDATE rules SET status='RETIRED' WHERE id=$1", [String(rule.id)]);
+  });
+
+  it("P2-12: no engine card that names MonitorBot's own session files can pass, read, write or command alike", async () => {
+    const { nativeRefusal, secretFileRefusal } = await import("./tool-prefs.ts");
+    const home = "/Users/someone/Library/Application Support/MonitorBot";
+    expect(secretFileRefusal({ tool: "read_file", input: JSON.stringify({ path: `${home}/browser-session.json` }) }, { MONITOR_HOME: home })).toContain("谁都不能");
+    expect(secretFileRefusal({ tool: "shell", input: `cat "${home}/session-secret"` }, { MONITOR_HOME: home })).toContain("谁都不能");
+    expect(secretFileRefusal({ tool: "read_file", input: JSON.stringify({ path: "/Users/someone/MonitorBot/workspace/a.txt" }) }, { MONITOR_HOME: home })).toBeUndefined();
+    expect(await tx(t => nativeRefusal(t, { tool: "read_file", input: JSON.stringify({ path: "/tmp/x/browser-session.json" }) }))).toContain("谁都不能");
+    // Rereview P2-N5: the second check reads the card as the shell would, and resolves symlinks and globs on disk.
+    const { mkdtemp, mkdir, writeFile, symlink, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "n5-"));
+    try {
+      const real = join(dir, "MonitorBot");
+      await mkdir(join(real, "tasks"), { recursive: true });
+      await writeFile(join(real, "browser-session.json"), "{}");
+      await writeFile(join(real, "config.json"), "{}");
+      await symlink(real, join(dir, "link"));
+      const env = { MONITOR_HOME: real, HOME: dir };
+      const shell = (command: string, cwd?: string) => secretFileRefusal({ tool: "shell", input: JSON.stringify({ command, ...(cwd ? { cwd } : {}) }) }, env);
+      expect(shell(`cat ${real}/b*-session.json`)).toContain("谁都不能");
+      expect(shell(`cat ${dir}/link/config.json`)).toContain("谁都不能");
+      expect(shell(`ls ${dir}/li*/`)).toContain("谁都不能");
+      expect(shell("cat ./config.json", `${dir}/link`)).toContain("谁都不能");
+      expect(shell(`cd ${dir}/link && cat c*`)).toContain("谁都不能");
+      // Below the top level (task folders) and elsewhere stays allowed.
+      expect(shell(`cat ${real}/tasks/a.txt`)).toBeUndefined();
+      expect(shell(`cat ${dir}/link/tasks/*.txt`)).toBeUndefined();
+      expect(shell("cat ~/notes.txt")).toBeUndefined();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("P2-10: a database that ran another copy of a migration is refused with both checksums and the way out", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "p210-"));
+    const other = "p210_test_" + randomUUID().replaceAll("-", "");
+    const p = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + other, max: 1 });
+    try {
+      await p.query("CREATE SCHEMA " + other);
+      await writeFile(join(dir, "001_one.sql"), "CREATE TABLE p210 (id int);");
+      await applyMigrations(p, dir);
+      await writeFile(join(dir, "001_one.sql"), "CREATE TABLE p210 (id bigint);");
+      await expect(applyMigrations(p, dir)).rejects.toThrow(/001_one\.sql has changed.*applied [0-9a-f]{64}.*file [0-9a-f]{64}.*rebuild it/);
+    } finally {
+      await p.query("DROP SCHEMA IF EXISTS " + other + " CASCADE");
+      await p.end();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("P2-3: the per-rule day is this computer's own day, and the count is taken under the rule's lock", async () => {
+    const { localDay } = await import("./investigations.ts");
+    const at = new Date(2026, 11, 17, 0, 30);
+    expect(localDay(at)).toEqual({ start: new Date(2026, 11, 17), day: "2026-12-17" });
+  });
+});

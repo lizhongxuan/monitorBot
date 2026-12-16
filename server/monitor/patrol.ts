@@ -14,6 +14,8 @@ import { appendAudit, createMonitorEvent, createTicket, enqueueJob } from "./sto
 import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { acceptTask, mainBotId } from "./tasks.ts";
+import { settingNumber } from "./settings.ts";
+import { ownerScope } from "./member-scope.ts";
 import type { FaultKind, PatrolCheck } from "../../web/monitor/src/patrol-contract.ts";
 
 export const PATROL_RUN = "patrol.run";
@@ -47,8 +49,10 @@ export function patrolBucket(now: Date, intervalSeconds = patrolIntervalSeconds(
  * Queue this slot's patrol. Called on every sweep: the key patrol:<scope>:<slot>
  * makes repeats, restarts and several workers produce one patrol per slot.
  */
-export async function enqueuePatrol(tx: StoreTransaction, now = new Date()): Promise<boolean> {
-  const bucket = patrolBucket(now);
+export async function enqueuePatrol(tx: StoreTransaction, now = new Date(), intervalSeconds?: number): Promise<boolean> {
+  // D8: "巡检改成每 10 分钟" takes effect at the next slot, no restart (the member's patrol.interval_seconds). The worker
+  // reads it in the owner's own scope and passes it in (roles review P0-1: its own scope has no settings).
+  const bucket = patrolBucket(now, intervalSeconds ?? await settingNumber(tx, "patrol.interval_seconds"));
   const queued = await enqueueJob(tx, {
     id: randomUUID(), kind: PATROL_RUN, aggregateType: "project", aggregateId: tx.scope.projectId,
     dedupeKey: `patrol:${tx.scope.organizationId}:${tx.scope.projectId}:${bucket}`, payload: { bucket }, priority: 0,
@@ -435,7 +439,9 @@ async function coveringGrant(tx: StoreTransaction, ruleId: string, oldFields: st
 
 export async function runPatrol(database: MonitorDatabase, scope: StoreScope, options: PatrolOptions = {}): Promise<PatrolResult> {
   const now = options.now ?? new Date();
-  const bucket = patrolBucket(now);
+  // Roles review P0-1: the interval is the owner's setting, read in the owner's scope (the worker's has none).
+  const owner = await ownerScope(database, scope, options.taskOrigin) ?? scope;
+  const bucket = patrolBucket(now, await database.transaction(owner, (tx) => settingNumber(tx, "patrol.interval_seconds")));
   const result: PatrolResult = { bucket, checks: [], opened: [], merged: [], recovered: [], remap: [], fixTasks: [] };
   const collectors = await database.transaction(scope, (tx) => tx.query<CollectorRow>(
     `SELECT c.id, c.name, v.id AS "versionId", v.version, v.cadence_seconds AS "cadenceSeconds",

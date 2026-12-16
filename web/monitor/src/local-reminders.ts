@@ -9,6 +9,8 @@ export const pendingApi = { get: (signal?: AbortSignal) => request<PendingSplit>
 /** D1: where a NOTICE line's link goes, in plain words. */
 export const NOTICE_TARGET_LINK: Record<NonNullable<ReminderView["target"]>["type"], string> = {
   rule: "看监控", collector: "看监控", event: "看这条异常", task: "看子会话", chat: "看子会话", bot: "看子 Bot",
+  // 定法 21: a D8-D10 line opens 「我的设置」 at its row.
+  setting: "在我的设置里看", plugin: "在我的设置里看", tool: "在我的设置里看",
 };
 
 const base = "/api/monitor/reminders";

@@ -372,25 +372,53 @@ title：给主人看的短标题，不超过 16 个字，概括这件事，不�
 export const PLAN_SCHEMA_HINT = `{"title":"短标题","capability":"主能力标签","subBot":null 或 SubBotSpec,"brief":{"goal":"…","context":"…","userWords":["…"],"deliverable":"…","done":"…","limits":"…"},"acceptance":{"checks":[...],"reworkBudget":2,"files":[{"name":"check.mjs","content":"..."}]（可选）}}；信息不够时只回 {"ask":"…"}`;
 
 /**
- * R9: a sub-Bot's question goes to the main Bot first. It answers from the brief and the main-session context; only a
- * choice the owner must make (or one neither says anything about) goes on to the owner.
+ * R9 + D3 (roles plan): a sub-Bot's question goes to the main Bot first. It may answer only from three places the
+ * owner already said things in (the task's requirement text, a preference, a decision already 'auto') and must name
+ * the one it used and quote it; anything else, and every choice the owner must make, goes on to the owner.
  */
 export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里，子 Bot 停下来问了一个问题。
-任务说明或主会话的对话里已经有答案时，你替主人答，子 Bot 接着做。答案写成子 Bot 能直接照做的一两句话，不要编主人没说过的偏好。
-说明和对话里都没有答案，或者要主人自己拿主意（选方案、花钱、删除、对外发送、改验收标准）时，交给主人答。
-只回复一个 \`\`\`json 代码块：能答 {"answer":"…"}；要主人答 {"owner":"为什么要主人答，一句话"}。`;
+你只能用下面列出的出处替主人答：任务需求原文、主人的偏好、主人以前的决定。答案写成子 Bot 能直接照做的一两句话，不要编主人没说过的话。
+每个答案都要写明出处：source.kind 和 source.id 照抄出处前面方括号里的两项，source.quote 是那条出处里能回答这个问题的原话，逐字摘抄、不改一个字。
+出处里都没有答案，或者要主人自己拿主意（选方案、花钱、删除、对外发送、改验收标准、改提醒条件或提醒对象、扩权限、合并代码、上线发布）时，交给主人答。
+每个答案还要写 touches：这个问题或你的答案是否涉及合并代码、上线发布、扩权限、改提醒条件、改提醒对象、给子 Bot 加工具之一；涉及就写那一项的名字，不涉及写 null。涉及时不要答，交给主人。
+只回复一个 \`\`\`json 代码块：能答 {"answer":"…","touches":null,"source":{"kind":"spec","id":"spec","quote":"…"}}；要主人答 {"owner":"为什么要主人答，一句话"}。`;
+/** Roles review P2-7: what moni says the question touches, when it names one of the ALWAYS_CONFIRM matters. */
+export const TOUCHES_OWNER = "涉及每次都要你自己定的事，交给你答";
 
-export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[] }) {
-  return [ANSWER_GUIDE, "", "任务说明：", input.brief || "（没有单独的说明，见下面的需求）", "", "任务需求（含主会话的对话）：", input.spec, "",
+/** D3: one place moni may answer from. id is what the reply names; text is the whole text the quote must be in. */
+export interface AnswerSource { kind: "spec" | "preference" | "decision"; id: string; label: string; text: string }
+export interface ProxiedAnswer { answer: string; source: AnswerSource; quote: string }
+
+export function answerPrompt(input: { spec: string; brief?: string; question: string; options: readonly string[]; sources?: readonly AnswerSource[] }) {
+  const sources = input.sources ?? [{ kind: "spec" as const, id: "spec", label: "任务需求原文", text: input.spec }];
+  return [ANSWER_GUIDE, "", "任务说明（你写给子 Bot 的，帮你看懂任务，不是出处）：", input.brief || "（没有单独的说明，见下面的需求）", "",
+    "出处：", ...sources.map(s => `[${s.kind} ${s.id}] ${s.label}：\n${s.text}`), "",
     "子 Bot 的问题：", input.question, ...(input.options.length ? ["它给的选项：", ...input.options.map(o => "- " + o)] : [])].join("\n");
 }
 
-export function parseAnswer(text: string): { ok: { answer: string } | { owner: string } } | { problems: Problems } {
+const squash = (s: string) => s.normalize("NFC").replace(/[\s"“”「」『』'‘’]/g, "");
+/** Final sentence for a proxy answer that names no source it can be checked against (D3: 给不出出处就当答不了). */
+export const NO_SOURCE = "给不出能核对的出处，交给你答";
+
+export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { ok: ProxiedAnswer | { answer: string } | { owner: string } } | { problems: Problems } {
   const raw = extractJson(text);
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象" + jsonProblem(text)] };
   const clean = (v: unknown) => typeof v === "string" ? v.replace(/[\0-\x08\x0b-\x1f]/g, "").trim() : "";
   const answer = clean(raw.answer), owner = clean(raw.owner);
-  if (answer && !owner) return answer.length > 2000 ? { problems: ["answer 最多 2000 字"] } : { ok: { answer } };
+  if (answer && !owner) {
+    if (answer.length > 1000) return { problems: ["answer 最多 1000 字"] };
+    if (!sources) return { ok: { answer } };
+    // Roles review P2-7: a second check besides the server's own word lists: moni names what the question touches;
+    // naming any ALWAYS_CONFIRM matter (or leaving it out) sends it to the owner (红线 1).
+    if (!("touches" in raw)) return { problems: ["touches 必填：涉及就写那一项的名字，不涉及写 null"] };
+    if (raw.touches !== null && clean(raw.touches) && !/^(null|none|无|不涉及)$/i.test(clean(raw.touches))) return { ok: { owner: TOUCHES_OWNER } };
+    // D3: the source must be one of the listed places and the quote must be in it, word for word.
+    const s = isObject(raw.source) ? raw.source : {};
+    const quote = clean(s.quote);
+    const found = sources.find(x => x.kind === clean(s.kind) && x.id === clean(s.id));
+    if (!found || squash(quote).length < 2 || quote.length > 200 || !squash(found.text).includes(squash(quote))) return { ok: { owner: NO_SOURCE } };
+    return { ok: { answer, source: found, quote } };
+  }
   if (owner && !answer) return { ok: { owner: owner.slice(0, 300) } };
   return { problems: ["只能给 answer 或 owner 其中一个"] };
 }
@@ -435,7 +463,8 @@ export function validateCheckFiles(raw: unknown, checks: Check[], out: Problems)
   return files;
 }
 
-export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[] }
+/** scorecard: D7 评价账 in words, a reference for choosing; the plan never picks a sub-Bot by these numbers alone. */
+export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[]; scorecard?: string }
 
 /** R5 line U: what a monitor's plan must add to the guide. */
 export const monitorGuide = (everyMinutes: number) =>
@@ -448,12 +477,23 @@ export function monitorProblems(checks: Check[]): Problems {
     : ["持续监控的 acceptance.checks 至少要有一项 exit_code 或 test_report（服务端会定时重跑它）"];
 }
 
+/** D2: a triage.run task goes to the 研判 capability only; without such a sub-Bot one is designed under it. */
+export const triageGuide = (capability: string) =>
+  `这是一项例外研判（triage.run）：capability 必须写 ${capability}。已有主能力为 ${capability} 的子 Bot 就复用它（subBot 写 null）；` +
+  `没有就按组队权设计一个，名字叫「核查助手」，capabilities 第一个写 ${capability}，职责是“规则判不了的事，去查清楚、带上证据交回，不能把规则判出的风险改成正常”。`;
+
+/** D2: the plan of a triage.run task must name the triage capability (checked by the server, not left to the brief). */
+export function triageProblems(plan: Pick<Plan, "capability">, capability: string): Problems {
+  return plan.capability === capability ? [] : [`例外研判任务的 capability 必须是 ${capability}，不能交给别的专长`];
+}
+
 export function planPrompt(input: { spec: string; revision: number; workspace: string; existing: ExistingBot[]; scope: AuthorizedScope; models: ModelChoice[];
-  monitor?: { everyMinutes: number }; sources?: string[] }) {
-  return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []), "",
+  monitor?: { everyMinutes: number }; triage?: { capability: string }; sources?: string[] }) {
+  return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []),
+    ...(input.triage ? ["", triageGuide(input.triage.capability)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", PLAN_SCHEMA_HINT, "",
-    "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",
+    "已有子 Bot（scorecard 是这类活的评价账，只作参考，不要只凭这些数换子 Bot）：", input.existing.length ? JSON.stringify(input.existing) : "无",
     "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
     // R6 (real base): every model times every effort level was ~300 objects in each plan; one line per engine is
     // enough to choose (intensity stays optional, so the plain model id is always on the list).

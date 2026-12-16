@@ -7,8 +7,10 @@ export const sections = {
   overview: "运行总览",
 };
 export type View = keyof typeof sections;
-export type Destination = View | "chat";
+export type Destination = View | "chat" | "settings";
 export const paths: Record<Destination,string> = {
+  // 定法 21: 「我的设置」 is the first column of the settings page (#settings/mine/<block>/<row>).
+  settings:"settings/mine",
   chat:"chat/main", todo:"desk/todo", events:"desk/events", reviews:"monitors/rules",
   requests:"monitors/requests", gaps:"monitors/gaps", capabilities:"monitors/catalog",
   health:"health/overview", notifications:"health/notifications", audit:"health/audit", overview:"overview",
@@ -34,6 +36,7 @@ const lines = {
   notifications:"M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 2 4 0",
   refresh:"M20 5v5h-5M4 19v-5h5M20 10a8 8 0 0 0-15-2m-1 6a8 8 0 0 0 15 2",
   plus:"M5 12h14M12 5v14",
+  gear:"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
 };
 export function Glyph({name}:{name:keyof typeof lines}) {
   return <svg className="work-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={lines[name]} /></svg>;
@@ -58,7 +61,7 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
       document.removeEventListener("focusin",close);
     };
   },[]);
-  const group = view==="chat" ? "chat" : isDesk(view) ? "events" : isHealth(view) ? "health" : "reviews";
+  const group = view==="chat" ? "chat" : view==="settings" ? "settings" : isDesk(view) ? "events" : isHealth(view) ? "health" : "reviews";
   return <header className="work-header">
     <div className="product"><Mark /><strong>MonitorBot</strong>{actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}</div>
     <nav aria-label="主导航">
@@ -72,6 +75,9 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
     </nav>
     <div className="work-user">
       <button className="nav-search" aria-label="搜索" title="搜索 (⌘ K / Ctrl K)" onClick={search}><Glyph name="search"/><span>搜索</span><kbd>⌘ K</kbd></button>
+      {/* 定法 21: the header 设置 button (narrow screens keep only the gear, aria-label 设置). */}
+      {canChat && <button className="nav-search nav-settings" aria-label="设置" title="设置" aria-current={group==="settings" ? "page" : undefined}
+        onClick={()=>navigate("settings")}><Glyph name="gear"/><span>设置</span></button>}
       {!local && <span className="account-name">{actor.displayName.replace(/^合成/,"")}</span>}
       <details ref={menu} onKeyDown={e=>{if(e.key==="Escape" && menu.current){ menu.current.open=false;menu.current.querySelector("summary")?.focus(); }}}>
         <summary aria-label={local?"这台电脑":"账号菜单"} className={local?"local-device":""}>

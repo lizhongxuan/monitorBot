@@ -362,6 +362,34 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(await running(s.ruleIds[0]!)).toBe(1);
     expect((await q<{ status: string }>("SELECT status FROM monitor_field_remap_grants WHERE id=$1", [grantId]))[0]!.status).toBe("REVOKED");
     expect((await f.database.transaction(f.scope, recentChanges)).some((c) => c.key === item.key)).toBe(false);
+    // Roles review P1-3 (定法 2): the item said why (the old rule cannot read the new data), and 恢复 lifts the pause.
+    expect(item.effect).toContain("撤回后会再读不到");
+    const { restoreRevocation } = await import("./revoke.ts");
+    await expect(f.database.transaction(f.scope, (tx) => restoreRevocation(tx, done.revocationId, false))).rejects.toThrow("需要你确认");
+    await f.database.transaction(f.scope, (tx) => restoreRevocation(tx, done.revocationId, true));
+    expect(await running(s.ruleIds[0]!)).toBe(2);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_field_remap_grants WHERE id=$1", [grantId]))[0]!.status).toBe("ACTIVE");
+  });
+
+  it("P2-N4: a changed read scope makes the revoke 会多给权限 and only what the card told passes; the listing never reads the source", async () => {
+    const { s, faultId } = await grantedFault("widen");
+    await runFieldRemap(f.database, f.scope, faultId);
+    expect(await running(s.ruleIds[0]!)).toBe(2);
+    // The read scope changed after v1 was approved: going back would read with the old approval.
+    await q(`UPDATE capabilities SET scope = scope || '{"n4":true}'::jsonb WHERE id=$1`, [s.capabilityId]);
+    const cardId = await f.database.transaction(f.scope, (tx) => openRevokeCard(tx, { chatId: randomUUID(), turnId: randomUUID() }));
+    const item = (await f.database.transaction(f.scope, recentChanges)).find((c) => c.type === "combination" && c.changeClass === "access.widen")!;
+    expect(item.effect).toContain("撤回后会用回当时的读取权限");
+    await expect(f.database.transaction(f.scope, (tx) => revokeChange(tx, cardId!, item.key, false))).rejects.toThrow("会多给权限");
+    await f.database.transaction(f.scope, (tx) => revokeChange(tx, cardId!, item.key, true));
+    expect(await running(s.ruleIds[0]!)).toBe(1);
+    // (b) With no stored sample the listing's check says so and reads nothing; the switch itself still reads the source.
+    const { rollbackPrecheck } = await import("./config-combinations.ts");
+    await q("UPDATE source_events SET source_id = source_id || ':n4' WHERE source_id=$1", [s.capabilityId]);
+    const listed = await f.database.transaction(f.scope, (tx) => rollbackPrecheck(tx, item.objectId, { storedOnly: true }));
+    expect(listed?.find((c) => c.id === "samples")?.detail).toBe("没有可核对的样本。");
+    const read = await f.database.transaction(f.scope, (tx) => rollbackPrecheck(tx, item.objectId));
+    expect(read?.find((c) => c.id === "samples")?.detail).not.toBe("没有可核对的样本。");
   });
 
   it("D4: with a grant but fewer than 10 history samples, the remap goes back to per-use confirmation", async () => {

@@ -20,6 +20,7 @@ import { registerLegacyRoutes } from "./legacy.ts";
 import { registerLineERoutes } from "./line-e.ts";
 import { registerToolGatewayRoutes } from "./tool-mcp.ts";
 import { registerToolAdminRoutes } from "./tool-admin.ts";
+import { registerMySettingsRoutes } from "./my-settings.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -47,4 +48,6 @@ export async function registerMonitorRoutes(
   await registerToolGatewayRoutes(app, deps);
   // Tool registry (full line): the registry, the ledger and api_call's endpoints, for the owner.
   await registerToolAdminRoutes(app, deps);
+  // D8-D10: 「我的设置」, moni's asks, plugins and the tool switch (owner only).
+  await registerMySettingsRoutes(app, deps);
 }

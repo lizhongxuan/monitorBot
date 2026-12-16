@@ -8,6 +8,8 @@ import { Audit, Desk, Finder, type Entry } from "./WorkViews";
 import { assistantApi } from "./assistant";
 import { useAssistantStatus } from "./assistant-status";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
+import { MySettings } from "./MySettings";
+import { mineHash } from "./my-settings-contract";
 import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
@@ -365,6 +367,7 @@ export function App() {
   const [editor, setEditor] = useState<"capability" | "sample">();
   const [linkedChat,setLinkedChat]=useState<string|undefined>(chatLink);
   const [ask,setAsk]=useState<string>();
+  const [prefill,setPrefill]=useState<string>();
   const [assistantName,setAssistantName]=useState(assistantApi.cached);
   const [overlay,setOverlay]=useState<"search">();
   const [showFilters,setShowFilters]=useState(false);
@@ -618,12 +621,14 @@ export function App() {
   const canOperate = Boolean(actor && (isAdmin || actor.roles.includes("operator")));
   const canChat = !!actor && (canReview || canOperate);
   const chatOpen = canChat && destination === "chat";
-  const view: View = destination==="chat" ? "reviews" : destination==="todo" && !canChat ? "events"
+  // D10: 「我的设置」 (#settings/mine), for a member who talks to moni.
+  const settingsOpen = canChat && destination === "settings";
+  const view: View = destination==="chat" || destination==="settings" ? "reviews" : destination==="todo" && !canChat ? "events"
     : destination==="audit" && !isAdmin ? "health" : destination;
   // UI P1-3: the navigation marks 系统健康 when the local assistant service is offline.
   const assistantStatus = useAssistantStatus(canChat);
   // UI P2-10: the window title names the page, as in the design ("页名 · MonitorBot").
-  useEffect(() => { document.title = (chatOpen ? "Bot 对话" : sections[view]) + " · MonitorBot"; }, [chatOpen, view]);
+  useEffect(() => { document.title = (chatOpen ? "Bot 对话" : settingsOpen ? "我的设置" : sections[view]) + " · MonitorBot"; }, [chatOpen, settingsOpen, view]);
 
   if (data.session.state === "loading" || (!actor && authOptions===undefined)) return <LoadState state="loading" onRetry={() => void refresh()} />;
 
@@ -1424,12 +1429,19 @@ export function App() {
 
   return (
     <div className="work-shell">
-      <Header view={chatOpen?"chat":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
+      <Header view={chatOpen?"chat":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
-        ...(Object.keys(paths) as Destination[]).filter(id=>(canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
-          .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id],kind:"页面",detail:"",target:()=>navigate(id)})),
+        ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && (canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
+          .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
+        // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「我的设置」.
+        ...(canChat ? [
+          {id:"mine-settings",title:"我的设置 · 设置",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、花钱上限",target:()=>{location.hash=mineHash("settings");}},
+          {id:"mine-sources",title:"我的设置 · 数据来源和通知渠道",kind:"设置",detail:"插件、飞书、钥匙",target:()=>{location.hash=mineHash("sources");}},
+          {id:"mine-tools",title:"我的设置 · 工具",kind:"设置",detail:"不让 moni 用",target:()=>{location.hash=mineHash("tools");}},
+          {id:"mine-prefs",title:"我的设置 · 偏好",kind:"设置",detail:"记下的偏好",target:()=>{location.hash=mineHash("prefs");}},
+        ] : []),
         ...eventRows,...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
       ]}/>}
       {!editor && toast}
@@ -1444,6 +1456,7 @@ export function App() {
           scope={draftKey(actor)}
           linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)}
           ask={ask} clearAsk={()=>setAsk(undefined)}
+          prefill={prefill} clearPrefill={()=>setPrefill(undefined)}
           assistantName={assistantName}
           saveAssistantName={async name=>{ setAssistantName((await assistantApi.save(name)).name); }}
           target={reviewTarget}
@@ -1458,7 +1471,10 @@ export function App() {
           navigate={navigate}
         />
       </div>}
-      {!chatOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
+      {settingsOpen && <main className="main-area tab-page mine-main" aria-label="我的设置">
+        <MySettings name={assistantName} say={text=>{ setPrefill(text); navigate("chat"); }} toMain={()=>navigate("chat")} />
+      </main>}
+      {!chatOpen && !settingsOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
         <h1 className="sr-only">{sections[view]}</h1>
         {isDesk(view) ? pageContent : <div className="work-sheet">
           <div className="tab-strip">

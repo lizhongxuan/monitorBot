@@ -9,6 +9,7 @@ import type { Actor, Role } from "../domain.ts";
 import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
 import { searchTools } from "./search.ts";
 import { closeInterruptedApprovals } from "./sweeps.ts";
+import { blockTask, isOff, offTools, toolLabel } from "../tool-prefs.ts";
 import { CARD_FACTS, clip, HANDLERS, ToolError, type CardFacts, type Handler, type HandlerContext, type TaskContext, type ToolResult } from "./handlers.ts";
 
 export type { ToolRole } from "./registry.ts";
@@ -393,7 +394,9 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       if (!q.trim()) return { done: await record({ outcome: "FAILED", code: "VALIDATION_ERROR", result: { text: "query 不能为空。", isError: true } }) };
       // Audit P2-2: residents are set aside before the top 3 are taken (they were cut after, leaving only weak
       // matches), and a resident that matched is named, since the Bot already has it in its list.
-      const all = searchTools(q, "main", registry, 10);
+      // D10: a tool the owner turned off is not found (定法 22).
+      const off = new Set((await offTools(tx)).map(p => p.tool));
+      const all = searchTools(q, "main", registry, 10).filter(h => !off.has(h.entry.name));
       const hits = all.filter(h => !h.entry.resident).slice(0, 3);
       const resident = all.filter(h => h.entry.resident).slice(0, 3).map(h => h.entry.name);
       await tx.query(`INSERT INTO monitor_tool_searches (id,organization_id,project_id,user_id,bot_id,role,query,returned,miss)
@@ -414,6 +417,14 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       if (typeof found === "string") return { done: await deny("TASK_KEY_INVALID", found) };
       task = found;
     }
+    // D10 定法 22: 不让 moni 用 holds for moni and every sub-Bot it sends, checked on every call (a task's frozen tool
+    // list is not changed). A sub-Bot's task stops on it and the owner gets one card: 打开它 / 换个做法.
+    if (await isOff(tx, def.name)) {
+      if (task) await blockTask(tx, task, def.name);
+      return { done: await deny("TOOL_OFF", task
+        ? `这个工具你的主人关了（${toolLabel(def.name)}），不能用。停在这一步，在汇报里写明要用它做什么；主人会决定打开它还是换个做法。`
+        : `这个工具主人关了（${toolLabel(def.name)}）。你打不开它：告诉主人要用就在「我的设置」里打开，只有主人能开。`) };
+    }
     let clean: Record<string, unknown>;
     try { clean = checkArgs(def, row.role, a); } catch (e) {
       const { code, text } = errorOf(e, def.name);
@@ -421,6 +432,12 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     }
     delete clean.task_key;
     a = clean;
+    // 定法 22: a sub-Bot cannot be given a tool the owner turned off.
+    if (def.name === "bot_create" || def.name === "bot_configure") {
+      const asked = def.name === "bot_create" ? (isObj(clean.spec) ? clean.spec.moniTools : undefined) : clean.moniTools;
+      const off = Array.isArray(asked) ? (await offTools(tx)).map(p => p.tool).filter(t => (asked as unknown[]).includes(t)) : [];
+      if (off.length) return { done: await deny("TOOL_OFF", `这个工具你关了：${off.map(toolLabel).join("、")}。不能给子 Bot 加上；要用，只能主人在「我的设置」里打开。`) };
+    }
     // budget_gate: per attempt and per member per day, before anything runs.
     // Audit P2-15: only calls that ran (or are running) count; refusals and moni_find do not. Run time is metered too.
     const used = (await tx.query<{ attempt: number; day: number; ms: number }>(`SELECT

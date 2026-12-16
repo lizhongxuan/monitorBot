@@ -40,9 +40,14 @@
 .mb-workspace .count.amber { color: var(--t-amber); background: var(--t-amber-bg); font-weight: 600; }
 .sub-tools { display: grid; gap: 6px; padding: 0 2px 10px; }
 .sub-tools input { min-height: 32px; font-size: 13px; padding: 5px 9px; border: 1px solid var(--edge) !important; border-radius: 8px; background: white !important; min-width: 0; }
-.sub-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.mb-workspace .sub-filters button { min-height: 26px; padding: 2px 8px; font-size: 12px; border-radius: 8px; background: var(--soft); color: var(--text); }
-.mb-workspace .sub-filters button[aria-pressed=true] { background: #f1f0ff; color: var(--violet); font-weight: 600; }
+/* Roles review P1-7: the magnifier that opens the search box; 「另 N 件在别处 ›」 and its split on the 等你决定 head. */
+.mb-workspace .sub-search-toggle { width: 28px; height: 28px; min-height: 28px; padding: 0; display: grid; place-items: center; border-radius: 8px; background: transparent; color: var(--muted); }
+.mb-workspace .sub-search-toggle:hover, .mb-workspace .sub-search-toggle:focus-visible { background: var(--soft); color: var(--text); }
+.sub-search-toggle svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.sub-group h4.mb-line { justify-content: flex-start; }
+.sub-group .task-other-toggle { margin-left: auto; font-size: 12px; font-weight: 500; }
+.task-other { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 2px 6px 8px; font-size: 12px; }
+.task-other small { flex-basis: 100%; color: var(--muted); }
 .sub-group { margin-bottom: 10px; }
 .sub-group h4, .sub-group summary { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px; display: flex; gap: 6px; align-items: center; margin: 0; }
 .sub-group summary { cursor: pointer; list-style: none; border-radius: 8px; }

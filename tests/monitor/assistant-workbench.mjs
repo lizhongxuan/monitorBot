@@ -173,9 +173,11 @@ try {
   // 20+ sub-sessions: groups, counts, search, filter, long titles.
   const side = page.locator(".mb-workspace > .mb-side");
   await side.getByText("等你决定", { exact: false }).first().waitFor();
-  assert.match(await side.locator(".sub-head").innerText(), /子会话\s*22/);
-  assert.match(await side.locator(".sub-head").innerText(), /3 等你决定/);
-  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ")), ["等你决定 3", "进行中 14", "已完成 3 · 2 件没完成"]);
+  // Roles review P1-7 (design): the top is only 「任务 N」 and a magnifier; four groups, 已暂停 its own, no filter tabs.
+  assert.match(await side.locator(".sub-head").innerText(), /^任务\s*22$/);
+  assert.equal(await side.getByRole("group", { name: "按状态筛选" }).count(), 0);
+  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ").replace(/ ?另 \d+ 件在别处 ›/, "")),
+    ["等你决定 3", "进行中 11", "已暂停 3", "已完成 3 · 2 件没完成"]);
   // Final verify P2-4: 已完成 counts as 这次交办 and the rail do; failures (and said-not-done) are said apart.
 
   assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), false);
@@ -184,22 +186,29 @@ try {
   assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
   const rail = page.locator(".mb-workspace > .mb-rail");
   assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*等你决定 3.*暂停 3.*验收中 2/s);
-  assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "14", "3"]);
+  // A paused task is not 进行中 anywhere (its own 已暂停 group; 暂停 3 in the counts).
+  assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "11", "3"]);
   // Final verify P2-4: nothing drops out of the rail either: the 2 failures are named under 已完成.
   assert.equal(await rail.locator(".rail-stats .stat-note").innerText(), "另 2 件没完成");
-  await side.getByLabel("搜索子会话").fill("代码助手");
+  // The magnifier opens the search box with the cursor in it; Esc closes it and clears the words.
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
+  await side.getByRole("button", { name: "搜索任务" }).click();
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').evaluate(el => el === document.activeElement), true);
+  await side.locator('input[aria-label="搜索任务"]').fill("代码助手");
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 11);
-  await side.getByLabel("搜索子会话").press("Escape");
-  assert.equal(await side.getByLabel("搜索子会话").inputValue(), "");
-  await side.getByRole("button", { name: "等你决定", exact: true }).click();
-  assert.equal(await side.locator(".mb-sub-row:visible").count(), 3);
-  await page.reload();
-  await side.locator(".mb-sub-row").first().waitFor();
-  assert.equal(await side.getByRole("button", { name: "等你决定", exact: true }).getAttribute("aria-pressed"), "true");
-  await side.getByLabel("搜索子会话").fill("没有这个");
-  await side.getByText("没有匹配的子会话").waitFor();
-  await click("清除筛选");
-  assert.equal(await side.getByRole("button", { name: "全部", exact: true }).getAttribute("aria-pressed"), "true");
+  await side.locator('input[aria-label="搜索任务"]').press("Escape");
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
+  assert.equal(await side.locator(".mb-sub-row:visible").count(), 17);
+  await side.getByRole("button", { name: "搜索任务" }).click();
+  await side.locator('input[aria-label="搜索任务"]').fill("没有这个");
+  await side.getByText("没有符合条件的任务").waitFor();
+  await click("清除搜索");
+  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
+  // An old #tasks/<filter> address opens the list at that group (已完成 unfolds).
+  await page.evaluate(() => { location.hash = "#tasks/done"; });
+  await page.waitForFunction(() => document.querySelector(".mb-side details.sub-group[data-group=done]")?.hasAttribute("open"));
+  await page.evaluate(() => { location.hash = ""; });
+  await side.locator("details.sub-group > summary").click();
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
 
   // Keyboard: arrows move through the list, Enter opens, focus is visible.
@@ -234,6 +243,9 @@ try {
   const before = sent.length;
   // Retest P2-F1: clear the "在主会话里说" prefill first and let the controlled input settle, so filling the IME
   // text replaces it instead of racing a re-render and ending up with "prefill + text".
+  // The main session's transcript finished loading (the box is locked while it loads) before the box is edited.
+  await ready();
+  await page.waitForFunction(() => !document.querySelector(".mb-compose textarea")?.readOnly);
   await field().fill("");
   await expectValue("");
   await field().fill("选字中");
@@ -339,7 +351,8 @@ try {
   await page.keyboard.press("Escape");
   if (shots) {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator(".mb-workspace > .mb-side").getByLabel("搜索子会话").fill("");
+    const box = page.locator('.mb-workspace > .mb-side input[aria-label="搜索任务"]');
+    if (await box.count()) await box.fill("");
     await page.screenshot({ path: shots + "/1440-many.png", fullPage: false });
   }
   await field().fill("");

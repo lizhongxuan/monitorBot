@@ -28,6 +28,7 @@ import {
   TASK_JOB_MAX_ATTEMPTS, TASK_WATCH, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
+import { nativeRefusal } from "../tool-prefs.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import {
   checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
@@ -35,10 +36,12 @@ import {
 } from "./acceptance.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
+import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
-  type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
+import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
 
 // PA-05 job handlers. task.assign: the main Bot plans the revision (capability,
 // sub-Bot spec, acceptance checks); the server reuses or creates the sub-Bot,
@@ -76,8 +79,10 @@ interface TaskRow {
   id: string; receipt: string; status: string; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; workspace_path: string | null; managed_bot_id: string | null;
   managed_version: number | null; acceptance: string; spec: string; revision_at: Date; chat_id: string | null;
-  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; title: string;
+  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; title: string;
 }
+/** D2: the capability every triage.run task is planned onto (a 核查助手 is built under it when there is none). */
+export const TRIAGE_CAPABILITY = "triage";
 interface BotRow { id: string; capability: string; name: string; duty: string; status: string; active_version: number | null;
   creator_task_id: string | null; idle_reclaim_minutes: number; last_used_at: Date }
 interface VersionRow { managed_bot_id: string; version: number; upstream_bot_id: string; spec: SubBotSpec; spec_hash: string;
@@ -187,7 +192,9 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       return failure(10, res.answer ?? "无法发送");
     }
     const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}),
-      ...(refuseAll ? { refuseAll: true } : {}) };
+      ...(refuseAll ? { refuseAll: true } : {}),
+      // D10 定法 22: code_write turned off holds for plans, trials and samples too (moni and every sub-Bot).
+      refuse: (action: Extract<ChatAction, { kind: "permission" }>) => db.database.transaction(db.user, tx => nativeRefusal(tx, action)) };
     const state = await nativeSettle(origin, call, await nativeInspect(origin, call));
     if (state.status === "READY") return { state: "done", text: state.answer ?? "", ...("raw" in state && typeof state.raw === "string" ? { raw: state.raw } : {}) };
     if (state.status === "WORKING") { if ("run" in state && state.run) await save({ run: state.run }); return { state: "pending" }; }
@@ -567,10 +574,16 @@ async function ensurePlanner(origin: string, p: Binding) {
 }
 
 async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
-  const rows = await tx.query<{ capability: string; name: string; duty: string; version: number; spec: SubBotSpec }>(
-    `SELECT b.capability,b.name,b.duty,v.version,v.spec FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v
-      ON v.managed_bot_id=b.id AND v.version=b.active_version WHERE b.status='ACTIVE' ORDER BY b.capability`);
-  return rows.rows.map(r => ({ capability: r.capability, name: r.name, duty: r.duty, version: r.version, folder: r.spec.folder, tools: r.spec.tools.allow }));
+  // D7: the capability's scorecard goes along as words for moni to read; it never picks the sub-Bot by itself.
+  const rows = await tx.query<{ capability: string; name: string; duty: string; version: number; spec: SubBotSpec;
+    tasks: number | null; first_pass: number | null; reworks: number | null; last_failed_at: Date | null }>(
+    `SELECT b.capability,b.name,b.duty,v.version,v.spec,s.tasks,s.first_pass,s.reworks,s.last_failed_at
+       FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v ON v.managed_bot_id=b.id AND v.version=b.active_version
+       LEFT JOIN monitor_bot_scorecard s ON s.organization_id=b.organization_id AND s.project_id=b.project_id AND s.user_id=b.user_id
+        AND s.capability=b.capability
+      WHERE b.status='ACTIVE' ORDER BY b.capability`);
+  return rows.rows.map(r => ({ capability: r.capability, name: r.name, duty: r.duty, version: r.version, folder: r.spec.folder, tools: r.spec.tools.allow,
+    scorecard: scorecardWords({ tasks: r.tasks ?? 0, firstPass: r.first_pass ?? 0, reworks: r.reworks ?? 0, lastFailedAt: r.last_failed_at?.toISOString() ?? null }) }));
 }
 
 // R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
@@ -876,7 +889,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
-      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}) }) +
+      ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
+      ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
       (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : ""),
     parse: async text => {
       const parsed = parsePlan(text);
@@ -885,6 +899,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       // R9: a task handed over with a bare "可以" has no title yet; the main Bot names it.
       if (!parsed.plan.title && task.title === PENDING_TITLE) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
+      // D2: 例外研判 goes to the triage capability only (the server checks it; the brief alone is not enough).
+      if (task.kind === "triage.run" && triageProblems(parsed.plan, TRIAGE_CAPABILITY).length) return { problems: triageProblems(parsed.plan, TRIAGE_CAPABILITY) };
       // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
       // Final verify P2-5: nor may any other check (or check script) look for a "could not do it" phrase.
       if (parsed.plan.checks.some(c => c.kind !== "file_exists" && c.kind !== "csv_header")) {
@@ -1241,6 +1257,10 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       outcome: recorded.verdict === "PASSED" ? "SUCCEEDED" : "FAILED", details: { revision: p.revision, attempt: task.attempt,
         failed: recorded.checks.filter(c => !c.ok).map(c => c.name).slice(0, 8) } });
     if (recorded.verdict === "PASSED") {
+      // D6: one more task of this capability passed; lessons not seen for 30 tasks in a row retire (told at once).
+      const bot = task.managed_bot_id ? (await tx.query<{ id: string; name: string; capability: string }>(
+        `SELECT id::text AS id,name,capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0] : undefined;
+      if (bot) await retireLessons(tx, bot.capability, { id: bot.id, name: bot.name });
       if (task.kind === "monitor") {
         // R5 line U: from now on the server re-runs the frozen commands; no Bot is involved.
         const every = task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
@@ -1436,18 +1456,30 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (!current(task, p, "QUEUED") || task!.attempt !== p.attempt || !task!.native_run?.asked || !task!.managed_bot_id) return;
     const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
       AND purpose='assign' AND status='DONE' ORDER BY round DESC,seq DESC LIMIT 1`, [p.taskId, p.revision])).rows[0];
-    return { task: task!, asked: task!.native_run.asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
-      main: await mainProfile(tx, origin) };
+    const asked = task!.native_run.asked;
+    // D3: never for an ALWAYS_CONFIRM matter (红线 1), and at most MAX_PROXY answers per task (no back-and-forth between moni and the sub-Bot).
+    const topic = asked.kind === "question" ? alwaysConfirmTopic(asked.title, asked.options) : undefined;
+    const proxied = await proxyCount(tx, p.taskId);
+    const skip = topic ? `涉及${topic}，每次都要你自己定` : proxied >= MAX_PROXY ? `这个任务已经替你答了 ${proxied} 次，之后的都问你` : undefined;
+    return { task: task!, asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
+      main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx, task!.spec) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
-  const { task, asked, brief, main } = ctx;
+  const { task, asked, brief, main, skip, sources } = ctx;
   if (asked.kind !== "question") return finish(deps, scope, job, { stale: true });
-  // No main Bot (or it cannot answer in time): the owner gets the card, as before R9.
-  const planned = main ? await drivePlan<{ answer: string } | { owner: string }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
-    round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options }),
-    parse: async text => parseAnswer(text) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
+  // No main Bot (or it cannot answer in time): the owner gets the card, as before R9. D3: nor when moni may not answer it.
+  const planned = skip ? { state: "done" as const, value: { owner: skip } }
+    : main ? await drivePlan<ProxiedAnswer | { answer: string } | { owner: string }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
+      round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources }),
+      parse: async text => parseAnswer(text, sources) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
   if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
-  const said = planned.state === "done" && "answer" in planned.value ? planned.value.answer : undefined;
+  // Roles review P2-7: the answer itself is checked as well (a question that read harmless can still be answered with a
+  // merge or a release); one hit sends it to the owner.
+  const answered = planned.state === "done" && "source" in planned.value ? planned.value : undefined;
+  const touched = answered && alwaysConfirmTopic([asked.title, asked.detail ?? "", answered.answer].join("\n"), asked.options);
+  const proxy = touched ? undefined : answered;
+  if (touched) Object.assign(planned, { value: { owner: `答案涉及${touched}，每次都要你自己定` } });
+  const said = proxy?.answer;
   await database.transaction(user, async tx => {
     const locked = await loadTask(tx, p.taskId, true);
     if (!current(locked, p, "QUEUED") || locked!.attempt !== p.attempt || !locked!.native_run?.asked) {
@@ -1462,7 +1494,10 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
         [...owner(tx), p.taskId, JSON.stringify(rest), "主 Bot 答了子 Bot 的问题，子 Bot 接着做"]);
       await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: p.attempt + 1,
-        reason: "relay", note: `你问：${asked.title}\n主 Bot 的回答：${said}`, ...(locked!.thread_id ? { continueThread: locked!.thread_id } : {}) });
+        reason: "relay", note: `你问：${asked.title}\n主 Bot 的回答：${said}（出处：${proxy!.source.label}「${proxy!.quote}」）`,
+        ...(locked!.thread_id ? { continueThread: locked!.thread_id } : {}) });
+      // D3: recorded with its source and told at once (one line per task); the owner can put it right in the sub-session.
+      await recordProxyAnswer(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, question: asked.title, proxied: proxy!, title: locked!.title });
       await appendAudit(tx, { action: "task.question.answered_by_main", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
         details: { revision: p.revision, attempt: p.attempt } });
       return;
@@ -1515,7 +1550,13 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
   const evidenceText = failedEvidence.map(c => `${c.name}：${c.detail ?? "失败"}`).join("；");
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
-  const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: "请对照验收证据逐项修正。" };
+  const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
+  // D6: the rework starts, so the miss goes to the capability's record (moni's note is the lesson; counted once per round).
+  await database.transaction(user, async tx => {
+    const cap = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0]?.capability;
+    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, attempt: task.attempt, revision: p.revision, round,
+      note: fix.kind === "rework" ? fix.message : fix.reason, failed: failedEvidence });
+  });
   if (fix.kind === "rework") return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `第 ${round} 次返工，交给子 Bot`, {
     attempt: task.attempt + 1, reason: "rework", note: `${fix.message}\n\n验收证据：${evidenceText}`,
     ...(task.thread_id ? { continueThread: task.thread_id } : {}) });

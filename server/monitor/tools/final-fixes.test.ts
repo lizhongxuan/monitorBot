@@ -757,9 +757,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       }
       expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(2);
       expect((await q<{ status: string }>("SELECT status FROM monitor_event_investigations WHERE id=$1", [failed.id]))[0]!.status).toBe("FALLBACK");
-      // Retest P2-N6: a FALSE_ALARM verdict is never a silent suppression; the owner is told so it can be reopened.
-      expect((await q<{ title: string; body: string }>("SELECT title,body FROM monitor_reminders WHERE dedupe_key=$1 AND user_id=$2",
-        [`investigation-false-alarm:${decided.id}`, USER]))[0]).toMatchObject({ title: expect.stringContaining("判为误报"), body: expect.stringContaining("重新打开") });
+      // Retest P2-N6 under the roles plan (D1 不报, D2 ruling): a FALSE_ALARM is recorded, never told: no line, no channel.
+      expect(await q("SELECT 1 FROM monitor_reminders WHERE user_id=$1 AND (dedupe_key LIKE 'investigation-false-alarm:%' OR notice_event='TRIAGE_PASS')", [USER])).toEqual([]);
+      expect(await q<{ details: { events: number; reason: string } }>(`SELECT details FROM audit_log WHERE action='event.investigation.false_alarm'
+        AND details->>'investigation'=$1`, [decided.id])).toEqual([{ details: expect.objectContaining({ events: 2, reason: "defects 字段是测试数据" }) }]);
     } finally { await rm(ws, { recursive: true, force: true }); }
   });
 });

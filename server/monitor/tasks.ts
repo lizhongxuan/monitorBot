@@ -126,9 +126,13 @@ interface TaskRow {
   last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
-  kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; brief: string | null;
+  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; brief: string | null;
   goal?: TaskGoalRef | null;
   report?: TaskReportView | null;
+  /** D2: a triage task (a 细查 section of the standing 细查记录). */
+  triage: boolean;
+  /** 定法 22: the task stopped on a tool the owner turned off (its 打开它 / 换个做法 card). */
+  tool_blocked: { askId: string; tool: string } | null;
 }
 
 /** PA-21: a report row as TaskReportView (alias r). */
@@ -168,6 +172,10 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
+  t.kind='triage.run' AS triage,
+  (SELECT jsonb_build_object('askId',a.id,'tool',a.payload->>'tool') FROM monitor_setting_asks a WHERE a.organization_id=t.organization_id
+     AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.kind='tool.blocked' AND a.status='OPEN'
+    ORDER BY a.created_at LIMIT 1) AS tool_blocked,
   (SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.native_run->'steps')='array'
      THEN t.native_run->'steps' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(s,o)
     WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN t.native_run->'steps' ELSE '[]'::jsonb END)-${TASK_STEPS_MAX}) AS steps,
@@ -213,7 +221,7 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
 
 function taskView(row: TaskRow, mainName: string): TaskView {
   return {
-    id: row.id, receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    id: row.id, ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
@@ -236,6 +244,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.goal ? { goal: row.goal } : {}),
     ...(row.report ? { report: { ...row.report, at: new Date(row.report.at).toISOString() } } : {}),
     ...(row.workspace_path ? { workspacePath: row.workspace_path } : {}),
+    ...(row.tool_blocked ? { toolBlocked: row.tool_blocked } : {}),
     ...(row.step_count ? { steps: (row.steps ?? []).flatMap(s => stepView(s) ?? []), stepCount: row.step_count } : {}),
   };
 }
@@ -377,7 +386,7 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
       chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes,goal_id)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14,$15)`,
     [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, botId ? "已受理，排队中" : "已受理，等待连接助手",
-      monitor ? "monitor" : "task", monitor ? every : null, goal]);
+      monitor ? "monitor" : body.kind === "triage.run" ? "triage.run" : "task", monitor ? every : null, goal]);
   await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
     VALUES ($1,$2,$3,$4,1,$5,$6)`, [...keys, id, message, body.requestId]);
   await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
@@ -548,7 +557,7 @@ export async function listCommands(tx: StoreTransaction, taskId: string): Promis
   return { items: rows.rows.map(commandView) };
 }
 interface LockedTask { revision: number; holder_seq: string; status: TaskStatus; thread_id: string | null; attempt: number; native_run: unknown;
-  kind: "task" | "monitor"; acceptance: string; watch_state: WatchState | null; sending: boolean }
+  kind: "task" | "monitor" | "triage.run"; acceptance: string; watch_state: WatchState | null; sending: boolean }
 
 /**
  * Commands on one task. Each one is idempotent by requestId, checks
@@ -785,6 +794,8 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
     await tx.query(`UPDATE monitor_tasks SET status='CANCELLED',holder=NULL,holder_seq=holder_seq+1,summary=$5,
         watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE watch_state||'{"paused":true}'::jsonb END
       WHERE ${scoped} AND id=$4`, [...keys, taskId, ("已取消：" + reason).slice(0, 500)]);
+    // D6: a task the owner ended still counts towards retiring the capability's lessons when it was accepted without the miss.
+    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId);
   }
   // Any card still open on it (an executor's, a grant request, a tool approval) can no longer be answered.
   await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='任务已取消' WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,

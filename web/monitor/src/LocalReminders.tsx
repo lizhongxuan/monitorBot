@@ -3,9 +3,13 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ReminderView } from "./reminder-contract";
 import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { TRIAGE_REASON } from "./RoleCards";
+import { ring, ringSeen, toRing } from "./ring";
 import "./local-reminders.css";
 
 const POLL_MS = 15_000;
+/** D2: the server starts a triaged verdict's reason with this (investigations.ts), and the alert's body carries the reason. */
+const triaged = (item: ReminderView) => item.kind === "ALERT" && (item.body ?? "").includes(TRIAGE_REASON);
 const SHOWN_AFTER_MS = 1_000;
 
 // Retest I P2: the guard tries again when the reminders change (it said "稍后会重新显示" and never did).
@@ -24,24 +28,40 @@ function time(value: string) {
   return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 }
 
-export function LocalReminders({ openTask, openEvent, openGoal, openTarget }: {
+export function LocalReminders({ openTask, openEvent, openGoal, openTarget, openTriage }: {
   openTask: (taskId: string) => void; openEvent: (eventId: string) => void; openGoal?: (goalId: string) => void;
   /** D1: a NOTICE line about a rule, collector, chat or sub-Bot opens it here. */
   openTarget?: (target: NonNullable<ReminderView["target"]>) => void;
+  /** D2: an alert raised after a triage links to the standing 细查记录 (看细查记录). */
+  openTriage?: () => void;
 }) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
   const [readProblem, setReadProblem] = useState("");
   const sent = useRef(new Set<string>());
+  // Roles review P1-8: what rang already; the first read only learns what is there (nothing old rings).
+  const bell = useRef<{ rung: Set<string>; ready: boolean }>({ rung: new Set(), ready: false });
   const load = useCallback(async (signal?: AbortSignal) => {
-    try { setItems((await reminderApi.list(signal)).items); setFailed(false); }
+    try {
+      const next = (await reminderApi.list(signal)).items;
+      const b = bell.current;
+      if (!b.ready) { b.ready = true; for (const i of next) b.rung.add(i.id); }
+      else ring(toRing(next, b.rung), b.rung);
+      setItems(next); setFailed(false);
+    }
     catch { if (!signal?.aborted) setFailed(true); }
+  }, []);
+  useEffect(() => {
+    const seen = () => { if (document.visibilityState === "visible") ringSeen(); };
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(controller.signal); }, POLL_MS);
+    // Read in the background too: that is when a ring is needed (P1-8). Marking "shown" still waits for a visible page.
+    const timer = window.setInterval(() => void load(controller.signal), POLL_MS);
     const wake = () => { if (document.visibilityState === "visible") void load(controller.signal); };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);
@@ -99,7 +119,9 @@ export function LocalReminders({ openTask, openEvent, openGoal, openTarget }: {
         {/* D1 一行告知: one plain line, details folded, the link to what it is about always shown. */}
         <p className="mb-notice-text"><span className="mb-reminder-kind">{REMINDER_KIND_LABEL.NOTICE}</span><strong>{item.title}</strong>
           <small>{time(item.createdAt)}</small></p>
-        {item.body && <details><summary>看详情</summary><p>{item.body}</p></details>}
+        {(item.body || item.quiet) && <details><summary>看详情</summary>{item.body && <p>{item.body}</p>}
+          {/* 定法 18: in quiet hours it is still told at once, only without sound, and not sent to 飞书 (never sent later). */}
+          {item.quiet && <p>这是安静时段里来的：照样当场告诉你，只是不响，也不发到通知渠道。事后不补发。</p>}</details>}
         <footer>
           {item.target.type === "event" ? <button onClick={() => { void read(item); openEvent(item.target!.id); }}>{NOTICE_TARGET_LINK.event}</button>
             : item.target.type === "task" ? <button onClick={() => { void read(item); openTask(item.target!.id); }}>{NOTICE_TARGET_LINK.task}</button>
@@ -116,6 +138,7 @@ export function LocalReminders({ openTask, openEvent, openGoal, openTarget }: {
         <footer>
           {item.task && <button onClick={() => { void read(item); openTask(item.task!.id); }}>原任务 {item.task.receipt ?? ""}</button>}
           {item.eventId && <button onClick={() => { void read(item); openEvent(item.eventId!); }}>查看证据</button>}
+          {openTriage && triaged(item) && <button onClick={() => { void read(item); openTriage(); }}>看细查记录</button>}
           {item.state === "UNKNOWN" ? <span className="mb-reminder-note">送达未确认，正在核对原记录</span>
             : <button onClick={() => void read(item)}>标为已读</button>}
         </footer>

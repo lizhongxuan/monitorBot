@@ -4,7 +4,19 @@ import type { ChatSummary } from "./chat-contract";
 import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskStepView, TaskView } from "./task-contract";
 import type { TaskGoalRef, TaskReportView } from "./ledger-contract";
 
-export type SubGroup = "ask" | "run" | "done";
+// Roles review P1-7 (design TASK_GROUPS): a paused task leaves 进行中 for its own 已暂停 group.
+export type SubGroup = "ask" | "run" | "pause" | "done";
+export const SUB_GROUPS: readonly [SubGroup, string][] = [["ask", "等你决定"], ["run", "进行中"], ["pause", "已暂停"], ["done", "已完成"]];
+/** P1-7: an old #tasks/<filter> address (the filter tabs are gone) opens the list at that group. */
+export function hashGroup(hash: string): SubGroup | undefined {
+  return /^#tasks\/(ask|run|pause|done)$/.exec(hash)?.[1] as SubGroup | undefined;
+}
+/** Rereview §4 #8: the empty list says 任务, as the design does. */
+export const NO_TASKS = "还没有任务";
+/** Rereview P2-N6: with no task at all, the 等你决定 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */
+export function emptyRail(tasks: number, away: number): { askHead: boolean } | undefined {
+  return tasks ? undefined : { askHead: away > 0 };
+}
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
 export type SubFilter = "all" | SubGroup;
 
@@ -15,7 +27,7 @@ export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: 
   PAUSING: { label: "暂停中", tone: "green", group: "run", rank: 3 },
   CHECKING: { label: "验收中", tone: "blue", group: "run", rank: 4 },
   QUEUED: { label: "排队", tone: "blue", group: "run", rank: 5 },
-  PAUSED: { label: "已暂停", tone: "gray", group: "run", rank: 6 },
+  PAUSED: { label: "已暂停", tone: "gray", group: "pause", rank: 6 },
   FAILED: { label: "失败", tone: "red", group: "done", rank: 7 },
   DONE: { label: "已完成", tone: "gray", group: "done", rank: 8 },
   CANCELLED: { label: "已取消", tone: "gray", group: "done", rank: 9 },
@@ -53,7 +65,14 @@ export interface SubRow {
   stepCount?: number;
   /** R7: the task's folder, where its files are. */
   folder?: string;
+  /** D2 定法 8: the standing 细查记录 row and how many triages (sections) it holds. */
+  triage?: true;
+  sections?: number;
 }
+
+/** D2 定法 8: the one standing sub-session all triages are shown in, and its row key. */
+export const TRIAGE_TITLE = "核查助手 · 细查记录";
+export const TRIAGE_ROW = "triage";
 
 /** R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot. */
 export const ARRANGING = "正在安排子 Bot";
@@ -159,7 +178,9 @@ export function doneHead(rows: readonly Pick<SubRow, "status" | "report" | "moni
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report" | "triage">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
+  // D2 定法 8: the standing 细查记录 never drops into the folded 已完成 group; between triages it says so.
+  if (row.triage && statusMeta[row.status].group === "done") return { label: "常驻 · 没在查", tone: "gray", group: "run", rank: 5.8 };
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
   // 进行中, so nothing in the list told the owner a card was waiting.
   if (row.asks) return statusMeta.NEEDS_CONFIRM;
@@ -202,6 +223,18 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
   }
   for (const t of tasks) {
     if (t.sessionId && t.sessionId === mainId) continue;
+    if (t.triage) {
+      // D2 定法 8: every triage is a section of the one standing 核查助手 · 细查记录, never a row of its own.
+      for (const [k, r] of rows) if (k !== TRIAGE_ROW && (r.taskId === t.id || (t.sessionId && r.chatId === t.sessionId))) rows.delete(k);
+      const old = rows.get(TRIAGE_ROW);
+      const newer = !old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0);
+      const n = (old?.sections ?? 0) + 1;
+      const status: TaskStatus = old && statusMeta[old.status].rank < statusMeta[t.status].rank ? old.status : t.status;
+      rows.set(TRIAGE_ROW, { id: TRIAGE_ROW, chatId: null, taskId: null, receipt: null, title: TRIAGE_TITLE, exec: newer ? exec(t.owner, t.status) : old!.exec,
+        ownerKind: newer ? t.owner.kind : old!.ownerKind, status, summary: `共 ${n} 段细查`, updatedAt: newer ? t.updatedAt : old!.updatedAt,
+        readOnly: true, triage: true, sections: n });
+      continue;
+    }
     const key = t.sessionId ?? "task:" + t.id;
     const old = rows.get(key) ?? [...rows.values()].find(r => r.taskId === t.id);
     if (old && old.id !== key) rows.delete(old.id);
@@ -211,7 +244,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
       // Retest H P2: an ended task's leftover card is not 等你决定.
-      ...(t.confirmation && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
+      ...((t.confirmation || t.toolBlocked) && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
       ...(t.workspacePath ? { folder: t.workspacePath } : {}) });
   }
@@ -233,7 +266,7 @@ export function matchRow(row: SubRow, query: string) {
 export function groupRows(rows: SubRow[], query: string, filter: SubFilter, goal = "") {
   const shown = rows.filter(r => (filter === "all" || rowMeta(r).group === filter) && (!goal || r.goal?.id === goal) && matchRow(r, query));
   const of = (g: SubGroup) => shown.filter(r => rowMeta(r).group === g);
-  return { shown: shown.length, ask: of("ask"), run: of("run"), done: of("done") };
+  return { shown: shown.length, ask: of("ask"), run: of("run"), pause: of("pause"), done: of("done") };
 }
 
 // Fallback when the server did not send counts. Never shows an unknown as zero:

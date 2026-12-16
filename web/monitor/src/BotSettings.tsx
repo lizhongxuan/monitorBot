@@ -5,6 +5,7 @@ import { createMainBot } from "./assistant-status";
 import { engineName, levelName, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
+import { SubBotRecord } from "./SubBotRecord";
 import { ToolEndpoints } from "./ToolEndpoints";
 import "./upstream.css";
 
@@ -21,7 +22,7 @@ export function mainProfile<T extends { id: string }>(items: readonly T[], nativ
 }
 
 /** A sub-Bot as /api/monitor/managed-bots lists it: only what Bot 设置 shows. */
-interface ManagedBot { name: string; model?: { instanceId: string; model: string; intensity: string } }
+interface ManagedBot { id: string; name: string; duty: string; model?: { instanceId: string; model: string; intensity: string } }
 
 /**
  * The draft after the owner picks a service or a model: a model the service
@@ -66,6 +67,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   const [managed, setManaged] = useState<ManagedBot[]>();
   const [managedFailed, setManagedFailed] = useState(false);
   const [createError, setCreateError] = useState("");
+  const [recordOf, setRecordOf] = useState<ManagedBot>();
   useEffect(() => setDraft(name), [name]);
   useEffect(() => {
     const controller = new AbortController();
@@ -125,6 +127,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   const pick = (next: MainModelBody) => { setModel(nextDraft(engines, next)); setModelState({}); };
   const reload = () => { setRefresh(true); setRevision(n => n + 1); };
   const subModels = new Map((managed ?? []).map(b => [b.name, b.model]));
+  const subBots = new Map((managed ?? []).map(b => [b.name, b]));
   return <section className="bot-settings">
     <strong>主 Bot</strong>
     <form onSubmit={e => { e.preventDefault(); void submit(); }}>
@@ -180,10 +183,14 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
     <div className="bot-subs">
       {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small>
         {managed ? <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>
-          : managedFailed && <small className="bot-sub-model">模型暂时读不到</small>}</span>
+          : managedFailed && <small className="bot-sub-model">模型暂时读不到</small>}
+        {/* D6 + D7: the sub-Bot page, as the draft's 档案与评价 link. */}
+        {subBots.get(s.name) && <button className="text-link bot-sub-record" onClick={() => setRecordOf(subBots.get(s.name))}>档案与评价</button>}</span>
         <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
       {!subs.length && <small>暂无子 Bot。</small>}
     </div>
+    {/* Mounted only while open, so the settings dialog never holds a second (hidden) 关闭 button. */}
+    {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={pickBot} />}
     {/* Tool final audit boundary 4: api_call endpoints are registered here by the owner, never by a Bot. */}
     <ToolEndpoints />
     {directory?.settings && <small><a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a> 可管理模型的 API Key 和本地工具。</small>}

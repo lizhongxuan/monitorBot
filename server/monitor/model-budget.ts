@@ -6,6 +6,7 @@ import { appendAudit, listRules } from "./store/repositories.ts";
 import type { StoredJob, StoreTransaction } from "./store/types.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope } from "./store/types.ts";
+import { settingNumber } from "./settings.ts";
 
 /** A source event the rules could not decide, waiting for the model loop. */
 export const SOURCE_EVENT_MODEL = "source.event.model";
@@ -89,7 +90,9 @@ export function modelDailyLimit(env: NodeJS.ProcessEnv = process.env): number {
   return value;
 }
 
-export async function modelBudgetLeft(tx: StoreTransaction, limit = modelDailyLimit()): Promise<{ used: number; limit: number; left: number }> {
+export async function modelBudgetLeft(tx: StoreTransaction, given?: number): Promise<{ used: number; limit: number; left: number }> {
+  // D8: the member's own limit (monitor_settings model.daily_limit), within MONITOR_MODEL_DAILY_MAX; the env is its default.
+  const limit = given ?? await settingNumber(tx, "model.daily_limit");
   const used = Number((await tx.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM monitor_model_calls
       WHERE organization_id=$1 AND project_id=$2 AND created_at >= date_trunc('day', clock_timestamp())`,
@@ -111,7 +114,9 @@ export function taskDailyLimit(env: NodeJS.ProcessEnv = process.env): number {
   return value;
 }
 
-export async function taskBudgetLeft(tx: StoreTransaction, limit = taskDailyLimit()): Promise<{ used: number; limit: number; left: number }> {
+export async function taskBudgetLeft(tx: StoreTransaction, given?: number): Promise<{ used: number; limit: number; left: number }> {
+  // D8: the member's own limit (task.daily_limit), within MONITOR_TASK_DAILY_MAX; the env is its default.
+  const limit = given ?? await settingNumber(tx, "task.daily_limit");
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   const used = Number((await tx.query<{ n: number }>(`SELECT
       (SELECT count(*) FROM monitor_task_plans WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
@@ -121,7 +126,7 @@ export async function taskBudgetLeft(tx: StoreTransaction, limit = taskDailyLimi
   return { used, limit, left: Math.max(0, limit - used) };
 }
 export const taskBudgetNote = (b: { used: number; limit: number }) =>
-  `今天主 Bot 和子 Bot 已调用 ${b.used} 次，到了每日上限 ${b.limit}（MONITOR_TASK_DAILY_LIMIT），明天自动继续`;
+  `今天主 Bot 和子 Bot 已调用 ${b.used} 次，到了每日上限 ${b.limit}（「我的设置」里的「一天最多开任务」），明天自动继续`;
 
 /** Over the daily limit: audited once per day; the event is left to a person by rule (UNKNOWN 待确认). */
 export async function reportModelBudgetExceeded(tx: StoreTransaction, budget: { used: number; limit: number }, sourceEventId: string): Promise<void> {

@@ -1,6 +1,7 @@
 import { SourceAdapterError, type JsonRecord, type SourceAdapter } from "./contract.ts";
 import { FixtureSourceAdapter } from "./fixture.ts";
 import { isLocalSourceRef, LOCAL_FILE_SCHEME, LocalFileSourceAdapter, LocalGitSourceAdapter } from "./local.ts";
+import { isPluginSourceRef, PluginHttpSourceAdapter, type PluginSourceOptions } from "./plugin.ts";
 import {
   isSimulatedUserSourceRef,
   SimulatedUserSourceAdapter,
@@ -15,6 +16,8 @@ export interface RegisteredSourceAdapterOptions {
   observedAt: string | null;
   freshnessSeconds: number | null;
   cadenceSeconds?: number;
+  /** D9: a source plugin's manifest and keys (plugin:// refs), read by the caller from the database. */
+  plugin?: PluginSourceOptions["plugin"];
 }
 
 export function isLocalSyntheticSourceEnvironment(environment = process.env.NODE_ENV): boolean {
@@ -48,6 +51,11 @@ export function createRegisteredSourceAdapter(
     }
     const local = { sourceId: options.sourceId, sourceRef: options.sourceRef, scope: options.scope, freshnessSeconds: options.freshnessSeconds };
     return options.sourceRef.startsWith(LOCAL_FILE_SCHEME) ? new LocalFileSourceAdapter(local) : new LocalGitSourceAdapter(local);
+  }
+  if (isPluginSourceRef(options.sourceRef)) {
+    if (!options.plugin) throw new SourceAdapterError("SOURCE_NOT_READY", "这个插件没有在用（ACTIVE），读不了。");
+    return new PluginHttpSourceAdapter({ sourceId: options.sourceId, sourceRef: options.sourceRef, scope: options.scope,
+      freshnessSeconds: options.freshnessSeconds, plugin: options.plugin });
   }
   if (!options.sourceRef.startsWith("fixture://")) {
     throw new SourceAdapterError("SOURCE_NOT_READY", "No source adapter is registered for this source reference.");

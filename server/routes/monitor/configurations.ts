@@ -12,6 +12,7 @@ import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
 import { evaluateRuleDefinition, ruleDefinitionError, type RuleOutcome } from "../../monitor/rule-evaluator.ts";
 import { hasReadAdapter } from "../../monitor/source-profile.ts";
+import { settleDraftAsks } from "../../monitor/setting-asks.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { captureReuse, verifyReuse, type ReuseChoice } from "./collector-reuse.ts";
@@ -474,6 +475,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         action: "rule.review", objectType: "rule", objectId: request.params.id, outcome: "SUCCEEDED",
         details: { version, decision: body.decision, ...(reuseAuditDetails ?? {}) },
       });
+      // 定法 20 stage 4: a reviewed draft ends the plugin's one 等你决定 in the same transaction.
+      await settleDraftAsks(tx);
       return { status: 200, body: row };
     }));
     return response(reply, result);
@@ -716,6 +719,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       const row = await reviewCollectorVersion(tx, { collectorId: request.params.id, version, decision: body.decision, ...(body.comment !== undefined ? { comment: body.comment } : {}) });
       if (!row) return { status: 409, body: errorBody("REVIEW_CONFLICT", "版本不存在、过期或已经审核") };
       await appendAudit(tx, actor, { action: "collector.review", objectType: "collector", objectId: request.params.id, outcome: "SUCCEEDED", details: { version, decision: body.decision } });
+      // 定法 20 stage 4: a reviewed draft ends the plugin's one 等你决定 in the same transaction.
+      await settleDraftAsks(tx);
       return { status: 200, body: row };
     }));
     return response(reply, result);

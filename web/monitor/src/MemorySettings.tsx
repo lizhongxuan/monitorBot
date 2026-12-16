@@ -22,7 +22,10 @@ export const itemLabel = (ref: string) => {
 // PA-08, inside Bot 设置: what moni remembers. Preferences can be added,
 // changed and deleted; decision habits show the current streak, every
 // delegation with its three bases, and can be forgotten.
-export function MemorySettings({ name }: { name: string }) {
+// 定法 23: preferences have one home, 「我的设置 · 偏好」 (mode "prefs"); the Bot 设置 dialog (mode "memory") keeps the
+// decision habits and only links there.
+export function MemorySettings({ name, mode = "memory", openPrefs, revoke }: { name: string; mode?: "memory" | "prefs"; openPrefs?: () => void;
+  revoke?: (key: string) => void }) {
   const [prefs, setPrefs] = useState<PreferenceView[]>();
   const [patterns, setPatterns] = useState<DecisionPatternView[]>();
   const [error, setError] = useState("");
@@ -96,16 +99,12 @@ export function MemorySettings({ name }: { name: string }) {
     </>}
   </li>;
 
-  return <section className="bot-settings memory-settings" aria-label="记忆与偏好">
-    <div className="mb-line"><strong>记忆与偏好</strong><small>只存在这台电脑</small></div>
-    <small>你明确说过的偏好，{name} 记一次就照做。同类事你连续 3 次做同样决定，第 4 次起 {name} 在已授权范围内照办，并留下依据。扩权、改告警标准或接收人、代码合并、生产发布始终逐次问你。</small>
-    {error && <p className="mb-error" role="alert">{error}</p>}
-
-    <div className="mb-line"><strong>偏好</strong>{editing !== "new" && <button className="text-link" onClick={() => startEdit()} disabled={busy}>新增</button>}</div>
+  const prefList = <>
+    <div className="mb-line">{mode === "memory" && <strong>偏好</strong>}{editing !== "new" && <button className="text-link" onClick={() => startEdit()} disabled={busy}>新增</button>}</div>
     {editing === "new" && form}
-    {!prefs ? (loadFailed ? <small>读不到偏好。<button className="text-link" onClick={retry}>重试</button></small> : <small>正在读取…</small>) : !prefs.length && editing !== "new" ? <small>还没有记下偏好。</small> : null}
+    {!prefs ? (loadFailed ? <small>读不到偏好。<button className="text-link" onClick={retry}>重试</button></small> : <small>正在读取…</small>) : !prefs.length && editing !== "new" ? <small>还没有记下偏好。你说「以后先说结论」这类话时，{name} 会记在这里。</small> : null}
     <ul className="memory-list" aria-label="偏好列表">
-      {prefs?.map(p => editing === p.id ? <li key={p.id}>{form}</li> : <li key={p.id}>
+      {prefs?.map(p => editing === p.id ? <li key={p.id}>{form}</li> : <li key={p.id} id={"mine-row-pref-" + p.id} tabIndex={-1}>
         <span><b>{p.topic}</b>{p.value}<small>{p.project ? "项目 " + p.project : "全部项目"} · {when(p.updatedAt)}</small></span>
         {/* UI P2-5: deleting asks once, like "忘记" does. */}
         {confirmDelete === p.id ? <span className="memory-row-actions"><small>删除后 {name} 不再照这条做。</small>
@@ -113,10 +112,25 @@ export function MemorySettings({ name }: { name: string }) {
           <button className="mb-primary" onClick={() => void remove(p.id)} disabled={busy}>确认删除</button></span>
         : <span className="memory-row-actions">
           <button className="text-link" onClick={() => startEdit(p)} disabled={busy}>修改</button>
+          {revoke && <button className="text-link" onClick={() => revoke(`preference:${p.id}:${Date.parse(p.updatedAt)}`)} disabled={busy}
+            aria-label={"撤回偏好 " + p.topic}>撤回</button>}
           <button className="text-link" onClick={() => setConfirmDelete(p.id)} disabled={busy} aria-label={"删除偏好 " + p.topic}>删除</button>
         </span>}
       </li>)}
     </ul>
+  </>;
+
+  if (mode === "prefs") return <section className="memory-settings mine-prefs" aria-label="偏好">
+    {error && <p className="mb-error" role="alert">{error}</p>}
+    {prefList}
+  </section>;
+
+  return <section className="bot-settings memory-settings" aria-label="记忆与偏好">
+    <div className="mb-line"><strong>记忆与偏好</strong><small>只存在这台电脑</small></div>
+    <small>你明确说过的偏好，{name} 记一次就照做。同类事你连续 3 次做同样决定，第 4 次起 {name} 在已授权范围内照办，并留下依据。扩权、改告警标准或接收人、代码合并、生产发布始终逐次问你。</small>
+    {error && <p className="mb-error" role="alert">{error}</p>}
+    {/* 定法 23: one place to change preferences, so they are never changed twice. */}
+    <p className="mine-pref-link">偏好在「我的设置」里改。{openPrefs && <button className="text-link" onClick={openPrefs}>去「我的设置 · 偏好」</button>}</p>
 
     <div className="mb-line"><strong>习惯决定</strong><small>换项目、改条件、撤权或你改主意即重新累计</small></div>
     {!patterns ? (loadFailed ? <small>读不到习惯决定。</small> : <small>正在读取…</small>) : !patterns.length ? <small>还没有可沿用的决定。</small> : null}

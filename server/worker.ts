@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 
-import { loadConfig } from "./config.ts";
+import { loadConfig, type AppConfig } from "./config.ts";
 import { createPool, verifyAppRole, verifyPostgres18 } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
@@ -78,6 +78,11 @@ import type { StoreScope, StoredJob, StoreTransaction } from "./monitor/store/ty
 import { runStartupChecks } from "./desktop/startup-check.ts";
 import { PATROL_REMAP, PATROL_RUN, enqueuePatrol, runPatrol } from "./monitor/patrol.ts";
 import { runFieldRemap } from "./monitor/field-remap.ts";
+import { collectorCadence } from "./monitor/settings.ts";
+import { memberPluginSource, type PluginFetch } from "./monitor/plugins.ts";
+import { channelPass, coalesced, listenChannelWake } from "./monitor/channels.ts";
+import { ownerScope } from "./monitor/member-scope.ts";
+import { settingNumber } from "./monitor/settings.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -2260,8 +2265,11 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
   skipRuleVersionIds?: readonly string[];
   /** Line E: appended to an UNKNOWN reason (the daily model limit was reached). */
   unknownNote?: string;
-  /** Design 7.7: what the 守触发 sub-Bot decided for the rules that could not decide (investigations.ts). */
-  investigated?: { outcome: "RISK" | "PASS"; reason: string };
+  /**
+   * Design 7.7 / D2: what the 细查 sub-Bot decided for the rules that could not decide (investigations.ts). Only a rule's
+   * UNKNOWN is replaced, never its RISK or PASS; UNKNOWN keeps the outcome and carries the sub-Bot's reason.
+   */
+  investigated?: { outcome: "RISK" | "PASS" | "UNKNOWN"; reason: string };
 } = {}): Promise<Record<string, unknown>> {
   const payload = record(job.payload);
   const sourceEventId = safeText(payload.sourceEventId, 80);
@@ -2718,6 +2726,10 @@ function evidenceStaleAt(capturedAt: Date, freshnessSeconds: unknown): Date | un
 export interface CollectorPollOptions {
   /** Allows isolated tests to inject a deterministic adapter failure. Production uses the registered fixture adapter. */
   createAdapter?: (options: FixtureSourceAdapterOptions) => SourceAdapter;
+  /** D9: the server secret that unseals a source plugin's key. Without it a plugin source is not read. */
+  secret?: string;
+  /** D9 tests: the plugin's HTTP reads. */
+  pluginFetch?: PluginFetch;
 }
 
 interface CollectorPollConfiguration {
@@ -3046,6 +3058,11 @@ export async function pollCollector(
         freshnessSeconds: configuration.freshnessSeconds && configuration.freshnessSeconds > 0
           ? configuration.freshnessSeconds : null,
         cadenceSeconds: configuration.cadenceSeconds,
+        // D9: a source plugin is read with its manifest and the owner's key (only the server holds it).
+        // Roles review P0-1: read in the installing member's scope (the worker's own scope sees no plugin).
+        ...(options.secret && configuration.sourceRef.startsWith("plugin://")
+          ? await memberPluginSource(database, scope, options.secret, configuration.sourceRef).then((plugin) =>
+            plugin ? { plugin: { ...plugin, ...(options.pluginFetch ? { fetch: options.pluginFetch } : {}) } } : {}) : {}),
       };
       const registeredAdapter = createRegisteredSourceAdapter(sourceAdapterOptions);
       adapter = isSimulatedUserSourceRef(configuration.sourceRef)
@@ -3116,7 +3133,8 @@ export async function pollCollector(
     }
   }
 
-  const cadenceSeconds = Math.max(10, Math.min(86_400, configuration.cadenceSeconds || 60));
+  // D8: the member's "这条每 30 秒查一次" (monitor.cadence_seconds:<collector>) wins over the version's cadence.
+  const cadenceSeconds = await database.transaction(scope, (tx) => collectorCadence(tx, collectorId, configuration.cadenceSeconds));
   const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
   await database.transaction(scope, async (tx) => {
     // Line E: a second chain (a resume or rollback poll queued meanwhile) is merged, not doubled.
@@ -4295,7 +4313,8 @@ export async function processJob(
     const connection = record(job.payload).objectType === "connection_attempt";
     // Design 7.7: the 守触发 sub-Bot decided what the rules could not; its verdict is written to the events, no model call.
     const investigated = record(record(job.payload).investigated);
-    if (job.kind === SOURCE_EVENT_MODEL && (investigated.outcome === "RISK" || investigated.outcome === "PASS")) {
+    // D2: a sub-Bot that still could not decide leaves it to the owner; the model is not asked as well.
+    if (job.kind === SOURCE_EVENT_MODEL && (investigated.outcome === "RISK" || investigated.outcome === "PASS" || investigated.outcome === "UNKNOWN")) {
       const result = await evaluateSourceEvent(database, scope, job, { investigated: { outcome: investigated.outcome, reason: safeText(investigated.reason, 2_000) } });
       const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { ...result, investigated: true } }));
       if (!done) throw new Error("LEASE_LOST");
@@ -4305,7 +4324,9 @@ export async function processJob(
     const investigate = !connection && job.kind === "source.event.evaluate" && !!config.managedRoot && !!config.localTaskOrigin;
     if (botAdapter && !connection && job.kind === SOURCE_EVENT_MODEL) {
       // Line E (P2-2): over the daily model limit the rest is decided by rule (UNKNOWN 待确认) for a person.
-      const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx));
+      // Roles review P0-1: the daily limit is the owner's setting, read in the owner's scope.
+      const limit = await ownerLimit(database, scope, config, "model.daily_limit");
+      const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx, limit));
       if (budget.left <= 0) {
         const result = await evaluateSourceEvent(database, scope, job, { unknownNote: modelBudgetNote(budget) });
         const done = await database.transaction(scope, async (tx) => {
@@ -4363,7 +4384,7 @@ export async function processJob(
     return;
   }
   if (job.kind === "collector.poll") {
-    const result = await pollCollector(database, scope, job);
+    const result = await pollCollector(database, scope, job, { secret: config.sessionSecret });
     const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
     if (!done) throw new Error("LEASE_LOST");
     return;
@@ -4371,6 +4392,22 @@ export async function processJob(
   await database.transaction(scope, (tx) => rescheduleJob(tx, {
     jobId: job.id, leaseToken: job.lease_token!, delayMs: 60_000, error: { code: "UNKNOWN_JOB_KIND" },
   }));
+}
+
+/** Roles review P0-1: a project-wide limit or interval is the owner's setting, read in the owner's own scope. */
+export async function ownerLimit(database: MonitorDatabase, scope: StoreScope, config: Pick<AppConfig, "localTaskOrigin">,
+  key: "model.daily_limit" | "patrol.interval_seconds"): Promise<number | undefined> {
+  const owner = await ownerScope(database, scope, config.localTaskOrigin);
+  return owner ? database.transaction(owner, (tx) => settingNumber(tx, key)) : undefined;
+}
+
+/** The worker's sweep for one project: the patrol slot (owner's interval), then each member's channel relay and sends. */
+export async function sweepProject(database: MonitorDatabase, scope: StoreScope, config: Pick<AppConfig, "localTaskOrigin" | "sessionSecret">, now = new Date()) {
+  const interval = await ownerLimit(database, scope, config, "patrol.interval_seconds");
+  // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
+  await database.transaction(scope, (tx) => enqueuePatrol(tx, now, interval));
+  // D9: what the server's notice paths told goes out to the member's channels (飞书) here; nothing else sends to them.
+  await channelPass(database, scope, config.sessionSecret);
 }
 
 async function run(): Promise<void> {
@@ -4395,10 +4432,20 @@ async function run(): Promise<void> {
     for (const scope of scopes) {
       await reconcileInterruptedSubmissions(database, scope, 60_000);
       await reconcileInterruptedNotifications(database, scope, 60_000);
-      // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
-      await database.transaction(scope, (tx) => enqueuePatrol(tx));
+      await sweepProject(database, scope, config).catch((error: unknown) => {
+        process.stderr.write(`patrol or channel sweep failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);
+      });
     }
   };
+  // Roles review P2-1: a channel send goes out as soon as it is told, not on the 60 s sweep. Every table that holds
+  // something told (reminders, cards, asks, gaps, the outbox) notifies CHANNEL_WAKE on commit (074); one listening
+  // connection wakes the relay. The sweep stays as the backstop for a lost connection.
+  // Rereview P2-N3: one pass at a time (a burst of notifies is one more pass), and the listen survives a restart.
+  const relayAll = coalesced(async () => {
+    for (const scope of scopes) await channelPass(database, scope, config.sessionSecret).catch((e: unknown) =>
+      process.stderr.write(`channel send failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`));
+  });
+  const listener = listenChannelWake(pool, relayAll, { log: (line) => process.stderr.write(line + "\n") });
   // B3: task sends touch their job every few seconds, so a crashed send is
   // found within SUBMIT_STALE_MS, checked on the task loop, not after a minute.
   const taskSweep = async () => {
@@ -4452,6 +4499,7 @@ async function run(): Promise<void> {
   ]);
   clearInterval(reminders);
   clearInterval(ledger);
+  listener.stop();
   await database.close();
 }
 

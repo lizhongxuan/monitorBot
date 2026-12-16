@@ -66,7 +66,8 @@ export function storedSourceProfile(value: unknown): SourceProfile | null {
 
 /** A source MonitorBot can read on its own: local synthetic sources, and (R8) a local JSON-lines file or git repository. */
 export function hasReadAdapter(sourceRef: unknown): sourceRef is string {
-  return typeof sourceRef === "string" && (sourceRef.startsWith("fixture://") || isLocalSourceRef(sourceRef));
+  // D9: a source plugin (plugin://<id>) is read by the built-in http_poll adapter.
+  return typeof sourceRef === "string" && (sourceRef.startsWith("fixture://") || isLocalSourceRef(sourceRef) || /^plugin:\/\/[a-z][a-z0-9_-]{1,39}$/.test(sourceRef));
 }
 
 export function sourceDelivery(capability: {

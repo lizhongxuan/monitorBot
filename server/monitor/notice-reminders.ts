@@ -7,6 +7,11 @@ import { pendingSplit, type PendingSplit } from "../../web/monitor/src/pending-c
 import { MERGE_WINDOW_MS, noticeDedupeKey, noticeLine, noticeTier, type NoticeEvent } from "./notice-tier.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
+import { quietNow } from "./settings.ts";
+import { asMember } from "./store/database.ts";
+
+/** NOTICE lines that are 等你决定 cards (定法 18: they ring and go to channels in quiet hours too). */
+export const DECISION_NOTICES: ReadonlySet<string> = new Set(["TRIAGE_UNKNOWN", "TRIAGE_LIMIT"]);
 
 export type TellResult = { told: "silent" | "elsewhere" } | { told: "notice"; created: number; merged: number; repeated: number };
 
@@ -28,12 +33,27 @@ async function recipients(tx: StoreTransaction, users?: string[]): Promise<strin
 
 /** Cards still waiting on the same task (定法 4: the line then says "另有 N 件要你决定"). */
 async function waitingOn(tx: StoreTransaction, n: NoticeEvent, userId: string): Promise<number> {
-  if (n.target.type !== "task" || !/^[0-9a-f-]{36}$/i.test(n.target.id)) return 0;
-  return Number((await tx.query<{ n: number }>(
+  if (!/^[0-9a-f-]{36}$/i.test(n.target.id)) return 0;
+  const [org, project] = [tx.scope.organizationId, tx.scope.projectId];
+  // Roles review P2-6: a rule or a collector that was repaired can also have its own cards waiting (the plan's own
+  // example, 修好 + 确认卡): its draft version to review, a repair candidate to switch to, a slower check to approve.
+  if (n.target.type === "rule") return Number((await tx.query<{ n: number }>(`SELECT
+      (SELECT count(*) FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.rule_id=r.id
+         AND v.version=r.current_version WHERE r.organization_id=$1 AND r.project_id=$2 AND r.id=$3::uuid AND r.status<>'RETIRED' AND v.review_status='PENDING')
+    + (SELECT count(*) FROM monitor_config_combinations c WHERE c.organization_id=$1 AND c.project_id=$2 AND c.rule_id=$3::uuid
+         AND c.status='CANDIDATE' AND c.expires_at > now())::int AS n`, [org, project, n.target.id])).rows[0]?.n ?? 0);
+  if (n.target.type === "collector") return Number((await asMember(tx, userId, t => t.query<{ n: number }>(`SELECT
+      (SELECT count(*) FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
+         AND v.collector_id=k.id AND v.version=k.current_version WHERE k.organization_id=$1 AND k.project_id=$2 AND k.id=$3::uuid
+         AND k.status<>'RETIRED' AND v.review_status='PENDING')
+    + (SELECT count(*) FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$4 AND a.status='OPEN'
+         AND a.kind='cadence.change' AND a.object_key='monitor.cadence_seconds:' || $3::text)::int AS n`, [org, project, n.target.id, userId]))).rows[0]?.n ?? 0);
+  if (n.target.type !== "task") return 0;
+  return Number((await asMember(tx, userId, t => t.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM monitor_confirmations WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
       AND task_id=$4::uuid AND state='PENDING' AND expires_at > clock_timestamp()`,
     [tx.scope.organizationId, tx.scope.projectId, userId, n.target.id],
-  )).rows[0]?.n ?? 0);
+  ))).rows[0]?.n ?? 0);
 }
 
 export async function tellNotice(tx: StoreTransaction, n: NoticeEvent, options: { users?: string[]; now?: Date } = {}): Promise<TellResult> {
@@ -74,15 +94,23 @@ export async function tellNotice(tx: StoreTransaction, n: NoticeEvent, options: 
       merged++;
       continue;
     }
+    // 定法 18: in the member's quiet hours the line still shows at once, only without sound (the 静音 mark), and it
+    // is not sent to any channel, then or later. Settings are per member: each recipient's own are read (roles review
+    // P0-1: a line the worker tells is for real members, never for the worker's own scope).
+    // A 细查 the owner must look at is a card (要你看), and cards still ring in quiet hours.
+    const quiet = !DECISION_NOTICES.has(n.event) && await asMember(tx, userId, t => quietNow(t, now));
+    const reminderId = randomUUID();
     const inserted = await tx.query(
       `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, title, body, target_type, target_id, notice_event,
-         task_id, event_id)
-       VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7,$8,$9,$10,$11,$12)
+         task_id, event_id, quiet)
+       VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7,$8,$9,$10,$11,$12,$13)
        ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
-      [randomUUID(), ...owner, key, noticeLine(n, 1, waiting), body, n.target.type, n.target.id, n.event,
-        n.target.type === "task" ? n.target.id : null, n.target.type === "event" ? n.target.id : null],
+      [reminderId, ...owner, key, noticeLine(n, 1, waiting), body, n.target.type, n.target.id, n.event,
+        n.target.type === "task" ? n.target.id : null, n.target.type === "event" ? n.target.id : null, quiet],
     );
-    if (inserted.rowCount) created++; else repeated++;
+    // The member's channels get it from the relay (channels.ts), which every told thing reaches the same way.
+    if (inserted.rowCount) created++;
+    else repeated++;
   }
   return { told: "notice", created, merged, repeated };
 }
@@ -95,6 +123,12 @@ export async function tellNotice(tx: StoreTransaction, n: NoticeEvent, options: 
  * - anomalies: 异常 not handled yet (not RESOLVED, latest verdict not PASS), the same rule as the 异常 page;
  * - monitors: monitor drafts to review (rule / collector current version PENDING) plus open data-source gaps.
  */
+/** 定法 20: a draft version (alias) on the source of a plugin whose install ask is at stage 3b: that ask counts it. */
+const OF_DRAFT_ASK = (v: string) => `EXISTS (SELECT 1 FROM monitor_setting_asks a JOIN monitor_plugins p ON p.organization_id=a.organization_id
+    AND p.project_id=a.project_id AND p.user_id=a.user_id AND p.id=a.object_key
+  WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.kind='plugin.install' AND a.status='OPEN' AND a.stage='draft'
+    AND p.capability_id::text=${v}.definition->>'capabilityId')`;
+
 export async function pendingDecisions(tx: StoreTransaction): Promise<PendingSplit> {
   const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   const row = (await tx.query<{ main: number; tasks: number; anomalies: number; monitors: number }>(
@@ -107,18 +141,38 @@ export async function pendingDecisions(tx: StoreTransaction): Promise<PendingSpl
                 AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id AND c.task_revision=t.revision
                 AND c.state='PENDING' AND c.expires_at > clock_timestamp())))
      SELECT
-       (SELECT count(*) FILTER (WHERE own) FROM waiting)::int AS main,
-       (SELECT count(*) FILTER (WHERE NOT own) FROM waiting)::int AS tasks,
+       ((SELECT count(*) FILTER (WHERE own) FROM waiting)
+        -- D8-D10: moni's own asks (raise a limit, add a channel, stop a plugin, a slower check).
+        + (SELECT count(*) FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
+            AND a.kind IN ('budget.raise','cadence.change','channel.add','channel.enable','plugin.disable','plugin.upgrade'))
+        -- Roles review P1-5: the open revoke card ("撤回哪一次", the plan's own example of moni 要你定的); one at most.
+        + (SELECT count(*) FROM monitor_revoke_cards rc WHERE rc.organization_id=$1 AND rc.project_id=$2 AND rc.user_id=$3 AND rc.status='OPEN'))::int AS main,
+       ((SELECT count(*) FILTER (WHERE NOT own) FROM waiting)
+        -- 定法 22: a task stopped on a tool that is off, unless its task already waits (it is the same thing).
+        + (SELECT count(*) FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
+            AND a.kind='tool.blocked' AND (a.task_id IS NULL OR a.task_id NOT IN (SELECT id FROM waiting))))::int AS tasks,
        (SELECT count(*) FROM monitor_events e WHERE e.organization_id=$1 AND e.project_id=$2 AND e.status<>'RESOLVED'
           AND COALESCE((SELECT v.outcome FROM verdicts v WHERE v.organization_id=e.organization_id AND v.project_id=e.project_id
                 AND v.event_id=e.id ORDER BY v.created_at DESC LIMIT 1), 'UNKNOWN')<>'PASS')::int AS anomalies,
        ((SELECT count(*) FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
            AND v.rule_id=r.id AND v.version=r.current_version
-          WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING')
+          WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")})
         + (SELECT count(*) FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id
            AND v.collector_id=k.id AND v.version=k.current_version
-          WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING')
-        + (SELECT count(*) FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN'))::int AS monitors`,
+          WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")})
+        + (SELECT count(*) FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN')
+        -- 定法 20: installing a plugin is the missing source's one thing; only an install with no gap counts on its own.
+        -- At stage 3b (draft) the gap is closed and the ask is that same thing until its draft is reviewed; the draft's
+        -- own versions are not counted again above.
+        + (SELECT count(*) FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
+            AND a.kind='plugin.install' AND (a.gap_id IS NULL OR NOT EXISTS (SELECT 1 FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2
+              AND g.id=a.gap_id AND g.status='OPEN')))
+        -- D9: a monitor whose source plugin was stopped shows 数据中断 (its rule is kept) and waits on the owner.
+        + (SELECT count(*) FROM collectors c JOIN collector_versions v ON v.organization_id=c.organization_id AND v.project_id=c.project_id
+             AND v.collector_id=c.id AND v.version=c.running_version
+           JOIN monitor_plugins p ON p.organization_id=c.organization_id AND p.project_id=c.project_id AND p.user_id=$3
+             AND p.capability_id::text=v.definition->>'capabilityId' AND p.status='DISABLED'
+          WHERE c.organization_id=$1 AND c.project_id=$2 AND c.status='ACTIVE'))::int AS monitors`,
     owner,
   )).rows[0];
   return pendingSplit(row ?? { main: 0, tasks: 0, anomalies: 0, monitors: 0 });

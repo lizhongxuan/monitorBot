@@ -49,6 +49,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D5 revoke on the loc
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
   });
 
+  it("D2/D3 routes: the 细查记录 starts empty; deciding or correcting something that is not there is refused", async () => {
+    expect((await call("GET", "/triage")).json()).toEqual({ title: "核查助手 · 细查记录", items: [] });
+    expect((await call("POST", `/triage/${randomUUID()}/decide`, { choice: "risk" })).statusCode).toBe(404);
+    expect((await call("POST", `/triage/${randomUUID()}/decide`, { choice: "maybe" })).statusCode).toBe(400);
+    expect((await call("POST", `/proxy-answers/${randomUUID()}/correct`, { answer: "x", requestId: "proxy-fix-" + randomUUID() })).statusCode).toBe(404);
+    expect((await call("POST", `/proxy-answers/${randomUUID()}/correct`, { answer: "", requestId: "proxy-fix-" + randomUUID() })).statusCode).toBe(400);
+    expect((await call("GET", `/tasks/${randomUUID()}/proxy-answers`)).json()).toEqual({ items: [] });
+  });
+
   it("with nothing to revoke, moni says so and opens no card", async () => {
     expect((await say("不对")).statusCode).toBeLessThan(300);
     const chat = (await call("GET", `/chats/${main}`)).json<{ messages: Array<{ role: string; content: string }> }>();
