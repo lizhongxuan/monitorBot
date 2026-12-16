@@ -56,7 +56,7 @@ export async function recheckRuleEvent(tx: StoreTransaction, eventId: string, ti
       reason = `按原规则 v${ctx.version} 复评：${result.reason}`;
       fields = Object.fromEntries(Object.entries(result.fields).map(([k, v]) => [k, v.missing ? { missing: true } : v.value]));
     } catch {
-      reason = "原规则版本无法执行，结论保持待确认。";
+      reason = "原规则版本无法执行，结论判不了。";
     }
   }
   const evidenceIds: string[] = [];

@@ -64,7 +64,7 @@ interface ReviewAdvance {
 
 const readable: Record<string, string> = {
   connection_attempt: "连接", user_activity: "用户活动", INFO: "提示", LOW: "低", MEDIUM: "中", HIGH: "高", CRITICAL: "紧急",
-  DATA_SOURCE: "数据源", OTHER: "其他", "monitorbot-synthetic": "模拟数据", release:"版本", connection:"连接", fixture:"演示", API: "数据接口", TOOL: "工具", SKILL: "技能", SAMPLE: "样本", SYNTHETIC: "模拟数据", UNKNOWN: "待确认",
+  DATA_SOURCE: "数据源", OTHER: "其他", "monitorbot-synthetic": "模拟数据", release:"版本", connection:"连接", fixture:"演示", API: "数据接口", TOOL: "工具", SKILL: "技能", SAMPLE: "样本", SYNTHETIC: "模拟数据", UNKNOWN: "判不了",
 };
 const display = (value: string) => Object.hasOwn(readable,value) ? readable[value] : Object.hasOwn(readable,value?.toUpperCase()) ? readable[value.toUpperCase()] : value;
 const activeEvent = (event: MonitorEvent) => !["RESOLVED", "CLOSED", "RECOVERED"].includes(event.status);
