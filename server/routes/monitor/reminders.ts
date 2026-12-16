@@ -6,6 +6,7 @@ import type { ReminderLinkBody, ReminderShowFailedBody } from "../../../web/moni
 import {
   linkTaskMonitor, listReminders, markReminderRead, markReminderShowFailed, markReminderShown,
 } from "../../monitor/local-reminders.ts";
+import { pendingDecisions } from "../../monitor/notice-reminders.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
 
@@ -19,6 +20,13 @@ export async function registerReminderRoutes(app: FastifyInstance, deps: { datab
     reply.header("Cache-Control", "no-store");
     const actor = requestActor(request);
     return deps.database.transaction(storeScope(actor), (tx) => listReminders(tx, request.query.limit ?? 50));
+  });
+
+  // D1: the one source of the 等你决定 number and its four parts.
+  app.get("/api/monitor/pending", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const actor = requestActor(request);
+    return deps.database.transaction(storeScope(actor), pendingDecisions);
   });
 
   for (const [path, change] of [["shown", markReminderShown], ["read", markReminderRead]] as const) {

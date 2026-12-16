@@ -22,6 +22,9 @@ import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import { LocalReminders } from "./LocalReminders";
+import { pendingApi } from "./local-reminders";
+import { pendingLabel, type PendingSplit } from "./pending-contract";
+import type { ReminderView } from "./reminder-contract";
 import {
   commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, parseTaskCommand, taskControls, type CardModel, type SeenCard,
 } from "./task-control";
@@ -200,6 +203,33 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   // Dismissed per task revision: an ended or expired card stays away, a new live card still shows.
   const dismissKey = (m: CardModel) => m.kind === "live" ? m.task.id + "#" + m.task.revision : m.taskId + "#" + (taskOf(m.taskId)?.revision ?? 0);
   const cards = isMain ? confirmCards(data.tasks, seen, now).filter(m => !(hidden.has(dismissKey(m)) && (m.kind === "ended" || m.expired))) : [];
+  const waitingCount = cards.filter(m => m.kind === "live" && !m.expired).length;
+  // D1: 等你决定 from its one source; read again whenever the cards here change.
+  const [pending, setPending] = useState<PendingSplit>();
+  useEffect(() => {
+    if (!isMain) return;
+    const controller = new AbortController();
+    const load = () => { if (document.visibilityState === "visible") pendingApi.get(controller.signal).then(setPending, () => undefined); };
+    load();
+    const timer = window.setInterval(load, 15_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [isMain, waitingCount]);
+  // D1: the jump button shows only when no waiting card here is at least half in view.
+  const [cardSide, setCardSide] = useState<"in" | "up" | "down">("in");
+  useEffect(() => {
+    const root = transcript.current;
+    if (!isMain || !root || !waitingCount) { setCardSide("in"); return; }
+    const check = () => {
+      const els = [...root.querySelectorAll<HTMLElement>(".task-confirms [data-confirm]")];
+      const box = root.getBoundingClientRect();
+      const seenHalf = (el: HTMLElement) => { const b = el.getBoundingClientRect(); return Math.min(b.bottom, box.bottom) - Math.max(b.top, box.top) >= Math.min(b.height, box.height) * 0.5; };
+      setCardSide(!els.length || els.some(seenHalf) ? "in" : els[0]!.getBoundingClientRect().top < box.top ? "up" : "down");
+    };
+    check();
+    root.addEventListener("scroll", check, { passive: true });
+    window.addEventListener("resize", check);
+    return () => { root.removeEventListener("scroll", check); window.removeEventListener("resize", check); };
+  }, [isMain, waitingCount]);
   const text = texts[textKey] ?? readDraft(scope + "input:" + textKey);
   const inputKey = scope + "input:" + textKey;
   const setTextFor = (key: string, value: string) => {
@@ -852,14 +882,28 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     {!compact && <AcceptanceBlock task={activeTask} />}
   </div>;
   const rail = isMain
-    ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)}
+    ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)} {...(pending ? { pending } : {})}
       settings={() => open("Bot 设置")} pickGoal={showGoal} />
     : row ? <SubRail row={row} mainName={name}>{taskPanel(false)}</SubRail> : null;
   const meta = row && rowMeta(row);
   // The upstream threads behind this session: the main chat's own, or a task's planning, trial and work threads.
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
     : row?.taskId ? { task: row.taskId } : row?.chatId ? { chat: row.chatId } : undefined;
-  const liveCount = cards.filter(m => m.kind === "live" && !m.expired).length;
+  const liveCount = waitingCount;
+  // D1: the header, the jump button and the progress panel all show this one number and its split.
+  const total = pending?.total ?? liveCount;
+  const split = pending && pendingLabel(pending, name);
+  function jumpToCard() {
+    const el = transcript.current?.querySelector<HTMLElement>(".task-confirms [data-confirm]");
+    if (!el) return;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+    if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+    if (!still) { el.classList.add("is-flash"); window.setTimeout(() => el.classList.remove("is-flash"), 1200); }
+  }
+  const openTarget = (t: NonNullable<ReminderView["target"]>) =>
+    t.type === "chat" ? openChat(t.id) : t.type === "bot" ? open("Bot 设置") : go("reviews");
 
   return <div className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
     <aside className="mb-side" aria-label="会话">{wide && side}</aside>
@@ -870,7 +914,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         <span className="mb-line grow">
           <button className="side-toggle" aria-label={wide ? (foldSide ? "展开会话栏" : "收起会话栏") : "查看会话"} title={wide ? (foldSide ? "展开会话栏" : "收起会话栏") : "查看会话"}
             aria-expanded={wide ? !foldSide : undefined} aria-haspopup={wide ? undefined : "dialog"} onClick={toggleSide}><Icon name="menu" /></button>
-          {isMain ? <button className="bot-pill" aria-label={"查看 Bot 信息 · " + name} aria-haspopup="dialog" onClick={() => open("Bot 设置")}><span>{name}</span></button>
+          {isMain ? <><button className="bot-pill" aria-label={"查看 Bot 信息 · " + name} aria-haspopup="dialog" onClick={() => open("Bot 设置")}><span>{name}</span></button>
+            {pending && pending.total > 0 && <span className="count amber head-pending" role="status" title={split} aria-label={split}>{pending.total} 件等你决定</span>}</>
             : <>
               <button className="back-main" onClick={() => void toMain()}><Icon name="left" />主会话</button>
               <span className="sub-heading" title={row?.title}>{row?.title ?? "子会话"}</span>
@@ -894,7 +939,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
-        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}</> : <div className="mb-stream">
+        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} />}</> : <div className="mb-stream">
           {!isMain && row && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
             <p className="sub-request">{b.line}</p>
             {/* R9: the whole brief the sub-Bot got (goal, context, the user's words, deliverable, done, limits). */}
@@ -925,7 +970,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               }}>⋯</button>
             </article>)}
           {/* UI P2-6: new results come after the conversation, where the view opens (at the bottom). */}
-          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}
+          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} />}
           {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
             const id = m.kind === "live" ? m.task.id : m.taskId;
             const t = taskOf(id);
@@ -971,9 +1016,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           {!connecting && ((assistant.services ?? 0) > 1
             ? <button className="text-link" onClick={() => open("Bot 设置")}>选模型</button>
             : <button className="text-link" onClick={() => void connectMain()}>现在创建</button>)}</p>}
-        {isMain && liveCount > 0 && <p className="mb-await" role="status"><span className="sub-dot" data-tone="amber" aria-hidden="true" />
-          <span>{liveCount} 件等你决定</span>
-          <button className="text-link" onClick={() => document.querySelector<HTMLElement>(".task-confirms [data-confirm]")?.scrollIntoView({ block: "center" })}>去看</button></p>}
+        {/* D1: no standing bar; the jump button takes its own row above the input only when every card here is out of view. */}
+        {isMain && liveCount > 0 && cardSide !== "in" && <div className="mb-dock">
+          <button type="button" className="mb-jump" title={split || `一共 ${total} 件等你决定`} aria-label={`${split || `一共 ${total} 件等你决定`}，跳到最早的一张`}
+            onClick={jumpToCard}>{cardSide === "up" ? "↑" : "↓"} 一共 {total} 件等你决定</button></div>}
         {readOnly ? <div className="sub-readonly" role="note">
           <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : "子会话只读。"}要补充或改方向，在主会话告诉 {name}。</p>
           {/* R9: while a decision waits, 去主会话决定 is the one primary button on the page. */}

@@ -2,7 +2,7 @@
 // "监控通知 · 标题 · 摘要" lines. The text is shown as plain text and nothing here sends it on.
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ReminderView } from "./reminder-contract";
-import { REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import "./local-reminders.css";
 
 const POLL_MS = 15_000;
@@ -19,8 +19,10 @@ function time(value: string) {
   return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" }).format(new Date(value));
 }
 
-export function LocalReminders({ openTask, openEvent, openGoal }: {
+export function LocalReminders({ openTask, openEvent, openGoal, openTarget }: {
   openTask: (taskId: string) => void; openEvent: (eventId: string) => void; openGoal?: (goalId: string) => void;
+  /** D1: a NOTICE line about a rule, collector, chat or sub-Bot opens it here. */
+  openTarget?: (target: NonNullable<ReminderView["target"]>) => void;
 }) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
@@ -82,6 +84,17 @@ export function LocalReminders({ openTask, openEvent, openGoal }: {
         <footer>
           {openGoal && <button className="text-link" onClick={() => { void read(item); openGoal(item.goal!.id); }}>在左侧看这组</button>}
           <button className="text-link" onClick={() => void read(item)}>标为已读</button>
+        </footer>
+      </article> : item.kind === "NOTICE" && item.target ? <article key={item.id} className="mb-reminder mb-notice-line" data-state={item.state}>
+        {/* D1 一行告知: one plain line, details folded, the link to what it is about always shown. */}
+        <p className="mb-notice-text"><span className="mb-reminder-kind">{REMINDER_KIND_LABEL.NOTICE}</span><strong>{item.title}</strong>
+          <small>{time(item.createdAt)}</small></p>
+        {item.body && <details><summary>看详情</summary><p>{item.body}</p></details>}
+        <footer>
+          {item.target.type === "event" ? <button onClick={() => { void read(item); openEvent(item.target!.id); }}>{NOTICE_TARGET_LINK.event}</button>
+            : item.target.type === "task" ? <button onClick={() => { void read(item); openTask(item.target!.id); }}>{NOTICE_TARGET_LINK.task}</button>
+            : openTarget && <button onClick={() => { void read(item); openTarget(item.target!); }}>{NOTICE_TARGET_LINK[item.target.type]}</button>}
+          <button onClick={() => void read(item)}>标为已读</button>
         </footer>
       </article> : <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
         <header>

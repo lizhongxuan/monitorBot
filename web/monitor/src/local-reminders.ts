@@ -1,6 +1,15 @@
 // Line B2 (PA-15): pure rules for the local reminder stack, kept apart for unit tests.
 import { request } from "./api";
+import type { PendingSplit } from "./pending-contract";
 import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "./reminder-contract";
+
+/** D1: the one source of the 等你决定 number (GET /api/monitor/pending). */
+export const pendingApi = { get: (signal?: AbortSignal) => request<PendingSplit>("/api/monitor/pending", signal ? { signal } : {}) };
+
+/** D1: where a NOTICE line's link goes, in plain words. */
+export const NOTICE_TARGET_LINK: Record<NonNullable<ReminderView["target"]>["type"], string> = {
+  rule: "看监控", collector: "看监控", event: "看这条异常", task: "看子会话", chat: "看子会话", bot: "看子 Bot",
+};
 
 const base = "/api/monitor/reminders";
 const id = (value: string) => encodeURIComponent(value);
