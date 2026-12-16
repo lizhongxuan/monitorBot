@@ -6,6 +6,9 @@ import "./bot-tasks.css";
 import "./upstream.css";
 
 const endpoint = "/api/monitor/chats/upstream";
+// Final review P2-3: an idle sub-Bot version is reclaimed and the assistant service deletes its threads with it
+// (OpenMausBot store.deleteBot removes each thread record), so those records are really gone.
+const GONE = "子 Bot 的旧版本闲置后会被回收，它的会话记录随之删除；结果和验收证据仍在子会话里。";
 const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
 // What a tool call did, from the executor's step kind, else its own name.
@@ -37,6 +40,12 @@ function Entry({ e, bot }: { e: UpstreamEntry; bot: string }) {
   }
 }
 
+/** The newest page, after what earlier polls showed that it no longer holds (a newer copy of an entry wins). */
+export function keepEarlier(earlier: readonly UpstreamEntry[], latest: readonly UpstreamEntry[]): UpstreamEntry[] {
+  const now = new Set(latest.map(e => e.id));
+  return [...earlier.filter(e => !now.has(e.id)), ...latest];
+}
+
 function Transcript({ session }: { session: UpstreamSession }) {
   const [data, setData] = useState<UpstreamTranscript>();
   const [older, setOlder] = useState<UpstreamEntry[]>([]);
@@ -46,17 +55,24 @@ function Transcript({ session }: { session: UpstreamSession }) {
   useEffect(() => {
     const controller = new AbortController();
     let timer: number;
+    let failures = 0;
     async function load() {
       try {
         const next = await request<UpstreamTranscript>(`${endpoint}/${session.id}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        setData(next); setError("");
+        // Final review P2-5: what an earlier poll showed is kept, so more than one page arriving between two polls
+        // never leaves a gap between 加载更早记录 and the newest page.
+        setData(prev => prev ? { ...next, entries: keepEarlier(prev.entries, next.entries) } : next); setError("");
         setCursor(c => c ?? next.before);
+        failures = 0;
         // A running thread is read again every few seconds.
         if (next.session.live) timer = window.setTimeout(() => void load(), 4000);
       } catch (e) {
         if (controller.signal.aborted) return;
-        setError(e instanceof MonitorApiError && e.status < 500 ? e.message : "暂时读不到这个上游会话，请稍后重试。");
+        const refused = e instanceof MonitorApiError && e.status < 500;
+        setError(refused ? e.message : "暂时读不到这个上游会话，正在重试…");
+        // P2-5: a failed read of a live (or not yet known) session is tried again, waiting longer each time (up to 1 min).
+        if (!refused && failures < 8) timer = window.setTimeout(() => void load(), Math.min(60_000, 4000 * 2 ** failures++));
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }
     void load();
@@ -77,7 +93,8 @@ function Transcript({ session }: { session: UpstreamSession }) {
   const entries = [...older, ...(data?.entries ?? [])].filter(e => !seen.has(e.id) && !!seen.add(e.id));
   return <section className="up-transcript" aria-label={"上游会话 · " + session.bot}>
     <div className="mb-line up-facts"><span><b>{session.bot}</b> · {session.role}</span>
-      {session.model && <small>模型 {session.model}</small>}
+      {/* Final review P2-1: the thread's model setting now; an earlier turn may have run on another one. */}
+      {session.model && <small title="这是这个会话现在的模型设置，更早的轮次可能用的是别的模型">现在用 {session.model}</small>}
       <span className="task-state" data-tone={live ? "live" : "neutral"}>{live ? "正在运行" : "空闲"}</span></div>
     {cursor && <button disabled={loading} onClick={() => void more()}>加载更早记录</button>}
     {error && <p className="mb-error" role="alert">{error}</p>}
@@ -125,12 +142,12 @@ export function UpstreamSessions({ target, heading, close }: {
       {error && <p className="mb-error" role="alert">{error}</p>}
       {!list && !error && <p role="status">正在读取…</p>}
       {list?.warning && <p role="status">{list.warning}</p>}
-      {list && !list.items.length && !error && <p>{list.missing ? `用过的 ${list.missing} 个上游会话已不在助手服务里。` : "还没有上游会话。发出第一条消息或开始执行后，这里就能看到。"}</p>}
+      {list && !list.items.length && !error && <p>{list.missing ? `用过的 ${list.missing} 个上游会话已不在助手服务里。${GONE}` : "还没有上游会话。发出第一条消息或开始执行后，这里就能看到。"}</p>}
       <div className="up-list">{list?.items.map(s => <button key={s.id} onClick={() => setPicked(s)}>
         <span className="mb-line"><b>{s.role} · {s.bot}</b><span className="task-state" data-tone={s.live ? "live" : "neutral"}>{s.live ? "运行中" : "空闲"}</span></span>
-        <small>{s.title}{s.model ? " · " + s.model : ""} · {time(s.updatedAt)}</small>
+        <small>{s.title}{s.model ? " · 现在用 " + s.model : ""} · {time(s.updatedAt)}</small>
       </button>)}</div>
-      {!!list?.missing && !!list.items.length && <small>另有 {list.missing} 个用过的上游会话已不在助手服务里。</small>}
+      {!!list?.missing && !!list.items.length && <small>另有 {list.missing} 个用过的上游会话已不在助手服务里。{GONE}</small>}
     </>}
     {picked && <Transcript key={picked.id} session={picked} />}
   </dialog>;

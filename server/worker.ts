@@ -16,7 +16,7 @@ import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type So
 import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
 // line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
 import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser, scheduleCollectorPoll } from "./monitor/collector-coverage.ts";
-import { acceptsPoll } from "./monitor/source-profile.ts";
+import { acceptsPoll, hasReadAdapter } from "./monitor/source-profile.ts";
 import { enqueueInAppNotification } from "./monitor/in-app.ts";
 import { inspectNotificationReceipt, type ReceiptLookup } from "./monitor/notification-receipt.ts";
 import { recoveryNotificationEnabled } from "./monitor/notification-policy.ts";
@@ -625,7 +625,7 @@ export function parseBotRequestConfigDraft(reply: string, plan: BotRequestConfig
   const parameters = collector.parameters as Record<string, unknown>;
   if (!validateInputContract(plan.inputContract).ok
     || !validateConnectorParameters(plan.inputContract, parameters).ok
-    || (plan.collectorSourceRef.startsWith("fixture://") && Object.keys(parameters).length > 0)) return null;
+    || (hasReadAdapter(plan.collectorSourceRef) && Object.keys(parameters).length > 0)) return null;
   const definition = { checks: root.checks };
   try {
     evaluateRuleDefinition(definition, {});
@@ -705,7 +705,7 @@ async function trialRequest(
       && ["PENDING_REVIEW", "PENDING"].includes(String(currentCollectorVersionStatus)))
       || (["ACTIVE", "PAUSED"].includes(String(collector.status)) && currentCollectorVersionStatus === "APPROVED");
     const collectorDraftReady = available.sourceType === "DATA_SOURCE"
-      && collectorSourceRef.startsWith("fixture://")
+      && hasReadAdapter(collectorSourceRef)
       && !available.credentialRef
       && currentCollectorCanVersion
       && validateInputContract(collectorInputContract).ok
@@ -771,7 +771,7 @@ function botRequestConfigDraftPlanFrom(value: unknown, operationId: string): Bot
     || !Number.isInteger(plan.capabilityVersion) || !Array.isArray(plan.allowedFields)
     || typeof plan.collectorId !== "string" || !plan.collectorId
     || !Number.isInteger(plan.collectorVersion) || Number(plan.collectorVersion) < 1
-    || typeof plan.collectorSourceRef !== "string" || !plan.collectorSourceRef.startsWith("fixture://")
+    || typeof plan.collectorSourceRef !== "string" || !hasReadAdapter(plan.collectorSourceRef)
     || !validateInputContract(inputContract).ok || !validateConnectorParameters(inputContract, {}).ok
     || !plan.allowedFields.length || !plan.allowedFields.every((field) => typeof field === "string")
     || Object.keys(fieldTypes).length !== plan.allowedFields.length
@@ -818,7 +818,7 @@ async function persistBotRequestConfigDraft(
     || Number(capability.version) !== plan.capabilityVersion
     || capability.status !== "ACTIVE" || capability.sourceType !== "DATA_SOURCE"
     || String(capability.sourceRef ?? "") !== plan.collectorSourceRef
-    || !plan.collectorSourceRef.startsWith("fixture://") || capability.credentialRef
+    || !hasReadAdapter(plan.collectorSourceRef) || capability.credentialRef
     || !isDeepStrictEqual(safeOutputFieldPaths(capability.outputContract), plan.allowedFields)
     || !isDeepStrictEqual(safeRuleDraftFieldTypes(capability.outputContract), plan.allowedFieldTypes)
     || !isDeepStrictEqual(record(capability.inputContract), plan.inputContract)
@@ -2299,7 +2299,22 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         continue;
       }
       let recoveredTicketIds: string[] = [];
-      if (verdict.outcome === "PASS") {
+      // R8 (P0-14, found on a real local source): a success that happened before the problem it is merged into
+      // arrived late (out of order). It is kept as history but never closes the newer problem.
+      const happenedAt = source.happenedAt instanceof Date ? source.happenedAt : null;
+      const newerProblem = verdict.outcome === "PASS" && happenedAt ? (await tx.query<{ at: Date | null }>(
+        `SELECT max(se.happened_at) AS at FROM verdicts v
+           JOIN evidence ev ON ev.organization_id = v.organization_id AND ev.project_id = v.project_id AND ev.verdict_id = v.id
+           JOIN source_events se ON se.organization_id = ev.organization_id AND se.project_id = ev.project_id
+            AND se.source_id = ev.source_id AND se.source_event_id = ev.source_ref
+          WHERE v.organization_id = $1 AND v.project_id = $2 AND v.event_id = $3 AND v.outcome <> 'PASS'`,
+        [scope.organizationId, scope.projectId, event.event.id])).rows[0]?.at ?? null : null;
+      const latePass = Boolean(newerProblem && happenedAt && newerProblem.getTime() > happenedAt.getTime());
+      if (latePass) {
+        const at = (d: Date) => d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+        verdict.reason = `${verdict.reason}（迟到的旧数据：发生于 ${at(happenedAt!)}，早于当前问题 ${at(newerProblem!)}，不据此判定已恢复）`.slice(0, 2_000);
+      }
+      if (verdict.outcome === "PASS" && !latePass) {
       await tx.query(`UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1 WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, event.event.id]);
         const recoveredTickets = await tx.query<{ id: string }>(
           `UPDATE tickets SET status = 'RESOLVED', resolved_at = now(), silenced_until = NULL,
@@ -2350,7 +2365,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
           adapter: "fixture-source",
           schemaVersion: 1,
           ruleVersionId,
-          summary: safeText(eventPayload.summary) || `已接收 ${objectType} 的合成来源证据。`,
+          // R8: real local sources use this path too, so the text names the source event instead of saying "synthetic".
+          summary: safeText(eventPayload.summary) || `来源事件 ${safeText(source.sourceEventId, 80)}：${verdict.reason}`,
           fields: verdict.fields ?? {},
         },
         authorizationRef: `project:${scope.projectId}`,
@@ -2714,7 +2730,7 @@ async function saveCollectorPage(
   observedAt: Date,
   seenCursors: ReadonlySet<string>,
   totalRead: number,
-): Promise<{ cursor: string | null; read: number; emitted: number; observedAt: string | null }> {
+): Promise<{ cursor: string | null; read: number; emitted: number; conflicts: number; observedAt: string | null }> {
   return database.transaction(scope, async (tx) => {
     const values = collectorCursorValues(scope, identity);
     const state = await tx.query<{ cursor: string | null }>(
@@ -2784,11 +2800,14 @@ async function saveCollectorPage(
     });
 
     let emitted = 0;
+    let conflicts = 0;
     for (const event of records) {
       const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
       // Source identity survives a collector cutover. Keep the first runtime snapshot on replay.
       const eventKey = `poll:${identity.capabilityId}:${event.sourceEventId}`;
-      const inserted = await insertSourceEvent(tx, {
+      let inserted: Awaited<ReturnType<typeof insertSourceEvent>>;
+      try {
+        inserted = await insertSourceEvent(tx, {
         sourceId: identity.capabilityId,
         capabilityVersion: identity.capabilityVersion,
         collectorVersionId: identity.collectorVersionId,
@@ -2797,7 +2816,14 @@ async function saveCollectorPage(
         objectRef: event.objectRef ?? "",
         ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
         payload: sourceEventPayload(event, objectType),
-      });
+        });
+      } catch (error) {
+        // R8: a real source that sends an id again with other content (a re-run reusing its run id) must not
+        // stop the whole collector on every poll. The first stored version stays; the conflict is counted.
+        if (!(error instanceof Error) || error.message !== "Source event id was reused with different content") throw error;
+        conflicts += 1;
+        continue;
+      }
       if (!inserted.inserted) continue;
       const operation = await createOperation(tx, { operationType: "source.event.evaluate", input: { sourceEventId: inserted.id } });
       await enqueueJob(tx, {
@@ -2818,7 +2844,7 @@ async function saveCollectorPage(
           AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
       [...values, page.nextCursor, page.observedAt],
     );
-    return { cursor: page.nextCursor, read: page.records.length, emitted, observedAt: page.observedAt };
+    return { cursor: page.nextCursor, read: page.records.length, emitted, conflicts, observedAt: page.observedAt };
   });
 }
 
@@ -2903,14 +2929,15 @@ export async function pollCollector(
   const startedAt = new Date();
   let totalRead = 0;
   let emitted = 0;
+  let conflicts = 0;
   let pages = 0;
   let lastObservedAt: string | null = null;
 
   if (!configuration.capabilityId || configuration.capabilityStatus !== "ACTIVE"
-    || configuration.sourceType !== "DATA_SOURCE" || !configuration.sourceRef.startsWith("fixture://")
+    || configuration.sourceType !== "DATA_SOURCE" || !hasReadAdapter(configuration.sourceRef)
     || !Number.isSafeInteger(configuration.capabilityVersion) || configuration.capabilityVersion < 1
     || !objectType || configuration.capabilityObjectType !== objectType) {
-    sourceUnknownReason = "采集器没有绑定可用的合成数据源；真实来源适配器尚未配置。";
+    sourceUnknownReason = "采集器没有绑定可读取的数据源（合成来源、本机文件或本机 git 仓库）。";
     errorCode = "SOURCE_NOT_READY";
   } else if (!acceptsPoll(configuration)) {
     sourceUnknownReason = "来源登记为不能查询，不能轮询。";
@@ -2995,6 +3022,7 @@ export async function pollCollector(
         );
         totalRead += result.read;
         emitted += result.emitted;
+        conflicts += result.conflicts;
         pages += 1;
         lastObservedAt = result.observedAt;
         if (result.cursor === null) break;
@@ -3039,6 +3067,7 @@ export async function pollCollector(
         emitted,
         read: totalRead,
         lastSourceObservedAt: lastObservedAt,
+        ...(conflicts ? { conflictingRepeats: conflicts } : {}),
         ...(coverageGap ? { coverageGapId: coverageGap.id, backfill: coverageGap.backfill } : {}),
         ...(sourceUnknownReason ? { error: sourceUnknownReason, errorCode } : {}),
       },

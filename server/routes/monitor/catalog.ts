@@ -6,6 +6,7 @@ import { hasRole } from "../../monitor/auth.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { validateInputContract } from "../../monitor/connector-parameters.ts";
 import { skillContentError } from "../../monitor/skill.ts";
+import { isLocalSourceRef, localSourceRefError } from "../../monitor/adapters/source/local.ts";
 import { parseSourceProfile, sourceDelivery } from "../../monitor/source-profile.ts";
 import { createOperation, enqueueJob, listCapabilities, listGaps, upsertCapability, upsertGap } from "../../monitor/store/repositories.ts";
 import { appendAudit, denyRole, errorBody, idempotent, requestActor, requireRoles, response, storeScope } from "./shared.ts";
@@ -138,6 +139,9 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
       sourceProfile = { ...parsed.profile };
     } else if (body.sourceProfile === null) sourceProfile = null;
     const sourceType = ({ api: "API", tool: "TOOL", skill: "SKILL", sample: "DATA_SOURCE" } as Record<string, string>)[body.sourceType] ?? body.sourceType;
+    // R8: a local file or repository is read only inside the fixed workspace folder (PA-02 default scope).
+    const localError = body.sourceRef && isLocalSourceRef(body.sourceRef) ? localSourceRefError(body.sourceRef) : null;
+    if (localError) return reply.code(422).send(errorBody("SOURCE_REF_OUTSIDE_WORKSPACE", localError));
     if (body.skillContent !== undefined) {
       const problem = sourceType !== "SKILL" ? "只有 SKILL 能力可以登记 Skill 正文" : skillContentError(body.skillContent);
       if (problem) return reply.code(422).send(errorBody("SKILL_CONTENT_INVALID", problem));

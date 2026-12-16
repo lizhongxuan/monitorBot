@@ -31,10 +31,10 @@ import {
   checkKey, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
-import { authorizedScope, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
+import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import {
-  improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  guessedTexts, improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
 } from "./spec.ts";
 
@@ -469,7 +469,8 @@ async function saveRun(database: MonitorDatabase, user: StoreScope, id: string, 
 async function rejectVersion(deps: ManagedDeps, user: StoreScope, botId: string, v: number, kind: string, runId: string) {
   return deps.database.transaction(user, async tx => {
     const ev = (await tx.query<{ evidence: CheckResult[] | null }>(`SELECT evidence FROM monitor_managed_bot_runs WHERE id=$1`, [runId])).rows[0]?.evidence ?? [];
-    const why = (kind === "trial" ? "试跑未通过：" : "回归样本未通过：") + (ev.filter(c => !c.ok).map(c => `${c.name}（${c.detail ?? "失败"}）`).join("；") || "未知");
+    // R8 (real base): the raw check output (a node stack) reached the owner's card; one short line per check, as P2-C does.
+    const why = (kind === "trial" ? "试跑未通过：" : "回归样本未通过：") + (ev.filter(c => !c.ok).map(c => `${c.name}（${shortDetail(c.detail) || "失败"}）`).join("；") || "未知");
     const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='REJECTED',reason=$3 WHERE managed_bot_id=$1 AND version=$2
       AND status IN ('CREATING','CANDIDATE')`, [botId, v, why.slice(0, 500)]);
     if (r.rowCount) {
@@ -858,6 +859,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
+      // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
+      if (parsed.plan.checks.some(c => c.kind === "file_contains")) {
+        const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!));
+        if (guessed.length) return { problems: guessed };
+      }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
         WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')`, [parsed.plan.capability])).then(r => r.rows[0]);
       if (live) return { ok: { plan: parsed.plan, spec: null } };
@@ -1015,8 +1021,11 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
   if (status === "gone") return failTask(deps, user, job, p, "子 Bot 已不可用，未派活", "QUEUED");
 }
 
+export const UNISOLATED_NOTE = "（这次检查没有可用沙箱，是直接在任务目录里运行的。）";
 /** First line of a check's detail, at most 80 characters, "…" when cut. */
 export function shortDetail(detail: string | undefined): string {
+  // Final review P2-6: the "未隔离运行" note is said once for the whole card (unisolatedNote), not in each reason.
+  if (detail?.startsWith(UNISOLATED)) detail = detail.slice(UNISOLATED.length).replace(/^；/, "") || undefined;
   const line = (detail ?? "失败").split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? "失败";
   const chars = [...line];
   return chars.length > 80 || (detail !== undefined && detail.trim() !== line) ? chars.slice(0, 80).join("") + "…" : line;
@@ -1194,7 +1203,8 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const failed = recorded.checks.filter(c => !c.ok);
     // PA-21 review P2-C: cards and summaries get the check and one short line; raw output (stacks)
     // stays in the acceptance evidence of the sub-session.
-    const why = failed.map(c => `${c.name}：${shortDetail(c.detail)}`).join("；").slice(0, 300);
+    const why = failed.map(c => `${c.name}：${shortDetail(c.detail)}`).join("；").slice(0, 300) +
+      (failed.some(c => c.detail?.startsWith(UNISOLATED)) ? "\n" + UNISOLATED_NOTE : "");
     // The miss becomes a regression sample every later configuration must pass.
     // R6 P1-7: with the folder's inputs from before the sub-Bot ran and the main Bot's check files; P2-16: secrets masked.
     const files = await sampleCheckFiles(criteria);
@@ -1264,14 +1274,18 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
     const d = await delegationFor(tx, evaluation, { action: { kind: "develop" }, pattern, itemRef, taskId: task.id });
     if (d.delegate && (d.choice === REWORK_AGAIN || d.choice === REWORK_END)) {
       const again = d.choice === REWORK_AGAIN;
-      const summary = `${d.reason}（依据：${d.basis.map(b => b.itemRef).join("、")}）`.slice(0, 300);
+      // R8 (real base): the basis read as raw "<uuid>:r1"; name the earlier tasks by their receipts.
+      const ids = d.basis.map(b => b.itemRef.split(":r")[0]!);
+      const receipts = new Map((await tx.query<{ id: string; receipt: string }>(`SELECT id::text, receipt FROM monitor_tasks
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id::text = ANY($4::text[])`, [...owner(tx), ids])).rows.map(r => [r.id, r.receipt]));
+      const summary = `${d.reason}（依据：${d.basis.map(b => receipts.get(b.itemRef.split(":r")[0]!) ?? b.itemRef).join("、")} 的决定）`.slice(0, 300);
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status=$7,acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$8
         WHERE ${where} RETURNING holder_seq`, [...key, again ? "QUEUED" : "FAILED", summary]);
       if (!moved.rows[0]) return;
       if (again) {
         await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1 WHERE task_id=$1 AND task_revision=$2`, [task.id, task.revision]);
         await enqueueManaged(tx, TASK_IMPROVE, { taskId: task.id, revision: task.revision, holderSeq: Number(moved.rows[0].holder_seq), attempt: task.attempt, round: rework + 1 });
-      }
+      } else await dropUnreachedSamples(tx, task.id, task.revision);
       await appendAudit(tx, { action: "task.rework.delegated", objectType: "task", objectId: task.id, outcome: "SUCCEEDED",
         details: { revision: task.revision, choice: d.choice, basis: d.basis.map(b => b.id), decisionId: d.recordId } });
       return;
@@ -1289,6 +1303,18 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   if (!moved.rowCount) return;
   await requestConfirmation(tx, { taskId: task.id, revision: task.revision, action: "rework.extend", actionDigest: id,
     targetDigest: requestDigest([task.id, task.revision, id]), ttlMs: 24 * 3_600_000 });
+}
+
+/**
+ * R8 (real base): a revision that ended "按现状结束" never passed, often because it could not (a link that does not
+ * resolve). Its miss sample would be a bar no later configuration can clear, so every improvement of that sub-Bot
+ * was rejected ("回归样本未通过：文件存在 f.csv"). Only misses a later attempt could fix stay as regression samples.
+ */
+async function dropUnreachedSamples(tx: StoreTransaction, taskId: string, revision: number) {
+  const dropped = await tx.query(`DELETE FROM monitor_managed_bot_samples WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    AND source_task_id=$4 AND source_revision=$5 AND kind='miss'`, [...owner(tx), taskId, revision]);
+  if (dropped.rowCount) await appendAudit(tx, { action: "managed_bot.sample.dropped", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
+    details: { revision, reason: "ended_without_pass", samples: dropped.rowCount } });
 }
 
 /**
@@ -1331,6 +1357,7 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
         [taskId, task.revision])).rows[0]!.n;
       await enqueueManaged(tx, TASK_IMPROVE, { taskId, revision: task.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: task.attempt, round: rounds + 1 });
     }
+    if (!again) await dropUnreachedSamples(tx, taskId, task.revision);
     await appendAudit(tx, { action: "task.rework." + (again ? "granted" : "declined"), objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, revision: task.revision } });
     return true;

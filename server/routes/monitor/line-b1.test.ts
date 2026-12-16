@@ -322,6 +322,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("line B1 PostgreSQL",
     expect(coverage).toMatchObject({ current: "UNKNOWN", lastAttemptOutcome: "FAILED" });
     expect(coverage.lastTrustedAt).not.toBeNull();
 
+    // R8: the same id again with other content keeps the first version and does not stop the collector.
+    const changed = { ...a, riskFlag: false };
+    const c = { sourceEventId: "c", objectType: "release", objectRef: "r", happenedAt: "2026-12-14T16:30:00Z", riskFlag: true };
+    expect(await poll(collectorId, fixture(backfillable, [changed, c]))).toMatchObject({ status: "DONE", emitted: 1 });
+    expect((await pool.query("SELECT payload->>'riskFlag' AS flag FROM source_events WHERE source_id=$1 AND source_event_id='a'", [backfillable])).rows[0].flag).toBe("true");
+    expect((await pool.query("SELECT details->>'conflictingRepeats' AS n FROM audit_log WHERE object_id=$1 AND action='collector.poll' ORDER BY occurred_at DESC LIMIT 1", [collectorId])).rows[0].n).toBe("1");
+
     const undeclared = await capability(null);
     const missingCollector = await activeCollector(undeclared, []);
     await poll(missingCollector, fixture(undeclared, [a]));

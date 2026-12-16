@@ -16,6 +16,7 @@ import { getGoal, goalEvents, goalTitle, listGoals, stopGoal } from "./goals.ts"
 import { parseReport, recordReport } from "./report.ts";
 import { requestConfirmation } from "../authorization.ts";
 import { shortDetail } from "../managed-bots/runner.ts";
+import { UNISOLATED } from "../managed-bots/acceptance.ts";
 
 // PA-21 L0+L1+L3: migration 061, the ledger trigger, goals on every accepted
 // task, settling with an injected clock (never a sleep), stop, and the merged reminder.
@@ -289,7 +290,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     await tx(t => recordReport(t, { taskId: ids[0]!, revision: 1, attempt: 0 }, { ...parseReport(null), status: "blocked", source: "block", why: "输入文件不存在" }));
     for (const id of ids) await setStatus(id, "DONE");
     await settleDueGoals(database, project, later());
-    expect((await goalReminders(goal))[0]!.body).toMatch(/^1\. T-\d{6}「第 1 件」 · 已完成，但子 Bot 说没做成：输入文件不存在$/m);
+    const [merged] = await goalReminders(goal);
+    expect(merged!.body).toMatch(/^1\. T-\d{6}「第 1 件」 · 验收通过，但子 Bot 说没做成：输入文件不存在$/m);
+    // Final review P1-1: that item is not counted as done, in the title or in the goal's counts.
+    expect(merged!.title).toBe("「2 件事」2 件都有结果：1 件完成，1 件子 Bot 说没做成");
+    expect((await tx(t => listGoals(t))).items.find(g => g.id === goal)).toMatchObject({ passed: 1, said: 1, failed: 0 });
+  });
+
+  it("final review P2-7: a reason cut short ends in …", () => {
+    const item = { id: "a", receipt: "T-000001", title: "合同", status: "FAILED", acceptance: "FAILED", kind: "task", revision: 1, summary: "",
+      blocked: "已在 contracts_total.txt 如" + "实".repeat(200) };
+    const line = goalReminder({ title: "x" }, [item]).body;
+    expect(line.endsWith("…")).toBe(true);
+    expect([...line.split("子 Bot 说")[1]!].length).toBe(120);
   });
 
   it("review P2-B: an item ended as failed carries the sub-Bot's own reason", async () => {
@@ -306,6 +319,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect(shortDetail("缺少列 订单号")).toBe("缺少列 订单号");
     expect(shortDetail("Error: boom\n    at x (node:internal/y:329:3)")).toBe("Error: boom…");
     expect(shortDetail("长".repeat(100))).toBe("长".repeat(80) + "…");
+    // Final review P2-6: the real reason comes first; the "未隔离运行" note is not repeated in each reason.
+    expect(shortDetail(UNISOLATED + "；退出码 1，应为 0；sum.txt 不存在")).toBe("退出码 1，应为 0；sum.txt 不存在");
+    expect(shortDetail(UNISOLATED)).toBe("失败");
   });
 
   it("plan v2 5.9: a high share of voided report blocks is flagged in the audit on the hourly prune", async () => {

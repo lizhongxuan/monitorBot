@@ -11,6 +11,7 @@ import {
 import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
 import { evaluateRuleDefinition, type RuleOutcome } from "../../monitor/rule-evaluator.ts";
+import { hasReadAdapter } from "../../monitor/source-profile.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { captureReuse, verifyReuse, type ReuseChoice } from "./collector-reuse.ts";
@@ -765,8 +766,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
         if (binding.sourceType !== "DATA_SOURCE") {
           return { status: 409, body: errorBody("SOURCE_TYPE_UNSUPPORTED", "当前采集器只支持 DATA_SOURCE 能力") };
         }
-        if (!binding.sourceRef?.startsWith("fixture://")) {
-          return { status: 409, body: errorBody("SOURCE_ADAPTER_UNAVAILABLE", "该数据源没有已实现的读取适配器；当前只支持 fixture:// 合成来源") };
+        if (!hasReadAdapter(binding.sourceRef)) {
+          return { status: 409, body: errorBody("SOURCE_ADAPTER_UNAVAILABLE", "该数据源没有已实现的读取适配器；当前支持 fixture:// 合成来源、local-file:// 本机文件和 local-git:// 本机仓库") };
         }
         if (isSimulatedUserSourceRef(binding.sourceRef) && !isLocalSyntheticSourceEnvironment()) {
           return { status: 409, body: errorBody("SOURCE_ADAPTER_UNAVAILABLE", "模拟用户数据源仅能在 development/test 环境启用") };
@@ -782,7 +783,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
           return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_INVALID", "采集器参数或数据能力 inputContract 未通过安全校验") };
         }
         if (Object.keys(isPlainRecord(binding.definition.parameters) ? binding.definition.parameters : {}).length > 0) {
-          return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_UNSUPPORTED", "当前 fixture:// 读取适配器不消费连接器参数") };
+          return { status: 409, body: errorBody("CONNECTOR_PARAMETERS_UNSUPPORTED", "当前读取适配器不消费连接器参数") };
         }
         try {
           createRegisteredSourceAdapter({

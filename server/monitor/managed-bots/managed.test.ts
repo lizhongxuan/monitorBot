@@ -65,6 +65,8 @@ function fakeUpstream() {
     // R7: the main Bot answers a chat message with these lines instead of a plan (the thread then waits for input).
     mainChat: undefined as undefined | ((text: string, sent: Line) => Line[] | undefined),
     kiroUnoffered: false,
+    // The executor refuses the planning Bot outright (whatever the reason), to see the task say so.
+    refusePlanner: false,
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
@@ -94,6 +96,7 @@ function fakeUpstream() {
       // As OpenMausBot: kiro's models are probed by MonitorBot, so the executor does not "offer" them (audit P0-1).
       if (hooks.kiroUnoffered && input.requireAvailableModel === true && input.modelSelection?.instanceId === "kiro")
         return json({ error: `model "${input.modelSelection.model}" is not offered by instance "kiro"` }, 400);
+      if (hooks.refusePlanner && (input.settings?.soul ?? input.soul) === PLANNER_SOUL) return json({ error: "planner refused for the test" }, 400);
       if (bots.has(input.id)) return json({ error: "a bot with this id already exists here" }, 409);
       bots.set(input.id, { id: input.id, ...input.settings, modelSelection: input.modelSelection });
       return json({ bot: bots.get(input.id) }, 201);
@@ -108,6 +111,7 @@ function fakeUpstream() {
     if (m && req.method === "PATCH") {
       if (hooks.kiroUnoffered && input.requireAvailableModel === true && input.modelSelection?.instanceId === "kiro")
         return json({ error: `model "${input.modelSelection.model}" is not offered by instance "kiro"` }, 400);
+      if (hooks.refusePlanner && (input.settings?.soul ?? input.soul) === PLANNER_SOUL) return json({ error: "planner refused for the test" }, 400);
       const b = bots.get(m[1]!)!; Object.assign(b, input); return json({ bot: b });
     }
     if (m && req.method === "DELETE") { const had = bots.delete(m[1]!); return json(had ? { ok: true } : { error: "gone" }, had ? 200 : 404); }
@@ -347,7 +351,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   it("does not dispatch when the trial fails", async () => {
     plans.set("[试跑失败]", () => ({ capability: "broken-export", subBot: spec("broken-export", { name: "坏掉的导出", instructions: "坏掉" }),
       acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }, { kind: "file_contains", path: "x.csv", text: "1001" }] } }));
-    const t = await accept("[试跑失败] 导出订单");
+    const t = await accept("[试跑失败] 导出订单，要有订单 1001");
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
     expect(after!.summary).toContain("试跑未通过，未派活");
@@ -520,7 +524,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("ends a revision FAILED when the owner declines more rework", async () => {
     plans.set("[拒绝返工]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试" }
-      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_contains", path: "never.txt", text: "x" }], reworkBudget: 0 } });
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_contains", path: "never.txt", text: "导出订单" }], reworkBudget: 0 } });
     const t = await accept("[拒绝返工] 导出订单");
     const [asked] = await settle([t.id], 40);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
@@ -539,8 +543,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const over = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再返工一次" });
     expect(over.statusCode).toBe(409);
     expect(over.body).toContain("不能再加");
+    expect((await q("SELECT 1 FROM monitor_managed_bot_samples WHERE source_task_id=$1 AND kind='miss'", [t.id])).length).toBeGreaterThan(0);
     expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
     expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
+    // R8: a revision that ended without ever passing leaves no regression sample behind.
+    expect(await q("SELECT 1 FROM monitor_managed_bot_samples WHERE source_task_id=$1 AND kind='miss'", [t.id])).toHaveLength(0);
   });
 
   it("PA-08 wiring: after three tasks the owner ended the same way, the fourth over-budget card is answered for them, once", async () => {
@@ -559,6 +566,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       "SELECT source,choice,basis FROM monitor_decisions WHERE item_ref=$1", [`${fourth.id}:r1`]);
     expect(rows).toEqual([{ source: "delegated", choice: "按现状结束", basis: expect.any(Array) }]);
     expect(rows[0]!.basis).toHaveLength(3);
+    expect(await q("SELECT 1 FROM monitor_managed_bot_samples WHERE source_task_id=$1 AND kind='miss'", [fourth.id])).toHaveLength(0);
+    expect(ended!.summary).toMatch(/依据：T-\d+、T-\d+、T-\d+ 的决定/);
     // Later tests start from no history.
     await q("DELETE FROM monitor_decisions", []);
   });
@@ -697,6 +706,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const threads = await q<{ seq: number; thread_id: string | null }>("SELECT seq,thread_id FROM monitor_task_plans WHERE task_id=$1 ORDER BY seq", [t.id]);
     expect(threads.map(r => r.seq)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(threads[3]!.thread_id).not.toBe(threads[0]!.thread_id);
+  });
+
+  it("final review P1-1: a plan whose file_contains text is not in the requirement goes back to the main Bot", async () => {
+    let asked = 0;
+    // Real base: for a missing input the main Bot made "源文件不存在" the pass condition.
+    plans.set("[猜文字]", () => ({ capability: "guess-sum", subBot: spec("guess-sum"),
+      acceptance: { checks: [{ kind: "file_contains", path: "sum.txt", text: asked++ ? "合计" : "源文件不存在" }] } }));
+    const t = await accept("[猜文字] 算合同合计，把合计写进 sum.txt");
+    await settle([t.id]);
+    expect(asked).toBeGreaterThanOrEqual(2);
+    const retry = fake.messages.filter(m => m.bot === "planner" && m.text.startsWith("上一条回复不能使用"));
+    expect(retry.some(m => m.text.includes("「源文件不存在」在需求和输入文件里都没有原样出现"))).toBe(true);
+    const [c] = await q<{ checks: { text?: string }[] }>("SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1", [t.id]);
+    expect(c!.checks).toEqual([{ kind: "file_contains", path: "sum.txt", text: "合计" }]);
   });
 
   it("accepts a plan whose check command is one plain string (UI P1-1)", async () => {
@@ -953,12 +976,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     fake.bots.get("main")!.modelSelection = { instanceId: "kiro", model: "claude-sonnet-4.5" };
     try {
       useKiroProbe(undefined);
+      fake.hooks.refusePlanner = true;
       const refused = await accept("[kiro规划] 导出订单 A");
       const [r] = await settle([refused.id]);
       expect(r!.status).toBe("FAILED");
       expect(r!.summary).toContain("规划助手没能建起来");
       expect(r!.summary).not.toContain("换个说法");
       expect(await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key=$1", [`planner-refused:${refused.id}:1`])).toHaveLength(1);
+      fake.hooks.refusePlanner = false;
       markProbed("kiro", "claude-sonnet-4.5");
       const t = await accept("[kiro规划] 导出订单 B");
       const [ok] = await settle([t.id]);
@@ -967,6 +992,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, modelSelection: { instanceId: "kiro", model: "claude-sonnet-4.5" } });
     } finally {
       fake.hooks.kiroUnoffered = false;
+      fake.hooks.refusePlanner = false;
       useKiroProbe(undefined);
       await setMain(prev!.profile);
       fake.bots.get("main")!.modelSelection = before;
@@ -1130,7 +1156,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return { capability: "keep-files", subBot: spec("keep-files"), acceptance: { checks } };
     });
     try {
-      const t = await accept("[保留] 写 a.md");
+      // Final review P1-1: a file_contains text must be quoted from the requirement.
+      const t = await accept("[保留] 写 a.md，内容是 A；以后可能要 b.md，内容是 B");
       expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
       await new Promise(r => setTimeout(r, 2_100)); // older than the next revision by more than the clock slack
       const revised = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一个 b.md" });
@@ -1153,7 +1180,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       ? { kind: "config", instructions: "复制输入：读 in.csv，写 out.txt", reason: "上次没读输入" }
       : { capability: "input-copy", subBot: spec("input-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.txt", text: "copied:" }] } });
     try {
-      const t = await accept("[输入] 把 in.csv 抄到 out.txt");
+      const t = await accept("[输入] 把 in.csv 抄到 out.txt，开头写 copied:");
       await mkdir(join(root, t.id), { recursive: true, mode: 0o700 });
       await writeFile(join(root, t.id, "in.csv"), "1,2\n");
       const [after] = await settle([t.id], 80);
@@ -1168,7 +1195,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("R6 P1-5: one transient refusal late in a long assign job does not reject a good version", async () => {
     plans.set("[偶发]", () => ({ capability: "flaky-up", subBot: spec("flaky-up"), acceptance: { checks: [{ kind: "file_contains", path: "orders.csv", text: "1001" }] } }));
-    const t = await accept("[偶发] 导出订单");
+    const t = await accept("[偶发] 导出订单，要有订单 1001");
     fake.hooks.failSubSends = 1;
     let view: TaskView | undefined;
     for (let i = 0; i < 40; i++) {
@@ -1407,7 +1434,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     };
     try {
       // The fake sub-Bot, like kiro, has no tool that asks and waits: it asks with the block.
-      const t = await accept("[问格式] 导出订单");
+      const t = await accept("[问格式] 导出订单，列名用订单号");
       const [asked] = await settle([t.id]);
       expect(seen[0]).toContain("\"status\":\"question\"");
       expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "NONE", attempt: 1, summary: "子 Bot 有问题要问你",

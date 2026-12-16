@@ -542,7 +542,9 @@ export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayl
 export function taskTitle(message: string): string {
   const line = message.split("\n").map(l => l.trim()).find(Boolean) ?? "";
   const plain = line
-    .replace(/https?:\/\/[^\s，。；、）)]+/g, "链接")
+    // R8: "链接" for every URL made sibling tasks indistinguishable ("从 链接 下载文件" three times); keep the
+    // link's last part (a.csv) or its host instead.
+    .replace(/https?:\/\/[^\s，。；、）)]+/g, u => { try { const url = new URL(u); return url.pathname.split("/").filter(Boolean).at(-1) || url.hostname; } catch { return "链接"; } })
     .replace(/(?:~|[A-Za-z]:)?[\\/][^\s，。；、：:）)"'“”]+/g, p => p.split(/[\\/]/).filter(Boolean).at(-1) ?? "")
     .replace(/^(?:moni|你好|您好)[，,:：\s]*/i, "")
     .replace(/^(?:(?:请你|请|帮我|麻烦你|麻烦|帮忙)\s*)+/, "")
@@ -553,14 +555,37 @@ export function taskTitle(message: string): string {
   return title || "新任务";
 }
 
+/**
+ * R8 (real base): items of one hand-over often share their first clause ("git init 一个仓库" four times).
+ * A title that collides gets the first word only its own item has (f1, a.txt), else its number.
+ */
+export function distinctTitles(items: readonly string[]): string[] {
+  const titles = items.map(taskTitle);
+  const words = items.map(item => new Set(item.match(/[A-Za-z0-9_][A-Za-z0-9_.-]*/g) ?? []));
+  return titles.map((title, i) => {
+    const twins = titles.map((t, j) => t === title && j !== i ? j : -1).filter(j => j >= 0);
+    if (!twins.length) return title;
+    const own = [...words[i]!].find(w => !title.includes(w) && twins.every(j => !words[j]!.has(w)));
+    const tail = own ? ` · ${own}` : `（第 ${i + 1} 件）`;
+    return (title.length + tail.length > 40 ? title.slice(0, 40 - tail.length - 1) + "…" : title) + tail;
+  });
+}
+
 /** The full requirement of a new revision: the previous one plus this change, which wins on conflict. */
-export function revisedSpec(previous: string, revision: number, change: string): string {
+export function revisedSpec(previous: string, revision: number, change: string, max = MAX_SPEC): string {
   const spec = previous.trim() ? `${previous.trim()}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
   // R6 P2-7: every change carries the whole history, so the planning prompt grows with it; stop at a fixed size.
-  if (spec.length > MAX_SPEC) reject(400, `累计需求已超过 ${MAX_SPEC / 10_000} 万字。请把完整需求整理成一条新任务交代。`);
+  if (spec.length > max) reject(400, `累计需求已超过 ${MAX_SPEC / 10_000} 万字。请把完整需求整理成一条新任务交代。`);
   return spec;
 }
 export const MAX_SPEC = 40_000;
+/**
+ * Final review P2-11: an answer to a sub-Bot's question is a revision too, and past MAX_SPEC it was refused (400),
+ * so the question card could not be answered and only expired after 24 h. Answers get room of their own: at most
+ * MAX_ASKS (5) per task, each at most 4000 characters plus the 400-character question and the markers, so an
+ * answer never hits the cap. The owner's own changes keep MAX_SPEC (they see the refusal as they send it).
+ */
+export const ANSWER_ROOM = 5 * 4_700;
 
 /**
  * answer (PA-21 review P1-A): a revise made by the owner's answer to the
@@ -608,7 +633,8 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     const previous = (await tx.query<{ spec: string }>(`SELECT spec FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
       [...keys, taskId, task.revision])).rows[0]?.spec ?? "";
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, revisedSpec(previous, revision, message), body.requestId]);
+      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision,
+        revisedSpec(previous, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
     // An unfinished pause or an earlier revise still stopping the old run is

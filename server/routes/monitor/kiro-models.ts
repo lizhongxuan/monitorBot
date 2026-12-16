@@ -209,9 +209,19 @@ export async function kiroModels(cmd: ProbeCommand | undefined, { waitMs = 0, fo
 }
 
 /** Records that a model id came from the probe, not from the executor's own catalog. */
-export function markProbed(instanceId: string, model: string) { listed.add(instanceId + "\n" + model); }
+export function markProbed(instanceId: string, model: string) { listed.add(instanceId + "\n" + model); kiroInstances.add(instanceId); }
+/** Kiro instances seen in this process; "kiro" is the executor's own id for its Kiro driver. */
+const kiroInstances = new Set(["kiro"]);
+export function markKiro(instanceId: string) { kiroInstances.add(instanceId); }
 /**
  * Whether a create or update may ask the executor to check the model against
  * its own catalog. A probed Kiro model is not in that catalog (see above).
+ * Final review P2-9: the probe's list lives in memory, so right after a restart
+ * it is empty. The executor's catalog for a Kiro instance only ever holds
+ * "agent-default", so any other model there is never checked against it.
+ * shortcut: a Kiro instance with another id is known only once engines() has
+ * read it in this process; persist the driver kind if such ids appear.
  */
-export function requireListed(instanceId: string, model: string): boolean { return !listed.has(instanceId + "\n" + model); }
+export function requireListed(instanceId: string, model: string): boolean {
+  return !listed.has(instanceId + "\n" + model) && !(kiroInstances.has(instanceId) && model !== "agent-default");
+}

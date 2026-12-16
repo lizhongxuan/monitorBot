@@ -234,7 +234,7 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     const recovery = (await q<{ reason: string }>(`SELECT n.summary->>'reason' AS reason FROM notifications n JOIN tickets t ON t.id=n.ticket_id
        JOIN monitor_events e ON e.id=t.event_id WHERE e.event_key=$1 AND n.summary->>'notificationKind'='RECOVERY'`, [`patrol:${fault.id}`]))[0]!;
     expect(recovery.reason).toContain("补查：无");
-    expect(recovery.reason).toMatch(/未补齐：\d{4}-/);
+    expect(recovery.reason).toMatch(/未补齐：\d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}/);
     expect(await q("SELECT 1 FROM monitor_model_calls")).toHaveLength(modelCalls);
     expect((await q<{ n: number }>("SELECT max(model_calls)::int AS n FROM monitor_patrol_runs"))[0]!.n).toBe(0);
     // R6 P1-10: the same source failing again later that day is a new fault, but it joins the repair task already made.
@@ -245,6 +245,27 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(await ensureFixTask(f.database, f.scope, again)).toEqual({ taskId: fix.taskId, created: false });
     expect((await q("SELECT 1 FROM monitor_tasks")).length).toBe(tasksBefore);
     expect(await q<{ taskId: string }>(`SELECT task_id AS "taskId" FROM monitor_fault_fix_tasks WHERE fault_id=$1`, [again])).toEqual([{ taskId: fix.taskId }]);
+  });
+
+  it("R8 (P0-14): an older success that arrives late never closes a newer problem; a newer success does", async () => {
+    const at = (m: number) => new Date(Date.UTC(2026, 11, 16, 2, m)).toISOString();
+    const s = await scenario("late", [
+      build("late-fail", { objectRef: "svc", happenedAt: at(10), durationMs: 5000 }),
+      build("late-old-pass", { objectRef: "svc", happenedAt: at(1), durationMs: 10 }),
+    ]);
+    await poll(s.collectorId);
+    await drain(["source.event.evaluate"]);
+    const state = async () => (await q<{ status: string; outcome: string; reason: string }>(
+      `SELECT e.status, v.outcome, v.reason FROM monitor_events e JOIN verdicts v ON v.event_id = e.id
+         JOIN rule_versions rv ON rv.id = e.rule_version_id WHERE rv.rule_id = $1 ORDER BY v.created_at`, [s.ruleIds[0]]));
+    const first = await state();
+    expect(first.map((r) => r.status)).toEqual(["OPEN", "OPEN"]);
+    expect(first[1]).toMatchObject({ outcome: "PASS", reason: expect.stringContaining("迟到的旧数据") });
+    await q("UPDATE collector_versions SET definition = jsonb_set(definition, '{sampleEvents}', $2::jsonb) WHERE id=$1",
+      [s.versionId, JSON.stringify([build("late-new-pass", { objectRef: "svc", happenedAt: at(20), durationMs: 10 })])]);
+    await poll(s.collectorId);
+    await drain(["source.event.evaluate"]);
+    expect((await state()).at(-1)).toMatchObject({ status: "RESOLVED", outcome: "PASS", reason: "构建正常" });
   });
 
   it("PA-16: rename detection is a fixed rule over the newest events", () => {
@@ -291,6 +312,20 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(result.remap).not.toContain(fault.id);
     expect(await q("SELECT 1 FROM monitor_fault_fix_tasks WHERE fault_id=$1", [fault.id])).toHaveLength(1);
     expect((await q<{ v: number }>("SELECT running_version AS v FROM rules WHERE id=$1", [s.ruleIds[0]]))[0]!.v).toBe(1);
+  });
+
+  it("R8: a rename stays open once the old-format events are out of sight, and a later grant still triggers the remap", async () => {
+    const s = await renamed("persist");
+    await runPatrol(f.database, f.scope);
+    const fault = (await q<{ id: string }>("SELECT id FROM monitor_patrol_faults WHERE collector_id=$1 AND kind='FIELD_CHANGE'", [s.collectorId]))[0]!;
+    // Only events without durationMs are left in the window: before the fix this read as recovered.
+    await q(`UPDATE source_events SET payload = (payload - 'durationMs') || jsonb_build_object('elapsedMs', payload->'durationMs')
+      WHERE source_id=$1 AND payload ? 'durationMs'`, [s.capabilityId]);
+    const later = await runPatrol(f.database, f.scope);
+    expect(later.recovered).not.toContain(fault.id);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_patrol_faults WHERE id=$1", [fault.id]))[0]!.status).toBe("OPEN");
+    await f.database.transaction(f.scope, (tx) => createRemapGrant(tx, { ruleId: s.ruleIds[0]!, fields: ["durationMs"] }));
+    expect((await runPatrol(f.database, f.scope)).remap).toContain(fault.id);
   });
 
   async function grantedFault(label: string, newValue?: (i: number) => unknown) {

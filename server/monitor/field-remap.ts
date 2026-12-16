@@ -246,9 +246,13 @@ async function prepare(tx: StoreTransaction, fault: { id: string; startedAt: Dat
     `SELECT id, fields, rule_version AS "ruleVersion" FROM monitor_field_remap_grants WHERE organization_id = $1 AND project_id = $2
         AND rule_id = $3 AND status = 'ACTIVE'`, [...scope, ruleId])).rows[0];
   const history = (await tx.query<{ payload: unknown; outcome: string }>(
+    // R8 (real base): one monitor event gathers the verdicts of many source events (same object). Pair each verdict
+    // with the source event it judged (through its evidence), not with the event's first one, or history "disagrees".
     `SELECT se.payload, v.outcome FROM verdicts v
        JOIN monitor_events e ON e.organization_id = v.organization_id AND e.project_id = v.project_id AND e.id = v.event_id
-       JOIN source_events se ON se.organization_id = e.organization_id AND se.project_id = e.project_id AND se.id = e.source_event_id
+       JOIN evidence ev ON ev.organization_id = v.organization_id AND ev.project_id = v.project_id AND ev.verdict_id = v.id
+       JOIN source_events se ON se.organization_id = ev.organization_id AND se.project_id = ev.project_id
+        AND se.source_id = ev.source_id AND se.source_event_id = ev.source_ref
       WHERE v.organization_id = $1 AND v.project_id = $2 AND e.rule_version_id = $3 AND v.outcome IN ('PASS','RISK')
         AND se.received_at < $4 ORDER BY v.created_at DESC LIMIT 50`,
     [...scope, rule.ruleVersionId, fault.startedAt])).rows;

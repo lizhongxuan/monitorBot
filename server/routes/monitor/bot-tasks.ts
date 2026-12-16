@@ -14,13 +14,13 @@ import { activity, interruptedTurn, withReplyEvidence, taskText, conclusion, key
   type Assignment, type Job, type Line, type Run, type Source } from "./task-model.ts";
 import { goals, schedules, type Routines } from "./task-receipts.ts";
 
-interface Task {
+export interface Task {
   threadId: string; title?: string; activity?: string; busy?: boolean;
   createdAt: number; updatedAt: number;
   modelSelection?: { instanceId?: string; model?: string; effort?: string; variant?: string };
 }
 
-async function read<T>(origin: string, path: string): Promise<T> {
+export async function read<T>(origin: string, path: string): Promise<T> {
   const response = await fetch(origin + "/api" + path, {
     method: "GET", headers: { Origin: origin }, signal: AbortSignal.timeout(6000),
     redirect: "error", credentials: "omit",
@@ -87,7 +87,7 @@ export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
   return {allowed,partial,bots:visibleBots,origin:config.localTaskOrigin!,models,busy};
 }
 /** "kiro · claude-sonnet-5.5 · high", or "默认模型" for the engine's own default. */
-function modelLabel(s:NonNullable<Task["modelSelection"]>) {
+export function modelLabel(s:NonNullable<Task["modelSelection"]>) {
   const model=s.model==="agent-default"?"默认模型":s.model;
   return [s.instanceId,model,s.effort??s.variant].filter(Boolean).join(" · ").slice(0,120);
 }

@@ -49,7 +49,10 @@ export interface WorkGoalView {
   state: GoalState;
   round: number;
   total: number;
+  /** Passed and not reported blocked by the sub-Bot. */
   passed: number;
+  /** Passed, but the sub-Bot reported blocked on that attempt: 子 Bot 说没做成 (never counted as done). */
+  said: number;
   failed: number;
   /** Items without a result yet. */
   open: number;

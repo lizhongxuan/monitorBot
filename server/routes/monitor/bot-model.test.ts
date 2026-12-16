@@ -30,9 +30,11 @@ function fakeUpstream() {
     thread: { threadId: "th1", title: "Main chat", busy: false, createdAt: 1, updatedAt: 2, modelSelection: { instanceId: "kiro", model: "agent-default" } as Selection },
     patches: [] as { path: string; body: Record<string, unknown> }[],
     lines: [] as object[],
+    reads: [] as string[],
   };
   const server = createServer(async (req, res) => {
     const path = new URL(req.url!, "http://x").pathname.replace(/^\/api\//, "") + (new URL(req.url!, "http://x").search);
+    state.reads.push(path);
     let body = "";
     for await (const c of req) body += c;
     const json = (v: unknown, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(v)); };
@@ -164,6 +166,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("main Bot model, Kiro
     await verify(origin, p, "th1", "send");
     expect(fake.state.patches.at(-1)).toEqual({ path: "bots/main/tasks/th1", body: {
       modelSelection: { instanceId: "kiro", model: "claude-sonnet-5.5", variant: "high" }, requireAvailableModel: false } });
+    // Final review P0-1: a turn resent at the default level leaves the thread on the same model without a level.
+    // Its own checks accept that; the next send moves it back to the chosen level.
+    fake.state.thread.modelSelection = { instanceId: "kiro", model: "claude-sonnet-5.5" };
+    await verify(origin, p, "th1", "check");
+    await verify(origin, p, "th1", "send");
+    expect(fake.state.thread.modelSelection).toEqual({ instanceId: "kiro", model: "claude-sonnet-5.5", variant: "high" });
+    // Another model without a level is still a different model.
+    fake.state.thread.modelSelection = { instanceId: "kiro", model: "glm-5" };
+    await expect(verify(origin, p, "th1", "check")).rejects.toMatchObject({ statusCode: 409 });
+    fake.state.thread.modelSelection = { instanceId: "kiro", model: "claude-sonnet-5.5", variant: "high" };
     // The same choice again is a no-op; a service's own catalog model is checked against that catalog.
     const before = fake.state.patches.length;
     expect((await api("POST", "/chats/bots/main/model", { instanceId: "kiro", model: "claude-sonnet-5.5", intensity: "variant:high" })).statusCode).toBe(200);
@@ -200,11 +212,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("main Bot model, Kiro
     ];
     expect((await api("GET", "/chats/upstream")).statusCode).toBe(400);
     expect((await api("GET", "/chats/upstream?chat=" + randomUUID())).statusCode).toBe(404);
+    fake.state.reads.length = 0;
     const list = (await api("GET", "/chats/upstream?chat=" + chatId)).json<UpstreamSessionList>();
     expect(list.items).toHaveLength(1);
     expect(list.items[0]).toMatchObject({ role: "主会话", bot: "moni", live: false });
     expect(list.items[0]!.id).toMatch(/^[a-f0-9]{32}$/);
+    // Final review P2-4: the full catalog reads every Bot of the member (here the main Bot and its planning Bot)...
+    expect(fake.state.reads.filter(p => p.startsWith("bots/") && p.endsWith("?messages=0")).length).toBeGreaterThan(1);
+    fake.state.reads.length = 0;
     const t = (await api("GET", "/chats/upstream/" + list.items[0]!.id)).json<UpstreamTranscript>();
+    // ...a listed session's transcript reads only its own Bot.
+    expect(fake.state.reads.filter(p => p.startsWith("bots/") && p.endsWith("?messages=0"))).toEqual(["bots/main?messages=0"]);
     expect(t.entries.map(e => e.kind)).toEqual(["sent", "reply", "tool", "card", "card", "reply"]);
     expect(t.entries[2]).toMatchObject({ kind: "tool", name: "Write File", activity: "write", target: "gomoku.html", ok: true });
     expect(t.entries[3]).toMatchObject({ kind: "card", title: "Write File", permission: true, answer: "allow", by: "monitorbot" });

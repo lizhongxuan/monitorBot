@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { nextDraft, subModelLine } from "./BotSettings";
 import { levelName, modelName } from "./model-labels";
-import { cardLabel, toolLabel } from "./UpstreamSessions";
+import { cardLabel, keepEarlier, toolLabel } from "./UpstreamSessions";
 import type { BotDirectory } from "./native-contract";
 
 const engines: BotDirectory["engines"] = [
@@ -9,6 +9,15 @@ const engines: BotDirectory["engines"] = [
     { id: "claude-sonnet-5.5", label: "claude-sonnet-5.5", levels: ["variant:low", "variant:high"] }] },
   { id: "openaiCompat", name: "OpenAI-compatible", models: [{ id: "deepseek-flash", label: "DeepSeek-V4.1-Flash", levels: ["variant:max"] }] },
 ];
+
+describe("final review P2-5: a live transcript keeps what earlier polls showed", () => {
+  it("adds the newest page after the entries it no longer holds; a newer copy wins", () => {
+    const note = (id: string, text = id) => ({ id, at: 1, kind: "note" as const, text });
+    const merged = keepEarlier([note("a"), note("b"), note("c", "旧")], [note("c", "新"), note("d")]);
+    expect(merged.map(e => e.id)).toEqual(["a", "b", "c", "d"]);
+    expect(merged[2]).toMatchObject({ text: "新" });
+  });
+});
 
 describe("Bot 设置 model choice", () => {
   it("keeps a draft valid when the service or model changes", () => {

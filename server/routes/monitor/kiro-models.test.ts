@@ -109,6 +109,10 @@ describe("Kiro's model list", () => {
     await kiroModels(cmd, { now: t + 120_000, waitMs: 100 });
     expect(calls).toBe(3);
     expect((await kiroModels(undefined)).status).toBe("failed");
-    expect(requireListed("kiro", "never-probed")).toBe(true);
+    // Final review P2-9: right after a restart nothing is probed yet; a Kiro model other than the executor's own
+    // "agent-default" is still never checked against the executor's catalog (which only holds that one).
+    expect(requireListed("kiro", "never-probed")).toBe(false);
+    expect(requireListed("kiro", "agent-default")).toBe(true);
+    expect(requireListed("deepseek", "deepseek-chat")).toBe(true);
   });
 });

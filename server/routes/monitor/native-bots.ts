@@ -10,7 +10,7 @@ import { fixtureIdentities } from "../../monitor/auth.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 import { appendAudit, requestActor, storeScope } from "./shared.ts";
 import { validId,clean } from "./task-model.ts";
-import { kiroCommand, kiroModels, markProbed, requireListed } from "./kiro-models.ts";
+import { kiroCommand, kiroModels, markKiro, markProbed, requireListed } from "./kiro-models.ts";
 
 export function enabled(config:AppConfig,actor:Actor) {
   if(config.personal)return !!config.localTaskOrigin && actor.authMode==="local";
@@ -59,6 +59,7 @@ export async function engines(origin:string,{waitKiroMs=0,refreshKiro=false}={})
         levels:m.effortLevels?.map(x=>"effort:"+x)??m.variants?.map(v=>"variant:"+v.id)??[]}));
       const engine={id:i.instanceId,name:clean(i.displayName)||i.instanceId,models:own};
       if(i.driverKind!=="kiroAgent")return engine;
+      markKiro(i.instanceId);
       const read=await kiroModels(kiroCommand(i),{waitMs:waitKiroMs,force:refreshKiro});
       if(!read.models)return {...engine,...(read.status==="loading"?{note:KIRO_LOADING,pending:true}:{note:kiroUnavailable(read.reason)})};
       const extra=read.models.filter(m=>!own.some(o=>o.id===m.id)).map(m=>{
@@ -193,10 +194,13 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
     const task=bot.tasks.find(t=>t.threadId===thread);
     if(!task||!validId(thread))refuse(403,"原对话不属于该助手。");
     const s=task.modelSelection;
-    if(s&&(s.instanceId!==p.instanceId||s.model!==p.model||intensity(s)!==p.intensity)){
+    // Final review P0-1: a turn resent at the default level (native-run levelFallback) leaves its thread on the
+    // same model without a level. It is read as it is; the next send moves it back to the chosen level.
+    const lowered=!!s&&!!p.intensity&&s.instanceId===p.instanceId&&s.model===p.model&&!intensity(s);
+    if(s&&!(lowered&&mode==="check")&&(s.instanceId!==p.instanceId||s.model!==p.model||intensity(s)!==p.intensity)){
       // The owner changed the Bot's model in Bot 设置: an existing thread moves
       // to it on its next send (the change applies from the next turn), never mid-turn.
-      if(mode!=="send"||synced||p.managed||task.busy)refuse(409,"原线程使用不同的模型，请新建对话。");
+      if(mode!=="send"||synced||(p.managed&&!lowered)||task.busy)refuse(409,"原线程使用不同的模型，请新建对话。");
       await native(origin,"bots/"+p.id+"/tasks/"+thread,{modelSelection:selectionOf(p),
         requireAvailableModel:requireListed(p.instanceId,p.model)},"PATCH");
       return verify(origin,p,thread,"send",true);
@@ -365,6 +369,12 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     if(!option||(intensity&&!option.levels.includes(intensity)))refuse(400,"这个模型或思考强度现在不可用，请刷新模型后重选。");
     const existing=await verify(origin,prev).catch(offline);
     // A turn in flight was sent with the old model and is checked against it until it ends.
+    // Final review P2-10, left as a comment on purpose: this check and the PATCH below are not atomic. A turn sent
+    // in between (one executor round trip, while the owner is saving in Bot 设置, so only from a second tab) runs on
+    // the old model, and its later checks refuse it with 「原线程使用不同的模型」: it ends visibly, nothing runs on a
+    // model nobody chose, and the next send moves the thread to the new model. Closing the window needs a
+    // compare-and-set on modelSelection, which the executor does not offer; a MonitorBot lock would not cover a
+    // send made through the executor's own UI either.
     if(existing.busy)refuse(409,"主 Bot 正在处理事情，等这一步做完再换模型。");
     await native(origin,"bots/"+prev.id,{modelSelection:selectionOf({instanceId,model,intensity}),
       requireAvailableModel:requireListed(instanceId,model)},"PATCH").catch(offline);

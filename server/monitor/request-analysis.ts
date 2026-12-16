@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { validateConnectorParameters, validateInputContract } from "./connector-parameters.ts";
+import { hasReadAdapter } from "./source-profile.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import {
   appendAudit, createCollectorWithVersion, createCollectorVersion, createRuleWithVersion,
@@ -43,7 +44,7 @@ export function matchingRequestCapabilities(
 
 export function assessCapabilityReadiness(matching: Record<string, unknown>[], request?:Record<string,unknown>): CapabilityReadiness {
   const fixtureSources = matching.filter((capability) => capability.sourceType === "DATA_SOURCE"
-    && typeof capability.sourceRef === "string" && capability.sourceRef.startsWith("fixture://"));
+    && hasReadAdapter(capability.sourceRef));
   let missingFields=false;
   for (const capability of fixtureSources) {
     const inputContract = capability.inputContract ?? {};
@@ -82,7 +83,7 @@ export function capabilityBlockerText(blocker: CapabilityReadiness["blocker"], r
   }
   if (blocker === "ADAPTER_UNAVAILABLE") {
     return {
-      reason: "已登记的数据源当前没有可用的读取适配器；本地仅支持 fixture:// 合成来源。",
+      reason: "已登记的数据源当前没有可用的读取适配器；本机只支持 fixture:// 合成来源、local-file:// 本机文件和 local-git:// 本机仓库。",
       recommendation: "配置并验证该连接器的读取适配器和受限参数，再按原范围复检。",
     };
   }
@@ -126,7 +127,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
         evidence: [{ kind: "capability_lookup", objectType: request.objectType, scope: request.scope,
           blocker: readiness.blocker,
           matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
-          supportedSourceRefSchemes: ["fixture://"] }],
+          supportedSourceRefSchemes: ["fixture://", "local-file://", "local-git://"] }],
       });
       gaps.push(String(gap.id));
       const finalStatus = "NEEDS_CLARIFICATION";

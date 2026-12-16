@@ -1,5 +1,5 @@
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
-import { gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
+import { FALLBACK_NOTE,gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
 import { ensureMainTools } from "./main-tools.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
@@ -19,7 +19,7 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
-import { acceptTask, assistantName, createGoal, mainBotId, taskTitle } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, createGoal, distinctTitles, mainBotId, taskTitle } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -216,6 +216,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     // PA-21: the tasks of one hand-over share a goal, made with its first task (a monitor request is not an item).
     let goal: string | undefined;
     const taskItems = handed.items.filter(i => i.kind !== "demand");
+    const titles = distinctTitles(handed.items.map(i => i.title));
     for (const [i, item] of handed.items.entries()) {
       // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
       const registered = item.kind === "demand"
@@ -223,7 +224,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
       // Review P1-3/P2-6: a goal only for two or more tasks, named after its items, not a cut of the message.
       if (taskItems.length > 1) goal ??= await createGoal(tx, { requestId: body.requestId, title: goalTitle(taskItems.map(t => taskTitle(t.title))), chatId: id });
-      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200), message: item.spec, title: taskTitle(item.title),
+      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200), message: item.spec, title: titles[i]!,
         sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
         executor, goal)).task);
       entries.push(tasks.at(-1)!);
@@ -245,8 +246,14 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   // PA-08 (R4 integration): the owner's saved preferences, read before "你记得什么" is answered and passed to the main Bot.
   const preferences = toolRequest ? [] : await preferencesFor(tx);
   const memoryQuestion = /你(都)?记得(什么|哪些)|你记住了(什么|哪些)|我的偏好/.test(message);
+  // R8 (R6/R6z finding, reproduced on the real base): the main Bot cannot see the task list and answered
+  // "一共交给你几件" with a guess. The count comes from the task records instead (0 model calls).
+  const countQuestion = !toolRequest && TASK_COUNT_QUESTION.test(message);
   const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。"
     : memoryQuestion ? rememberedAnswer(preferences)
+    : countQuestion ? taskCountAnswer((await tx.query<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>(
+      // shortcut: counts the newest 2000 tasks; switch to a GROUP BY count if a member ever keeps more.
+      `SELECT receipt, title, status, acceptance FROM monitor_tasks WHERE ${scoped} ORDER BY created_at DESC LIMIT 2000`, owner(tx))).rows)
     : profileAnswer(message, chat?.assistantName ?? await assistantName(tx));
   const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
@@ -334,6 +341,22 @@ export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
   return [head, ...entries.map((t, i) => entries.length === 1 ? line(t) : `${i + 1}. ${line(t)}`),
     sessions ? "进度在左侧「子会话」里看。做完或需要你拍板时，我回这里告诉你。你可以接着说别的。"
       : "监控需求在「监控」页审核后启用。你可以接着说别的。"].join("\n");
+}
+
+export const TASK_COUNT_QUESTION = /(?:交给|交代给|交办给|派给|给)了?你(?:了)?(?:一共|总共)?(?:几|多少)件|(?:一共|总共|现在)(?:有)?(?:几|多少)件事|手上(?:有)?(?:几|多少)件/;
+
+/** R8: "how many things did I hand you", from the task records (newest first). */
+export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>): string {
+  if (!rows.length) return "你还没有交给我要动手做的事。";
+  const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "PAUSED" || s === "PAUSING" ? "已暂停"
+    : s === "NEEDS_CONFIRM" ? "等你确认" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
+  const order = ["在做", "排队中", "等你确认", "待核对", "已暂停", "已完成", "没做成"];
+  const counts = new Map<string, number>();
+  for (const r of rows) counts.set(bucket(r.status), (counts.get(bucket(r.status)) ?? 0) + 1);
+  const open = rows.filter(r => !["DONE", "FAILED"].includes(r.status)).slice(0, 5);
+  return [`你交给我的事一共 ${rows.length} 件：${order.filter(k => counts.get(k)).map(k => `${k} ${counts.get(k)}`).join("、")}。`,
+    ...open.map(r => `- ${r.receipt}「${r.title}」· ${bucket(r.status)}`),
+    "每件都在左侧「子会话」里，点开看进度。"].join("\n");
 }
 
 /** PA-08: what MonitorBot remembers, answered locally from the saved preferences only. */
@@ -457,8 +480,11 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     });
     version++;
   }
-  const state = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
+  const turn = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
     : await exchange(config, out);
+  // Final review P0-1: a turn that ran at the default level because the chosen one could not be set says so.
+  const state = (turn.status === "READY" || turn.status === "FAILED") && "run" in turn && turn.run?.fallback
+    ? { ...turn, answer: FALLBACK_NOTE + "\n\n" + (turn.answer ?? "") } : turn;
   // R7: the main session answers and looks things up. A permission card there (write a file, run a command)
   // means the message was hands-on work: stop that thread and run the work as a task in a sub-session.
   // Tool registry LC (review P0-A): a card for the main Bot's own gateway tool is not hands-on work; it never becomes a task.
