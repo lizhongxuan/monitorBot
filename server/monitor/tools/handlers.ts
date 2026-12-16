@@ -189,6 +189,22 @@ const grantNarrow: Handler = async (ctx, args) => inTx(ctx, async tx => {
 });
 
 const grantRevoke: Handler = async (ctx, args) => inTx(ctx, async tx => {
+  // Retest P2-N14: the main Bot had no way to find a grant to revoke and would make up an answer. It can now revoke
+  // by task (all that task's live grants) as well as by grant id, and when neither is given it is shown the active
+  // grants to pick from instead of guessing.
+  if (args.task !== undefined) {
+    const t = await findTask(tx, args.task);
+    const live = (await listGrants(tx, t.id)).items.filter(g => g.state === "active");
+    if (!live.length) throw new ToolError("NOT_FOUND", `任务 ${t.receipt} 现在没有有效授权可收回。`);
+    for (const g of live) await revokeGrant(tx, g.id, clip(String(args.reason), 200));
+    return json({ task: t.receipt, revoked: live.map(g => g.id), count: live.length });
+  }
+  if (args.grant === undefined) {
+    const live = (await listGrants(tx)).items.filter(g => g.state === "active");
+    throw new ToolError("VALIDATION_ERROR", live.length
+      ? `要给 grant（授权 id）或 task（任务）。现在有效的授权：${live.map(g => `${g.id}（任务 ${g.taskId}）`).join("；")}`
+      : "现在没有有效授权可收回。");
+  }
   const g = await revokeGrant(tx, String(args.grant), clip(String(args.reason), 200));
   return json({ grant: g.id, state: g.state });
 });
