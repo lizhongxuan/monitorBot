@@ -585,12 +585,36 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       expect((await q<{ thread_tokens: number; token_budget: number }>(`SELECT thread_tokens,token_budget FROM monitor_tool_calls WHERE task_id=$1
         ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toEqual({ thread_tokens: 1000, token_budget: 200_000 });
       used = 199_500;
-      const refused = await sub("task_progress");
+      // A non-introspection tool (data_query) is refused over budget.
+      const refused = await sub("data_query", { source: "any-source", limit: 1 });
       expect(text(refused)).toContain("预算 200000");
-      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
+      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 AND tool='data_query' ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
         .toBe("TOKEN_BUDGET_EXCEEDED");
-      // The latest metering (the refused call's) is what ledger_query shows.
-      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500 });
+      // P2-V4: task_progress and ledger_query are never blocked by the budget, so the sub-Bot can still read its
+      // usage and report where it got to.
+      expect((await sub("task_progress")).result!.isError).toBeUndefined();
+      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500, estimated: false });
+    } finally { if (real) env.usage = real; else delete env.usage; }
+  });
+
+  it("P1-V3 / N7: repeated calls in a turn (and kiro, whose usage is 0) accumulate an estimate so the budget still fires", async () => {
+    const { t, sub, bot } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tasks SET thread_id='thread-v3' WHERE id=$1", [t.id]);
+    await q(`UPDATE monitor_managed_bot_versions SET spec=jsonb_set(spec,'{limits}','{"maxTokensPerTask":6000}'::jsonb) WHERE managed_bot_id=$1`, [bot]);
+    const real = env.usage;
+    env.usage = async () => ({ input: 0, output: 0 }); // kiro: the executor never reports real usage
+    try {
+      // CALL_TOKEN_ESTIMATE=2048. Each call that ran this attempt adds to the estimate; task_progress is exempt from
+      // the budget but still counts, so after 3 of them a data_query's estimate (3*2048=6144) passes the 6000 budget.
+      for (let i = 0; i < 3; i++) expect((await sub("task_progress")).result!.isError).toBeUndefined();
+      const refused = await sub("data_query", { source: "s", limit: 1 });
+      expect(refused.result!.isError).toBe(true);
+      expect(text(refused)).toContain("预算 6000");
+      expect(text(refused)).toContain("约"); // the number is an estimate, marked as such
+      expect((await q<{ error_code: string; tokens_estimated: boolean }>(`SELECT error_code,tokens_estimated FROM monitor_tool_calls
+        WHERE task_id=$1 AND tool='data_query' ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toMatchObject({ error_code: "TOKEN_BUDGET_EXCEEDED", tokens_estimated: true });
+      // ledger_query marks the usage as estimated so the UI can say so.
+      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens.estimated).toBe(true);
     } finally { if (real) env.usage = real; else delete env.usage; }
   });
 

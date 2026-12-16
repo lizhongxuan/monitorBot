@@ -99,10 +99,12 @@ const ledgerQuery: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const calls = (await tx.query<{ tool: string; outcome: string; error_code: string | null; at: Date; role: string }>(`SELECT tool,outcome,error_code,at,role
     FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND (task_id=$4 OR approval_task_id=$4 OR (task_id IS NULL AND args->>'task' IN ($4::text,$5))) ORDER BY at DESC LIMIT 20`,
     [...owner(tx), t.id, t.receipt])).rows.reverse();
-  // Design 4.5 / 9.3: the task's token use as the gateway last metered it.
-  const meter = (await tx.query<{ used: number; budget: number }>(`SELECT thread_tokens AS used,token_budget AS budget FROM monitor_tool_calls
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND thread_tokens IS NOT NULL ORDER BY at DESC LIMIT 1`, [...owner(tx), t.id])).rows[0];
-  return json({ task: line(t), ...(meter ? { tokens: { used: meter.used, budget: meter.budget, left: Math.max(0, meter.budget - meter.used) } } : {}),
+  // Design 4.5 / 9.3: the task's token use as the gateway last metered it. `estimated` (P1-V3/N7): under kiro, or
+  // within a turn before the executor's ledger catches up, the number is the gateway's per-call estimate, not real.
+  const meter = (await tx.query<{ used: number; budget: number; estimated: boolean }>(`SELECT thread_tokens AS used,token_budget AS budget,tokens_estimated AS estimated
+    FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND thread_tokens IS NOT NULL ORDER BY at DESC LIMIT 1`, [...owner(tx), t.id])).rows[0];
+  return json({ task: line(t), ...(meter ? { tokens: { used: meter.used, budget: meter.budget, left: Math.max(0, meter.budget - meter.used), estimated: meter.estimated,
+    ...(meter.estimated ? { note: "用量是估算（执行端未上报真实 token，或本轮账本未结算）" } : {}) } } : {}),
     history: rows.map(r => `${r.at.toISOString()} ${r.from_status ?? "新建"}→${r.to_status}（${r.actor}）`),
     tools: calls.map(c => `${c.at.toISOString()} ${c.role === "sub" ? "子 Bot" : "moni"} ${c.tool} ${c.outcome}${c.error_code ? "/" + c.error_code : ""}`) });
 });

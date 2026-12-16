@@ -283,6 +283,9 @@ async function taskOfKey(tx: StoreTransaction, bot: TokenRow, key: unknown): Pro
 const DEFAULT_TASK_TOKENS = 200_000;
 /** Design 4.5 / 9.3: what one call may still add to the thread (its result read back by the model, about 4 bytes a token). */
 export const CALL_TOKEN_ESTIMATE = Math.ceil(8 * 1024 / 4);
+// P2-V4: the sub-Bot's two base introspection tools are never blocked by the token budget, so it can always read
+// its usage and report where it got to even after the budget is spent.
+const BUDGET_EXEMPT = new Set(["task_progress", "ledger_query"]);
 /** Tokens a thread has used, from the executor's usage ledger; tests replace it. Unknown -> null. */
 export type ThreadUsage = (origin: string, thread: string | null) => Promise<{ input: number; output: number } | null>;
 
@@ -348,7 +351,7 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     const def = entry(tool, registry);
     let task: TaskContext | undefined;
     // Design 4.5 / 9.3: the thread's token use when this call was checked, and the task's token budget (sub-Bot calls).
-    let meter: { used: number; budget: number } | undefined;
+    let meter: { used: number; budget: number; estimated: boolean } | undefined;
     const record = async (o: Omit<CallOutcome, "outcome"> & { outcome: CallOutcome["outcome"] | "STARTED"; dedupe?: string | undefined; confirmation?: string;
       approvalTask?: string; storeResult?: boolean }): Promise<CallOutcome> => {
       const text = cut(o.result.text);
@@ -358,14 +361,14 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       const stored = Buffer.byteLength(argsText) > MAX_ARGS_BYTES ? JSON.stringify({ _omitted: "too large", bytes: Buffer.byteLength(argsText) }) : argsText;
       await tx.query(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,task_id,task_revision,attempt,tool,via,args,
           outcome,error_code,result_bytes,ms,risk,effect,args_sha256,dedupe_key,runner,result,confirmation_id,approval_task_id,finished_at,
-          thread_tokens,token_budget)
+          thread_tokens,token_budget,tokens_estimated)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
-          CASE WHEN $14 IN ('STARTED','NEEDS_APPROVAL') THEN NULL ELSE clock_timestamp() END,$26,$27)`,
+          CASE WHEN $14 IN ('STARTED','NEEDS_APPROVAL') THEN NULL ELSE clock_timestamp() END,$26,$27,$28)`,
         [callId, ...owner(tx), row.id, row.bot_id, row.role, task?.id ?? null, task?.revision ?? null, task?.attempt ?? null, (tool || "?").slice(0, 64), via,
           stored, o.outcome, o.code ?? null, Buffer.byteLength(text), Date.now() - started,
           def?.risk ?? null, def?.effect ?? null, sha(JSON.stringify(canonical(raw))), o.dedupe ?? null, RUNNER,
           o.storeResult === false ? null : text, o.confirmation ?? null, o.approvalTask ?? null,
-          meter ? Math.min(meter.used, 2_000_000_000) : null, meter?.budget ?? null]);
+          meter ? Math.min(meter.used, 2_000_000_000) : null, meter?.budget ?? null, meter?.estimated ?? false]);
       return { ...o, outcome: o.outcome === "STARTED" ? "OK" : o.outcome, callId, result: { ...o.result, text } };
     };
     const deny = (code: string, text: string) => record({ outcome: "DENIED", code, result: { text, isError: true } });
@@ -425,11 +428,19 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     // shortcut: the usage read happens inside this transaction (10 s timeout); move it before the transaction if calls queue on it.
     if (task?.thread && task.maxTokens && env.origin) {
       const usage = await (env.usage ?? (async (o: string, t: string | null) => (await import("../managed-bots/runner.ts")).threadTokens(o, t)))(env.origin, task.thread);
-      if (usage) {
-        meter = { used: usage.input + usage.output, budget: task.maxTokens };
-        if (meter.used + CALL_TOKEN_ESTIMATE > meter.budget) return { done: await deny("TOKEN_BUDGET_EXCEEDED",
-          `这项任务已用 ${meter.used} 个 token，预算 ${meter.budget}；再调用会超出，没有执行。停下，写清楚做到哪里。`) };
-      }
+      const ledgerUsed = usage ? usage.input + usage.output : 0;
+      // Realbase P1-V3 / N7: the executor writes its usage ledger only when a turn ends, so within a turn (8 calls
+      // in a row) and always under kiro (usage reported as 0) it reads stale and the budget never fired. Add a
+      // per-attempt estimate — each call already made this attempt counts ~CALL_TOKEN_ESTIMATE — so repeated calls
+      // accumulate and the budget can fire; the real ledger wins once it catches up. The number is marked estimated.
+      const estimate = used.attempt * CALL_TOKEN_ESTIMATE;
+      const u = Math.max(ledgerUsed, estimate);
+      meter = { used: u, budget: task.maxTokens, estimated: ledgerUsed < estimate };
+      // P2-V4: the two introspection tools (task_progress, ledger_query — the sub-Bot's base set) are never blocked
+      // by the token budget: the sub-Bot needs them to read how much it has used and to write where it got to.
+      // Every other tool (including other read tools such as data_query) is still blocked over budget.
+      if (!BUDGET_EXEMPT.has(def.name) && u + CALL_TOKEN_ESTIMATE > task.maxTokens) return { done: await deny("TOKEN_BUDGET_EXCEEDED",
+        `这项任务已用${meter.estimated ? "约 " : " "}${u} 个 token，预算 ${task.maxTokens}；再调用会超出，没有执行。停下，写清楚做到哪里。`) };
     }
     if (task && used.attempt >= ATTEMPT_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", `这次执行已调用工具 ${ATTEMPT_CALL_LIMIT} 次，到上限了。停下，写清楚做到哪里。`) };
     if (used.day >= DAILY_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", `今天的工具调用已到 ${DAILY_CALL_LIMIT} 次上限。`) };
