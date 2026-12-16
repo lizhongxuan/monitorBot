@@ -4451,7 +4451,20 @@ export async function runJobLoop(options: JobLoopOptions): Promise<void> {
   const owner = options.workerId ?? workerId;
   const lease = options.leaseMs ?? leaseMs;
   let nextSweepAt = 0;
+  let failures = 0;
   while (!options.stopped()) {
+    // Retest B P1-4: one failed sweep, claim or reschedule (a database blip) used to end this loop for good while the
+    // process stayed up. A failed turn is logged and retried after a growing pause (1 s .. 60 s).
+    try {
+      await jobLoopTurn();
+      failures = 0;
+    } catch (error) {
+      failures += 1;
+      process.stderr.write(`job loop turn failed (${failures}): ${error instanceof Error ? error.message : String(error)}\n`);
+      await delay(Math.min(60_000, 1_000 * 2 ** Math.min(failures - 1, 6)));
+    }
+  }
+  async function jobLoopTurn() {
     if (options.sweep && Date.now() >= nextSweepAt) {
       await options.sweep();
       nextSweepAt = Date.now() + (options.sweepEveryMs ?? 60_000);
@@ -4488,6 +4501,7 @@ export async function runJobLoop(options: JobLoopOptions): Promise<void> {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   run().catch((error: unknown) => {
     process.stderr.write(`monitor worker failed to start: ${error instanceof Error ? error.message : "unknown error"}\n`);
-    process.exitCode = 1;
+    // Retest: timers started before the failure kept a half-started worker alive; exit so the launcher starts it again.
+    process.exit(1);
   });
 }
