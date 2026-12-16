@@ -149,6 +149,15 @@
   - **验证**（2026-12-16，worktree `feat/work-ledger`，测试库 `monitor_wl2_test`@55433，smoke 用新库 `monitor_wl2smoke_test`，用完都已删）：`npx vitest run --root . server/monitor/managed-bots/managed.test.ts server/monitor/ledger` → 3 个文件、89 过（新增后 ledger 18 项、report 46 项）；`npm test`（同一测试库）→ 70 个文件、730 过、4 跳过；`npm run build` 通过（只有原有的 chunk >500KB 警告）；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；`npm run db:migrate`（新库 42 个迁移）后起 fixture 模式 server:4294 和 worker，`MONITOR_BASE_URL=http://127.0.0.1:4294 MONITOR_E2E_OPERATION_TIMEOUT_MS=60000 npm run e2e:smoke` → 通过，`notification: DELIVERED`。P2-H 的第 6 次提问只读代码确认，没有单测。
   - **未做**：L5（moni 润色、超预算推荐，方案允许不做）；结算延迟指标；第二轮修复在真底座复跑。
 
+### 6. R7 用户实测修复（2026-12-16，release `1c6ad27`，报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-r7-fix-2026-12-16.md`）
+
+- [x] **R7-1　一件要动手的事也建任务**　`delegation.ts` `workRequest`：做/写/开发/修复/跑/导出…加上要做出来的东西（代码、文件、网页、命令、本机路径）→ 单件任务；提问、写一段话、总结、翻译、推荐等留在主会话（`r7.test.ts` 24 例含反例）。主会话里主 Bot 仍举起权限卡的（漏判），服务端不展示卡：先在同一事务建任务、关掉这一轮，再中断主线程（`chat.ts handOverCard`，`managed.test.ts` R7 两项）。**真底座验证**（"帮我开发一个五子棋小游戏"→ T-000001，主 Bot 没收到这句）。
+- [x] **R7-2　用子 Bot、过程看得见**　个人版有本机执行端时默认开子 Bot（`MONITOR_MANAGED_BOTS=0` 关）。任务带当前尝试最近 30 步、总步数和任务文件夹；子会话正文和右栏显示 已受理→安排执行者→执行中→验收→完成、"正在干活 · 最近一步"、执行过程、文件夹。**真底座验证**：DeepSeek 主 Bot 先建 codex 子 Bot 试跑失败（约 6.5 分钟），重设计成 kiro 子 Bot，试跑过后执行，8 步，独立验收 2 项通过，`index.html` 能打开能落子。
+- [x] **R7-3　卡片说人话、没有只能拒绝的卡**　卡片写"谁想做什么：哪个文件"、所在文件夹/内容大小、为什么、允许和拒绝各会怎样；原始参数折叠，只显示开头 2000 字。参数核对不了的卡服务端直接拒绝并留记录"参数无法核对，已自动拒绝"，不给人看。kiro 长写入的截断输入能读出完整路径，Write File 和"保留改动"卡因此可核对（原来是 `{"paths":[]}` 只能拒绝）。四类必须确认的卡仍按原样逐次确认。**真底座验证**：本轮写入在任务文件夹内被自动放行，没有卡到人；卡片文案只在 `r7.test.ts` 和 `reuse-goals-workbench` 验证。
+- [x] **R7-4　说了要做就要做完**　开场白（"我来做…一两分钟"）之后，操作被拒绝或最后一步失败、之后没再说话的，不再当结果，回复"这件事没有做完：…"并附原话（`unfinishedAfter`）。**模拟验证**。
+- [ ] **R7-5　采集器和告警规则**（用户实测追加）　点名"采集器/告警规则/触发规则"并说了何时提醒的，登记为监控需求（原来被当成事件查询）。没有来源时说清缺什么（例："代码仓库的提交记录，消息里没说哪个仓库和分支"）。**真底座验证**。不勾选：还没有 GitHub 提交的采集器，接不了 GitHub 来源；要单独做读取适配器。
+- **验证**（main workspace，测试库 `monitor_int_test`；真底座库 `monitor_r7_real_test`、smoke 库 `monitor_r7_smoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 71 个文件、769 过、4 跳过；`npm run build` 通过；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；fixture 模式 server+worker:4232 上 `MONITOR_BASE_URL=http://127.0.0.1:4232 npm run e2e:smoke` → 通过。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。
