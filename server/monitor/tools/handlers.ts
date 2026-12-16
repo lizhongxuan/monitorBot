@@ -253,25 +253,43 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
   if (action === "rollback" && !args.version) throw new ToolError("VALIDATION_ERROR", "回滚要给目标版本 version。");
   const body = { requestId: requestId(ctx), expectedVersion: args.action === "activate" && args.version ? args.version : item.currentVersion ?? 1, action,
     ...(action === "rollback" ? { targetVersion: args.version } : {}) };
+  // Retest ④: a pause used to set the status first and write its deadline record second, so a failure in between
+  // left the rule PAUSED forever with no deadline. Write the record (with the deadline) FIRST, then change the
+  // status; if the status step fails, roll the record back — so the rule is never paused without a deadline.
+  if (args.action === "pause") {
+    const hours = typeof args.hours === "number" ? args.hours : DEFAULT_PAUSE_HOURS;
+    const recordId = randomUUID();
+    let until = "";
+    await ctx.db.transaction(ctx.scope, async tx => {
+      await tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='superseded' WHERE organization_id=$1 AND project_id=$2
+        AND user_id=$3 AND config_type=$4 AND config_id=$5 AND ended_at IS NULL`, [...owner(tx), type, id]);
+      const row = (await tx.query<{ paused_until: Date }>(`INSERT INTO monitor_config_pauses (id,organization_id,project_id,user_id,config_type,config_id,name,reason,
+          paused_until,running_version,current_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+make_interval(secs=>$9::double precision),$10,$11)
+        RETURNING paused_until`, [recordId, ...owner(tx), type, id, clip(item.name, 200), clip(String(args.reason), 300), hours * 3600,
+          item.runningVersion ?? null, item.currentVersion ?? 1])).rows[0]!;
+      until = row.paused_until.toISOString();
+      await appendAudit(tx, { action: `${type}.paused.by_moni`, objectType: type, objectId: id, outcome: "SUCCEEDED",
+        details: { by: "moni", reason: clip(String(args.reason), 300), until } });
+    });
+    let out: Versioned;
+    try {
+      out = await ctx.http("POST", `/${kind}/${id}/actions`, body) as Versioned;
+    } catch (e) {
+      await ctx.db.transaction(ctx.scope, tx => tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='rolled_back'
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND ended_at IS NULL`, [...owner(tx), recordId])).catch(() => undefined);
+      throw e;
+    }
+    return json({ [type]: brief({ ...item, ...out }), done: args.action,
+      pausedUntil: until, note: `最长暂停到 ${until}，到期自动恢复原来的版本并提醒主人；要提前恢复用 action:resume。` });
+  }
   const out = await ctx.http("POST", `/${kind}/${id}/actions`, body) as Versioned;
-  // Audit P1-9 (design 6.11): a pause has its reason and a deadline; the worker resumes it then and tells the owner (tools/sweeps.ts).
-  let until: string | undefined;
   await ctx.db.transaction(ctx.scope, async tx => {
     const ended = await tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='resumed' WHERE organization_id=$1 AND project_id=$2
       AND user_id=$3 AND config_type=$4 AND config_id=$5 AND ended_at IS NULL`, [...owner(tx), type, id]);
-    if (args.action !== "pause") return void (ended.rowCount && await appendAudit(tx, { action: `${type}.pause.ended`, objectType: type, objectId: id,
-      outcome: "SUCCEEDED", details: { by: "moni", end: "resumed", via: args.action } }));
-    const hours = typeof args.hours === "number" ? args.hours : DEFAULT_PAUSE_HOURS;
-    const row = (await tx.query<{ paused_until: Date }>(`INSERT INTO monitor_config_pauses (id,organization_id,project_id,user_id,config_type,config_id,name,reason,
-        paused_until,running_version,current_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+make_interval(secs=>$9::double precision),$10,$11)
-      RETURNING paused_until`, [randomUUID(), ...owner(tx), type, id, clip(item.name, 200), clip(String(args.reason), 300), hours * 3600,
-        (out.runningVersion ?? item.runningVersion) ?? null, out.currentVersion ?? item.currentVersion ?? 1])).rows[0]!;
-    until = row.paused_until.toISOString();
-    await appendAudit(tx, { action: `${type}.paused.by_moni`, objectType: type, objectId: id, outcome: "SUCCEEDED",
-      details: { by: "moni", reason: clip(String(args.reason), 300), until } });
+    if (ended.rowCount) await appendAudit(tx, { action: `${type}.pause.ended`, objectType: type, objectId: id,
+      outcome: "SUCCEEDED", details: { by: "moni", end: "resumed", via: args.action } });
   });
-  return json({ [type]: brief({ ...item, ...out }), done: args.action,
-    ...(until ? { pausedUntil: until, note: `最长暂停到 ${until}，到期自动恢复原来的版本并提醒主人；要提前恢复用 action:resume。` } : {}) });
+  return json({ [type]: brief({ ...item, ...out }), done: args.action });
 };
 const DEFAULT_PAUSE_HOURS = 24;
 
