@@ -17,6 +17,7 @@ import { registerLineB1Routes } from "./line-b1.ts";
 import { registerReminderRoutes } from "./reminders.ts";
 import { registerLegacyRoutes } from "./legacy.ts";
 import { registerLineERoutes } from "./line-e.ts";
+import { registerToolGatewayRoutes } from "./tool-mcp.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -39,4 +40,6 @@ export async function registerMonitorRoutes(
   await registerLegacyRoutes(app, deps);
   // Line E: PA-16 patrol, PA-17 field-remap grants.
   await registerLineERoutes(app, deps);
+  // Tool registry L2: the main Bot's tool gateway (Bearer only, no session).
+  await registerToolGatewayRoutes(app, deps);
 }

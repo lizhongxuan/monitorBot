@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserPermission, checkedAnswer, currentAction, nativeTurn, sourceSteps } from "./native-run.ts";
+import { browserPermission, checkedAnswer, currentAction, gatewayAction, nativeTurn, sourceSteps } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -229,6 +229,44 @@ describe("Kiro ACP integration",()=>{
     expect(later.status).toBe("WORKING");
     expect(later.run?.queued).toBe(true);
     expect(sent).toEqual(["thread","thread"]);
+  });
+
+  it("tool registry LC: only the main Bot's own gateway tools are recognised, in both engines' card names",()=>{
+    const main={...profile,main:{server:"moni0a1b2c3d"}};
+    const card=(tool:string)=>({kind:"permission" as const,id:"x",turnId:"t",tool,input:"{}",canAllow:true});
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__task_progress"),main)).toBe("task_progress");
+    expect(gatewayAction(card("@moni0a1b2c3d/asset_health"),main)).toBe("asset_health");
+    // Another Bot's gateway, a tool the gateway does not have, a lookalike name, or a Bot that is not the main Bot.
+    expect(gatewayAction(card("mcp__moni99999999__task_progress"),main)).toBeUndefined();
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__grant_issue"),main)).toBeUndefined();
+    expect(gatewayAction(card("mcp__moni0a1b2c3dx__task_progress"),main)).toBeUndefined();
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__task_progress"),profile)).toBeUndefined();
+    // Real base (DeepSeek): the second gateway call's card hangs off the first, already finished call.
+    const lines=[{id:"q",at:1,role:"user",kind:"text",sendId:"t"},
+      {...parent,at:2,tool:{name:"moni0a1b2c3d_task_progress",input:'{"task":"T-000001"}',ok:true}},
+      {...ask,at:3,card:{requestType:"permission",requestId:"r2",tool:"mcp__moni0a1b2c3d__ledger_query",subtitle:'{"task":"T-000001"}'}}];
+    const action=currentAction(lines as never,"t","thread",main);
+    expect(action).toMatchObject({kind:"permission",tool:"mcp__moni0a1b2c3d__ledger_query",canAllow:true});
+    expect(gatewayAction(action,main)).toBe("ledger_query");
+  });
+
+  it("tool registry LC: a Bot other than the main Bot reaching for a gateway tool is refused at once, never left waiting",async()=>{
+    const answered:unknown[]=[];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="bots/approved?messages=0")return Response.json({bot:{...profile,approvalMode:"ask",
+        browserProfile:"guest",modelSelection:profile,tasks:[{threadId:"thread"}]}});
+      if(path.startsWith("threads/thread/job?"))return Response.json({threadId:"thread",state:"needs-input",nodes:[]});
+      if(path.startsWith("threads/thread/messages?"))return Response.json({messages:[
+        {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId},
+        {...card,at:3,parentId:undefined,card:{requestType:"permission",requestId:"r",tool:"mcp__moni0a1b2c3d__task_pause",subtitle:'{"task":"T-000001"}'}}]});
+      if(path==="threads/thread/respond"){answered.push(JSON.parse(String(init!.body)));return Response.json({ok:true,outcome:"rejected"});}
+      throw Error("Unexpected call "+path);
+    });
+    const result=await nativeTurn(origin,{thread:send.thread,turnId:send.turnId,profile,run:{since:1,request:"q",steps:[]}});
+    expect(result.status).toBe("WORKING");
+    expect(answered).toEqual([{requestId:"r",behavior:"deny"}]);
+    expect(result.run?.receipts).toEqual(["不是这个 Bot 能用的工具，已自动拒绝 · mcp__moni0a1b2c3d__task_pause"]);
   });
 
   it("leaves a terminal request pending for the owner without responding",async()=>{

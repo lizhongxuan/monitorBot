@@ -70,21 +70,50 @@ function projectBot(b:Upstream,allowLegacy=false):BotProfile|undefined {
 // PA-05: a server-managed sub-Bot is never a user Bot. Its tool scope and
 // folder are restricted on purpose, so the user-Bot rule (all tools) does not
 // apply; instead the upstream Bot must match the registered version exactly.
-export interface ManagedExpect { toolScope:{allow:string[];deny:string[]}; cwd:string; soulHash:string }
+// cwd null: the planning Bot (tool registry L1) has no folder.
+export interface ManagedExpect { toolScope:{allow:string[];deny:string[]}; cwd:string|null; soulHash:string }
 const sorted=(a?:string[])=>[...(a??[])].sort();
+const sameScope=(b:Upstream["toolScope"],m:{allow:string[];deny:string[]})=>Array.isArray(b?.allow) &&
+  JSON.stringify(sorted(b.allow))===JSON.stringify(sorted(m.allow)) && JSON.stringify(sorted(b?.deny))===JSON.stringify(sorted(m.deny));
 function managedBot(b:Upstream,m:ManagedExpect):BotProfile|undefined {
   if(!validId(b.id)||!b.modelSelection||b.approvalMode!=="ask"||b.autoApprove||b.alwaysAllow?.length)return;
-  if(b.browser!==false||b.computer!=null||b.cwd!==m.cwd)return;
-  if(JSON.stringify(sorted(b.toolScope?.allow))!==JSON.stringify(sorted(m.toolScope.allow))||
-    JSON.stringify(sorted(b.toolScope?.deny))!==JSON.stringify(sorted(m.toolScope.deny)))return;
+  if(b.browser!==false||b.computer!=null||(b.cwd??null)!==m.cwd)return;
+  // An absent scope is every tool, never the same as an empty allow list.
+  if(!sameScope(b.toolScope,m.toolScope))return;
   if(!b.soul||createHash("sha256").update(b.soul).digest("hex")!==m.soulHash)return;
   const {instanceId,model}=b.modelSelection;
   return {id:b.id,name:clean(b.name,40)||"子 Bot",instanceId,model,intensity:intensity(b.modelSelection)};
 }
 
+/**
+ * Tool registry L4 (review F5): the main Bot no longer runs with every
+ * OpenMausBot tool. The agents server's team and outbound tools
+ * (coordinate_bots, post_to_thread, publish_page, share, message_person,
+ * mcp_server, memory_update, ...) never ask in the executor and bypass the
+ * ledger, so only the two it needs stay: reading a tool result too large for
+ * the chat (tool_result_read) and attaching a file to its reply. Native file
+ * tools and the data tools (attachments), browser and computer (screenshots) stay as they were;
+ * the main Bot's own gateway server is the only MCP server added. Connected
+ * apps and the person's own MCP servers are left out on purpose.
+ */
+export const gatewayServer=(botId:string)=>"moni"+createHash("sha256").update(botId).digest("hex").slice(0,8);
+export function mainToolScope(server:string) {
+  // data: the executor's own table tools (load/describe/sql/show/export an attached CSV or sheet), local only.
+  return {allow:["mcp:agents:attach_file","mcp:agents:tool_result_read","mcp:browser:*","mcp:computer:*","mcp:data:*",`mcp:${server}:*`,"native:*"],deny:[] as string[]};
+}
+/** The main Bot with the L4 scope: as a user Bot otherwise; loose accepts any scope (it is about to be narrowed). */
+function mainBot(b:Upstream,server:string,loose=false):BotProfile|undefined {
+  if(!validId(b.id)||!b.modelSelection||b.approvalMode!=="ask"||b.autoApprove||b.alwaysAllow?.length)return;
+  if(b.browser!==true||b.browserProfile!=="guest"||(b.computer!=null&&b.computer!=="local"))return;
+  if(!loose&&!sameScope(b.toolScope,mainToolScope(server)))return;
+  const {instanceId,model}=b.modelSelection;
+  return {id:b.id,name:clean(b.name,40)||"专用助手",instanceId,model,intensity:intensity(b.modelSelection)};
+}
+
 // Only upgrade MonitorBot's historical browser-only / chat-only profiles.
 // Never overwrite a custom tool policy or a user-edited system prompt.
-export type Binding=BotProfile & {browser?:boolean;managed?:ManagedExpect};
+// main: the member's main Bot runs with mainToolScope(server) (written by ensureMainTools).
+export type Binding=BotProfile & {browser?:boolean;managed?:ManagedExpect;main?:{server:string}};
 function legacy(b:Upstream,p:Binding) {
   if(typeof p.browser!=="boolean" || b.browser!==p.browser || b.computer!==(p.browser?"browser":"off") ||
     (p.browser && b.browserProfile!=="guest") || (!p.browser && b.browserProfile) || b.toolScope?.deny?.length)return false;
@@ -107,8 +136,8 @@ export const prefix=(origin:string)=>"native:"+origin+"/bots/";
 export async function verify(origin:string,p:Binding,thread?:string|null,mode:"edit"|"send"|"check"="edit"):Promise<Upstream> {
   if(!validId(p.id))refuse(403,"助手不可用");
   const {bot}=await native<{bot:Upstream}>(origin,"bots/"+p.id+"?messages=0");
-  const old=!p.managed&&legacy(bot,p);
-  const current=p.managed?managedBot(bot,p.managed):projectBot(bot,old);
+  const old=!p.managed&&!p.main&&legacy(bot,p);
+  const current=p.managed?managedBot(bot,p.managed):p.main?mainBot(bot,p.main.server,mode==="send"):projectBot(bot,old);
   if(!current||current.id!==p.id||current.instanceId!==p.instanceId||
     current.model!==p.model||current.intensity!==p.intensity)refuse(409,"助手权限或模型已变更，请在 Bot 设置中核对。");
   if(thread){
@@ -120,7 +149,12 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
   }
   // Upgrading a legacy profile only resets its own defaults; other threads of
   // the Bot may keep running (PA-01 6.2: a busy Bot no longer blocks a send).
-  if (mode==="send" && !p.managed && (old || managedPrompt(bot))){
+  // L4: narrowing the main Bot is never a widening, so it needs no idle executor (bot-patch only guards widening).
+  if (mode==="send" && p.main && (!mainBot(bot,p.main.server) || managedPrompt(bot))){
+    await native(origin,"bots/"+p.id,{toolScope:mainToolScope(p.main.server),...(managedPrompt(bot)?{soul:instruction}:{})},"PATCH");
+    return verify(origin,p,thread,"check");
+  }
+  if (mode==="send" && !p.managed && !p.main && (old || managedPrompt(bot))){
     await native(origin,"bots/"+p.id,old ? upgrade(bot) : {soul:instruction},"PATCH");
     const {browser,...updated}=p;
     return verify(origin,updated,thread,"check");
@@ -261,7 +295,7 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     if(!enabled(config,actor))return {items:[],engines:[],candidates:[]};
     const items=await db.transaction(storeScope(actor),tx=>bindings(tx,origin));
     const [available,providers]=await Promise.all([candidates(actor),engines(origin)]);
-    return {items:items.map(({browser,...profile})=>profile),engines:providers,candidates:available.filter(b=>!items.some(i=>i.id===b.id)),settings:origin+"/?connect=ai"};
+    return {items:items.map(({browser,main,...profile})=>profile),engines:providers,candidates:available.filter(b=>!items.some(i=>i.id===b.id)),settings:origin+"/?connect=ai"};
   });
   routes.post<{Body:Partial<BotProfile>&{bind?:string}}>(path,{schema:{body:{type:"object",additionalProperties:false,properties:{
     bind:{type:"string",maxLength:128},id:{type:"string",maxLength:128},name:{type:"string",maxLength:32},
@@ -288,11 +322,14 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
       const nextId=prev?.id??randomUUID();
       const existing=prev?await verify(origin,prev):undefined;
       if(existing?.busy)refuse(409,"请等待助手完成当前任务。");
+      // L4: editing the main Bot keeps its narrowed scope; it never goes back to every tool.
+      const main=prev?.main;
       const result=await native<{bot:Upstream}>(origin,existing?"bots/"+nextId:"bots",existing?
-        {...settings,...(existing.toolScope?upgrade(existing):{toolScope:null}),modelSelection,requireAvailableModel:true}:
+        {...settings,...(main?{computer:null,toolScope:mainToolScope(main.server)}:existing.toolScope?upgrade(existing):{toolScope:null}),modelSelection,requireAvailableModel:true}:
         {id:nextId,useDefaults:false,settings:{...settings,soul:instruction},modelSelection,requireAvailableModel:true},prev?"PATCH":"POST");
-      profile=projectBot(result.bot);
+      profile=main?mainBot(result.bot,main.server):projectBot(result.bot);
       if(!profile||profile.id!==nextId||profile.instanceId!==instanceId||profile.model!==model||profile.intensity!==intensity)refuse(409,"无法确认实际工具权限，未启用助手。");
+      if(main)profile={...profile,main} as Binding;
     }
     const saved=profile;
     await db.transaction(scope,async tx=>{
@@ -300,8 +337,9 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
       const result=await tx.query(id&&!bind?`UPDATE monitor_native_bots SET profile=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND origin=$4 AND bot_id=$5`:
         `INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,args);
       if(!result.rowCount)refuse(409,"绑定已变更，请刷新。");
-      await appendAudit(tx,actor,{action:bind?"bot.bind":id?"bot.edit":"bot.create",objectType:"bot",objectId:saved.id,outcome:"SUCCEEDED",details:{tools:"all",model:saved.model,approvalMode:"ask"}});
+      await appendAudit(tx,actor,{action:bind?"bot.bind":id?"bot.edit":"bot.create",objectType:"bot",objectId:saved.id,outcome:"SUCCEEDED",details:{tools:(saved as Binding).main?"main":"all",model:saved.model,approvalMode:"ask"}});
     });
-    return saved;
+    const {main:_main,...shown}=saved as Binding;
+    return shown;
   });
 }

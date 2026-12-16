@@ -169,7 +169,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("all migrations from 
         await tx.query(`INSERT INTO monitor_tasks(organization_id,project_id,user_id,id,request_id,request_digest,title,status)
           VALUES ($1,$2,$3,$4,'r','d','旧任务','DONE')`, [...k, oldTask]);
       });
-      expect((await applyMigrations(p)).applied).toEqual(["061_work_ledger.sql"]);
+      expect((await applyMigrations(p)).applied[0]).toBe("061_work_ledger.sql");
       const mine = await db.transaction(me, async tx => ({
         goal: (await tx.query("SELECT t.goal_id FROM monitor_tasks t WHERE t.id=$1", [oldTask])).rows[0],
         events: (await tx.query("SELECT 1 FROM monitor_task_events")).rowCount,

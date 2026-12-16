@@ -81,7 +81,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
         await t.query("UPDATE monitor_tasks SET updated_at=now()-interval '3 days' WHERE true");
       });
       const before = (await db.transaction(user, t => t.query("SELECT id,updated_at,change_xid::text AS x FROM monitor_tasks ORDER BY id"))).rows;
-      expect((await applyMigrations(p)).applied).toEqual(["061_work_ledger.sql"]);
+      // 061 first; later migrations (062 tool gateway) follow it and touch no task.
+      expect((await applyMigrations(p)).applied[0]).toBe("061_work_ledger.sql");
       const after = (await db.transaction(user, t => t.query("SELECT id,updated_at,change_xid::text AS x FROM monitor_tasks ORDER BY id"))).rows;
       expect(after).toEqual(before);
       const goals = (await db.transaction(user, t => t.query<{ id: string; title: string; state: string; request_id: string }>(

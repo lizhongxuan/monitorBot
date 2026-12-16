@@ -35,6 +35,11 @@ export interface AppConfig {
   taskCheckLoops?: number;
   /** PA-21 work ledger (MONITOR_LEDGER, default on; 0 = off: nothing reads goals, settles or parses reports). */
   ledger?: boolean;
+  /**
+   * Tool registry L4/L2 (MONITOR_TOOL_GATEWAY, default on in personal mode with a local executor; 0 = off): the
+   * main Bot runs with a narrowed tool scope plus MonitorBot's own tool gateway, reached by the executor at url.
+   */
+  toolGateway?: { url: string };
   localSearch?: { origin: string; botId: string };
   chatBotId?: string;
   chatBotApiKey?: string;
@@ -260,6 +265,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const taskCheckLoops = boundedInteger(env.MONITOR_TASK_CHECK_LOOPS, 4, 1, 8, "MONITOR_TASK_CHECK_LOOPS");
   const ledgerFlag = env.MONITOR_LEDGER?.trim() ?? "";
   if (!["", "0", "1"].includes(ledgerFlag)) throw new Error("MONITOR_LEDGER must be 0 or 1");
+  const gatewayFlag = env.MONITOR_TOOL_GATEWAY?.trim() ?? "";
+  if (!["", "0", "1"].includes(gatewayFlag)) throw new Error("MONITOR_TOOL_GATEWAY must be 0 or 1");
+  const toolGateway = gatewayFlag !== "0" && personal && !!taskOrigin
+    ? { url: `http://${host === "::1" ? "[::1]" : host === "localhost" ? "127.0.0.1" : host}:${port}/api/monitor/tools/mcp` } : undefined;
   // Read by server/monitor/sandbox.ts at run time; checked here so a typo fails at start-up.
   if (!["", "unisolated"].includes(env.MONITOR_SANDBOX_FALLBACK?.trim() ?? "")) throw new Error("MONITOR_SANDBOX_FALLBACK must be empty or unisolated");
   const origin = env.MONITOR_SEARCH_BASE_URL?.trim() ?? "";
@@ -324,6 +333,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     taskMaxRunning,
     taskCheckLoops,
     ledger: ledgerFlag !== "0",
+    ...(toolGateway ? { toolGateway } : {}),
     ...(origin ? { localSearch: { origin, botId } } : {}),
     ...(chatBotId ? { chatBotId, chatBotApiKey } : {}),
     ...(hasBotConfiguration ? { openMausBotBotId, openMausBotApiKey } : {}),

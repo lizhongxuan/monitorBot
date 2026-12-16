@@ -158,6 +158,38 @@
 - [ ] **R7-5　采集器和告警规则**（用户实测追加）　点名"采集器/告警规则/触发规则"并说了何时提醒的，登记为监控需求（原来被当成事件查询）。没有来源时说清缺什么（例："代码仓库的提交记录，消息里没说哪个仓库和分支"）。**真底座验证**。不勾选：还没有 GitHub 提交的采集器，接不了 GitHub 来源；要单独做读取适配器。
 - **验证**（main workspace，测试库 `monitor_int_test`；真底座库 `monitor_r7_real_test`、smoke 库 `monitor_r7_smoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 71 个文件、769 过、4 跳过；`npm run build` 通过；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；fixture 模式 server+worker:4232 上 `MONITOR_BASE_URL=http://127.0.0.1:4232 npm run e2e:smoke` → 通过。
 
+### 7. 工具注册表基础线（2026-12-16，分支 `feat/tool-registry`，设计 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-tool-registry-design-2026-12-16.md`，评审 `…/monitorbot-tool-registry-review-2026-12-16.md`）
+
+开关 `MONITOR_TOOL_GATEWAY`（个人版有本机执行端时默认开，`0` 关；关掉时下一次发送把主 Bot 放回全部工具、作废网关令牌）。迁移 `062_tool_gateway.sql`（已钉 `released.sha256`）。
+
+- [x] **L1 规划不挂工具**　规划和改进线程改发给独立的「moni·规划」Bot（主 Bot 的模型；API 引擎 `allow:[]` 一个工具都没有，CLI 引擎只剩本机工具、没有 MCP），不再发给全工具的主 Bot（`runner.ts` `plannerOf`/`ensurePlanner`）。**真底座验证**：规划请求 0 个工具（改前同一主 Bot 每次 28,841 B）。
+- [x] **LC 卡片策略（评审 P0-A）**　主 Bot 自己网关工具的卡由服务端直接允许、本会话免再问（`always:true`），不转子任务；已在等待的轮次也照样答；其它 Bot 碰网关工具一律自动拒绝、留回执（`native-run.ts` `gatewayAction`）。**真底座验证**（DeepSeek 主 Bot 连调 `task_progress`+`ledger_query`、kiro 主 Bot 调 `task_progress`，都没出卡给人、没转任务）。
+- [x] **L4 收窄主 Bot（评审 F5）**　主 Bot 从全部工具改为：本机工具、browser、computer、data、agents 只留 `tool_result_read`/`attach_file`、自己的网关；`coordinate_bots/post_to_*/publish_page/share/message_person/memory_update/request_credential/fill_login/skill_manage…` 全部去掉。Bot 设置里改模型也保持收窄（评审 P1-b）。用户自建 Bot 不变。**真底座验证**：附件（txt 暗号读对）、做到完成（goal 模式）、改模型后范围不变；超 50KB 结果靠的 `tool_result_read` 仍在列表里（只核对了列表，没造大结果）；截屏：这个 API 引擎本来就不挂 computer，改前改后一样。
+- [x] **L2 网关 + 6 个常驻工具**　MCP（streamable HTTP，只认 Bearer、拒任何 Origin）`/api/monitor/tools/mcp`；工具：`task_progress`、`ledger_query`、`task_pause`、`task_resume`、`monitor_status`、`asset_health`（没有一个是 ALWAYS_CONFIRM 动作）。按 Bot 认身份（评审 P0-B：底座不传任务身份）；服务条目带 `bot` 字段只给主 Bot（底座的添加接口会丢 `bot`，所以先关着加、再带 `bot` 保存并打开）。令牌只存 sha256，每次调用查库，收回下一次即拒；每次调用（含拒绝）和它的改动同一事务写 `monitor_tool_calls`。表已按最终形态留了 `task_id/task_revision/tools/expires_at`（下一项按任务授权直接用）。**真底座验证**。
+- **指标**（真底座 = 隔离 OpenMausBot 源码 38961 + 本机假 OpenAI 记录器 / DeepSeek 代理；日志 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/toolreg-sandbox/`）：
+  - 主 Bot 每轮工具定义：改前 25 个 / **28,841 B** → 改后 14 个 / **11,618 B**（含 6 个网关工具 ≈2.1KB），**−60%**。DeepSeek 实测每轮输入 token：改前 ≈18,000 → 改后 ≈12,200（**−32%**，同一历史长度），改后连续轮缓存命中 ≈98%；换工具集那一轮缓存只命中 4,608/17,997（工具一变缓存就断，S3 结论）。底座自己的系统提示约 19.7KB，这次没动。
+  - 连续 22 轮（含 2 次调网关工具）+ 网关重启前后：工具列表指纹 **1 个**（`99ee4a55…`）。
+  - 越权：子 Bot 角色令牌调 6 个主 Bot 工具 **6/6 拒绝、6/6 入账**（`managed.test.ts`）；底座侧其它 Bot（自建 MausBot、规划 Bot）的可用服务里没有网关条目（真底座）；其它 Bot 的网关卡自动拒绝（`native-run.test.ts`）。
+  - 收回：收回后下一次调用即 `DENIED/TOKEN_REVOKED` 并入账（单测 + 真底座）。
+- **spike 结论**：S3 见上；S5 b0ab053 上任何主会话权限卡都会转子任务（`chat.ts handOverCard`，读代码 + R7 测试），本线已修；S6 kiro 主 Bot 的网关卡是通用卡 `tool` + 副标题 `@moniXXXX/task_progress`，已识别；kiro 自己还有按需加载（`Tool Load`）。
+- **这次真底座发现并修掉的 bug**：① JSON-RPC 的数字 id 被 Ajv 转成字符串，底座对不上回复、整个网关被跳过；② DeepSeek 连调两个网关工具时第二张卡挂在上一个已结束的调用下，原逻辑认不出（"暂时无法核对"）；③ 已在等待的轮次不再自动答，网关卡卡住 2 分钟；④ 自动答已等待轮次时 claim 只认 WORKING，一直 409；⑤ 规划 Bot 识别 API 引擎时没认出 `openaiCompat` 这个实例名；⑥ 开着网关时"任务进度"类问题还被固定话术截走（现在交给主 Bot 用工具答）。
+- **已知限制 / 新发现（未修）**：
+  - P2　令牌重签后，正在跑的 kiro 会话还拿着旧令牌（kiro 不每轮重挂 MCP），调用被拒并入账直到会话重启；API 引擎下一轮就恢复。方向：重签后让主 Bot 的 kiro 会话重开，或下一项改成"按任务服务条目"时一起处理。
+  - P2　主会话里问"我交代的事现在都是什么状态"会被本地查数（`readProjectData`）截走并答"共 0 项"，而实际有任务（查的是监控数据，不是个人任务）。
+  - P2　底座会话授权（always）按工具记，每个网关工具在一个对话里第一次用时仍出一张卡（服务端秒答，人看不到）。
+  - P2　升级那一刻正在等回复的旧规划线程（发给主 Bot 的）会因线程不属于规划 Bot 而失败，任务要点「修改」重来（一次性）。
+  - P2　网关令牌明文在底座 `config.json` 的请求头里（本机，评审 P2-b），没用 vault。
+  - 评审 P1-j（偏好塞进 system 会破缓存）：这次没动偏好，留给下一项。
+- **验证**（worktree `feat/tool-registry`，测试库 `monitor_tr_test`@55433；真底座库 `monitor_trreal_test`、smoke 库 `monitor_trsmoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 71 个文件、772 过、4 跳过；`npm run build` 通过；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；fixture 模式 server+worker:4238 上 `MONITOR_BASE_URL=http://127.0.0.1:4238 MONITOR_E2E_OPERATION_TIMEOUT_MS=60000 npm run e2e:smoke` → 通过，`notification: DELIVERED`。
+
+- [ ] **下一项必做（用户 2026-12-16："功能一个不能少"）**
+  1. `moni_find`/`moni_call` + 中文检索（自己的检索，不能依赖底座 BM25 分词；中英关键词 + 二元组），返回 ≤3 个完整定义；注意评审 P1-e：`moni_call` 会把所有工具压成一个名字，卡片、会话授权、toolScope、任务步骤都要按被调的那个工具名显示和判断。
+  2. 工具注册表（42 项设计的全量登记：用途、角色、风险、所属组、期次；能做成工具的做成工具，系统机制（网关、账本写、预算闸、审批批复）做成系统机制，不当工具；六组后期工具只登记形态）。
+  3. 按任务授权：底座不传任务身份，用按任务的服务条目（`moniXXXX` 每任务一个、`bot` 绑子 Bot 版本）或任务令牌（表里已有 `task_id/tools/expires_at`），必须不串任务（同一子 Bot 并发 1–16）、不泄露身份、收回即时生效；同时解决上面 kiro 旧令牌的问题。
+  4. 子 Bot 执行集（`data_query`、`api_call` 等 kiro 本机没有的；kiro 本机工具裁不掉，边界靠工作目录 + 服务端验收 + 权限卡）。
+  5. 偏好方案按评审 P1-j 重想（不进 soul、不每条重复，例如只在变化后的下一条附一次）。
+  6. 42 项设计里 1–4 期全部功能：一组管理（bot_create/disable/configure、task_dispatch/reject/cancel、grant 三件套、rule_manage、collector_manage、improvement_record_write）、二组监控域、三组执行、四组关口（approval_create 作为被拦动作的副作用、ALWAYS_CONFIRM 必出 monitorBot 自己的卡）、五组记忆资产。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。

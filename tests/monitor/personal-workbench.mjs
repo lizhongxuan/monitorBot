@@ -45,6 +45,8 @@ const model=createServer(async(req,res)=>{
       card:{requestType:"permission",requestId:"only-once",tool:"tool",subtitle:"Fetch URL"}}];
     return send({threadId,message:user});
   }
+  // Tool registry L4: the main Bot's tool scope is narrowed with a PATCH, which the executor keeps.
+  if(bot && req.method==="PATCH")Object.assign(bot,body);
   if(bot)return send({bot});
   if(path.endsWith("/job"))return send({threadId,now:1,state:decisions.length?"completed":"needs-input",nodes:[]});
   if(path.endsWith("/messages"))return send({messages});

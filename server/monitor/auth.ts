@@ -225,6 +225,7 @@ const LOCAL_COOKIE="monitor_local";
 export const LAUNCH_LINK_REQUEST="monitorbot:launch-link-request";
 export const LAUNCH_LINK_REPLY="monitorbot:launch-link";
 const SOURCE_PUSH=/^\/api\/monitor\/sources\/[0-9a-fA-F-]{36}\/events$/;
+const TOOL_GATEWAY="/api/monitor/tools/mcp";
 interface LocalSecrets { launch: string|undefined; browser: string }
 const localSecrets=new WeakMap<FastifyInstance,LocalSecrets>();
 
@@ -346,7 +347,8 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
         return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
       const write=!["GET","HEAD","OPTIONS"].includes(request.method);
       // A data source authenticates with its own Bearer credential; the route checks it and acts as that source.
-      if(write && request.method==="POST" && SOURCE_PUSH.test(path) &&
+      // Tool registry L2: the executor calls the main Bot's tool gateway with that Bot's token, never a browser.
+      if(write && request.method==="POST" && (SOURCE_PUSH.test(path) || path===TOOL_GATEWAY) &&
           typeof request.headers.authorization==="string" && request.headers.authorization.startsWith("Bearer "))return;
       if(write && request.headers["x-csrf-token"]!==csrf)
         return reply.code(403).send({error:{code:"CSRF_REJECTED",message:"本机服务已更新，请刷新页面。"}});
@@ -370,6 +372,8 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
         && typeof request.headers.authorization === "string"
         && request.headers.authorization.startsWith("Bearer ");
       if (sourcePushRequest) return;
+      if (request.method === "POST" && path === TOOL_GATEWAY && typeof request.headers.authorization === "string"
+        && request.headers.authorization.startsWith("Bearer ")) return;
       reply.header("Cache-Control", "no-store");
       return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "请先登录", requestId: request.id } });
     }

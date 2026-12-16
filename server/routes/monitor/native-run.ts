@@ -5,7 +5,8 @@ import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
 import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
-import { native,verify,refuse } from "./native-bots.ts";
+import { native,verify,refuse,type Binding } from "./native-bots.ts";
+import { TOOLS } from "../../monitor/tools/gateway.ts";
 import { PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
@@ -114,6 +115,11 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
     const options=Array.isArray(card.options) ? card.options.map(text).filter(Boolean).slice(0,12) : [];
     return {kind:"question",id,turnId,title:title||detail,detail:title?detail:"",options};
   }
+  // Tool registry LC (real base, DeepSeek): a gateway card names its tool itself, and its parent is often the previous,
+  // already finished call (two gateway tools in a row), so it is read from the card alone. nativeSettle allows it only
+  // for the main Bot's own gateway; the gateway checks the call again.
+  if(card.requestType==="permission" && typeof card.tool==="string" && GATEWAY_TOOL.test(card.tool.trim()))
+    return {kind:"permission",id,turnId,tool:card.tool.trim(),input:text(card.subtitle),canAllow:true};
   // Kiro's review card follows the write's card, or a finished activity when the engine read the file back first.
   if(card.requestType==="permission" && card.tool==="tool" && text(card.subtitle)==="Review changes")return reviewAction(lines,id,turnId);
   if(card.requestType!=="permission" || !card.tool || activity?.ok!==undefined)return;
@@ -202,6 +208,16 @@ export function unfinishedAfter(lines:readonly Entry[],final:Entry|undefined):st
     return "这件事没有做完：有一步操作被拒绝了，已经做的改动可能被撤回。";
   // A failure it recovered from is not the end; only the last step failing is.
   if(after.findLast(l=>l.kind==="activity")?.tool?.ok===false)return "这件事没有做完：最后一步操作失败了。";
+}
+
+/** A card for one of the tool gateways' tools, as each engine names it: mcp__moni1a2b3c4d__task_progress (API engines), @moni1a2b3c4d/task_progress (kiro). */
+const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__|\/)([a-z_]{1,40})$/;
+/** The gateway tool this card is for, when it is this main Bot's own gateway; undefined otherwise. */
+export function gatewayAction(action:ChatAction|undefined,profile:BotProfile):string|undefined {
+  const server=(profile as Binding).main?.server;
+  if(action?.kind!=="permission"||!server)return;
+  const m=GATEWAY_TOOL.exec(action.tool.trim());
+  return m && m[1]===server && TOOLS.some(t=>t.name===m[2]) ? m[2] : undefined;
 }
 
 export function matchesAction(action:ChatAction|undefined,decision:ChatDecision) {
@@ -389,15 +405,22 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const eligible=!decision && !out.manual && action.kind==="permission" && lines.filter(l=>l.card?.answered).length<24;
     // R7 (user run): a card whose arguments cannot be checked was shown with only 拒绝. Denying is the only safe
     // answer, so the server gives it and the Bot hears no and can retry or say why; the owner never sees it.
-    const broken=!decision && action.kind==="permission" && !action.canAllow;
-    const automatic=broken || (eligible && (browserPermission(lines,p.instanceId==="kiro") ||
+    // Tool registry LC (review P0-A): the main Bot's own gateway tools are allowed here without a card, for the
+    // rest of the conversation (the gateway itself checks the Bot's token and the tool on every call). Any other
+    // Bot reaching for a gateway tool is refused the same way, so a sub-Bot's task never waits on such a card.
+    const gateway=action.kind==="permission" ? gatewayAction(action,p) : undefined;
+    const foreign=!gateway && action.kind==="permission" && GATEWAY_TOOL.test(action.tool.trim());
+    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign);
+    // A gateway card is the server's own to answer even on a turn already waiting (manual): no owner decision applies to it.
+    const automatic=broken || (!!gateway && !decision) || (eligible && (browserPermission(lines,p.instanceId==="kiro") ||
       (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending=action;
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
     }
     const behavior=decision?.behavior??(broken?"deny":"allow");
-    const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{})};
+    const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{}),
+      ...(gateway && behavior==="allow"?{always:true}:{})};
     run.handled=[...run.handled??[],requestKey];
     await out.claim?.(run,action.id);
     const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
@@ -408,7 +431,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
     }
     if(decision || broken){
-      const receipt=broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
+      const receipt=foreign?"不是这个 Bot 能用的工具，已自动拒绝":broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
       run.receipts=[...run.receipts??[],receipt+" · "+(action.kind==="permission"?action.tool:action.title)];
     }
     return {...partial,status:"WORKING",answer:null};

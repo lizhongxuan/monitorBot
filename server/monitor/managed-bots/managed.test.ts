@@ -16,10 +16,11 @@ import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
 import { TASK_JOB_KINDS } from "../tasks.ts";
-import { ensureMainBot, executorStatus, verify } from "../../routes/monitor/native-bots.ts";
+import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
+import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { grantTemporaryTools, managedMessage, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
+import { grantTemporaryTools, managedMessage, PLANNER_SOUL, plannerOf, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
 import { checksDirOf } from "./acceptance.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -63,6 +64,9 @@ function fakeUpstream() {
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
+  const roleOf = (id: string) => id === "main" ? "main" : bots.get(id)?.soul === PLANNER_SOUL ? "planner" : "sub";
+  const mcp = new Map<string, { enabled?: boolean; url?: string; headers?: Record<string, string>; bot?: string; type?: string }>();
+  const responses: { requestId: string; behavior: string; always?: boolean }[] = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://x");
     const path = url.pathname.replace(/^\/api\//, "");
@@ -98,7 +102,7 @@ function fakeUpstream() {
     if (m && req.method === "DELETE") { const had = bots.delete(m[1]!); return json(had ? { ok: true } : { error: "gone" }, had ? 200 : 404); }
     m = /^bots\/([\w-]+)\/tasks$/.exec(path);
     // R6 P1-5: one transient refusal for a sub-Bot.
-    if (m && req.method === "POST" && m[1] !== "main" && hooks.failSubSends > 0) { hooks.failSubSends--; return json({ error: "busy" }, 500); }
+    if (m && req.method === "POST" && roleOf(m[1]!) === "sub" && hooks.failSubSends > 0) { hooks.failSubSends--; return json({ error: "busy" }, 500); }
     if (m && req.method === "POST") {
       const id = "th" + (++n);
       threads.set(id, { id, bot: m[1]!, state: "idle", lines: [], sends: new Set() });
@@ -116,10 +120,33 @@ function fakeUpstream() {
       const t = threads.get(m[1]!)!;
       return json({ threadId: t.id, state: t.state, nodes: [], roots: [], conversation: { busy: t.state === "running" } });
     }
+    // Tool registry L2: the executor's MCP server entries (the add route drops bot, as OpenMausBot's does).
+    if (path === "mcp/servers" && req.method === "GET") return json({ servers: [...mcp.entries()].map(([name, s]) => ({ name, enabled: s.enabled === true,
+      url: s.url, headerKeys: Object.keys(s.headers ?? {}), ...(s.bot ? { bot: s.bot } : {}) })) });
+    if (path === "mcp/servers" && req.method === "POST") {
+      if (mcp.has(input.name)) return json({ error: "exists" }, 409);
+      const { name, bot: _dropped, ...rest } = input;
+      mcp.set(name, rest);
+      return json({ servers: [] }, 201);
+    }
+    m = /^mcp\/servers\/([\w-]+)$/.exec(path);
+    if (m && req.method === "PUT") { if (!mcp.has(m[1]!)) return json({ error: "gone" }, 404); mcp.set(m[1]!, input); return json({ servers: [] }); }
+    m = /^threads\/([\w-]+)\/respond$/.exec(path);
+    if (m && req.method === "POST") {
+      const t = threads.get(m[1]!)!;
+      responses.push(input);
+      const card = t.lines.find(l => (l as { card?: { requestId?: string } }).card?.requestId === input.requestId) as (Line & { card: { answered?: string } }) | undefined;
+      if (!card || card.card.answered) return json({ ok: false, outcome: "unavailable" });
+      card.card.answered = input.behavior === "allow" ? "allow-once" : "deny";
+      t.lines.push({ id: "r" + (++n), at: Date.now(), role: "bot", kind: "text", requestMessageId: card.requestMessageId ?? "", turnTerminal: true, turnSucceeded: true,
+        text: input.behavior === "allow" ? "T-000001 正在执行。" : "没能查到。" });
+      t.state = "completed";
+      return json({ ok: true, outcome: input.behavior === "allow" ? "allowed-once" : "rejected" });
+    }
     m = /^threads\/([\w-]+)\/messages$/.exec(path);
     if (m && req.method === "GET") {
       const t = threads.get(m[1]!)!;
-      if (t.bot !== "main" && hooks.onRead) await hooks.onRead(t);
+      if (roleOf(t.bot) === "sub" && hooks.onRead) await hooks.onRead(t);
       return json({ messages: t.lines, hasMore: false });
     }
     m = /^bots\/([\w-]+)\/messages$/.exec(path);
@@ -127,18 +154,20 @@ function fakeUpstream() {
       const t = threads.get(input.threadId)!;
       const bot = bots.get(m[1]!)!;
       const line: Line = { id: "u" + (++n), at: Date.now(), role: "user", kind: "text", sendId: input.sendId, text: input.text };
-      const scripted = !t.sends.has(input.sendId) && bot.id === "main" ? hooks.mainChat?.(input.text, line) : undefined;
+      const role = roleOf(bot.id);
+      const scripted = !t.sends.has(input.sendId) && role === "main" ? hooks.mainChat?.(input.text, line) : undefined;
       if (scripted) {
         t.sends.add(input.sendId);
         t.lines.push(line, ...scripted);
-        messages.push({ bot: bot.id, thread: t.id, text: input.text });
+        messages.push({ bot: role, thread: t.id, text: input.text });
         t.state = "needs-input";
       } else if (!t.sends.has(input.sendId)) {
         t.sends.add(input.sendId);
         t.lines.push(line);
-        messages.push({ bot: bot.id, thread: t.id, text: input.text });
+        // Tool registry L1: plans go to the planning Bot, recorded as "planner"; sub-Bots by their own id.
+        messages.push({ bot: role === "sub" ? bot.id : role, thread: t.id, text: input.text });
         let reply: string;
-        if (bot.id === "main") reply = hooks.plan(input.text, t.lines.find(l => l.role === "user")!.text!);
+        if (role !== "sub") reply = hooks.plan(input.text, t.lines.find(l => l.role === "user")!.text!);
         else {
           // Like a real sub-Bot, it reads the whole thread: a continuation says only what is new (PA-21 review P1-B).
           const all = t.lines.filter(l => l.role === "user").map(l => l.text ?? "").join("\n\n");
@@ -158,7 +187,7 @@ function fakeUpstream() {
     }
     json({ error: "unexpected " + req.method + " " + path }, 404);
   });
-  return { server, bots, threads, log, messages, hooks };
+  return { server, bots, threads, log, messages, hooks, mcp, responses };
 }
 
 describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and independent acceptance (PA-05)", () => {
@@ -169,6 +198,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   let origin = "", root = "";
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
   let headers: Record<string, string>;
+  // The app's config object: the tool registry test turns toolGateway on and off in place.
+  let cfg!: AppConfig;
   // PA-21 L2: the ledger is off for the PA-05 tests (as before) and on for the blocked-route test.
   let ledger = false;
   const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root, ledger }, managed: { root } });
@@ -236,7 +267,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const addr = fake.server.address();
     if (!addr || typeof addr === "string") throw new Error("no fake upstream");
     origin = "http://127.0.0.1:" + addr.port;
-    const config: AppConfig = {
+    const config: AppConfig = cfg = {
       nodeEnv: "test", host: "127.0.0.1", port: 4170, databaseUrl: databaseUrl!, localFixtureAuth: true,
       sessionSecret: "pa05-test-only-session-secret-1234567890123456789",
       botApiRateLimit: 100, botApiRateWindowMs: 60_000, localTaskOrigin: origin, nativeBotIds: [], workspaceRoot: root, managedRoot: root,
@@ -263,7 +294,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(done.map(t => [t.status, t.acceptance])).toEqual([["DONE", "PASSED"], ["DONE", "PASSED"], ["DONE", "PASSED"]]);
     const bots = await q<{ id: string; status: string; active_version: number }>("SELECT id,status,active_version FROM monitor_managed_bots WHERE capability='csv-export'");
     expect(bots).toHaveLength(1);
-    expect(fake.log.filter(l => l === "POST bots")).toHaveLength(1);
+    // One sub-Bot upstream; besides it only the planning Bot (tool registry L1), never a second sub-Bot.
+    expect([...fake.bots.values()].filter(b => b.id !== "main" && b.soul !== PLANNER_SOUL)).toHaveLength(1);
+    // L1: every plan went to the planning Bot (no tools), none to the main Bot.
+    const planner = plannerOf({ id: "main", name: "moni", instanceId: "local", model: "demo", intensity: "" });
+    // API engines (as OpenMausBot names them) plan with no tools at all; CLI engines keep only their native tools.
+    for (const id of ["openaiCompat", "openai-compat", "openai-compat-2", "groq"])
+      expect(plannerOf({ id: "main", name: "moni", instanceId: id, model: "m", intensity: "" }).managed!.toolScope.allow).toEqual([]);
+    for (const id of ["kiro", "codex", "minimaxCodeAgent"])
+      expect(plannerOf({ id: "main", name: "moni", instanceId: id, model: "m", intensity: "" }).managed!.toolScope.allow).toEqual(["native:*"]);
+    expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, browser: false, toolScope: { allow: ["native:*"], deny: [] } });
+    expect(fake.messages.filter(x => x.text.includes("你是主 Bot moni")).every(x => x.bot === "planner")).toBe(true);
     const trials = await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind='trial'");
     expect(trials[0]!.n).toBe(1);
     // The trial finished before the first task message reached the sub-Bot.
@@ -281,7 +322,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // A later task reuses it without another plan-time creation or trial.
     const later = await accept("[并发] 导出订单 4");
     expect((await settle([later.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
-    expect(fake.log.filter(l => l === "POST bots")).toHaveLength(1);
+    expect([...fake.bots.values()].filter(b => b.id !== "main" && b.soul !== PLANNER_SOUL)).toHaveLength(1);
     // Usage: duration and tokens per task run.
     const usage = await q<{ kind: string; duration_ms: string; input_tokens: string; output_tokens: string }>(
       "SELECT kind,duration_ms,input_tokens,output_tokens FROM monitor_managed_bot_runs WHERE managed_bot_id=$1 AND kind='task'", [bots[0]!.id]);
@@ -641,7 +682,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // The owner never reads the validator's internal text.
     expect(after!.summary).not.toMatch(/capability|acceptance|JSON|小写连字符/);
     expect(asked).toBe(6);
-    expect(fake.messages.filter(m => m.bot === "main" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(4);
+    expect(fake.messages.filter(m => m.bot === "planner" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(4);
     const threads = await q<{ seq: number; thread_id: string | null }>("SELECT seq,thread_id FROM monitor_task_plans WHERE task_id=$1 ORDER BY seq", [t.id]);
     expect(threads.map(r => r.seq)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(threads[3]!.thread_id).not.toBe(threads[0]!.thread_id);
@@ -783,6 +824,84 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status).toBe("READY");
       expect(await q("SELECT 1 FROM monitor_tasks WHERE request_id LIKE 'turn:%'")).toHaveLength(1);
     } finally { fake.hooks.mainChat = undefined; }
+  });
+
+  it("tool registry L4/L2/LC: the main Bot is narrowed and gets its own bound gateway; its gateway card is allowed, not handed over; off rolls back", async () => {
+    const server = gatewayServer("main");
+    const url = "http://127.0.0.1:4170/api/monitor/tools/mcp";
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    let n = 0;
+    fake.hooks.mainChat = (text, sent) => !text.includes("[进度]") ? undefined : [
+      { id: "g" + (++n), at: Date.now(), role: "bot", kind: "options", requestMessageId: sent.id,
+        card: { title: "Approval needed", subtitle: "{}", tool: `mcp__${server}__task_progress`, requestType: "permission", requestId: "gw" + n, options: ["Allow", "Deny"] } } as Line,
+    ];
+    cfg.toolGateway = { url };
+    try {
+      const sent = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "[进度] 现在做到哪了？" });
+      expect(sent.statusCode, sent.body).toBe(200);
+      // L4: narrowed before the send (no agents team or outbound tools), and the binding says so.
+      expect(fake.bots.get("main")!.toolScope).toEqual(mainToolScope(server));
+      expect(mainToolScope(server).allow).not.toContain("mcp:agents:*");
+      const [bound] = await q<{ profile: { main?: { server: string } } }>("SELECT profile FROM monitor_native_bots WHERE bot_id='main'");
+      expect(bound!.profile.main).toEqual({ server });
+      // P0-B: the entry was added switched off and without a Bot, then bound to the main Bot and switched on.
+      const entry = fake.mcp.get(server)!;
+      expect(entry).toMatchObject({ type: "http", url, bot: "main", enabled: true });
+      const token = entry.headers!.Authorization!.slice("Bearer ".length);
+      // LC (P0-A): the gateway card is allowed for the conversation, never handed over as a task.
+      const after = (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string; pending?: unknown; messages: { content: string }[] }>();
+      expect(fake.responses.at(-1)).toMatchObject({ requestId: "gw" + n, behavior: "allow", always: true });
+      expect(await q("SELECT 1 FROM monitor_tasks WHERE title LIKE '%做到哪了%'")).toHaveLength(0);
+      const done = after.status === "READY" ? after : (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string; messages: { content: string }[] }>();
+      expect(done.status).toBe("READY");
+      // The gateway itself: Bearer only, every call in the ledger, refusals too.
+      const rpc = (body: object, extra: Record<string, string> = {}) => app.inject({ method: "POST", url: "/api/monitor/tools/mcp",
+        headers: { authorization: "Bearer " + token, ...extra }, payload: { jsonrpc: "2.0", id: 1, ...body } });
+      const listing = (await rpc({ method: "tools/list" })).json<{ id: unknown; result: { tools: { name: string }[] } }>();
+      // The reply keeps the request's numeric id (a coerced "1" made the executor drop every reply).
+      expect(listing.id).toBe(1);
+      const listed = listing.result.tools.map(t => t.name);
+      expect(listed).toEqual(["task_progress", "ledger_query", "task_pause", "task_resume", "monitor_status", "asset_health"]);
+      expect((await rpc({ method: "tools/list" }, { origin: "http://127.0.0.1:4170" })).statusCode).toBe(401);
+      expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", payload: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).statusCode).toBe(401);
+      const progress = (await rpc({ method: "tools/call", params: { name: "task_progress", arguments: {} } })).json<{ result: { content: { text: string }[]; isError?: boolean } }>();
+      expect(progress.result.isError).toBeUndefined();
+      expect(JSON.parse(progress.result.content[0]!.text)).toHaveProperty("counts");
+      const missing = (await rpc({ method: "tools/call", params: { name: "ledger_query", arguments: { task: "T-999999" } } })).json<{ result: { isError?: boolean } }>();
+      expect(missing.result.isError).toBe(true);
+      // A sub-Bot token (no sub tools exist yet) is refused every main tool, 6 of 6, each with a ledger row.
+      const sub = await database.transaction(user, tx => issueToken(tx, { origin, botId: "some-sub", server: "moni00000000", role: "sub" }));
+      for (const name of listed) {
+        const r = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + sub.token },
+          payload: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: {} } } });
+        expect(r.json<{ result: { isError?: boolean } }>().result.isError).toBe(true);
+      }
+      // Revoked: refused on the very next call, and recorded.
+      await database.transaction(user, tx => revokeTokens(tx, { origin, botId: "main" }, "test"));
+      const revoked = (await rpc({ method: "tools/call", params: { name: "task_progress", arguments: {} } })).json<{ result: { isError?: boolean } }>();
+      expect(revoked.result.isError).toBe(true);
+      const ledgerRows = await q<{ tool: string; role: string; outcome: string; error_code: string | null }>(
+        "SELECT tool,role,outcome,error_code FROM monitor_tool_calls ORDER BY at,id");
+      expect(ledgerRows.filter(r => r.role === "sub").map(r => [r.outcome, r.error_code])).toEqual(listed.map(() => ["DENIED", "PERMISSION_DENIED"]));
+      expect(ledgerRows.at(-1)).toMatchObject({ tool: "task_progress", outcome: "DENIED", error_code: "TOKEN_REVOKED" });
+      expect(ledgerRows.find(r => r.tool === "ledger_query")).toMatchObject({ outcome: "FAILED", error_code: "NOT_FOUND" });
+      // The next send replaces the revoked token (and the entry's header) instead of failing.
+      await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "你好" });
+      const again = fake.mcp.get(server)!.headers!.Authorization!.slice("Bearer ".length);
+      expect(again).not.toBe(token);
+      expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + again },
+        payload: { jsonrpc: "2.0", id: 3, method: "tools/list" } })).json<{ result?: object }>().result).toBeDefined();
+      // Rolled back (MONITOR_TOOL_GATEWAY=0): every tool again, the marker gone, the token dead.
+      delete cfg.toolGateway;
+      await api("POST", `/chats/${main}/refresh`, {});
+      const last = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "再说一句" });
+      expect(last.statusCode, last.body).toBe(200);
+      expect(fake.bots.get("main")!.toolScope).toBeNull();
+      const [plain] = await q<{ profile: { main?: unknown } }>("SELECT profile FROM monitor_native_bots WHERE bot_id='main'");
+      expect(plain!.profile.main).toBeUndefined();
+      expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + again },
+        payload: { jsonrpc: "2.0", id: 4, method: "tools/list" } })).json<{ error?: object }>().error).toBeDefined();
+    } finally { fake.hooks.mainChat = undefined; delete cfg.toolGateway; }
   });
 
   it("R6 P0-2: changing a frozen test or config after the first check fails the rework; a main-Bot check file cannot be swapped", async () => {
@@ -1067,7 +1186,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [t.id])).toHaveLength(1);
       // Review P1-B: a rework in the same thread says what failed and "redo", not the whole task again.
       // Only this task's threads (the ones its first message opened), not other tests' reworks.
-      const mine = new Set(fake.messages.filter(m => m.bot !== "main" && m.text.includes("[卡住]")).map(m => m.thread));
+      const mine = new Set(fake.messages.filter(m => m.bot !== "main" && m.bot !== "planner" && m.text.includes("[卡住]")).map(m => m.thread));
       const reworks = fake.messages.filter(m => mine.has(m.thread) && m.text.startsWith("服务端独立验收没有通过"));
       expect(reworks.length).toBeGreaterThanOrEqual(2);
       for (const m of reworks) expect(m.text).not.toMatch(/新任务 T-|需求：\n/);
@@ -1135,7 +1254,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // Recorded as the owner's change.
       expect(await q("SELECT 1 FROM monitor_task_events WHERE task_id=$1 AND revision=2 AND actor='person'", [t.id])).toHaveLength(1);
       // Review P1-B: the answer went to the same thread with only the question, the answer and "continue".
-      const threads = fake.messages.filter(m => m.bot !== "main" && (m.text.includes("[问格式]") || m.text.includes("我的回答"))).map(m => m.thread);
+      const threads = fake.messages.filter(m => m.bot !== "main" && m.bot !== "planner" && (m.text.includes("[问格式]") || m.text.includes("我的回答"))).map(m => m.thread);
       expect(new Set(threads).size).toBe(1);
       expect(seen[1]).toMatch(/^你问我：导出成 CSV 还是 JSON？\n我的回答：JSON\n\n需求已按这个回答更新为第 2 版/);
       expect(seen[1]).not.toMatch(/新任务 T-|需求：|moni-report/);

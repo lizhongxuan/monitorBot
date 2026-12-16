@@ -1,5 +1,6 @@
-import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type MainBotState } from "./native-bots.ts";
-import { matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
+import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
+import { gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
+import { ensureMainTools } from "./main-tools.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
 import { randomUUID } from "node:crypto";
@@ -237,7 +238,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   }
   const demand = toolRequest ? undefined : await chatDemand(tx, actor, message, body.requestId, !!chat?.requestedDetails && !!requestIntent(chat.lastMessage), readOnly);
   const refs = chat && !demand ? await lookupReferences(tx, id, message, chat.refs) : [];
-  const taskHelp = config.localTaskOrigin && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
+  // Tool registry L2: with the gateway the main Bot answers "任务进度" itself (task_progress), instead of this canned line.
+  const taskHelp = config.localTaskOrigin && !config.toolGateway && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
   // PA-08 (R4 integration): the owner's saved preferences, read before "你记得什么" is answered and passed to the main Bot.
   const preferences = toolRequest ? [] : await preferencesFor(tx);
@@ -410,8 +412,10 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
   return true;
 }
 
-async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
+async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> {
   const { config, database } = deps;
+  // Tool registry L4/L2: a send on the main Bot first makes sure of its narrowed scope and its tool gateway.
+  const out = sent.profile && sent.message ? { ...sent, profile: await ensureMainTools(config, database, actor, sent.profile as Binding) } : sent;
   // Claim a single live request after verifying it, before responding. This
   // also serializes automatic public reads across tabs. A restart can only
   // inspect the original thread, never replay the response.
@@ -420,9 +424,10 @@ async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
     await database.transaction(storeScope(actor),async tx=>{
       const updated=await tx.query(`UPDATE monitor_chat_turns SET status='WORKING',answer=NULL,
           native_run=$6,version=version+1,updated_at=clock_timestamp()
-        WHERE ${scoped} AND id=$4 AND version=$5 AND status=$7`,
+        WHERE ${scoped} AND id=$4 AND version=$5 AND status=ANY($7::text[])`,
+        // Tool registry LC (real base): a gateway card the server answers itself may sit on a turn already waiting.
         [...owner(tx),out.turnId,version,JSON.stringify({...run,respondingAt:Date.now()}),
-          out.decision?"WAITING_APPROVAL":"WORKING"]);
+          out.decision?["WAITING_APPROVAL"]:["WORKING","WAITING_APPROVAL"]]);
       if(!updated.rowCount)reject(409,"请求已变化，请核对最新操作。");
       await appendAudit(tx,actor,{action:"chat.response.claimed",objectType:"chat",objectId:out.id,
         outcome:"SUCCEEDED",details:{turnId:out.turnId,actionId,behavior:out.decision?.behavior??"public-read"}});
@@ -433,8 +438,9 @@ async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
     : await exchange(config, out);
   // R7: the main session answers and looks things up. A permission card there (write a file, run a command)
   // means the message was hands-on work: stop that thread and run the work as a task in a sub-session.
+  // Tool registry LC (review P0-A): a card for the main Bot's own gateway tool is not hands-on work; it never becomes a task.
   if (out.profile && !out.decision && state.status === "WAITING_APPROVAL" && "run" in state && state.run?.pending?.kind === "permission"
-    && await handOverCard(deps, actor, { ...out, version }, state.run, state.thread ?? out.thread)) return;
+    && !gatewayAction(state.run.pending, out.profile) && await handOverCard(deps, actor, { ...out, version }, state.run, state.thread ?? out.thread)) return;
   await database.transaction(storeScope(actor), async tx => {
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,native_run=$8,version=version+1,updated_at=clock_timestamp()

@@ -492,6 +492,40 @@ async function mainProfile(tx: StoreTransaction, origin: string) {
   return id ? (await bindings(tx, origin)).find(b => b.id === id) : undefined;
 }
 
+/**
+ * Tool registry L1 (design P1-1, review F6): plans and improve rounds go to a
+ * planning Bot with the main Bot's model and no tools, not to the main Bot
+ * itself. The main Bot's tool list cost every plan request its bytes, and a
+ * tool it reached for there failed the plan (WAITING_APPROVAL). API engines
+ * take an empty allow list (no tools at all); CLI engines (kiro, codex, ...)
+ * can only narrow MCP servers, so they keep their own native tools and no MCP.
+ */
+export const PLANNER_SOUL = "你是 moni 的规划助手。只按每条消息的要求回复，不调用工具，不派活，不对外发送。";
+// Instance ids as OpenMausBot names them (openaiCompat, openai-compat-2, groq, ...).
+const API_ENGINE = /^(?:openai-?compat|mistral|minimax|cerebras|groq|greenference|modelgo|meta)(?:$|[-_:\d])/i;
+export function plannerOf(main: Binding): Binding {
+  const h = createHash("sha256").update("moni-planner/" + main.id).digest("hex");
+  const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${"89ab"[parseInt(h[16]!, 16) % 4]}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  // shortcut: the engine kind is read from the instance id; an API engine under another id keeps native tools (still no MCP).
+  const toolScope = { allow: API_ENGINE.test(main.instanceId) ? [] : ["native:*"], deny: [] };
+  return { id, name: "moni·规划", instanceId: main.instanceId, model: main.model, intensity: main.intensity,
+    managed: { toolScope, cwd: null, soulHash: createHash("sha256").update(PLANNER_SOUL).digest("hex") } };
+}
+
+/** Create the planning Bot, or bring its model, scope and prompt back to plannerOf(main) (narrowing only). One read when it is fine. */
+async function ensurePlanner(origin: string, p: Binding) {
+  try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
+  const [kind, value] = (p.intensity ?? "").split(":");
+  const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
+  const settings = { name: p.name, soul: PLANNER_SOUL, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
+  try {
+    await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: true });
+  } catch (e) {
+    if ((e as { statusCode?: number }).statusCode !== 409) throw e;
+    await native(origin, "bots/" + p.id, { ...settings, computer: null, modelSelection, requireAvailableModel: true }, "PATCH");
+  }
+}
+
 async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
   const rows = await tx.query<{ capability: string; name: string; duty: string; version: number; spec: SubBotSpec }>(
     `SELECT b.capability,b.name,b.duty,v.version,v.spec FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v
@@ -559,7 +593,10 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     `SELECT error FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4 AND seq=$5`,
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
-  const out = await converse(origin, p, input.profile, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch));
+  // L1: the plan goes to the tool-less planning Bot. A failure to set it up is counted by converse (its verify fails).
+  const planner = plannerOf(input.profile);
+  if (!plan.native_run) await ensurePlanner(origin, planner).catch(() => undefined);
+  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch));
   // R6 P2-2: how long this exchange has been waiting for an unreachable executor.
   const offline = await database.transaction(user, tx => tx.query<{ ms: number | null }>(`UPDATE monitor_task_plans
       SET offline_since=CASE WHEN $2 THEN coalesce(offline_since,clock_timestamp()) END WHERE id=$1
