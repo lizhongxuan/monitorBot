@@ -80,7 +80,7 @@ import { PATROL_REMAP, PATROL_RUN, enqueuePatrol, runPatrol } from "./monitor/pa
 import { runFieldRemap } from "./monitor/field-remap.ts";
 import { collectorCadence } from "./monitor/settings.ts";
 import { memberPluginSource, type PluginFetch } from "./monitor/plugins.ts";
-import { CHANNEL_WAKE, channelPass } from "./monitor/channels.ts";
+import { channelPass, coalesced, listenChannelWake } from "./monitor/channels.ts";
 import { ownerScope } from "./monitor/member-scope.ts";
 import { settingNumber } from "./monitor/settings.ts";
 
@@ -4440,11 +4440,12 @@ async function run(): Promise<void> {
   // Roles review P2-1: a channel send goes out as soon as it is told, not on the 60 s sweep. Every table that holds
   // something told (reminders, cards, asks, gaps, the outbox) notifies CHANNEL_WAKE on commit (074); one listening
   // connection wakes the relay. The sweep stays as the backstop for a lost connection.
-  const relayAll = () => { for (const scope of scopes) void channelPass(database, scope, config.sessionSecret).catch((e: unknown) =>
-    process.stderr.write(`channel send failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`)); };
-  const listener = await pool.connect();
-  listener.on("notification", (n) => { if (n.channel === CHANNEL_WAKE) relayAll(); });
-  await listener.query(`LISTEN ${CHANNEL_WAKE}`);
+  // Rereview P2-N3: one pass at a time (a burst of notifies is one more pass), and the listen survives a restart.
+  const relayAll = coalesced(async () => {
+    for (const scope of scopes) await channelPass(database, scope, config.sessionSecret).catch((e: unknown) =>
+      process.stderr.write(`channel send failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`));
+  });
+  const listener = listenChannelWake(pool, relayAll, { log: (line) => process.stderr.write(line + "\n") });
   // B3: task sends touch their job every few seconds, so a crashed send is
   // found within SUBMIT_STALE_MS, checked on the task loop, not after a minute.
   const taskSweep = async () => {
@@ -4498,7 +4499,7 @@ async function run(): Promise<void> {
   ]);
   clearInterval(reminders);
   clearInterval(ledger);
-  listener.release();
+  listener.stop();
   await database.close();
 }
 

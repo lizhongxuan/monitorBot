@@ -5,7 +5,7 @@ import { readDraft, saveDraft } from "./draft-storage";
 import { pendingLabel, type PendingSplit } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, botLoad, buildSubRows, doneHead, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, hashGroup, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
+import { batchLabel, botLoad, buildSubRows, doneHead, emptyRail, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, hashGroup, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -220,6 +220,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
   const p = elsewhere?.pending;
   // The 等你决定 group's own count is the tasks part of the one number; the rest waits elsewhere.
   const away = p ? p.total - p.tasks : 0;
+  const empty = emptyRail(rows.length, away);
   const [stopping, setStopping] = useState(false);
   const inFlight = useRef(false);
   const [stopNote, setStopNote] = useState("");
@@ -292,7 +293,8 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       </div>}
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
-          : !rows.length ? <div className="sub-empty"><p>还没有子会话</p><small>交给 {mainName} 的事需要单独执行时，会在这里出现。</small></div>
+          : empty ? <>{empty.askHead && part("ask", "等你决定")}
+            <div className="sub-empty"><p>{NO_TASKS}</p><small>交给 {mainName} 的事需要单独执行时，会在这里出现。</small></div></>
           : !groups.shown && !away ? <div className="sub-empty"><p>没有符合条件的任务</p><button className="text-link" onClick={() => { closeSearch(); setUi({ goal: "" }); }}>清除搜索</button></div>
           : <>{SUB_GROUPS.map(([k, l]) => <Fragment key={k}>{part(k, l)}</Fragment>)}</>}
       </div>

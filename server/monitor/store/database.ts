@@ -82,6 +82,15 @@ export async function asMember<T>(tx: StoreTransaction, userId: string, work: (t
   if (userId === tx.scope.userId) return work(tx);
   validateScope({ ...tx.scope, userId });
   await tx.client.query("SELECT set_config('app.user', $1, true)", [userId]);
-  try { return await work(new ScopedTransaction(tx.client, { ...tx.scope, userId })); }
-  finally { await tx.client.query("SELECT set_config('app.user', $1, true)", [tx.scope.userId]); }
+  const back = () => tx.client.query("SELECT set_config('app.user', $1, true)", [tx.scope.userId]);
+  let result: T;
+  try { result = await work(new ScopedTransaction(tx.client, { ...tx.scope, userId })); }
+  catch (error) {
+    // Rereview P2-N8: after a failed statement the transaction is aborted and putting app.user back fails too
+    // ("current transaction is aborted"); that must not hide the real error. The transaction rolls back anyway.
+    await back().catch(() => undefined);
+    throw error;
+  }
+  await back();
+  return result;
 }

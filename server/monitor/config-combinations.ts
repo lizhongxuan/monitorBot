@@ -204,7 +204,9 @@ export async function proposeCombination(tx: StoreTransaction, input: {
   return { kind: "created", combination: { ...combination, precheck: await precheck(tx, combination, loaded) } };
 }
 
-async function precheck(tx: StoreTransaction, combination: Record<string, unknown>, loaded: Loaded): Promise<PrecheckItem[]> {
+async function precheck(tx: StoreTransaction, combination: Record<string, unknown>, loaded: Loaded,
+  /** Rereview P2-N4: judge stored samples only, never read the source (a listing must not reach out inside its transaction). */
+  storedOnly = false): Promise<PrecheckItem[]> {
   const items: PrecheckItem[] = [];
   const add = (id: string, ok: boolean, detail: string) => items.push({ id, ok, detail });
   const snapshot = record(combination.snapshot);
@@ -249,7 +251,7 @@ async function precheck(tx: StoreTransaction, combination: Record<string, unknow
       const stored = (await tx.query<{ payload: Record<string, unknown> }>(
         `SELECT payload FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3
           ORDER BY received_at DESC, id DESC LIMIT 25`, [tx.scope.organizationId, tx.scope.projectId, String(capability.id)])).rows;
-      const payloads = stored.length ? stored.map((row) => row.payload)
+      const payloads = stored.length ? stored.map((row) => row.payload) : storedOnly ? []
         : (await adapter.readPage({ sourceId: String(capability.id), scope: record(capability.scope), now: new Date(), cursor: null, limit: 25 })).records.map((event) => event.payload);
       const outcomes = payloads.map((payload) => evaluateRuleDefinition(ruleDefinition, { ...payload, objectType: collectorDefinition.objectType }).outcome);
       // Stored events are newest first. After a format change the older ones may be in the old format: they are
@@ -413,7 +415,7 @@ export async function activateCombination(tx: StoreTransaction, id: string, opti
  * Roles review P1-3 (定法 2): the pre-check a revoke back to this SUPERSEDED pair would run, without switching anything
  * or taking a lock (the revoke card lists it). Returns the failed items, or null when there is no such pair.
  */
-export async function rollbackPrecheck(tx: StoreTransaction, id: string): Promise<PrecheckItem[] | null> {
+export async function rollbackPrecheck(tx: StoreTransaction, id: string, opts: { storedOnly?: boolean } = {}): Promise<PrecheckItem[] | null> {
   const combination = (await tx.query(`SELECT ${COMBINATION_COLUMNS} FROM monitor_config_combinations
       WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [tx.scope.organizationId, tx.scope.projectId, id])).rows[0] as Record<string, unknown> | undefined;
   if (!combination || combination.status !== "SUPERSEDED") return null;
@@ -422,7 +424,7 @@ export async function rollbackPrecheck(tx: StoreTransaction, id: string): Promis
     ruleStatus: loaded.rule?.status, ruleRunningVersion: loaded.rule?.runningVersion ?? null,
     ruleRunningCollectorVersionId: loaded.rule?.runningCollectorVersionId ?? null,
     collectorStatus: loaded.collector?.status, collectorRunningVersion: loaded.collector?.runningVersion ?? null } };
-  return (await precheck(tx, combination, loaded)).filter((item) => !item.ok);
+  return (await precheck(tx, combination, loaded, opts.storedOnly)).filter((item) => !item.ok);
 }
 
 /** Return to the newest earlier pair that still passes the same pre-check. */

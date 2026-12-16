@@ -3,8 +3,9 @@
 import { describe, expect, it } from "vitest";
 import { parseAnswer, TOUCHES_OWNER, type AnswerSource } from "./managed-bots/spec.ts";
 import { alwaysConfirmTopic } from "./proxy-answer.ts";
-import { groupRows, hashGroup, rowMeta, SUB_GROUPS, type SubRow } from "../../web/monitor/src/sessions.ts";
-import { ringTitle, toRing } from "../../web/monitor/src/ring.ts";
+import { coalesced, confirmLine, listenChannelWake } from "./channels.ts";
+import { emptyRail, groupRows, hashGroup, NO_TASKS, rowMeta, SUB_GROUPS, type SubRow } from "../../web/monitor/src/sessions.ts";
+import { ring, ringPending, ringSeen, ringTitle, toRing } from "../../web/monitor/src/ring.ts";
 import { OPEN_ASK_CARDS, WAITING_CARDS } from "../../web/monitor/src/pending-contract.ts";
 import type { ReminderView } from "../../web/monitor/src/reminder-contract.ts";
 
@@ -57,6 +58,101 @@ describe("P1-8: 响 is the tab title and (when allowed) a system notice; quiet o
     expect(toRing(items, new Set(["old"])).map(i => i.id)).toEqual(["alert"]);
     expect(ringTitle("MonitorBot", 2)).toBe("(2) MonitorBot");
     expect(ringTitle("MonitorBot", 0)).toBe("MonitorBot");
+  });
+});
+
+describe("P1-N1: a 等你决定 card rings like an alert (the one pending total)", () => {
+  it("a page in the background shows (1) when the total grows; the first read and a drop ring nothing; looking again puts the title back", () => {
+    const doc = { visibilityState: "hidden", title: "MonitorBot" };
+    const had = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = doc;
+    try {
+      expect(ringPending(undefined, 2)).toBe(0);
+      expect(doc.title).toBe("MonitorBot");
+      expect(ringPending(2, 3)).toBe(1);
+      expect(doc.title).toBe("(1) MonitorBot");
+      expect(ringPending(3, 2)).toBe(1);
+      // A reminder and a card add to the same count.
+      ring([reminder("alert-n1", { kind: "ALERT" })], new Set());
+      expect(doc.title).toBe("(2) MonitorBot");
+      doc.visibilityState = "visible";
+      ringSeen();
+      expect(doc.title).toBe("MonitorBot");
+      expect(ringPending(2, 3)).toBe(0); // in view: no count
+    } finally { (globalThis as { document?: unknown }).document = had; }
+  });
+});
+
+describe("P2-N1: a confirmation card reaches 飞书 in plain words", () => {
+  it("question, permission and a server-side request each read as the page card does, never as the code", () => {
+    expect(confirmLine({ code: "question", pending: { kind: "question", title: "列名用中文还是英文？", detail: "子 Bot 在问你。\n第二行" } }))
+      .toMatch(/^列名用中文还是英文？\n子 Bot 在问你。\n打开 MonitorBot/);
+    const write = confirmLine({ code: "tool.permission", pending: { kind: "permission", tool: "write_file", input: JSON.stringify({ path: "/w/周报.md", text: "x" }) } });
+    expect(write).toContain("子 Bot 想新建或改写一个文件：周报.md");
+    expect(confirmLine({ code: "code.merge", request: { target: "feat/x → release" } })).toContain("合并代码：feat/x → release");
+    expect(confirmLine({ code: "alert.criteria.change", request: { target: "x" }, explain: { what: "启用规则「发版后缺陷数」第 1 版" } })).toContain("启用规则「发版后缺陷数」第 1 版");
+    for (const s of [write, confirmLine({ code: "rework.extend" })]) expect(s).not.toMatch(/tool\.permission|rework\.extend|question/);
+  });
+});
+
+describe("P2-N3: the channel wake", () => {
+  it("a burst of wakes while a pass runs is one more pass, not one each", async () => {
+    // Order comes from the passes' own promises (no sleep): each pass ends when the test ends it.
+    const ends: (() => void)[] = [];
+    let runs = 0, started!: () => void;
+    let ran = new Promise<void>(r => { started = r; });
+    const go = coalesced(() => { runs++; started(); return new Promise<void>(r => ends.push(r)); });
+    go(); go(); go();
+    expect(runs).toBe(1);
+    ran = new Promise<void>(r => { started = r; });
+    ends[0]!();
+    await ran;
+    expect(runs).toBe(2);
+    ends[1]!();
+  });
+
+  it("a lost connection does not end the worker: it is dropped once, listened again, and wakes once on reconnect", async () => {
+    type H = { error?: (e: Error) => void; notification?: (n: { channel: string }) => void };
+    const clients: { h: H; released: unknown[]; queries: string[] }[] = [];
+    const listened: (() => void)[] = [];
+    const listening = () => new Promise<void>(r => listened.push(r));
+    const pool = { connect: async () => {
+      const c = { h: {} as H, released: [] as unknown[], queries: [] as string[] };
+      clients.push(c);
+      return { on: (e: "error" | "notification", fn: never) => { c.h[e] = fn; },
+        query: async (sql: string) => { c.queries.push(sql); listened.shift()?.(); },
+        release: (err?: unknown) => { c.released.push(err ?? true); } };
+    } };
+    const later: (() => void)[] = [];
+    let wakes = 0, woke: (() => void) | undefined;
+    const first = listening();
+    const l = listenChannelWake(pool as never, () => { wakes++; woke?.(); }, { later: (fn) => later.push(fn) });
+    await first;
+    expect(clients[0]!.queries).toEqual(["LISTEN monitor_channel_wake"]);
+    clients[0]!.h.notification!({ channel: "monitor_channel_wake" });
+    expect(wakes).toBe(1);
+    const lost = new Error("terminating connection due to administrator command");
+    clients[0]!.h.error!(lost);
+    clients[0]!.h.error!(lost);
+    expect(clients[0]!.released).toEqual([lost]);
+    expect(later).toHaveLength(1);
+    const again = listening(), reconnected = new Promise<void>(r => { woke = r; });
+    later.shift()!();
+    await again;
+    await reconnected;
+    expect(clients[1]!.queries).toEqual(["LISTEN monitor_channel_wake"]);
+    expect(wakes).toBe(2);
+    l.stop();
+    expect(clients[1]!.released).toEqual([true]);
+  });
+});
+
+describe("P2-N6 + §4 #8: the empty task list", () => {
+  it("says 还没有任务, and still shows the 等你决定 head when things wait elsewhere", () => {
+    expect(NO_TASKS).toBe("还没有任务");
+    expect(emptyRail(0, 3)).toEqual({ askHead: true });
+    expect(emptyRail(0, 0)).toEqual({ askHead: false });
+    expect(emptyRail(2, 3)).toBeUndefined();
   });
 });
 

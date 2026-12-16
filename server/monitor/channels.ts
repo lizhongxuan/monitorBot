@@ -10,6 +10,7 @@ import { appendAudit } from "./store/repositories.ts";
 import { readCredentials, type ChannelAuth } from "./plugins.ts";
 import { memberScopes } from "./member-scope.ts";
 import { inQuietHours, settingValue } from "./settings.ts";
+import { describeAction } from "../../web/monitor/src/action-text.ts";
 
 // alert and decision (等你决定的卡) go out in quiet hours too; notice (一行告知) and result (任务结果, D1 告知档) do not (定法 18).
 export type ChannelTier = "alert" | "decision" | "notice" | "result" | "test";
@@ -50,6 +51,29 @@ const NOT_SENT = (ref: string) => `NOT EXISTS (SELECT 1 FROM monitor_channel_sen
 
 interface Told { ref: string; tier: ChannelTier; title: string; body: string; at: Date; quiet: boolean | null }
 
+// Rereview P2-N1: what a confirmation card is about, in the server-side request's own words (critical cards).
+const REQUEST_LINE: Record<string, string> = { "scope.expand": "扩大权限", "alert.criteria.change": "改告警标准", "alert.recipient.change": "改告警接收人",
+  "code.merge": "合并代码", "production.release": "生产发布", "bot.tools.widen": "给子 Bot 加工具" };
+
+/** Rereview P2-N1: the card's one plain line, as the page shows it (TaskConfirmCard), never the internal code. */
+export function confirmLine(c: Record<string, unknown>): string {
+  const obj = (v: unknown) => v && typeof v === "object" ? v as Record<string, unknown> : undefined;
+  const str = (v: unknown) => typeof v === "string" ? v : "";
+  const request = obj(c.request), pending = obj(c.pending), explain = obj(c.explain);
+  let line: string;
+  if (request) {
+    const what = str(explain?.what);
+    const target = str(request.target);
+    line = what || [REQUEST_LINE[str(c.code)] ?? "一步要你同意的操作", target].filter(Boolean).join("：");
+  } else if (pending?.kind === "question") {
+    line = [str(pending.title), str(pending.detail).split("\n")[0]].filter(Boolean).join("\n");
+  } else if (pending?.kind === "permission") {
+    const a = describeAction(str(pending.tool), str(pending.input), "子 Bot");
+    line = a.target ? `${a.headline}：${a.target}` : a.headline;
+  } else line = "有一步要你决定";
+  return line + "\n打开 MonitorBot 在任务卡上决定。";
+}
+
 /** Copy what was told to this member since its channels were on into the outbox. Returns how many rows were written. */
 export async function relayToChannels(tx: StoreTransaction): Promise<number> {
   const since = (await tx.query<{ at: Date | null }>(`SELECT min(active_since) AS at FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'`,
@@ -63,7 +87,9 @@ export async function relayToChannels(tx: StoreTransaction): Promise<number> {
       FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.created_at >= ${window}
         AND ${NOT_SENT("'reminder:' || r.id")}
     UNION ALL
-    SELECT 'confirm:' || c.id, 'decision', left('等你决定：' || coalesce(t.title, '一个任务'), 300), left('要你确认：' || c.action, 2000), c.created_at, NULL
+    SELECT 'confirm:' || c.id, 'decision', left('等你决定：' || coalesce(t.title, '一个任务'), 300),
+        jsonb_build_object('code', c.action, 'request', c.request, 'pending', t.native_run->'pending', 'explain', t.native_run->'approval')::text,
+        c.created_at, NULL
       FROM monitor_confirmations c LEFT JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id
         AND t.user_id=c.user_id AND t.id=c.task_id
       WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.state='PENDING' AND c.expires_at > clock_timestamp()
@@ -93,7 +119,8 @@ export async function relayToChannels(tx: StoreTransaction): Promise<number> {
   for (const t of told) {
     // 定法 18: quiet is judged at the moment it was told (a NOTICE keeps the mark it was shown with).
     const quiet = t.quiet ?? inQuietHours(hours, new Date(t.at));
-    n += await queueChannelSend(tx, { ref: t.ref, tier: t.tier, title: t.title || "MonitorBot 提醒", body: t.body, quiet, toldAt: new Date(t.at) });
+    const body = t.ref.startsWith("confirm:") ? confirmLine(parse(t.body)) : t.body;
+    n += await queueChannelSend(tx, { ref: t.ref, tier: t.tier, title: t.title || "MonitorBot 提醒", body, quiet, toldAt: new Date(t.at) });
   }
   return n;
 }
@@ -106,6 +133,55 @@ export async function channelPass(database: MonitorDatabase, projectScope: Store
     sent += await flushChannelSends(database, scope, secret, send, now);
   }
   return sent;
+}
+
+/** Rereview P2-N3: one relay at a time. A wake while one runs only marks "run again once more", so a patrol that writes
+ * a batch of reminders starts one pass after the running one, not one pass (and connections) per notify. */
+export function coalesced(run: () => Promise<unknown>): () => void {
+  let running = false, again = false;
+  const go = (): void => {
+    if (running) { again = true; return; }
+    running = true;
+    void run().catch(() => undefined).finally(() => { running = false; if (again) { again = false; go(); } });
+  };
+  return go;
+}
+
+interface WakeClient { on(event: "notification", fn: (n: { channel: string }) => void): unknown; on(event: "error", fn: (e: Error) => void): unknown;
+  query(sql: string): Promise<unknown>; release(err?: Error | boolean): void }
+/**
+ * Rereview P2-N3: LISTEN on CHANNEL_WAKE that survives a Postgres restart. An `error` on the connection no longer kills
+ * the worker (an unhandled `error` event did): the broken connection is dropped and the worker listens again after
+ * `retryMs`, waking once on reconnect for what was told meanwhile. The 60 s sweep stays the backstop.
+ */
+export function listenChannelWake(pool: { connect(): Promise<WakeClient> }, wake: () => void,
+  opts: { retryMs?: number; log?: (line: string) => void; later?: (fn: () => void, ms: number) => unknown } = {}): { stop(): void } {
+  const retryMs = opts.retryMs ?? 5_000, later = opts.later ?? ((fn, ms) => setTimeout(fn, ms).unref());
+  let client: WakeClient | undefined, stopped = false;
+  const say = (what: string, e: unknown) => opts.log?.(`channel listen ${what}: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+  const connect = async (first: boolean): Promise<void> => {
+    if (stopped) return;
+    let mine: WakeClient;
+    try { mine = await pool.connect(); } catch (e) { say("failed", e); later(() => void connect(false), retryMs); return; }
+    let dead = false;
+    // An error event and the failed LISTEN may both come: the connection is dropped, and listened again, once.
+    const drop = (e: Error) => {
+      if (dead) return;
+      dead = true;
+      if (client === mine) client = undefined;
+      mine.release(e);
+      if (!stopped) later(() => void connect(false), retryMs);
+    };
+    mine.on("error", (e: Error) => { say("lost", e); drop(e); });
+    mine.on("notification", (n) => { if (n.channel === CHANNEL_WAKE) wake(); });
+    try { await mine.query(`LISTEN ${CHANNEL_WAKE}`); } catch (e) { say("failed", e); drop(e as Error); return; }
+    if (dead) return;
+    if (stopped) { dead = true; mine.release(); return; }
+    client = mine;
+    if (!first) wake();
+  };
+  void connect(true);
+  return { stop: () => { stopped = true; client?.release(); client = undefined; } };
 }
 
 export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;

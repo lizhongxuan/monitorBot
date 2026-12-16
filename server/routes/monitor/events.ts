@@ -56,14 +56,20 @@ function isLoopbackAddress(value: string): boolean {
  * found in its installing member's scope; its token is the plugin's first key. undefined when there is none (the
  * caller then answers 401 as for any unknown source).
  */
-async function webhookPluginCredential(database: MonitorDatabase, config: AppConfig, sourceId: string, authorization: string): Promise<SourcePushCredential | undefined> {
+export async function webhookPluginCredential(database: MonitorDatabase, config: AppConfig, sourceId: string, authorization: string): Promise<SourcePushCredential | undefined> {
   if (!authorization.startsWith("Bearer ")) return undefined;
   const { resolveWorkerScopes } = await import("../../worker-scopes.ts");
   const { memberScopes } = await import("../../monitor/member-scope.ts");
   const { readCredentials } = await import("../../monitor/plugins.ts");
   let projects;
   try { projects = resolveWorkerScopes(config); } catch { return undefined; }
-  for (const project of projects) for (const scope of await memberScopes(database, project)) {
+  for (const project of projects) {
+    // Rereview P2-N9: one cheap look first. A source that is no plugin's (any unknown Bearer on any id) is answered
+    // 401 without walking every member and opening their keys.
+    const plugin = await database.transaction(project, async (tx) => (await tx.query(`SELECT 1 FROM capabilities
+      WHERE organization_id=$1 AND project_id=$2 AND id::text=$3 AND source_ref LIKE 'plugin://%'`, [project.organizationId, project.projectId, sourceId])).rowCount);
+    if (!plugin) continue;
+    for (const scope of await memberScopes(database, project)) {
     const found = await database.transaction(scope, async (tx) => {
       const p = (await tx.query<{ id: string; needs: string[] }>(`SELECT id, ARRAY(SELECT jsonb_array_elements_text(manifest->'needs')) AS needs FROM monitor_plugins
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND kind='source' AND status='ACTIVE' AND manifest->>'adapter'='webhook'
@@ -73,6 +79,7 @@ async function webhookPluginCredential(database: MonitorDatabase, config: AppCon
       return token ? { sourceId, organizationId: scope.organizationId, projectId: scope.projectId, token, credentialRef: `plugin:${p.id}` } as SourcePushCredential : undefined;
     });
     if (found) return found;
+    }
   }
   return undefined;
 }

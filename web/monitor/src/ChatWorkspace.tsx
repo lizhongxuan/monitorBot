@@ -24,6 +24,7 @@ import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar, TokensBlock } from "./TaskControls";
 import { LocalReminders } from "./LocalReminders";
 import { pendingApi } from "./local-reminders";
+import { ringPending, ringSeen } from "./ring";
 import { OPEN_ASK_CARDS, PENDING_CHANGED, WAITING_CARDS, pendingLabel, type PendingSplit } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
@@ -221,15 +222,21 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   // D1: 等你决定 from its one source; read again whenever the cards here change, and at once when one is answered.
   const [pending, setPending] = useState<PendingSplit>();
   const [pendingTick, setPendingTick] = useState(0);
+  const pendingSeen = useRef<number | undefined>(undefined);
   useEffect(() => {
     const changed = () => setPendingTick(n => n + 1);
+    const seen = () => { if (document.visibilityState === "visible") ringSeen(); };
     window.addEventListener(PENDING_CHANGED, changed);
-    return () => window.removeEventListener(PENDING_CHANGED, changed);
+    document.addEventListener("visibilitychange", seen);
+    return () => { window.removeEventListener(PENDING_CHANGED, changed); document.removeEventListener("visibilitychange", seen); };
   }, []);
   useEffect(() => {
     if (!isMain) return;
     const controller = new AbortController();
-    const load = () => { if (document.visibilityState === "visible") pendingApi.get(controller.signal).then(setPending, () => undefined); };
+    // Rereview P1-N1: read in the background too, so a new 等你决定 card rings (tab title, system notice) like an alert.
+    const load = () => pendingApi.get(controller.signal).then(next => {
+      ringPending(pendingSeen.current, next.total); pendingSeen.current = next.total; setPending(next);
+    }, () => undefined);
     load();
     const timer = window.setInterval(load, 15_000);
     return () => { controller.abort(); window.clearInterval(timer); };

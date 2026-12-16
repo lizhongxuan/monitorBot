@@ -4,8 +4,9 @@
 // moni too on the owner's words. Turning it on widens: only the owner, on the page or on the card of a task that
 // stopped on it. moni's resident tools, moni_find / moni_call and the gates (cards, permission gateway, ledger, budget)
 // have no switch, so the main Bot's tool list stays the same every turn.
+import { readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { REGISTRY, type RegistryEntry } from "./tools/registry.ts";
@@ -117,7 +118,85 @@ export function secretFileRefusal(card: { tool: string; input: string }, env: No
   const text = card.input.normalize("NFC");
   // The two files by name (wherever MONITOR_HOME points), and MONITOR_HOME's own top level (not task folders below it).
   const top = new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\\\\/]+[^\\\\/\"'\\s]+[\"'\\s]|" + home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\"'\\s]*$");
-  if (/browser-session\.json|session-secret/.test(text) || top.test(text)) return "这是 MonitorBot 自己的登录和密钥文件，谁都不能读写";
+  if (/browser-session\.json|session-secret/.test(text) || top.test(text)) return SECRET_REFUSAL;
+  // Rereview P2-N5, second check: the words of the card as the shell would read them (quotes joined, ~ and $HOME
+  // expanded), each resolved through symlinks and globs; one that lands on MONITOR_HOME or its top level is refused.
+  // shortcut: other variables and command substitution are not expanded; the sandbox's read rules are the last guard.
+  const realHome = realish(home);
+  const cwd = jsonStrings(card.input).cwd;
+  for (const word of cardWords(card.input, env)) {
+    const at = isAbsolute(word) ? word : cwd && isAbsolute(cwd) ? join(cwd, word) : undefined;
+    if (at && landsInHome(at, realHome)) return SECRET_REFUSAL;
+  }
+}
+const SECRET_REFUSAL = "这是 MonitorBot 自己的登录和密钥文件，谁都不能读写";
+
+/** The path with every existing part's symlinks resolved (a missing tail is kept as written). */
+function realish(path: string): string {
+  const abs = resolve(path);
+  try { return realpathSync.native(abs); } catch { /* resolve the parent */ }
+  const parent = dirname(abs);
+  return parent === abs ? abs : join(realish(parent), basename(abs));
+}
+const GLOB = /[*?[]/;
+// shortcut: a glob matching more than this is refused unchecked; raise it if real cards hit it.
+const GLOB_MAX = 5_000;
+/** One path segment's glob as a regex (* ? and [...] as the shell reads them). */
+const segmentRe = (s: string) => new RegExp("^" + s.split("").map(c => c === "*" ? ".*" : c === "?" ? "." : c === "[" || c === "]" ? c
+  : c.replace(/[.+^${}()|\\]/g, "\\$&")).join("") + "$");
+/** What a glob matches on disk now, segment by segment (following symlinked folders, as the shell does). */
+function expandGlob(path: string): string[] | undefined {
+  let found: string[] = [sep];
+  for (const part of resolve(path).split(sep).filter(Boolean)) {
+    const next: string[] = [];
+    let re: RegExp | undefined;
+    try { re = GLOB.test(part) ? segmentRe(part) : undefined; } catch { return undefined; }
+    for (const at of found) {
+      if (!re) { next.push(join(at, part)); continue; }
+      let names: string[] = [];
+      try { names = readdirSync(at); } catch { /* not a folder: no match there */ }
+      for (const n of names) if (re.test(n) && (n[0] !== "." || part[0] === ".")) next.push(join(at, n));
+    }
+    if (next.length > GLOB_MAX) return undefined;
+    found = next;
+    if (!found.length) break;
+  }
+  return found;
+}
+/** MONITOR_HOME itself or one of its top-level entries, after symlinks and (for a glob) every match on disk. */
+function landsInHome(path: string, realHome: string): boolean {
+  const inTop = (p: string) => p === realHome || dirname(p) === realHome;
+  const paths = GLOB.test(path) ? expandGlob(path) : [path];
+  // A pattern that cannot be read, or matches too much to check, is refused rather than guessed.
+  return !paths || paths.some(p => inTop(realish(p)));
+}
+function jsonStrings(input: string): Record<string, string> {
+  try {
+    const v = JSON.parse(input) as unknown;
+    if (v && typeof v === "object" && !Array.isArray(v)) return Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string"));
+  } catch { /* not JSON */ }
+  return {};
+}
+/** Every string in the card, split into shell words: quotes joined (browser-sess""ion.json), escapes read, ~ and $HOME expanded. */
+export function cardWords(input: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const values = Object.values(jsonStrings(input));
+  const out: string[] = [];
+  for (const text of values.length ? values : [input]) {
+    out.push(text.trim());
+    let word = "", quote = "", has = false;
+    const end = () => { if (has) out.push(word); word = ""; has = false; };
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]!;
+      if (quote) { if (c === quote) quote = ""; else if (c === "\\" && quote === "\"" && i + 1 < text.length) word += text[++i]; else word += c; continue; }
+      if (c === "'" || c === "\"") { quote = c; has = true; continue; }
+      if (c === "\\" && i + 1 < text.length) { word += text[++i]; has = true; continue; }
+      if (/[\s;&|()<>`=]/.test(c)) { end(); continue; }
+      word += c; has = true;
+    }
+    end();
+  }
+  const home = env.HOME || homedir();
+  return [...new Set(out.filter(Boolean).map(w => w.replace(/^~(?=\/|$)/, home).replace(/\$\{HOME\}|\$HOME\b/g, home)))];
 }
 
 /** D10: the engine-native tool the switch reaches (registry no. 24): its file writes, answered on the executor's card. */

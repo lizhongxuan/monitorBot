@@ -7,7 +7,7 @@ import { createMonitorApp } from "../main.ts";
 import { seedLocalFixture } from "./seed.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
-import type { StoreTransaction } from "./store/types.ts";
+import type { StoredJob, StoreTransaction } from "./store/types.ts";
 import { isDisposableTestDatabaseUrl } from "./test-database.ts";
 import { ensureMainSession } from "./tasks.ts";
 import { checkSetting, inQuietHours, pickMonitor, settingNumber, type PollMonitor } from "./settings.ts";
@@ -234,7 +234,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     await tx(t => tellNotice(t, { event: "TRIAGE_UNKNOWN", target: { type: "rule", id: randomUUID(), name: "支付失败" }, version: 1, detail: "判不了" }));
     const ask = await tx(t => import("./setting-asks.ts").then(m => m.openAsk(t, { kind: "budget.raise", objectKey: "model.daily_limit", categories: ["budget.raise"],
       title: "调高花钱上限：模型每天 900 次", payload: { key: "model.daily_limit", from: 500, to: 900, fromText: "每天 500 次", toText: "每天 900 次", range: "0–1000 次" } })));
-    expect(await tx(relayToChannels)).toBeGreaterThanOrEqual(4);
+    // Rereview P2-N1: a task's confirmation card reaches the channel in the page's plain words, not its code ("question").
+    await q(`UPDATE monitor_tasks SET native_run=$2::jsonb WHERE id=$1`, [done.id, JSON.stringify({ pending: { kind: "question", id: "n1-card", turnId: "n1",
+      title: "列名用中文还是英文？", detail: "子 Bot 在问你。", options: [] } })]);
+    const { requestConfirmation } = await import("./authorization.ts");
+    const confirmId = await tx(t => requestConfirmation(t, { taskId: done.id, revision: 1, action: "question", actionDigest: "n1-card", targetDigest: "n1", ttlMs: 60_000 }));
+    expect(await tx(relayToChannels)).toBeGreaterThanOrEqual(5);
+    const [confirmSend] = await q<{ body: string }>("SELECT body FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref=$1", ["confirm:" + confirmId]);
+    expect(confirmSend!.body).toContain("列名用中文还是英文？");
+    expect(confirmSend!.body).not.toMatch(/question|要你确认：/);
+    await q("UPDATE monitor_confirmations SET state='EXPIRED' WHERE id=$1", [confirmId]);
     const sent = async (ref: string) => (await q<{ tier: string; outcome: string }>("SELECT tier, outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref=$1", [ref]))[0];
     expect(await sent("reminder:" + line!.id)).toEqual({ tier: "notice", outcome: "SKIPPED_QUIET" });
     expect(await sent("reminder:" + result)).toEqual({ tier: "result", outcome: "SKIPPED_QUIET" });
@@ -362,7 +371,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(ok).toMatchObject({ ok: true, status: "ACTIVE", read: 1 });
     expect(reads[0]).toMatchObject({ auth: "Bearer ghp_right", url: expect.stringContaining("sha=main") });
     // Stage 3b: the owner wanted a monitor, so the same thing goes on: the gap is closed, the ask waits for the draft.
-    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "draft", status: "OPEN", title: "GitHub 监控草稿等你审" });
+    // Rereview P2-N2: 定法 20 3b's own title, named for the monitor asked for.
+    expect((await asks()).find(a => a.id === card.id)).toMatchObject({ stage: "draft", status: "OPEN", title: "GitHub 提交监控草稿等你审" });
     expect(await q("SELECT status FROM gaps WHERE id=$1", [gap])).toEqual([{ status: "RESOLVED" }]);
     expect(await total()).toBe(base);
     // A data source is in the catalog (plugin://github): a monitor is built on it with no code change.
@@ -632,6 +642,50 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     await q("DELETE FROM monitor_plugins WHERE id='workerch'");
   });
 
+  it("P0-1 (rereview): a model limit the owner changed is the limit in the worker's scope", async () => {
+    const { ownerScope } = await import("./member-scope.ts");
+    const { ownerLimit } = await import("../worker.ts");
+    const { changeSetting } = await import("./settings.ts");
+    const owner = (await ownerScope(database, worker, origin))!;
+    const was = await database.transaction(owner, t => settingNumber(t, "model.daily_limit"));
+    expect(was).not.toBe(7);
+    await database.transaction(owner, t => changeSetting(t, { key: "model.daily_limit", value: 7, by: "owner" }));
+    try {
+      const limit = await ownerLimit(database, worker, config(), "model.daily_limit");
+      expect(limit).toBe(7);
+      // What the worker's model loop does with it (worker.ts processJob): the budget in the worker's own scope.
+      expect(await database.transaction(worker, t => modelBudgetLeft(t, limit))).toMatchObject({ limit: 7 });
+    } finally { await database.transaction(owner, t => changeSetting(t, { key: "model.daily_limit", value: was, by: "owner" })); }
+  });
+
+  it("P0-1 (rereview): a source plugin is read through pollCollector in the worker's scope, with the member's key", async () => {
+    const { pollCollector } = await import("../worker.ts");
+    const { saveCredentials, settleTrial, writeApproved, disablePlugin } = await import("./plugins.ts");
+    const { createCollectorWithVersion, setCollectorAction } = await import("./store/repositories.ts");
+    const checked = validateManifest({ ...GITHUB, id: "ghpoll" });
+    if (!checked.ok) throw new Error(checked.reason);
+    await tx(async t => { await writeApproved(t, checked.manifest, "owner"); await saveCredentials(t, config().sessionSecret, "ghpoll", { GITHUB_TOKEN: "ghp_poll" });
+      await settleTrial(t, "ghpoll", { ok: true, count: 0, reason: "", sample: [] }); });
+    const [cap] = await q<{ id: string }>("SELECT id FROM capabilities WHERE source_ref='plugin://ghpoll'");
+    const c = await tx(t => createCollectorWithVersion(t, { name: "GitHub 提交 poll", sourceType: "DATA_SOURCE",
+      content: { version: 1, cadenceSeconds: 300, definition: { capabilityId: cap!.id, objectType: "commit" } } }));
+    const reviewed = await api("POST", `/collectors/${String(c.id)}/versions/1/reviews`, { requestId: randomUUID(), expectedVersion: 1, decision: "approve" });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    await tx(t => setCollectorAction(t, { collectorId: String(c.id), expectedCurrentVersion: 1, action: "activate" }));
+    const auth: string[] = [];
+    const job = { id: randomUUID(), payload: { collectorId: String(c.id) } } as unknown as StoredJob;
+    const polled = await pollCollector(database, worker, job, { secret: config().sessionSecret, pluginFetch: async (_url, init) => {
+      auth.push(init.headers.authorization ?? "");
+      return { status: 200, text: async () => JSON.stringify([{ sha: "p0poll1", author: "li", time: "2026-12-17T01:00:00Z", message: "修登录超时" }]) };
+    } });
+    expect(polled).toMatchObject({ status: "DONE", emitted: 1 });
+    expect(auth.length).toBeGreaterThan(0);
+    expect(auth.every(a => a === "Bearer ghp_poll")).toBe(true);
+    expect(await q("SELECT count(*)::int AS n FROM source_events WHERE source_id=$1", [cap!.id])).toEqual([{ n: 1 }]);
+    await q("UPDATE collectors SET status='RETIRED' WHERE id=$1", [String(c.id)]);
+    await tx(t => disablePlugin(t, "ghpoll", "owner", null));
+  });
+
   it("P2-1: a send is claimed: two passes at once send it once; it is sent on the pass the wake starts, not on a 60 s sweep", async () => {
     const { channelPass } = await import("./channels.ts");
     await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
@@ -702,6 +756,33 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect((await page()).tools.find(t => t.name === "data_query")!.off).toBe(false);
     expect(await total()).toBe(before);
     for (const t of [one, two]) await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1", [t.id]);
+  });
+
+  it("P2-N7: 打开它 on one card leaves a task still stopping with a card that says the tool is on and waits for 继续", async () => {
+    const { blockTask } = await import("./tool-prefs.ts");
+    const made = async (message: string) => {
+      const t = (await api("POST", "/tasks", { requestId: randomUUID(), message })).json<{ task: { id: string; receipt: string } }>().task;
+      await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,thread_id='thread-'||id::text,native_run='{"run":"r1"}'::jsonb WHERE id=$1`, [t.id]);
+      return t;
+    };
+    const one = await made("查一下 npm 上 vue 的最新版本"), two = await made("查一下 npm 上 svelte 的最新版本");
+    await moni("tool_switch", { tool: "data_query", words: "别让它查数据" });
+    const [a1, a2] = [await tx(t => blockTask(t, one, "data_query")), await tx(t => blockTask(t, two, "data_query"))];
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id=$1", [one.id]);
+    expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(200);
+    const left = (await asks()).find(a => a.id === a2)!;
+    expect(left).toMatchObject({ status: "OPEN", yes: "继续", no: "换个做法" });
+    expect(left.said).toContain("已经打开了");
+    expect(left.said).not.toContain("你关了");
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id=$1", [two.id]);
+    expect((await api("POST", `/setting-asks/${a2}/answer`, { yes: true })).statusCode).toBe(200);
+    expect((await asks()).find(a => a.id === a2)).toMatchObject({ status: "APPROVED" });
+    for (const t of [one, two]) await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1", [t.id]);
+  });
+
+  it("P2-N8: a member's part that fails reports its own error, not the aborted transaction's", async () => {
+    const { asMember } = await import("./store/database.ts");
+    await expect(tx(t => asMember(t, "someone-else", s => s.query("SELECT 1/0")))).rejects.toThrow(/division by zero/);
   });
 
   it("P1-4 + P2-11: each 定法 20 stage has the server's title; 先不装 at 3a takes the plugin out; 先不建 at 3b ends it", async () => {
@@ -839,6 +920,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       payload: { requestId: "push-" + randomUUID(), sourceEventId: randomUUID(), objectType: "deploy", objectRef: "prod", payload: { env: "prod" } } });
     expect((await push("wrong")).statusCode).toBe(401);
     expect((await push("hook-token-1")).statusCode).toBeLessThan(300);
+    // Rereview P2-N9: an unknown Bearer on a source that is no plugin's costs one look, not a walk over every member's keys.
+    const { webhookPluginCredential } = await import("../routes/monitor/events.ts");
+    let opened = 0;
+    const counting = { transaction: (s: Parameters<typeof database.transaction>[0], w: Parameters<typeof database.transaction>[1]) => { opened++; return database.transaction(s, w); },
+      pool: (database as unknown as { pool: unknown }).pool } as unknown as MonitorDatabase;
+    const { resolveWorkerScopes } = await import("../worker-scopes.ts");
+    expect(await webhookPluginCredential(counting, config(), randomUUID(), "Bearer nobody")).toBeUndefined();
+    expect(opened).toBe(resolveWorkerScopes(config()).length);
+    opened = 0;
+    expect(await webhookPluginCredential(counting, config(), cap.id, "Bearer nobody")).toMatchObject({ token: "hook-token-1" });
+    expect(opened).toBeGreaterThan(1);
     await tx(t => disablePlugin(t, "hook", "owner", null));
     expect(await q("SELECT 1 FROM monitor_tool_endpoints WHERE name='hook' AND revoked_at IS NULL")).toHaveLength(0);
   });
@@ -858,6 +950,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(secretFileRefusal({ tool: "shell", input: `cat "${home}/session-secret"` }, { MONITOR_HOME: home })).toContain("谁都不能");
     expect(secretFileRefusal({ tool: "read_file", input: JSON.stringify({ path: "/Users/someone/MonitorBot/workspace/a.txt" }) }, { MONITOR_HOME: home })).toBeUndefined();
     expect(await tx(t => nativeRefusal(t, { tool: "read_file", input: JSON.stringify({ path: "/tmp/x/browser-session.json" }) }))).toContain("谁都不能");
+    // Rereview P2-N5: the second check reads the card as the shell would, and resolves symlinks and globs on disk.
+    const { mkdtemp, mkdir, writeFile, symlink, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "n5-"));
+    try {
+      const real = join(dir, "MonitorBot");
+      await mkdir(join(real, "tasks"), { recursive: true });
+      await writeFile(join(real, "browser-session.json"), "{}");
+      await writeFile(join(real, "config.json"), "{}");
+      await symlink(real, join(dir, "link"));
+      const env = { MONITOR_HOME: real, HOME: dir };
+      const shell = (command: string, cwd?: string) => secretFileRefusal({ tool: "shell", input: JSON.stringify({ command, ...(cwd ? { cwd } : {}) }) }, env);
+      expect(shell(`cat ${real}/b*-session.json`)).toContain("谁都不能");
+      expect(shell(`cat ${dir}/link/config.json`)).toContain("谁都不能");
+      expect(shell(`ls ${dir}/li*/`)).toContain("谁都不能");
+      expect(shell("cat ./config.json", `${dir}/link`)).toContain("谁都不能");
+      expect(shell(`cd ${dir}/link && cat c*`)).toContain("谁都不能");
+      // Below the top level (task folders) and elsewhere stays allowed.
+      expect(shell(`cat ${real}/tasks/a.txt`)).toBeUndefined();
+      expect(shell(`cat ${dir}/link/tasks/*.txt`)).toBeUndefined();
+      expect(shell("cat ~/notes.txt")).toBeUndefined();
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
   it("P2-10: a database that ran another copy of a migration is refused with both checksums and the way out", async () => {

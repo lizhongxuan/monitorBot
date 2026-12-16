@@ -87,6 +87,14 @@ function view(r: AskRow): SettingAskView {
       break;
     }
     case "tool.blocked":
+      if (p.opened === true) {
+        // Rereview P2-N7: opened on another task's card while this one was still stopping.
+        said = `「${toolLabel(blockedTool(r))}」已经打开了。${p.task ? `「${p.task}」` : "这个任务"}停好后点「继续」，从停下的那一步接着做。`;
+        facts = [["工具", `${toolLabel(blockedTool(r))}（${blockedTool(r)}）`], ["继续", "子 Bot 从停下的这一步重做"],
+          ["换个做法", "把「不用这个工具」写进任务的新一版，重新安排做法"]];
+        yes = "继续";
+        break;
+      }
       said = `${p.task ? `「${p.task}」` : "这个任务"}停在这一步：要用「${toolLabel(blockedTool(r))}」，这个工具你关了。要打开它，还是换个做法？`;
       facts = [["工具", `${toolLabel(blockedTool(r))}（${blockedTool(r)}）`], ["打开它", "重新打开这个工具，子 Bot 从停下的这一步重做。以后 moni 和它派的子 Bot 都能用"],
         ["换个做法", "工具还关着。把「不用这个工具」写进任务的新一版，重新安排做法"]];
@@ -197,10 +205,14 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
       const tool = blockedTool(r);
       const others = (await tx.query<AskRow>(`SELECT * FROM monitor_setting_asks WHERE ${scoped} AND kind='tool.blocked' AND status='OPEN'
         AND id<>$4 AND payload->>'tool'=$5 FOR UPDATE`, [...owner(tx), id, tool])).rows;
-      if (r.task_id && !await resumeTask(tx, r.task_id, id)) fail(409, "任务还在停下，几秒后再点「打开它」。");
+      if (r.task_id && !await resumeTask(tx, r.task_id, id)) fail(409, `任务还在停下，几秒后再点「${p.opened === true ? "继续" : "打开它"}」。`);
       await turnOn(tx, tool, "owner");
       await close(tx, id, "APPROVED", "done", "打开它");
-      for (const o of others) if (!o.task_id || await resumeTask(tx, o.task_id, o.id)) await close(tx, o.id, "APPROVED", "done", "打开它");
+      for (const o of others) {
+        if (!o.task_id || await resumeTask(tx, o.task_id, o.id)) await close(tx, o.id, "APPROVED", "done", "打开它");
+        // Rereview P2-N7: a task still stopping keeps its card, which now says the tool is on and waits for 继续.
+        else await tx.query(`UPDATE monitor_setting_asks SET payload = payload || '{"opened":true}'::jsonb WHERE ${scoped} AND id=$4`, [...owner(tx), o.id]);
+      }
       notice = `「${toolLabel(tool)}」打开了，任务从停下的那一步接着做。`;
       break;
     }
@@ -220,6 +232,12 @@ async function withdrawTrial(tx: StoreTransaction, pluginId: string): Promise<vo
   await appendAudit(tx, { action: "plugin.trial.withdrawn", objectType: "plugin", objectId: pluginId, outcome: "SUCCEEDED", details: { back: p.previous ? p.previous.version : null } });
 }
 
+/** 定法 20 3b's title: the gap's monitor ("GitHub 提交监控") + 草稿等你审, or the plugin's name when no gap names it. */
+function draftTitle(name: string, gapTitle: string | null): string {
+  const what = gapTitle?.trim() ? gapTitle.trim() : `${name} `;
+  return `${what}${what.endsWith("监控") ? "" : "监控"}草稿等你审`;
+}
+
 /** Roles review P2-11: 定法 20's title of each stage, from the server, so every place that lists the ask says the same. */
 function stageTitle(r: AskRow): string {
   if (!["plugin.install", "channel.add", "plugin.upgrade"].includes(r.kind)) return r.title;
@@ -228,6 +246,8 @@ function stageTitle(r: AskRow): string {
   if (r.stage === "ask" && r.kind === "plugin.install" && r.gap_id) return cut(`缺 ${name} 数据来源`);
   if (r.stage === "key") return cut(`等你填 ${name} 钥匙`);
   if (r.stage === "fail") return cut(`${name} 试读失败：${r.reason ?? "没读到数据"}`);
+  // Rereview P2-N2 (定法 20 3b): "GitHub 提交监控草稿等你审", named for the monitor the owner asked for.
+  if (r.stage === "draft") return cut(draftTitle(name, typeof r.payload.gapTitle === "string" ? r.payload.gapTitle : null));
   return r.title;
 }
 
@@ -268,8 +288,9 @@ export async function settleAskTrial(tx: StoreTransaction, pluginId: string, ok:
     // 定法 20 stage 3b: the owner wanted a monitor (the ask came from a missing source). The source is filled (its gap
     // closes in the same transaction), and the same ask stays open, now titled for the draft, until the draft is reviewed.
     const name = ((await getPlugin(tx, pluginId))?.name ?? pluginId).slice(0, 40);
+    const gapTitle = (await reread(tx, r.id))?.payload.gapTitle;
     await tx.query(`UPDATE monitor_setting_asks SET stage='draft', reason=NULL, title=$5 WHERE ${scoped} AND id=$4`,
-      [...owner(tx), r.id, `${name} 监控草稿等你审`]);
+      [...owner(tx), r.id, draftTitle(name, typeof gapTitle === "string" ? gapTitle : null).slice(0, 120)]);
     await tx.query(`UPDATE gaps SET status='RESOLVED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status IN ('OPEN','RECHECKING')`,
       [tx.scope.organizationId, tx.scope.projectId, r.gap_id]);
     await settleDraftAsks(tx);

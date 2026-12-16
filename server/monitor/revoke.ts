@@ -5,7 +5,8 @@ import { activateCombination, classifyChange, rollbackPrecheck, type ChangeClass
 import { rollback as rollbackBot } from "./managed-bots/runner.ts";
 
 /** The pre-check items that mean "the source cannot be read" after a revoke (定法 2); the owner may confirm past them. */
-const UNREADABLE = ["source", "authorization", "samples"];
+const UNREADABLE = ["source", "samples"];
+const AUTH = "authorization";
 import { correctProxyAnswer } from "./proxy-answer.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
@@ -89,18 +90,26 @@ async function combinationChanges(tx: StoreTransaction): Promise<Change[]> {
     // 定法 2 (roles review P1-3): a revoke after which the source cannot be read any more (the old rule cannot judge the
     // newest data, or the old pair's source or key is gone) changes results: the item is a confirmation, it says so.
     // No stored sample at all is not "cannot be read": there is nothing to judge either way.
-    const unreadable = ((await rollbackPrecheck(tx, row.previousId)) ?? [])
-      .filter((c) => UNREADABLE.includes(c.id) && !(c.id === "samples" && c.detail === "没有可核对的样本。"));
-    const changeClass = unreadable.length ? "alert.criteria.change" : classifyChange(now, back, samples);
+    // Rereview P2-N4: (b) the listing judges stored samples only and never reads the source inside this transaction;
+    // (a) a changed read scope, key or source version is its own class (会多给权限), never folded into 会改告警结果.
+    const failed = ((await rollbackPrecheck(tx, row.previousId, { storedOnly: true })) ?? [])
+      .filter((c) => (UNREADABLE.includes(c.id) || c.id === AUTH) && !(c.id === "samples" && c.detail === "没有可核对的样本。"));
+    const unreadable = failed.filter((c) => c.id !== AUTH), widens = failed.filter((c) => c.id === AUTH);
+    const changeClass: RevokeClass = widens.length ? "access.widen" : unreadable.length ? "alert.criteria.change" : classifyChange(now, back, samples);
+    const effect = [
+      ...(widens.length ? [`撤回后会用回当时的读取权限：${widens.map((c) => c.detail).join(" ")}`] : []),
+      ...(unreadable.length ? [`撤回后会再读不到：${unreadable.map((c) => c.detail).join(" ")}`] : []),
+    ];
     changes.push({
       key: `combination:${row.id}:${new Date(row.activatedAt).getTime()}`, type: "combination", objectId: row.id, at: row.activatedAt,
       by: row.createdBy === tx.scope.userId ? "you" : "moni",
       what: `「${row.ruleName}」从 v${row.previousRuleVersion} 换成 v${row.ruleVersion}`,
       changeClass,
-      effect: unreadable.length ? `撤回后会再读不到：${unreadable.map((c) => c.detail).join(" ")}撤回后「${row.ruleName}」先停止自动修理，等你恢复。`
+      effect: effect.length ? `${effect.join("")}撤回后「${row.ruleName}」先停止自动修理，等你恢复。`
         : changeClass === "result_preserving" ? null
         : `撤回后「${row.ruleName}」退回 v${row.previousRuleVersion}，用最近 ${samples.length} 条数据核对不能证明提醒结果不变。`,
-      before: { combinationId: row.id, ruleVersion: row.ruleVersion },
+      // The checks the card told the owner about: a confirmed revoke lets exactly these through, nothing more.
+      before: { combinationId: row.id, ruleVersion: row.ruleVersion, ...(failed.length ? { told: failed.map((c) => c.id) } : {}) },
       after: { combinationId: row.previousId, ruleVersion: row.previousRuleVersion, ruleId: row.ruleId },
     });
   }
@@ -379,7 +388,7 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     // 定法 2 (roles review P1-3): a source that cannot be read after it was listed as such and confirmed (the card is the
     // confirmation card); anything else that fails the re-check (a version moved, an approval gone) is not revoked.
     const back = await activateCombination(tx, String(change.after.combinationId), { allowStatus: "SUPERSEDED",
-      ignoreChecks: confirm && change.changeClass === "alert.criteria.change" ? ["samples", "freshness", ...UNREADABLE] : ["samples", "freshness"] });
+      ignoreChecks: ["samples", "freshness", ...(confirm && Array.isArray(change.before.told) ? change.before.told as string[] : [])] });
     if (back.kind !== "activated") fail(409, `撤回后会再读不到数据，要你在撤回卡上确认：${back.kind === "conflict" ? back.message : "复查没通过"}`);
     // 定法 2 / 红线 9: no automatic repair of this rule until the owner restores; the grants paused here are kept on the
     // revocation, so 恢复 puts exactly those back.

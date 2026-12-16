@@ -11,6 +11,12 @@ export const SUB_GROUPS: readonly [SubGroup, string][] = [["ask", "等你决定"
 export function hashGroup(hash: string): SubGroup | undefined {
   return /^#tasks\/(ask|run|pause|done)$/.exec(hash)?.[1] as SubGroup | undefined;
 }
+/** Rereview §4 #8: the empty list says 任务, as the design does. */
+export const NO_TASKS = "还没有任务";
+/** Rereview P2-N6: with no task at all, the 等你决定 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */
+export function emptyRail(tasks: number, away: number): { askHead: boolean } | undefined {
+  return tasks ? undefined : { askHead: away > 0 };
+}
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
 export type SubFilter = "all" | SubGroup;
 
