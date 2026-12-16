@@ -1531,38 +1531,36 @@ async function recheckGap(database: MonitorDatabase, scope: StoreScope, job: Sto
     if (!gap) return { status: "FAILED", reason: "缺口记录不存在。" };
     const requestIds = Array.isArray(gap.requestIds) ? gap.requestIds.filter((id): id is string => typeof id === "string") : [];
     const requests = await listMonitorRequests(tx, { ids: requestIds });
-    const request = requests[0];
-    const capabilities = request ? await listCapabilities(tx, {
-      objectType: String(request.objectType ?? ""),
-      status: "ACTIVE",
-      scope: record(request.scope),
-    }) : [];
-    const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, request), request);
-    const available = readiness.capability !== null;
-    const blockerText = capabilityBlockerText(readiness.blocker, request);
-    // Rechecking a conversational request must also prepare the missing drafts.
-    const prepareDrafts = available && request?.source === "chat" && gap.gapKey === `request-capability:${request.groupKey}`;
-    if (prepareDrafts && request) {
-      const prepared = await prepareRequest(tx, String(request.id));
-      if (prepared.status !== "READY") throw new Error("REQUEST_SOURCE_CHANGED");
+    // Retest ⑧: assess EVERY related request on its own object/scope. The gap resolves only when they all have a
+    // capability; otherwise the ones still missing are named in the gap, and each request keeps its own status.
+    const assessed: { r: typeof requests[number]; readiness: ReturnType<typeof assessCapabilityReadiness>; available: boolean }[] = [];
+    for (const r of requests) {
+      const capabilities = await listCapabilities(tx, { objectType: String(r.objectType ?? ""), status: "ACTIVE", scope: record(r.scope) });
+      const readiness = assessCapabilityReadiness(matchingRequestCapabilities(capabilities, r), r);
+      assessed.push({ r, readiness, available: readiness.capability !== null });
     }
+    const allAvailable = assessed.length > 0 && assessed.every((a) => a.available);
+    for (const a of assessed) {
+      // Rechecking a conversational request must also prepare the missing drafts (which sets its own status).
+      const prepareDrafts = a.available && a.r.source === "chat" && gap.gapKey === `request-capability:${a.r.groupKey}`;
+      if (prepareDrafts) {
+        const prepared = await prepareRequest(tx, String(a.r.id));
+        if (prepared.status !== "READY") throw new Error("REQUEST_SOURCE_CHANGED");
+      } else {
+        await updateMonitorRequestStatus(tx, { id: String(a.r.id), status: a.available ? "READY" : "NEEDS_CLARIFICATION", expectedVersion: Number(a.r.version) });
+      }
+    }
+    const missing = assessed.filter((a) => !a.available).map((a) => capabilityBlockerText(a.readiness.blocker, a.r));
     const updated = await upsertGap(tx, {
       id: gapId, gapKey: String(gap.gapKey), kind: String(gap.kind), title: String(gap.title),
-      reason: available ? "复检通过：范围内存在可读取、参数已校验的数据能力。" : blockerText.reason,
-      impact: String(gap.impact ?? ""), recommendation: available ? "" : blockerText.recommendation,
-      relatedRequestIds: requestIds, evidence: [{ kind: "capability_recheck", available, blocker: readiness.blocker,
-        matchingCapabilityTypes: [...new Set(readiness.matching.map((capability) => String(capability.sourceType ?? "UNKNOWN")))].slice(0, 10),
-        checkedAt: new Date().toISOString() }],
-      status: available ? "RESOLVED" : "OPEN",
+      reason: allAvailable ? "复检通过：范围内存在可读取、参数已校验的数据能力。" : (missing.map((b) => b.reason).join("；") || "仍缺可用数据能力。"),
+      impact: String(gap.impact ?? ""), recommendation: allAvailable ? "" : missing.map((b) => b.recommendation).filter(Boolean).join("；"),
+      relatedRequestIds: requestIds, evidence: [{ kind: "capability_recheck", available: allAvailable,
+        requests: assessed.map((a) => ({ id: a.r.id, available: a.available, blocker: a.readiness.blocker })), checkedAt: new Date().toISOString() }],
+      status: allAvailable ? "RESOLVED" : "OPEN",
     });
-    for (const candidate of requests) {
-      if (prepareDrafts) continue;
-      await updateMonitorRequestStatus(tx, {
-        id: String(candidate.id), status: available ? "READY" : "NEEDS_CLARIFICATION", expectedVersion: Number(candidate.version),
-      });
-    }
-    await appendAudit(tx, { action: "gap.recheck.complete", objectType: "gap", objectId: gapId, outcome: "SUCCEEDED", details: { available, status: updated.status } });
-    return { status: updated.status, available };
+    await appendAudit(tx, { action: "gap.recheck.complete", objectType: "gap", objectId: gapId, outcome: "SUCCEEDED", details: { available: allAvailable, status: updated.status } });
+    return { status: updated.status, available: allAvailable };
   });
 }
 
