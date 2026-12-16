@@ -135,7 +135,7 @@ export async function verifyRemap(input: VerifyInput): Promise<Check[]> {
     const first = input.fresh.map((event) => outcome(v2, event.payload));
     const again = [...input.fresh, ...input.fresh].map((event) => outcome(v2, event.payload)).slice(input.fresh.length);
     const ok = ids.length > 0 && new Set(ids).size === ids.length && stable(first) === stable(again);
-    return { id: "duplicate", ok, detail: ok ? `同一批 ${ids.length} 条数据重复判断结果一致，来源事件号不重复（重复到达按事件号去重）。`
+    return { id: "duplicate", ok, detail: ok ? `同一批 ${ids.length} 条数据判两次结果一致，这批数据里来源事件号不重复。`
       : "重复判断结果不一致，或新数据里有重复的来源事件号。" };
   };
   const fresh = async (): Promise<Check> => {
@@ -319,7 +319,7 @@ export function meaningCheck(input: { mapping: Mapping; v2: unknown; history: Ar
   if (input.history.length >= 5 && now.length >= 3 && Math.abs(share(now) - was) > 0.5)
     problems.push(`新数据的风险比例（${Math.round(share(now) * 100)}%）和历史（${Math.round(was * 100)}%）差得太多`);
   return { id: "meaning", ok: !problems.length, detail: problems.length
-    ? problems.join("；") + "。可能换了单位或含义，不自动替换，请本人确认。"
+    ? problems.join("；") + "。可能换了单位或含义，不自动替换，等你决定。"
     : "字段名单位一致，数值量级和风险比例与历史相近。" };
 }
 
@@ -334,7 +334,7 @@ async function grantCheck(tx: StoreTransaction, p: Prepared): Promise<Check> {
   const sameRule = granted !== undefined && (stable(granted) === stable(p.v1) || Object.keys(p.mapping).length > 0
     && stable(stripFields(granted)) === stable(stripFields(p.v1)));
   if (!sameRule) return { id: "grant", ok: false, detail: "规则的比较方式、阈值或单位在授权后改过，预授权不再适用，退回逐次确认。" };
-  if (p.candidate) return { id: "grant", ok: false, detail: "规则已有待本人确认的候选组合，不自动覆盖。" };
+  if (p.candidate) return { id: "grant", ok: false, detail: "规则已有等你决定的候选组合，不自动覆盖。" };
   if (p.currentVersion !== p.fromVersion) return { id: "grant", ok: false, detail: "规则有未生效的新版本，不自动替换。" };
   return { id: "grant", ok: true, detail: `预授权 ${p.grantId} 覆盖字段 ${Object.keys(p.mapping).join("、")}。` };
 }
@@ -384,7 +384,7 @@ async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: st
       ROLLED_BACK: `「${p.ruleName}」自动切换到 v${run.toVersion} 后复核未通过，已回退到 v${p.fromVersion}。${run.reason}`,
       SWITCH_FAILED: `「${p.ruleName}」自动切换失败，仍用 v${p.fromVersion}。${run.reason}`,
       FAILED: `「${p.ruleName}」自动修复复验未通过，仍用 v${p.fromVersion}。${run.reason}`,
-      NEEDS_CONFIRM: `「${p.ruleName}」字段 ${mapping} 不能自动替换，需要本人确认。${run.reason}`,
+      NEEDS_CONFIRM: `「${p.ruleName}」字段 ${mapping} 不能自动替换，等你决定。${run.reason}`,
     };
     // One notice per attempt on the fault's own alert; the verification itself sent nothing.
     await notifyFault(tx, faultId, `remap:${saved.id}`, {

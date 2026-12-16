@@ -162,7 +162,7 @@ export async function recordDecision(tx: StoreTransaction, input: DecisionInput)
      VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,'user')
      ON CONFLICT (organization_id,project_id,user_id,pattern_digest,item_ref) WHERE source='user'
      DO UPDATE SET choice=EXCLUDED.choice,decided_at=clock_timestamp(),task_id=EXCLUDED.task_id,task_revision=EXCLUDED.task_revision
-       WHERE d.choice IS DISTINCT FROM EXCLUDED.choice
+       WHERE d.choice IS DISTINCT FROM EXCLUDED.choice OR d.task_id IS DISTINCT FROM EXCLUDED.task_id OR d.task_revision IS DISTINCT FROM EXCLUDED.task_revision
      RETURNING d.id,(xmax=0) AS inserted`,
     [...owner(tx), randomUUID(), digest, JSON.stringify(pattern), itemRef, input.taskId ?? null, revision, choice])).rows[0];
   if (!written) {

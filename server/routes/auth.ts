@@ -175,7 +175,7 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
       return reply.redirect(authorizationUrl.href);
     } catch (error) {
       // Retest F P2: the reason goes to the server log (it was dropped).
-      request.log.warn({ err: error }, "oidc start failed");
+      _request.log.warn({ err: error }, "oidc start failed");
       return reply.code(503).send({ error: { code: "OIDC_UNAVAILABLE", message: "企业身份服务暂时不可用" } });
     }
   });

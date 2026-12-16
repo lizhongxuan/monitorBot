@@ -134,7 +134,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
       for (const item of related) {
         const current = Number(item.version ?? request.version);
         if (item.status !== finalStatus) {
-          await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current });
+          if (!await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current })) throw new Error("REQUEST_VERSION_CONFLICT");
         }
       }
       await appendAudit(tx, { action: "request.trial.complete", objectType: "request", objectId: requestId, outcome: "SUCCEEDED", details: { status: "GAPS", capabilityId: null, gapIds: gaps, draftsCreated: false } });
@@ -246,7 +246,7 @@ export async function prepareRequest(tx:StoreTransaction, requestId:string, botD
     for (const item of related.length ? related : [request]) {
       const current = Number(item.version ?? request.version);
       if (item.status !== finalStatus) {
-        await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current });
+        if (!await updateMonitorRequestStatus(tx, { id: String(item.id), status: finalStatus, expectedVersion: current })) throw new Error("REQUEST_VERSION_CONFLICT");
       }
     }
     return { status:"READY" as const, request, available, collector, collectorName, rule, newRule, newCollector, gapIds:gaps };

@@ -139,7 +139,7 @@ export async function evaluateConnectionEvent(tx: StoreTransaction, job: StoredJ
     const merged = await createOrMergeMonitorEvent(tx, {
       eventKey: anchor + ":" + source.ruleVersionId, sourceEventId: anchor,
       correlationKey: [CONNECTION_TYPE, source.sourceId, source.userId].join(":"),
-      title: "模拟连接 · " + (verdict.outcome === "RISK" ? verdict.reason : source.userId + " 连接记录待确认"),
+      title: "模拟连接 · " + (verdict.outcome === "RISK" ? verdict.reason : source.userId + " 连接记录判不了"),
       objectType: CONNECTION_TYPE, objectRef: source.userId, ruleVersionId: source.ruleVersionId,
       collectorVersionId: source.collectorVersionId, severity: "HIGH", observedAt: source.receivedAt,
     });
@@ -150,7 +150,7 @@ export async function evaluateConnectionEvent(tx: StoreTransaction, job: StoredJ
     notify = ticket.inserted;
   }
   if (!notify) {
-    const title = verdict.outcome === "UNKNOWN" ? source.userId + " 连接记录待确认" : verdict.reason;
+    const title = verdict.outcome === "UNKNOWN" ? source.userId + " 连接记录判不了" : verdict.reason;
     await tx.query(`UPDATE monitor_events SET title=$4, updated_at=now(), version=version+1
       WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND title<>$4`,
       [...scope, eventId, "模拟连接 · " + title]);

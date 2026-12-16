@@ -138,7 +138,7 @@ export async function reportModelBudgetExceeded(tx: StoreTransaction, budget: { 
 }
 
 export function modelBudgetNote(budget: { used: number; limit: number }): string {
-  return `今日模型调用已达上限（${budget.used}/${budget.limit} 次），这条转人工确认。`;
+  return `今日模型调用已达上限（${budget.used}/${budget.limit} 次），这条等你决定。`;
 }
 
 /**

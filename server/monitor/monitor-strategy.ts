@@ -328,7 +328,14 @@ export async function changeStrategy(tx: StoreTransaction, requestId: string, in
     [tx.scope.organizationId, tx.scope.projectId, requestId],
   );
   const wePausedRule = stored.rows[0]?.pausedRule ?? false;
-  if (target !== "ACTIVE" && rule?.status === "ACTIVE") {
+  // Retest G1 P2: a rule shared with another request (request-group) that still wants it keeps running when this one
+  // pauses; and resuming never reports 已恢复 while the rule stays paused by someone else.
+  const othersActive = ruleId ? Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_strategies
+    WHERE organization_id = $1 AND project_id = $2 AND rule_id = $3 AND request_id <> $4 AND status = 'ACTIVE'`,
+    [tx.scope.organizationId, tx.scope.projectId, ruleId, requestId])).rows[0]!.n) : 0;
+  if (target === "ACTIVE" && !wePausedRule && rule?.status === "PAUSED")
+    return { kind: "conflict", reason: "这条监控用的规则被别处暂停了：先在「监控」页恢复那条规则，再恢复这里。" };
+  if (target !== "ACTIVE" && rule?.status === "ACTIVE" && othersActive === 0) {
     const paused = await setRuleAction(tx, { ruleId: ruleId!, expectedCurrentVersion: rule.currentVersion, action: "pause" });
     if (!paused) return { kind: "conflict", reason: "规则版本已变化，请刷新后重试。" };
     pausedRule = true;
