@@ -26,6 +26,12 @@ describe("R7 一件要动手的事也建任务", () => {
     expect(workRequest(text)).toBe(false);
     expect(splitDelegation(text)).toBeUndefined();
   });
+  it.each([
+    "先用 moni_find 找到改子 Bot 配置的工具，再给子 Bot「文本文件写入」加上 test_run 工具", "给子 Bot 加 test_run 工具",
+    "帮我配置一下数据源", "把规则的阈值改成 5", "修改一下通知设置", "给这个任务的子 Bot 改一下权限",
+  ])("复测 P1-E：「%s」是改 MonitorBot 自己，留给主 Bot", text => {
+    expect(workRequest(text)).toBe(false);
+  });
   it("监控和业务数据需求走原来的路", () => {
     expect(splitDelegation("监控本机的 npm test 结果")!.items[0]!.kind).toBe("monitor");
     expect(splitDelegation("监控支付接口 5 分钟失败 3 次")).toBeUndefined();

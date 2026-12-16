@@ -190,7 +190,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
         const view = (await api("GET", "/tasks/" + c!.approval_task_id)).json<{ status: string; title: string; confirmation?: { id: string; category: string } }>();
         expect(view).toMatchObject({ status: "NEEDS_CONFIRM", confirmation: { id: c!.confirmation_id, category: "alert_rule" } });
         // The card in plain Chinese (design 9.1): what, why, effect, undo; the exact call is only the folded target.
-        expect(view.title).toBe("待你确认：启用规则「发版后缺陷数」第 1 版");
+        expect(view.title).toBe("等你决定：启用规则「发版后缺陷数」第 1 版");
         expect(view.confirmation).toMatchObject({ explain: { what: "启用规则「发版后缺陷数」第 1 版", why: "发版后要盯缺陷",
           impact: expect.stringContaining("按第 1 版的条件"), rollback: expect.stringContaining("暂停") } });
         return c!;

@@ -81,7 +81,7 @@ async function expireApprovals(tx: StoreTransaction, now: Date) {
       AND expires_at<=$5`, [...owner(tx), r.approval_task_id, now]);
     await tx.query(`UPDATE monitor_tasks SET status='FAILED',summary='卡片过期了，你没有确认，所以没有执行。要做的话让 moni 重新发起。'
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='NEEDS_CONFIRM'`, [...owner(tx), r.approval_task_id]);
-    await notice(tx, "approval-expired:" + r.id, cut(r.title.replace(/^待你确认：/, "确认卡过期：") || "确认卡过期", 300),
+    await notice(tx, "approval-expired:" + r.id, cut(r.title.replace(/^(?:待你确认|等你决定)：/, "确认卡过期：") || "确认卡过期", 300),
       "这张确认卡在有效期内没有处理，已过期，没有执行。要做的话告诉 moni，它会重新发起一张卡。");
   }
   // Audit P2-7: an approved call that never came back.

@@ -530,14 +530,14 @@ async function runOutside(db: MonitorDatabase, env: GatewayEnv, scope: StoreScop
 // ----- approvals: the owner's own card for an ALWAYS_CONFIRM call of the main Bot -----
 
 /**
- * The task the card sits on: one line in the task list ("待你确认：…"), waiting for the owner, never sent to
+ * The task the card sits on: one line in the task list ("等你决定：…"), waiting for the owner, never sent to
  * any Bot. When the owner approves, the server runs the recorded call once (settleToolApproval).
  */
 async function approvalTask(tx: StoreTransaction, def: RegistryEntry, target: string, facts: CardFacts) {
   const keys = owner(tx);
   const parent = await ensureMainSession(tx);
   const id = randomUUID(), chatId = randomUUID();
-  const title = clip(`待你确认：${facts.what}`, 48);
+  const title = clip(`等你决定：${facts.what}`, 48);
   await tx.query(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [...keys, id, parent, "task:" + id, title]);
   await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)

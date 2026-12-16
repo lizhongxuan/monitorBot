@@ -540,7 +540,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 **网关** `POST /api/monitor/tools/mcp`（MCP streamable HTTP，只认 Bearer，带 Origin 一律 401）。主 Bot 的 `tools/list` 固定 9 个：`task_progress`、`task_cancel`、`asset_health`、`ledger_query`、`task_pause`、`task_resume`、`monitor_status`、`moni_find`、`moni_call`；注册表再大，这个列表的字节不变。`moni_find {query}` 用中文二元组 + 关键词 + BM25 找，返回不超过 3 个完整定义；`moni_call {name, arguments}` 按里面那个工具检查、执行、记账（`monitor_tool_calls.tool` 是它，`via` 是 `moni_call`）。子 Bot 版本（规格里有 `moniTools`）有自己的网关条目（`bot` 字段绑定这个版本的上游 Bot），每次调用都要带这次执行消息里的 `task_key`；任务暂停、取消、改版、换执行者或结束后，这个键下一次调用就被拒。
 
-**账本** 每次调用（含拒绝）一行。只改数据库的调用和账本行同一事务；有外部效果的调用先提交 `STARTED`，进程死掉留下 `UNKNOWN`，同样的调用 10 分钟内不再执行（只和调用者最近一次写操作比）。改告警标准（`rule_manage` 的 `activate`/`rollback`）不会直接执行：网关建一条「待你确认」任务并开确认卡，主人在 `POST /tasks/:id/confirmations/:cid` 同意后服务端执行一次，拒绝则不执行。
+**账本** 每次调用（含拒绝）一行。只改数据库的调用和账本行同一事务；有外部效果的调用先提交 `STARTED`，进程死掉留下 `UNKNOWN`，同样的调用 10 分钟内不再执行（只和调用者最近一次写操作比）。改告警标准（`rule_manage` 的 `activate`/`rollback`）不会直接执行：网关建一条「等你决定」任务并开确认卡，主人在 `POST /tasks/:id/confirmations/:cid` 同意后服务端执行一次，拒绝则不执行。
 
 | 接口 | 说明 |
 |---|---|
@@ -554,7 +554,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 **终测修复（迁移 065）**
 
-- 确认卡：开卡前先核对目标（规则不存在、版本没审过、没写 `reason` 都不开卡，直接回工具错误）。卡上 `TaskView.confirmation.explain = {what, why, impact, rollback}` 四项中文，`target` 是原始参数（界面折叠在「原始参数」里）；标题 `待你确认：<what>`。同一调用有卡开着就是同一张卡；每位主人同时最多 3 张；30 分钟过期后调用记 `DENIED/APPROVAL_EXPIRED`、任务 `FAILED`，并发一条 `NOTICE` 提醒。`bot_configure` 给子 Bot **加** MonitorBot 工具也要卡（类别 `expand_scope`，动作 `bot.tools.widen`）。
+- 确认卡：开卡前先核对目标（规则不存在、版本没审过、没写 `reason` 都不开卡，直接回工具错误）。卡上 `TaskView.confirmation.explain = {what, why, impact, rollback}` 四项中文，`target` 是原始参数（界面折叠在「原始参数」里）；标题 `等你决定：<what>`。同一调用有卡开着就是同一张卡；每位主人同时最多 3 张；30 分钟过期后调用记 `DENIED/APPROVAL_EXPIRED`、任务 `FAILED`，并发一条 `NOTICE` 提醒。`bot_configure` 给子 Bot **加** MonitorBot 工具也要卡（类别 `expand_scope`，动作 `bot.tools.widen`）。
 - `task_cancel`：任务状态新增 `CANCELLED`（终态，计数 `counts.cancelled`）。正在跑的先像暂停一样停下，停下即 `CANCELLED`；暂停的、排队未发出的、等卡的（含工具确认卡任务）当场 `CANCELLED`，卡作废。对已取消任务的暂停/继续/修改一律 409。
 - `task_reject`：只打回已交付（DONE/FAILED）的任务；次数按任务本身计（打回生成的版本），每个任务最多 2 次。
 - `rule_manage` / `collector_manage`：`pause` 必须写 `reason`，`hours` 最长 168（默认 24），到期由 worker 原样恢复并发 `NOTICE` 提醒；期间版本变了就不恢复、提醒里写原因。`resume` 只恢复暂停前在跑的版本，会换上新版本时拒绝（改用 `activate`，出卡）。`list` 里规则带 `falsePositiveRate`（误报数/关闭数）。
