@@ -976,7 +976,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <button className="text-link" onClick={() => document.querySelector<HTMLElement>(".task-confirms [data-confirm]")?.scrollIntoView({ block: "center" })}>去看</button></p>}
         {readOnly ? <div className="sub-readonly" role="note">
           <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : "子会话只读。"}要补充或改方向，在主会话告诉 {name}。</p>
-          <button className="mb-primary" onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
+          {/* R9: while a decision waits, 去主会话决定 is the one primary button on the page. */}
+          <button className={activeTask && liveCard(activeTask) ? "mb-secondary" : "mb-primary"} onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
           {phone && taskPanel(true)}
         </div> : <>
           <input hidden ref={fileInput} type="file" aria-label="选择附件" onChange={e => {

@@ -16,7 +16,7 @@ describe("assistant display identity",()=>{
     expect(profileAnswer("你是谁？","小助")).toBe(intro("小助"));
     expect(profileAnswer("你是谁？","研发Bot")).toBe(intro("研发Bot"));
     expect(botIdentity("  ")).toBe("moni");
-    expect(approvalMessage("小助")).toBe("小助 需要你确认本次工具调用。");
+    expect(approvalMessage("小助")).toBe("小助 要用一个工具，等你决定。");
   });
   it("keeps the rest of a historical answer and treats approval as pending",()=>{
     const answer="我是 资料助手，MonitorBot 的对话助手。我能：\n\n1. 查询资料";
