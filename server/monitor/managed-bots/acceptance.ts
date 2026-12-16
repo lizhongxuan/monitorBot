@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, realpathSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { createRequire } from "node:module";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { frozenChecksDir, runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
@@ -239,12 +241,44 @@ export interface VerifyOptions {
   deadline?: number;
 }
 
+/** Retest D P1-22: test_report commands whose numbers come from a script the sub-Bot wrote (package.json, Makefile). */
+export const INDIRECT_TEST = /^(?:npm|pnpm|yarn|bun|make)$/;
+export const INDIRECT_TEST_REFUSED = "测试数字来自子 Bot 自己写的脚本（npm/pnpm/yarn/bun/make），不能作为独立验收：改用直接的测试命令，如 npx vitest run、npx jest、node --test";
+
+/**
+ * Retest D P1-22: `npx vitest` / `npx jest` ran the copy in the task's node_modules, which the sub-Bot can write (and
+ * the freeze skips). The server runs its own installed copy instead, and the sandbox may read that install only.
+ * shortcut: a project's own vite/jest config and plugins still load from the task folder (config files are frozen
+ * after the first check); upgrade by running with a server-written config when plugins must not be trusted either.
+ */
+export function trustedRunner(argv: string[]): { argv: string[]; reads: string[] } | { problem: string } | undefined {
+  if (argv[0] !== "npx") return;
+  let i = 1;
+  while (argv[i]?.startsWith("-")) i++;
+  const name = argv[i];
+  if (name !== "vitest" && name !== "jest") return;
+  try {
+    const pkgPath = createRequire(import.meta.url).resolve(`${name}/package.json`);
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { bin?: string | Record<string, string> };
+    const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.[name];
+    if (!bin) throw new Error("no bin");
+    // <server>/node_modules/<name>/package.json: the runner's dependencies sit next to it in that node_modules.
+    const modules = realpathSync(dirname(dirname(pkgPath)));
+    return { argv: [process.execPath, join(dirname(pkgPath), bin), ...argv.slice(i + 1)], reads: [modules, realpathSync(dirname(process.execPath))] };
+  } catch {
+    return { problem: `服务端没有自带 ${name}，不能用任务目录里子 Bot 能改的那份来验收：在 MonitorBot 目录装上 ${name}，或改用 node --test` };
+  }
+}
+
 async function runCheck(workspace: string, c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, options: VerifyOptions): Promise<CheckResult> {
   const fail = (detail: string) => ({ name, ok: false, detail });
   if (!c.command?.length) return fail("旧格式检查只读子 Bot 自己写的结果文件，不再采信");
+  if (c.kind === "test_report" && INDIRECT_TEST.test(c.command[0]!)) return fail(INDIRECT_TEST_REFUSED);
   let root: string;
   try { root = await realpath(workspace); } catch { return fail("工作区不存在"); }
-  let argv = c.kind === "test_report" ? withReportFile(c.command) : c.command;
+  const trusted = trustedRunner(c.command);
+  if (trusted && "problem" in trusted) return fail(trusted.problem);
+  let argv = c.kind === "test_report" ? withReportFile(trusted?.argv ?? c.command) : trusted?.argv ?? c.command;
   if (argv.some(a => a.includes(CHECKS_PLACEHOLDER))) {
     if (!options.checkFiles) return fail("验收脚本不存在");
     const problem = await checkFilesProblem(options.checkFiles.dir, options.checkFiles.hashes);
@@ -253,7 +287,8 @@ async function runCheck(workspace: string, c: Extract<Check, { kind: "test_repor
   }
   const left = options.deadline === undefined ? Infinity : options.deadline - Date.now();
   if (left < 1_000) return fail("检查总时长已用完，未运行");
-  const run = await runSandboxed(root, argv, { timeoutMs: Math.min(c.timeoutMs ?? 300_000, left), ...(options.signal ? { signal: options.signal } : {}) })
+  const run = await runSandboxed(root, argv, { timeoutMs: Math.min(c.timeoutMs ?? 300_000, left), ...(options.signal ? { signal: options.signal } : {}),
+    ...(trusted ? { reads: trusted.reads } : {}) })
     .catch(e => ({ unavailable: "无法启动命令：" + String(e).slice(0, 120) }));
   if ("unavailable" in run) return fail(run.unavailable + "，未运行，不能判定通过");
   const dir = join(sandboxDir(), "checks");

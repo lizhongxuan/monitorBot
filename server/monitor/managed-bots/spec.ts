@@ -157,6 +157,10 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
     if (c.kind !== "reply_contains" && !COMMAND_KINDS.has(c.kind as string) && !path) { out.push(`${at}: path 必须是工作区内的相对路径`); return; }
     const command = COMMAND_KINDS.has(c.kind as string) ? validateCommand(splitCommand(c.command)) : [];
     if (typeof command === "string") { out.push(`${at}: ${command}`); return; }
+    // Retest D P1-22: a test count printed by a script the sub-Bot writes is not independent evidence.
+    if (c.kind === "test_report" && /^(?:npm|pnpm|yarn|bun|make)$/.test(command[0] ?? "")) {
+      out.push(`${at}: test_report 要用直接的测试命令（npx vitest run、npx jest、node --test、pytest），不用 ${command[0]} 脚本；只看退出码可改用 exit_code`); return;
+    }
     if (c.timeoutMs !== undefined && !(Number.isInteger(c.timeoutMs) && (c.timeoutMs as number) >= 1000 && (c.timeoutMs as number) <= 600_000)) {
       out.push(`${at}: timeoutMs 需在 1000 到 600000 之间`); return;
     }

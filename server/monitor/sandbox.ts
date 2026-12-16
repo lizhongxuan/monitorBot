@@ -131,11 +131,12 @@ export function writeProfile(path: string, text: string) {
 }
 
 /** Write (if needed) and return the profile path, or null when no sandbox is available. */
-export function ensureSandbox(taskHome: string, dir = sandboxDir()): string | null {
+export function ensureSandbox(taskHome: string, dir = sandboxDir(), extraReads: string[] = []): string | null {
   if (!sandboxAvailable()) return null;
-  const path = sandboxProfilePath(taskHome, dir);
+  // Retest D P1-22: a check run with the server's own test runner may read that runner's install (extraReads).
+  const path = extraReads.length ? sandboxProfilePath(taskHome, dir).replace(/\.sb$/, "-runner.sb") : sandboxProfilePath(taskHome, dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeProfile(path, sandboxProfile(taskHome, dir));
+  writeProfile(path, sandboxProfile(taskHome, dir, extraReads.length ? { reads: [...toolchainReads(), ...extraReads] } : {}));
   return path;
 }
 
@@ -168,8 +169,8 @@ let exitHook = false;
  * argv elements equal to "{report}" are replaced with the report file path;
  * its content comes back as report (null when the command did not write it).
  */
-export async function runSandboxed(taskHome: string, argv: string[], options: { timeoutMs?: number; dir?: string; signal?: AbortSignal } = {}): Promise<SandboxRun | { unavailable: string }> {
-  const profile = ensureSandbox(taskHome, options.dir);
+export async function runSandboxed(taskHome: string, argv: string[], options: { timeoutMs?: number; dir?: string; signal?: AbortSignal; reads?: string[] } = {}): Promise<SandboxRun | { unavailable: string }> {
+  const profile = ensureSandbox(taskHome, options.dir, options.reads);
   if (!profile && !sandboxFallback()) return { unavailable: "这台电脑没有可用的沙箱（sandbox-exec）" };
   if (!argv[0]) return { unavailable: "命令为空" };
   if (options.signal?.aborted) return { unavailable: "任务已不归这次检查处理" };
