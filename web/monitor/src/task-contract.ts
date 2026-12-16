@@ -128,6 +128,10 @@ export interface TaskView {
   stepCount?: number;
   // R7: the task's own folder on this computer, where what it made is (absent until first dispatched).
   workspacePath?: string;
+  // Retest2 P2-1: the task's token use as the gateway last metered it (sub-Bot tasks; absent until a tool call ran).
+  // estimated: the number is the gateway's per-call estimate — under kiro, or mid-turn before the executor's
+  // ledger catches up — so the page shows it as 估算 rather than a measured figure.
+  tokens?: { used: number; budget: number; left: number; estimated: boolean };
 }
 
 /** R7: one step of the current attempt, as the sub-session shows it. */
