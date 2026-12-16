@@ -103,8 +103,9 @@ try {
   const card = page.locator(".triage-cards .task-confirm");
   await card.first().waitFor();
   // The welcome turns into the conversation once the main session loads (the card remounts): wait for exactly one.
+  // (The wait itself is the check for exactly one; a count read right after can land in the remount and see none.)
   await page.waitForFunction(() => document.querySelectorAll(".triage-cards .task-confirm").length === 1);
-  assert.equal(await card.count(), 1);
+  await card.first().waitFor();
   assert.match(await card.innerText(), /这条判不了[\s\S]*等你决定[\s\S]*测试报告停在 09:10，找不到新的[\s\S]*你来定算不算风险/);
   // The welcome turns into the conversation once the main session loads, so wait for each button rather than count once.
   for (const name of ["算有风险，提醒我", "算正常", "去补查报告"]) await card.getByRole("button", { name, exact: true }).waitFor();
