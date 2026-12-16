@@ -29,6 +29,8 @@ interface SourceEventBody {
 interface EventActionBody {
   requestId: string;
   action: "review" | "action" | "silence" | "recover" | "recheck" | "close";
+  /** Tool final audit P2-16 (design 7.7): a close that says the alert was a false alarm counts against its rule. */
+  falsePositive?: boolean;
   reason: string;
   silenceMinutes?: number;
 }
@@ -316,7 +318,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
   app.post<{ Params: { id: string }; Body: EventActionBody }>("/api/monitor/events/:id/actions", {
     schema: {
       params: { type: "object", required: ["id"], properties: { id: { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } } },
-      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover", "recheck", "close"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 } } },
+      body: { type: "object", additionalProperties: false, required: ["requestId", "action", "reason"], properties: { requestId: { type: "string", minLength: 8, maxLength: 200 }, action: { type: "string", enum: ["review", "action", "silence", "recover", "recheck", "close"] }, reason: { type: "string", minLength: 1, maxLength: 2_000 }, silenceMinutes: { type: "integer", minimum: 1, maximum: 10_080 }, falsePositive: { type: "boolean" } } },
     },
   }, async (request, reply) => {
     const actor = requestActor(request);
@@ -423,6 +425,11 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           [actor.organizationId, actor.projectId, request.params.id, body.action === "close" ? "RESOLVED" : statusMap[body.action]],
         );
       }
+      // Tool final audit P2-16: every close counts on the event's rule, a false alarm also as one (its false-positive rate).
+      if (body.action === "close") await tx.query(`UPDATE rules r SET closed_events=closed_events+1,false_positives=false_positives+$4::int
+        FROM monitor_events e JOIN rule_versions rv ON rv.organization_id=e.organization_id AND rv.project_id=e.project_id AND rv.id=e.rule_version_id
+        WHERE e.organization_id=$1 AND e.project_id=$2 AND e.id=$3 AND r.organization_id=rv.organization_id AND r.project_id=rv.project_id AND r.id=rv.rule_id`,
+        [actor.organizationId, actor.projectId, request.params.id, body.falsePositive === true ? 1 : 0]);
       let silencedNotificationCount = 0;
       if (body.action === "silence") {
         await enqueueJob(tx, {

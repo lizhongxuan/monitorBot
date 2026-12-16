@@ -86,6 +86,13 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("fs_write", { path: join(home, "a.txt") }), task)).toBe("ask");
   });
 
+  it("tool final audit P0-1 / sensitive_change: writes into .git, secrets and CI or hook configuration ask, even in the task folder", () => {
+    for (const p of [".git/hooks/pre-commit", ".git/config", "sub/.git/config", ".env", "app/.env.local", "certs/server.key", ".github/workflows/ci.yml",
+      ".husky/pre-commit", ".npmrc"]) expect(evaluate(card("fs_write", { path: join(home, p), content: "x" }), task, ctx()), p).toMatchObject({ decision: "ask" });
+    expect(decide(card("fs_write", { path: join(home, "gitnotes.md"), content: "x" }), task, ctx())).toBe("auto");
+    expect(decide(card("fs_write", { path: join(home, "env.ts"), content: "x" }), task, ctx())).toBe("auto");
+  });
+
   it("follows symbolic links and refuses dangling ones", async () => {
     await symlink(outside, join(home, "link"));
     await symlink(join(outside, "missing.txt"), join(home, "dangling"));

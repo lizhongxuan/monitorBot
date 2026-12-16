@@ -230,6 +230,7 @@ const SHARED_TOP = new Set(["node_modules", ".npmrc", ".pnpmfile.cjs", ".yarnrc.
  * another trial's), a path that passes through a symbolic link (it could be
  * swapped after this check), or a file with more than one hard link.
  */
+const SENSITIVE_WRITE = /(^|\/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.github\/workflows\/[^/]+|\.gitlab-ci\.yml|\.husky\/[^/]+|\.pre-commit-config\.yaml)$/i;
 function writeRefusal(raw: string, real: string, realRoot: string, home: string | null): string | undefined {
   const rel = real.slice(realRoot.length + 1).split(sep);
   if ((TASK_ID.test(rel[0] ?? "") || SERVER_DIRS.has(rel[0] ?? "")) && !(home && insidePath(real, home)))
@@ -240,6 +241,8 @@ function writeRefusal(raw: string, real: string, realRoot: string, home: string 
     return "固定文件夹根目录是所有任务共用的，写这里需要确认：" + real.slice(0, 200);
   // Tool final audit P0-1: git runs what .git holds (hooks, config); writing there is never automatic.
   if (rel.some(seg => seg.toLowerCase() === ".git")) return "写 .git 目录（git 会执行里面的钩子和配置）需要确认：" + real.slice(0, 200);
+  // Design 5 (code_write, sensitive_change): secrets and CI/hook configuration are never written without the owner.
+  if (SENSITIVE_WRITE.test(rel.join("/"))) return "这是敏感改动（密钥、CI 或钩子配置），需要确认：" + real.slice(0, 200);
   // Walk the path as written up to the root: no step below the root may be a link.
   for (let p = resolve(raw.normalize("NFC")); ;) {
     const c = canonicalPath(p);

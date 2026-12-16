@@ -1206,7 +1206,8 @@ const VERSIONED_CONFIG_COLUMNS = `config.id, config.organization_id AS "organiza
   config.name, config.summary, config.status, config.current_version AS "currentVersion",
   config.approved_version AS "approvedVersion", config.running_version AS "runningVersion",
   config.running_collector_version_id AS "runningCollectorVersionId", config.owner_user_id AS "ownerUserId",
-  config.created_by AS "createdBy", config.created_at AS "createdAt", config.updated_at AS "updatedAt"`;
+  config.created_by AS "createdBy", config.created_at AS "createdAt", config.updated_at AS "updatedAt",
+  config.closed_events AS "closedEvents", config.false_positives AS "falsePositives"`;
 
 export interface ListRulesOptions {
   limit?: number;

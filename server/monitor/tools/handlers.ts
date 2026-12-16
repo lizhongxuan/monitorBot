@@ -190,9 +190,12 @@ const grantRevoke: Handler = async (ctx, args) => inTx(ctx, async tx => {
 // ----- rules and collectors (the member's routes) -----
 
 type Versioned = { id: string; name: string; status: string; currentVersion?: number; runningVersion?: number | null; approvedVersion?: number | null;
+  closedEvents?: number; falsePositives?: number;
   summary?: string; versions?: Array<{ version: number; status?: string; reviewStatus?: string }> };
 const brief = (v: Versioned) => ({ id: v.id, name: clip(v.name, 60), status: v.status, currentVersion: v.currentVersion,
   ...(v.runningVersion !== undefined ? { runningVersion: v.runningVersion } : {}),
+  // Audit P2-16: how often closing its alerts said "false alarm".
+  ...(v.closedEvents ? { falsePositiveRate: `${v.falsePositives ?? 0}/${v.closedEvents}` } : {}),
   versions: (v.versions ?? []).slice(-5).map(x => `v${x.version} ${x.status ?? x.reviewStatus ?? ""}`.trim()) });
 
 const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args) => {

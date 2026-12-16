@@ -1688,11 +1688,12 @@ function EventDetailDrawer({
         const note = actionName === "recheck" ? "核对报告恢复后的最新记录" : reason.trim();
         const outcome = await monitorApi.eventAction(eventId, actionName, note, Number(minutes)) as { outcome?: string; reason?: string };
         // PA-14: a reported recovery waits for a recheck; only "close" ends a ticket by hand.
-        const closed = (actionName==="recheck" && outcome.outcome==="PASS") || actionName==="close";
-        if (closed && inline) completion = actionName==="recheck" ? "复评通过，告警已关闭。" : "已关闭并记录原因。";
+        const closed = (actionName==="recheck" && outcome.outcome==="PASS") || actionName==="close" || actionName==="falsePositive";
+        if (closed && inline) completion = actionName==="recheck" ? "复评通过，告警已关闭。" : actionName==="falsePositive" ? "已按误报关闭，计入规则误报率。" : "已关闭并记录原因。";
         setResult(completion ? "" : actionName === "recheck"
           ? (outcome.outcome === "PASS" ? "复评通过，本次告警已关闭。" : "尚未确认恢复，工单保持打开。")
-          : actionName === "recover" ? "已报告恢复，等待复评。" : actionName === "close" ? "已关闭并记录原因。" : "处置记录已保存。");
+          : actionName === "recover" ? "已报告恢复，等待复评。" : actionName === "close" ? "已关闭并记录原因。"
+          : actionName === "falsePositive" ? "已按误报关闭，计入规则误报率。" : "处置记录已保存。");
         setEditing(false);
         setReason("");
         setAction("action");
@@ -1753,6 +1754,7 @@ function EventDetailDrawer({
             <option value="silence">静默告警</option>
             <option value="recover">报告已恢复，等待复评</option>
             <option value="close">关闭并说明原因</option>
+            <option value="falsePositive">关闭：这是误报（计入规则误报率）</option>
           </select></label>
           {action==="silence" && <label>静默时长（分钟）
             <input type="number" min="1" max="10080" required disabled={saving} value={minutes} onChange={e=>setMinutes(e.target.value)}/>

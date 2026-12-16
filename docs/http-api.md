@@ -551,3 +551,17 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | `POST /api/monitor/tool-endpoints/:id/revoke` | 收回一个接口 |
 
 以上 4 个管理接口要求 operator 或 admin（个人版即本机主人），写操作同样要本机浏览器 cookie。
+
+**终测修复（迁移 065）**
+
+- 确认卡：开卡前先核对目标（规则不存在、版本没审过、没写 `reason` 都不开卡，直接回工具错误）。卡上 `TaskView.confirmation.explain = {what, why, impact, rollback}` 四项中文，`target` 是原始参数（界面折叠在「原始参数」里）；标题 `待你确认：<what>`。同一调用有卡开着就是同一张卡；每位主人同时最多 3 张；30 分钟过期后调用记 `DENIED/APPROVAL_EXPIRED`、任务 `FAILED`，并发一条 `NOTICE` 提醒。`bot_configure` 给子 Bot **加** MonitorBot 工具也要卡（类别 `expand_scope`，动作 `bot.tools.widen`）。
+- `task_cancel`：任务状态新增 `CANCELLED`（终态，计数 `counts.cancelled`）。正在跑的先像暂停一样停下，停下即 `CANCELLED`；暂停的、排队未发出的、等卡的（含工具确认卡任务）当场 `CANCELLED`，卡作废。对已取消任务的暂停/继续/修改一律 409。
+- `task_reject`：只打回已交付（DONE/FAILED）的任务；次数按任务本身计（打回生成的版本），每个任务最多 2 次。
+- `rule_manage` / `collector_manage`：`pause` 必须写 `reason`，`hours` 最长 168（默认 24），到期由 worker 原样恢复并发 `NOTICE` 提醒；期间版本变了就不恢复、提醒里写原因。`resume` 只恢复暂停前在跑的版本，会换上新版本时拒绝（改用 `activate`，出卡）。`list` 里规则带 `falsePositiveRate`（误报数/关闭数）。
+- 事件处置 `POST /events/:id/actions` 新增 `falsePositive: true`（只和 `close` 一起），计入规则的 `falsePositives`/`closedEvents`。
+- `pr_create`：服务端跑 git 时关钩子（`core.hooksPath=/dev/null`、`--no-verify`）、不读系统/全局配置；仓库配置里有白名单外的项（fsmonitor、filter、include、alias、hooksPath 等）直接拒；`.git` 必须是普通目录。只提交上一次通过的 `test_run` 检查过的内容（目录指纹不同就要求重跑），`.env`、`*.key` 等不提交（返回 `notCommitted`）。
+- `data_query`：`grant_issue action:query` 可带 `scope.sources`（1–10 个），这样的授权只覆盖这些数据源。
+- 网关请求体上限 1 MB，超出 413 也入账（`tool='?'`，`error_code=TOO_LARGE`）；处理器意外出错记 `INTERNAL_ERROR` 并写服务日志。每日预算只算真正执行的调用（拒绝和 `moni_find` 不算），另有每日 2 小时工具运行时长上限。主 Bot 令牌 7 天、任务键 48 小时自动到期。
+- 提醒新增 `kind: "NOTICE"`（关于 MonitorBot 自己的通知，没有任务和告警）。旧版本的结果提醒标题会写明"这是第 N 版的结果，之后改过"。
+
+**数据库角色（RLS）** 应用（server、worker）用自己的角色 `monitor_app` 连库（`DATABASE_URL`），它不是超级用户、没有 BYPASSRLS；迁移、种子和建角色用表的所有者（`MONITOR_MIGRATION_DATABASE_URL`，不填用 `DATABASE_URL`）。`MONITOR_APP_DB_PASSWORD=… npm run db:app-role` 建角色并授权（只加角色和授权，不动数据）；之后每次迁移结束都会给它补授权。启动时连库角色能绕过 RLS：`NODE_ENV=production` 或 `MONITOR_REQUIRE_APP_ROLE=1` 时拒绝启动，否则写一行警告。

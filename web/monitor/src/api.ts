@@ -316,7 +316,9 @@ export const monitorApi = {
 
   eventAction: (id: string, action: string, reason: string, silenceMinutes = 60, options?: MonitorRequestOptions) => request<unknown>(
     "/api/monitor/events/" + encodeURIComponent(id) + "/actions",
-    { ...options, method: "POST", body: JSON.stringify({ action, reason, requestId: crypto.randomUUID(), ...(action === "silence" ? { silenceMinutes } : {}) }) },
+    // Tool final audit P2-16: "falsePositive" is a close that says the alert was a false alarm (counted on its rule).
+    { ...options, method: "POST", body: JSON.stringify({ action: action === "falsePositive" ? "close" : action, reason, requestId: crypto.randomUUID(),
+      ...(action === "silence" ? { silenceMinutes } : {}), ...(action === "falsePositive" ? { falsePositive: true } : {}) }) },
   ),
 
   operation: (id: string, options?: MonitorRequestOptions) => request<Operation>("/api/monitor/operations/" + encodeURIComponent(id), options),

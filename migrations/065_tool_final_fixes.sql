@@ -61,3 +61,8 @@ END $$;
 -- P1-10: what an executor card asked for (tool and input), so the same request the owner already allowed in this
 -- task revision is not asked again (read-only requests only; see authorizeCard).
 ALTER TABLE monitor_confirmations ADD COLUMN content_digest text;
+
+-- P2-16 (design 7.7): what closing an alert says about its rule. Every closed event counts; a false alarm also counts
+-- as a false positive, so a rule's false-positive rate is false_positives / closed_events (rule_manage list shows it).
+ALTER TABLE rules ADD COLUMN closed_events integer NOT NULL DEFAULT 0 CHECK (closed_events >= 0),
+  ADD COLUMN false_positives integer NOT NULL DEFAULT 0 CHECK (false_positives >= 0);

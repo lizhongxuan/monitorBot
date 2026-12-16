@@ -154,4 +154,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-14 rule events, t
     expect(shown).toMatchObject({ event: { verdict: "RISK" }, ticket: { status: "CLOSED" } });
     expect(shown.actions).toEqual([expect.objectContaining({ action: "CLOSE", reason: "误报：测试机断电" })]);
   });
+
+  it("tool final audit P2-16: a close marked false alarm counts on its rule (false positives over closed events)", async () => {
+    const before = (await db.transaction(scope, tx => tx.query<{ c: number; f: number }>("SELECT closed_events AS c,false_positives AS f FROM rules WHERE id=$1", [ruleId]))).rows[0]!;
+    const one = String(((await ingest("build-fp-1", { passed: false })).results as Array<{ eventId: string }>)[0]!.eventId);
+    const two = String(((await ingest("build-fp-2", { passed: false })).results as Array<{ eventId: string }>)[0]!.eventId);
+    expect((await action(one, { action: "close", reason: "误报", falsePositive: true })).json()).toMatchObject({ status: "CLOSED" });
+    expect((await action(two, { action: "close", reason: "已人工处理" })).json()).toMatchObject({ status: "CLOSED" });
+    const after = (await db.transaction(scope, tx => tx.query<{ c: number; f: number }>("SELECT closed_events AS c,false_positives AS f FROM rules WHERE id=$1", [ruleId]))).rows[0]!;
+    expect({ c: after.c - before.c, f: after.f - before.f }).toEqual({ c: 2, f: 1 });
+  });
 });
