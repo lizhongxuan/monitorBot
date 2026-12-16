@@ -301,7 +301,8 @@
   - P2-5 执行端 `config.json.bak.*` 里的旧令牌明文：是 OpenMausBot 自己的备份文件，本线不改底座；令牌现在会到期、被替换的随时收回。
   - 子 Bot 版本令牌不设有效期：版本令牌只在建上游 Bot 时签一次，过期会让在用的子 Bot 悄悄失去工具；它随停用/回收收回，每次调用还要有效的任务键（48 小时到期）。
   - 边界：bot_create 的 temporary+ttl 仍用空闲回收代替；rule_register 不在工具里做"注册前回放试算"（走主人审核和 monitor_trial_run）；规则和采集器没有"最近使用"数据，14/30 天自动过期只对子 Bot 做；api_call 接口登记仍只有 HTTP 接口没有界面（界面随 P2-11 一起做）；event_investigate 仍是服务端研判（不派"守触发"子 Bot，原设计 7.7 的派子 Bot 留到后期），误报率已回写；P2-15 的 token 计量由执行端按模型日上限管，网关不计 token。
-  - 真底座观察（不在本线范围）：主会话里"t-000001 没做对，打回重做：…hello.txt…改成…"被本地规则当成动手的事直接开了子任务 T-000002；带"告警"或 uuid 的话被本地查数截走（kiro 没机会调 rule_register / rule_manage），换说法后正常。
+  - 真底座观察（不在本线范围，仅记录）：主会话里"t-000001 没做对，打回重做：…hello.txt…改成…"被本地规则当成动手的事直接开了子任务 T-000002；带"告警"或 uuid 的话被本地查数截走（kiro 没机会调 rule_register / rule_manage），换说法后正常。
+- **验证**（worktree `feat/tool-final-fixes`，合入 release `8f6bb2f` 后；测试库 `monitor_tff_unit_test`，真底座库 `monitor_tffreal_test`、smoke 库 `monitor_trsmoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 80 个文件、857 过、4 跳过；`npm run build` 通过；`npm run e2e:workbench`（不设 NODE_ENV）12 组全过；fixture 模式 server+worker:4238 以 `monitor_app` 连库（`MONITOR_REQUIRE_APP_ROLE=1`）跑 `npm run e2e:smoke` → 通过，`notification: DELIVERED`。指标不变：A1 主 Bot `tools/list` 9 个 3,583 B，N→3N +0 B；A3 1 个指纹；A5 top-1 93.3%、top-3 100%；A7 31/31；A8 1 ms；A9 重复 0。真底座 = 隔离 OpenMausBot 38961 + 假 OpenAI 38971 + 真 kiro-cli（主 Bot kiro/claude-sonnet-4.5），脚本 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/toolreg-sandbox/`（`drive.mjs`、`approve.mjs`、`apicall.mjs`、`card-shot.mjs`、`start-smoke-app.sh`）。
 
 ## 后续对接
 
