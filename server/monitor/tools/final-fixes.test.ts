@@ -532,6 +532,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(v2.replay).toContain("会告警 1 次");
   });
 
+  it("P2-V1: a checks[] definition with an unsupported operator is refused at register and version create", async () => {
+    const bad = { checks: [{ id: "c", field: "riskScore", operator: "gte", value: 90, outcome: "RISK" }], defaultOutcome: "PASS" };
+    const create = await api("POST", "/rules", { requestId: randomUUID(), name: "错运算符", definition: bad });
+    expect(create.statusCode).toBe(422);
+    expect(create.json<{ error: { code: string } }>().error.code).toBe("RULE_DEFINITION_INVALID");
+    // The tool path (rule_register) surfaces the same rejection.
+    expect((await moni("rule_register", { name: "错运算符2", definition: bad })).result!.isError).toBe(true);
+    // A valid checks[] definition still registers; a non-checks placeholder is left alone.
+    const good = await api("POST", "/rules", { requestId: randomUUID(), name: "对运算符",
+      definition: { checks: [{ id: "c", field: "riskScore", operator: "greater_or_equal", value: 90, outcome: "RISK" }], defaultOutcome: "PASS" } });
+    expect(good.statusCode).toBe(201);
+    const id = good.json<{ id: string }>().id;
+    const badVersion = await api("POST", `/rules/${id}/versions`, { requestId: randomUUID(), name: "对运算符", expectedVersion: 1, definition: bad });
+    expect(badVersion.statusCode).toBe(422);
+  });
+
   it("10.4: rules and collectors age by last use: 14 days stale and told, 30 days archived and told, used again comes back", async () => {
     const id = await approvedRule("很久没用的规则");
     // Retest P2-N5: only an ACTIVE (in-service) config ages; a draft awaiting review never does.

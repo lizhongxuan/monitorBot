@@ -241,6 +241,18 @@ function validateDefinition(definition: unknown): asserts definition is RuleDefi
   }
 }
 
+/**
+ * Retest P2-V1: a definition written in the checks[] format must pass validation before it is stored. An
+ * unsupported operator (e.g. "gte") or a malformed check otherwise registers, reviews and activates, then judges
+ * every event UNKNOWN and opens a run-away of model/investigation tasks. Returns the error message, or undefined
+ * when the definition is acceptable to store. Shapes without a checks[] array (higher-level drafts) are left alone.
+ */
+export function ruleDefinitionError(definition: unknown): string | undefined {
+  if (!isRecord(definition) || !Array.isArray(definition.checks)) return undefined;
+  try { validateDefinition(definition); return undefined; }
+  catch (e) { return e instanceof RuleEvaluationError ? e.message : "规则定义无效"; }
+}
+
 /** Evaluate a bounded, data-only rule definition against source evidence. */
 export function evaluateRuleDefinition(definition: unknown, evidence: Record<string, unknown>): RuleEvaluationResult {
   validateDefinition(definition);
