@@ -86,9 +86,11 @@ describe("R8 local sources", () => {
     const sha = git(["hash-object", "-w", "-t", "commit", "--stdin"],
       `tree ${git(["write-tree"])}\nauthor a <a@b> 1700000000 +0000\ncommitter a <a@b> 1700000000 +0000\ngpgsig ${sig}\n\nsigned\n`);
     git(["update-ref", "HEAD", sha]);
-    appendFileSync(join(repo, ".git", "config"), `\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${evil}\n[core]\n\tfsmonitor = ${evil}\n`);
+    // Retest P2-N16: a repo config of i18n.logOutputEncoding=UTF-16 must not make the log unreadable (the pin wins).
+    appendFileSync(join(repo, ".git", "config"), `\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${evil}\n[core]\n\tfsmonitor = ${evil}\n[i18n]\n\tlogOutputEncoding = UTF-16\n`);
     const read = await page(new LocalGitSourceAdapter({ sourceId: "s", sourceRef: "local-git://" + repo, scope, freshnessSeconds: null, root }));
     expect(read.records.map((r) => r.payload.subject)).toEqual(["signed"]);
+    expect(read.records[0]!.sourceEventId).toMatch(/^[0-9a-f]{40}$/);
     expect(existsSync(marker)).toBe(false);
   });
 

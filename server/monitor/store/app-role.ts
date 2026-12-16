@@ -26,6 +26,10 @@ export async function grantAppRole(db: Queryable, role = APP_ROLE): Promise<bool
   await db.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${q(schema)} TO ${role}`);
   if ((await db.query("SELECT to_regclass('schema_migrations') AS t")).rows[0]?.t)
     await db.query(`REVOKE INSERT, UPDATE, DELETE ON schema_migrations FROM ${role}`);
+  // Retest P2-② (audit_log): the app only ever appends to the audit trail (appendAudit INSERTs). Take away its
+  // UPDATE and DELETE so a compromised app role cannot rewrite or erase the record. Re-applied after every migration.
+  if ((await db.query("SELECT to_regclass('audit_log') AS t")).rows[0]?.t)
+    await db.query(`REVOKE UPDATE, DELETE ON audit_log FROM ${role}`);
   return true;
 }
 

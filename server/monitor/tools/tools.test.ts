@@ -429,7 +429,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
     expect(g!.state).toBe("active");
     expect((await moni("grant_narrow", { grant: g!.id, readOnly: true })).result!.isError).toBe(true); // an action grant has no access to narrow
     await ok("grant_narrow", { grant: g!.id, expiresHours: 0.5 });
-    await ok("grant_revoke", { grant: g!.id, reason: "用完了" });
+    // Retest P2-N14: the main Bot can revoke by task (no need to know the grant id); the live grant goes away.
+    const revoked = await ok("grant_revoke", { task: t.receipt, reason: "用完了" });
+    expect(revoked.count).toBe(1);
+    expect(revoked.revoked).toContain(g!.id);
+    expect((await api("GET", "/grants?taskId=" + t.id)).json<{ items: { state: string }[] }>().items.every(x => x.state !== "active")).toBe(true);
     const gap = await ok("gap_ticket_manage", { action: "create", type: "missing_field", title: "缺发版时间", detail: "发版记录没有时间字段", neededFrom: "运维" });
     expect((await ok("gap_ticket_manage", { action: "create", type: "missing_field", title: "缺发版时间", detail: "再次发现" })).reused).toBe(true);
     expect((await ok("gap_ticket_manage", { action: "list" })).gaps.map((x: { id: string }) => x.id)).toContain(gap.gap.id);

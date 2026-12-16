@@ -59,21 +59,33 @@ const log = (line: string) => process.stdout.write(`[monitorbot] ${line}\n`);
 
 // --- single instance -------------------------------------------------------
 
-export interface LockInfo { pid: number; startedAt: string; url?: string; server?: number; worker?: number }
+export interface LockInfo { pid: number; startedAt: string; url?: string; server?: number; worker?: number; cmd?: string }
+
+/** This launcher's own command line, as `ps` prints it, recorded in the lock so a live holder can be recognised
+ * whatever started it (a packaged app's command line does not contain desktop/launcher.ts). */
+function selfCommand(): string {
+  const ps = spawnSync("ps", ["-o", "command=", "-p", String(process.pid)], { encoding: "utf8", timeout: 5_000 });
+  return (ps.stdout ?? "").trim() || [process.execPath, ...process.argv.slice(1)].join(" ").trim();
+}
 
 /**
  * Retest G2 P1-16: after a power loss the lock's pid may belong to an unrelated process; it was sent SIGUSR1/SIGTERM.
- * A pid counts as the holder only while it runs this launcher (its command line names desktop/launcher.ts), and a
+ * A pid counts as the holder only while it runs this launcher (its command still matches the one the lock recorded), and a
  * process of another user (EPERM) never does. A pid that is gone, foreign or reused makes the lock stale.
  */
-function alive(pid: number | undefined): boolean {
+function alive(pid: number | undefined, expect?: string): boolean {
   if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); } catch { return false; }
   if (pid === process.pid) return true;
   const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 });
   // shortcut: where ps itself cannot run (a sandboxed shell), the pid alone decides, as before.
   if (ps.error || (ps.status !== 0 && !ps.stdout)) return !ps.error ? false : true;
-  return /desktop[\\/]launcher\.ts\b/.test(ps.stdout ?? "");
+  const cmd = (ps.stdout ?? "").trim();
+  // Retest P2-N3: a packaged app started from Applications has no desktop/launcher.ts on its command line. The
+  // lock records the holder's own command, so a live holder still matches it (and a reused pid running something
+  // else does not). Old locks without it, and compiled bundles, fall back to the launcher file name.
+  if (expect && expect.trim()) return cmd === expect.trim();
+  return /launcher\.(?:ts|js|mjs|cjs)\b/.test(cmd);
 }
 
 export async function readLock(path: string): Promise<LockInfo | undefined> {
@@ -87,7 +99,7 @@ export async function readLock(path: string): Promise<LockInfo | undefined> {
  * re-read after writing makes the later one yield. Upgrade to an OS file lock
  * if the launcher ever starts from several places at once.
  */
-export async function acquireLock(path: string, info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString() }):
+export async function acquireLock(path: string, info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString(), cmd: selfCommand() }):
   Promise<{ ok: true } | { ok: false; holder: LockInfo }> {
   for (let i = 0; i < 3; i++) {
     try {
@@ -96,11 +108,11 @@ export async function acquireLock(path: string, info: LockInfo = { pid: process.
       await new Promise(r => setTimeout(r, 30));
       const now = await readLock(path);
       if (now?.pid === info.pid) return { ok: true };
-      if (now && alive(now.pid)) return { ok: false, holder: now };
+      if (now && alive(now.pid, now.cmd)) return { ok: false, holder: now };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const holder = await readLock(path);
-      if (holder && alive(holder.pid) && holder.pid !== info.pid) return { ok: false, holder };
+      if (holder && alive(holder.pid, holder.cmd) && holder.pid !== info.pid) return { ok: false, holder };
       await rm(path, { force: true });
     }
   }
@@ -368,7 +380,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
   const paths = launcherPaths(env);
   await mkdir(paths.logs, { recursive: true, mode: 0o700 });
   const url = `http://${config.host.includes(":") ? `[${config.host}]` : config.host}:${config.port}/`;
-  const info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString(), url };
+  const info: LockInfo = { pid: process.pid, startedAt: new Date().toISOString(), url, cmd: selfCommand() };
   // The link the server printed at start (read from its stdout pipe), used
   // only if the server cannot hand out a fresh one over IPC.
   let printedLink: string | undefined;
@@ -394,7 +406,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     // browser (SIGUSR1); the plain address is the fallback (it can view, not confirm).
     log(`MonitorBot 已在运行（pid ${lock.holder.pid}），打开工作台。`);
     // Only a holder that is really a launcher gets the signal (never pid 0, which is the whole process group: retest G2 P2).
-    if (!alive(lock.holder.pid)) { await openBrowser(lock.holder.url ?? url, env); return EXIT.OK; }
+    if (!alive(lock.holder.pid, lock.holder.cmd)) { await openBrowser(lock.holder.url ?? url, env); return EXIT.OK; }
     try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await openBrowser(lock.holder.url ?? url, env); }
     return EXIT.OK;
   }
@@ -489,18 +501,18 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
 export async function stop(env: NodeJS.ProcessEnv = process.env, ms = 30_000): Promise<number> {
   const { lock } = launcherPaths(env);
   const holder = await readLock(lock);
-  if (!holder || !alive(holder.pid)) { await rm(lock, { force: true }); log("MonitorBot 没有在运行。"); return EXIT.OK; }
+  if (!holder || !alive(holder.pid, holder.cmd)) { await rm(lock, { force: true }); log("MonitorBot 没有在运行。"); return EXIT.OK; }
   process.kill(holder.pid, "SIGTERM");
   const deadline = Date.now() + ms;
-  while (alive(holder.pid) && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
-  if (alive(holder.pid)) { log(`pid ${holder.pid} 在 ${ms / 1000} 秒内没有退出。`); return EXIT.CHILD_FAILED; }
+  while (alive(holder.pid, holder.cmd) && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
+  if (alive(holder.pid, holder.cmd)) { log(`pid ${holder.pid} 在 ${ms / 1000} 秒内没有退出。`); return EXIT.CHILD_FAILED; }
   log("MonitorBot 已完全退出。");
   return EXIT.OK;
 }
 
 export async function status(env: NodeJS.ProcessEnv = process.env) {
   const holder = await readLock(launcherPaths(env).lock);
-  return { running: !!holder && alive(holder.pid), ...(holder ?? {}) };
+  return { running: !!holder && alive(holder.pid, holder.cmd), ...(holder ?? {}) };
 }
 
 /** Rollback: stop, remove the LaunchAgent, remove launcher state and logs. The database is left alone. */

@@ -91,6 +91,8 @@ try {
   const by = name => page.getByRole("button", { name, exact: true }).first();
   const click = name => by(name).click();
   const field = () => page.locator(".mb-compose textarea");
+  // Wait until the composer settles on a value (controlled React input; fill can race a re-render).
+  const expectValue = v => page.waitForFunction(want => document.querySelector(".mb-compose textarea")?.value === want, v, { timeout: 5000 });
   // Sending is locked while a session loads; wait for the transcript first.
   const ready = () => page.waitForFunction(() => document.querySelector(".mb-stream .mb-reply") && !/读取对话/.test(document.querySelector(".mb-stream")?.textContent ?? ""));
   await page.goto(url);
@@ -230,7 +232,12 @@ try {
 
   // IME: Enter while composing (and right after compositionend, as Safari fires it) never sends.
   const before = sent.length;
+  // Retest P2-F1: clear the "在主会话里说" prefill first and let the controlled input settle, so filling the IME
+  // text replaces it instead of racing a re-render and ending up with "prefill + text".
+  await field().fill("");
+  await expectValue("");
   await field().fill("选字中");
+  await expectValue("选字中");
   await field().evaluate(el => {
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", isComposing: true, bubbles: true, cancelable: true }));

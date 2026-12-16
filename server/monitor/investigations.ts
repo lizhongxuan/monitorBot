@@ -114,6 +114,18 @@ export async function sweepInvestigations(tx: StoreTransaction, now = new Date()
       // A false alarm counts on the rule's false-positive rate, once per exception it covered.
       if (verdict.verdict === "FALSE_ALARM" && r.rule_id) await tx.query(`UPDATE rules SET closed_events=closed_events+$4,false_positives=false_positives+$4
         WHERE organization_id=$1 AND project_id=$2 AND id=$3`, [keys[0], keys[1], r.rule_id, r.source_event_ids.length]);
+      // Retest P2-N6: the sub-Bot reads the source's raw data, which could sway it to FALSE_ALARM and silently
+      // suppress a real alert. The suppressing direction is never silent: the owner gets a NOTICE naming the rule,
+      // how many exceptions it closed and the reason, so a manipulated verdict can be caught and the events reopened.
+      if (verdict.verdict === "FALSE_ALARM") {
+        const name = r.rule_id ? (await tx.query<{ name: string }>(`SELECT name FROM rules WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [keys[0], keys[1], r.rule_id])).rows[0]?.name : undefined;
+        await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,title,body)
+          VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+          [randomUUID(), ...keys, cut(`investigation-false-alarm:${r.id}`, 200),
+            cut(`守触发把${name ? `规则「${name}」的` : ""}${r.source_event_ids.length} 条异常判为误报`, 300),
+            cut(`理由（来自子 Bot，读的是来源原样数据）：${verdict.reason}。看着不对就到「异常」页重新打开。`, 2000)]);
+      }
       await tx.query(`UPDATE monitor_event_investigations SET status='DECIDED',verdict=$2,reason=$3,updated_at=clock_timestamp() WHERE id=$1`,
         [r.id, verdict.verdict, verdict.reason]);
       decided++;
