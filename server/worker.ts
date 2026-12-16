@@ -4401,10 +4401,10 @@ async function run(): Promise<void> {
       for (const scope of scopes) {
         await generateTaskResultReminders(database, scope, { ledger: !!config.ledger });
         // Tool final audit P1-9/P2-6/P2-7/P2-14: pause deadlines, expired cards, interrupted approvals, unused sub-Bots.
-        await toolSweep(database, scope).catch(() => process.stderr.write("tool sweep failed\n"));
+        await toolSweep(database, scope).catch((e) => process.stderr.write("tool sweep failed: " + (e instanceof Error ? e.message : String(e)) + "\n"));
       }
     })()
-      .catch(() => process.stderr.write("task result reminders failed\n")).finally(() => { scanning = false; });
+      .catch((e) => process.stderr.write("task result reminders failed: " + (e instanceof Error ? e.message : String(e)) + "\n")).finally(() => { scanning = false; });
   }, 5_000);
   // PA-21 L3: settle due goals and flag stale tasks every 5 s (database only, no model call).
   // No job kind: each wake is deleted in the transaction that settles its goal, so several workers never settle one twice.
@@ -4414,7 +4414,7 @@ async function run(): Promise<void> {
     if (settling) return;
     settling = true;
     void (async () => { for (const scope of scopes) await ledgerPass(database, scope, !!config.ledger); })()
-      .catch(() => process.stderr.write("goal settle failed\n")).finally(() => { settling = false; });
+      .catch((e) => process.stderr.write("goal settle failed: " + (e instanceof Error ? e.message : String(e)) + "\n")).finally(() => { settling = false; });
   }, 5_000);
   await Promise.all([
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
