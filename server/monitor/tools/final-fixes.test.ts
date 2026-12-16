@@ -618,6 +618,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     } finally { if (real) env.usage = real; else delete env.usage; }
   });
 
+  it("P2-V2: a burst of undecidable events on one rule opens one investigation (merged by rule, not one per object)", async () => {
+    const { openInvestigation } = await import("../investigations.ts");
+    const { enqueueJob } = await import("../store/repositories.ts");
+    await q(`INSERT INTO monitor_native_bots (origin,bot_id,profile,organization_id,project_id,user_id)
+      VALUES ($1,'mainbot-v2','{}'::jsonb,$2,$3,$4) ON CONFLICT DO NOTHING`, [origin, ORG, PROJECT, USER]);
+    const ruleId = randomUUID(), versionId = randomUUID();
+    await q("INSERT INTO rules (organization_id,project_id,id,name,created_by) VALUES ($1,$2,$3,'突发规则',$4)", [ORG, PROJECT, ruleId, USER]);
+    await q("INSERT INTO rule_versions (organization_id,project_id,rule_id,id,version,definition,created_by) VALUES ($1,$2,$3,$4,1,'{}'::jsonb,$5)", [ORG, PROJECT, ruleId, versionId, USER]);
+    const ev = async (objectRef: string) => {
+      const seid = randomUUID(), jobId = randomUUID();
+      await q(`INSERT INTO source_events (id,organization_id,project_id,source_id,source_event_id,event_key,payload)
+        VALUES ($1,$2,$3,$4,$5,$5,'{}'::jsonb)`, [seid, ORG, PROJECT, "src-v2", "k-" + objectRef]);
+      await database.transaction(user, tx => enqueueJob(tx, { id: jobId, kind: "source.event.model", aggregateType: "source_event", aggregateId: seid, payload: {}, availableAt: new Date() }));
+      return openInvestigation(database, { organizationId: ORG, projectId: PROJECT, userId: USER },
+        { origin, job: { id: jobId }, sourceEventId: seid, objectRef, objectType: "order", ruleVersionIds: [versionId], reasons: ["判不了"] });
+    };
+    const a = await ev("order-1");
+    const b = await ev("order-2");
+    expect(a).toBeTruthy();
+    expect(b).toBe(a); // same investigation, different object
+    const row = (await q<{ n: number; task_id: string }>("SELECT array_length(source_event_ids,1) AS n, task_id FROM monitor_event_investigations WHERE id=$1", [a!]))[0]!;
+    expect(row.n).toBe(2);
+    // One investigation task, not two.
+    expect((await q<{ c: number }>("SELECT count(*)::int AS c FROM monitor_event_investigations WHERE rule_id=$1 AND status='OPEN'", [ruleId]))[0]!.c).toBe(1);
+  });
+
   it("7.7: a 守触发 investigation writes its sub-Bot's verdict back to every event in it; without one it falls back to the server", async () => {
     const { sweepInvestigations } = await import("../investigations.ts");
     const { enqueueJob } = await import("../store/repositories.ts");
