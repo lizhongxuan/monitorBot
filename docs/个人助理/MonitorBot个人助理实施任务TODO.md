@@ -278,6 +278,31 @@
 - **已知限制（未做）**：规则暂停"到期自动恢复"没做（暂停要写原因，恢复靠 rule_manage resume）；资产 14/30 天自动标过期/归档没做（只有手动归档）；子 Bot 试跑没有任务键，试跑里调 MonitorBot 工具会被拒（真底座见到 1 次，正式任务里正常）；pr_create 只在本机提交分支；sandbox_exec 只有 macOS；api_call 的接口登记还没有界面（只有 HTTP 接口）；token 用量预算仍按模型日上限，工具网关只计次数。
 - **验证**（worktree `feat/tool-registry-full`，测试库 `monitor_trf_test`；真底座库 `monitor_trfreal_test`、smoke 库 `monitor_trsmoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 75 个文件、805 过、4 跳过；合入 release（R8 `4c5c421`）后 78 个文件、825 过、4 跳过（合并时：release 让 kiro 模型都不再要执行端核对，P0-1 的"执行端拒绝规划 Bot"改用假执行端直接拒绝来测）；`npm run build` 通过；`MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench`（不设 NODE_ENV，合并前后各一次）→ 12 组全过；fixture 模式 server+worker:4238 上 `npm run e2e:smoke` → 通过，`notification: DELIVERED`。
 
+### 11. 工具补全线终测修复（2026-12-16，分支 `feat/tool-final-fixes`，终测报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-tool-final-test-audit-2026-12-16.md`）
+
+迁移 `065_tool_final_fixes.sql`（只 ALTER/CREATE，不改数据）。回归测试集中在 `server/monitor/tools/final-fixes.test.ts`（另有 tools/tasks/authorization/event-recovery/launcher-process 测试的增改）。接口见 `docs/http-api.md`「终测修复」「数据库角色」。
+
+- [x] **P0-1 pr_create 在沙箱外跑仓库里的程序**　`safe-git.ts`：服务端跑 git 一律 `core.hooksPath=/dev/null`、`--no-verify`、`core.fsmonitor=false`、不签名、不读系统和全局配置、`GIT_DIR` 写死；`.git` 必须是普通目录（不是链接、不是 gitdir 文件、没有 commondir/config.worktree）；仓库配置只许少数纯数据项，fsmonitor、filter、include、alias、hooksPath、gpg、sshCommand、diff.external 等一律拒绝且 git 不运行。另外写任务目录里的 `.git/` 不再自动放行（要卡）。测试：植入 6 个钩子 + fsmonitor，标记文件始终不出现。
+- [x] **P2-9**　只提交上一次通过的 test_run 检查过的内容（目录指纹存在 test_run 结果头部，不一致就要求重跑）；`.env`、`*.key`、`*.pem`、`id_rsa*`、`.npmrc`、`.netrc` 不提交（结果里 `notCommitted`）。
+- [x] **P1-1 打回上限能绕过**　次数按任务本身算（task_reject 生成的版本），大小写、空格、uuid 写法都一样；只打回 DONE/FAILED 的任务，正在跑的拒；任务级 advisory lock 防并发。**真 kiro**：小写 `t-000001` 打回两次（round 1、2），第三次 `ESCALATE`；跑着时 kiro 先查进度没再调。
+- [x] **P1-2 / P2-4**　`clip` 含省略号不超过上限；处理器意外出错记 `INTERNAL_ERROR` 并写服务日志（不带参数）。
+- [x] **P1-3 resume 绕过确认**　resume 只恢复暂停前在跑的版本；会换上新版本时拒（`NEEDS_OWNER`，提示用 activate 出卡）。**真 kiro**：暂停期间造出第 2 版，resume 被拒。
+- [x] **P1-4 确认卡**　开卡前核对目标（规则不存在、版本没审过、没写 reason 都不开卡）；卡上写做什么/为什么/影响/怎么回滚四项中文，缺一项不开；标题 `待你确认：<做什么>`；原始参数折叠在「原始参数」里；结果摘要也是中文。**真 kiro**：未审版本不开卡；审过后开卡 T-000005，截图 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/toolreg-sandbox/shots/card-rule.png`；同意后执行一次（路由因没绑数据能力拒绝，任务写"没有做成（启用规则…）：…"）。
+- [x] **P1-5 "记住我的偏好：…"被本地截走**　本地只答"你记得什么 / 我的偏好是什么"这类问句，带"记住、记下、以后、改成、删除…"的一律交给主 Bot。**真 kiro**：两种说法都调了 user_profile_write 存进记忆，"你都记得什么"本地答出两条。
+- [x] **P1-6 kiro 读附件、记偏好变成子任务**　主会话里读这一轮附件（执行端给的路径，及其目录作 cwd）自动允许一次，不出卡、不转子会话；"记住/以后…请记下来"这类轮次在消息后附一句用 user_profile_write 的提示，并拒掉这一轮所有本机工具卡（跨轮询保留在 `run.refuseNative`）；主 Bot 出厂提示词加了同样两句。**真 kiro**：附件第一行答对（步骤 Read File → 已授权本次调用），没有子任务；记偏好 0 个子任务。
+- [x] **P1-7 取消其实是暂停**　新增终态 `CANCELLED`（计数 `cancelled`，界面"已取消"，不能继续或修改）；跑着的先停（PAUSING），停下即 CANCELLED（task-runner 看 `cancel_reason`）；暂停、排队未发、等卡（含工具确认卡任务）当场取消，卡作废、对应调用 `DENIED/CANCELLED`；返回本任务已用的工具调用数。**真 kiro**：排队中的 T-000003 当场取消、"继续"被拒；运行中的 T-000004 PAUSING → CANCELLED。
+- [x] **P1-8 RLS 不生效**　应用用 `monitor_app`（NOSUPERUSER NOBYPASSRLS）连库，迁移/种子/建角色用所有者（`MONITOR_MIGRATION_DATABASE_URL`）；`npm run db:app-role` 建角色并授权，`applyMigrations` 结束时给它补授权（只给行权限、序列、函数，`schema_migrations` 只读，没有 DDL）；server/worker 启动核对角色，`NODE_ENV=production` 或 `MONITOR_REQUIRE_APP_ROLE=1` 时能绕过 RLS 就拒绝启动，否则写警告。`.env.example`、http-api 已改。**实测**：e2e:smoke 以 `monitor_app` 跑通（`MONITOR_REQUIRE_APP_ROLE=1`）；单测里应用角色看不到别的成员的行、不设成员什么都看不到、不能 DROP、不能改迁移表。本机 55432 只新建了 `monitor_app`（NOLOGIN，无授权、没碰数据），切换命令见终测修复报告。
+- [x] **P1-9 暂停护栏（设计 6.11）**　pause 必须写原因、`hours` 最长 168（默认 24），存 `monitor_config_pauses`；worker 每 5 秒的 `toolSweep` 到期原样恢复（版本没变才恢复，采集器补一次采集）并发 `NOTICE` 提醒，版本变了不恢复、提醒写原因；提前 resume 会结束这条暂停。**真 kiro**：暂停 2 小时，到期 worker 恢复为 ACTIVE v1，提醒"规则「发版后缺陷数」暂停到期，已恢复"。
+- [x] **P1-10 只读核对也出卡**　沙箱外自动放行的只读命令加 od、hexdump、stat、grep、cut、diff、cmp、nl、md5、shasum、sha256sum、sort（`-o`/`--output`/`k=v` 选项仍拒）；同一版里主人已同意过的同一张只读卡（工具 + 完整参数）不再问（`monitor_confirmations.content_digest`），写操作和执行仍每次问。"沙箱外运行验收"那张卡跟本机没沙箱有关，没改。
+- [x] **上轮 P1-2/3/5/6 复测（真 kiro）**　P1-2：不点名时问进度、记偏好都自己用网关工具；P1-3：人为让执行端拿着被替换的令牌，下一次发送重签（第 3 个令牌、带 7 天有效期），task_progress 成功；P1-5：让它"凭印象"说文件内容，回复前有"这一轮没有读取任何文件"；P1-6：关网关且执行端离线时这条答"本机助手服务暂时连不上"、审计 `tool_gateway.off FAILED`，执行端上线后下一条解除收窄（scope 为空、出厂 soul）。
+- [x] **P2 已修**　P2-1 同一调用有卡开着就是同一张卡（不只比最近一次），每人最多 3 张；P2-2 moni_find 先去掉常驻工具再取前 3，命中的常驻工具写在 `alreadyListed`；P2-3 网关请求体上限 1 MB，超了 413 也入账；P2-5 主 Bot 令牌 7 天、任务键 48 小时到期；P2-6 卡过期关闭调用和任务并提醒；P2-7 批准后执行没回来的（进程没了或 15 分钟）任务写"没能确认"并结束；P2-8 query 授权可限数据源；P2-10 旧版本的结果提醒写明"之后改过，现在是第 N 版"，进度栏两处"等你决定"同一个数；P2-12 bot_disable 把暂停的任务算未完；P2-13 启动器自己重启死掉的 server/worker（10 分钟内最多 3 次，超了才退出交给 LaunchAgent），**实测** kill -9 worker 后手动启动的启动器拉起新 worker；P2-14 子 Bot 14 天没用标"可能过期"、30 天且没有未完任务自动归档（不删，可恢复）；P2-15 每日预算只算真执行的调用（拒绝和 moni_find 不算），另加每日 2 小时工具运行时长；P2-16 关闭事件可标"误报"，计入规则 `false_positives/closed_events`，rule_manage list 显示误报率，事件处置里多一个"关闭：这是误报"；P2-17 bot_configure 给子 Bot 加 MonitorBot 工具要主人确认卡（`bot.tools.widen`，类别扩大权限），减工具或改说明照旧。另：代码写入的敏感改动（.env、密钥、CI、husky/pre-commit 配置）在任务目录里也要卡（设计 code_write 的 sensitive_change）。
+- **未修及原因**：
+  - P2-11 深色模式和"处理台"等文案：深色配色和导航改名在设计稿 `design/monitorbot-design.html` 里，这份设计稿正在主工作区里被别人改（未提交，+1435 行）；release 已把"待你确认"改成"等你决定"。现在照未定稿改 12 个样式文件约 300 处颜色会和这份工作冲突，建议设计稿提交后单开一项做。截图里主会话底部的"1 件等你决定 / 去看"条是 release 现有的，按设计稿是否去掉也留给那一项。
+  - P2-5 执行端 `config.json.bak.*` 里的旧令牌明文：是 OpenMausBot 自己的备份文件，本线不改底座；令牌现在会到期、被替换的随时收回。
+  - 子 Bot 版本令牌不设有效期：版本令牌只在建上游 Bot 时签一次，过期会让在用的子 Bot 悄悄失去工具；它随停用/回收收回，每次调用还要有效的任务键（48 小时到期）。
+  - 边界：bot_create 的 temporary+ttl 仍用空闲回收代替；rule_register 不在工具里做"注册前回放试算"（走主人审核和 monitor_trial_run）；规则和采集器没有"最近使用"数据，14/30 天自动过期只对子 Bot 做；api_call 接口登记仍只有 HTTP 接口没有界面（界面随 P2-11 一起做）；event_investigate 仍是服务端研判（不派"守触发"子 Bot，原设计 7.7 的派子 Bot 留到后期），误报率已回写；P2-15 的 token 计量由执行端按模型日上限管，网关不计 token。
+  - 真底座观察（不在本线范围）：主会话里"t-000001 没做对，打回重做：…hello.txt…改成…"被本地规则当成动手的事直接开了子任务 T-000002；带"告警"或 uuid 的话被本地查数截走（kiro 没机会调 rule_register / rule_manage），换说法后正常。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。
