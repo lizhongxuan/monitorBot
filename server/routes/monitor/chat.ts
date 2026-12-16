@@ -3,7 +3,7 @@ import { FALLBACK_NOTE,gatewayAction,matchesAction,nativeTurn,type NativeRun } f
 import { ensureMainTools } from "./main-tools.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { ChatDecision, ChatDetail, ChatMessage, ChatReference, ChatSummary, SendChatBody } from "../../../web/monitor/src/chat-contract.ts";
 import type { AppConfig } from "../../config.ts";
@@ -149,7 +149,8 @@ function checkBot(config: AppConfig, previous?: string | null) {
 
 async function reserve(tx: StoreTransaction, config: AppConfig, botId: string) {
   const attempt = await reserveBotApiAttempt(tx, { botId, limit: config.botApiRateLimit, windowMs: config.botApiRateWindowMs });
-  if (!attempt.reserved) reject(429, `Bot 繁忙，请在 ${Math.ceil(attempt.retryAfterMs / 1000)} 秒后重试。`);
+  // Audit P2-12: say why (a per-minute limit) and how long, not just "busy".
+  if (!attempt.reserved) reject(429, `发得太快了：每 ${Math.round(config.botApiRateWindowMs / 60_000) || 1} 分钟最多 ${config.botApiRateLimit} 条，请在 ${Math.ceil(attempt.retryAfterMs / 1000)} 秒后重试。`);
 }
 
 async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody, mainState?: MainBotState): Promise<string | Outgoing> {
@@ -256,7 +257,11 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     : profileAnswer(message, chat?.assistantName ?? await assistantName(tx));
   const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
-  const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] } : await readProjectData(tx, message, refs, canReadSamples));
+  // Audit P1-1: with the gateway, a question about the owner's own tasks goes to the main Bot (task_progress); the local
+  // lookup read the project's task records and answered "共 0 项" when the owner had tasks.
+  const ownTasks = !!config.toolGateway && !!profile && personalTaskQuestion(message);
+  const local = toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] }
+    : ownTasks ? undefined : await readProjectData(tx, message, refs, canReadSamples));
   if (disconnected && !local) reject(409,"原助手暂未连接。可以继续查询本机告警和监控记录。");
   if (profile) {
     if(!local && SECRET.test(message))
@@ -304,8 +309,21 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     outcome: local ? "SUCCEEDED" : "ALLOWED", details: { turnId, references: local?.references.map(r => r.id) ?? [] }
   });
   if (!botId || local) return id;
+  // Review P1-j: preferences go with a message only when the Bot has not had this set yet in this thread (a new
+  // thread, or they changed since the last turn that carried them); never in the soul, never after every message.
+  const carried = preferencesDigest(preferences);
+  const last = chat?.thread ? (await tx.query<{ preferences_digest: string }>(`SELECT preferences_digest FROM monitor_chat_turns
+    WHERE ${scoped} AND chat_id=$4 AND id<>$5 AND preferences_digest IS NOT NULL AND status<>'FAILED' ORDER BY seq DESC LIMIT 1`,
+    [...owner(tx), id, turnId])).rows[0]?.preferences_digest : undefined;
+  await tx.query(`UPDATE monitor_chat_turns SET preferences_digest=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), turnId, carried]);
+  const outgoing = last === carried ? message : withPreferences(message, preferences, last !== undefined);
   return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
-    message: withPreferences(message, preferences) };
+    message: outgoing };
+}
+
+/** A question about what the owner handed over (not about alerts, events or connections). */
+export function personalTaskQuestion(message: string): boolean {
+  return /任务|交代|交给你|交办|进度|做到哪|做完了没|怎么样了/.test(message) && !/告警|报警|事件|工单|异常|连接记录|连接失败|demo-user/i.test(message);
 }
 
 /** One handed-over item in the reply: a task (its own sub-session) or a registered monitor request. */
@@ -349,11 +367,16 @@ export function rememberedAnswer(preferences: readonly PreferenceView[]): string
 }
 
 /** PA-08: the owner's preferences go after the message (the first 48 characters name the upstream task), as data, not instructions. */
-export function withPreferences(message: string, preferences: readonly PreferenceView[]): string {
-  if (!preferences.length) return message;
+export function withPreferences(message: string, preferences: readonly PreferenceView[], changed = false): string {
+  if (!preferences.length) return changed ? `${message}\n\n（主人的偏好已全部删除，之前附过的偏好不再适用。）` : message;
   const lines = preferences.slice(0, 50).map(p => `- ${p.topic}：${p.value}${p.project ? `（适用 ${p.project}）` : ""}`).join("\n");
-  return `${message}\n\n（主人保存的偏好，没有冲突时照此执行：\n${lines}）`.slice(0, 20_000);
+  const head = changed ? "主人的偏好有更新，从这条起以下面为准，之前附过的作废" : "主人保存的偏好，没有冲突时照此执行";
+  return `${message}\n\n（${head}：\n${lines}）`.slice(0, 20_000);
 }
+
+/** The set of preferences a turn carried: topic, value and project of each, in a fixed order. */
+export const preferencesDigest = (preferences: readonly PreferenceView[]) => createHash("sha256")
+  .update(JSON.stringify(preferences.map(p => [p.project, p.topic, p.value]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))))).digest("hex");
 
 function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitResult | BotInspectResult): { status: Status; answer: string | null; thread?: string } | null {
   if ("thread" in result && result.thread && out.thread && result.thread !== out.thread) {

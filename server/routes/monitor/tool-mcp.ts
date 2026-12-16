@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
-import { handleRpc, tokenScope } from "../../monitor/tools/gateway.ts";
+import { handleRpc, setGatewayEnv, tokenScope, type GatewayEnv } from "../../monitor/tools/gateway.ts";
 
 /** Tool registry L2: the gateway's MCP endpoint (streamable HTTP, JSON replies only). */
 export const TOOL_GATEWAY_PATH = "/api/monitor/tools/mcp";
@@ -12,7 +12,9 @@ export const TOOL_GATEWAY_PATH = "/api/monitor/tools/mcp";
  * reads no session or cookie. The authentication hooks let this one path
  * through on a Bearer header, as they do for a source's event push.
  */
-export async function registerToolGatewayRoutes(app: FastifyInstance, { database }: { config: AppConfig; database: MonitorDatabase }) {
+export async function registerToolGatewayRoutes(app: FastifyInstance, { config, database }: { config: AppConfig; database: MonitorDatabase }) {
+  const env: GatewayEnv = { app, secret: config.sessionSecret, root: config.managedRoot ?? null, origin: config.localTaskOrigin ?? null };
+  setGatewayEnv(database, env);
   const bearer = (header: unknown) => typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   app.post<{ Body: { jsonrpc?: string; id?: string | number | null; method?: string; params?: unknown } }>(TOOL_GATEWAY_PATH, {
     bodyLimit: 64 * 1024,
@@ -24,7 +26,7 @@ export async function registerToolGatewayRoutes(app: FastifyInstance, { database
     reply.header("Cache-Control", "no-store");
     const token = bearer(request.headers.authorization);
     if (request.headers.origin || !tokenScope(token)) return reply.code(401).send({ error: { code: "UNAUTHENTICATED", message: "unauthorized" } });
-    const answer = await handleRpc(database, token, request.body);
+    const answer = await handleRpc(database, env, token, request.body);
     if (!answer) return reply.code(202).send();
     return reply.type("application/json").send(answer);
   });

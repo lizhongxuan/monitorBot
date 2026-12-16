@@ -18,11 +18,14 @@ import { processTaskJob } from "../task-runner.ts";
 import { TASK_JOB_KINDS } from "../tasks.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeTokens } from "../tools/gateway.ts";
+import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { grantTemporaryTools, managedMessage, PLANNER_SOUL, plannerOf, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
+import { managedMessage, PLANNER_SOUL, plannerOf, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
 import { checksDirOf } from "./acceptance.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
+import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
+import { savePreference } from "../memory/preferences.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -61,6 +64,9 @@ function fakeUpstream() {
     onRead: undefined as undefined | ((t: Thread) => Promise<void>),
     // R7: the main Bot answers a chat message with these lines instead of a plan (the thread then waits for input).
     mainChat: undefined as undefined | ((text: string, sent: Line) => Line[] | undefined),
+    kiroUnoffered: false,
+    // The executor refuses the planning Bot outright (whatever the reason), to see the task say so.
+    refusePlanner: false,
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
@@ -87,6 +93,10 @@ function fakeUpstream() {
     }
     if (req.method === "POST" && path === "bots") {
       if (hooks.refuseCreate?.(input.settings?.name ?? "")) return json({ error: "model unavailable" }, 400);
+      // As OpenMausBot: kiro's models are probed by MonitorBot, so the executor does not "offer" them (audit P0-1).
+      if (hooks.kiroUnoffered && input.requireAvailableModel === true && input.modelSelection?.instanceId === "kiro")
+        return json({ error: `model "${input.modelSelection.model}" is not offered by instance "kiro"` }, 400);
+      if (hooks.refusePlanner && (input.settings?.soul ?? input.soul) === PLANNER_SOUL) return json({ error: "planner refused for the test" }, 400);
       if (bots.has(input.id)) return json({ error: "a bot with this id already exists here" }, 409);
       bots.set(input.id, { id: input.id, ...input.settings, modelSelection: input.modelSelection });
       return json({ bot: bots.get(input.id) }, 201);
@@ -98,7 +108,12 @@ function fakeUpstream() {
       const tasks = [...threads.values()].filter(t => t.bot === b.id).map(t => ({ threadId: t.id, busy: t.state === "running" }));
       return json({ bot: { ...b, busy: tasks.some(t => t.busy) || (b as { busy?: boolean }).busy === true, tasks } });
     }
-    if (m && req.method === "PATCH") { const b = bots.get(m[1]!)!; Object.assign(b, input); return json({ bot: b }); }
+    if (m && req.method === "PATCH") {
+      if (hooks.kiroUnoffered && input.requireAvailableModel === true && input.modelSelection?.instanceId === "kiro")
+        return json({ error: `model "${input.modelSelection.model}" is not offered by instance "kiro"` }, 400);
+      if (hooks.refusePlanner && (input.settings?.soul ?? input.soul) === PLANNER_SOUL) return json({ error: "planner refused for the test" }, 400);
+      const b = bots.get(m[1]!)!; Object.assign(b, input); return json({ bot: b });
+    }
     if (m && req.method === "DELETE") { const had = bots.delete(m[1]!); return json(had ? { ok: true } : { error: "gone" }, had ? 200 : 404); }
     m = /^bots\/([\w-]+)\/tasks$/.exec(path);
     // R6 P1-5: one transient refusal for a sub-Bot.
@@ -202,7 +217,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   let cfg!: AppConfig;
   // PA-21 L2: the ledger is off for the PA-05 tests (as before) and on for the blocked-route test.
   let ledger = false;
-  const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root, ledger }, managed: { root } });
+  const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root, ledger, sessionSecret: cfg.sessionSecret,
+    ...(cfg.toolGateway ? { toolGateway: cfg.toolGateway } : {}) }, managed: { root } });
 
   const api = (method: "GET" | "POST", url: string, payload?: object) =>
     app.inject({ method, url: "/api/monitor" + url, headers, ...(payload ? { payload } : {}) });
@@ -629,11 +645,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   it("revokes expired temporary tools and reclaims idle, retired and rejected sub-Bots; rollback only to kept versions", async () => {
     const [v2] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]);
     const d = { database, origin, root };
-    await expect(grantTemporaryTools(d, user, exportBot, 2, ["mcp:github:*"], 60_000)).rejects.toMatchObject({ statusCode: 403 });
-    await grantTemporaryTools(d, user, exportBot, 2, ["native:shell"], 60_000);
-    expect(fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow).toEqual(["native:*", "native:shell"]);
-    await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET temporary_grant=jsonb_set(temporary_grant,'{expiresAt}',to_jsonb((now()-interval '1 minute')::text))
-      WHERE managed_bot_id=$1 AND version=2`, [exportBot]));
+    // Design P2-1: grantTemporaryTools is gone; a temporary grant an older install left behind is still revoked by the sweep.
+    fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow = ["native:*", "native:shell"];
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET temporary_grant=jsonb_build_object('tools',jsonb_build_array('native:shell'),
+      'expiresAt',to_jsonb((now()-interval '1 minute')::text)) WHERE managed_bot_id=$1 AND version=2`, [exportBot]));
     const first = await sweepManaged(d, user);
     expect(first.revoked).toBe(1);
     expect(fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow).toEqual(["native:*"]);
@@ -880,7 +895,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // The reply keeps the request's numeric id (a coerced "1" made the executor drop every reply).
       expect(listing.id).toBe(1);
       const listed = listing.result.tools.map(t => t.name);
-      expect(listed).toEqual(["task_progress", "ledger_query", "task_pause", "task_resume", "monitor_status", "asset_health"]);
+      expect(listed).toEqual(["task_progress", "task_cancel", "asset_health", "ledger_query", "task_pause", "task_resume", "monitor_status", "moni_find", "moni_call"]);
       expect((await rpc({ method: "tools/list" }, { origin: "http://127.0.0.1:4170" })).statusCode).toBe(401);
       expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", payload: { jsonrpc: "2.0", id: 1, method: "tools/list" } })).statusCode).toBe(401);
       const progress = (await rpc({ method: "tools/call", params: { name: "task_progress", arguments: {} } })).json<{ result: { content: { text: string }[]; isError?: boolean } }>();
@@ -888,7 +903,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(JSON.parse(progress.result.content[0]!.text)).toHaveProperty("counts");
       const missing = (await rpc({ method: "tools/call", params: { name: "ledger_query", arguments: { task: "T-999999" } } })).json<{ result: { isError?: boolean } }>();
       expect(missing.result.isError).toBe(true);
-      // A sub-Bot token (no sub tools exist yet) is refused every main tool, 6 of 6, each with a ledger row.
+      // A sub-Bot token is refused every main tool, 9 of 9, each with a ledger row (the two sub-Bot tools among them for want of a task key).
       const sub = await database.transaction(user, tx => issueToken(tx, { origin, botId: "some-sub", server: "moni00000000", role: "sub" }));
       for (const name of listed) {
         const r = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + sub.token },
@@ -901,7 +916,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(revoked.result.isError).toBe(true);
       const ledgerRows = await q<{ tool: string; role: string; outcome: string; error_code: string | null }>(
         "SELECT tool,role,outcome,error_code FROM monitor_tool_calls ORDER BY at,id");
-      expect(ledgerRows.filter(r => r.role === "sub").map(r => [r.outcome, r.error_code])).toEqual(listed.map(() => ["DENIED", "PERMISSION_DENIED"]));
+      expect(ledgerRows.filter(r => r.role === "sub").map(r => [r.outcome, r.error_code])).toEqual(listed.map(n => ["DENIED", ["task_progress", "ledger_query"].includes(n) ? "TASK_KEY_INVALID" : "PERMISSION_DENIED"]));
       expect(ledgerRows.at(-1)).toMatchObject({ tool: "task_progress", outcome: "DENIED", error_code: "TOKEN_REVOKED" });
       expect(ledgerRows.find(r => r.tool === "ledger_query")).toMatchObject({ outcome: "FAILED", error_code: "NOT_FOUND" });
       // The next send replaces the revoked token (and the entry's header) instead of failing.
@@ -921,6 +936,172 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + again },
         payload: { jsonrpc: "2.0", id: 4, method: "tools/list" } })).json<{ error?: object }>().error).toBeDefined();
     } finally { fake.hooks.mainChat = undefined; delete cfg.toolGateway; }
+  });
+
+  it("audit P1-3: an executor entry left with an older token than the database's live one is written again on the next send", async () => {
+    const server = gatewayServer("main");
+    cfg.toolGateway = { url: "http://127.0.0.1:4170/api/monitor/tools/mcp" };
+    forgetMainToolsCheck();
+    try {
+      let main = "";
+      const send = async () => {
+        await new Promise(r => setTimeout(r, 5));
+        const r = await api("POST", "/chats/messages", { requestId: randomUUID(), ...(main ? { chatId: main } : {}), message: "随便说一句" });
+        main ||= r.json<{ id: string }>().id;
+        for (let i = 0; i < 10 && (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status !== "READY"; i++);
+      };
+      await send();
+      const before = fake.mcp.get(server)!.headers!.Authorization;
+      // Crossed: a newer token is live (and marked registered) while the entry still carries the old one.
+      const crossed = await database.transaction(user, tx => issueToken(tx, { origin, botId: "main", server, role: "main" }));
+      await q("UPDATE monitor_tool_tokens SET registered_at=now() WHERE id=$1", [crossed.id]);
+      forgetMainToolsCheck();
+      await send();
+      const after = fake.mcp.get(server)!.headers!;
+      expect(after.Authorization).not.toBe(before);
+      expect(after.Authorization).not.toBe("Bearer " + crossed.token);
+      const [live] = await q<{ id: string }>("SELECT id FROM monitor_tool_tokens WHERE bot_id='main' AND task_id IS NULL AND revoked_at IS NULL");
+      expect(Object.keys(after)).toContain(tokenMark(live!.id));
+    } finally { delete cfg.toolGateway; }
+  });
+
+  it("audit P0-1: with a kiro main Bot the planning Bot is created (kiro's models are probed, not offered) and the work runs; a refused planner says why", async () => {
+    const [prev] = await q<{ profile: Record<string, unknown> }>("SELECT profile FROM monitor_native_bots WHERE bot_id='main'");
+    const setMain = (p: Record<string, unknown>) => database.transaction(user, tx => tx.query("UPDATE monitor_native_bots SET profile=$1 WHERE bot_id='main'", [JSON.stringify(p)]));
+    const before = fake.bots.get("main")!.modelSelection;
+    plans.set("[kiro规划]", () => ({ capability: "csv-kiro", subBot: spec("csv-kiro", { instructions: "按需求导出订单，导出后核对表头。" }),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+    fake.hooks.kiroUnoffered = true;
+    await setMain({ ...prev!.profile, instanceId: "kiro", model: "claude-sonnet-4.5", intensity: "" });
+    fake.bots.get("main")!.modelSelection = { instanceId: "kiro", model: "claude-sonnet-4.5" };
+    try {
+      useKiroProbe(undefined);
+      fake.hooks.refusePlanner = true;
+      const refused = await accept("[kiro规划] 导出订单 A");
+      const [r] = await settle([refused.id]);
+      expect(r!.status).toBe("FAILED");
+      expect(r!.summary).toContain("规划助手没能建起来");
+      expect(r!.summary).not.toContain("换个说法");
+      expect(await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key=$1", [`planner-refused:${refused.id}:1`])).toHaveLength(1);
+      fake.hooks.refusePlanner = false;
+      markProbed("kiro", "claude-sonnet-4.5");
+      const t = await accept("[kiro规划] 导出订单 B");
+      const [ok] = await settle([t.id]);
+      expect([ok!.status, ok!.acceptance], ok!.summary).toEqual(["DONE", "PASSED"]);
+      const planner = plannerOf({ id: "main", name: "moni", instanceId: "kiro", model: "claude-sonnet-4.5", intensity: "" });
+      expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, modelSelection: { instanceId: "kiro", model: "claude-sonnet-4.5" } });
+    } finally {
+      fake.hooks.kiroUnoffered = false;
+      fake.hooks.refusePlanner = false;
+      useKiroProbe(undefined);
+      await setMain(prev!.profile);
+      fake.bots.get("main")!.modelSelection = before;
+    }
+  });
+
+  it("review P1-j + audit P1-1: preferences reach the main Bot once after they change; 'my task progress' goes to the main Bot with the gateway on", async () => {
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    const toMain = () => fake.messages.filter(x => x.bot === "main").map(x => x.text);
+    for (let i = 0; i < 30 && (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status !== "READY"; i++);
+    const send = async (message: string) => {
+      // The fake executor stamps lines in milliseconds; two sends in one millisecond look like one turn.
+      await new Promise(r => setTimeout(r, 5));
+      const r = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message });
+      expect(r.statusCode, r.body).toBe(200);
+      let status = r.json<{ status: string }>().status;
+      for (let i = 0; i < 30 && status !== "READY"; i++) status = (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status;
+      expect(status, message).toBe("READY");
+      return toMain().at(-1)!;
+    };
+    await database.transaction(user, tx => savePreference(tx, { topic: "报表格式", value: "CSV", project: "" }));
+    expect(await send("随便聊聊 甲")).toContain("报表格式：CSV");
+    expect(await send("随便聊聊 乙")).toBe("随便聊聊 乙");
+    expect(await send("随便聊聊 丙")).toBe("随便聊聊 丙");
+    await database.transaction(user, tx => savePreference(tx, { topic: "报表格式", value: "Excel", project: "" }));
+    const changed = await send("随便聊聊 丁");
+    expect(changed).toContain("偏好有更新");
+    expect(changed).toContain("报表格式：Excel");
+    expect(await send("随便聊聊 戊")).toBe("随便聊聊 戊");
+    // Audit P1-1: without the gateway this is the local lookup; with it, the main Bot answers (task_progress).
+    cfg.toolGateway = { url: "http://127.0.0.1:4170/api/monitor/tools/mcp" };
+    try {
+      const n = toMain().length;
+      await send("我的任务进度怎么样");
+      expect(toMain().length).toBe(n + 1);
+      expect(toMain().at(-1)).toContain("我的任务进度怎么样");
+    } finally { delete cfg.toolGateway; await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "收尾" }); }
+  });
+
+  it("tool registry: a sub-Bot version with moniTools gets its own bound gateway; its task's key works only while that attempt runs", async () => {
+    const url = "http://127.0.0.1:4170/api/monitor/tools/mcp";
+    cfg.toolGateway = { url };
+    try {
+      plans.set("[网关子]", () => ({ capability: "csv-gateway", subBot: spec("csv-gateway", { instructions: "按需求导出订单，导出后核对表头。",
+        moniTools: ["test_run"] }), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+      const t = await accept("[网关子] 导出订单 网关");
+      // Drive job by job until the task runs on its sub-Bot.
+      const [view] = await settle([t.id], 40, v => ["RUNNING", "DONE", "FAILED"].includes(v.status));
+      expect(view!.status, view!.summary).toBe("RUNNING");
+      const [v] = await q<{ upstream_bot_id: string; spec: { moniTools?: string[] } }>(`SELECT v.upstream_bot_id,v.spec FROM monitor_managed_bot_versions v
+        JOIN monitor_managed_bots b ON b.id=v.managed_bot_id WHERE b.capability='csv-gateway'`);
+      expect(v!.spec.moniTools).toEqual(["test_run"]);
+      const server = gatewayServer(v!.upstream_bot_id);
+      // P0-B: bound to this version's upstream Bot only, and its scope names that server.
+      expect(fake.mcp.get(server)).toMatchObject({ url, bot: v!.upstream_bot_id, enabled: true });
+      expect(fake.bots.get(v!.upstream_bot_id)!.toolScope!.allow).toContain(`mcp:${server}:*`);
+      const bearer = fake.mcp.get(server)!.headers!.Authorization!.slice(7);
+      const sent = fake.messages.filter(x => x.bot === v!.upstream_bot_id).at(-1)!.text;
+      const key = /task_key："([^"]+)"/.exec(sent)?.[1];
+      expect(key).toBeTruthy();
+      const rpc = (body: object, token = bearer) => app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + token },
+        payload: { jsonrpc: "2.0", id: 1, ...body } }).then(r => r.json<{ result?: { tools?: { name: string }[]; content?: { text: string }[]; isError?: boolean } }>());
+      expect((await rpc({ method: "tools/list" })).result!.tools!.map(x => x.name).sort()).toEqual(["ledger_query", "task_progress", "test_run"]);
+      const call = (name: string, args: object) => rpc({ method: "tools/call", params: { name, arguments: args } });
+      const own = await call("task_progress", { task_key: key });
+      expect(own.result!.isError).toBeUndefined();
+      expect(own.result!.content![0]!.text).toContain(view!.receipt);
+      expect((await call("task_progress", {})).result!.isError).toBe(true);
+      expect((await call("rule_manage", { task_key: key, action: "list" })).result!.isError).toBe(true);
+      // The key in the ledger: never stored.
+      expect(JSON.stringify(await q("SELECT args FROM monitor_tool_calls WHERE role='sub'"))).not.toContain(key!);
+      const done = await settle([t.id]);
+      expect(done[0]!.status).toBe("DONE");
+      // The attempt ended: the same key is refused on the very next call.
+      const after = await call("task_progress", { task_key: key });
+      expect(after.result!.isError).toBe(true);
+      expect(after.result!.content![0]!.text).toContain("已结束");
+    } finally { delete cfg.toolGateway; }
+  });
+
+  it("tool registry: bot_create trial-runs a new sub-Bot before any task, bot_configure adds a version through the same trial, bot_disable stops it and revokes its tools", async () => {
+    const { token } = await database.transaction(user, tx => issueToken(tx, { origin, botId: "tool-main", server: "moni000000aa", role: "main",
+      roles: ["mode:fixture", "super_admin"] }));
+    const moni = async (name: string, args: object) => {
+      const r = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + token },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "moni_call", arguments: { name, arguments: args } } } });
+      const out = r.json<{ result: { content: { text: string }[]; isError?: boolean } }>().result;
+      return { error: !!out.isError, text: out.content[0]!.text };
+    };
+    const made = await moni("bot_create", { spec: spec("tool-made", { instructions: "按需求导出订单，导出后核对表头。" }) });
+    expect(made.error, made.text).toBe(false);
+    const botId = JSON.parse(made.text).bot as string;
+    expect((await moni("bot_create", { spec: spec("tool-made") })).text).toContain("已经有主能力");
+    const status = async () => (await q<{ status: string; active_version: number | null }>("SELECT status,active_version FROM monitor_managed_bots WHERE id=$1", [botId]))[0]!;
+    for (let i = 0; i < 20 && (await status()).status !== "ACTIVE"; i++) await tick();
+    expect(await status()).toEqual({ status: "ACTIVE", active_version: 1 });
+    // The trial ran before anything else reached it.
+    const [v1] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [botId]);
+    expect(fake.messages.filter(x => x.bot === v1!.upstream_bot_id)[0]!.text).toMatch(/^这是一次试跑/);
+    const conf = await moni("bot_configure", { bot: "tool-made", instructions: "按需求导出订单，导出后核对表头。写摘要。", reason: "要摘要" });
+    expect(conf.error, conf.text).toBe(false);
+    for (let i = 0; i < 20 && (await status()).active_version !== 2; i++) await tick();
+    expect(await status()).toEqual({ status: "ACTIVE", active_version: 2 });
+    const gone = await moni("bot_disable", { bot: botId, reason: "不再需要" });
+    expect(gone.error, gone.text).toBe(false);
+    expect((await status()).status).toBe("RECLAIMED");
+    await sweepManaged({ database, origin, root }, user);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [botId])).map(r => r.status))
+      .toEqual(["RECLAIMED", "RECLAIMED"]);
   });
 
   it("R6 P0-2: changing a frozen test or config after the first check fails the rework; a main-Bot check file cannot be swapped", async () => {

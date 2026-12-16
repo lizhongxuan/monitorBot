@@ -18,6 +18,7 @@ import { registerReminderRoutes } from "./reminders.ts";
 import { registerLegacyRoutes } from "./legacy.ts";
 import { registerLineERoutes } from "./line-e.ts";
 import { registerToolGatewayRoutes } from "./tool-mcp.ts";
+import { registerToolAdminRoutes } from "./tool-admin.ts";
 
 export async function registerMonitorRoutes(
   app: FastifyInstance,
@@ -42,4 +43,6 @@ export async function registerMonitorRoutes(
   await registerLineERoutes(app, deps);
   // Tool registry L2: the main Bot's tool gateway (Bearer only, no session).
   await registerToolGatewayRoutes(app, deps);
+  // Tool registry (full line): the registry, the ledger and api_call's endpoints, for the owner.
+  await registerToolAdminRoutes(app, deps);
 }

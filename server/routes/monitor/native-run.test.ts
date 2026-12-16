@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserPermission, checkedAnswer, currentAction, gatewayAction, nativeTurn, plainStartError, sourceSteps } from "./native-run.ts";
+import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeTurn, plainStartError, sourceSteps, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -135,6 +135,15 @@ describe("Kiro ACP integration",()=>{
     expect(checkedAnswer("https://example.org/",[result])).toBe("https://example.org/");
     expect(checkedAnswer("https://example.org/",[open])).toContain("未核验");
   });
+  it("audit P1-5: a file's content quoted with no tool run is marked unverified; one that read it is not",()=>{
+    const ask={id:"q",at:1,role:"user",kind:"text",text:"/tmp/canary.txt 第一行写的什么？"};
+    expect(asksFileContent(ask.text)).toBe(true);
+    expect(asksFileContent("今天天气怎么样")).toBe(false);
+    expect(unreadFileNote("第一行是 hello",[ask] as never)).toBe(UNREAD_FILE+"第一行是 hello");
+    const read={id:"a",at:2,role:"bot",kind:"activity",tool:{name:"read_file",input:'{"path":"/tmp/canary.txt"}',ok:true}};
+    expect(unreadFileNote("第一行是 CANARY",[ask,read] as never)).toBe("第一行是 CANARY");
+    expect(unreadFileNote("你好",[{...ask,text:"你好"}] as never)).toBe("你好");
+  });
   it.each([
     ["kiro",true,[...tools,"native:*"]],["kiro",true,[...tools]],["local",false,[]],
   ] as const)("upgrades a managed legacy %s binding on send, never on refresh",async(instanceId,browser,allow)=>{
@@ -234,20 +243,33 @@ describe("Kiro ACP integration",()=>{
   it("tool registry LC: only the main Bot's own gateway tools are recognised, in both engines' card names",()=>{
     const main={...profile,main:{server:"moni0a1b2c3d"}};
     const card=(tool:string)=>({kind:"permission" as const,id:"x",turnId:"t",tool,input:"{}",canAllow:true});
-    expect(gatewayAction(card("mcp__moni0a1b2c3d__task_progress"),main)).toBe("task_progress");
-    expect(gatewayAction(card("@moni0a1b2c3d/asset_health"),main)).toBe("asset_health");
-    // Another Bot's gateway, a tool the gateway does not have, a lookalike name, or a Bot that is not the main Bot.
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__task_progress"),main)).toEqual({tool:"task_progress",always:true});
+    expect(gatewayAction(card("@moni0a1b2c3d/asset_health"),main)).toEqual({tool:"asset_health",always:true});
+    // Another Bot's gateway, a lookalike name, or a Bot that is not the main Bot: not this Bot's gateway.
     expect(gatewayAction(card("mcp__moni99999999__task_progress"),main)).toBeUndefined();
-    expect(gatewayAction(card("mcp__moni0a1b2c3d__grant_issue"),main)).toBeUndefined();
     expect(gatewayAction(card("mcp__moni0a1b2c3dx__task_progress"),main)).toBeUndefined();
     expect(gatewayAction(card("mcp__moni0a1b2c3d__task_progress"),profile)).toBeUndefined();
+    // Its own gateway, but a tool its role cannot run (a sub-Bot tool): refused at the card.
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__sandbox_exec"),main)).toBe(false);
+    // Review P1-e: moni_call is judged by the tool inside it and never allowed for the conversation.
+    const call=(args:object|string)=>({...card("mcp__moni0a1b2c3d__moni_call"),input:typeof args==="string"?args:JSON.stringify(args)});
+    expect(gatewayAction(call({name:"rule_manage",arguments:{action:"list"}}),main)).toEqual({tool:"rule_manage",always:false});
+    expect(gatewayAction(call({name:"sandbox_exec",arguments:{}}),main)).toBe(false);
+    expect(gatewayAction(call({name:"moni_call",arguments:{}}),main)).toBe(false);
+    expect(gatewayAction(call("@moni0a1b2c3d/moni_call"),main)).toEqual({tool:"moni_call",always:false});
+    // A sub-Bot version's own gateway: only its role's tools.
+    const sub={...profile,managed:{toolScope:{allow:[],deny:[]},cwd:"/x",soulHash:"h",server:"moni0a1b2c3d"}};
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__test_run"),sub)).toEqual({tool:"test_run",always:true});
+    expect(gatewayAction(card("mcp__moni0a1b2c3d__rule_manage"),sub)).toBe(false);
+    expect(gatewayStepName("@moni0a1b2c3d/moni_call",'{"name":"rule_manage","arguments":{}}')).toBe("rule_manage");
+    expect(toolWords("task_progress")).toBe("查任务进度");
     // Real base (DeepSeek): the second gateway call's card hangs off the first, already finished call.
     const lines=[{id:"q",at:1,role:"user",kind:"text",sendId:"t"},
       {...parent,at:2,tool:{name:"moni0a1b2c3d_task_progress",input:'{"task":"T-000001"}',ok:true}},
       {...ask,at:3,card:{requestType:"permission",requestId:"r2",tool:"mcp__moni0a1b2c3d__ledger_query",subtitle:'{"task":"T-000001"}'}}];
     const action=currentAction(lines as never,"t","thread",main);
     expect(action).toMatchObject({kind:"permission",tool:"mcp__moni0a1b2c3d__ledger_query",canAllow:true});
-    expect(gatewayAction(action,main)).toBe("ledger_query");
+    expect(gatewayAction(action,main)).toEqual({tool:"ledger_query",always:true});
   });
 
   it("tool registry LC: a Bot other than the main Bot reaching for a gateway tool is refused at once, never left waiting",async()=>{

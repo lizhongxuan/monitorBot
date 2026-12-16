@@ -12,6 +12,8 @@ import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/ind
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
 assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname));
+// Audit P2-11: the simulated data source reads NODE_ENV; this harness runs the app as "test".
+process.env.NODE_ENV ||= "test";
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
 const schema = "reuse_goal_" + randomUUID().replaceAll("-", "");
 const pool = new Pool({connectionString:databaseUrl, options:"-c search_path=" + schema});

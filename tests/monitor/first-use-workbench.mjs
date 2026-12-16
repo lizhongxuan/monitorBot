@@ -9,6 +9,8 @@ import { seedLocalFixture } from "../../server/monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations, claimJobs, completeJob } from "../../server/monitor/store/index.ts";
 
+// Audit P2-11: the app runs as "test" here, and the simulated data source reads the same from the environment.
+process.env.NODE_ENV ||= "test";
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
 assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
   "Set MONITOR_TEST_DATABASE_URL to a loopback test database ending in _test.");
