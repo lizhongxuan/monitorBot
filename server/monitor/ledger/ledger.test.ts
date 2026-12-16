@@ -177,6 +177,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect(await goalReminders(single.id)).toEqual([]);
   });
 
+  it("retest C P1-6: a cancelled item still lets the group report; it is said as cancelled, a cancelled monitor is not 'watching'", async () => {
+    await generateTaskResultReminders(database, project, { ledger: true });
+    const { goal, ids } = await handOver(2);
+    await setStatus(ids[0]!, "DONE", ",acceptance='PASSED',summary='做好了'");
+    await setStatus(ids[1]!, "CANCELLED");
+    await generateTaskResultReminders(database, project, { ledger: true });
+    await settleDueGoals(database, project, later());
+    const merged = await goalReminders(goal);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.title).toBe("「2 件事」2 件都有结果：1 件完成，1 件已取消");
+    expect(merged[0]!.body).toMatch(/2\. T-\d{6}「第 2 件」 · 已取消$/);
+    const monitor = { id: "m", receipt: "T-000009", title: "监控", status: "CANCELLED", acceptance: "PASSED", kind: "monitor", revision: 1, summary: "" };
+    expect(goalReminder({ title: "x" }, [monitor]).body).toContain("已取消");
+    expect(goalReminder({ title: "x" }, [monitor]).body).not.toContain("持续监控中");
+  });
+
   it("a revised item reopens a reported goal as round 2, which reports again once", async () => {
     const { goal, ids } = await handOver(2);
     for (const id of ids) await setStatus(id, "DONE");

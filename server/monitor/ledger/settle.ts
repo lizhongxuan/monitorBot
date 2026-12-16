@@ -17,9 +17,12 @@ interface ItemRow { id: string; receipt: string; title: string; status: string; 
   blocked?: string | null }
 
 /** An item has its result: it ended, or (a monitor) its first check passed and it keeps watching. */
+// Retest C P1-6: a cancelled item has its result too (it was settled never, so the group's reminder never went out).
 export const settled = (t: Pick<ItemRow, "status" | "acceptance" | "kind">) =>
-  t.status === "DONE" || t.status === "FAILED" || (t.kind === "monitor" && t.acceptance === "PASSED");
-const passed = (t: ItemRow) => t.status === "DONE" || (t.kind === "monitor" && t.acceptance === "PASSED");
+  t.status === "DONE" || t.status === "FAILED" || t.status === "CANCELLED" || (t.kind === "monitor" && t.acceptance === "PASSED");
+// Retest C P2: a cancelled monitor is not "完成，持续监控中" even when its first check passed.
+const passed = (t: ItemRow) => t.status === "DONE" || (t.kind === "monitor" && t.acceptance === "PASSED" && t.status !== "CANCELLED");
+const cancelled = (t: ItemRow) => t.status === "CANCELLED";
 // Control characters are dropped: reminder text is shown as plain text.
 const clean = (s: string, max: number) => s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 /** Final review P2-7: a reason cut short ends in "…" (and never in half of a surrogate pair). */
@@ -33,12 +36,13 @@ export function goalReminder(goal: Pick<GoalRow, "title">, items: readonly ItemR
   // Final review P1-1: a pass the sub-Bot itself called not done is counted on its own, never as 完成.
   const said = items.filter(t => passed(t) && !!t.blocked).length;
   const ok = items.filter(passed).length - said;
-  const failed = items.length - ok - said;
+  const gone = items.filter(cancelled).length;
+  const failed = items.length - ok - said - gone;
   const title = clean(`「${goal.title}」${items.length} 件都有结果：${ok} 件完成` + (said ? `，${said} 件子 Bot 说没做成` : "") +
-    (failed ? `，${failed} 件没完成` : ""), 300);
+    (failed ? `，${failed} 件没完成` : "") + (gone ? `，${gone} 件已取消` : ""), 300);
   // Review P1-2: the evidence decides (R2), but a pass the sub-Bot itself called not done is said, not hidden.
-  const lines = items.map((t, i) => `${i + 1}. ${t.receipt}「${clean(t.title, 60)}」 · ` +
-    (t.blocked ? (passed(t) ? `验收通过，但子 Bot 说没做成：${cut(t.blocked, 120)}` : `没完成：子 Bot 说${cut(t.blocked, 120)}`)
+  const lines = items.map((t, i) => `${i + 1}. ${t.receipt}「${clean(t.title, 60)}」 · ` + (cancelled(t) ? "已取消" :
+    t.blocked ? (passed(t) ? `验收通过，但子 Bot 说没做成：${cut(t.blocked, 120)}` : `没完成：子 Bot 说${cut(t.blocked, 120)}`)
       : (passed(t) ? (t.kind === "monitor" ? "已完成，持续监控中" : "已完成") : "没完成") + (clean(t.summary, 120) ? `：${cut(t.summary, 120)}` : "")));
   const body: string[] = [];
   for (const line of lines) {
