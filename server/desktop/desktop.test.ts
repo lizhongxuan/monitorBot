@@ -52,6 +52,17 @@ describe("PA-18 single instance lock", () => {
       await writeFile(lock, JSON.stringify({ pid: dead, startedAt: "old" }));
       expect(await acquireLock(lock, { pid: process.pid, startedAt: "c" })).toEqual({ ok: true });
       expect((await readLock(lock))?.startedAt).toBe("c");
+      // Retest G2 P1-16: after a power loss the pid now belongs to an unrelated live process: still a stale lock.
+      await releaseLock(lock);
+      const { spawn, spawnSync } = await import("node:child_process");
+      // shortcut: needs ps (a sandboxed test shell cannot run it; the launcher then keeps the old pid-only check).
+      if (spawnSync("ps", ["-p", String(process.pid)]).status !== 0) return;
+      const other = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+      try {
+        await writeFile(lock, JSON.stringify({ pid: other.pid, startedAt: "reused" }));
+        expect(await acquireLock(lock, { pid: process.pid, startedAt: "d" })).toEqual({ ok: true });
+        expect(other.exitCode).toBeNull();
+      } finally { other.kill("SIGKILL"); }
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

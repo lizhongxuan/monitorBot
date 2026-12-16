@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, rm, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -61,9 +61,19 @@ const log = (line: string) => process.stdout.write(`[monitorbot] ${line}\n`);
 
 export interface LockInfo { pid: number; startedAt: string; url?: string; server?: number; worker?: number }
 
+/**
+ * Retest G2 P1-16: after a power loss the lock's pid may belong to an unrelated process; it was sent SIGUSR1/SIGTERM.
+ * A pid counts as the holder only while it runs this launcher (its command line names desktop/launcher.ts), and a
+ * process of another user (EPERM) never does. A pid that is gone, foreign or reused makes the lock stale.
+ */
 function alive(pid: number | undefined): boolean {
   if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  try { process.kill(pid, 0); } catch { return false; }
+  if (pid === process.pid) return true;
+  const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 });
+  // shortcut: where ps itself cannot run (a sandboxed shell), the pid alone decides, as before.
+  if (ps.error || (ps.status !== 0 && !ps.stdout)) return !ps.error ? false : true;
+  return /desktop[\\/]launcher\.ts\b/.test(ps.stdout ?? "");
 }
 
 export async function readLock(path: string): Promise<LockInfo | undefined> {
@@ -374,7 +384,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     // Only the running launcher holds the launch link, so ask it to open the
     // browser (SIGUSR1); the plain address is the fallback (it can view, not confirm).
     log(`MonitorBot 已在运行（pid ${lock.holder.pid}），打开工作台。`);
-    // shortcut: trusts the lock's pid like acquireLock does; a pid reused after a crash would get the signal. Upgrade with a socket handshake if that shows up.
+    // Only a holder that is really a launcher gets the signal (never pid 0, which is the whole process group: retest G2 P2).
+    if (!alive(lock.holder.pid)) { await openBrowser(lock.holder.url ?? url, env); return EXIT.OK; }
     try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await openBrowser(lock.holder.url ?? url, env); }
     return EXIT.OK;
   }
@@ -414,7 +425,14 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     // and by hand the log says so.
     const code = await new Promise<number>(done => {
       const restarts: number[] = [];
-      const watch = (i: 0 | 1) => children[i]!.once("exit", (c, s) => {
+      // Retest G2 P1-15: a child that exited during start-up (before this listener existed) is handled at once;
+      // waiting for an "exit" already emitted left a dead worker behind a page that looked fine.
+      const watch = (i: 0 | 1) => {
+        const child = children[i]!;
+        if (child.exitCode !== null || child.signalCode !== null) onExit(i, child.exitCode, child.signalCode);
+        else child.once("exit", (c, s) => onExit(i, c, s));
+      };
+      const onExit = (i: 0 | 1, c: number | null, s: NodeJS.Signals | null) => {
         if (stopping) return;
         const name = i === 0 ? "server" : "worker";
         const now = Date.now();
@@ -430,7 +448,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
         children[i] = i === 0 ? startChild("server", paths.logs, childEnv, link => { printedLink = link; }) : startChild("worker", paths.logs, childEnv);
         void updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! }).catch(() => undefined);
         watch(i);
-      });
+      };
       watch(0);
       watch(1);
       const poll = setInterval(() => { if (stopping) { clearInterval(poll); done(EXIT.OK); } }, 100);
