@@ -327,6 +327,46 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await moni("rule_manage", { action: "pause", rule, reason: "x", hours: 500 })).result!.isError).toBe(true);
   });
 
+  it("P1-A ④: re-pausing an open pause supersedes its record instead of a check-constraint error", async () => {
+    const rule = await approvedRule("重复暂停规则");
+    await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
+    expect(JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "先停一下", hours: 1 }))).pausedUntil).toBeTruthy();
+    // Re-pause while the first record is still open (changing the deadline): used to throw "服务内部错误"
+    // because end_reason='superseded' was not in the CHECK. Now it closes the old record and opens a new one.
+    const second = await moni("rule_manage", { action: "pause", rule, reason: "改成停两小时", hours: 2 });
+    expect(second.result?.isError).toBeFalsy();
+    expect(JSON.parse(text(second)).pausedUntil).toBeTruthy();
+    const rows = await q<{ end_reason: string | null; secs: number }>(`SELECT end_reason,
+      extract(epoch from paused_until-created_at)::int AS secs FROM monitor_config_pauses WHERE config_id=$1 ORDER BY created_at`, [rule]);
+    expect(rows.map(r => r.end_reason)).toEqual(["superseded", null]);
+    expect(Math.abs(rows[1]!.secs - 7200)).toBeLessThan(5);
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_config_pauses WHERE config_id=$1 AND ended_at IS NULL", [rule]))[0]!.n).toBe(1);
+  });
+
+  it("P1-A ④: the pause rollback writes end_reason='rolled_back' and frees the slot for a new pause", async () => {
+    const rule = await approvedRule("回滚暂停规则");
+    const recordId = randomUUID();
+    await q(`INSERT INTO monitor_config_pauses (id,organization_id,project_id,user_id,config_type,config_id,name,reason,paused_until,current_version)
+      VALUES ($1,$2,$3,$4,'rule',$5,'回滚暂停规则','测试',clock_timestamp()+interval '1 hour',1)`, [recordId, ORG, PROJECT, USER, rule]);
+    // The handler's catch path (status step failed) runs exactly this UPDATE; it used to violate the CHECK.
+    const rolled = await q<{ end_reason: string }>(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='rolled_back'
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND ended_at IS NULL RETURNING end_reason`, [ORG, PROJECT, USER, recordId]);
+    expect(rolled).toEqual([{ end_reason: "rolled_back" }]);
+    // The open-pause unique index is free again, so a fresh pause through the handler opens a new record.
+    await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
+    expect(JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "回滚后重停", hours: 1 }))).pausedUntil).toBeTruthy();
+  });
+
+  it("P1-A ④: at the deadline an unchanged rule resumes and its record ends as expired_resumed", async () => {
+    const rule = await approvedRule("到期恢复规则");
+    await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
+    await moni("rule_manage", { action: "pause", rule, reason: "到期测试", hours: 1 });
+    await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1 AND ended_at IS NULL", [rule]);
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [rule]))[0]!.status).toBe("ACTIVE");
+    expect((await q<{ end_reason: string }>("SELECT end_reason FROM monitor_config_pauses WHERE config_id=$1 ORDER BY created_at DESC LIMIT 1", [rule]))[0]!.end_reason).toBe("expired_resumed");
+  });
+
   it("P1-7: cancel is final (running, paused, or a card waiting for the owner); nothing resumes or revises it", async () => {
     const t = await accept("取消测试");
     await call(mainToken, "task_pause", { task: t.receipt });
