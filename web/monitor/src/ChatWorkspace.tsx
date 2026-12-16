@@ -81,7 +81,7 @@ const statusNames: Record<string, string> = {
 };
 const label = (status: string) => statusNames[status] ?? status;
 const errorText = (e: unknown) => e instanceof Error ? e.message : "读取失败，请稍后再试。";
-const taskQuery = /^(?:请|帮我|请帮我)?(?:查看|查一下|查询|查|列出|有哪些|我的|看看|发起|新建|开始)?(?:全部|所有|我的)?(?:长任务|目标任务|任务|进度)(?:有哪些|列表|进度|详情)?[？?。！!]*$/;
+const taskQuery = /^(?:请|帮我|请帮我)?(?:查看|查一下|查询|查|列出|有哪些|我的|看看)?(?:全部|所有|我的)?(?:长任务|目标任务|任务|进度)(?:有哪些|列表|进度|详情)?[？?。！!]*$/;
 export const TASK_STARTER = "帮我安排一件事：";
 
 // Polling or sending returns only the latest page. Keep older messages that
@@ -289,7 +289,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         <small>{ref.source} · {new Date(ref.publishedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}</small>
       </a> :
       <button key={ref.kind + ref.id} onClick={() => ref.kind === "task" ? viewTask(ref.id) : viewEvent(ref.id)}>
-        {ref.kind === "task" ? "任务详情 · " + ref.title : !inline ? "查看事件 · " + ref.title : links.length === 1 ? "查看证据" : "查看第 " + (links.indexOf(ref) + 1) + " 条证据"}
+        {ref.kind === "task" ? "任务详情 · " + ref.title : !inline ? "查看异常 · " + ref.title : links.length === 1 ? "查看证据" : "查看第 " + (links.indexOf(ref) + 1) + " 条证据"}
       </button>)}</div>;
   }
 
@@ -890,7 +890,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
           <small>{name} · 你的个人助理</small>
-          {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 个任务在等你决定，但这张卡已失效（原因后端未提供）。
+          {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 件事在等你决定。
             <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}

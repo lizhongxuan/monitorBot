@@ -61,7 +61,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
 }) {
   const [text, setText] = useState("");
   if (model.kind === "ended") return <section className={"task-confirm ended" + (model.critical ? " critical" : "")} data-confirm={model.taskId} aria-label={"确认" + model.label}>
-    <header className="mb-line">{shield}<strong>{model.critical ? "需本人确认 · " + model.critical : "确认"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
+    <header className="mb-line">{shield}<strong>{model.critical ? "要你在本机决定 · " + model.critical : "等你决定"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
     <small className="task-confirm-of">{model.receipt} · {model.title}</small>
     <p>{model.reason}</p>
     <footer><button onClick={openTask}>打开子会话</button><button onClick={dismiss}>知道了</button></footer>
@@ -74,8 +74,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const choiceOnly = question && isChoiceCard(a.id);
   const locked = busy || expired;
   return <section className={"task-confirm" + (critical ? " critical" : "") + (choiceOnly ? " choice-only" : "")} data-confirm={task.id}
-    aria-label={critical ? "需本人确认：" + critical : choiceOnly ? "需要你决定" : "需要你确认"}>
-    <header className="mb-line">{shield}<strong>{critical ? "需本人确认 · " + critical : choiceOnly ? "需要你决定" : question ? "需要你补充信息" : "需要你确认"}</strong>
+    aria-label={critical ? "要你在本机决定：" + critical : "需要你决定"}>
+    <header className="mb-line">{shield}<strong>{critical ? "要你在本机决定 · " + critical : question && !choiceOnly ? "需要你补充信息" : "需要你决定"}</strong>
       {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</header>
     <small className="task-confirm-of">{task.receipt} · {task.title} · {exec}</small>
     {c.explain ? <dl className="task-confirm-facts" data-explained="">

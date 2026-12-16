@@ -168,10 +168,12 @@ describe("R7 子会话看得到在做什么", () => {
   it("阶段、最近一步和步骤文字", () => {
     expect(taskStage({ status: "QUEUED", summary: "已受理，排队中" })).toEqual({ at: 0, failed: false });
     expect(taskStage({ status: "QUEUED", summary: "主 Bot 正在安排怎么做" })).toEqual({ at: 1, failed: false });
+    expect(taskStage({ status: "CANCELLED", summary: "已取消：不做了", stepCount: 2 })).toEqual({ at: 2, failed: true }); // retest H P2
     expect(taskStage({ status: "RUNNING", summary: "" })).toEqual({ at: 2, failed: false });
     expect(taskStage({ status: "CHECKING", summary: "" }).at).toBe(3);
     expect(taskStage({ status: "DONE", summary: "" }).at).toBe(4);
     expect(taskStage({ status: "FAILED", summary: "", stepCount: 3 })).toEqual({ at: 2, failed: true });
+    expect(taskStage({ status: "CANCELLED", summary: "已取消：不做了", stepCount: 2 })).toEqual({ at: 2, failed: true }); // retest H P2
     const step = { at: 1, label: "写入文件", target: "gomoku.html", result: "成功" };
     expect(stepLine(step)).toBe("写入文件 · gomoku.html");
     expect(stepLine({ ...step, result: "失败" })).toBe("写入文件 · gomoku.html（失败）");

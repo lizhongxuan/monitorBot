@@ -85,7 +85,8 @@ export function taskStage(row: Pick<SubRow, "status" | "summary" | "stepCount">)
   if (s === "DONE") return { at: 4, failed: false };
   if (s === "CHECKING") return { at: 3, failed: false };
   if (s === "QUEUED") return { at: row.stepCount || /安排|规划|设计|创建|试跑|子 Bot|派发/.test(row.summary) ? 1 : 0, failed: false };
-  if (s === "FAILED") return { at: row.stepCount ? 2 : 1, failed: true };
+  // Retest H P2: a cancelled task stopped where it was; it never shows as still 执行中.
+  if (s === "FAILED" || s === "CANCELLED") return { at: row.stepCount ? 2 : 1, failed: true };
   return { at: 2, failed: false };
 }
 
@@ -209,7 +210,8 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
-      ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}),
+      // Retest H P2: an ended task's leftover card is not 等你决定.
+      ...(t.confirmation && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
       ...(t.workspacePath ? { folder: t.workspacePath } : {}) });
   }

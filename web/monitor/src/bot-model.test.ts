@@ -50,6 +50,6 @@ describe("Bot 设置 model choice", () => {
     expect(toolLabel({ id: "a", at: 1, kind: "tool", name: "@agents/trigger" })).toBe("@agents/trigger");
     expect(cardLabel({ id: "a", at: 1, kind: "card", title: "Write File", permission: true, answer: "allow", by: "monitorbot" })).toBe("授权 · Write File · 已允许（MonitorBot 回复）");
     expect(cardLabel({ id: "a", at: 1, kind: "card", title: "Review changes", permission: true, answer: "deny", by: "monitorbot" })).toContain("已拒绝");
-    expect(cardLabel({ id: "a", at: 1, kind: "card", title: "设定时任务", permission: false, answer: "open" })).toBe("确认 · 设定时任务 · 等待确认");
+    expect(cardLabel({ id: "a", at: 1, kind: "card", title: "设定时任务", permission: false, answer: "open" })).toBe("确认 · 设定时任务 · 等你决定");
   });
 });

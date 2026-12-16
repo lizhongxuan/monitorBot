@@ -109,7 +109,7 @@ export function streakOf(history: readonly DecisionRecord[], revokedAt?: Date | 
 export function delegateDecision(evaluation: Evaluation, ctx: MemoryContext): Delegation {
   const no = (reason: string): Delegation => ({ delegate: false, reason, basis: [] });
   if (alwaysConfirm(ctx.action.kind) || alwaysConfirm(ctx.pattern.action)) return no("这类操作必须每次由你确认，不按以往决定代办");
-  if (evaluation.decision !== "auto") return no("不在已授权范围内，需要你确认：" + evaluation.reason);
+  if (evaluation.decision !== "auto") return no("不在已授权范围内，要你决定：" + evaluation.reason);
   if (ctx.history.some(r => r.source === "user" && r.itemRef === ctx.itemRef)) return no("这件事你已经决定过");
   const streak = streakOf(ctx.history, ctx.revokedAt, ctx.itemRef);
   if (!streak.ready) return no(streak.reason);

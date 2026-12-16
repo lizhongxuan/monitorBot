@@ -13,10 +13,10 @@ const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "2-di
 
 // What a tool call did, from the executor's step kind, else its own name.
 const ACTIVITY: Record<string, string> = { write: "写文件", edit: "改文件", read: "读文件", shell: "运行命令", web: "搜索网页", fetch: "打开网页", browser: "操作浏览器", search: "搜索" };
-const NAMES: Record<string, string> = { "Tool Load": "加载工具", web_search: "搜索网页", "Fetch URL": "打开网页", "Write File": "写文件", "Read File": "读文件", ask_user: "询问用户" };
+const NAMES: Record<string, string> = { "Tool Load": "加载工具", web_search: "搜索网页", "Fetch URL": "打开网页", "Write File": "写文件", "Read File": "读文件", ask_user: "问你" };
 export const toolLabel = (e: Extract<UpstreamEntry, { kind: "tool" }>) => (e.activity && ACTIVITY[e.activity]) || NAMES[e.name] || e.name;
 export function cardLabel(e: Extract<UpstreamEntry, { kind: "card" }>): string {
-  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "等待确认" }[e.answer];
+  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "等你决定" }[e.answer];
   return `${e.permission ? "授权" : "确认"} · ${e.title} · ${answer}${e.by === "monitorbot" ? "（MonitorBot 回复）" : e.by === "person" ? "（在助手服务里回复）" : ""}`;
 }
 

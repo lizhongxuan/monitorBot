@@ -39,7 +39,7 @@ export function ChatActionCard({action,locked,respond,who="助手",why="为了�
   const [answer,setAnswer]=useState("");
   const actionId=action.id;
   const permission=action.kind==="permission";
-  const title=!permission?"需要你补充信息":"需要你同意一步操作";
+  const title=!permission?"需要你补充信息":"需要你决定一步操作";
   return <section className="mb-action" aria-label={permission?"工具确认":"补充信息"}>
     <header>
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z"/><path d="m9 12 2 2 4-5"/></svg>
@@ -61,7 +61,7 @@ export function ChatActionCard({action,locked,respond,who="助手",why="为了�
     <footer>
       <button disabled={locked} onClick={()=>respond({actionId,behavior:"deny"})}>{permission?"拒绝":"不回答"}</button>
       {permission ? action.canAllow && <button className="mb-primary" disabled={locked}
-        onClick={()=>respond({actionId,behavior:"allow"})}>仅允许本次</button>
+        onClick={()=>respond({actionId,behavior:"allow"})}>同意本次</button>
         : <button className="mb-primary" disabled={locked || !answer.trim() || answer.length>4000}
           onClick={()=>respond({actionId,behavior:"answer",message:answer.trim()})}>提交回答</button>}
     </footer>

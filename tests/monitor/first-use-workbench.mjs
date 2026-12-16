@@ -99,7 +99,7 @@ try {
   const times = (await text()).match(/\d\d:\d\d:\d\d、\d\d:\d\d:\d\d、\d\d:\d\d:\d\d/g);
   assert.equal(times?.length, 2);
   assert.equal(times[0], times[1]);
-  await click("处理台");
+  await click("异常");
   await page.locator(".desk-reader .desk-suggestion").waitFor();
   assert.equal(await page.locator(".desk-reader .evidence-line").count(),3);
   if (process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/active.png"});
@@ -130,12 +130,12 @@ try {
   await click("运行复评");
   await visible(/尚未确认恢复/);
   await visible(/本次复评没有新证据/);
-  await click("事件信息");
+  await click("异常信息");
   await click("模拟成功连接");
   await visible(/已提交模拟连接/);
   await processJobs("source.event.evaluate", evaluateSourceEvent);
   await click("关闭详情");
-  await click("处理台");
+  await click("异常");
   const pending = page.locator(".desk-item").filter({hasText:"待复评"});
   await pending.waitFor();
   await page.setViewportSize({width:375,height:760});
@@ -155,9 +155,9 @@ try {
   await send("帮我查一下今天已关闭的告警");
   await visible(/原告警依据 · 3 次连接失败/);
   assert.equal((await text()).match(/\d\d:\d\d:\d\d、\d\d:\d\d:\d\d、\d\d:\d\d:\d\d/g)?.at(-1), times[0]);
-  await click("处理台");
+  await click("异常");
   await visible("待办已清空");
-  await click("全部事件");
+  await click("全部异常");
   await page.locator(".desk-item").first().click();
   await visible("站内通知 · 已送达");
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/desk.png"});

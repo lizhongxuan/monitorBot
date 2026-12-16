@@ -18,16 +18,16 @@ const toolNames: Record<string,string> = {
   "Fetch URL": "获取网页",
   kiro_fetch_url: "获取网页",
   web_search: "搜索网页",
-  ask_user: "询问用户",
+  ask_user: "问你",
 };
 const describeTool = (tool: string) => Object.hasOwn(toolNames, tool) ? toolNames[tool] : tool;
 const shortTime = (at: number) => new Date(at).toLocaleString("zh-CN", {
   month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false,
 });
 
-const live = (state:string) => ["已派发","执行中","需要用户处理","等待协作","进度停滞"].includes(state);
+const live = (state:string) => ["已派发","执行中","等你决定","等待协作","进度停滞"].includes(state);
 const tone = (state:string) => state.includes("失败") ? "error" : ["已完成","已回复"].includes(state) ? "done" :
-  ["需要用户处理","进度停滞","受阻","已达上限"].includes(state) ? "attention" : live(state) ? "live" : "neutral";
+  ["等你决定","进度停滞","受阻","已达上限"].includes(state) ? "attention" : live(state) ? "live" : "neutral";
 function Status({state}:{state:string}) {
   return <span className="task-state" data-tone={tone(state)}>{state}</span>;
 }
@@ -132,7 +132,7 @@ function TaskDetail({task,go}:{task:BotTask;go:(origin:ChatAnchor)=>void}) {
     </div>
     <h3>{current.title}</h3>
     <div className="task-verdict" data-tone={tone(current.state)}>
-      <b>{current.state==="需要用户处理"?"等待处理":live(current.state)?"当前进度":current.kind==="线程"?"线程状态":"执行结论"}</b>
+      <b>{current.state==="等你决定"?"等你决定":live(current.state)?"当前进度":current.kind==="线程"?"线程状态":"执行结论"}</b>
       <p>{current.summary}</p>
       {current.kind==="计划" && <small>{current.nextRunAt!==undefined?"下次执行 "+time(current.nextRunAt):"未安排下次执行"}</small>}
       {origin && <button onClick={()=>go(origin)}>回到原对话</button>}

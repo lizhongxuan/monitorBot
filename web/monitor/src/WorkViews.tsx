@@ -64,14 +64,14 @@ export function Desk({todo,events,mode,canChat,navigate,refresh,detail,problem}:
     if (selectedIndex>=0) setPage(index);
   },[index,selectedIndex]);
   return <div className={"desk-split"+(selection?" picked":"")}>
-    <aside className="desk-list" aria-label="处理列表">
+    <aside className="desk-list" aria-label="异常列表">
       <div className="desk-tabs">
         <SectionTabs view={mode} navigate={navigate} count={todo.length} canChat={canChat} canAudit={false}/>
         <button className="refresh-button" aria-label={search?"清除并收起筛选":"搜索与筛选"} onClick={()=>{
           setSearch(!search);setQuery("");setFilter("");reset();
         }}>{search?"×":<Glyph name="search"/>}</button>{refresh}
       </div>
-      {search && <div className="desk-search"><input type="search" value={query} placeholder="标题、编号或对象" aria-label="搜索处理列表"
+      {search && <div className="desk-search"><input type="search" value={query} placeholder="标题、编号或对象" aria-label="搜索异常"
         onChange={e=>{setQuery(e.target.value);reset();}}/>
         <select aria-label="处理分类" value={filter} onChange={e=>{setFilter(e.target.value);reset();}}>
           <option value="">全部</option>{[...new Set([...list.map(r=>r.kind),filter])].filter(Boolean).map(k=><option key={k}>{k}</option>)}
@@ -82,8 +82,8 @@ export function Desk({todo,events,mode,canChat,navigate,refresh,detail,problem}:
           <i data-kind={row.kind}><Glyph name={row.kind==="审核"?"requests":row.kind==="权限"?"capabilities":row.kind==="风险"?"risk":"health"}/></i>
           <span title={row.title}><strong>{row.compactTitle ?? row.title}</strong><small>{row.detail}</small></span><time>{row.time}</time>
         </button>)}
-        {!rows.length && !problem && <div className="desk-empty">{query||filter?"没有匹配项":mode==="todo"?"待办已清空":"暂无事件"}
-          {mode==="todo" && <button className="text-button" onClick={()=>navigate("events")}>查看全部事件</button>}</div>}
+        {!rows.length && !problem && <div className="desk-empty">{query||filter?"没有匹配项":mode==="todo"?"没有要处理的异常":"还没有异常"}
+          {mode==="todo" && <button className="text-button" onClick={()=>navigate("events")}>看全部异常</button>}</div>}
       </div>
       {visible.length>5 && <footer><span>{visible.length ? (index*5+1)+"–"+(index*5+rows.length)+" / ":""}共 {visible.length} 条</span>
         {visible.length>5 && <div><button disabled={!index} aria-label="上一页" onClick={()=>{choose("");setPage(index-1);}}>‹</button>

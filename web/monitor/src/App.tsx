@@ -168,7 +168,7 @@ function labelForStatus(status?: string): string {
     error: "服务异常",
     PASS: "未发现风险",
     RISK: "确认风险",
-    UNKNOWN: "待确认",
+    UNKNOWN: "判不了",
     PENDING: "待发送",
     DELIVERED: "已送达",
     FAILED: "失败", AVAILABLE: "可用", LIMITED: "受限", UNAVAILABLE: "不可用",
@@ -185,7 +185,7 @@ function labelForStatus(status?: string): string {
     SUBMIT_UNKNOWN: "提交结果未知",
     DONE: "已完成",
   };
-  return status && Object.hasOwn(labels,status) ? labels[status]! : "待确认";
+  return status && Object.hasOwn(labels,status) ? labels[status]! : "状态未知";
 }
 
 function toneForStatus(status?: string): string {
@@ -1065,7 +1065,7 @@ export function App() {
                         <div className="rule-preview-counts">
                           <span>确认风险 <strong>{preview.counts.RISK}</strong></span>
                           <span>未命中 <strong>{preview.counts.PASS}</strong></span>
-                          <span>待确认 <strong>{preview.counts.UNKNOWN}</strong></span>
+                          <span>判不了 <strong>{preview.counts.UNKNOWN}</strong></span>
                           <span>潜在告警 <strong>{preview.potentialAlertCount}{preview.truncated ? "+" : ""}</strong></span>
                         </div>
                         <p>版本 v{preview.ruleVersion} · 样本 {preview.sampledSourceEvents}/{preview.totalSourceEvents} · 近 {preview.windowHours} 小时
@@ -1223,13 +1223,13 @@ export function App() {
       </div>
       {selected.length===0 && <EmptyState title={failedOnly?"没有送达异常":"暂无通知"} detail="" />}
       <Records items={selected} key={String(failedOnly)}>{items=><div className="record-table receipts-table">
-        {!!items.length && <div className="record-head"><span>事件</span><span>通道</span><span>时间</span><span>状态</span><span>操作</span></div>}
+        {!!items.length && <div className="record-head"><span>异常</span><span>通道</span><span>时间</span><span>状态</span><span>操作</span></div>}
         {items.map(item=><article key={item.id} className="record-entry">
           <div><strong>{item.title}</strong>
             {item.reason && !item.title.includes(item.reason) && <small>{item.reason}</small>}
             {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <small>{item.objectRef}</small>}
           </div>
-          <span>{item.channel ?? "待确认"}</span>
+          <span>{item.channel ?? "未记录"}</span>
           <div>{formatDate(item.createdAt)}
             {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <small>证据时间 {formatDate(item.evidenceAt)}</small>}
           </div>
@@ -1271,7 +1271,7 @@ export function App() {
   const eventRows: Entry[] = eventList.map(e=>({
     id:e.id,title:e.title,compactTitle:queueTitle(e.title),
     detail:e.awaitingRecheck && activeEvent(e) && e.ticketStatus!=="SILENCED" ? "待复评" : labelForStatus(e.ticketStatus ?? e.status),
-    time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"待确认":"风险",
+    time:formatDate(e.observedAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(e.observedAt).slice(-5) : formatDate(e.observedAt).slice(5,10),kind:!activeEvent(e)?"已结束":e.verdict==="UNKNOWN"?"判不了":"风险",
     target:()=>openEventDetails(e.id),
   }));
   function focusReview(r:ReviewItem) {
@@ -1777,7 +1777,7 @@ function EventDetailDrawer({
       </Dialog>}
     </>}
   </div>;
-  return inline ? body : <Dialog side title="事件证据详情" busy={saving} close={onClose}>{body}</Dialog>;
+  return inline ? body : <Dialog side title="异常证据详情" busy={saving} close={onClose}>{body}</Dialog>;
 }
 
 function EvidenceSummary({ detail, children }: { detail: EventDetail; children: ReactNode }) {
@@ -1822,7 +1822,7 @@ function EvidenceSummary({ detail, children }: { detail: EventDetail; children: 
 
 const actionLabels: Record<string, string> = {
   REPORT_RECOVERY: "报告恢复", RECHECK: "复评", START: "继续跟进", ACKNOWLEDGE: "人工复核",
-  SILENCE: "静默事件", RESOLVE: "记录恢复", REOPEN: "重新打开", COMMENT: "备注",
+  SILENCE: "静默告警", RESOLVE: "记录恢复", REOPEN: "重新打开", COMMENT: "备注",
 };
 
 function EvidenceDetails({detail, canInspectHistory, simulation}: {
@@ -1834,8 +1834,8 @@ function EvidenceDetails({detail, canInspectHistory, simulation}: {
   const history = activityRows(detail,canInspectHistory);
   const count = view==="history" ? history.length : view==="evidence" ? evidence.length : 0;
   return <section className="incident-log">
-    <div className="log-nav" role="group" aria-label="事件记录">
-      {([["history",canInspectHistory?"处理记录":"研判记录"],["evidence","原始证据"],["info","事件信息"]] as const).map(([key,name])=>
+    <div className="log-nav" role="group" aria-label="异常记录">
+      {([["history",canInspectHistory?"处理记录":"研判记录"],["evidence","原始证据"],["info","异常信息"]] as const).map(([key,name])=>
         <button key={key} aria-pressed={view===key} onClick={()=>{setView(key);setLimit(5);}}>
           {name}{key==="evidence" && <small>{evidence.length}</small>}
         </button>)}
@@ -1869,7 +1869,7 @@ function EvidenceDetails({detail, canInspectHistory, simulation}: {
     })}
     {view==="info" ? <div className="incident-info">
       <dl>
-        <dt>事件编号</dt><dd>{event.id}</dd>
+        <dt>异常编号</dt><dd>{event.id}</dd>
         <dt>监控对象</dt><dd>{display(event.objectType)}{event.ruleVersion!=null && " · 规则 v"+event.ruleVersion}</dd>
         {canInspectHistory && ticket && <>
           <dt>处置工单</dt><dd>{ticket.title || event.title} · {labelForStatus(ticket.status)}</dd>

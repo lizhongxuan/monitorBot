@@ -147,7 +147,7 @@ try {
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
   await merge.waitFor();
   assert.match(await merge.getAttribute("class"), /critical/);
-  assert.match(await merge.innerText(), /需本人确认 · 合并代码[\s\S]*T-000003 · 合并 feat\/export[\s\S]*动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
+  assert.match(await merge.innerText(), /要你在本机决定 · 合并代码[\s\S]*T-000003 · 合并 feat\/export[\s\S]*动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
   const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
   assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
   const web = page.locator('.task-confirm[data-confirm="' + uid(7) + '"]');
