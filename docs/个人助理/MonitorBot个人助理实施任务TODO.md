@@ -371,7 +371,8 @@
 - [x] **N15 · 只读放行的递归 grep 跟随符号链接**　`authorization.ts` 从 grep 只读放行里去掉 `-r/-R`。`authorization.test.ts`。
 - [x] **N18 · 验收跑 vitest/jest 仍加载任务目录配置**　`acceptance.ts trustedRunner` 给 `npx vitest/jest` 注入 `--config <服务端最小配置> --root/--rootDir <任务目录>`，不再执行子 Bot 自己的配置。`sandbox.test.ts`。
 - **判成立、仍不改的 3 条**：N17（test_report 不收脚本运行器——P1-22 安全边界）、复测⑨（model-budget 软护栏、并发超出 ≤8 影响小）、复测⑤（可丢弃测试库 URL 判定，不涉线上安全）。原因见第 13 节。
-- **验证**（worktree `feat/realbase-fixes`，从 release `69a95e0` 起；测试库 `monitor_rbf_unit_test`@55433，工作台库 `monitor_rbf_wb_test`，smoke 库 `monitor_rbf_smoke_test`，用完 dropdb）：见合入 release 时的回归记录。
+- **验证**（worktree `feat/realbase-fixes`，从 release `69a95e0` 起；测试库 `monitor_rbf_unit_test`@55433，工作台库 `monitor_rbf_wb_test`，smoke 库 `monitor_rbf_smoke_test`，用完 dropdb）：`npx tsc --noEmit` 通过；全量 `npm test` 88 个文件、942 项通过、4 跳过；`npm run build` 通过（Vite 主包体积提示，非错误）；`npm run e2e:workbench` 12 组全过；`npm run e2e:smoke`（fixture server+worker 在 4240、monitor_app 角色、60s 超时）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0 泄漏。迁移 069 的 sha 已追加进 `migrations/released.sha256`（未改既有行）。
+- **真底座重测（P1-V3 + kiro 预算）未在本机会话内跑，技术原因**：需隔离的 OpenMausBot 实例（其 `OPENMAUSBOT_BOT_ID`/`OPENMAUSBOT_API_KEY` 本会话未提供，属只有主人能发的凭证）、真登录 kiro-cli 实跑（会花 Kiro 额度），以及把假 OpenAI（带 usage）与 kiro 替身接起来的桌面启动器（需 launchd/sandbox-exec，验收沙箱内跑不起来，见本文"未验证")；28800 上是主人的真 OpenMausBot，不宜借用也不宜花其额度。网关估算这条代码路径已由单测 `final-fixes.test.ts`（P1-V3/N7）确定性验证：执行端 usage 报 0（模拟 kiro）时，估算 `调用数×2048` 累加到 6144 > 预算 6000 触发拒绝，`tokens_estimated=true`、`ledger_query` 回 `estimated:true` 并以"约"标注。真底座联调建议由主人用 `tests/monitor/kiro-model-live.ts` 头部所列命令手动执行。
 
 ## 后续对接
 
