@@ -28,6 +28,8 @@ import { pendingLabel, type PendingSplit } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
+import { mineHash } from "./my-settings-contract";
+import { SettingAskCards } from "./MySettings";
 import {
   commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, parseTaskCommand, taskControls, type CardModel, type SeenCard,
 } from "./task-control";
@@ -66,6 +68,9 @@ interface Props {
   clearLinkedChat: () => void;
   ask: string | undefined;
   clearAsk: () => void;
+  /** D10 「改」: a sentence put in the main session's box for the owner to finish (not sent). */
+  prefill?: string | undefined;
+  clearPrefill?: () => void;
   assistantName: string;
   saveAssistantName: (name: string) => Promise<void>;
   scope: string;
@@ -112,7 +117,7 @@ function useWidth(query: string) {
   return match;
 }
 
-export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAsk, assistantName: name, saveAssistantName, target, clearTarget,
+export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAsk, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
   visible, simulator, events, refresh, openEvent, openRequest, openGap, navigate }: Props) {
   const [mainId, setMainId] = useState<string | null>(null);
   const [mainResolved, setMainResolved] = useState(false);
@@ -773,6 +778,14 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     clearAsk();
     sendQuery(ask, crypto.randomUUID(), true);
   }, [visible, ask, mainResolved, busy, reminder.busy, isMain]);
+  // D10 「改」: the sentence goes in the main session's box; words already typed there are never replaced.
+  useEffect(() => {
+    if (!visible || !prefill || !mainResolved) return;
+    if (!isMain) { void toMain(); return; }
+    clearPrefill?.();
+    if (!text.trim()) setText(prefill);
+    window.setTimeout(() => { const el = field.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 0);
+  }, [visible, prefill, mainResolved, isMain]);
   useEffect(() => { if (!visible) { close(); setActivity(false); } }, [visible]);
   useEffect(() => {
     if (!visible || !target) return;
@@ -925,7 +938,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     if (!still) { el.classList.add("is-flash"); window.setTimeout(() => el.classList.remove("is-flash"), 1200); }
   }
   const openTarget = (t: NonNullable<ReminderView["target"]>) =>
-    t.type === "chat" ? openChat(t.id) : t.type === "bot" ? open("Bot 设置") : go("reviews");
+    t.type === "chat" ? openChat(t.id) : t.type === "bot" ? open("Bot 设置")
+    : t.type === "setting" ? void (location.hash = mineHash("settings", t.id.replace(/[^a-z0-9_-]/gi, "_")))
+    : t.type === "plugin" ? void (location.hash = mineHash("sources", t.id))
+    : t.type === "tool" ? void (location.hash = mineHash("tools", t.id)) : go("reviews");
 
   return <div className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
     <aside className="mb-side" aria-label="会话">{wide && side}</aside>
@@ -962,7 +978,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
         {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} openTriage={openTriage} />}
-        {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}</> : <div className="mb-stream">
+        {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
+        {isMain && <SettingAskCards name={name} openTask={openTaskSession} />}</> : <div className="mb-stream">
           {/* D2 定法 8: the standing 核查助手 · 细查记录, one section per triage. */}
           {!isMain && row?.triage && <TriageLog openEvent={viewEvent} openSession={id => openChat(id)} />}
           {!isMain && row && !row.triage && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
@@ -1005,6 +1022,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} openTriage={openTriage} />}
           {/* D2: a triage that stayed UNKNOWN: the event's own 要你看 card (counted in 等你决定 as 异常). */}
           {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
+          {/* D8-D10: moni's own asks (raise a limit, install a plugin, add 飞书, a tool you turned off). */}
+          {isMain && <SettingAskCards name={name} openTask={openTaskSession} />}
           {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
             const id = m.kind === "live" ? m.task.id : m.taskId;
             const t = taskOf(id);
@@ -1118,7 +1137,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         <button aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>}
       {drawer === "Bot 设置" ? <><BotSettings name={name} save={saveAssistantName} nativeBot={isMain ? chat?.nativeBot : undefined} subs={subs}
-        pickBot={bot => showList("all", bot)} /><MemorySettings name={name} /></>
+        pickBot={bot => showList("all", bot)} /><MemorySettings name={name} openPrefs={() => { close(); location.hash = mineHash("prefs"); }} /></>
       : drawer === "会话" ? <div className="mb-session-dialog">{
         <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
           onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy} stopGoal={stopGoal}

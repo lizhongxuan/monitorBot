@@ -392,8 +392,8 @@ export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: st
 
 /** PA-08: what MonitorBot remembers, answered locally from the saved preferences only. */
 export function rememberedAnswer(preferences: readonly PreferenceView[]): string {
-  if (!preferences.length) return "我还没有记住你的偏好。你可以在「Bot 设置 · 记忆与偏好」里添加，或直接告诉我。";
-  return "我记住了这些偏好（可在「Bot 设置 · 记忆与偏好」里修改或删除）：\n" +
+  if (!preferences.length) return "我还没有记住你的偏好。你可以在「我的设置 · 偏好」里添加，或直接告诉我。";
+  return "我记住了这些偏好（可在「我的设置 · 偏好」里修改或删除）：\n" +
     preferences.slice(0, 50).map(p => `- ${p.topic}：${p.value}${p.project ? `（${p.project}）` : ""}`).join("\n");
 }
 

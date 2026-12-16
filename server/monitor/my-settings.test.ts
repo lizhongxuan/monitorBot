@@ -89,8 +89,10 @@ describe("D8-D10 rules without the database", () => {
     expect(validateManifest({ ...FEISHU, endpoints: [{ method: "POST", url: FEISHU.endpoints[0]!.url }] }).ok).toBe(false);
     expect(validateManifest({ ...GITHUB, endpoints: [{ method: "GET", url: "file:///etc/passwd" }] }).ok).toBe(false);
     expect(validateManifest({ ...GITHUB, needs: ["github token"] }).ok).toBe(false);
-    const v2 = validateManifest({ ...GITHUB, version: 2, provides: { ...GITHUB.provides, fields: ["sha", "author"] } });
-    expect(v2.ok && upgradeCategories(validateManifest(GITHUB).ok ? (validateManifest(GITHUB) as { manifest: never }).manifest : (null as never), v2.manifest)).toEqual(["alert.criteria.change"]);
+    const v1 = validateManifest(GITHUB), v2 = validateManifest({ ...GITHUB, version: 2, provides: { ...GITHUB.provides, fields: ["sha", "author"] } });
+    if (!v1.ok || !v2.ok) throw new Error("manifests should be valid");
+    expect(upgradeCategories(v1.manifest, v2.manifest)).toEqual(["alert.criteria.change"]);
+    expect(upgradeCategories(v1.manifest, { ...v1.manifest, needs: ["GITHUB_TOKEN", "GITHUB_ORG"] })).toEqual(["access.widen"]);
   });
 
   it("keys are sealed with the server secret and only it opens them", () => {

@@ -495,7 +495,7 @@ const profileWrite: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const { preference, created } = await savePreference(tx, { topic: String(args.topic), value: String(args.value), project: String(args.project ?? "") }, "chat");
   await appendAudit(tx, { action: "memory.preference.by_moni", objectType: "preference", objectId: preference.id, outcome: "SUCCEEDED",
     details: { source: clip(String(args.source), 300) } });
-  return json({ preference: { topic: preference.topic, value: preference.value }, created, note: "主人可在「Bot 设置 · 记忆与偏好」里改或删。" });
+  return json({ preference: { topic: preference.topic, value: preference.value }, created, note: "主人可在「我的设置 · 偏好」里改或删。" });
 });
 
 // ----- assets -----

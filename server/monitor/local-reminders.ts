@@ -165,7 +165,7 @@ type Row = {
   notificationId: string | null; taskId: string | null; taskRevision: number | null; receipt: string | null; taskTitle: string | null;
   createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
   goalId?: string | null; goalTitle?: string | null; currentRevision?: number | null;
-  targetType?: NonNullable<ReminderView["target"]>["type"] | null; targetId?: string | null; mergedCount?: number | null;
+  targetType?: NonNullable<ReminderView["target"]>["type"] | null; targetId?: string | null; mergedCount?: number | null; quiet?: boolean | null;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
@@ -181,13 +181,14 @@ function view(row: Row): ReminderView {
     ...(row.goalId ? { goal: { id: row.goalId, title: row.goalTitle ?? "这组任务" } } : {}),
     ...(row.targetType && row.targetId ? { target: { type: row.targetType, id: row.targetId } } : {}),
     ...(row.mergedCount && row.mergedCount > 1 ? { mergedCount: row.mergedCount } : {}),
+    ...(row.quiet ? { quiet: true } : {}),
   };
 }
 const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId", r.notification_id AS "notificationId",
   r.task_id AS "taskId", coalesce(r.task_revision, t.revision) AS "taskRevision", t.receipt, t.title AS "taskTitle",
   r.created_at AS "createdAt", r.shown_at AS "shownAt", r.read_at AS "readAt", r.show_attempts AS "showAttempts",
   r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle", t.revision AS "currentRevision",
-  r.target_type AS "targetType", r.target_id AS "targetId", r.merged_count AS "mergedCount"`;
+  r.target_type AS "targetType", r.target_id AS "targetId", r.merged_count AS "mergedCount", r.quiet`;
 const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
   AND t.user_id=r.user_id AND t.id=r.task_id
   LEFT JOIN monitor_work_goals g ON g.organization_id=r.organization_id AND g.project_id=r.project_id

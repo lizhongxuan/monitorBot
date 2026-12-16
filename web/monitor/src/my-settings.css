@@ -1,0 +1,56 @@
+/* D10「我的设置」 and the D8/D9 cards (design .mine-*). Colours are variables only, so dark mode follows. */
+.mine-page { flex: 1; overflow: auto; }
+.mine-wrap { max-width: 860px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 18px; }
+.mine-wrap h1 { margin: 0 0 4px; font-size: 22px; }
+.mine-wrap h1:focus, .mine-block h2:focus { outline: none; }
+.mine-wrap .intro p { margin: 4px 0; color: var(--muted); }
+.mine-block { display: grid; gap: 8px; }
+.mine-block h2 { margin: 0; font-size: 16px; }
+.mine-note { margin: 0; color: var(--muted); font-size: 13px; }
+.mine-here { font-size: 13px; }
+.mine-rows { display: grid; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.mine-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 12px 14px; border-top: 1px solid var(--line); }
+.mine-row:first-child { border-top: 0; }
+.mine-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mine-row .grow { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.mine-name { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+.mine-name code { font-size: 12px; color: var(--muted); }
+.mine-value { font-size: 14px; }
+.mine-meta { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.mine-acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; max-width: 45%; }
+.mine-acts .mine-sub { flex-basis: 100%; text-align: right; color: var(--muted); font-size: 12px; }
+.mine-wait { font-size: 12px; color: var(--amber); border: 1px solid var(--amber); border-radius: 999px; padding: 0 8px; }
+.mine-switch { border: 1px solid var(--edge); border-radius: 999px; padding: 4px 12px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.mine-switch[aria-checked="true"] { background: var(--red); border-color: var(--red); color: var(--panel); }
+.mine-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mine-resident ul { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.mine-resident li { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; display: flex; gap: 6px; font-size: 13px; }
+.mine-resident small { color: var(--muted); }
+.mine-install summary, .mine-card details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.mine-install textarea, .mine-key input { width: 100%; box-sizing: border-box; font-family: inherit; }
+.mine-confirm p, .mine-card .said, .mine-line { margin: 0; font-size: 13.5px; }
+.mine-line b { margin-right: 4px; }
+.mine-fail { color: var(--red); font-size: 13px; }
+.mine-facts { display: grid; gap: 6px; margin: 6px 0; font-size: 13px; }
+.mine-facts div { display: grid; grid-template-columns: 7em 1fr; gap: 8px; }
+.mine-facts dt { color: var(--muted); }
+.mine-facts dd { margin: 0; }
+.mine-manifest { max-height: 240px; overflow: auto; font-size: 12px; background: var(--wash); padding: 8px; border-radius: 6px; }
+.mine-cards { margin: 10px 0; }
+.mine-page button.compact, .mine-cards button.compact { border: 1px solid var(--edge); border-radius: 8px; padding: 4px 12px; background: var(--panel); color: var(--ink); cursor: pointer; font: inherit; font-size: 13px; }
+.mine-page button.compact.ghost { border-color: transparent; color: var(--accent); }
+.mine-page button.compact.mb-primary, .mine-cards button.compact.mb-primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+.mine-page button.compact:disabled, .mine-cards button.compact:disabled { opacity: .55; cursor: default; }
+.mine-page button.compact:focus-visible, .mine-cards button.compact:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mine-more { margin-top: 4px; }
+.mine-more .mine-rows { margin-top: 6px; }
+.mine-prefs .memory-list { margin: 0; }
+.mine-pref-link { font-size: 13px; }
+.role-flash { animation: mine-flash 1.2s ease-out; }
+@keyframes mine-flash { from { background: var(--wash); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .role-flash { animation: none; } }
+@media (max-width: 760px) {
+  .mine-row { flex-direction: column; }
+  .mine-acts { max-width: none; justify-content: flex-start; }
+  .mine-acts .mine-sub { text-align: left; }
+}

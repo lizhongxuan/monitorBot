@@ -66,9 +66,12 @@ export async function mySettings(tx: StoreTransaction): Promise<MySettingsView> 
       reason: null, lastReadAt: null, monitors: [], needs: m.needs ?? [], hasKeys: false, last: null, waiting: a.id });
   }
   const off = new Map((await offTools(tx)).map(t => [t.tool, t]));
-  const tools: ToolRowView[] = switchable().map(t => ({ name: t.name, label: TOOL_LABELS[t.name]?.[0] ?? t.description.split(". ")[0]!.slice(0, 40),
-    use: TOOL_LABELS[t.name]?.[1] ?? (/[\u4e00-\u9fff].*$/.exec(t.description)?.[0] ?? ""), off: off.has(t.name), last: changes.get(`tool:${t.name}`) ?? null }));
-  const resident = residentNames().map(name => ({ name, label: REGISTRY.find(t => t.name === name)?.description.match(/[\u4e00-\u9fff][^。]*。?$/)?.[0]?.replace(/。$/, "") ?? name }));
+  // The design's named tools first (TOOL_LABELS); every other switchable tool after them, named by its Chinese words.
+  const zh = (d: string) => (/[\u4e00-\u9fff][^.]*$/.exec(d)?.[0] ?? d).replace(/[。.]$/, "").slice(0, 40);
+  const tools: ToolRowView[] = switchable().map(t => ({ name: t.name, label: TOOL_LABELS[t.name]?.[0] ?? zh(t.description),
+    use: TOOL_LABELS[t.name]?.[1] ?? "", off: off.has(t.name), last: changes.get(`tool:${t.name}`) ?? null, main: !!TOOL_LABELS[t.name] }))
+    .sort((a, b) => Number(b.main) - Number(a.main));
+  const resident = residentNames().map(name => ({ name, label: zh(REGISTRY.find(t => t.name === name)?.description ?? name) }));
   const prefs = (await tx.query<{ id: string; topic: string; value: string; previous_value: string | null; updated_at: Date }>(
     `SELECT id, topic, value, previous_value, updated_at FROM monitor_preferences WHERE ${scoped} ORDER BY updated_at DESC LIMIT 50`, [...owner(tx)])).rows;
   return { settings, plugins, tools, resident, asks, quietNow: await quietNow(tx),

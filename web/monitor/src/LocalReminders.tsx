@@ -104,7 +104,9 @@ export function LocalReminders({ openTask, openEvent, openGoal, openTarget, open
         {/* D1 一行告知: one plain line, details folded, the link to what it is about always shown. */}
         <p className="mb-notice-text"><span className="mb-reminder-kind">{REMINDER_KIND_LABEL.NOTICE}</span><strong>{item.title}</strong>
           <small>{time(item.createdAt)}</small></p>
-        {item.body && <details><summary>看详情</summary><p>{item.body}</p></details>}
+        {(item.body || item.quiet) && <details><summary>看详情</summary>{item.body && <p>{item.body}</p>}
+          {/* 定法 18: in quiet hours it is still told at once, only without sound, and not sent to 飞书 (never sent later). */}
+          {item.quiet && <p>这是安静时段里来的：照样当场告诉你，只是不响，也不发到通知渠道。事后不补发。</p>}</details>}
         <footer>
           {item.target.type === "event" ? <button onClick={() => { void read(item); openEvent(item.target!.id); }}>{NOTICE_TARGET_LINK.event}</button>
             : item.target.type === "task" ? <button onClick={() => { void read(item); openTask(item.target!.id); }}>{NOTICE_TARGET_LINK.task}</button>

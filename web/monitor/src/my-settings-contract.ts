@@ -62,7 +62,8 @@ export interface PluginRowView {
   waiting: string | null;
 }
 
-export interface ToolRowView { name: string; label: string; use: string; off: boolean; last: ChangeMeta | null }
+/** main: one of the design's named tools (shown first); the rest are folded under 其他工具. */
+export interface ToolRowView { name: string; label: string; use: string; off: boolean; last: ChangeMeta | null; main: boolean }
 
 export interface PreferenceRowView { id: string; topic: string; value: string; previous: string | null; at: string; changeKey: string }
 
