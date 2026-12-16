@@ -374,6 +374,26 @@
 - **验证**（worktree `feat/realbase-fixes`，从 release `69a95e0` 起；测试库 `monitor_rbf_unit_test`@55433，工作台库 `monitor_rbf_wb_test`，smoke 库 `monitor_rbf_smoke_test`，用完 dropdb）：`npx tsc --noEmit` 通过；全量 `npm test` 88 个文件、942 项通过、4 跳过；`npm run build` 通过（Vite 主包体积提示，非错误）；`npm run e2e:workbench` 12 组全过；`npm run e2e:smoke`（fixture server+worker 在 4240、monitor_app 角色、60s 超时）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0 泄漏。迁移 069 的 sha 已追加进 `migrations/released.sha256`（未改既有行）。
 - **真底座重测（P1-V3 + kiro 预算）未在本机会话内跑，技术原因**：需隔离的 OpenMausBot 实例（其 `OPENMAUSBOT_BOT_ID`/`OPENMAUSBOT_API_KEY` 本会话未提供，属只有主人能发的凭证）、真登录 kiro-cli 实跑（会花 Kiro 额度），以及把假 OpenAI（带 usage）与 kiro 替身接起来的桌面启动器（需 launchd/sandbox-exec，验收沙箱内跑不起来，见本文"未验证")；28800 上是主人的真 OpenMausBot，不宜借用也不宜花其额度。网关估算这条代码路径已由单测 `final-fixes.test.ts`（P1-V3/N7）确定性验证：执行端 usage 报 0（模拟 kiro）时，估算 `调用数×2048` 累加到 6144 > 预算 6000 触发拒绝，`tokens_estimated=true`、`ledger_query` 回 `estimated:true` 并以"约"标注。真底座联调建议由主人用 `tests/monitor/kiro-model-live.ts` 头部所列命令手动执行。
 
+### 15. 主 Bot 与子 Bot 职责 D1–D10（2026-12-17，分支 `feat/d8-d10`（含 `feat/d6-d7`、`feat/d2-d3`），合入 release `33b9708`；方案 `docs/个人助理/主Bot与子Bot职责设计方案.md`，复核 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-roles-impl-rereview-2026-12-17.md`）
+
+按方案第 6 节"怎么验"逐项打勾；勾的都有本地真库（PostgreSQL 18，55433）测试或工作台 e2e 证据。迁移 071–074 已追加进 `migrations/released.sha256`（`f77bcac`，未改既有行）。
+
+- [x] **D1 告知分档**　一行 NOTICE、等你决定一个来源（任务 + 异常 + 监控 + moni 要你定的）、跳转钮、子会话通知。`notice-tier.test.ts`、`notice-reminders.test.ts`、`local-reminders.test.ts`、`roles-review.test.ts`；e2e `assistant-workbench`、`roles-workbench`。
+- [x] **D2 规则先判，例外再派子 Bot**　RISK 不研判、UNKNOWN 研判一次、每规则每天上限（本机日期 + 规则锁）、子 Bot 回 PASS 不覆盖 RISK。`triage.test.ts`、`my-settings.test.ts`（P2-3）；e2e `roles-workbench`（这条判不了卡、细查记录）。
+- [x] **D3 提问经 moni**　有出处代答、无出处转主人、ALWAYS_CONFIRM 两道判定永不代答、第 4 次转主人、「不对」改答。`managed.test.ts`、`roles-review.test.ts`（P2-7）；e2e `roles-workbench`。
+- [x] **D4 权力边界统一判定**　改名、阈值、通知对象、样本不足四种各一条；读取范围或凭证变了单独算"会多给权限"（复核 P2-N4）。`power-boundary.test.ts`、`line-e.test.ts`。
+- [x] **D5 撤回**　规则组合、子 Bot 版本、偏好、代答、设置、插件、工具；改结果出确认卡、读不到也算改结果、确认只放过卡上写明的检查、列卡只看已存样本不去读来源、恢复解除暂停。`revoke.test.ts`、`line-e.test.ts`、`my-settings.test.ts`（P1-2/P1-3/P1-5/P1-6）。
+- [x] **D6 改进档案**　同一错两次 `hits=2`、简报带档案 ≤600 字、作废可恢复。`lessons.test.ts`、`managed.test.ts`。
+- [x] **D7 子 Bot 评价账**　视图数字与 runs 手算一致。`managed.test.ts`（D6/D7）、`lessons.test.ts`。
+- [x] **D8 说着改设置**　范围内直接生效、超范围拒、调高出卡、撤回；巡检下一轮按新间隔；worker 身份读到主人改过的巡检间隔、模型上限（复核 P0-1 补测）；安静时段告警照弹、一行告知不响；等你决定的卡在后台也"响"（复核 P1-N1）。`my-settings.test.ts`、`roles-review.test.ts`。
+- [x] **D9 数据来源插件（含通知渠道）**　GitHub manifest 装上就能建监控、装/升级/加渠道各一张卡、试读失败留 TRIAL、停用后显示数据中断、子 Bot 调渠道被拒、3b 标题「GitHub 提交监控草稿等你审」、插件经 `pollCollector` 整条路用主人钥匙读（复核 P0-1 补测）、飞书收到确认卡的白话（复核 P2-N1）、LISTEN 断线重连（P2-N3）、webhook 未知来源一次查询即 401（P2-N9）。均为替身接口。`my-settings.test.ts`、`roles-review.test.ts`；e2e `settings-workbench`。
+- [x] **D10「我的设置」页**　谁改、原话；页面撤回和对话撤回同一张卡；关掉的工具搜不到、moni 和子 Bot 都被拒、moni 打不开；常驻工具无开关；工具被关的任务停在做不下去、一任务一卡、另一张在停的卡改说"已打开，点继续"（P2-N7）；拒读 MonitorBot 自己的会话文件（字面 + 真实路径、符号链接、通配，P2-N5）；左栏空时"还没有任务"且保留等你决定组头（P2-N6）。`my-settings.test.ts`、`roles-review.test.ts`；e2e `settings-workbench`、`assistant-workbench`。
+- [x] **复核其余**　P2-N8 `asMember` 出错时报原错误；P2-N10 旧会话迁移测试单独 60 s 上限。`my-settings.test.ts`、`tasks.test.ts`。
+- [ ] **D9 真飞书联调**　没勾：要主人的飞书自建应用 app id / secret 和接收人 open_id，本会话没有这些凭据。代码路径已用飞书替身验证（换 tenant_access_token、令牌失效重取、code≠0 记失败）。
+- [ ] **D9 真 GitHub 联调**　没勾：要主人的 GitHub token，本会话没有。代码路径已用 GitHub 替身验证（Bearer 钥匙、`sha=main`、试读失败原因）。
+- [ ] **D1–D10 真 OpenMausBot 底座端到端**　没勾：本轮没起隔离的 OpenMausBot 和真 kiro（要主人的 Bot 凭据、会花额度），只跑了本地真库单测和工作台 e2e。
+- **验证**（worktree `.worktrees/kiro-review-card`；测试库 `fix1217_test`、smoke 库 `fix1217_smoke_test`@55433，用完 dropdb）：分支 `feat/d8-d10`（`d220005`，已合 release `e4b24db`）和 release（`f77bcac`）上各跑一遍，结果相同：`npx tsc --noEmit` 通过；`npm test` 93 个文件、1024 项通过、4 跳过；`npm run build` 通过（只有主包体积提示）；`npm run e2e:workbench` 11 个脚本、15 行 PASS；`npm run e2e:smoke`（fixture server + worker 在 4373）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。
