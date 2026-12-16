@@ -456,7 +456,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
         .toBe("TOKEN_BUDGET_EXCEEDED");
       // The latest metering (the refused call's) is what ledger_query shows.
       expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500 });
-    } finally { env.usage = real; }
+    } finally { if (real) env.usage = real; else delete env.usage; }
   });
 
   it("7.7: a 守触发 investigation writes its sub-Bot's verdict back to every event in it; without one it falls back to the server", async () => {
@@ -486,7 +486,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
         "SELECT id,payload,available_at<=now() AS due FROM jobs WHERE id=ANY($1::uuid[])", [[...decided.jobs, ...failed.jobs]]);
       for (const j of jobs) {
         expect(j.due, j.id).toBe(true);
-        if (decided.jobs.includes(j.id)) expect(j.payload.investigated).toMatchObject({ outcome: "PASS" });
+        if ((decided.jobs as string[]).includes(j.id)) expect(j.payload.investigated).toMatchObject({ outcome: "PASS" });
         else expect(j.payload.investigated).toBeUndefined();
       }
       expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(2);
