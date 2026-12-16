@@ -4,11 +4,13 @@ import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import type { BotDirectory, BotProfile } from "../../../web/monitor/src/native-contract.ts";
+import type { BotDirectory, BotProfile, MainModelBody } from "../../../web/monitor/src/native-contract.ts";
+import { mainBotId } from "../../monitor/tasks.ts";
 import { fixtureIdentities } from "../../monitor/auth.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 import { appendAudit, requestActor, storeScope } from "./shared.ts";
 import { validId,clean } from "./task-model.ts";
+import { kiroCommand, kiroModels, markProbed, requireListed } from "./kiro-models.ts";
 
 export function enabled(config:AppConfig,actor:Actor) {
   if(config.personal)return !!config.localTaskOrigin && actor.authMode==="local";
@@ -19,6 +21,7 @@ export function enabled(config:AppConfig,actor:Actor) {
 }
 
 export const MAIN_BOT_OFFLINE="本机助手服务没有启动或连不上，还不能建主 Bot。启动后再试一次。";
+export const MODEL_OFFLINE="本机助手服务连不上，模型没有改。服务启动后再试。";
 export const MAIN_BOT_NO_MODEL="本机助手服务还没有可用的模型。打开「Bot 设置」里的连接设置，添加模型的 API Key 后再试。";
 
 export function refuse(statusCode:number,message:string):never {
@@ -36,15 +39,35 @@ export async function native<T>(origin:string,path:string,body?:object,method="P
 }
 
 interface Instance {
-  instanceId:string;displayName:string;snapshot:{state:string;authenticated:boolean};
+  instanceId:string;displayName:string;snapshot:{state:string;authenticated:boolean};driverKind?:string;
+  cliCandidates?:unknown;cliDefault?:unknown;
   models?:{options:{id:string;label:string;effortLevels?:string[];variants?:{id:string}[]}[]}
 }
-export async function engines(origin:string):Promise<BotDirectory["engines"]> {
+export const KIRO_LOADING="正在从 Kiro 读取可选的模型和思考强度，稍后刷新就能选。现在只能用默认模型。";
+export const kiroUnavailable=(reason?:string)=>"读不到 Kiro 的模型列表"+(reason?"（"+clean(reason,80)+"）":"")+"，先用默认模型（Kiro 自己的设置）。确认 kiro-cli 已登录后点「刷新模型」。";
+/**
+ * The models each connected service offers. Kiro's list comes from a Kiro
+ * session (kiro-models.ts) because the executor's own catalog for Kiro only
+ * has the default; when that read fails the default stays and `note` says why.
+ * waitKiroMs: how long a caller may wait for a first Kiro read (0: never).
+ */
+export async function engines(origin:string,{waitKiroMs=0,refreshKiro=false}={}):Promise<BotDirectory["engines"]> {
   const {instances}=await native<{instances:Instance[]}>(origin,"instances");
-  return instances.filter(i=>i.snapshot.state==="available" && i.snapshot.authenticated && i.models?.options?.length)
-    .map(i=>({id:i.instanceId,name:clean(i.displayName)||i.instanceId,
-      models:i.models!.options.map(m=>({id:m.id,label:m.label||m.id,
-        levels:m.effortLevels?.map(x=>"effort:"+x)??m.variants?.map(v=>"variant:"+v.id)??[]}))}));
+  return Promise.all(instances.filter(i=>i.snapshot.state==="available" && i.snapshot.authenticated && i.models?.options?.length)
+    .map(async i=>{
+      const own=i.models!.options.map(m=>({id:m.id,label:m.label||m.id,
+        levels:m.effortLevels?.map(x=>"effort:"+x)??m.variants?.map(v=>"variant:"+v.id)??[]}));
+      const engine={id:i.instanceId,name:clean(i.displayName)||i.instanceId,models:own};
+      if(i.driverKind!=="kiroAgent")return engine;
+      const read=await kiroModels(kiroCommand(i),{waitMs:waitKiroMs,force:refreshKiro});
+      if(!read.models)return {...engine,...(read.status==="loading"?{note:KIRO_LOADING,pending:true}:{note:kiroUnavailable(read.reason)})};
+      const extra=read.models.filter(m=>!own.some(o=>o.id===m.id)).map(m=>{
+        markProbed(i.instanceId,m.id);
+        // Kiro's thought level is a model variant to the executor (category thought_level).
+        return {id:m.id,label:m.label,levels:m.levels.map(l=>"variant:"+l)};
+      });
+      return {...engine,models:[...own,...extra]};
+    }));
 }
 export interface Upstream {
   id:string; name:string; approvalMode:string; soul?:string; computer?:string; browser?:boolean; browserProfile?:string;
@@ -53,6 +76,11 @@ export interface Upstream {
   tasks:{threadId:string;busy?:boolean;modelSelection?:Upstream["modelSelection"]}[];
 }
 const intensity=(s:Upstream["modelSelection"])=>s.effort?"effort:"+s.effort:s.variant?"variant:"+s.variant:"";
+/** The upstream modelSelection for a profile ("effort:high" -> {effort:"high"}). */
+export function selectionOf(p:Pick<BotProfile,"instanceId"|"model"|"intensity">):Upstream["modelSelection"] {
+  const [kind,value]=p.intensity.split(":");
+  return {instanceId:p.instanceId,model:p.model,...(kind==="effort"&&value?{effort:value}:kind==="variant"&&value?{variant:value}:{})};
+}
 // OpenMausBot's default tool selection is an absent scope. An empty allow
 // list explicitly disables tools. PATCH uses null to return to the defaults.
 const defaults={approvalMode:"ask",browser:true,browserProfile:"guest"};
@@ -104,7 +132,7 @@ export async function bindings(tx:StoreTransaction,origin:string) {
 }
 
 export const prefix=(origin:string)=>"native:"+origin+"/bots/";
-export async function verify(origin:string,p:Binding,thread?:string|null,mode:"edit"|"send"|"check"="edit"):Promise<Upstream> {
+export async function verify(origin:string,p:Binding,thread?:string|null,mode:"edit"|"send"|"check"="edit",synced=false):Promise<Upstream> {
   if(!validId(p.id))refuse(403,"助手不可用");
   const {bot}=await native<{bot:Upstream}>(origin,"bots/"+p.id+"?messages=0");
   const old=!p.managed&&legacy(bot,p);
@@ -115,8 +143,14 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
     const task=bot.tasks.find(t=>t.threadId===thread);
     if(!task||!validId(thread))refuse(403,"原对话不属于该助手。");
     const s=task.modelSelection;
-    if(s&&(s.instanceId!==p.instanceId||s.model!==p.model||intensity(s)!==p.intensity))
-      refuse(409,"原线程使用不同的模型，请新建对话。");
+    if(s&&(s.instanceId!==p.instanceId||s.model!==p.model||intensity(s)!==p.intensity)){
+      // The owner changed the Bot's model in Bot 设置: an existing thread moves
+      // to it on its next send (the change applies from the next turn), never mid-turn.
+      if(mode!=="send"||synced||p.managed||task.busy)refuse(409,"原线程使用不同的模型，请新建对话。");
+      await native(origin,"bots/"+p.id+"/tasks/"+thread,{modelSelection:selectionOf(p),
+        requireAvailableModel:requireListed(p.instanceId,p.model)},"PATCH");
+      return verify(origin,p,thread,"send",true);
+    }
   }
   // Upgrading a legacy profile only resets its own defaults; other threads of
   // the Bot may keep running (PA-01 6.2: a busy Bot no longer blocks a send).
@@ -192,7 +226,7 @@ async function createMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,wan
   let bot:Upstream;
   try{
     ({bot}=await native<{bot:Upstream}>(origin,"bots",{id,useDefaults:false,settings:{name,...defaults,soul:instruction},
-      modelSelection:choice,requireAvailableModel:true}));
+      modelSelection:choice,requireAvailableModel:requireListed(choice.instanceId,choice.model)}));
   }catch(e){
     const code=(e as {statusCode?:number}).statusCode;
     if(code===503)return "offline";
@@ -221,6 +255,7 @@ export async function executorStatus(config:AppConfig):Promise<"online"|"offline
   }catch{return "offline";}
 }
 
+let warmedAt=0;
 export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:MonitorDatabase) {
   const path="/api/monitor/chats/bots";
   const origin=config.localTaskOrigin!;
@@ -232,6 +267,8 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     const canCreate=!!config.personal&&enabled(config,actor);
     // Only before the main Bot exists: how many model services the owner could pick from.
     const services=!bound&&canCreate&&service==="online"?(await engines(origin).catch(()=>[])).length:undefined;
+    // Start reading Kiro's model list early, so Bot 设置 and sub-Bot planning have it (at most every 5 minutes).
+    if(bound&&service==="online"&&Date.now()-warmedAt>5*60_000){warmedAt=Date.now();void engines(origin).catch(()=>undefined);}
     return {service,mainBot:bound,canCreate,...(services!==undefined?{services}:{}),checkedAt:new Date().toISOString()};
   });
   routes.post<{Body:{instanceId?:string;model?:string}}>(path+"/main",{schema:{body:{type:"object",additionalProperties:false,properties:{
@@ -246,6 +283,47 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     if(state==="choose")refuse(409,MAIN_BOT_CHOOSE);
     return {state};
   });
+  // The main Bot's model and thinking level, from Bot 设置. Only modelSelection
+  // goes upstream: name, prompt, tools and approval stay as they are (the name
+  // is MonitorBot's own, see /assistant). Threads move on their next send (verify).
+  routes.post<{Body:MainModelBody}>(path+"/main/model",{schema:{body:{type:"object",required:["instanceId","model","intensity"],additionalProperties:false,properties:{
+    instanceId:{type:"string",minLength:1,maxLength:200},model:{type:"string",minLength:1,maxLength:500},intensity:{type:"string",maxLength:100}}}}},async request=>{
+    const actor=requestActor(request);
+    if(!enabled(config,actor))refuse(403,"此工作区未开放助手。");
+    const {instanceId,model,intensity}=request.body;
+    const scope=storeScope(actor);
+    const {items,main}=await db.transaction(scope,async tx=>({items:await bindings(tx,origin),main:await mainBotId(tx,origin)}));
+    const prev=items.find(p=>p.id===main);
+    if(!prev)refuse(409,"还没有主 Bot。先选一个模型创建主 Bot。");
+    const {browser:_legacy,...shown}=prev;
+    if(prev.instanceId===instanceId&&prev.model===model&&prev.intensity===intensity)return shown;
+    const offline=(e:unknown):never=>{
+      if((e as {statusCode?:number}).statusCode===503)refuse(409,MODEL_OFFLINE);
+      throw e;
+    };
+    const option=(await engines(origin).catch(offline)).find(e=>e.id===instanceId)?.models.find(m=>m.id===model);
+    if(!option||(intensity&&!option.levels.includes(intensity)))refuse(400,"这个模型或思考强度现在不可用，请刷新模型后重选。");
+    const existing=await verify(origin,prev).catch(offline);
+    // A turn in flight was sent with the old model and is checked against it until it ends.
+    if(existing.busy)refuse(409,"主 Bot 正在处理事情，等这一步做完再换模型。");
+    await native(origin,"bots/"+prev.id,{modelSelection:selectionOf({instanceId,model,intensity}),
+      requireAvailableModel:requireListed(instanceId,model)},"PATCH").catch(offline);
+    const {bot}=await native<{bot:Upstream}>(origin,"bots/"+prev.id+"?messages=0").catch(offline);
+    const now=projectBot(bot,true);
+    if(!now||now.id!==prev.id)refuse(409,"没能确认新模型，请在 Bot 设置里刷新后核对。");
+    const saved:Binding={...prev,instanceId:now.instanceId,model:now.model,intensity:now.intensity};
+    await db.transaction(scope,async tx=>{
+      const r=await tx.query(`UPDATE monitor_native_bots SET profile=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND origin=$4 AND bot_id=$5 AND profile=$7::jsonb`,
+        [actor.organizationId,actor.projectId,actor.userId,origin,prev.id,JSON.stringify(saved),JSON.stringify(prev)]);
+      if(!r.rowCount)refuse(409,"Bot 设置刚被改过，请刷新。");
+      await appendAudit(tx,actor,{action:"bot.model",objectType:"bot",objectId:prev.id,outcome:"SUCCEEDED",
+        details:{from:{instanceId:prev.instanceId,model:prev.model,intensity:prev.intensity},to:{instanceId:saved.instanceId,model:saved.model,intensity:saved.intensity}}});
+    });
+    // What the executor really kept is what is recorded; say so when it is not what was asked.
+    if(saved.model!==model||saved.intensity!==intensity||saved.instanceId!==instanceId)refuse(409,"助手没有接受这个思考强度，已按实际生效的设置保存。请刷新核对。");
+    const {browser:_b,...out}=saved;
+    return out;
+  });
   // Managed sub-Bots are never offered to, or bound by, the user (PA-05).
   const managedIds=async(actor:Actor)=>new Set((await db.transaction(storeScope(actor),tx=>tx.query<{upstream_bot_id:string}>(
     `SELECT upstream_bot_id FROM monitor_managed_bot_versions`))).rows.map(r=>r.upstream_bot_id));
@@ -256,11 +334,13 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
     const {bots}=await native<{bots:Upstream[]}>(origin,"bots?messages=0");
     return bots.filter(b=>allowed.includes(b.id)).flatMap(b=>projectBot(b)??[]);
   };
-  routes.get(path,async request=>{
+  routes.get<{Querystring:{refresh?:string}}>(path,{schema:{querystring:{type:"object",additionalProperties:false,properties:{refresh:{type:"string",enum:["1"]}}}}},async request=>{
     const actor=requestActor(request);
     if(!enabled(config,actor))return {items:[],engines:[],candidates:[]};
     const items=await db.transaction(storeScope(actor),tx=>bindings(tx,origin));
-    const [available,providers]=await Promise.all([candidates(actor),engines(origin)]);
+    // 「刷新模型」 reads Kiro's list again and waits for it; a plain read never waits.
+    const refresh=request.query.refresh==="1";
+    const [available,providers]=await Promise.all([candidates(actor),engines(origin,refresh?{waitKiroMs:45000,refreshKiro:true}:{})]);
     return {items:items.map(({browser,...profile})=>profile),engines:providers,candidates:available.filter(b=>!items.some(i=>i.id===b.id)),settings:origin+"/?connect=ai"};
   });
   routes.post<{Body:Partial<BotProfile>&{bind?:string}}>(path,{schema:{body:{type:"object",additionalProperties:false,properties:{
@@ -289,8 +369,8 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
       const existing=prev?await verify(origin,prev):undefined;
       if(existing?.busy)refuse(409,"请等待助手完成当前任务。");
       const result=await native<{bot:Upstream}>(origin,existing?"bots/"+nextId:"bots",existing?
-        {...settings,...(existing.toolScope?upgrade(existing):{toolScope:null}),modelSelection,requireAvailableModel:true}:
-        {id:nextId,useDefaults:false,settings:{...settings,soul:instruction},modelSelection,requireAvailableModel:true},prev?"PATCH":"POST");
+        {...settings,...(existing.toolScope?upgrade(existing):{toolScope:null}),modelSelection,requireAvailableModel:requireListed(instanceId!,model!)}:
+        {id:nextId,useDefaults:false,settings:{...settings,soul:instruction},modelSelection,requireAvailableModel:requireListed(instanceId!,model!)},prev?"PATCH":"POST");
       profile=projectBot(result.bot);
       if(!profile||profile.id!==nextId||profile.instanceId!==instanceId||profile.model!==model||profile.intensity!==intensity)refuse(409,"无法确认实际工具权限，未启用助手。");
     }

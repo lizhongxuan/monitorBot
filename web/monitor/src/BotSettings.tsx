@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { request } from "./api";
 import { validateAssistantName } from "./assistant";
 import { createMainBot } from "./assistant-status";
-import type { BotDirectory } from "./native-contract";
+import { levelName, modelName } from "./model-labels";
+import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
+import "./upstream.css";
 
 const directoryPath = "/api/monitor/chats/bots";
 
@@ -22,9 +24,32 @@ export function mainProfile<T extends { id: string }>(items: readonly T[], nativ
   return nativeBot ? items.find(b => b.id === nativeBot) : items.length === 1 ? items[0] : undefined;
 }
 
-// Main Bot: name only (a local display preference). Sub-Bots are created and
-// managed by the main Bot; the member sees them read-only and cannot pick one.
-// UI P0-2: without a main Bot, the owner can create one here.
+/** A sub-Bot as /api/monitor/managed-bots lists it: only what Bot 设置 shows. */
+interface ManagedBot { name: string; model?: { instanceId: string; model: string; intensity: string } }
+
+/**
+ * The draft after the owner picks a service or a model: a model the service
+ * does not offer falls back to its first one, a level the model does not offer to 默认.
+ */
+export function nextDraft(engines: BotDirectory["engines"], draft: MainModelBody): MainModelBody {
+  const engine = engines.find(e => e.id === draft.instanceId);
+  if (!engine) return draft;
+  const model = engine.models.find(m => m.id === draft.model) ?? engine.models[0];
+  if (!model) return { ...draft, model: "", intensity: "" };
+  return { instanceId: engine.id, model: model.id, intensity: model.levels.includes(draft.intensity) ? draft.intensity : "" };
+}
+
+/** "Kiro · claude-sonnet-5.5 · 高" for a sub-Bot's model, with the service named as the directory names it. */
+export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engines"] | undefined): string {
+  if (!m) return "模型未记录";
+  const engine = engines?.find(e => e.id === m.instanceId);
+  const label = engine?.models.find(x => x.id === m.model)?.label;
+  return [engine ? engineName(engine.name) : m.instanceId, modelName(m.model, label), "思考 " + levelName(m.intensity)].join(" · ");
+}
+
+// Main Bot: name (a local display preference), model and thinking level.
+// Sub-Bots are created and managed by the main Bot; the member sees them, and
+// what they run on, read-only. UI P0-2: without a main Bot, the owner creates one here.
 export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   name: string; save: (name: string) => Promise<void>; nativeBot: string | undefined;
   subs: { name: string; live: number; paused?: number; total: number }[]; pickBot: (name: string) => void;
@@ -38,17 +63,36 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   const [choice, setChoice] = useState("");
   const [creating, setCreating] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [refresh, setRefresh] = useState(false);
+  const [model, setModel] = useState<MainModelBody>();
+  const [modelState, setModelState] = useState<{ busy?: boolean; error?: string; saved?: boolean }>({});
+  const [managed, setManaged] = useState<ManagedBot[]>();
   useEffect(() => setDraft(name), [name]);
   useEffect(() => {
     const controller = new AbortController();
-    request<BotDirectory>(directoryPath, { signal: controller.signal })
-      .then(d => { setDirectory(d); setUnreachable(false); })
-      .catch(() => { if (!controller.signal.aborted) setUnreachable(true); });
-    return () => controller.abort();
+    let timer: number | undefined;
+    request<BotDirectory>(directoryPath + (refresh ? "?refresh=1" : ""), { signal: controller.signal, timeoutMs: refresh ? 60000 : 15000 })
+      .then(d => {
+        setDirectory(d); setUnreachable(false);
+        // Kiro's list is still being read: look again shortly (at most a few times, see the revision cap).
+        if (d.engines.some(e => e.pending) && revision < 12) timer = window.setTimeout(() => setRevision(n => n + 1), 5000);
+      })
+      .catch(() => { if (!controller.signal.aborted) setUnreachable(true); })
+      .finally(() => { if (!controller.signal.aborted) setRefresh(false); });
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [revision]);
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ items: ManagedBot[] }>("/api/monitor/managed-bots", { signal: controller.signal })
+      .then(r => setManaged(r.items)).catch(() => { if (!controller.signal.aborted) setManaged([]); });
+    return () => controller.abort();
+  }, []);
   const profile = mainProfile(directory?.items ?? [], nativeBot);
+  // The draft starts from what the main Bot runs on now, and follows it after a save.
+  useEffect(() => { if (profile) setModel({ instanceId: profile.instanceId, model: profile.model, intensity: profile.intensity }); },
+    [profile?.instanceId, profile?.model, profile?.intensity]);
   const engine = profile && directory?.engines.find(e => e.id === profile.instanceId);
-  const options = directory?.engines.flatMap(e => e.models.map(m => ({ key: e.id + "\n" + m.id, label: `${engineName(e.name)} · ${m.label}`, instanceId: e.id, model: m.id }))) ?? [];
+  const options = directory?.engines.flatMap(e => e.models.map(m => ({ key: e.id + "\n" + m.id, label: `${engineName(e.name)} · ${modelName(m.id, m.label)}`, instanceId: e.id, model: m.id }))) ?? [];
   async function submit() {
     const checked = validateAssistantName(draft, subs.map(s => s.name));
     if (typeof checked !== "string") { setError(checked.error); return; }
@@ -64,6 +108,22 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
     catch (e) { setError(e instanceof Error ? e.message : "创建失败，请重试。"); }
     finally { setCreating(false); }
   }
+  async function saveModel() {
+    if (!model) return;
+    setModelState({ busy: true });
+    try {
+      await request<BotProfile>(directoryPath + "/main/model", { method: "POST", body: JSON.stringify(model) });
+      setModelState({ saved: true });
+      setRevision(n => n + 1);
+    } catch (e) { setModelState({ error: e instanceof Error ? e.message : "保存失败，请重试。" }); }
+  }
+  const engines = directory?.engines ?? [];
+  const draftEngine = model && engines.find(e => e.id === model.instanceId);
+  const draftModel = model && draftEngine?.models.find(m => m.id === model.model);
+  const changed = !!profile && !!model && (model.instanceId !== profile.instanceId || model.model !== profile.model || model.intensity !== profile.intensity);
+  const pick = (next: MainModelBody) => { setModel(nextDraft(engines, next)); setModelState({}); };
+  const reload = () => { setRefresh(true); setRevision(n => n + 1); };
+  const subModels = new Map((managed ?? []).map(b => [b.name, b.model]));
   return <section className="bot-settings">
     <strong>主 Bot</strong>
     <form onSubmit={e => { e.preventDefault(); void submit(); }}>
@@ -74,7 +134,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
       {saved && <p role="status" className="bot-saved">已保存</p>}
       <button className="mb-primary" disabled={busy || draft.trim() === name}>{busy ? "保存中…" : "保存名字"}</button>
     </form>
-    {unreachable ? <p className="mb-offline" role="status">本机助手服务连不上，暂时读不到模型。服务启动后再打开这里。</p>
+    {unreachable ? <p className="mb-offline" role="status">本机助手服务连不上，暂时读不到模型，也不能换模型。服务启动后再打开这里。</p>
       : directory?.settings && !directory.items.length ? <div className="bot-connect">
         <p>还没有主 Bot。选一个模型，{name} 就能回答和安排事情。</p>
         {options.length ? <>
@@ -83,15 +143,41 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
           <button className="mb-primary" disabled={creating} onClick={() => void create()}>{creating ? "正在创建…" : "创建主 Bot"}</button>
         </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
       </div>
+      : profile && model ? <div className="bot-model">
+        <label>模型服务<select name="botEngine" value={model.instanceId} disabled={modelState.busy}
+          onChange={e => pick({ instanceId: e.target.value, model: "", intensity: "" })}>
+          {!engine && <option value={profile.instanceId}>{profile.instanceId}（现在连不上）</option>}
+          {engines.map(e => <option key={e.id} value={e.id}>{engineName(e.name)}</option>)}</select></label>
+        <label>模型<select name="botModel" value={model.model} disabled={modelState.busy || !draftEngine}
+          onChange={e => pick({ ...model, model: e.target.value })}>
+          {!draftModel && <option value={model.model}>{modelName(model.model)}</option>}
+          {draftEngine?.models.map(m => <option key={m.id} value={m.id}>{modelName(m.id, m.label)}</option>)}</select></label>
+        <label>思考强度<select name="botEffort" value={model.intensity} disabled={modelState.busy || !draftModel?.levels.length}
+          onChange={e => pick({ ...model, intensity: e.target.value })}>
+          <option value="">默认</option>
+          {draftModel?.levels.map(l => <option key={l} value={l}>{levelName(l)}</option>)}</select></label>
+        {draftEngine?.note && <small role="status">{draftEngine.note}</small>}
+        {draftModel && !draftModel.levels.length && model.model !== "agent-default" && <small>这个模型没有可选的思考强度，按默认运行。</small>}
+        {/* shortcut: a known executor race (kiro driver + kiro-cli 3.11, fresh process); drop this line once the executor waits for Kiro's level list. */}
+        {model.instanceId === "kiro" && model.intensity && <small>Kiro 刚启动时，本机助手服务偶尔设不上思考强度，那一轮会失败；再发一次即可。</small>}
+        <div className="mb-line">
+          <button className="mb-primary" disabled={!changed || modelState.busy || !draftModel} onClick={() => void saveModel()}>{modelState.busy ? "保存中…" : "保存模型"}</button>
+          <button className="text-link" disabled={refresh} onClick={reload}>{refresh ? "正在刷新…" : "刷新模型"}</button>
+        </div>
+        <small>保存后从 {name} 的下一轮开始生效；{name} 正在做事时不能换。</small>
+        {modelState.error && <p className="mb-error" role="alert">{modelState.error}</p>}
+        {modelState.saved && <p role="status" className="bot-saved">已保存，下一轮生效</p>}
+      </div>
       : <dl className="rail-facts">
-        <div><dt>模型服务</dt><dd>{engine ? engineName(engine.name) : profile ? profile.instanceId : directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
-        <div><dt>模型</dt><dd>{profile ? (profile.model === "agent-default" ? "默认模型" : profile.model) : directory?.items.length ? "—" : "默认模型"}</dd></div>
+        <div><dt>模型服务</dt><dd>{directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
+        <div><dt>模型</dt><dd>{directory?.items.length ? "—" : "默认模型"}</dd></div>
       </dl>}
     <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
     <div className="mb-line"><strong>子 Bot</strong><small>由 {name} 管理 · 只读</small></div>
-    <small>{name} 按任务把事交给子 Bot。每个任务一个子会话，在左侧「子会话」里查看。</small>
+    <small>{name} 按任务把事交给子 Bot，并替它选模型和思考强度。每个任务一个子会话，在左侧「子会话」里查看。</small>
     <div className="bot-subs">
-      {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small></span>
+      {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small>
+        {managed && <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>}</span>
         <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
       {!subs.length && <small>暂无子 Bot。</small>}
     </div>

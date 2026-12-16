@@ -249,4 +249,29 @@ describe("Kiro ACP integration",()=>{
     expect(result.answer).not.toMatch(/MausBot|MonitorBot/);
     expect(fetcher.mock.calls.every(([,init])=>!init?.method)).toBe(true);
   });
+
+  it("counts the executor's own automatic retry as this turn, but not a stranger's message",async()=>{
+    // Real base (kiro-cli 3.11): Kiro answered a model switch before listing its thinking levels, the start
+    // failed, and the executor retried once with a user line of its own. That used to read as someone else's message.
+    let lines:object[]=[];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async url=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="bots/approved?messages=0")return Response.json({bot:{...profile,approvalMode:"ask",
+        browserProfile:"guest",modelSelection:profile,tasks:[{threadId:"thread"}]}});
+      if(path.startsWith("threads/thread/job?"))return Response.json({threadId:"thread",state:"completed",nodes:[]});
+      if(path.startsWith("threads/thread/messages?"))return Response.json({messages:lines});
+      throw Error("Unexpected call "+path);
+    });
+    const failedStart=[{id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"只回复 OK"},
+      {id:"e",at:2,parentId:"q",role:"bot",kind:"activity",requestMessageId:"q",tool:{name:"error: Kiro does not advertise variant low for this model",ok:false}}];
+    lines=[...failedStart,{id:"r",at:3,parentId:"e",role:"user",kind:"text",text:"[From OpenMausBot · retry · information only] Continue the request above."},
+      {id:"a",at:4,parentId:"r",role:"bot",kind:"text",requestMessageId:"r",turnTerminal:true,turnSucceeded:true,text:"OK"}];
+    const call={thread:send.thread,turnId:send.turnId,profile,run:{since:1,steps:[]}};
+    expect(await nativeTurn(origin,call)).toMatchObject({status:"READY",answer:"OK"});
+    // Another user's line (with its own sendId), or a retry-looking line not chained to this request, still stops it.
+    lines=[...failedStart,{id:"x",at:3,role:"user",kind:"text",sendId:"other-send",text:"别的"}];
+    expect((await nativeTurn(origin,call)).status).toBe("SUBMIT_UNKNOWN");
+    lines=[...failedStart,{id:"r",at:3,parentId:"elsewhere",role:"user",kind:"text",text:"[From OpenMausBot · retry · x]"}];
+    expect((await nativeTurn(origin,call)).status).toBe("SUBMIT_UNKNOWN");
+  });
 });

@@ -3,6 +3,8 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import {enabled, bindings, prefix} from "./native-bots.ts";
+import { assistantName } from "../../monitor/tasks.ts";
+import { registerUpstreamSessions } from "./upstream-sessions.ts";
 
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { BotTask, ChatAnchor } from "../../../web/monitor/src/bot-task.ts";
@@ -14,6 +16,7 @@ import { goals, schedules, type Routines } from "./task-receipts.ts";
 interface Task {
   threadId: string; title?: string; activity?: string; busy?: boolean;
   createdAt: number; updatedAt: number;
+  modelSelection?: { instanceId?: string; model?: string; effort?: string; variant?: string };
 }
 
 async function read<T>(origin: string, path: string): Promise<T> {
@@ -25,18 +28,35 @@ async function read<T>(origin: string, path: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
+export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
   const bots=new Map<string,string>();
   if (config.openMausBotBotId) bots.set(config.openMausBotBotId,"监控助手");
   if (config.chatBotId) bots.set(config.chatBotId,"对话助手");
   if (config.localSearch) bots.set(config.localSearch.botId,"搜索助手");
-  const managed=await db.transaction(storeScope(actor),tx=>bindings(tx,config.localTaskOrigin!));
-  for(const bot of managed)bots.set(bot.id,bot.name);
+  const {managed,subs,name,main:recorded}=await db.transaction(storeScope(actor),async tx=>({
+    managed:await bindings(tx,config.localTaskOrigin!),
+    // The member's sub-Bots (managed by the main Bot), so their own threads can be read too.
+    subs:(await tx.query<{upstream_bot_id:string;name:string}>(`SELECT v.upstream_bot_id,b.name FROM monitor_managed_bot_versions v
+        JOIN monitor_managed_bots b ON b.id=v.managed_bot_id
+       WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.status NOT IN ('CREATING','RECLAIMED','UNKNOWN')
+       ORDER BY v.created_at DESC LIMIT 100`,[actor.organizationId,actor.projectId,actor.userId])).rows,
+    name:await assistantName(tx),
+    main:(await tx.query<{main_bot_id:string|null}>(`SELECT main_bot_id FROM monitor_assistant_profiles
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3`,[actor.organizationId,actor.projectId,actor.userId])).rows[0]?.main_bot_id}));
+  // The main Bot speaks as the member's chosen name (a local preference), not its upstream name.
+  const main=recorded ?? managed[0]?.id;
+  for(const bot of managed)bots.set(bot.id,bot.id===main?name:bot.name);
+  for(const s of subs)if(!bots.has(s.upstream_bot_id))bots.set(s.upstream_bot_id,s.name);
+  const own=new Set([...managed.map(p=>p.id),...subs.map(s=>s.upstream_bot_id)]);
+  const models=new Map<string,string>();
+  const busy=new Set<string>();
   const pages=await Promise.allSettled([...bots].map(async ([botId,bot])=>{
     if (!validId(botId)) throw Error("Invalid bot");
     const result=await read<{bot:{id:string;mainThreadId?:string;tasks:Task[]}}>(config.localTaskOrigin!,"/bots/"+botId+"?messages=0");
     if (result.bot.id!==botId) throw Error("Bot mismatch");
-    return result.bot.tasks.filter(t=>!(managed.some(p=>p.id===botId)&&t.threadId===result.bot.mainThreadId&&t.title==="Main"&&t.activity==="idle"&&t.createdAt===t.updatedAt)).map(t=>{
+    return result.bot.tasks.filter(t=>!(own.has(botId)&&t.threadId===result.bot.mainThreadId&&t.title==="Main"&&t.activity==="idle"&&t.createdAt===t.updatedAt)).map(t=>{
+      if (t.modelSelection?.model) models.set(t.threadId,modelLabel(t.modelSelection));
+      if (t.busy) busy.add(t.threadId);
       if (!validId(t.threadId) || !stamp(t.createdAt) || !stamp(t.updatedAt)) throw Error("Invalid task");
       const state=stateOf(t.busy && (!t.activity || t.activity==="idle")?"working":t.activity);
       const task:BotTask={id:key(botId,t.threadId),bot,title:taskText(t.title) || "任务记录",
@@ -58,7 +78,12 @@ async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
     }
   });
   for (const thread of duplicates) {partial=true;allowed.delete(thread);}
-  return {allowed,partial,bots:visibleBots,origin:config.localTaskOrigin!};
+  return {allowed,partial,bots:visibleBots,origin:config.localTaskOrigin!,models,busy};
+}
+/** "kiro · claude-sonnet-5.5 · high", or "默认模型" for the engine's own default. */
+function modelLabel(s:NonNullable<Task["modelSelection"]>) {
+  const model=s.model==="agent-default"?"默认模型":s.model;
+  return [s.instanceId,model,s.effort??s.variant].filter(Boolean).join(" · ").slice(0,120);
 }
 type Catalog=Awaited<ReturnType<typeof catalog>>;
 const plans=async (c:Catalog)=>schedules(await read<Routines>(c.origin,"/routines"),c.allowed,c.bots);
@@ -249,4 +274,5 @@ export function registerBotTasks(routes:FastifyInstance,config:AppConfig,db:Moni
       return {task,nodes,entries,...(next?{before:next}:{}),...(origin?{origin}:{}),...(warning?{warning}:{})};
     } catch { return unavailable(); }
   });
+  registerUpstreamSessions(routes,config,db);
 }

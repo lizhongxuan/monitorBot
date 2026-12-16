@@ -358,15 +358,28 @@ export async function nativeInspect(origin:string,out:Call):Promise<NativeObserv
   return {run,thread,job,ordered:[...rows.values()].sort((a,b)=>a.at-b.at)};
 }
 
+/** How the executor starts the user line of its automatic retry. */
+export const EXECUTOR_RETRY="[From OpenMausBot · retry";
+/** Whether a line descends (by parentId, through lines of this page) from the message `root`. */
+function chainedTo(ordered:Entry[],line:Entry,root:string) {
+  const byId=new Map(ordered.map(l=>[l.id,l]));
+  for(let at:Entry|undefined=line,n=0;at&&n<200;at=byId.get(at.parentId??""),n++)if(at.parentId===root)return true;
+  return false;
+}
 export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordered}:NativeObservation) {
   const {profile:p,turnId}=out;
   const path="threads/"+thread;
   const input=ordered.find(l=>l.role==="user" && l.sendId===turnId);
+  // The executor's own one automatic retry of a failed turn start (e.g. Kiro
+  // answering a model switch before it lists that model's thinking levels) is
+  // part of this turn: a user line it wrote itself, chained to this request.
+  const retries=new Set(input?ordered.filter(l=>l.role==="user"&&l.kind==="text"&&!l.sendId&&l.at>=input.at&&
+    typeof l.text==="string"&&l.text.startsWith(EXECUTOR_RETRY)&&chainedTo(ordered,l,input.id)).map(l=>l.id):[]);
   if(!input||input.at<run.since||(run.request&&input.id!==run.request)||
-    ordered.some(l=>l.role==="user"&&l.id!==input.id&&l.at>=run.since))
+    ordered.some(l=>l.role==="user"&&l.id!==input.id&&!retries.has(l.id)&&l.at>=run.since))
     return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
   run.request=input.id;
-  const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id);
+  const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id||retries.has(l.id)||retries.has(l.requestMessageId??""));
   run.steps=sourceSteps(lines);
   const last=lines.at(-1);
   const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);

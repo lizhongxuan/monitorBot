@@ -15,6 +15,7 @@ interface Row {
   versions: { version: number; status: string; specHash: string; reason: string | null; createdAt: string; promotedAt: string | null;
     trial: { sample: string; verdict: string }[] }[];
   runs: number; tasks: number; tokens: string | null; reworks: number; avg_ms: number | null;
+  model: { instanceId: string; model: string; intensity?: string } | null;
 }
 
 export async function registerManagedBotRoutes(app: FastifyInstance, { database }: { database: MonitorDatabase }) {
@@ -32,10 +33,14 @@ export async function registerManagedBotRoutes(app: FastifyInstance, { database 
         (SELECT count(*)::int FROM monitor_managed_bot_runs r WHERE r.managed_bot_id=b.id AND r.kind='task') AS tasks,
         (SELECT sum(coalesce(r.input_tokens,0)+coalesce(r.output_tokens,0))::text FROM monitor_managed_bot_runs r WHERE r.managed_bot_id=b.id) AS tokens,
         (SELECT coalesce(max(r.rework),0)::int FROM monitor_managed_bot_runs r WHERE r.managed_bot_id=b.id) AS reworks,
-        (SELECT avg(r.duration_ms)::float8 FROM monitor_managed_bot_runs r WHERE r.managed_bot_id=b.id AND r.duration_ms IS NOT NULL) AS avg_ms
+        (SELECT avg(r.duration_ms)::float8 FROM monitor_managed_bot_runs r WHERE r.managed_bot_id=b.id AND r.duration_ms IS NOT NULL) AS avg_ms,
+        -- The model and thinking level the main Bot chose for the version in use (or the newest one).
+        (SELECT v.spec->'model' FROM monitor_managed_bot_versions v WHERE v.managed_bot_id=b.id
+          ORDER BY (v.version=b.active_version) DESC,v.version DESC LIMIT 1) AS model
       FROM monitor_managed_bots b ORDER BY b.created_at DESC LIMIT 200`));
     return { items: rows.rows.map(r => ({ id: r.id, capability: r.capability, name: r.name, duty: r.duty, status: r.status,
       activeVersion: r.active_version, lastUsedAt: r.last_used_at.toISOString(), versions: r.versions,
+      ...(r.model ? { model: { instanceId: r.model.instanceId, model: r.model.model, intensity: r.model.intensity ?? "" } } : {}),
       usage: { runs: r.runs, tasks: r.tasks, tokens: r.tokens === null ? null : Number(r.tokens), maxRework: r.reworks,
         avgDurationMs: r.avg_ms === null ? null : Math.round(r.avg_ms) } })) };
   });
