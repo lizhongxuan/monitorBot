@@ -14,8 +14,8 @@ import "./sessions.css";
 import { BotTasks } from "./BotTasks";
 import { BotSettings } from "./BotSettings";
 import { MemorySettings } from "./MemorySettings";
-import { MainRail, SessionSide, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
-import { appendLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { MainRail, SessionSide, StageTrack, StepList, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
+import { appendLine, doingLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
@@ -885,7 +885,17 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}</> : <div className="mb-stream">
           {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
             <p className="sub-request">{row.request || row.title}</p></div>}
-          {!isMain && !row?.chatId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
+          {!isMain && !row?.chatId && !row?.taskId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
+          {/* R7 (user run): a task's sub-session had no turns, so it showed nothing but the request. */}
+          {!isMain && row?.taskId && <section className="sub-progress" aria-label="执行情况">
+            <StageTrack row={row} />
+            <p className="mb-progress" role="status">{doingLine(row)}</p>
+            {row.folder && <p className="sub-folder">{row.status === "DONE" ? "做好的文件在" : "工作文件夹"}：<code>{row.folder}</code></p>}
+            {row.steps?.length ? <>
+              <h4>执行过程 · {row.stepCount ?? row.steps.length} 步{(row.stepCount ?? 0) > row.steps.length ? `（显示最近 ${row.steps.length} 步）` : ""}</h4>
+              <StepList steps={row.steps} />
+            </> : <small>还没有执行步骤。开始后，这里会一步步显示在做什么。</small>}
+          </section>}
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {chat?.messages.map((m) => m.role === "NOTICE" ?
             <article key={m.id} className="mb-chat-notice">
@@ -911,7 +921,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
           })}</div>}
           {busy && <p className="mb-progress" role="status">{busy}</p>}
-          {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked}
+          {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked} who={name}
             respond={choice => {
               if (locked) return;
               const operation = chatApi.respond(chat.id, choice).catch(async error => {

@@ -27,7 +27,7 @@ export interface AppConfig {
   /** PA-02b: the one fixed folder tasks may use by default; each task gets its own subfolder. */
   workspaceRoot?: string;
   nativeBotIds?: string[];
-  /** PA-05: sub-Bots on (MONITOR_MANAGED_BOTS=1); always the PA-02 fixed folder. Unset = tasks run on the main Bot. */
+  /** PA-05: sub-Bots on (MONITOR_MANAGED_BOTS=1, or unset in personal mode with a local executor); always the PA-02 fixed folder. Off = tasks run on the main Bot. */
   managedRoot?: string;
   /** R5 line H: at most this many of a member's tasks run at once (MONITOR_TASK_MAX_RUNNING, default 16); the rest wait as QUEUED. */
   taskMaxRunning?: number;
@@ -251,6 +251,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const managedFlag = env.MONITOR_MANAGED_BOTS?.trim() ?? "";
   if (!["", "0", "1"].includes(managedFlag)) throw new Error("MONITOR_MANAGED_BOTS must be 0 or 1");
   if (managedFlag === "1" && !taskOrigin) throw new Error("MONITOR_MANAGED_BOTS needs MONITOR_TASKS_BASE_URL");
+  // R7 (user run): the personal client left it unset, so no task ever used a sub-Bot ("子 Bot 暂无").
+  // With a local executor the personal client has sub-Bots on unless MONITOR_MANAGED_BOTS=0.
+  const managed = managedFlag === "1" || (managedFlag === "" && personal && !!taskOrigin);
   const taskMaxRunning = boundedInteger(env.MONITOR_TASK_MAX_RUNNING, 16, 1, 1000, "MONITOR_TASK_MAX_RUNNING");
   // At most 8: with the three other worker loops, their transactions and lease
   // renewals stay well inside the worker's database pool (DATABASE_POOL_MAX, 20).
@@ -317,7 +320,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     workspaceRoot: resolve(workspaceRoot),
     ...(taskOrigin ? { nativeBotIds: (env.MONITOR_NATIVE_BOT_IDS ?? "").split(",").map(v=>v.trim()).filter(v=>/^[\w-]{1,128}$/.test(v)) } : {}),
     // Sub-Bots work in the same fixed folder as every task (one scope, PA-02).
-    ...(managedFlag === "1" ? { managedRoot: resolve(workspaceRoot) } : {}),
+    ...(managed ? { managedRoot: resolve(workspaceRoot) } : {}),
     taskMaxRunning,
     taskCheckLoops,
     ledger: ledgerFlag !== "0",

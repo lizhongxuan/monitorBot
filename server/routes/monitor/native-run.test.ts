@@ -239,7 +239,8 @@ describe("Kiro ACP integration",()=>{
       if(path.startsWith("threads/thread/job?"))return Response.json({threadId:"thread",state:"needs-input",nodes:[]});
       if(path.startsWith("threads/thread/messages?"))return Response.json({messages:[
         {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId},
-        {...parent,at:2,tool:{name:"shell"}},{...card,at:3,card:{...permission,subtitle:"shell"}}]});
+        // R7: a complete card waits for the owner; one without arguments is declined by the server (r7.test.ts).
+        {...parent,at:2,tool:{name:"shell",input:'{"command":"ls"}'}},{...card,at:3,card:{...permission,subtitle:"shell"}}]});
       throw Error("Unexpected call");
     });
     const result=await nativeTurn(origin,{thread:send.thread,turnId:send.turnId,profile,run:{since:1,request:"q",steps:[]}});

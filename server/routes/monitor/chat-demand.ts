@@ -6,6 +6,23 @@ import { prepareRequest, releaseScope, releaseStoryIntent } from "../../monitor/
 import { registerDemand } from "./requests.ts";
 import { requireRoles } from "./shared.ts";
 
+/**
+ * R7 (user run): a monitor request without a source said only "能力目录中没有…匹配的已启用数据源", so the owner
+ * could not tell what to connect. Names the source the request needs, from its own words.
+ */
+export function missingSourceLine(text: string): string {
+  const repo = /(?:github\.com\/)?\b([A-Za-z0-9][\w.-]{0,38}\/[\w.-]{1,100})\b/.exec(text)?.[1];
+  const branch = /([\w./-]{1,60})\s*分支/.exec(text)?.[1] ?? /\bbranch\s+([\w./-]{1,60})/i.exec(text)?.[1];
+  if (/github|commit|提交|仓库|分支|\bPR\b|合并请求/i.test(text)) {
+    const which = repo ? `GitHub 仓库 ${repo}` : "代码仓库";
+    const missing = [!repo ? "哪个仓库" : "", !branch ? "哪个分支" : ""].filter(Boolean);
+    return `还缺数据来源：${which}${branch ? `（${branch} 分支）` : ""}的提交记录。` +
+      (missing.length ? `消息里没说${missing.join("和")}，补上会更准。` : "") +
+      "MonitorBot 的采集器目前只能读已接入的来源，还没有 GitHub 提交的采集器，所以没能自动建。";
+  }
+  return "还缺数据来源：能提供这件事数据的来源（系统、接口或文件）还没接入。";
+}
+
 export async function chatDemand(tx: StoreTransaction, actor: Actor, message: string,
   requestId: string, followingPrompt: boolean, readOnly: boolean) {
   if (followingPrompt && /^(?:算了|取消|先不建|不用了|不需要了|取消登记)[。！!]*$/.test(message)) {
@@ -54,7 +71,8 @@ export async function chatDemand(tx: StoreTransaction, actor: Actor, message: st
   if (plan.status === "FAILED") throw new Error(plan.reason);
   if (plan.status === "GAPS") {
     references.push({kind:"gap",id:plan.gapIds[0]!,title:"AI 述求"});
-    return { content:saved+plan.reason+"已记录到 AI 述求箱，监控尚未启用。",references };
+    return { content:saved+(stories ? "" : missingSourceLine(text))+plan.reason+"已记录到 AI 述求箱，监控尚未启用。"+
+      "\n接入这个来源后，我会自动建采集器和告警规则的草稿，你在「监控」页审核后启用。", references };
   }
   const collector = plan.newCollector ? "新建采集器草稿" : "复用已有采集器";
   const rule = plan.newRule ? "新建规则草稿" : "复用已有规则";

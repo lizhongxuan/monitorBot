@@ -443,7 +443,10 @@ try {
     return route.fulfill({json:{...pendingChat,status:"WORKING"}});
   });
   await page.reload();
-  await page.locator(".mb-action").getByText("AI 新闻").waitFor();
+  // R7: the card says it in plain words; the raw arguments are folded away.
+  await page.locator(".mb-action").getByText("只找和「AI 新闻」有关的内容").waitFor();
+  await page.locator(".mb-action").getByText("moni 想打开一个公开网页").waitFor();
+  assert.equal(await page.locator(".mb-action details.mb-arguments-fold").evaluate(el=>el.open),false);
   for(const width of [706,375,320]){
     await page.setViewportSize({width,height:681});
     assert.equal(await page.locator(".mb-action").evaluate(el=>el.scrollWidth-el.clientWidth),0);

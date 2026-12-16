@@ -12,8 +12,13 @@ export function requestIntent(message: string, followingPrompt = false) {
   const named = body.match(/^(?:新建|增加|发起|登记|提交|创建|添加|新增)(?:一?[条个项])?(?:关于|针对)?(.+?)的监控需求[。！!]*$/);
   const explicit = body.match(create);
   const direct = body.match(/^(?:持续监控|监控一下|监控(?!需求|数据|列表|状态|记录|任务|规则|系统|功能|页面))/);
+  // R7 (user run): "开一个采集器每30秒查看一下，并设置好告警规则，有 commit 时告诉我" names the parts of a
+  // monitor itself (a collector, an alert or trigger rule) instead of the word 监控; it was answered as an event lookup.
+  const setup = /(?:开|建|创建|新建|设置|设|配置|加|添加|搞)(?:好|上)?\s*(?:一个|一条|个|条)?\s*(?:新的?)?\s*(?:采集器|采集任务|告警规则|报警规则|触发规则|提醒规则)/.test(body)
+    && /提醒|通知|告诉我|告警|报警|触发|有.{0,12}(?:时|的时候)|变化|新增|新的/.test(body);
   let content: string;
   if (explicit) content = body.slice(explicit[0].length);
+  else if (setup) content = body;
   else if (named) content = named[1]!;
   else if (direct && (body !== text || direct[0] !== "监控")) content = body.slice(direct[0].length);
   else if (followingPrompt && !/^(?:查|看|写|分析|解释|取消|算了|不用|不要|不想|停止|撤销|关闭|暂停|搜索|联网|翻译|举例|列出|告诉我|总结|改写|润色|介绍|删除|打开)/.test(body)

@@ -6,7 +6,7 @@ import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
 import { native,verify,refuse } from "./native-bots.ts";
-import type { AuthorizationTask } from "../../monitor/authorization.ts";
+import { PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
   pending?:ChatAction;
@@ -134,7 +134,9 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   const tool=text(activity?.name) || (generic?text(card.subtitle):text(card.tool));
   if(!tool)return;
   const input=text(activity?.input) || (!generic?text(card.subtitle):"");
-  const canAllow=!!input && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
+  // R7: a cut input is answerable only as a write whose whole path is still there (the cut is in its content).
+  const cut=input.endsWith(PREVIEW_CUT) && !(WRITE_ACTIVITY.test(tool) && previewWritePath(input));
+  const canAllow=!!input && !cut && !activity?.clipped && (!generic || card.subtitle===tool || card.subtitle==="remote/"+tool) && !/(?:…|\.\.\.)$/.test(input) &&
     (!generic || !!activity) && (!activity?.input || !!text(activity.input));
   return {kind:"permission",id,turnId,tool,input,canAllow};
 }
@@ -165,7 +167,7 @@ function reviewAction(lines:Entry[],id:string,turnId:string):ChatAction {
   return {kind:"permission",id,turnId,tool:"write_file",input:JSON.stringify({paths:paths.filter(Boolean)}),canAllow:complete && paths.length>0};
 }
 
-const pathOf=(l:Entry)=>{ try{ const p=(JSON.parse(l.tool?.input??"") as {path?:unknown})?.path; return typeof p==="string" && p ? p : undefined; }catch{ return undefined; } };
+const pathOf=(l:Entry)=>{ try{ const p=(JSON.parse(l.tool?.input??"") as {path?:unknown})?.path; return typeof p==="string" && p ? p : undefined; }catch{ return previewWritePath(l.tool?.input); } };
 /**
  * R6 (real base, kiro-cli): with parallel writes kiro chains the next "Write File" card to the previous card, not
  * to its own activity, so the card does not say which file it is for. It is one of this request's writes of that
@@ -187,6 +189,21 @@ function commandOf(input:unknown):string|undefined {
   try{ const v=JSON.parse(input) as {command?:unknown}; return typeof v?.command==="string" ? v.command : ""; }catch{ return; }
 }
 
+/**
+ * R7 (user run, kiro-cli): kiro marks its first text ("我来做一个五子棋……大约一两分钟") as the turn's reply and
+ * then starts its tools. When a write was then denied (and rolled back) or failed and the Bot never said
+ * anything after it, that opening line is a promise nothing kept, not a result. Says why, or undefined.
+ */
+export function unfinishedAfter(lines:readonly Entry[],final:Entry|undefined):string|undefined {
+  if(!final)return;
+  const after=lines.slice(lines.indexOf(final)+1).filter(l=>l.role==="bot");
+  if(after.some(l=>l.kind==="text" && typeof l.text==="string" && l.text.trim()))return;
+  if(after.some(l=>l.kind==="options" && typeof l.card?.answered==="string" && !/^allow/.test(l.card.answered)))
+    return "这件事没有做完：有一步操作被拒绝了，已经做的改动可能被撤回。";
+  // A failure it recovered from is not the end; only the last step failing is.
+  if(after.findLast(l=>l.kind==="activity")?.tool?.ok===false)return "这件事没有做完：最后一步操作失败了。";
+}
+
 export function matchesAction(action:ChatAction|undefined,decision:ChatDecision) {
   if(!action || decision.actionId!==action.id)return false;
   if(decision.behavior==="deny")return true;
@@ -201,7 +218,7 @@ function opensPage(name?:string) {
 export function sourceSteps(lines:Entry[]) {
   // Full tool records are read on demand by the task panel. Keep historical
   // chat snapshots small and independent of the upstream tool payload.
-  return lines.flatMap(line=>activity(line).map(({id,at,label,tool,result,summary})=>{
+  return lines.flatMap(line=>activity(line).map(({id,at,label,tool,result,summary,target:where})=>{
     const name=browserName(tool);
     let brief=clean(summary,120);
     if(opensPage(tool)){
@@ -210,7 +227,9 @@ export function sourceSteps(lines:Entry[]) {
         if(typeof url==="string" && publicPage(url))brief=new URL(url).hostname;
       }catch { /* No structured address. */ }
     }
-    return {id,at,label,...(name&&clean(name)?{tool:name}:{}),...(result?{result}:{}),...(brief?{summary:brief}:{})};
+    // R7: which file or command the step was about, so the sub-session can say what is being done.
+    const target=clean(where,120);
+    return {id,at,label,...(name&&clean(name)?{tool:name}:{}),...(result?{result}:{}),...(brief?{summary:brief}:{}),...(target?{target}:{})};
   }));
 }
 
@@ -368,13 +387,16 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     // or (PA-02b) an action the task's scope covers, decided and audited by
     // out.authorize. A card with clipped or unknown input always asks.
     const eligible=!decision && !out.manual && action.kind==="permission" && lines.filter(l=>l.card?.answered).length<24;
-    const automatic=eligible && (browserPermission(lines,p.instanceId==="kiro") ||
-      (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false)));
+    // R7 (user run): a card whose arguments cannot be checked was shown with only 拒绝. Denying is the only safe
+    // answer, so the server gives it and the Bot hears no and can retry or say why; the owner never sees it.
+    const broken=!decision && action.kind==="permission" && !action.canAllow;
+    const automatic=broken || (eligible && (browserPermission(lines,p.instanceId==="kiro") ||
+      (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending=action;
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
     }
-    const behavior=decision?.behavior??"allow";
+    const behavior=decision?.behavior??(broken?"deny":"allow");
     const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{})};
     run.handled=[...run.handled??[],requestKey];
     await out.claim?.(run,action.id);
@@ -385,8 +407,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
         return {...partial,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
     }
-    if(decision){
-      const receipt=behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
+    if(decision || broken){
+      const receipt=broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
       run.receipts=[...run.receipts??[],receipt+" · "+(action.kind==="permission"?action.tool:action.title)];
     }
     return {...partial,status:"WORKING",answer:null};
@@ -415,6 +437,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
   const answer=final?.text?.trim()?checkedAnswer(final.text,lines):"";
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
+  const undone=unfinishedAfter(lines,final);
+  if(undone)return {...partial,status:"FAILED",answer:undone+"\n\n助手之前说的是："+(answer||"（没有文字）")};
   if(!childFailed && job.state==="completed" && final?.turnSucceeded===true && answer)
     return {...partial,status:"READY",answer};
   const mismatch=job.nodes.filter(n=>!n.parentId).map(toolScopeFailure).find(Boolean);

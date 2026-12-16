@@ -6,7 +6,7 @@ import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
-  type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskView,
+  type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskStepView, type TaskView,
 } from "../../web/monitor/src/task-contract.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
@@ -93,7 +93,25 @@ export async function renameAssistant(tx: StoreTransaction, raw: unknown): Promi
   return name;
 }
 
+/** R7: how many of the current attempt's newest steps a task view carries. */
+export const TASK_STEPS_MAX = 30;
+const text = (v: unknown, max: number) => typeof v === "string" && v.trim() ? v.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, max) : undefined;
+/** R7: a stored step (native-run sourceSteps) as TaskStepView; anything malformed is dropped. */
+export function stepView(raw: unknown): TaskStepView | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const s = raw as Record<string, unknown>;
+  const label = text(s.label, 60);
+  if (!label || typeof s.at !== "number" || !Number.isFinite(s.at)) return;
+  const out: TaskStepView = { at: s.at, label };
+  for (const [k, max] of [["tool", 80], ["target", 160], ["result", 20], ["summary", 160]] as const) {
+    const v = text(s[k], max);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
 interface TaskRow {
+  steps: unknown[] | null; step_count: number; workspace_path: string | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
@@ -144,7 +162,11 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
 }
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
-  t.kind,t.watch_every_minutes,t.watch_state,
+  t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
+  (SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.native_run->'steps')='array'
+     THEN t.native_run->'steps' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(s,o)
+    WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN t.native_run->'steps' ELSE '[]'::jsonb END)-${TASK_STEPS_MAX}) AS steps,
+  CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN jsonb_array_length(t.native_run->'steps') ELSE 0 END AS step_count,
   coalesce((SELECT left(r.spec,1000) FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
      AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=t.revision),'') AS request,
   (SELECT jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
@@ -193,6 +215,8 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.kind === "monitor" ? { monitor: monitorView(row)! } : {}),
     ...(row.goal ? { goal: row.goal } : {}),
     ...(row.report ? { report: { ...row.report, at: new Date(row.report.at).toISOString() } } : {}),
+    ...(row.workspace_path ? { workspacePath: row.workspace_path } : {}),
+    ...(row.step_count ? { steps: (row.steps ?? []).flatMap(s => stepView(s) ?? []), stepCount: row.step_count } : {}),
   };
 }
 
