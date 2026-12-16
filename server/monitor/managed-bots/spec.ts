@@ -326,7 +326,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
 file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
-至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只写需求或输入文件里原样出现的文字，不要猜（没读到输入就用检查脚本核对）。
+至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只写需求或输入文件里原样出现的文字，不要猜（没读到输入就用检查脚本核对结果本身）。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
 
@@ -466,12 +466,43 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
  * requirement or the inputs) was not kept, so the server checks it: a text found in neither goes back to the
  * main Bot. Whitespace runs count as one space.
  */
-export function guessedTexts(checks: readonly Check[], source: string): Problems {
+export function guessedTexts(checks: readonly Check[], source: string, files: readonly CheckFile[] = []): Problems {
   const norm = (s: string) => s.replace(/\s+/g, " ").trim();
   const known = norm(source);
-  return checks.flatMap((c, i) => c.kind === "file_contains" && !known.includes(norm(c.text))
-    ? [`acceptance.checks[${i}]: file_contains 的 text「${c.text.slice(0, 60)}」在需求和输入文件里都没有原样出现。不要猜产物里的文字，也不要把"没做成"写成通过条件；改查需求里写明的文字，或者写检查脚本用 exit_code 核对`]
-    : []);
+  const unknown = (s: string) => !known.includes(norm(s));
+  // Final verify P2-5 (real base): after file_contains was checked, the main Bot moved the same pass condition into
+  // an exit_code script (`any(k in s for k in ['不存在','未计算'])`). Any check that looks for a "could not do it"
+  // phrase the requirement and inputs never mention goes back too.
+  // Short texts only (a printed failure message is a sentence), and never a path or file name (check_missing.py).
+  const said = (s: string) => s.length <= 24 && FAILURE_PHRASE.test(s) && !/[/\\]|\.\w{1,5}$/.test(s) && unknown(s);
+  const NOT_DONE = `通过条件只能是需求要的结果真的做出来了，不能是"没做成"的说法（做不了的事由子 Bot 在汇报里说，服务端会单独记）`;
+  return [
+    ...checks.flatMap((c, i) => {
+      if (c.kind === "file_contains") return unknown(c.text)
+        ? [`acceptance.checks[${i}]: file_contains 的 text「${c.text.slice(0, 60)}」在需求和输入文件里都没有原样出现。不要猜产物里的文字；${NOT_DONE}。只查需求里写明的文字或结果`] : [];
+      const found = (c.kind === "exit_code" || c.kind === "test_report" ? c.command.flatMap(literals)
+        : c.kind === "json_field" && typeof c.equals === "string" ? [c.equals] : []).find(said);
+      return found ? [`acceptance.checks[${i}]: 这项检查在找「${found.slice(0, 40)}」，它在需求和输入文件里都没有原样出现。${NOT_DONE}`] : [];
+    }),
+    ...files.flatMap((f, i) => {
+      const found = literals(f.content).find(said);
+      return found ? [`acceptance.files[${i}]（${f.name.slice(0, 60)}）: 检查脚本在找「${found.slice(0, 40)}」，它在需求和输入文件里都没有原样出现。${NOT_DONE}`] : [];
+    }),
+  ];
+}
+/** Words that say a task was not done. shortcut: a fixed list (Chinese and English), widen it when the real base shows another wording. */
+const FAILURE_PHRASE = /不存在|找不到|没找到|未找到|未计算|没算|没有算|无法|失败|缺少|缺失|没做成|做不了|未完成|没有完成|not found|missing|does not exist|no such file|cannot|unable|failed/i;
+/**
+ * An argv token and the short quoted strings inside it (a `python3 -c "…"` or a script body). A string the script
+ * prints or throws (`print("失败")`, `throw Error("缺少表头")`) is its own message, not what it looks for, so it is left out.
+ */
+function literals(text: string): string[] {
+  const out = [text];
+  for (const m of text.matchAll(/(['"`])((?:\\.|(?!\1)[^\\\n]){1,40}?)\1/g)) {
+    const before = text.slice(Math.max(0, m.index! - 24), m.index);
+    if (!/(?:print|console\.\w+|echo|Error|raise|throw|stderr\.write|log|fail)\s*\(?\s*$/i.test(before)) out.push(m[2]!);
+  }
+  return out;
 }
 
 export type Improvement = { kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string };

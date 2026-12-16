@@ -85,6 +85,29 @@ export function upstreamEntry(m: Message): UpstreamEntry | undefined {
   if (m.kind === "approval") return { ...base, kind: "card", title: "请求授权", permission: true, answer: "open" };
 }
 
+const startError = (m: Message | undefined) => m?.kind === "activity" && typeof m.tool?.name === "string" && m.tool.name.startsWith("error: ");
+const executorRetry = (m: Message | undefined) => m?.kind === "text" && m.role === "user" && typeof m.text === "string" && m.text.startsWith(EXECUTOR_RETRY);
+
+/**
+ * A page of upstream messages (oldest first) as the owner reads it. Final verify P2-6: a start that failed and
+ * that the executor's own retry got going is one note that says it started; only a retry that failed too
+ * (or has not been answered yet) keeps "这一轮没能开始".
+ */
+export function upstreamEntries(messages: readonly Message[]): UpstreamEntry[] {
+  const out: UpstreamEntry[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!, retry = messages[i + 1], after = messages[i + 2];
+    if (startError(m) && executorRetry(retry) && after && !startError(after) && validId(m.id) && stamp(m.at)) {
+      out.push({ id: key(m.id), at: m.at, kind: "note", text: "本机助手服务自动重试了一次，已开始。第一次是因为" + plainStartError(m.tool!.name!.slice(7, 200)) });
+      i++;
+      continue;
+    }
+    const e = upstreamEntry(m);
+    if (e) out.push(e);
+  }
+  return out;
+}
+
 /** Final review P2-2: "第 2 版安排", "第 1 版重新安排（第 2 次）", "第 1 版返工判断". */
 export const planRole = (p: { task_revision: number; purpose: string; round: number }) =>
   `第 ${p.task_revision} 版${p.purpose === "improve" ? "返工判断" : p.round ? `重新安排（第 ${p.round + 1} 次）` : "安排"}`;
@@ -120,8 +143,9 @@ export function registerUpstreamSessions(routes: FastifyInstance, config: AppCon
         for (const p of plans.rows) out.push({ thread: p.thread_id, title: t.title, role: planRole(p) });
         const runs = await tx.query<{ thread_id: string; kind: string }>(`SELECT thread_id,kind FROM monitor_managed_bot_runs WHERE ${owner}
           AND task_id=$4 AND thread_id IS NOT NULL ORDER BY started_at`, [...keys, task]);
-        for (const r of runs.rows) out.push({ thread: r.thread_id, role: r.kind === "task" ? "执行" : "试跑" });
-        if (t.thread_id) out.push({ thread: t.thread_id, role: "执行" });
+        // Final verify P2-2: trials and work are named by the task too (their upstream title is the prompt's start).
+        for (const r of runs.rows) out.push({ thread: r.thread_id, title: t.title, role: r.kind === "task" ? "执行" : "试跑" });
+        if (t.thread_id) out.push({ thread: t.thread_id, title: t.title, role: "执行" });
       }
       const seen = new Set<string>();
       return out.filter(t => validId(t.thread) && !seen.has(t.thread) && !!seen.add(t.thread));
@@ -212,6 +236,6 @@ export function registerUpstreamSessions(routes: FastifyInstance, config: AppCon
     }
     const role = "上游会话";
     const session = view(c, source.thread, role)!;
-    return { session, entries: messages.flatMap(m => upstreamEntry(m) ?? []), ...(before ? { before } : {}) } satisfies UpstreamTranscript;
+    return { session, entries: upstreamEntries(messages), ...(before ? { before } : {}) } satisfies UpstreamTranscript;
   });
 }

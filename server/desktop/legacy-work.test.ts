@@ -33,6 +33,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
     MONITOR_LOCAL_PROFILE: "previous-demo" });
   const ids = { chat: randomUUID(), turn: randomUUID(), request: randomUUID(), rule: randomUUID(), collector: randomUUID(),
     laterRule: randomUUID() };
+  let before: Awaited<ReturnType<typeof snapshot>>;
+  let applied: string[] = [];
 
   beforeAll(async () => {
     // An install from before 045: old chat + goal run, and monitors that are running.
@@ -63,7 +65,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
       await tx.query(`INSERT INTO rules(id,organization_id,project_id,name,created_by,created_at) VALUES ($1,$2,$3,'新规则',$4,now())`,
         [ids.laterRule, ORG, PROJECT, USER]);
     });
-  }, 60_000);
+    // Final verify P2-7: 045 and every later migration land here, not in the first test. Applying ~20 migrations
+    // took over vitest's 5 s test timeout under a full parallel run; the timed-out test went on applying them while
+    // the next tests ran on a schema without 045 yet ("column g.legacy_at does not exist").
+    before = await snapshot();
+    applied = (await applyMigrations(pool)).applied;
+  }, 120_000);
   afterAll(async () => {
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await db.close(); }
   });
@@ -79,11 +86,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
   }));
 
   it("045 plus the start-up move: old tasks and monitors become legacy, idempotent, nothing else changes", async () => {
-    const before = await snapshot();
-    // 045 and every later migration (048 ...) land on the pre-045 install.
+    // 045 and every later migration (048 ...) landed on the pre-045 install (beforeAll).
     const rest = (await readdir(MIGRATIONS)).filter(f => /^\d{3,}_[a-z0-9_]+\.sql$/.test(f) && f >= "045").sort();
     expect(rest[0]).toBe("045_legacy_work.sql");
-    expect((await applyMigrations(pool)).applied).toEqual(rest);
+    expect(applied).toEqual(rest);
     const first = await db.transaction(scope, migrateLegacyWork);
     expect(first.sessions.marked).toBe(1);
     expect(first.goalRuns).toEqual({ marked: 1, legacy: 1 });
@@ -101,7 +107,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
       .rejects.toThrow(/read-only/);
     // The monitors still change state normally (they keep running).
     await db.transaction(scope, tx => tx.query("UPDATE rules SET updated_at=now() WHERE id=$1", [ids.rule]));
-  });
+  }, 30_000);
 
   it("every entry point moves it in: the app start (npm start / worker) runs it, and the worker's start-up check reports it", async () => {
     const app = await createMonitorApp({ config: config(), database: db });
@@ -127,7 +133,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
         expect(res.body, suffix).toMatch(/只读/);
       }
     } finally { await app.close(); }
-  });
+  }, 30_000);
 
   it("personal mode: every write route of the real app is refused without the browser cookie and reachable with it", async () => {
     // Every write route the app registers (the same onRoute hook the strict-schema test uses).
@@ -188,6 +194,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
     expect((await db.transaction(scope, tx => tx.query("SELECT legacy_at FROM rules WHERE id=$1", [fresh]))).rows[0]?.legacy_at).toBeNull();
     // The old rule from before the upgrade stays labelled.
     expect((await db.transaction(scope, tx => tx.query("SELECT legacy_at FROM rules WHERE id=$1", [ids.rule]))).rows[0]?.legacy_at).not.toBeNull();
-  });
+  }, 30_000);
 });
 

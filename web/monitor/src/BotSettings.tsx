@@ -2,19 +2,14 @@ import { useEffect, useState } from "react";
 import { request } from "./api";
 import { validateAssistantName } from "./assistant";
 import { createMainBot } from "./assistant-status";
-import { levelName, modelName } from "./model-labels";
+import { engineName, levelName, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
 import "./upstream.css";
 
 const directoryPath = "/api/monitor/chats/bots";
 
-/** UI P2-2: the executor's English service names, said in Chinese. */
-export function engineName(name: string): string {
-  if (/openai[\s-]*compatible/i.test(name)) return "OpenAI 兼容接口";
-  if (/^other$/i.test(name.trim())) return "其他服务";
-  return name;
-}
+export { engineName };
 
 /**
  * R6 P2-11: the main Bot among the bound ones: the recorded one, or the only one.
@@ -44,7 +39,8 @@ export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engi
   if (!m) return "模型未记录";
   const engine = engines?.find(e => e.id === m.instanceId);
   const label = engine?.models.find(x => x.id === m.model)?.label;
-  return [engine ? engineName(engine.name) : m.instanceId, modelName(m.model, label), "思考 " + levelName(m.intensity)].join(" · ");
+  // Bot 设置 always names the level ("思考 默认" too), as the design draft's sub-Bot rows do.
+  return [engineName(engine?.name ?? m.instanceId), modelName(m.model, label), "思考 " + levelName(m.intensity)].join(" · ");
 }
 
 // Main Bot: name (a local display preference), model and thinking level.

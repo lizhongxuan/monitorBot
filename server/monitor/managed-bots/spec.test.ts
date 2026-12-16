@@ -26,6 +26,25 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(problems[0]).toMatch(/^acceptance\.checks\[0\]: file_contains 的 text「源文件不存在」/);
     // Text quoted from an input file is fine.
     expect(guessedTexts(checks.slice(0, 1), "需求\n合计：源文件不存在时写这句")).toEqual([]);
+    // Final verify P2-5: the hint no longer shows the way around it.
+    expect(problems[0]).not.toContain("exit_code");
+  });
+
+  it("final verify P2-5: exit_code, json_field and check scripts may not pass on a \"not done\" phrase either", () => {
+    const spec = "合同合计：读 input/contracts.xlsx，算出合计写进 sum.txt";
+    // The real-base case: the same pass condition moved into a python one-liner.
+    const f3: Check[] = [{ kind: "exit_code", command: ["python3", "-c", "s=open('sum.txt').read(); import sys; sys.exit(0 if any(k in s for k in ['不存在','未计算']) else 1)"] }];
+    expect(guessedTexts(f3, spec)).toEqual([expect.stringMatching(/^acceptance\.checks\[0\]: 这项检查在找「不存在」/)]);
+    expect(guessedTexts([{ kind: "exit_code", command: ["grep", "-q", "not found", "out.txt"] }], spec)).toHaveLength(1);
+    expect(guessedTexts([{ kind: "json_field", path: "r.json", field: "status", equals: "failed" }], spec)).toHaveLength(1);
+    const script = [{ name: "check.mjs", content: "const s=fs.readFileSync('sum.txt','utf8'); process.exit(s.includes(\"缺少\")?0:1)" }];
+    expect(guessedTexts([{ kind: "exit_code", command: ["node", "{checks}/check.mjs"] }], spec, script)).toEqual([expect.stringMatching(/^acceptance\.files\[0\]（check\.mjs）: 检查脚本在找「缺少」/)]);
+    // Counter-examples that must still pass: a script's own failure message, a file name, and a phrase the requirement asks for.
+    const fine = [{ name: "check_missing.mjs", content: "if(!ok){console.error(\"表头不对，验收失败\");process.exit(1)} throw new Error('缺少合计')" }];
+    expect(guessedTexts([{ kind: "exit_code", command: ["node", "{checks}/check_missing.mjs"] }], spec, fine)).toEqual([]);
+    expect(guessedTexts([{ kind: "exit_code", command: ["python3", "-c", "import sys; sys.exit(0 if '找不到' in open('a.txt').read() else 1)"] }],
+      "查不到时在 a.txt 写「找不到」")).toEqual([]);
+    expect(guessedTexts([{ kind: "test_report", command: ["npx", "vitest", "run"] }], spec)).toEqual([]);
   });
 
   it("accepts a complete spec, fills limits and always denies agents and browser tools", () => {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, buildSubRows, countTasks, fromLegacy, goalBatches, groupRows, mergeTasks, rowMeta, sayInMainPrefix, subBots } from "./sessions";
+import { appendLine, batchLabel, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, mergeTasks, rowMeta, sayInMainPrefix, subBots } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -177,6 +177,17 @@ describe("PA-21 这次交办", () => {
     const [b] = goalBatches(buildSubRows({ tasks, sessions: [], legacy: [], mainId: "main", mainName: "moni" }));
     expect(b).toMatchObject({ done: 2, said: 1, failed: 0 });
     expect(batchLabel(b!)).toBe("这次交办 · 2/3 完成 · 1 件子 Bot 说没做成");
+  });
+  it("复验 P2-4：左侧「已完成」和右栏一样数，说没做成的单独标", () => {
+    const blocked = { source: "block", status: "blocked", why: "源文件不存在" } as unknown as NonNullable<TaskView["report"]>;
+    const tasks = [task("DONE", g("f", 3)), task("DONE", g("f", 3)), task("DONE", { ...g("f", 3), report: blocked }), task("FAILED")];
+    const rows = buildSubRows({ tasks, sessions: [], legacy: [], mainId: "main", mainName: "moni" });
+    const said = rows.find(r => r.report)!;
+    expect(rowMeta(said)).toMatchObject({ label: "子 Bot 说没做成", tone: "red", group: "done" });
+    const done = groupRows(rows, "", "all").done;
+    expect(done).toHaveLength(4);
+    expect(doneHead(done)).toEqual({ done: 2, note: " · 1 件子 Bot 说没做成 · 1 件没完成" });
+    expect(doneHead(done.filter(r => r.status === "DONE" && !r.report))).toEqual({ done: 2, note: "" });
   });
   it("单个任务的命令回包不带 goal 时保留列表里的 goal", () => {
     const listed = task("RUNNING", { ...g("a", 2), updatedAt: at(1) });

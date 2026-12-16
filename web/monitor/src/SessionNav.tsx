@@ -4,7 +4,7 @@ import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, botLoad, buildSubRows, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, botLoad, buildSubRows, doneHead, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -220,7 +220,9 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
   const part = (key: "ask" | "run" | "done", label: string) => {
     const list = groups[key];
     if (!list.length) return null;
-    const head = <>{label} <span className="count">{list.length}</span></>;
+    // Final verify P2-4: 已完成 counts as 这次交办 does; what the sub-Bot said it could not do (and failures) are said apart.
+    const finished = key === "done" ? doneHead(list) : undefined;
+    const head = <>{label} <span className="count">{finished ? finished.done : list.length}</span>{finished?.note && <small className="sub-group-note">{finished.note}</small>}</>;
     const body = <div className="sub-rows">{list.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>;
     if (key !== "done") return <section className="sub-group" aria-label={label}><h4>{head}</h4>{body}</section>;
     // Controlled open state: the native toggle event is async, so persist on click.
@@ -273,7 +275,8 @@ export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }
 }) {
   // PA-21: the latest three hand-overs of two or more things, unfinished first.
   const batches = goalBatches(data.rows).slice(0, 3);
-  const n = (g: "ask" | "run" | "done") => data.rows.filter(r => rowMeta(r).group === g).length;
+  // Final verify P2-4: 已完成 is counted the same way as the left list's 已完成 head.
+  const n = (g: "ask" | "run" | "done") => (list => g === "done" ? doneHead(list).done : list.length)(data.rows.filter(r => rowMeta(r).group === g));
   const c = data.counts;
   const bots = subBots(data.rows);
   const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["待确认", c.needsConfirm], ["暂停", c.paused],

@@ -147,7 +147,7 @@ describe("UI P2-7 状态一致", () => {
 
 describe("UI P2-2 / P2-3 / P2-4 不露英文和内部编号", () => {
   it("模型服务、习惯决定和操作记录都说中文", () => {
-    expect(engineName("Other (OpenAI-compatible)")).toBe("OpenAI 兼容接口");
+    expect(engineName("Other (OpenAI-compatible)")).toBe("OpenAI 兼容");
     expect(actionLabel("rework.extend")).toBe("返工次数用完后，要不要再返工一次");
     expect(impactLabel("task-folder")).toBe("只动任务自己的文件夹");
     expect(scopeLabel("test-monitor")).toBe("适用「test-monitor」这类任务");

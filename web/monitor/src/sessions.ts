@@ -123,14 +123,25 @@ export function goalBatches(rows: readonly SubRow[]): GoalBatch[] {
 export const batchLabel = (b: Pick<GoalBatch, "done" | "total" | "failed"> & { said?: number }) =>
   `这次交办 · ${b.done}/${b.total} 完成${b.said ? ` · ${b.said} 件子 Bot 说没做成` : ""}${b.failed ? ` · ${b.failed} 件没完成` : ""}`;
 
+/** Final review P1-1: a finished task whose sub-Bot reported blocked is never counted as done. */
+export const saidNotDone = (row: Pick<SubRow, "status" | "report">) => row.status === "DONE" && row.report?.status === "blocked";
+
+/** Final verify P2-4: the 已完成 group's head, counted as 这次交办 counts: "2" or "2 · 1 件子 Bot 说没做成 · 1 件没完成". */
+export function doneHead(rows: readonly Pick<SubRow, "status" | "report" | "monitor" | "asks">[]): { done: number; note: string } {
+  const said = rows.filter(saidNotDone).length, failed = rows.filter(r => r.status === "FAILED").length;
+  return { done: rows.length - said - failed, note: (said ? ` · ${said} 件子 Bot 说没做成` : "") + (failed ? ` · ${failed} 件没完成` : "") };
+}
+
 /**
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
   // 进行中, so nothing in the list told the owner a card was waiting.
   if (row.asks) return statusMeta.NEEDS_CONFIRM;
+  // Final verify P2-4: passed, but the sub-Bot said it could not do it. Counted apart, as goalBatches and the rail do.
+  if (saidNotDone(row)) return { label: "子 Bot 说没做成", tone: "red", group: "done", rank: 7.5 };
   const m = row.monitor;
   if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };

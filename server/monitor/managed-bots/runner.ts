@@ -802,8 +802,9 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if ("problems" in parsed) return parsed;
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
       // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
-      if (parsed.plan.checks.some(c => c.kind === "file_contains")) {
-        const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!));
+      // Final verify P2-5: nor may any other check (or check script) look for a "could not do it" phrase.
+      if (parsed.plan.checks.some(c => c.kind !== "file_exists" && c.kind !== "csv_header")) {
+        const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!), parsed.plan.files);
         if (guessed.length) return { problems: guessed };
       }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots

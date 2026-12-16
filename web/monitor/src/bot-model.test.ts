@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextDraft, subModelLine } from "./BotSettings";
-import { levelName, modelName } from "./model-labels";
+import { levelName, modelLine, modelName } from "./model-labels";
 import { cardLabel, keepEarlier, toolLabel } from "./UpstreamSessions";
 import type { BotDirectory } from "./native-contract";
 
@@ -39,7 +39,10 @@ describe("Bot 设置 model choice", () => {
     // A sub-Bot spec from before thinking levels, on a service that is offline now.
     expect(subModelLine({ instanceId: "opencode", model: "m1", intensity: "" }, engines)).toBe("opencode · m1 · 思考 默认");
     expect(subModelLine(undefined, engines)).toBe("模型未记录");
-    expect(subModelLine({ instanceId: "openaiCompat", model: "deepseek-flash", intensity: "" }, engines)).toBe("OpenAI 兼容接口 · DeepSeek-V4.1-Flash · 思考 默认");
+    expect(subModelLine({ instanceId: "openaiCompat", model: "deepseek-flash", intensity: "" }, engines)).toBe("OpenAI 兼容 · DeepSeek-V4.1-Flash · 思考 默认");
+    // Final verify P2-1: the same words as 上游会话 (modelLine), with 思考 named as the design draft's sub-Bot rows do.
+    expect(modelLine("OpenAI-compatible", "deepseek-flash", "", "DeepSeek-V4.1-Flash")).toBe("OpenAI 兼容 · DeepSeek-V4.1-Flash");
+    expect(modelLine("Kiro", "claude-sonnet-5.5", "variant:high")).toBe("Kiro · claude-sonnet-5.5 · 高");
   });
 
   it("says what each upstream step was", () => {
