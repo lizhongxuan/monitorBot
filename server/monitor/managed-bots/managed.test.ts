@@ -733,6 +733,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(c!.checks.find(x => x.kind === "exit_code")!.command).toEqual(["node", "-e", "0"]);
   });
 
+  it("R10 (real base T-000035): a plan is read from the raw reply, so the owner-facing link mark never lands in it", async () => {
+    plans.set("[链接]", () => ({ capability: "link-cmd", subBot: spec("link-cmd"),
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] },
+        { kind: "exit_code", command: ["node", "-e", "process.exit('https://example.org/a'.length>0?0:1)"] }] } }));
+    const t = await accept("[链接] 导出订单");
+    await settle([t.id]);
+    const [c] = await q<{ checks: { kind: string; command?: string[] }[] }>("SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1", [t.id]);
+    expect(c!.checks.find(x => x.kind === "exit_code")!.command).toEqual(["node", "-e", "process.exit('https://example.org/a'.length>0?0:1)"]);
+  });
+
   /** A stand-in for sandbox-exec (simulated: it drops `-f <profile>` and runs the command). */
   async function simulatedSandbox() {
     const exec = join(root, "fake-sandbox-exec.sh");

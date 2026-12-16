@@ -148,7 +148,8 @@ async function models(origin: string): Promise<ModelChoice[]> {
 
 // offline: the executor could not be reached at all. The work waits for it
 // instead of failing (UI P1-4): nothing was sent, so nothing is lost.
-type Outcome = { state: "pending"; offline?: true } | { state: "done"; text: string } | { state: "failed"; reason: string };
+// raw: the reply exactly as the Bot wrote it; text is the owner-facing copy (checkedAnswer marks unopened links).
+type Outcome = { state: "pending"; offline?: true } | { state: "done"; text: string; raw?: string } | { state: "failed"; reason: string };
 export const OFFLINE_WAIT = "本机助手服务暂时连不上，恢复后自动继续";
 // R6 P2-2: waiting (offline executor, a trial that never ends) is bounded; past it the task ends with a plain line.
 export const STALL_LIMIT_MS = 24 * 3_600_000;
@@ -187,7 +188,7 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
     const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}),
       ...(refuseAll ? { refuseAll: true } : {}) };
     const state = await nativeSettle(origin, call, await nativeInspect(origin, call));
-    if (state.status === "READY") return { state: "done", text: state.answer ?? "" };
+    if (state.status === "READY") return { state: "done", text: state.answer ?? "", ...("raw" in state && typeof state.raw === "string" ? { raw: state.raw } : {}) };
     if (state.status === "WORKING") { if ("run" in state && state.run) await save({ run: state.run }); return { state: "pending" }; }
     if (state.status === "WAITING_APPROVAL") return { state: "failed", reason: "执行中请求了需要确认的操作，未自动批准" };
     return { state: "failed", reason: state.answer ?? "执行失败" };
@@ -655,7 +656,9 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error=$2,updated_at=clock_timestamp() WHERE id=$1`, [p.id, out.reason]));
     return out;
   }
-  const parsed = await input.parse(out.text);
+  // R10 (real base, T-000035): a plan is machine-read, so it is parsed from the raw reply. The owner-facing copy
+  // adds "（本轮未核验）" after every link, which broke the plan's JSON and its check script ('http://www.w3.org/'（本轮未核验）).
+  const parsed = await input.parse(out.raw ?? out.text);
   if ("problems" in parsed) {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='INVALID',error=$2,updated_at=clock_timestamp() WHERE id=$1`,
       [p.id, JSON.stringify(parsed.problems.slice(0, 12))]));
