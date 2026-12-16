@@ -657,5 +657,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("audit P1-8: the app'
     await expect(app.query("DROP TABLE monitor_asset_states")).rejects.toThrow();
     await expect(app.query("DELETE FROM schema_migrations")).rejects.toThrow();
     expect((await app.query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n).toBeGreaterThan(40);
+    // Retest P2-②: the audit trail is append-only for the app role (it may INSERT and SELECT, never UPDATE or DELETE).
+    await expect(app.query("DELETE FROM audit_log")).rejects.toThrow(/permission denied/i);
+    await expect(app.query("UPDATE audit_log SET action='x'")).rejects.toThrow(/permission denied/i);
   }, 60_000);
 });
