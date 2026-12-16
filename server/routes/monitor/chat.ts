@@ -364,9 +364,10 @@ export const TASK_COUNT_QUESTION = /(?:交给|交代给|交办给|派给|给)了
 /** R8: "how many things did I hand you", from the task records (newest first). */
 export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>): string {
   if (!rows.length) return "你还没有交给我要动手做的事。";
-  const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "PAUSED" || s === "PAUSING" ? "已暂停"
-    : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
-  const order = ["在做", "排队中", "等你决定", "待核对", "已暂停", "已完成", "没做成"];
+  // Retest E P2: a cancelled task is counted as cancelled, never as 在做.
+  const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "CANCELLED" ? "已取消"
+    : s === "PAUSED" || s === "PAUSING" ? "已暂停" : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
+  const order = ["在做", "排队中", "等你决定", "待核对", "已暂停", "已完成", "没做成", "已取消"];
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(bucket(r.status), (counts.get(bucket(r.status)) ?? 0) + 1);
   const open = rows.filter(r => !["DONE", "FAILED", "CANCELLED"].includes(r.status)).slice(0, 5);
