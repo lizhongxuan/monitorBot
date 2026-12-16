@@ -2695,6 +2695,9 @@ const SOURCE_PAGE_SIZE = 25;
 const SOURCE_MAX_PAGES = 40;
 const SOURCE_MAX_RECORDS = 1_000;
 const SOURCE_CURSOR_MAX_CHARS = 4_096;
+// ① How many times one page read may be discarded and re-read when a concurrent poll advanced the cursor
+// under our unlocked read, before we give up this tick and let the next poll take over.
+const SOURCE_CURSOR_REREAD_MAX = 3;
 
 function normalizeSourceTimestamp(value: string | null): Date | null {
   // PA-13: a time without a zone could fall on either side of midnight; keep it unknown.
@@ -2774,38 +2777,22 @@ async function saveCollectorPage(
   seenCursors: ReadonlySet<string>,
   totalRead: number,
 ): Promise<{ cursor: string | null; read: number; emitted: number; conflicts: number; observedAt: string | null }> {
-  return database.transaction(scope, async (tx) => {
-    const values = collectorCursorValues(scope, identity);
-    const state = await tx.query<{ cursor: string | null }>(
-      `SELECT cursor FROM collector_poll_cursors
-        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
-          AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6
-        FOR UPDATE`,
-      values,
-    );
-    const currentCursor = state.rows[0]?.cursor;
-    if (state.rowCount !== 1) throw new Error("COLLECTOR_CURSOR_STATE_MISSING");
-
-    const stillActive = await tx.query(
-      `SELECT collector.id
-         FROM collectors collector
-         JOIN collector_versions version_row
-           ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
-          AND version_row.collector_id = collector.id AND version_row.version = $4
-         JOIN capabilities capability
-           ON capability.organization_id = collector.organization_id AND capability.project_id = collector.project_id
-          AND capability.id = $5
-        WHERE collector.organization_id = $1 AND collector.project_id = $2 AND collector.id = $3
-          AND collector.status = 'ACTIVE' AND collector.running_version = $4
-          AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
-          AND capability.source_ref = $6 AND capability.source_type = $7
-          AND capability.object_type = $8 AND capability.scope = $9::jsonb
-          AND capability.version = $10
-        FOR SHARE OF collector, version_row, capability`,
-      [...values.slice(0, 5), identity.sourceRef, identity.sourceType,
-        identity.capabilityObjectType, JSON.stringify(identity.capabilityScope), identity.capabilityVersion],
-    );
-    if (stillActive.rowCount !== 1) throw new SourceAdapterError("SOURCE_NOT_READY", "Collector configuration changed while polling.");
+  const values = collectorCursorValues(scope, identity);
+  // ① The slow source read must not run while the cursor row is write-locked, or one poll blocks every other
+  // poll and the sweeps that take the same row. So read the cursor without a lock, read the page outside any
+  // transaction, then open the write transaction, re-take the cursor FOR UPDATE and compare: if a concurrent
+  // poll advanced it meanwhile, this page is stale — discard it and read again from the cursor now committed.
+  for (let reread = 0; reread < SOURCE_CURSOR_REREAD_MAX; reread += 1) {
+    const currentCursor = await database.transaction(scope, async (tx) => {
+      const state = await tx.query<{ cursor: string | null }>(
+        `SELECT cursor FROM collector_poll_cursors
+          WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+            AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
+        values,
+      );
+      if (state.rowCount !== 1) throw new Error("COLLECTOR_CURSOR_STATE_MISSING");
+      return state.rows[0]?.cursor ?? null;
+    });
 
     let page;
     try {
@@ -2842,56 +2829,93 @@ async function saveCollectorPage(
       return { ...event, objectType };
     });
 
-    let emitted = 0;
-    let conflicts = 0;
-    for (const event of records) {
-      const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
-      // Source identity survives a collector cutover. Keep the first runtime snapshot on replay.
-      const eventKey = `poll:${identity.capabilityId}:${event.sourceEventId}`;
-      let inserted: Awaited<ReturnType<typeof insertSourceEvent>>;
-      try {
-        inserted = await insertSourceEvent(tx, {
-        sourceId: identity.capabilityId,
-        capabilityVersion: identity.capabilityVersion,
-        collectorVersionId: identity.collectorVersionId,
-        sourceEventId: event.sourceEventId,
-        eventKey,
-        objectRef: event.objectRef ?? "",
-        ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
-        payload: sourceEventPayload(event, objectType),
-        });
-      } catch (error) {
-        // R8: a real source that sends an id again with other content (a re-run reusing its run id) must not
-        // stop the whole collector on every poll. The first stored version stays; the conflict is counted.
-        if (!(error instanceof Error) || error.message !== "Source event id was reused with different content") throw error;
-        conflicts += 1;
-        continue;
-      }
-      if (!inserted.inserted) continue;
-      const operation = await createOperation(tx, { operationType: "source.event.evaluate", input: { sourceEventId: inserted.id } });
-      await enqueueJob(tx, {
-        id: randomUUID(), operationId: operation.id, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: inserted.id,
-        dedupeKey: `source.event.evaluate:${inserted.id}`,
-        payload: { sourceEventId: inserted.id, sourceId: identity.capabilityId, objectType, objectRef: event.objectRef ?? "" },
-        priority: 20,
-      });
-      emitted += 1;
-    }
+    const committed = await database.transaction(scope, async (tx) => {
+      const locked = await tx.query<{ cursor: string | null }>(
+        `SELECT cursor FROM collector_poll_cursors
+          WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+            AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6
+          FOR UPDATE`,
+        values,
+      );
+      if (locked.rowCount !== 1) throw new Error("COLLECTOR_CURSOR_STATE_MISSING");
+      // Another poll advanced the cursor between our unlocked read and this lock: the page we read is stale.
+      if ((locked.rows[0]?.cursor ?? null) !== (currentCursor ?? null)) return null;
 
-    await tx.query(
-      `UPDATE collector_poll_cursors
-          SET cursor = $7, last_page_at = now(), last_source_observed_at = $8::timestamptz,
-              last_success_at = CASE WHEN $7::text IS NULL THEN now() ELSE last_success_at END,
-              last_error_code = NULL, updated_at = now()
-        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
-          AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
-      [...values, page.nextCursor, page.observedAt],
-    );
-    // Design 10.4: a collector that collected was used now (14/30-day aging in tools/sweeps.ts).
-    await tx.query(`UPDATE collectors SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
-      [values[0], values[1], values[2]]);
-    return { cursor: page.nextCursor, read: page.records.length, emitted, conflicts, observedAt: page.observedAt };
-  });
+      const stillActive = await tx.query(
+        `SELECT collector.id
+           FROM collectors collector
+           JOIN collector_versions version_row
+             ON version_row.organization_id = collector.organization_id AND version_row.project_id = collector.project_id
+            AND version_row.collector_id = collector.id AND version_row.version = $4
+           JOIN capabilities capability
+             ON capability.organization_id = collector.organization_id AND capability.project_id = collector.project_id
+            AND capability.id = $5
+          WHERE collector.organization_id = $1 AND collector.project_id = $2 AND collector.id = $3
+            AND collector.status = 'ACTIVE' AND collector.running_version = $4
+            AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
+            AND capability.source_ref = $6 AND capability.source_type = $7
+            AND capability.object_type = $8 AND capability.scope = $9::jsonb
+            AND capability.version = $10
+          FOR SHARE OF collector, version_row, capability`,
+        [...values.slice(0, 5), identity.sourceRef, identity.sourceType,
+          identity.capabilityObjectType, JSON.stringify(identity.capabilityScope), identity.capabilityVersion],
+      );
+      if (stillActive.rowCount !== 1) throw new SourceAdapterError("SOURCE_NOT_READY", "Collector configuration changed while polling.");
+
+      let emitted = 0;
+      let conflicts = 0;
+      for (const event of records) {
+        const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
+        // Source identity survives a collector cutover. Keep the first runtime snapshot on replay.
+        const eventKey = `poll:${identity.capabilityId}:${event.sourceEventId}`;
+        let inserted: Awaited<ReturnType<typeof insertSourceEvent>>;
+        try {
+          inserted = await insertSourceEvent(tx, {
+          sourceId: identity.capabilityId,
+          capabilityVersion: identity.capabilityVersion,
+          collectorVersionId: identity.collectorVersionId,
+          sourceEventId: event.sourceEventId,
+          eventKey,
+          objectRef: event.objectRef ?? "",
+          ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
+          payload: sourceEventPayload(event, objectType),
+          });
+        } catch (error) {
+          // R8: a real source that sends an id again with other content (a re-run reusing its run id) must not
+          // stop the whole collector on every poll. The first stored version stays; the conflict is counted.
+          if (!(error instanceof Error) || error.message !== "Source event id was reused with different content") throw error;
+          conflicts += 1;
+          continue;
+        }
+        if (!inserted.inserted) continue;
+        const operation = await createOperation(tx, { operationType: "source.event.evaluate", input: { sourceEventId: inserted.id } });
+        await enqueueJob(tx, {
+          id: randomUUID(), operationId: operation.id, kind: "source.event.evaluate", aggregateType: "source_event", aggregateId: inserted.id,
+          dedupeKey: `source.event.evaluate:${inserted.id}`,
+          payload: { sourceEventId: inserted.id, sourceId: identity.capabilityId, objectType, objectRef: event.objectRef ?? "" },
+          priority: 20,
+        });
+        emitted += 1;
+      }
+
+      await tx.query(
+        `UPDATE collector_poll_cursors
+            SET cursor = $7, last_page_at = now(), last_source_observed_at = $8::timestamptz,
+                last_success_at = CASE WHEN $7::text IS NULL THEN now() ELSE last_success_at END,
+                last_error_code = NULL, updated_at = now()
+          WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+            AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
+        [...values, page.nextCursor, page.observedAt],
+      );
+      // Design 10.4: a collector that collected was used now (14/30-day aging in tools/sweeps.ts).
+      await tx.query(`UPDATE collectors SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+        [values[0], values[1], values[2]]);
+      return { cursor: page.nextCursor, read: page.records.length, emitted, conflicts, observedAt: page.observedAt };
+    });
+    if (committed) return committed;
+  }
+  // The cursor kept moving under us for SOURCE_CURSOR_REREAD_MAX tries: another poll is live on this collector.
+  throw new SourceAdapterError("SOURCE_NOT_READY", "Collector cursor changed under concurrent polling; retry next tick.");
 }
 
 async function recordCollectorPollError(
