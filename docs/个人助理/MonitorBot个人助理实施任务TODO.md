@@ -328,6 +328,38 @@
   - 真底座观察：主 Bot 用 kiro 时，带"告警"或 uuid 的话被本地查数截走（kiro 没机会调对应工具），换说法后正常；本地规则偶把"打回重做…改成…"当动手的事派子任务。均为本地意图识别的已知边界，不在本线修。
 - **验证**（worktree `feat/tool-boundaries`，从 release `a0ecfab` 起；测试库 `monitor_tbd_unit_test`@55433，工作台库 `monitor_tbd_wb_test`、smoke 库 `monitor_trsmoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 82 个文件、893 过、4 跳过；`npm run build` 通过；`npm run e2e:workbench`（不设 NODE_ENV）8 个脚本全过；fixture 模式 server+worker:4238 以 `monitor_app` 连库跑 `npm run e2e:smoke` → 通过，`notification: DELIVERED`。P0-A/B/C 用复测报告同款探针对本分支代码复测：`auth-probe-fixed.mjs` 全 ask、`p0-git2-fixed.mjs` 9 例全拒或无害且 pwned=false、`local-git-fixed.mjs` pwned=false。真 kiro（隔离 OpenMausBot 38961 + 假 OpenAI 38971 + 真 kiro-cli，主 Bot kiro/claude-sonnet-4.5）复测了边界 1–6 和 rule_register 过密拒绝、update、临时到期回收、ledger_query tokens、接口登记界面深/浅色。脚本在 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/toolreg-sandbox/` 和 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/rta-sandbox/`。
 
+### 13. 终测复测修复（2026-12-16，分支 `feat/final-p2`，从 release `02ad25b` 起；报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-tool-final-retest-2026-12-16.md`）
+
+终测确认 P0 0、P1 未修 0，上一轮结果属实。本轮修完报告新发现 P2 中的重点与可改项，各带测试；真不改的逐条写原因（下）。
+
+- [x] **P2-N1 · 本地"动手的事"识别收得太窄**　`delegation.ts` 的 `MANAGE` 从一长串词（规则/告警/提醒/通知/设置/来源/权限/数据源/各 *_tool 后缀）收成只认 `moni_find|moni_call|moni|子 Bot|主 Bot`；`ASKING` 去掉 `对比/比较`。构建类（"写一个提醒喝水的网页"等）照常派子 Bot，真管理类（"给子 Bot 加 test_run"）仍留主 Bot。`delegation.test.ts`。
+- [x] **P2-N6 · 守触发结论可被来源数据左右**　`sweepInvestigations` 判 FALSE_ALARM 时给主人发 NOTICE（规则、条数、理由），压制不再静默，可到"异常"页重开。`final-fixes.test.ts`（7.7）。
+- [x] **P2-N8 · released.sha256 缺 066–068**　补三行（066_roles、067_ask、068_tool_boundaries），`migrations-frozen.test.ts` 过。
+- [x] **P2-N5 · 老化误伤草稿**　`ageConfigs` 只对 `status='ACTIVE'` 的规则/采集器老化；待审草稿、暂停项不再被标过期/归档。`final-fixes.test.ts`（10.4）。
+- [x] **P2-N12 · update 过密提示错**　`rule_manage update` 过密拒绝时说"没有存成新版本"（不再说"没有登记"）。
+- [x] **P2-N16 · 仓库配 UTF-16 让本机 git 来源读不出**　`LOCAL_GIT_PINNED` 加 `-c i18n.logOutputEncoding=utf-8`。`local.test.ts`。
+- [x] **P2-N11 · 用户可见处仍有"待确认"**　判不了的结论统一为"判不了"（`chat-lookups.ts` verdicts、`App.tsx` readable、`worker.ts`/`rule-recheck.ts` 的"结论保持待确认"）。会话状态分类"待确认"（NEEDS_CONFIRM 语义）与"等待确认"（WAITING_APPROVAL 文案，有测试依赖）属别的概念，未动。
+- [x] **P2-N14 · 主 Bot 无法列授权、收回时瞎答**　`grant_revoke` 支持 `task`（收回该任务全部在用授权），两者都不给时列出在用授权。`tools.test.ts`。
+- [x] **P2-N3 · 打包成应用启动认不出在运行**　锁文件记持有者命令行（`cmd`），`alive()` 按记录的命令核对（兼容源码/编译/打包各形态），旧锁回退到 `launcher.(ts|js|mjs|cjs)`。`launcher-process.test.ts`。
+- [x] **复测 P2-② · audit_log 可被 app-role 改**　`grantAppRole` 撤销 `monitor_app` 对 `audit_log` 的 UPDATE/DELETE（随每次迁移重授），审计链只增不改。`final-fixes.test.ts`（grantAppRole）。
+- [x] **复测 P2-⑦ · 建目录失败被吞成"不在授权范围"**　`task-runner` 保留 mkdir 的真实错误，摘要如实写"建不了任务文件夹（原因）"。
+- [x] **复测 P2-⑪ · 变更集满 500 丢行**　`taskChanges` 增量查询改按 `change_xid` 升序分页，满额时游标从最后一条 change_xid 续（不跳到新快照 xmin），客户端按 id 去重重排，不漏行；单事务撑爆上限时回退快照。
+- [x] **P2-F1 · assistant-workbench 首跑偶败**　e2e 在填 IME 文本前先清空"在主会话里说"的预填并等待受控输入落定，消除 `fill` 与 React 重渲染竞态（连跑 3 次全过）。
+- **未修及原因（逐条）**：
+  - **P2-N7 · token 计量 kiro usage 报 0 则永不触发；只在子 Bot 调工具时查**：计量依赖执行端上报用量，kiro 底座报 0 时预算算 0/200000，不是代码缺陷而是底座数据缺失；执行端能上报真实 usage 后自然生效。不另改。
+  - **P2-N13 · chat.ts 对 SUBMIT_UNKNOWN / 无卡 WAITING_APPROVAL 轮次 3 分钟一律判 FAILED**：此超时正是 P1-8"卡死轮次恢复"的护栏。按执行端是否仍在跑来区分真慢轮次需要执行端心跳，动的是轮次状态机核心，风险高，留作单独项。
+  - **P2-N9 · 同任务两张待答卡只显示最早一张**：任务页按最早一张展示，另一张要等前一张答完。并发出两张卡是少见边界；同时展示多张要改卡片队列与计数展示，留作单独 UI 项。
+  - **P2-N10 · 主会话忙时"记住偏好"被转成子任务**：两条消息并发触发的忙态路由边界；不忙时直接记（实测）。属并发路由边界，影响小，留作单独项。
+  - **P2-N15 · 沙箱外只读放行的 `grep -R .` 在 Linux（GNU grep）会跟随符号链接**：当前只读判定按 macOS（BSD grep 不跟随）。换到 Linux 要按平台收紧（如禁 `-R/-r` 或加 `-P` 行为核对），随 Linux 支持一并做。
+  - **P2-N17 · test_report 不再收 npm/pnpm/yarn/bun/make，旧计划会判失败**：这是 P1-22 的安全边界——数字来自子 Bot 自己写的脚本不能作独立验收；拒绝信息已提示改用直接运行器并触发主 Bot 重排。该规则本就随本 release 发布，不存在更早的存量计划。
+  - **P2-N18 · 子 Bot 配的 vitest/jest 配置仍从任务目录加载**：修复方已标 shortcut；完全隔离要用临时配置或 `--no-config` 一类方式并逐运行器核对，留作单独加固项。
+  - **复测 P2-⑥ · ask.ts 把子 Bot 问题原文拼进主人修订需求**：问题是主人看过后自己回答的，验收由（可信的）主 Bot 据修订需求重排；`qa` 格式有既定测试依赖（managed.test.ts）。人已在环，深改修订契约风险大，留作单独项。
+  - **复测 P2-⑧ · recheckGap 只拿 requests[0] 评估全部关联需求**：同一能力缺口下的需求共用 `groupKey`（同 objectType/scope），首条即代表；逐需求评估要重排缺口解决与草稿准备流程及其测试，案例不常发生，留作单独项。
+  - **复测 P2-⑨ · model-budget 先数后调并发可超每日上限**：每日模型上限是成本软护栏；检查到调用的窗口至多被并行模型循环数（≤8）超出，对默认 200/天影响小。精确修复需在每项目锁下先写占位行（会把失败也计数、增加争用），非硬上限不改。
+  - **复测 P2-⑩ · 沙箱允许写整个 /private/tmp 和 /private/var/folders**：沙箱内命令已把 `TMPDIR` 指到任务目录，这两处写权限是对工具链的兜底；安全收窄需给每任务建独立临时子目录并窄化规则，而本机无法嵌套 sandbox-exec（验收沙箱跑不起来），无法验证就不盲改。
+  - 复测报告列的 ①（采集读页持锁）③（sweep 误标 STARTED）④（暂停分两步）⑤（55432 当可丢弃库）同第 12 节所列，理由不变。
+- **验证**（worktree `feat/final-p2`，从 release `02ad25b` 起；测试库 `monitor_fp2_unit_test`@55433，工作台库 `monitor_fp2_wb_test`，smoke 库 `monitor_fp2_smoke_test`，用完 dropdb）：见合入 release 时的回归记录。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。
