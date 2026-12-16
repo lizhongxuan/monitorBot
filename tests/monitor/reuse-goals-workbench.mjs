@@ -304,8 +304,8 @@ try {
   await dialog.getByText("已返回结果").waitFor();
   await page.keyboard.press("Escape");
   assert(!/待处理|持续监控|发起长任务|目标任务/.test(await page.locator(".mb-workspace").innerText()));
-  // Asking for tasks shows the sub-session list instead of sending a message.
-  await input.fill("发起长任务");
+  // Asking to see tasks shows the sub-session list instead of sending a message (a create-intent like 发起长任务 is sent, retest H P2).
+  await input.fill("查看全部任务");
   await input.press("Enter");
   assert.equal(await input.inputValue(),"");
   await page.waitForFunction(()=>!!document.activeElement?.closest(".mb-side"));
@@ -369,7 +369,7 @@ try {
   await page.locator(".task-anchor").getByText("测试自动回复").waitFor();
   const getTask=async suffix=>app.inject({method:"GET",url:path+suffix,headers});
   const list=(await getTask("")).json().items;
-  for (const status of ["已派发","执行中","需要用户处理","已完成","子任务失败"]) assert(list.some(t=>t.state===status));
+  for (const status of ["已派发","执行中","等你决定","已完成","子任务失败"]) assert(list.some(t=>t.state===status));
   assert(list.some(t=>t.title==="核对归档"));
   const bad=list.find(t=>t.state==="子任务失败");
   const detail=(await getTask("/"+bad.id)).json();
@@ -454,7 +454,7 @@ try {
     assert.equal(await page.locator(".mb-action").evaluate(el=>el.scrollWidth-el.clientWidth),0);
     if(process.env.MONITOR_VISUAL_CHECK)await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/action-"+width+".png"});
   }
-  await click("仅允许本次");
+  await click("同意本次");
   await click("仅标题");
   await click("提交回答");
   await click("拒绝");

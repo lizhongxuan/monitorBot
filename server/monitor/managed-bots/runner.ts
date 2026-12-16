@@ -8,9 +8,10 @@ import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
-import { bindings, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
 import { lessonsFor, versionTools } from "../tools/handlers.ts";
+import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
 import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
@@ -514,8 +515,10 @@ export async function armSweep(tx: StoreTransaction, delayMs = 60_000) {
   const dedupeKey = `${MANAGED_SWEEP}:${tx.scope.userId}`;
   const { inserted } = await enqueueJob(tx, { id: randomUUID(), kind: MANAGED_SWEEP, aggregateType: "managed_bot",
     dedupeKey, payload: { userId: tx.scope.userId }, maxAttempts: TASK_JOB_MAX_ATTEMPTS, availableAt: new Date(Date.now() + delayMs) });
+  // An immediate sweep (bot_disable, a temporary Bot's expiry: delayMs 0) also brings a later-queued one forward.
   if (!inserted) await tx.query(`UPDATE jobs SET status='QUEUED',available_at=now()+make_interval(secs=>$4::double precision/1000),
-      version=version+1,updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND dedupe_key=$3 AND status IN ('DONE','FAILED')`,
+      version=version+1,updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND dedupe_key=$3 AND (status IN ('DONE','FAILED')
+      OR ($4=0 AND status='QUEUED' AND available_at > now()))`,
     [tx.scope.organizationId, tx.scope.projectId, dedupeKey, delayMs]);
 }
 
@@ -634,7 +637,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
   // L1: the plan goes to the tool-less planning Bot. A failure to set it up is counted by converse (its verify fails).
-  const planner = plannerOf(input.profile);
+  const planner = plannerOf(input.profile, await driverKindOf(origin, input.profile.instanceId));
   if (!plan.native_run) {
     // Audit P0-1: a planning Bot the executor refuses ends the plan with the executor's own reason, not six
     // silent retries and "换个说法". An unreachable executor is still waited for (converse sees it).
@@ -919,7 +922,14 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         `${question}\n直接在主会话回答，我按你的回答重新交代。`.slice(0, 500)]));
     return;
   }
-  const { plan, spec } = planned.value;
+  const { plan } = planned.value;
+  // Retest D P1-21: MonitorBot tools beyond the base ones widen what a sub-Bot can do, and a widening is the owner's
+  // card (bot_configure / bot_create). The plan's sub-Bot is built without them; the owner is told what it asked for.
+  const asked = (planned.value.spec?.moniTools ?? []).filter(t => WIDENING_SUB_TOOLS.includes(t));
+  const spec = planned.value.spec && asked.length ? (({ moniTools: _dropped, ...rest }) => {
+    const kept = (planned.value.spec!.moniTools ?? []).filter(t => !WIDENING_SUB_TOOLS.includes(t));
+    return { ...rest, ...(kept.length ? { moniTools: kept } : {}) } as SubBotSpec;
+  })(planned.value.spec) : planned.value.spec;
   // R9: the main Bot's short title replaces the placeholder (or the first clause of the message) everywhere the task is named.
   if (plan.title && plan.title !== task.title) await database.transaction(user, async tx => {
     await tx.query(`UPDATE monitor_tasks SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, plan.title]);
@@ -940,13 +950,18 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (live) return live;
     if (!spec) return;
     const botId = randomUUID();
-    await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,'CREATING',$8,$9)`, [...owner(tx), botId, plan.capability, spec.name, spec.duty, spec.limits.idleReclaimMinutes, p.taskId]);
+    await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id,expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'CREATING',$8,$9,CASE WHEN $10::int IS NULL THEN NULL ELSE clock_timestamp()+make_interval(hours=>$10::int) END)`,
+      [...owner(tx), botId, plan.capability, spec.name, spec.duty, spec.limits.idleReclaimMinutes, p.taskId, spec.temporary?.ttlHours ?? null]);
     await tx.query(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
       VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,$7,'CREATING')`, [...owner(tx), botId, randomUUID(), JSON.stringify(spec), specHash(spec)]);
     await tx.query(`UPDATE monitor_managed_bots SET status='TRIAL' WHERE id=$1`, [botId]);
     await appendAudit(tx, { action: "managed_bot.designed", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
-      details: { capability: plan.capability, taskId: p.taskId, specHash: specHash(spec) } });
+      details: { capability: plan.capability, taskId: p.taskId, specHash: specHash(spec), ...(asked.length ? { toolsNotGiven: asked } : {}) } });
+    if (asked.length) await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), `bot-tools-asked:${botId}`, p.taskId, p.revision, `子 Bot「${spec.name}」想要更多 MonitorBot 工具`.slice(0, 300),
+        `它想要：${asked.join("、")}。这些会扩大它能做的事，所以先没给。需要的话跟 moni 说给它加上（会出确认卡，你同意后才生效）。`.slice(0, 2000)]);
     return (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1`, [botId])).rows[0];
   });
   if (!claim) return failTask(deps, user, job, p, `没有主能力为 ${plan.capability} 的子 Bot，主 Bot 也没有给出规格`, "QUEUED");

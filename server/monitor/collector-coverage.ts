@@ -84,14 +84,21 @@ async function lastPoll(tx: StoreTransaction, collectorId: string, outcome: "SUC
  * running while any request still wants them; a collector no strategy names is not affected.
  */
 export async function pollPausedByUser(tx: StoreTransaction, collectorId: string): Promise<boolean> {
-  const result = await tx.query<{ total: number; active: number }>(
-    `SELECT count(*)::integer AS total, count(*) FILTER (WHERE status = 'ACTIVE')::integer AS active
-       FROM monitor_strategies
-      WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3`,
+  // Retest G1 P1-12: a reused collector also feeds monitors no strategy names (made on the 监控 page). Pausing or
+  // cancelling the requests that reused it used to stop those too, silently; they keep it running.
+  const result = await tx.query<{ total: number; active: number; other: boolean }>(
+    `SELECT count(*)::integer AS total, count(*) FILTER (WHERE s.status = 'ACTIVE')::integer AS active,
+            EXISTS (SELECT 1 FROM rules r JOIN collector_versions cv ON cv.organization_id = r.organization_id
+                      AND cv.project_id = r.project_id AND cv.id = r.running_collector_version_id
+                     WHERE r.organization_id = $1 AND r.project_id = $2 AND cv.collector_id = $3 AND r.status = 'ACTIVE'
+                       AND NOT EXISTS (SELECT 1 FROM monitor_strategies x WHERE x.organization_id = $1 AND x.project_id = $2
+                                         AND x.collector_id = $3 AND x.rule_id = r.id)) AS other
+       FROM monitor_strategies s
+      WHERE s.organization_id = $1 AND s.project_id = $2 AND s.collector_id = $3`,
     [tx.scope.organizationId, tx.scope.projectId, collectorId],
   );
   const row = result.rows[0];
-  return Boolean(row && row.total > 0 && row.active === 0);
+  return Boolean(row && row.total > 0 && row.active === 0 && !row.other);
 }
 
 /**

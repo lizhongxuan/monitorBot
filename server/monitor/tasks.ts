@@ -738,8 +738,17 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
   // a card waiting for the owner that was never sent (a tool approval) has nothing to stop.
   const held = t.status === "NEEDS_CONFIRM" && !t.thread_id;
   const watchingMonitor = t.kind === "monitor" && t.status === "DONE";
-  if (!held && (["RUNNING", "NEEDS_CONFIRM", "QUEUED", "CHECKING"].includes(t.status) || watchingMonitor))
-    await commandTask(tx, taskId, { requestId: input.requestId, kind: "pause", expectedRevision: t.revision });
+  if (!held && (["RUNNING", "NEEDS_CONFIRM", "QUEUED", "CHECKING"].includes(t.status) || watchingMonitor)) {
+    // A state a pause cannot take (nothing was sent, so nothing runs) is simply cancelled below.
+    await tx.query("SAVEPOINT cancel_pause");
+    try {
+      await commandTask(tx, taskId, { requestId: input.requestId, kind: "pause", expectedRevision: t.revision });
+      await tx.query("RELEASE SAVEPOINT cancel_pause");
+    } catch (e) {
+      if ((e as { statusCode?: number }).statusCode !== 409) throw e;
+      await tx.query("ROLLBACK TO SAVEPOINT cancel_pause");
+    }
+  }
   const stopping = (await tx.query<{ status: string }>(`SELECT status FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...keys, taskId])).rows[0]!.status === "PAUSING";
   if (!stopping) {
     await tx.query(`UPDATE monitor_tasks SET status='CANCELLED',holder=NULL,holder_seq=holder_seq+1,summary=$5,

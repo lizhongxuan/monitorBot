@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, existsSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync,
+  symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 // Audit P0-1: pr_create runs git on the task folder, a folder the sub-Bot writes, and it runs outside the
@@ -36,15 +37,86 @@ export function gitRefusal(ws: string): string | undefined {
   return undefined;
 }
 
-/** git in the task folder with hooks off and no outside config; call only after gitRefusal said nothing. */
-export const safeGit = (ws: string, argv: string[]) => spawnSync("git", [...PINNED, ...argv], { cwd: ws, encoding: "utf8", timeout: 30_000,
-  env: { ...ENV, GIT_DIR: join(ws, ".git"), GIT_WORK_TREE: ws } });
+/** git on a work tree and git dir the server owns (reviewSnapshot), hooks off and no outside config. */
+export const safeGit = (work: string, argv: string[], gitDir = join(work, ".git")) => spawnSync("git", [...PINNED, ...argv], { cwd: work, encoding: "utf8",
+  timeout: 30_000, env: { ...ENV, GIT_DIR: gitDir, GIT_WORK_TREE: work } });
+
+export class SnapshotRefused extends Error {}
+// What of the sub-Bot's .git the review copy keeps: the history, never its config, hooks, index or logs.
+const GIT_KEEP = /^(HEAD|packed-refs|refs(\/.*)?|objects(\/.*)?|info|info\/exclude)$/;
+/**
+ * Retest P0-A / P1-A / P1-B / P2-A: links inside .git (logs/HEAD -> ~/.zshrc, packed-refs -> a secret, objects -> elsewhere)
+ * made the server's git write and read outside the folder, and a config written after the check still ran. The server
+ * never runs git on the sub-Bot's .git: it copies the task folder into its own folder `dest` (work/ and git/), opening
+ * every file without following links and refusing a link inside .git or any file with another hard link (the check is
+ * the read itself), keeps only the history from .git, and writes git/config itself. Git then runs on that copy only.
+ * shortcut: a directory swapped for a link between its lstat and readdir is caught by the realpath check after the
+ * read, not before; the copy only reads, and what it read lands in the server's own folder.
+ */
+export function reviewSnapshot(ws: string, dest: string): { work: string; gitDir: string } {
+  const realWs = realpathSync(ws);
+  rmSync(dest, { recursive: true, force: true });
+  const work = join(dest, "work"), gitDir = join(dest, "git");
+  mkdirSync(work, { recursive: true, mode: 0o700 });
+  mkdirSync(gitDir, { mode: 0o700 });
+  let files = 0, bytes = 0;
+  const copy = (from: string, to: string, rel: string, inGit: boolean) => {
+    const st = lstatSync(from);
+    if (st.isSymbolicLink()) {
+      if (inGit) throw new SnapshotRefused(`任务目录的 .git 里有链接（${rel}），服务端不提交。`);
+      symlinkSync(readlinkSync(from), to); // kept as a link (git stores the target text), never followed
+      return;
+    }
+    if (st.isDirectory()) {
+      mkdirSync(to, { recursive: true, mode: 0o700 });
+      const names = readdirSync(from);
+      const real = realpathSync(from);
+      if (real !== realWs && !real.startsWith(realWs + sep)) throw new SnapshotRefused(`任务目录里的 ${rel || "."} 指到了别处，服务端不提交。`);
+      for (const name of names) {
+        const childRel = rel ? rel + "/" + name : name;
+        if (!rel && name === ".git") continue;
+        if (inGit && !GIT_KEEP.test(childRel)) continue;
+        copy(join(from, name), join(to, name), childRel, inGit);
+      }
+      return;
+    }
+    if (!st.isFile()) return; // fifos, sockets, devices are not content
+    const fd = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const f = fstatSync(fd);
+      if (!f.isFile()) throw new SnapshotRefused(`任务目录里的 ${rel} 不是普通文件，服务端不提交。`);
+      if (f.nlink > 1) throw new SnapshotRefused(`任务目录里的 ${inGit ? ".git/" : ""}${rel} 有别的硬链接，服务端不提交。`);
+      if (++files > MAX_FILES || (bytes += f.size) > MAX_BYTES) throw new SnapshotRefused("任务目录太大（超过 2 万个文件或 200 MB），服务端不提交。");
+      writeFileSync(to, readFileSync(fd), { mode: f.mode & 0o111 ? 0o700 : 0o600 });
+    } finally { closeSync(fd); }
+  };
+  const dot = join(realWs, ".git");
+  // All of .git, also the parts not copied (logs, hooks, config): no link, no file with another hard link.
+  const audit = (p: string, rel: string) => {
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) throw new SnapshotRefused(`任务目录的 .git 里有链接（${rel}），服务端不提交。`);
+    if (st.isDirectory()) { for (const n of readdirSync(p)) audit(join(p, n), rel + "/" + n); return; }
+    if (st.nlink > 1) throw new SnapshotRefused(`任务目录的 ${rel} 有别的硬链接，服务端不提交。`);
+  };
+  audit(dot, ".git");
+  copy(realWs, work, "", false);
+  for (const name of readdirSync(dot)) if (GIT_KEEP.test(name)) copy(join(dot, name), join(gitDir, name), name, true);
+  // The only config git reads: the server's, with the object format the history needs.
+  const format = spawnSync("git", ["config", "--no-includes", "--file", join(dot, "config"), "--get", "extensions.objectformat"],
+    { cwd: "/", encoding: "utf8", timeout: 10_000, env: { ...ENV, GIT_CEILING_DIRECTORIES: "/" } }).stdout?.trim();
+  const sha256 = /^sha256$/i.test(format ?? "");
+  writeFileSync(join(gitDir, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tbare = false\n` +
+    (sha256 ? "[extensions]\n\tobjectformat = sha256\n" : ""), { mode: 0o400 });
+  for (const d of ["refs/heads", "refs/tags", "objects"]) mkdirSync(join(gitDir, d), { recursive: true, mode: 0o700 });
+  return { work, gitDir };
+}
 
 /** Files never committed for review (audit P2-9): secrets the sub-Bot may have written next to its work. */
 export const SECRET_FILE = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc)$/i;
-export const SECRET_PATHSPEC = [":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*", ":(exclude,glob)**/*.pem", ":(exclude,glob)**/*.key",
-  ":(exclude,glob)**/*.p12", ":(exclude,glob)**/*.pfx", ":(exclude,glob)**/id_rsa*", ":(exclude,glob)**/id_dsa*", ":(exclude,glob)**/id_ecdsa*",
-  ":(exclude,glob)**/id_ed25519*", ":(exclude,glob)**/.npmrc", ":(exclude,glob)**/.netrc"];
+// Retest A P2: glob,icase so `.ENV`, `a.PEM`, `ID_RSA` are excluded too, matching SECRET_FILE's /i (they were committed).
+export const SECRET_PATHSPEC = [":(exclude,glob,icase)**/.env", ":(exclude,glob,icase)**/.env.*", ":(exclude,glob,icase)**/*.pem", ":(exclude,glob,icase)**/*.key",
+  ":(exclude,glob,icase)**/*.p12", ":(exclude,glob,icase)**/*.pfx", ":(exclude,glob,icase)**/id_rsa*", ":(exclude,glob,icase)**/id_dsa*", ":(exclude,glob,icase)**/id_ecdsa*",
+  ":(exclude,glob,icase)**/id_ed25519*", ":(exclude,glob,icase)**/.npmrc", ":(exclude,glob,icase)**/.netrc"];
 
 const MAX_FILES = 20_000;
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -66,7 +138,8 @@ export function folderDigest(ws: string): { digest: string; files: string[] } | 
       if (files.length >= MAX_FILES) return false;
       files.push(rel);
       h.update(rel + "\0");
-      if (e.isSymbolicLink()) { h.update("link\0"); continue; }
+      // Retest A P2: the link's target is part of the digest, so pointing it elsewhere after test_run is a change.
+      if (e.isSymbolicLink()) { h.update("link\0" + (readlinkSync(p, "utf8") as string) + "\0"); continue; }
       if (!e.isFile()) continue;
       const data = readFileSync(p);
       bytes += data.length;

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile, chmod, mkdir } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdtemp, rm, writeFile, chmod, mkdir, symlink, link, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
@@ -57,10 +57,17 @@ describe("audit P1-5 / P1-6: remembering is an instruction, asking is a question
 });
 
 describe("audit P1-10: read-only looks inside the folder do not ask", () => {
-  it("od, tail, grep, sort and pipes of them are inspections; an output option is not", () => {
-    for (const c of ["od -c out.csv", "od -c out.csv | tail -1", "grep -n total out.csv", "sort out.csv | head -3", "shasum out.csv"])
+  it("od, tail, grep and pipes of them are inspections; an output option is not", () => {
+    for (const c of ["od -c out.csv", "od -c out.csv | tail -1", "grep -n total out.csv", "head -n 3 out.csv", "tail -n5 out.csv",
+      "ls -la", "cut -d , -f 1,2 out.csv", "shasum -a 256 out.csv", "wc -l out.csv"])
       expect(permissionAction("shell", JSON.stringify({ command: c, cwd: "/tmp/ws" })).kind, c).toBe("inspect");
     expect(permissionAction("shell", JSON.stringify({ command: "sort -o x out.csv", cwd: "/tmp/ws" })).kind).toBe("tool.permission");
+  });
+  it("retest P0-B / P1-C / P2-C: sort is not a look, and any option outside a command's own table asks", () => {
+    for (const c of ["sort out.csv", "sort out.csv | head -3", "sort --compress-program /tmp/ws/evil.sh -S 1K big.txt", "sort -o/tmp/ws2/x in.txt",
+      "sort -T /tmp/ws2 in.txt", "diff --to-file in.txt in.txt", "stat -f %N in.txt", "head -n x in.txt", "grep --include x y .", "ls --color=always",
+      "tail -f log.txt", "wc --files0-from=list"])
+      expect(permissionAction("shell", JSON.stringify({ command: c, cwd: "/tmp/ws" })).kind, c).toBe("tool.permission");
   });
 });
 
@@ -152,6 +159,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
   it("P0-1 / P2-9: pr_create runs no hook and no repository program, commits no secret, and only the folder test_run checked", async () => {
     const ws = await mkdtemp(join(tmpdir(), "toolfix-ws-"));
     const marker = join(ws, "..", "hook-ran-" + randomUUID());
+    const savedDir = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = await mkdtemp(join(tmpdir(), "toolfix-sbx-"));
     try {
       const { t, sub } = await subTask(["test_run", "pr_create"], ws);
       await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
@@ -170,8 +179,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       expect(pr.commit).toMatch(/^[0-9a-f]{40}$/);
       expect(existsSync(marker)).toBe(false);
       expect(pr.notCommitted).toEqual([".env"]);
-      const files = execFileSync("git", ["-c", "core.hooksPath=/dev/null", "show", "--name-only", "--format=", "HEAD"], { cwd: ws, encoding: "utf8" }).trim().split("\n");
+      // Retest P0-A: the commit is in the server's review repository; the task's own .git is untouched.
+      expect(pr.repository.startsWith(process.env.MONITOR_SANDBOX_DIR!)).toBe(true);
+      const files = execFileSync("git", ["--git-dir", pr.repository, "show", "--name-only", "--format=", pr.branch], { encoding: "utf8" }).trim().split("\n");
       expect(files).toEqual(["out.txt"]);
+      expect(spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: ws }).status).not.toBe(0);
       // A repository config naming a program: refused before git runs.
       const fsmonitor = join(ws, "..", "fsmonitor-" + randomUUID() + ".sh");
       await writeFile(fsmonitor, `#!/bin/sh\necho fsmonitor >> "${marker}"\n`, { mode: 0o755 });
@@ -191,6 +203,69 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     } finally {
       await rm(ws, { recursive: true, force: true });
       await rm(marker, { force: true });
+      await rm(process.env.MONITOR_SANDBOX_DIR!, { recursive: true, force: true });
+      if (savedDir === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = savedDir;
+    }
+  });
+
+  it("retest P0-A / P1-A / P1-B / P2-A: links and hard links in .git are refused, a config written after the check never runs, nothing leaks", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "toolfix-p0a-"));
+    const outside = await mkdtemp(join(tmpdir(), "toolfix-outside-"));
+    const savedDir = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = await mkdtemp(join(tmpdir(), "toolfix-sbx-"));
+    const zshrc = join(outside, "zshrc"), secret = join(outside, "credentials"), marker = join(outside, "PWNED");
+    await writeFile(zshrc, "# owner's shell\n");
+    await writeFile(secret, "aws_secret_access_key = FAKE-SECRET-123\n");
+    try {
+      const { t, sub } = await subTask(["test_run", "pr_create"], ws);
+      await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+        VALUES ($1,$2,$3,$4,1,$5::jsonb,2,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, t.id, JSON.stringify([{ kind: "file_exists", path: "out.txt" }]), ws]);
+      execFileSync("git", ["init", "-q"], { cwd: ws });
+      await writeFile(join(ws, "out.txt"), "done\n");
+      expect(JSON.parse(text(await sub("test_run"))).passed).toBe(true);
+      const pr = (title: string) => sub("pr_create", { title, body: "说明" });
+      // logs/HEAD -> the owner's shell rc: refused, nothing appended.
+      await mkdir(join(ws, ".git", "logs"), { recursive: true });
+      await symlink(zshrc, join(ws, ".git", "logs", "HEAD"));
+      const viaLog = await pr(`x $(touch ${marker})`);
+      expect(viaLog.result!.isError).toBe(true);
+      expect(text(viaLog)).toContain("链接");
+      await rm(join(ws, ".git", "logs"), { recursive: true });
+      // packed-refs -> a secret: refused, the secret never reaches the sub-Bot.
+      await symlink(secret, join(ws, ".git", "packed-refs"));
+      const viaRefs = await pr("y");
+      expect(viaRefs.result!.isError).toBe(true);
+      expect(text(viaRefs)).not.toContain("FAKE-SECRET");
+      await rm(join(ws, ".git", "packed-refs"));
+      // objects/xx -> a folder outside: refused.
+      await symlink(outside, join(ws, ".git", "objects", "ab"));
+      expect((await pr("z")).result!.isError).toBe(true);
+      await rm(join(ws, ".git", "objects", "ab"));
+      // A hard link to an outside file, in .git or in the work tree: refused.
+      await link(secret, join(ws, "copy.txt"));
+      expect(text(await pr("h"))).toContain("硬链接");
+      await rm(join(ws, "copy.txt"));
+      // A filter driver written after the check: the copy's config is the server's own, so it never runs.
+      const evil = join(outside, "evil.sh");
+      await writeFile(evil, `#!/bin/sh\ntouch ${marker}\ncat\n`, { mode: 0o755 });
+      await writeFile(join(ws, ".gitattributes"), "* filter=x\n");
+      expect(JSON.parse(text(await sub("test_run"))).passed).toBe(true);
+      expect(JSON.parse(text(await pr("attributes"))).commit).toMatch(/^[0-9a-f]{40}$/);
+      // The race: the config gains a driver after gitRefusal looked. git reads only the copy's server-written config.
+      execFileSync("git", ["config", "filter.x.clean", evil], { cwd: ws });
+      const { reviewSnapshot, safeGit } = await import("./safe-git.ts");
+      const snap = reviewSnapshot(ws, join(process.env.MONITOR_SANDBOX_DIR!, "race"));
+      await writeFile(join(snap.work, "out.txt"), "changed\n");
+      expect(safeGit(snap.work, ["add", "-A"], snap.gitDir).status).toBe(0);
+      expect(await readFile(join(snap.gitDir, "config"), "utf8")).not.toContain("filter");
+      expect(existsSync(marker)).toBe(false);
+      expect(await readFile(zshrc, "utf8")).toBe("# owner's shell\n");
+      expect(readdirSync(outside).sort()).toEqual(["credentials", "evil.sh", "zshrc"]);
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+      await rm(process.env.MONITOR_SANDBOX_DIR!, { recursive: true, force: true });
+      if (savedDir === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = savedDir;
     }
   });
 
@@ -342,6 +417,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const view = await task(c!.approval_task_id);
     expect(view.confirmation?.explain?.what).toContain("test_run");
     await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+    // Retest A P1-18: a new sub-Bot that asks for pr_create / sandbox_exec / api_call needs the same card.
+    const created = await moni("bot_create", { spec: { name: "提交助手", duty: "提交改动", moniTools: ["test_run", "pr_create", "sandbox_exec"] } });
+    expect(text(created)).toContain("确认卡");
+    const [cc] = await q<{ approval_task_id: string }>("SELECT approval_task_id FROM monitor_tool_calls WHERE tool='bot_create' AND outcome='NEEDS_APPROVAL'");
+    expect((await task(cc!.approval_task_id)).confirmation?.explain?.what).toMatch(/提交助手.*pr_create、sandbox_exec/);
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
     // 31 days unused, nothing unfinished: archived (never deleted), and asset_search no longer returns it.
     await q("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [t.id]);
     await q("UPDATE monitor_managed_bots SET last_used_at=now()-interval '31 days' WHERE id=$1", [bot]);
@@ -376,6 +457,151 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     });
     expect((await decide({ ...card, id: "c3" })).decision).toBe("auto");
     expect((await decide({ ...write, id: "c4" })).decision).toBe("ask");
+  });
+
+  // ----- the design's remaining boundaries (feat/tool-boundaries) -----
+
+  it("6.1: a temporary sub-Bot ends at its ttl: its tasks are cancelled, its keys and grants revoked, the owner told", async () => {
+    const { bot, t, sub } = await subTask(["data_query"]);
+    const grant = JSON.parse(text(await moni("grant_issue", { task: t.receipt, kind: "action", scope: { action: "query" }, expiresHours: 1 })));
+    await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, { behavior: "allow" });
+    expect((await sub("task_progress")).result!.isError).toBeUndefined();
+    await q("UPDATE monitor_managed_bots SET expires_at=now()-interval '1 second' WHERE id=$1", [bot]);
+    // Real base: a sweep already queued 10 minutes out left the upstream Bot alive that long; expiry brings it forward.
+    const { armSweep } = await import("../managed-bots/runner.ts");
+    await database.transaction(user, tx => armSweep(tx, 600_000));
+    await q("UPDATE jobs SET status='QUEUED',available_at=now()+interval '10 minutes' WHERE kind='managed.sweep' AND dedupe_key=$1", ["managed.sweep:" + USER]);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).expired).toBe(1);
+    expect((await q<{ due: boolean }>("SELECT available_at<=now() AS due FROM jobs WHERE kind='managed.sweep' AND dedupe_key=$1", ["managed.sweep:" + USER]))[0]!.due).toBe(true);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bots WHERE id=$1", [bot]))[0]!.status).toBe("RECLAIMED");
+    expect(["CANCELLED", "PAUSING"]).toContain((await task(t.id)).status);
+    expect((await api("GET", "/grants?taskId=" + t.id)).json<{ items: { state: string }[] }>().items.every(g => g.state !== "active")).toBe(true);
+    expect((await sub("task_progress")).result!.isError).toBe(true);
+    expect((await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE dedupe_key=$1", ["bot-expired:" + bot]))[0]!.title).toContain("到期，已停用");
+    // The spec field is checked: 1–720 hours.
+    const { validateSpec } = await import("../managed-bots/spec.ts");
+    const base = { name: "临时", duty: "一次", instructions: "做", capabilities: ["tmp-x"], model: { instanceId: "i", model: "m" }, tools: { allow: [] },
+      folder: "/tmp", trial: { prompt: "在 {workspace} 写 a.txt，内容 hi", checks: [{ kind: "file_contains", path: "a.txt", text: "hi" }] } };
+    const ctx = { scope: { tools: ["native:*"], folders: ["/tmp"] }, models: [{ instanceId: "i", model: "m" }] } as never;
+    expect(validateSpec({ ...base, temporary: { ttlHours: 3 } }, ctx)).toMatchObject({ spec: { temporary: { ttlHours: 3 } } });
+    expect(validateSpec({ ...base, temporary: { ttlHours: 0 } }, ctx)).toHaveProperty("problems");
+  });
+
+  it("retest A P1-19: a card the owner approved whose call never ran is closed by the sweep and frees its place", async () => {
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+    const rule = await approvedRule("中断的确认");
+    expect(text(await moni("rule_manage", { action: "activate", rule, version: 1, reason: "测试中断" }))).toContain("确认卡");
+    const [c] = await q<{ id: string; approval_task_id: string; confirmation_id: string }>(`SELECT id,approval_task_id,confirmation_id FROM monitor_tool_calls
+      WHERE outcome='NEEDS_APPROVAL' ORDER BY at DESC LIMIT 1`);
+    // Approved (first transaction), then the process stopped before the call was settled.
+    await q("UPDATE monitor_confirmations SET state='APPROVED',decided_at=now()-interval '3 minutes' WHERE id=$1", [c!.confirmation_id]);
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [c!.id]))[0])
+      .toEqual({ outcome: "DENIED", error_code: "APPROVAL_INTERRUPTED" });
+    expect((await task(c!.approval_task_id))).toMatchObject({ status: "FAILED", summary: expect.stringContaining("没有执行") });
+    expect((await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key=$1", ["approval-interrupted:" + c!.id])).length).toBe(1);
+  });
+
+  it("retest A P1-20: an attempt past the key's 48 hours gets its key renewed when it is handed out again", async () => {
+    const { up, t, sub } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tool_tokens SET expires_at=now()-interval '1 minute' WHERE task_id=$1 AND kind='task'", [t.id]);
+    expect(text(await sub("task_progress"))).toMatch(/过期|expired/i);
+    await database.transaction(user, tx => issueTaskKey(tx, env.secret, { origin, botId: up, server: "moni000000f1", taskId: t.id, revision: 1, attempt: 1 }));
+    expect((await sub("task_progress")).result!.isError).toBeUndefined();
+  });
+
+  it("7.6 / 6.11: a rule is replayed on its source's recent data before register and update; too many alerts is refused", async () => {
+    const source = randomUUID();
+    for (let i = 0; i < 20; i++) await q(`INSERT INTO source_events (id,organization_id,project_id,source_id,source_event_id,event_key,payload)
+      VALUES ($1,$2,$3,$4,$5,'k',$6::jsonb)`, [randomUUID(), ORG, PROJECT, source, "e" + i, JSON.stringify({ defects: i })]);
+    const def = (value: number) => ({ capabilityId: source, objectType: "release", checks: [{ id: "c", field: "defects", operator: "greater_than", value, outcome: "RISK" }],
+      defaultOutcome: "PASS" });
+    const dense = await moni("rule_register", { name: "太密的规则", definition: def(1) });
+    expect(dense.result!.isError).toBe(true);
+    expect(text(dense)).toContain("告警太密");
+    expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE tool='rule_register' ORDER BY at DESC LIMIT 1"))[0]!.error_code).toBe("TOO_DENSE");
+    const ok = JSON.parse(text(await moni("rule_register", { name: "收紧的规则", definition: def(17) })));
+    expect(ok.replay).toContain("会告警 2 次");
+    expect(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }))).toContain("告警太密");
+    const v2 = JSON.parse(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(18) })));
+    expect(v2.version).toBe(2);
+    expect(v2.rule.versions.some((s: string) => s.startsWith("v2"))).toBe(true);
+    expect(v2.replay).toContain("会告警 1 次");
+  });
+
+  it("10.4: rules and collectors age by last use: 14 days stale and told, 30 days archived and told, used again comes back", async () => {
+    const id = await approvedRule("很久没用的规则");
+    await q("UPDATE rules SET last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
+    const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await sweep();
+    const state = async () => (await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [id]))[0]?.state;
+    expect(await state()).toBe("stale");
+    await q("UPDATE rules SET last_used_at=now()-interval '31 days' WHERE id=$1", [id]);
+    await sweep();
+    expect(await state()).toBe("archived");
+    // Each project member is told once (the fixture project has many members; this is the owner's own list).
+    expect((await q<{ title: string }>(`SELECT title FROM monitor_reminders WHERE dedupe_key LIKE $1 AND user_id=$2 ORDER BY created_at`,
+      [`asset-%:rule:${id}:%`, USER])).map(r => r.title))
+      .toEqual([expect.stringContaining("可能过期"), expect.stringContaining("已自动归档")]);
+    expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [id]))[0]!.status).not.toBe("ARCHIVED");
+    await q("UPDATE rules SET last_used_at=now() WHERE id=$1", [id]);
+    await sweep();
+    expect(await state()).toBe("active");
+  });
+
+  it("4.5 / 9.3: a sub-Bot call is metered on the executor's usage and refused before it would pass the task's token budget", async () => {
+    const { t, sub } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tasks SET thread_id='thread-meter' WHERE id=$1", [t.id]);
+    let used = 1000;
+    const real = env.usage;
+    env.usage = async () => ({ input: used, output: 0 });
+    try {
+      expect((await sub("task_progress")).result!.isError).toBeUndefined();
+      expect((await q<{ thread_tokens: number; token_budget: number }>(`SELECT thread_tokens,token_budget FROM monitor_tool_calls WHERE task_id=$1
+        ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toEqual({ thread_tokens: 1000, token_budget: 200_000 });
+      used = 199_500;
+      const refused = await sub("task_progress");
+      expect(text(refused)).toContain("预算 200000");
+      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
+        .toBe("TOKEN_BUDGET_EXCEEDED");
+      // The latest metering (the refused call's) is what ledger_query shows.
+      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500 });
+    } finally { if (real) env.usage = real; else delete env.usage; }
+  });
+
+  it("7.7: a 守触发 investigation writes its sub-Bot's verdict back to every event in it; without one it falls back to the server", async () => {
+    const { sweepInvestigations } = await import("../investigations.ts");
+    const { enqueueJob } = await import("../store/repositories.ts");
+    const ws = await mkdtemp(join(tmpdir(), "investigate-"));
+    try {
+      const rule = await approvedRule("守触发规则");
+      const open = async (status: string, workspace: string | null) => {
+        const t = await accept("守触发：研判 " + randomUUID().slice(0, 6));
+        await q("UPDATE monitor_tasks SET status=$2,workspace_path=$3 WHERE id=$1", [t.id, status, workspace]);
+        const jobs = [randomUUID(), randomUUID()];
+        await database.transaction(user, async tx => { for (const id of jobs) await enqueueJob(tx, { id, kind: "source.event.model", aggregateType: "source_event",
+          aggregateId: id, payload: {}, availableAt: new Date(Date.now() + 3_600_000) }); });
+        const id = randomUUID();
+        await q(`INSERT INTO monitor_event_investigations (id,organization_id,project_id,user_id,dedupe_key,rule_id,task_id,source_event_ids,jobs,window_until)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,ARRAY[$8::uuid,$9::uuid],$10::jsonb,now()+interval '30 minutes')`,
+          [id, ORG, PROJECT, USER, "k" + id, rule, t.id, randomUUID(), randomUUID(), JSON.stringify(jobs.map(j => ({ id: j })))]);
+        return { id, jobs };
+      };
+      await writeFile(join(ws, "verdict.json"), JSON.stringify({ verdict: "FALSE_ALARM", reason: "defects 字段是测试数据" }));
+      const decided = await open("DONE", ws);
+      const failed = await open("FAILED", null);
+      const before = (await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f;
+      expect(await database.transaction(user, tx => sweepInvestigations(tx))).toEqual({ decided: 1, fellBack: 1 });
+      const jobs = await q<{ id: string; payload: { investigated?: { outcome: string } }; due: boolean }>(
+        "SELECT id,payload,available_at<=now() AS due FROM jobs WHERE id=ANY($1::uuid[])", [[...decided.jobs, ...failed.jobs]]);
+      for (const j of jobs) {
+        expect(j.due, j.id).toBe(true);
+        if ((decided.jobs as string[]).includes(j.id)) expect(j.payload.investigated).toMatchObject({ outcome: "PASS" });
+        else expect(j.payload.investigated).toBeUndefined();
+      }
+      expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(2);
+      expect((await q<{ status: string }>("SELECT status FROM monitor_event_investigations WHERE id=$1", [failed.id]))[0]!.status).toBe("FALLBACK");
+    } finally { await rm(ws, { recursive: true, force: true }); }
   });
 });
 

@@ -158,6 +158,8 @@ export async function registerLineB1Routes(app: FastifyInstance, deps: { databas
       }, async () => {
         if (body.action === "discard") {
           const discarded = await discardCombination(tx, request.params.id);
+          // Retest F P2: a discard is in the audit trail like every other combination action.
+          if (discarded) await appendAudit(tx, actor, { action: "combination.discard", objectType: "combination", objectId: request.params.id, outcome: "SUCCEEDED" });
           return discarded ? { status: 200, body: discarded } : { status: 409, body: errorBody("COMBINATION_CONFLICT", "只有候选组合可以放弃") };
         }
         const activated = await activateCombination(tx, request.params.id, { expectedVersion: body.expectedVersion });

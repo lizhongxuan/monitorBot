@@ -91,10 +91,13 @@ abstract class LocalSnapshotAdapter implements SourceAdapter {
   protected abstract load(): Promise<{ records: unknown[]; observedAt: string; freshnessSeconds: number | null }>;
 
   private current(): Promise<FixtureSourceAdapter | SourceAdapterError> {
+    // Retest G2 P2: a record the fixture adapter refuses (a line that is JSON but not an object, a too-long id) threw
+    // out of verify/readObject; it is the same "record invalid" error as any other bad record.
     this.snapshot ??= this.load().then(
       (loaded) => new FixtureSourceAdapter({ sourceId: this.options.sourceId, scope: this.options.scope, ...loaded }),
-      (error) => error instanceof SourceAdapterError ? error : new SourceAdapterError("SOURCE_UNAVAILABLE", "本机来源读取失败。"),
-    );
+    ).catch((error: unknown) => error instanceof SourceAdapterError ? error
+      : error instanceof Error && !(error as { code?: string }).code ? new SourceAdapterError("SOURCE_RECORD_INVALID", "本机来源里有读不懂的记录。")
+        : new SourceAdapterError("SOURCE_UNAVAILABLE", "本机来源读取失败。"));
     return this.snapshot;
   }
 
@@ -182,6 +185,8 @@ export class LocalFileSourceAdapter extends LocalSnapshotAdapter {
  * event: id = commit hash, happenedAt = committer time (with zone). Read live, so the source
  * is observed now; a quiet repository is normal, not stale.
  */
+export const LOCAL_GIT_PINNED = ["-c", "log.showSignature=false", "-c", "gpg.program=false", "-c", "gpg.ssh.program=false",
+  "-c", "gpg.x509.program=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.mailmap=false"];
 export class LocalGitSourceAdapter extends LocalSnapshotAdapter {
   protected async load() {
     const parsed = localSourcePath(this.options.sourceRef);
@@ -189,9 +194,13 @@ export class LocalGitSourceAdapter extends LocalSnapshotAdapter {
     const repo = await resolvedInside(parsed.path, this.options.root ?? localSourceRoot());
     let stdout: string;
     try {
-      ({ stdout } = await run("git", ["-C", repo, "log", `-n${LOCAL_MAX_RECORDS}`, "--no-color", "--format=%H%x1f%cI%x1f%aI%x1f%an%x1f%P%x1f%s%x1e"], {
+      // Retest P0-C: the repository may be one a sub-Bot can write; its own config must not name a program git runs
+      // here (log.showSignature + gpg.program ran a script in the worker). Command-line -c wins over the repo config.
+      ({ stdout } = await run("git", ["-C", repo, ...LOCAL_GIT_PINNED, "log", "--no-show-signature", `-n${LOCAL_MAX_RECORDS}`, "--no-color",
+        "--format=%H%x1f%cI%x1f%aI%x1f%an%x1f%P%x1f%s%x1e"], {
         timeout: GIT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024,
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? homedir(), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? homedir(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_TERMINAL_PROMPT: "0" },
       }));
     } catch {
       throw new SourceAdapterError("SOURCE_UNAVAILABLE", `本机仓库 ${basename(repo)} 读不出提交记录。`);

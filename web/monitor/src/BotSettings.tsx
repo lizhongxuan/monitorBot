@@ -5,6 +5,7 @@ import { createMainBot } from "./assistant-status";
 import { engineName, levelName, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
+import { ToolEndpoints } from "./ToolEndpoints";
 import "./upstream.css";
 
 const directoryPath = "/api/monitor/chats/bots";
@@ -63,6 +64,8 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   const [model, setModel] = useState<MainModelBody>();
   const [modelState, setModelState] = useState<{ busy?: boolean; error?: string; saved?: boolean }>({});
   const [managed, setManaged] = useState<ManagedBot[]>();
+  const [managedFailed, setManagedFailed] = useState(false);
+  const [createError, setCreateError] = useState("");
   useEffect(() => setDraft(name), [name]);
   useEffect(() => {
     const controller = new AbortController();
@@ -80,7 +83,8 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   useEffect(() => {
     const controller = new AbortController();
     request<{ items: ManagedBot[] }>("/api/monitor/managed-bots", { signal: controller.signal })
-      .then(r => setManaged(r.items)).catch(() => { if (!controller.signal.aborted) setManaged([]); });
+      // Retest I P2: a failed read is said as such, never as "模型未记录" on every sub-Bot.
+      .then(r => setManaged(r.items)).catch(() => { if (!controller.signal.aborted) setManagedFailed(true); });
     return () => controller.abort();
   }, []);
   const profile = mainProfile(directory?.items ?? [], nativeBot);
@@ -99,9 +103,10 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   }
   async function create() {
     const picked = options.find(o => o.key === choice) ?? options[0];
-    setCreating(true); setError("");
+    // Retest I P2: the create error shows under its own button, not under the name field.
+    setCreating(true); setCreateError("");
     try { await createMainBot(picked && { instanceId: picked.instanceId, model: picked.model }); setRevision(n => n + 1); }
-    catch (e) { setError(e instanceof Error ? e.message : "创建失败，请重试。"); }
+    catch (e) { setCreateError(e instanceof Error ? e.message : "创建失败，请重试。"); }
     finally { setCreating(false); }
   }
   async function saveModel() {
@@ -137,6 +142,7 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
           <label>模型<select value={choice || options[0]!.key} disabled={creating} onChange={e => setChoice(e.target.value)}>
             {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
           <button className="mb-primary" disabled={creating} onClick={() => void create()}>{creating ? "正在创建…" : "创建主 Bot"}</button>
+          {createError && <p className="mb-error" role="alert">{createError}</p>}
         </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
       </div>
       : profile && model ? <div className="bot-model">
@@ -173,10 +179,13 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
     <small>{name} 按任务把事交给子 Bot，并替它选模型和思考强度。每个任务一个子会话，在左侧「子会话」里查看。</small>
     <div className="bot-subs">
       {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small>
-        {managed && <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>}</span>
+        {managed ? <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>
+          : managedFailed && <small className="bot-sub-model">模型暂时读不到</small>}</span>
         <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
       {!subs.length && <small>暂无子 Bot。</small>}
     </div>
+    {/* Tool final audit boundary 4: api_call endpoints are registered here by the owner, never by a Bot. */}
+    <ToolEndpoints />
     {directory?.settings && <small><a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a> 可管理模型的 API Key 和本地工具。</small>}
   </section>;
 }

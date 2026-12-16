@@ -137,7 +137,7 @@ export async function verifyRemap(input: VerifyInput): Promise<Check[]> {
     const first = input.fresh.map((event) => outcome(v2, event.payload));
     const again = [...input.fresh, ...input.fresh].map((event) => outcome(v2, event.payload)).slice(input.fresh.length);
     const ok = ids.length > 0 && new Set(ids).size === ids.length && stable(first) === stable(again);
-    return { id: "duplicate", ok, detail: ok ? `同一批 ${ids.length} 条数据重复判断结果一致，来源事件号不重复（重复到达按事件号去重）。`
+    return { id: "duplicate", ok, detail: ok ? `同一批 ${ids.length} 条数据判两次结果一致，这批数据里来源事件号不重复。`
       : "重复判断结果不一致，或新数据里有重复的来源事件号。" };
   };
   const fresh = async (): Promise<Check> => {
@@ -321,7 +321,7 @@ export function meaningCheck(input: { mapping: Mapping; v2: unknown; history: Ar
   if (input.history.length >= 5 && now.length >= 3 && Math.abs(share(now) - was) > 0.5)
     problems.push(`新数据的风险比例（${Math.round(share(now) * 100)}%）和历史（${Math.round(was * 100)}%）差得太多`);
   return { id: "meaning", ok: !problems.length, detail: problems.length
-    ? problems.join("；") + "。可能换了单位或含义，不自动替换，请本人确认。"
+    ? problems.join("；") + "。可能换了单位或含义，不自动替换，等你决定。"
     : "字段名单位一致，数值量级和风险比例与历史相近。" };
 }
 
@@ -346,7 +346,7 @@ async function grantCheck(tx: StoreTransaction, p: Prepared): Promise<Check> {
   const sameRule = granted !== undefined && (stable(granted) === stable(p.v1) || Object.keys(p.mapping).length > 0
     && stable(stripFields(granted)) === stable(stripFields(p.v1)));
   if (!sameRule) return { id: "grant", ok: false, detail: "规则的比较方式、阈值或单位在授权后改过，预授权不再适用，退回逐次确认。" };
-  if (p.candidate) return { id: "grant", ok: false, detail: "规则已有待本人确认的候选组合，不自动覆盖。" };
+  if (p.candidate) return { id: "grant", ok: false, detail: "规则已有等你决定的候选组合，不自动覆盖。" };
   if (p.currentVersion !== p.fromVersion) return { id: "grant", ok: false, detail: "规则有未生效的新版本，不自动替换。" };
   return { id: "grant", ok: true, detail: `预授权 ${p.grantId} 覆盖字段 ${Object.keys(p.mapping).join("、")}。` };
 }
@@ -372,26 +372,31 @@ async function defaultPostSwitchCheck(tx: StoreTransaction, ruleId: string, expe
   return { id: "post_switch", ok, detail: ok ? `切换后运行 v${expected}，新数据都能判断。` : `切换后运行的不是 v${expected}，或 ${unknown} 条新数据判不了。` };
 }
 
-async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: string, p: Prepared, run: {
-  status: FieldRemapStatus; reason: string; checks: Check[]; toVersion?: number | null; diff?: unknown[]; evidence?: Record<string, unknown>;
+async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: string,
+  p: Pick<Prepared, "ruleId" | "ruleName" | "grantId" | "mapping" | "fromVersion">, run: {
+  status: Exclude<FieldRemapStatus, "SWITCHING">; reason: string; checks: Check[]; toVersion?: number | null; diff?: unknown[]; evidence?: Record<string, unknown>;
 }) {
+  // The end of a switch replaces its own SWITCHING record (and only that); every other outcome is written once.
+  const finishing = run.status === "SWITCHED" || run.status === "ROLLED_BACK";
   return database.transaction(scope, async (tx) => {
     const saved = (await tx.query<{ id: string }>(
       `INSERT INTO monitor_field_remap_runs (id, organization_id, project_id, fault_id, rule_id, grant_id, mapping, from_version,
           to_version, status, reason, checks, diff, evidence)
        VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb)
-       ON CONFLICT (organization_id, project_id, fault_id, rule_id) DO NOTHING RETURNING id`,
+       ON CONFLICT (organization_id, project_id, fault_id, rule_id) DO ${finishing ? `UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason,
+         checks = EXCLUDED.checks, evidence = EXCLUDED.evidence, to_version = EXCLUDED.to_version, updated_at = clock_timestamp()
+         WHERE monitor_field_remap_runs.status = 'SWITCHING'` : "NOTHING"} RETURNING id`,
       [randomUUID(), scope.organizationId, scope.projectId, faultId, p.ruleId, p.grantId, JSON.stringify(p.mapping), p.fromVersion,
         run.toVersion ?? null, run.status, run.reason.slice(0, 2_000), JSON.stringify(run.checks), JSON.stringify(run.diff ?? []),
         JSON.stringify(run.evidence ?? {})])).rows[0];
     if (!saved) return null;
     const mapping = Object.entries(p.mapping).map(([from, to]) => `${from}→${to}`).join("、");
-    const text: Record<FieldRemapStatus, string> = {
+    const text: Record<Exclude<FieldRemapStatus, "SWITCHING">, string> = {
       SWITCHED: `已按预授权自动修复「${p.ruleName}」：字段 ${mapping}，规则 v${p.fromVersion}→v${run.toVersion}。复验 ${run.checks.length} 项通过。可在规则页回退到 v${p.fromVersion}。`,
       ROLLED_BACK: `「${p.ruleName}」自动切换到 v${run.toVersion} 后复核未通过，已回退到 v${p.fromVersion}。${run.reason}`,
       SWITCH_FAILED: `「${p.ruleName}」自动切换失败，仍用 v${p.fromVersion}。${run.reason}`,
       FAILED: `「${p.ruleName}」自动修复复验未通过，仍用 v${p.fromVersion}。${run.reason}`,
-      NEEDS_CONFIRM: `「${p.ruleName}」字段 ${mapping} 不能自动替换，需要本人确认。${run.reason}`,
+      NEEDS_CONFIRM: `「${p.ruleName}」字段 ${mapping} 不能自动替换，等你决定。${run.reason}`,
     };
     // One notice per attempt on the fault's own alert; the verification itself sent nothing.
     await notifyFault(tx, faultId, `remap:${saved.id}`, {
@@ -407,6 +412,38 @@ async function saveRun(database: MonitorDatabase, scope: StoreScope, faultId: st
 
 class SwitchFailed extends Error {}
 
+type Switched = Pick<Prepared, "ruleId" | "ruleName" | "grantId" | "mapping" | "fromVersion" | "v1" | "fresh"> & {
+  toVersion: number; previousId: string; combinationId: string; v2: Record<string, unknown> };
+
+/** After a committed switch (SWITCHING): check it, roll back if the new version cannot judge new data, record and tell. */
+async function finishSwitch(database: MonitorDatabase, scope: StoreScope, faultId: string, s: Switched, checks: Check[], diff: unknown[],
+  hooks: RemapHooks): Promise<FieldRemapStatus> {
+  const post = await database.transaction(scope, (tx) => hooks.postSwitchCheck
+    ? hooks.postSwitchCheck(tx, s.ruleId) : defaultPostSwitchCheck(tx, s.ruleId, s.toVersion, s.fresh));
+  const evidence: Record<string, unknown> = {
+    before: { ruleVersion: s.fromVersion, definition: s.v1, combinationId: s.previousId },
+    after: { ruleVersion: s.toVersion, definition: s.v2, combinationId: s.combinationId },
+    rollback: { how: `POST /api/monitor/rules/${s.ruleId}/combinations/rollback（本机浏览器）回到 v${s.fromVersion}` },
+  };
+  if (!post.ok) {
+    const restored = await database.transaction(scope, (tx) => restoreCombination(tx, s.previousId, s.combinationId));
+    const running = await database.transaction(scope, (tx) => tx.query<{ v: number }>(`SELECT running_version AS v FROM rules
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, s.ruleId]));
+    evidence.rollback = { result: restored.kind, ...(restored.kind === "conflict" ? { message: restored.message } : {}), runningVersion: running.rows[0]?.v ?? null };
+    await saveRun(database, scope, faultId, s, { status: "ROLLED_BACK", reason: post.detail, checks: [...checks, post], toVersion: s.toVersion, diff, evidence });
+    return "ROLLED_BACK";
+  }
+  await saveRun(database, scope, faultId, s, { status: "SWITCHED", reason: "复验全部通过。", checks: [...checks, post], toVersion: s.toVersion, diff, evidence });
+  // D1: an automatic repair is told on the spot as one NOTICE line (once per rule version).
+  await database.transaction(scope, async (tx) => {
+    const name = (await tx.query<{ name: string }>("SELECT name FROM rules WHERE organization_id=$1 AND project_id=$2 AND id=$3",
+      [scope.organizationId, scope.projectId, s.ruleId])).rows[0]?.name;
+    await tellNotice(tx, { event: "AUTO_REPAIR", target: { type: "rule", id: s.ruleId, ...(name ? { name } : {}) }, version: s.toVersion,
+      detail: `数据来源的字段变了，已按预授权改字段映射并复验通过，现在跑第 ${s.toVersion} 版。要退回第 ${s.fromVersion} 版，在「监控」页回滚。` });
+  }).catch(() => process.stderr.write("remap notice failed\n"));
+  return "SWITCHED";
+}
+
 /** PA-17 job: try the pre-authorized rename for every rule the field-change fault touches. Never calls a model. */
 export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope, faultId: string, hooks: RemapHooks = {}) {
   const now = hooks.now ?? new Date();
@@ -420,7 +457,20 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
     const done = await database.transaction(scope, (tx) => tx.query(
       `SELECT 1 FROM monitor_field_remap_runs WHERE organization_id = $1 AND project_id = $2 AND fault_id = $3 AND rule_id = $4`,
       [scope.organizationId, scope.projectId, faultId, ruleId]));
-    if (done.rowCount) continue;
+    if (done.rowCount) {
+      // Retest G1 P1-13: a switch committed by a run that then stopped is finished here.
+      const left = await database.transaction(scope, (tx) => tx.query<{ grant_id: string | null; mapping: Mapping; from_version: number; to_version: number;
+        checks: Check[]; diff: unknown[]; evidence: { pending?: { ruleName: string; previousId: string; combinationId: string; v1: Record<string, unknown>;
+          definition: Record<string, unknown>; fresh: VerifyInput["fresh"] } } }>(
+        `SELECT grant_id, mapping, from_version, to_version, checks, diff, evidence FROM monitor_field_remap_runs
+          WHERE organization_id = $1 AND project_id = $2 AND fault_id = $3 AND rule_id = $4 AND status = 'SWITCHING'`,
+        [scope.organizationId, scope.projectId, faultId, ruleId])).then((r) => r.rows[0]);
+      const pending = left?.evidence.pending;
+      if (left && pending) outcomes.push({ ruleId, status: await finishSwitch(database, scope, faultId, { ruleId, ruleName: pending.ruleName,
+        grantId: left.grant_id, mapping: left.mapping, fromVersion: left.from_version, toVersion: left.to_version, previousId: pending.previousId,
+        combinationId: pending.combinationId, v1: pending.v1, v2: pending.definition, fresh: pending.fresh }, left.checks, left.diff, hooks) });
+      continue;
+    }
     const prepared = await database.transaction(scope, async (tx) => {
       const p = await prepare(tx, fault, ruleId);
       return p && { p, grant: await grantCheck(tx, p) };
@@ -471,6 +521,17 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
             : (record(activated.combination).precheck as Array<{ ok: boolean; detail: string }> | null ?? []).filter((c) => !c.ok).map((c) => c.detail).join(" ");
           throw new SwitchFailed(`激活前复验未通过：${failed}`);
         }
+        // Retest G1 P1-13: the switch and its run record commit together (SWITCHING). A worker killed after this
+        // commit leaves the record, and the next run finishes it (check, roll back or keep, notice); a second
+        // concurrent run finds the record and rolls its own switch back.
+        const pending = await tx.query(`INSERT INTO monitor_field_remap_runs (id, organization_id, project_id, fault_id, rule_id, grant_id, mapping,
+            from_version, to_version, status, reason, checks, diff, evidence)
+          VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,'SWITCHING','切换已提交，正在复核。',$10::jsonb,$11::jsonb,$12::jsonb)
+          ON CONFLICT (organization_id, project_id, fault_id, rule_id) DO NOTHING`,
+          [randomUUID(), scope.organizationId, scope.projectId, faultId, ruleId, p.grantId, JSON.stringify(p.mapping), p.fromVersion, toVersion,
+            JSON.stringify(checks), JSON.stringify(diff), JSON.stringify({ pending: { ruleName: p.ruleName, previousId, combinationId: String(proposed.combination.id),
+              definition: v2, v1: p.v1, fresh: p.fresh } })]);
+        if (!pending.rowCount) throw new SwitchFailed("这条规则已有一次修复记录。");
         return { toVersion, combinationId: String(proposed.combination.id), previousId };
       });
     } catch (error) {
@@ -485,32 +546,9 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
       outcomes.push({ ruleId, status: "SWITCH_FAILED" });
       continue;
     }
-    const done2 = switched;
-    const post = await database.transaction(scope, (tx) => hooks.postSwitchCheck
-      ? hooks.postSwitchCheck(tx, ruleId) : defaultPostSwitchCheck(tx, ruleId, done2.toVersion, p.fresh));
-    const evidence: Record<string, unknown> = {
-      before: { ruleVersion: p.fromVersion, definition: p.v1, combinationId: done2.previousId },
-      after: { ruleVersion: done2.toVersion, definition: v2, combinationId: done2.combinationId },
-      rollback: { how: `POST /api/monitor/rules/${ruleId}/combinations/rollback（本机浏览器）回到 v${p.fromVersion}` },
-    };
-    if (!post.ok) {
-      const restored = await database.transaction(scope, (tx) => restoreCombination(tx, done2.previousId, done2.combinationId));
-      const running = await database.transaction(scope, (tx) => tx.query<{ v: number }>(`SELECT running_version AS v FROM rules
-        WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [scope.organizationId, scope.projectId, ruleId]));
-      evidence.rollback = { result: restored.kind, ...(restored.kind === "conflict" ? { message: restored.message } : {}), runningVersion: running.rows[0]?.v ?? null };
-      await saveRun(database, scope, faultId, p, { status: "ROLLED_BACK", reason: post.detail, checks: [...checks, post], toVersion: done2.toVersion, diff, evidence });
-      outcomes.push({ ruleId, status: "ROLLED_BACK" });
-      continue;
-    }
-    await saveRun(database, scope, faultId, p, { status: "SWITCHED", reason: "复验全部通过。", checks: [...checks, post], toVersion: done2.toVersion, diff, evidence });
-    // D1: an automatic repair is told on the spot as one NOTICE line (once per rule version).
-    await database.transaction(scope, async (tx) => {
-      const name = (await tx.query<{ name: string }>("SELECT name FROM rules WHERE organization_id=$1 AND project_id=$2 AND id=$3",
-        [scope.organizationId, scope.projectId, ruleId])).rows[0]?.name;
-      await tellNotice(tx, { event: "AUTO_REPAIR", target: { type: "rule", id: ruleId, ...(name ? { name } : {}) }, version: done2.toVersion,
-        detail: `数据来源的字段变了，已按预授权改字段映射并复验通过，现在跑第 ${done2.toVersion} 版。要退回第 ${p.fromVersion} 版，在「监控」页回滚。` });
-    }).catch(() => process.stderr.write("remap notice failed\n"));
-    outcomes.push({ ruleId, status: "SWITCHED" });
+    outcomes.push({ ruleId, status: await finishSwitch(database, scope, faultId, { ruleId, ruleName: p.ruleName, grantId: p.grantId, mapping: p.mapping,
+      fromVersion: p.fromVersion, toVersion: switched.toVersion, previousId: switched.previousId, combinationId: switched.combinationId,
+      v1: p.v1, v2, fresh: p.fresh }, checks, diff, hooks) });
   }
   // Anything not fixed automatically goes to a person: the PA-16 repair task.
   if (outcomes.some((item) => item.status !== "SWITCHED")) {

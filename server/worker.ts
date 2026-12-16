@@ -13,7 +13,7 @@ import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixt
 import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory.ts";
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
-import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
+import { evaluateRuleDefinition, type RuleOperator } from "./monitor/rule-evaluator.ts";
 // line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
 import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser, scheduleCollectorPoll } from "./monitor/collector-coverage.ts";
 import { acceptsPoll, hasReadAdapter } from "./monitor/source-profile.ts";
@@ -31,6 +31,7 @@ import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } f
 import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
 import { toolSweep } from "./monitor/tools/sweeps.ts";
+import { openInvestigation } from "./monitor/investigations.ts";
 import { ledgerPass } from "./monitor/ledger/settle.ts";
 import {
   MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
@@ -150,11 +151,13 @@ const BOT_DATA_FIELD_MAX = 20;
 const BOT_SUPPLEMENTAL_EVIDENCE_MAX_CHARS = 8_000;
 const BOT_MESSAGE_MAX_CHARS = 20_000;
 
+// Retest B P1-1: every operator the rule engine runs; a numeric rule's saved plan read back as null before.
+const BOT_PLAN_OPERATORS = new Set<unknown>(["exists", "equals", "not_equals", "contains", "greater_than", "greater_or_equal", "less_than", "less_or_equal"]);
 export interface BotPlanCheck {
   checkId: string;
   field: string;
-  operator: "exists" | "equals" | "not_equals" | "contains";
-  allOf?: Array<{ field: string; operator: "exists" | "equals" | "not_equals" | "contains"; value?: unknown }>;
+  operator: RuleOperator;
+  allOf?: Array<{ field: string; operator: RuleOperator; value?: unknown }>;
   actualPresent: boolean;
   actualValue?: unknown;
   expected?: unknown;
@@ -1035,10 +1038,10 @@ async function persistRequestTrialStatusMessage(
     ? requestedVersion : Number(request.version ?? 1);
   const statusText: Record<string, string> = {
     QUEUED: "试跑已提交，等待执行。",
-    SUBMITTING: "试跑中，正在请求 助手服务 生成配置草稿。",
+    SUBMITTING: "试跑中，正在请求助手服务生成配置草稿。",
     RUNNING: "试跑正在执行，等待处理结果。",
     WAITING_APPROVAL: "助手服务 需要审批，系统会保留线程并继续检查。",
-    SUBMIT_UNKNOWN: "暂时无法确认 助手服务 是否收到请求，请核对操作状态。",
+    SUBMIT_UNKNOWN: "暂时无法确认助手服务是否收到请求，请核对操作状态。",
     FAILED: "Bot 草稿步骤失败；请查看操作状态和错误记录。",
     DONE: "试跑已完成。",
   };
@@ -1435,7 +1438,7 @@ async function processRequestDraftInspect(
   const attempt = Number.isInteger(Number(current.draftAttempt)) ? Math.max(1, Number(current.draftAttempt)) : 1;
   const attemptId = safeText(current.attemptId, 80);
   if (!adapter) {
-    const result = { ...current, status: "SUBMIT_UNKNOWN", reason: "助手服务 配置不可用，未重发 POST。" };
+    const result = { ...current, status: "SUBMIT_UNKNOWN", reason: "助手服务配置不可用，没有重新发送请求。" };
     if (!(await finishRequestDraftOperation(database, scope, draftJob, {
       mode: "inspection", status: "SUBMIT_UNKNOWN", result, error: { code: "BOT_CONFIG_MISSING" },
     }))) throw new Error("BOT_DRAFT_OPERATION_CHANGED");
@@ -1646,7 +1649,9 @@ async function prepareBotJudgment(
         ...(receivedAt ? { observedAt: receivedAt } : {}),
       });
       const event = correlated.event;
-      if (correlated.duplicate && event.verdict !== null && event.verdict !== undefined) {
+      // Retest B P1-2: the event's latest verdict may belong to another source event merged into it; only a verdict
+      // on this source event's own evidence means this one was judged.
+      if (correlated.duplicate && await sourceEventJudged(tx, scope, String(event.id), ruleVersionId, source)) {
         alreadyEvaluated.push(String(event.id));
         continue;
       }
@@ -1889,7 +1894,29 @@ function authoritativeRuleOutcome(check: BotPlanCheck): ParsedBotCheck["status"]
   return check.expectedOutcome;
 }
 
-function botPlanFrom(value: unknown): BotJudgmentPlan | null {
+/** R8 P0-14: when the newest problem (non-PASS verdict) on this event happened, by its source data's own time. */
+async function newerProblemAt(tx: StoreTransaction, scope: StoreScope, eventId: string): Promise<Date | null> {
+  return (await tx.query<{ at: Date | null }>(
+    `SELECT max(se.happened_at) AS at FROM verdicts v
+       JOIN evidence ev ON ev.organization_id = v.organization_id AND ev.project_id = v.project_id
+        AND (ev.verdict_id = v.id OR ev.id = ANY(v.evidence_ids))
+       JOIN source_events se ON se.organization_id = ev.organization_id AND se.project_id = ev.project_id
+        AND se.source_id = ev.source_id AND se.source_event_id = ev.source_ref
+      WHERE v.organization_id = $1 AND v.project_id = $2 AND v.event_id = $3 AND v.outcome <> 'PASS'`,
+    [scope.organizationId, scope.projectId, eventId])).rows[0]?.at ?? null;
+}
+
+/** Whether this source event already has a verdict for this rule version on the event (its own evidence). */
+async function sourceEventJudged(tx: StoreTransaction, scope: StoreScope, eventId: string, ruleVersionId: string,
+  source: Record<string, unknown>): Promise<boolean> {
+  return ((await tx.query(`SELECT 1 FROM verdicts v JOIN evidence ev ON ev.organization_id = v.organization_id AND ev.project_id = v.project_id
+      AND (ev.verdict_id = v.id OR ev.id = ANY(v.evidence_ids))
+     WHERE v.organization_id = $1 AND v.project_id = $2 AND v.event_id = $3 AND v.rule_version_id::text = $4
+       AND ev.source_id = $5 AND ev.source_ref = $6 LIMIT 1`,
+    [scope.organizationId, scope.projectId, eventId, ruleVersionId, String(source.sourceId), String(source.sourceEventId)])).rowCount ?? 0) > 0;
+}
+
+export function botPlanFrom(value: unknown): BotJudgmentPlan | null {
   const plan = record(value);
   if (typeof plan.sourceEventId !== "string" || typeof plan.sourceId !== "string"
     || typeof plan.objectType !== "string" || typeof plan.objectRef !== "string"
@@ -1950,7 +1977,7 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
       const check = record(rawCheck);
       if (typeof check.checkId !== "string" || typeof check.field !== "string"
         || typeof check.actualPresent !== "boolean"
-        || (check.operator !== "exists" && check.operator !== "equals" && check.operator !== "not_equals" && check.operator !== "contains")) return null;
+        || !BOT_PLAN_OPERATORS.has(check.operator)) return null;
       if (check.expectedOutcome !== undefined && check.expectedOutcome !== "PASS"
         && check.expectedOutcome !== "RISK" && check.expectedOutcome !== "UNKNOWN") return null;
       if (check.deterministicStatus !== undefined && check.deterministicStatus !== "PASS"
@@ -1962,7 +1989,7 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
           const field = item.field;
           return typeof field !== "string" || !field || field.length > 200 || isSensitivePath(field)
             || field.split(".").some((part) => !part || ["__proto__", "prototype", "constructor"].includes(part))
-            || (item.operator !== "exists" && item.operator !== "equals" && item.operator !== "not_equals" && item.operator !== "contains");
+            || !BOT_PLAN_OPERATORS.has(item.operator);
         }))) return null;
     }
     normalizedTargets.push({
@@ -2128,6 +2155,16 @@ export async function writeBotVerdicts(
     const aggregated: VerdictResult["outcome"] = details.some((item) => item.outcome === "RISK") ? "RISK"
       : details.some((item) => item.outcome === "UNKNOWN") ? "UNKNOWN" : "PASS";
     const outcome: VerdictResult["outcome"] = evidenceProblem || parsed === null ? "UNKNOWN" : aggregated;
+    // Retest B P1-3: the deterministic path's R8 guard, here too: an older success that arrived late is kept as
+    // history and never closes a newer problem or says it recovered.
+    const happenedAt = plan.happenedAt ? new Date(plan.happenedAt) : null;
+    const newerProblem = outcome === "PASS" && happenedAt ? await newerProblemAt(tx, scope, target.eventId) : null;
+    const latePass = Boolean(newerProblem && happenedAt && newerProblem.getTime() > happenedAt.getTime());
+    if (latePass) {
+      const at = (d: Date) => d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+      details.push({ checkId: target.ruleVersionId + ":late", outcome: "PASS", evidenceIds: [target.evidenceId],
+        reason: `迟到的旧数据：发生于 ${at(happenedAt!)}，早于当前问题 ${at(newerProblem!)}，不据此判定已恢复` });
+    }
     const reason = [evidenceProblem ? "[EVIDENCE] " + evidenceProblem : "",
       target.deterministicReason ? "[RULE] " + safeText(target.deterministicReason, 500) : "",
       ...details.map((item) => "[" + item.outcome + "] " + item.checkId + ": " + safeText(item.reason, 500))]
@@ -2138,11 +2175,13 @@ export async function writeBotVerdicts(
     const ticket = outcome === "PASS" ? null : await createTicket(tx, {
       eventId: target.eventId,
       businessKey: "primary",
-      title: (outcome === "RISK" ? "需处置：" : "待确认：") + plan.objectRef,
+      title: (outcome === "RISK" ? "需处置：" : "等你决定：") + plan.objectRef,
       severity: target.severity,
     });
     let recoveredTicketIds: string[] = [];
-    if (outcome === "PASS") {
+    if (outcome === "PASS" && latePass) {
+      // kept as history only
+    } else if (outcome === "PASS") {
       await tx.query(
         `UPDATE monitor_events SET status = 'RESOLVED', updated_at = now(), version = version + 1
           WHERE organization_id = $1 AND project_id = $2 AND id = $3
@@ -2198,7 +2237,7 @@ export async function writeBotVerdicts(
         ticketId: String(ticket.ticket.id),
         notificationKey: "event:" + target.eventId + ":verdict:" + target.ruleVersionId,
         summary: {
-          summary: (outcome === "RISK" ? "确认风险：" : "待确认：") + plan.objectRef,
+          summary: (outcome === "RISK" ? "确认风险：" : "等你决定：") + plan.objectRef,
           outcome,
           reason: reason.slice(0, 700),
           ...(evidenceProblem ? {} : { evidenceAt: plan.receivedAt }),
@@ -2223,6 +2262,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
   skipRuleVersionIds?: readonly string[];
   /** Line E: appended to an UNKNOWN reason (the daily model limit was reached). */
   unknownNote?: string;
+  /** Design 7.7: what the 守触发 sub-Bot decided for the rules that could not decide (investigations.ts). */
+  investigated?: { outcome: "RISK" | "PASS"; reason: string };
 } = {}): Promise<Record<string, unknown>> {
   const payload = record(job.payload);
   const sourceEventId = safeText(payload.sourceEventId, 80);
@@ -2267,6 +2308,9 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       matching.push({ config, version: chosen });
     }
     if (!matching.length) return { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源事件已保留。" };
+    // Design 10.4: a rule that judged an event was used now (14/30-day aging in tools/sweeps.ts).
+    await tx.query(`UPDATE rules SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=ANY($3::uuid[])`,
+      [scope.organizationId, scope.projectId, matching.map(m => String(m.config.id))]);
 
     const results: Array<{ eventId: string; outcome: string }> = [];
     for (const { config, version } of matching) {
@@ -2274,6 +2318,10 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       if (!ruleVersionId || options.skipRuleVersionIds?.includes(ruleVersionId)) continue;
       const definition = record(version.definition);
       const verdict = evaluateDefinition(definition, eventPayload);
+      if (verdict.outcome === "UNKNOWN" && options.investigated) {
+        verdict.outcome = options.investigated.outcome;
+        verdict.reason = options.investigated.reason.slice(0, 2_000);
+      }
       if (verdict.outcome === "UNKNOWN" && options.unknownNote) verdict.reason = `${verdict.reason} ${options.unknownNote}`.slice(0, 2_000);
       const story = definition.scenario === "release-stories";
       const releaseId = safeText(eventPayload.releaseId,100);
@@ -2295,7 +2343,9 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         ruleVersionId,
         observedAt: receivedAt,
       });
-      if (event.duplicate) {
+      // Retest B P1-5: a duplicate link (the model path linked it, then fell back here) without its own verdict is
+      // still judged here, so the event gets a verdict and, for UNKNOWN, the owner's ticket.
+      if (event.duplicate && await sourceEventJudged(tx, scope, String(event.event.id), ruleVersionId, source)) {
         results.push({ eventId: String(event.event.id), outcome: verdict.outcome });
         continue;
       }
@@ -2303,13 +2353,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       // R8 (P0-14, found on a real local source): a success that happened before the problem it is merged into
       // arrived late (out of order). It is kept as history but never closes the newer problem.
       const happenedAt = source.happenedAt instanceof Date ? source.happenedAt : null;
-      const newerProblem = verdict.outcome === "PASS" && happenedAt ? (await tx.query<{ at: Date | null }>(
-        `SELECT max(se.happened_at) AS at FROM verdicts v
-           JOIN evidence ev ON ev.organization_id = v.organization_id AND ev.project_id = v.project_id AND ev.verdict_id = v.id
-           JOIN source_events se ON se.organization_id = ev.organization_id AND se.project_id = ev.project_id
-            AND se.source_id = ev.source_id AND se.source_event_id = ev.source_ref
-          WHERE v.organization_id = $1 AND v.project_id = $2 AND v.event_id = $3 AND v.outcome <> 'PASS'`,
-        [scope.organizationId, scope.projectId, event.event.id])).rows[0]?.at ?? null : null;
+      const newerProblem = verdict.outcome === "PASS" && happenedAt ? await newerProblemAt(tx, scope, String(event.event.id)) : null;
       const latePass = Boolean(newerProblem && happenedAt && newerProblem.getTime() > happenedAt.getTime());
       if (latePass) {
         const at = (d: Date) => d.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
@@ -2330,7 +2374,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       const ticketResult = verdict.outcome === "PASS" ? null : await createTicket(tx, {
         eventId: String(event.event.id),
         businessKey: "primary",
-        title: verdict.outcome === "RISK" ? `需处置：${objectRef}` : `待确认：${objectRef}`,
+        title: verdict.outcome === "RISK" ? `需处置：${objectRef}` : `等你决定：${objectRef}`,
         severity: safeText(version.severity, 20) || "MEDIUM",
       });
       const verdictRow = await createVerdict(tx, {
@@ -2377,7 +2421,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
         await enqueueInAppNotification(tx, {
           ticketId: String(ticketResult.ticket.id),
           notificationKey: `event:${event.event.id}:initial`,
-          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "待确认"}：${subject}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
+          summary: { summary: `${verdict.outcome === "RISK" ? "确认风险" : "等你决定"}：${subject}`, outcome: verdict.outcome, reason: verdict.reason, evidenceAt: receivedAt.toISOString() },
         });
       }
       results.push({ eventId: String(event.event.id), outcome: verdict.outcome });
@@ -2845,6 +2889,9 @@ async function saveCollectorPage(
           AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
       [...values, page.nextCursor, page.observedAt],
     );
+    // Design 10.4: a collector that collected was used now (14/30-day aging in tools/sweeps.ts).
+    await tx.query(`UPDATE collectors SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+      [values[0], values[1], values[2]]);
     return { cursor: page.nextCursor, read: page.records.length, emitted, conflicts, observedAt: page.observedAt };
   });
 }
@@ -3530,7 +3577,7 @@ async function processBotSubmission(
       const operation = job.operation_id ? await getOperation(tx, job.operation_id) : null;
       if (!operation) return false;
       const current = record(operation.result);
-      await writeBotVerdicts(tx, scope, plan!, null, "restricted-bot-api", "续聊线程与持久化业务操作不匹配，结论保持未知。");
+      await writeBotVerdicts(tx, scope, plan!, null, "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "restricted-bot-api", "续聊线程与持久化业务操作不匹配，结论保持待确认。");
       const updated = await updateOperationCAS(tx, job.operation_id!, "DONE", {
         ...current, status: "DONE", judgmentOutcome: "UNKNOWN", reason: "续聊线程不匹配。", judgmentPlan: plan,
       }, { code: "BOT_THREAD_MISMATCH" });
@@ -3543,7 +3590,7 @@ async function processBotSubmission(
 
   const message = botPrompt(plan);
   if (!plan.targets.some((target) => target.checks.length > 0)) {
-    const reason = "没有可安全提交给 Bot 的已批准检查项；结论保持未知。";
+    const reason = "没有可安全提交给 Bot 的已批准检查项；结论保持待确认。";
     const operationResult = { status: "DONE", sourceEventId: plan.sourceEventId, judgmentOutcome: "UNKNOWN", reason, judgmentPlan: plan };
     const done = await database.transaction(scope, async (tx) => {
       await writeBotVerdicts(tx, scope, plan!, null, "monitor-rule-validator", "no-supported-checks", reason);
@@ -3553,7 +3600,7 @@ async function processBotSubmission(
     return;
   }
   if (message.length > BOT_MESSAGE_MAX_CHARS) {
-    const reason = "已批准规则与授权证据超过单次 Bot API 输入上限；结论保持未知。";
+    const reason = "已批准规则与授权证据超过单次 Bot API 输入上限；结论保持待确认。";
     const operationResult = { status: "DONE", sourceEventId: plan.sourceEventId, judgmentOutcome: "UNKNOWN", reason, judgmentPlan: plan };
     const done = await database.transaction(scope, async (tx) => {
       await writeBotVerdicts(tx, scope, plan!, null, "monitor-rule-validator", "input-limit", reason);
@@ -3629,7 +3676,7 @@ async function processBotSubmission(
   if (continuationThread && "thread" in submitted && submitted.thread !== continuationThread) {
     const detail = { code: "BOT_THREAD_MISMATCH", sourceEventId: plan.sourceEventId, attemptId };
     const marked = await database.transaction(scope, async (tx) => {
-      await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", "续聊返回了不同线程，结果保持未知且不重发。 ");
+      await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", "续聊返回了不同线程，结论保持待确认，没有重新发送。");
       if (!(await markExternalSubmissionUnknown(tx, { jobId: job.id, detail }))) return false;
       const operation = await getOperation(tx, job.operation_id!);
       if (!operation) return false;
@@ -3812,7 +3859,7 @@ async function processBotSubmission(
   const failureCode = submitted.status === "failed" ? submitted.code : submitted.status;
   const failureReason = submitted.status === "failed"
     ? "助手服务 明确拒绝或无法完成本次受限请求。"
-    : "助手服务 在有限提交次数后仍繁忙或限流，结论保持未知。";
+    : "助手服务 在有限提交次数后仍繁忙或限流，结论保持待确认。";
   const failure = await database.transaction(scope, async (tx) => {
     await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", failureReason);
     return finishExternalSubmission(tx, {
@@ -3853,9 +3900,9 @@ async function processInspectJob(
     return;
   }
   if (!adapter) {
-    const missing = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: "助手服务 配置已不可用，未重发 POST。" };
+    const missing = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: "助手服务配置已不可用，没有重新发送请求。" };
     await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", missing, { code: "BOT_CONFIG_MISSING" }, plan,
-      "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "Bot 配置缺失，未重发 POST，结论保持未知。");
+      "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "Bot 配置缺失，没有重新发送请求，结论保持待确认。");
     return;
   }
 
@@ -3925,8 +3972,8 @@ async function processInspectJob(
     const detail = result.status === "unknown" ? "Bot thread 查询在有限重试后仍无回执。"
       : result.status === "working" || result.status === "busy" ? "Bot 线程在有限检查预算内仍未结束。"
         : result.status === "rate_limited" ? "Bot 线程查询持续受限，检查预算已用尽。"
-          : result.status === "not_found" ? "底座不再提供已持久化线程的查询结果。"
-            : "Bot 线程无法核验，结论保持未知。";
+          : result.status === "not_found" ? "助手服务不再提供这个对话的查询结果。"
+            : "Bot 线程无法核验，结论保持待确认。";
     const unknown = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: detail };
     const errorCode = result.status === "failed" && result.code === "bot_failed"
       ? "BOT_BOT_FAILED" : "BOT_INSPECTION_UNKNOWN";
@@ -3985,7 +4032,7 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
   if (!job.lease_token) throw new Error("LEASE_MISSING");
   if (!job.operation_id) {
     const done = await database.transaction(scope, (tx) => completeJob(tx, {
-      jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "缺少 助手服务 运行配置和 operationId。" },
+      jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "缺少助手服务的运行配置和操作编号。" },
     }));
     if (!done) throw new Error("LEASE_LOST");
     return;
@@ -3997,7 +4044,7 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
     if (plan) {
       await writeBotVerdicts(tx, scope, plan, null,
         "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "restricted-bot-api",
-        "助手服务 配置不可用，未发起或重发请求，结论保持未知。");
+        "助手服务 配置不可用，未发起或重发请求，结论保持待确认。");
     }
     const latest = await getOperation(tx, job.operation_id!);
     if (latest && !["DONE", "FAILED"].includes(String(latest.status))) {
@@ -4005,7 +4052,7 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
         operationId: job.operation_id!,
         status: "FAILED",
         expectedVersion: Number(latest.version),
-        result: { ...current, status: "FAILED", judgmentOutcome: "UNKNOWN", reason: "助手服务 配置不可用；未使用 deterministic fallback。" },
+        result: { ...current, status: "FAILED", judgmentOutcome: "UNKNOWN", reason: "助手服务配置不可用；没有改用规则直接判断。" },
         error: { code: "BOT_CONFIG_MISSING" },
       });
       if (!updated) throw new Error("BOT_OPERATION_CHANGED");
@@ -4224,6 +4271,16 @@ export async function processJob(
     // PA-12: approved rules decide first, with or without a Bot. Only what they cannot
     // decide moves to the model loop; without a Bot it stays UNKNOWN by rule.
     const connection = record(job.payload).objectType === "connection_attempt";
+    // Design 7.7: the 守触发 sub-Bot decided what the rules could not; its verdict is written to the events, no model call.
+    const investigated = record(record(job.payload).investigated);
+    if (job.kind === SOURCE_EVENT_MODEL && (investigated.outcome === "RISK" || investigated.outcome === "PASS")) {
+      const result = await evaluateSourceEvent(database, scope, job, { investigated: { outcome: investigated.outcome, reason: safeText(investigated.reason, 2_000) } });
+      const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { ...result, investigated: true } }));
+      if (!done) throw new Error("LEASE_LOST");
+      return;
+    }
+    // Design 7.7: with managed sub-Bots on, a rule that cannot decide also opens a 守触发 investigation (even without a model Bot).
+    const investigate = !connection && job.kind === "source.event.evaluate" && !!config.managedRoot && !!config.localTaskOrigin;
     if (botAdapter && !connection && job.kind === SOURCE_EVENT_MODEL) {
       // Line E (P2-2): over the daily model limit the rest is decided by rule (UNKNOWN 待确认) for a person.
       const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx));
@@ -4239,13 +4296,19 @@ export async function processJob(
       await processBotSubmission(database, scope, job, config, botAdapter);
       return;
     }
-    const split = botAdapter && !connection && job.kind === "source.event.evaluate"
+    const split = (botAdapter || investigate) && !connection && job.kind === "source.event.evaluate"
       ? await database.transaction(scope, (tx) => sourceEventModelSplit(tx, job)) : { reasons: [], modelRuleVersionIds: [] };
     if (split.reasons.length) {
       // Line E (P2-1): rules that decide keep their result now; only the rest waits for the model.
       const decided = await evaluateSourceEvent(database, scope, job, { skipRuleVersionIds: split.modelRuleVersionIds });
       if (!(await database.transaction(scope, (tx) => deferToModel(tx, job, split.reasons, { ruleResults: (decided.results as unknown[] | undefined) ?? [] })))) {
         throw new Error("LEASE_LOST");
+      }
+      if (investigate) {
+        const p = record(job.payload);
+        await openInvestigation(database, scope, { origin: config.localTaskOrigin!, job, sourceEventId: safeText(p.sourceEventId, 80),
+          objectRef: safeText(p.objectRef, 500), objectType: safeText(p.objectType, 120), ruleVersionIds: split.modelRuleVersionIds, reasons: split.reasons })
+          .catch(() => process.stderr.write("event investigation failed\n"));
       }
       return;
     }
@@ -4338,10 +4401,10 @@ async function run(): Promise<void> {
       for (const scope of scopes) {
         await generateTaskResultReminders(database, scope, { ledger: !!config.ledger });
         // Tool final audit P1-9/P2-6/P2-7/P2-14: pause deadlines, expired cards, interrupted approvals, unused sub-Bots.
-        await toolSweep(database, scope).catch(() => process.stderr.write("tool sweep failed\n"));
+        await toolSweep(database, scope).catch((e) => process.stderr.write("tool sweep failed: " + (e instanceof Error ? e.message : String(e)) + "\n"));
       }
     })()
-      .catch(() => process.stderr.write("task result reminders failed\n")).finally(() => { scanning = false; });
+      .catch((e) => process.stderr.write("task result reminders failed: " + (e instanceof Error ? e.message : String(e)) + "\n")).finally(() => { scanning = false; });
   }, 5_000);
   // PA-21 L3: settle due goals and flag stale tasks every 5 s (database only, no model call).
   // No job kind: each wake is deleted in the transaction that settles its goal, so several workers never settle one twice.
@@ -4351,7 +4414,7 @@ async function run(): Promise<void> {
     if (settling) return;
     settling = true;
     void (async () => { for (const scope of scopes) await ledgerPass(database, scope, !!config.ledger); })()
-      .catch(() => process.stderr.write("goal settle failed\n")).finally(() => { settling = false; });
+      .catch((e) => process.stderr.write("goal settle failed: " + (e instanceof Error ? e.message : String(e)) + "\n")).finally(() => { settling = false; });
   }, 5_000);
   await Promise.all([
     runJobLoop({ database, scopes, schedulerKey, kinds: MONITOR_JOB_KINDS, handle, stopped: () => stopping, sweep }),
@@ -4422,7 +4485,20 @@ export async function runJobLoop(options: JobLoopOptions): Promise<void> {
   const owner = options.workerId ?? workerId;
   const lease = options.leaseMs ?? leaseMs;
   let nextSweepAt = 0;
+  let failures = 0;
   while (!options.stopped()) {
+    // Retest B P1-4: one failed sweep, claim or reschedule (a database blip) used to end this loop for good while the
+    // process stayed up. A failed turn is logged and retried after a growing pause (1 s .. 60 s).
+    try {
+      await jobLoopTurn();
+      failures = 0;
+    } catch (error) {
+      failures += 1;
+      process.stderr.write(`job loop turn failed (${failures}): ${error instanceof Error ? error.message : String(error)}\n`);
+      await delay(Math.min(60_000, 1_000 * 2 ** Math.min(failures - 1, 6)));
+    }
+  }
+  async function jobLoopTurn() {
     if (options.sweep && Date.now() >= nextSweepAt) {
       await options.sweep();
       nextSweepAt = Date.now() + (options.sweepEveryMs ?? 60_000);
@@ -4459,6 +4535,7 @@ export async function runJobLoop(options: JobLoopOptions): Promise<void> {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   run().catch((error: unknown) => {
     process.stderr.write(`monitor worker failed to start: ${error instanceof Error ? error.message : "unknown error"}\n`);
-    process.exitCode = 1;
+    // Retest: timers started before the failure kept a half-started worker alive; exit so the launcher starts it again.
+    process.exit(1);
   });
 }

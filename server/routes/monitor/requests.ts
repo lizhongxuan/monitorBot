@@ -157,7 +157,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     schema: { querystring: { type: "object", additionalProperties: false, properties: { status: { type: "string", maxLength: 40 } } } },
   }, async (request) => {
     const actor = requestActor(request);
-    const items = await deps.database.transaction(storeScope(actor), (tx) => listMonitorRequests(tx, { limit: 200 }));
+    const items = await deps.database.transaction(storeScope(actor), (tx) => listMonitorRequests(tx, { limit: 200, ...(request.query.status ? { status: request.query.status } : {}) }));
     return { items: items.map(publicRequest) };
   });
 
@@ -255,7 +255,9 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
         kind: "request.trial",
         aggregateType: "request",
         aggregateId: request.params.id,
-        dedupeKey: `request.trial:${request.params.id}:${requestVersion}`,
+        // Retest F P1-11: keyed by the version after this update (it always moves on). Keyed by the version before
+        // it, a retry after a failed trial of a clarification reused that trial's key and every 试跑 answered 500.
+        dedupeKey: `request.trial:${request.params.id}:${Number(updated.version)}`,
         payload: { requestId: request.params.id, organizationId: actor.organizationId, projectId: actor.projectId },
         priority: 10,
       });

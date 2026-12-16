@@ -48,6 +48,7 @@ const ASKING = /[?？]|吗|呢|么|怎么|怎样|如何|为什么|为何|是什�
 const POLITE = /^(?:你)?(?:能不能|能否|可不可以|可以|能)\s*(?:帮我|帮忙|给我)/;
 const WORDS_ONLY = /写(?:一|几|个)?\s*(?:段|篇|首|句|封|份)?\s*(?:话|文案|介绍|说明|总结|摘要|诗|故事|笑话|标语|口号|邮件|信)|总结|概括|归纳|翻译|润色|改写|起个?名|取名|文案|标语|口号|诗|故事|笑话|计划|方案|思路|大纲/;
 
+const MANAGE = /moni_(?:find|call)|\b(?:bot|rule|collector|task|grant|asset|ledger|monitor|event|user_profile|data|test|sandbox|pr|api|preference)_[a-z_]+\b|子\s*bot|主\s*bot|moni\b|规则|采集器|数据源|来源|授权|权限|偏好|设置|提醒|通知|告警|监控项|接口登记/i;
 /** R7: one main-session message that asks for hands-on work (a task), not an answer. */
 export function workRequest(message: string): boolean {
   const text = message.trim();
@@ -58,6 +59,9 @@ export function workRequest(message: string): boolean {
   if (ASKING.test(body) || WORDS_ONLY.test(body)) return false;
   if (COMMAND.test(body) && /运行|跑|执行|run/i.test(body)) return true;
   if (LOCAL_PATH.test(body) && DO_VERB.test(body)) return true;
+  // Retest P1-E: changing MonitorBot itself (a sub-Bot's tools, rules, sources, settings) is the main Bot's job with
+  // its own tools; a sub-Bot sent it has none of them. The main Bot can still hand real work over itself.
+  if (MANAGE.test(body)) return false;
   // The verb must come before the thing it makes ("帮我开发一个五子棋小游戏"), within one clause.
   const verb = DO_VERB.exec(body);
   return !!verb && ARTIFACT.test(body.slice(verb.index).split(/[。；;！!\n]/)[0]!);

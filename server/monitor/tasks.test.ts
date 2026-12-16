@@ -811,6 +811,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     } finally { fake.opt.interruptStops = true; }
   });
 
+  it("retest C P1-7: a cancel whose stop was not confirmed says so, and a later revise is a revise (never read as the old cancel)", async () => {
+    const t = await accept("取消没停下又改需求");
+    await tick();
+    const thread = (await row(t.id)).thread_id;
+    fake.opt.interruptStops = false;
+    try {
+      await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET cancel_reason='不做了' WHERE id=$1", [t.id]));
+      await command(await task(t.id), "pause");
+      await tick();
+      await sleep(450);
+      await tick();
+      expect(await task(t.id)).toMatchObject({ status: "UNKNOWN", summary: expect.stringContaining("取消未得到确认") });
+    } finally { fake.opt.interruptStops = true; }
+    const revised = await command(await task(t.id), "revise", { message: "改成导出 CSV" });
+    expect(revised.statusCode, revised.body).toBe(200);
+    await tick();
+    await tick();
+    await tick();
+    expect((await row(t.id)).thread_id).toBe(thread);
+    const after = await task(t.id);
+    expect({ status: after.status, revision: after.revision }, after.summary).toEqual({ status: "RUNNING", revision: 2 });
+    expect((await database.transaction(user, tx => tx.query<{ r: string | null }>("SELECT cancel_reason AS r FROM monitor_tasks WHERE id=$1", [t.id]))).rows[0]!.r).toBeNull();
+  });
+
   it("pauses an undispatched task at once and maps an executor queue to QUEUED until it starts", async () => {
     const waiting = await accept("还没派发");
     expect((await command(waiting, "pause")).json()).toMatchObject({ task: { status: "PAUSED" }, command: { status: "APPLIED" } });
@@ -1007,7 +1031,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(out.status).toBe("NEEDS_CONFIRM");
     expect(out.confirmation).toMatchObject({ category: "permission", target: "fs_write：" + join(outside, "y.txt") });
     expect(out.confirmation!.id).not.toBe(linked.confirmation!.id);
-    expect(out.lastConfirmation).toMatchObject({ state: "voided", reason: "执行端的待确认请求已变化" });
+    expect(out.lastConfirmation).toMatchObject({ state: "voided", reason: "执行端要你决定的事已变化" });
     expect(fake.responds.length).toBe(before + 1);
     expect(await audits(t.id, "task.permission.auto")).toHaveLength(1);
     // The owner answers it; the task leaves NEEDS_CONFIRM and the answer is recorded.

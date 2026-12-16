@@ -47,3 +47,17 @@
 .bot-model .text-link { font-size: 13px; }
 .bot-sub-model { color: var(--subtle); font-size: 12px; }
 @media (max-width: 520px) { .up-facts .task-state { margin-left: 0; } }
+/* Tool final audit boundary 4: api_call endpoints the owner registers (ToolEndpoints.tsx). Colours come from the
+   theme variables, so dark mode needs nothing of its own. */
+.tool-endpoints { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--edge); }
+.tool-endpoint-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.tool-endpoint-list li { gap: 10px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 10px; align-items: flex-start; }
+.tool-endpoint-list span { display: grid; gap: 2px; min-width: 0; }
+.tool-endpoint-list code { font: 12px/1.5 ui-monospace, monospace; color: var(--subtle); overflow-wrap: anywhere; }
+.tool-endpoint-list small { color: var(--subtle); }
+.tool-endpoint-form { display: grid; gap: 8px; }
+.tool-endpoint-form input { font: inherit; border: 1px solid var(--edge); border-radius: 9px; padding: 8px 10px; background: var(--panel); color: inherit; min-width: 0; }
+.tool-endpoint-form label { display: grid; gap: 4px; font-size: 13px; color: var(--subtle); }
+.tool-endpoint-form > button { justify-self: start; }
+.tool-endpoint-form ul.mb-error { margin: 0; padding-left: 18px; }
+@media (max-width: 400px) { .tool-endpoint-list li { flex-wrap: wrap; } }

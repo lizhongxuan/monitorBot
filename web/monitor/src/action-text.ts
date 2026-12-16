@@ -42,9 +42,14 @@ export function describeAction(tool: string, input: string, who: string): Action
   const a = args(input) ?? {};
   const deny = "拒绝：不做这一步，它会换个做法，或告诉你做不了。";
   if (tool === "Fetch URL") {
-    let host = str(a.url);
-    try { host = new URL(host).hostname; } catch { /* keep the text */ }
-    return { headline: `${who} 想打开一个公开网页`, target: host,
+    let host = str(a.url), publicWeb = false;
+    try {
+      const u = new URL(host);
+      host = u.hostname;
+      // Retest I P2: only an http(s) address outside this computer and the local network is a public page.
+      publicWeb = /^https?:$/.test(u.protocol) && !/^(localhost|.*\.local|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[?::1\]?|\[?f[cd])/i.test(host);
+    } catch { /* keep the text */ }
+    return { headline: publicWeb ? `${who} 想打开一个公开网页` : `${who} 想打开一个本机或内网的地址`, target: host,
       facts: [...(str(a.url) ? ["网址：" + str(a.url)] : []), ...(str(a.searchPhrase) ? [`只找和「${str(a.searchPhrase)}」有关的内容`] : [])],
       after: "允许：只读这个网页的内容来回答你。" + deny };
   }
@@ -72,8 +77,13 @@ export function describeAction(tool: string, input: string, who: string): Action
   if (SHELL.test(t)) {
     const command = str(a.command) || (input.startsWith("{") ? "" : input);
     const where = str(a.cwd) || str(a.workdir) || str(a.working_directory);
-    return { headline: `${who} 想在电脑上运行一条命令`, target: command.split("\n")[0]!.slice(0, 200),
-      facts: [...(command.includes("\n") ? ["命令有多行，完整内容见原始参数"] : []), ...(where ? ["在这个文件夹里运行：" + where] : [])],
+    // Retest I P1-17: a long command was cut at 200 characters with no mark, so what it does at the end was never
+    // seen. It shows its start and its end, and says how much is left out.
+    const first = command.split("\n")[0]!;
+    const shown = first.length <= 200 ? first : first.slice(0, 140) + " … " + first.slice(-56);
+    return { headline: `${who} 想在电脑上运行一条命令`, target: shown,
+      facts: [...(first.length > 200 ? [`命令很长（${first.length} 字），中间省略了 ${first.length - 196} 字，完整内容见原始参数`] : []),
+        ...(command.includes("\n") ? ["命令有多行，完整内容见原始参数"] : []), ...(where ? ["在这个文件夹里运行：" + where] : [])],
       after: "允许：只运行这一次。" + deny };
   }
   return { headline: `${who} 想使用工具「${tool}」`, target: "", facts: [], after: "允许：只用这一次。" + deny };
@@ -83,5 +93,8 @@ export function describeAction(tool: string, input: string, who: string): Action
 export function rawArgs(input: string): string {
   const shown = input.endsWith(PREVIEW_CUT) ? input.slice(0, -PREVIEW_CUT.length) : input;
   if (shown.length <= RAW_MAX && shown.length === input.length) return shown;
-  return shown.slice(0, RAW_MAX) + `\n…（只显示开头 ${Math.min(RAW_MAX, shown.length)} 字）`;
+  if (shown.length <= RAW_MAX) return shown + "\n…（执行端只给了开头，后面的内容看不到）";
+  // Retest I P1-17: the end of long arguments (where a command's last part sits) stays visible too.
+  const tail = Math.floor(RAW_MAX / 4);
+  return shown.slice(0, RAW_MAX - tail) + `\n…（中间省略 ${shown.length - RAW_MAX} 字）…\n` + shown.slice(-tail);
 }

@@ -75,6 +75,7 @@ const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC
 
 // PA-18: chats from before the personal assistant (migration 027) are read-only.
 const LEGACY_READ_ONLY = "这是旧版的对话，只读。要继续，请回到主会话交代。";
+export const STUCK_TURN = "这条消息一直没能确认结果（发送中断或执行端没有回应）。如果还需要，请再发一次。";
 async function isLegacy(tx: StoreTransaction, id: string): Promise<boolean> {
   const result = await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 AND legacy_at IS NOT NULL`, [...owner(tx), id]);
   return !!result.rowCount;
@@ -377,9 +378,10 @@ export const TASK_COUNT_QUESTION = /(?:交给|交代给|交办给|派给|给)了
 /** R8: "how many things did I hand you", from the task records (newest first). */
 export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>): string {
   if (!rows.length) return "你还没有交给我要动手做的事。";
-  const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "PAUSED" || s === "PAUSING" ? "已暂停"
-    : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
-  const order = ["在做", "排队中", "等你决定", "待核对", "已暂停", "已完成", "没做成"];
+  // Retest E P2: a cancelled task is counted as cancelled, never as 在做.
+  const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "CANCELLED" ? "已取消"
+    : s === "PAUSED" || s === "PAUSING" ? "已暂停" : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
+  const order = ["在做", "排队中", "等你决定", "待核对", "已暂停", "已完成", "没做成", "已取消"];
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(bucket(r.status), (counts.get(bucket(r.status)) ?? 0) + 1);
   const open = rows.filter(r => !["DONE", "FAILED", "CANCELLED"].includes(r.status)).slice(0, 5);
@@ -516,7 +518,7 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     });
     version++;
   }
-  const turn = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
+  const turn = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim,failOnRefusal:true})
     : await exchange(config, out);
   // Final review P0-1: a turn that ran at the default level because the chosen one could not be set says so.
   const state = (turn.status === "READY" || turn.status === "FAILED") && "run" in turn && turn.run?.fallback
@@ -714,8 +716,18 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       const turn = await database.transaction(storeScope(actor), async tx => {
         const chat = await head(tx, request.params.id);
         if (!chat) reject(404, "对话不存在或不可见。");
+        // Retest E P1-8 / P1-10: a turn left SUBMITTING (the process stopped mid-send), SUBMIT_UNKNOWN, or waiting on a
+        // card it already answered and never heard back from, kept the main session read-only for good. Three minutes
+        // after the message it ends FAILED with a plain line, so the owner can send again.
+        if (["SUBMIT_UNKNOWN", "WAITING_APPROVAL"].includes(chat.status) && !(chat.status === "WAITING_APPROVAL" && chat.run?.pending)) {
+          const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
+            WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-interval '3 minutes'`,
+            [...owner(tx), chat.turnId, STUCK_TURN]);
+          if (ended.rowCount) return;
+        }
         // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
-        if (!chat.thread || !["WORKING", "WAITING_APPROVAL"].includes(chat.status) || await isLegacy(tx, chat.id)) return;
+        if (!chat.thread || !(["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && chat.run))
+          || await isLegacy(tx, chat.id)) return;
         if(chat.botId?.startsWith("native:")){
           const origin=config.localTaskOrigin;
           if(!origin||!enabled(config,actor))reject(403,"此工作区未开放原生助手。");

@@ -137,6 +137,7 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
     app.post("/api/monitor/tasks/:id/confirmations/:cid", async () => ({ answered: true }));
     app.post("/api/monitor/chats/:id/respond", async () => ({ answered: true }));
     app.post("/api/monitor/tasks", async () => ({ accepted: true }));
+    app.get("/api/monitor/tasks", async () => ({ items: [{ id: "t1" }] }));
     app.post("/api/monitor/memory/decisions", async () => ({ counted: true }));
     app.post("/api/monitor/memory/preferences", async () => ({ created: true }));
     app.patch("/api/monitor/memory/preferences/:id", async () => ({ preference: {} }));
@@ -207,6 +208,15 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
       // The cookie alone, replayed by a script without sec-fetch-site, is still refused.
       expect((await app.inject({ method: "POST", url, headers: { ...host, cookie: cookieValue, "x-csrf-token": csrf },
         payload: { behavior: "allow" } })).statusCode).toBe(403);
+      // Retest P1-D: reads need the cookie too. With it the page reads; a process without it (curl, a page opened
+      // without the launch link) gets nothing.
+      expect((await app.inject({ method: "GET", url: "/api/monitor/tasks", headers: { ...browser, cookie: cookieValue } })).statusCode).toBe(200);
+      for (const headers of [host, browser]) {
+        const read = await app.inject({ method: "GET", url: "/api/monitor/tasks", headers });
+        expect(read.statusCode).toBe(403);
+        expect(read.json().error.code).toBe("LOCAL_CONFIRM_REQUIRED");
+        expect(read.body).not.toContain("t1");
+      }
     } finally {
       await app.close();
     }

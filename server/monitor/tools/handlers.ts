@@ -1,16 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
-import { folderDigest, gitRefusal, safeGit, SECRET_FILE, SECRET_PATHSPEC } from "./safe-git.ts";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { folderDigest, gitRefusal, reviewSnapshot, safeGit, SECRET_FILE, SECRET_PATHSPEC, SnapshotRefused } from "./safe-git.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
-import { runSandboxed, sandboxAvailable } from "../sandbox.ts";
+import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
 import { buildHealthResponse } from "../../routes/monitor/health.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import type { ToolRole } from "./registry.ts";
-import { SUB_TOOLS, SUB_BASE } from "./registry.ts";
+import { SUB_TOOLS, SUB_BASE, WIDENING_SUB_TOOLS } from "./registry.ts";
 import { tokens } from "./search.ts";
 import type { GatewayEnv } from "./gateway.ts";
 
@@ -25,7 +27,7 @@ export class ToolError extends Error {
   constructor(code: string, message: string) { super(message); this.code = code; }
 }
 export interface TaskContext { id: string; receipt: string; revision: number; attempt: number; workspace: string | null; managedBotId: string | null;
-  version: number | null; capability: string | null }
+  version: number | null; capability: string | null; thread?: string | null; maxTokens?: number }
 export interface HandlerContext {
   db: MonitorDatabase; scope: StoreScope;
   /** Present for tools whose effect stays in this database: the ledger row is written in it too. */
@@ -97,7 +99,11 @@ const ledgerQuery: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const calls = (await tx.query<{ tool: string; outcome: string; error_code: string | null; at: Date; role: string }>(`SELECT tool,outcome,error_code,at,role
     FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND (task_id=$4 OR approval_task_id=$4 OR (task_id IS NULL AND args->>'task' IN ($4::text,$5))) ORDER BY at DESC LIMIT 20`,
     [...owner(tx), t.id, t.receipt])).rows.reverse();
-  return json({ task: line(t), history: rows.map(r => `${r.at.toISOString()} ${r.from_status ?? "新建"}→${r.to_status}（${r.actor}）`),
+  // Design 4.5 / 9.3: the task's token use as the gateway last metered it.
+  const meter = (await tx.query<{ used: number; budget: number }>(`SELECT thread_tokens AS used,token_budget AS budget FROM monitor_tool_calls
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND thread_tokens IS NOT NULL ORDER BY at DESC LIMIT 1`, [...owner(tx), t.id])).rows[0];
+  return json({ task: line(t), ...(meter ? { tokens: { used: meter.used, budget: meter.budget, left: Math.max(0, meter.budget - meter.used) } } : {}),
+    history: rows.map(r => `${r.at.toISOString()} ${r.from_status ?? "新建"}→${r.to_status}（${r.actor}）`),
     tools: calls.map(c => `${c.at.toISOString()} ${c.role === "sub" ? "子 Bot" : "moni"} ${c.tool} ${c.outcome}${c.error_code ? "/" + c.error_code : ""}`) });
 });
 
@@ -214,6 +220,17 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
     if (item.runningVersion == null || item.runningVersion !== item.currentVersion)
       throw new ToolError("NEEDS_OWNER", `恢复会换上第 ${item.currentVersion} 版（暂停前运行的是${item.runningVersion == null ? "：没有" : `第 ${item.runningVersion} 版`}），换版本要主人确认：用 action:activate 并写 reason，会出确认卡。`);
   }
+  if (args.action === "update") {
+    // Design 6.11: a new version is a draft for the owner's review; it is replayed first and refused when too dense.
+    if (type !== "rule" || !args.definition || typeof args.definition !== "object") throw new ToolError("VALIDATION_ERROR", "update 只用于规则，要给新的 definition。");
+    const replay = await inTx(ctx, tx => replayRule(tx, args.definition));
+    if (replay.dense) throw denseRefusal(replay);
+    const v = await ctx.http("POST", `/rules/${id}/versions`, { requestId: requestId(ctx), name: item.name, definition: args.definition,
+      expectedVersion: item.currentVersion ?? 1 }) as { version: number };
+    const fresh = (await ctx.http("GET", "/rules") as { items: Versioned[] }).items.find(x => x.id === id);
+    return json({ rule: brief(fresh ?? { ...item, currentVersion: v.version }), version: v.version, replay: replay.note,
+      note: `已存为第 ${v.version} 版待审草稿；主人审过后用 rule_manage activate 换上（要主人确认）。正在运行的版本不变。` });
+  }
   const action = args.action === "resume" ? "activate" : String(args.action);
   if (action === "rollback" && !args.version) throw new ToolError("VALIDATION_ERROR", "回滚要给目标版本 version。");
   const body = { requestId: requestId(ctx), expectedVersion: args.action === "activate" && args.version ? args.version : item.currentVersion ?? 1, action,
@@ -247,6 +264,18 @@ export interface CardFacts { what: string; why: string; impact: string; rollback
  * nobody approved: no card, the Bot hears why) and its card is written in plain words from the real target.
  */
 export const CARD_FACTS: Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<CardFacts | null>> = {
+  // Retest A P1-18: a new sub-Bot that asks for MonitorBot tools beyond the base ones needs the same card (null: none asked).
+  bot_create: async (_ctx, args) => {
+    const spec = (args.spec ?? {}) as { name?: unknown; moniTools?: unknown };
+    const asked = Array.isArray(spec.moniTools) ? spec.moniTools.map(String).filter(t => WIDENING_SUB_TOOLS.includes(t)) : [];
+    if (!asked.length) return null;
+    return {
+      what: `新建子 Bot「${clip(String(spec.name ?? ""), 30)}」，带 MonitorBot 工具：${asked.join("、")}`,
+      why: clip(String((args.spec as { duty?: unknown })?.duty ?? ""), 300) || "（没写职责）",
+      impact: "它试跑通过后，新任务里就能调用这些工具（每次调用仍按任务授权检查，查数据还要你另外授权）。",
+      rollback: "让 moni 改它的配置把这些工具去掉，或停用这个子 Bot（bot_disable）。",
+    };
+  },
   // Audit P2-17: only adding MonitorBot tools to a sub-Bot needs the card (null: it runs as before).
   bot_configure: async (ctx, args) => {
     if (!Array.isArray(args.moniTools)) return null;
@@ -290,10 +319,52 @@ export const CARD_FACTS: Record<string, (ctx: HandlerContext, args: Record<strin
   },
 };
 
+/** Design 7.6: a rule that would alert on more than this share of its recent data (and at least DENSE_MIN times) is refused. */
+export const DENSE_SHARE = 0.3;
+export const DENSE_MIN = 5;
+export const REPLAY_DAYS = 7;
+const REPLAY_LIMIT = 500;
+export interface ReplayReport { days: number; samples: number; risk: number; pass: number; unknown: number; riskPerDay: number; source: string | null;
+  dense: boolean; note: string }
+
+/**
+ * Design 7.6 / 6.11: replay a rule definition over its source's recent data (the events its collector brought in,
+ * the last REPLAY_DAYS days, newest REPLAY_LIMIT) before it is registered or a new version is drafted. Read only.
+ */
+export async function replayRule(tx: StoreTransaction, definition: unknown): Promise<ReplayReport> {
+  const { evaluateRuleDefinition } = await import("../rule-evaluator.ts");
+  const d = (definition && typeof definition === "object" ? definition : {}) as Record<string, unknown>;
+  const source = typeof d.capabilityId === "string" ? d.capabilityId : null;
+  const base = { days: REPLAY_DAYS, samples: 0, risk: 0, pass: 0, unknown: 0, riskPerDay: 0, source, dense: false };
+  // A draft whose definition the evaluator cannot run yet (no checks) is still a draft the owner reviews; it just cannot be replayed.
+  try { evaluateRuleDefinition(d, {}); } catch (e) {
+    return { ...base, note: "规则定义还不能执行（" + clip((e as Error).message, 120) + "），没法用最近的数据回放；审核时请主人用「试算」核对。" };
+  }
+  if (!source) return { ...base, note: "定义里没有 capabilityId（数据能力），没有可回放的数据；审核时请主人用「试算」再核对。" };
+  const rows = (await tx.query<{ payload: Record<string, unknown> }>(`SELECT payload FROM source_events WHERE organization_id=$1 AND project_id=$2
+    AND source_id=$3 AND received_at>=clock_timestamp()-make_interval(days=>$4) ORDER BY received_at DESC LIMIT $5`,
+    [tx.scope.organizationId, tx.scope.projectId, source, REPLAY_DAYS, REPLAY_LIMIT])).rows;
+  const r = { ...base, samples: rows.length };
+  for (const row of rows) {
+    let outcome = "UNKNOWN";
+    try { outcome = evaluateRuleDefinition(d, { ...row.payload, ...(d.objectType ? { objectType: d.objectType } : {}) }).outcome; } catch { /* stays UNKNOWN */ }
+    if (outcome === "RISK") r.risk++; else if (outcome === "PASS") r.pass++; else r.unknown++;
+  }
+  r.riskPerDay = Math.round((r.risk / REPLAY_DAYS) * 10) / 10;
+  r.dense = r.risk >= DENSE_MIN && r.risk / Math.max(1, r.samples) > DENSE_SHARE;
+  const note = !rows.length ? `数据源最近 ${REPLAY_DAYS} 天没有数据，没法回放；上线后先看几天。`
+    : `用最近 ${REPLAY_DAYS} 天的 ${r.samples} 条数据回放：会告警 ${r.risk} 次（每天约 ${r.riskPerDay} 次），通过 ${r.pass}，判不了 ${r.unknown}。`;
+  return { ...r, note };
+}
+const denseRefusal = (r: ReplayReport) => new ToolError("TOO_DENSE", `${r.note}告警太密（超过 ${Math.round(DENSE_SHARE * 100)}% 的数据都会告警），没有登记。` +
+  "把条件收紧（提高阈值、加条件、缩小对象）再试。");
+
 const ruleRegister: Handler = async (ctx, args) => {
+  const replay = await inTx(ctx, tx => replayRule(tx, args.definition));
+  if (replay.dense) throw denseRefusal(replay);
   const out = await ctx.http("POST", "/rules", { requestId: requestId(ctx), name: args.name, ...(args.summary ? { summary: args.summary } : {}),
     definition: args.definition, ...(args.severity ? { severity: args.severity } : {}) }) as Versioned;
-  return json({ rule: brief(out), note: "已登记为待审草稿，主人审核通过后再用 rule_manage activate 启用（启用要主人确认）。" });
+  return json({ rule: brief(out), replay: replay.note, note: "已登记为待审草稿，主人审核通过后再用 rule_manage activate 启用（启用要主人确认）。" });
 };
 const collectorGenerate: Handler = async (ctx, args) => {
   const out = await ctx.http("POST", "/collectors", { requestId: requestId(ctx), name: args.name, ...(args.summary ? { summary: args.summary } : {}),
@@ -517,8 +588,10 @@ const botCreate: Handler = async (ctx, args) => {
     if (live.same) throw new ToolError("CONFLICT", `已经有主能力为 ${capability} 的子 Bot：复用它，或用 bot_configure 改它。`);
     if (live.n >= MAX_LIVE_BOTS) throw new ToolError("BUDGET_EXCEEDED", `子 Bot 已有 ${live.n} 个，到上限了：先停用不用的（bot_disable）。`);
     const botId = randomUUID();
-    await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,'TRIAL',$8)`, [...owner(tx), botId, capability, spec.name, spec.duty, spec.limits.idleReclaimMinutes]);
+    // Design 6.1: a temporary sub-Bot ends at expires_at (tools/sweeps.ts disables it and revokes what it held).
+    await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'TRIAL',$8,CASE WHEN $9::int IS NULL THEN NULL ELSE clock_timestamp()+make_interval(hours=>$9::int) END)`,
+      [...owner(tx), botId, capability, spec.name, spec.duty, spec.limits.idleReclaimMinutes, spec.temporary?.ttlHours ?? null]);
     await tx.query(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
       VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,$7,'CREATING')`, [...owner(tx), botId, randomUUID(), JSON.stringify(spec), specHash(spec)]);
     await enqueueCreate(tx, botId, 1);
@@ -549,19 +622,54 @@ const botDisable: Handler = async (ctx, args) => {
     const pending = (await tx.query<{ receipt: string }>(`SELECT receipt FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
       AND managed_bot_id=$4 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','PAUSED','CHECKING','UNKNOWN') ORDER BY created_at LIMIT 20`, [...owner(tx), b.id])).rows;
     if (pending.length) throw new ToolError("CONFLICT", `它还有没做完的任务：${pending.map(p => p.receipt).join("、")}。先等它们做完，或取消（task_cancel，暂停的任务也要取消）后再停用。`);
-    const versions = (await tx.query<{ upstream_bot_id: string }>(`UPDATE monitor_managed_bot_versions SET status='RECLAIMING',reason=coalesce(reason,$2)
-      WHERE managed_bot_id=$1 AND status IN ('ACTIVE','RETIRED','CANDIDATE','CREATING') RETURNING upstream_bot_id`, [b.id, "停用：" + clip(String(args.reason), 150)])).rows;
-    await tx.query(`UPDATE monitor_managed_bots SET status='RECLAIMED',updated_at=clock_timestamp() WHERE id=$1`, [b.id]);
-    const { revokeBotTokens } = await import("./gateway.ts");
-    await revokeBotTokens(tx, versions.map(v => v.upstream_bot_id), "bot_disabled");
-    const { armSweep } = await import("../managed-bots/runner.ts");
-    await armSweep(tx, 0);
-    await appendAudit(tx, { action: "managed_bot.disabled", objectType: "managed_bot", objectId: b.id, outcome: "SUCCEEDED",
-      details: { by: "moni", reason: clip(String(args.reason), 200), versions: versions.length } });
-    return { bot: b.id, name: b.name, versions: versions.length };
+    const versions = await disableBot(tx, b.id, "停用：" + clip(String(args.reason), 150), "bot_disabled", { by: "moni", reason: clip(String(args.reason), 200) });
+    return { bot: b.id, name: b.name, versions };
   });
   return json({ ...out, status: "disabled", note: "已停用，它的工具连接全部收回；历史和教训都保留。" });
 };
+
+/**
+ * Disable one sub-Bot: its versions go to reclaim, its tokens and task keys are revoked, and the sweep
+ * removes it upstream. Shared by bot_disable and the expiry of a temporary sub-Bot (design 6.1).
+ * Returns how many versions were reclaimed.
+ */
+export async function disableBot(tx: StoreTransaction, botId: string, why: string, revokeReason: string, details: Record<string, unknown>) {
+  const versions = (await tx.query<{ upstream_bot_id: string }>(`UPDATE monitor_managed_bot_versions SET status='RECLAIMING',reason=coalesce(reason,$2)
+    WHERE managed_bot_id=$1 AND status IN ('ACTIVE','RETIRED','CANDIDATE','CREATING') RETURNING upstream_bot_id`, [botId, why])).rows;
+  await tx.query(`UPDATE monitor_managed_bots SET status='RECLAIMED',updated_at=clock_timestamp() WHERE id=$1`, [botId]);
+  const { revokeBotTokens } = await import("./gateway.ts");
+  await revokeBotTokens(tx, versions.map(v => v.upstream_bot_id), revokeReason);
+  const { armSweep } = await import("../managed-bots/runner.ts");
+  await armSweep(tx, 0);
+  await appendAudit(tx, { action: "managed_bot.disabled", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
+    details: { ...details, versions: versions.length } });
+  return versions.length;
+}
+
+/**
+ * Design 6.1: temporary sub-Bots whose time is up. Their unfinished tasks are cancelled (a running one is
+ * stopped first), every grant of those tasks is revoked, then the Bot is disabled. Returns how many ended.
+ */
+export async function expireTemporaryBots(tx: StoreTransaction, now: Date) {
+  const due = (await tx.query<{ id: string; name: string }>(`SELECT id,name FROM monitor_managed_bots WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND expires_at<=$4 AND status IN ('CREATING','TRIAL','ACTIVE') ORDER BY expires_at LIMIT 20 FOR UPDATE SKIP LOCKED`, [...owner(tx), now])).rows;
+  for (const b of due) {
+    const tasks = (await tx.query<{ id: string }>(`SELECT id FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+      AND managed_bot_id=$4 AND status NOT IN ('DONE','FAILED','CANCELLED')`, [...owner(tx), b.id])).rows;
+    let grants = 0;
+    for (const t of tasks) {
+      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期" });
+      await revokeTaskKeysTx(tx, t.id, "bot_expired");
+      for (const g of (await listGrants(tx, t.id)).items.filter(g => g.state === "active")) { await revokeGrant(tx, g.id, "临时子 Bot 到期"); grants++; }
+    }
+    await disableBot(tx, b.id, "临时子 Bot 到期", "bot_expired", { by: "ttl", tasksCancelled: tasks.length, grantsRevoked: grants });
+    await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,title,body)
+      VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), "bot-expired:" + b.id, clip(`临时子 Bot「${b.name}」到期，已停用`, 300),
+        clip(`它的工具和授权已全部收回${tasks.length ? `，没做完的 ${tasks.length} 个任务已取消` : ""}。历史和教训都保留。`, 2000)]);
+  }
+  return due.length;
+}
 
 const botConfigure: Handler = async (ctx, args) => {
   const { validateSpec, specHash } = await import("../managed-bots/spec.ts");
@@ -661,20 +769,35 @@ const prCreate: Handler = async (ctx, args) => {
   // The head of the stored result (it may be cut at 8 KB): {"passed":true,"folder":"<sha256>"
   const checked = /^\{"passed":(true|false),"folder":(?:"([0-9a-f]{64})"|null)/.exec(last?.result ?? "");
   if (checked?.[1] !== "true") throw new ToolError("EVIDENCE_REQUIRED", "先用 test_run 自检并全部通过，再开 PR。");
-  const now = folderDigest(ws);
+  // Retest P0-A: git runs only on the server's own copy (reviewSnapshot), and the copy is what was checked.
+  const dest = join(sandboxDir(), "reviews", task.id);
+  let snap: { work: string; gitDir: string };
+  try { snap = reviewSnapshot(ws, dest); } catch (e) {
+    rmSync(dest, { recursive: true, force: true });
+    if (e instanceof SnapshotRefused) throw new ToolError("PERMISSION_DENIED", e.message);
+    throw e;
+  }
+  const now = folderDigest(snap.work);
   if (!now) throw new ToolError("FAILED", "任务目录太大（超过 2 万个文件或 200 MB），不能确认提交的就是自检过的内容。");
   if (!checked[2] || checked[2] !== now.digest) throw new ToolError("EVIDENCE_REQUIRED", "自检之后任务目录又改过了：再跑一次 test_run，通过后再开 PR。");
   const branch = `moni/${task.receipt.toLowerCase()}`;
-  for (const argv of [["checkout", "-B", branch], ["add", "-A", "--", ".", ...SECRET_PATHSPEC]]) {
-    const r = safeGit(ws, argv);
-    if (r.status !== 0) throw new ToolError("FAILED", clip(`git ${argv[0]} 失败：${r.stderr}`, 300));
-  }
-  const commit = safeGit(ws, ["commit", "--no-verify", "--allow-empty", "-m", clip(String(args.title), 120), "-m", `${String(args.body)}\n\n任务 ${task.receipt}，自检证据 test_run（本次执行）。`]);
-  if (commit.status !== 0) throw new ToolError("FAILED", clip("git commit 失败：" + commit.stderr, 300));
-  const sha = safeGit(ws, ["rev-parse", "HEAD"]).stdout.trim();
+  const git = (argv: string[]) => {
+    const r = safeGit(snap.work, argv, snap.gitDir);
+    // Retest P1-B: git's own words can quote a file it read; they go to the server log, not to the sub-Bot.
+    if (r.status !== 0) { process.stderr.write(`pr_create git ${argv[0]} failed: ${clip(r.stderr ?? "", 300)}\n`); throw new ToolError("FAILED", `git ${argv[0]} 失败（详情在服务日志）。`); }
+    return r.stdout.trim();
+  };
+  const head = safeGit(snap.work, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], snap.gitDir);
+  if (head.status === 0) git(["update-ref", "refs/heads/" + branch, head.stdout.trim()]);
+  git(["symbolic-ref", "HEAD", "refs/heads/" + branch]);
+  git(["add", "-A", "--", ".", ...SECRET_PATHSPEC]);
+  git(["commit", "--no-verify", "--allow-empty", "-m", clip(String(args.title), 120), "-m", `${String(args.body)}\n\n任务 ${task.receipt}，自检证据 test_run（本次执行）。`]);
+  const sha = git(["rev-parse", "HEAD"]);
+  rmSync(snap.work, { recursive: true, force: true });
   const skipped = now.files.filter(f => SECRET_FILE.test(f));
-  return json({ branch, commit: sha, ...(skipped.length ? { notCommitted: skipped.slice(0, 20) } : {}),
-    note: "已在任务目录提交到评审分支；不推送、不合并，合并永远由人决定。" + (skipped.length ? "像密钥的文件（.env、*.key 等）没有提交。" : "") });
+  return json({ branch, commit: sha, repository: snap.gitDir, ...(skipped.length ? { notCommitted: skipped.slice(0, 20) } : {}),
+    note: `已在服务端的评审仓库提交到评审分支（git fetch ${snap.gitDir} ${branch}）；任务目录的 .git 没有动。不推送、不合并，合并永远由人决定。` +
+      (skipped.length ? "像密钥的文件（.env、*.key 等）没有提交。" : "") });
 };
 
 const apiCall: Handler = async (ctx, args) => {

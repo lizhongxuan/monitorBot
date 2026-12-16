@@ -25,7 +25,7 @@
     "desktop:start": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts start",
     "desktop:stop": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts stop",
     "desktop:status": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts status",
-    "desktop:agent:install": "node --experimental-strip-types server/desktop/launch-agent.ts install",
+    "desktop:agent:install": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launch-agent.ts install",
     "desktop:uninstall": "node --env-file-if-exists=.env --experimental-strip-types server/desktop/launcher.ts uninstall"
   },
   "dependencies": {

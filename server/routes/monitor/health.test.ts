@@ -179,7 +179,7 @@ describe("monitor health response", () => {
       id: "bot-connectivity",
       severity: "warning",
       status: "UNAVAILABLE",
-      message: expect.stringContaining("明确失败的操作保持 FAILED，不会自动重发"),
+      message: expect.stringContaining("已经失败的操作不会自动重发"),
     }));
   });
 

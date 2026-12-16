@@ -13,10 +13,10 @@ const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "2-di
 
 // What a tool call did, from the executor's step kind, else its own name.
 const ACTIVITY: Record<string, string> = { write: "写文件", edit: "改文件", read: "读文件", shell: "运行命令", web: "搜索网页", fetch: "打开网页", browser: "操作浏览器", search: "搜索" };
-const NAMES: Record<string, string> = { "Tool Load": "加载工具", web_search: "搜索网页", "Fetch URL": "打开网页", "Write File": "写文件", "Read File": "读文件", ask_user: "询问用户" };
+const NAMES: Record<string, string> = { "Tool Load": "加载工具", web_search: "搜索网页", "Fetch URL": "打开网页", "Write File": "写文件", "Read File": "读文件", ask_user: "问你" };
 export const toolLabel = (e: Extract<UpstreamEntry, { kind: "tool" }>) => (e.activity && ACTIVITY[e.activity]) || NAMES[e.name] || e.name;
 export function cardLabel(e: Extract<UpstreamEntry, { kind: "card" }>): string {
-  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "等待确认" }[e.answer];
+  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "等你决定" }[e.answer];
   return `${e.permission ? "授权" : "确认"} · ${e.title} · ${answer}${e.by === "monitorbot" ? "（MonitorBot 回复）" : e.by === "person" ? "（在助手服务里回复）" : ""}`;
 }
 
@@ -70,9 +70,11 @@ function Transcript({ session }: { session: UpstreamSession }) {
       } catch (e) {
         if (controller.signal.aborted) return;
         const refused = e instanceof MonitorApiError && e.status < 500;
-        setError(refused ? e.message : "暂时读不到这个上游会话，正在重试…");
         // P2-5: a failed read of a live (or not yet known) session is tried again, waiting longer each time (up to 1 min).
-        if (!refused && failures < 8) timer = window.setTimeout(() => void load(), Math.min(60_000, 4000 * 2 ** failures++));
+        // Retest I P2: after the last try it no longer says it is retrying.
+        const again = !refused && failures < 8;
+        setError(refused ? e.message : again ? "暂时读不到这个上游会话，正在重试…" : "一直读不到这个上游会话，已停止重试：关闭后重新打开再试。");
+        if (again) timer = window.setTimeout(() => void load(), Math.min(60_000, 4000 * 2 ** failures++));
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }
     void load();
@@ -82,7 +84,7 @@ function Transcript({ session }: { session: UpstreamSession }) {
     if (!cursor) return;
     setLoading(true);
     try {
-      const page = await request<UpstreamTranscript>(`${endpoint}/${session.id}?before=${cursor}`);
+      const page = await request<UpstreamTranscript>(`${endpoint}/${session.id}?before=${encodeURIComponent(cursor)}`);
       setOlder(o => [...page.entries, ...o]);
       setCursor(page.before);
     } catch { setError("更早的记录读不到了，请关闭后重新打开。"); }

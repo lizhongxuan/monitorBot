@@ -134,7 +134,7 @@ try {
   await invalid("capabilities",{name:" ",sourceType:"api"});
   for(const width of [1320,1112,768,713,375,320]) {
     await page.setViewportSize({width,height:720});
-    for(const tab of ["Bot 对话","监控","监控需求","AI 述求箱","能力目录","系统健康","通知回执","操作记录","处理台","全部事件"]) {
+    for(const tab of ["Bot 对话","监控","监控需求","AI 述求箱","能力目录","系统健康","通知回执","操作记录","异常","全部异常"]) {
       await visit(tab);
       assert.equal(await page.locator('nav[aria-label="主导航"] [aria-current]').count(),1);
       assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="Bot 对话"?0:1);
@@ -155,9 +155,9 @@ try {
     }
   }
   await page.goBack();
-  await page.getByRole("main",{name:"待处理"}).waitFor();
+  await page.getByRole("main",{name:"没处理的"}).waitFor();
   await page.reload();
-  await page.getByRole("main",{name:"待处理"}).waitFor();
+  await page.getByRole("main",{name:"没处理的"}).waitFor();
   await visit("监控");
   await page.route("**/api/monitor/session",route=>route.fulfill({status:503,body:""}),{times:1});
   await visit("刷新数据");

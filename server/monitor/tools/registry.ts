@@ -57,9 +57,11 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) =>
 export const REGISTRY: readonly RegistryEntry[] = [
   // ----- group 1: management (main Bot only) -----
   { no: 1, name: "bot_create", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
-    description: "Create a sub-Bot from a full spec (same JSON as a plan's subBot); it is trial-run before any task. 建子 Bot。",
+    description: "Create a sub-Bot from a full spec (same JSON as a plan's subBot); it is trial-run before any task. spec.temporary {ttlHours} makes it end by itself. 建子 Bot、临时子 Bot。",
     keywords: ["建 bot", "新建子 bot", "创建机器人", "组队", "加一个助手", "create bot", "new sub-bot", "专长"],
-    inputSchema: obj({ spec: { type: "object", description: "SubBotSpec: name, duty, instructions, capabilities, model, tools, folder, limits, trial, moniTools?" } }, ["spec"]) },
+    inputSchema: obj({ spec: { type: "object", description: "SubBotSpec: name, duty, instructions, capabilities, model, tools, folder, limits, trial, moniTools?" } }, ["spec"]),
+    // Retest A P1-18: a new sub-Bot with MonitorBot tools beyond the base ones is the same widening as bot_configure's: owner's card.
+    confirm: { when: "widen", action: "bot.tools.widen" } },
   { no: 2, name: "bot_disable", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
     description: "Disable a sub-Bot that has no unfinished task; its tools and keys are revoked, its history kept. 停用子 Bot。",
     keywords: ["停用 bot", "下线子 bot", "关掉机器人", "撤掉", "回收 bot", "disable bot", "retire"],
@@ -102,9 +104,10 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["收回授权", "撤销权限", "取消授权", "revoke grant", "收权"],
     inputSchema: obj({ grant: uuid, reason: str(200) }, ["grant", "reason"]) },
   { no: 11, name: "rule_manage", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
-    description: "A trigger rule: list, pause (reason, at most hours), resume the version that was running, or (owner's card, with reason) activate a reviewed version or roll back. 规则管理。",
-    keywords: ["规则", "告警规则", "暂停规则", "恢复规则", "回滚规则", "启用规则", "rule", "alert rule", "阈值"],
-    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "activate", "rollback"] }, rule: uuid, version: { type: "integer", minimum: 1 },
+    description: "A trigger rule: list, pause (reason, at most hours), resume the version that was running, update (a new draft version, replayed on recent data first), or (owner's card, with reason) activate a reviewed version or roll back. 规则管理。",
+    keywords: ["规则", "告警规则", "暂停规则", "恢复规则", "回滚规则", "启用规则", "改规则", "rule", "alert rule", "阈值"],
+    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "update", "activate", "rollback"] }, rule: uuid, version: { type: "integer", minimum: 1 },
+      definition: { type: "object", description: "update: the new rule definition (replayed on the source's last 7 days; too many alerts is refused)." },
       reason: str(300, "Why; required for pause, activate and rollback (the owner reads it on the card)."), hours: pauseHours }, ["action"]),
     confirm: { when: "activate, rollback", action: "alert.criteria.change" } },
   { no: 12, name: "collector_manage", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
@@ -263,6 +266,8 @@ export const residentTools = (registry: readonly RegistryEntry[] = REGISTRY) => 
 export const SUB_TOOLS = REGISTRY.filter(t => t.kind === "tool" && t.roles.includes("sub")).map(t => t.name);
 /** Sub-Bot tools every version with a gateway carries, whatever it asked for (its own task only). */
 export const SUB_BASE = ["task_progress", "ledger_query"];
+/** Retest A P1-18 / D P1-21: sub-Bot tools that reach past the task's sandbox (write outside it, call out): a new sub-Bot gets them only through the owner's card. */
+export const WIDENING_SUB_TOOLS = ["pr_create", "sandbox_exec", "api_call"];
 
 export function listed(t: RegistryEntry, role: ToolRole) {
   // A sub-Bot's schema keeps task_key; the main Bot's drops it (it has no task).

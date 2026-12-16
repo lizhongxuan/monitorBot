@@ -5,18 +5,20 @@ import remarkGfm from "remark-gfm";
 import "./markdown-reply.css";
 
 const plugins = [remarkGfm, remarkBreaks];
+// Retest I P2: URL.parse is missing in older browsers (Safari < 18); a reply with a link then failed to show at all.
+const parseUrl = (text: string) => { try { return new URL(text); } catch { return null; } };
 const components: Components = {
   a({ children, href }) {
-    let url = href && URL.parse(href);
+    let url = href && parseUrl(href);
     if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
       return <>{children}</>;
 
     // GFM includes trailing Chinese punctuation and verification notes in bare URLs.
     let suffix = "";
-    if (typeof children === "string" && URL.parse(children)?.href === url.href) {
+    if (typeof children === "string" && parseUrl(children)?.href === url.href) {
       const end = children.search(/[。，“”！？、【】（）]/);
       if (end > 0) {
-        const trimmed = URL.parse(children.slice(0, end));
+        const trimmed = parseUrl(children.slice(0, end));
         if (!trimmed) return <>{children}</>;
         url = trimmed;
         suffix = children.slice(end);

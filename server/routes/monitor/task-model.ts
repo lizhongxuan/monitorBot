@@ -15,8 +15,8 @@ export function clean(text: unknown, max = 280) {
 export const taskText=(value:unknown)=>typeof value==="string"?value:"";
 const labels = new Map(Object.entries({
   queued:"已派发", resume:"已派发", dispatched:"已派发", working:"执行中", running:"执行中",
-  "parked.computer":"执行中", waiting:"等待协作", needs_input:"需要用户处理", "needs-input":"需要用户处理",
-  "waiting-on-you":"需要用户处理", completed:"已完成", failed:"失败", dead:"失败", cancelled:"已取消",
+  "parked.computer":"执行中", waiting:"等待协作", needs_input:"等你决定", "needs-input":"等你决定",
+  "waiting-on-you":"等你决定", completed:"已完成", failed:"失败", dead:"失败", cancelled:"已取消",
   stopped:"已停止", stalled:"进度停滞", "no-signal":"进度停滞", blocked:"受阻", paused:"已暂停",
   "limit-reached":"已达上限", missed:"错过执行",
 }));
@@ -25,7 +25,7 @@ export const conclusion = (state: string) => {
   switch (state) {
     case "已完成": return "已完成，未记录结果";
     case "失败": return "执行失败，未记录原因";
-    case "需要用户处理": return "等待你答复或确认授权";
+    case "等你决定": return "等你回答或决定要不要授权";
     case "已派发": return "已派发，等待开始执行";
     case "执行中": return "正在执行，尚未返回结果";
     case "等待协作": return "正在等待协作任务返回";
@@ -94,8 +94,8 @@ export function runs(source:Source, job:Job, allowed:Map<string,Source>): Run[] 
       const id = key(taskId,n.id);
       assignments.set(id,n);
       const need = job.needsInput?.find(v=>v.id===n.id);
-      const state = need && !ended(n.status) ? "需要用户处理" : stateOf(n.status);
-      const result = (state==="需要用户处理" && (taskText(need?.question) || taskText(n.question))) || taskText(n.outcomeDetail) ||
+      const state = need && !ended(n.status) ? "等你决定" : stateOf(n.status);
+      const result = (state==="等你决定" && (taskText(need?.question) || taskText(n.question))) || taskText(n.outcomeDetail) ||
         (interrupted(n) && "任务协调中断") ||
         (n.status==="failed" && n.result?.startsWith("Stopped because the tool call ") && n.result.includes("wasn't allowed") && "工具请求未获授权") || toolScopeFailure(n) || (n.status==="failed" && outcomes.get(n.outcome ?? "")) || taskText(n.result);
       const owner = allowed.get(n.threadId)!.task.bot;
@@ -115,7 +115,7 @@ export function runs(source:Source, job:Job, allowed:Map<string,Source>): Run[] 
     if (job.nodes.some(n=>n.rootId===root.id && !assignments.has(key(taskId,n.id)))) restricted=true;
     const only = scopes.size===1 && !restricted;
     const failed = nodes.slice(1).find(n=>n.state==="失败");
-    const waiting = nodes.find(n=>n.state==="需要用户处理");
+    const waiting = nodes.find(n=>n.state==="等你决定");
     const active = nodes.slice(1).find(n=>n.awaited!==false && ["执行中","等待协作","已派发"].includes(n.state));
     let state = main.state;
     let summary = main.result==="未记录结果" ? conclusion(state) : main.result;
@@ -123,7 +123,7 @@ export function runs(source:Source, job:Job, allowed:Map<string,Source>): Run[] 
       state="子任务失败";
       summary=failed.bot+" 的子任务失败 · "+failed.result;
     } else if (waiting || (only && job.state==="needs-input")) {
-      state="需要用户处理";
+      state="等你决定";
       summary=(waiting?.result!==conclusion(state) && waiting?.result) || (only && taskText(job.reason)) || conclusion(state);
     } else if (only && ["failed","stalled"].includes(job.state) && (!ended(root.status) || root.status==="completed")) {
       state=stateOf(job.state);

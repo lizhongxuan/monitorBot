@@ -26,5 +26,7 @@ describe("R8 how many things did I hand you", () => {
     expect(text).toMatch(/^你交给我的事一共 3 件：在做 1、等你决定 1、已完成 1。/);
     expect(text).toContain("T-000003「写便签」· 在做");
     expect(text).not.toContain("T-000001");
+    // Retest E P2: a cancelled one is 已取消, not 在做.
+    expect(taskCountAnswer([{ receipt: "T-000004", title: "取消的", status: "CANCELLED", acceptance: "NONE" }])).toMatch(/一共 1 件：已取消 1。/);
   });
 });

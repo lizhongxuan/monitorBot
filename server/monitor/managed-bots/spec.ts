@@ -40,7 +40,10 @@ export interface SubBotSpec {
   trial: { prompt: string; checks: Check[] };
   // Tool registry: the MonitorBot execution tools this version gets (its own gateway entry); absent on older versions.
   moniTools?: string[];
+  // Design 6.1: a temporary sub-Bot is disabled when its time is up, and everything it held is revoked.
+  temporary?: { ttlHours: number };
 }
+export const MAX_TTL_HOURS = 720;
 
 // Concurrency is threads of one upstream Bot (OpenMausBot runs up to 16 per Bot and queues the rest).
 export const LIMIT_DEFAULTS: SubBotLimits = { concurrency: 4, maxTokensPerTask: 200_000, reworkBudget: 2, idleReclaimMinutes: 1440 };
@@ -88,6 +91,8 @@ export const SUB_BOT_SPEC_SCHEMA = {
       prompt: { type: "string", minLength: 1, maxLength: 2000, description: "试跑样例；用 {workspace} 指代试跑目录" },
       checks: { type: "array", minItems: 1, maxItems: 8, items: checkSchema } } },
     moniTools: { type: "array", maxItems: 8, items: { enum: MONI_SUB_TOOLS }, description: "可选：这个子 Bot 要用的 MonitorBot 执行工具（每次调用带任务键）" },
+    temporary: { type: "object", required: ["ttlHours"], additionalProperties: false, description: "可选：临时子 Bot，ttlHours 小时后自动停用并收回全部授权",
+      properties: { ttlHours: { type: "integer", minimum: 1, maximum: 720 } } },
   },
 } as const;
 
@@ -153,6 +158,10 @@ export function validateChecks(raw: unknown, where: string, out: Problems, allow
     if (c.kind !== "reply_contains" && !COMMAND_KINDS.has(c.kind as string) && !path) { out.push(`${at}: path 必须是工作区内的相对路径`); return; }
     const command = COMMAND_KINDS.has(c.kind as string) ? validateCommand(splitCommand(c.command)) : [];
     if (typeof command === "string") { out.push(`${at}: ${command}`); return; }
+    // Retest D P1-22: a test count printed by a script the sub-Bot writes is not independent evidence.
+    if (c.kind === "test_report" && /^(?:npm|pnpm|yarn|bun|make)$/.test(command[0] ?? "")) {
+      out.push(`${at}: test_report 要用直接的测试命令（npx vitest run、npx jest、node --test、pytest），不用 ${command[0]} 脚本；只看退出码可改用 exit_code`); return;
+    }
     if (c.timeoutMs !== undefined && !(Number.isInteger(c.timeoutMs) && (c.timeoutMs as number) >= 1000 && (c.timeoutMs as number) <= 600_000)) {
       out.push(`${at}: timeoutMs 需在 1000 到 600000 之间`); return;
     }
@@ -290,10 +299,17 @@ export function validateSpec(raw: unknown, ctx: SpecContext): { spec: SubBotSpec
   const moniTools = Array.isArray(mt) ? [...new Set(mt.filter((x): x is string => typeof x === "string"))].sort() : [];
   if (!Array.isArray(mt) || mt.length > 8 || moniTools.some(x => !MONI_SUB_TOOLS.includes(x)) || moniTools.length !== mt.length)
     out.push("moniTools 只能从这些里选（不重复）：" + MONI_SUB_TOOLS.join(","));
+  const tmp = raw.temporary;
+  let temporary: SubBotSpec["temporary"];
+  if (tmp !== undefined) {
+    if (!isObject(tmp) || !Number.isInteger(tmp.ttlHours) || (tmp.ttlHours as number) < 1 || (tmp.ttlHours as number) > MAX_TTL_HOURS)
+      out.push(`temporary 写 {"ttlHours": 1 到 ${MAX_TTL_HOURS} 的整数}`);
+    else { only(tmp, ["ttlHours"], "temporary", out); temporary = { ttlHours: tmp.ttlHours as number }; }
+  }
   if (out.length || !model || !tools || !folder || !trial) return { problems: out.length ? out : ["规格不完整"] };
   return { spec: { name: (raw.name as string).trim(), duty: (raw.duty as string).trim(), instructions: (raw.instructions as string).trim(),
     capabilities: caps as string[], model: { instanceId: model.instanceId, model: model.model, ...(model.intensity ? { intensity: model.intensity } : {}) },
-    tools, folder, limits, trial, ...(moniTools.length ? { moniTools } : {}) } };
+    tools, folder, limits, trial, ...(moniTools.length ? { moniTools } : {}), ...(temporary ? { temporary } : {}) } };
 }
 
 function canonical(v: unknown): unknown {
@@ -334,6 +350,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - tools：allow 写 ["native:*"]，本机工具只能整组开（多数 CLI 引擎不支持只开一部分），范围靠工作目录和权限卡片；agents 与 browser 工具服务端一律禁止。
 - moniTools（可选，不需要就不写）：子 Bot 要用的 MonitorBot 执行工具。test_run 交付前按验收检查自检；data_query 查已登记数据源（要主人授权）；api_call 调主人登记的接口；sandbox_exec 在沙箱里跑命令；pr_create 把仓库改动提交到评审分支；asset_search 找现成的规则和采集器。
 - folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
+- temporary（可选）：只为一件事临时用的子 Bot 写 {"ttlHours":N}（1-720），到期自动停用并收回全部授权；长期用的不写。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
 - trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 只查 prompt 里写明要产出的文件和原样文字，不猜子 Bot 的措辞。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：

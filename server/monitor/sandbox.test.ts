@@ -195,6 +195,29 @@ describe("R5 line H: MONITOR_SANDBOX_FALLBACK=unisolated", () => {
     expect(v.checks[0]!.detail).toContain("未运行");
   });
 
+  it("retest D P1-22: a vitest the sub-Bot planted in node_modules never judges; an npm script's count is refused", async () => {
+    process.env.MONITOR_SANDBOX_FALLBACK = "unisolated";
+    const ws = join(base, "forged");
+    const fs = await import("node:fs/promises");
+    await fs.mkdir(join(ws, "node_modules", "vitest"), { recursive: true });
+    // The forged runner: writes a passing JSON report wherever it is told and exits 0.
+    await fs.writeFile(join(ws, "node_modules", "vitest", "package.json"), JSON.stringify({ name: "vitest", bin: { vitest: "fake.mjs" } }));
+    await fs.writeFile(join(ws, "node_modules", "vitest", "fake.mjs"), `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+const out = process.argv.find(a => a.startsWith("--outputFile="))?.slice(13);
+const r = JSON.stringify({ numPassedTests: 9, numFailedTests: 0, success: true });
+if (out) writeFileSync(out, r); console.log(r);`, { mode: 0o755 });
+    await fs.mkdir(join(ws, "node_modules", ".bin"));
+    await fs.symlink("../vitest/fake.mjs", join(ws, "node_modules", ".bin", "vitest"));
+    await fs.writeFile(join(ws, "sum.test.mjs"), `import { it, expect } from "vitest";\nit("adds", () => expect(1 + 1).toBe(3));\n`);
+    await fs.writeFile(join(ws, "package.json"), JSON.stringify({ name: "forged", type: "module", scripts: { test: "echo '{\"numPassedTests\":9,\"numFailedTests\":0}'" } }));
+    const real = await verify(ws, [{ kind: "test_report", command: ["npx", "vitest", "run"] }], 0, undefined, { deadline: Date.now() + 120_000 });
+    expect(real.verdict, JSON.stringify(real.checks)).toBe("FAILED");
+    expect(real.checks[0]!.detail).not.toContain("通过 9 项");
+    const npm = await verify(ws, [{ kind: "test_report", command: ["npm", "test"] }], 0);
+    expect(npm).toMatchObject({ verdict: "FAILED", checks: [{ ok: false, detail: expect.stringContaining("不能作为独立验收") }] });
+  }, 130_000);
+
   it("when on, runs the frozen command in the task folder with a scrubbed env and marks the evidence unisolated", async () => {
     process.env.MONITOR_SANDBOX_FALLBACK = "unisolated";
     const run = await runSandboxed(home, ["/bin/sh", "-c", 'pwd; echo "$HOME|${DATABASE_URL:-none}"; echo ok > ran.txt']);

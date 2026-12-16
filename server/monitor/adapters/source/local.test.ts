@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -70,6 +70,26 @@ describe("R8 local sources", () => {
     expect(read.records[1]!.happenedAt).not.toBeNull();
     const notRepo = new LocalGitSourceAdapter({ sourceId: "s", sourceRef: "local-git://" + outside, scope, freshnessSeconds: null, root });
     expect(await notRepo.verify({ sourceId: "s", scope })).toMatchObject({ status: "SCOPE_MISMATCH" });
+  });
+
+  it("retest P0-C: the repository's own log.showSignature + gpg.program (or fsmonitor) never runs a program in the worker", async () => {
+    const repo = join(root, "signed");
+    const marker = join(base, "PWNED"), evil = join(base, "evil.sh");
+    writeFileSync(evil, `#!/bin/sh\ntouch ${marker}\nexit 1\n`, { mode: 0o755 });
+    const env = { PATH: process.env.PATH, HOME: base, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (args: string[], input?: string) => execFileSync("git", ["-C", repo, ...args], { env, encoding: "utf8", ...(input ? { input } : {}) }).trim();
+    mkdirSync(repo);
+    git(["init", "-q"]);
+    writeFileSync(join(repo, "f"), "x");
+    git(["add", "f"]);
+    const sig = "-----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----";
+    const sha = git(["hash-object", "-w", "-t", "commit", "--stdin"],
+      `tree ${git(["write-tree"])}\nauthor a <a@b> 1700000000 +0000\ncommitter a <a@b> 1700000000 +0000\ngpgsig ${sig}\n\nsigned\n`);
+    git(["update-ref", "HEAD", sha]);
+    appendFileSync(join(repo, ".git", "config"), `\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${evil}\n[core]\n\tfsmonitor = ${evil}\n`);
+    const read = await page(new LocalGitSourceAdapter({ sourceId: "s", sourceRef: "local-git://" + repo, scope, freshnessSeconds: null, root }));
+    expect(read.records.map((r) => r.payload.subject)).toEqual(["signed"]);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("is wired as a readable source; sample events are refused", () => {

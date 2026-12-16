@@ -42,7 +42,7 @@ const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 export function plist(o: AgentOptions): string {
   const args = [o.node, `--env-file-if-exists=${join(o.repo, ".env")}`, "--experimental-strip-types", join(o.repo, "server", "desktop", "launcher.ts"), "start"];
-  const env: Record<string, string> = { MONITOR_HOME: o.home, MONITOR_OPEN_BROWSER: "0", PATH: o.path };
+  const env: Record<string, string> = { MONITOR_HOME: o.home, MONITOR_OPEN_BROWSER: "0", MONITOR_LAUNCH_AGENT: "1", PATH: o.path };
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

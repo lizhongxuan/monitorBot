@@ -553,7 +553,7 @@ const CONFIRMATION_TTL_MS = 30 * 60_000;
 
 /** One PA-02a confirmation per live card, bound to the task revision, thread, send and card digest. */
 async function openConfirmation(tx: StoreTransaction, input: { taskId: string; revision: number; thread: string; sendId: string; action: ChatAction }) {
-  await voidCardConfirmations(tx, input.taskId, input.action.id, "执行端的待确认请求已变化");
+  await voidCardConfirmations(tx, input.taskId, input.action.id, "执行端要你决定的事已变化");
   await requestConfirmation(tx, { taskId: input.taskId, revision: input.revision,
     action: input.action.kind === "permission" ? "tool.permission" : "question", actionDigest: input.action.id,
     targetDigest: requestDigest([input.thread, input.sendId, input.action.id]), ttlMs: CONFIRMATION_TTL_MS,
@@ -656,10 +656,16 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     // Tool final audit P1-7: a stop the owner asked for as a cancel ends the task (never queued again, never resumable).
     const cancel = (await tx.query<{ reason: string | null }>(`SELECT cancel_reason AS reason FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
       AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId])).rows[0]?.reason;
-    const status: TaskStatus = outcome === "UNKNOWN" ? "UNKNOWN" : cancel ? "CANCELLED" : revise ? "QUEUED" : "PAUSED";
-    const summary = outcome === "UNKNOWN" ? (revise ? "旧版本未确认停止，新需求暂不执行" : "暂停未得到确认，执行端可能仍在运行")
-      : cancel ? ("已取消，产物已保留：" + cancel).slice(0, 500) : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
+    // Retest C P1-7: only the cancel's own stop ends the task; a revise later on the same task (its cancel never
+    // confirmed) is a revise, and its cancel mark is cleared when the new version goes ahead.
+    const cancelling = !!cancel && !revise;
+    const status: TaskStatus = outcome === "UNKNOWN" ? "UNKNOWN" : cancelling ? "CANCELLED" : revise ? "QUEUED" : "PAUSED";
+    const summary = outcome === "UNKNOWN" ? (revise ? "旧版本未确认停止，新需求暂不执行"
+        : cancelling ? "取消未得到确认，执行端可能仍在运行；可以再点一次取消" : "暂停未得到确认，执行端可能仍在运行")
+      : cancelling ? ("已取消，产物已保留：" + cancel).slice(0, 500) : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
     if (!await writeBack(tx, key, { status, summary })) return;
+    if (status === "QUEUED" && cancel) await tx.query(`UPDATE monitor_tasks SET cancel_reason=NULL WHERE organization_id=$1 AND project_id=$2
+      AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId]);
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,
       attempt: task.attempt + 1, continueThread: task.thread_id!, reason: "revise" }, 0, TASK_COMMAND_PRIORITY);
     // The paused attempt's place in the history (TaskView.archived).
@@ -670,7 +676,7 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     await tx.query(`UPDATE monitor_task_commands SET status=$5,acked_at=clock_timestamp(),upstream_receipt=coalesce(upstream_receipt,'{}'::jsonb)||$6::jsonb
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='ACCEPTED'`,
       [user.organizationId, user.projectId, user.userId, p.commandId, outcome === "STOPPED" ? "APPLIED" : "UNKNOWN", JSON.stringify(receipt)]);
-    await appendAudit(tx, { action: cancel && outcome === "STOPPED" ? "task.cancel.stopped" : revise ? "task.revise.stopped" : "task.paused", objectType: "task", objectId: p.taskId,
+    await appendAudit(tx, { action: cancelling && outcome === "STOPPED" ? "task.cancel.stopped" : revise ? "task.revise.stopped" : "task.paused", objectType: "task", objectId: p.taskId,
       outcome: outcome === "STOPPED" ? "SUCCEEDED" : "FAILED", details: { commandId: p.commandId, ...receipt } });
   });
   const expired = command.age > pauseConfirmMs;

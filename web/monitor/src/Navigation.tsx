@@ -3,7 +3,7 @@ import type { Actor } from "./types";
 
 export const sections = {
   reviews: "监控列表", requests: "监控需求", gaps: "AI 述求箱", capabilities: "能力目录",
-  todo: "待处理", events: "全部事件", health: "运行概览", notifications: "通知回执", audit: "操作记录",
+  todo: "没处理的", events: "全部异常", health: "运行概览", notifications: "通知回执", audit: "操作记录",
   overview: "运行总览",
 };
 export type View = keyof typeof sections;
@@ -65,7 +65,7 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
       {(["chat","events","reviews","health"] as const).map(id => id === "chat" && !canChat ? null :
         <button key={id} aria-current={group===id ? "page":undefined} aria-description={id==="health" && healthAlert ? "有异常" : undefined}
           onClick={()=>navigate(id==="events" && canChat ? "todo" : id)}>
-          <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",reviews:"监控",events:"处理台",health:"系统健康"}[id]}
+          <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",reviews:"监控",events:"异常",health:"系统健康"}[id]}
           {/* The name stays "系统健康"; the dot is announced through the description. */}
           {id==="health" && healthAlert && <span className="nav-signal" aria-hidden="true" />}
         </button>)}
@@ -93,7 +93,7 @@ export function SectionTabs({view,navigate,canChat,canAudit,count=0}:Nav & {canC
     : ["reviews","requests","gaps","capabilities"];
   return <nav className="section-nav" aria-label="分类">
     {order.map(id=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id)}>
-      {sections[id]}{(id==="todo" || id==="gaps") && count>0 && <small aria-hidden="true">{count}</small>}
+      {sections[id]}{(id==="todo" || id==="gaps") && count>0 && <small aria-label={count + " 条"}>{count}</small>}
     </button>)}
   </nav>;
 }

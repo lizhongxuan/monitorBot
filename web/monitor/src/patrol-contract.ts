@@ -44,7 +44,7 @@ export interface PatrolFaultView {
   fixTaskReceipt: string | null;
 }
 
-export type FieldRemapStatus = "FAILED" | "NEEDS_CONFIRM" | "SWITCH_FAILED" | "SWITCHED" | "ROLLED_BACK";
+export type FieldRemapStatus = "FAILED" | "NEEDS_CONFIRM" | "SWITCH_FAILED" | "SWITCHED" | "ROLLED_BACK" | "SWITCHING";
 
 export interface FieldRemapGrantView {
   id: string;

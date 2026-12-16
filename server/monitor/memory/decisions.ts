@@ -109,7 +109,7 @@ export function streakOf(history: readonly DecisionRecord[], revokedAt?: Date | 
 export function delegateDecision(evaluation: Evaluation, ctx: MemoryContext): Delegation {
   const no = (reason: string): Delegation => ({ delegate: false, reason, basis: [] });
   if (alwaysConfirm(ctx.action.kind) || alwaysConfirm(ctx.pattern.action)) return no("这类操作必须每次由你确认，不按以往决定代办");
-  if (evaluation.decision !== "auto") return no("不在已授权范围内，需要你确认：" + evaluation.reason);
+  if (evaluation.decision !== "auto") return no("不在已授权范围内，要你决定：" + evaluation.reason);
   if (ctx.history.some(r => r.source === "user" && r.itemRef === ctx.itemRef)) return no("这件事你已经决定过");
   const streak = streakOf(ctx.history, ctx.revokedAt, ctx.itemRef);
   if (!streak.ready) return no(streak.reason);
@@ -162,7 +162,7 @@ export async function recordDecision(tx: StoreTransaction, input: DecisionInput)
      VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,'user')
      ON CONFLICT (organization_id,project_id,user_id,pattern_digest,item_ref) WHERE source='user'
      DO UPDATE SET choice=EXCLUDED.choice,decided_at=clock_timestamp(),task_id=EXCLUDED.task_id,task_revision=EXCLUDED.task_revision
-       WHERE d.choice IS DISTINCT FROM EXCLUDED.choice
+       WHERE d.choice IS DISTINCT FROM EXCLUDED.choice OR d.task_id IS DISTINCT FROM EXCLUDED.task_id OR d.task_revision IS DISTINCT FROM EXCLUDED.task_revision
      RETURNING d.id,(xmax=0) AS inserted`,
     [...owner(tx), randomUUID(), digest, JSON.stringify(pattern), itemRef, input.taskId ?? null, revision, choice])).rows[0];
   if (!written) {

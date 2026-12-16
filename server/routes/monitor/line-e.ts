@@ -73,6 +73,8 @@ export async function registerLineERoutes(app: FastifyInstance, deps: { config: 
       operationType: "monitor.field_remap.revoke", requestId: request.body.requestId, body: { grantId: request.params.id },
     }, async () => {
       const revoked = await revokeRemapGrant(tx, request.params.id);
+      // Retest F P2: revoking a standing permission is audited as granting it was.
+      if (revoked) await appendAudit(tx, actor, { action: "field_remap.revoke", objectType: "grant", objectId: request.params.id, outcome: "SUCCEEDED" });
       return revoked ? { status: 200, body: revoked } : { status: 409, body: errorBody("GRANT_NOT_ACTIVE", "预授权不存在或已撤销") };
     }));
     return response(reply, result);

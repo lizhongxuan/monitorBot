@@ -962,6 +962,72 @@ const hasDisposableDatabase = isDisposableTestDatabaseUrl(databaseUrl);
     expect(delivered.rows[0]).toMatchObject({ status: "DELIVERED", deliveryRef: expect.stringContaining("local-in-app:") });
   });
 
+  it("retest B P1-3: a Bot PASS on older data that arrived late never closes the newer problem or says it recovered", async () => {
+    const objectRef = "release-t09-bot-late-pass";
+    const source = await database.transaction(scope, (tx) => insertSourceEvent(tx, {
+      sourceId, sourceEventId: "t09-bot-late-risk", eventKey: "t09-bot-late-risk", objectRef,
+      payload: { objectType: "release", release: { inScope: true }, commit: { merged: true }, candidate: { association: "release-42", included: false } },
+      happenedAt: new Date(),
+    }));
+    expect(await evaluateSourceEvent(database, scope, { id: randomUUID(), payload: { sourceEventId: source.id, objectType: "release", objectRef } } as unknown as StoredJob))
+      .toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+    const row = (await database.transaction(scope, (tx) => tx.query<{ eventId: string; evidenceId: string; sourceId: string; sourceEventId: string;
+      receivedAt: Date; fields: Record<string, unknown> }>(
+      `SELECT e.id AS "eventId", ev.id AS "evidenceId", s.source_id AS "sourceId", s.id AS "sourceEventId", s.received_at AS "receivedAt",
+              ev.content->'fields' AS fields
+         FROM source_events s JOIN monitor_events e ON e.organization_id = s.organization_id AND e.project_id = s.project_id AND e.source_event_id = s.id
+         JOIN evidence ev ON ev.organization_id = e.organization_id AND ev.project_id = e.project_id AND ev.event_id = e.id
+        WHERE s.organization_id = $1 AND s.project_id = $2 AND s.id = $3 AND e.rule_version_id = $4`,
+      [scope.organizationId, scope.projectId, source.id, ruleVersionId]))).rows[0]!;
+    const checkId = "late-pass-check";
+    const plan: BotJudgmentPlan = {
+      sourceEventId: row.sourceEventId, sourceId: row.sourceId, objectType: "release", objectRef,
+      happenedAt: new Date(Date.now() - 3_600_000).toISOString(), receivedAt: new Date(row.receivedAt).toISOString(),
+      targets: [{ eventId: row.eventId, ruleId, ruleVersionId, ruleVersion: 1, severity: "HIGH", evidenceId: row.evidenceId,
+        evidence: { fields: row.fields }, forcedUnknown: [], deterministicOutcome: "PASS", deterministicReason: "Synthetic late pass.",
+        checks: [{ checkId, field: "release.inScope", operator: "equals", actualPresent: true, actualValue: true, expected: true, expectedOutcome: "PASS" }] }],
+    };
+    const parsed = parseBotVerdict(JSON.stringify({ kind: "verdict", items: [{ checkId, status: "PASS", reason: "ok", evidenceIds: [row.evidenceId] }] }), plan);
+    expect(await database.transaction(scope, (tx) => writeBotVerdicts(tx, scope, plan, parsed, "synthetic-late-bot", "1")))
+      .toEqual([{ eventId: row.eventId, outcome: "PASS" }]);
+    const after = (await database.transaction(scope, (tx) => tx.query<{ status: string; open: number; recovery: number; reason: string }>(
+      `SELECT e.status,
+              (SELECT count(*)::int FROM tickets t WHERE t.event_id = e.id AND t.status = 'OPEN') AS open,
+              (SELECT count(*)::int FROM notifications n JOIN tickets t ON t.id = n.ticket_id WHERE t.event_id = e.id
+                 AND n.summary->>'notificationKind' = 'RECOVERY') AS recovery,
+              (SELECT v.reason FROM verdicts v WHERE v.event_id = e.id AND v.model_id = 'synthetic-late-bot') AS reason
+         FROM monitor_events e WHERE e.organization_id = $1 AND e.project_id = $2 AND e.id = $3`,
+      [scope.organizationId, scope.projectId, row.eventId]))).rows[0]!;
+    expect(after).toMatchObject({ status: "OPEN", open: 1, recovery: 0 });
+    expect(after.reason).toContain("迟到的旧数据");
+  });
+
+  it("retest B P1-2 / P1-5: a source event the model path linked but never judged is judged on the retry (no skipped verdict)", async () => {
+    const { createOrMergeMonitorEvent, monitorEventCorrelationKey } = await import("./store/repositories.ts");
+    const objectRef = "release-t09-linked-unjudged";
+    const source = await database.transaction(scope, (tx) => insertSourceEvent(tx, {
+      sourceId, sourceEventId: "t09-linked-unjudged", eventKey: "t09-linked-unjudged", objectRef,
+      payload: { objectType: "release", release: { inScope: true }, commit: { merged: true }, candidate: { association: "release-42", included: false } },
+      happenedAt: new Date(),
+    }));
+    // The model path's first attempt: link committed, then rescheduled (no verdict yet).
+    await database.transaction(scope, (tx) => createOrMergeMonitorEvent(tx, { eventKey: `${source.id}:${ruleVersionId}`, sourceEventId: String(source.id),
+      collectorVersionId: null, correlationKey: monitorEventCorrelationKey("release", objectRef), title: `release · ${objectRef}`, objectType: "release",
+      objectRef, severity: "HIGH", ruleVersionId }));
+    // The retry falls back to the rules (e.g. the daily model limit was reached): it must write the verdict and ticket.
+    expect(await evaluateSourceEvent(database, scope, { id: randomUUID(), payload: { sourceEventId: source.id, objectType: "release", objectRef } } as unknown as StoredJob))
+      .toMatchObject({ status: "DONE", results: [{ outcome: "RISK" }] });
+    const judged = (await database.transaction(scope, (tx) => tx.query<{ verdicts: number; tickets: number }>(
+      `SELECT (SELECT count(*)::int FROM verdicts v WHERE v.event_id = e.id) AS verdicts, (SELECT count(*)::int FROM tickets t WHERE t.event_id = e.id) AS tickets
+         FROM monitor_events e WHERE e.organization_id = $1 AND e.project_id = $2 AND e.object_ref = $3`,
+      [scope.organizationId, scope.projectId, objectRef]))).rows[0]!;
+    expect(judged).toEqual({ verdicts: 1, tickets: 1 });
+    // A second run of the same job now skips it (it has its own verdict).
+    await evaluateSourceEvent(database, scope, { id: randomUUID(), payload: { sourceEventId: source.id, objectType: "release", objectRef } } as unknown as StoredJob);
+    expect((await database.transaction(scope, (tx) => tx.query(`SELECT 1 FROM verdicts v JOIN monitor_events e ON e.id = v.event_id
+      WHERE e.organization_id = $1 AND e.project_id = $2 AND e.object_ref = $3`, [scope.organizationId, scope.projectId, objectRef]))).rowCount).toBe(1);
+  });
+
   it("merges sustained risk by object, resolves its ticket on PASS, and opens a new event after recurrence", async () => {
     const objectRef = "release-t09-correlated-object";
     const evaluateSample = async (sourceEventId: string, included: boolean, sampleObjectRef = objectRef) => {

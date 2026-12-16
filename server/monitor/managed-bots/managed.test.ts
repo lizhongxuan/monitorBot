@@ -316,11 +316,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect([...fake.bots.values()].filter(b => b.id !== "main" && b.soul !== PLANNER_SOUL)).toHaveLength(1);
     // L1: every plan went to the planning Bot (no tools), none to the main Bot.
     const planner = plannerOf({ id: "main", name: "moni", instanceId: "local", model: "demo", intensity: "" });
-    // API engines (as OpenMausBot names them) plan with no tools at all; CLI engines keep only their native tools.
-    for (const id of ["openaiCompat", "openai-compat", "openai-compat-2", "groq"])
-      expect(plannerOf({ id: "main", name: "moni", instanceId: id, model: "m", intensity: "" }).managed!.toolScope.allow).toEqual([]);
-    for (const id of ["kiro", "codex", "minimaxCodeAgent"])
-      expect(plannerOf({ id: "main", name: "moni", instanceId: id, model: "m", intensity: "" }).managed!.toolScope.allow).toEqual(["native:*"]);
+    // Tool final audit P2-5: by the executor's own driverKind, not the instance's name. API engines plan with no tools
+    // at all (any instance id); CLI engines, and an engine whose kind was never read, keep only their native tools.
+    for (const kind of ["openai-compat", "groq", "mistral", "piAgent"])
+      expect(plannerOf({ id: "main", name: "moni", instanceId: "my-own-name", model: "m", intensity: "" }, kind).managed!.toolScope.allow).toEqual([]);
+    for (const kind of ["kiroAgent", "codex", "minimaxCodeAgent", undefined])
+      expect(plannerOf({ id: "main", name: "moni", instanceId: "openai-compat", model: "m", intensity: "" }, kind).managed!.toolScope.allow).toEqual(["native:*"]);
     expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, browser: false, toolScope: { allow: ["native:*"], deny: [] } });
     expect(fake.messages.filter(x => x.text.includes("你是主 Bot moni")).every(x => x.bot === "planner")).toBe(true);
     const trials = await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind='trial'");
@@ -1049,14 +1050,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     cfg.toolGateway = { url };
     try {
       plans.set("[网关子]", () => ({ capability: "csv-gateway", subBot: spec("csv-gateway", { instructions: "按需求导出订单，导出后核对表头。",
-        moniTools: ["test_run"] }), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+        moniTools: ["pr_create", "test_run"] }), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
       const t = await accept("[网关子] 导出订单 网关");
       // Drive job by job until the task runs on its sub-Bot.
       const [view] = await settle([t.id], 40, v => ["RUNNING", "DONE", "FAILED"].includes(v.status));
       expect(view!.status, view!.summary).toBe("RUNNING");
       const [v] = await q<{ upstream_bot_id: string; spec: { moniTools?: string[] } }>(`SELECT v.upstream_bot_id,v.spec FROM monitor_managed_bot_versions v
         JOIN monitor_managed_bots b ON b.id=v.managed_bot_id WHERE b.capability='csv-gateway'`);
+      // Retest D P1-21: pr_create widens past the sandbox, so the plan's sub-Bot is built without it and the owner is told.
       expect(v!.spec.moniTools).toEqual(["test_run"]);
+      expect((await q<{ body: string }>("SELECT body FROM monitor_reminders WHERE dedupe_key LIKE 'bot-tools-asked:%'"))[0]!.body).toContain("pr_create");
       const server = gatewayServer(v!.upstream_bot_id);
       // P0-B: bound to this version's upstream Bot only, and its scope names that server.
       expect(fake.mcp.get(server)).toMatchObject({ url, bot: v!.upstream_bot_id, enabled: true });
@@ -1559,7 +1562,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         s = (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string; messages: { content: string }[] }>();
         if (s.status === "READY" || s.status === "FAILED") return s;
       }
-      throw new Error("main turn did not settle: " + JSON.stringify(s).slice(0, 600));
+      throw new Error("main turn did not settle: " + JSON.stringify(await q("SELECT seq,status,left(message,60) AS m,left(answer,80) AS a,native_run FROM monitor_chat_turns WHERE chat_id=$1 AND status<>$$READY$$ ORDER BY seq", [main])).slice(0, 1500));
     };
     try {
       await say("我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");

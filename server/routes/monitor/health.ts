@@ -175,8 +175,8 @@ export function buildHealthResponse(
     severity: "unknown", status: "UNKNOWN",
   });
   if (metrics.expiredLeases > 0) issues.push({
-    id: "expired-leases", title: "后台任务租约已过期",
-    message: `${metrics.expiredLeases} 项运行中任务的租约已过期；检查 Worker 是否存活及任务是否被重新领取。`,
+    id: "expired-leases", title: "后台任务卡住了",
+    message: `${metrics.expiredLeases} 项运行中的后台任务超时没有回应；检查后台服务（worker）是否还在运行。`,
     severity: "warning", status: "EXPIRED",
   });
   if (metrics.queuedJobs > 0) issues.push({
@@ -185,8 +185,8 @@ export function buildHealthResponse(
     severity: "warning", status: "QUEUED",
   });
   if (metrics.botRateLimitedJobs > 0) issues.push({
-    id: "bot-rate-limited", title: "Bot 请求等待限流窗口",
-    message: `${metrics.botRateLimitedJobs} 项任务因 Bot API 限流等待重试；达到下一次重试时间后由 Worker 自动继续。`,
+    id: "bot-rate-limited", title: "助手请求在排队",
+    message: `${metrics.botRateLimitedJobs} 项任务因为请求太频繁在等待；到时间后会自动继续。`,
     severity: "warning", status: "RATE_LIMITED",
   });
   if (metrics.openGaps > 0) issues.push({
@@ -200,7 +200,7 @@ export function buildHealthResponse(
   });
   issues.push(currentUnavailableBots > 0 ? {
     id: "bot-connectivity", title: "助手服务连接",
-    message: `${currentUnavailableBots} 个 Bot 最近一次明确服务响应表明不可用；检查底座服务与受影响操作。明确失败的操作保持 FAILED，不会自动重发；后续成功调用会清除此连接告警。`,
+    message: `${currentUnavailableBots} 个 Bot 最近一次明确服务响应表明不可用；检查本机助手服务。已经失败的操作不会自动重发；之后调用成功，这条提示会自己消失。`,
     severity: "warning", status: "UNAVAILABLE",
   } : {
     id: "bot-connectivity", title: "助手服务连接",

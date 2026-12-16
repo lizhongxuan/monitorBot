@@ -56,8 +56,8 @@ export async function stopGoal(tx: StoreTransaction, goalId: string, requestId: 
 // Final review P1-1: a pass whose sub-Bot reported blocked on that attempt is "said" (子 Bot 说没做成), not passed.
 const SAID = `EXISTS (SELECT 1 FROM monitor_task_reports r WHERE r.task_id=t.id AND r.task_revision=t.revision AND r.attempt=t.attempt AND r.status='blocked')`;
 const COUNTS = `count(*)::int AS total,
-  count(*) FILTER (WHERE (t.status='DONE' OR (t.kind='monitor' AND t.acceptance='PASSED')) AND NOT ${SAID})::int AS passed,
-  count(*) FILTER (WHERE (t.status='DONE' OR (t.kind='monitor' AND t.acceptance='PASSED')) AND ${SAID})::int AS said,
+  count(*) FILTER (WHERE (t.status='DONE' OR (t.kind='monitor' AND t.acceptance='PASSED' AND t.status<>'CANCELLED')) AND NOT ${SAID})::int AS passed,
+  count(*) FILTER (WHERE (t.status='DONE' OR (t.kind='monitor' AND t.acceptance='PASSED' AND t.status<>'CANCELLED')) AND ${SAID})::int AS said,
   count(*) FILTER (WHERE t.status IN ('FAILED','CANCELLED'))::int AS failed,
   count(*) FILTER (WHERE NOT (t.status IN ('DONE','FAILED','CANCELLED') OR (t.kind='monitor' AND t.acceptance='PASSED')))::int AS open,
   count(*) FILTER (WHERE t.status='NEEDS_CONFIRM' OR EXISTS (SELECT 1 FROM monitor_confirmations c WHERE c.organization_id=t.organization_id

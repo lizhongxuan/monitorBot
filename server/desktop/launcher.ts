@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { mkdir, open, readFile, rm, statfs, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -61,9 +61,19 @@ const log = (line: string) => process.stdout.write(`[monitorbot] ${line}\n`);
 
 export interface LockInfo { pid: number; startedAt: string; url?: string; server?: number; worker?: number }
 
+/**
+ * Retest G2 P1-16: after a power loss the lock's pid may belong to an unrelated process; it was sent SIGUSR1/SIGTERM.
+ * A pid counts as the holder only while it runs this launcher (its command line names desktop/launcher.ts), and a
+ * process of another user (EPERM) never does. A pid that is gone, foreign or reused makes the lock stale.
+ */
 function alive(pid: number | undefined): boolean {
   if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  try { process.kill(pid, 0); } catch { return false; }
+  if (pid === process.pid) return true;
+  const ps = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 });
+  // shortcut: where ps itself cannot run (a sandboxed shell), the pid alone decides, as before.
+  if (ps.error || (ps.status !== 0 && !ps.stdout)) return !ps.error ? false : true;
+  return /desktop[\\/]launcher\.ts\b/.test(ps.stdout ?? "");
 }
 
 export async function readLock(path: string): Promise<LockInfo | undefined> {
@@ -238,14 +248,17 @@ function startChild(name: "server" | "worker", logs: string, env: NodeJS.Process
   const entry = join(REPO, "server", name === "server" ? "main.ts" : "worker.ts");
   const watch = pathToFileURL(join(REPO, "server", "desktop", "parent-watch.ts")).href;
   const fd = openSync(join(logs, `${name}.log`), "a", 0o600);
+  // Retest G2 P2: a spawn that fails later (EAGAIN, EMFILE) emits "error"; unhandled, it crashed the launcher.
+  // The child then reports exit like any other and the supervisor decides.
+  const onError = (e: Error) => log(`${name} 启动失败：${e.message}`);
   if (!onLink) {
     try {
       return spawn(process.execPath, ["--experimental-strip-types", "--import", watch, entry],
-        { cwd: REPO, env, stdio: ["ignore", fd, fd, "ipc"] });
+        { cwd: REPO, env, stdio: ["ignore", fd, fd, "ipc"] }).on("error", onError);
     } finally { closeSync(fd); }
   }
   const child = spawn(process.execPath, ["--experimental-strip-types", "--import", watch, entry],
-    { cwd: REPO, env, stdio: ["ignore", "pipe", fd, "ipc"] });
+    { cwd: REPO, env, stdio: ["ignore", "pipe", fd, "ipc"] }).on("error", onError);
   let rest = "";
   child.stdout!.setEncoding("utf8");
   child.stdout!.on("data", (chunk: string) => {
@@ -340,6 +353,12 @@ function stopChild(child: ChildProcess, ms = 15_000): Promise<void> {
 // --- commands --------------------------------------------------------------
 
 export async function start(env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  // A blocked browser port is refused before loadConfig writes anything (the kept session secret), so a refusal
+  // leaves MONITOR_HOME untouched.
+  const rawPort = Number(env.PORT ?? "4170");
+  if (Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65_535) {
+    try { checkBrowserPort(rawPort); } catch (error) { log((error as LauncherError).message); return EXIT.CONFIG; }
+  }
   let config: AppConfig;
   try { config = loadConfig(env); } catch (error) {
     log(`配置无效：${(error as Error).message}`);
@@ -374,7 +393,8 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     // Only the running launcher holds the launch link, so ask it to open the
     // browser (SIGUSR1); the plain address is the fallback (it can view, not confirm).
     log(`MonitorBot 已在运行（pid ${lock.holder.pid}），打开工作台。`);
-    // shortcut: trusts the lock's pid like acquireLock does; a pid reused after a crash would get the signal. Upgrade with a socket handshake if that shows up.
+    // Only a holder that is really a launcher gets the signal (never pid 0, which is the whole process group: retest G2 P2).
+    if (!alive(lock.holder.pid)) { await openBrowser(lock.holder.url ?? url, env); return EXIT.OK; }
     try { process.kill(lock.holder.pid, "SIGUSR1"); } catch { await openBrowser(lock.holder.url ?? url, env); }
     return EXIT.OK;
   }
@@ -384,7 +404,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
   process.once("SIGINT", onSignal);
   try {
     await checkDisk([paths.home, ...(env.MONITOR_PG_DATA?.trim() ? [env.MONITOR_PG_DATA.trim()] : [])],
-      Number(env.MONITOR_MIN_FREE_MB ?? 200));
+      Number.isFinite(Number(env.MONITOR_MIN_FREE_MB ?? 200)) ? Number(env.MONITOR_MIN_FREE_MB ?? 200) : 200); // retest G2 P2: "200MB" was NaN, which turned the check off
     const pg = await ensurePostgres(config, env, paths.logs);
     if (pg.started) log("已启动本机数据库。");
     const upgraded = await upgrade(config, paths.upgrade);
@@ -400,6 +420,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     children.push(startChild("server", paths.logs, childEnv, link => { printedLink = link; }), startChild("worker", paths.logs, childEnv));
     await updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! });
     await waitReady(new URL("/readyz", url).href, children);
+    if (stopping) return EXIT.OK;
     const bot = await checkOpenMausBot(config.localTaskOrigin ?? config.openMausBotBaseUrl);
     log(`ready ${JSON.stringify({ url, server: children[0]!.pid, worker: children[1]!.pid, openMausBot: bot })}`);
     if (bot === "offline") log("OpenMausBot 不在线：可以查看记录和监控，交办任务会排队，等它上线后再执行。");
@@ -407,6 +428,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     for (let i = 0; i < 20 && !printedLink && config.personal; i++) await new Promise(r => setTimeout(r, 100));
     const launchLink = config.personal ? await freshLink() : undefined;
     if (config.personal && !launchLink) log("没有拿到本机链接：页面可以查看，但不能确认或修改。请重新运行启动器。");
+    if (stopping) return EXIT.OK; // retest G2 P2: a stop during start-up does not go on to open the browser
     await openBrowser(launchLink ?? url, env);
     // Supervise: a quit signal stops cleanly (exit 0). Tool final audit P2-13: a child that dies is started again
     // here (it said "整体重启" and then only a LaunchAgent restarted anything; started by hand, MonitorBot stayed down).
@@ -414,7 +436,14 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     // and by hand the log says so.
     const code = await new Promise<number>(done => {
       const restarts: number[] = [];
-      const watch = (i: 0 | 1) => children[i]!.once("exit", (c, s) => {
+      // Retest G2 P1-15: a child that exited during start-up (before this listener existed) is handled at once;
+      // waiting for an "exit" already emitted left a dead worker behind a page that looked fine.
+      const watch = (i: 0 | 1) => {
+        const child = children[i]!;
+        if (child.exitCode !== null || child.signalCode !== null) onExit(i, child.exitCode, child.signalCode);
+        else child.once("exit", (c, s) => onExit(i, c, s));
+      };
+      const onExit = (i: 0 | 1, c: number | null, s: NodeJS.Signals | null) => {
         if (stopping) return;
         const name = i === 0 ? "server" : "worker";
         const now = Date.now();
@@ -427,10 +456,17 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
         }
         restarts.push(now);
         log(`${name} 意外退出（${s ?? c}），正在重启它。`);
-        children[i] = i === 0 ? startChild("server", paths.logs, childEnv, link => { printedLink = link; }) : startChild("worker", paths.logs, childEnv);
+        try {
+          children[i] = i === 0 ? startChild("server", paths.logs, childEnv, link => { printedLink = link; }) : startChild("worker", paths.logs, childEnv);
+        } catch (e) {
+          // Retest G2 P2: the log folder gone or the disk full while restarting: stop cleanly (exit 1), never crash.
+          log(`${name} 重启失败：${(e as Error).message}`);
+          done(EXIT.CHILD_FAILED);
+          return;
+        }
         void updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! }).catch(() => undefined);
         watch(i);
-      });
+      };
       watch(0);
       watch(1);
       const poll = setInterval(() => { if (stopping) { clearInterval(poll); done(EXIT.OK); } }, 100);
@@ -472,7 +508,13 @@ export async function uninstall(env: NodeJS.ProcessEnv = process.env, agent: { l
   const { uninstallAgent, agentOptions } = await import("./launch-agent.ts");
   if ((await stop(env)) !== EXIT.OK) return EXIT.CHILD_FAILED;
   await uninstallAgent(agentOptions({ ...agent, env }));
-  await rm(launcherPaths(env).home, { recursive: true, force: true });
+  // Retest G2 P2: only the launcher's own files go; a MONITOR_HOME set to ~, / or ~/Documents is never removed whole.
+  const paths = launcherPaths(env);
+  const home = homedir();
+  if (paths.home === "/" || paths.home === home || home.startsWith(paths.home + "/") || dirname(paths.home) === home) {
+    for (const p of [paths.lock, paths.upgrade, paths.logs, join(paths.home, "browser-session.json")]) await rm(p, { recursive: true, force: true });
+    log(`MONITOR_HOME（${paths.home}）不是 MonitorBot 自己的文件夹，只删了启动器的锁、升级记录和日志。`);
+  } else await rm(paths.home, { recursive: true, force: true });
   log("已卸载启动器和登录启动项。数据库内容没有删除。");
   return EXIT.OK;
 }
@@ -490,5 +532,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       : command === "status" ? status().then(s => { process.stdout.write(JSON.stringify(s) + "\n"); return s.running ? 0 : 3; })
         : command === "uninstall" ? uninstall(process.env, agent)
           : Promise.resolve((log(`未知命令 ${command}；可用 start | stop | status | uninstall`), EXIT.CONFIG));
-  run.then(code => { process.exitCode = code; }, error => { log(`失败：${(error as Error).message}`); process.exitCode = EXIT.CHILD_FAILED; });
+  // Retest G2 P2: a configuration error (78) never fixes itself; under the LaunchAgent (KeepAlive on a non-zero exit) it
+  // exited every 10 s forever. There it ends with 0 after the logged reason; the next login (or a fixed .env) tries again.
+  run.then(code => { process.exitCode = code === EXIT.CONFIG && process.env.MONITOR_LAUNCH_AGENT === "1" ? EXIT.OK : code; }, error => { log(`失败：${(error as Error).message}`); process.exitCode = EXIT.CHILD_FAILED; });
 }

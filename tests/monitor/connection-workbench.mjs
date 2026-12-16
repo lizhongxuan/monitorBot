@@ -79,7 +79,7 @@ try {
   await click("先审核采集方式");
   await by("批准采集方式").dblclick();
   await by("继续审核下一项").waitFor();
-  await click("处理台");
+  await click("异常");
   await click("监控");
   await click("管理");
   await by("继续审核下一项").waitFor();
@@ -112,7 +112,7 @@ try {
   await sample("expired");
   await write("验证并启用", 409);
   const expired = await batch();
-  await click("处理台");
+  await click("异常");
   await click("监控");
   await click("管理");
   assert.equal(await batch(), expired);

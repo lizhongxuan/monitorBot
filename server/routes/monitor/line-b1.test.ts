@@ -199,6 +199,35 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("line B1 PostgreSQL",
     expect((await call("POST", `requests/${requestId}/strategy/actions`, { expectedVersion: 4, action: "resume" })).status).toBe(409);
   });
 
+  it("retest F P1-11: a trial that failed after a clarification can be run again", async () => {
+    const id = await tx(async (t) => String((await createMonitorRequest(t, { title: "补充后重试", description: "x", objectType: "release", scope: {}, status: "GAPS" })).id));
+    const clarified = await call("POST", `requests/${id}/clarifications`, { answer: "只看 release 分支" });
+    expect(clarified.status, JSON.stringify(clarified.body)).toBe(202);
+    // That trial failed in the worker: the request stays TRIAGED with a FAILED trial.
+    await pool.query("UPDATE operations SET status='FAILED' WHERE id=$1", [clarified.body.operationId]);
+    await pool.query("UPDATE monitor_requests SET status='TRIAGED' WHERE id=$1", [id]);
+    const retried = await call("POST", `requests/${id}/trials`, {});
+    expect(retried.status, JSON.stringify(retried.body)).toBe(202);
+    expect(await count("SELECT count(*) FROM jobs WHERE kind='request.trial' AND aggregate_id=$1", [id])).toBe(2);
+  });
+
+  it("retest G1 P1-12: pausing the request that reused a collector does not stop a monitor that runs on it directly", async () => {
+    const { pollPausedByUser } = await import("../../monitor/collector-coverage.ts");
+    const capabilityId = await capability(QUERY_ONLY);
+    const collectorId = await activeCollector(capabilityId, [sample]);
+    const [cv] = (await pool.query("SELECT id FROM collector_versions WHERE collector_id=$1", [collectorId])).rows;
+    const request = await tx(async (t) => String((await createMonitorRequest(t, { title: "复用", description: "x", objectType: "release", scope: {} })).id));
+    await pool.query(`INSERT INTO monitor_strategies (id,organization_id,project_id,request_id,capability_id,collector_id,reused_collector,mode,chosen_by,
+      expected_latency_seconds,polls_per_day,reason,status,created_by,updated_by) VALUES ($1,$2,$3,$4,$5,$6,true,'POLL','AUTO',60,1,'r','PAUSED','u','u')`,
+      [randomUUID(), scope.organizationId, scope.projectId, request, capabilityId, collectorId]);
+    expect(await tx(t => pollPausedByUser(t, collectorId))).toBe(true);
+    // A monitor made on the 监控 page runs on the same collector: it keeps the collector polling.
+    const rule = await tx(t => createRuleWithVersion(t, { name: "direct-" + randomUUID().slice(0, 6),
+      content: { version: 1, definition: { capabilityId, objectType: "release", checks: [{ id: "c", field: "riskFlag", operator: "equals", value: true, outcome: "RISK" }] } } }));
+    await pool.query("UPDATE rules SET status='ACTIVE',running_collector_version_id=$2 WHERE id=$1", [rule.id, cv.id]);
+    expect(await tx(t => pollPausedByUser(t, collectorId))).toBe(false);
+  });
+
   it("PA-10: a request missing its scope asks only for that", async () => {
     const id = await tx(async (t) => String((await createMonitorRequest(t, { title: "x", description: "x", objectType: "release", scope: {} })).id));
     const proposal = (await call("GET", `requests/${id}/strategy`)).body.proposal;

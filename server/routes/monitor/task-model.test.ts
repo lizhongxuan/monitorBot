@@ -69,7 +69,7 @@ describe("read-only task projection",()=>{
   it("requires exact consent reason and does not count a returned parent as success",()=>{
     const r=display({state:"needs-input",nodes:[{...root,status:"completed"},child],
       needsInput:[{id:child.id,question:"请确认报表范围"}]});
-    expect(r.task).toMatchObject({state:"需要用户处理",summary:"请确认报表范围"});
+    expect(r.task).toMatchObject({state:"等你决定",summary:"请确认报表范围"});
     expect(r.nodes[1]?.parent).toBe(r.nodes[0]?.id);
     expect(display({nodes:[{...root,status:"completed"},child]}).task.state).toBe("执行中");
   });
@@ -86,7 +86,7 @@ describe("read-only task projection",()=>{
     const later={...root,id:"later",rootId:"later",startedAt:40,status:"needs_input",question:"等待答复"};
     const rows=runs(source,{...job,state:"needs-input",roots:["run","later"],
       nodes:[{...root,status:"completed",finishedAt:20,result:"已通过"},later]},allowed);
-    expect(rows.map(r=>r.task.state)).toEqual(["已完成","需要用户处理"]);
+    expect(rows.map(r=>r.task.state)).toEqual(["已完成","等你决定"]);
     expect(rows[0]?.task.id).not.toBe(rows[1]?.task.id);
     expect(rows[0]?.task.updatedAt).toBe(20);
     expect(rows[0]?.task.summary).toBe("已通过");

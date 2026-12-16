@@ -40,11 +40,15 @@ export function MemorySettings({ name }: { name: string }) {
     ]);
     setPrefs(p.items); setPatterns(d.items);
   }, []);
+  // Retest I P2: a failed first read said 正在读取… for good, with no way to try again.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => { setLoadFailed(false); setError(""); setAttempt(n => n + 1); };
   useEffect(() => {
     const controller = new AbortController();
-    load(controller.signal).catch(e => { if (!controller.signal.aborted) setError(errorText(e)); });
+    load(controller.signal).catch(e => { if (!controller.signal.aborted) { setError(errorText(e)); setLoadFailed(true); } });
     return () => controller.abort();
-  }, [load]);
+  }, [load, attempt]);
 
   async function run(work: () => Promise<unknown>) {
     setBusy(true); setError("");
@@ -99,7 +103,7 @@ export function MemorySettings({ name }: { name: string }) {
 
     <div className="mb-line"><strong>偏好</strong>{editing !== "new" && <button className="text-link" onClick={() => startEdit()} disabled={busy}>新增</button>}</div>
     {editing === "new" && form}
-    {!prefs ? <small>正在读取…</small> : !prefs.length && editing !== "new" ? <small>还没有记下偏好。</small> : null}
+    {!prefs ? (loadFailed ? <small>读不到偏好。<button className="text-link" onClick={retry}>重试</button></small> : <small>正在读取…</small>) : !prefs.length && editing !== "new" ? <small>还没有记下偏好。</small> : null}
     <ul className="memory-list" aria-label="偏好列表">
       {prefs?.map(p => editing === p.id ? <li key={p.id}>{form}</li> : <li key={p.id}>
         <span><b>{p.topic}</b>{p.value}<small>{p.project ? "项目 " + p.project : "全部项目"} · {when(p.updatedAt)}</small></span>
@@ -115,7 +119,7 @@ export function MemorySettings({ name }: { name: string }) {
     </ul>
 
     <div className="mb-line"><strong>习惯决定</strong><small>换项目、改条件、撤权或你改主意即重新累计</small></div>
-    {!patterns ? <small>正在读取…</small> : !patterns.length ? <small>还没有可沿用的决定。</small> : null}
+    {!patterns ? (loadFailed ? <small>读不到习惯决定。</small> : <small>正在读取…</small>) : !patterns.length ? <small>还没有可沿用的决定。</small> : null}
     <ul className="memory-list" aria-label="习惯决定列表">
       {patterns?.map(v => <li key={v.digest} className="memory-pattern">
         <span>

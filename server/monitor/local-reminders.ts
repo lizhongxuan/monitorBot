@@ -126,6 +126,16 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
         )).rows;
         // shortcut: a full page resumes from its last transaction id; rows at that id repeat and are deduplicated.
         if (rows.length === SCAN_LIMIT) next = rows.at(-1)!.xid;
+        // Retest G1 P2: a page whose rows all came from one transaction (one change of more than SCAN_LIMIT tasks) never
+        // moved the cursor; the rest of that transaction is read now and the cursor moves past it.
+        if (rows.length === SCAN_LIMIT && next === saved) {
+          const last = rows.at(-1)!;
+          rows.push(...(await tx.query<typeof last>(
+            `SELECT id, revision, status, title, summary, change_xid::text AS xid${blockedColumn} FROM monitor_tasks
+              WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid = $4::xid8 AND id > $5::uuid AND status = ANY($6)${single}
+              ORDER BY id LIMIT 20000`, [...owner, saved, last.id, [...RESULT_STATUSES]])).rows);
+          next = (BigInt(saved) + 1n).toString();
+        }
         for (const task of rows) {
           const result = await tx.query(
             `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, task_id, task_revision, title, body)

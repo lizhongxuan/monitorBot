@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, enqueueJob } from "../store/repositories.ts";
+import { expireTemporaryBots } from "./handlers.ts";
+import { sweepInvestigations } from "../investigations.ts";
 
 // The tool line's timed work, run by the worker every few seconds (database only, no model call):
 // - design 6.11 / audit P1-9: a rule or collector moni paused is resumed at its deadline and the owner is told;
@@ -79,8 +81,26 @@ async function expireApprovals(tx: StoreTransaction, now: Date) {
       AND expires_at<=$5`, [...owner(tx), r.approval_task_id, now]);
     await tx.query(`UPDATE monitor_tasks SET status='FAILED',summary='卡片过期了，你没有确认，所以没有执行。要做的话让 moni 重新发起。'
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='NEEDS_CONFIRM'`, [...owner(tx), r.approval_task_id]);
-    await notice(tx, "approval-expired:" + r.id, cut(r.title.replace(/^待你确认：/, "确认卡过期：") || "确认卡过期", 300),
+    await notice(tx, "approval-expired:" + r.id, cut(r.title.replace(/^(?:待你确认|等你决定)：/, "确认卡过期：") || "确认卡过期", 300),
       "这张确认卡在有效期内没有处理，已过期，没有执行。要做的话告诉 moni，它会重新发起一张卡。");
+  }
+  // Retest A P1-19: the owner answered the card (approve and settle run in two transactions) but the call never moved
+  // on (the process stopped between them, or settling failed): after two minutes it is closed, nothing was executed,
+  // the owner is told, and the card no longer holds one of the MAX_OPEN_CARDS places.
+  const stuck = (await tx.query<{ id: string; approval_task_id: string; title: string; state: string }>(`SELECT c.id,c.approval_task_id,t.title,f.state
+    FROM monitor_tool_calls c JOIN monitor_confirmations f ON f.organization_id=c.organization_id AND f.project_id=c.project_id AND f.user_id=c.user_id
+      AND f.id=c.confirmation_id
+    JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id AND t.id=c.approval_task_id
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.outcome='NEEDS_APPROVAL' AND f.state<>'PENDING'
+      AND coalesce(f.decided_at,f.created_at)<=$4::timestamptz-interval '2 minutes'
+    ORDER BY c.at LIMIT 50 FOR UPDATE OF c SKIP LOCKED`, [...owner(tx), now])).rows;
+  for (const r of stuck) {
+    await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='APPROVAL_INTERRUPTED',finished_at=clock_timestamp() WHERE id=$1`, [r.id]);
+    await tx.query(`UPDATE monitor_tasks SET status='FAILED',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+      AND status IN ('NEEDS_CONFIRM','RUNNING')`, [...owner(tx), r.approval_task_id,
+      r.state === "APPROVED" ? "你同意了，但服务没能接着执行（中途停了），所以没有执行。要做的话让 moni 重新发起。" : "这张卡已经失效，没有执行。要做的话让 moni 重新发起。"]);
+    await notice(tx, "approval-interrupted:" + r.id, cut(r.title.replace(/^(?:待你确认|等你决定)：/, "没有执行：") || "确认后没有执行", 300),
+      "你处理了这张确认卡，但服务没能接着执行，所以什么都没做。要做的话告诉 moni，它会重新发起一张卡。");
   }
   // Audit P2-7: an approved call that never came back.
   await tx.query(`UPDATE monitor_tool_calls SET outcome='UNKNOWN',error_code='INTERRUPTED',finished_at=clock_timestamp()
@@ -110,18 +130,55 @@ async function ageBots(tx: StoreTransaction, now: Date) {
   return { archived, stale };
 }
 
+/**
+ * Design 10.4: rules and collectors age by last_used_at (a rule judged an event, a collector collected).
+ * 14 days unused: stale and one reminder; 30 days: archived (never deleted, never paused: asset_archive
+ * restore:true brings it back) and one reminder. Used again after that: back to active by itself.
+ */
+async function ageConfigs(tx: StoreTransaction, now: Date) {
+  const out = { archived: 0, stale: 0 };
+  for (const [type, table, word] of [["rule", "rules", "规则"], ["collector", "collectors", "采集器"]] as const) {
+    // An automatic mark is taken back once the asset is used again (a manual archive stays).
+    await tx.query(`UPDATE monitor_asset_states s SET state='active',reason='又用上了，自动恢复',changed_at=clock_timestamp() FROM ${table} c
+      WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.asset_type=$4 AND s.asset_id=c.id::text
+        AND c.organization_id=s.organization_id AND c.project_id=s.project_id AND s.state IN ('stale','archived') AND s.reason LIKE '%天没用%'
+        AND c.last_used_at>s.changed_at`, [...owner(tx), type]);
+    for (const [state, days] of [["archived", ARCHIVE_DAYS], ["stale", STALE_DAYS]] as const) {
+      const rows = (await tx.query<{ id: string; name: string }>(`INSERT INTO monitor_asset_states (organization_id,project_id,user_id,asset_type,asset_id,state,reason)
+        SELECT $1,$2,$3,$4,c.id::text,$5,$6 FROM ${table} c
+          LEFT JOIN monitor_asset_states s ON s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.asset_type=$4 AND s.asset_id=c.id::text
+        WHERE c.organization_id=$1 AND c.project_id=$2 AND c.last_used_at<$7::timestamptz-make_interval(days=>$8)
+          AND (s.state IS NULL OR s.state='active' OR (s.state='stale' AND $5='archived' AND s.reason LIKE '%天没用%'))
+        ON CONFLICT (organization_id,project_id,user_id,asset_type,asset_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,changed_at=clock_timestamp()
+        RETURNING asset_id AS id, (SELECT name FROM ${table} WHERE id::text=asset_id) AS name`,
+        [...owner(tx), type, state, `${days} 天没用，${state === "archived" ? "自动归档（没有删除，可恢复）" : "标为可能过期"}`, now, days])).rows;
+      for (const r of rows) await notice(tx, `asset-${state}:${type}:${r.id}:${now.toISOString().slice(0, 10)}`,
+        `${word}「${r.name ?? r.id.slice(0, 8)}」${days} 天没用，${state === "archived" ? "已自动归档" : "可能过期"}`,
+        state === "archived" ? `没有删除、也没有停：检索里不再默认出现。要留着就告诉 moni「恢复${word}${r.name ?? ""}」（asset_archive restore）。`
+          : `再过 ${ARCHIVE_DAYS - STALE_DAYS} 天还没用就自动归档。还要用就不用管；不要了可以让 moni 停用它。`);
+      out[state] += rows.length;
+    }
+  }
+  return out;
+}
+
 /** One pass for every active member of a project. */
 export async function toolSweep(database: MonitorDatabase, projectScope: StoreScope, now = new Date()) {
   const members = (await database.transaction(projectScope, tx => tx.query<{ userId: string }>(`SELECT user_id AS "userId" FROM project_memberships
     WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`, [projectScope.organizationId, projectScope.projectId]))).rows;
-  const out = { pauses: 0, approvals: 0, archived: 0, stale: 0 };
+  const out = { pauses: 0, approvals: 0, archived: 0, stale: 0, expired: 0, investigated: 0, fellBack: 0 };
   for (const { userId } of members) {
     await database.transaction({ ...projectScope, userId }, async tx => {
       out.pauses += await endPauses(tx, now);
       out.approvals += await expireApprovals(tx, now);
-      const aged = await ageBots(tx, now);
-      out.archived += aged.archived;
-      out.stale += aged.stale;
+      out.expired += await expireTemporaryBots(tx, now);
+      const inv = await sweepInvestigations(tx, now);
+      out.investigated += inv.decided;
+      out.fellBack += inv.fellBack;
+      for (const aged of [await ageBots(tx, now), await ageConfigs(tx, now)]) {
+        out.archived += aged.archived;
+        out.stale += aged.stale;
+      }
     });
   }
   return out;
