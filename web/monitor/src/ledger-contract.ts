@@ -53,7 +53,7 @@ export interface WorkGoalView {
   failed: number;
   /** Items without a result yet. */
   open: number;
-  /** Items waiting for the owner (NEEDS_CONFIRM). */
+  /** Items waiting for the owner: NEEDS_CONFIRM, or an open card in any state (e.g. 扩权 while CHECKING). */
   needsYou: number;
   createdAt: string;
   updatedAt: string;

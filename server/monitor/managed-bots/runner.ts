@@ -919,6 +919,13 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
   if (status === "gone") return failTask(deps, user, job, p, "子 Bot 已不可用，未派活", "QUEUED");
 }
 
+/** First line of a check's detail, at most 80 characters, "…" when cut. */
+export function shortDetail(detail: string | undefined): string {
+  const line = (detail ?? "失败").split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? "失败";
+  const chars = [...line];
+  return chars.length > 80 || (detail !== undefined && detail.trim() !== line) ? chars.slice(0, 80).join("") + "…" : line;
+}
+
 /** PA-21: the engine (model.instanceId, e.g. "kiro") of the sub-Bot version a task is bound to. */
 async function subBotEngine(tx: StoreTransaction, taskId: string): Promise<string | null> {
   return (await tx.query<{ engine: string | null }>(`SELECT v.spec->'model'->>'instanceId' AS engine FROM monitor_tasks t
@@ -1084,7 +1091,9 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       return;
     }
     const failed = recorded.checks.filter(c => !c.ok);
-    const why = failed.map(c => `${c.name}：${c.detail ?? "失败"}`).join("；").slice(0, 300);
+    // PA-21 review P2-C: cards and summaries get the check and one short line; raw output (stacks)
+    // stays in the acceptance evidence of the sub-session.
+    const why = failed.map(c => `${c.name}：${shortDetail(c.detail)}`).join("；").slice(0, 300);
     // The miss becomes a regression sample every later configuration must pass.
     // R6 P1-7: with the folder's inputs from before the sub-Bot ran and the main Bot's check files; P2-16: secrets masked.
     const files = await sampleCheckFiles(criteria);
@@ -1191,6 +1200,8 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
     const task = await loadTask(tx, taskId, true);
     const pending = task?.native_run?.pending;
     if (!task || !pending?.id.startsWith(REWORK_CARD)) return false;
+    // PA-21 review P2-E: the owner's own choice is recorded as actor "person" in task events.
+    await tx.query("SELECT set_config('app.actor','person',true)");
     const decision = { actionId: pending.id, ...body } as ChatDecision;
     if (task.status !== "NEEDS_CONFIRM" || !matchesAction(pending, decision)) throw Object.assign(new Error("确认已失效，请查看任务的最新状态。"), { statusCode: 409 });
     const used = await tx.query(`UPDATE monitor_confirmations SET state='CONSUMED',decided_at=clock_timestamp(),consumed_at=clock_timestamp(),decision=$9::jsonb

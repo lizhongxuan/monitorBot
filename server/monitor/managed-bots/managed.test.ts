@@ -52,7 +52,8 @@ function fakeUpstream() {
   let n = 0;
   const hooks = {
     plan: (_text: string, _first: string): string => "{}",
-    sub: (_soul: string, _text: string, _ws: string | undefined): SubResult => ({ reply: "完成" }),
+    // text: every message of the thread so far; latest: just the one being answered.
+    sub: (_soul: string, _text: string, _ws: string | undefined, _latest?: string): SubResult => ({ reply: "完成" }),
     refuseCreate: undefined as undefined | ((name: string) => boolean),
     failSubSends: 0,
     // PA-21 P2-1: runs before a sub-Bot thread's messages are returned (between a refresh's read and its write-back).
@@ -125,8 +126,10 @@ function fakeUpstream() {
         let reply: string;
         if (bot.id === "main") reply = hooks.plan(input.text, t.lines.find(l => l.role === "user")!.text!);
         else {
-          const ws = /工作目录：(.+?)。/.exec(input.text)?.[1];
-          const out = hooks.sub(bot.soul ?? "", input.text, ws);
+          // Like a real sub-Bot, it reads the whole thread: a continuation says only what is new (PA-21 review P1-B).
+          const all = t.lines.filter(l => l.role === "user").map(l => l.text ?? "").join("\n\n");
+          const ws = /工作目录：(.+?)。/.exec(all)?.[1];
+          const out = hooks.sub(bot.soul ?? "", all, ws, input.text);
           for (const [file, content] of Object.entries(out.files ?? {})) {
             if (!ws) continue;
             await mkdir(dirname(join(ws, file)), { recursive: true });
@@ -993,6 +996,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(await q<{ attempt: number; status: string }>("SELECT attempt,status FROM monitor_task_reports WHERE task_id=$1 ORDER BY attempt", [t.id]))
         .toEqual([{ attempt: 1, status: "blocked" }, { attempt: 2, status: "blocked" }, { attempt: 3, status: "none" }]);
       expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [t.id])).toHaveLength(1);
+      // Review P1-B: a rework in the same thread says what failed and "redo", not the whole task again.
+      // Only this task's threads (the ones its first message opened), not other tests' reworks.
+      const mine = new Set(fake.messages.filter(m => m.bot !== "main" && m.text.includes("[卡住]")).map(m => m.thread));
+      const reworks = fake.messages.filter(m => mine.has(m.thread) && m.text.startsWith("服务端独立验收没有通过"));
+      expect(reworks.length).toBeGreaterThanOrEqual(2);
+      for (const m of reworks) expect(m.text).not.toMatch(/新任务 T-|需求：\n/);
     } finally { fake.hooks.sub = sub; ledger = false; }
   }, 60_000);
 
@@ -1023,12 +1032,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // The rule follows the bound sub-Bot version's engine; pretend the order-export sub-Bot runs on kiro.
     const engine = (to: string) => q(`UPDATE monitor_managed_bot_versions SET spec=jsonb_set(spec,'{model,instanceId}',to_jsonb($1::text))
       WHERE managed_bot_id IN (SELECT id FROM monitor_managed_bots WHERE capability='order-export')`, [to]);
-    plans.set("[问格式]", () => ({ capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    // Review P1-A: before the answer the main Bot guesses a CSV check; with the answer (a new revision) it plans for JSON.
+    plans.set("[问格式]", text => ({ capability: "order-export", subBot: null, acceptance: { checks: text.includes("我的回答：JSON")
+      ? [{ kind: "file_contains", path: "orders.json", text: "订单号" }] : [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
     const seen: string[] = [];
-    fake.hooks.sub = (soul, text, ws) => {
+    fake.hooks.sub = (soul, text, ws, latest) => {
       if (!text.includes("[问格式]") && !text.includes("我的回答")) return sub(soul, text, ws);
-      seen.push(text);
-      return text.includes("我的回答：CSV") ? { files: { "orders.csv": header(["订单号"]) }, reply: "按 CSV 导出好了" }
+      seen.push(latest ?? text);
+      // The sub-Bot's own block cannot carry checks: it is voided, not read.
+      return text.includes("我的回答：JSON") ? { files: { "orders.json": "{\"订单号\":1001}" }, reply: "按 JSON 导出好了" }
         : { reply: "格式要你定。\n```moni-report\n{\"status\":\"question\",\"question\":\"导出成 CSV 还是 JSON？\",\"options\":[\"CSV\",\"JSON\"]}\n```" };
     };
     try {
@@ -1041,17 +1053,26 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // Not a result: no verdict was taken and no rework planned.
       expect(await q("SELECT 1 FROM monitor_task_acceptance_results WHERE task_id=$1", [t.id])).toEqual([]);
       expect((await q<{ status: string }>("SELECT status FROM monitor_task_reports WHERE task_id=$1", [t.id])).map(r => r.status)).toEqual(["question"]);
-      const answered = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "CSV" });
+      expect(asked!.confirmation!.action).toMatchObject({ detail: expect.stringContaining("你的回答会更新这件事的要求和验收") });
+      const answered = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "JSON" });
       expect(answered.statusCode).toBe(200);
       const [done] = await settle([t.id]);
-      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
-      // The answer went to the same thread as the next attempt.
+      // The answer is the owner's revision 2, checked against criteria planned for it (not the frozen CSV guess).
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2, revision: 2 });
+      expect(await q<{ task_revision: number; kind: string }>(`SELECT task_revision,checks->0->>'kind' AS kind FROM monitor_task_acceptance_criteria
+        WHERE task_id=$1 ORDER BY task_revision`, [t.id])).toEqual([{ task_revision: 1, kind: "csv_header" }, { task_revision: 2, kind: "file_contains" }]);
+      const [spec] = await q<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=2", [t.id]);
+      expect(spec!.spec).toMatch(/【第 2 版修改，与上文冲突时以此为准】\n你问我：导出成 CSV 还是 JSON？\n我的回答：JSON$/);
+      // Recorded as the owner's change.
+      expect(await q("SELECT 1 FROM monitor_task_events WHERE task_id=$1 AND revision=2 AND actor='person'", [t.id])).toHaveLength(1);
+      // Review P1-B: the answer went to the same thread with only the question, the answer and "continue".
       const threads = fake.messages.filter(m => m.bot !== "main" && (m.text.includes("[问格式]") || m.text.includes("我的回答"))).map(m => m.thread);
       expect(new Set(threads).size).toBe(1);
-      expect(seen[1]).toMatch(/你问我：导出成 CSV 还是 JSON？\n我的回答：CSV/);
+      expect(seen[1]).toMatch(/^你问我：导出成 CSV 还是 JSON？\n我的回答：JSON\n\n需求已按这个回答更新为第 2 版/);
+      expect(seen[1]).not.toMatch(/新任务 T-|需求：|moni-report/);
       expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [t.id])).toEqual([]);
       // A second answer to the used card is refused.
-      expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "JSON" })).statusCode).toBe(409);
+      expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "CSV" })).statusCode).toBe(409);
       // The rule follows the bound version's engine: a kiro sub-Bot is never told to use an ask tool.
       await engine("kiro");
       const kiroBrief = await database.transaction(user, tx => managedMessage(tx, t.id, 1, "需求", t.receipt, true));

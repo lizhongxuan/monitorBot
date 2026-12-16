@@ -111,6 +111,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       const { id, confirmationId } = request.params;
       // A server-side request (扩权, 合并, 发布, 告警) is answered here; an executor card goes back to the executor.
       const served = await tx(request, async t => {
+        await person(t);
         if (!alwaysConfirm(await confirmationAction(t, id, confirmationId) ?? "")) return false;
         await answerTaskConfirmation(t, id, confirmationId, request.body);
         return true;

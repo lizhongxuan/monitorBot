@@ -8,19 +8,26 @@ import { appendAudit } from "../store/repositories.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { requestConfirmation } from "../authorization.ts";
-import { enqueueDispatch, sendIdOf } from "../tasks.ts";
+import { commandTask, sendIdOf } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { ASK_CARD, askCardId, clippedNote, type ParsedReport } from "./report.ts";
 
 export const ASK_TTL_MS = 24 * 3_600_000;
+/** Review P2-H: at most this many question cards per task; the next question counts as blocked. */
+export const MAX_ASKS = 5;
+/** How many questions the sub-Bot already asked on this task (all revisions: each answer is a new one). */
+export async function questionsAsked(tx: StoreTransaction, taskId: string): Promise<number> {
+  return (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_task_reports WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND task_id=$4 AND status='question'`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0]!.n;
+}
 /** What a "deny" on a question card tells the sub-Bot. */
 export const NO_ANSWER = "主人没有回答，请按最稳妥的做法自己决定，并在结果里写明你的选择。";
 
 /** The card the owner sees for a question block. The sub-Bot's words are data, shown as text. */
 export function askAction(key: { taskId: string; revision: number; attempt: number }, report: ParsedReport): Extract<ChatAction, { kind: "question" }> {
   return { kind: "question", id: askCardId(key), turnId: sendIdOf(key), title: (report.why + clippedNote(report.whyClipped)).slice(0, 400),
-    detail: "子 Bot 在问你。回答后它在同一个子会话里接着做。", options: report.options };
+    detail: "子 Bot 在问你。你的回答会更新这件事的要求和验收，它在同一个子会话里接着做。", options: report.options };
 }
 
 /** Open the card's confirmation (bound to this revision and card, expires in 24 h). */
@@ -41,6 +48,8 @@ interface Row { id: string; status: string; revision: number; attempt: number; t
 export async function respondAsk(database: MonitorDatabase, user: StoreScope, taskId: string, confirmationId: string, body: TaskConfirmationBody): Promise<boolean> {
   return database.transaction(user, async tx => {
     const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId];
+    // Review P2-E: the owner's answer is recorded as actor "person" in task events.
+    await tx.query("SELECT set_config('app.actor','person',true)");
     const task = (await tx.query<Row>(`SELECT id,status,revision,attempt,thread_id,native_run FROM monitor_tasks
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 FOR UPDATE`, keys)).rows[0];
     const pending = task?.native_run?.pending;
@@ -53,13 +62,12 @@ export async function respondAsk(database: MonitorDatabase, user: StoreScope, ta
       [...keys, confirmationId, task.revision, pending.id, requestDigest([taskId, task.revision, pending.id]), JSON.stringify(body)]);
     if (!used.rowCount) throw Object.assign(new Error("确认已失效、已使用或已过期。"), { statusCode: 409 });
     const answer = body.behavior === "answer" ? body.message.trim().slice(0, 4000) : NO_ANSWER;
-    const { pending: _p, ...run } = task.native_run!;
-    const attempt = task.attempt + 1;
-    const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='QUEUED',native_run=$5::jsonb,holder=NULL,holder_seq=holder_seq+1,
-        summary='已收到你的回答，接着做' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
-      [...keys, JSON.stringify(run)]);
-    await enqueueDispatch(tx, { taskId, revision: task.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt, reason: "answer",
-      note: `你问我：${pending.title}\n我的回答：${answer}`, ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
+    // Review P1-A: the answer is the owner's own revision (R3: only the owner changes the measure).
+    // The question and answer are added to the requirement, the main Bot plans checks for the new
+    // revision, and the sub-Bot continues its thread with just the question and answer (P1-B).
+    const qa = `你问我：${pending.title}\n我的回答：${answer}`;
+    await commandTask(tx, taskId, { requestId: `answer-${confirmationId}`, kind: "revise", expectedRevision: task.revision, message: qa },
+      { answer: { note: qa } });
     await appendAudit(tx, { action: "task.question.answered", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, revision: task.revision, behavior: body.behavior } });
     return true;

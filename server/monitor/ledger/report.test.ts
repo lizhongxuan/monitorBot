@@ -36,6 +36,8 @@ const cases: Case[] = [
   ["full-width quotes", tail(block("{“status”:“blocked”}")), { status: "none", notes: ["invalid:schema"] }],
   ["array instead of object", tail(block('["blocked"]')), { status: "none", notes: ["invalid:schema"] }],
   ["unknown key", tail(blocked(',"task":"T-000001"')), { status: "none", notes: ["invalid:schema"] }],
+  // Review P1-A: only the owner's revision changes the measure; a sub-Bot's block cannot carry checks.
+  ["question carrying checks", tail(block('{"status":"question","question":"x","acceptance":{"checks":[]}}')), { status: "none", notes: ["invalid:schema"] }],
   ["question with why as the text", tail(block('{"status":"question","why":"x"}')), { status: "question", why: "x" }],
   ["unknown status ask", tail(block('{"status":"ask","why":"x"}')), { status: "none", notes: ["invalid:schema"] }],
   ["progress is not a status", tail(block('{"status":"progress"}')), { status: "none", notes: ["invalid:schema"] }],

@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
+import { appendAudit } from "../store/repositories.ts";
 
 /** At most this many goals per sweep; the rest stay due for the next one. */
 export const SETTLE_BATCH = 100;
@@ -28,7 +29,8 @@ export function goalReminder(goal: Pick<GoalRow, "title">, items: readonly ItemR
   const title = clean(`「${goal.title}」${items.length} 件都有结果：${ok} 件完成` + (ok < items.length ? `，${items.length - ok} 件没完成` : ""), 300);
   // Review P1-2: the evidence decides (R2), but a pass the sub-Bot itself called not done is said, not hidden.
   const lines = items.map((t, i) => `${i + 1}. ${t.receipt}「${clean(t.title, 60)}」 · ${passed(t) ? (t.kind === "monitor" ? "已完成，持续监控中" : "已完成") : "没完成"}` +
-    (passed(t) && t.blocked ? `，但子 Bot 说没做成：${clean(t.blocked, 120)}` : clean(t.summary, 120) ? `：${clean(t.summary, 120)}` : ""));
+    (t.blocked ? (passed(t) ? `，但子 Bot 说没做成：${clean(t.blocked, 120)}` : `：子 Bot 说${clean(t.blocked, 120)}`)
+      : clean(t.summary, 120) ? `：${clean(t.summary, 120)}` : ""));
   const body: string[] = [];
   for (const line of lines) {
     if ([...body, line].join("\n").length > 1_960) { body.push(`……另有 ${lines.length - body.length} 件，见左侧子会话`); break; }
@@ -109,6 +111,9 @@ export async function settleDueGoals(database: MonitorDatabase, projectScope: St
 export const STALE_MS = 30 * 60_000;
 /** Review P2-3: task events older than this are deleted (the current state stays in monitor_tasks). */
 export const EVENT_KEEP_MS = 90 * 24 * 3_600_000;
+/** Plan v2 5.9: over this share of voided blocks (with at least INVALID_MIN reports in 7 days) is flagged in the audit. */
+export const INVALID_SHARE = 0.2;
+export const INVALID_MIN = 10;
 
 /**
  * STALE reminders. A running task's row changes whenever its upstream thread
@@ -134,8 +139,23 @@ export async function flagStale(database: MonitorDatabase, projectScope: StoreSc
             clean(`「${t.title}」${STALE_MS / 60_000} 分钟没有新进展`, 300), "可能卡住了。可以打开子会话看看，或者暂停、修改。"]);
         n += r.rowCount ?? 0;
       }
-      if (prune) await tx.query(`DELETE FROM monitor_task_events WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-        AND at < $4::timestamptz - make_interval(secs=>$5::double precision/1000)`, [...owner, now, EVENT_KEEP_MS]);
+      // Review P2-G: once the task moved on (no longer running, or a new attempt), its "可能卡住" is put away.
+      await tx.query(`UPDATE monitor_reminders r SET state='READ', read_at=coalesce(r.read_at,clock_timestamp()),
+          shown_at=coalesce(r.shown_at,clock_timestamp()), updated_at=clock_timestamp()
+        FROM monitor_tasks t WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.kind='STALE' AND r.state<>'READ'
+          AND t.organization_id=r.organization_id AND t.project_id=r.project_id AND t.user_id=r.user_id AND t.id=r.task_id
+          AND (t.status<>'RUNNING' OR r.dedupe_key<>'stale:'||t.id||':r'||t.revision||':a'||t.attempt)`, owner);
+      if (prune) {
+        await tx.query(`DELETE FROM monitor_task_events WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+          AND at < $4::timestamptz - make_interval(secs=>$5::double precision/1000)`, [...owner, now, EVENT_KEEP_MS]);
+        // Review P1-5 (plan v2 5.9): many voided report blocks mean the rule the sub-Bots get is broken; say so in the audit.
+        const r = (await tx.query<{ total: number; invalid: number }>(`SELECT count(*)::int AS total, count(*) FILTER (WHERE source='invalid')::int AS invalid
+          FROM monitor_task_reports WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND created_at > $4::timestamptz - interval '7 days'`,
+          [...owner, now])).rows[0]!;
+        if (r.total >= INVALID_MIN && r.invalid / r.total > INVALID_SHARE)
+          await appendAudit(tx, { action: "ledger.reports.invalid_high", objectType: "ledger", objectId: "reports", outcome: "FAILED",
+            details: { total: r.total, invalid: r.invalid, days: 7 } });
+      }
       return n;
     });
   }
