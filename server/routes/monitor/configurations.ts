@@ -10,7 +10,7 @@ import {
 } from "../../monitor/adapters/source/simulated-user.ts";
 import { hasRole } from "../../monitor/auth.ts";
 import { validateConnectorParameters, validateInputContract } from "../../monitor/connector-parameters.ts";
-import { evaluateRuleDefinition, type RuleOutcome } from "../../monitor/rule-evaluator.ts";
+import { evaluateRuleDefinition, ruleDefinitionError, type RuleOutcome } from "../../monitor/rule-evaluator.ts";
 import { hasReadAdapter } from "../../monitor/source-profile.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
@@ -325,6 +325,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
     const result = await deps.database.transaction(storeScope(actor), (tx) => idempotent(tx, {
       operationType: "monitor.rule.create", requestId: body.requestId, body,
     }, async () => {
+      // Retest P2-V1: a checks[] definition with an unsupported operator or a bad check never judges; reject it here.
+      const defError = ruleDefinitionError(body.definition);
+      if (defError) return { status: 422, body: errorBody("RULE_DEFINITION_INVALID", "规则定义无效，无法登记：" + defError) };
       const skillRef = body.skillRef?.trim();
       const skillSnapshot = skillRef ? await getActiveSkillSnapshot(tx, skillRef) : null;
       if (skillRef && (!skillSnapshot || !skillSnapshot.content.trim())) {
@@ -356,6 +359,9 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       if (await managedConnection(tx, "rule", request.params.id)) {
         return { status: 409, body: errorBody("CONNECTION_PAIR_REQUIRED", "请在连接监控中操作配对的规则和采集器") };
       }
+      // Retest P2-V1: reject an invalid checks[] definition on a new version too.
+      const defError = ruleDefinitionError(body.definition);
+      if (defError) return { status: 422, body: errorBody("RULE_DEFINITION_INVALID", "规则定义无效，无法存成新版本：" + defError) };
       const skillRef = body.skillRef?.trim();
       const skillSnapshot = skillRef ? await getActiveSkillSnapshot(tx, skillRef) : null;
       if (skillRef && (!skillSnapshot || !skillSnapshot.content.trim())) {

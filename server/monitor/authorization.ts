@@ -340,7 +340,10 @@ const INSPECT_OPTIONS: Record<string, { flags: string; valued?: Record<string, R
   head: { flags: "qv", valued: { n: NUM, c: NUM }, count: true }, tail: { flags: "qr", valued: { n: NUM, c: NUM }, count: true },
   wc: { flags: "clmwL" }, od: { flags: "bcdosxv", valued: { A: /^[doxn]$/, t: /^[a-z0-9]{1,8}$/, N: NUM, j: NUM } },
   hexdump: { flags: "bcCdovx", valued: { n: NUM, s: NUM } }, stat: { flags: "Lnrsx" },
-  grep: { flags: "cEFhHiIlLnoqrRsvwxZ", valued: { m: NUM, A: NUM, B: NUM, C: NUM, e: WORDISH }, long: ["--color=never"] },
+  // Retest P2-N15: no -r/-R here. GNU grep's recursive flags follow symlinks (BSD grep does not), so on Linux an
+  // auto-allowed `grep -R x .` could read outside the task folder through a link. A non-recursive grep still auto-runs;
+  // a recursive one just asks once more, losing no capability.
+  grep: { flags: "cEFhHiIlLnoqsvwxZ", valued: { m: NUM, A: NUM, B: NUM, C: NUM, e: WORDISH }, long: ["--color=never"] },
   cut: { flags: "ns", valued: { b: /^[\d,-]{1,40}$/, c: /^[\d,-]{1,40}$/, f: /^[\d,-]{1,40}$/, d: /^.$/ } },
   diff: { flags: "abBiNqrsuw", valued: { U: NUM } }, cmp: { flags: "ls" },
   nl: { flags: "", valued: { b: /^[atn]$/, n: /^(ln|rn|rz)$/, w: NUM, s: WORDISH } },

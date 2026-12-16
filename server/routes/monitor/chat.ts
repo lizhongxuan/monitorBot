@@ -290,6 +290,17 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     // A busy native session accepts new work as a task instead of refusing it.
     if (body.localOnly || !profile || !chat)
       reject(409, "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
+    // Retest N10: a "记住我的偏好 / 以后……" message is the owner's preference, not a hands-on task. While the session
+    // is busy it must not be turned into a sub-task (it was, as T-000002「记录汇报偏好」). It is answered in place and
+    // the owner is asked to say it again once free, when it goes through user_profile_write (never a file or sub-Bot).
+    if (PREFERENCE_INSTRUCTION.test(message) && !HANDS_ON.test(message)) {
+      await tx.query(`INSERT INTO monitor_chat_turns
+          (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message,
+          "我正忙着上一件事，这条偏好没有当成任务。等它结束你再说一次，我就记到你的偏好里（不会写文件、不会另开子 Bot）。"]);
+      return id;
+    }
     const {task}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
@@ -719,10 +730,14 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         // Retest E P1-8 / P1-10: a turn left SUBMITTING (the process stopped mid-send), SUBMIT_UNKNOWN, or waiting on a
         // card it already answered and never heard back from, kept the main session read-only for good. Three minutes
         // after the message it ends FAILED with a plain line, so the owner can send again.
+        // Retest N13: a turn that still has a live thread is re-queried first (below); only a turn that cannot be
+        // re-queried (no thread, or a SUBMIT_UNKNOWN with no run to poll) ends at 3 minutes. A re-queryable turn is
+        // given much longer (15 minutes) as a last-resort backstop, so a slow-but-alive turn is not killed early.
         if (["SUBMIT_UNKNOWN", "WAITING_APPROVAL"].includes(chat.status) && !(chat.status === "WAITING_APPROVAL" && chat.run?.pending)) {
+          const requeryable = !!chat.thread && (["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && !!chat.run));
           const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
-            WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-interval '3 minutes'`,
-            [...owner(tx), chat.turnId, STUCK_TURN]);
+            WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-make_interval(mins=>$6)`,
+            [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
           if (ended.rowCount) return;
         }
         // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.

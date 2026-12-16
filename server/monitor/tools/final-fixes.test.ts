@@ -532,6 +532,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(v2.replay).toContain("会告警 1 次");
   });
 
+  it("P2-V1: a checks[] definition with an unsupported operator is refused at register and version create", async () => {
+    const bad = { checks: [{ id: "c", field: "riskScore", operator: "gte", value: 90, outcome: "RISK" }], defaultOutcome: "PASS" };
+    const create = await api("POST", "/rules", { requestId: randomUUID(), name: "错运算符", definition: bad });
+    expect(create.statusCode).toBe(422);
+    expect(create.json<{ error: { code: string } }>().error.code).toBe("RULE_DEFINITION_INVALID");
+    // The tool path (rule_register) surfaces the same rejection.
+    expect((await moni("rule_register", { name: "错运算符2", definition: bad })).result!.isError).toBe(true);
+    // A valid checks[] definition still registers; a non-checks placeholder is left alone.
+    const good = await api("POST", "/rules", { requestId: randomUUID(), name: "对运算符",
+      definition: { checks: [{ id: "c", field: "riskScore", operator: "greater_or_equal", value: 90, outcome: "RISK" }], defaultOutcome: "PASS" } });
+    expect(good.statusCode).toBe(201);
+    const id = good.json<{ id: string }>().id;
+    const badVersion = await api("POST", `/rules/${id}/versions`, { requestId: randomUUID(), name: "对运算符", expectedVersion: 1, definition: bad });
+    expect(badVersion.statusCode).toBe(422);
+  });
+
   it("10.4: rules and collectors age by last use: 14 days stale and told, 30 days archived and told, used again comes back", async () => {
     const id = await approvedRule("很久没用的规则");
     // Retest P2-N5: only an ACTIVE (in-service) config ages; a draft awaiting review never does.
@@ -569,13 +585,79 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       expect((await q<{ thread_tokens: number; token_budget: number }>(`SELECT thread_tokens,token_budget FROM monitor_tool_calls WHERE task_id=$1
         ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toEqual({ thread_tokens: 1000, token_budget: 200_000 });
       used = 199_500;
-      const refused = await sub("task_progress");
+      // A non-introspection tool (data_query) is refused over budget.
+      const refused = await sub("data_query", { source: "any-source", limit: 1 });
       expect(text(refused)).toContain("预算 200000");
-      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
+      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 AND tool='data_query' ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
         .toBe("TOKEN_BUDGET_EXCEEDED");
-      // The latest metering (the refused call's) is what ledger_query shows.
-      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500 });
+      // P2-V4: task_progress and ledger_query are never blocked by the budget, so the sub-Bot can still read its
+      // usage and report where it got to.
+      expect((await sub("task_progress")).result!.isError).toBeUndefined();
+      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500, estimated: false });
     } finally { if (real) env.usage = real; else delete env.usage; }
+  });
+
+  it("P1-V3 / N7: repeated calls in a turn (and kiro, whose usage is 0) accumulate an estimate so the budget still fires", async () => {
+    const { t, sub, bot } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tasks SET thread_id='thread-v3' WHERE id=$1", [t.id]);
+    await q(`UPDATE monitor_managed_bot_versions SET spec=jsonb_set(spec,'{limits}','{"maxTokensPerTask":6000}'::jsonb) WHERE managed_bot_id=$1`, [bot]);
+    const real = env.usage;
+    env.usage = async () => ({ input: 0, output: 0 }); // kiro: the executor never reports real usage
+    try {
+      // CALL_TOKEN_ESTIMATE=2048. Each call that ran this attempt adds to the estimate; task_progress is exempt from
+      // the budget but still counts, so after 3 of them a data_query's estimate (3*2048=6144) passes the 6000 budget.
+      for (let i = 0; i < 3; i++) expect((await sub("task_progress")).result!.isError).toBeUndefined();
+      const refused = await sub("data_query", { source: "s", limit: 1 });
+      expect(refused.result!.isError).toBe(true);
+      expect(text(refused)).toContain("预算 6000");
+      expect(text(refused)).toContain("约"); // the number is an estimate, marked as such
+      expect((await q<{ error_code: string; tokens_estimated: boolean }>(`SELECT error_code,tokens_estimated FROM monitor_tool_calls
+        WHERE task_id=$1 AND tool='data_query' ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toMatchObject({ error_code: "TOKEN_BUDGET_EXCEEDED", tokens_estimated: true });
+      // ledger_query marks the usage as estimated so the UI can say so.
+      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens.estimated).toBe(true);
+    } finally { if (real) env.usage = real; else delete env.usage; }
+  });
+
+  it("③: the gateway sweep marks only STARTED calls older than 15 minutes, leaving another live runner's recent call alone", async () => {
+    const mk = async (runner: string, ago: string) => {
+      const id = randomUUID();
+      await q(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,tool,args,outcome,result_bytes,ms,args_sha256,runner,effect,at)
+        VALUES ($1,$2,$3,$4,(SELECT id FROM monitor_tool_tokens WHERE bot_id='main' LIMIT 1),'other','sub','data_query','{}'::jsonb,'STARTED',0,0,'x',$5,'outside',now()-($6)::interval)`,
+        [id, ORG, PROJECT, USER, runner, ago]);
+      return id;
+    };
+    const recent = await mk("other-live-runner", "1 minute");
+    const old = await mk("other-dead-runner", "20 minutes");
+    await call(mainToken, "asset_health", {}); // any gateway call runs the sweep first
+    expect((await q<{ outcome: string }>("SELECT outcome FROM monitor_tool_calls WHERE id=$1", [recent]))[0]!.outcome).toBe("STARTED");
+    expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [old]))[0])
+      .toMatchObject({ outcome: "UNKNOWN", error_code: "INTERRUPTED" });
+  });
+
+  it("P2-V2: a burst of undecidable events on one rule opens one investigation (merged by rule, not one per object)", async () => {
+    const { openInvestigation } = await import("../investigations.ts");
+    const { enqueueJob } = await import("../store/repositories.ts");
+    await q(`INSERT INTO monitor_native_bots (origin,bot_id,profile,organization_id,project_id,user_id)
+      VALUES ($1,'mainbot-v2','{}'::jsonb,$2,$3,$4) ON CONFLICT DO NOTHING`, [origin, ORG, PROJECT, USER]);
+    const ruleId = randomUUID(), versionId = randomUUID();
+    await q("INSERT INTO rules (organization_id,project_id,id,name,created_by) VALUES ($1,$2,$3,'突发规则',$4)", [ORG, PROJECT, ruleId, USER]);
+    await q("INSERT INTO rule_versions (organization_id,project_id,rule_id,id,version,definition,created_by) VALUES ($1,$2,$3,$4,1,'{}'::jsonb,$5)", [ORG, PROJECT, ruleId, versionId, USER]);
+    const ev = async (objectRef: string) => {
+      const seid = randomUUID(), jobId = randomUUID();
+      await q(`INSERT INTO source_events (id,organization_id,project_id,source_id,source_event_id,event_key,payload)
+        VALUES ($1,$2,$3,$4,$5,$5,'{}'::jsonb)`, [seid, ORG, PROJECT, "src-v2", "k-" + objectRef]);
+      await database.transaction(user, tx => enqueueJob(tx, { id: jobId, kind: "source.event.model", aggregateType: "source_event", aggregateId: seid, payload: {}, availableAt: new Date() }));
+      return openInvestigation(database, { organizationId: ORG, projectId: PROJECT, userId: USER },
+        { origin, job: { id: jobId }, sourceEventId: seid, objectRef, objectType: "order", ruleVersionIds: [versionId], reasons: ["判不了"] });
+    };
+    const a = await ev("order-1");
+    const b = await ev("order-2");
+    expect(a).toBeTruthy();
+    expect(b).toBe(a); // same investigation, different object
+    const row = (await q<{ n: number; task_id: string }>("SELECT array_length(source_event_ids,1) AS n, task_id FROM monitor_event_investigations WHERE id=$1", [a!]))[0]!;
+    expect(row.n).toBe(2);
+    // One investigation task, not two.
+    expect((await q<{ c: number }>("SELECT count(*)::int AS c FROM monitor_event_investigations WHERE rule_id=$1 AND status='OPEN'", [ruleId]))[0]!.c).toBe(1);
   });
 
   it("7.7: a 守触发 investigation writes its sub-Bot's verdict back to every event in it; without one it falls back to the server", async () => {

@@ -140,6 +140,15 @@ describe("确认卡片", () => {
     expect(m).toMatchObject({ kind: "live", critical: "合并代码", expired: false });
     expect(p).toMatchObject({ kind: "live", critical: null });
   });
+  it("N9 一个任务有多张未决卡片时逐张列出、各自作答", () => {
+    const multi = task("NEEDS_CONFIRM", {
+      confirmation: card("v1", at(20), { category: "question" }),
+      confirmations: [card("v1", at(20), { category: "question" }), card("g1", at(30), { category: "expand_scope", target: "只读 /tmp" })],
+    });
+    const out = confirmCards([multi], new Map(), now);
+    expect(out.map(o => o.kind === "live" && o.confirmation.id)).toEqual(["v1", "g1"]);
+    expect(out[1]).toMatchObject({ kind: "live", critical: "扩大权限" });
+  });
   it("屏上卡片过期、作废、被处理后留下原因", () => {
     const seen = (t: TaskView, c: TaskConfirmation): [string, SeenCard] => [t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: 1, confirmation: c }];
     const expiredC = card("e1", at(5));

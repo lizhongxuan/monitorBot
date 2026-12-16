@@ -427,6 +427,74 @@ async function waitForChildExit(child: ReturnType<typeof spawn>): Promise<[numbe
     }
   });
 
+  it("① 采集读取源分页时不持游标写锁——慢源不挡另一会话取同一游标行", async () => {
+    // Build a fresh collector so this poll owns its own cursor row.
+    let probeCollectorId = "";
+    await database.transaction(scope, async (tx) => {
+      const collector = await createCollectorWithVersion(tx, {
+        id: randomUUID(),
+        name: "① cursor lock probe collector",
+        sourceType: "DATA_SOURCE",
+        content: {
+          version: 1,
+          cadenceSeconds: 3_600,
+          definition: {
+            capabilityId,
+            objectType: "release",
+            sampleEvents: Array.from({ length: 3 }, (_, index) => ({
+              sourceEventId: `lockprobe-event-${index + 1}`,
+              objectType: "release",
+              objectRef: `lockprobe-release-${index + 1}`,
+              riskFlag: true,
+            })),
+          },
+        },
+      });
+      probeCollectorId = String(collector.id);
+      if (!(await reviewCollectorVersion(tx, { collectorId: probeCollectorId, version: 1, decision: "approve", comment: "①" }))) {
+        throw new Error("Could not approve lock probe collector.");
+      }
+      if (!(await setCollectorAction(tx, { collectorId: probeCollectorId, expectedCurrentVersion: 1, action: "activate" }))) {
+        throw new Error("Could not activate lock probe collector.");
+      }
+    });
+
+    // While the (synthetic slow) source read is in flight, a separate session must be able to take the cursor row
+    // FOR UPDATE NOWAIT. If the read still ran inside the FOR UPDATE transaction, NOWAIT would raise lock_not_available.
+    let lockObtainableDuringRead: boolean | null = null;
+    const job = { id: randomUUID(), payload: { collectorId: probeCollectorId } } as unknown as StoredJob;
+    const result = await pollCollector(database, scope, job, {
+      createAdapter: (options): SourceAdapter => {
+        const fixture = new FixtureSourceAdapter(options);
+        return {
+          verify: (input) => fixture.verify(input),
+          readPage: async (input) => {
+            if (lockObtainableDuringRead === null) {
+              try {
+                await database.transaction(scope, async (tx) => {
+                  await tx.query(
+                    `SELECT cursor FROM collector_poll_cursors
+                       WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
+                         AND collector_version = 1 AND capability_id = $4
+                       FOR UPDATE NOWAIT`,
+                    [scope.organizationId, scope.projectId, probeCollectorId, capabilityId],
+                  );
+                });
+                lockObtainableDuringRead = true;
+              } catch {
+                lockObtainableDuringRead = false;
+              }
+            }
+            return fixture.readPage(input);
+          },
+        };
+      },
+    });
+
+    expect(result).toMatchObject({ status: "DONE", emitted: 3, read: 3 });
+    expect(lockObtainableDuringRead).toBe(true);
+  });
+
   it("reports an explicit invalid credential and clears the current issue after a successful poll", async () => {
     const job = { id: randomUUID(), payload: { collectorId: credentialFailureCollectorId } } as unknown as StoredJob;
     const failed = await pollCollector(database, scope, job, {

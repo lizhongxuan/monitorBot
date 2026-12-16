@@ -150,6 +150,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(read.messages.at(-1)?.content).toContain("当前项目");
     expect((await get("")).json().items).toContainEqual(expect.objectContaining({id:started.id,status:"WAITING_APPROVAL"}));
     expect((await send("继续普通提问", started.id)).statusCode).toBe(409);
+    // Retest N13: this turn still has a live thread, so a refresh after 4 minutes re-queries it (and it resolves)
+    // instead of ending it FAILED at the 3-minute mark the way a thread-less SUBMIT_UNKNOWN turn does.
+    await database.transaction(scope, tx => tx.query("UPDATE monitor_chat_turns SET created_at=now()-interval '4 minutes' WHERE chat_id=$1 AND status='WAITING_APPROVAL'", [started.id]));
     const done = (await refresh(started.id)).json();
     expect(done.status).toBe("READY");
     expect(done.messages.map((m: { content: string }) => m.content)).toEqual([
