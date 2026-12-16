@@ -95,6 +95,9 @@ export const instruction="自我介绍时只说“我是”加你当前的助手
 const MAIN_TOOLS_HEAD="你有一组 MonitorBot 工具";
 export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MCP 服务 ${server}）：主人问交代给你的事、任务进度、暂停或继续、持续监控、出了什么问题时，`+
   `先用 task_progress、ledger_query、monitor_status、asset_health 查清再答，不凭记忆、不去本机文件里找；要做别的 MonitorBot 操作（派活、规则、采集器、授权、偏好、资产）先用 moni_find 找，再用 moni_call 调。`+
+  // R9 (real base, DeepSeek main Bot): hands-on work was answered inline; the main Bot writes the brief, as a Kiro Crew conductor writes a seed.
+  `要在电脑上动手做的事（写文件、写代码、跑命令、做小工具）你不自己做，用 moni_call 调 task_dispatch 交给子 Bot：message 写成完整的任务说明——要做什么、对话里的关键背景和用户原话、产物和放在哪、怎么算做完、限制；title 写不超过 16 字的短标题。`+
+  `用户只回“可以”“好的”时，按前面的对话写这份说明；看不出要做什么就先在这里问用户，不派空任务。`+
   `工具列表里看不到它们时（kiro 把它们放在按需加载的目录里），按 id 加载后再调，例如 tool::${server}::task_progress、tool::${server}::moni_find、tool::${server}::moni_call。`+
   "说文件里写了什么之前，必须先用读文件工具真的读过；没读到就说没读到，不编。"+
   // Tool final audit P1-6: a preference is saved with the tool, never written to a file; an attachment is read where it was put.

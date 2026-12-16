@@ -94,6 +94,7 @@
 .sub-readonly { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--soft); border: 1px solid #dce0ea; border-radius: 19px; }
 .sub-readonly p { font-size: 13px; color: var(--text); line-height: 1.6; margin: 0; }
 .mb-workspace .sub-readonly .mb-primary { flex: none; border-radius: 10px; }
+.mb-workspace .sub-readonly .mb-secondary { flex: none; border-radius: 10px; border: 1px solid var(--edge); padding-inline: 15px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
 .mb-notice { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; padding: 8px 10px 8px 14px; border-radius: 10px; background: #f1f0ff; color: var(--violet); font-size: 13px; }
 .mb-notice span { flex: 1; }
 .mb-workspace .mb-notice button { color: var(--accent); min-height: 28px; padding: 2px 6px; }

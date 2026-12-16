@@ -108,12 +108,21 @@ export function upToOpenCard<T extends {kind?:string;role?:string;requestMessage
   return all.slice(at+1).every(l=>l.role==="bot" && l.kind==="activity" && l.requestMessageId===all[at]!.requestMessageId) ? all.slice(0,at+1) : all;
 }
 
+/** R9: OpenMausBot's structured question card (questionRequest v1) with exactly one question, or undefined. */
+function oneQuestion(card:object):{options:{label?:unknown}[]}|undefined {
+  const c=card as {requestType?:unknown;questionRequest?:{version?:unknown;questions?:unknown}};
+  const qs=c.questionRequest?.questions;
+  if(c.requestType!=="question"||c.questionRequest?.version!==1||!Array.isArray(qs)||qs.length!==1)return;
+  const q=qs[0] as {options?:unknown};
+  return {options:Array.isArray(q?.options)?q.options as {label?:unknown}[]:[]};
+}
+
 export function currentAction(all:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
   const lines=upToOpenCard(all);
   const last=lines.at(-1), card=last?.card;
   if(!last || last.kind!=="options" || last.role!=="bot" || !card ||
       typeof card.requestId!=="string" || !card.requestId || card.answered || card.expired ||
-      card.stopped || card.dismissed || Object.keys(card).some(k=>k.endsWith("Request")||k==="lendingLift"))return;
+      card.stopped || card.dismissed || Object.keys(card).some(k=>(k.endsWith("Request")&&!(k==="questionRequest"&&oneQuestion(card)))||k==="lendingLift"))return;
   const parent=lines.find(l=>l.id===last.parentId);
   const activity=parent?.role==="bot" && parent.kind==="activity" && parent.requestMessageId===last.requestMessageId
     ? parent.tool : undefined;
@@ -123,7 +132,10 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   if(card.requestType==="question"){
     const title=text(card.title), detail=text(card.subtitle);
     if(!title && !detail)return;
-    const options=Array.isArray(card.options) ? card.options.map(text).filter(Boolean).slice(0,12) : [];
+    // R9 (real base, DeepSeek ask_user): a structured one-question card keeps its choices in questionRequest; it is answered in words.
+    const asked=oneQuestion(card);
+    const listed=Array.isArray(card.options) ? card.options.map(text).filter(Boolean) : [];
+    const options=(listed.length ? listed : asked ? asked.options.map(o=>text(o?.label)).filter(Boolean) : []).slice(0,12);
     return {kind:"question",id,turnId,title:title||detail,detail:title?detail:"",options};
   }
   // Tool registry LC (real base, DeepSeek): a gateway card names its tool itself, and its parent is often the previous,

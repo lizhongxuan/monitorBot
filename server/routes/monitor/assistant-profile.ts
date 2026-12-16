@@ -8,7 +8,7 @@ export function botIdentity(name?: string) {
 }
 
 export function approvalMessage(name?:string) {
-  return `${botIdentity(name)} 需要你确认本次工具调用。`;
+  return `${botIdentity(name)} 要用一个工具，等你决定。`;
 }
 
 export function profileAnswer(message: string, name?: string): string | undefined {

@@ -13,6 +13,14 @@ const card={...ask,card:permission};
 
 describe("Kiro ACP integration",()=>{
   afterEach(()=>vi.restoreAllMocks());
+  it("R9 (real base, DeepSeek ask_user): a structured one-question card is a question with its choices; two questions are not read",()=>{
+    const q=(questions:object[])=>({...ask,card:{title:"Your bot has a question",subtitle:"任务文件夹是哪个路径？",options:[],requestId:"r9",requestType:"question",
+      questionRequest:{version:1,questions}}});
+    const one=[{question:"任务文件夹是哪个路径？",header:"任务文件夹",options:[{label:"就在当前工作文件夹里新建一个",description:"…"}]}];
+    expect(currentAction([parent,q(one)] as never,"t","th",profile as never)).toMatchObject({kind:"question",title:"Your bot has a question",
+      detail:"任务文件夹是哪个路径？",options:["就在当前工作文件夹里新建一个"]});
+    expect(currentAction([parent,q([...one,...one])] as never,"t","th",profile as never)).toBeUndefined();
+  });
   it("R5 merge: reads Kiro's generic shell card from its command activity, answerable only when the card shows that command",()=>{
     const command="cd /work/t1 && ls -la && cat -A in.csv | head -50";
     const input=JSON.stringify({command,run_in_background:false});
@@ -305,7 +313,7 @@ describe("Kiro ACP integration",()=>{
     });
     const result=await nativeTurn(origin,{thread:send.thread,turnId:send.turnId,profile,run:{since:1,request:"q",steps:[]}});
     expect(result.status).toBe("WAITING_APPROVAL");
-    expect(result.answer).toContain("资料助手 需要你确认");
+    expect(result.answer).toContain("资料助手 要用一个工具，等你决定");
     expect(result.answer).not.toMatch(/MausBot|MonitorBot/);
     expect(fetcher.mock.calls.every(([,init])=>!init?.method)).toBe(true);
   });
