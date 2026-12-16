@@ -527,8 +527,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const over = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再返工一次" });
     expect(over.statusCode).toBe(409);
     expect(over.body).toContain("不能再加");
+    expect((await q("SELECT 1 FROM monitor_managed_bot_samples WHERE source_task_id=$1 AND kind='miss'", [t.id])).length).toBeGreaterThan(0);
     expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "deny" })).statusCode).toBe(200);
     expect(await task(t.id)).toMatchObject({ status: "FAILED", acceptance: "FAILED" });
+    // R8: a revision that ended without ever passing leaves no regression sample behind.
+    expect(await q("SELECT 1 FROM monitor_managed_bot_samples WHERE source_task_id=$1 AND kind='miss'", [t.id])).toHaveLength(0);
   });
 
   it("PA-08 wiring: after three tasks the owner ended the same way, the fourth over-budget card is answered for them, once", async () => {
@@ -547,6 +550,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       "SELECT source,choice,basis FROM monitor_decisions WHERE item_ref=$1", [`${fourth.id}:r1`]);
     expect(rows).toEqual([{ source: "delegated", choice: "按现状结束", basis: expect.any(Array) }]);
     expect(rows[0]!.basis).toHaveLength(3);
+    expect(await q("SELECT 1 FROM monitor_managed_bot_samples WHERE source_task_id=$1 AND kind='miss'", [fourth.id])).toHaveLength(0);
+    expect(ended!.summary).toMatch(/依据：T-\d+、T-\d+、T-\d+ 的决定/);
     // Later tests start from no history.
     await q("DELETE FROM monitor_decisions", []);
   });

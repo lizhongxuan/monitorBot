@@ -1,5 +1,6 @@
 import { SourceAdapterError, type JsonRecord, type SourceAdapter } from "./contract.ts";
 import { FixtureSourceAdapter } from "./fixture.ts";
+import { isLocalSourceRef, LOCAL_FILE_SCHEME, LocalFileSourceAdapter, LocalGitSourceAdapter } from "./local.ts";
 import {
   isSimulatedUserSourceRef,
   SimulatedUserSourceAdapter,
@@ -40,6 +41,13 @@ export function createRegisteredSourceAdapter(
       freshnessSeconds: options.freshnessSeconds,
       ...(options.cadenceSeconds === undefined ? {} : { cadenceSeconds: options.cadenceSeconds }),
     });
+  }
+  if (isLocalSourceRef(options.sourceRef)) {
+    if (options.sampleEvents && options.sampleEvents.length > 0) {
+      throw new SourceAdapterError("SOURCE_CONFIGURATION_INVALID", "A local source reads its own file or repository; sampleEvents must be empty.");
+    }
+    const local = { sourceId: options.sourceId, sourceRef: options.sourceRef, scope: options.scope, freshnessSeconds: options.freshnessSeconds };
+    return options.sourceRef.startsWith(LOCAL_FILE_SCHEME) ? new LocalFileSourceAdapter(local) : new LocalGitSourceAdapter(local);
   }
   if (!options.sourceRef.startsWith("fixture://")) {
     throw new SourceAdapterError("SOURCE_NOT_READY", "No source adapter is registered for this source reference.");

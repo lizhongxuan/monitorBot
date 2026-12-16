@@ -436,7 +436,8 @@ async function saveRun(database: MonitorDatabase, user: StoreScope, id: string, 
 async function rejectVersion(deps: ManagedDeps, user: StoreScope, botId: string, v: number, kind: string, runId: string) {
   return deps.database.transaction(user, async tx => {
     const ev = (await tx.query<{ evidence: CheckResult[] | null }>(`SELECT evidence FROM monitor_managed_bot_runs WHERE id=$1`, [runId])).rows[0]?.evidence ?? [];
-    const why = (kind === "trial" ? "试跑未通过：" : "回归样本未通过：") + (ev.filter(c => !c.ok).map(c => `${c.name}（${c.detail ?? "失败"}）`).join("；") || "未知");
+    // R8 (real base): the raw check output (a node stack) reached the owner's card; one short line per check, as P2-C does.
+    const why = (kind === "trial" ? "试跑未通过：" : "回归样本未通过：") + (ev.filter(c => !c.ok).map(c => `${c.name}（${shortDetail(c.detail) || "失败"}）`).join("；") || "未知");
     const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='REJECTED',reason=$3 WHERE managed_bot_id=$1 AND version=$2
       AND status IN ('CREATING','CANDIDATE')`, [botId, v, why.slice(0, 500)]);
     if (r.rowCount) {
@@ -1203,14 +1204,18 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
     const d = await delegationFor(tx, evaluation, { action: { kind: "develop" }, pattern, itemRef, taskId: task.id });
     if (d.delegate && (d.choice === REWORK_AGAIN || d.choice === REWORK_END)) {
       const again = d.choice === REWORK_AGAIN;
-      const summary = `${d.reason}（依据：${d.basis.map(b => b.itemRef).join("、")}）`.slice(0, 300);
+      // R8 (real base): the basis read as raw "<uuid>:r1"; name the earlier tasks by their receipts.
+      const ids = d.basis.map(b => b.itemRef.split(":r")[0]!);
+      const receipts = new Map((await tx.query<{ id: string; receipt: string }>(`SELECT id::text, receipt FROM monitor_tasks
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id::text = ANY($4::text[])`, [...owner(tx), ids])).rows.map(r => [r.id, r.receipt]));
+      const summary = `${d.reason}（依据：${d.basis.map(b => receipts.get(b.itemRef.split(":r")[0]!) ?? b.itemRef).join("、")} 的决定）`.slice(0, 300);
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status=$7,acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$8
         WHERE ${where} RETURNING holder_seq`, [...key, again ? "QUEUED" : "FAILED", summary]);
       if (!moved.rows[0]) return;
       if (again) {
         await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1 WHERE task_id=$1 AND task_revision=$2`, [task.id, task.revision]);
         await enqueueManaged(tx, TASK_IMPROVE, { taskId: task.id, revision: task.revision, holderSeq: Number(moved.rows[0].holder_seq), attempt: task.attempt, round: rework + 1 });
-      }
+      } else await dropUnreachedSamples(tx, task.id, task.revision);
       await appendAudit(tx, { action: "task.rework.delegated", objectType: "task", objectId: task.id, outcome: "SUCCEEDED",
         details: { revision: task.revision, choice: d.choice, basis: d.basis.map(b => b.id), decisionId: d.recordId } });
       return;
@@ -1228,6 +1233,18 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   if (!moved.rowCount) return;
   await requestConfirmation(tx, { taskId: task.id, revision: task.revision, action: "rework.extend", actionDigest: id,
     targetDigest: requestDigest([task.id, task.revision, id]), ttlMs: 24 * 3_600_000 });
+}
+
+/**
+ * R8 (real base): a revision that ended "按现状结束" never passed, often because it could not (a link that does not
+ * resolve). Its miss sample would be a bar no later configuration can clear, so every improvement of that sub-Bot
+ * was rejected ("回归样本未通过：文件存在 f.csv"). Only misses a later attempt could fix stay as regression samples.
+ */
+async function dropUnreachedSamples(tx: StoreTransaction, taskId: string, revision: number) {
+  const dropped = await tx.query(`DELETE FROM monitor_managed_bot_samples WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    AND source_task_id=$4 AND source_revision=$5 AND kind='miss'`, [...owner(tx), taskId, revision]);
+  if (dropped.rowCount) await appendAudit(tx, { action: "managed_bot.sample.dropped", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
+    details: { revision, reason: "ended_without_pass", samples: dropped.rowCount } });
 }
 
 /**
@@ -1270,6 +1287,7 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
         [taskId, task.revision])).rows[0]!.n;
       await enqueueManaged(tx, TASK_IMPROVE, { taskId, revision: task.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: task.attempt, round: rounds + 1 });
     }
+    if (!again) await dropUnreachedSamples(tx, taskId, task.revision);
     await appendAudit(tx, { action: "task.rework." + (again ? "granted" : "declined"), objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, revision: task.revision } });
     return true;

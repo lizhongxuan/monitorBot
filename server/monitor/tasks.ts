@@ -540,7 +540,9 @@ export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayl
 export function taskTitle(message: string): string {
   const line = message.split("\n").map(l => l.trim()).find(Boolean) ?? "";
   const plain = line
-    .replace(/https?:\/\/[^\s，。；、）)]+/g, "链接")
+    // R8: "链接" for every URL made sibling tasks indistinguishable ("从 链接 下载文件" three times); keep the
+    // link's last part (a.csv) or its host instead.
+    .replace(/https?:\/\/[^\s，。；、）)]+/g, u => { try { const url = new URL(u); return url.pathname.split("/").filter(Boolean).at(-1) || url.hostname; } catch { return "链接"; } })
     .replace(/(?:~|[A-Za-z]:)?[\\/][^\s，。；、：:）)"'“”]+/g, p => p.split(/[\\/]/).filter(Boolean).at(-1) ?? "")
     .replace(/^(?:moni|你好|您好)[，,:：\s]*/i, "")
     .replace(/^(?:(?:请你|请|帮我|麻烦你|麻烦|帮忙)\s*)+/, "")
@@ -549,6 +551,22 @@ export function taskTitle(message: string): string {
   const short = clause.length > 24 ? (clause.split(/[，,：:]/)[0]!.trim() || clause) : clause;
   const title = short.length > 24 ? short.slice(0, 23) + "…" : short;
   return title || "新任务";
+}
+
+/**
+ * R8 (real base): items of one hand-over often share their first clause ("git init 一个仓库" four times).
+ * A title that collides gets the first word only its own item has (f1, a.txt), else its number.
+ */
+export function distinctTitles(items: readonly string[]): string[] {
+  const titles = items.map(taskTitle);
+  const words = items.map(item => new Set(item.match(/[A-Za-z0-9_][A-Za-z0-9_.-]*/g) ?? []));
+  return titles.map((title, i) => {
+    const twins = titles.map((t, j) => t === title && j !== i ? j : -1).filter(j => j >= 0);
+    if (!twins.length) return title;
+    const own = [...words[i]!].find(w => !title.includes(w) && twins.every(j => !words[j]!.has(w)));
+    const tail = own ? ` · ${own}` : `（第 ${i + 1} 件）`;
+    return (title.length + tail.length > 40 ? title.slice(0, 40 - tail.length - 1) + "…" : title) + tail;
+  });
 }
 
 /** The full requirement of a new revision: the previous one plus this change, which wins on conflict. */

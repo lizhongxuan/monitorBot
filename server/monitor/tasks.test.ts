@@ -1250,7 +1250,10 @@ describe("B5: task titles made from the request", () => {
     expect(taskTitle("在目录 /Users/me/.kiro/crew/workspace/reports/realbase/workspace/s4 里写一个 note.txt，内容是 hello")).toBe("在目录 s4 里写一个 note.txt");
     expect(taskTitle("请帮我把今天的消息里需要我回复的筛出来，按紧急程度排序")).toBe("把今天的消息里需要我回复的筛出来，按紧急程度排序");
     expect(taskTitle("S1 订单导出：把订单导出成 orders.csv，列为订单号、日期、金额")).toBe("S1 订单导出");
-    expect(taskTitle("moni，看下 https://example.com/a/b 的报错。顺便总结")).toBe("看下 链接 的报错");
+    expect(taskTitle("moni，看下 https://example.com/a/b 的报错。顺便总结")).toBe("看下 b 的报错");
+    // R8: sibling tasks keep apart by the link's last part.
+    expect(taskTitle("从 https://r8.invalid/a.csv 下载文件，存成任务文件夹里的 a.csv")).toBe("从 a.csv 下载文件");
+    expect(taskTitle("看下 https://example.com 首页")).toBe("看下 example.com 首页");
     expect(taskTitle("x".repeat(80))).toBe("x".repeat(23) + "…");
     expect(taskTitle(" \n\n ")).toBe("新任务");
     expect(taskTitle("C:\\Users\\me\\proj 跑测试")).toBe("proj 跑测试");

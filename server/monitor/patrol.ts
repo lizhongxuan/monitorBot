@@ -19,7 +19,8 @@ import type { FaultKind, PatrolCheck } from "../../web/monitor/src/patrol-contra
 export const PATROL_RUN = "patrol.run";
 export const PATROL_REMAP = "patrol.remap";
 
-const RECENT_EVENTS = 20;
+// R8: 20 was shorter than a lunch break on a 15-second source, so a rename stopped being visible (see stillMissing).
+const RECENT_EVENTS = 200;
 const NEWEST = 3;
 const FAULT_BUCKET_MS = 15 * 60_000;
 const DELIVERY_STALE_MS = 5 * 60_000;
@@ -171,6 +172,11 @@ function impactOf(rules: AffectedRule[]) {
   return { rules: rules.map((rule) => ({ ruleId: rule.ruleId, name: rule.name, version: rule.version })), tasks: [...tasks.values()] };
 }
 
+/** R8: reminders are read by a person; show Beijing time like the rest of the workbench, not UTC ISO. */
+export function localTime(at: Date | string): string {
+  return new Date(at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+}
+
 function minutes(from: Date, to: Date): number {
   return Math.max(0, Math.round((to.getTime() - from.getTime()) / 60_000));
 }
@@ -182,8 +188,8 @@ export function faultReport(input: Pick<FaultInput, "collectorName" | "kind" | "
   return [
     `${FAULT_TITLE[input.kind]}：${input.reason}`,
     `影响：规则${rules}；${tasks}。`,
-    `最后可信时间：${input.lastTrustedAt ? input.lastTrustedAt.toISOString() : "没有可信记录"}。`,
-    `缺口：${input.startedAt.toISOString()} 至 ${now.toISOString()}（约 ${minutes(input.startedAt, now)} 分钟），这段时间的结论不可信。`,
+    `最后可信时间：${input.lastTrustedAt ? localTime(input.lastTrustedAt) : "没有可信记录"}。`,
+    `缺口：${localTime(input.startedAt)} 至 ${localTime(now)}（约 ${minutes(input.startedAt, now)} 分钟），这段时间的结论不可信。`,
   ].join("\n").slice(0, 2_000);
 }
 
@@ -202,9 +208,13 @@ async function faultTickets(tx: StoreTransaction, faultId: string): Promise<Arra
   )).rows;
 }
 
-/** One in-app notice per fault ticket, once per key. Used by PA-17 to report its outcome on the same alert. */
+/**
+ * One in-app notice per fault, once per key, on its first ticket (the report already names every affected rule).
+ * R8 (real base): one notice per rule ticket gave the owner the same "采集中断" reminder once per rule.
+ * Used by PA-17 to report its outcome on the same alert.
+ */
 export async function notifyFault(tx: StoreTransaction, faultId: string, key: string, summary: Record<string, unknown>): Promise<number> {
-  const tickets = await faultTickets(tx, faultId);
+  const tickets = (await faultTickets(tx, faultId)).slice(0, 1);
   for (const ticket of tickets) {
     await enqueueInAppNotification(tx, { ticketId: ticket.ticketId, notificationKey: `patrol:${faultId}:${key}:${ticket.ticketId}`, summary });
   }
@@ -235,6 +245,8 @@ export async function recordFault(tx: StoreTransaction, input: FaultInput, now: 
         last_trusted_at, detected_at, last_seen_at, detail, impact)
      VALUES ($3, $1, $2, $4, $5, $6, $7, $8, $9, $9, $10::jsonb, $11::jsonb)
      ON CONFLICT (organization_id, project_id, fault_key) DO UPDATE SET status = 'OPEN', recovered_at = NULL, recovery = NULL,
+       -- R8 (real base): a reopened fault is a new episode; keeping the old start fed the earlier episode's data to PA-17.
+       started_at = EXCLUDED.started_at, last_trusted_at = EXCLUDED.last_trusted_at,
        last_seen_at = EXCLUDED.last_seen_at, occurrences = monitor_patrol_faults.occurrences + 1,
        detail = EXCLUDED.detail, impact = EXCLUDED.impact, version = monitor_patrol_faults.version + 1
      RETURNING ${FAULT_COLUMNS}`,
@@ -291,8 +303,8 @@ export async function recoverFault(tx: StoreTransaction, fault: FaultRow, now: D
   }
   const lines = [
     `已恢复：${String(fault.detail.collectorName ?? "")} ${FAULT_TITLE[fault.kind]}。`,
-    `补查：${(recovery.backfilled as unknown[]).length ? (recovery.backfilled as Array<{ from: string; to: string; events: number }>).map((g) => `${g.from} 至 ${g.to}（${g.events} 条）`).join("；") : "无"}。`,
-    `未补齐：${(recovery.missing as unknown[]).length ? (recovery.missing as Array<{ from: string; to: string }>).map((g) => `${g.from} 至 ${g.to}`).join("；") : "无"}。`,
+    `补查：${(recovery.backfilled as unknown[]).length ? (recovery.backfilled as Array<{ from: string; to: string; events: number }>).map((g) => `${localTime(g.from)} 至 ${localTime(g.to)}（${g.events} 条）`).join("；") : "无"}。`,
+    `未补齐：${(recovery.missing as unknown[]).length ? (recovery.missing as Array<{ from: string; to: string }>).map((g) => `${localTime(g.from)} 至 ${localTime(g.to)}`).join("；") : "无"}。`,
   ];
   const updated = (await tx.query<{ version: number }>(
     `UPDATE monitor_patrol_faults SET status = 'RECOVERED', recovered_at = $4, recovery = $5::jsonb, version = version + 1
@@ -338,6 +350,16 @@ export async function ensureFixTask(database: MonitorDatabase, scope: StoreScope
           WHERE s.organization_id = $1 AND s.project_id = $2 AND s.collector_id = $3 ORDER BY s.created_at LIMIT 1`,
         [scope.organizationId, scope.projectId, fault.collectorId])).rows[0]?.userId ?? null;
     }
+    // R8 (real base): a monitor set up on the 监控 page has no request; its rules' owner is the one to tell.
+    const ruleIds = (fault.impact.rules ?? []).map((rule) => rule.ruleId);
+    if (!owner && ruleIds.length) {
+      owner = (await tx.query<{ userId: string }>(
+        `SELECT COALESCE(r.owner_user_id, r.created_by) AS "userId" FROM rules r
+           JOIN project_memberships m ON m.organization_id = r.organization_id AND m.project_id = r.project_id
+            AND m.user_id = COALESCE(r.owner_user_id, r.created_by) AND m.status = 'ACTIVE'
+          WHERE r.organization_id = $1 AND r.project_id = $2 AND r.id::text = ANY($3::text[]) ORDER BY r.created_at LIMIT 1`,
+        [scope.organizationId, scope.projectId, ruleIds])).rows[0]?.userId ?? null;
+    }
     return { fault, owner };
   });
   const { fault, owner } = found;
@@ -370,12 +392,14 @@ export async function ensureFixTask(database: MonitorDatabase, scope: StoreScope
       String(fault.detail.reason ?? ""),
       `影响规则：${(impact.rules ?? []).map((rule) => `「${rule.name}」v${rule.version}`).join("") || "无"}。`,
       `关联任务：${(impact.tasks ?? []).map((task) => task.receipt ?? task.taskId).join("、") || "无"}。`,
-      `最后可信时间：${iso(fault.lastTrustedAt) ?? "没有可信记录"}；故障开始：${iso(fault.startedAt)}。`,
+      `最后可信时间：${fault.lastTrustedAt ? localTime(fault.lastTrustedAt) : "没有可信记录"}；故障开始：${localTime(fault.startedAt)}。`,
       Object.keys(record(fault.detail.mapping)).length ? `疑似字段改名：${JSON.stringify(fault.detail.mapping)}。改告警标准要本人在本机确认。` : "",
-      "请查明原因并恢复采集，完成后说明补查结果和仍缺的时间段。",
+      // R8 (real base): the sub-Bot cannot change rules or collectors, and "修复…完成" read as if monitoring were fixed
+      // while the fault was still open. The task is a diagnosis; whether it recovered is the patrol's call.
+      "请查明原因，写出排查结果和建议的修复步骤；改规则或采集方式要本人在本机确认。是否恢复以巡检为准，恢复时会另行提醒。",
     ].filter(Boolean).join("\n");
     const bot = options.taskOrigin ? await mainBotId(tx, options.taskOrigin) : undefined;
-    const { task } = await acceptTask(tx, { requestId: fault.faultKey, message, title: `修复${FAULT_TITLE[fault.kind]}：${String(fault.detail.collectorName ?? "")}`.slice(0, 48) }, bot ?? null);
+    const { task } = await acceptTask(tx, { requestId: fault.faultKey, message, title: `排查${FAULT_TITLE[fault.kind]}：${String(fault.detail.collectorName ?? "")}`.slice(0, 48) }, bot ?? null);
     await tx.query(
       `INSERT INTO monitor_fault_fix_tasks (organization_id, project_id, fault_id, user_id, task_id) VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (organization_id, project_id, fault_id) DO NOTHING`,
@@ -477,7 +501,9 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
       if (change) {
         const lacking = events.filter((event) => change.missing.some((field) => !readPath(event.payload, field).present)
           && new Date(event.receivedAt) >= change.startedAt).length;
-        found.push({ ...base, kind: "FIELD_CHANGE", startedAt: change.startedAt, lastTrustedAt: change.lastTrustedAt,
+        // R8: only the rules that read a missing field are affected (the real-base report also named unrelated ones).
+        const reading = rules.filter((rule) => ruleFields(rule.definition).some((field) => change.missing.includes(field)));
+        found.push({ ...base, rules: reading.length ? reading : rules, kind: "FIELD_CHANGE", startedAt: change.startedAt, lastTrustedAt: change.lastTrustedAt,
           reason: `字段 ${change.missing.join("、")} 在最近 ${change.newestMissing} 条数据里消失${Object.keys(change.mapping).length
             ? `，疑似改名为 ${Object.entries(change.mapping).map(([from, to]) => `${from}→${to}`).join("、")}` : ""}；用到它的规则只能判为待确认。`,
           detail: { missing: change.missing, mapping: change.mapping, lackingEvents: lacking, trialUnknown: unknown } });
@@ -508,9 +534,29 @@ export async function runPatrol(database: MonitorDatabase, scope: StoreScope, op
       const open = (await tx.query<FaultRow>(
         `SELECT ${FAULT_COLUMNS} FROM monitor_patrol_faults WHERE organization_id = $1 AND project_id = $2
             AND collector_id = $3 AND status = 'OPEN' FOR UPDATE`, [scope.organizationId, scope.projectId, collector.id])).rows;
-      for (const fault of open.filter((row) => !seen.has(row.kind))) {
+      // R8 (real base): once all recent events lack the field there is no old-format event left to compare with,
+      // detectFieldChange() returns nothing and the fault read as recovered while the field was still gone.
+      // A field change recovers only when the newest events carry the missing fields again.
+      // A field no running rule reads any more (PA-17 switched it) does not keep the fault open.
+      const stillMissing = (fault: FaultRow) => fault.kind === "FIELD_CHANGE" && events.length > 0
+        && (Array.isArray(fault.detail.missing) ? fault.detail.missing as string[] : []).some((field) => fields.includes(field)
+          && events.slice(0, NEWEST).every((event) => !readPath(event.payload, field).present));
+      for (const fault of open.filter((row) => !seen.has(row.kind) && !stillMissing(row))) {
         await recoverFault(tx, fault, now);
         result.recovered.push(fault.id);
+      }
+      // Still missing and a grant came after it was reported: try the pre-authorized rename now (PA-17).
+      for (const fault of open.filter((row) => !seen.has(row.kind) && stillMissing(row))) {
+        const mapping = record(fault.detail.mapping);
+        let covered = false;
+        for (const rule of rules) {
+          const oldFields = ruleFields(rule.definition).filter((field) => typeof mapping[field] === "string");
+          if (await coveringGrant(tx, rule.ruleId, oldFields)) covered = true;
+        }
+        if (!covered) continue;
+        const queued = await enqueueJob(tx, { id: randomUUID(), kind: PATROL_REMAP, aggregateType: "patrol_fault",
+          aggregateId: fault.id, dedupeKey: `patrol.remap:${fault.id}:${fault.version}`, payload: { faultId: fault.id }, priority: 5 });
+        if (queued.inserted) result.remap.push(fault.id);
       }
     });
   }
