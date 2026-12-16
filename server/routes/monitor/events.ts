@@ -311,7 +311,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         actions,
       };
     });
-    if (!data) return reply.code(404).send(errorBody("NOT_FOUND", "事件不存在或不可见", request.id));
+    if (!data) return reply.code(404).send(errorBody("NOT_FOUND", "异常不存在或不可见", request.id));
     return data;
   });
 
@@ -331,18 +331,19 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
         `SELECT id, status, object_type AS "objectType" FROM monitor_events WHERE organization_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE`,
         [actor.organizationId, actor.projectId, request.params.id],
       );
-      if (!event.rowCount) return { status: 404, body: errorBody("NOT_FOUND", "事件不存在或不可见") };
+      if (!event.rowCount) return { status: 404, body: errorBody("NOT_FOUND", "异常不存在或不可见") };
       const ticketResult = await tx.query<{ id: string; version: number; status: string; recoveryReportedAt: Date | null; silencedFromStatus: string | null; silencedFromEventStatus: string | null }>(
         `SELECT id, version, status, recovery_reported_at AS "recoveryReportedAt", silenced_from_status AS "silencedFromStatus",
                 silenced_from_event_status AS "silencedFromEventStatus"
            FROM tickets WHERE organization_id = $1 AND project_id = $2 AND event_id = $3
           ORDER BY opened_at DESC LIMIT 1 FOR UPDATE`, [actor.organizationId, actor.projectId, request.params.id]);
       const ticket = ticketResult.rows[0];
-      if (!ticket) return { status: 409, body: errorBody("TICKET_MISSING", "事件尚无工单，不能记录处置") };
+      if (!ticket) return { status: 409, body: errorBody("TICKET_MISSING", "这条异常还没有工单，不能记录处置") };
       const isConnection = event.rows[0]!.objectType === "connection_attempt";
       if (!body.reason.trim()) return { status: 422, body: errorBody("REASON_REQUIRED", "请填写处置说明") };
       const ended = ["RESOLVED", "CLOSED"].includes(ticket.status);
-      if (ended && (isConnection || ["recover", "recheck", "close"].includes(body.action))) {
+      // Retest F P2: an ended ticket takes no action at all (a 已查看 / 开始处理 reopened it and counted it closed twice).
+      if (ended) {
         return { status: 409, body: errorBody("TICKET_NOT_ACTIVE", isConnection ? "该连接工单已结束" : "该工单已结束") };
       }
       // PA-14: a person reports recovery; only a recheck with the original version closes the ticket as recovered.

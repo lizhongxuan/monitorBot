@@ -88,7 +88,7 @@ async function provisionOidcMembership(
       `INSERT INTO project_memberships (organization_id, project_id, user_id, role, status)
        VALUES ($1, $2, $3, $4, 'ACTIVE')
        ON CONFLICT (organization_id, project_id, user_id)
-       DO UPDATE SET role = EXCLUDED.role
+       DO UPDATE SET role = CASE WHEN EXCLUDED.role = 'ADMIN' THEN 'ADMIN' ELSE project_memberships.role END
          WHERE project_memberships.status = 'ACTIVE'`,
       [oidc.organizationId, oidc.projectId, identity.userId, identity.superAdmin ? "ADMIN" : "VIEWER"],
     );
@@ -173,7 +173,9 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
         code_challenge_method: "S256",
       });
       return reply.redirect(authorizationUrl.href);
-    } catch {
+    } catch (error) {
+      // Retest F P2: the reason goes to the server log (it was dropped).
+      request.log.warn({ err: error }, "oidc start failed");
       return reply.code(503).send({ error: { code: "OIDC_UNAVAILABLE", message: "企业身份服务暂时不可用" } });
     }
   });
@@ -215,7 +217,8 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
         authMode: "oidc",
       });
       return reply.redirect("/");
-    } catch {
+    } catch (error) {
+      request.log.warn({ err: error }, "oidc callback failed");
       return reply.redirect("/?auth=failed");
     }
   });

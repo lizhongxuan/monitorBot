@@ -142,7 +142,9 @@ export async function verifyReuse(tx: StoreTransaction, ruleVersionId: string, r
       const reason = await checkBatch(binding.row, rule, now, check);
       if (reason) check.reason = reason;
       else check.status = "PASS";
-    } catch {
+    } catch (error) {
+      // Retest F P2: the cause is logged, the owner sees the plain line.
+      process.stderr.write(`collector reuse check failed: ${error instanceof Error ? error.message : String(error)}\n`);
       check.reason = "首批读取或规则校验失败，请核对来源、字段与读取范围后重试。";
     }
   }

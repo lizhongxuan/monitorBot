@@ -157,7 +157,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
     schema: { querystring: { type: "object", additionalProperties: false, properties: { status: { type: "string", maxLength: 40 } } } },
   }, async (request) => {
     const actor = requestActor(request);
-    const items = await deps.database.transaction(storeScope(actor), (tx) => listMonitorRequests(tx, { limit: 200 }));
+    const items = await deps.database.transaction(storeScope(actor), (tx) => listMonitorRequests(tx, { limit: 200, ...(request.query.status ? { status: request.query.status } : {}) }));
     return { items: items.map(publicRequest) };
   });
 

@@ -238,6 +238,10 @@ export async function registerCatalogRoutes(app: FastifyInstance, deps: { databa
       if (body.expectedVersion !== undefined && Number(gap.version) !== body.expectedVersion) {
         return { status: 409, body: errorBody("VERSION_CONFLICT", "缺口已更新，请刷新后重试") };
       }
+      // Retest F P2: a gap already being rechecked or closed is not rechecked again (two clicks made two jobs,
+      // and a closed gap went back to RECHECKING).
+      if (gap.status === "RECHECKING") return { status: 409, body: errorBody("RECHECK_RUNNING", "这个缺口正在复检，请稍后刷新查看结果") };
+      if (gap.status === "RESOLVED" || gap.status === "CLOSED") return { status: 409, body: errorBody("GAP_CLOSED", "这个缺口已经关闭，不用再复检") };
       const requestIds = Array.isArray(gap.requestIds) ? gap.requestIds.filter((value): value is string => typeof value === "string") : [];
       await upsertGap(tx, {
         id: String(gap.id), gapKey: String(gap.gapKey), kind: String(gap.kind), title: String(gap.title),

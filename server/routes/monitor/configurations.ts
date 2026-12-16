@@ -431,6 +431,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
           [tx.scope.organizationId, tx.scope.projectId, request.params.id, version],
         );
         const definition = ruleResult.rows[0]?.definition;
+        // Retest F P2: a version that is no longer waiting for review says so (it was blamed on a missing binding).
+        if (!ruleResult.rowCount) return { status: 409, body: errorBody("VERSION_NOT_PENDING", "这一版已经审核过，或版本号不对，请刷新后再看") };
         const capabilityId = definition?.capabilityId;
         const objectType = definition?.objectType;
         if (typeof capabilityId !== "string" || typeof objectType !== "string") {
@@ -488,6 +490,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       if (action === "activate" || action === "rollback") {
         const config = (await listRules(tx, { id: request.params.id }))[0];
         const targetVersion = action === "rollback" ? body.targetVersion : body.expectedVersion;
+        // Retest F P2: a rollback without its target says that, not "未绑定数据能力".
+        if (action === "rollback" && targetVersion === undefined) return { status: 422, body: errorBody("TARGET_VERSION_REQUIRED", "回滚要给目标版本 targetVersion") };
         const versions = Array.isArray(config?.versions) ? config.versions as Array<Record<string, unknown>> : [];
         const version = versions.find((item) => Number(item.version) === targetVersion && item.status === "APPROVED");
         const definition = version?.definition && typeof version.definition === "object" && !Array.isArray(version.definition)
@@ -725,6 +729,8 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       const action = body.action === "enable" ? "activate" : body.action;
       if (action === "activate" || action === "rollback") {
         const targetVersion = action === "rollback" ? body.targetVersion : body.expectedVersion;
+        // Retest F P2: a rollback without its target says that, not "未绑定数据能力".
+        if (action === "rollback" && targetVersion === undefined) return { status: 422, body: errorBody("TARGET_VERSION_REQUIRED", "回滚要给目标版本 targetVersion") };
         const selected = await tx.query<{
           definition: Record<string, unknown>;
           collectorCredentialRef: string | null;
@@ -801,8 +807,12 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
       }
       const row = await setCollectorAction(tx, { collectorId: request.params.id, expectedCurrentVersion: body.expectedVersion, action, ...(body.targetVersion !== undefined ? { targetVersion: body.targetVersion } : {}) });
       if (!row) return { status: 409, body: errorBody("ACTION_REJECTED", "采集器未审批、版本冲突或目标版本不可运行") };
-      if (action === "activate" || action === "rollback") {
-        const runningVersion = Number(row.runningVersion);
+      const runningVersion = Number(row.runningVersion);
+      // Retest F P2: a second 启用 (another tab, a double click) does not queue a second immediate poll.
+      const queued = (action === "activate" || action === "rollback") && (await tx.query(`SELECT 1 FROM jobs WHERE organization_id = $1 AND project_id = $2
+        AND kind = 'collector.poll' AND aggregate_id = $3 AND status = 'QUEUED' AND dedupe_key LIKE $4 LIMIT 1`,
+        [actor.organizationId, actor.projectId, request.params.id, `collector.poll:${request.params.id}:${runningVersion}:activation:%`])).rowCount;
+      if ((action === "activate" || action === "rollback") && !queued) {
         await enqueueJob(tx, {
           id: randomUUID(), kind: "collector.poll", aggregateType: "collector", aggregateId: request.params.id,
           dedupeKey: `collector.poll:${request.params.id}:${runningVersion}:activation:${randomUUID()}`,
