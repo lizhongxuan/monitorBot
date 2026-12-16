@@ -1,0 +1,87 @@
+// R7 (user run: "审核卡片的内容让人很迷糊"): a permission card says in plain words who wants to do
+// what, to which file or scope, and what allowing it does. The raw tool arguments stay folded.
+// Pure: the cards (ChatActionCard, TaskConfirmCard) render what this returns.
+
+export interface ActionText {
+  /** "moni 想新建或改写一个文件" */
+  headline: string;
+  /** The file, folder, command, page or search the action is about, or "" when the arguments name none. */
+  target: string;
+  /** Extra plain facts, e.g. "文件所在文件夹：…", "写入约 6 KB 内容". */
+  facts: string[];
+  /** What happens on 允许 and on 拒绝. */
+  after: string;
+}
+
+const PREVIEW_CUT = "\n[… preview shortened]";
+const RAW_MAX = 2000;
+
+function args(input: string): Record<string, unknown> | undefined {
+  try {
+    const v = JSON.parse(input) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+  } catch {
+    // A long write is cut by the executor: its path comes first and is whole.
+    const m = /^\{\s*"(?:path|file_path)"\s*:\s*("(?:[^"\\\n]|\\.)*")/.exec(input);
+    if (!m) return;
+    try { return { path: JSON.parse(m[1]!) as string, cut: true }; } catch { return; }
+  }
+}
+const str = (v: unknown) => typeof v === "string" ? v : "";
+const fileName = (p: string) => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
+const folderOf = (p: string) => { const i = p.replace(/[\\/]+$/, "").search(/[\\/][^\\/]*$/); return i > 0 ? p.slice(0, i) : ""; };
+const size = (n: number) => n >= 1024 ? `约 ${Math.round(n / 1024)} KB` : `${n} 个字符`;
+const name = (tool: string) => tool.toLowerCase().replace(/^remote\//, "").trim().replace(/[\s-]+/g, "_");
+const WRITE = /^(?:write(?:_file)?|fs_write|create_file|edit(?:_file)?|multiedit|str_replace)$/;
+const READ = /^(?:read(?:_file)?|fs_read|view|glob|grep|list|ls|list_directory|file_search|grep_search)$/;
+const SHELL = /^(?:bash|shell|execute_bash|run_command|terminal)$/;
+
+/** The plain-words reading of one permission card. who: the Bot that asks. */
+export function describeAction(tool: string, input: string, who: string): ActionText {
+  const t = name(tool);
+  const a = args(input) ?? {};
+  const deny = "拒绝：不做这一步，它会换个做法，或告诉你做不了。";
+  if (tool === "Fetch URL") {
+    let host = str(a.url);
+    try { host = new URL(host).hostname; } catch { /* keep the text */ }
+    return { headline: `${who} 想打开一个公开网页`, target: host,
+      facts: [...(str(a.url) ? ["网址：" + str(a.url)] : []), ...(str(a.searchPhrase) ? [`只找和「${str(a.searchPhrase)}」有关的内容`] : [])],
+      after: "允许：只读这个网页的内容来回答你。" + deny };
+  }
+  if (t === "web_search") return { headline: `${who} 想上网搜索`, target: str(a.query) ? `「${str(a.query)}」` : "", facts: [],
+    after: "允许：只搜索这一次。" + deny };
+  // kiro's "Review changes": keep what this request's writes changed, or roll them back.
+  if (t === "write_file" && Array.isArray(a.paths)) {
+    const paths = a.paths.filter((p): p is string => typeof p === "string");
+    return { headline: `${who} 写好了文件，问你要不要保留`, target: paths.map(fileName).join("、"),
+      facts: paths.length ? ["位置：" + [...new Set(paths.map(folderOf))].join("、")] : [],
+      after: "允许：保留这些改动。拒绝：撤回这些改动，文件回到改之前的样子。" };
+  }
+  if (WRITE.test(t)) {
+    const path = str(a.path) || str(a.file_path);
+    const body = str(a.text) || str(a.content) || str(a.file_text) || str(a.new_str) || str(a.new_string);
+    const facts = [...(path && folderOf(path) ? ["所在文件夹：" + folderOf(path)] : []),
+      ...(a.cut ? ["内容较长，下面只能看到开头"] : body ? ["写入" + size(body.length) + " 内容"] : [])];
+    return { headline: `${who} 想新建或改写一个文件`, target: path ? fileName(path) : "", facts,
+      after: "允许：只写这一个文件这一次。" + deny };
+  }
+  if (READ.test(t)) {
+    const path = str(a.path) || str(a.file_path) || str(a.dir) || str(a.directory);
+    return { headline: `${who} 想读取电脑上的文件`, target: path, facts: [], after: "允许：只读不改。" + deny };
+  }
+  if (SHELL.test(t)) {
+    const command = str(a.command) || (input.startsWith("{") ? "" : input);
+    const where = str(a.cwd) || str(a.workdir) || str(a.working_directory);
+    return { headline: `${who} 想在电脑上运行一条命令`, target: command.split("\n")[0]!.slice(0, 200),
+      facts: [...(command.includes("\n") ? ["命令有多行，完整内容见原始参数"] : []), ...(where ? ["在这个文件夹里运行：" + where] : [])],
+      after: "允许：只运行这一次。" + deny };
+  }
+  return { headline: `${who} 想使用工具「${tool}」`, target: "", facts: [], after: "允许：只用这一次。" + deny };
+}
+
+/** The raw arguments for the folded view: long text is cut so the card never spreads a whole file. */
+export function rawArgs(input: string): string {
+  const shown = input.endsWith(PREVIEW_CUT) ? input.slice(0, -PREVIEW_CUT.length) : input;
+  if (shown.length <= RAW_MAX && shown.length === input.length) return shown;
+  return shown.slice(0, RAW_MAX) + `\n…（只显示开头 ${Math.min(RAW_MAX, shown.length)} 字）`;
+}

@@ -75,7 +75,16 @@ export interface TaskView {
   goal?: import("./ledger-contract").TaskGoalRef;
   // PA-21: a managed task's report block for its current attempt (ledger on). Data, never the verdict.
   report?: import("./ledger-contract").TaskReportView;
+  // R7: what the executor did in the current attempt so far (the newest TASK_STEPS_MAX steps, oldest first)
+  // and how many there were in all. Step labels only; full tool input and output stay in the task log.
+  steps?: TaskStepView[];
+  stepCount?: number;
+  // R7: the task's own folder on this computer, where what it made is (absent until first dispatched).
+  workspacePath?: string;
 }
+
+/** R7: one step of the current attempt, as the sub-session shows it. */
+export interface TaskStepView { at: number; label: string; tool?: string; target?: string; result?: string; summary?: string }
 
 export interface TaskMonitorView {
   everyMinutes: number;

@@ -58,6 +58,8 @@ function fakeUpstream() {
     failSubSends: 0,
     // PA-21 P2-1: runs before a sub-Bot thread's messages are returned (between a refresh's read and its write-back).
     onRead: undefined as undefined | ((t: Thread) => Promise<void>),
+    // R7: the main Bot answers a chat message with these lines instead of a plan (the thread then waits for input).
+    mainChat: undefined as undefined | ((text: string, sent: Line) => Line[] | undefined),
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
@@ -102,6 +104,12 @@ function fakeUpstream() {
       threads.set(id, { id, bot: m[1]!, state: "idle", lines: [], sends: new Set() });
       return json({ task: { threadId: id } });
     }
+    m = /^bots\/([\w-]+)\/interrupt$/.exec(path);
+    if (m && req.method === "POST" && m[1] === "main") {
+      const t = threads.get(input.threadId);
+      if (t) t.state = "completed";
+      return json({ ok: true });
+    }
     m = /^threads\/([\w-]+)\/job$/.exec(path);
     if (m && req.method === "GET" && !url.search) return json({ now: Date.now() - 5 });
     if (m && req.method === "GET") {
@@ -119,7 +127,13 @@ function fakeUpstream() {
       const t = threads.get(input.threadId)!;
       const bot = bots.get(m[1]!)!;
       const line: Line = { id: "u" + (++n), at: Date.now(), role: "user", kind: "text", sendId: input.sendId, text: input.text };
-      if (!t.sends.has(input.sendId)) {
+      const scripted = !t.sends.has(input.sendId) && bot.id === "main" ? hooks.mainChat?.(input.text, line) : undefined;
+      if (scripted) {
+        t.sends.add(input.sendId);
+        t.lines.push(line, ...scripted);
+        messages.push({ bot: bot.id, thread: t.id, text: input.text });
+        t.state = "needs-input";
+      } else if (!t.sends.has(input.sendId)) {
         t.sends.add(input.sendId);
         t.lines.push(line);
         messages.push({ bot: bot.id, thread: t.id, text: input.text });
@@ -714,6 +728,61 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       fake.hooks.sub = sub;
       env.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
     }
+  });
+
+  it("R7: one piece of hands-on work said in the main session becomes a task in a sub-session; the main Bot never gets it", async () => {
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    const before = fake.messages.length;
+    const requestId = randomUUID();
+    const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我开发一个五子棋小游戏" });
+    expect(sent.statusCode, sent.body).toBe(200);
+    expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toMatch(/^好的，这件事我开了一个子会话：\nT-\d+「开发一个五子棋小游戏」/);
+    expect(fake.messages.slice(before).some(m => m.bot === "main" && m.text.includes("五子棋"))).toBe(false);
+    const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]);
+    expect(row).toMatchObject({ parent_chat_id: main, status: "QUEUED" });
+    expect(row!.chat_id).not.toBe(main);
+    // The sub-session shows the attempt's newest 30 steps and how many there were.
+    const steps = Array.from({ length: 35 }, (_, i) => ({ id: "s" + i, at: 1000 + i, label: "第" + (i + 1) + "步", target: "gomoku.html", input: "不外传" }));
+    await q("UPDATE monitor_tasks SET native_run=$2::jsonb WHERE request_id=$1", [requestId + ":t1", JSON.stringify({ since: 1, steps })]);
+    const [{ id }] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]) as [{ id: string }];
+    const view = await task(id);
+    expect(view.stepCount).toBe(35);
+    expect(view.steps!.map(s => s.label)).toEqual(Array.from({ length: 30 }, (_, i) => "第" + (i + 6) + "步"));
+    expect(view.steps![0]).toEqual({ at: 1005, label: "第6步", target: "gomoku.html" });
+  });
+
+  it("R7: a permission card the main Bot raises in the main session is never shown; the thread stops and the message runs as a task", async () => {
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    let n = 0;
+    fake.hooks.mainChat = (text, sent) => !text.includes("这个页面") ? undefined : [
+      { id: "say" + (++n), at: Date.now(), role: "bot", kind: "text", requestMessageId: sent.id, turnTerminal: true, turnSucceeded: true, text: "我来改一下，大约一分钟。" },
+      { id: "w" + n, at: Date.now() + 1, role: "bot", kind: "activity", requestMessageId: sent.id,
+        tool: { name: "Write File", input: JSON.stringify({ path: join(root, "page.html"), text: "<html></html>" }), step: { activity: "write", target: "page.html" } } },
+      { id: "c" + n, at: Date.now() + 2, role: "bot", kind: "options", requestMessageId: sent.id, parentId: "w" + n,
+        card: { title: "Approval needed", subtitle: "Write File", tool: "tool", requestType: "permission", requestId: "req" + n, options: ["Allow", "Deny"] } } as Line,
+    ];
+    try {
+      const requestId = randomUUID();
+      // Not a hand-over by the words: a question goes to the main Bot as before.
+      const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "这个页面你觉得能不能用？" });
+      expect(sent.statusCode, sent.body).toBe(200);
+      expect(fake.messages.at(-1)).toMatchObject({ bot: "main", text: expect.stringContaining("这个页面") });
+      const after = (await api("POST", `/chats/${main}/refresh`, {})).json<{ pending?: unknown; status: string; messages: { role: string; content: string; receipts?: string[] }[] }>();
+      expect(after.pending).toBeUndefined();
+      expect(after.status).toBe("READY");
+      const reply = after.messages.at(-1)!;
+      expect(reply.content).toContain("改成交给子会话去办");
+      expect(reply.content).toMatch(/T-\d+「这个页面你觉得能不能用」/);
+      expect(after.messages.at(-2)!.receipts).toEqual([expect.stringMatching(/^已转为子会话 · T-\d+$/)]);
+      expect(fake.log).toContain("POST bots/main/interrupt");
+      // The card was never answered (no allow went upstream), and the task exists once.
+      expect(fake.log.filter(l => l.endsWith("/respond"))).toHaveLength(0);
+      const tasks = await q<{ parent_chat_id: string }>("SELECT parent_chat_id FROM monitor_tasks WHERE request_id LIKE 'turn:%'");
+      expect(tasks).toEqual([{ parent_chat_id: main }]);
+      // Polling again changes nothing.
+      expect((await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status).toBe("READY");
+      expect(await q("SELECT 1 FROM monitor_tasks WHERE request_id LIKE 'turn:%'")).toHaveLength(1);
+    } finally { fake.hooks.mainChat = undefined; }
   });
 
   it("R6 P0-2: changing a frozen test or config after the first check fails the rework; a main-Bot check file cannot be swapped", async () => {

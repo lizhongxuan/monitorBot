@@ -34,6 +34,35 @@ const MONITOR = /^(?:请|帮我|麻烦)?\s*(?:持续|一直|定时|定期|长期
 // R6 (real base): "每 2 分钟监控本机测试结果……" on its own went to the main Bot's chat instead of becoming a monitor.
 const LOCAL_MONITOR = /^(?:请|帮我|麻烦)?\s*(?:每隔?\s*\d{1,4}\s*(?:分钟|小时)\s*)?(?:持续|一直|定时|定期)?\s*(?:监控|盯着|盯住|盯一下)(?:一下)?\s*(?:本机|这台电脑|本地|电脑上)?.{0,40}(?:测试|构建|编译|单测|用例|npm|pytest|脚本|命令)/;
 
+// R7 (user run 2026-12-16): one thing to do with hands (code, files, commands, a
+// long job) is a task in its own sub-session, never work the main Bot does in
+// the main session. "帮我开发一个五子棋小游戏" went to the main Bot, which wrote
+// the file in the main session. A request is work when a making verb names
+// something to make, a command, or a local file; questions and text answers stay.
+const DO_VERB = /开发|编写|写|做|实现|搭建|生成|创建|新建|制作|修复|修一下|修好|重构|部署|安装|运行|跑|执行|导出|导入|转换|迁移|升级|配置|打包|编译|构建|下载|批量|改|优化|整理|补/;
+const ARTIFACT = /小游戏|游戏|网页|页面|网站|前端|后端|应用|app\b|小程序|程序|软件|脚本|工具|插件|扩展|项目|工程|代码|函数|接口|api\b|服务|系统|文件|文件夹|目录|表格|excel|csv|ppt|pdf|demo|原型|组件|爬虫|机器人|测试|单测|用例|bug|报错|仓库|分支|数据库|命令|镜像|容器|图表|报表|周报|日报|图片|视频|订单|数据|h5|\.(?:html?|jsx?|tsx?|py|csv|json|md|txt|xlsx?|docx?|sh)\b/i;
+const COMMAND = /(?:^|\s)(?:npm|pnpm|yarn|npx|pytest|git|docker|make|cargo|go|python3?|node|bash|sh)\s+\S/;
+const LOCAL_PATH = /(?:^|[\s：:「“"'(（])(?:~|\/Users|\/home|\/tmp|\.{1,2})\//;
+// A question or an answer in words. "能不能帮我做个X" asks for the work, not about it.
+const ASKING = /[?？]|吗|呢|么|怎么|怎样|如何|为什么|为何|是什么|什么是|哪个|哪些|哪里|区别|能不能|可不可以|可以吗|是否|有没有|推荐|介绍|解释|讲讲|讲解|说说|告诉我|对比|比较|建议|意见|思路|原理|教程|教我|学习|看看|了解|查一?下|搜/;
+const POLITE = /^(?:你)?(?:能不能|能否|可不可以|可以|能)\s*(?:帮我|帮忙|给我)/;
+const WORDS_ONLY = /写(?:一|几|个)?\s*(?:段|篇|首|句|封|份)?\s*(?:话|文案|介绍|说明|总结|摘要|诗|故事|笑话|标语|口号|邮件|信)|总结|概括|归纳|翻译|润色|改写|起个?名|取名|文案|标语|口号|诗|故事|笑话|计划|方案|思路|大纲/;
+
+/** R7: one main-session message that asks for hands-on work (a task), not an answer. */
+export function workRequest(message: string): boolean {
+  const text = message.trim();
+  if (!text || text.length > 2000) return false;
+  const polite = POLITE.test(text);
+  // "能不能帮我做个五子棋？" keeps its work; the question words after the polite lead-in still count.
+  const body = polite ? text.replace(POLITE, "").replace(/[吗呢?？。！!\s]+$/, "") : text;
+  if (ASKING.test(body) || WORDS_ONLY.test(body)) return false;
+  if (COMMAND.test(body) && /运行|跑|执行|run/i.test(body)) return true;
+  if (LOCAL_PATH.test(body) && DO_VERB.test(body)) return true;
+  // The verb must come before the thing it makes ("帮我开发一个五子棋小游戏"), within one clause.
+  const verb = DO_VERB.exec(body);
+  return !!verb && ARTIFACT.test(body.slice(verb.index).split(/[。；;！!\n]/)[0]!);
+}
+
 // What makes a monitor item a local check the server can re-run.
 const LOCAL_WORDS = /本机|这台电脑|本地|电脑上|测试|构建|编译|单测|用例|npm|pnpm|yarn|pytest|go test|cargo|脚本|命令|退出码|文件夹|目录/i;
 
@@ -84,6 +113,11 @@ export function splitDelegation(message: string): Delegation | undefined {
     if (LOCAL_MONITOR.test(text) && !QUESTION.test(text)) {
       const one = item(text, "");
       return one ? { items: [{ ...one, kind: "monitor" }] } : undefined;
+    }
+    // R7: a single piece of hands-on work. A monitor or a business data request keeps its own path.
+    if (!MONITOR.test(text) && !requestIntent(text) && workRequest(text)) {
+      const one = item(text, "");
+      return one ? { items: [{ ...one, kind: "task" }] } : undefined;
     }
     return;
   }

@@ -241,3 +241,22 @@
 .rail-report p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .rail-report small { color: var(--muted); }
 .rail-report ul { margin: 0; padding-left: 1.2em; }
+
+/* R7: where a task is and what its executor did, in the sub-session and its rail. */
+.sub-progress { display: grid; gap: 8px; border: 1px solid var(--edge); border-radius: 11px; padding: 12px 16px; background: white; font-size: 13.5px; }
+.sub-progress h4 { margin: 4px 0 0; font-size: 13px; color: var(--ink); }
+.sub-progress .mb-progress { margin: 0; }
+.sub-progress > small { color: var(--muted); }
+.stage-track { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; padding: 0; list-style: none; font-size: 12px; }
+.stage-track li { padding: 2px 8px; border-radius: 999px; background: var(--t-gray-bg); color: var(--muted); }
+.stage-track li[data-state=done] { background: var(--t-green-bg); color: var(--t-green); }
+.stage-track li[data-state=now] { background: var(--t-blue-bg); color: var(--t-blue); font-weight: 600; }
+.stage-track li[data-state=failed] { background: var(--t-red-bg); color: var(--t-red); font-weight: 600; }
+.step-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
+.step-list li { display: grid; grid-template-columns: minmax(3.2em, auto) 1fr; gap: 8px; color: var(--text); }
+.step-list li span { overflow-wrap: anywhere; }
+.step-list li[data-failed] span { color: var(--t-red); }
+.step-list time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.sub-folder { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.sub-folder code { user-select: all; color: var(--text); }
+.rail-facts dd { overflow-wrap: anywhere; }

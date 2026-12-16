@@ -149,16 +149,25 @@
   - **验证**（2026-12-16，worktree `feat/work-ledger`，测试库 `monitor_wl2_test`@55433，smoke 用新库 `monitor_wl2smoke_test`，用完都已删）：`npx vitest run --root . server/monitor/managed-bots/managed.test.ts server/monitor/ledger` → 3 个文件、89 过（新增后 ledger 18 项、report 46 项）；`npm test`（同一测试库）→ 70 个文件、730 过、4 跳过；`npm run build` 通过（只有原有的 chunk >500KB 警告）；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；`npm run db:migrate`（新库 42 个迁移）后起 fixture 模式 server:4294 和 worker，`MONITOR_BASE_URL=http://127.0.0.1:4294 MONITOR_E2E_OPERATION_TIMEOUT_MS=60000 npm run e2e:smoke` → 通过，`notification: DELIVERED`。P2-H 的第 6 次提问只读代码确认，没有单测。
   - **未做**：L5（moni 润色、超预算推荐，方案允许不做）；结算延迟指标；第二轮修复在真底座复跑。
 
-### 6. 会话入口与模型
+### 6. R7 用户实测修复（2026-12-16，release `1c6ad27`，报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-r7-fix-2026-12-16.md`）
 
-- [ ] **PA-22　上游会话入口、主 Bot 改模型、Kiro 模型与思考强度**　分支 `feat/bot-model-sessions`（从 release `64f58e8`）。用户反馈（2026-12-16）：看不到 Bot 实际跑的会话；子会话 0；Bot 设置里模型只读；选 Kiro 只能用默认模型。实际执行端源码是 `/Users/zhongxuan_li/Desktop/bot-project/OpenMausBot`（launchd，28799）。
-  - **子会话为 0 的原因**　不是列表 bug。"帮我开发一个五子棋小游戏"不是交办句式（交办只认"交办：…"或带编号的多件），所以 moni 在主会话自己的线程里写了文件。单件动手活转子会话由另一条线（R7，主工作区未提交）在做，本分支没改交办规则。
+- [x] **R7-1　一件要动手的事也建任务**　`delegation.ts` `workRequest`：做/写/开发/修复/跑/导出…加上要做出来的东西（代码、文件、网页、命令、本机路径）→ 单件任务；提问、写一段话、总结、翻译、推荐等留在主会话（`r7.test.ts` 24 例含反例）。主会话里主 Bot 仍举起权限卡的（漏判），服务端不展示卡：先在同一事务建任务、关掉这一轮，再中断主线程（`chat.ts handOverCard`，`managed.test.ts` R7 两项）。**真底座验证**（"帮我开发一个五子棋小游戏"→ T-000001，主 Bot 没收到这句）。
+- [x] **R7-2　用子 Bot、过程看得见**　个人版有本机执行端时默认开子 Bot（`MONITOR_MANAGED_BOTS=0` 关）。任务带当前尝试最近 30 步、总步数和任务文件夹；子会话正文和右栏显示 已受理→安排执行者→执行中→验收→完成、"正在干活 · 最近一步"、执行过程、文件夹。**真底座验证**：DeepSeek 主 Bot 先建 codex 子 Bot 试跑失败（约 6.5 分钟），重设计成 kiro 子 Bot，试跑过后执行，8 步，独立验收 2 项通过，`index.html` 能打开能落子。
+- [x] **R7-3　卡片说人话、没有只能拒绝的卡**　卡片写"谁想做什么：哪个文件"、所在文件夹/内容大小、为什么、允许和拒绝各会怎样；原始参数折叠，只显示开头 2000 字。参数核对不了的卡服务端直接拒绝并留记录"参数无法核对，已自动拒绝"，不给人看。kiro 长写入的截断输入能读出完整路径，Write File 和"保留改动"卡因此可核对（原来是 `{"paths":[]}` 只能拒绝）。四类必须确认的卡仍按原样逐次确认。**真底座验证**：本轮写入在任务文件夹内被自动放行，没有卡到人；卡片文案只在 `r7.test.ts` 和 `reuse-goals-workbench` 验证。
+- [x] **R7-4　说了要做就要做完**　开场白（"我来做…一两分钟"）之后，操作被拒绝或最后一步失败、之后没再说话的，不再当结果，回复"这件事没有做完：…"并附原话（`unfinishedAfter`）。**模拟验证**。
+- [ ] **R7-5　采集器和告警规则**（用户实测追加）　点名"采集器/告警规则/触发规则"并说了何时提醒的，登记为监控需求（原来被当成事件查询）。没有来源时说清缺什么（例："代码仓库的提交记录，消息里没说哪个仓库和分支"）。**真底座验证**。不勾选：还没有 GitHub 提交的采集器，接不了 GitHub 来源；要单独做读取适配器。
+- **验证**（main workspace，测试库 `monitor_int_test`；真底座库 `monitor_r7_real_test`、smoke 库 `monitor_r7_smoke_test` 用完已删）：`npx tsc --noEmit` 通过；`npm test` → 71 个文件、769 过、4 跳过；`npm run build` 通过；`NODE_ENV=development MONITOR_TEST_DATABASE_URL=… npm run e2e:workbench` → 12 组全过；fixture 模式 server+worker:4232 上 `MONITOR_BASE_URL=http://127.0.0.1:4232 npm run e2e:smoke` → 通过。
+
+### 7. 会话入口与模型
+
+- [ ] **PA-22　上游会话入口、主 Bot 改模型、Kiro 模型与思考强度**　分支 `feat/bot-model-sessions`（从 release `64f58e8`，合入前已 merge release `b0ab053`）。用户反馈（2026-12-16）：看不到 Bot 实际跑的会话；子会话 0；Bot 设置里模型只读；选 Kiro 只能用默认模型。实际执行端源码是 `/Users/zhongxuan_li/Desktop/bot-project/OpenMausBot`（launchd，28799）。
+  - **子会话为 0 的原因**　不是列表 bug。"帮我开发一个五子棋小游戏"不是交办句式（交办只认"交办：…"或带编号的多件），所以 moni 在主会话自己的线程里写了文件。单件动手活转子会话已由 R7-1 修好（release `1c6ad27`），本分支没改交办规则。
   - **上游会话**　会话头部新增"上游会话"按钮（会话设置菜单里也有）。主会话列出主 Bot 自己的线程；子会话列出主 Bot 的"安排"线程、子 Bot 的"试跑""执行"线程。逐条显示 MonitorBot 发出的消息、回复、工具调用（输入输出可展开）、确认卡结果（已允许/已拒绝，谁回复的）、执行端的出错与自动重试；运行中每 4 秒刷新，可加载更早记录。只读；线程 id 和消息 id 不出服务端（不透明 id 和游标）。接口 `GET /api/monitor/chats/upstream?chat=|task=`、`GET /api/monitor/chats/upstream/:id`。"活动与用量"现在也列子 Bot 的线程。**真底座验证**（隔离 OpenMausBot + 真 kiro-cli，主会话）；子会话三类线程**模拟验证**。
   - **主 Bot 改模型**　Bot 设置：模型服务、模型、思考强度三个下拉（列表来自执行端），"保存模型""刷新模型"。`POST /api/monitor/chats/bots/main/model` 只往上游发 `modelSelection`，名字、指令、工具、审批不动；主 Bot 正在做事时拒绝（409）；离线时提示"模型没有改"。已有线程在下一次发送前切到新模型（之前会报"原线程使用不同的模型"）。**真底座验证**。
   - **Kiro 模型与思考强度**　根因：kiro-cli 3.11 的 `session/new` 不再带 `model`，列表随后在 `config_option_update` 里来，各模型的 `effortLevel` 要切到该模型才给；执行端只读 `session/new`，所以只有"默认"。MonitorBot 自己开一次空 Kiro 会话读两份列表（不发提示、不给工具、读完删会话），缓存 30 分钟；读不到时只留"默认模型"并写明原因。子 Bot 的模型和强度由 moni 规划时从同一列表选，Bot 设置里只读显示。**真底座验证**：Kiro 列出 21 个模型、各 5 档强度；Kiro 对 `set_config_option` 的回包确认 `claude-haiku-5.5`+`low`，改成 `claude-sonnet-5.5`+`high` 后同一会话下一轮确认生效。
   - **顺带修的真底座 bug**　执行端开新线程失败后自动重试一次时，会写一条它自己的用户消息，MonitorBot 原来判成"无法确认当前消息的归属"。现在这条重试算本轮。
   - **已知上游问题（未修，不在本仓库）**　执行端 kiro 驱动在新开的 Kiro 进程上，切模型的回包有时先于该模型的 `effortLevel` 到达，执行端立即报"Kiro does not advertise variant low for this model"（真底座 4 次首轮里 3 次）；同一线程后续轮正常。位置 `OpenMausBot/server/drivers/acp/core.ts` 应用 variant 处，应先等一下 `config_option_update`。Bot 设置在 Kiro 选了强度时提示"那一轮会失败；再发一次即可"。
-  - **验证**（2026-12-16，worktree `.worktrees/bot-model-sessions`，测试库 `monitor_bms_test`@55433）：`npm test` → 73 个文件、743 过、4 跳过（新增 `kiro-models.test.ts` 5 项、`bot-model.test.ts` 4 项、`web/.../bot-model.test.ts` 3 项、`native-run.test.ts` 1 项）；`npm run build` 通过；`NODE_ENV=test npm run e2e:workbench` → 12 组全过；新库 `monitor_bms_smoke_test` 起 fixture 模式 server:4191+worker，`npm run e2e:smoke` 通过。真 kiro：`tests/monitor/kiro-model-live.ts`（隔离 OpenMausBot:38899，kiro-cli 经记录 ACP 的 shim）→ PASS；浏览器截图核对 Bot 设置和上游会话（1320 和 390 宽）。
+  - **验证**（2026-12-16，worktree `.worktrees/bot-model-sessions`，测试库 `monitor_bms_test`@55433）：`npm test` → 73 个文件、743 过、4 跳过；merge release `b0ab053` 后 74 个文件、782 过、4 跳过，build、e2e:workbench 12 组、e2e:smoke 重跑通过（新增 `kiro-models.test.ts` 5 项、`bot-model.test.ts` 4 项、`web/.../bot-model.test.ts` 3 项、`native-run.test.ts` 1 项）；`npm run build` 通过；`NODE_ENV=test npm run e2e:workbench` → 12 组全过；新库 `monitor_bms_smoke_test` 起 fixture 模式 server:4191+worker，`npm run e2e:smoke` 通过。真 kiro：`tests/monitor/kiro-model-live.ts`（隔离 OpenMausBot:38899，kiro-cli 经记录 ACP 的 shim）→ PASS；浏览器截图核对 Bot 设置和上游会话（1320 和 390 宽）。
   - **未做**：子会话上游线程的真底座浏览器核对；执行端 variant 竞态（上游）。
 
 ## 后续对接

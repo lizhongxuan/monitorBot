@@ -379,6 +379,23 @@ function chainedInspection(command: string, cwd: string | undefined): Omit<Autho
   return paths.length ? { kind: "inspect", paths, executes: false } : null;
 }
 
+/** R7 (real base): the executor cuts a long tool input and ends it with this line. */
+export const PREVIEW_CUT = "\n[… preview shortened]";
+const PREVIEW_WRITE = /^\{\s*"(?:path|file_path)"\s*:\s*("(?:[^"\\\n]|\\.)*")\s*,\s*"(?:text|content|file_text)"\s*:\s*"/;
+/**
+ * R7 (real base, kiro-cli): a long file write's input is cut ("{"path": "...", "text": "<!DOCTYPE …"
+ * + PREVIEW_CUT), so it is not JSON and the write always asked, and kiro's later "Review changes" card had
+ * no path at all. The path comes first and is whole; the cut falls inside the content. Returns that
+ * absolute path, or undefined for anything else (another first key, a cut path, a relative path).
+ * shortcut: keys after the cut content are not seen; a write tool writes only to its path.
+ */
+export function previewWritePath(input: unknown): string | undefined {
+  if (typeof input !== "string" || !input.endsWith(PREVIEW_CUT)) return;
+  const m = PREVIEW_WRITE.exec(input);
+  if (!m) return;
+  try { const p = JSON.parse(m[1]!) as string; return isAbsolute(p) && !/[\0\r\n]/.test(p) ? p : undefined; } catch { return; }
+}
+
 /**
  * What an executor's permission card asks for, read only from its tool name
  * and full input. Anything not recognised is "tool.permission", which asks.
@@ -388,6 +405,10 @@ export function permissionAction(tool: string, input: string): AuthorizationActi
   const name = tool.toLowerCase().replace(/^remote\//, "").trim().replace(/[\s-]+/g, "_");
   const base = { tool, input };
   const unknown = { ...base, kind: "tool.permission" };
+  if (input.endsWith(PREVIEW_CUT)) {
+    const path = WRITE_TOOLS.has(name) ? previewWritePath(input) : undefined;
+    return path ? { ...base, kind: "file.write", paths: [{ path, access: "write" }] } : unknown;
+  }
   let args: unknown;
   try { args = JSON.parse(input); } catch { args = undefined; }
   const parsed: Parsed = { paths: [] };

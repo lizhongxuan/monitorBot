@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ChatAction, ChatDecision } from "./chat-contract";
+import { describeAction, rawArgs } from "./action-text";
 
 export function displayArgs(input:string,tool:string) {
   const modeNames:Record<string,string>={selective:"按关键词提取",full:"读取全文",summary:"提取摘要"};
@@ -16,24 +17,38 @@ export function displayArgs(input:string,tool:string) {
   return <pre>{input}</pre>;
 }
 
+/**
+ * R7: a permission request in plain words (who, what, which file or scope, why, what allowing does),
+ * with the raw arguments folded and cut. Shared by the chat card and the task confirmation card.
+ */
+export function ActionSummary({tool,input,who,why}:{tool:string; input:string; who:string; why:string}){
+  const d=describeAction(tool,input,who);
+  return <div className="mb-action-text">
+    <p className="mb-action-head">{d.headline}{d.target && <>：<b dir="auto">{d.target}</b></>}</p>
+    <ul>{d.facts.map((f,i)=><li key={i} dir="auto">{f}</li>)}<li>为什么：{why}</li></ul>
+    <p className="mb-action-after">{d.after}</p>
+    {input && <details className="mb-arguments-fold"><summary>查看原始参数 · {tool}</summary>
+      <div className="mb-arguments">{displayArgs(rawArgs(input),tool)}</div></details>}
+  </div>;
+}
+
 // Data supplied by a tool is text, never markup or interactive controls.
-export function ChatActionCard({action,locked,respond}:{
-  action:ChatAction; locked:boolean; respond:(choice:ChatDecision)=>void;
+export function ChatActionCard({action,locked,respond,who="助手",why="为了处理你刚才这条消息"}:{
+  action:ChatAction; locked:boolean; respond:(choice:ChatDecision)=>void; who?:string; why?:string;
 }){
   const [answer,setAnswer]=useState("");
   const actionId=action.id;
   const permission=action.kind==="permission";
-  const title=!permission?"需要你补充信息":action.tool==="Fetch URL"?"允许读取网页？":
-    action.tool==="web_search"?"允许搜索网页？":"允许本次操作？";
+  const title=!permission?"需要你补充信息":"需要你同意一步操作";
   return <section className="mb-action" aria-label={permission?"工具确认":"补充信息"}>
     <header>
       <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z"/><path d="m9 12 2 2 4-5"/></svg>
       <strong>{title}</strong>
-      {permission && <code>{action.tool}</code>}
     </header>
     {permission ? <>
-      {action.input && <div className="mb-arguments">{displayArgs(action.input,action.tool)}</div>}
-      {!action.canAllow && <p>操作参数不完整，暂时无法允许。</p>}
+      <ActionSummary tool={action.tool} input={action.input} who={who} why={why}/>
+      {/* The server answers a card it cannot check by itself (R7); an old one left over can only be declined. */}
+      {!action.canAllow && <p>这一步的参数不完整，没法核对，只能拒绝。拒绝后它会换个做法或说明做不了。</p>}
     </> : <>
       <strong>{action.title}</strong>
       {action.detail && <p>{action.detail}</p>}

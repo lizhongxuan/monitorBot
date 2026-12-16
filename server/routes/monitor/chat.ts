@@ -1,4 +1,4 @@
-import { registerNativeBots, enabled, bindings, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type MainBotState } from "./native-bots.ts";
+import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type MainBotState } from "./native-bots.ts";
 import { matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
@@ -364,6 +364,52 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
   return state;
 }
 
+/** R7: the main session's reply when its main Bot reached for a tool: the work moved to a sub-session. */
+export const HANDED_OVER_NOTE = "这件事要在电脑上动手做，我没有在主会话里直接改文件或跑命令，改成交给子会话去办。";
+
+/**
+ * R7: a permission card in the main session is turned into a task instead of
+ * being shown. The main thread is interrupted first (nothing it started may go
+ * on), then the turn's own message becomes one task, in the same transaction
+ * that closes the turn, so a concurrent poll either sees the task or the card.
+ * Returns false (the card is shown as before) when the chat is not the main
+ * session, the turn moved on, or the message cannot be a task.
+ */
+async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: NativeRun, thread: string | null): Promise<boolean> {
+  const { config, database } = deps;
+  const origin = config.localTaskOrigin;
+  if (!origin || !out.profile || !thread) return false;
+  const turn = (await database.transaction(storeScope(actor), tx => tx.query<{ message: string }>(
+    `SELECT t.message FROM monitor_chat_turns t JOIN monitor_chats c ON c.organization_id=t.organization_id
+       AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.id=t.chat_id
+     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.chat_id=$4 AND t.id=$5 AND t.version=$6
+       AND c.kind='main' AND c.task_id IS NULL`, [...owner(tx), out.id, out.turnId, out.version]))).rows[0];
+  if (!turn?.message) return false;
+  const { pending: _card, ...rest } = run;
+  const stop = () => native(origin, "bots/" + out.profile!.id + "/interrupt", { threadId: thread });
+  try {
+    await database.transaction(storeScope(actor), async tx => {
+      const { task } = await acceptTask(tx, { requestId: ("turn:" + out.turnId).slice(0, 200), message: turn.message,
+        title: taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor));
+      const closed = await tx.query(`UPDATE monitor_chat_turns SET status='READY',answer=$6,native_run=$7::jsonb,version=version+1,
+          updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND version=$5`,
+        [...owner(tx), out.turnId, out.version, HANDED_OVER_NOTE + "\n" + delegationAnswer([task]),
+          JSON.stringify({ ...rest, receipts: [...rest.receipts ?? [], "已转为子会话 · " + task.receipt] })]);
+      if (!closed.rowCount) reject(409, "请求已变化");
+      await tx.query(`UPDATE monitor_chats SET thread_id=COALESCE(thread_id,$5),updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
+        [...owner(tx), out.id, thread]);
+      await appendAudit(tx, actor, { action: "chat.task.handed_over", objectType: "chat", objectId: out.id, outcome: "SUCCEEDED",
+        details: { turnId: out.turnId, taskId: task.id, receipt: task.receipt, tool: run.pending?.kind === "permission" ? run.pending.tool : null } });
+    });
+  } catch {
+    // shortcut: a message acceptTask refuses (a secret in it) keeps the card; the owner still decides it.
+    return false;
+  }
+  // The card is never answered: stopping the thread ends it, so the main session takes the next message.
+  await stop().catch(() => new Promise(r => setTimeout(r, 500)).then(stop)).catch(() => undefined);
+  return true;
+}
+
 async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
   const { config, database } = deps;
   // Claim a single live request after verifying it, before responding. This
@@ -385,6 +431,10 @@ async function runTurn(deps: Deps, actor: Actor, out: Outgoing): Promise<void> {
   }
   const state = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
     : await exchange(config, out);
+  // R7: the main session answers and looks things up. A permission card there (write a file, run a command)
+  // means the message was hands-on work: stop that thread and run the work as a task in a sub-session.
+  if (out.profile && !out.decision && state.status === "WAITING_APPROVAL" && "run" in state && state.run?.pending?.kind === "permission"
+    && await handOverCard(deps, actor, { ...out, version }, state.run, state.thread ?? out.thread)) return;
   await database.transaction(storeScope(actor), async tx => {
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,native_run=$8,version=version+1,updated_at=clock_timestamp()

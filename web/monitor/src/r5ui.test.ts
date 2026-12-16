@@ -45,7 +45,8 @@ describe("UI P0-1 一句话交办多件事", () => {
   it("提问、举例、单项和乱序编号不拆", () => {
     expect(splitDelegation("这两件事有什么区别？1) 导出 2) 筛选")).toBeUndefined();
     expect(splitDelegation("例如：1) 导出 2) 筛选")).toBeUndefined();
-    expect(splitDelegation("帮我导出订单")).toBeUndefined();
+    // R7: one piece of hands-on work is a task too (r7.test.ts); this only checks lists are not split here.
+    expect(splitDelegation("帮我导出订单")!.items).toHaveLength(1);
     expect(splitDelegation("帮我做：2) 导出 3) 筛选")).toBeUndefined();
     expect(splitDelegation("版本 1.2 和 2.3 哪个好")).toBeUndefined();
     expect(splitDelegation("你好")).toBeUndefined();

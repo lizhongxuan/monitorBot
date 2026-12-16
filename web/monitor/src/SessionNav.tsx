@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
-import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
+import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, botLoad, buildSubRows, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, subBots, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, botLoad, buildSubRows, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -308,6 +308,21 @@ export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }
   </>;
 }
 
+/** R7: 已受理 → 安排执行者 → 执行中 → 验收 → 完成, with the current stage marked. */
+export function StageTrack({ row }: { row: SubRow }) {
+  const { at, failed } = taskStage(row);
+  return <ol className="stage-track" aria-label={`进度：${TASK_STAGES[at]}${failed ? "，没有完成" : ""}`}>
+    {TASK_STAGES.map((s, i) => <li key={s} data-state={i < at || (i === at && s === "完成") ? "done" : i === at ? (failed ? "failed" : "now") : "next"}
+      aria-current={i === at ? "step" : undefined}>{s}</li>)}
+  </ol>;
+}
+
+/** R7: the executor's steps, oldest first, with time and what each was about. */
+export function StepList({ steps }: { steps: readonly TaskStepView[] }) {
+  return <ol className="step-list">{steps.map((s, i) => <li key={s.at + ":" + i} data-failed={s.result === "失败" || undefined}>
+    <time>{clock(new Date(s.at).toISOString())}</time><span>{stepLine(s)}</span></li>)}</ol>;
+}
+
 export function SubRail({ row, mainName, toMain, sayInMain, children }: {
   row: SubRow; mainName: string; toMain: () => void; sayInMain: () => void; children?: ReactNode;
 }) {
@@ -320,6 +335,7 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
       ...(m.nextAt ? [["下次检查", clock(m.nextAt)] as [string, string]] : [])] : []),
     ["执行者", row.exec], ["交代人", row.ownerKind === "legacy" ? "—" : mainName], ["编号", row.receipt ?? row.taskId?.slice(-8) ?? row.id.slice(-8)],
     ["最近更新", clock(row.updatedAt) || "—"],
+    ...(row.folder ? [["文件夹", row.folder] as [string, string]] : []),
     ...(row.attempt !== undefined ? [["执行次数", row.attempt ? "第 " + row.attempt + " 次" : "尚未开始"] as [string, string]] : []),
     ...(row.revision !== undefined && row.revision > 1 ? [["需求版本", "第 " + row.revision + " 版"] as [string, string]] : []),
   ];
@@ -334,7 +350,12 @@ export function SubRail({ row, mainName, toMain, sayInMain, children }: {
         {Object.entries(row.report.artifacts).map(([k, v]) => <li key={k}>{k}：<code>{v}</code></li>)}</ul>}
       <small>这是子 Bot 自己说的，完成与否以独立验收为准。</small>
     </div>}
+    {row.taskId && <StageTrack row={row} />}
     <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+    {!!row.steps?.length && <>
+      <h4 className="rail-sub">执行过程 · {row.stepCount ?? row.steps.length} 步</h4>
+      <StepList steps={row.steps.slice(-8)} />
+    </>}
     {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
     {children}
     <div className="rail-actions">

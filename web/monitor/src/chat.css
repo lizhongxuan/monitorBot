@@ -178,5 +178,12 @@
 .mb-arguments dl > div + div { margin-top: 5px; }
 .mb-arguments dt { color: var(--subtle); }
 .mb-action p { white-space: pre-wrap; }
+/* R7: the card in plain words first; raw arguments folded. */
+.mb-action-text { display: grid; gap: 6px; font-size: 14px; min-width: 0; }
+.mb-action-text p { margin: 0; overflow-wrap: anywhere; }
+.mb-action-text ul { margin: 0; padding-left: 1.2em; color: var(--subtle); font-size: 13px; overflow-wrap: anywhere; }
+.mb-action-after { font-size: 13px; color: var(--subtle); }
+.mb-arguments-fold summary { cursor: pointer; font-size: 12.5px; color: var(--subtle); }
+.mb-arguments-fold .mb-arguments { margin-top: 6px; }
 .mb-workspace .mb-action textarea { border:1px solid var(--edge); padding:10px; border-radius:9px; resize:vertical; }
 .mb-receipt { display:block; margin-top: 6px; }

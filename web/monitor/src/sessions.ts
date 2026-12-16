@@ -1,7 +1,7 @@
 // Pure session-list logic for the personal-assistant workbench: one main
 // session plus every other conversation as a sub-session (design 1.2).
 import type { ChatSummary } from "./chat-contract";
-import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskView } from "./task-contract";
+import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskStepView, TaskView } from "./task-contract";
 import type { TaskGoalRef, TaskReportView } from "./ledger-contract";
 
 export type SubGroup = "ask" | "run" | "done";
@@ -45,6 +45,40 @@ export interface SubRow {
   report?: TaskReportView;
   /** R6z: a server-side request (扩权等) waits for the owner while the task is in another state. */
   asks?: boolean;
+  /** R7: the current attempt's newest steps and how many there were. */
+  steps?: TaskStepView[];
+  stepCount?: number;
+  /** R7: the task's folder, where its files are. */
+  folder?: string;
+}
+
+/** R7: the stages a task goes through, as the sub-session shows them. */
+export const TASK_STAGES = ["已受理", "安排执行者", "执行中", "验收", "完成"] as const;
+/**
+ * R7 (user run: "根本不知道 bot 有没有在工作"): where a task is, as one of TASK_STAGES, from its status and
+ * the server's summary line. failed: the task stopped at that stage.
+ */
+export function taskStage(row: Pick<SubRow, "status" | "summary" | "stepCount">): { at: number; failed: boolean } {
+  const s = row.status;
+  if (s === "DONE") return { at: 4, failed: false };
+  if (s === "CHECKING") return { at: 3, failed: false };
+  if (s === "QUEUED") return { at: row.stepCount || /安排|规划|设计|创建|试跑|子 Bot|派发/.test(row.summary) ? 1 : 0, failed: false };
+  if (s === "FAILED") return { at: row.stepCount ? 2 : 1, failed: true };
+  return { at: 2, failed: false };
+}
+
+/** R7: the sub-session's status line: who is doing what right now, or the server's summary. */
+export function doingLine(row: Pick<SubRow, "status" | "summary" | "exec" | "steps">): string {
+  const last = row.steps?.at(-1);
+  if (row.status === "RUNNING" && last) return `${row.exec} 正在干活 · 最近一步：${stepLine(last)}`;
+  if (row.summary) return row.summary;
+  return row.status === "QUEUED" ? "已受理，正在安排谁来做。" : statusMeta[row.status].label;
+}
+
+/** R7: one line for what the executor is doing now, e.g. "写入文件 · gomoku.html". */
+export function stepLine(step: TaskStepView): string {
+  const what = step.target || step.summary || "";
+  return step.label + (what ? " · " + what : "") + (step.result === "失败" ? "（失败）" : "");
 }
 
 /** PA-21 P1-5: the line the sub-session's right rail shows for a report, or undefined when there is nothing to say. */
@@ -138,7 +172,9 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
-      ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}) });
+      ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}),
+      ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
+      ...(t.workspacePath ? { folder: t.workspacePath } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;

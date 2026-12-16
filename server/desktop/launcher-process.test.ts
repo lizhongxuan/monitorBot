@@ -147,6 +147,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
       DATABASE_URL: databaseUrl + (databaseUrl!.includes("?") ? "&" : "?") + "options=" + encodeURIComponent("-c search_path=" + schema),
       MONITOR_TASKS_BASE_URL: "http://127.0.0.1:" + (fake.server.address() as { port: number }).port,
       MONITOR_HOME: join(dir, "home"), MONITOR_BROWSER_COMMAND: opener, MONITOR_WORKSPACE_ROOT: join(dir, "workspace"), WORKER_POLL_MS: "100",
+      // R7: sub-Bots are the personal default; this test is about a main-Bot task's send.
+      MONITOR_MANAGED_BOTS: "0",
     };
   });
 

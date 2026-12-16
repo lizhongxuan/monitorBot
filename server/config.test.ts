@@ -272,6 +272,14 @@ describe("PA-05 managed sub-Bots", () => {
       MONITOR_WORKSPACE_ROOT: "/data/mb/ws", MONITOR_MANAGED_BOTS: "1" };
     expect(loadConfig(env)).toMatchObject({ workspaceRoot: "/data/mb/ws", managedRoot: "/data/mb/ws" });
   });
+  it("R7: are on by default in the personal client with a local executor, and off with MONITOR_MANAGED_BOTS=0", () => {
+    const personal = { NODE_ENV: "development", DATABASE_URL: "postgres://localhost/monitorbot", HOST: "127.0.0.1",
+      MONITOR_TASKS_BASE_URL: "http://127.0.0.1:34569", MONITOR_WORKSPACE_ROOT: "/data/mb/ws" };
+    expect(loadConfig(personal)).toMatchObject({ personal: "local", managedRoot: "/data/mb/ws" });
+    expect(loadConfig({ ...personal, MONITOR_MANAGED_BOTS: "0" }).managedRoot).toBeUndefined();
+    const { MONITOR_TASKS_BASE_URL: _origin, ...noExecutor } = personal;
+    expect(loadConfig(noExecutor).managedRoot).toBeUndefined();
+  });
 });
 
 describe("R5 line H task limits and sandbox fallback", () => {
