@@ -494,8 +494,16 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     const relay = !!ask && !!task.managed_bot_id && !!task.thread_id;
     // PA-05: a reported completion only triggers the independent verifier.
     if (status === "DONE" && !ask && await hasCriteria(tx, p.taskId, p.revision)) status = "CHECKING";
+    // R10 (real base, kiro-cli): a sub-Bot turn that ended on a refused or failed step left a finished page in the task
+    // folder, yet the task just FAILED: no acceptance, no rework, "说做却没做". A turn that ran (not one that never
+    // started or never reached the executor) goes to the independent verifier like a reported completion; a miss is
+    // reworked with the verifier's reasons, and only an exhausted budget reaches the owner.
+    const unfinished = status === "FAILED" && !ask && !!task.managed_bot_id && !("offline" in state) && !/^这一轮没能开始/.test(state.answer ?? "") &&
+      await hasCriteria(tx, p.taskId, p.revision);
+    if (unfinished) status = "CHECKING";
     if (ask) status = relay ? "QUEUED" : "NEEDS_CONFIRM";
-    const summary = relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
+    const summary = relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`
+      : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live && !relay
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })

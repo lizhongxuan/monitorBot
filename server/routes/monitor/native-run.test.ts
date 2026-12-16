@@ -95,6 +95,21 @@ describe("Kiro ACP integration",()=>{
       write("w3","/work/t1/c.json",6),answered("c3","w3",7,"allow"),review("rv","c3",8)];
     expect(JSON.parse((currentAction(again as never,"t","th",profile as never) as {input:string}).input)).toEqual({paths:["/work/t1/c.json"]});
   });
+  it("R10 (real base T-000001): two parallel kiro \"Replace in File\" edits, then Review changes: read as a write of that file",()=>{
+    const file="/work/t1/markdown-notepad.html";
+    const edit=(id:string,at:number,p?:string)=>({...parent,id,at,parentId:p,tool:{name:"Replace in File",
+      input:JSON.stringify({path:file,oldStr:"    // 5. <https://...>",newStr:"    // 5. autolinks"}),step:{activity:"write",target:file}}});
+    const c=(id:string,of:string,at:number,answered?:string)=>({...ask,id,at,parentId:of,card:{...permission,subtitle:"Replace in File",requestId:"r"+id,...(answered?{answered}:{})}});
+    // The first edit's card is open: it names the file and is answerable.
+    const first=currentAction([edit("e1",1),c("c1","e1",2)] as never,"t","th",profile as never);
+    expect(first).toMatchObject({kind:"permission",tool:"Replace in File",canAllow:true});
+    // The second edit's card hangs off the first card (parallel calls), then kiro asks Review changes.
+    const lines=[edit("e1",1),c("c1","e1",2,"allow"),edit("e2",3,"c1"),c("c2","c1",4,"allow"),
+      {...ask,id:"rv",at:5,parentId:"c2",card:{...permission,subtitle:"Review changes",requestId:"rrv"}}];
+    const review=currentAction(lines as never,"t","th",profile as never);
+    expect(review).toMatchObject({kind:"permission",tool:"write_file",canAllow:true});
+    expect(JSON.parse((review as {input:string}).input)).toEqual({paths:[file,file]});
+  });
   it("matches a single public browser approval against its actual pending tool and request",()=>{
     expect(browserPermission([open,card],true)).toBe(true);
     expect(browserPermission([open,card],false)).toBe(false);

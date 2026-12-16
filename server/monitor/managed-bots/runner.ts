@@ -361,9 +361,17 @@ export async function snapshotInputs(from: string, to: string): Promise<boolean>
 /** P0-2: how a sub-Bot runs tests, builds and git without asking. */
 export function sandboxHint(ws: string) {
   const profile = taskSandbox(ws);
-  return profile ? `\n\n运行测试、构建或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`），` +
-    `工作目录用 ${ws}。沙箱里只能写这个目录和临时目录，不能联网。不加前缀的命令需要用户确认。` : "";
+  return profile ? `\n\n运行测试、构建、自检脚本或 git 命令时，在命令前加 \`sandbox-exec -f ${profile} \`（例如 \`sandbox-exec -f ${profile} npm test\`、` +
+    `\`sandbox-exec -f ${profile} node .scratch/check.mjs\`），工作目录用 ${ws}。沙箱里只能写这个目录和临时目录，不能联网。不加前缀的命令需要用户确认。` : "";
 }
+
+/**
+ * R10 (real base, kiro-cli): a sub-Bot put its check script in /tmp and ran long one-line `node -e` / `;`-chained
+ * commands. A write outside the task folder always asks, and a command the card cuts short cannot be checked, so it
+ * is refused: the work stopped half way. It is told where scratch files go and how to keep a command checkable.
+ */
+export const SCRATCH_RULE = "\n\n临时文件和自检脚本也写在工作目录里（放在 .scratch/ 子目录），不要写到 /tmp 或工作目录以外：工作目录外的写入每次都要主人同意。" +
+  "每条命令只做一件事、写短（不用 ;、&&、管道串起很多步，不用很长的 node -e / python3 -c）：长的检查先用写文件工具写成脚本，再运行它。";
 // R6 (real base, kiro-cli): without a sandbox every command a trial runs (even an inline check script) asks,
 // and nobody can answer a trial's card, so the trial failed. Say so up front.
 const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。` +
@@ -1080,7 +1088,7 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
   const lessons = cap ? await lessonsFor(tx, cap) : [];
   return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
-    sandboxHint(c.workspace_path) + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + (brief ? `\n\n说明：${brief}` : "") +
+    sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + (brief ? `\n\n说明：${brief}` : "") +
     (lessons.length ? `\n\n以前同类任务的教训（照着避免）：\n${lessons.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
 }
 
@@ -1248,17 +1256,20 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     // PA-21 L2: only after a FAILED verdict, a sub-Bot that said it cannot go on goes to the owner
     // (no rework spent), the first time per revision; later it is an ordinary failure (plan v2 R2).
     const blocked = deps.ledger ? await blockedRoute(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }) : undefined;
-    if (blocked) {
+    const allowed = criteria.rework_budget + criteria.rework_granted;
+    // R10 (real base): a sub-Bot said "做不下去" after one failed check and the owner got the card at once, with the
+    // rework budget untouched. Its words now go to the main Bot with the verifier's reasons; only once the reworks are
+    // used up does the owner get "子 Bot 说做不下去".
+    if (blocked && rework >= allowed) {
       await appendAudit(tx, { action: "task.blocked.routed", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
         details: { revision: p.revision, attempt: task.attempt } });
       return askOwner(tx, deps.root, task, where, key, rework, why, blocked.why);
     }
-    const allowed = criteria.rework_budget + criteria.rework_granted;
     if (rework < allowed) {
       const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status='QUEUED',acceptance='FAILED',holder=NULL,holder_seq=holder_seq+1,summary=$7
         WHERE ${where} RETURNING holder_seq`, [...key, `验收未通过（${why}），主 Bot 正在安排返工`]);
       if (moved.rows[0]) await enqueueManaged(tx, TASK_IMPROVE, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
-        attempt: task.attempt, round: rework + 1 });
+        attempt: task.attempt, round: rework + 1, ...(blocked ? { note: blocked.why.slice(0, 1000) } : {}) });
       return;
     }
     await askOwner(tx, deps.root, task, where, key, rework, why);
@@ -1473,7 +1484,8 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const failedEvidence = evidence.filter(c => !c.ok);
   const planned = await drivePlan<{ kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string; version?: number }>(deps, user, {
     taskId: p.taskId, revision: p.revision, purpose: "improve", round, profile: main,
-    first: async () => improvePrompt({ spec: task.spec, revision: p.revision, attempt: task.attempt, evidence: failedEvidence, bot: v.spec, version: v.version, left: Math.max(0, ctx.left) }),
+    first: async () => improvePrompt({ spec: task.spec, revision: p.revision, attempt: task.attempt, evidence: failedEvidence, bot: v.spec, version: v.version, left: Math.max(0, ctx.left),
+      ...(p.note ? { blocked: p.note } : {}) }),
     parse: async text => {
       const r = parseImprovement(text);
       if ("problems" in r) return r;

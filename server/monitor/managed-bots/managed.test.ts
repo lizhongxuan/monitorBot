@@ -40,7 +40,8 @@ type Line = { id: string; at: number; role: string; kind: string; sendId?: strin
 interface Thread { id: string; bot: string; state: string; lines: Line[]; sends: Set<string> }
 interface StoredBot { id: string; name: string; approvalMode: string; soul?: string; browser?: boolean; browserProfile?: string; computer?: string | null;
   toolScope?: { allow?: string[]; deny?: string[] } | null; cwd?: string | null; modelSelection: { instanceId: string; model: string } }
-type SubResult = { files?: Record<string, string>; reply: string };
+// failed: the turn ends without success (R10: kiro's turn after a refused step).
+type SubResult = { files?: Record<string, string>; reply: string; failed?: boolean };
 
 /**
  * A synthetic OpenMausBot: the main Bot answers plans through `plan`, every
@@ -181,7 +182,7 @@ function fakeUpstream() {
         t.lines.push(line);
         // Tool registry L1: plans go to the planning Bot, recorded as "planner"; sub-Bots by their own id.
         messages.push({ bot: role === "sub" ? bot.id : role, thread: t.id, text: input.text });
-        let reply: string;
+        let reply: string, failed = false;
         if (role !== "sub") reply = hooks.plan(input.text, t.lines.find(l => l.role === "user")!.text!);
         else {
           // Like a real sub-Bot, it reads the whole thread: a continuation says only what is new (PA-21 review P1-B).
@@ -194,8 +195,9 @@ function fakeUpstream() {
             await writeFile(join(ws, file), content);
           }
           reply = out.reply;
+          failed = !!out.failed;
         }
-        t.lines.push({ id: "r" + (++n), at: Date.now(), role: "bot", kind: "text", requestMessageId: line.id, turnTerminal: true, turnSucceeded: true, text: reply });
+        t.lines.push({ id: "r" + (++n), at: Date.now(), role: "bot", kind: "text", requestMessageId: line.id, turnTerminal: true, turnSucceeded: !failed, text: reply });
         t.state = "completed";
       }
       return json({ threadId: t.id, message: line }, 202);
@@ -1342,17 +1344,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     }
   });
 
-  it("PA-21 L2: a blocked report never changes the verdict; after a FAILED check the first one goes to the owner without spending rework, the second is ordinary", async () => {
+  it("PA-21 L2 / R10: a blocked report never changes the verdict; after a FAILED check the main Bot reworks with the sub-Bot's words, the owner is asked only once the reworks are used up", async () => {
     ledger = true;
     const sub = fake.hooks.sub;
     let calls = 0;
     const said = "```moni-report\n{\"status\":\"blocked\",\"why\":\"没有订单库的读权限\"}\n```";
-    plans.set("[卡住]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试一次" }
+    const improvePrompts: string[] = [];
+    plans.set("[卡住]", text => text.includes("没有通过服务端的独立验收") ? (improvePrompts.push(text), { kind: "rework", message: "再试一次" })
       : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } });
+    plans.set("[卡住到底]", () => ({ capability: "order-export", subBot: null,
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }], reworkBudget: 0 } }));
     plans.set("[说卡住但做完了]", () => ({ capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
     fake.hooks.sub = (soul, text, ws) => {
       if (text.includes("[说卡住但做完了]")) return { files: { "orders.csv": header(["订单号"]) }, reply: "做完了\n" + said };
+      if (text.includes("[卡住到底]")) return { reply: "做不下去了。\n" + said };
       if (!text.includes("[卡住]") && !text.includes("再试一次")) return sub(soul, text, ws);
       calls++;
       // Attempts 1 and 2 say blocked and write nothing; attempt 3 does the work.
@@ -1364,27 +1370,33 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await settle([ok.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
       expect(await q("SELECT status,source FROM monitor_task_reports WHERE task_id=$1", [ok.id])).toEqual([{ status: "blocked", source: "block" }]);
 
+      // Within the budget: two reworks, the first one told what the sub-Bot said; the owner never gets a card.
       const t = await accept("[卡住] 导出订单");
-      const [asked] = await settle([t.id]);
-      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", summary: "子 Bot 说做不下去，需要你决定" });
-      expect(asked!.confirmation!.action).toMatchObject({ kind: "question", title: "子 Bot 说做不下去" });
-      expect((asked!.confirmation!.action as { detail: string }).detail).toContain("没有订单库的读权限");
-      // No rework was planned or spent.
-      expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [t.id])).toEqual([]);
-      // The rule reached the sub-Bot with its task (and only the short rule).
-      expect(fake.messages.some(m => m.text.includes("[卡住]") && m.text.includes("```moni-report"))).toBe(true);
-      // Review P0-2: free text on this choice card is refused (409) and changes nothing; the card stays open.
-      const typed = await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "用 CSV 吧" });
-      expect(typed.statusCode).toBe(409);
-      expect(typed.body).toMatch(/再返工一次.*按现状结束/);
-      expect(await task(t.id)).toMatchObject({ status: "NEEDS_CONFIRM", confirmation: { id: asked!.confirmation!.id } });
-      // Owner: try again. The second blocked is an ordinary failure: a normal rework follows, then the work passes.
-      expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再返工一次" })).statusCode).toBe(200);
-      const [done] = await settle([t.id], 60, x => x.status === "DONE" || x.status === "FAILED" || (x.status === "NEEDS_CONFIRM" && x.attempt > 2));
+      const [done] = await settle([t.id], 60, x => x.status === "DONE" || x.status === "FAILED" || x.status === "NEEDS_CONFIRM");
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 3 });
       expect(await q<{ attempt: number; status: string }>("SELECT attempt,status FROM monitor_task_reports WHERE task_id=$1 ORDER BY attempt", [t.id]))
         .toEqual([{ attempt: 1, status: "blocked" }, { attempt: 2, status: "blocked" }, { attempt: 3, status: "none" }]);
-      expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [t.id])).toHaveLength(1);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [t.id])).toHaveLength(0);
+      expect(improvePrompts[0]).toContain("子 Bot 说它做不下去：没有订单库的读权限");
+      expect(improvePrompts[0]).toContain("CSV 表头含 订单号");
+      // The rule reached the sub-Bot with its task (and only the short rule).
+      expect(fake.messages.some(m => m.text.includes("[卡住]") && m.text.includes("```moni-report"))).toBe(true);
+
+      // No rework left: the owner gets "子 Bot 说做不下去" with its reason and the failed check.
+      const end = await accept("[卡住到底] 导出订单");
+      const [asked] = await settle([end.id]);
+      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", summary: "子 Bot 说做不下去，需要你决定" });
+      expect(asked!.confirmation!.action).toMatchObject({ kind: "question", title: "子 Bot 说做不下去" });
+      expect((asked!.confirmation!.action as { detail: string }).detail).toContain("没有订单库的读权限");
+      expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [end.id])).toEqual([]);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [end.id])).toHaveLength(1);
+      // Review P0-2: free text on this choice card is refused (409) and changes nothing; the card stays open.
+      const typed = await api("POST", `/tasks/${end.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "用 CSV 吧" });
+      expect(typed.statusCode).toBe(409);
+      expect(typed.body).toMatch(/再返工一次.*按现状结束/);
+      expect(await task(end.id)).toMatchObject({ status: "NEEDS_CONFIRM", confirmation: { id: asked!.confirmation!.id } });
+      expect((await api("POST", `/tasks/${end.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "按现状结束" })).statusCode).toBe(200);
+      expect(await task(end.id)).toMatchObject({ status: "FAILED" });
       // Review P1-B: a rework in the same thread says what failed and "redo", not the whole task again.
       // Only this task's threads (the ones its first message opened), not other tests' reworks.
       const mine = new Set(fake.messages.filter(m => m.bot !== "main" && m.bot !== "planner" && m.text.includes("[卡住]")).map(m => m.thread));
@@ -1392,6 +1404,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(reworks.length).toBeGreaterThanOrEqual(2);
       for (const m of reworks) expect(m.text).not.toMatch(/新任务 T-|需求：\n/);
     } finally { fake.hooks.sub = sub; ledger = false; }
+  }, 60_000);
+
+  it("R10 (real base T-000001): a sub-Bot turn that ended on a failed step goes to the verifier; a miss is reworked with its reasons", async () => {
+    const sub = fake.hooks.sub;
+    let calls = 0;
+    const rework: string[] = [];
+    plans.set("[半途]", text => text.includes("没有通过服务端的独立验收") ? (rework.push(text), { kind: "rework", message: "补上表头里的金额列" })
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
+    plans.set("[半途做完]", () => ({ capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    fake.hooks.sub = (soul, text, ws) => {
+      // The work is in the folder, but the turn itself ended without success (a step was refused).
+      if (text.includes("[半途做完]")) return { files: { "orders.csv": header(["订单号"]) }, reply: "做好了，最后一步被拒绝。", failed: true };
+      if (!text.includes("[半途]")) return sub(soul, text, ws);
+      calls++;
+      return calls === 1 ? { files: { "orders.csv": header(["订单号"]) }, reply: "写了一半。", failed: true }
+        : { files: { "orders.csv": header(["订单号", "金额"]) }, reply: "补好了。" };
+    };
+    try {
+      const ok = await accept("[半途做完] 导出订单");
+      expect((await settle([ok.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
+      const t = await accept("[半途] 导出订单");
+      const [done] = await settle([t.id], 60, x => x.status === "DONE" || x.status === "FAILED" || x.status === "NEEDS_CONFIRM");
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      // The main Bot got the verifier's reason for the miss.
+      expect(rework[0]).toContain("缺少列：金额");
+      expect(await q<{ verdict: string }>("SELECT verdict FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY attempt", [t.id]))
+        .toEqual([{ verdict: "FAILED" }, { verdict: "PASSED" }]);
+    } finally { fake.hooks.sub = sub; }
   }, 60_000);
 
   it("PA-21 review P2-1: a reply read before a revise and written back after it leaves no report on any attempt (R10)", async () => {
@@ -1468,6 +1508,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const kiroBrief = await database.transaction(user, tx => managedMessage(tx, t.id, 1, "需求", t.receipt, true));
       expect(kiroBrief).toContain("\"status\":\"question\"");
       expect(kiroBrief).not.toContain("提问工具");
+      // R10: scratch files stay in the task folder, never /tmp.
+      expect(kiroBrief).toContain("放在 .scratch/ 子目录），不要写到 /tmp");
       expect(seen[0]).toContain("有提问工具就用它问");
     } finally { fake.hooks.sub = sub; ledger = false; await engine("opencode"); }
   }, 60_000);
@@ -1497,6 +1539,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return { files: { "notes.html": "<textarea></textarea>" }, reply: "写好了" };
     };
     const say = async (message: string) => {
+      // The fake executor dates a send window 5 ms back (clock skew); a previous message in the same 5 ms then looks
+      // like a second user line in this turn (SUBMIT_UNKNOWN). Real messages are seconds apart.
+      await new Promise(r => setTimeout(r, 15));
       const r = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message });
       expect(r.statusCode, r.body).toBe(200);
       let s: { status: string; messages: { content: string }[] } | undefined;

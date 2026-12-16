@@ -267,6 +267,12 @@ async function runCheck(workspace: string, c: Extract<Check, { kind: "test_repor
   return run.sandboxed ? result : { ...result, detail: UNISOLATED + (result.detail ? "；" + result.detail : "") };
 }
 
+/** The last "SomethingError: message" / "Exception: message" line of a run's stderr (at most 160 characters), or "". */
+export function errorLine(stderr: string): string {
+  const line = stderr.split(/\r?\n/).map(l => l.trim()).filter(l => /^(?:[A-Z]\w*(?:Error|Exception)|Error)\b(?:\s*\[[\w-]+\])?:/.test(l)).at(-1);
+  return line ? [...line].slice(0, 160).join("") : "";
+}
+
 export const UNISOLATED = "未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）";
 
 function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, run: SandboxRun): CheckResult {
@@ -275,7 +281,11 @@ function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: s
   if (c.kind === "exit_code") {
     const expected = c.expected ?? 0;
     const tail = run.stderr.trim().slice(-160);
-    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` } : fail(`退出码 ${run.exitCode}，应为 ${expected}${tail ? "；" + tail : ""}`);
+    // R10 (real base): the last 160 characters of a Node error are its stack, so the rework only saw
+    // "at compileScript …" and the sub-Bot guessed at the cause. The error line goes first.
+    const error = errorLine(run.stderr);
+    return run.exitCode === expected ? { name, ok: true, detail: `退出码 ${run.exitCode}` }
+      : fail(`退出码 ${run.exitCode}，应为 ${expected}${error ? "；" + error : ""}${tail && tail !== error ? "\n" + tail : ""}`);
   }
   // R6 P0-2: a runner told to write a report file is judged by that file only, never by what the tests print.
   // shortcut: a command that does not call the runner directly (npm test) is still read from stdout, where the

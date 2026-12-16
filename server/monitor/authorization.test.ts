@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, taskWorkspace,
+  ALWAYS_CONFIRM, canonicalPath, decide, ensureTaskWorkspace, evaluate, normalizeGrantScope, permissionAction, PREVIEW_CUT, taskWorkspace,
   type AuthorizationContext, type AuthorizationTask, type LiveGrant,
 } from "./authorization.ts";
 
@@ -70,6 +70,14 @@ describe("PA-02b scope decisions", () => {
     expect(decide(card("Write File", { path: join(home, "k.txt"), text: "x" }), task, ctx())).toBe("auto");
     expect(decide(card("Read File", { path: join(home, "k.txt") }), task, ctx())).toBe("auto");
     expect(decide(card("Write File", { path: join(outside, "k.txt"), text: "x" }), task, ctx())).toBe("ask");
+    // R10 (real base): kiro's in-place edit; a content that starts with "/" is content, not a location.
+    const edit = { path: join(home, "k.html"), oldStr: "/* old */", newStr: "/* new */" };
+    expect(card("Replace in File", edit)).toMatchObject({ kind: "file.write", paths: [{ path: edit.path, access: "write" }] });
+    expect(decide(card("Replace in File", edit), task, ctx())).toBe("auto");
+    expect(decide(card("Replace in File", { ...edit, path: join(outside, "k.html") }), task, ctx())).toBe("ask");
+    expect(decide(card("Replace in File", { ...edit, path: "/tmp/check.mjs" }), task, ctx())).toBe("ask");
+    // A cut edit input still names its whole path first.
+    expect(card("Replace in File", `{\n  "path": ${JSON.stringify(edit.path)},\n  "oldStr": "abc` + PREVIEW_CUT)).toMatchObject({ kind: "file.write" });
     // P0-3: kiro's "Review changes" card is read as write_file {paths} (native-run reviewAction); every path is checked.
     expect(decide(card("write_file", { paths: [join(home, "a.txt"), join(home, "b.txt")] }), task, ctx())).toBe("auto");
     expect(decide(card("write_file", { paths: [join(home, "a.txt"), join(outside, "secret.txt")] }), task, ctx())).toBe("ask");
@@ -175,6 +183,14 @@ describe("PA-02b scope decisions", () => {
     // Inside the task's own sandbox: automatic, no grant.
     expect(evaluate(card("bash", { command: sb("npm test"), cwd: home }), task, boxed())).toMatchObject({ decision: "auto", grantIds: [] });
     expect(decide(card("bash", { command: sb("npm run build"), cwd: home }), task, boxed())).toBe("auto");
+    // R10: a self-check script in the task folder runs like a test: automatic only in the sandbox, never from /tmp.
+    expect(evaluate(card("bash", { command: sb("node .scratch/check.mjs"), cwd: home }), task, boxed())).toMatchObject({ decision: "auto" });
+    expect(decide(card("bash", { command: sb("node --check app.js"), cwd: home }), task, boxed())).toBe("auto");
+    expect(decide(card("bash", { command: sb("python3 check.py"), cwd: home }), task, boxed())).toBe("auto");
+    expect(decide(card("bash", { command: "node .scratch/check.mjs", cwd: home }), task, boxed())).toBe("ask");
+    expect(decide(card("bash", { command: sb("node /tmp/check.mjs"), cwd: home }), task, boxed())).toBe("ask");
+    expect(decide(card("bash", { command: sb("node ../other/check.mjs"), cwd: home }), task, boxed())).toBe("ask");
+    expect(decide(card("bash", { command: sb("node --inspect x.js"), cwd: home }), task, boxed())).toBe("ask");
     // Another task's profile, no sandbox here, outside the task folder, or the root itself: ask.
     expect(decide(card("bash", { command: `sandbox-exec -f ${join(base, "other.sb")} npm test`, cwd: home }), task, boxed())).toBe("ask");
     expect(decide(card("bash", { command: sb("npm test"), cwd: home }), task, ctx())).toBe("ask");

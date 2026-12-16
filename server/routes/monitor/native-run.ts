@@ -171,7 +171,8 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
 }
 
 const KIRO_SUBTITLE_MAX=200;
-const WRITE_ACTIVITY=/^(write[ _-]?file|fs_write|edit(?:[ _-]?file)?|str_replace|create[ _-]?file|multiedit)$/i;
+// R10 (real base, kiro-cli): "Replace in File" is kiro's in-place edit; its Review changes card was denied as unreadable.
+const WRITE_ACTIVITY=/^(write[ _-]?file|fs_write|edit(?:[ _-]?file)?|str_replace|create[ _-]?file|multiedit|replace[ _-]in[ _-]file)$/i;
 /**
  * R6 (real base, kiro-cli): after an approved file write, kiro asks a second generic card "Review changes"
  * (its turn_approval: keep the files this turn wrote, or roll them back). The card carries no file list and its

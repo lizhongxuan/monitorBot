@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import type { AuthorizedScope } from "./scope.ts";
@@ -512,6 +513,7 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
   else {
     checks = validateChecks(acc.checks, "acceptance.checks", out, false);
     files = validateCheckFiles(acc.files, checks, out);
+    if (!out.length) out.push(...scriptProblems(checks, files));
     if (acc.reworkBudget !== undefined) {
       if (!Number.isInteger(acc.reworkBudget) || (acc.reworkBudget as number) < 0 || (acc.reworkBudget as number) > 5) out.push("acceptance.reworkBudget 需在 0 到 5 之间");
       else budget = acc.reworkBudget as number;
@@ -558,6 +560,51 @@ export function guessedTexts(checks: readonly Check[], source: string, files: re
     }),
   ];
 }
+/**
+ * R10 (real base, DeepSeek): the main Bot froze a `node -e` check with `/</html>/i` in it, which is not valid
+ * JavaScript. It could never pass, so a finished todo page failed acceptance, the rework changed nothing and the
+ * sub-Bot said it could not go on. Inline scripts (node -e/-p, python -c) and the main Bot's check files are
+ * compiled (never run) before a plan is accepted; a syntax error goes back to the main Bot with the error line.
+ * shortcut: an engine that cannot be started (no python3) is not checked; the verifier still fails such a check.
+ */
+export function scriptProblems(checks: readonly Check[], files: readonly CheckFile[] = []): Problems {
+  const out: Problems = [];
+  checks.forEach((c, i) => {
+    if (c.kind !== "exit_code" && c.kind !== "test_report") return;
+    const [bin = "", ...args] = c.command;
+    const lang = bin === "node" ? "node" : bin === "python3" || bin === "python" ? "python" : undefined;
+    const at = lang === "node" ? args.findIndex(a => ["-e", "--eval", "-p", "--print"].includes(a)) : lang ? args.indexOf("-c") : -1;
+    const code = at >= 0 ? args[at + 1] : undefined;
+    const error = lang && code !== undefined ? syntaxError(lang, code) : undefined;
+    if (error) out.push(`acceptance.checks[${i}]: 命令里的 ${bin} ${args[at]} 脚本有语法错误（${error}），照原样运行永远不会通过。改对脚本（正则里的 / 要写成 \\/），或改用 file_contains、检查脚本文件`);
+  });
+  files.forEach((f, i) => {
+    const lang = /\.[cm]?js$/.test(f.name) ? "node" : /\.py$/.test(f.name) ? "python" : undefined;
+    const error = lang ? syntaxError(lang, f.content, f.name) : undefined;
+    if (error) out.push(`acceptance.files[${i}]（${f.name.slice(0, 60)}）: 检查脚本有语法错误（${error}），照原样运行永远不会通过。改对脚本`);
+  });
+  return out;
+}
+
+const PY_PARSE = "import ast,sys\ntry:\n  ast.parse(sys.stdin.read())\nexcept SyntaxError as e:\n  print('SyntaxError: %s (line %s)' % (e.msg, e.lineno)); sys.exit(1)";
+/**
+ * The SyntaxError line when code does not compile, undefined when it does or cannot be checked here. Node code
+ * compiles as CommonJS or as an ES module (as `node -e` and a .js file may be either); .mjs only as a module.
+ */
+function syntaxError(lang: "node" | "python", code: string, name = ""): string | undefined {
+  const compile = (args: string[]) => {
+    const r = spawnSync(lang === "node" ? process.execPath : "python3", args,
+      { input: code, encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+    if (r.error || r.status === 0 || r.status === null) return;
+    return /SyntaxError[^\n]*/.exec(`${r.stderr ?? ""}\n${r.stdout ?? ""}`)?.[0].slice(0, 160);
+  };
+  if (lang === "python") return compile(["-c", PY_PARSE]);
+  const module = () => compile(["--input-type=module", "--check", "-"]);
+  if (name.endsWith(".mjs")) return module();
+  const script = compile(["--check", "-"]);
+  return script && !name.endsWith(".cjs") && !module() ? undefined : script;
+}
+
 /** Words that say a task was not done. shortcut: a fixed list (Chinese and English), widen it when the real base shows another wording. */
 const FAILURE_PHRASE = /不存在|找不到|没找到|未找到|未计算|没算|没有算|无法|失败|缺少|缺失|没做成|做不了|未完成|没有完成|not found|missing|does not exist|no such file|cannot|unable|failed/i;
 /**
@@ -576,10 +623,12 @@ function literals(text: string): string[] {
 export type Improvement = { kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string };
 
 export function improvePrompt(input: { spec: string; revision: number; attempt: number; evidence: { name: string; ok: boolean; detail?: string }[];
-  bot: SubBotSpec; version: number; left: number }) {
+  bot: SubBotSpec; version: number; left: number; blocked?: string }) {
   return [`你是主 Bot moni。子 Bot「${input.bot.name}」（第 ${input.version} 版配置）完成的任务没有通过服务端的独立验收。`,
     "先判断原因：只是这一次做漏了，就给返工指令；子 Bot 的做法本身会反复漏检（例如自检步骤没覆盖这项），就给新的工作说明，服务端会生成新版本配置，先用旧失败样本、正常样本试跑通过才启用，旧版本不受影响。",
-    "验收标准不能放宽，也不要让子 Bot 改验收。",
+    "验收标准不能放宽，也不要让子 Bot 改验收。返工指令要逐条点名没通过的检查和验收证据里的具体原因，写清这次要改什么。",
+    // R10: the sub-Bot's own "做不下去" comes with the evidence; the main Bot weighs it, the bar stays.
+    ...(input.blocked ? [`子 Bot 说它做不下去：${input.blocked}`, "它说的原因如果能在任务文件夹里解决（改产物、换做法），就给返工指令说清怎么做；确实要主人提供东西时，让它在汇报里用 question 问主人。"] : []),
     `剩余返工次数：${input.left}`,
     "只回复一个 ```json 代码块：{\"kind\":\"rework\",\"message\":\"返工指令\"} 或 {\"kind\":\"config\",\"instructions\":\"完整的新工作说明\",\"reason\":\"为什么要改配置\"}", "",
     "验收证据：", JSON.stringify(input.evidence), "",

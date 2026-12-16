@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, utimes, writeFile, realpath } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { csvHeader, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
+import { csvHeader, errorLine, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
 import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
@@ -243,5 +243,39 @@ describe("R6 P0-2: plan check files and minPassed", () => {
     expect("problems" in bad).toBe(true);
     const zero = parsePlan(plan({ checks: [{ kind: "test_report", command: ["npx", "vitest", "run"], minPassed: 0 }] }));
     expect((zero as { problems: string[] }).problems.join()).toContain("minPassed 必须是正整数");
+  });
+});
+
+describe("R10 (real base T-000002): a check script that cannot compile never gets frozen", () => {
+  const plan = (acceptance: object) => "```json\n" + JSON.stringify({ capability: "single-file-web-app", subBot: null, acceptance }) + "\n```";
+  // The real plan: `/</html>/i` ends the regex at the second "/", so Node reads "html>/i" as flags.
+  const real = "const fs=require('fs');const h=fs.readFileSync('todo-list.html','utf8');if(!/</html>/i.test(h))process.exit(3);";
+  it("sends node -e, python -c and check-file syntax errors back to the main Bot with the error line", () => {
+    const bad = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "-e", real] }] }));
+    expect((bad as { problems: string[] }).problems.join()).toMatch(/acceptance\.checks\[0\].*node -e.*SyntaxError: Invalid regular expression flags/);
+    const file = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "{checks}/c.mjs"] }], files: [{ name: "c.mjs", content: "import fs from 'node:fs';\nif (x) {" }] }));
+    expect((file as { problems: string[] }).problems.join()).toMatch(/acceptance\.files\[0\].*SyntaxError/);
+    const py = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["python3", "-c", "if True print(1)"] }] }));
+    expect((py as { problems: string[] }).problems.join()).toMatch(/python3 -c.*SyntaxError/);
+  });
+  it("accepts scripts that compile (CommonJS, ES modules, python), without running them", () => {
+    const fixed = real.replace("/</html>/i", "/<\\/html>/i");
+    expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "-e", fixed] }] }))).toMatchObject({ plan: {} });
+    expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "{checks}/c.mjs"] }],
+      files: [{ name: "c.mjs", content: "import fs from 'node:fs';\nprocess.exit(fs.existsSync('a') ? 0 : 1);" }] }))).toMatchObject({ plan: {} });
+    expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["python3", "-c", "import sys; sys.exit(0)"] }] }))).toMatchObject({ plan: {} });
+    // Compiling never runs it: a script that would throw at once still compiles.
+    expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "-e", "throw new Error('ran')"] }] }))).toMatchObject({ plan: {} });
+  });
+});
+
+describe("R10: a failed command check names the error, not the stack", () => {
+  it("errorLine picks the last error line", () => {
+    const stderr = "[eval]:1\nconst h=1;if(!/</html>/i.test(h))process.exit(3);\n   ^\nUnknown regular expression flags.\n\nSyntaxError: Invalid regular expression flags\n" +
+      "    at makeContextifyScript (node:internal/vm:194:14)\n    at compileScript (node:internal/process/execution:422:10)\n\nNode.js v26.13.0\n";
+    expect(errorLine(stderr)).toBe("SyntaxError: Invalid regular expression flags");
+    expect(errorLine("AssertionError [ERR_ASSERTION]: 缺少删除按钮\n    at x")).toBe("AssertionError [ERR_ASSERTION]: 缺少删除按钮");
+    expect(errorLine("Traceback (most recent call last):\nAssertionError: 表头不对")).toBe("AssertionError: 表头不对");
+    expect(errorLine("just text")).toBe("");
   });
 });

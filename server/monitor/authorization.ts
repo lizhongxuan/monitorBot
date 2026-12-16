@@ -261,13 +261,14 @@ function writeRefusal(raw: string, real: string, realRoot: string, home: string 
 // Executor permission cards -> AuthorizationAction
 
 const READ_TOOLS = new Set(["read", "read_file", "fs_read", "view", "glob", "grep", "list", "ls", "list_directory", "file_search", "grep_search"]);
-const WRITE_TOOLS = new Set(["write", "write_file", "fs_write", "edit", "edit_file", "multiedit", "str_replace", "create_file"]);
+// R10 (real base, kiro-cli): kiro names its in-place edit "Replace in File" ({path, oldStr, newStr}).
+const WRITE_TOOLS = new Set(["write", "write_file", "fs_write", "edit", "edit_file", "multiedit", "str_replace", "create_file", "replace_in_file"]);
 const SHELL_TOOLS = new Set(["bash", "shell", "execute_bash", "run_command", "terminal"]);
 const PATH_KEYS = new Set(["path", "file_path", "filepath", "filename", "file", "target_file", "dir", "directory", "dir_path", "root"]);
 const PATH_LIST_KEYS = new Set(["paths", "files"]);
 const CWD_KEYS = new Set(["cwd", "workdir", "working_directory", "workingdirectory"]);
 // Free text written into a file or describing the call; never a location.
-const CONTENT_KEYS = new Set(["content", "file_text", "text", "new_str", "old_str", "new_string", "old_string", "newstring", "oldstring",
+const CONTENT_KEYS = new Set(["content", "file_text", "text", "new_str", "old_str", "new_string", "old_string", "newstring", "oldstring", "newstr", "oldstr",
   "description", "summary", "explanation", "command"]);
 // A free string elsewhere must not look like a location.
 const locationLike = (v: string) => /(^|[\\/])\.\.([\\/]|$)/.test(v) || /^[~/\\]/.test(v) || /^[a-z]:[\\/]/i.test(v) || /^[a-z][\w+.-]*:\/\//i.test(v);
@@ -334,6 +335,10 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
     (a === "node" && b === "--test")) { kind = "test"; executes = true; access = "write"; }
   else if (["npm run", "pnpm run", "yarn run", "go build", "go vet", "cargo build"].includes(two) || (a === "npx" && b === "tsc") || a === "make") {
     kind = "develop"; executes = true; access = "write";
+  // R10 (real base): a sub-Bot checks its own work with a script it wrote (`node check.mjs`, `node --check app.js`).
+  // That runs workspace code, so like a test it is automatic only inside the task's sandbox (wrapped is checked by evaluate).
+  } else if (wrapped && ["node", "python3", "python"].includes(a) && !!b && (!b.startsWith("-") || (a === "node" && b === "--check"))) {
+    kind = "test"; executes = true; access = "write";
   } else return null;
   if (!cwd || !isAbsolute(cwd)) return null; // where it runs must be known, never assumed
   const paths: { path: string; access: PathAccess }[] = [{ path: cwd, access }];
@@ -389,7 +394,8 @@ function chainedInspection(command: string, cwd: string | undefined): Omit<Autho
 
 /** R7 (real base): the executor cuts a long tool input and ends it with this line. */
 export const PREVIEW_CUT = "\n[… preview shortened]";
-const PREVIEW_WRITE = /^\{\s*"(?:path|file_path)"\s*:\s*("(?:[^"\\\n]|\\.)*")\s*,\s*"(?:text|content|file_text)"\s*:\s*"/;
+// R10: kiro's "Replace in File" puts oldStr right after the path.
+const PREVIEW_WRITE = /^\{\s*"(?:path|file_path)"\s*:\s*("(?:[^"\\\n]|\\.)*")\s*,\s*"(?:text|content|file_text|oldStr|old_str)"\s*:\s*"/;
 /**
  * R7 (real base, kiro-cli): a long file write's input is cut ("{"path": "...", "text": "<!DOCTYPE …"
  * + PREVIEW_CUT), so it is not JSON and the write always asked, and kiro's later "Review changes" card had
