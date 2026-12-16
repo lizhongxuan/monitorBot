@@ -363,6 +363,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(fake.sends.length).toBe(sends);
     const accepted = await database.transaction(user, tx => tx.query("SELECT parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [requestId]));
     expect(accepted.rows).toEqual([{ parent_chat_id: main, status: "QUEUED" }]);
+    // Retest N10: while busy, a "记住我的偏好……" message is NOT turned into a task; it is answered in place.
+    const prefReq = randomUUID();
+    const pref = await api("POST", "/chats/messages", { requestId: prefReq, chatId: main, message: "记住我的偏好：以后汇报先说结论" });
+    expect(pref.statusCode).toBe(200);
+    expect(pref.json().messages.at(-1).content).not.toContain("已受理任务");
+    expect(pref.json().messages.at(-1).content).toContain("偏好");
+    expect((await database.transaction(user, tx => tx.query("SELECT 1 FROM monitor_tasks WHERE request_id=$1", [prefReq]))).rows).toEqual([]);
     // localOnly keeps its meaning: query only, never new work.
     expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, localOnly: true, message: "再做一件事" })).statusCode).toBe(409);
   });

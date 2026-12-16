@@ -290,6 +290,17 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     // A busy native session accepts new work as a task instead of refusing it.
     if (body.localOnly || !profile || !chat)
       reject(409, "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。");
+    // Retest N10: a "记住我的偏好 / 以后……" message is the owner's preference, not a hands-on task. While the session
+    // is busy it must not be turned into a sub-task (it was, as T-000002「记录汇报偏好」). It is answered in place and
+    // the owner is asked to say it again once free, when it goes through user_profile_write (never a file or sub-Bot).
+    if (PREFERENCE_INSTRUCTION.test(message) && !HANDS_ON.test(message)) {
+      await tx.query(`INSERT INTO monitor_chat_turns
+          (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message,
+          "我正忙着上一件事，这条偏好没有当成任务。等它结束你再说一次，我就记到你的偏好里（不会写文件、不会另开子 Bot）。"]);
+      return id;
+    }
     const {task}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
