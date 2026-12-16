@@ -113,9 +113,10 @@ export function reviewSnapshot(ws: string, dest: string): { work: string; gitDir
 
 /** Files never committed for review (audit P2-9): secrets the sub-Bot may have written next to its work. */
 export const SECRET_FILE = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.npmrc|\.netrc)$/i;
-export const SECRET_PATHSPEC = [":(exclude,glob)**/.env", ":(exclude,glob)**/.env.*", ":(exclude,glob)**/*.pem", ":(exclude,glob)**/*.key",
-  ":(exclude,glob)**/*.p12", ":(exclude,glob)**/*.pfx", ":(exclude,glob)**/id_rsa*", ":(exclude,glob)**/id_dsa*", ":(exclude,glob)**/id_ecdsa*",
-  ":(exclude,glob)**/id_ed25519*", ":(exclude,glob)**/.npmrc", ":(exclude,glob)**/.netrc"];
+// Retest A P2: glob,icase so `.ENV`, `a.PEM`, `ID_RSA` are excluded too, matching SECRET_FILE's /i (they were committed).
+export const SECRET_PATHSPEC = [":(exclude,glob,icase)**/.env", ":(exclude,glob,icase)**/.env.*", ":(exclude,glob,icase)**/*.pem", ":(exclude,glob,icase)**/*.key",
+  ":(exclude,glob,icase)**/*.p12", ":(exclude,glob,icase)**/*.pfx", ":(exclude,glob,icase)**/id_rsa*", ":(exclude,glob,icase)**/id_dsa*", ":(exclude,glob,icase)**/id_ecdsa*",
+  ":(exclude,glob,icase)**/id_ed25519*", ":(exclude,glob,icase)**/.npmrc", ":(exclude,glob,icase)**/.netrc"];
 
 const MAX_FILES = 20_000;
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -137,7 +138,8 @@ export function folderDigest(ws: string): { digest: string; files: string[] } | 
       if (files.length >= MAX_FILES) return false;
       files.push(rel);
       h.update(rel + "\0");
-      if (e.isSymbolicLink()) { h.update("link\0"); continue; }
+      // Retest A P2: the link's target is part of the digest, so pointing it elsewhere after test_run is a change.
+      if (e.isSymbolicLink()) { h.update("link\0" + (readlinkSync(p, "utf8") as string) + "\0"); continue; }
       if (!e.isFile()) continue;
       const data = readFileSync(p);
       bytes += data.length;
