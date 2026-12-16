@@ -171,6 +171,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect((await send("断线", undefined, key)).json().id).toBe(lost.id);
     expect((await send("新消息", lost.id)).statusCode).toBe(409);
     expect(posts.length).toBe(initial + 1);
+    // Retest E P1-8: a refresh within three minutes keeps waiting; after that the turn ends FAILED (never resent)
+    // and the chat takes a new message again instead of staying read-only for good.
+    expect((await refresh(lost.id)).json<ChatDetail>().status).toBe("SUBMIT_UNKNOWN");
+    await database.transaction(scope, tx => tx.query("UPDATE monitor_chat_turns SET created_at=now()-interval '4 minutes' WHERE chat_id=$1", [lost.id]));
+    const ended = (await refresh(lost.id)).json<ChatDetail>();
+    expect(ended.status).toBe("FAILED");
+    expect(JSON.stringify(ended)).toContain("一直没能确认结果");
+    expect(posts.length).toBe(initial + 1);
+    expect((await send("新消息", lost.id)).statusCode).toBe(200);
     const normal = (await send("正常")).json<ChatDetail>();
     const mismatch = (await send("乱序响应", normal.id)).json();
     expect(mismatch.status).toBe("SUBMIT_UNKNOWN");
@@ -441,6 +450,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     let state="running";
     let children:object[]=[];
     let lines:object[]=[];
+    let respondFails=false;
     const fetcher=vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
       const path=String(url).slice(origin.length+5);
       if(path==="instances")return Response.json({instances:["kiro","codex"].map(instanceId=>({
@@ -472,6 +482,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
         return Response.json({threadId,message:input});
       }
       if(path==="threads/abc/respond"){
+        if(respondFails){ respondFails=false; return new Response("busy",{status:502}); }
         const body=JSON.parse(String(init?.body));
         decisions.push(body);
         return Response.json({ok:true,outcome:body.behavior==="allow"?"allowed-once":body.behavior==="deny"?"rejected":"answered"});
@@ -548,6 +559,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const again=(await poll()).pending!;
       expect((await respond(again.id,"deny")).json().status).toBe("WORKING");
       expect(decisions[1]).toEqual({requestId:"second",behavior:"deny"});
+      // Retest E P1-10: an answer the executor did not take is not "handled": the card comes back to the owner.
+      card.card.requestId="third";
+      const third=(await poll()).pending!;
+      respondFails=true;
+      const lostAnswer=(await respond(third.id,"deny")).json<ChatDetail>();
+      expect(lostAnswer.status).toBe("WAITING_APPROVAL");
+      expect(lostAnswer.pending).toMatchObject({kind:"permission",tool:"Fetch URL"});
+      expect((await respond(lostAnswer.pending!.id,"deny")).json().status).toBe("WORKING");
+      expect(decisions.slice(2)).toEqual([{requestId:"third",behavior:"deny"}]);
+      decisions.splice(2);
       lines.push({...card,id:"question",at:56,card:{requestType:"question",requestId:"ask-user",title:"查询哪天？",options:["今天","昨天"]}});
       const question=(await poll()).pending!;
       expect(question.kind).toBe("question");
@@ -556,7 +577,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(decisions[2]).toEqual({requestId:"ask-user",behavior:"answer",message:"今天"});
       lines.splice(-3);
       state="completed";
-      expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
+      expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
       expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/（本轮未核验）");
       const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
       expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(400);

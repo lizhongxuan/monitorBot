@@ -40,6 +40,8 @@ export type Call = {
   authorize?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<boolean>;
   // Audit P2-4: the planning Bot of a CLI engine keeps its native tools; any card it raises is refused so it goes on writing the plan.
   refuseAll?:boolean;
+  // Retest E P1-9: a chat turn fails at once when the executor refuses the send (a task resends instead, B2).
+  failOnRefusal?:boolean;
   decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
 
 function publicQuery(q:unknown) {
@@ -403,13 +405,21 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
     if(!stamp(now))refuse(502,"无法定位本轮执行");
     run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
     sent=true;
-    const reply=await native<{threadId?:string;queued?:boolean;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})});
+    const reply=await native<{threadId?:string;queued?:boolean;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})})
+      .catch((e:unknown)=>{
+        // Retest E P1-9: the executor answered and refused the send (409/502): nothing was sent, the turn fails now
+        // and the owner can send again. Only a lost connection (503) may have delivered it and is followed.
+        const code=(e as {statusCode?:number}).statusCode;
+        if(out.failOnRefusal&&(code===409||code===502))throw Object.assign(new Error("执行端没有收下这条消息（线程忙、模型不可用或配置变了），可以再发一次。"),{refused:true});
+        throw e;
+      });
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
     if(reply.queued===true)run.queued=true;
     if(reply.threadId!==thread && !(run.queued && reply.threadId===undefined))refuse(502,"无法核对原线程");
     if(validId(reply.message?.id))run.request=reply.message.id;
     return {status:"WORKING",thread,answer:null,run};
   } catch(e) {
+    if((e as {refused?:boolean}).refused)return {status:"FAILED",thread,answer:(e as Error).message};
     if(sent&&thread&&run)return {status:"WORKING",thread,run,answer:null};
     if(e instanceof Error && "statusCode" in e && e.statusCode===409)
       return {status:"FAILED",thread:out.thread,answer:e.message};
@@ -584,10 +594,25 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     run.handled=[...run.handled??[],requestKey];
     await out.claim?.(run,action.id);
     const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
-    const reply=await native<{ok?:boolean;outcome?:string}>(origin,path+"/respond",body).catch(()=>null);
+    let refused=false;
+    const reply=await native<{ok?:boolean;outcome?:string}>(origin,path+"/respond",body).catch((e:unknown)=>{
+      const code=(e as {statusCode?:number}).statusCode;
+      refused=code===409||code===502;
+      return null;
+    });
     if(!reply?.ok || reply.outcome!==expected){
       if(reply?.outcome==="unavailable")
         return {...partial,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
+      // Retest E P1-10: the executor answered and refused the answer, so the card is not handled: the owner's card
+      // is shown again (an automatic one is answered again on the next poll). A lost answer may have arrived and is
+      // never replayed; a turn that then never moves ends after three minutes (chat refresh).
+      if(refused){
+        run.handled=(run.handled??[]).filter(k=>k!==requestKey);
+        if(!automatic){
+          run.pending=action;
+          return {...partial,status:"WAITING_APPROVAL",answer:"刚才的回答执行端没有收下，请再决定一次。"};
+        }
+      }
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
     }
     if(decision || broken){
