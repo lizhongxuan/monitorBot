@@ -155,7 +155,10 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const root = config.workspaceRoot;
   const maxRunning = config.taskMaxRunning ?? DEFAULT_TASK_MAX_RUNNING;
   // PA-02b: every task gets its own folder under the fixed root before it is sent anywhere.
-  const folder = root ? await ensureTaskWorkspace(root, p.taskId).catch(() => null) : undefined;
+  // Retest P2-⑦: a mkdir failure here is an I/O error, not an out-of-scope folder; keep its message so the task
+  // summary says what really went wrong instead of "不在授权范围内".
+  let folderError: string | undefined;
+  const folder = root ? await ensureTaskWorkspace(root, p.taskId).catch((e: unknown) => { folderError = (e as Error).message; return null; }) : undefined;
   const ctx = await database.transaction(user, async tx => {
     const task = await loadTask(tx, p.taskId);
     if (!task || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "QUEUED") return { stale: true as const };
@@ -168,7 +171,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
       }
       // Checked before every dispatch: the folder the task works in must be in its scope.
       const where = task.workspace_path ?? taskWorkspace(root, p.taskId);
-      if (!folder || evaluate({ kind: "develop", paths: [{ path: where, access: "write" }] },
+      if (!folder) return { refuse: `建不了任务文件夹（${(folderError ?? "未知错误").slice(0, 200)}），未派发` };
+      if (evaluate({ kind: "develop", paths: [{ path: where, access: "write" }] },
         { id: p.taskId, revision: p.revision, workspacePath: where }, { root, grants: [] }).decision !== "auto")
         return { refuse: "任务文件夹不在授权范围内，未派发" };
     }

@@ -433,16 +433,24 @@ export async function taskCounts(tx: StoreTransaction): Promise<TaskCounts> {
  * below it had finished, so its rows were visible; anything at or above it is
  * returned again next time. Rows may repeat, none are missed.
  */
+const CHANGE_LIMIT = 500;
 export async function taskChanges(tx: StoreTransaction, since?: string, options: { ledger?: boolean } = {}): Promise<TaskChanges> {
-  const cursor = (await tx.query<{ c: string }>("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS c")).rows[0]!.c;
-  // shortcut: no paging; a full list is the 200 most recent and a change set
-  // is capped at 500 rows. Add cursor paging if a member keeps more live tasks.
+  const snapshotXmin = (await tx.query<{ c: string }>("SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS c")).rows[0]!.c;
+  // shortcut: no paging; a full list is the 200 most recent and a change set is capped at CHANGE_LIMIT rows.
   const where = "t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3";
   const columns = TASK_COLUMNS + (options.ledger ? GOAL_COLUMN : "");
   const result = since === undefined
     ? await tx.query<TaskRow>(`SELECT ${columns} FROM monitor_tasks t WHERE ${where} ORDER BY t.updated_at DESC,t.id DESC LIMIT 200`, owner(tx))
-    : await tx.query<TaskRow>(`SELECT ${columns} FROM monitor_tasks t WHERE ${where} AND t.change_xid >= $4::xid8
-        ORDER BY t.updated_at DESC,t.id DESC LIMIT 500`, [...owner(tx), since]);
+    // Retest P2-⑪: order a change set by change_xid so the cap takes the OLDEST unseen changes first. When it fills,
+    // the cursor resumes from the last change_xid returned (not the new snapshot xmin), so changes past the cap are
+    // not skipped (rows may repeat, none are missed). The client merges by id and re-sorts, so order here is free.
+    : await tx.query<TaskRow & { change_xid: string }>(`SELECT ${columns},t.change_xid::text AS change_xid FROM monitor_tasks t
+        WHERE ${where} AND t.change_xid >= $4::xid8 ORDER BY t.change_xid ASC,t.id LIMIT ${CHANGE_LIMIT}`, [...owner(tx), since]);
+  const capped = since !== undefined && result.rows.length === CHANGE_LIMIT;
+  const first = capped ? (result.rows[0] as TaskRow & { change_xid: string }).change_xid : undefined;
+  const last = capped ? (result.rows[result.rows.length - 1] as TaskRow & { change_xid: string }).change_xid : undefined;
+  // One transaction overflowing the cap (first===last) would re-return forever; fall back to the snapshot then.
+  const cursor = capped && last !== first ? last! : snapshotXmin;
   const name = await assistantName(tx);
   return { items: result.rows.map(r => taskView(r, name)), counts: await taskCounts(tx), cursor };
 }
