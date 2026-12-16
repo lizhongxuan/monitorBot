@@ -16,6 +16,10 @@ describe("P0-2 sandbox profile", () => {
     expect(text).toContain("(deny file-write*)\n");
     expect(text).toContain('(allow file-write* (subpath "/w/root/task-1")');
     expect(text).not.toContain('(subpath "/w/root")');
+    // Retest ⑩: the task's own folder is the only writable subpath (TMPDIR points here); the whole system temp is not.
+    expect(text).not.toContain("/private/tmp");
+    expect(text).not.toContain("/private/var/folders");
+    expect(text).toContain('(literal "/dev/null")');
     expect(text.indexOf('(deny file-write* (subpath "/s/profiles"))')).toBeGreaterThan(text.indexOf("(allow file-write*"));
     expect(text).toContain("(deny file-read* (literal " + JSON.stringify(join(process.cwd(), ".env")) + "))");
     // A quote in a folder name cannot end the SBPL string.
