@@ -44,11 +44,21 @@ const ARTIFACT = /小游戏|游戏|网页|页面|网站|前端|后端|应用|app
 const COMMAND = /(?:^|\s)(?:npm|pnpm|yarn|npx|pytest|git|docker|make|cargo|go|python3?|node|bash|sh)\s+\S/;
 const LOCAL_PATH = /(?:^|[\s：:「“"'(（])(?:~|\/Users|\/home|\/tmp|\.{1,2})\//;
 // A question or an answer in words. "能不能帮我做个X" asks for the work, not about it.
-const ASKING = /[?？]|吗|呢|么|怎么|怎样|如何|为什么|为何|是什么|什么是|哪个|哪些|哪里|区别|能不能|可不可以|可以吗|是否|有没有|推荐|介绍|解释|讲讲|讲解|说说|告诉我|对比|比较|建议|意见|思路|原理|教程|教我|学习|看看|了解|查一?下|搜/;
+// Retest P2-N1: 对比/比较 left here so "写一个数据源对比的脚本" (对比 modifies the artifact, not a question) no
+// longer reads as an answer request. A pure "帮我对比 A 和 B" has no making-verb + artifact pair, so the build
+// check below still keeps it with the main Bot.
+const ASKING = /[?？]|吗|呢|么|怎么|怎样|如何|为什么|为何|是什么|什么是|哪个|哪些|哪里|区别|能不能|可不可以|可以吗|是否|有没有|推荐|介绍|解释|讲讲|讲解|说说|告诉我|建议|意见|思路|原理|教程|教我|学习|看看|了解|查一?下|搜/;
 const POLITE = /^(?:你)?(?:能不能|能否|可不可以|可以|能)\s*(?:帮我|帮忙|给我)/;
 const WORDS_ONLY = /写(?:一|几|个)?\s*(?:段|篇|首|句|封|份)?\s*(?:话|文案|介绍|说明|总结|摘要|诗|故事|笑话|标语|口号|邮件|信)|总结|概括|归纳|翻译|润色|改写|起个?名|取名|文案|标语|口号|诗|故事|笑话|计划|方案|思路|大纲/;
 
-const MANAGE = /moni_(?:find|call)|\b(?:bot|rule|collector|task|grant|asset|ledger|monitor|event|user_profile|data|test|sandbox|pr|api|preference)_[a-z_]+\b|子\s*bot|主\s*bot|moni\b|规则|采集器|数据源|来源|授权|权限|偏好|设置|提醒|通知|告警|监控项|接口登记/i;
+// Retest P2-N1: telling MonitorBot about itself is the main Bot's job (a sub-Bot sent it has none of its tools), but
+// the earlier net also caught genuine build requests that merely mention a MonitorBot word ("写一个提醒喝水的网页").
+// MANAGE_SELF names the real MonitorBot entities and always stays with the main Bot. MANAGE_CONCEPT are the words
+// that mark a management request only when nothing concrete is being built. BUILD_ARTIFACT is a real deliverable
+// (a page, a script, a file) that makes a message a task even when it also names a concept ("数据源对比的脚本").
+const MANAGE_SELF = /moni_(?:find|call)|\bmoni\b|子\s*bot|主\s*bot/i;
+const MANAGE_CONCEPT = /规则|采集器|数据源|来源|授权|权限|偏好|设置|提醒|通知|告警|监控项|接口登记/i;
+const BUILD_ARTIFACT = /网页|页面|网站|前端|后端|小程序|软件|脚本|插件|扩展|工程|代码|函数|文件|文件夹|目录|表格|excel|csv|ppt|pdf|demo|原型|组件|爬虫|单元?测试|用例|仓库|分支|镜像|容器|图表|报表|周报|日报|图片|视频|h5|游戏|小游戏|\.(?:html?|jsx?|tsx?|py|csv|json|md|txt|xlsx?|docx?|sh)\b/i;
 /** R7: one main-session message that asks for hands-on work (a task), not an answer. */
 export function workRequest(message: string): boolean {
   const text = message.trim();
@@ -59,12 +69,16 @@ export function workRequest(message: string): boolean {
   if (ASKING.test(body) || WORDS_ONLY.test(body)) return false;
   if (COMMAND.test(body) && /运行|跑|执行|run/i.test(body)) return true;
   if (LOCAL_PATH.test(body) && DO_VERB.test(body)) return true;
-  // Retest P1-E: changing MonitorBot itself (a sub-Bot's tools, rules, sources, settings) is the main Bot's job with
-  // its own tools; a sub-Bot sent it has none of them. The main Bot can still hand real work over itself.
-  if (MANAGE.test(body)) return false;
+  // Retest P1-E / P2-N1: a message about MonitorBot's own moni, sub- or main Bot stays with the main Bot.
+  if (MANAGE_SELF.test(body)) return false;
   // The verb must come before the thing it makes ("帮我开发一个五子棋小游戏"), within one clause.
   const verb = DO_VERB.exec(body);
-  return !!verb && ARTIFACT.test(body.slice(verb.index).split(/[。；;！!\n]/)[0]!);
+  const clause = verb ? body.slice(verb.index).split(/[。；;！!\n]/)[0]! : "";
+  // A genuine deliverable to build is a task even if it names a MonitorBot concept ("写一个数据源对比的脚本").
+  if (verb && BUILD_ARTIFACT.test(clause)) return true;
+  // A plain management request ("配置一下数据源", "把规则阈值改成 5") builds nothing: the main Bot handles it.
+  if (MANAGE_CONCEPT.test(body)) return false;
+  return !!verb && ARTIFACT.test(clause);
 }
 
 // What makes a monitor item a local check the server can re-run.

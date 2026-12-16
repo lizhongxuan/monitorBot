@@ -530,7 +530,7 @@ export function refreshBotTargetAfterSupplementalRead(
   const fields = mergeEvidenceFields(target.evidence.fields, supplemental.fields);
   let checks = target.checks;
   let deterministicOutcome: BotPlanTarget["deterministicOutcome"] = "UNKNOWN";
-  let deterministicReason = "补充证据无法按已批准规则重新计算，结论保持待确认。";
+  let deterministicReason = "补充证据无法按已批准规则重新计算，结论判不了。";
   try {
     const definition = {
       checks: target.checks.map((check, index) => ({
@@ -1729,7 +1729,7 @@ async function prepareBotJudgment(
           }
         } catch {
           deterministicOutcome = "UNKNOWN";
-          deterministicReason = "规则版本无效或超过安全边界，结论保持待确认。";
+          deterministicReason = "规则版本无效或超过安全边界，结论判不了。";
           fields && Object.keys(fields).forEach((key) => delete fields[key]);
           checks.length = 0;
           forcedUnknown.push(deterministicReason);
@@ -1738,13 +1738,13 @@ async function prepareBotJudgment(
       let skillSnapshot: SkillSnapshot | undefined;
       if (typeof version.skillRef === "string" && version.skillRef.trim()
         && (version.skillSnapshot === undefined || version.skillSnapshot === null)) {
-        forcedUnknown.push("已批准规则引用的 Skill 没有固定版本快照，结论保持待确认。");
+        forcedUnknown.push("已批准规则引用的 Skill 没有固定版本快照，结论判不了。");
       } else if (version.skillSnapshot !== undefined && version.skillSnapshot !== null) {
         const candidate = parseSkillSnapshot(version.skillSnapshot);
         if (!candidate) {
-          forcedUnknown.push("已批准规则关联的 Skill 快照校验失败，结论保持待确认。");
+          forcedUnknown.push("已批准规则关联的 Skill 快照校验失败，结论判不了。");
         } else if (!candidate.content.trim()) {
-          forcedUnknown.push("已批准规则关联的 Skill 版本正文为空，结论保持待确认。");
+          forcedUnknown.push("已批准规则关联的 Skill 版本正文为空，结论判不了。");
         } else {
           if (includedSkillHashes.has(candidate.contentSha256)) {
             skillSnapshot = candidate;
@@ -1753,7 +1753,7 @@ async function prepareBotJudgment(
             includedSkillHashes.add(candidate.contentSha256);
             includedSkillChars += candidate.content.length;
           } else {
-            forcedUnknown.push("本次研判的 Skill 指引超过安全长度上限，结论保持待确认。");
+            forcedUnknown.push("本次研判的 Skill 指引超过安全长度上限，结论判不了。");
           }
         }
       }
@@ -2063,18 +2063,18 @@ async function botSingleEvidenceProblem(
     [scope.organizationId, scope.projectId, target.evidenceId, target.eventId, plan.sourceEventId],
   );
   const row = result.rows[0];
-  if (!row) return "研判证据不存在或不在当前组织项目范围内，结论保持待确认。";
+  if (!row) return "研判证据不存在或不在当前组织项目范围内，结论判不了。";
   const capturedAt = evidenceDate(row.capturedAt);
   const staleAt = row.staleAt === null ? null : evidenceDate(row.staleAt);
   if (!capturedAt || capturedAt.getTime() > Date.now() + 60_000 || (row.staleAt !== null && (!staleAt || staleAt.getTime() <= Date.now()))) {
-    return "研判证据缺失有效采集时间或已过期，结论保持待确认。";
+    return "研判证据缺失有效采集时间或已过期，结论判不了。";
   }
   if (row.capabilityStatus !== "ACTIVE" || !["DATA_SOURCE", "API"].includes(String(row.capabilitySourceType))) {
-    return "研判来源当前不可用或授权已撤销，结论保持待确认。";
+    return "研判来源当前不可用或授权已撤销，结论判不了。";
   }
   if (!Number.isSafeInteger(Number(row.capturedCapabilityVersion))
     || Number(row.capturedCapabilityVersion) !== Number(row.currentCapabilityVersion)) {
-    return "研判来源授权配置已变化，结论保持待确认。";
+    return "研判来源授权配置已变化，结论判不了。";
   }
   const content = record(row.content);
   const supplemental = content.kind === "supplemental_read";
@@ -2082,21 +2082,21 @@ async function botSingleEvidenceProblem(
     || (supplemental ? row.evidenceSourceRef !== plan.objectRef : row.evidenceSourceRef !== row.sourceEventId)
     || row.eventObjectType !== plan.objectType
     || row.eventObjectRef !== plan.objectRef || row.eventRuleVersionId !== target.ruleVersionId) {
-    return "研判证据与来源事件、对象或规则版本不匹配，结论保持待确认。";
+    return "研判证据与来源事件、对象或规则版本不匹配，结论判不了。";
   }
   if ((!supplemental && row.authorizationRef !== `project:${scope.projectId}`)
     || (supplemental && typeof row.authorizationRef !== "string")) {
-    return "研判证据的授权范围无法核验，结论保持待确认。";
+    return "研判证据的授权范围无法核验，结论判不了。";
   }
   if (row.reviewStatus !== "APPROVED" || row.ruleStatus !== "ACTIVE"
     || Number(row.ruleVersion) !== Number(target.ruleVersion)
     || Number(row.runningVersion) !== Number(target.ruleVersion)) {
-    return "研判证据关联的规则版本不再是当前运行版本，结论保持待确认。";
+    return "研判证据关联的规则版本不再是当前运行版本，结论判不了。";
   }
   if (content.ruleVersionId !== target.ruleVersionId || content.schemaVersion !== 1
     || typeof content.adapter !== "string" || !row.contentSha256
     || createHash("sha256").update(stableJson(row.content)).digest("hex") !== String(row.contentSha256).trim()) {
-    return "研判证据内容或版本校验失败，结论保持待确认。";
+    return "研判证据内容或版本校验失败，结论判不了。";
   }
   if (supplemental) {
     const context = await loadAuthorizedFixtureDataSource(tx, plan);
@@ -2113,7 +2113,7 @@ async function botSingleEvidenceProblem(
       || requestedFields.length < 1 || requestedFields.length > BOT_DATA_FIELD_MAX
       || requestedFields.some((field) => typeof field !== "string" || !plan.allowedDataFields?.includes(field)
         || !safeOutputFieldPaths(context.outputContract).includes(field))) {
-      return "补充证据所依据的数据授权或适配器版本已失效，结论保持待确认。";
+      return "补充证据所依据的数据授权或适配器版本已失效，结论判不了。";
     }
   }
   return null;
@@ -2126,7 +2126,7 @@ export async function writeBotVerdicts(
   parsed: ParsedBotCheck[] | null,
   modelId: string,
   modelVersion: string,
-  invalidReason = "Bot 输出未通过严格 JSON 契约校验，结论保持待确认。",
+  invalidReason = "Bot 输出未通过严格 JSON 契约校验，结论判不了。",
 ): Promise<Array<{ eventId: string; outcome: string }>> {
   const parsedById = new Map((parsed ?? []).map((item) => [item.checkId, item]));
   const results: Array<{ eventId: string; outcome: string }> = [];
@@ -3171,7 +3171,7 @@ async function finishInspectJob(
   error?: unknown,
   unknownPlan?: BotJudgmentPlan,
   unknownModelId = "openmausbot:configured-bot",
-  unknownReason = "Bot 线程仍无法核验，结论保持待确认。",
+  unknownReason = "Bot 线程仍无法核验，结论判不了。",
 ): Promise<void> {
   const leaseToken = job.lease_token;
   if (!leaseToken) throw new Error("LEASE_MISSING");
@@ -3408,8 +3408,8 @@ async function processBotNeedsDataReply(
 
     const finalizeUnknown = async (code: string): Promise<boolean> => {
       const reason = code === "BOT_DATA_BUDGET_EXHAUSTED"
-        ? "Bot 补查轮次或提交预算已用尽，结论保持待确认。"
-        : "Bot 补查请求未通过当前数据授权、参数、来源或新鲜度校验，结论保持待确认。";
+        ? "Bot 补查轮次或提交预算已用尽，结论判不了。"
+        : "Bot 补查请求未通过当前数据授权、参数、来源或新鲜度校验，结论判不了。";
       await writeBotVerdicts(tx, scope, plan, null, modelId, "restricted-bot-api", reason);
       const result = {
         ...current,
@@ -3594,7 +3594,7 @@ async function processBotSubmission(
       const operation = job.operation_id ? await getOperation(tx, job.operation_id) : null;
       if (!operation) return false;
       const current = record(operation.result);
-      await writeBotVerdicts(tx, scope, plan!, null, "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "restricted-bot-api", "续聊线程与持久化业务操作不匹配，结论保持待确认。");
+      await writeBotVerdicts(tx, scope, plan!, null, "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "restricted-bot-api", "续聊线程与持久化业务操作不匹配，结论判不了。");
       const updated = await updateOperationCAS(tx, job.operation_id!, "DONE", {
         ...current, status: "DONE", judgmentOutcome: "UNKNOWN", reason: "续聊线程不匹配。", judgmentPlan: plan,
       }, { code: "BOT_THREAD_MISMATCH" });
@@ -3607,7 +3607,7 @@ async function processBotSubmission(
 
   const message = botPrompt(plan);
   if (!plan.targets.some((target) => target.checks.length > 0)) {
-    const reason = "没有可安全提交给 Bot 的已批准检查项；结论保持待确认。";
+    const reason = "没有可安全提交给 Bot 的已批准检查项；结论判不了。";
     const operationResult = { status: "DONE", sourceEventId: plan.sourceEventId, judgmentOutcome: "UNKNOWN", reason, judgmentPlan: plan };
     const done = await database.transaction(scope, async (tx) => {
       await writeBotVerdicts(tx, scope, plan!, null, "monitor-rule-validator", "no-supported-checks", reason);
@@ -3617,7 +3617,7 @@ async function processBotSubmission(
     return;
   }
   if (message.length > BOT_MESSAGE_MAX_CHARS) {
-    const reason = "已批准规则与授权证据超过单次 Bot API 输入上限；结论保持待确认。";
+    const reason = "已批准规则与授权证据超过单次 Bot API 输入上限；结论判不了。";
     const operationResult = { status: "DONE", sourceEventId: plan.sourceEventId, judgmentOutcome: "UNKNOWN", reason, judgmentPlan: plan };
     const done = await database.transaction(scope, async (tx) => {
       await writeBotVerdicts(tx, scope, plan!, null, "monitor-rule-validator", "input-limit", reason);
@@ -3693,7 +3693,7 @@ async function processBotSubmission(
   if (continuationThread && "thread" in submitted && submitted.thread !== continuationThread) {
     const detail = { code: "BOT_THREAD_MISMATCH", sourceEventId: plan.sourceEventId, attemptId };
     const marked = await database.transaction(scope, async (tx) => {
-      await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", "续聊返回了不同线程，结论保持待确认，没有重新发送。");
+      await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", "续聊返回了不同线程，结论判不了，没有重新发送。");
       if (!(await markExternalSubmissionUnknown(tx, { jobId: job.id, detail }))) return false;
       const operation = await getOperation(tx, job.operation_id!);
       if (!operation) return false;
@@ -3714,7 +3714,7 @@ async function processBotSubmission(
       const parsed = parseBotVerdict(submitted.reply, plan!);
       const verdicts = await writeBotVerdicts(
         tx, scope, plan!, parsed, modelId, "restricted-bot-api",
-        "Bot 返回内容不符合 monitor.verdict.v1，结论保持待确认。",
+        "Bot 返回内容不符合 monitor.verdict.v1，结论判不了。",
       );
       const finished = await finishExternalSubmission(tx, {
         jobId: job.id,
@@ -3876,7 +3876,7 @@ async function processBotSubmission(
   const failureCode = submitted.status === "failed" ? submitted.code : submitted.status;
   const failureReason = submitted.status === "failed"
     ? "助手服务 明确拒绝或无法完成本次受限请求。"
-    : "助手服务 在有限提交次数后仍繁忙或限流，结论保持待确认。";
+    : "助手服务 在有限提交次数后仍繁忙或限流，结论判不了。";
   const failure = await database.transaction(scope, async (tx) => {
     await writeBotVerdicts(tx, scope, plan!, null, modelId, "restricted-bot-api", failureReason);
     return finishExternalSubmission(tx, {
@@ -3919,7 +3919,7 @@ async function processInspectJob(
   if (!adapter) {
     const missing = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: "助手服务配置已不可用，没有重新发送请求。" };
     await finishInspectJob(database, scope, job, operationId, "SUBMIT_UNKNOWN", missing, { code: "BOT_CONFIG_MISSING" }, plan,
-      "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "Bot 配置缺失，没有重新发送请求，结论保持待确认。");
+      "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "Bot 配置缺失，没有重新发送请求，结论判不了。");
     return;
   }
 
@@ -3990,7 +3990,7 @@ async function processInspectJob(
       : result.status === "working" || result.status === "busy" ? "Bot 线程在有限检查预算内仍未结束。"
         : result.status === "rate_limited" ? "Bot 线程查询持续受限，检查预算已用尽。"
           : result.status === "not_found" ? "助手服务不再提供这个对话的查询结果。"
-            : "Bot 线程无法核验，结论保持待确认。";
+            : "Bot 线程无法核验，结论判不了。";
     const unknown = { ...current, status: "SUBMIT_UNKNOWN", thread, reason: detail };
     const errorCode = result.status === "failed" && result.code === "bot_failed"
       ? "BOT_BOT_FAILED" : "BOT_INSPECTION_UNKNOWN";
@@ -4035,7 +4035,7 @@ async function processInspectJob(
       parsed,
       modelId,
       "restricted-bot-api",
-      "Bot 返回内容不符合 monitor.verdict.v1，结论保持待确认。",
+      "Bot 返回内容不符合 monitor.verdict.v1，结论判不了。",
     );
     operationResult.results = verdicts;
     const updated = await updateOperationCAS(tx, operationId, "DONE", operationResult, parsed === null ? { code: "BOT_VERDICT_INVALID" } : null);
@@ -4061,7 +4061,7 @@ async function failBotContinuationWithoutConfig(database: MonitorDatabase, scope
     if (plan) {
       await writeBotVerdicts(tx, scope, plan, null,
         "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"), "restricted-bot-api",
-        "助手服务 配置不可用，未发起或重发请求，结论保持待确认。");
+        "助手服务 配置不可用，未发起或重发请求，结论判不了。");
     }
     const latest = await getOperation(tx, job.operation_id!);
     if (latest && !["DONE", "FAILED"].includes(String(latest.status))) {
@@ -4112,7 +4112,7 @@ async function reconcileInterruptedSubmissions(database: MonitorDatabase, scope:
           null,
           "openmausbot:" + (safeText(current.botId, 200) || "configured-bot"),
           "restricted-bot-api",
-          "提交后进程中断，未重发请求且无法核验结果；结论保持待确认。",
+          "提交后进程中断，未重发请求且无法核验结果；结论判不了。",
         );
       }
       const updatedJob = await tx.query(

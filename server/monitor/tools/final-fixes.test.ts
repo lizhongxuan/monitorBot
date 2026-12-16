@@ -522,7 +522,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE tool='rule_register' ORDER BY at DESC LIMIT 1"))[0]!.error_code).toBe("TOO_DENSE");
     const ok = JSON.parse(text(await moni("rule_register", { name: "收紧的规则", definition: def(17) })));
     expect(ok.replay).toContain("会告警 2 次");
-    expect(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }))).toContain("告警太密");
+    // Retest P2-N12: update refusal says it did not save a new version (not "没有登记").
+    const denseUpdate = text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }));
+    expect(denseUpdate).toContain("告警太密");
+    expect(denseUpdate).toContain("没有存成新版本");
     const v2 = JSON.parse(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(18) })));
     expect(v2.version).toBe(2);
     expect(v2.rule.versions.some((s: string) => s.startsWith("v2"))).toBe(true);
@@ -531,7 +534,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
 
   it("10.4: rules and collectors age by last use: 14 days stale and told, 30 days archived and told, used again comes back", async () => {
     const id = await approvedRule("很久没用的规则");
-    await q("UPDATE rules SET last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
+    // Retest P2-N5: only an ACTIVE (in-service) config ages; a draft awaiting review never does.
+    await q("UPDATE rules SET status='ACTIVE',last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
     const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
     await sweep();
     const state = async () => (await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [id]))[0]?.state;
@@ -547,6 +551,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     await q("UPDATE rules SET last_used_at=now() WHERE id=$1", [id]);
     await sweep();
     expect(await state()).toBe("active");
+    // Retest P2-N5: a draft that is 31 days old is never aged (its last_used_at only marks creation).
+    const draft = await approvedRule("从没启用的草稿规则");
+    await q("UPDATE rules SET last_used_at=now()-interval '31 days' WHERE id=$1", [draft]);
+    await sweep();
+    expect((await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [draft]))[0]?.state).toBeUndefined();
   });
 
   it("4.5 / 9.3: a sub-Bot call is metered on the executor's usage and refused before it would pass the task's token budget", async () => {
@@ -601,6 +610,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       }
       expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(2);
       expect((await q<{ status: string }>("SELECT status FROM monitor_event_investigations WHERE id=$1", [failed.id]))[0]!.status).toBe("FALLBACK");
+      // Retest P2-N6: a FALSE_ALARM verdict is never a silent suppression; the owner is told so it can be reopened.
+      expect((await q<{ title: string; body: string }>("SELECT title,body FROM monitor_reminders WHERE dedupe_key=$1 AND user_id=$2",
+        [`investigation-false-alarm:${decided.id}`, USER]))[0]).toMatchObject({ title: expect.stringContaining("判为误报"), body: expect.stringContaining("重新打开") });
     } finally { await rm(ws, { recursive: true, force: true }); }
   });
 });
@@ -645,5 +657,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("audit P1-8: the app'
     await expect(app.query("DROP TABLE monitor_asset_states")).rejects.toThrow();
     await expect(app.query("DELETE FROM schema_migrations")).rejects.toThrow();
     expect((await app.query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n).toBeGreaterThan(40);
+    // Retest P2-②: the audit trail is append-only for the app role (it may INSERT and SELECT, never UPDATE or DELETE).
+    await expect(app.query("DELETE FROM audit_log")).rejects.toThrow(/permission denied/i);
+    await expect(app.query("UPDATE audit_log SET action='x'")).rejects.toThrow(/permission denied/i);
   }, 60_000);
 });

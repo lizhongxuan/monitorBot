@@ -186,7 +186,9 @@ export class LocalFileSourceAdapter extends LocalSnapshotAdapter {
  * is observed now; a quiet repository is normal, not stale.
  */
 export const LOCAL_GIT_PINNED = ["-c", "log.showSignature=false", "-c", "gpg.program=false", "-c", "gpg.ssh.program=false",
-  "-c", "gpg.x509.program=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.mailmap=false"];
+  "-c", "gpg.x509.program=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "log.mailmap=false",
+  // Retest P2-N16: a repo config of i18n.logOutputEncoding=UTF-16 made git log unparseable; pin UTF-8 (command line wins).
+  "-c", "i18n.logOutputEncoding=utf-8"];
 export class LocalGitSourceAdapter extends LocalSnapshotAdapter {
   protected async load() {
     const parsed = localSourcePath(this.options.sourceRef);

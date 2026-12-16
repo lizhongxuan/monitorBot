@@ -35,7 +35,8 @@ function goalTask(row: { id: string; status: string; createdAt: Date; updatedAt:
   };
 }
 
-const verdicts: Record<string, string> = { RISK: "风险", UNKNOWN: "待确认", PASS: "通过" };
+// Retest P2-N11: an undecided outcome reads 判不了 for the owner (待确认 appears nowhere user-visible).
+const verdicts: Record<string, string> = { RISK: "风险", UNKNOWN: "判不了", PASS: "通过" };
 
 export async function taskPage(tx: StoreTransaction, before?: string, id?: string, filter?: string, today = false,
   lookup = false, options?: {kind?: "goal"; chatId?: string}): Promise<ChatPage<ChatTask> & { total?: number }> {
@@ -259,7 +260,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
     if (wantsTask) return answer(id ? unavailable : `当前项目 · 任务记录 · 共 0 项（北京时间 ${formatDate(new Date())}）。没有匹配的可见任务。`);
   }
   const open = !/已关闭|已解决/.test(message) && /未关闭|未处理|未解决|待处理|未结束|当前|现在/.test(message);
-  const group = /高风险/.test(message) ? "HIGH" : /待确认/.test(message) ? "UNKNOWN" : null;
+  const group = /高风险/.test(message) ? "HIGH" : /判不了|待确认/.test(message) ? "UNKNOWN" : null;
   const resolved = /已关闭|已解决/.test(message);
 
   const { organizationId, projectId } = tx.scope;
@@ -312,7 +313,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   const rows = result.rows;
   if (!rows.length) return id ? answer(unavailable) : emptyEvents(tx, connection, user);
   const lines = rows.map((row, i) => {
-    const status = row.status === "RESOLVED" ? "已关闭" : verdicts[row.outcome] ?? "待确认";
+    const status = row.status === "RESOLVED" ? "已关闭" : verdicts[row.outcome] ?? "判不了";
     const details = id || rows.length === 1 || /原因|为什么|依据|证据/.test(message);
     const reason = row.reason?.trim().slice(0,500);
     const title = (rows.length > 1 ? (i+1)+". " : "") + row.title + "（" + status + "）";

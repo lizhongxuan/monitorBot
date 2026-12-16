@@ -199,6 +199,14 @@ export async function sweepInvestigations(tx: StoreTransaction, now = new Date()
       if (verdict.verdict === "PASS") await tellNotice(tx, { event: "TRIAGE_PASS", target, version: r.id, detail: r.object_ref });
       else if (verdict.verdict === "UNKNOWN") await tellNotice(tx, { event: "TRIAGE_UNKNOWN", target, version: r.id,
         detail: `${r.object_ref}：${cut(verdict.reason, 500)}` });
+      // Retest P2-N6 (release): the sub-Bot reads the source's raw data, which could sway it to PASS and silently
+      // suppress a real alert. That direction is never silent: besides D2's audit row, the owner gets one line naming
+      // the rule, how many exceptions it closed and the reason, so a swayed verdict can be caught and the events reopened.
+      if (verdict.verdict === "PASS") await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,title,body)
+          VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+        [randomUUID(), ...keys, cut(`investigation-false-alarm:${r.id}`, 200),
+          cut(`守触发把${r.rule ? `规则「${r.rule}」的` : ""}${r.source_event_ids.length} 条异常判为误报`, 300),
+          cut(`理由（来自子 Bot，读的是来源原样数据）：${verdict.reason}。看着不对就到「异常」页重新打开。`, 2000)]);
       decided++;
       continue;
     }
