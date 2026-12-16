@@ -30,3 +30,11 @@ export function requestIntent(message: string, followingPrompt = false) {
   if (/^(?:一个|一条|如下|如下所示|需求|请求|一下|吧|谢谢|帮我|这个|以上内容)$/.test(content)) content = "";
   return { content, explicit: !!explicit || !!named };
 }
+
+// D5 撤回: only a whole sentence "不对 / 改回去 / 撤回" (spaces and end
+// punctuation ignored) asks for the revoke card. "不对劲，帮我查一下" is an
+// ordinary message. Rule-based, never a model.
+const revoke = /^(?:不对|不对的|错了|改回去|改回来|撤回|撤销|不对改回去|不对改回来|不对撤回|撤回吧|改回去吧)$/;
+export function revokeIntent(message: string): boolean {
+  return revoke.test(message.replace(/[\s，,。.！!～~]/g, ""));
+}

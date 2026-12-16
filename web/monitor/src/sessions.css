@@ -275,3 +275,15 @@
 .mb-workspace .mb-jump { min-height: 30px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--edge); color: var(--t-amber); background: var(--t-amber-bg); font-size: 13px; font-weight: 600; }
 .task-confirms [data-confirm].is-flash { outline: 2px solid var(--t-amber); outline-offset: 2px; transition: outline-color .3s; }
 @media (prefers-reduced-motion: reduce) { .task-confirms [data-confirm].is-flash { transition: none; } }
+
+/* D5 撤回卡: a single-choice list (design .revoke-list). */
+.revoke-card { margin-top: 10px; }
+.revoke-list { display: grid; gap: 4px; }
+.revoke-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; padding: 8px 10px;
+  border: 1px solid var(--edge); border-radius: 10px; background: transparent; color: inherit; }
+.revoke-item > span:last-child { display: grid; gap: 2px; min-width: 0; }
+.revoke-item[aria-checked="true"] { border-color: var(--accent); }
+.revoke-dot { flex: none; width: 14px; height: 14px; margin-top: 4px; border: 2px solid var(--muted); border-radius: 50%; }
+.revoke-item[aria-checked="true"] .revoke-dot { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
+.revoke-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-color-scheme: dark) { .task-confirm.revoke-card { background: transparent; border-color: var(--edge); } }

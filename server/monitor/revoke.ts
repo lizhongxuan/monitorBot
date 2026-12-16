@@ -1,0 +1,238 @@
+import { randomUUID } from "node:crypto";
+
+import type { RevokeCardView, RevokeItemView } from "../../web/monitor/src/revoke-contract.ts";
+import { activateCombination, classifyChange, type ChangeClass, type ChangeShape } from "./config-combinations.ts";
+import { appendAudit } from "./store/repositories.ts";
+import type { StoreTransaction } from "./store/types.ts";
+
+// D5 撤回: "不对 / 改回去 / 撤回" in the main session gives one card listing
+// the newest 5 changes (one per object, 定法 15), newest picked. A change that
+// would change alert results (D4 classifyChange, after one trial read of the
+// source) needs "确认撤回"; anything else takes effect on the click. A revoke is
+// audited, told at once, and can be restored. Revoked changes are not listed
+// again and a revoke is not itself a new change (定法 13).
+//
+// shortcut: lists preferences and rule + collector combinations only. Sub-Bot
+// versions, moni's answers (D3), settings (D8), plugins (D9) and tool switches
+// (D10) join this list when those features land.
+
+export const RECENT_CHANGES = 5;
+const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+const fail = (statusCode: number, message: string): never => { throw Object.assign(new Error(message), { statusCode }); };
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+
+interface Change {
+  key: string; type: "preference" | "combination"; objectId: string; what: string; by: "you" | "moni";
+  at: Date; changeClass: ChangeClass; effect: string | null;
+  before: Record<string, unknown>; after: Record<string, unknown>;
+}
+
+async function preferenceChanges(tx: StoreTransaction): Promise<Change[]> {
+  const rows = (await tx.query<{ id: string; topic: string; value: string; previous_value: string | null; source: string; updated_at: Date }>(
+    `SELECT id, topic, value, previous_value, source, updated_at FROM monitor_preferences WHERE ${scoped}
+     ORDER BY updated_at DESC LIMIT 20`, owner(tx))).rows;
+  // A preference never decides an alert, so taking it back never changes one.
+  return rows.map((r) => ({
+    key: `preference:${r.id}:${r.updated_at.getTime()}`, type: "preference", objectId: r.id, by: "you", at: r.updated_at,
+    what: r.previous_value === null ? `记住「${r.topic}」：${r.value}` : `「${r.topic}」从「${r.previous_value}」改成「${r.value}」`,
+    changeClass: "result_preserving", effect: null,
+    before: { topic: r.topic, value: r.value, previousValue: r.previous_value },
+    after: r.previous_value === null ? { deleted: true } : { topic: r.topic, value: r.previous_value },
+  }));
+}
+
+interface PairRow {
+  id: string; previousId: string; ruleId: string; ruleName: string; ruleVersion: number; previousRuleVersion: number;
+  activatedAt: Date; createdBy: string; capabilityId: string | null;
+  definition: unknown; severity: string; policy: unknown; previousDefinition: unknown; previousSeverity: string; previousPolicy: unknown;
+}
+
+async function combinationChanges(tx: StoreTransaction): Promise<Change[]> {
+  const rows = (await tx.query<PairRow>(
+    `SELECT c.id, c.previous_id AS "previousId", c.rule_id AS "ruleId", r.name AS "ruleName", c.rule_version AS "ruleVersion",
+            p.rule_version AS "previousRuleVersion", c.activated_at AS "activatedAt", c.created_by AS "createdBy",
+            cv.definition->>'capabilityId' AS "capabilityId",
+            v.definition, v.severity, v.notification_policy AS policy,
+            pv.definition AS "previousDefinition", pv.severity AS "previousSeverity", pv.notification_policy AS "previousPolicy"
+       FROM monitor_config_combinations c
+       JOIN monitor_config_combinations p ON p.organization_id = c.organization_id AND p.project_id = c.project_id
+        AND p.id = c.previous_id AND p.status = 'SUPERSEDED'
+       JOIN rules r ON r.organization_id = c.organization_id AND r.project_id = c.project_id AND r.id = c.rule_id
+       JOIN rule_versions v ON v.organization_id = c.organization_id AND v.project_id = c.project_id AND v.rule_id = c.rule_id AND v.version = c.rule_version
+       JOIN rule_versions pv ON pv.organization_id = p.organization_id AND pv.project_id = p.project_id AND pv.rule_id = p.rule_id AND pv.version = p.rule_version
+       JOIN collector_versions cv ON cv.organization_id = p.organization_id AND cv.project_id = p.project_id
+        AND cv.collector_id = p.collector_id AND cv.version = p.collector_version
+      WHERE c.organization_id = $1 AND c.project_id = $2 AND c.status = 'ACTIVE' AND c.activated_at IS NOT NULL
+      ORDER BY c.activated_at DESC LIMIT 20`, [tx.scope.organizationId, tx.scope.projectId])).rows;
+  const changes: Change[] = [];
+  for (const row of rows) {
+    // D4 on the way back: the pair that runs now (v1) against the one a revoke would put back (v2), over stored events.
+    const samples = row.capabilityId ? (await tx.query<{ payload: unknown }>(
+      `SELECT payload FROM source_events WHERE organization_id = $1 AND project_id = $2 AND source_id = $3
+        ORDER BY received_at DESC, id DESC LIMIT 25`, [tx.scope.organizationId, tx.scope.projectId, row.capabilityId])).rows : [];
+    const now: ChangeShape = { rule: { definition: row.definition, severity: row.severity, notificationPolicy: row.policy } };
+    const back: ChangeShape = { rule: { definition: row.previousDefinition, severity: row.previousSeverity, notificationPolicy: row.previousPolicy } };
+    const changeClass = classifyChange(now, back, samples);
+    changes.push({
+      key: `combination:${row.id}:${new Date(row.activatedAt).getTime()}`, type: "combination", objectId: row.id, at: row.activatedAt,
+      by: row.createdBy === tx.scope.userId ? "you" : "moni",
+      what: `「${row.ruleName}」从 v${row.previousRuleVersion} 换成 v${row.ruleVersion}`,
+      changeClass,
+      effect: changeClass === "result_preserving" ? null
+        : `撤回后「${row.ruleName}」退回 v${row.previousRuleVersion}，用最近 ${samples.length} 条数据核对不能证明提醒结果不变。`,
+      before: { combinationId: row.id, ruleVersion: row.ruleVersion },
+      after: { combinationId: row.previousId, ruleVersion: row.previousRuleVersion, ruleId: row.ruleId },
+    });
+  }
+  return changes;
+}
+
+async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
+  const rows = (await tx.query<{ key: string; at: Date }>(
+    `SELECT change_key AS key, created_at AS at FROM monitor_revocations WHERE ${scoped} ORDER BY created_at DESC LIMIT 200`, owner(tx))).rows;
+  return new Map(rows.map((r) => [r.key, r.at]));
+}
+
+/**
+ * Every object's last change that has not been revoked, newest first. Only an
+ * object's last change can be revoked (定法 15); a revoke keeps the object's
+ * change key, so it is neither listed again nor listed as a change (定法 13).
+ */
+async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
+  const revoked = await revokedKeys(tx);
+  return [...await preferenceChanges(tx), ...await combinationChanges(tx)]
+    .filter((c) => !revoked.has(c.key)).sort((a, b) => b.at.getTime() - a.at.getTime());
+}
+
+export async function recentChanges(tx: StoreTransaction): Promise<Change[]> {
+  return (await liveChanges(tx)).slice(0, RECENT_CHANGES);
+}
+
+const itemView = (c: Change): RevokeItemView => ({
+  key: c.key, what: c.what, by: c.by, at: c.at.toISOString(), effect: c.effect,
+});
+
+function cardView(row: { id: string; turn_id: string; keys: string[]; picked: string | null; status: RevokeCardView["status"]; created_at: Date },
+  live: Map<string, Change>, revoked: Map<string, Date>, items: Map<string, RevokeItemView>): RevokeCardView {
+  return {
+    id: row.id, turnId: row.turn_id, status: row.status, picked: row.picked, createdAt: row.created_at.toISOString(),
+    items: row.keys.map((key) => {
+      const known = live.get(key);
+      const item = known ? itemView(known) : items.get(key) ?? { key, what: "这一项已经变过了", by: "you" as const, at: row.created_at.toISOString(), effect: null };
+      const at = revoked.get(key);
+      return { ...item, revokedAt: at ? at.toISOString() : null, gone: !known && !at };
+    }),
+  };
+}
+
+/**
+ * "不对": a new card over the newest changes, superseding any open one. Returns
+ * null when nothing can be revoked (the caller answers "最近没有能撤回的改动。").
+ * `pin` (a change key from 「我的设置」) is pinned last and picked when it is not among the newest 5 (定法 14).
+ */
+export async function openRevokeCard(tx: StoreTransaction, input: { chatId: string; turnId: string; pin?: string }): Promise<string | null> {
+  const live = await liveChanges(tx);
+  const keys = live.slice(0, RECENT_CHANGES).map((c) => c.key);
+  if (input.pin && !keys.includes(input.pin) && live.some((c) => c.key === input.pin)) keys.push(input.pin);
+  if (!keys.length) return null;
+  await tx.query(`UPDATE monitor_revoke_cards SET status = 'SUPERSEDED', resolved_at = clock_timestamp() WHERE ${scoped} AND status = 'OPEN'`, owner(tx));
+  const id = randomUUID();
+  await tx.query(
+    `INSERT INTO monitor_revoke_cards (organization_id, project_id, user_id, id, chat_id, turn_id, keys, picked)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::text[],$8)`,
+    [...owner(tx), id, input.chatId, input.turnId, keys, input.pin && keys.includes(input.pin) ? input.pin : keys[0]]);
+  await appendAudit(tx, { action: "revoke.card.opened", objectType: "chat", objectId: input.chatId, outcome: "SUCCEEDED", details: { cardId: id, keys } });
+  return id;
+}
+
+export async function listRevokeCards(tx: StoreTransaction, chatId: string): Promise<{ items: RevokeCardView[] }> {
+  const rows = (await tx.query<{ id: string; turn_id: string; keys: string[]; picked: string | null; status: RevokeCardView["status"]; created_at: Date }>(
+    `SELECT id, turn_id, keys, picked, status, created_at FROM monitor_revoke_cards WHERE ${scoped} AND chat_id = $4
+      ORDER BY created_at LIMIT 100`, [...owner(tx), chatId])).rows;
+  if (!rows.length) return { items: [] };
+  const live = new Map((await liveChanges(tx)).map((c) => [c.key, c]));
+  const revoked = await revokedKeys(tx);
+  const past = (await tx.query<{ key: string; what: string; created_at: Date }>(
+    `SELECT change_key AS key, what, created_at FROM monitor_revocations WHERE ${scoped} ORDER BY created_at DESC LIMIT 200`, owner(tx))).rows;
+  const items = new Map(past.map((r) => [r.key, { key: r.key, what: r.what, by: "you" as const, at: r.created_at.toISOString(), effect: null }]));
+  const made = new Map((await tx.query<{ card_id: string; id: string; status: "REVOKED" | "RESTORED"; change_class: ChangeClass }>(
+    `SELECT card_id, id, status, change_class FROM monitor_revocations WHERE ${scoped} AND card_id = ANY($4::uuid[])`,
+    [...owner(tx), rows.map((r) => r.id)])).rows.map((r) => [r.card_id, { id: r.id, status: r.status, changeClass: r.change_class }]));
+  return { items: rows.map((row) => ({ ...cardView(row, live, revoked, items), revocation: made.get(row.id) ?? null })) };
+}
+
+export interface RevokeResult { revocationId: string; what: string; notice: string; changeClass: ChangeClass }
+
+/** Revoke one listed change. A change that would change alert results needs `confirm` (the card is then the confirmation card). */
+export async function revokeChange(tx: StoreTransaction, cardId: string, key: string, confirm: boolean): Promise<RevokeResult> {
+  const card = (await tx.query<{ status: string; keys: string[] }>(
+    `SELECT status, keys FROM monitor_revoke_cards WHERE ${scoped} AND id = $4 FOR UPDATE`, [...owner(tx), cardId])).rows[0]
+    ?? fail(404, "撤回卡不存在。");
+  if (card.status === "SUPERSEDED") fail(409, "这张已换成下面的新卡。");
+  if (card.status !== "OPEN") fail(409, "这张卡已经处理过了。");
+  if (!card.keys.includes(key)) fail(400, "这一项不在这张卡里。");
+  const done = (await tx.query<{ at: Date }>(`SELECT created_at AS at FROM monitor_revocations WHERE ${scoped} AND change_key = $4`, [...owner(tx), key])).rows[0];
+  if (done) fail(409, "这一项已经撤回了。");
+  const change = (await liveChanges(tx)).find((c) => c.key === key)
+    ?? fail(409, "这一项后来又改过了，不能按这张卡撤回。");
+  if (change.changeClass !== "result_preserving" && !confirm) fail(409, "撤回会改告警结果，需要你确认。");
+  if (change.type === "preference") {
+    const restored = change.after.deleted
+      ? await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id = $4`, [...owner(tx), change.objectId])
+      // updated_at is kept: the revoke is not a new change of its own (定法 13).
+      : await tx.query(`UPDATE monitor_preferences SET value = previous_value, previous_value = NULL WHERE ${scoped} AND id = $4 AND previous_value IS NOT NULL`,
+        [...owner(tx), change.objectId]);
+    if (!restored.rowCount) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
+  } else {
+    const back = await activateCombination(tx, String(change.after.combinationId), { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
+    // The trial read: a source that cannot be read any more means the revoke changes results; it is not done silently.
+    if (back.kind !== "activated") fail(409, `撤回后会再读不到数据，没有撤回：${back.kind === "conflict" ? back.message : "复查没通过"}`);
+    // 定法 2 / 红线 9: no automatic repair of this rule until the owner restores.
+    await tx.query(`UPDATE monitor_field_remap_grants SET status = 'REVOKED', revoked_by = $3, revoked_at = clock_timestamp()
+      WHERE organization_id = $1 AND project_id = $2 AND rule_id = $4 AND status = 'ACTIVE'`, [...owner(tx), String(change.after.ruleId)]);
+  }
+  const id = randomUUID();
+  await tx.query(
+    `INSERT INTO monitor_revocations (organization_id, project_id, user_id, id, card_id, object_type, object_id, change_key, what,
+       before_value, after_value, change_class)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12)`,
+    [...owner(tx), id, cardId, change.type, change.objectId, key, change.what.slice(0, 300), JSON.stringify(change.before), JSON.stringify(change.after), change.changeClass]);
+  await tx.query(`UPDATE monitor_revoke_cards SET status = 'REVOKED', picked = $5, resolved_at = clock_timestamp() WHERE ${scoped} AND id = $4`,
+    [...owner(tx), cardId, key]);
+  await appendAudit(tx, { action: "revoke.applied", objectType: change.type, objectId: change.objectId, outcome: "SUCCEEDED",
+    details: { revocationId: id, cardId, key, changeClass: change.changeClass, before: change.before, after: change.after } });
+  return { revocationId: id, what: change.what, changeClass: change.changeClass,
+    notice: `已撤回：${change.what}。${change.type === "combination" ? "这条监控先停止自动修理，等你恢复。" : ""}撤错了可以点「恢复」。` };
+}
+
+export async function declineRevokeCard(tx: StoreTransaction, cardId: string): Promise<void> {
+  const row = (await tx.query(`UPDATE monitor_revoke_cards SET status = 'DECLINED', resolved_at = clock_timestamp()
+    WHERE ${scoped} AND id = $4 AND status = 'OPEN' RETURNING id`, [...owner(tx), cardId])).rows[0];
+  if (!row) fail(409, "这张卡已经处理过了。");
+}
+
+/** "恢复": a change of its own, judged by D4 like any other (a combination may change results again). */
+export async function restoreRevocation(tx: StoreTransaction, revocationId: string, confirm: boolean): Promise<{ notice: string }> {
+  const row = (await tx.query<{ object_type: string; object_id: string; what: string; before_value: Record<string, unknown>; after_value: Record<string, unknown>; status: string; change_class: ChangeClass }>(
+    `SELECT object_type, object_id, what, before_value, after_value, status, change_class FROM monitor_revocations
+      WHERE ${scoped} AND id = $4 FOR UPDATE`, [...owner(tx), revocationId])).rows[0] ?? fail(404, "没有这次撤回。");
+  if (row.status !== "REVOKED") fail(409, "已经恢复过了。");
+  if (row.change_class !== "result_preserving" && !confirm) fail(409, "恢复会改告警结果，需要你确认。");
+  if (row.object_type === "preference") {
+    const before = record(row.before_value);
+    const ok = record(row.after_value).deleted
+      ? await tx.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,topic,value,source)
+          VALUES ($1,$2,$3,$4,$5,$6,'chat') ON CONFLICT DO NOTHING`, [...owner(tx), row.object_id, String(before.topic), String(before.value)])
+      : await tx.query(`UPDATE monitor_preferences SET previous_value = value, value = $5, updated_at = clock_timestamp() WHERE ${scoped} AND id = $4`,
+        [...owner(tx), row.object_id, String(before.value)]);
+    if (!ok.rowCount) fail(409, "这一项后来又改过了，不能恢复。");
+  } else {
+    const back = await activateCombination(tx, row.object_id, { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
+    if (back.kind !== "activated") fail(409, `没能恢复：${back.kind === "conflict" ? back.message : "复查没通过"}`);
+  }
+  await tx.query(`UPDATE monitor_revocations SET status = 'RESTORED', restored_at = clock_timestamp() WHERE ${scoped} AND id = $4`, [...owner(tx), revocationId]);
+  await appendAudit(tx, { action: "revoke.restored", objectType: row.object_type, objectId: row.object_id, outcome: "SUCCEEDED", details: { revocationId } });
+  return { notice: `已恢复：${row.what}。` };
+}

@@ -12,6 +12,67 @@ import type { StoreTransaction } from "./store/types.ts";
 // pair is untouched until every pre-check passes, and the switch is one
 // transaction: an interruption leaves the old pair running.
 
+// ---------------------------------------------------------------------------
+// D4 权力边界: one code-only judgement for every automatic repair, the
+// "result unchanged" test field-remap.ts already used, made general.
+
+export type ChangeClass = "result_preserving" | "alert.criteria.change";
+/** A rule + collector + source pair in the shape visibleShape() gives. */
+export interface ChangeShape {
+  rule: { definition?: unknown; severity?: unknown; notificationPolicy?: unknown };
+  collector?: unknown;
+  source?: unknown;
+}
+/**
+ * One stored source event. `payload` is what v1 judged; `next` is the same
+ * event as v2's source sends it (a renamed field), defaulting to `payload`.
+ */
+export interface ReplaySample { payload: unknown; next?: unknown }
+export const MIN_REPLAY_SAMPLES = 10;
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function replayOutcome(definition: unknown, payload: unknown): string {
+  try { return evaluateRuleDefinition(definition, record(payload)).outcome; } catch { return "UNKNOWN"; }
+}
+
+// shortcut: rule definitions carry no time window today (rule-evaluator.ts allows
+// only checks/defaultOutcome); this compares any window key a later format adds.
+function timeWindow(shape: ChangeShape): string {
+  const definition = record(shape.rule.definition);
+  const policy = record(shape.rule.notificationPolicy);
+  return stableJson([definition.window ?? null, definition.windowSeconds ?? null, policy.window ?? null, policy.windowSeconds ?? null]);
+}
+
+/**
+ * D4: "result_preserving" only when notification targets, severity and time
+ * window are identical and every stored sample (at least 10, with both PASS
+ * and RISK) gets the same verdict from v2 as from v1. Anything else, including
+ * too few samples, is "alert.criteria.change" and goes to a confirmation card.
+ * Pure: replays stored samples only, writes no event, ticket or notice.
+ */
+export function classifyChange(v1: ChangeShape, v2: ChangeShape, samples: readonly ReplaySample[]): ChangeClass {
+  if (stableJson(v1.rule.notificationPolicy ?? {}) !== stableJson(v2.rule.notificationPolicy ?? {})) return "alert.criteria.change";
+  if ((v1.rule.severity ?? null) !== (v2.rule.severity ?? null)) return "alert.criteria.change";
+  if (timeWindow(v1) !== timeWindow(v2)) return "alert.criteria.change";
+  if (samples.length < MIN_REPLAY_SAMPLES) return "alert.criteria.change";
+  const before = samples.map((sample) => replayOutcome(v1.rule.definition, sample.payload));
+  if (!before.includes("PASS") || !before.includes("RISK")) return "alert.criteria.change";
+  const same = samples.every((sample, i) => replayOutcome(v2.rule.definition, sample.next ?? sample.payload) === before[i]);
+  return same ? "result_preserving" : "alert.criteria.change";
+}
+
+/** The authorization category an automatic repair runs under (authorization.ts SCOPED_ACTIONS / ALWAYS_CONFIRM). */
+export function repairActionKind(change: ChangeClass): "repair.result_preserving" | "alert.criteria.change" {
+  return change === "result_preserving" ? "repair.result_preserving" : "alert.criteria.change";
+}
+
 export interface PrecheckItem { id: string; ok: boolean; detail: string }
 
 function record(value: unknown): Record<string, unknown> {
