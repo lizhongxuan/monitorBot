@@ -15,7 +15,7 @@ import { inQuietHours, settingValue } from "./settings.ts";
 export type ChannelTier = "alert" | "decision" | "notice" | "result" | "test";
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
-/** Roles review P2-1: the channel every told thing notifies on commit (073_roles_gaps.sql); the worker listens on it. */
+/** Roles review P2-1: the channel every told thing notifies on commit (074_roles_gaps.sql); the worker listens on it. */
 export const CHANNEL_WAKE = "monitor_channel_wake";
 
 /** Queue one told thing for every active channel of the member. Returns how many rows were written. */

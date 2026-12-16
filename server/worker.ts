@@ -4438,7 +4438,7 @@ async function run(): Promise<void> {
     }
   };
   // Roles review P2-1: a channel send goes out as soon as it is told, not on the 60 s sweep. Every table that holds
-  // something told (reminders, cards, asks, gaps, the outbox) notifies CHANNEL_WAKE on commit (073); one listening
+  // something told (reminders, cards, asks, gaps, the outbox) notifies CHANNEL_WAKE on commit (074); one listening
   // connection wakes the relay. The sweep stays as the backstop for a lost connection.
   const relayAll = () => { for (const scope of scopes) void channelPass(database, scope, config.sessionSecret).catch((e: unknown) =>
     process.stderr.write(`channel send failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`)); };

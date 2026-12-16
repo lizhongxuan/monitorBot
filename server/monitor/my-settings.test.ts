@@ -654,7 +654,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(sent).toBe(1);
     expect(calls).toBe(1);
     expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref='alert:claim'")).toEqual([{ outcome: "SENT" }]);
-    // Every table that holds something told notifies the worker on commit (073).
+    // Every table that holds something told notifies the worker on commit (074).
     const triggers = await q<{ tgname: string }>(`SELECT tgname FROM pg_trigger WHERE tgname LIKE '%_channel_wake'
       AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = current_schema()::regnamespace) ORDER BY tgname`);
     expect(triggers.map(t => t.tgname)).toEqual(["collector_versions_channel_wake", "gaps_channel_wake", "monitor_channel_sends_channel_wake",

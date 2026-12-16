@@ -1,5 +1,5 @@
 -- D8 说着改设置 + D9 数据来源插件（含通知渠道）+ D10「我的设置」（主Bot与子Bot职责设计方案 §5; the plan's 069 was taken,
--- 072 is the next free number after 069_token_estimate and this branch's 070/071). Only adds; released migrations stay as they are. Every table is per member, with RLS.
+-- 073 is the next free number after release's 070_pause_end_reason and this branch's 071/072). Only adds; released migrations stay as they are. Every table is per member, with RLS.
 
 -- D8: one row per member and setting key. The server's own table (server/monitor/settings.ts) says which keys exist,
 -- their range and default (the env vars are now the default and the upper limit). No row = the default.
