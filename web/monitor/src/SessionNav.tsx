@@ -276,7 +276,7 @@ export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }
   const n = (g: "ask" | "run" | "done") => data.rows.filter(r => rowMeta(r).group === g).length;
   const c = data.counts;
   const bots = subBots(data.rows);
-  const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["待确认", c.needsConfirm], ["暂停", c.paused],
+  const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["待确认", n("ask")], ["暂停", c.paused],
     ...(c.checking ? [["验收中", c.checking] as [string, number]] : [])];
   return <>
     <section className="rail-group">

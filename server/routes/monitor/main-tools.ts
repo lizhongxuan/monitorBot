@@ -3,6 +3,7 @@ import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { mainBotId } from "../../monitor/tasks.ts";
 import { issueToken, liveToken, revokeTokens } from "../../monitor/tools/gateway.ts";
+export const MAIN_TOKEN_DAYS = 7;
 import { gatewayServer, instruction, native, shippedMainPrompt, type Binding, type Upstream } from "./native-bots.ts";
 import { appendAudit, storeScope } from "./shared.ts";
 
@@ -89,7 +90,9 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
       let token = live?.id;
       if (!fine) {
         const issued = await db.transaction(scope, async tx => {
-          const made = await issueToken(tx, { origin, botId: profile.id, server, role: "main", roles: actorRoles(actor) });
+          // Audit P2-5: a main Bot token ends by itself after MAIN_TOKEN_DAYS; the next send issues a new one (liveToken skips expired).
+          const made = await issueToken(tx, { origin, botId: profile.id, server, role: "main", roles: actorRoles(actor),
+            expiresAt: new Date(Date.now() + MAIN_TOKEN_DAYS * 86_400_000) });
           // A running kiro session keeps the entry it mounted: a new gen changes the scope so it restarts (mainToolScope).
           if (entry || live) gen = made.id.slice(0, 8);
           await appendAudit(tx, actor, { action: "tool_gateway.token.issued", objectType: "bot", objectId: profile.id, outcome: "SUCCEEDED",

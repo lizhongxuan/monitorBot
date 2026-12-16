@@ -26,6 +26,7 @@ export const ALWAYS_CONFIRM = Object.freeze([
   "alert.recipient.change", // 改告警接收人
   "code.merge",             // 代码合并
   "production.release",     // 生产发布
+  "bot.tools.widen",        // 给子 Bot 加 MonitorBot 工具（工具补全线终测 P2-17）
 ] as const);
 export type AlwaysConfirmAction = typeof ALWAYS_CONFIRM[number];
 
@@ -64,7 +65,7 @@ export type GrantKind = "path" | "project" | "action";
 export type GrantScope =
   | { path: string; access: PathAccess; branch?: string }
   | { project: string; branch?: string }
-  | { action: ScopedAction; branch?: string };
+  | { action: ScopedAction; branch?: string; sources?: string[] };
 export interface LiveGrant {
   id: string; taskId: string; revision: number; executor: string | null;
   kind: GrantKind; scope: GrantScope; expiresAt: Date;
@@ -237,6 +238,8 @@ function writeRefusal(raw: string, real: string, realRoot: string, home: string 
   // right in it) is shared by every task: npm and node look upwards and would pick it up.
   if (!(home && insidePath(real, home)) && (rel.length === 1 || SHARED_TOP.has(rel[0] ?? "")))
     return "固定文件夹根目录是所有任务共用的，写这里需要确认：" + real.slice(0, 200);
+  // Tool final audit P0-1: git runs what .git holds (hooks, config); writing there is never automatic.
+  if (rel.some(seg => seg.toLowerCase() === ".git")) return "写 .git 目录（git 会执行里面的钩子和配置）需要确认：" + real.slice(0, 200);
   // Walk the path as written up to the root: no step below the root may be a link.
   for (let p = resolve(raw.normalize("NFC")); ;) {
     const c = canonicalPath(p);
@@ -320,7 +323,9 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
   // git runs programs named in the repository's own config (core.fsmonitor,
   // diff.external, core.pager), so even "read-only" git is only automatic inside the sandbox.
   if (["git status", "git diff", "git log", "git show"].includes(two)) { if (!wrapped) return null; kind = "inspect"; skip = 2; }
-  else if (["ls", "pwd", "cat", "head", "tail", "wc"].includes(a)) kind = "inspect";
+  // Tool final audit P1-10: more read-only looks (none of these writes a file; -o/--output and k=v options are refused below).
+  else if (["ls", "pwd", "cat", "head", "tail", "wc", "od", "hexdump", "stat", "grep", "cut", "diff", "cmp", "nl",
+    "md5", "shasum", "sha256sum", "sort"].includes(a)) kind = "inspect";
   else if (["npm test", "pnpm test", "yarn test", "go test", "cargo test", "make test"].includes(two) || a === "pytest" ||
     ((a === "python" || a === "python3") && b === "-m" && words[2] === "pytest") || (a === "npx" && b === "vitest") ||
     (a === "node" && b === "--test")) { kind = "test"; executes = true; access = "write"; }
@@ -442,7 +447,7 @@ const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 export const CONFIRMATION_CATEGORY: Record<string, TaskConfirmationCategory> = {
   "tool.permission": "permission", question: "question", "scope.expand": "expand_scope",
   "alert.criteria.change": "alert_rule", "alert.recipient.change": "alert_recipient",
-  "code.merge": "code_merge", "production.release": "prod_release",
+  "code.merge": "code_merge", "production.release": "prod_release", "bot.tools.widen": "expand_scope",
 };
 
 /** One short line naming what an executor card would touch. */
@@ -467,20 +472,20 @@ export interface ConfirmationTarget {
  * revision. An open one that has expired is closed as EXPIRED first, so the
  * owner is asked again with a fresh card and the old answer can never apply.
  */
-export async function requestConfirmation(tx: StoreTransaction, input: ConfirmationTarget & { ttlMs: number; request?: object }): Promise<string> {
+export async function requestConfirmation(tx: StoreTransaction, input: ConfirmationTarget & { ttlMs: number; request?: object; contentDigest?: string }): Promise<string> {
   const ttl = Math.max(1_000, Math.min(86_400_000, Math.trunc(input.ttlMs)));
   await tx.query(`UPDATE monitor_confirmations SET state='EXPIRED' WHERE ${scoped} AND task_id=$4 AND task_revision=$5
       AND action_digest=$6 AND target_digest=$7 AND state IN ('PENDING','APPROVED') AND expires_at<=clock_timestamp()`,
     [...owner(tx), input.taskId, input.revision, input.actionDigest, input.targetDigest]);
   const inserted = await tx.query<{ id: string }>(
     `INSERT INTO monitor_confirmations
-       (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,request)
-     SELECT $1,$2,$3,$4,t.id,$6,$7,$8,$9,clock_timestamp()+make_interval(secs=>$10::double precision/1000),$11::jsonb
+       (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,request,content_digest)
+     SELECT $1,$2,$3,$4,t.id,$6,$7,$8,$9,clock_timestamp()+make_interval(secs=>$10::double precision/1000),$11::jsonb,$12
        FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$5 AND t.revision=$6
      ON CONFLICT (task_id,task_revision,action_digest,target_digest) WHERE state IN ('PENDING','APPROVED') DO NOTHING
      RETURNING id`,
     [...owner(tx), randomUUID(), input.taskId, input.revision, input.action, input.actionDigest, input.targetDigest, ttl,
-      input.request ? JSON.stringify(input.request) : null]);
+      input.request ? JSON.stringify(input.request) : null, input.contentDigest ?? null]);
   if (inserted.rows[0]) return inserted.rows[0].id;
   const open = await tx.query<{ id: string }>(
     `SELECT id FROM monitor_confirmations WHERE ${scoped}
@@ -545,7 +550,7 @@ const BRANCH = /^[\w./-]{1,200}$/;
 export function normalizeGrantScope(kind: unknown, raw: unknown): GrantScope {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) reject(400, "授权范围无效。");
   const s = raw as Record<string, unknown>;
-  const allowed = kind === "path" ? ["path", "access", "branch"] : kind === "project" ? ["project", "branch"] : kind === "action" ? ["action", "branch"] : null;
+  const allowed = kind === "path" ? ["path", "access", "branch"] : kind === "project" ? ["project", "branch"] : kind === "action" ? ["action", "branch", "sources"] : null;
   if (!allowed) reject(400, "授权类别无效。");
   if (Object.keys(s).some(k => !allowed.includes(k))) reject(400, "授权范围有不支持的字段。");
   const branch = s.branch === undefined ? {} : typeof s.branch === "string" && BRANCH.test(s.branch) && !s.branch.includes("..")
@@ -562,7 +567,10 @@ export function normalizeGrantScope(kind: unknown, raw: unknown): GrantScope {
   }
   if (typeof s.action !== "string" || alwaysConfirm(s.action) || !scopedAction(s.action))
     reject(400, "这类操作不能被授权，必须每次确认。");
-  return { action: s.action, ...branch };
+  // Tool final audit P2-8: a query grant can name the data sources it covers (design 8.1); without it, every source.
+  if (s.sources !== undefined && (s.action !== "query" || !Array.isArray(s.sources) || !s.sources.length || s.sources.length > 10
+    || s.sources.some(x => typeof x !== "string" || !/^[\w.:/@-]{1,200}$/.test(x)))) reject(400, "数据源列表无效（只用于 query，1–10 个）。");
+  return { action: s.action, ...branch, ...(s.sources ? { sources: [...new Set(s.sources as string[])].sort() } : {}) };
 }
 
 // R8 (real base): the card read "操作 test，8 小时"; say what the action does.
@@ -573,7 +581,8 @@ const ACTION_TEXT: Record<ScopedAction, string> = {
 function grantTarget(scope: GrantScope, ttlMs: number): string {
   const hours = ttlMs < 3_600_000 ? 0 : Math.round(ttlMs / 360_000) / 10;
   const what = "path" in scope ? (scope.access === "write" ? "读写 " : "只读 ") + scope.path
-    : "project" in scope ? "项目 " + scope.project : ACTION_TEXT[scope.action as ScopedAction] ?? "操作 " + scope.action;
+    : "project" in scope ? "项目 " + scope.project : (ACTION_TEXT[scope.action as ScopedAction] ?? "操作 " + scope.action)
+      + (scope.action === "query" ? (scope.sources ? "（只限数据源 " + scope.sources.join("、") + "）" : "（全部数据源）") : "");
   return (what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + (hours ? `，${hours} 小时` : `，${Math.round(ttlMs / 60_000)} 分钟`)).slice(0, 200);
 }
 const bindingDigest = (task: TaskBinding, request: object) => requestDigest([task.id, task.revision, task.executor, request]);
@@ -736,13 +745,25 @@ export async function authorizationContext(tx: StoreTransaction, root: string | 
  * Decide an executor's permission card for a task inside the caller's
  * transaction; an automatic answer is written to the audit log first.
  */
+/** The card's own content (tool and full input), so the same request in one revision is recognised. */
+export const cardContentDigest = (card: { tool: string; input: string }) => requestDigest(["card", card.tool.trim(), card.input]);
+
 export async function authorizeCard(tx: StoreTransaction, root: string | null | undefined, key: { taskId: string; revision: number },
   card: Extract<ChatAction, { kind: "permission" }>): Promise<Evaluation> {
   const loaded = await authorizationContext(tx, root, key.taskId);
   if (!loaded || loaded.task.revision !== key.revision) return ask("任务版本已变化");
   if (!card.canAllow) return ask("请求内容不完整");
   const action = permissionAction(card.tool, card.input);
-  const result = evaluate(action, loaded.task, loaded.ctx);
+  let result = evaluate(action, loaded.task, loaded.ctx);
+  // Tool final audit P1-10: the exact card the owner already allowed in this revision (a sub-Bot running the same
+  // check again) is not asked twice, unless it writes, runs something, or is a class that always asks.
+  if (result.decision !== "auto" && !alwaysConfirm(action.kind) && !action.executes && !(action.paths ?? []).some(p => p.access === "write")
+    && action.kind !== "tool.permission") {
+    const seen = await tx.query(`SELECT 1 FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND task_revision=$5 AND action='tool.permission'
+      AND content_digest=$6 AND state IN ('APPROVED','CONSUMED') AND (decision IS NULL OR decision->>'behavior'='allow') LIMIT 1`,
+      [...owner(tx), key.taskId, key.revision, cardContentDigest(card)]);
+    if (seen.rowCount) result = { decision: "auto", reason: "这一版里你已经同意过同一个操作", grantIds: [] };
+  }
   if (result.decision === "auto")
     await appendAudit(tx, { action: "task.permission.auto", objectType: "task", objectId: key.taskId, outcome: "ALLOWED",
       authorizationRef: result.grantIds.join(","), details: { revision: key.revision, actionId: card.id, tool: card.tool, kind: action.kind,

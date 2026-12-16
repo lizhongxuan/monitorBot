@@ -25,11 +25,12 @@ describe("按钮状态机", () => {
       PAUSING: ["pause", false, "正在暂停…"], PAUSED: ["resume", true, "继续"], UNKNOWN: ["pause", false, "暂停"],
       // R6 P2-3: acceptance can be paused (the result is dropped).
       CHECKING: ["pause", true, "暂停"], DONE: ["pause", false, "暂停"], FAILED: ["pause", false, "暂停"],
+      CANCELLED: ["resume", false, "已取消"],
     };
     for (const s of TASK_STATUSES) {
       const c = taskControls({ status: s }, null);
       expect([c.primary.kind, c.primary.enabled, c.primary.label], s).toEqual(expected[s]);
-      expect(c.revise.enabled, s).toBe(true);
+      expect(c.revise.enabled, s).toBe(s !== "CANCELLED");
     }
   });
   it("命令进行中时全部按钮禁用，暂停显示正在暂停", () => {

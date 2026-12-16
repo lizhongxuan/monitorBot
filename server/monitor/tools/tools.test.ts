@@ -171,22 +171,33 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
   it("ALWAYS_CONFIRM: the call opens MonitorBot's own card on a task; denied it never runs, approved it runs exactly once", async () => {
     const reg = JSON.parse(text(await moni("rule_register", { name: "发版后缺陷数", definition: { kind: "threshold", value: 5 } })));
     expect(reg.rule.id).toBeTruthy();
+    // Tool final audit P1-4: no card for a version nobody approved, for a rule that does not exist, or without a reason.
+    expect(text(await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1, reason: "发版后要盯缺陷" }))).toContain("还没经过主人审核");
+    const approved = await api("POST", `/rules/${reg.rule.id}/versions/1/reviews`, { requestId: randomUUID(), expectedVersion: 1, decision: "approve" });
+    expect(approved.statusCode, approved.body).toBe(200);
+    expect(text(await moni("rule_manage", { action: "activate", rule: randomUUID(), version: 1, reason: "x" }))).toContain("没有这个规则");
+    expect(text(await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1 }))).toContain("要写为什么");
+    expect(await q("SELECT 1 FROM monitor_tool_calls WHERE outcome='NEEDS_APPROVAL'")).toEqual([]);
     let runs = 0;
     const real = env.handlers;
     env.handlers = { ...HANDLERS, rule_manage: async (ctx, args) => { if (args.action === "activate") runs++; return HANDLERS.rule_manage!(ctx, args); } };
     try {
       const ask = async () => {
-        const r = await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1 });
+        const r = await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1, reason: "发版后要盯缺陷" });
         expect(text(r)).toContain("确认卡");
         const [c] = await q<{ approval_task_id: string; confirmation_id: string }>(`SELECT approval_task_id,confirmation_id FROM monitor_tool_calls
           WHERE tool='rule_manage' AND outcome='NEEDS_APPROVAL' ORDER BY at DESC LIMIT 1`);
-        const view = (await api("GET", "/tasks/" + c!.approval_task_id)).json<{ status: string; confirmation?: { id: string; category: string } }>();
+        const view = (await api("GET", "/tasks/" + c!.approval_task_id)).json<{ status: string; title: string; confirmation?: { id: string; category: string } }>();
         expect(view).toMatchObject({ status: "NEEDS_CONFIRM", confirmation: { id: c!.confirmation_id, category: "alert_rule" } });
+        // The card in plain Chinese (design 9.1): what, why, effect, undo; the exact call is only the folded target.
+        expect(view.title).toBe("待你确认：启用规则「发版后缺陷数」第 1 版");
+        expect(view.confirmation).toMatchObject({ explain: { what: "启用规则「发版后缺陷数」第 1 版", why: "发版后要盯缺陷",
+          impact: expect.stringContaining("按第 1 版的条件"), rollback: expect.stringContaining("暂停") } });
         return c!;
       };
       const first = await ask();
       // The same call again while the card is open is one card, not two.
-      expect(text(await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1 }))).toContain("同一张卡");
+      expect(text(await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1, reason: "发版后要盯缺陷" }))).toContain("同一张卡");
       await api("POST", `/tasks/${first.approval_task_id}/confirmations/${first.confirmation_id}`, { behavior: "deny" });
       expect(runs).toBe(0);
       expect((await api("GET", "/tasks/" + first.approval_task_id)).json<{ status: string }>().status).toBe("FAILED");
@@ -198,7 +209,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
       await api("POST", `/tasks/${second.approval_task_id}/confirmations/${second.confirmation_id}`, { behavior: "allow" });
       expect(runs).toBe(1);
       const rows = await q<{ outcome: string; error_code: string | null }>(`SELECT outcome,error_code FROM monitor_tool_calls WHERE tool='rule_manage'
-        AND args->>'action'='activate' ORDER BY at`);
+        AND args->>'action'='activate' AND (confirmation_id IS NOT NULL OR error_code='DUPLICATE') ORDER BY at`);
       expect(rows.map(r => r.outcome)).toEqual(["DENIED", "DENIED", expect.stringMatching(/^(OK|FAILED)$/)]);
       expect(rows[0]!.error_code).toBe("OWNER_DENIED");
     } finally { if (real) env.handlers = real; else delete env.handlers; }

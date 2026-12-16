@@ -6,7 +6,7 @@ import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
-  type TaskCommandBody, type TaskCommandView, type TaskCounts, type TaskStatus, type TaskStepView, type TaskView,
+  type TaskCommandBody, type TaskCommandView, type TaskConfirmationExplain, type TaskCounts, type TaskStatus, type TaskStepView, type TaskView,
 } from "../../web/monitor/src/task-contract.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
@@ -113,7 +113,7 @@ export function stepView(raw: unknown): TaskStepView | undefined {
 }
 
 interface TaskRow {
-  steps: unknown[] | null; step_count: number; workspace_path: string | null;
+  steps: unknown[] | null; step_count: number; workspace_path: string | null; approval: TaskConfirmationExplain | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
@@ -163,7 +163,7 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
     ...(e.summary || e.status ? { summary: (e.summary || e.status)!.slice(0, 500) } : {}), at: new Date(e.at).toISOString() }));
 }
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
-  t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,
+  t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
   (SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.native_run->'steps')='array'
      THEN t.native_run->'steps' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(s,o)
@@ -210,7 +210,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       checks: row.evidence.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
       checkedAt: new Date(row.evidence.checkedAt).toISOString() } } : {}),
     ...(row.archived?.length && archivedView(row.archived).length ? { archived: archivedView(row.archived) } : {}),
-    ...(row.confirmation ? confirmationView(row.confirmation, row.pending) : {}),
+    ...(row.confirmation ? confirmationView(row.confirmation, row.pending, row.approval) : {}),
     ...(row.last_confirmation ? { lastConfirmation: { state: row.last_confirmation.state,
       ...(row.last_confirmation.reason ? { reason: row.last_confirmation.reason } : {}),
       at: new Date(row.last_confirmation.at).toISOString() } } : {}),
@@ -224,7 +224,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
 
 // An executor card carries its own action; a server-side request (扩权,
 // 合并, 发布, 告警) is shown as a permission-like card that names its target.
-function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null): Pick<TaskView, "confirmation"> {
+function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null = null): Pick<TaskView, "confirmation"> {
   const base = { id: c.id, revision: c.revision, expiresAt: new Date(c.expiresAt).toISOString() };
   if (!c.request) {
     if (!pending) return {};
@@ -232,7 +232,8 @@ function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: Chat
       target: cardTarget(pending) } };
   }
   const target = String(c.request.target ?? "");
-  return { confirmation: { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target,
+  // Tool final audit P1-4: a tool approval's card says what, why, the effect and how to undo it in plain words.
+  return { confirmation: { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain ? { explain } : {}),
     action: { kind: "permission", id: c.id, turnId: "", tool: c.action, input: target, canAllow: true } } };
 }
 
@@ -409,11 +410,11 @@ async function enqueueTaskJob(tx: StoreTransaction, kind: string, input: Omit<Ta
 // Exported so the workbench fallback (web countTasks) is tested against it.
 export const COUNT_KEYS: Record<TaskStatus, keyof TaskCounts> = {
   QUEUED: "queued", RUNNING: "running", PAUSING: "running", PAUSED: "paused", NEEDS_CONFIRM: "needsConfirm",
-  CHECKING: "checking", DONE: "done", FAILED: "failed", UNKNOWN: "unknown",
+  CHECKING: "checking", DONE: "done", FAILED: "failed", UNKNOWN: "unknown", CANCELLED: "cancelled",
 };
 
 export async function taskCounts(tx: StoreTransaction): Promise<TaskCounts> {
-  const counts: TaskCounts = { total: 0, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  const counts: TaskCounts = { total: 0, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0, cancelled: 0 };
   const rows = await tx.query<{ status: TaskStatus; n: number }>(
     `SELECT status,count(*)::int AS n FROM monitor_tasks WHERE ${scoped} GROUP BY status`, owner(tx));
   for (const { status, n } of rows.rows) { counts.total += n; counts[COUNT_KEYS[status]] += n; }
@@ -616,6 +617,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
         AND j.project_id=t.project_id AND j.kind=$5 AND j.status='SUBMITTING' AND j.payload->>'taskId'=t.id::text)) AS sending
     FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE OF t`, [...keys, taskId, TASK_DISPATCH])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
+  if (task.status === "CANCELLED") reject(409, "任务已取消，不能再暂停、继续或修改；要做就新交代一件事。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
   const holderSeq = Number(task.holder_seq) + 1;
   const commandId = randomUUID();
@@ -687,4 +689,42 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
   await appendAudit(tx, { action: "task.command." + body.kind, objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
     details: { commandId, revision: task.revision, previousStatus: task.status, status } });
   return { task: (await getTask(tx, taskId))!, command: commandView(command) };
+}
+
+/**
+ * Tool final audit P1-7: cancel is final (it was a pause that could be resumed). A task that is not running
+ * (queued and never sent, paused, failed, unknown, or a card waiting for the owner) ends CANCELLED at once and
+ * its open cards are voided; a running one is stopped like a pause, and the stop ends it as CANCELLED
+ * (task-runner pauseTask). No command works on a cancelled task afterwards. Done work is kept.
+ * Returns whether the stop is still on its way (PAUSING).
+ */
+export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string }) {
+  const keys = owner(tx);
+  const t = (await tx.query<{ status: TaskStatus; revision: number; thread_id: string | null; native_run: unknown; kind: string; watch_state: { paused?: boolean } | null }>(
+    `SELECT status,revision,thread_id,native_run,kind,watch_state FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
+  if (!t) reject(404, "任务不存在或不可见。");
+  if (t.status === "CANCELLED") return { task: (await getTask(tx, taskId))!, stopping: false };
+  if (t.status === "DONE" && !(t.kind === "monitor")) reject(409, "已完成的任务不能取消；要改结果就新交代一件事。");
+  const reason = input.reason.trim().slice(0, 300) || "主人取消";
+  await tx.query(`UPDATE monitor_tasks SET cancel_reason=$5 WHERE ${scoped} AND id=$4`, [...keys, taskId, reason]);
+  // A task that may be running anywhere is stopped the way a pause stops it (that also covers a send in flight);
+  // a card waiting for the owner that was never sent (a tool approval) has nothing to stop.
+  const held = t.status === "NEEDS_CONFIRM" && !t.thread_id;
+  const watchingMonitor = t.kind === "monitor" && t.status === "DONE";
+  if (!held && (["RUNNING", "NEEDS_CONFIRM", "QUEUED", "CHECKING"].includes(t.status) || watchingMonitor))
+    await commandTask(tx, taskId, { requestId: input.requestId, kind: "pause", expectedRevision: t.revision });
+  const stopping = (await tx.query<{ status: string }>(`SELECT status FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...keys, taskId])).rows[0]!.status === "PAUSING";
+  if (!stopping) {
+    await tx.query(`UPDATE monitor_tasks SET status='CANCELLED',holder=NULL,holder_seq=holder_seq+1,summary=$5,
+        watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE watch_state||'{"paused":true}'::jsonb END
+      WHERE ${scoped} AND id=$4`, [...keys, taskId, ("已取消：" + reason).slice(0, 500)]);
+  }
+  // Any card still open on it (an executor's, a grant request, a tool approval) can no longer be answered.
+  await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='任务已取消' WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,
+    [...keys, taskId]);
+  await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='CANCELLED',finished_at=clock_timestamp()
+    WHERE ${scoped} AND approval_task_id=$4 AND outcome='NEEDS_APPROVAL'`, [...keys, taskId]);
+  await appendAudit(tx, { action: "task.cancelled", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
+    details: { previousStatus: t.status, stopping, reason } });
+  return { task: (await getTask(tx, taskId))!, stopping };
 }

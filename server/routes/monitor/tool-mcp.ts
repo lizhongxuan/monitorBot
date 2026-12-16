@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
-import { handleRpc, setGatewayEnv, tokenScope, type GatewayEnv } from "../../monitor/tools/gateway.ts";
+import { handleRpc, recordOversize, setGatewayEnv, tokenScope, type GatewayEnv } from "../../monitor/tools/gateway.ts";
 
 /** Tool registry L2: the gateway's MCP endpoint (streamable HTTP, JSON replies only). */
 export const TOOL_GATEWAY_PATH = "/api/monitor/tools/mcp";
+const BODY_LIMIT = 1024 * 1024;
 
 /**
  * Only the executor calls this, with the Bearer token of its MCP server entry
@@ -17,7 +18,16 @@ export async function registerToolGatewayRoutes(app: FastifyInstance, { config, 
   setGatewayEnv(database, env);
   const bearer = (header: unknown) => typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   app.post<{ Body: { jsonrpc?: string; id?: string | number | null; method?: string; params?: unknown } }>(TOOL_GATEWAY_PATH, {
-    bodyLimit: 64 * 1024,
+    bodyLimit: BODY_LIMIT,
+    // Audit P2-3: refused for size before it is read, it is still recorded (arguments over 16 KB are refused and recorded by the gateway).
+    errorHandler: async (error, request, reply) => {
+      if ((error as { statusCode?: number }).statusCode === 413 && !request.headers.origin) {
+        const token = bearer(request.headers.authorization);
+        await recordOversize(database, token, Number(request.headers["content-length"]) || BODY_LIMIT + 1).catch(() => false);
+        return reply.code(413).send({ error: { code: "TOO_LARGE", message: "request too large" } });
+      }
+      throw error;
+    },
     schema: { body: { type: "object", additionalProperties: false, properties: {
       jsonrpc: { type: "string", maxLength: 8 }, // Untyped on purpose: Ajv's type coercion turned a numeric id into "1", and the client then never matched its reply.
       id: {},

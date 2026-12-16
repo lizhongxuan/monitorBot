@@ -828,7 +828,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
   });
 
   it("PA-02a: decide always asks, and an approval is single-use, revision-bound and expires", async () => {
-    expect(ALWAYS_CONFIRM).toEqual(["scope.expand", "alert.criteria.change", "alert.recipient.change", "code.merge", "production.release"]);
+    expect(ALWAYS_CONFIRM).toEqual(["scope.expand", "alert.criteria.change", "alert.recipient.change", "code.merge", "production.release", "bot.tools.widen"]);
     for (const kind of [...ALWAYS_CONFIRM, "tool.permission", "file.write"]) expect(decide({ kind }, { id: "t", revision: 1 })).toBe("ask");
     const t = await accept("合并前确认");
     const target = { taskId: t.id, revision: 1, action: "code.merge", actionDigest: "merge", targetDigest: "branch-a" };

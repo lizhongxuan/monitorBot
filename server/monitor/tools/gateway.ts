@@ -8,7 +8,8 @@ import { ensureMainSession } from "../tasks.ts";
 import type { Actor, Role } from "../domain.ts";
 import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
 import { searchTools } from "./search.ts";
-import { clip, HANDLERS, ToolError, type Handler, type HandlerContext, type TaskContext, type ToolResult } from "./handlers.ts";
+import { closeInterruptedApprovals } from "./sweeps.ts";
+import { CARD_FACTS, clip, HANDLERS, ToolError, type CardFacts, type Handler, type HandlerContext, type TaskContext, type ToolResult } from "./handlers.ts";
 
 export type { ToolRole } from "./registry.ts";
 
@@ -36,6 +37,12 @@ export const RUNNER = randomUUID();
 const DEDUPE_MS = 10 * 60_000;
 export const ATTEMPT_CALL_LIMIT = 200;
 export const DAILY_CALL_LIMIT = 2_000;
+/** Audit P2-15: tool run time per member per day (the model's own tokens are metered by the executor, not here). */
+export const DAILY_RUN_MS = 2 * 3_600_000;
+/** Audit P2-1: tool approval cards waiting for the owner at once, per member. */
+export const MAX_OPEN_CARDS = 3;
+/** Audit P2-5: every task key ends by itself after this many hours. */
+export const TASK_KEY_HOURS = 48;
 const MAX_ARGS_BYTES = 16 * 1024;
 const MAX_RESULT_BYTES = 8 * 1024;
 
@@ -91,8 +98,9 @@ export async function issueTaskKey(tx: StoreTransaction, secret: string, input: 
     AND token_sha256=$4 AND revoked_at IS NULL`, [organizationId, projectId, userId, sha(key)])).rows[0];
   if (live) return key;
   await revokeTokens(tx, { origin: input.origin, botId: input.botId, taskId: input.taskId }, "next_attempt");
-  await tx.query(`INSERT INTO monitor_tool_tokens (id,organization_id,project_id,user_id,origin,bot_id,server,role,task_id,task_revision,attempt,kind,token_sha256)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,'sub',$8,$9,$10,'task',$11) ON CONFLICT (token_sha256) DO NOTHING`,
+  // Audit P2-5: a task key also ends by itself (TASK_KEY_HOURS), whatever happens to its task.
+  await tx.query(`INSERT INTO monitor_tool_tokens (id,organization_id,project_id,user_id,origin,bot_id,server,role,task_id,task_revision,attempt,kind,token_sha256,expires_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,'sub',$8,$9,$10,'task',$11,clock_timestamp()+make_interval(hours=>${TASK_KEY_HOURS})) ON CONFLICT (token_sha256) DO NOTHING`,
     [randomUUID(), organizationId, projectId, userId, input.origin, input.botId, input.server, input.taskId, input.revision, input.attempt, sha(key)]);
   return key;
 }
@@ -244,9 +252,10 @@ function contextFor(db: MonitorDatabase, env: GatewayEnv, scope: StoreScope, row
 
 async function taskOfKey(tx: StoreTransaction, bot: TokenRow, key: unknown): Promise<TaskContext | string> {
   if (typeof key !== "string" || !tokenScope(key)) return "task_key 无效：用这次任务消息里写的 task_key。";
-  const k = (await tx.query<TokenRow & { revoked_at: Date | null }>(`SELECT id,bot_id,task_id,task_revision,attempt,kind,revoked_at
-    FROM monitor_tool_tokens WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND token_sha256=$4`, [...owner(tx), sha(key)])).rows[0];
+  const k = (await tx.query<TokenRow & { revoked_at: Date | null; expired: boolean }>(`SELECT id,bot_id,task_id,task_revision,attempt,kind,revoked_at,
+      coalesce(expires_at<=clock_timestamp(),false) AS expired FROM monitor_tool_tokens WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND token_sha256=$4`, [...owner(tx), sha(key)])).rows[0];
   if (!k || k.kind !== "task" || k.bot_id !== bot.bot_id || !k.task_id) return "task_key 无效：用这次任务消息里写的 task_key。";
+  if (k.expired) return "这个 task_key 已过期（任务键最长有效 " + TASK_KEY_HOURS + " 小时）。停下说明做到哪里。";
   if (k.revoked_at) return "这个 task_key 已失效（任务已暂停、取消、改版或开始了新的尝试）。用最新一条任务消息里的 task_key；没有就停下说明。";
   const t = (await tx.query<{ id: string; receipt: string; revision: number; attempt: number; status: string; workspace_path: string | null;
     managed_bot_id: string | null; managed_version: number | null; capability: string | null; bound: boolean }>(
@@ -280,13 +289,18 @@ async function sweep(tx: StoreTransaction) {
   await tx.query(`UPDATE monitor_tool_calls SET outcome=CASE WHEN effect='outside' THEN 'UNKNOWN' ELSE 'FAILED' END,error_code='INTERRUPTED',
       finished_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND outcome='STARTED' AND runner IS DISTINCT FROM $4`,
     [...owner(tx), RUNNER]);
+  // Audit P2-7: an approved call among them ends its waiting task too.
+  await closeInterruptedApprovals(tx);
 }
 
-function errorOf(e: unknown): { code: string; text: string } {
+function errorOf(e: unknown, tool?: string): { code: string; text: string } {
   if (e instanceof ToolError) return { code: e.code, text: e.message };
   const status = (e as { statusCode?: number })?.statusCode;
   if (status) return { code: status === 409 ? "CONFLICT" : status === 404 ? "NOT_FOUND" : status === 403 ? "PERMISSION_DENIED" : "VALIDATION_ERROR", text: (e as Error).message };
-  return { code: "FAILED", text: "工具执行失败。" };
+  // Audit P2-4: an unexpected error is written to the server log (never the arguments) and has its own code in the ledger.
+  const why = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  process.stderr.write(`tool ${tool ?? "?"} failed: ${why.replace(/\s+/g, " ").slice(0, 500)}\n`);
+  return { code: "INTERNAL_ERROR", text: "工具执行失败（服务内部错误，已写入服务日志）。" };
 }
 
 /**
@@ -347,12 +361,18 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     if (tool === "moni_find" && !via && row.role === "main") {
       const q = isObj(a) && typeof a.query === "string" ? a.query.slice(0, 120) : "";
       if (!q.trim()) return { done: await record({ outcome: "FAILED", code: "VALIDATION_ERROR", result: { text: "query 不能为空。", isError: true } }) };
-      const hits = searchTools(q, "main", registry).filter(h => !h.entry.resident);
+      // Audit P2-2: residents are set aside before the top 3 are taken (they were cut after, leaving only weak
+      // matches), and a resident that matched is named, since the Bot already has it in its list.
+      const all = searchTools(q, "main", registry, 10);
+      const hits = all.filter(h => !h.entry.resident).slice(0, 3);
+      const resident = all.filter(h => h.entry.resident).slice(0, 3).map(h => h.entry.name);
       await tx.query(`INSERT INTO monitor_tool_searches (id,organization_id,project_id,user_id,bot_id,role,query,returned,miss)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [randomUUID(), ...owner(tx), row.bot_id, row.role, q, hits.map(h => h.entry.name), !hits.length]);
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [randomUUID(), ...owner(tx), row.bot_id, row.role, q, [...hits.map(h => h.entry.name), ...resident], !hits.length && !resident.length]);
       const text = hits.length ? JSON.stringify({ matches: hits.map(h => ({ ...listed(h.entry, "main"),
-          ...(h.entry.confirm ? { needsOwner: `${h.entry.confirm.when === "always" ? "每次" : h.entry.confirm.when + " 时"}要主人在卡片上确认，确认后服务端执行一次` } : {}) })),
+          ...(h.entry.confirm ? { needsOwner: `${h.entry.confirm.when === "always" ? "每次" : h.entry.confirm.when === "widen" ? "扩大它的 MonitorBot 工具时" : h.entry.confirm.when + " 时"}要主人在卡片上确认，确认后服务端执行一次` } : {}) })),
+          ...(resident.length ? { alreadyListed: resident, alreadyListedHint: `${resident.join("、")} 已在你的工具列表里，最贴近时直接调用，不用 moni_call。` } : {}),
           next: `moni_call({"name":"${hits[0]!.entry.name}","arguments":{...}})` })
+        : resident.length ? JSON.stringify({ matches: [], alreadyListed: resident, alreadyListedHint: `${resident.join("、")} 已在你的工具列表里，直接调用。` })
         : JSON.stringify({ matches: [], hint: "没有找到。可用的组：子 Bot 和任务、授权、规则和采集器、缺口和试跑、教训、偏好、资产。换个说法再找，或如实告诉主人做不到。" });
       return { done: await record({ outcome: "OK", result: { text }, storeResult: false }) };
     }
@@ -366,17 +386,20 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     }
     let clean: Record<string, unknown>;
     try { clean = checkArgs(def, row.role, a); } catch (e) {
-      const { code, text } = errorOf(e);
+      const { code, text } = errorOf(e, def.name);
       return { done: await record({ outcome: "FAILED", code, result: { text, isError: true } }) };
     }
     delete clean.task_key;
     a = clean;
     // budget_gate: per attempt and per member per day, before anything runs.
-    const used = (await tx.query<{ attempt: number; day: number }>(`SELECT
+    // Audit P2-15: only calls that ran (or are running) count; refusals and moni_find do not. Run time is metered too.
+    const used = (await tx.query<{ attempt: number; day: number; ms: number }>(`SELECT
         count(*) FILTER (WHERE task_id=$4::uuid AND task_revision=$5 AND attempt=$6)::int AS attempt,
-        count(*) FILTER (WHERE at>clock_timestamp()-interval '1 day')::int AS day
-      FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND at>clock_timestamp()-interval '1 day'`,
+        count(*)::int AS day, coalesce(sum(ms),0)::float8 AS ms
+      FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND at>clock_timestamp()-interval '1 day'
+        AND outcome<>'DENIED' AND tool<>'moni_find'`,
       [...owner(tx), task?.id ?? null, task?.revision ?? null, task?.attempt ?? null])).rows[0]!;
+    if (used.ms >= DAILY_RUN_MS) return { done: await deny("BUDGET_EXCEEDED", `今天工具已运行 ${Math.round(used.ms / 60_000)} 分钟，到上限了。`) };
     if (task && used.attempt >= ATTEMPT_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", `这次执行已调用工具 ${ATTEMPT_CALL_LIMIT} 次，到上限了。停下，写清楚做到哪里。`) };
     if (used.day >= DAILY_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", `今天的工具调用已到 ${DAILY_CALL_LIMIT} 次上限。`) };
 
@@ -399,18 +422,41 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       }
     }
     // ALWAYS_CONFIRM: MonitorBot's own card (approval_create as a side effect), never the call itself.
-    if (def.confirm && (def.confirm.when === "always" || def.confirm.when.split(/,\s*/).includes(String(clean.action)))) {
+    // "widen" (bot_configure): only a call that widens the sub-Bot's tools needs the card; its facts say so (null: no card).
+    const confirmable = !!def.confirm && (def.confirm.when === "always" || def.confirm.when === "widen" || def.confirm.when.split(/,\s*/).includes(String(clean.action)));
+    let facts: CardFacts | null = null;
+    if (confirmable) {
       if (row.role !== "main") return { done: await deny("PERMISSION_DENIED", "这类操作要主人确认，子 Bot 不能发起。") };
+      // Audit P1-4: check the target and write the card in plain words before anything opens.
+      const factsOf = CARD_FACTS[def.name];
+      try {
+        if (!factsOf) throw new ToolError("FAILED", "这类操作还没有确认卡的说明，不能发起。");
+        facts = await factsOf(contextFor(db, env, scope, row, callId, task, tx), clean);
+        if (facts && ![facts.what, facts.why, facts.impact, facts.rollback].every(s => s && s.trim())) throw new ToolError("VALIDATION_ERROR", "确认卡缺少做什么、为什么、影响或怎么回滚，没有开卡。");
+      } catch (e) {
+        const { code, text } = errorOf(e, def.name);
+        return { done: await record({ outcome: "FAILED", code, result: { text: clip(text, 300), isError: true } }) };
+      }
+    }
+    if (def.confirm && facts) {
+      // Audit P2-1: the same call with a card still open is that card (not only when it was the latest write),
+      // and at most MAX_OPEN_CARDS cards wait for the owner at once.
+      const open = (await tx.query<{ same: number; n: number }>(`SELECT count(*) FILTER (WHERE dedupe_key=$4)::int AS same,count(*)::int AS n FROM monitor_tool_calls
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND outcome='NEEDS_APPROVAL'`, [...owner(tx), dedupe])).rows[0]!;
+      if (open.same) return { done: await record({ outcome: "DENIED", code: "DUPLICATE", dedupe,
+        result: { text: "同样的调用已在等主人确认（同一张卡），不用再调。", isError: true } }) };
+      if (open.n >= MAX_OPEN_CARDS) return { done: await deny("BUDGET_EXCEEDED",
+        `已有 ${open.n} 张确认卡在等主人处理，先等主人处理完（或过期）再发起新的。`) };
       const target = approvalTarget(def.name, clean);
       await tx.query("SAVEPOINT tool_approval");
       let holder: { id: string; receipt: string }, card: { id: string };
       try {
-        holder = await approvalTask(tx, def, target);
+        holder = await approvalTask(tx, def, target, facts);
         card = await requestActionConfirmation(tx, { taskId: holder.id, action: def.confirm.action, target });
         await tx.query("RELEASE SAVEPOINT tool_approval");
       } catch (e) {
         await tx.query("ROLLBACK TO SAVEPOINT tool_approval");
-        const { code, text } = errorOf(e);
+        const { code, text } = errorOf(e, def.name);
         return { done: await record({ outcome: "FAILED", code, result: { text: clip(text, 300), isError: true } }) };
       }
       await appendAudit(tx, { action: "tool.approval.requested", objectType: "task", objectId: holder.id, outcome: "SUCCEEDED",
@@ -426,7 +472,7 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
         return { done: await record({ outcome: "OK", dedupe, result }) };
       } catch (e) {
         await tx.query("ROLLBACK TO SAVEPOINT tool_call");
-        const { code, text } = errorOf(e);
+        const { code, text } = errorOf(e, def.name);
         return { done: await record({ outcome: "FAILED", code, result: { text: clip(text, 300), isError: true } }) };
       }
     }
@@ -445,7 +491,7 @@ async function runOutside(db: MonitorDatabase, env: GatewayEnv, scope: StoreScop
     const result = await handlers[p.def.name]!(contextFor(db, env, scope, p.row, p.callId, p.task), p.args);
     out = { outcome: "OK", result: { ...result, text: cut(result.text) }, callId: p.callId };
   } catch (e) {
-    const { code, text } = errorOf(e);
+    const { code, text } = errorOf(e, p.def.name);
     out = { outcome: "FAILED", code, result: { text: clip(text, 300), isError: true }, callId: p.callId };
   }
   await db.transaction(scope, tx => tx.query(`UPDATE monitor_tool_calls SET outcome=$5,error_code=$6,result=$7,result_bytes=$8,
@@ -461,20 +507,22 @@ async function runOutside(db: MonitorDatabase, env: GatewayEnv, scope: StoreScop
  * The task the card sits on: one line in the task list ("待你确认：…"), waiting for the owner, never sent to
  * any Bot. When the owner approves, the server runs the recorded call once (settleToolApproval).
  */
-async function approvalTask(tx: StoreTransaction, def: RegistryEntry, target: string) {
+async function approvalTask(tx: StoreTransaction, def: RegistryEntry, target: string, facts: CardFacts) {
   const keys = owner(tx);
   const parent = await ensureMainSession(tx);
   const id = randomUUID(), chatId = randomUUID();
-  const title = clip(`待你确认：${def.description.split(/[.。]/)[0]}`, 48);
+  const title = clip(`待你确认：${facts.what}`, 48);
   await tx.query(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [...keys, id, parent, "task:" + id, title]);
   await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
     VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent]);
+  // The card's plain words live on the task (native_run.approval); the confirmation itself stays bound to the exact call.
   const r = await tx.query<{ receipt: string }>(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,status,
-      chat_id,parent_chat_id,summary,goal_id) VALUES ($1,$2,$3,$4,$5,$6,$7,'NEEDS_CONFIRM',$8,$9,$10,$4) RETURNING receipt`,
-    [...keys, id, "tool-approval:" + id, sha(target), title, chatId, parent, "等你在卡片上确认，确认后由服务端执行一次：" + target]);
+      chat_id,parent_chat_id,summary,goal_id,native_run) VALUES ($1,$2,$3,$4,$5,$6,$7,'NEEDS_CONFIRM',$8,$9,$10,$4,$11::jsonb) RETURNING receipt`,
+    [...keys, id, "tool-approval:" + id, sha(target), title, chatId, parent, clip("等你在卡片上确认，确认后由服务端执行一次：" + facts.what, 500),
+      JSON.stringify({ approval: facts })]);
   await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id) VALUES ($1,$2,$3,$4,1,$5,$6)`,
-    [...keys, id, `主 Bot 想执行 ${def.name}，这一步要你确认：${target}`, "tool-approval:" + id]);
+    [...keys, id, `moni 想${facts.what}，这一步要你确认。\n为什么：${facts.why}\n影响：${facts.impact}\n怎么回滚：${facts.rollback}`, "tool-approval:" + id]);
   return { id, receipt: r.rows[0]!.receipt };
 }
 
@@ -495,9 +543,11 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
       AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId, status, clip(summary, 500)]);
     const def = entry(call.tool, env?.registry ?? REGISTRY);
     const target = approvalTarget(call.tool, call.args);
+    const what = (await tx.query<{ what: string | null }>(`SELECT native_run->'approval'->>'what' AS what FROM monitor_tasks WHERE organization_id=$1
+      AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId])).rows[0]?.what || target;
     if (!allow || !def?.confirm) {
       await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='OWNER_DENIED',finished_at=clock_timestamp() WHERE id=$1`, [call.id]);
-      await end("FAILED", "你没有同意，没有执行：" + target);
+      await end("FAILED", "你没有同意，没有执行：" + what);
       return { done: true as const };
     }
     if (!await consumeActionConfirmation(tx, { taskId, action: def.confirm.action, target })) return undefined;
@@ -506,14 +556,14 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
       [...owner(tx), taskId]);
     const row = (await tx.query<TokenRow>(`SELECT id,bot_id,server,role,origin,task_id,tools,kind,roles,task_revision,attempt FROM monitor_tool_tokens WHERE id=$1`,
       [call.token_id])).rows[0]!;
-    return { call, def, row };
+    return { call, def, row, what };
   });
   if (!prep) return false;
   if ("done" in prep) return true;
   const out = await runOutside(db, env ?? { secret: "" }, scope, { callId: prep.call.id, def: prep.def, args: prep.call.args, row: prep.row, started: Date.now() },
     env?.handlers ?? HANDLERS);
   await db.transaction(scope, tx => tx.query(`UPDATE monitor_tasks SET status=$5,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
-    [...owner(tx), taskId, out.outcome === "OK" ? "DONE" : "FAILED", clip((out.outcome === "OK" ? "已按你的确认执行：" : "执行失败：") + out.result.text, 500)]));
+    [...owner(tx), taskId, out.outcome === "OK" ? "DONE" : "FAILED", clip(out.outcome === "OK" ? "已按你的确认执行：" + prep.what : `没有做成（${prep.what}）：${out.result.text}`, 500)]));
   return true;
 }
 
@@ -529,6 +579,25 @@ async function noteReplaced(db: MonitorDatabase, token: string) {
     WHERE o.organization_id=$1 AND o.project_id=$2 AND o.user_id=$3 AND o.token_sha256=$4 AND o.kind='bot' AND o.revoke_reason='replaced'
       AND l.organization_id=o.organization_id AND l.project_id=o.project_id AND l.user_id=o.user_id AND l.origin=o.origin AND l.bot_id=o.bot_id
       AND l.task_id IS NULL AND l.revoked_at IS NULL AND l.registered_at IS NOT NULL`, [...[scope.organizationId, scope.projectId, scope.userId], sha(token)]));
+}
+
+/**
+ * Audit P2-3: a request too large to read (over the route's body limit) still leaves a ledger row: the Bot,
+ * that it was refused and how big it was, without its content. False when the bearer is no Bot token.
+ */
+export async function recordOversize(db: MonitorDatabase, token: string, bytes: number): Promise<boolean> {
+  const scope = tokenScope(token);
+  if (!scope) return false;
+  return db.transaction(scope, async tx => {
+    const row = (await tx.query<{ id: string; bot_id: string; role: string }>(`SELECT id,bot_id,role FROM monitor_tool_tokens WHERE organization_id=$1
+      AND project_id=$2 AND user_id=$3 AND token_sha256=$4 AND kind='bot'`, [...owner(tx), sha(token)])).rows[0];
+    if (!row) return false;
+    const args = JSON.stringify({ _omitted: "too large", bytes });
+    await tx.query(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,tool,args,outcome,error_code,result_bytes,ms,
+        args_sha256,runner,result,finished_at) VALUES ($1,$2,$3,$4,$5,$6,$7,'?',$8::jsonb,'FAILED','TOO_LARGE',0,0,$9,$10,$11,clock_timestamp())`,
+      [randomUUID(), ...owner(tx), row.id, row.bot_id, row.role, args, sha(args), RUNNER, "请求太大，没有读取。"]);
+    return true;
+  });
 }
 
 /** The role a token has, for tools/list; undefined when it is not a live Bot token. */

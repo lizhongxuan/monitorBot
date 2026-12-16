@@ -32,6 +32,9 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
   // R6 P2-10: only a monitor whose checks were already running resumes as "继续监控"; one paused before its first pass is re-done.
   if (task.monitor?.paused && s === "PAUSED") return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续监控" }, revise,
     note: "监控已暂停。继续后马上检查一次。" };
+  // Tool final audit P1-7: a cancelled task is final; nothing resumes or revises it.
+  if (s === "CANCELLED") return { primary: { kind: "resume", enabled: false, label: "已取消" }, revise: { enabled: false, label: "修改" },
+    note: "已取消，不能继续或修改；已有产物保留。要做就回主会话新交代一件事。" };
   if (s === "PAUSED")
     return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续" }, revise,
       note: "已暂停，已有产物保留。继续会在同一个子会话里接着做。" };

@@ -6,7 +6,7 @@ import { seedLocalFixture } from "./monitor/seed.ts";
 import { applyMigrations } from "./monitor/store/migrations.ts";
 
 const config = loadConfig();
-const pool = new Pool({ connectionString: config.databaseUrl, max: 2, application_name: "monitorbot-migrate" });
+const pool = new Pool({ connectionString: config.migrationDatabaseUrl ?? config.databaseUrl, max: 2, application_name: "monitorbot-migrate" });
 try {
   await verifyPostgres18(pool);
   const result = await applyMigrations(pool);

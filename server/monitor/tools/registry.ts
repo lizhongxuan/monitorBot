@@ -42,13 +42,15 @@ export interface RegistryEntry {
   /** For a mechanism, workflow, native or later item: what it is instead of a tool, and where. */
   instead?: string;
   /** ALWAYS_CONFIRM: which action of the tool needs the owner's own card, and as which category. */
-  confirm?: { when: string; action: "alert.criteria.change" };
+  confirm?: { when: string; action: "alert.criteria.change" | "bot.tools.widen" };
 }
 
 const str = (max: number, description?: string) => ({ type: "string", minLength: 1, maxLength: max, ...(description ? { description } : {}) });
 const taskArg = str(64, "The task's receipt (T-000001) or id.");
 const taskKey = str(200, "The task_key from this task's message. Required on every call.");
 const uuid = { type: "string", pattern: "^[0-9a-fA-F-]{36}$" };
+/** Design 6.11: a pause has a deadline (default 24 h, at most 7 days); then it is resumed and the owner told. */
+const pauseHours = { type: "number", minimum: 0.25, maximum: 168, description: "pause: how long at most, in hours (default 24, max 168); resumed automatically then." };
 const obj = (properties: Record<string, unknown>, required: string[] = []) =>
   ({ type: "object", ...(required.length ? { required } : {}), properties, additionalProperties: false });
 
@@ -66,7 +68,9 @@ export const REGISTRY: readonly RegistryEntry[] = [
     description: "Make a new configuration version of a sub-Bot (instructions, model, MonitorBot tools); it is trial-run and regression-checked before use. 改子 Bot 配置。",
     keywords: ["改 bot 配置", "调整子 bot", "换模型", "改说明", "升级配置", "configure bot", "新版本"],
     inputSchema: obj({ bot: str(64), instructions: str(4000), model: obj({ instanceId: str(80), model: str(120), intensity: str(80) }, ["instanceId", "model"]),
-      moniTools: { type: "array", maxItems: 8, items: str(40) }, reason: str(200) }, ["bot", "reason"]) },
+      moniTools: { type: "array", maxItems: 8, items: str(40) }, reason: str(200) }, ["bot", "reason"]),
+    // Tool final audit P2-17: giving a sub-Bot more MonitorBot tools (data_query, test_run, ...) is a widening: owner's card.
+    confirm: { when: "widen", action: "bot.tools.widen" } },
   { no: 4, name: "task_dispatch", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "db",
     description: "Hand one piece of work over as a task (its own sub-session); the server plans it and picks or builds the sub-Bot. 派活、交代任务。",
     keywords: ["派活", "交代", "安排任务", "安排人", "新建任务", "帮我做", "派给子 bot", "dispatch", "delegate", "监控任务"],
@@ -77,11 +81,11 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["进度", "做到哪了", "什么状态", "交代的事", "任务情况", "查任务", "progress", "status"],
     inputSchema: obj({ task: taskArg }) },
   { no: 6, name: "task_reject", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "db",
-    description: "Send a finished task back with the criteria it missed and what to change (at most two rounds per version, then escalate). 打回重做。",
+    description: "Send a delivered task (done or failed) back with the criteria it missed and what to change (at most two rounds per task, then escalate). 打回重做。",
     keywords: ["打回", "返工", "重做", "不合格", "退回", "reject", "rework", "没做好"],
     inputSchema: obj({ task: taskArg, failed: { type: "array", minItems: 1, maxItems: 10, items: str(300) }, instructions: str(2000) }, ["task", "failed", "instructions"]) },
   { no: 7, name: "task_cancel", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "db", resident: true,
-    description: "Cancel a running or queued task: it stops, its keys and grants are revoked; done work and the ledger stay. 取消任务。",
+    description: "Cancel a task for good (running, queued, paused or waiting for a card): it stops and can never be resumed; its keys and grants are revoked; done work and the ledger stay. 取消任务。",
     keywords: ["取消", "不做了", "停掉任务", "撤销任务", "cancel", "abort"],
     inputSchema: obj({ task: taskArg, reason: str(300) }, ["task", "reason"]) },
   { no: 8, name: "grant_issue", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "confirm", effect: "db",
@@ -98,14 +102,16 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["收回授权", "撤销权限", "取消授权", "revoke grant", "收权"],
     inputSchema: obj({ grant: uuid, reason: str(200) }, ["grant", "reason"]) },
   { no: 11, name: "rule_manage", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
-    description: "A trigger rule: list, pause (with a reason), resume, or (owner's card) activate a reviewed version or roll back. 规则管理。",
+    description: "A trigger rule: list, pause (reason, at most hours), resume the version that was running, or (owner's card, with reason) activate a reviewed version or roll back. 规则管理。",
     keywords: ["规则", "告警规则", "暂停规则", "恢复规则", "回滚规则", "启用规则", "rule", "alert rule", "阈值"],
-    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "activate", "rollback"] }, rule: uuid, version: { type: "integer", minimum: 1 }, reason: str(300) }, ["action"]),
+    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "activate", "rollback"] }, rule: uuid, version: { type: "integer", minimum: 1 },
+      reason: str(300, "Why; required for pause, activate and rollback (the owner reads it on the card)."), hours: pauseHours }, ["action"]),
     confirm: { when: "activate, rollback", action: "alert.criteria.change" } },
   { no: 12, name: "collector_manage", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
-    description: "A collector: list, pause, resume, or roll back to a reviewed version. 采集器管理。",
+    description: "A collector: list, pause (reason, at most hours), resume the version that was running, or roll back to a reviewed version. 采集器管理。",
     keywords: ["采集器", "采集", "暂停采集", "恢复采集", "回滚采集器", "collector", "数据采集"],
-    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "rollback"] }, collector: uuid, version: { type: "integer", minimum: 1 }, reason: str(300) }, ["action"]) },
+    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "rollback"] }, collector: uuid, version: { type: "integer", minimum: 1 },
+      reason: str(300, "Why; required for pause."), hours: pauseHours }, ["action"]) },
   { no: 13, name: "asset_health", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "read", effect: "none", resident: true,
     description: "What is wrong right now in MonitorBot (executor offline, failed tasks, stale sources, failed notifications). 查健康状况。",
     keywords: ["健康", "出问题", "异常", "哪里坏了", "故障", "health", "心跳", "静默"],

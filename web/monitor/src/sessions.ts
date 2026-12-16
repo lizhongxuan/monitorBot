@@ -18,6 +18,7 @@ export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: 
   PAUSED: { label: "已暂停", tone: "gray", group: "run", rank: 6 },
   FAILED: { label: "失败", tone: "red", group: "done", rank: 7 },
   DONE: { label: "已完成", tone: "gray", group: "done", rank: 8 },
+  CANCELLED: { label: "已取消", tone: "gray", group: "done", rank: 9 },
 };
 
 // Owner "legacy" is a conversation from the previous multi-chat client. It is
@@ -202,9 +203,9 @@ export function groupRows(rows: SubRow[], query: string, filter: SubFilter, goal
 // Fallback when the server did not send counts. Never shows an unknown as zero:
 // UNKNOWN keeps its own counter (待核对), PAUSING counts as running.
 export const countKey = { RUNNING: "running", PAUSING: "running", QUEUED: "queued", NEEDS_CONFIRM: "needsConfirm", CHECKING: "checking",
-  UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed" } as const satisfies Record<TaskStatus, keyof TaskCounts>;
+  UNKNOWN: "unknown", PAUSED: "paused", DONE: "done", FAILED: "failed", CANCELLED: "cancelled" } as const satisfies Record<TaskStatus, keyof TaskCounts>;
 export function countTasks(tasks: TaskView[]): TaskCounts {
-  const c: TaskCounts = { total: tasks.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0 };
+  const c: TaskCounts = { total: tasks.length, running: 0, queued: 0, needsConfirm: 0, checking: 0, unknown: 0, paused: 0, done: 0, failed: 0, cancelled: 0 };
   for (const t of tasks) {
     const key = countKey[t.status];
     if (key) c[key]++;

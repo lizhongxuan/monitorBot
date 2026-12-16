@@ -34,6 +34,9 @@ import { migrateLegacyWork } from "./legacy-work.ts";
  */
 
 export const EXIT = { OK: 0, CHILD_FAILED: 1, UPGRADE_FAILED: 70, UNAVAILABLE: 75, CONFIG: 78 } as const;
+/** Tool final audit P2-13: a dead server or worker is restarted in place at most this often. */
+export const CHILD_RESTARTS = 3;
+export const CHILD_RESTART_WINDOW_MS = 10 * 60_000;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 export class LauncherError extends Error {
@@ -173,12 +176,13 @@ function diskFull(error: unknown) {
  * it was before; upgrade.json remembers that it was interrupted, and the next
  * start says so and simply runs it again.
  */
-export async function upgrade(config: Pick<AppConfig, "databaseUrl" | "personal">, statePath: string, directory?: string) {
+export async function upgrade(config: Pick<AppConfig, "databaseUrl" | "migrationDatabaseUrl" | "personal">, statePath: string, directory?: string) {
   const previous = await readFile(statePath, "utf8").then(t => JSON.parse(t) as { status?: string; startedAt?: string; at?: string }, () => undefined);
   const interrupted = previous?.status === "running" || previous?.status === "failed";
   if (interrupted) log(`上次升级没有完成（${previous?.startedAt ?? previous?.at ?? "时间未知"}），数据库仍是升级前的状态，现在重新执行。`);
   await writeFile(statePath, JSON.stringify({ status: "running", startedAt: new Date().toISOString(), pid: process.pid }));
-  const pool = new Pool({ connectionString: config.databaseUrl, max: 2, application_name: "monitorbot-launcher" });
+  // Tool final audit P1-8: migrations run as the owner; the server and worker connect as the app role (DATABASE_URL).
+  const pool = new Pool({ connectionString: config.migrationDatabaseUrl ?? config.databaseUrl, max: 2, application_name: "monitorbot-launcher" });
   try {
     const result = await applyMigrations(pool, directory);
     // PA-18: sessions, old tasks and old monitors (idempotent; the children repeat it at start).
@@ -404,12 +408,31 @@ export async function start(env: NodeJS.ProcessEnv = process.env): Promise<numbe
     const launchLink = config.personal ? await freshLink() : undefined;
     if (config.personal && !launchLink) log("没有拿到本机链接：页面可以查看，但不能确认或修改。请重新运行启动器。");
     await openBrowser(launchLink ?? url, env);
-    // Supervise: a quit signal stops cleanly (exit 0); a child that dies makes
-    // the launcher exit 1 so the LaunchAgent starts everything again.
+    // Supervise: a quit signal stops cleanly (exit 0). Tool final audit P2-13: a child that dies is started again
+    // here (it said "整体重启" and then only a LaunchAgent restarted anything; started by hand, MonitorBot stayed down).
+    // Past CHILD_RESTARTS within CHILD_RESTART_WINDOW_MS the launcher exits 1: the LaunchAgent starts everything again,
+    // and by hand the log says so.
     const code = await new Promise<number>(done => {
-      for (const child of children) child.once("exit", (c, s) => {
-        if (!stopping) { log(`${child === children[0] ? "server" : "worker"} 意外退出（${s ?? c}），整体重启。`); done(EXIT.CHILD_FAILED); }
+      const restarts: number[] = [];
+      const watch = (i: 0 | 1) => children[i]!.once("exit", (c, s) => {
+        if (stopping) return;
+        const name = i === 0 ? "server" : "worker";
+        const now = Date.now();
+        while (restarts.length && now - restarts[0]! > CHILD_RESTART_WINDOW_MS) restarts.shift();
+        if (restarts.length >= CHILD_RESTARTS) {
+          log(`${name} 意外退出（${s ?? c}），${CHILD_RESTART_WINDOW_MS / 60_000} 分钟内已重启 ${restarts.length} 次，不再重启。` +
+            "由开机自启（LaunchAgent）运行时会整体重启；手动运行的请重新打开启动器。");
+          done(EXIT.CHILD_FAILED);
+          return;
+        }
+        restarts.push(now);
+        log(`${name} 意外退出（${s ?? c}），正在重启它。`);
+        children[i] = i === 0 ? startChild("server", paths.logs, childEnv, link => { printedLink = link; }) : startChild("worker", paths.logs, childEnv);
+        void updateLock(paths.lock, { ...info, server: children[0]!.pid!, worker: children[1]!.pid! }).catch(() => undefined);
+        watch(i);
       });
+      watch(0);
+      watch(1);
       const poll = setInterval(() => { if (stopping) { clearInterval(poll); done(EXIT.OK); } }, 100);
     });
     return code;

@@ -1,11 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { folderDigest, gitRefusal, safeGit, SECRET_FILE, SECRET_PATHSPEC } from "./safe-git.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
-import { commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
+import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
 import { runSandboxed, sandboxAvailable } from "../sandbox.ts";
@@ -38,7 +36,8 @@ export interface HandlerContext {
 }
 export type Handler = (ctx: HandlerContext, args: Record<string, unknown>) => Promise<ToolResult>;
 
-export const clip = (s: string | undefined | null, n: number) => { const t = (s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
+/** At most n characters, the mark included (audit P1-2: it returned n+1 and broke the 500-character lesson check). */
+export const clip = (s: string | undefined | null, n: number) => { const t = (s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, Math.max(0, n - 1)) + "…" : t; };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
 const json = (v: unknown): ToolResult => ({ text: JSON.stringify(v) });
@@ -115,18 +114,17 @@ async function revokeTaskKeysTx(tx: StoreTransaction, taskId: string, reason: st
 
 const taskCancel: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
-  if (t.status === "DONE") throw new ToolError("CONFLICT", "已完成的任务不能取消；要改结果就新交代一件事。");
   await tx.query("SELECT set_config('app.actor','moni',true)");
-  const stopped = ["PAUSED", "FAILED"].includes(t.status) ? undefined
-    : await commandTask(tx, t.id, { requestId: requestId(ctx), kind: "pause", expectedRevision: t.revision });
+  const { task: now, stopping } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300) });
   await revokeTaskKeysTx(tx, t.id, "cancelled");
   const live = (await listGrants(tx, t.id)).items.filter(g => g.state === "active");
   for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + clip(String(args.reason), 100));
-  await appendAudit(tx, { action: "task.cancelled", objectType: "task", objectId: t.id, outcome: "SUCCEEDED",
-    details: { by: "moni", reason: clip(String(args.reason), 200), grantsRevoked: live.length } });
-  const now = (await getTask(tx, t.id))!;
-  return json({ task: line(now), cancelled: true, grantsRevoked: live.length, ...(stopped ? { command: stopped.command.status } : {}),
-    note: "已停下并收回它的工具和授权；做过的产物和账本都保留。" });
+  // What the cancel gives back of today's budget: the tool calls this task can no longer make.
+  const used = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    AND task_id=$4`, [...owner(tx), t.id])).rows[0]!.n;
+  return json({ task: line(now), cancelled: true, final: !stopping, grantsRevoked: live.length, toolCallsUsed: used,
+    note: stopping ? "正在停下执行端，停下后就是「已取消」；它的工具和授权已收回，不能再继续或修改。做过的产物和账本都保留。"
+      : "已取消（不能再继续或修改）；它的工具和授权已收回，做过的产物和账本都保留。" });
 });
 
 const taskDispatch: Handler = async (ctx, args) => {
@@ -139,9 +137,14 @@ const taskDispatch: Handler = async (ctx, args) => {
 const MAX_REJECTS = 2;
 const taskReject: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
-  const done = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-    AND tool='task_reject' AND outcome='OK' AND error_code IS NULL AND args->>'task' IN ($4,$5)
-    AND at>=(SELECT min(created_at) FROM monitor_task_revisions WHERE task_id=$6)`, [...owner(tx), t.receipt, t.id, t.id])).rows[0]!.n;
+  // Audit P1-1: only a delivered task is sent back (never one still running), and the rounds are counted on the
+  // task itself (the revisions a task_reject made), whatever spelling of the task the calls used.
+  if (!["DONE", "FAILED"].includes(t.status))
+    throw new ToolError("CONFLICT", `${t.receipt} 还没交付（现在是 ${t.status}），不能打回：等它做完再验，或用 task_cancel 取消。`);
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["task-reject:" + t.id]);
+  const done = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_task_revisions r JOIN monitor_tool_calls c
+      ON c.organization_id=r.organization_id AND c.project_id=r.project_id AND c.user_id=r.user_id AND r.request_id='tool-'||c.id::text AND c.tool='task_reject'
+    WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.task_id=$4`, [...owner(tx), t.id])).rows[0]!.n;
   if (done >= MAX_REJECTS) throw new ToolError("ESCALATE", `这项任务已经打回 ${MAX_REJECTS} 次，不再打回：换一个子 Bot（bot_configure）或问主人怎么办。`);
   const failed = (args.failed as string[]).map(s => clip(s, 300));
   const change = `打回重做（第 ${done + 1} 次）：没有满足 ${failed.join("；")}。改进要求：${clip(String(args.instructions), 2000)}`;
@@ -198,13 +201,90 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
   const id = String(args[kind === "rules" ? "rule" : "collector"] ?? "");
   const item = list.find(x => x.id === id);
   if (!item) throw new ToolError("NOT_FOUND", `没有这个${kind === "rules" ? "规则" : "采集器"}；先用 action:list 看。`);
+  const type = kind === "rules" ? "rule" as const : "collector" as const;
+  const what = `${type === "rule" ? "规则" : "采集器"}「${clip(item.name, 40)}」`;
   if (args.action === "pause" && !args.reason) throw new ToolError("VALIDATION_ERROR", "暂停要写原因（reason）。");
+  if (args.action === "resume") {
+    if (item.status !== "PAUSED") throw new ToolError("CONFLICT", `${what}没有暂停（现在是 ${item.status}）。`);
+    // Audit P1-3: resume only restarts the version that was running; the route's activate would put the newest
+    // reviewed version into service, which changes the alert criteria and needs the owner's card (activate).
+    if (item.runningVersion == null || item.runningVersion !== item.currentVersion)
+      throw new ToolError("NEEDS_OWNER", `恢复会换上第 ${item.currentVersion} 版（暂停前运行的是${item.runningVersion == null ? "：没有" : `第 ${item.runningVersion} 版`}），换版本要主人确认：用 action:activate 并写 reason，会出确认卡。`);
+  }
   const action = args.action === "resume" ? "activate" : String(args.action);
   if (action === "rollback" && !args.version) throw new ToolError("VALIDATION_ERROR", "回滚要给目标版本 version。");
   const body = { requestId: requestId(ctx), expectedVersion: args.action === "activate" && args.version ? args.version : item.currentVersion ?? 1, action,
     ...(action === "rollback" ? { targetVersion: args.version } : {}) };
   const out = await ctx.http("POST", `/${kind}/${id}/actions`, body) as Versioned;
-  return json({ [kind === "rules" ? "rule" : "collector"]: brief({ ...item, ...out }), done: args.action });
+  // Audit P1-9 (design 6.11): a pause has its reason and a deadline; the worker resumes it then and tells the owner (tools/sweeps.ts).
+  let until: string | undefined;
+  await ctx.db.transaction(ctx.scope, async tx => {
+    const ended = await tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='resumed' WHERE organization_id=$1 AND project_id=$2
+      AND user_id=$3 AND config_type=$4 AND config_id=$5 AND ended_at IS NULL`, [...owner(tx), type, id]);
+    if (args.action !== "pause") return void (ended.rowCount && await appendAudit(tx, { action: `${type}.pause.ended`, objectType: type, objectId: id,
+      outcome: "SUCCEEDED", details: { by: "moni", end: "resumed", via: args.action } }));
+    const hours = typeof args.hours === "number" ? args.hours : DEFAULT_PAUSE_HOURS;
+    const row = (await tx.query<{ paused_until: Date }>(`INSERT INTO monitor_config_pauses (id,organization_id,project_id,user_id,config_type,config_id,name,reason,
+        paused_until,running_version,current_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+make_interval(secs=>$9::double precision),$10,$11)
+      RETURNING paused_until`, [randomUUID(), ...owner(tx), type, id, clip(item.name, 200), clip(String(args.reason), 300), hours * 3600,
+        (out.runningVersion ?? item.runningVersion) ?? null, out.currentVersion ?? item.currentVersion ?? 1])).rows[0]!;
+    until = row.paused_until.toISOString();
+    await appendAudit(tx, { action: `${type}.paused.by_moni`, objectType: type, objectId: id, outcome: "SUCCEEDED",
+      details: { by: "moni", reason: clip(String(args.reason), 300), until } });
+  });
+  return json({ [type]: brief({ ...item, ...out }), done: args.action,
+    ...(until ? { pausedUntil: until, note: `最长暂停到 ${until}，到期自动恢复原来的版本并提醒主人；要提前恢复用 action:resume。` } : {}) });
+};
+const DEFAULT_PAUSE_HOURS = 24;
+
+/** What the owner's card says (design 9.1): what, why, the effect, how to undo it. All four or no card. */
+export interface CardFacts { what: string; why: string; impact: string; rollback: string }
+/**
+ * Audit P1-4: an ALWAYS_CONFIRM call is checked before any card opens (a rule that does not exist, a version
+ * nobody approved: no card, the Bot hears why) and its card is written in plain words from the real target.
+ */
+export const CARD_FACTS: Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<CardFacts | null>> = {
+  // Audit P2-17: only adding MonitorBot tools to a sub-Bot needs the card (null: it runs as before).
+  bot_configure: async (ctx, args) => {
+    if (!Array.isArray(args.moniTools)) return null;
+    const cur = await ctx.db.transaction(ctx.scope, async tx => {
+      const b = await findBot(tx, args.bot);
+      const spec = (await tx.query<{ spec: { moniTools?: string[] } }>(`SELECT spec FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`,
+        [b.id, b.active_version ?? 0])).rows[0]?.spec;
+      return { b, tools: versionTools(spec?.moniTools) };
+    });
+    const added = versionTools(args.moniTools as string[]).filter(t => !cur.tools.includes(t));
+    if (!added.length) return null;
+    return {
+      what: `给子 Bot「${clip(cur.b.name, 30)}」加 MonitorBot 工具：${added.join("、")}`,
+      why: clip(String(args.reason ?? ""), 300) || "（没写原因）",
+      impact: "它的新版本试跑通过后，新任务里就能调用这些工具（每次调用仍按任务授权检查，查数据还要你另外授权）。",
+      rollback: `让 moni 再改一次配置把 ${added.join("、")} 去掉，或停用这个子 Bot（bot_disable）。`,
+    };
+  },
+  rule_manage: async (ctx, args) => {
+    const item = (await ctx.http("GET", "/rules") as { items: Versioned[] }).items.find(x => x.id === String(args.rule ?? ""));
+    if (!item) throw new ToolError("NOT_FOUND", "没有这个规则；先用 action:list 看。没有开确认卡。");
+    if (!args.reason || !String(args.reason).trim()) throw new ToolError("VALIDATION_ERROR", "要写为什么（reason）：主人在确认卡上要看到原因。没有开确认卡。");
+    const activate = args.action === "activate";
+    const v = Number(activate ? args.version ?? item.currentVersion : args.version);
+    if (!Number.isInteger(v) || v < 1) throw new ToolError("VALIDATION_ERROR", "回滚要给目标版本 version。没有开确认卡。");
+    if (activate && v !== item.currentVersion) throw new ToolError("CONFLICT", `只能启用最新的第 ${item.currentVersion} 版；要用旧版本请用 rollback。没有开确认卡。`);
+    const ver = (item.versions ?? []).find(x => x.version === v);
+    if (!ver || (ver.status ?? ver.reviewStatus) !== "APPROVED")
+      throw new ToolError("NEEDS_REVIEW", `规则第 ${v} 版还没经过主人审核批准，不能${activate ? "启用" : "回滚过去"}：请主人先在「监控」页审核。没有开确认卡。`);
+    if (!activate && item.status === "ACTIVE" && item.runningVersion === v) throw new ToolError("CONFLICT", `现在运行的已经是第 ${v} 版。没有开确认卡。`);
+    const name = `规则「${clip(item.name, 40)}」`;
+    const running = item.status === "ACTIVE" && item.runningVersion ? `现在运行的是第 ${item.runningVersion} 版` : "现在没有在运行";
+    const back = item.status === "ACTIVE" && item.runningVersion ? `不合适就让 moni 把它改回第 ${item.runningVersion} 版（同样要你确认），或先暂停这条规则。`
+      : "不合适就让 moni 暂停这条规则（暂停不用确认，最长 7 天后自动恢复）。";
+    return {
+      what: activate ? `启用${name}第 ${v} 版` : `把${name}回滚到第 ${v} 版`,
+      why: clip(String(args.reason), 300),
+      impact: `从你确认起按第 ${v} 版的条件判断和告警（${running}）。`,
+      rollback: back,
+    };
+  },
 };
 
 const ruleRegister: Handler = async (ctx, args) => {
@@ -393,7 +473,7 @@ const assetArchive: Handler = async (ctx, args) => {
       expectedVersion: ((await ctx.http("GET", "/rules") as { items: Versioned[] }).items.find(r => r.id === id)?.currentVersion) ?? 1, action: "pause" });
     if (type === "bot") {
       const busy = await ctx.db.transaction(ctx.scope, tx => tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-        AND managed_bot_id=$4 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN') LIMIT 1`, [...owner(tx), id]));
+        AND managed_bot_id=$4 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','PAUSED','CHECKING','UNKNOWN') LIMIT 1`, [...owner(tx), id]));
       if (busy.rowCount) throw new ToolError("CONFLICT", "这个子 Bot 还有没做完的任务，先处理它们。");
     }
   }
@@ -464,8 +544,8 @@ const botDisable: Handler = async (ctx, args) => {
   const out = await ctx.db.transaction(ctx.scope, async tx => {
     const b = await findBot(tx, args.bot);
     const pending = (await tx.query<{ receipt: string }>(`SELECT receipt FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-      AND managed_bot_id=$4 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','CHECKING','UNKNOWN') ORDER BY created_at LIMIT 20`, [...owner(tx), b.id])).rows;
-    if (pending.length) throw new ToolError("CONFLICT", `它还有没做完的任务：${pending.map(p => p.receipt).join("、")}。先等它们做完，或取消（task_cancel）后再停用。`);
+      AND managed_bot_id=$4 AND status IN ('QUEUED','RUNNING','NEEDS_CONFIRM','PAUSING','PAUSED','CHECKING','UNKNOWN') ORDER BY created_at LIMIT 20`, [...owner(tx), b.id])).rows;
+    if (pending.length) throw new ToolError("CONFLICT", `它还有没做完的任务：${pending.map(p => p.receipt).join("、")}。先等它们做完，或取消（task_cancel，暂停的任务也要取消）后再停用。`);
     const versions = (await tx.query<{ upstream_bot_id: string }>(`UPDATE monitor_managed_bot_versions SET status='RECLAIMING',reason=coalesce(reason,$2)
       WHERE managed_bot_id=$1 AND status IN ('ACTIVE','RETIRED','CANDIDATE','CREATING') RETURNING upstream_bot_id`, [b.id, "停用：" + clip(String(args.reason), 150)])).rows;
     await tx.query(`UPDATE monitor_managed_bots SET status='RECLAIMED',updated_at=clock_timestamp() WHERE id=$1`, [b.id]);
@@ -510,9 +590,16 @@ const botConfigure: Handler = async (ctx, args) => {
 const dataQuery: Handler = async (ctx, args) => inTx(ctx, async tx => {
   if (ctx.task) {
     // A sub-Bot reads data only with the owner's grant for this task (an action grant "query", PA-02).
-    const grants = (await listGrants(tx, ctx.task.id)).items;
-    if (!grants.some(g => g.state === "active" && "action" in g.scope && g.scope.action === "query"))
-      throw new ToolError("PERMISSION_DENIED", "这项任务没有查数据的授权：停下说明需要查哪些数据，由主 Bot 向主人申请（grant_issue action:query）。");
+    const grants = (await listGrants(tx, ctx.task.id)).items.filter(g => g.state === "active" && "action" in g.scope && g.scope.action === "query");
+    if (!grants.length)
+      throw new ToolError("PERMISSION_DENIED", "这项任务没有查数据的授权：停下说明需要查哪些数据，由主 Bot 向主人申请（grant_issue action:query，可写 sources）。");
+    // Audit P2-8: a grant that names its sources covers only those.
+    const all = grants.some(g => !(g.scope as { sources?: string[] }).sources);
+    if (!all) {
+      const allowed = new Set(grants.flatMap(g => (g.scope as { sources?: string[] }).sources ?? []));
+      if (!args.source || !allowed.has(String(args.source)))
+        throw new ToolError("PERMISSION_DENIED", `这项任务只授权查这些数据源：${[...allowed].join("、")}。用 source 指定其中一个。`);
+    }
   }
   const limit = typeof args.limit === "number" ? args.limit : 20;
   const from = args.from ? Date.parse(String(args.from)) : Date.now() - 7 * 86_400_000;
@@ -541,7 +628,10 @@ const testRun: Handler = async ctx => {
   if (!criteria) throw new ToolError("NOT_FOUND", "这一版还没有固定的验收检查。");
   const { verifyFrozen } = await import("../managed-bots/runner.ts");
   const { verdict } = await verifyFrozen(criteria, 0, {});
-  return json({ passed: verdict.verdict === "PASSED", checks: verdict.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: clip(c.detail, 300) } : {}) })),
+  // The folder as it was checked: pr_create commits only this content (audit P2-9).
+  const folder = task.workspace ? folderDigest(task.workspace)?.digest ?? null : null;
+  // folder first: the ledger keeps at most 8 KB of the result, and pr_create reads it back.
+  return json({ passed: verdict.verdict === "PASSED", folder, checks: verdict.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: clip(c.detail, 300) } : {}) })),
     evidence: "tool-call:" + ctx.callId, note: "这是自检；最终以服务端独立验收为准，测试文件改了会直接判不通过。" });
 };
 
@@ -555,27 +645,33 @@ const sandboxExec: Handler = async (ctx, args) => {
   return json({ exitCode: run.exitCode, timedOut: run.timedOut, stdout: clip(run.stdout.slice(-3000), 3000), stderr: clip(run.stderr.slice(-1500), 1500) });
 };
 
-const git = (cwd: string, argv: string[]) => spawnSync("git", argv, { cwd, encoding: "utf8", timeout: 30_000,
-  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp", GIT_TERMINAL_PROMPT: "0", GIT_AUTHOR_NAME: "moni", GIT_AUTHOR_EMAIL: "moni@localhost",
-    GIT_COMMITTER_NAME: "moni", GIT_COMMITTER_EMAIL: "moni@localhost" } });
 const prCreate: Handler = async (ctx, args) => {
   const task = ctx.task!;
   const ws = task.workspace;
-  if (!ws || !existsSync(join(ws, ".git"))) throw new ToolError("NOT_FOUND", "任务目录不是 git 仓库（要先在任务目录里 git init 或 clone）。");
-  // pr_create needs evidence: a self-check of this attempt that passed.
-  const passed = await ctx.db.transaction(ctx.scope, tx => tx.query(`SELECT 1 FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-    AND task_id=$4 AND task_revision=$5 AND attempt=$6 AND tool='test_run' AND outcome='OK' AND result LIKE '{"passed":true%' LIMIT 1`,
-    [...owner(tx), task.id, task.revision, task.attempt]));
-  if (!passed.rowCount) throw new ToolError("EVIDENCE_REQUIRED", "先用 test_run 自检并全部通过，再开 PR。");
+  if (!ws) throw new ToolError("NOT_FOUND", "这项任务还没有工作目录。");
+  const refused = gitRefusal(ws);
+  if (refused) throw new ToolError("PERMISSION_DENIED", refused);
+  // pr_create needs evidence: the latest self-check of this attempt passed, on exactly the folder being committed.
+  const last = (await ctx.db.transaction(ctx.scope, tx => tx.query<{ result: string | null }>(`SELECT result FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND attempt=$6 AND tool='test_run' AND outcome='OK' ORDER BY at DESC LIMIT 1`,
+    [...owner(tx), task.id, task.revision, task.attempt]))).rows[0];
+  // The head of the stored result (it may be cut at 8 KB): {"passed":true,"folder":"<sha256>"
+  const checked = /^\{"passed":(true|false),"folder":(?:"([0-9a-f]{64})"|null)/.exec(last?.result ?? "");
+  if (checked?.[1] !== "true") throw new ToolError("EVIDENCE_REQUIRED", "先用 test_run 自检并全部通过，再开 PR。");
+  const now = folderDigest(ws);
+  if (!now) throw new ToolError("FAILED", "任务目录太大（超过 2 万个文件或 200 MB），不能确认提交的就是自检过的内容。");
+  if (!checked[2] || checked[2] !== now.digest) throw new ToolError("EVIDENCE_REQUIRED", "自检之后任务目录又改过了：再跑一次 test_run，通过后再开 PR。");
   const branch = `moni/${task.receipt.toLowerCase()}`;
-  for (const argv of [["checkout", "-B", branch], ["add", "-A"]]) {
-    const r = git(ws, argv);
+  for (const argv of [["checkout", "-B", branch], ["add", "-A", "--", ".", ...SECRET_PATHSPEC]]) {
+    const r = safeGit(ws, argv);
     if (r.status !== 0) throw new ToolError("FAILED", clip(`git ${argv[0]} 失败：${r.stderr}`, 300));
   }
-  const commit = git(ws, ["commit", "--allow-empty", "-m", clip(String(args.title), 120), "-m", `${String(args.body)}\n\n任务 ${task.receipt}，自检证据 test_run（本次执行）。`]);
+  const commit = safeGit(ws, ["commit", "--no-verify", "--allow-empty", "-m", clip(String(args.title), 120), "-m", `${String(args.body)}\n\n任务 ${task.receipt}，自检证据 test_run（本次执行）。`]);
   if (commit.status !== 0) throw new ToolError("FAILED", clip("git commit 失败：" + commit.stderr, 300));
-  const sha = git(ws, ["rev-parse", "HEAD"]).stdout.trim();
-  return json({ branch, commit: sha, note: "已在任务目录提交到评审分支；不推送、不合并，合并永远由人决定。" });
+  const sha = safeGit(ws, ["rev-parse", "HEAD"]).stdout.trim();
+  const skipped = now.files.filter(f => SECRET_FILE.test(f));
+  return json({ branch, commit: sha, ...(skipped.length ? { notCommitted: skipped.slice(0, 20) } : {}),
+    note: "已在任务目录提交到评审分支；不推送、不合并，合并永远由人决定。" + (skipped.length ? "像密钥的文件（.env、*.key 等）没有提交。" : "") });
 };
 
 const apiCall: Handler = async (ctx, args) => {

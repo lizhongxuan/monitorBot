@@ -20,7 +20,7 @@ describe("计数分类", () => {
   it("运行、排队、待核对、待确认、暂停分开计数，暂停中按运行算", () => {
     const tasks = [task("RUNNING"), task("PAUSING"), task("QUEUED"), task("QUEUED"), task("UNKNOWN"),
       task("NEEDS_CONFIRM"), task("PAUSED"), task("CHECKING"), task("DONE"), task("FAILED")];
-    expect(countTasks(tasks)).toEqual({ total: 10, running: 2, queued: 2, needsConfirm: 1, checking: 1, unknown: 1, paused: 1, done: 1, failed: 1 });
+    expect(countTasks(tasks)).toEqual({ total: 10, running: 2, queued: 2, needsConfirm: 1, checking: 1, unknown: 1, paused: 1, done: 1, failed: 1, cancelled: 0 });
     expect(countTasks([])).toMatchObject({ total: 0, running: 0, unknown: 0 });
   });
   it("每种状态与服务端 GET /tasks 的计数归类一致", () => {

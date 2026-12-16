@@ -78,14 +78,22 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     <header className="mb-line">{shield}<strong>{critical ? "需本人确认 · " + critical : choiceOnly ? "需要你决定" : question ? "需要你补充信息" : "需要你确认"}</strong>
       {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</header>
     <small className="task-confirm-of">{task.receipt} · {task.title} · {exec}</small>
-    <dl className="task-confirm-facts">
+    {c.explain ? <dl className="task-confirm-facts" data-explained="">
+      {/* Tool final audit P1-4 (design 9.1): what, why, effect, undo in plain words; the exact call is folded away. */}
+      <div><dt>做什么</dt><dd><b>{c.explain.what}</b></dd></div>
+      <div><dt>为什么</dt><dd>{c.explain.why}</dd></div>
+      <div><dt>影响</dt><dd>{c.explain.impact}</dd></div>
+      <div><dt>怎么回滚</dt><dd>{c.explain.rollback}</dd></div>
+      <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅这一次</dd></div>
+      {c.target && <details className="task-confirm-raw"><summary>原始参数</summary><code>{c.target}</code></details>}
+    </dl> : <dl className="task-confirm-facts">
       <div><dt>{choiceOnly ? "情况" : "动作"}</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}</>
         : critical || c.category !== "permission" ? <><code>{a.tool}</code>{a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}</>
         : <ActionSummary tool={a.tool} input={a.input} who={exec} why={`为了完成「${task.title}」`} />}</dd></div>
       {/* Review P2-A: a question's "target" is the question again; only operations show one. */}
       {!question && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
-    </dl>
+    </dl>}
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
     {expired && <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>}
     {choiceOnly && !expired && <>

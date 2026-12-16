@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 
 import { loadConfig } from "./config.ts";
-import { createPool, verifyPostgres18 } from "./db.ts";
+import { createPool, verifyAppRole, verifyPostgres18 } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
 import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
@@ -30,6 +30,7 @@ import { resolveWorkerScopes } from "./worker-scopes.ts";
 import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } from "./monitor/task-runner.ts";
 import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
+import { toolSweep } from "./monitor/tools/sweeps.ts";
 import { ledgerPass } from "./monitor/ledger/settle.ts";
 import {
   MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
@@ -4301,6 +4302,7 @@ async function run(): Promise<void> {
   const pool = createPool(config);
   const database = new MonitorDatabase(pool);
   await verifyPostgres18(pool);
+  await verifyAppRole(pool, config);
   if (config.personal) await initializeLocal(database,config.personal);
   if (config.localFixtureAuth) await seedLocalFixture(pool);
   const scopes = resolveWorkerScopes(config);
@@ -4332,7 +4334,13 @@ async function run(): Promise<void> {
   const reminders = setInterval(() => {
     if (scanning) return;
     scanning = true;
-    void (async () => { for (const scope of scopes) await generateTaskResultReminders(database, scope, { ledger: !!config.ledger }); })()
+    void (async () => {
+      for (const scope of scopes) {
+        await generateTaskResultReminders(database, scope, { ledger: !!config.ledger });
+        // Tool final audit P1-9/P2-6/P2-7/P2-14: pause deadlines, expired cards, interrupted approvals, unused sub-Bots.
+        await toolSweep(database, scope).catch(() => process.stderr.write("tool sweep failed\n"));
+      }
+    })()
       .catch(() => process.stderr.write("task result reminders failed\n")).finally(() => { scanning = false; });
   }, 5_000);
   // PA-21 L3: settle due goals and flag stale tasks every 5 s (database only, no model call).

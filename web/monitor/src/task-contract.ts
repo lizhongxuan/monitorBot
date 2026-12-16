@@ -10,9 +10,9 @@
 // state could not be confirmed; it is checked before anything is resent.
 export type TaskStatus =
   | "QUEUED" | "RUNNING" | "PAUSING" | "PAUSED" | "NEEDS_CONFIRM"
-  | "CHECKING" | "DONE" | "FAILED" | "UNKNOWN";
+  | "CHECKING" | "DONE" | "FAILED" | "UNKNOWN" | "CANCELLED";
 export const TASK_STATUSES: readonly TaskStatus[] = [
-  "QUEUED", "RUNNING", "PAUSING", "PAUSED", "NEEDS_CONFIRM", "CHECKING", "DONE", "FAILED", "UNKNOWN",
+  "QUEUED", "RUNNING", "PAUSING", "PAUSED", "NEEDS_CONFIRM", "CHECKING", "DONE", "FAILED", "UNKNOWN", "CANCELLED",
 ];
 
 // Acceptance is independent of status. A new revision resets it to NONE, and a
@@ -134,7 +134,10 @@ export interface TaskConfirmation {
   category?: TaskConfirmationCategory;
   // One short line naming what would be touched or changed.
   target?: string;
+  // Tool final audit P1-4 (design 9.1): a tool approval in plain words; target is then the exact call, folded away.
+  explain?: TaskConfirmationExplain;
 }
+export interface TaskConfirmationExplain { what: string; why: string; impact: string; rollback: string }
 // POST /tasks/:id/confirmations/:confirmationId -> TaskView.
 // Body {behavior:"allow"|"deny"} or {behavior:"answer",message}. A stale,
 // expired, replayed or mismatched answer is 409 and never reaches the executor.
@@ -151,6 +154,7 @@ export interface TaskCounts {
   paused: number;       // PAUSED
   done: number;         // DONE
   failed: number;       // FAILED
+  cancelled: number;    // CANCELLED (tool final audit P1-7: final, never resumed)
 }
 
 // POST /tasks -> AcceptTaskResult. Accepting never waits for an executor.

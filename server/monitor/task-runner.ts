@@ -9,7 +9,7 @@ import { issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
-import { authorizeCard, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
+import { authorizeCard, cardContentDigest, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
@@ -534,7 +534,8 @@ async function openConfirmation(tx: StoreTransaction, input: { taskId: string; r
   await voidCardConfirmations(tx, input.taskId, input.action.id, "执行端的待确认请求已变化");
   await requestConfirmation(tx, { taskId: input.taskId, revision: input.revision,
     action: input.action.kind === "permission" ? "tool.permission" : "question", actionDigest: input.action.id,
-    targetDigest: requestDigest([input.thread, input.sendId, input.action.id]), ttlMs: CONFIRMATION_TTL_MS });
+    targetDigest: requestDigest([input.thread, input.sendId, input.action.id]), ttlMs: CONFIRMATION_TTL_MS,
+    ...(input.action.kind === "permission" ? { contentDigest: cardContentDigest(input.action) } : {}) });
 }
 
 /**
@@ -630,9 +631,12 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { outcome } })) throw new Error("LEASE_LOST");
     // A confirmed stop either ends as PAUSED or, for a revise, queues the new
     // revision as the next attempt in the same thread. Unconfirmed stays UNKNOWN.
-    const status: TaskStatus = outcome === "UNKNOWN" ? "UNKNOWN" : revise ? "QUEUED" : "PAUSED";
+    // Tool final audit P1-7: a stop the owner asked for as a cancel ends the task (never queued again, never resumable).
+    const cancel = (await tx.query<{ reason: string | null }>(`SELECT cancel_reason AS reason FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
+      AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId])).rows[0]?.reason;
+    const status: TaskStatus = outcome === "UNKNOWN" ? "UNKNOWN" : cancel ? "CANCELLED" : revise ? "QUEUED" : "PAUSED";
     const summary = outcome === "UNKNOWN" ? (revise ? "旧版本未确认停止，新需求暂不执行" : "暂停未得到确认，执行端可能仍在运行")
-      : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
+      : cancel ? ("已取消，产物已保留：" + cancel).slice(0, 500) : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
     if (!await writeBack(tx, key, { status, summary })) return;
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,
       attempt: task.attempt + 1, continueThread: task.thread_id!, reason: "revise" }, 0, TASK_COMMAND_PRIORITY);
@@ -644,7 +648,7 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     await tx.query(`UPDATE monitor_task_commands SET status=$5,acked_at=clock_timestamp(),upstream_receipt=coalesce(upstream_receipt,'{}'::jsonb)||$6::jsonb
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND status='ACCEPTED'`,
       [user.organizationId, user.projectId, user.userId, p.commandId, outcome === "STOPPED" ? "APPLIED" : "UNKNOWN", JSON.stringify(receipt)]);
-    await appendAudit(tx, { action: revise ? "task.revise.stopped" : "task.paused", objectType: "task", objectId: p.taskId,
+    await appendAudit(tx, { action: cancel && outcome === "STOPPED" ? "task.cancel.stopped" : revise ? "task.revise.stopped" : "task.paused", objectType: "task", objectId: p.taskId,
       outcome: outcome === "STOPPED" ? "SUCCEEDED" : "FAILED", details: { commandId: p.commandId, ...receipt } });
   });
   const expired = command.age > pauseConfirmMs;

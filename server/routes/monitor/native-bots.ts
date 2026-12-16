@@ -96,7 +96,9 @@ const MAIN_TOOLS_HEAD="你有一组 MonitorBot 工具";
 export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MCP 服务 ${server}）：主人问交代给你的事、任务进度、暂停或继续、持续监控、出了什么问题时，`+
   `先用 task_progress、ledger_query、monitor_status、asset_health 查清再答，不凭记忆、不去本机文件里找；要做别的 MonitorBot 操作（派活、规则、采集器、授权、偏好、资产）先用 moni_find 找，再用 moni_call 调。`+
   `工具列表里看不到它们时（kiro 把它们放在按需加载的目录里），按 id 加载后再调，例如 tool::${server}::task_progress、tool::${server}::moni_find、tool::${server}::moni_call。`+
-  "说文件里写了什么之前，必须先用读文件工具真的读过；没读到就说没读到，不编。";
+  "说文件里写了什么之前，必须先用读文件工具真的读过；没读到就说没读到，不编。"+
+  // Tool final audit P1-6: a preference is saved with the tool, never written to a file; an attachment is read where it was put.
+  "主人让你记住偏好或以后的做法时，用 moni_find 找 user_profile_write 再用 moni_call 保存，不要写文件；主人发来的附件，直接读消息里给出的路径。";
 /** Any prompt this file ships for the main Bot (whatever its server), so a later version replaces it. */
 export const shippedMainPrompt=(soul:string|undefined)=>!!soul && soul.startsWith(instruction+MAIN_TOOLS_HEAD);
 

@@ -48,6 +48,8 @@ interface ChatHead extends ChatSummary {
 }
 interface Outgoing {
   decision?:ChatDecision;
+  // Tool final audit P1-6: a "remember this" turn; every native card is refused so the preference goes through user_profile_write.
+  refuseAll?:boolean;
   manual?:boolean;
   id: string;
   turnId: string;
@@ -245,7 +247,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
   // PA-08 (R4 integration): the owner's saved preferences, read before "你记得什么" is answered and passed to the main Bot.
   const preferences = toolRequest ? [] : await preferencesFor(tx);
-  const memoryQuestion = /你(都)?记得(什么|哪些)|你记住了(什么|哪些)|我的偏好/.test(message);
+  // Tool final audit P1-5: only a question about what is remembered is answered here; "记住我的偏好：…" is an
+  // instruction and goes to the main Bot (user_profile_write).
+  const memoryQuestion = MEMORY_QUESTION.test(message) && !MEMORY_INSTRUCTION.test(message);
   // R8 (R6/R6z finding, reproduced on the real base): the main Bot cannot see the task list and answered
   // "一共交给你几件" with a guess. The count comes from the task records instead (0 model calls).
   const countQuestion = !toolRequest && TASK_COUNT_QUESTION.test(message);
@@ -316,8 +320,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     WHERE ${scoped} AND chat_id=$4 AND id<>$5 AND preferences_digest IS NOT NULL AND status<>'FAILED' ORDER BY seq DESC LIMIT 1`,
     [...owner(tx), id, turnId])).rows[0]?.preferences_digest : undefined;
   await tx.query(`UPDATE monitor_chat_turns SET preferences_digest=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), turnId, carried]);
-  const outgoing = last === carried ? message : withPreferences(message, preferences, last !== undefined);
-  return { id, turnId, botId, version: 1, ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
+  const base = last === carried ? message : withPreferences(message, preferences, last !== undefined);
+  // Tool final audit P1-6 (real base, kiro): "以后汇报先说结论，请记下来" was written to a file and handed over as a task.
+  // With the gateway such a turn is the owner's preference: the Bot is told where it goes, and file tools are refused for it.
+  const saving = !!config.toolGateway && !!profile && PREFERENCE_INSTRUCTION.test(message) && !HANDS_ON.test(message);
+  const outgoing = saving ? base + "\n\n" + PREFERENCE_HINT : base;
+  return { id, turnId, botId, version: 1, ...(saving ? { refuseAll: true } : {}), ...(profile?{profile}:{}), ...(body.mode?{mode:body.mode}:{}), ...(body.attachment?{attachment:body.attachment}:{}), thread: chat?.thread ?? null,
     message: outgoing };
 }
 
@@ -343,6 +351,12 @@ export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
       : "监控需求在「监控」页审核后启用。你可以接着说别的。"].join("\n");
 }
 
+/** An instruction to remember how the owner wants things (not a task): saved with user_profile_write. */
+export const PREFERENCE_INSTRUCTION = /(记住|记下|记一下|帮我记|保存).{0,6}(偏好|习惯|以后)|(以后|今后|往后).{0,40}(记下|记住|记一下)|偏好[:：]|请记(住|下)/;
+const HANDS_ON = /文件|目录|代码|脚本|命令|网页|仓库|\.(txt|md|csv|json|ts|js|py)\b/i;
+export const PREFERENCE_HINT = "（MonitorBot：这是主人的偏好。用 moni_find 找到 user_profile_write，再用 moni_call 保存；不要写文件。）";
+export const MEMORY_QUESTION = /你(都)?记得(什么|哪些)|你记住了(什么|哪些)|(看看|查看|查一下|列出|说说).{0,4}我的偏好|我的偏好(是什么|有哪些|有什么|是啥|呢)|^我的偏好[？?]?$/;
+export const MEMORY_INSTRUCTION = /记住(?!了(什么|哪些))|记下|记一下|帮我记|保存|以后|改成|改为|设为|设置为|删掉|删除|忘掉/;
 export const TASK_COUNT_QUESTION = /(?:交给|交代给|交办给|派给|给)了?你(?:了)?(?:一共|总共)?(?:几|多少)件|(?:一共|总共|现在)(?:有)?(?:几|多少)件事|手上(?:有)?(?:几|多少)件/;
 
 /** R8: "how many things did I hand you", from the task records (newest first). */
@@ -353,7 +367,7 @@ export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: st
   const order = ["在做", "排队中", "等你确认", "待核对", "已暂停", "已完成", "没做成"];
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(bucket(r.status), (counts.get(bucket(r.status)) ?? 0) + 1);
-  const open = rows.filter(r => !["DONE", "FAILED"].includes(r.status)).slice(0, 5);
+  const open = rows.filter(r => !["DONE", "FAILED", "CANCELLED"].includes(r.status)).slice(0, 5);
   return [`你交给我的事一共 ${rows.length} 件：${order.filter(k => counts.get(k)).map(k => `${k} ${counts.get(k)}`).join("、")}。`,
     ...open.map(r => `- ${r.receipt}「${r.title}」· ${bucket(r.status)}`),
     "每件都在左侧「子会话」里，点开看进度。"].join("\n");

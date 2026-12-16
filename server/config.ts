@@ -8,6 +8,8 @@ export interface AppConfig {
   host: string;
   port: number;
   databaseUrl: string;
+  /** Tool final audit P1-8: the owner's connection for migrations (DATABASE_URL is the app's own role); defaults to DATABASE_URL. */
+  migrationDatabaseUrl?: string;
   sessionSecret: string;
   localFixtureAuth: boolean;
   /** Local storage profile. Absent on explicit test fixtures and hosted deployments. */
@@ -314,6 +316,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     host,
     port,
     databaseUrl,
+    ...(env.MONITOR_MIGRATION_DATABASE_URL?.trim() ? { migrationDatabaseUrl: env.MONITOR_MIGRATION_DATABASE_URL.trim() } : {}),
     sessionSecret,
     localFixtureAuth,
     ...(personal ? {personal:env.MONITOR_LOCAL_PROFILE==="previous-demo"?"previous-demo":"local"} : {}),

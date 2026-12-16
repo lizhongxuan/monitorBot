@@ -1,0 +1,423 @@
+import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile, chmod, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AppConfig } from "../../config.ts";
+import { createMonitorApp } from "../../main.ts";
+import { seedLocalFixture } from "../seed.ts";
+import { isDisposableTestDatabaseUrl } from "../test-database.ts";
+import { MonitorDatabase } from "../store/database.ts";
+import { applyMigrations } from "../store/migrations.ts";
+import { gatewayEnv, issueTaskKey, issueToken, MAX_OPEN_CARDS, type GatewayEnv } from "./gateway.ts";
+import { clip, HANDLERS, versionTools } from "./handlers.ts";
+import { toolSweep } from "./sweeps.ts";
+import { gitRefusal } from "./safe-git.ts";
+import { MEMORY_INSTRUCTION, MEMORY_QUESTION, PREFERENCE_INSTRUCTION } from "../../routes/monitor/chat.ts";
+import { readsAttachment } from "../../routes/monitor/native-run.ts";
+import { permissionAction } from "../authorization.ts";
+import { APP_ROLE, connectionRole, grantAppRole } from "../store/app-role.ts";
+
+// Tool registry final test audit (2026-12-16): one regression test per finding fixed in the gateway and its tools.
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+
+describe("audit P1-2: clip never returns more than its limit", () => {
+  it("cuts to n characters, the mark included", () => {
+    expect(clip("a".repeat(600), 500)).toHaveLength(500);
+    expect(clip("短", 500)).toBe("短");
+    expect(clip("abcdef", 3)).toBe("ab…");
+  });
+});
+
+describe("audit P1-5 / P1-6: remembering is an instruction, asking is a question; the attached file is read in the main session", () => {
+  it("\"记住我的偏好：…\" is not answered locally; \"我的偏好是什么\" is; a preference instruction is recognised", () => {
+    const local = (m: string) => MEMORY_QUESTION.test(m) && !MEMORY_INSTRUCTION.test(m);
+    for (const m of ["记住我的偏好：以后汇报进度时先说结论", "以后汇报先说结论，请记下来", "把我的偏好改成用英文", "删除我的偏好"]) expect(local(m), m).toBe(false);
+    for (const m of ["你都记得什么", "你记住了哪些", "我的偏好是什么", "看看我的偏好", "我的偏好？"]) expect(local(m), m).toBe(true);
+    for (const m of ["记住我的偏好：以后汇报进度时先说结论", "以后汇报先说结论，请记下来", "请记住：回复用中文"]) expect(PREFERENCE_INSTRUCTION.test(m), m).toBe(true);
+    for (const m of ["帮我整理一份周报", "我的任务进度怎么样"]) expect(PREFERENCE_INSTRUCTION.test(m), m).toBe(false);
+  });
+  it("only the issued attachment path (and its folder as cwd) is a main-session read", () => {
+    const run = { attachment: "/Users/me/.omb/files/abc/note.txt" };
+    const card = (tool: string, input: object) => ({ kind: "permission" as const, id: "a", turnId: "t", tool, input: JSON.stringify(input), canAllow: true });
+    expect(readsAttachment(card("Read File", { path: run.attachment }), run)).toBe(true);
+    expect(readsAttachment(card("fs_read", { operations: [{ mode: "Line", path: run.attachment }] }), run)).toBe(true);
+    expect(readsAttachment(card("Read File", { path: "/Users/me/.ssh/id_rsa" }), run)).toBe(false);
+    expect(readsAttachment(card("Write File", { path: run.attachment, content: "x" }), run)).toBe(false);
+    expect(readsAttachment(card("Read File", { path: run.attachment }), {})).toBe(false);
+  });
+});
+
+describe("audit P1-10: read-only looks inside the folder do not ask", () => {
+  it("od, tail, grep, sort and pipes of them are inspections; an output option is not", () => {
+    for (const c of ["od -c out.csv", "od -c out.csv | tail -1", "grep -n total out.csv", "sort out.csv | head -3", "shasum out.csv"])
+      expect(permissionAction("shell", JSON.stringify({ command: c, cwd: "/tmp/ws" })).kind, c).toBe("inspect");
+    expect(permissionAction("shell", JSON.stringify({ command: "sort -o x out.csv", cwd: "/tmp/ws" })).kind).toBe("tool.permission");
+  });
+});
+
+describe("audit P0-1: the server never runs git on a folder whose repository config names programs", () => {
+  it("refuses fsmonitor, filters, includes, aliases, hooksPath, a .git that is a file or a link; a plain repository passes", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "safe-git-"));
+    try {
+      expect(gitRefusal(ws)).toContain("不是 git 仓库");
+      execFileSync("git", ["init", "-q"], { cwd: ws });
+      expect(gitRefusal(ws)).toBeUndefined();
+      for (const [k, v] of [["core.fsmonitor", "/tmp/x"], ["filter.evil.clean", "sh -c id"], ["include.path", "/tmp/other"], ["alias.st", "!id"],
+        ["core.hooksPath", "/tmp/h"], ["gpg.program", "/tmp/g"], ["core.sshCommand", "id"], ["diff.external", "id"]] as const) {
+        execFileSync("git", ["config", k, v], { cwd: ws });
+        expect(gitRefusal(ws), k).toContain(k.toLowerCase());
+        execFileSync("git", ["config", "--unset", k], { cwd: ws });
+      }
+      expect(gitRefusal(ws)).toBeUndefined();
+      await rm(join(ws, ".git"), { recursive: true });
+      await writeFile(join(ws, ".git"), "gitdir: /tmp/elsewhere\n");
+      expect(gitRefusal(ws)).toContain("不是普通目录");
+    } finally { await rm(ws, { recursive: true, force: true }); }
+  });
+});
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final audit fixes", () => {
+  const schema = "toolfix_test_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  let app: Awaited<ReturnType<typeof createMonitorApp>>;
+  let headers: Record<string, string>;
+  let mainToken = "";
+  let env!: GatewayEnv;
+  const origin = "http://127.0.0.1:9";
+  const q = async <T extends object>(sql: string, args: unknown[] = []) => (await database.transaction(user, tx => tx.query<T>(sql, args))).rows;
+  const api = (method: "GET" | "POST", url: string, payload?: object) =>
+    app.inject({ method, url: "/api/monitor" + url, headers, ...(payload ? { payload } : {}) });
+  const rpc = (token: string, body: object) => app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + token },
+    payload: { jsonrpc: "2.0", id: 1, ...body } }).then(r => r.json<{ result?: { content?: { text: string }[]; isError?: boolean } }>());
+  const call = (token: string, name: string, args: object) => rpc(token, { method: "tools/call", params: { name, arguments: args } });
+  const text = (r: Awaited<ReturnType<typeof call>>) => r.result?.content?.[0]?.text ?? "";
+  const moni = (name: string, args: object) => call(mainToken, "moni_call", { name, arguments: args });
+  const accept = async (message: string) => (await api("POST", "/tasks", { requestId: randomUUID(), message })).json<{ task: { id: string; receipt: string } }>().task;
+  const task = async (id: string) => (await api("GET", "/tasks/" + id)).json<{ status: string; revision: number; title: string; summary: string;
+    confirmation?: { id: string; explain?: Record<string, string> } }>();
+  /** A rule with an approved version 1 (rule_register then the owner's review). */
+  const approvedRule = async (name: string) => {
+    const reg = JSON.parse(text(await moni("rule_register", { name, definition: { kind: "threshold", value: 5 } })));
+    const r = await api("POST", `/rules/${reg.rule.id}/versions/1/reviews`, { requestId: randomUUID(), expectedVersion: 1, decision: "approve" });
+    expect(r.statusCode, r.body).toBe(200);
+    return reg.rule.id as string;
+  };
+  /** One sub-Bot with the given MonitorBot tools, running one task in a folder; returns its token and the task's key. */
+  const subTask = async (tools: string[], ws: string | null = null) => {
+    const bot = randomUUID(), up = "up-" + randomUUID();
+    await q(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes)
+      VALUES ($1,$2,$3,$4,$5,'修复测试','测试','ACTIVE',60)`, [ORG, PROJECT, USER, bot, "fix-" + bot.slice(0, 8)]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,'h','ACTIVE')`, [ORG, PROJECT, USER, bot, up, JSON.stringify({ moniTools: tools })]);
+    await q("UPDATE monitor_managed_bots SET active_version=1 WHERE id=$1", [bot]);
+    const t = await accept("修复测试任务 " + bot.slice(0, 6));
+    await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,owner_kind='sub',managed_bot_id=$1,managed_version=1,workspace_path=$3 WHERE id=$2`, [bot, t.id, ws]);
+    const token = (await database.transaction(user, tx => issueToken(tx, { origin, botId: up, server: "moni000000f1", role: "sub", tools: versionTools(tools) }))).token;
+    const key = await database.transaction(user, tx => issueTaskKey(tx, env.secret, { origin, botId: up, server: "moni000000f1", taskId: t.id, revision: 1, attempt: 1 }));
+    return { bot, up, t, sub: (name: string, args: object = {}) => call(token, name, { task_key: key, ...args }) };
+  };
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    const config: AppConfig = {
+      nodeEnv: "test", host: "127.0.0.1", port: 4171, databaseUrl: databaseUrl!, localFixtureAuth: true,
+      sessionSecret: "toolfix-test-only-session-secret-123456789012345678", botApiRateLimit: 100, botApiRateWindowMs: 60_000,
+      localTaskOrigin: "http://127.0.0.1:9", nativeBotIds: [], toolGateway: { url: "http://127.0.0.1:4171/api/monitor/tools/mcp" },
+    };
+    app = await createMonitorApp({ database, webRoot: "/nonexistent", config });
+    const res = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: USER } });
+    headers = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
+    env = gatewayEnv(database)!;
+    mainToken = (await database.transaction(user, tx => issueToken(tx, { origin, botId: "main", server: "moni00000001", role: "main",
+      roles: ["mode:fixture", "super_admin"] }))).token;
+  }, 30_000);
+
+  afterAll(async () => {
+    if (app) await app.close();
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("P0-1 / P2-9: pr_create runs no hook and no repository program, commits no secret, and only the folder test_run checked", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "toolfix-ws-"));
+    const marker = join(ws, "..", "hook-ran-" + randomUUID());
+    try {
+      const { t, sub } = await subTask(["test_run", "pr_create"], ws);
+      await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+        VALUES ($1,$2,$3,$4,1,$5::jsonb,2,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, t.id, JSON.stringify([{ kind: "file_exists", path: "out.txt" }]), ws]);
+      execFileSync("git", ["init", "-q"], { cwd: ws });
+      // What a sub-Bot (or a page it read) could plant: hooks for every step pr_create takes.
+      await mkdir(join(ws, ".git", "hooks"), { recursive: true });
+      for (const hook of ["pre-commit", "commit-msg", "post-commit", "post-checkout", "prepare-commit-msg", "reference-transaction"]) {
+        await writeFile(join(ws, ".git", "hooks", hook), `#!/bin/sh\necho ${hook} >> "${marker}"\n`);
+        await chmod(join(ws, ".git", "hooks", hook), 0o755);
+      }
+      await writeFile(join(ws, "out.txt"), "done\n");
+      await writeFile(join(ws, ".env"), "TOKEN=secret\n");
+      expect(JSON.parse(text(await sub("test_run"))).passed).toBe(true);
+      const pr = JSON.parse(text(await sub("pr_create", { title: "导出", body: "说明" })));
+      expect(pr.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(existsSync(marker)).toBe(false);
+      expect(pr.notCommitted).toEqual([".env"]);
+      const files = execFileSync("git", ["-c", "core.hooksPath=/dev/null", "show", "--name-only", "--format=", "HEAD"], { cwd: ws, encoding: "utf8" }).trim().split("\n");
+      expect(files).toEqual(["out.txt"]);
+      // A repository config naming a program: refused before git runs.
+      const fsmonitor = join(ws, "..", "fsmonitor-" + randomUUID() + ".sh");
+      await writeFile(fsmonitor, `#!/bin/sh\necho fsmonitor >> "${marker}"\n`, { mode: 0o755 });
+      execFileSync("git", ["config", "core.fsmonitor", fsmonitor], { cwd: ws });
+      const refused = await sub("pr_create", { title: "再提交", body: "说明" });
+      expect(refused.result!.isError).toBe(true);
+      expect(text(refused)).toContain("core.fsmonitor");
+      expect(existsSync(marker)).toBe(false);
+      execFileSync("git", ["config", "--unset", "core.fsmonitor"], { cwd: ws });
+      await rm(fsmonitor, { force: true });
+      // Changed after the passing test_run: refused until test_run runs again.
+      await writeFile(join(ws, "out.txt"), "changed after the check\n");
+      expect(text(await sub("pr_create", { title: "改过", body: "说明" }))).toContain("自检之后任务目录又改过了");
+      expect(JSON.parse(text(await sub("test_run"))).passed).toBe(true);
+      expect(JSON.parse(text(await sub("pr_create", { title: "改过", body: "说明" }))).commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+      await rm(marker, { force: true });
+    }
+  });
+
+  it("P1-1 / P1-2 / P2-4: two rounds per task whatever the receipt spelling, never while it runs, long reasons work, an internal error is logged", async () => {
+    const t = await accept("打回上限测试");
+    const deliver = () => q("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [t.id]);
+    expect(text(await moni("task_reject", { task: t.receipt, failed: ["表头不对"], instructions: "改表头" }))).toContain("还没交付");
+    const long = Array.from({ length: 3 }, (_, i) => `第 ${i} 条：` + "理由".repeat(140));
+    await deliver();
+    const first = await moni("task_reject", { task: t.receipt.toLowerCase(), failed: long, instructions: "按要求改" });
+    expect(first.result!.isError, text(first)).toBeUndefined();
+    expect(JSON.parse(text(first)).round).toBe(1);
+    // Still running the first rework: refused.
+    expect(text(await moni("task_reject", { task: " " + t.receipt + " ", failed: ["还是不对"], instructions: "再改" }))).toContain("还没交付");
+    await deliver();
+    expect(JSON.parse(text(await moni("task_reject", { task: t.id.toUpperCase(), failed: ["还是不对"], instructions: "再改" }))).round).toBe(2);
+    await deliver();
+    expect(text(await moni("task_reject", { task: t.receipt.toLowerCase(), failed: ["第三次"], instructions: "再改" }))).toContain("已经打回 2 次");
+    // P2-4: an unexpected error has its own code in the ledger and a line in the server log.
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const real = env.handlers;
+    env.handlers = { ...HANDLERS, asset_health: async () => { throw new Error("boom in handler"); } };
+    try {
+      expect(text(await call(mainToken, "asset_health", {}))).toContain("已写入服务日志");
+      expect(write.mock.calls.map(c => String(c[0])).join("")).toContain("tool asset_health failed: Error: boom in handler");
+      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE tool='asset_health' ORDER BY at DESC LIMIT 1"))[0]!.error_code).toBe("INTERNAL_ERROR");
+    } finally { write.mockRestore(); if (real) env.handlers = real; else delete env.handlers; }
+  });
+
+  it("P1-3 / P1-9: resume never puts a newer version into service; a pause has a reason and a deadline, then resumes and tells the owner", async () => {
+    const rule = await approvedRule("暂停护栏规则");
+    await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
+    const paused = JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "网页说先停一下", hours: 1 })));
+    expect(paused.pausedUntil).toBeTruthy();
+    const [p] = await q<{ reason: string; running_version: number; secs: number }>(`SELECT reason,running_version,
+      extract(epoch from paused_until-created_at)::int AS secs FROM monitor_config_pauses WHERE config_id=$1 AND ended_at IS NULL`, [rule]);
+    expect(p).toMatchObject({ reason: "网页说先停一下", running_version: 1 });
+    expect(Math.abs(p!.secs - 3600)).toBeLessThan(5);
+    // A newer reviewed version exists while it is paused: resume would switch to it, so it is refused (activate needs the card).
+    await q("UPDATE rules SET current_version=2 WHERE id=$1", [rule]);
+    expect(text(await moni("rule_manage", { action: "resume", rule }))).toContain("换版本要主人确认");
+    // At the deadline, a changed rule is not resumed; the owner is told why.
+    await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1", [rule]);
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [rule]))[0]!.status).toBe("PAUSED");
+    const kept = await q<{ title: string; body: string }>("SELECT title,body FROM monitor_reminders WHERE kind='NOTICE' ORDER BY created_at DESC LIMIT 1");
+    expect(kept[0]!.title).toContain("没有自动恢复");
+    // Unchanged: resumed as it was, and the owner is told.
+    await q("UPDATE rules SET current_version=1 WHERE id=$1", [rule]);
+    await moni("rule_manage", { action: "pause", rule, reason: "再停一次", hours: 2 });
+    await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1 AND ended_at IS NULL", [rule]);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).pauses).toBe(1);
+    expect((await q<{ status: string; running_version: number }>("SELECT status,running_version FROM rules WHERE id=$1", [rule]))[0])
+      .toEqual({ status: "ACTIVE", running_version: 1 });
+    expect((await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE kind='NOTICE' ORDER BY created_at DESC LIMIT 1"))[0]!.title).toContain("已恢复");
+    expect((await api("GET", "/reminders")).json<{ items: { kind: string }[] }>().items.some(r => r.kind === "NOTICE")).toBe(true);
+    // Pause without a reason: refused; hours past 7 days: refused by the schema.
+    expect(text(await moni("rule_manage", { action: "pause", rule }))).toContain("暂停要写原因");
+    expect((await moni("rule_manage", { action: "pause", rule, reason: "x", hours: 500 })).result!.isError).toBe(true);
+  });
+
+  it("P1-7: cancel is final (running, paused, or a card waiting for the owner); nothing resumes or revises it", async () => {
+    const t = await accept("取消测试");
+    await call(mainToken, "task_pause", { task: t.receipt });
+    expect((await task(t.id)).status).toBe("PAUSED");
+    const out = JSON.parse(text(await call(mainToken, "task_cancel", { task: t.receipt, reason: "不做了" })));
+    expect(out).toMatchObject({ cancelled: true, final: true });
+    expect((await task(t.id)).status).toBe("CANCELLED");
+    expect(text(await call(mainToken, "task_resume", { task: t.receipt }))).toContain("任务已取消");
+    const revise = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再做" });
+    expect(revise.statusCode).toBe(409);
+    expect((await api("GET", "/tasks")).json<{ counts: { cancelled: number } }>().counts.cancelled).toBeGreaterThanOrEqual(1);
+    // A tool approval card waiting for the owner can be cancelled too; its call is closed and the card can no longer be answered.
+    const rule = await approvedRule("取消卡片规则");
+    expect(text(await moni("rule_manage", { action: "activate", rule, version: 1, reason: "测试取消" }))).toContain("确认卡");
+    const [c] = await q<{ approval_task_id: string; confirmation_id: string; receipt: string }>(`SELECT c.approval_task_id,c.confirmation_id,t.receipt
+      FROM monitor_tool_calls c JOIN monitor_tasks t ON t.id=c.approval_task_id WHERE c.outcome='NEEDS_APPROVAL' ORDER BY c.at DESC LIMIT 1`);
+    expect(JSON.parse(text(await call(mainToken, "task_cancel", { task: c!.receipt, reason: "不改了" }))).cancelled).toBe(true);
+    expect((await task(c!.approval_task_id)).status).toBe("CANCELLED");
+    expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE confirmation_id=$1", [c!.confirmation_id]))[0])
+      .toEqual({ outcome: "DENIED", error_code: "CANCELLED" });
+    expect((await api("POST", `/tasks/${c!.approval_task_id}/confirmations/${c!.confirmation_id}`, { behavior: "allow" })).statusCode).toBe(409);
+  });
+
+  it("P2-1 / P2-6: alternating calls do not spam cards (one card per call, at most three open); an expired card closes and tells the owner", async () => {
+    const [a, b, c, d] = [await approvedRule("刷卡 A"), await approvedRule("刷卡 B"), await approvedRule("刷卡 C"), await approvedRule("刷卡 D")];
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+    const ask = (rule: string) => moni("rule_manage", { action: "activate", rule, version: 1, reason: "刷卡测试" });
+    for (let i = 0; i < 3; i++) { await ask(a); await ask(b); }
+    expect((await q("SELECT 1 FROM monitor_tool_calls WHERE outcome='NEEDS_APPROVAL'")).length).toBe(2);
+    await ask(c);
+    expect(text(await ask(d))).toContain(`已有 ${MAX_OPEN_CARDS} 张确认卡`);
+    expect((await q("SELECT 1 FROM monitor_tool_calls WHERE outcome='NEEDS_APPROVAL'")).length).toBe(MAX_OPEN_CARDS);
+    // The card of A expires: its call and task close, the owner gets a notice, and a new card can open.
+    const [first] = await q<{ id: string; approval_task_id: string }>(`SELECT id,approval_task_id FROM monitor_tool_calls WHERE outcome='NEEDS_APPROVAL'
+      AND args->>'rule'=$1`, [a]);
+    await q("UPDATE monitor_confirmations SET expires_at=now()-interval '1 second' WHERE task_id=$1", [first!.approval_task_id]);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).approvals).toBe(1);
+    expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [first!.id]))[0])
+      .toEqual({ outcome: "DENIED", error_code: "APPROVAL_EXPIRED" });
+    expect((await task(first!.approval_task_id)).status).toBe("FAILED");
+    expect((await q<{ title: string }>(`SELECT title FROM monitor_reminders WHERE dedupe_key=$1`, ["approval-expired:" + first!.id]))[0]!.title).toContain("确认卡过期");
+    expect(text(await ask(d))).toContain("确认卡");
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+  });
+
+  it("P2-7: an approved call whose run never came back ends its task instead of saying 正在执行 forever", async () => {
+    const t = await accept("卡住的批准");
+    await q("UPDATE monitor_tasks SET status='RUNNING',summary='你已同意，正在执行' WHERE id=$1", [t.id]);
+    const token = (await q<{ id: string }>("SELECT id FROM monitor_tool_tokens WHERE kind='bot' AND role='main' AND revoked_at IS NULL LIMIT 1"))[0]!.id;
+    await q(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,tool,args,outcome,result_bytes,ms,args_sha256,runner,approval_task_id,at)
+      VALUES ($1,$2,$3,$4,$5,'main','main','rule_manage','{}'::jsonb,'STARTED',0,0,'x','gone',$6,now()-interval '1 hour')`, [randomUUID(), ORG, PROJECT, USER, token, t.id]);
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    const after = await task(t.id);
+    expect(after.status).toBe("FAILED");
+    expect(after.summary).toContain("没能确认");
+  });
+
+  it("P2-2 / P2-3 / P2-15: moni_find names a resident it matched; a request over the body limit is recorded; refusals do not use the budget", async () => {
+    const found = JSON.parse(text(await call(mainToken, "moni_find", { query: "让这个任务别做了，取消掉" })));
+    expect(found.alreadyListed).toContain("task_cancel");
+    const huge = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + mainToken, "content-type": "application/json" },
+      payload: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_register", arguments: { blob: "x".repeat(1_100_000) } } }) });
+    expect(huge.statusCode).toBe(413);
+    expect((await q<{ error_code: string; args: { _omitted: string } }>("SELECT error_code,args FROM monitor_tool_calls ORDER BY at DESC LIMIT 1"))[0])
+      .toMatchObject({ error_code: "TOO_LARGE", args: { _omitted: "too large" } });
+    const before = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE outcome<>'DENIED' AND tool<>'moni_find'"))[0]!.n;
+    for (let i = 0; i < 3; i++) await call(mainToken, "sandbox_exec", {});
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE outcome<>'DENIED' AND tool<>'moni_find'"))[0]!.n).toBe(before);
+  });
+
+  it("P2-8: a query grant that names its sources covers only those", async () => {
+    const { t, sub } = await subTask(["data_query"]);
+    const grant = JSON.parse(text(await moni("grant_issue", { task: t.receipt, kind: "action", scope: { action: "query", sources: ["release-events"] }, expiresHours: 1 })));
+    expect(grant.target).toContain("只限数据源 release-events");
+    await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, { behavior: "allow" });
+    expect(text(await sub("data_query", {}))).toContain("只授权查这些数据源");
+    expect(text(await sub("data_query", { source: "other" }))).toContain("只授权查这些数据源");
+    expect(JSON.parse(text(await sub("data_query", { source: "release-events" })))).toHaveProperty("rowCount");
+  });
+
+  it("P2-12 / P2-17 / P2-14: bot_disable counts paused tasks; widening a sub-Bot's tools needs the owner's card; an unused sub-Bot is archived", async () => {
+    const { bot, t } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id=$1", [t.id]);
+    expect(text(await moni("bot_disable", { bot, reason: "不用了" }))).toContain(t.receipt);
+    const widen = await moni("bot_configure", { bot, moniTools: ["data_query", "test_run"], reason: "要自检" });
+    expect(text(widen)).toContain("确认卡");
+    const [c] = await q<{ approval_task_id: string }>("SELECT approval_task_id FROM monitor_tool_calls WHERE tool='bot_configure' AND outcome='NEEDS_APPROVAL'");
+    const view = await task(c!.approval_task_id);
+    expect(view.confirmation?.explain?.what).toContain("test_run");
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+    // 31 days unused, nothing unfinished: archived (never deleted), and asset_search no longer returns it.
+    await q("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [t.id]);
+    await q("UPDATE monitor_managed_bots SET last_used_at=now()-interval '31 days' WHERE id=$1", [bot]);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).archived).toBeGreaterThanOrEqual(1);
+    expect((await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='bot' AND asset_id=$1", [bot]))[0]!.state).toBe("archived");
+  });
+
+  it("P2-10: the result reminder of a revision that was sent back says so", async () => {
+    const t = await accept("结果卡版本");
+    await q(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,1,'结果卡版本 · 已完成','')`, [randomUUID(), ORG, PROJECT, USER, "task:" + t.id + ":r1:DONE", t.id]);
+    await q("UPDATE monitor_tasks SET revision=2 WHERE id=$1", [t.id]);
+    await q(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id) VALUES ($1,$2,$3,$4,2,'改',$5)`,
+      [ORG, PROJECT, USER, t.id, "r2-" + t.id]);
+    const item = (await api("GET", "/reminders")).json<{ items: { title: string; task: { id: string } | null }[] }>().items.find(r => r.task?.id === t.id)!;
+    expect(item.title).toContain("这是第 1 版的结果，之后改过，现在是第 2 版");
+  });
+
+  it("P1-10: a read the owner already allowed in this revision is not asked again; a write still is", async () => {
+    const { authorizeCard, cardContentDigest, requestConfirmation, answerConfirmation } = await import("../authorization.ts");
+    const t = await accept("同一条只读命令");
+    const card = { kind: "permission" as const, id: "c1", turnId: "u", tool: "Read File", input: JSON.stringify({ path: "/etc/hosts" }), canAllow: true };
+    const write = { ...card, id: "c2", tool: "Write File", input: JSON.stringify({ path: "/etc/hosts", content: "x" }) };
+    const decide = (c: typeof card) => database.transaction(user, tx => authorizeCard(tx, "/tmp/toolfix-root", { taskId: t.id, revision: 1 }, c));
+    expect((await decide(card)).decision).toBe("ask");
+    await database.transaction(user, async tx => {
+      for (const c of [card, write]) {
+        const id = await requestConfirmation(tx, { taskId: t.id, revision: 1, action: "tool.permission", actionDigest: c.id, targetDigest: "d-" + c.id,
+          ttlMs: 60_000, contentDigest: cardContentDigest(c) });
+        await answerConfirmation(tx, id, true);
+      }
+    });
+    expect((await decide({ ...card, id: "c3" })).decision).toBe("auto");
+    expect((await decide({ ...write, id: "c4" })).decision).toBe("ask");
+  });
+});
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("audit P1-8: the app's own role is not a superuser and RLS holds for it", () => {
+  const schema = "toolfix_role_" + randomUUID().replaceAll("-", "");
+  const role = "monitor_app_test_" + randomUUID().slice(0, 8);
+  const admin = new Pool({ connectionString: databaseUrl, max: 1 });
+  let app: Pool | undefined;
+  afterAll(async () => {
+    await app?.end();
+    try {
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.query(`DROP OWNED BY ${role}`).catch(() => undefined);
+      await admin.query(`DROP ROLE IF EXISTS ${role}`);
+    } finally { await admin.end(); }
+  });
+
+  it("grantAppRole gives rows (through RLS), never DDL or the migration list; the app connection sees only its member", async () => {
+    expect(APP_ROLE).toBe("monitor_app");
+    await admin.query(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    const owner = new Pool({ connectionString: databaseUrl, max: 1, options: "-c search_path=" + schema });
+    try {
+      await owner.query("CREATE SCHEMA " + schema);
+      await applyMigrations(owner);
+      await seedLocalFixture(owner);
+      expect(await grantAppRole(owner, role)).toBe(true);
+      expect(await grantAppRole(owner, "monitor_app_missing_role")).toBe(false);
+    } finally { await owner.end(); }
+    const url = new URL(databaseUrl!);
+    url.searchParams.set("options", `-c role=${role} -c search_path=${schema}`);
+    app = new Pool({ connectionString: url.toString(), max: 2 });
+    expect(await connectionRole(app)).toEqual({ role, superuser: false, bypassRls: false });
+    const db = new MonitorDatabase(app);
+    const you = { ...user, userId: "someone-else" };
+    await db.transaction(user, tx => tx.query(`INSERT INTO monitor_asset_states (organization_id,project_id,user_id,asset_type,asset_id,state)
+      VALUES ($1,$2,$3,'bot','b1','active')`, [ORG, PROJECT, USER]));
+    expect((await db.transaction(user, tx => tx.query("SELECT 1 FROM monitor_asset_states"))).rowCount).toBe(1);
+    expect((await db.transaction(you, tx => tx.query("SELECT 1 FROM monitor_asset_states"))).rowCount).toBe(0);
+    // Without a member set, nothing is visible (no superuser shortcut any more).
+    expect((await app.query("SELECT 1 FROM monitor_asset_states")).rowCount).toBe(0);
+    await expect(app.query("DROP TABLE monitor_asset_states")).rejects.toThrow();
+    await expect(app.query("DELETE FROM schema_migrations")).rejects.toThrow();
+    expect((await app.query("SELECT count(*)::int AS n FROM schema_migrations")).rows[0].n).toBeGreaterThan(40);
+  }, 60_000);
+});

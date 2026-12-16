@@ -1493,7 +1493,7 @@ export async function sweepManaged(deps: ManagedDeps, user: StoreScope) {
       // The same lock bind() takes: a task is either bound before this, or sees RECLAIMING and is refused.
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["managed-bind", v.managed_bot_id, v.version])]);
       const live = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2
-        AND t.user_id=$3 AND t.managed_bot_id=$4 AND t.managed_version=$5 AND t.status NOT IN ('DONE','FAILED')`,
+        AND t.user_id=$3 AND t.managed_bot_id=$4 AND t.managed_version=$5 AND t.status NOT IN ('DONE','FAILED','CANCELLED')`,
         [...owner(tx), v.managed_bot_id, v.version])).rows[0]!.n;
       if (live) return false;
       const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='RECLAIMING',reason=coalesce(reason,$4)

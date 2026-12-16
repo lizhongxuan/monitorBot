@@ -154,12 +154,15 @@ type Row = {
   id: string; kind: ReminderKind; state: ReminderState; title: string; body: string; eventId: string | null;
   notificationId: string | null; taskId: string | null; taskRevision: number | null; receipt: string | null; taskTitle: string | null;
   createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
-  goalId?: string | null; goalTitle?: string | null;
+  goalId?: string | null; goalTitle?: string | null; currentRevision?: number | null;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
   return {
-    id: row.id, kind: row.kind, state: row.state, title: row.title, body: row.body, eventId: row.eventId, notificationId: row.notificationId,
+    // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".
+    id: row.id, kind: row.kind, state: row.state,
+    title: row.kind === "RESULT" && row.taskRevision && row.currentRevision && row.currentRevision > row.taskRevision
+      ? `${row.title}（这是第 ${row.taskRevision} 版的结果，之后改过，现在是第 ${row.currentRevision} 版）`.slice(0, 300) : row.title, body: row.body, eventId: row.eventId, notificationId: row.notificationId,
     task: row.taskId ? { id: row.taskId, receipt: row.receipt, revision: row.taskRevision, title: row.taskTitle } : null,
     createdAt: row.createdAt.toISOString(), shownAt: iso(row.shownAt), readAt: iso(row.readAt),
     showAttempts: row.showAttempts, lastShowError: row.lastShowError,
@@ -170,7 +173,7 @@ function view(row: Row): ReminderView {
 const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId", r.notification_id AS "notificationId",
   r.task_id AS "taskId", coalesce(r.task_revision, t.revision) AS "taskRevision", t.receipt, t.title AS "taskTitle",
   r.created_at AS "createdAt", r.shown_at AS "shownAt", r.read_at AS "readAt", r.show_attempts AS "showAttempts",
-  r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle"`;
+  r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle", t.revision AS "currentRevision"`;
 const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
   AND t.user_id=r.user_id AND t.id=r.task_id
   LEFT JOIN monitor_work_goals g ON g.organization_id=r.organization_id AND g.project_id=r.project_id

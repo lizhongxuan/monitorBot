@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import type { AppConfig } from "./config.ts";
+import { checkAppRole } from "./monitor/store/app-role.ts";
 
 export function createPool(config: AppConfig): Pool {
   const pool = new Pool({
@@ -14,6 +15,12 @@ export function createPool(config: AppConfig): Pool {
     console.error("database idle client error");
   });
   return pool;
+}
+
+/** Tool final audit P1-8: the app's connection must not skip RLS (refused in production or with MONITOR_REQUIRE_APP_ROLE=1, else logged). */
+export async function verifyAppRole(pool: Pool, config: Pick<AppConfig, "nodeEnv">): Promise<void> {
+  const warning = await checkAppRole(pool, { nodeEnv: config.nodeEnv, require: process.env.MONITOR_REQUIRE_APP_ROLE === "1" });
+  if (warning) process.stderr.write(warning + "\n");
 }
 
 export async function verifyPostgres18(pool: Pool): Promise<void> {

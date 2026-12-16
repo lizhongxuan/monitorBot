@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
+import { grantAppRole } from "./app-role.ts";
 
 export interface MigrationResult {
   applied: string[];
@@ -48,6 +49,8 @@ export async function applyMigrations(pool: Pool, directory = DEFAULT_DIRECTORY)
       applied.push(file);
     }
 
+    // Tool final audit P1-8: the app's own role (not a superuser, no BYPASSRLS) gets what it needs on every table, new ones included.
+    await grantAppRole(client);
     await client.query("COMMIT");
     return { applied, alreadyApplied };
   } catch (error) {

@@ -4,7 +4,8 @@
 export const REMINDER_STATES = ["GENERATED", "SHOWN", "READ", "UNKNOWN"] as const;
 export type ReminderState = typeof REMINDER_STATES[number];
 // STALE (PA-21): a running task with no new progress for 30 minutes (names its task).
-export type ReminderKind = "ALERT" | "RECOVERY" | "RESULT" | "STALE";
+// NOTICE (tool final audit P1-9/P2-6): about MonitorBot itself, e.g. a pause that ended or a card that expired; no task or alert.
+export type ReminderKind = "ALERT" | "RECOVERY" | "RESULT" | "STALE" | "NOTICE";
 
 export interface ReminderTaskRef {
   id: string;

@@ -8,7 +8,7 @@ import { approvalMessage } from "./assistant-profile.ts";
 import { native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
 import { requireListed } from "./kiro-models.ts";
 import { callable, entry } from "../../monitor/tools/registry.ts";
-import { PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
+import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
   pending?:ChatAction;
@@ -17,7 +17,11 @@ export interface NativeRun {
   receipts?:string[];
   // Final review P0-1: the sendId of this turn's one resend at the default thinking level.
   fallback?:string;
-  since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string; queued?:boolean }
+  since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string; queued?:boolean;
+  // Tool final audit P1-6: the path the executor issued for this turn's attachment (its own reads of it need no card).
+  attachment?:string;
+  // Tool final audit P1-6: every native card of this turn is refused (kept across polls, which carry no message).
+  refuseNative?:boolean }
 export const THREAD_BUSY="该会话仍在处理上一条消息，请稍后再试。";
 type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number};parentId?:string;card?:Omit<Parameters<typeof permitted>[0],"tool"> & {
   tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
@@ -256,6 +260,18 @@ export function gatewayStepName(name:string|undefined,input:string|undefined):st
   try{ const inner=(JSON.parse(input??"") as {name?:unknown})?.name; return typeof inner==="string" && /^[a-z_]{1,40}$/.test(inner) ? inner : m[2]; }catch{ return m[2]; }
 }
 
+/**
+ * Tool final audit P1-6: the Bot reading the very file the owner attached to this turn (the path the executor issued)
+ * is part of answering, not hands-on work: allowed once, without a card and without a sub-session. Any other path asks.
+ */
+export function readsAttachment(action:ChatAction|undefined,run:Pick<NativeRun,"attachment">):boolean {
+  if(action?.kind!=="permission"||!run.attachment||!action.canAllow)return false;
+  const a=permissionAction(action.tool,action.input);
+  const file=run.attachment, folder=file.replace(/\/[^/]*$/,"");
+  // The file itself; its folder only as the read's working directory (permissionAction adds cwd as a read path).
+  return a.kind==="file.read" && !!a.paths?.some(p=>p.path===file) && a.paths.every(p=>p.access==="read" && (p.path===file || p.path===folder));
+}
+
 export function matchesAction(action:ChatAction|undefined,decision:ChatDecision) {
   if(!action || decision.actionId!==action.id)return false;
   if(decision.behavior==="deny")return true;
@@ -336,7 +352,7 @@ async function attach(origin:string,file:ChatAttachment) {
   const {path}=await response.json() as {path?:string};
   if(!path || typeof path!=="string" || /[\r\n]/.test(path))refuse(409,"未获得有效的附件引用。");
   const escape=(s:string)=>s.replaceAll("&","&amp;").replaceAll('"',"&quot;").replaceAll("<","&lt;").replaceAll(">","&gt;");
-  return `<attached-${image?"image":"file"} path="${escape(path)}" name="${escape(file.name)}" />`;
+  return {path,tag:`<attached-${image?"image":"file"} path="${escape(path)}" name="${escape(file.name)}" />`};
 }
 
 // Keep the original server time AND the user's upstream message id. A thread
@@ -367,10 +383,11 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
       await verify(origin,p,thread,"check");
       await out.onThread?.(thread);
     }
-    const text=out.attachment ? message+"\n\n"+await attach(origin,out.attachment) : message;
+    const attached=out.attachment ? await attach(origin,out.attachment) : undefined;
+    const text=attached ? message+"\n\n"+attached.tag : message;
     const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
     if(!stamp(now))refuse(502,"无法定位本轮执行");
-    run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment?{filename:out.attachment.name}:{})};
+    run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
     sent=true;
     const reply=await native<{threadId?:string;queued?:boolean;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})});
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
@@ -539,9 +556,9 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     const judged=action.kind==="permission" ? gatewayAction(action,p) : undefined;
     const gateway=judged || undefined;
     const foreign=!gateway && action.kind==="permission" && GATEWAY_TOOL.test(action.tool.trim());
-    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || !!out.refuseAll);
+    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || !!out.refuseAll || !!run.refuseNative);
     // A gateway card is the server's own to answer even on a turn already waiting (manual): no owner decision applies to it.
-    const automatic=broken || (!!gateway && !decision) || (eligible && (browserPermission(lines,p.instanceId==="kiro") ||
+    const automatic=broken || (!!gateway && !decision) || (eligible && (browserPermission(lines,p.instanceId==="kiro") || readsAttachment(action,run) ||
       (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
     if(!automatic && (!decision || !matchesAction(action,decision))){
       run.pending=action;

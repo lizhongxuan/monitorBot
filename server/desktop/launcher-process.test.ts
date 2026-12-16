@@ -229,16 +229,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
       .catch(async e => { throw new Error(e.message + "\n" + await readFile(join(dir, "home", "logs", "worker.log"), "utf8")); });
 
     process.kill(held.worker, "SIGKILL");
-    const code = await once(a, "exit").then(([c]) => c);
-    expect(code).toBe(1);
-    await until("the server to stop with its launcher", () => !alive(held.server), 20_000);
-    expect(await lock()).toBeUndefined();
+    // Tool final audit P2-13: the launcher starts the dead worker again itself (started by hand, MonitorBot used to stay down);
+    // the server and the launcher keep running.
+    const restarted = await until("a new worker", async () => {
+      const l = await lock();
+      return l?.worker && l.worker !== held.worker && alive(l.worker) ? l : undefined;
+    }, 30_000);
+    expect(restarted.server).toBe(held.server);
+    expect(restarted.pid).toBe(a.pid);
+    expect(a.exitCode).toBeNull();
     fake.release();
     fake.opt.hold = false;
 
-    // What launchd does after a crash: start the launcher again.
-    const c = launch();
-    await ready(c);
     const worker = await readFile(join(dir, "home", "logs", "worker.log"), "utf8");
     expect(worker).toMatch(/monitor worker startup check \[\{"jobs":\{"tasks":/);
     // R5 line S: the worker entry ran the legacy move and reports it.
@@ -252,7 +254,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
   }, 150_000);
 
   it("kill -9 of the launcher stops its children, the next start replaces the stale lock, and stop quits completely", async () => {
-    const c = launched.at(-1)!;
+    const c = launched.findLast(l => l.exitCode === null && l.signalCode === null)!;
     const held = await lock();
     process.kill(c.pid!, "SIGKILL");
     await until("orphans to stop", () => !alive(held.server) && !alive(held.worker), 30_000);
