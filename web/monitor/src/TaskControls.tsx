@@ -78,7 +78,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     <dl className="task-confirm-facts">
       <div><dt>{choiceOnly ? "情况" : "动作"}</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}</> : <><code>{a.tool}</code>
         {a.input && <div className="mb-arguments">{displayArgs(a.input, a.tool)}</div>}</>}</dd></div>
-      {!choiceOnly && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
+      {/* Review P2-A: a question's "target" is the question again; only operations show one. */}
+      {!question && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
     </dl>
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}

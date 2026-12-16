@@ -14,6 +14,8 @@ import { generateTaskResultReminders, listReminders } from "../local-reminders.t
 import { flagStale, goalReminder, ledgerPass, settleDueGoals, settleGoal } from "./settle.ts";
 import { getGoal, goalEvents, goalTitle, listGoals, stopGoal } from "./goals.ts";
 import { parseReport, recordReport } from "./report.ts";
+import { requestConfirmation } from "../authorization.ts";
+import { shortDetail } from "../managed-bots/runner.ts";
 
 // PA-21 L0+L1+L3: migration 061, the ledger trigger, goals on every accepted
 // task, settling with an injected clock (never a sleep), stop, and the merged reminder.
@@ -289,6 +291,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect((await goalReminders(goal))[0]!.body).toMatch(/^1\. T-\d{6}「第 1 件」 · 已完成，但子 Bot 说没做成：输入文件不存在$/m);
   });
 
+  it("review P2-B: an item ended as failed carries the sub-Bot's own reason", async () => {
+    const { goal, ids } = await handOver(2);
+    await tx(t => recordReport(t, { taskId: ids[1]!, revision: 1, attempt: 0 }, { ...parseReport(null), status: "blocked", source: "block", why: "没有订单库的读权限" }));
+    await setStatus(ids[0]!, "DONE");
+    await setStatus(ids[1]!, "FAILED");
+    await settleDueGoals(database, project, later());
+    expect((await goalReminders(goal))[0]!.body).toMatch(/^2\. T-\d{6}「第 2 件」 · 没完成：子 Bot 说没有订单库的读权限$/m);
+  });
+
+  it("review P2-C: a failed check shows one short line, the raw output stays in the evidence", () => {
+    expect(shortDetail(undefined)).toBe("失败");
+    expect(shortDetail("缺少列 订单号")).toBe("缺少列 订单号");
+    expect(shortDetail("Error: boom\n    at x (node:internal/y:329:3)")).toBe("Error: boom…");
+    expect(shortDetail("长".repeat(100))).toBe("长".repeat(80) + "…");
+  });
+
+  it("plan v2 5.9: a high share of voided report blocks is flagged in the audit on the hourly prune", async () => {
+    const t1 = await accept("汇报块总写坏");
+    const bad = parseReport("x\n```moni-report\n{bad\n```");
+    expect(bad.source).toBe("invalid");
+    for (let a = 0; a < 10; a++) await tx(t => recordReport(t, { taskId: t1.id, revision: 1, attempt: a }, bad));
+    const flagged = () => tx(t => t.query("SELECT details FROM audit_log WHERE action='ledger.reports.invalid_high'")).then(r => r.rows);
+    await flagStale(database, project, later(60));
+    expect(await flagged()).toEqual([]);
+    await flagStale(database, project, later(60), true);
+    expect((await flagged()).length).toBeGreaterThanOrEqual(1);
+  });
+
   it("review P1-6: a running task with no progress for 30 minutes gets one STALE reminder per attempt; old events are pruned", async () => {
     const t1 = await accept("会卡住的任务");
     await setStatus(t1.id, "RUNNING");
@@ -300,6 +330,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect(await stale()).toBe(1);
     const r = await tx(t => t.query<{ kind: string; title: string; task_revision: number }>("SELECT kind,title,task_revision FROM monitor_reminders WHERE task_id=$1 AND kind='STALE'", [t1.id]));
     expect(r.rows).toEqual([{ kind: "STALE", title: "「会卡住的任务」30 分钟没有新进展", task_revision: 1 }]);
+    // Review P2-G: once the task moved on, its "可能卡住" is put away.
+    const state = () => tx(t => t.query<{ state: string }>("SELECT state FROM monitor_reminders WHERE task_id=$1 AND kind='STALE'", [t1.id])).then(r => r.rows[0]!.state);
+    expect(await state()).not.toBe("READ");
+    await setStatus(t1.id, "DONE");
+    await flagStale(database, project, later(33 * 60));
+    expect(await state()).toBe("READ");
     expect((await events(t1.id)).length).toBeGreaterThan(0);
     await flagStale(database, project, new Date(Date.now() + 91 * 24 * 3_600_000), true);
     expect(await events(t1.id)).toEqual([]);
@@ -331,6 +367,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     await setStatus(ids[1]!, "RUNNING");
     const next = (await tx(t => goalEvents(t, goal, first.cursor)))!;
     expect(next.items.at(-1)).toMatchObject({ from: "NEEDS_CONFIRM", to: "RUNNING" });
+    // Review P2-D: an open card counts as waiting for the owner in any state (e.g. 扩权 while CHECKING).
+    await setStatus(ids[0]!, "CHECKING");
+    await tx(t => requestConfirmation(t, { taskId: ids[0]!, revision: 1, action: "scope.expand", actionDigest: "a", targetDigest: "b", ttlMs: 60_000 }));
+    expect((await tx(t => listGoals(t))).items.find(g => g.id === goal)).toMatchObject({ needsYou: 1 });
   });
 
   it("review P1-3: a hand-over is named by its items", () => {

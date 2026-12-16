@@ -19,7 +19,7 @@ import {
 } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
-import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
+import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
 // reads its thread. Upstream calls run outside transactions. Every write-back
@@ -280,18 +280,28 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   // kept). If that thread is unusable, a new thread names the kept work.
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
   const fresh = brief ?? task.spec;
-  const resume = p.reason === "answer"
-    ? `${p.note ?? ""}\n\n请按这个回答接着完成任务（第 ${p.attempt} 次尝试）。已做完的部分不要重做。${kept}\n\n${brief ? fresh : "需求：\n" + task.spec}`
+  // PA-21 review P1-B: in the same thread the sub-Bot still has the task, so a continuation says only
+  // what is new; the whole requirement is attached only when a new thread has to start (`resume`).
+  const full = brief ? fresh : "需求：\n" + task.spec;
+  // The marker revisedSpec writes for this revision (a change that itself quotes "【第 " is not cut).
+  const at = task.spec.lastIndexOf(`【第 ${p.revision} 版修改`);
+  const change = at >= 0 ? task.spec.slice(at) : task.spec;
+  const head = p.reason === "answer"
+    ? `${p.note ?? ""}\n\n需求已按这个回答更新为第 ${p.revision} 版，验收按新要求。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
     : p.reason === "rework"
-    ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变。测试文件和测试配置在第一次验收时已冻结，改动它们会直接判不通过，只改实现。\n\n${fresh}`
+    ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变。测试文件和测试配置在第一次验收时已冻结，改动它们会直接判不通过，只改实现。`
     : p.reason === "revise"
-    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准；已完成且仍符合要求的部分不要重做。\n\n${brief ? fresh : "需求：\n" + task.spec}`
-    : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。\n\n${brief ? fresh : "需求：\n" + task.spec}`;
+    ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。已完成且仍符合要求的部分不要重做。`
+    : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。`;
+  const same = p.reason === "revise" ? `${head}\n\n${change}` : head;
+  const resume = p.reason === "revise"
+    ? `${head}${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准。\n\n${full}`
+    : `${head}${p.reason === "resume" || !p.reason ? "" : kept}\n\n${full}`;
   // A rework on a new configuration version starts a new thread on its own Bot, with the full task.
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    state = await submit(p.continueThread ?? null, p.continueThread || p.reason === "rework" || p.reason === "answer" ? resume : fresh);
+    state = await submit(p.continueThread ?? null, p.continueThread ? same : p.reason === "rework" || p.reason === "answer" ? resume : fresh);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
       state = await submit(null, resume);
   } finally {
@@ -459,10 +469,16 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
   const live = status === "RUNNING" || status === "NEEDS_CONFIRM" || status === "QUEUED";
   const attemptKey = { taskId: p.taskId, revision: p.revision, attempt: task.attempt };
   // PA-21 L2: the sub-Bot's report block, parsed from the raw final reply of a finished turn.
-  const report = config.ledger && task.managed_bot_id && status === "DONE" ? parseReport("raw" in state ? state.raw : undefined) : undefined;
-  // P0-1: a question block is not a result. It skips the verifier and asks the owner (the turn is over: no more polling).
-  const ask = report?.status === "question" ? askAction(attemptKey, report) : undefined;
+  let report = config.ledger && task.managed_bot_id && status === "DONE" ? parseReport("raw" in state ? state.raw : undefined) : undefined;
   await database.transaction(user, async tx => {
+    // P0-1: a question block is not a result. It skips the verifier and asks the owner (the turn is over: no more polling).
+    // Review P2-H: past MAX_ASKS questions on one task it counts as blocked, so the "做不下去" route decides.
+    let ask: ReturnType<typeof askAction> | undefined;
+    if (report?.status === "question") {
+      const asked = await questionsAsked(tx, p.taskId);
+      if (asked < MAX_ASKS) ask = askAction(attemptKey, report);
+      else report = { ...report, status: "blocked", options: [], why: `已经问了 ${asked} 次，还是没法往下做：${report.why}`.slice(0, 300) };
+    }
     // PA-05: a reported completion only triggers the independent verifier.
     if (status === "DONE" && !ask && await hasCriteria(tx, p.taskId, p.revision)) status = "CHECKING";
     if (ask) status = "NEEDS_CONFIRM";

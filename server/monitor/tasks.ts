@@ -536,7 +536,15 @@ export function revisedSpec(previous: string, revision: number, change: string):
 }
 export const MAX_SPEC = 40_000;
 
-export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody) {
+/**
+ * answer (PA-21 review P1-A): a revise made by the owner's answer to the
+ * sub-Bot's question. The sub-Bot's turn already ended (it asked and stopped),
+ * so nothing needs stopping; the next attempt continues its thread with the
+ * question and answer only (reason "answer"), on criteria planned for the new revision.
+ */
+export interface CommandOptions { answer?: { note: string } }
+
+export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody, options: CommandOptions = {}) {
   const keys = owner(tx);
   const digest = requestDigest({ taskId, ...body });
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task-command", ...keys, body.requestId])]);
@@ -581,8 +589,12 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     // taken over by this revise: it gets a final, visible status.
     await tx.query(`UPDATE monitor_task_commands SET status='SUPERSEDED',acked_at=clock_timestamp()
       WHERE ${scoped} AND task_id=$4 AND status='ACCEPTED'`, [...keys, taskId]);
-    const live = dispatched && ["RUNNING", "NEEDS_CONFIRM", "PAUSING", "UNKNOWN", "QUEUED"].includes(task.status);
-    if (live) {
+    const live = !options.answer && dispatched && ["RUNNING", "NEEDS_CONFIRM", "PAUSING", "UNKNOWN", "QUEUED"].includes(task.status);
+    if (options.answer) {
+      await set(`revision=$6,acceptance='NONE',status='QUEUED',native_run=native_run-'pending',summary='已按你的回答更新要求，接着做'`, [revision]);
+      await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1, reason: "answer", note: options.answer.note,
+        ...(task.thread_id ? { continueThread: task.thread_id } : {}) }, 0, TASK_COMMAND_PRIORITY);
+    } else if (live) {
       // The old revision may still run upstream: stop its thread first, then dispatch the new revision.
       status = "ACCEPTED";
       await set(`revision=$6,acceptance='NONE',status='PAUSING',summary='需求已更新，正在停止旧版本的执行'`, [revision]);
