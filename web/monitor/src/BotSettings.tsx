@@ -5,6 +5,7 @@ import { createMainBot } from "./assistant-status";
 import { engineName, levelName, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
+import { ToolEndpoints } from "./ToolEndpoints";
 import "./upstream.css";
 
 const directoryPath = "/api/monitor/chats/bots";
@@ -177,6 +178,8 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
         <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
       {!subs.length && <small>暂无子 Bot。</small>}
     </div>
+    {/* Tool final audit boundary 4: api_call endpoints are registered here by the owner, never by a Bot. */}
+    <ToolEndpoints />
     {directory?.settings && <small><a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a> 可管理模型的 API Key 和本地工具。</small>}
   </section>;
 }
