@@ -284,7 +284,12 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
           WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND ended_at IS NULL`, [...owner(tx), recordId]);
         if (superseded.length) await tx.query(`UPDATE monitor_config_pauses SET ended_at=NULL,end_reason=NULL
           WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=ANY($4::uuid[])`, [...owner(tx), superseded]);
-      }).catch(() => undefined);
+      }).catch(err => {
+        // Retest4 P2-b: the rollback itself failed (e.g. the database went away) — do not swallow it, log it. The
+        // record this attempt inserted stays open with its deadline, so the expiry sweep still resumes the config;
+        // it is never left paused with no open record.
+        process.stderr.write(`${type} pause rollback failed for ${id}: ${err instanceof Error ? err.message : String(err)}\n`);
+      });
       throw e;
     }
     return json({ [type]: brief({ ...item, ...out }), done: args.action,

@@ -389,6 +389,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "恢复后重停", hours: 3 }))).pausedUntil).toBeTruthy();
   });
 
+  it("retest4 P2-b: a failed rollback is logged, not swallowed, and leaves the new record open for the sweep", async () => {
+    const rule = await approvedRule("回滚失败规则");
+    await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
+    expect(JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "先停", hours: 1 }))).pausedUntil).toBeTruthy();
+    // Fail BOTH the status step (rule→PAUSED) and the rollback (writing rolled_back): the double failure the report raised.
+    await q(`CREATE FUNCTION rt4_block_pause() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.status='PAUSED' THEN RAISE EXCEPTION 'blocked'; END IF; RETURN NEW; END $fn$`);
+    await q("CREATE TRIGGER rt4_block_pause BEFORE UPDATE ON rules FOR EACH ROW EXECUTE FUNCTION rt4_block_pause()");
+    await q(`CREATE FUNCTION rt4_block_rollback() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.end_reason='rolled_back' THEN RAISE EXCEPTION 'blocked'; END IF; RETURN NEW; END $fn$`);
+    await q("CREATE TRIGGER rt4_block_rollback BEFORE UPDATE ON monitor_config_pauses FOR EACH ROW EXECUTE FUNCTION rt4_block_rollback()");
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let logged = false;
+    try {
+      expect((await moni("rule_manage", { action: "pause", rule, reason: "改两小时", hours: 2 })).result!.isError).toBe(true);
+      // Capture before mockRestore (it clears mock.calls).
+      logged = err.mock.calls.some(c => String(c[0]).includes("pause rollback failed"));
+    } finally {
+      err.mockRestore();
+      await q("DROP TRIGGER rt4_block_rollback ON monitor_config_pauses");
+      await q("DROP FUNCTION rt4_block_rollback()");
+      await q("DROP TRIGGER rt4_block_pause ON rules");
+      await q("DROP FUNCTION rt4_block_pause()");
+    }
+    expect(logged).toBe(true);
+    // The record this attempt inserted stays open with its deadline, so the sweep still resumes the rule.
+    const open = await q<{ end_reason: string | null }>("SELECT end_reason FROM monitor_config_pauses WHERE config_id=$1 AND ended_at IS NULL", [rule]);
+    expect(open.length).toBe(1);
+    expect(open[0]!.end_reason).toBeNull();
+    await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1 AND ended_at IS NULL", [rule]);
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [rule]))[0]!.status).toBe("ACTIVE");
+  });
+
   it("P1-7: cancel is final (running, paused, or a card waiting for the owner); nothing resumes or revises it", async () => {
     const t = await accept("取消测试");
     await call(mainToken, "task_pause", { task: t.receipt });
