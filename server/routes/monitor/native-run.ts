@@ -102,10 +102,14 @@ export function browserPermission(lines:Entry[],kiro:boolean) {
  * first is then followed by the other calls' activities, so the open card is not the last line. The lines up to
  * the last card when nothing but that request's activities come after it; otherwise all of them.
  */
-export function upToOpenCard<T extends {kind?:string;role?:string;requestMessageId?:string}>(all:T[]):T[] {
+export function upToOpenCard<T extends {kind?:string;role?:string;requestMessageId?:string;tool?:{name?:unknown;input?:unknown}}>(all:T[]):T[] {
   const at=all.findLastIndex(l=>l.kind==="options");
   if(at<0)return all;
-  return all.slice(at+1).every(l=>l.role==="bot" && l.kind==="activity" && l.requestMessageId===all[at]!.requestMessageId) ? all.slice(0,at+1) : all;
+  // R10 (real base, T-000001): OpenMausBot writes kiro's loop notice ("Same call repeated 5× — tool: Replace in File —
+  // it may be stuck") with no requestMessageId, right after the open card. It is a notice, not a call, so it does not
+  // hide the card (before, the task sat in NEEDS_CONFIRM with "暂时无法核对待处理操作" and no card to answer).
+  const notice=(l:T)=>l.requestMessageId===undefined && typeof l.tool?.name==="string" && /^Same call repeated \d+×/.test(l.tool.name) && !l.tool.input;
+  return all.slice(at+1).every(l=>l.role==="bot" && l.kind==="activity" && (l.requestMessageId===all[at]!.requestMessageId || notice(l))) ? all.slice(0,at+1) : all;
 }
 
 /** R9: OpenMausBot's structured question card (questionRequest v1) with exactly one question, or undefined. */

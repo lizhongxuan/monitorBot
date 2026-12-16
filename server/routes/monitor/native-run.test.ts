@@ -110,6 +110,18 @@ describe("Kiro ACP integration",()=>{
     expect(review).toMatchObject({kind:"permission",tool:"write_file",canAllow:true});
     expect(JSON.parse((review as {input:string}).input)).toEqual({paths:[file,file]});
   });
+  it("R10 (real base T-000001): kiro's loop notice after the open card does not hide the card",()=>{
+    const file="/work/t1/todo.html";
+    const edit=(id:string,at:number,p?:string)=>({...parent,id,at,parentId:p,tool:{name:"Replace in File",
+      input:JSON.stringify({path:file,oldStr:"a",newStr:"b"}),step:{activity:"write",target:file}}});
+    const open={...ask,id:"c1",at:2,parentId:"e1",card:{...permission,subtitle:"Replace in File",requestId:"rc1"}};
+    // OpenMausBot writes the notice with no requestMessageId, then the next parallel call's activity follows.
+    const notice={id:"n",at:3,role:"bot",kind:"activity",parentId:"c1",tool:{name:"Same call repeated 5× — tool: Replace in File — it may be stuck",input:""}};
+    const all=[edit("e1",1),open,notice,edit("e2",4,"n")];
+    expect(currentAction(all as never,"t","th",profile as never)).toMatchObject({kind:"permission",tool:"Replace in File",canAllow:true});
+    // Any other line without a request (a user message, a real call) still hides it.
+    expect(currentAction([edit("e1",1),open,{...notice,tool:{name:"Write File",input:"{}"}}] as never,"t","th",profile as never)).toBeUndefined();
+  });
   it("matches a single public browser approval against its actual pending tool and request",()=>{
     expect(browserPermission([open,card],true)).toBe(true);
     expect(browserPermission([open,card],false)).toBe(false);
