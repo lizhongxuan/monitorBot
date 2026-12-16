@@ -417,6 +417,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const view = await task(c!.approval_task_id);
     expect(view.confirmation?.explain?.what).toContain("test_run");
     await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+    // Retest A P1-18: a new sub-Bot that asks for pr_create / sandbox_exec / api_call needs the same card.
+    const created = await moni("bot_create", { spec: { name: "提交助手", duty: "提交改动", moniTools: ["test_run", "pr_create", "sandbox_exec"] } });
+    expect(text(created)).toContain("确认卡");
+    const [cc] = await q<{ approval_task_id: string }>("SELECT approval_task_id FROM monitor_tool_calls WHERE tool='bot_create' AND outcome='NEEDS_APPROVAL'");
+    expect((await task(cc!.approval_task_id)).confirmation?.explain?.what).toMatch(/提交助手.*pr_create、sandbox_exec/);
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
     // 31 days unused, nothing unfinished: archived (never deleted), and asset_search no longer returns it.
     await q("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [t.id]);
     await q("UPDATE monitor_managed_bots SET last_used_at=now()-interval '31 days' WHERE id=$1", [bot]);

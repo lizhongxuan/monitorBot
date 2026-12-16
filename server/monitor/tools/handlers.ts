@@ -12,7 +12,7 @@ import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
 import { buildHealthResponse } from "../../routes/monitor/health.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import type { ToolRole } from "./registry.ts";
-import { SUB_TOOLS, SUB_BASE } from "./registry.ts";
+import { SUB_TOOLS, SUB_BASE, WIDENING_SUB_TOOLS } from "./registry.ts";
 import { tokens } from "./search.ts";
 import type { GatewayEnv } from "./gateway.ts";
 
@@ -264,6 +264,18 @@ export interface CardFacts { what: string; why: string; impact: string; rollback
  * nobody approved: no card, the Bot hears why) and its card is written in plain words from the real target.
  */
 export const CARD_FACTS: Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<CardFacts | null>> = {
+  // Retest A P1-18: a new sub-Bot that asks for MonitorBot tools beyond the base ones needs the same card (null: none asked).
+  bot_create: async (_ctx, args) => {
+    const spec = (args.spec ?? {}) as { name?: unknown; moniTools?: unknown };
+    const asked = Array.isArray(spec.moniTools) ? spec.moniTools.map(String).filter(t => WIDENING_SUB_TOOLS.includes(t)) : [];
+    if (!asked.length) return null;
+    return {
+      what: `新建子 Bot「${clip(String(spec.name ?? ""), 30)}」，带 MonitorBot 工具：${asked.join("、")}`,
+      why: clip(String((args.spec as { duty?: unknown })?.duty ?? ""), 300) || "（没写职责）",
+      impact: "它试跑通过后，新任务里就能调用这些工具（每次调用仍按任务授权检查，查数据还要你另外授权）。",
+      rollback: "让 moni 改它的配置把这些工具去掉，或停用这个子 Bot（bot_disable）。",
+    };
+  },
   // Audit P2-17: only adding MonitorBot tools to a sub-Bot needs the card (null: it runs as before).
   bot_configure: async (ctx, args) => {
     if (!Array.isArray(args.moniTools)) return null;

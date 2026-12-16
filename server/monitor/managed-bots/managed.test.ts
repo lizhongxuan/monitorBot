@@ -1038,14 +1038,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     cfg.toolGateway = { url };
     try {
       plans.set("[网关子]", () => ({ capability: "csv-gateway", subBot: spec("csv-gateway", { instructions: "按需求导出订单，导出后核对表头。",
-        moniTools: ["test_run"] }), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
+        moniTools: ["pr_create", "test_run"] }), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } }));
       const t = await accept("[网关子] 导出订单 网关");
       // Drive job by job until the task runs on its sub-Bot.
       const [view] = await settle([t.id], 40, v => ["RUNNING", "DONE", "FAILED"].includes(v.status));
       expect(view!.status, view!.summary).toBe("RUNNING");
       const [v] = await q<{ upstream_bot_id: string; spec: { moniTools?: string[] } }>(`SELECT v.upstream_bot_id,v.spec FROM monitor_managed_bot_versions v
         JOIN monitor_managed_bots b ON b.id=v.managed_bot_id WHERE b.capability='csv-gateway'`);
+      // Retest D P1-21: pr_create widens past the sandbox, so the plan's sub-Bot is built without it and the owner is told.
       expect(v!.spec.moniTools).toEqual(["test_run"]);
+      expect((await q<{ body: string }>("SELECT body FROM monitor_reminders WHERE dedupe_key LIKE 'bot-tools-asked:%'"))[0]!.body).toContain("pr_create");
       const server = gatewayServer(v!.upstream_bot_id);
       // P0-B: bound to this version's upstream Bot only, and its scope names that server.
       expect(fake.mcp.get(server)).toMatchObject({ url, bot: v!.upstream_bot_id, enabled: true });

@@ -11,6 +11,7 @@ import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/re
 import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
 import { lessonsFor, versionTools } from "../tools/handlers.ts";
+import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
 import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
@@ -910,7 +911,14 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         `${question}\n直接在主会话回答，我按你的回答重新交代。`.slice(0, 500)]));
     return;
   }
-  const { plan, spec } = planned.value;
+  const { plan } = planned.value;
+  // Retest D P1-21: MonitorBot tools beyond the base ones widen what a sub-Bot can do, and a widening is the owner's
+  // card (bot_configure / bot_create). The plan's sub-Bot is built without them; the owner is told what it asked for.
+  const asked = (planned.value.spec?.moniTools ?? []).filter(t => WIDENING_SUB_TOOLS.includes(t));
+  const spec = planned.value.spec && asked.length ? (({ moniTools: _dropped, ...rest }) => {
+    const kept = (planned.value.spec!.moniTools ?? []).filter(t => !WIDENING_SUB_TOOLS.includes(t));
+    return { ...rest, ...(kept.length ? { moniTools: kept } : {}) } as SubBotSpec;
+  })(planned.value.spec) : planned.value.spec;
   // R9: the main Bot's short title replaces the placeholder (or the first clause of the message) everywhere the task is named.
   if (plan.title && plan.title !== task.title) await database.transaction(user, async tx => {
     await tx.query(`UPDATE monitor_tasks SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, plan.title]);
@@ -938,7 +946,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,$7,'CREATING')`, [...owner(tx), botId, randomUUID(), JSON.stringify(spec), specHash(spec)]);
     await tx.query(`UPDATE monitor_managed_bots SET status='TRIAL' WHERE id=$1`, [botId]);
     await appendAudit(tx, { action: "managed_bot.designed", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
-      details: { capability: plan.capability, taskId: p.taskId, specHash: specHash(spec) } });
+      details: { capability: plan.capability, taskId: p.taskId, specHash: specHash(spec), ...(asked.length ? { toolsNotGiven: asked } : {}) } });
+    if (asked.length) await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'NOTICE',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), `bot-tools-asked:${botId}`, p.taskId, p.revision, `子 Bot「${spec.name}」想要更多 MonitorBot 工具`.slice(0, 300),
+        `它想要：${asked.join("、")}。这些会扩大它能做的事，所以先没给。需要的话跟 moni 说给它加上（会出确认卡，你同意后才生效）。`.slice(0, 2000)]);
     return (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1`, [botId])).rows[0];
   });
   if (!claim) return failTask(deps, user, job, p, `没有主能力为 ${plan.capability} 的子 Bot，主 Bot 也没有给出规格`, "QUEUED");
