@@ -260,9 +260,10 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
     const hours = typeof args.hours === "number" ? args.hours : DEFAULT_PAUSE_HOURS;
     const recordId = randomUUID();
     let until = "";
+    let superseded: string[] = [];
     await ctx.db.transaction(ctx.scope, async tx => {
-      await tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='superseded' WHERE organization_id=$1 AND project_id=$2
-        AND user_id=$3 AND config_type=$4 AND config_id=$5 AND ended_at IS NULL`, [...owner(tx), type, id]);
+      superseded = (await tx.query<{ id: string }>(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='superseded' WHERE organization_id=$1 AND project_id=$2
+        AND user_id=$3 AND config_type=$4 AND config_id=$5 AND ended_at IS NULL RETURNING id`, [...owner(tx), type, id])).rows.map(r => r.id);
       const row = (await tx.query<{ paused_until: Date }>(`INSERT INTO monitor_config_pauses (id,organization_id,project_id,user_id,config_type,config_id,name,reason,
           paused_until,running_version,current_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+make_interval(secs=>$9::double precision),$10,$11)
         RETURNING paused_until`, [recordId, ...owner(tx), type, id, clip(item.name, 200), clip(String(args.reason), 300), hours * 3600,
@@ -275,8 +276,15 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
     try {
       out = await ctx.http("POST", `/${kind}/${id}/actions`, body) as Versioned;
     } catch (e) {
-      await ctx.db.transaction(ctx.scope, tx => tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='rolled_back'
-        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND ended_at IS NULL`, [...owner(tx), recordId])).catch(() => undefined);
+      // Retest3 P2: the status step failed, so fully revert. End the new record (rolled_back) FIRST, then restore
+      // the records this attempt superseded (back to open) — so a config is never left paused with no open deadline
+      // record. Ending first keeps the one-open-record unique index satisfied through the rollback.
+      await ctx.db.transaction(ctx.scope, async tx => {
+        await tx.query(`UPDATE monitor_config_pauses SET ended_at=clock_timestamp(),end_reason='rolled_back'
+          WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND ended_at IS NULL`, [...owner(tx), recordId]);
+        if (superseded.length) await tx.query(`UPDATE monitor_config_pauses SET ended_at=NULL,end_reason=NULL
+          WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=ANY($4::uuid[])`, [...owner(tx), superseded]);
+      }).catch(() => undefined);
       throw e;
     }
     return json({ [type]: brief({ ...item, ...out }), done: args.action,
