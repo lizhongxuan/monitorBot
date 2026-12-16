@@ -596,7 +596,11 @@ function syntaxError(lang: "node" | "python", code: string, name = ""): string |
     const r = spawnSync(lang === "node" ? process.execPath : "python3", args,
       { input: code, encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
     if (r.error || r.status === 0 || r.status === null) return;
-    return /SyntaxError[^\n]*/.exec(`${r.stderr ?? ""}\n${r.stdout ?? ""}`)?.[0].slice(0, 160);
+    const error = /SyntaxError[^\n]*/.exec(`${r.stderr ?? ""}\n${r.stdout ?? ""}`)?.[0].slice(0, 160);
+    // R10 (real base, T-000034): DeepSeek sent the same broken check.mjs six times, because "Invalid or unexpected
+    // token" alone does not say where. Node prints "<file>:<line>", the source line and a caret first: name both.
+    const at = lang === "node" ? /:(\d+)\r?\n([^\n]*)\r?\n *\^/.exec(r.stderr ?? "") : null;
+    return error && at ? `${error}；第 ${at[1]} 行：${[...at[2]!.trim()].slice(0, 120).join("")}` : error;
   };
   if (lang === "python") return compile(["-c", PY_PARSE]);
   const module = () => compile(["--input-type=module", "--check", "-"]);

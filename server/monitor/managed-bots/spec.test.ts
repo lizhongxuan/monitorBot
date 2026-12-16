@@ -258,6 +258,12 @@ describe("R10 (real base T-000002): a check script that cannot compile never get
     const py = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["python3", "-c", "if True print(1)"] }] }));
     expect((py as { problems: string[] }).problems.join()).toMatch(/python3 -c.*SyntaxError/);
   });
+  it("R10 (real base T-000034): a check file's syntax error names its line, so the main Bot can find it", () => {
+    // The real check.mjs: a double-escaped "<\\/script>" closes the regex early.
+    const content = "import fs from 'node:fs';\nconst html = '';\nconst sre = /<script[^>]*>([\\\\s\\\\S]*?)<\\\\/script>/gi;\nprocess.exit(0);";
+    const bad = parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "{checks}/check.mjs"] }], files: [{ name: "check.mjs", content }] }));
+    expect((bad as { problems: string[] }).problems.join()).toMatch(/SyntaxError[^；]*；第 3 行：const sre = \/<script/);
+  });
   it("accepts scripts that compile (CommonJS, ES modules, python), without running them", () => {
     const fixed = real.replace("/</html>/i", "/<\\/html>/i");
     expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "-e", fixed] }] }))).toMatchObject({ plan: {} });
