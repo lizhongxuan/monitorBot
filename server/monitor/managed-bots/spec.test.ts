@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, utimes, writeFile, realpath } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { csvHeader, errorLine, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
+import { csvHeader, errorLine, judge, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
 import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
@@ -277,5 +277,14 @@ describe("R10: a failed command check names the error, not the stack", () => {
     expect(errorLine("AssertionError [ERR_ASSERTION]: 缺少删除按钮\n    at x")).toBe("AssertionError [ERR_ASSERTION]: 缺少删除按钮");
     expect(errorLine("Traceback (most recent call last):\nAssertionError: 表头不对")).toBe("AssertionError: 表头不对");
     expect(errorLine("just text")).toBe("");
+  });
+
+  it("R10 real base T-000001: a check script that reports on stdout only gives the rework that report", () => {
+    const run = { exitCode: 1, stdout: '{"failed":["hasCheckboxInput"],"facts":{"hasCheckboxInput":false}}\n', stderr: "", timedOut: false, sandboxed: true };
+    const r = judge({ kind: "exit_code", command: ["node", "{checks}/check.mjs"] }, "check", run as never);
+    expect(r).toMatchObject({ ok: false });
+    expect(r.detail).toContain('"failed":["hasCheckboxInput"]');
+    // stderr, when there is any, still comes first.
+    expect(judge({ kind: "exit_code", command: ["node", "x"] }, "x", { ...run, stderr: "Error: 缺少复选框" } as never).detail).toBe("退出码 1，应为 0；Error: 缺少复选框");
   });
 });

@@ -275,12 +275,15 @@ export function errorLine(stderr: string): string {
 
 export const UNISOLATED = "未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）";
 
-function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, run: SandboxRun): CheckResult {
+export function judge(c: Extract<Check, { kind: "test_report" | "exit_code" }>, name: string, run: SandboxRun): CheckResult {
   const fail = (detail: string) => ({ name, ok: false, detail });
   if (run.timedOut) return fail("命令超时，已终止");
   if (c.kind === "exit_code") {
     const expected = c.expected ?? 0;
-    const tail = run.stderr.trim().slice(-160);
+    // R10 (real base, T-000001): the main Bot's check.mjs printed {"failed":["hasCheckboxInput"]} on stdout and
+    // nothing on stderr, so the rework only read "退出码 1" and the sub-Bot went looking for the script. With no
+    // stderr, the reason is the end of stdout.
+    const tail = (run.stderr.trim() || run.stdout.trim()).slice(-160);
     // R10 (real base): the last 160 characters of a Node error are its stack, so the rework only saw
     // "at compileScript …" and the sub-Bot guessed at the cause. The error line goes first.
     const error = errorLine(run.stderr);

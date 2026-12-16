@@ -161,6 +161,17 @@ describe("PA-02b scope decisions", () => {
       expect(decide(run(bad), task, ctx()), bad).toBe("ask");
   });
 
+  it("R10 real base: kiro's first look `ls -la <task folder>` (no cwd) is an inspection; relative or outside paths still ask", () => {
+    const run = (command: string) => card("run_command", { command, description: "列出任务工作目录内容", run_in_background: false });
+    const look = run(`ls -la ${home}`);
+    expect(look).toMatchObject({ kind: "inspect", executes: false, paths: [{ path: home, access: "read" }] });
+    expect(decide(look, task, ctx())).toBe("auto");
+    expect(decide(run(`cat ${join(home, "a.txt")}`), task, ctx())).toBe("auto");
+    for (const bad of ["ls -la", "ls -la a.txt", `ls -la /etc`, `head -n 5 ${join(home, "a.txt")}`, `cat ${join(home, "link", "secret.txt")}`,
+      `ls ${home}/..`, `npm test ${home}`])
+      expect(decide(run(bad), task, ctx()), bad).toBe("ask");
+  });
+
   it("runs tests, builds and git inside the task's sandbox by default, otherwise only with a grant (P0-2)", () => {
     const profile = join(base, "sandbox", "task.sb");
     const boxed = (grants: LiveGrant[] = []): AuthorizationContext => ({ root, grants, sandbox: profile });

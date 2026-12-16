@@ -340,9 +340,15 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
   } else if (wrapped && ["node", "python3", "python"].includes(a) && !!b && (!b.startsWith("-") || (a === "node" && b === "--check"))) {
     kind = "test"; executes = true; access = "write";
   } else return null;
-  if (!cwd || !isAbsolute(cwd)) return null; // where it runs must be known, never assumed
-  const paths: { path: string; access: PathAccess }[] = [{ path: cwd, access }];
+  // Where it runs must be known, never assumed. R10 (real base, kiro-cli): kiro's run_command carries no cwd,
+  // and its first look is `ls -la <task folder>`. A look whose every argument is an option or an absolute
+  // path reads only those paths wherever it runs, so it is checked on them alone.
+  const noCwd = !cwd || !isAbsolute(cwd);
+  if (noCwd && (kind !== "inspect" || !words.slice(skip).some(w => isAbsolute(w)))) return null;
+  const paths: { path: string; access: PathAccess }[] = noCwd ? [] : [{ path: cwd!, access }];
   for (const word of words.slice(skip)) {
+    if (noCwd && /^-[A-Za-z]+$/.test(word)) continue; // a flag cluster such as -la names no file
+
     // Inspection must stay read-only: no option may name an output file.
     if (kind === "inspect" && word.startsWith("-") && (word.includes("=") || /^(-o|--output)$/.test(word))) return null;
     // --opt=value, and a short option with its value attached (make -C/elsewhere, -f./x).
