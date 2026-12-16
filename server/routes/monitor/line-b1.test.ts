@@ -199,6 +199,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("line B1 PostgreSQL",
     expect((await call("POST", `requests/${requestId}/strategy/actions`, { expectedVersion: 4, action: "resume" })).status).toBe(409);
   });
 
+  it("retest F P1-11: a trial that failed after a clarification can be run again", async () => {
+    const id = await tx(async (t) => String((await createMonitorRequest(t, { title: "补充后重试", description: "x", objectType: "release", scope: {}, status: "GAPS" })).id));
+    const clarified = await call("POST", `requests/${id}/clarifications`, { answer: "只看 release 分支" });
+    expect(clarified.status, JSON.stringify(clarified.body)).toBe(202);
+    // That trial failed in the worker: the request stays TRIAGED with a FAILED trial.
+    await pool.query("UPDATE operations SET status='FAILED' WHERE id=$1", [clarified.body.operationId]);
+    await pool.query("UPDATE monitor_requests SET status='TRIAGED' WHERE id=$1", [id]);
+    const retried = await call("POST", `requests/${id}/trials`, {});
+    expect(retried.status, JSON.stringify(retried.body)).toBe(202);
+    expect(await count("SELECT count(*) FROM jobs WHERE kind='request.trial' AND aggregate_id=$1", [id])).toBe(2);
+  });
+
   it("PA-10: a request missing its scope asks only for that", async () => {
     const id = await tx(async (t) => String((await createMonitorRequest(t, { title: "x", description: "x", objectType: "release", scope: {} })).id));
     const proposal = (await call("GET", `requests/${id}/strategy`)).body.proposal;
