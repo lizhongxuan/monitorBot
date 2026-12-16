@@ -134,6 +134,8 @@ async function ageBots(tx: StoreTransaction, now: Date) {
  * Design 10.4: rules and collectors age by last_used_at (a rule judged an event, a collector collected).
  * 14 days unused: stale and one reminder; 30 days: archived (never deleted, never paused: asset_archive
  * restore:true brings it back) and one reminder. Used again after that: back to active by itself.
+ * Retest P2-N5: only an ACTIVE config ages. A DRAFT awaiting review never judges or collects (its last_used_at
+ * sits at creation), and a PAUSED/RETIRED one is held on purpose, so neither should be called "unused".
  */
 async function ageConfigs(tx: StoreTransaction, now: Date) {
   const out = { archived: 0, stale: 0 };
@@ -147,7 +149,7 @@ async function ageConfigs(tx: StoreTransaction, now: Date) {
       const rows = (await tx.query<{ id: string; name: string }>(`INSERT INTO monitor_asset_states (organization_id,project_id,user_id,asset_type,asset_id,state,reason)
         SELECT $1,$2,$3,$4,c.id::text,$5,$6 FROM ${table} c
           LEFT JOIN monitor_asset_states s ON s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.asset_type=$4 AND s.asset_id=c.id::text
-        WHERE c.organization_id=$1 AND c.project_id=$2 AND c.last_used_at<$7::timestamptz-make_interval(days=>$8)
+        WHERE c.organization_id=$1 AND c.project_id=$2 AND c.status='ACTIVE' AND c.last_used_at<$7::timestamptz-make_interval(days=>$8)
           AND (s.state IS NULL OR s.state='active' OR (s.state='stale' AND $5='archived' AND s.reason LIKE '%天没用%'))
         ON CONFLICT (organization_id,project_id,user_id,asset_type,asset_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,changed_at=clock_timestamp()
         RETURNING asset_id AS id, (SELECT name FROM ${table} WHERE id::text=asset_id) AS name`,

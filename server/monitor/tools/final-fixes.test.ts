@@ -531,7 +531,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
 
   it("10.4: rules and collectors age by last use: 14 days stale and told, 30 days archived and told, used again comes back", async () => {
     const id = await approvedRule("很久没用的规则");
-    await q("UPDATE rules SET last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
+    // Retest P2-N5: only an ACTIVE (in-service) config ages; a draft awaiting review never does.
+    await q("UPDATE rules SET status='ACTIVE',last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
     const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
     await sweep();
     const state = async () => (await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [id]))[0]?.state;
@@ -547,6 +548,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     await q("UPDATE rules SET last_used_at=now() WHERE id=$1", [id]);
     await sweep();
     expect(await state()).toBe("active");
+    // Retest P2-N5: a draft that is 31 days old is never aged (its last_used_at only marks creation).
+    const draft = await approvedRule("从没启用的草稿规则");
+    await q("UPDATE rules SET last_used_at=now()-interval '31 days' WHERE id=$1", [draft]);
+    await sweep();
+    expect((await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [draft]))[0]?.state).toBeUndefined();
   });
 
   it("4.5 / 9.3: a sub-Bot call is metered on the executor's usage and refused before it would pass the task's token budget", async () => {
