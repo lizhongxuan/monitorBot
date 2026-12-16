@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, sep } from "node:path";
@@ -245,13 +245,23 @@ export interface VerifyOptions {
 export const INDIRECT_TEST = /^(?:npm|pnpm|yarn|bun|make)$/;
 export const INDIRECT_TEST_REFUSED = "测试数字来自子 Bot 自己写的脚本（npm/pnpm/yarn/bun/make），不能作为独立验收：改用直接的测试命令，如 npx vitest run、npx jest、node --test";
 
+/** Retest N18: a minimal server-written config so vitest/jest never load (and run) the task's own config/plugins. */
+export function trustedConfigFile(name: "vitest" | "jest"): string {
+  const dir = join(sandboxDir(), "trusted-config");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, name === "vitest" ? "vitest.config.mjs" : "jest.config.json");
+  if (!existsSync(file)) writeFileSync(file, name === "vitest" ? "export default {}\n" : "{}\n", { mode: 0o400 });
+  return file;
+}
+
 /**
  * Retest D P1-22: `npx vitest` / `npx jest` ran the copy in the task's node_modules, which the sub-Bot can write (and
  * the freeze skips). The server runs its own installed copy instead, and the sandbox may read that install only.
- * shortcut: a project's own vite/jest config and plugins still load from the task folder (config files are frozen
- * after the first check); upgrade by running with a server-written config when plugins must not be trusted either.
+ * Retest N18: the sub-Bot's own vite/jest config is JS that would run with the server's trust (most dangerously
+ * when there is no sandbox), so the runner is pinned to a minimal server-written config with the task folder as its
+ * root. A project that truly needs its own config/plugins uses `node --test` instead.
  */
-export function trustedRunner(argv: string[]): { argv: string[]; reads: string[] } | { problem: string } | undefined {
+export function trustedRunner(argv: string[], root: string): { argv: string[]; reads: string[] } | { problem: string } | undefined {
   if (argv[0] !== "npx") return;
   let i = 1;
   while (argv[i]?.startsWith("-")) i++;
@@ -264,7 +274,10 @@ export function trustedRunner(argv: string[]): { argv: string[]; reads: string[]
     if (!bin) throw new Error("no bin");
     // <server>/node_modules/<name>/package.json: the runner's dependencies sit next to it in that node_modules.
     const modules = realpathSync(dirname(dirname(pkgPath)));
-    return { argv: [process.execPath, join(dirname(pkgPath), bin), ...argv.slice(i + 1)], reads: [modules, realpathSync(dirname(process.execPath))] };
+    const cfg = trustedConfigFile(name);
+    const pin = name === "vitest" ? ["--config", cfg, "--root", root] : ["--config", cfg, "--rootDir", root];
+    return { argv: [process.execPath, join(dirname(pkgPath), bin), ...argv.slice(i + 1), ...pin],
+      reads: [modules, realpathSync(dirname(process.execPath)), dirname(cfg)] };
   } catch {
     return { problem: `服务端没有自带 ${name}，不能用任务目录里子 Bot 能改的那份来验收：在 MonitorBot 目录装上 ${name}，或改用 node --test` };
   }
@@ -276,7 +289,7 @@ async function runCheck(workspace: string, c: Extract<Check, { kind: "test_repor
   if (c.kind === "test_report" && INDIRECT_TEST.test(c.command[0]!)) return fail(INDIRECT_TEST_REFUSED);
   let root: string;
   try { root = await realpath(workspace); } catch { return fail("工作区不存在"); }
-  const trusted = trustedRunner(c.command);
+  const trusted = trustedRunner(c.command, root);
   if (trusted && "problem" in trusted) return fail(trusted.problem);
   let argv = c.kind === "test_report" ? withReportFile(trusted?.argv ?? c.command) : trusted?.argv ?? c.command;
   if (argv.some(a => a.includes(CHECKS_PLACEHOLDER))) {
