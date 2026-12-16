@@ -618,6 +618,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     } finally { if (real) env.usage = real; else delete env.usage; }
   });
 
+  it("③: the gateway sweep marks only STARTED calls older than 15 minutes, leaving another live runner's recent call alone", async () => {
+    const mk = async (runner: string, ago: string) => {
+      const id = randomUUID();
+      await q(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,tool,args,outcome,result_bytes,ms,args_sha256,runner,effect,at)
+        VALUES ($1,$2,$3,$4,(SELECT id FROM monitor_tool_tokens WHERE bot_id='main' LIMIT 1),'other','sub','data_query','{}'::jsonb,'STARTED',0,0,'x',$5,'outside',now()-($6)::interval)`,
+        [id, ORG, PROJECT, USER, runner, ago]);
+      return id;
+    };
+    const recent = await mk("other-live-runner", "1 minute");
+    const old = await mk("other-dead-runner", "20 minutes");
+    await call(mainToken, "asset_health", {}); // any gateway call runs the sweep first
+    expect((await q<{ outcome: string }>("SELECT outcome FROM monitor_tool_calls WHERE id=$1", [recent]))[0]!.outcome).toBe("STARTED");
+    expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [old]))[0])
+      .toMatchObject({ outcome: "UNKNOWN", error_code: "INTERRUPTED" });
+  });
+
   it("P2-V2: a burst of undecidable events on one rule opens one investigation (merged by rule, not one per object)", async () => {
     const { openInvestigation } = await import("../investigations.ts");
     const { enqueueJob } = await import("../store/repositories.ts");

@@ -154,6 +154,10 @@ describe("PA-02b scope decisions", () => {
     expect(decide(run(`cd ${home} && cat link/secret.txt`), task, ctx())).toBe("ask");
     expect(decide(run(`cd ${home}/.. && ls`), task, ctx())).toBe("ask");
     expect(decide(run("ls && cat a.txt"), task, ctx())).toBe("ask");
+    // Retest P2-N15: recursive grep (-r/-R) follows symlinks on GNU grep, so it asks; a non-recursive grep still runs.
+    expect(decide(run(`cd ${home} && grep -rn x .`), task, ctx())).toBe("ask");
+    expect(decide(run(`cd ${home} && grep -R x .`), task, ctx())).toBe("ask");
+    expect(decide(run(`cd ${home} && grep -n x a.txt`), task, ctx())).toBe("auto");
     // Other shell syntax or a non-read command anywhere in the chain: ask.
     for (const bad of [`cd ${home} && rm a.txt`, `cd ${home} && cat a.txt > b.txt`, `cd ${home} && cat a.txt | sh`,
       `cd ${home} || ls`, `cd ${home} ; ls`, `cd ${home} && npm test`, `cd ${home} && git status`, `cd ${home} && cat a.txt | tee b.txt`,

@@ -34,6 +34,8 @@ export type { ToolRole } from "./registry.ts";
 export const TOKEN_PREFIX = "mtk1";
 /** This process: a STARTED row of another runner is a call whose process is gone. */
 export const RUNNER = randomUUID();
+/** Retest ③: a STARTED tool call older than this is a dead process's, whatever runner it carries (handlers time out in seconds). */
+export const STALE_CALL_MS = 15 * 60_000;
 const DEDUPE_MS = 10 * 60_000;
 export const ATTEMPT_CALL_LIMIT = 200;
 export const DAILY_CALL_LIMIT = 2_000;
@@ -305,9 +307,14 @@ async function sweep(tx: StoreTransaction) {
     AND at<clock_timestamp()-interval '90 days' AND outcome NOT IN ('STARTED','NEEDS_APPROVAL') LIMIT 50)`, [...owner(tx)]);
   await tx.query(`DELETE FROM monitor_tool_searches WHERE id IN (SELECT id FROM monitor_tool_searches WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND at<clock_timestamp()-interval '90 days' LIMIT 50)`, [...owner(tx)]);
+  // Retest ③: only a STARTED row older than STALE_CALL_MS is taken as dead. The sweep runs on every gateway call,
+  // so marking another runner's recent STARTED (as `runner IS DISTINCT FROM self` did) wrongly killed a parallel
+  // live runner's in-flight call; marking our own would kill a call in flight right now. Handlers time out in
+  // seconds, so a 15-minute-old STARTED is surely a dead process's, whatever runner it carries.
   await tx.query(`UPDATE monitor_tool_calls SET outcome=CASE WHEN effect='outside' THEN 'UNKNOWN' ELSE 'FAILED' END,error_code='INTERRUPTED',
-      finished_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND outcome='STARTED' AND runner IS DISTINCT FROM $4`,
-    [...owner(tx), RUNNER]);
+      finished_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND outcome='STARTED'
+        AND at<clock_timestamp()-make_interval(secs=>$4::double precision/1000)`,
+    [...owner(tx), STALE_CALL_MS]);
   // Audit P2-7: an approved call among them ends its waiting task too.
   await closeInterruptedApprovals(tx);
 }
