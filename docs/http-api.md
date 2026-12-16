@@ -565,3 +565,13 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - 提醒新增 `kind: "NOTICE"`（关于 MonitorBot 自己的通知，没有任务和告警）。旧版本的结果提醒标题会写明"这是第 N 版的结果，之后改过"。
 
 **数据库角色（RLS）** 应用（server、worker）用自己的角色 `monitor_app` 连库（`DATABASE_URL`），它不是超级用户、没有 BYPASSRLS；迁移、种子和建角色用表的所有者（`MONITOR_MIGRATION_DATABASE_URL`，不填用 `DATABASE_URL`）。`MONITOR_APP_DB_PASSWORD=… npm run db:app-role` 建角色并授权（只加角色和授权，不动数据）；之后每次迁移结束都会给它补授权。启动时连库角色能绕过 RLS：`NODE_ENV=production` 或 `MONITOR_REQUIRE_APP_ROLE=1` 时拒绝启动，否则写一行警告。
+**工具边界补全（迁移 066）** 设计第 11 节剩下的 6 条边界，都做成真行为，没有占位：
+
+- 规则密度闸：`rule_register` 和 `rule_manage action:update` 登记前先用数据源最近 7 天（最多 500 条）的数据回放这版定义；告警占比超过 30% 且至少 5 次就判太密，拒绝登记并记 `TOO_DENSE`，回执里带回放结果（`replay`：会告警几次、每天约几次、通过几条、判不了几条），提示把条件收紧再试。不太密则存为待审草稿（`rule_manage update` 存新版本、运行版本不变），回执带 `replay`。
+- 临时子 Bot：`bot_create` 的 `spec.temporary.ttlHours`（0.02–168）让子 Bot 到点自己结束，写进 `monitor_managed_bots.expires_at`。worker 扫到过期的就停用它：没跑完的任务取消（在跑的先停再取消），它的令牌和任务键作废，版本回收，上游也删掉。
+- 任务 token 预算：子 Bot 每次调用前，网关从执行端自己的用量账本（按线程）读这条线程已用的 token，连同任务预算记进 `monitor_tool_calls`（`thread_tokens`/`token_budget`）。这次调用会让线程超预算就先拒，记 `TOKEN_BUDGET_EXCEEDED`，让它停下写清进度。`task_progress` 在有计量时返回 `tokens {used, budget, left}`。
+- 守触发处置：规则判不了的异常交给「守触发」子 Bot。同一规则、同一对象在合并窗口内的异常并进一条处置（`monitor_event_investigations`，一个任务），结论回写到里面每条事件；它给不出结论时记 `FALLBACK`，转交服务端自己的判断（模型循环或主人）。
+- 闲置回收：规则和采集器记 `last_used_at`（规则上次判事件、采集器上次采集的时间）；14 天没用算陈旧、30 天归档。迁移当天存量行从当下起算，不会当天就判没用。
+- 字段改映射切换：切换提交时带自己的 `SWITCHING` 运行记录（`monitor_field_remap_runs`），worker 中途停了由下一次运行收尾。
+
+以上并入复测修复：P0 3 项（授权快照跑在服务端临时目录的副本上、`inspect` 改按命令选项白名单表、本地 git 关签名/钩子并隔离全局配置）、P1 28 项、P2 大部分都已修并各带测试；未修的少数项连同原因写在 `docs/个人助理/MonitorBot个人助理实施任务TODO.md` 第 12 节。
