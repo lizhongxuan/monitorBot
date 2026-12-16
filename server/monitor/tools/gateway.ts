@@ -96,7 +96,12 @@ export async function issueTaskKey(tx: StoreTransaction, secret: string, input: 
   const key = [TOKEN_PREFIX, organizationId, projectId, b64(userId), mac].join(".");
   const live = (await tx.query<{ id: string }>(`SELECT id FROM monitor_tool_tokens WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND token_sha256=$4 AND revoked_at IS NULL`, [organizationId, projectId, userId, sha(key)])).rows[0];
-  if (live) return key;
+  // Retest A P1-20: the same attempt handed out again (a resend, a monitor's next check) renews its key; a key past
+  // TASK_KEY_HOURS used to be handed out expired forever (the value is fixed per attempt, so it can never be re-made).
+  if (live) {
+    await tx.query(`UPDATE monitor_tool_tokens SET expires_at=greatest(expires_at,clock_timestamp()+make_interval(hours=>${TASK_KEY_HOURS})) WHERE id=$1`, [live.id]);
+    return key;
+  }
   await revokeTokens(tx, { origin: input.origin, botId: input.botId, taskId: input.taskId }, "next_attempt");
   // Audit P2-5: a task key also ends by itself (TASK_KEY_HOURS), whatever happens to its task.
   await tx.query(`INSERT INTO monitor_tool_tokens (id,organization_id,project_id,user_id,origin,bot_id,server,role,task_id,task_revision,attempt,kind,token_sha256,expires_at)

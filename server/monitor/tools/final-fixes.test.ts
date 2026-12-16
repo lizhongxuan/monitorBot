@@ -487,6 +487,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(validateSpec({ ...base, temporary: { ttlHours: 0 } }, ctx)).toHaveProperty("problems");
   });
 
+  it("retest A P1-19: a card the owner approved whose call never ran is closed by the sweep and frees its place", async () => {
+    await q("UPDATE monitor_tool_calls SET outcome='DENIED' WHERE outcome='NEEDS_APPROVAL'");
+    const rule = await approvedRule("中断的确认");
+    expect(text(await moni("rule_manage", { action: "activate", rule, version: 1, reason: "测试中断" }))).toContain("确认卡");
+    const [c] = await q<{ id: string; approval_task_id: string; confirmation_id: string }>(`SELECT id,approval_task_id,confirmation_id FROM monitor_tool_calls
+      WHERE outcome='NEEDS_APPROVAL' ORDER BY at DESC LIMIT 1`);
+    // Approved (first transaction), then the process stopped before the call was settled.
+    await q("UPDATE monitor_confirmations SET state='APPROVED',decided_at=now()-interval '3 minutes' WHERE id=$1", [c!.confirmation_id]);
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [c!.id]))[0])
+      .toEqual({ outcome: "DENIED", error_code: "APPROVAL_INTERRUPTED" });
+    expect((await task(c!.approval_task_id))).toMatchObject({ status: "FAILED", summary: expect.stringContaining("没有执行") });
+    expect((await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key=$1", ["approval-interrupted:" + c!.id])).length).toBe(1);
+  });
+
+  it("retest A P1-20: an attempt past the key's 48 hours gets its key renewed when it is handed out again", async () => {
+    const { up, t, sub } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tool_tokens SET expires_at=now()-interval '1 minute' WHERE task_id=$1 AND kind='task'", [t.id]);
+    expect(text(await sub("task_progress"))).toMatch(/过期|expired/i);
+    await database.transaction(user, tx => issueTaskKey(tx, env.secret, { origin, botId: up, server: "moni000000f1", taskId: t.id, revision: 1, attempt: 1 }));
+    expect((await sub("task_progress")).result!.isError).toBeUndefined();
+  });
+
   it("7.6 / 6.11: a rule is replayed on its source's recent data before register and update; too many alerts is refused", async () => {
     const source = randomUUID();
     for (let i = 0; i < 20; i++) await q(`INSERT INTO source_events (id,organization_id,project_id,source_id,source_event_id,event_key,payload)

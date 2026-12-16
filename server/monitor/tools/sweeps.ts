@@ -84,6 +84,24 @@ async function expireApprovals(tx: StoreTransaction, now: Date) {
     await notice(tx, "approval-expired:" + r.id, cut(r.title.replace(/^(?:待你确认|等你决定)：/, "确认卡过期：") || "确认卡过期", 300),
       "这张确认卡在有效期内没有处理，已过期，没有执行。要做的话告诉 moni，它会重新发起一张卡。");
   }
+  // Retest A P1-19: the owner answered the card (approve and settle run in two transactions) but the call never moved
+  // on (the process stopped between them, or settling failed): after two minutes it is closed, nothing was executed,
+  // the owner is told, and the card no longer holds one of the MAX_OPEN_CARDS places.
+  const stuck = (await tx.query<{ id: string; approval_task_id: string; title: string; state: string }>(`SELECT c.id,c.approval_task_id,t.title,f.state
+    FROM monitor_tool_calls c JOIN monitor_confirmations f ON f.organization_id=c.organization_id AND f.project_id=c.project_id AND f.user_id=c.user_id
+      AND f.id=c.confirmation_id
+    JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id AND t.id=c.approval_task_id
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.outcome='NEEDS_APPROVAL' AND f.state<>'PENDING'
+      AND coalesce(f.decided_at,f.created_at)<=$4::timestamptz-interval '2 minutes'
+    ORDER BY c.at LIMIT 50 FOR UPDATE OF c SKIP LOCKED`, [...owner(tx), now])).rows;
+  for (const r of stuck) {
+    await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='APPROVAL_INTERRUPTED',finished_at=clock_timestamp() WHERE id=$1`, [r.id]);
+    await tx.query(`UPDATE monitor_tasks SET status='FAILED',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
+      AND status IN ('NEEDS_CONFIRM','RUNNING')`, [...owner(tx), r.approval_task_id,
+      r.state === "APPROVED" ? "你同意了，但服务没能接着执行（中途停了），所以没有执行。要做的话让 moni 重新发起。" : "这张卡已经失效，没有执行。要做的话让 moni 重新发起。"]);
+    await notice(tx, "approval-interrupted:" + r.id, cut(r.title.replace(/^(?:待你确认|等你决定)：/, "没有执行：") || "确认后没有执行", 300),
+      "你处理了这张确认卡，但服务没能接着执行，所以什么都没做。要做的话告诉 moni，它会重新发起一张卡。");
+  }
   // Audit P2-7: an approved call that never came back.
   await tx.query(`UPDATE monitor_tool_calls SET outcome='UNKNOWN',error_code='INTERRUPTED',finished_at=clock_timestamp()
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND outcome='STARTED' AND approval_task_id IS NOT NULL
