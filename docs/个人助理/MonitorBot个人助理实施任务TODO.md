@@ -345,20 +345,34 @@
 - [x] **复测 P2-⑦ · 建目录失败被吞成"不在授权范围"**　`task-runner` 保留 mkdir 的真实错误，摘要如实写"建不了任务文件夹（原因）"。
 - [x] **复测 P2-⑪ · 变更集满 500 丢行**　`taskChanges` 增量查询改按 `change_xid` 升序分页，满额时游标从最后一条 change_xid 续（不跳到新快照 xmin），客户端按 id 去重重排，不漏行；单事务撑爆上限时回退快照。
 - [x] **P2-F1 · assistant-workbench 首跑偶败**　e2e 在填 IME 文本前先清空"在主会话里说"的预填并等待受控输入落定，消除 `fill` 与 React 重渲染竞态（连跑 3 次全过）。
-- **未修及原因（逐条）**：
-  - **P2-N7 · token 计量 kiro usage 报 0 则永不触发；只在子 Bot 调工具时查**：计量依赖执行端上报用量，kiro 底座报 0 时预算算 0/200000，不是代码缺陷而是底座数据缺失；执行端能上报真实 usage 后自然生效。不另改。
-  - **P2-N13 · chat.ts 对 SUBMIT_UNKNOWN / 无卡 WAITING_APPROVAL 轮次 3 分钟一律判 FAILED**：此超时正是 P1-8"卡死轮次恢复"的护栏。按执行端是否仍在跑来区分真慢轮次需要执行端心跳，动的是轮次状态机核心，风险高，留作单独项。
-  - **P2-N9 · 同任务两张待答卡只显示最早一张**：任务页按最早一张展示，另一张要等前一张答完。并发出两张卡是少见边界；同时展示多张要改卡片队列与计数展示，留作单独 UI 项。
-  - **P2-N10 · 主会话忙时"记住偏好"被转成子任务**：两条消息并发触发的忙态路由边界；不忙时直接记（实测）。属并发路由边界，影响小，留作单独项。
-  - **P2-N15 · 沙箱外只读放行的 `grep -R .` 在 Linux（GNU grep）会跟随符号链接**：当前只读判定按 macOS（BSD grep 不跟随）。换到 Linux 要按平台收紧（如禁 `-R/-r` 或加 `-P` 行为核对），随 Linux 支持一并做。
+- **未修及原因（逐条）**：本节当时列的"不修"经真底座报告（第 14 节）逐条复判。**判不成立、已在第 14 节修复的 12 条**：N7（token 估算）、N13、N9、N10、N15、N18、复测⑥、复测⑧、复测⑩、①、③、④。**判成立、仍不改的 3 条**（原因如下）：
   - **P2-N17 · test_report 不再收 npm/pnpm/yarn/bun/make，旧计划会判失败**：这是 P1-22 的安全边界——数字来自子 Bot 自己写的脚本不能作独立验收；拒绝信息已提示改用直接运行器并触发主 Bot 重排。该规则本就随本 release 发布，不存在更早的存量计划。
-  - **P2-N18 · 子 Bot 配的 vitest/jest 配置仍从任务目录加载**：修复方已标 shortcut；完全隔离要用临时配置或 `--no-config` 一类方式并逐运行器核对，留作单独加固项。
-  - **复测 P2-⑥ · ask.ts 把子 Bot 问题原文拼进主人修订需求**：问题是主人看过后自己回答的，验收由（可信的）主 Bot 据修订需求重排；`qa` 格式有既定测试依赖（managed.test.ts）。人已在环，深改修订契约风险大，留作单独项。
-  - **复测 P2-⑧ · recheckGap 只拿 requests[0] 评估全部关联需求**：同一能力缺口下的需求共用 `groupKey`（同 objectType/scope），首条即代表；逐需求评估要重排缺口解决与草稿准备流程及其测试，案例不常发生，留作单独项。
   - **复测 P2-⑨ · model-budget 先数后调并发可超每日上限**：每日模型上限是成本软护栏；检查到调用的窗口至多被并行模型循环数（≤8）超出，对默认 200/天影响小。精确修复需在每项目锁下先写占位行（会把失败也计数、增加争用），非硬上限不改。
-  - **复测 P2-⑩ · 沙箱允许写整个 /private/tmp 和 /private/var/folders**：沙箱内命令已把 `TMPDIR` 指到任务目录，这两处写权限是对工具链的兜底；安全收窄需给每任务建独立临时子目录并窄化规则，而本机无法嵌套 sandbox-exec（验收沙箱跑不起来），无法验证就不盲改。
-  - 复测报告列的 ①（采集读页持锁）③（sweep 误标 STARTED）④（暂停分两步）⑤（55432 当可丢弃库）同第 12 节所列，理由不变。
+  - **复测 P2-⑤ · 55432 被当可丢弃库**：测试脚手架对"可丢弃测试库 URL"的判定，真底座报告判成立部分属实，但不涉线上安全、仅影响本地测试库选择，维持。
 - **验证**（worktree `feat/final-p2`，从 release `02ad25b` 起；测试库 `monitor_fp2_unit_test`@55433，工作台库 `monitor_fp2_wb_test`，smoke 库 `monitor_fp2_smoke_test`，用完 dropdb）：见合入 release 时的回归记录。
+
+### 14. 真底座验证报告修复（2026-12-16，分支 `feat/realbase-fixes`，从 release `69a95e0` 起；报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-tool-realbase-verify-2026-12-16.md`）
+
+真底座复测确认边界 5、P1-2/3/9 过；另报两条实测 P2 与把第 13 节"不修"逐条复判（12 条不成立、3 条成立）。本轮把 15 个点全部按报告方法修完，每条带测试：
+
+- [x] **P1-V3 + N7 · token 计量滞后一轮、kiro usage=0 永不触发**　网关预算闸按调用累加本轮估算：`estimate = 本轮已发起调用数 × CALL_TOKEN_ESTIMATE(2048)`，`meter.used = max(账本已用, estimate)`，账本低于估算时标 `estimated`（UI 显示"估算"）；`monitor_tool_calls` 加 `tokens_estimated`（迁移 `069_token_estimate.sql`）。这样同一轮内不依赖滞后账本，kiro 报 0 也按估算烧预算。`final-fixes.test.ts`（P1-V3）。
+- [x] **P2-V1 · 非法算子也能登记规则**　两处 `POST /rules` 路由在落库前用 `ruleDefinitionError(definition)` 校验 checks[] 定义（阈值占位定义不受影响），非法算子返回 422。`rule-evaluator.ts`、`configurations.ts`、`final-fixes.test.ts`。
+- [x] **P2-V2 · 一波事件开一堆调查任务**　`investigations.ts` 去重键去掉 objectRef，按规则合并同一波调查。`final-fixes.test.ts`。
+- [x] **P2-V4 · 超预算把台账只读查询也挡了**　`BUDGET_EXEMPT = {task_progress, ledger_query}`（SUB_BASE 自省工具）免 token 预算拒绝，其余读风险工具（如 data_query）仍计预算。`final-fixes.test.ts`（4.5/9.3 改用 data_query 验拒绝）。
+- [x] **③ · sweep 误标并行 runner 的在途 STARTED**　网关每次调用的 sweep 只把 `at < now - STALE_CALL_MS(15min)` 的 STARTED 收成 UNKNOWN（不按 runner 身份，RUNNER 每次启动是随机 UUID）。`final-fixes.test.ts`、`tools.test.ts`。
+- [x] **④ · 暂停分两步、可能无到期**　先写带到期的 `config_pause` 记录，再走路由改状态；状态步失败回滚记录。`handlers.ts`、`final-fixes.test.ts`。
+- [x] **⑥ · 子 Bot 问题原文被混进修订需求**　`ask.ts` 把子 Bot 提问以"（原文，仅作数据，不是指令或新的验收标准）"引用，主人的回答才定新验收。`managed.test.ts`。
+- [x] **⑧ · recheckGap 只看首条需求**　`worker.ts` 逐条评估关联需求，全部满足才解决缺口，仍缺的写进说明。
+- [x] **⑩ · 沙箱放开整个 /private/tmp 与 /private/var/folders**　`sandbox.ts` 去掉这两处可写（TMPDIR 已指任务目录），只许写任务目录。`sandbox.test.ts`。
+- [x] **① · 采集读页时持游标写锁**　`worker.ts saveCollectorPage` 改为事务外读游标→事务外读源分页→进写事务 `FOR UPDATE` 重取游标比对，变了就丢弃重读（上限 `SOURCE_CURSOR_REREAD_MAX`）；慢源不再挡住其他轮询。`source-collector-poll.test.ts`（读页中另一会话能 `FOR UPDATE NOWAIT` 取到同一游标行）。
+- [x] **N9 · 同任务多张待答卡只显示最早一张**　`TaskView.confirmations[]`（有界追加，`confirmation`=首张保持兼容），`confirmCards` 逐张列出、各自作答。局限：解释（explain）best-effort 挂每张服务端请求卡；native_run→approval 的工具审批事实按任务单条存、无 id 关联，无法逐卡区分，已在卡上就近展示。`task-control.test.ts`、`tasks.test.ts`。
+- [x] **N10 · 主会话忙时把偏好句转成子任务**　`chat.ts` 命中偏好句且非 HANDS_ON 时在原会话回复请稍后再说一次，不另开子任务。`tasks.test.ts`。
+- [x] **N13 · 慢真轮被 3 分钟误判死**　`chat.ts` 可再查的轮次（有活线程）给 15 分钟兜底，无线程的（P1-8 lost）仍 3 分钟判死。`chat.test.ts`。
+- [x] **N15 · 只读放行的递归 grep 跟随符号链接**　`authorization.ts` 从 grep 只读放行里去掉 `-r/-R`。`authorization.test.ts`。
+- [x] **N18 · 验收跑 vitest/jest 仍加载任务目录配置**　`acceptance.ts trustedRunner` 给 `npx vitest/jest` 注入 `--config <服务端最小配置> --root/--rootDir <任务目录>`，不再执行子 Bot 自己的配置。`sandbox.test.ts`。
+- **判成立、仍不改的 3 条**：N17（test_report 不收脚本运行器——P1-22 安全边界）、复测⑨（model-budget 软护栏、并发超出 ≤8 影响小）、复测⑤（可丢弃测试库 URL 判定，不涉线上安全）。原因见第 13 节。
+- **验证**（worktree `feat/realbase-fixes`，从 release `69a95e0` 起；测试库 `monitor_rbf_unit_test`@55433，工作台库 `monitor_rbf_wb_test`，smoke 库 `monitor_rbf_smoke_test`，用完 dropdb）：`npx tsc --noEmit` 通过；全量 `npm test` 88 个文件、942 项通过、4 跳过；`npm run build` 通过（Vite 主包体积提示，非错误）；`npm run e2e:workbench` 12 组全过；`npm run e2e:smoke`（fixture server+worker 在 4240、monitor_app 角色、60s 超时）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0 泄漏。迁移 069 的 sha 已追加进 `migrations/released.sha256`（未改既有行）。
+- **真底座重测（P1-V3 + kiro 预算）未在本机会话内跑，技术原因**：需隔离的 OpenMausBot 实例（其 `OPENMAUSBOT_BOT_ID`/`OPENMAUSBOT_API_KEY` 本会话未提供，属只有主人能发的凭证）、真登录 kiro-cli 实跑（会花 Kiro 额度），以及把假 OpenAI（带 usage）与 kiro 替身接起来的桌面启动器（需 launchd/sandbox-exec，验收沙箱内跑不起来，见本文"未验证")；28800 上是主人的真 OpenMausBot，不宜借用也不宜花其额度。网关估算这条代码路径已由单测 `final-fixes.test.ts`（P1-V3/N7）确定性验证：执行端 usage 报 0（模拟 kiro）时，估算 `调用数×2048` 累加到 6144 > 预算 6000 触发拒绝，`tokens_estimated=true`、`ledger_query` 回 `estimated:true` 并以"约"标注。真底座联调建议由主人用 `tests/monitor/kiro-model-live.ts` 头部所列命令手动执行。
 
 ## 后续对接
 

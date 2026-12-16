@@ -100,6 +100,9 @@ export interface TaskView {
   // (expand_scope, alert_rule, alert_recipient, code_merge, prod_release);
   // an executor card is shown first.
   confirmation?: TaskConfirmation;
+  // Retest N9: every open card for this task, oldest first (not only the first), so the page lists and answers each.
+  // Present only when more than one is open; otherwise use `confirmation`.
+  confirmations?: TaskConfirmation[];
   // The most recent confirmation that is no longer open, so an expired or
   // voided card does not just disappear. voided: revoked grant, new revision,
   // reassigned executor or a changed executor request; reason says which. PA-02.

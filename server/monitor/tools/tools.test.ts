@@ -241,13 +241,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
         await new Promise(r => setTimeout(r, 20));
       // Same process still running it: a repeat waits instead of running twice.
       expect(text(await moni("collector_generate", args))).toContain("正在执行");
-      // The process "dies": its runner is gone.
-      await q("UPDATE monitor_tool_calls SET runner='dead-process' WHERE tool='collector_generate' AND outcome='STARTED'");
-      const again = await moni("collector_generate", args);
-      expect(text(again)).toContain("没能确认结果");
+      // Retest ③: a parallel LIVE runner's recent STARTED is left alone. The old sweep marked any row whose runner
+      // was not this process as interrupted, killing another live runner's in-flight call. The repeat still just
+      // waits and the call never runs twice; the recent STARTED stays open (only a >15-min row is swept — see the
+      // "③" test). A truly dead process's row becomes UNKNOWN once it is older than 15 minutes.
+      await q("UPDATE monitor_tool_calls SET runner='other-live-runner' WHERE tool='collector_generate' AND outcome='STARTED'");
+      expect(text(await moni("collector_generate", args))).toContain("正在执行");
+      await moni("asset_health", {}); // runs the sweep; the recent STARTED must survive it
       expect(runs).toBe(1);
       expect((await q<{ outcome: string }>("SELECT outcome FROM monitor_tool_calls WHERE tool='collector_generate' ORDER BY at")).map(r => r.outcome))
-        .toEqual(["UNKNOWN", "DENIED", "DENIED"]);
+        .toEqual(["STARTED", "DENIED", "DENIED"]);
       release();
       await pending;
     } finally { if (real) env.handlers = real; else delete env.handlers; }
@@ -270,7 +273,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
         child.kill("SIGKILL");
         await new Promise(r => child.once("exit", r));
         const again = await call(token, "moni_call", { name: "collector_generate", arguments: { name: "crash", definition: { a: 1 } } });
-        expect(text(again)).toContain("没能确认结果");
+        // Retest ③: within 15 minutes a killed process's STARTED is still treated as in-flight (we cannot tell it
+        // from a live one), so the repeat waits rather than running again — the effect still happened exactly once.
+        expect(text(again)).toContain("正在执行");
         expect((await readFile(file, "utf8")).split("\n").filter(Boolean)).toHaveLength(1);
       }
       console.log(`[metric A9] kill -9 ${rounds} rounds: duplicate effects 0`);

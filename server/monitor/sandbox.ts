@@ -84,7 +84,10 @@ export function sandboxProfile(taskHome: string, dir = sandboxDir(), options: Pr
     "(allow default)",
     "(deny network*)",
     "(deny file-write*)",
-    `(allow file-write* (subpath ${quote(taskHome)}) (subpath "/private/tmp") (subpath "/private/var/folders")`,
+    // Retest ⑩: the task may write only its own folder (TMPDIR is set to it when the command runs, so the run's
+    // own temp files land here) and the harmless device files. The whole of /private/tmp and /private/var/folders
+    // used to be writable, letting a task touch other processes' temp files outside its scope.
+    `(allow file-write* (subpath ${quote(taskHome)})`,
     `  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/dtracehelper") (regex #"^/dev/tty"))`,
     // R6 P0-3: no file contents under home or the fixed folder (other tasks, the
     // fixed folder's own package.json) except what the run needs. Metadata

@@ -173,10 +173,12 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
   const out: CardModel[] = [];
   const byId = new Map(tasks.map(t => [t.id, t]));
   for (const t of tasks) {
-    const c = t.confirmation;
-    if (!c || !liveCard(t)) continue;
-    const left = timeLeft(c.expiresAt, now);
-    out.push({ kind: "live", task: t, confirmation: c, critical: (c.category && CRITICAL[c.category]) ?? null, expired: left.expired, left: left.text });
+    if (!liveCard(t)) continue;
+    // Retest N9: list every open card for the task, not only the first; each is answerable on its own.
+    for (const c of t.confirmations ?? (t.confirmation ? [t.confirmation] : [])) {
+      const left = timeLeft(c.expiresAt, now);
+      out.push({ kind: "live", task: t, confirmation: c, critical: (c.category && CRITICAL[c.category]) ?? null, expired: left.expired, left: left.text });
+    }
   }
   const ended = (taskId: string, title: string, receipt: string, category: TaskConfirmationCategory | undefined, label: string, reason: string, unseen?: true) =>
     out.push({ kind: "ended", taskId, title, receipt, label, reason, critical: (category && CRITICAL[category]) ?? null, ...(unseen ? { unseen } : {}) });

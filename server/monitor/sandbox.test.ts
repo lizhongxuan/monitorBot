@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   runSandboxed, SANDBOX_EXEC, sandboxAvailable, sandboxFallback, sandboxProfile, sandboxProfilePath, simulateSandboxForTests, toolchainReads, writeProfile,
 } from "./sandbox.ts";
-import { inputChanges, inputKind, UNISOLATED, verificationInputs, verify, withReportFile } from "./managed-bots/acceptance.ts";
+import { inputChanges, inputKind, trustedRunner, UNISOLATED, verificationInputs, verify, withReportFile } from "./managed-bots/acceptance.ts";
 
 describe("P0-2 sandbox profile", () => {
   it("has no network, writes only the task folder and temp, and keeps profiles read-only", () => {
@@ -16,6 +16,10 @@ describe("P0-2 sandbox profile", () => {
     expect(text).toContain("(deny file-write*)\n");
     expect(text).toContain('(allow file-write* (subpath "/w/root/task-1")');
     expect(text).not.toContain('(subpath "/w/root")');
+    // Retest ⑩: the task's own folder is the only writable subpath (TMPDIR points here); the whole system temp is not.
+    expect(text).not.toContain("/private/tmp");
+    expect(text).not.toContain("/private/var/folders");
+    expect(text).toContain('(literal "/dev/null")');
     expect(text.indexOf('(deny file-write* (subpath "/s/profiles"))')).toBeGreaterThan(text.indexOf("(allow file-write*"));
     expect(text).toContain("(deny file-read* (literal " + JSON.stringify(join(process.cwd(), ".env")) + "))");
     // A quote in a folder name cannot end the SBPL string.
@@ -87,6 +91,19 @@ describe("R6 P0-2: what the verifier trusts", () => {
     expect(withReportFile(["node", "--test", "--test-reporter=spec"])).toEqual(["node", "--test", "--test-reporter-destination={report}", "--test-reporter=spec"]);
     expect(withReportFile(["node", "--test-reporter=tap", "--test-reporter=spec", "--test"])).toEqual(["node", "--test-reporter=tap", "--test-reporter=spec", "--test"]);
     expect(withReportFile(["node", "run.js"])).toEqual(["node", "run.js"]);
+  });
+
+  it("Retest N18: a trusted vitest runner is pinned to a server config with the task as root, so the task's own config never runs", () => {
+    const r = trustedRunner(["npx", "vitest", "run"], "/w/root/task-1");
+    expect(r && "argv" in r).toBe(true);
+    if (r && "argv" in r) {
+      expect(r.argv[r.argv.indexOf("--config") + 1]).toMatch(/trusted-config\/vitest\.config\.mjs$/);
+      expect(r.argv[r.argv.indexOf("--root") + 1]).toBe("/w/root/task-1");
+      expect(r.argv.some((a) => /vitest/.test(a))).toBe(true); // the server's own vitest binary, not npx from the task
+      expect(r.reads.some((p) => /trusted-config$/.test(p))).toBe(true);
+    }
+    // A command that is not npx vitest/jest is left for node --test or the plain path.
+    expect(trustedRunner(["node", "--test"], "/w/root/task-1")).toBeUndefined();
   });
 
   it("counts a changed or removed frozen file and a new config as a change, a new test file not", () => {

@@ -121,6 +121,7 @@ interface TaskRow {
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
   created_at: Date; updated_at: Date;
   confirmation: { id: string; revision: number; expiresAt: string; action: string; request: { target?: string } | null } | null;
+  confirmations: { id: string; revision: number; expiresAt: string; action: string; request: { target?: string } | null }[] | null;
   pending: ChatAction | null;
   last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
@@ -190,6 +191,13 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
       AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
       AND ((t.status='NEEDS_CONFIRM' AND c.request IS NULL AND c.action_digest=t.native_run->'pending'->>'id') OR c.request IS NOT NULL)
     ORDER BY (c.request IS NULL) DESC, c.created_at LIMIT 1) AS confirmation,
+  -- Retest N9: every open card for this task (not only the first), so the task page can list and answer each.
+  (SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'revision',c.task_revision,'expiresAt',c.expires_at,'action',c.action,'request',c.request)
+       ORDER BY (c.request IS NULL) DESC, c.created_at),'[]'::jsonb)
+     FROM monitor_confirmations c
+    WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id
+      AND c.task_revision=t.revision AND c.state='PENDING' AND c.expires_at>clock_timestamp()
+      AND ((t.status='NEEDS_CONFIRM' AND c.request IS NULL AND c.action_digest=t.native_run->'pending'->>'id') OR c.request IS NOT NULL)) AS confirmations,
   (SELECT jsonb_build_object('state',l.state,'reason',l.reason,'at',l.at) FROM (
      SELECT CASE WHEN c.state='REVOKED' THEN 'voided'
                  WHEN c.state='EXPIRED' OR (c.state IN ('PENDING','APPROVED') AND c.expires_at<=clock_timestamp()) THEN 'expired'
@@ -225,6 +233,10 @@ function taskView(row: TaskRow, mainName: string): TaskView {
       checkedAt: new Date(row.evidence.checkedAt).toISOString() } } : {}),
     ...(row.archived?.length && archivedView(row.archived).length ? { archived: archivedView(row.archived) } : {}),
     ...(row.confirmation ? confirmationView(row.confirmation, row.pending, row.approval) : {}),
+    // Retest N9: when more than one card is open, the task page lists them all; each server-request card carries the
+    // approval facts (native_run->approval), the native card its pending action. `confirmation` stays the first.
+    ...((row.confirmations ?? []).length > 1 ? { confirmations: (row.confirmations ?? [])
+      .flatMap(c => { const one = oneConfirmation(c, row.pending, c.request ? row.approval : null); return one ? [one] : []; }) } : {}),
     ...(row.last_confirmation ? { lastConfirmation: { state: row.last_confirmation.state,
       ...(row.last_confirmation.reason ? { reason: row.last_confirmation.reason } : {}),
       at: new Date(row.last_confirmation.at).toISOString() } } : {}),
@@ -239,17 +251,21 @@ function taskView(row: TaskRow, mainName: string): TaskView {
 
 // An executor card carries its own action; a server-side request (扩权,
 // 合并, 发布, 告警) is shown as a permission-like card that names its target.
-function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null = null): Pick<TaskView, "confirmation"> {
+function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null): NonNullable<TaskView["confirmation"]> | undefined {
   const base = { id: c.id, revision: c.revision, expiresAt: new Date(c.expiresAt).toISOString() };
   if (!c.request) {
-    if (!pending) return {};
-    return { confirmation: { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
-      target: cardTarget(pending) } };
+    if (!pending) return undefined;
+    return { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
+      target: cardTarget(pending) };
   }
   const target = String(c.request.target ?? "");
   // Tool final audit P1-4: a tool approval's card says what, why, the effect and how to undo it in plain words.
-  return { confirmation: { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain ? { explain } : {}),
-    action: { kind: "permission", id: c.id, turnId: "", tool: c.action, input: target, canAllow: true } } };
+  return { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain ? { explain } : {}),
+    action: { kind: "permission", id: c.id, turnId: "", tool: c.action, input: target, canAllow: true } };
+}
+function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null = null): Pick<TaskView, "confirmation"> {
+  const one = oneConfirmation(c, pending, explain);
+  return one ? { confirmation: one } : {};
 }
 
 export async function getTask(tx: StoreTransaction, id: string): Promise<TaskView | undefined> {
