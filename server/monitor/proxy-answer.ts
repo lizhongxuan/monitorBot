@@ -23,14 +23,16 @@ const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 const fail = (statusCode: number, message: string): never => { throw Object.assign(new Error(message), { statusCode }); };
 const cut = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + "…" : s;
 
-// shortcut: plain word lists, no model; a false hit only sends a question to the owner (safe side). Widen them when a
-// real question about one of these slips through.
+// Roles review P2-7: two checks, either one sends the question to the owner: these word lists over the question, its
+// options and moni's answer (no model), and moni's own "touches" in its reply (spec.ts parseAnswer). A false hit only
+// sends a question to the owner (safe side); whatever slips past both still meets the gateway's own card when the
+// sub-Bot acts (红线 1).
 const TOPICS: Readonly<Record<AlwaysConfirmAction, RegExp>> = {
-  "scope.expand": /扩权|权限|授权|目录外|别的目录|其他目录|sudo|管理员/i,
-  "alert.criteria.change": /告警(条件|标准|阈值|规则|线)|提醒(条件|标准|阈值|线)|阈值|报警条件/,
-  "alert.recipient.change": /(通知|提醒|告警|报警).{0,6}(发给|发到|接收|收件|谁)|接收人|收件人/,
-  "code.merge": /合并|合入|\bmerge\b|\bPR\b|拉取请求/i,
-  "production.release": /发布|上线|部署|生产环境|\brelease\b|\bdeploy\b/i,
+  "scope.expand": /扩权|权限|授权|目录外|别的目录|其他目录|sudo|管理员|root|chmod|访问.{0,4}(全部|整个|所有)/i,
+  "alert.criteria.change": /告警(条件|标准|阈值|规则|线)|提醒(条件|标准|阈值|线|规则)|阈值|报警条件|多少.{0,4}(才|就)(提醒|告警|报警)/,
+  "alert.recipient.change": /(通知|提醒|告警|报警).{0,6}(发给|发到|接收|收件|谁)|接收人|收件人|抄送/,
+  "code.merge": /合并|合入|并入|\bmerge\b|\bPR\b|拉取请求|推到\s*(main|master|主干|主分支)|\bpush\b.{0,10}\b(main|master)\b/i,
+  "production.release": /发布|发版|上线|部署|生产环境|正式环境|线上环境|\brelease\b|\bdeploy\b|\bpublish\b|打\s*tag/i,
   "bot.tools.widen": /(加|开|添|多给).{0,4}工具/,
 };
 const TOPIC_NAMES: Record<AlwaysConfirmAction, string> = {

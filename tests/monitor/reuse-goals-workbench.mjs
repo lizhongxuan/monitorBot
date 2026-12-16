@@ -388,9 +388,11 @@ try {
   const legacy=await post("chats/messages",{message:"我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成."});
   await page.reload();
   const side = page.locator(".mb-side");
-  await side.getByLabel("搜索子会话").waitFor();
+  // Roles review P1-7: the search box opens on the magnifier.
+  await side.getByRole("button",{name:"搜索任务"}).click();
+  await side.getByLabel("搜索任务",{exact:true}).waitFor();
   assert((await side.locator(".mb-sub-row").count()) >= 20);
-  await side.getByLabel("搜索子会话").fill("我要监控每次发版");
+  await side.getByLabel("搜索任务",{exact:true}).fill("我要监控每次发版");
   await side.locator(".mb-sub-row").first().click();
   await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
   assert.equal(await page.getByLabel("给 moni 发消息").count(),0);
@@ -403,7 +405,7 @@ try {
   await page.locator(".sub-readonly").getByRole("button",{name:"在主会话里说"}).click();
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
-  await side.getByLabel("搜索子会话").fill("");
+  await side.getByLabel("搜索任务",{exact:true}).fill("");
   if (process.env.MONITOR_VISUAL_CHECK) {
     await page.setViewportSize({width:1536,height:840});
     await page.evaluate(()=>document.fonts.ready);

@@ -17,3 +17,20 @@ ALTER TABLE monitor_tasks FORCE ROW LEVEL SECURITY;
 -- (stage draft), so 缺来源 -> 装好 -> 草稿审过 is one 等你决定 from start to end.
 ALTER TABLE monitor_setting_asks DROP CONSTRAINT monitor_setting_asks_stage_check;
 ALTER TABLE monitor_setting_asks ADD CONSTRAINT monitor_setting_asks_stage_check CHECK (stage IN ('ask', 'key', 'fail', 'draft', 'done'));
+
+-- Roles review P2-1: a channel send goes out when the thing is told, not on the worker's 60 s sweep. Every table that
+-- holds something told to the owner notifies monitor_channel_wake when its transaction commits; the worker listens and
+-- runs the relay (server/monitor/channels.ts). One notice per statement; the payload is empty (no data leaves here).
+CREATE FUNCTION monitor_channel_wake() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('monitor_channel_wake', '');
+  RETURN NULL;
+END $$;
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['monitor_reminders', 'monitor_confirmations', 'monitor_setting_asks', 'gaps', 'rule_versions', 'collector_versions',
+      'monitor_channel_sends'] LOOP
+    EXECUTE format('CREATE TRIGGER %I AFTER INSERT ON %I FOR EACH STATEMENT EXECUTE FUNCTION monitor_channel_wake()', t || '_channel_wake', t);
+  END LOOP;
+END $$;

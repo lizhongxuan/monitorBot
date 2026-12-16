@@ -130,6 +130,8 @@ interface TaskRow {
   report?: TaskReportView | null;
   /** D2: a triage task (a 细查 section of the standing 细查记录). */
   triage: boolean;
+  /** 定法 22: the task stopped on a tool the owner turned off (its 打开它 / 换个做法 card). */
+  tool_blocked: { askId: string; tool: string } | null;
 }
 
 /** PA-21: a report row as TaskReportView (alias r). */
@@ -170,6 +172,9 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
   t.kind='triage.run' AS triage,
+  (SELECT jsonb_build_object('askId',a.id,'tool',a.payload->>'tool') FROM monitor_setting_asks a WHERE a.organization_id=t.organization_id
+     AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.kind='tool.blocked' AND a.status='OPEN'
+    ORDER BY a.created_at LIMIT 1) AS tool_blocked,
   (SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.native_run->'steps')='array'
      THEN t.native_run->'steps' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(s,o)
     WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN t.native_run->'steps' ELSE '[]'::jsonb END)-${TASK_STEPS_MAX}) AS steps,
@@ -227,6 +232,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
     ...(row.goal ? { goal: row.goal } : {}),
     ...(row.report ? { report: { ...row.report, at: new Date(row.report.at).toISOString() } } : {}),
     ...(row.workspace_path ? { workspacePath: row.workspace_path } : {}),
+    ...(row.tool_blocked ? { toolBlocked: row.tool_blocked } : {}),
     ...(row.step_count ? { steps: (row.steps ?? []).flatMap(s => stepView(s) ?? []), stepCount: row.step_count } : {}),
   };
 }

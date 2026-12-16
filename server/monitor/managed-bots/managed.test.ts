@@ -1682,7 +1682,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   it("R9: a sub-Bot's question goes to the main Bot first; what the brief answers never reaches the owner", async () => {
     ledger = true;
     // D3: an answer names its source and quotes it (here the owner's own words in the requirement).
-    plans.set("[R9问]", text => text.includes("子 Bot 停下来问了") ? { answer: "存成 notes.md，放在任务工作区根目录。", source: { kind: "spec", id: "spec", quote: "存成 notes.md" } }
+    plans.set("[R9问]", text => text.includes("子 Bot 停下来问了") ? { answer: "存成 notes.md，放在任务工作区根目录。", touches: null, source: { kind: "spec", id: "spec", quote: "存成 notes.md" } }
       : { capability: "md-notes", subBot: null, brief: { goal: "写 [R9问] 笔记", done: "notes.md 存在" }, acceptance: { checks: [{ kind: "file_contains", path: "notes.md", text: "笔记" }] } });
     const sub = fake.hooks.sub;
     const seen: string[] = [];
@@ -1709,7 +1709,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     ledger = true;
     const ask = (q: string) => ({ reply: "问一下\n```moni-report\n" + JSON.stringify({ status: "question", question: q, options: [] }) + "\n```" });
     plans.set("[D3代答]", text => text.includes("子 Bot 停下来问了")
-      ? { answer: "放在订单号后面。", source: { kind: "spec", id: "spec", quote: "放在订单号后面" } }
+      ? { answer: "放在订单号后面。", touches: null, source: { kind: "spec", id: "spec", quote: "放在订单号后面" } }
       : { capability: "md-notes", subBot: null, brief: { goal: "在 cols.md 写 [D3代答] 列的位置", done: "cols.md 存在" },
         acceptance: { checks: [{ kind: "file_contains", path: "cols.md", text: "客户名称" }] } });
     const sub = fake.hooks.sub;
@@ -1763,7 +1763,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const ask = (q: string) => ({ reply: "问一下\n```moni-report\n" + JSON.stringify({ status: "question", question: q, options: ["要", "不要"] }) + "\n```" });
     const asked: string[] = [];
     for (const tag of ["[D3无源]", "[D3发布]", "[D3满了]"]) plans.set(tag, text => text.includes("子 Bot 停下来问了")
-      ? (asked.push(tag), { answer: "要。", source: { kind: "spec", id: "spec", quote: "主人从来没说过的话" } })
+      ? (asked.push(tag), { answer: "要。", touches: null, source: { kind: "spec", id: "spec", quote: "主人从来没说过的话" } })
       : { capability: "md-notes", subBot: null, brief: { goal: "写 " + tag, done: "a.md 存在" }, acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "文件" }] } });
     const sub = fake.hooks.sub;
     fake.hooks.sub = (soul, text, ws, latest) => {

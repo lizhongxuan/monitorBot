@@ -362,6 +362,13 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(await running(s.ruleIds[0]!)).toBe(1);
     expect((await q<{ status: string }>("SELECT status FROM monitor_field_remap_grants WHERE id=$1", [grantId]))[0]!.status).toBe("REVOKED");
     expect((await f.database.transaction(f.scope, recentChanges)).some((c) => c.key === item.key)).toBe(false);
+    // Roles review P1-3 (定法 2): the item said why (the old rule cannot read the new data), and 恢复 lifts the pause.
+    expect(item.effect).toContain("撤回后会再读不到");
+    const { restoreRevocation } = await import("./revoke.ts");
+    await expect(f.database.transaction(f.scope, (tx) => restoreRevocation(tx, done.revocationId, false))).rejects.toThrow("需要你确认");
+    await f.database.transaction(f.scope, (tx) => restoreRevocation(tx, done.revocationId, true));
+    expect(await running(s.ruleIds[0]!)).toBe(2);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_field_remap_grants WHERE id=$1", [grantId]))[0]!.status).toBe("ACTIVE");
   });
 
   it("D4: with a grant but fewer than 10 history samples, the remap goes back to per-use confirmation", async () => {

@@ -127,7 +127,8 @@ describe("sub-Bot spec (PA-05)", () => {
     // D3: with the listed sources, an answer must name one of them and quote it word for word, or it goes to the owner.
     const sources = [{ kind: "spec" as const, id: "spec", label: "你交代任务时的原话", text: "在订单导出 CSV 里加“客户名称”列，放在订单号后面。没有客户名的就留空，别编。" },
       { kind: "preference" as const, id: "p1", label: "偏好「报表」", text: "报表：先说结论，再附证据" }];
-    const says = (o: object) => parseAnswer("```json\n" + JSON.stringify(o) + "\n```", sources);
+    // Roles review P2-7: every answer also says what it touches (null: none of the ALWAYS_CONFIRM matters).
+    const says = (o: object) => parseAnswer("```json\n" + JSON.stringify({ touches: null, ...o }) + "\n```", sources);
     expect(says({ answer: "留空。", source: { kind: "spec", id: "spec", quote: "没有客户名的就留空，别编" } }))
       .toEqual({ ok: { answer: "留空。", source: sources[0], quote: "没有客户名的就留空，别编" } });
     // Quotes and spaces around the words do not matter; a changed word does.

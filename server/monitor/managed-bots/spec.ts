@@ -380,7 +380,10 @@ export const ANSWER_GUIDE = `你是主 Bot moni。你交给子 Bot 的任务里�
 你只能用下面列出的出处替主人答：任务需求原文、主人的偏好、主人以前的决定。答案写成子 Bot 能直接照做的一两句话，不要编主人没说过的话。
 每个答案都要写明出处：source.kind 和 source.id 照抄出处前面方括号里的两项，source.quote 是那条出处里能回答这个问题的原话，逐字摘抄、不改一个字。
 出处里都没有答案，或者要主人自己拿主意（选方案、花钱、删除、对外发送、改验收标准、改提醒条件或提醒对象、扩权限、合并代码、上线发布）时，交给主人答。
-只回复一个 \`\`\`json 代码块：能答 {"answer":"…","source":{"kind":"spec","id":"spec","quote":"…"}}；要主人答 {"owner":"为什么要主人答，一句话"}。`;
+每个答案还要写 touches：这个问题或你的答案是否涉及合并代码、上线发布、扩权限、改提醒条件、改提醒对象、给子 Bot 加工具之一；涉及就写那一项的名字，不涉及写 null。涉及时不要答，交给主人。
+只回复一个 \`\`\`json 代码块：能答 {"answer":"…","touches":null,"source":{"kind":"spec","id":"spec","quote":"…"}}；要主人答 {"owner":"为什么要主人答，一句话"}。`;
+/** Roles review P2-7: what moni says the question touches, when it names one of the ALWAYS_CONFIRM matters. */
+export const TOUCHES_OWNER = "涉及每次都要你自己定的事，交给你答";
 
 /** D3: one place moni may answer from. id is what the reply names; text is the whole text the quote must be in. */
 export interface AnswerSource { kind: "spec" | "preference" | "decision"; id: string; label: string; text: string }
@@ -405,6 +408,10 @@ export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { 
   if (answer && !owner) {
     if (answer.length > 1000) return { problems: ["answer 最多 1000 字"] };
     if (!sources) return { ok: { answer } };
+    // Roles review P2-7: a second check besides the server's own word lists: moni names what the question touches;
+    // naming any ALWAYS_CONFIRM matter (or leaving it out) sends it to the owner (红线 1).
+    if (!("touches" in raw)) return { problems: ["touches 必填：涉及就写那一项的名字，不涉及写 null"] };
+    if (raw.touches !== null && clean(raw.touches) && !/^(null|none|无|不涉及)$/i.test(clean(raw.touches))) return { ok: { owner: TOUCHES_OWNER } };
     // D3: the source must be one of the listed places and the quote must be in it, word for word.
     const s = isObject(raw.source) ? raw.source : {};
     const quote = clean(s.quote);

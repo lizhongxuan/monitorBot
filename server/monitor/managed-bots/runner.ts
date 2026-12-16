@@ -1473,7 +1473,12 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources }),
       parse: async text => parseAnswer(text, sources) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
   if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
-  const proxy = planned.state === "done" && "source" in planned.value ? planned.value : undefined;
+  // Roles review P2-7: the answer itself is checked as well (a question that read harmless can still be answered with a
+  // merge or a release); one hit sends it to the owner.
+  const answered = planned.state === "done" && "source" in planned.value ? planned.value : undefined;
+  const touched = answered && alwaysConfirmTopic([asked.title, asked.detail ?? "", answered.answer].join("\n"), asked.options);
+  const proxy = touched ? undefined : answered;
+  if (touched) Object.assign(planned, { value: { owner: `答案涉及${touched}，每次都要你自己定` } });
   const said = proxy?.answer;
   await database.transaction(user, async tx => {
     const locked = await loadTask(tx, p.taskId, true);

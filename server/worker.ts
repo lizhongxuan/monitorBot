@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 
-import { loadConfig } from "./config.ts";
+import { loadConfig, type AppConfig } from "./config.ts";
 import { createPool, verifyAppRole, verifyPostgres18 } from "./db.ts";
 import { OpenMausBotAdapter } from "./monitor/adapters/openmausbot/index.ts";
 import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openmausbot/index.ts";
@@ -79,8 +79,10 @@ import { runStartupChecks } from "./desktop/startup-check.ts";
 import { PATROL_REMAP, PATROL_RUN, enqueuePatrol, runPatrol } from "./monitor/patrol.ts";
 import { runFieldRemap } from "./monitor/field-remap.ts";
 import { collectorCadence } from "./monitor/settings.ts";
-import { pluginSource, type PluginFetch } from "./monitor/plugins.ts";
-import { flushChannelSends } from "./monitor/channels.ts";
+import { memberPluginSource, type PluginFetch } from "./monitor/plugins.ts";
+import { CHANNEL_WAKE, channelPass } from "./monitor/channels.ts";
+import { ownerScope } from "./monitor/member-scope.ts";
+import { settingNumber } from "./monitor/settings.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -3035,11 +3037,10 @@ export async function pollCollector(
           ? configuration.freshnessSeconds : null,
         cadenceSeconds: configuration.cadenceSeconds,
         // D9: a source plugin is read with its manifest and the owner's key (only the server holds it).
+        // Roles review P0-1: read in the installing member's scope (the worker's own scope sees no plugin).
         ...(options.secret && configuration.sourceRef.startsWith("plugin://")
-          ? await database.transaction(scope, async (tx) => {
-            const plugin = await pluginSource(tx, options.secret!, configuration.sourceRef);
-            return plugin ? { plugin: { ...plugin, ...(options.pluginFetch ? { fetch: options.pluginFetch } : {}) } } : {};
-          }) : {}),
+          ? await memberPluginSource(database, scope, options.secret, configuration.sourceRef).then((plugin) =>
+            plugin ? { plugin: { ...plugin, ...(options.pluginFetch ? { fetch: options.pluginFetch } : {}) } } : {}) : {}),
       };
       const registeredAdapter = createRegisteredSourceAdapter(sourceAdapterOptions);
       adapter = isSimulatedUserSourceRef(configuration.sourceRef)
@@ -4301,7 +4302,9 @@ export async function processJob(
     const investigate = !connection && job.kind === "source.event.evaluate" && !!config.managedRoot && !!config.localTaskOrigin;
     if (botAdapter && !connection && job.kind === SOURCE_EVENT_MODEL) {
       // Line E (P2-2): over the daily model limit the rest is decided by rule (UNKNOWN 待确认) for a person.
-      const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx));
+      // Roles review P0-1: the daily limit is the owner's setting, read in the owner's scope.
+      const limit = await ownerLimit(database, scope, config, "model.daily_limit");
+      const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx, limit));
       if (budget.left <= 0) {
         const result = await evaluateSourceEvent(database, scope, job, { unknownNote: modelBudgetNote(budget) });
         const done = await database.transaction(scope, async (tx) => {
@@ -4369,6 +4372,22 @@ export async function processJob(
   }));
 }
 
+/** Roles review P0-1: a project-wide limit or interval is the owner's setting, read in the owner's own scope. */
+export async function ownerLimit(database: MonitorDatabase, scope: StoreScope, config: Pick<AppConfig, "localTaskOrigin">,
+  key: "model.daily_limit" | "patrol.interval_seconds"): Promise<number | undefined> {
+  const owner = await ownerScope(database, scope, config.localTaskOrigin);
+  return owner ? database.transaction(owner, (tx) => settingNumber(tx, key)) : undefined;
+}
+
+/** The worker's sweep for one project: the patrol slot (owner's interval), then each member's channel relay and sends. */
+export async function sweepProject(database: MonitorDatabase, scope: StoreScope, config: Pick<AppConfig, "localTaskOrigin" | "sessionSecret">, now = new Date()) {
+  const interval = await ownerLimit(database, scope, config, "patrol.interval_seconds");
+  // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
+  await database.transaction(scope, (tx) => enqueuePatrol(tx, now, interval));
+  // D9: what the server's notice paths told goes out to the member's channels (飞书) here; nothing else sends to them.
+  await channelPass(database, scope, config.sessionSecret);
+}
+
 async function run(): Promise<void> {
   const config = loadConfig();
   const hasBotTransport = Boolean(config.openMausBotBaseUrl || config.openMausBotSocketPath);
@@ -4391,14 +4410,19 @@ async function run(): Promise<void> {
     for (const scope of scopes) {
       await reconcileInterruptedSubmissions(database, scope, 60_000);
       await reconcileInterruptedNotifications(database, scope, 60_000);
-      // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
-      await database.transaction(scope, (tx) => enqueuePatrol(tx));
-      // D9: what the server's notice path queued for a channel (飞书) goes out here; nothing else sends to it.
-      await flushChannelSends(database, scope, config.sessionSecret).catch((error: unknown) => {
-        process.stderr.write(`channel send failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);
+      await sweepProject(database, scope, config).catch((error: unknown) => {
+        process.stderr.write(`patrol or channel sweep failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);
       });
     }
   };
+  // Roles review P2-1: a channel send goes out as soon as it is told, not on the 60 s sweep. Every table that holds
+  // something told (reminders, cards, asks, gaps, the outbox) notifies CHANNEL_WAKE on commit (073); one listening
+  // connection wakes the relay. The sweep stays as the backstop for a lost connection.
+  const relayAll = () => { for (const scope of scopes) void channelPass(database, scope, config.sessionSecret).catch((e: unknown) =>
+    process.stderr.write(`channel send failed: ${String((e as Error)?.message ?? e).slice(0, 200)}\n`)); };
+  const listener = await pool.connect();
+  listener.on("notification", (n) => { if (n.channel === CHANNEL_WAKE) relayAll(); });
+  await listener.query(`LISTEN ${CHANNEL_WAKE}`);
   // B3: task sends touch their job every few seconds, so a crashed send is
   // found within SUBMIT_STALE_MS, checked on the task loop, not after a minute.
   const taskSweep = async () => {
@@ -4452,6 +4476,7 @@ async function run(): Promise<void> {
   ]);
   clearInterval(reminders);
   clearInterval(ledger);
+  listener.release();
   await database.close();
 }
 

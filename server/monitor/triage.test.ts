@@ -228,4 +228,17 @@ describe("D2 limits and verdict files", () => {
     expect((await q<{ payload: { investigated?: { outcome: string; reason: string } } }>("SELECT payload FROM jobs WHERE id=$1", [job]))[0]!.payload.investigated)
       .toEqual({ outcome: "RISK", reason: expect.stringContaining("同一件事已细查过") });
   });
+
+  it("roles review P2-3: two objects of one rule at once open one triage past the limit's last slot; the day is this computer's own", async () => {
+    const held = async () => { const id = randomUUID(); await f.database.transaction(f.scope, tx => enqueueJob(tx, { id, kind: "d2.test.held", aggregateType: "source_event", aggregateId: id, payload: {} })); return id; };
+    const used = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_event_investigations WHERE rule_id=$1", [ruleId]))[0]!.n;
+    const [j1, j2] = [await held(), await held()];
+    // One slot left: the count is taken under the rule's lock, so only one of the two gets it.
+    const both = await Promise.all([j1, j2].map((id, i) => openInvestigation(f.database, f.scope, { origin, job: { id }, sourceEventId: randomUUID(),
+      objectRef: "build-race-" + i, objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: used + 1 })));
+    expect(both.filter(Boolean)).toHaveLength(1);
+    // An injected time tomorrow (this computer's calendar) starts a new count.
+    expect(await openInvestigation(f.database, f.scope, { origin, job: { id: await held() }, sourceEventId: randomUUID(), objectRef: "build-next-day",
+      objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: 1, now: new Date(Date.now() + 86_400_000) })).toBeTruthy();
+  });
 });

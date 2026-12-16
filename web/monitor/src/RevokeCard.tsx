@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { MonitorApiError, request } from "./api";
 import type { RevokeCardView, RevokeItemView } from "./revoke-contract";
+import { pendingChanged } from "./pending-contract";
 
 // D5 撤回卡 (design: roleRevokeCard). Single choice: arrow keys move the pick,
 // only the picked row is a Tab stop, and focus stays on it after a redraw.
@@ -51,7 +52,7 @@ export function RevokeCard({ card, name, changed }: { card: RevokeCardView; name
     } catch (e) {
       setError(e instanceof MonitorApiError || e instanceof Error ? e.message : "没有成功，请再试一次。");
       changed();
-    } finally { setBusy(false); }
+    } finally { setBusy(false); pendingChanged(); }
   };
   const keys = (event: KeyboardEvent) => {
     const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;

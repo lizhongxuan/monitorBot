@@ -8,17 +8,26 @@ import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { readCredentials, type ChannelAuth } from "./plugins.ts";
+import { memberScopes } from "./member-scope.ts";
+import { inQuietHours, settingValue } from "./settings.ts";
 
-export type ChannelTier = "alert" | "decision" | "notice" | "test";
+// alert and decision (等你决定的卡) go out in quiet hours too; notice (一行告知) and result (任务结果, D1 告知档) do not (定法 18).
+export type ChannelTier = "alert" | "decision" | "notice" | "result" | "test";
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+/** Roles review P2-1: the channel every told thing notifies on commit (073_roles_gaps.sql); the worker listens on it. */
+export const CHANNEL_WAKE = "monitor_channel_wake";
 
 /** Queue one told thing for every active channel of the member. Returns how many rows were written. */
-export async function queueChannelSend(tx: StoreTransaction, input: { ref: string; tier: ChannelTier; title: string; body?: string; quiet?: boolean }): Promise<number> {
-  const channels = (await tx.query<{ id: string }>(`SELECT id FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'`, [...owner(tx)])).rows;
+export async function queueChannelSend(tx: StoreTransaction, input: { ref: string; tier: ChannelTier; title: string; body?: string; quiet?: boolean;
+  /** Only channels that were on when the thing was told get it (a channel added or started later gets no catch-up). */
+  toldAt?: Date }): Promise<number> {
+  const channels = (await tx.query<{ id: string }>(`SELECT id FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'
+    AND ($4::timestamptz IS NULL OR date_trunc('milliseconds', active_since) <= $4)`, [...owner(tx), input.toldAt ?? null])).rows;
+  // (toldAt comes back through JavaScript, so in milliseconds: the channel's time is compared at the same precision.)
   let n = 0;
   for (const c of channels) {
-    const skipped = input.tier === "notice" && input.quiet;
+    const skipped = (input.tier === "notice" || input.tier === "result") && input.quiet;
     const r = await tx.query(`INSERT INTO monitor_channel_sends (organization_id,project_id,user_id,id,plugin_id,ref,tier,title,body,outcome,detail)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (organization_id,project_id,user_id,plugin_id,ref) DO NOTHING`,
       [...owner(tx), randomUUID(), c.id, input.ref.slice(0, 200), input.tier, input.title.slice(0, 300) || "MonitorBot 提醒", (input.body ?? "").slice(0, 2000),
@@ -28,7 +37,80 @@ export async function queueChannelSend(tx: StoreTransaction, input: { ref: strin
   return n;
 }
 
-export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string }) => Promise<{ status: number; text(): Promise<string> }>;
+// Roles review P0-2: what reaches a channel. Every place that tells the owner something writes one of these rows;
+// the relay copies each new one to the member's channels once (the outbox's unique plugin + ref), with its tier:
+// - monitor_reminders: ALERT is an alert; a 细查 the owner must look at (TRIAGE_UNKNOWN / TRIAGE_LIMIT) is a card;
+//   RESULT / RECOVERY / STALE are results; any other NOTICE is a one-line notice (its own quiet mark is kept);
+// - 等你决定的卡: a task's confirmation, moni's own ask, a missing data source, a monitor draft to review.
+// A thing told before the channel was on (active_since) is not sent: no catch-up.
+const RELAY_WINDOW = "interval '1 day'";
+const NOT_SENT = (ref: string) => `NOT EXISTS (SELECT 1 FROM monitor_channel_sends s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3
+  AND s.ref=${ref} AND s.plugin_id IN (SELECT id FROM monitor_plugins p WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3
+    AND p.kind='channel' AND p.status='ACTIVE'))`;
+
+interface Told { ref: string; tier: ChannelTier; title: string; body: string; at: Date; quiet: boolean | null }
+
+/** Copy what was told to this member since its channels were on into the outbox. Returns how many rows were written. */
+export async function relayToChannels(tx: StoreTransaction): Promise<number> {
+  const since = (await tx.query<{ at: Date | null }>(`SELECT min(active_since) AS at FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'`,
+    [...owner(tx)])).rows[0]?.at;
+  if (!since) return 0;
+  const args = [...owner(tx), since];
+  const window = `greatest($4::timestamptz, clock_timestamp() - ${RELAY_WINDOW})`;
+  const told = (await tx.query<Told>(`
+    SELECT 'reminder:' || r.id AS ref, CASE WHEN r.kind='ALERT' THEN 'alert' WHEN r.notice_event IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') THEN 'decision'
+        WHEN r.kind='NOTICE' THEN 'notice' ELSE 'result' END AS tier, r.title, r.body, r.created_at AS at, CASE WHEN r.kind='NOTICE' THEN r.quiet END AS quiet
+      FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.created_at >= ${window}
+        AND ${NOT_SENT("'reminder:' || r.id")}
+    UNION ALL
+    SELECT 'confirm:' || c.id, 'decision', left('等你决定：' || coalesce(t.title, '一个任务'), 300), left('要你确认：' || c.action, 2000), c.created_at, NULL
+      FROM monitor_confirmations c LEFT JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id
+        AND t.user_id=c.user_id AND t.id=c.task_id
+      WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.state='PENDING' AND c.expires_at > clock_timestamp()
+        AND c.created_at >= ${window} AND ${NOT_SENT("'confirm:' || c.id")}
+    UNION ALL
+    SELECT 'ask:' || a.id, 'decision', left('等你决定：' || a.title, 300), '', a.created_at, NULL
+      FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
+        AND a.created_at >= ${window} AND ${NOT_SENT("'ask:' || a.id")}
+    UNION ALL
+    SELECT 'gap:' || g.id, 'decision', left('等你决定：' || g.title, 300), left(g.reason, 2000), g.created_at, NULL
+      FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN' AND g.created_at >= ${window} AND ${NOT_SENT("'gap:' || g.id")}
+    UNION ALL
+    SELECT 'draft:rule:' || v.id, 'decision', left('等你决定：监控草稿等你审 · ' || r.name, 300), '', v.created_at, NULL
+      FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.rule_id=r.id AND v.version=r.current_version
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING' AND v.created_at >= ${window}
+        AND ${NOT_SENT("'draft:rule:' || v.id")}
+    UNION ALL
+    SELECT 'draft:collector:' || v.id, 'decision', left('等你决定：采集草稿等你审 · ' || k.name, 300), '', v.created_at, NULL
+      FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id AND v.collector_id=k.id
+        AND v.version=k.current_version
+      WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING' AND v.created_at >= ${window}
+        AND ${NOT_SENT("'draft:collector:' || v.id")}
+    ORDER BY at LIMIT 200`, args)).rows;
+  if (!told.length) return 0;
+  const hours = await settingValue(tx, "notice.quiet_hours");
+  let n = 0;
+  for (const t of told) {
+    // 定法 18: quiet is judged at the moment it was told (a NOTICE keeps the mark it was shown with).
+    const quiet = t.quiet ?? inQuietHours(hours, new Date(t.at));
+    n += await queueChannelSend(tx, { ref: t.ref, tier: t.tier, title: t.title || "MonitorBot 提醒", body: t.body, quiet, toldAt: new Date(t.at) });
+  }
+  return n;
+}
+
+/** Roles review P0-2 / P2-1: one pass for a project: every member's relay, then their sends. Called on every wake and sweep. */
+export async function channelPass(database: MonitorDatabase, projectScope: StoreScope, secret: string, send?: ChannelFetch, now?: number): Promise<number> {
+  let sent = 0;
+  for (const scope of await memberScopes(database, projectScope)) {
+    await database.transaction(scope, relayToChannels);
+    sent += await flushChannelSends(database, scope, secret, send, now);
+  }
+  return sent;
+}
+
+export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
+// A claimed row is locked while it is sent, so one send may take at most this long.
+const SEND_TIMEOUT_MS = 10_000;
 
 type ChannelManifest = { endpoints?: { method: string; url?: string; params?: Record<string, string | number> }[]; needs?: string[]; auth?: ChannelAuth };
 
@@ -51,7 +133,8 @@ async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_tok
   if (hit && hit.until > now) return { token: hit.token, cacheKey };
   let res: { status: number; text(): Promise<string> };
   try {
-    res = await send(auth.url, { method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }) });
+    res = await send(auth.url, { method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
   } catch (e) { return { error: "连不上飞书换取令牌：" + String((e as Error).message).slice(0, 120) }; }
   const body = parse(await res.text().catch(() => ""));
   if (res.status < 200 || res.status >= 300 || body.code !== 0 || typeof body.tenant_access_token !== "string" || !body.tenant_access_token)
@@ -84,7 +167,7 @@ async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string
     let res: { status: number; text(): Promise<string> };
     try {
       res = await send(url.href, { method: "POST", headers: { "content-type": "application/json; charset=utf-8", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
-        body: JSON.stringify(payload) });
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
     } catch (e) { return { ok: false, detail: "连不上渠道：" + String((e as Error).message).slice(0, 120) }; }
     if (!feishu) return res.status >= 200 && res.status < 300 ? { ok: true, detail: "" } : { ok: false, detail: `渠道返回 ${res.status}` };
     // Feishu answers 200 with code != 0 on errors; an invalid or expired token is taken again once.
@@ -96,24 +179,32 @@ async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string
   return { ok: false, detail: "飞书令牌两次都无效" };
 }
 
-/** Send what is pending (the worker's sweep). A failure is recorded once and not retried into a flood. */
+/**
+ * Send what is pending. A failure is recorded once and not retried into a flood. Roles review P2-1: each row is claimed
+ * (FOR UPDATE SKIP LOCKED) and stays locked until its outcome is written, so several workers, or a wake and a sweep at
+ * once, never send one row twice; a send that crashed rolls back to PENDING and goes out on the next pass.
+ */
 export async function flushChannelSends(database: MonitorDatabase, scope: StoreScope, secret: string, send: ChannelFetch = fetch as unknown as ChannelFetch,
-  now = Date.now()): Promise<number> {
-  const pending = await database.transaction(scope, async tx => (await tx.query<{ id: string; plugin_id: string; title: string; body: string; manifest: ChannelManifest }>(
-    `SELECT s.id, s.plugin_id, s.title, s.body, p.manifest FROM monitor_channel_sends s JOIN monitor_plugins p
-       ON p.organization_id=s.organization_id AND p.project_id=s.project_id AND p.user_id=s.user_id AND p.id=s.plugin_id
-      WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.outcome='PENDING' AND p.status='ACTIVE'
-      ORDER BY s.created_at LIMIT 20`, [...owner(tx)])).rows);
+  now = Date.now(), limit = 20): Promise<number> {
   let sent = 0;
-  for (const p of pending) {
-    const keys = await database.transaction(scope, tx => readCredentials(tx, secret, p.plugin_id));
-    const r = await sendOne(p.manifest, p.plugin_id, keys, p.body ? `${p.title}\n${p.body}` : p.title, send, now);
-    const outcome: "SENT" | "FAILED" = r.ok ? "SENT" : "FAILED", detail = r.detail;
-    await database.transaction(scope, async tx => {
-      await tx.query(`UPDATE monitor_channel_sends SET outcome=$5, detail=$6, sent_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND outcome='PENDING'`,
-        [...owner(tx), p.id, outcome, detail || null]);
-      if (outcome === "FAILED") await appendAudit(tx, { action: "channel.send.failed", objectType: "plugin", objectId: p.plugin_id, outcome: "FAILED", details: { detail } });
+  for (let i = 0; i < limit; i++) {
+    const outcome = await database.transaction(scope, async tx => {
+      const p = (await tx.query<{ id: string; plugin_id: string; title: string; body: string; manifest: ChannelManifest }>(
+        `SELECT s.id, s.plugin_id, s.title, s.body, p.manifest FROM monitor_channel_sends s JOIN monitor_plugins p
+           ON p.organization_id=s.organization_id AND p.project_id=s.project_id AND p.user_id=s.user_id AND p.id=s.plugin_id
+          WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.outcome='PENDING' AND p.status='ACTIVE'
+          ORDER BY s.created_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`, [...owner(tx)])).rows[0];
+      if (!p) return undefined;
+      const keys = await readCredentials(tx, secret, p.plugin_id).catch((e: Error) => e);
+      const r = keys instanceof Error ? { ok: false, detail: keys.message }
+        : await sendOne(p.manifest, p.plugin_id, keys, p.body ? `${p.title}\n${p.body}` : p.title, send, now);
+      const done: "SENT" | "FAILED" = r.ok ? "SENT" : "FAILED";
+      await tx.query(`UPDATE monitor_channel_sends SET outcome=$5, detail=$6, sent_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
+        [...owner(tx), p.id, done, r.detail.slice(0, 300) || null]);
+      if (done === "FAILED") await appendAudit(tx, { action: "channel.send.failed", objectType: "plugin", objectId: p.plugin_id, outcome: "FAILED", details: { detail: r.detail } });
+      return done;
     });
+    if (!outcome) break;
     if (outcome === "SENT") sent++;
   }
   return sent;

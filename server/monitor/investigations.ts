@@ -8,6 +8,7 @@ import { acceptTask, mainBotId } from "./tasks.ts";
 import { enqueueInAppNotification } from "./in-app.ts";
 import { tellNotice } from "./notice-reminders.ts";
 import { settingNumber } from "./settings.ts";
+import { memberScopes } from "./member-scope.ts";
 import { prefix } from "../routes/monitor/native-bots.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
 import type { TriageRecordView } from "../../web/monitor/src/task-contract.ts";
@@ -47,10 +48,7 @@ export function triagePerRuleDay(env: NodeJS.ProcessEnv = process.env): number {
 
 /** The member who owns the project's main Bot (personal mode: the one person); undefined when there is none. */
 async function investigator(database: MonitorDatabase, projectScope: StoreScope, origin: string) {
-  const members = (await database.transaction(projectScope, tx => tx.query<{ userId: string }>(`SELECT user_id AS "userId" FROM project_memberships
-    WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`, [projectScope.organizationId, projectScope.projectId]))).rows;
-  for (const { userId } of members) {
-    const scope = { ...projectScope, userId };
+  for (const scope of await memberScopes(database, projectScope)) {
     const bot = await database.transaction(scope, tx => mainBotId(tx, origin));
     if (bot) return { scope, bot: prefix(origin) + bot };
   }
@@ -72,13 +70,20 @@ export function triageBrief(input: { objectRef: string; objectType: string; reas
 
 type OpenResult = string | undefined;
 
+/** This computer's calendar day of `now`: its local midnight and its YYYY-MM-DD (roles review P2-3). */
+export function localDay(now: Date): { start: Date; day: string } {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const p = (n: number) => String(n).padStart(2, "0");
+  return { start, day: `${start.getFullYear()}-${p(start.getMonth() + 1)}-${p(start.getDate())}` };
+}
+
 /**
  * A model job (source.event.model) was just deferred for these rule versions: hold it back and open (or join)
  * the triage. Returns the triage id, or undefined when none is opened (no main Bot, today's limit is used up, or the
  * correlated event was already triaged); the job then runs as before, at once.
  */
 export async function openInvestigation(database: MonitorDatabase, projectScope: StoreScope, input: { origin: string; job: Pick<StoredJob, "id">;
-  sourceEventId: string; objectRef: string; objectType: string; ruleVersionIds: string[]; reasons: string[]; limit?: number }): Promise<OpenResult> {
+  sourceEventId: string; objectRef: string; objectType: string; ruleVersionIds: string[]; reasons: string[]; limit?: number; now?: Date }): Promise<OpenResult> {
   const who = await investigator(database, projectScope, input.origin);
   if (!who) return;
   return database.transaction(who.scope, async tx => {
@@ -117,9 +122,13 @@ export async function openInvestigation(database: MonitorDatabase, projectScope:
     }
     // D2 (review P2-1): at most `limit` triages per rule per day. Past it the owner is told once that day (定法 9).
     if (rule) {
-      const today = (await tx.query<{ n: number; day: string }>(`SELECT count(*)::int AS n, to_char(clock_timestamp(),'YYYY-MM-DD') AS day
+      // Roles review P2-3: the limit is per rule, so the count is taken under a lock on the rule (two objects of one rule
+      // arriving together cannot both see "4 of 5"), and "today" is this computer's own day, as the owner reads it.
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["investigate-rule", ...keys, rule.rule_id])]);
+      const local = localDay(input.now ?? new Date());
+      const today = { day: local.day, n: (await tx.query<{ n: number }>(`SELECT count(*)::int AS n
         FROM monitor_event_investigations WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND rule_id=$4
-          AND created_at >= date_trunc('day', clock_timestamp())`, [...keys, rule.rule_id])).rows[0]!;
+          AND created_at >= $5`, [...keys, rule.rule_id, local.start])).rows[0]!.n };
       if (today.n >= limit) {
         await tellNotice(tx, { event: "TRIAGE_LIMIT", target: { type: "rule", id: rule.rule_id, name: rule.name }, version: today.day,
           detail: `今天细查了 ${today.n} 次，每条规则每天最多 ${limit} 次。之后这条规则判不了的，都直接放进「异常」页，等你看。今天不再提示这句。` });

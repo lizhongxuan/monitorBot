@@ -409,6 +409,22 @@ export async function activateCombination(tx: StoreTransaction, id: string, opti
   return { kind: "activated", combination: activated };
 }
 
+/**
+ * Roles review P1-3 (定法 2): the pre-check a revoke back to this SUPERSEDED pair would run, without switching anything
+ * or taking a lock (the revoke card lists it). Returns the failed items, or null when there is no such pair.
+ */
+export async function rollbackPrecheck(tx: StoreTransaction, id: string): Promise<PrecheckItem[] | null> {
+  const combination = (await tx.query(`SELECT ${COMBINATION_COLUMNS} FROM monitor_config_combinations
+      WHERE organization_id = $1 AND project_id = $2 AND id = $3`, [tx.scope.organizationId, tx.scope.projectId, id])).rows[0] as Record<string, unknown> | undefined;
+  if (!combination || combination.status !== "SUPERSEDED") return null;
+  const loaded = await load(tx, String(combination.ruleId), Number(combination.ruleVersion), String(combination.collectorId), Number(combination.collectorVersion));
+  combination.snapshot = { ...record(combination.snapshot), before: {
+    ruleStatus: loaded.rule?.status, ruleRunningVersion: loaded.rule?.runningVersion ?? null,
+    ruleRunningCollectorVersionId: loaded.rule?.runningCollectorVersionId ?? null,
+    collectorStatus: loaded.collector?.status, collectorRunningVersion: loaded.collector?.runningVersion ?? null } };
+  return (await precheck(tx, combination, loaded)).filter((item) => !item.ok);
+}
+
 /** Return to the newest earlier pair that still passes the same pre-check. */
 export async function rollbackCombination(tx: StoreTransaction, ruleId: string, options: { beforeCommit?: () => Promise<void> } = {}): Promise<ActivateResult> {
   const previous = (await tx.query<{ id: string }>(

@@ -4,9 +4,11 @@
 // key outside the schema below is refused. Installing (access.widen), upgrading and adding a channel
 // (notify.recipients.change) always wait for the owner's card; the keys are filled in the owner's browser and
 // sealed here, never shown to a page or a Bot. A source plugin is tried once before it is ACTIVE.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import type { StoreTransaction } from "./store/types.ts";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import type { StoreScope, StoreTransaction } from "./store/types.ts";
+import type { MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
+import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
 
 export type PluginKind = "source" | "channel";
@@ -177,7 +179,11 @@ export function unseal(secret: string, sealed: string): string | null {
 export async function readCredentials(tx: StoreTransaction, secret: string, pluginId: string): Promise<Record<string, string>> {
   const rows = (await tx.query<{ name: string; sealed: string }>(`SELECT name, sealed FROM monitor_plugin_credentials WHERE ${scoped} AND plugin_id=$4`,
     [...owner(tx), pluginId])).rows;
-  return Object.fromEntries(rows.map(r => [r.name, unseal(secret, r.sealed)]).filter((x): x is [string, string] => typeof x[1] === "string"));
+  const opened = rows.map(r => [r.name, unseal(secret, r.sealed)] as const);
+  // Roles review P2-2: a key that no longer opens (the server secret changed) is said as such, never read as "not filled".
+  const broken = opened.filter(([, v]) => v === null).map(([n]) => n);
+  if (broken.length) fail(409, `钥匙解不开：${broken.join("、")}。这台电脑的服务端密钥换过了，请在「我的设置」里重填钥匙。`);
+  return Object.fromEntries(opened as [string, string][]);
 }
 
 export async function saveCredentials(tx: StoreTransaction, secret: string, pluginId: string, keys: Record<string, string>): Promise<void> {
@@ -233,6 +239,12 @@ const pick = (v: unknown, path: string | undefined): unknown => !path ? v : path
 /** One GET of a source plugin's first endpoint (the trial read, and each poll). Nothing is written. */
 export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch): Promise<TrialResult> {
   const ep = m.endpoints.find(e => e.method === "GET");
+  // D9 webhook (roles review P2-5): a source that only pushes has nothing to read; its trial is that it is set up to
+  // receive (its key is filled). A webhook source that also lists a GET endpoint is read once like any other.
+  if (m.kind === "source" && m.adapter === "webhook" && !ep) {
+    const missing = m.needs.filter(n => !keys[n]);
+    return missing.length ? { ok: false, count: 0, reason: `还没填钥匙：${missing.join("、")}。`, sample: [] } : { ok: true, count: 0, reason: "", sample: [] };
+  }
   if (m.kind !== "source" || !ep) return { ok: false, count: 0, reason: "这个插件没有读数据的接口。", sample: [] };
   const missing = m.needs.filter(n => !keys[n]);
   if (missing.length) return { ok: false, count: 0, reason: `还没填钥匙：${missing.join("、")}。`, sample: [] };
@@ -270,13 +282,17 @@ export async function settleTrial(tx: StoreTransaction, id: string, trial: Trial
   if (p.kind === "source") {
     capabilityId ??= uuidFrom(`${tx.scope.organizationId}:${tx.scope.projectId}:${tx.scope.userId}:plugin:${id}`);
     await upsertCapability(tx, { id: capabilityId, name: `${p.name}（插件）`, objectType: p.manifest.provides.objects![0]!, sourceType: "DATA_SOURCE",
-      sourceRef: `plugin://${id}`, scope: { plugin: id }, outputContract: { fields: p.manifest.provides.fields ?? [] },
+      sourceRef: `plugin://${id}`, scope: { plugin: id }, credentialRef: `plugin:${id}`, outputContract: { fields: p.manifest.provides.fields ?? [] },
       freshnessSeconds: p.manifest.provides.freshnessSeconds ?? null, status: "ACTIVE", tags: ["plugin"], businessDomain: "插件",
-      sourceProfile: { push: "NONE", incrementalQuery: true, historyRetentionSeconds: null,
+      // http_poll: read on a cadence. webhook: the other side pushes (to /api/monitor/sources/<capability>/events with the
+      // plugin's first key as its bearer); with a GET endpoint missed pushes can be read again.
+      sourceProfile: { push: p.manifest.adapter === "webhook" ? (p.manifest.endpoints.some(e => e.method === "GET") ? "RELIABLE" : "BEST_EFFORT") : "NONE",
+        incrementalQuery: p.manifest.endpoints.some(e => e.method === "GET"), historyRetentionSeconds: null,
         rateLimitPerHour: p.manifest.endpoints[0]?.rateLimitPerMinute ? p.manifest.endpoints[0].rateLimitPerMinute * 60 : null, identityScope: "你填的钥匙（只读）" } } as never);
   }
   await tx.query(`UPDATE monitor_plugins SET status='ACTIVE', status_reason=NULL, last_read_at=clock_timestamp(), capability_id=$5, updated_at=clock_timestamp()
     WHERE ${scoped} AND id=$4`, [...owner(tx), id, capabilityId]);
+  await syncPluginEndpoints(tx, p, true);
   await appendAudit(tx, { action: "plugin.active", objectType: "plugin", objectId: id, outcome: "SUCCEEDED", details: { read: trial.count } });
   // The first time this approved version reads, it is a change of its own (「我的设置」, the revoke card). A plugin started
   // again after a stop is that stop taken back, not a new install.
@@ -294,6 +310,36 @@ export async function settleTrial(tx: StoreTransaction, id: string, trial: Trial
       detail: channel ? "只发要告诉你的事；只记在活动记录里的不发。安静时段里只发告警和等你决定的卡。子 Bot 发不了。" : "" });
   }
   return (await getPlugin(tx, id))!;
+}
+
+/**
+ * D9 (roles review P2-5): a source plugin's GET endpoints are written into monitor_tool_endpoints while it is ACTIVE, so
+ * api_call reaches them with that table's own rules (GET only, a rate per minute, no key: the plugin's key stays with
+ * the server). Stopped or taken back: they are revoked. Names are <plugin> and <plugin>-2 ….
+ */
+export async function syncPluginEndpoints(tx: StoreTransaction, p: Pick<PluginRow, "id" | "kind" | "manifest">, on: boolean): Promise<void> {
+  const names = (n: number) => n === 0 ? p.id : `${p.id.slice(0, 36)}-${n + 1}`;
+  await tx.query(`UPDATE monitor_tool_endpoints SET revoked_at=clock_timestamp() WHERE ${scoped} AND revoked_at IS NULL
+    AND (name=$4 OR name LIKE $5)`, [...owner(tx), p.id, `${p.id.slice(0, 36)}-%`]);
+  if (!on || p.kind !== "source") return;
+  const gets = p.manifest.endpoints.filter(e => e.method === "GET");
+  for (const [i, e] of gets.entries()) {
+    const url = new URL(e.url);
+    url.search = "";
+    await tx.query(`INSERT INTO monitor_tool_endpoints (id,organization_id,project_id,user_id,name,url,params,per_minute) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [randomUUID(), ...owner(tx), names(i), url.href.slice(0, 500), Object.keys(e.params ?? {}), Math.min(60, e.rateLimitPerMinute ?? 10)]);
+  }
+}
+
+/** D4 replay of a plugin upgrade (roles review P2-5): the fields the monitors on this source read, by rule. */
+export async function fieldsReadOnSource(tx: StoreTransaction, capabilityId: string | null): Promise<string[]> {
+  if (!capabilityId) return [];
+  const { ruleFields } = await import("./patrol.ts");
+  const rows = (await tx.query<{ definition: unknown }>(`SELECT v.definition FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id
+      AND v.project_id=r.project_id AND v.rule_id=r.id AND v.version=coalesce(r.running_version, r.current_version)
+    WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.definition->>'capabilityId'=$3`,
+    [tx.scope.organizationId, tx.scope.projectId, capabilityId])).rows;
+  return [...new Set(rows.flatMap(r => ruleFields(r.definition)))];
 }
 
 const uuidFrom = (s: string) => {
@@ -318,6 +364,7 @@ export async function disablePlugin(tx: StoreTransaction, id: string, by: Change
   await tx.query(`UPDATE monitor_plugins SET status='DISABLED', updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), id]);
   if (p.capabilityId) await tx.query(`UPDATE capabilities SET status='DISABLED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
     [tx.scope.organizationId, tx.scope.projectId, p.capabilityId]);
+  await syncPluginEndpoints(tx, p, false);
   const what = p.kind === "channel" ? `停用${p.name}通知渠道` : `停用${p.name}插件${monitors.length ? `（${monitors.map(m => `「${m}」`).join("、")}显示「数据中断」）` : ""}`;
   // Taking the stop back starts reading again (a source) or sends to the channel again (notify.recipients.change).
   const changeId = await recordChange(tx, { objectType: "plugin", objectKey: id, what, before: { status: p.status }, after: { status: "DISABLED", hash: p.manifestHash },
@@ -345,6 +392,18 @@ export async function enablePlugin(tx: StoreTransaction, id: string, trial: Tria
     return (await getPlugin(tx, id))!;
   }
   return settleTrial(tx, id, trial ?? { ok: false, count: 0, reason: "还没试读。", sample: [] });
+}
+
+/**
+ * Roles review P0-1: the worker's poll of plugin://<id>. A plugin is the member's own row (RLS), so it is read in the
+ * scope of the member who installed it, never in the worker's.
+ */
+export async function memberPluginSource(database: MonitorDatabase, projectScope: StoreScope, secret: string, sourceRef: string) {
+  for (const scope of await memberScopes(database, projectScope)) {
+    const found = await database.transaction(scope, tx => pluginSource(tx, secret, sourceRef));
+    if (found) return found;
+  }
+  return null;
 }
 
 /** A source plugin's poll: its manifest and keys for the http_poll adapter (worker side, read only). */

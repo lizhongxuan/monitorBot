@@ -24,7 +24,7 @@ import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import { LocalReminders } from "./LocalReminders";
 import { pendingApi } from "./local-reminders";
-import { pendingLabel, type PendingSplit } from "./pending-contract";
+import { OPEN_ASK_CARDS, PENDING_CHANGED, WAITING_CARDS, pendingLabel, type PendingSplit } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
@@ -214,9 +214,18 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   // Dismissed per task revision: an ended or expired card stays away, a new live card still shows.
   const dismissKey = (m: CardModel) => m.kind === "live" ? m.task.id + "#" + m.task.revision : m.taskId + "#" + (taskOf(m.taskId)?.revision ?? 0);
   const cards = isMain ? confirmCards(data.tasks, seen, now).filter(m => !(hidden.has(dismissKey(m)) && (m.kind === "ended" || m.expired))) : [];
-  const waitingCount = cards.filter(m => m.kind === "live" && !m.expired).length;
-  // D1: 等你决定 from its one source; read again whenever the cards here change.
+  const taskCardCount = cards.filter(m => m.kind === "live" && !m.expired).length;
+  // Roles review P1-5: moni's own cards here (D8-D10 asks, the revoke card) are 等你决定 too: counted, and the jump finds them.
+  const [askCount, setAskCount] = useState(0);
+  const waitingCount = taskCardCount + askCount;
+  // D1: 等你决定 from its one source; read again whenever the cards here change, and at once when one is answered.
   const [pending, setPending] = useState<PendingSplit>();
+  const [pendingTick, setPendingTick] = useState(0);
+  useEffect(() => {
+    const changed = () => setPendingTick(n => n + 1);
+    window.addEventListener(PENDING_CHANGED, changed);
+    return () => window.removeEventListener(PENDING_CHANGED, changed);
+  }, []);
   useEffect(() => {
     if (!isMain) return;
     const controller = new AbortController();
@@ -224,14 +233,23 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     load();
     const timer = window.setInterval(load, 15_000);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [isMain, waitingCount]);
+  }, [isMain, waitingCount, pendingTick]);
   // D1: the jump button shows only when no waiting card here is at least half in view.
   const [cardSide, setCardSide] = useState<"in" | "up" | "down">("in");
   useEffect(() => {
     const root = transcript.current;
+    if (!isMain || !root) { setAskCount(0); return; }
+    const count = () => setAskCount(root.querySelectorAll(OPEN_ASK_CARDS).length);
+    count();
+    const watch = new MutationObserver(count);
+    watch.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    return () => watch.disconnect();
+  }, [isMain]);
+  useEffect(() => {
+    const root = transcript.current;
     if (!isMain || !root || !waitingCount) { setCardSide("in"); return; }
     const check = () => {
-      const els = [...root.querySelectorAll<HTMLElement>(".task-confirms [data-confirm]")];
+      const els = [...root.querySelectorAll<HTMLElement>(WAITING_CARDS)];
       const box = root.getBoundingClientRect();
       const seenHalf = (el: HTMLElement) => { const b = el.getBoundingClientRect(); return Math.min(b.bottom, box.bottom) - Math.max(b.top, box.top) >= Math.min(b.height, box.height) * 0.5; };
       setCardSide(!els.length || els.some(seenHalf) ? "in" : els[0]!.getBoundingClientRect().top < box.top ? "up" : "down");
@@ -905,8 +923,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       return r.paused.length ? `已暂停 ${r.paused.length} 件${r.skipped.length ? `，${r.skipped.length} 件已结束或正在确认，没动` : ""}。` : "这组没有能暂停的事。";
     } catch (e) { revoke(e); return errorText(e); }
   }
+  // P1-7: 「另 N 件在别处 ›」 on the 等你决定 head, from the one pending source; each part opens where it waits.
+  const elsewhere = { ...(pending ? { pending } : {}), anomalies: () => { close(); go("events"); }, monitors: () => { close(); go("reviews"); },
+    main: () => { close(); void toMain().then(() => requestAnimationFrame(jumpToCard)); } };
   const side = <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
-    onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal}
+    onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal} elsewhere={elsewhere}
     tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
   const taskPanel = (compact: boolean) => activeTask && <div className="task-panel">
     {liveCard(activeTask) && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话决定</button>}
@@ -929,7 +950,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const total = pending?.total ?? liveCount;
   const split = pending && pendingLabel(pending, name);
   function jumpToCard() {
-    const el = transcript.current?.querySelector<HTMLElement>(".task-confirms [data-confirm]");
+    // The earliest waiting card in the transcript, whichever kind it is (DOM order is time order).
+    const el = transcript.current?.querySelector<HTMLElement>(WAITING_CARDS);
     if (!el) return;
     const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
@@ -1140,7 +1162,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         pickBot={bot => showList("all", bot)} /><MemorySettings name={name} openPrefs={() => { close(); location.hash = mineHash("prefs"); }} /></>
       : drawer === "会话" ? <div className="mb-session-dialog">{
         <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
-          onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy} stopGoal={stopGoal}
+          onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy} stopGoal={stopGoal} elsewhere={elsewhere}
           tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />}</div>
       : drawer === "详情" ? <div className="mb-rail-dialog">{rail}</div>
       : drawer === "会话设置" ? <div className="mb-list">

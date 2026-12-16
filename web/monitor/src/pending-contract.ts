@@ -18,3 +18,11 @@ export const pendingAddsUp = (p: PendingSplit) => p.main + p.tasks + p.anomalies
 export function pendingLabel(p: PendingSplit, botName = "moni"): string {
   return `一共 ${p.total} 件等你决定：任务 ${p.tasks} + 异常 ${p.anomalies} + 监控 ${p.monitors} + ${botName} 要你定的 ${p.main}`;
 }
+
+/** Roles review P1-5: a card here was answered; every place that shows the number reads it again at once (no 15 s wait). */
+export const PENDING_CHANGED = "monitor:pending-changed";
+export const pendingChanged = () => { if (typeof window !== "undefined") window.dispatchEvent(new Event(PENDING_CHANGED)); };
+/** moni's own open cards in the main session (D8-D10 asks, the revoke card), as the jump button finds them. */
+export const OPEN_ASK_CARDS = ".mine-card[data-ask]:not(.ended), .revoke-card[data-revoke]:not(.ended)";
+/** Every waiting card in the main session: the task cards and moni's own. */
+export const WAITING_CARDS = `.task-confirms [data-confirm], ${OPEN_ASK_CARDS}`;

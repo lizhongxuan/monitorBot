@@ -4,7 +4,13 @@ import type { ChatSummary } from "./chat-contract";
 import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskStepView, TaskView } from "./task-contract";
 import type { TaskGoalRef, TaskReportView } from "./ledger-contract";
 
-export type SubGroup = "ask" | "run" | "done";
+// Roles review P1-7 (design TASK_GROUPS): a paused task leaves 进行中 for its own 已暂停 group.
+export type SubGroup = "ask" | "run" | "pause" | "done";
+export const SUB_GROUPS: readonly [SubGroup, string][] = [["ask", "等你决定"], ["run", "进行中"], ["pause", "已暂停"], ["done", "已完成"]];
+/** P1-7: an old #tasks/<filter> address (the filter tabs are gone) opens the list at that group. */
+export function hashGroup(hash: string): SubGroup | undefined {
+  return /^#tasks\/(ask|run|pause|done)$/.exec(hash)?.[1] as SubGroup | undefined;
+}
 export type Tone = "amber" | "green" | "blue" | "gray" | "red";
 export type SubFilter = "all" | SubGroup;
 
@@ -15,7 +21,7 @@ export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: 
   PAUSING: { label: "暂停中", tone: "green", group: "run", rank: 3 },
   CHECKING: { label: "验收中", tone: "blue", group: "run", rank: 4 },
   QUEUED: { label: "排队", tone: "blue", group: "run", rank: 5 },
-  PAUSED: { label: "已暂停", tone: "gray", group: "run", rank: 6 },
+  PAUSED: { label: "已暂停", tone: "gray", group: "pause", rank: 6 },
   FAILED: { label: "失败", tone: "red", group: "done", rank: 7 },
   DONE: { label: "已完成", tone: "gray", group: "done", rank: 8 },
   CANCELLED: { label: "已取消", tone: "gray", group: "done", rank: 9 },
@@ -232,7 +238,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
       // Retest H P2: an ended task's leftover card is not 等你决定.
-      ...(t.confirmation && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
+      ...((t.confirmation || t.toolBlocked) && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
       ...(t.workspacePath ? { folder: t.workspacePath } : {}) });
   }
@@ -254,7 +260,7 @@ export function matchRow(row: SubRow, query: string) {
 export function groupRows(rows: SubRow[], query: string, filter: SubFilter, goal = "") {
   const shown = rows.filter(r => (filter === "all" || rowMeta(r).group === filter) && (!goal || r.goal?.id === goal) && matchRow(r, query));
   const of = (g: SubGroup) => shown.filter(r => rowMeta(r).group === g);
-  return { shown: shown.length, ask: of("ask"), run: of("run"), done: of("done") };
+  return { shown: shown.length, ask: of("ask"), run: of("run"), pause: of("pause"), done: of("done") };
 }
 
 // Fallback when the server did not send counts. Never shows an unknown as zero:

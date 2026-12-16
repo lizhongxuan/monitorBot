@@ -9,8 +9,7 @@ import type { Actor, Role } from "../domain.ts";
 import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
 import { searchTools } from "./search.ts";
 import { closeInterruptedApprovals } from "./sweeps.ts";
-import { isOff, offTools, toolLabel } from "../tool-prefs.ts";
-import { openAsk } from "../setting-asks.ts";
+import { blockTask, isOff, offTools, toolLabel } from "../tool-prefs.ts";
 import { CARD_FACTS, clip, HANDLERS, ToolError, type CardFacts, type Handler, type HandlerContext, type TaskContext, type ToolResult } from "./handlers.ts";
 
 export type { ToolRole } from "./registry.ts";
@@ -411,8 +410,7 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     // D10 定法 22: 不让 moni 用 holds for moni and every sub-Bot it sends, checked on every call (a task's frozen tool
     // list is not changed). A sub-Bot's task stops on it and the owner gets one card: 打开它 / 换个做法.
     if (await isOff(tx, def.name)) {
-      if (task) await openAsk(tx, { kind: "tool.blocked", objectKey: def.name, categories: ["access.widen"], taskId: task.id,
-        title: `要用的工具被你关了：${toolLabel(def.name)}`, payload: { task: task.receipt, tool: def.name } });
+      if (task) await blockTask(tx, task, def.name);
       return { done: await deny("TOOL_OFF", task
         ? `这个工具你的主人关了（${toolLabel(def.name)}），不能用。停在这一步，在汇报里写明要用它做什么；主人会决定打开它还是换个做法。`
         : `这个工具主人关了（${toolLabel(def.name)}）。你打不开它：告诉主人要用就在「我的设置」里打开，只有主人能开。`) };

@@ -38,7 +38,10 @@ export async function applyMigrations(pool: Pool, directory = DEFAULT_DIRECTORY)
       );
       if (previous.rowCount) {
         if (previous.rows[0]?.checksum.trim() !== checksum) {
-          throw new Error(`Applied migration ${file} has changed; add a new migration instead`);
+          // Roles review P2-10: name both checksums and the way out, so a database that ran an unreleased copy of a file
+          // (a shared test database, a machine that ran a feature branch) is recognised at once (migrations/README.md).
+          throw new Error(`Applied migration ${file} has changed; add a new migration instead (applied ${previous.rows[0]?.checksum.trim()}, `
+            + `file ${checksum}: this database ran another copy of ${file}, e.g. from an unreleased branch; rebuild it, released files never change)`);
         }
         alreadyApplied.push(file);
         continue;

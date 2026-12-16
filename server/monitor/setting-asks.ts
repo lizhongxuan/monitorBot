@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { changeSetting, SETTINGS, showSeconds, type SettingKey } from "./settings.ts";
-import { disablePlugin, enablePlugin, getPlugin, manifestHash, pluginFacts, pluginMonitors, upgradeCategories, validateManifest, writeApproved, type Manifest } from "./plugins.ts";
+import { disablePlugin, enablePlugin, fieldsReadOnSource, getPlugin, manifestHash, pluginFacts, pluginMonitors, upgradeCategories, validateManifest, writeApproved, type Manifest } from "./plugins.ts";
 import { toolLabel, turnOn } from "./tool-prefs.ts";
 import type { SettingAskView } from "../../web/monitor/src/my-settings-contract.ts";
 
@@ -57,7 +57,7 @@ function view(r: AskRow): SettingAskView {
   const p = r.payload;
   const lines: { head: string; text: string }[] = r.categories.map(c => ({ head: CATEGORY[c]?.what ?? "", text: String(p[`effect:${c}`] ?? p.effect ?? "") }));
   let said = "", facts: [string, string][] = [];
-  let yes = verb[r.kind][0], no = verb[r.kind][1];
+  let yes = verb[r.kind][0], no = r.kind === "plugin.install" && r.stage === "draft" ? "先不建" : r.kind === "plugin.install" && r.stage !== "ask" ? "先不装" : verb[r.kind][1];
   switch (r.kind) {
     case "budget.raise": {
       const def = SETTINGS[p.key as SettingKey];
@@ -87,12 +87,12 @@ function view(r: AskRow): SettingAskView {
       break;
     }
     case "tool.blocked":
-      said = `${p.task ? `「${p.task}」` : "这个任务"}要用「${toolLabel(r.object_key)}」，这个工具你关了。要打开它，还是换个做法？`;
-      facts = [["工具", `${toolLabel(r.object_key)}（${r.object_key}）`], ["打开它", "在「我的设置」里重新打开，任务接着做。以后 moni 和它派的子 Bot 都能用"],
-        ["换个做法", "工具还关着，任务改用别的办法"]];
+      said = `${p.task ? `「${p.task}」` : "这个任务"}停在这一步：要用「${toolLabel(blockedTool(r))}」，这个工具你关了。要打开它，还是换个做法？`;
+      facts = [["工具", `${toolLabel(blockedTool(r))}（${blockedTool(r)}）`], ["打开它", "重新打开这个工具，子 Bot 从停下的这一步重做。以后 moni 和它派的子 Bot 都能用"],
+        ["换个做法", "工具还关着。把「不用这个工具」写进任务的新一版，重新安排做法"]];
       break;
   }
-  return { id: r.id, kind: r.kind, objectKey: r.object_key, title: r.title, categories: r.categories, lines: lines.filter(l => l.text),
+  return { id: r.id, kind: r.kind, objectKey: r.object_key, title: stageTitle(r), categories: r.categories, lines: lines.filter(l => l.text),
     said, facts, words: r.source_words, stage: r.stage, reason: r.reason, status: r.status, yes, no,
     needs: r.kind === "plugin.install" || r.kind === "channel.add" || r.kind === "plugin.upgrade" ? ((p.manifest as Manifest).needs ?? []) : [],
     manifest: p.manifest ?? null, gapId: r.gap_id, taskId: r.task_id, createdAt: r.created_at.toISOString(), resolvedAt: r.resolved_at?.toISOString() ?? null };
@@ -101,7 +101,8 @@ function view(r: AskRow): SettingAskView {
 export async function listAsks(tx: StoreTransaction, opts: { open?: boolean } = {}): Promise<SettingAskView[]> {
   const rows = (await tx.query<AskRow>(`SELECT id, kind, object_key, categories, title, payload, source_words, stage, reason, status, gap_id, task_id, created_at, resolved_at
       FROM monitor_setting_asks WHERE ${scoped} ${opts.open ? "AND status='OPEN'" : "AND (status='OPEN' OR resolved_at > clock_timestamp() - interval '2 days')"}
-      ORDER BY created_at LIMIT 50`, [...owner(tx)])).rows;
+      ORDER BY status<>'OPEN', created_at LIMIT 50`, [...owner(tx)])).rows;
+  // Open ones first: past 50 answered asks, a new card must still be listed (it was cut off, oldest first).
   return rows.map(view);
 }
 
@@ -126,14 +127,30 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
   let notice = "";
   if (!yes) {
     if (r.kind === "tool.blocked") {
-      // 换个做法: the tool stays off; the task's sub-Bot is told to do without it (the next round carries this ask's answer).
+      // 换个做法 (定法 22): the tool stays off and "不用这个工具" is written into a new revision of the task, which is
+      // planned again (a running stop is finished first, as any revise does).
+      const tool = blockedTool(r);
+      if (r.task_id) await reviseTask(tx, r.task_id, id,
+        `不要用「${toolLabel(tool)}」（${tool}）：主人把这个工具关了。换一个不用它的做法完成同样的事；做不到就在汇报里如实说明。`);
       await close(tx, id, "APPROVED", "done", "换个做法");
-      notice = `「${toolLabel(r.object_key)}」还关着，任务改用别的办法。`;
+      notice = `「${toolLabel(tool)}」还关着。已把「不用这个工具」写进任务的新一版，重新安排做法。`;
     } else {
+      // 定法 20 3a (roles review P1-4): 先不装 after the yes (keys not filled, or the trial read failed) takes the plugin
+      // back out: a new one is removed, an upgrade goes back to the version that ran before.
+      if ((r.stage === "key" || r.stage === "fail") && ["plugin.install", "channel.add", "plugin.upgrade"].includes(r.kind)) await withdrawTrial(tx, r.object_key);
+      // 先不建 at stage 3b: the drafts on the plugin's source are this same thing, so they end with it (rejected).
+      if (r.stage === "draft") {
+        const cap = (await getPlugin(tx, r.object_key))?.capabilityId;
+        if (cap) for (const t of ["rule", "collector"] as const) await tx.query(`UPDATE ${t}_versions v SET review_status='REJECTED', review_comment='先不建',
+            reviewed_by=$4, reviewed_at=now() FROM ${t}s o WHERE o.organization_id=v.organization_id AND o.project_id=v.project_id AND o.id=v.${t}_id
+            AND o.current_version=v.version AND v.organization_id=$1 AND v.project_id=$2 AND v.review_status='PENDING' AND v.definition->>'capabilityId'=$3`,
+          [tx.scope.organizationId, tx.scope.projectId, cap, tx.scope.userId]);
+      }
       if (r.gap_id && r.kind === "plugin.install") await tx.query(`UPDATE gaps SET status='REJECTED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND status='OPEN'`,
         [tx.scope.organizationId, tx.scope.projectId, r.gap_id]);
       await close(tx, id, "DECLINED");
-      notice = r.kind === "plugin.install" ? `没装 ${(p.manifest as Manifest).name} 插件${p.gapTitle ? `，${p.gapTitle}建不了` : ""}。改主意了，在「我的设置」里装上。`
+      notice = r.kind === "plugin.install" && r.stage === "draft" ? `先不建：${p.gapTitle ? `${p.gapTitle}的监控` : "监控"}没建。${(p.manifest as Manifest).name} 插件还装着，要建再跟我说。`
+        : r.kind === "plugin.install" ? `没装 ${(p.manifest as Manifest).name} 插件${p.gapTitle ? `，${p.gapTitle}建不了` : ""}。改主意了，在「我的设置」里装上。`
         : r.kind === "budget.raise" ? `先不改：${SETTINGS[p.key as SettingKey]?.name ?? ""}还是${p.fromText}。`
         : r.kind === "channel.add" ? "先不加：要告诉你的事只在 MonitorBot 里出现。"
         : r.kind === "plugin.disable" ? `先不停用：${p.name} 还在用。` : "没有改。";
@@ -175,14 +192,63 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
       break;
     }
     case "tool.blocked": {
-      await turnOn(tx, r.object_key, "owner");
+      // 打开它 (定法 22): the owner's own click turns the tool on, and the stopped task goes on from the step it stopped
+      // at (its sub-Bot's thread continues). Every other task stopped on the same tool and already stopped goes on too.
+      const tool = blockedTool(r);
+      const others = (await tx.query<AskRow>(`SELECT * FROM monitor_setting_asks WHERE ${scoped} AND kind='tool.blocked' AND status='OPEN'
+        AND id<>$4 AND payload->>'tool'=$5 FOR UPDATE`, [...owner(tx), id, tool])).rows;
+      if (r.task_id && !await resumeTask(tx, r.task_id, id)) fail(409, "任务还在停下，几秒后再点「打开它」。");
+      await turnOn(tx, tool, "owner");
       await close(tx, id, "APPROVED", "done", "打开它");
-      notice = `「${toolLabel(r.object_key)}」打开了，任务接着做。`;
+      for (const o of others) if (!o.task_id || await resumeTask(tx, o.task_id, o.id)) await close(tx, o.id, "APPROVED", "done", "打开它");
+      notice = `「${toolLabel(tool)}」打开了，任务从停下的那一步接着做。`;
       break;
     }
   }
   await appendAudit(tx, { action: "setting.ask.approved", objectType: "setting_ask", objectId: id, outcome: "SUCCEEDED", details: { kind: r.kind } });
   return { notice, ask: view((await reread(tx, id))!) };
+}
+
+/** 先不装 at stage 3a: a plugin still in TRIAL is taken out (never read); an upgrade goes back to its last version. */
+async function withdrawTrial(tx: StoreTransaction, pluginId: string): Promise<void> {
+  const p = await getPlugin(tx, pluginId);
+  if (!p || p.status !== "TRIAL") return;
+  if (p.previous) await tx.query(`UPDATE monitor_plugins SET manifest=previous_version, previous_version=NULL, version=(previous_version->>'version')::int,
+      manifest_hash=$5, approved_hash=$5, status='ACTIVE', status_reason=NULL, updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
+    [...owner(tx), pluginId, manifestHash(p.previous)]);
+  else await tx.query(`DELETE FROM monitor_plugins WHERE ${scoped} AND id=$4 AND status='TRIAL'`, [...owner(tx), pluginId]);
+  await appendAudit(tx, { action: "plugin.trial.withdrawn", objectType: "plugin", objectId: pluginId, outcome: "SUCCEEDED", details: { back: p.previous ? p.previous.version : null } });
+}
+
+/** Roles review P2-11: 定法 20's title of each stage, from the server, so every place that lists the ask says the same. */
+function stageTitle(r: AskRow): string {
+  if (!["plugin.install", "channel.add", "plugin.upgrade"].includes(r.kind)) return r.title;
+  const name = String((r.payload.manifest as Manifest | undefined)?.name ?? r.object_key);
+  const cut = (s: string) => s.length > 120 ? s.slice(0, 119) + "…" : s;
+  if (r.stage === "ask" && r.kind === "plugin.install" && r.gap_id) return cut(`缺 ${name} 数据来源`);
+  if (r.stage === "key") return cut(`等你填 ${name} 钥匙`);
+  if (r.stage === "fail") return cut(`${name} 试读失败：${r.reason ?? "没读到数据"}`);
+  return r.title;
+}
+
+/** The tool a tool.blocked ask is about (object_key is tool:task since roles review P2-4). */
+const blockedTool = (r: Pick<AskRow, "object_key" | "payload">) => typeof r.payload.tool === "string" ? r.payload.tool : r.object_key.split(":")[0]!;
+
+/** 打开它: a stopped task goes on. False while its stop is still on its way (PAUSING). */
+async function resumeTask(tx: StoreTransaction, taskId: string, askId: string): Promise<boolean> {
+  const t = (await tx.query<{ revision: number; status: string }>(`SELECT revision, status FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), taskId])).rows[0];
+  if (!t || t.status !== "PAUSED") return t?.status !== "PAUSING";
+  const { commandTask } = await import("./tasks.ts");
+  await commandTask(tx, taskId, { requestId: `tool-open:${askId}`, kind: "resume", expectedRevision: t.revision });
+  return true;
+}
+
+/** 换个做法: the change goes into a new revision of the task (planned again). */
+async function reviseTask(tx: StoreTransaction, taskId: string, askId: string, message: string): Promise<void> {
+  const t = (await tx.query<{ revision: number; status: string }>(`SELECT revision, status FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), taskId])).rows[0];
+  if (!t || ["DONE", "FAILED", "CANCELLED"].includes(t.status)) return;
+  const { commandTask } = await import("./tasks.ts");
+  await commandTask(tx, taskId, { requestId: `tool-other:${askId}`, kind: "revise", expectedRevision: t.revision, message });
 }
 
 async function reread(tx: StoreTransaction, id: string): Promise<AskRow | undefined> {
@@ -257,7 +323,17 @@ export async function requestInstall(tx: StoreTransaction, raw: unknown, input: 
   if (have && have.manifestHash === manifestHash(m) && have.status !== "DISABLED") return { kind: "unchanged", notice: `${m.name} 已经装上了（${have.status === "ACTIVE" ? "在用" : "试用中"}）。` };
   if (have && have.manifestHash === manifestHash(m)) return { kind: "unchanged", notice: `${m.name} 停用了。重新启用要你在「我的设置」里点。` };
   if (have) {
-    const cats = upgradeCategories(have.manifest, m);
+    // D4 replay (roles review P2-5): a change of the field list alone keeps every monitor's result when each field a rule
+    // on this source reads is still provided (the records, ids and objects stay as they were): no alert.criteria.change.
+    // The card itself stays (an upgrade is always the owner's, D9 acceptance).
+    let cats = upgradeCategories(have.manifest, m);
+    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    if (cats.includes("alert.criteria.change") && same(have.manifest.provides.objects, m.provides.objects) && have.manifest.provides.records === m.provides.records
+      && have.manifest.provides.idField === m.provides.idField) {
+      const read = await fieldsReadOnSource(tx, have.capabilityId);
+      if (read.every(f => (m.provides.fields ?? []).includes(f))) cats = cats.filter(c => c !== "alert.criteria.change");
+      if (!cats.length) cats = ["access.widen"];
+    }
     const id = await openAsk(tx, { kind: "plugin.upgrade", objectKey: m.id, categories: cats, title: `升级 ${m.name} 插件到 v${m.version}`,
       payload: { manifest: m, fromVersion: have.version, "effect:alert.criteria.change": "插件给的字段变了，用到它的监控可能判出不一样的结果。",
         "effect:access.widen": "要读的接口或钥匙变了。", "effect:notify.recipients.change": "发送的接口或钥匙变了。" }, words: input.words ?? null });

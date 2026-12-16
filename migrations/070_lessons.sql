@@ -1,5 +1,5 @@
--- D6 改进档案 + D7 子 Bot 评价账（主Bot与子Bot职责设计方案 §5：068_lessons.sql, renumbered to 069 because 068 went
--- to the tool boundaries). D6 reuses monitor_improvement_records from 063: no new table, a lesson is only ever
+-- D6 改进档案 + D7 子 Bot 评价账（主Bot与子Bot职责设计方案 §5：068_lessons.sql, renumbered to 070: 068 went to the
+-- tool boundaries and 069 to feat/realbase-fixes' 069_token_estimate). D6 reuses monitor_improvement_records from 063: no new table, a lesson is only ever
 -- marked invalid or retired, never deleted.
 
 -- pattern_digest: the failed check kinds + targets of a rework, so the same miss counts up on one row.

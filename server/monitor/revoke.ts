@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 import type { RevokeCardView, RevokeItemView } from "../../web/monitor/src/revoke-contract.ts";
-import { activateCombination, classifyChange, type ChangeClass, type ChangeShape } from "./config-combinations.ts";
+import { activateCombination, classifyChange, rollbackPrecheck, type ChangeClass, type ChangeShape } from "./config-combinations.ts";
+import { rollback as rollbackBot } from "./managed-bots/runner.ts";
+
+/** The pre-check items that mean "the source cannot be read" after a revoke (定法 2); the owner may confirm past them. */
+const UNREADABLE = ["source", "authorization", "samples"];
 import { correctProxyAnswer } from "./proxy-answer.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
@@ -15,8 +19,7 @@ import type { StoreTransaction } from "./store/types.ts";
 //
 // Lists preferences, rule + collector combinations, D6 lessons (a new one, 作废,
 // 自动去掉), moni's answers to sub-Bots (D3: taken back by giving the right
-// answer in place), and D8-D10 settings, plugins and tool switches.
-// shortcut: sub-Bot versions are not listed yet; add them with a parent_version revoke.
+// answer in place), D8-D10 settings, plugins and tool switches, and sub-Bot configuration versions (back to the parent).
 
 export const RECENT_CHANGES = 5;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -29,7 +32,7 @@ const record = (value: unknown): Record<string, unknown> =>
 export type RevokeClass = ChangeClass | "notify.recipients.change" | "access.widen" | "budget.raise";
 
 interface Change {
-  key: string; type: "preference" | "combination" | "lesson" | "proxy" | "setting" | "plugin" | "tool"; objectId: string; what: string; by: "you" | "moni";
+  key: string; type: "preference" | "combination" | "lesson" | "proxy" | "setting" | "plugin" | "tool" | "bot"; objectId: string; what: string; by: "you" | "moni";
   /** D3: the question moni answered; taking the answer back means giving the right one in place. */
   question?: string;
   at: Date; changeClass: RevokeClass; effect: string | null;
@@ -83,13 +86,19 @@ async function combinationChanges(tx: StoreTransaction): Promise<Change[]> {
         ORDER BY received_at DESC, id DESC LIMIT 25`, [tx.scope.organizationId, tx.scope.projectId, row.capabilityId])).rows : [];
     const now: ChangeShape = { rule: { definition: row.definition, severity: row.severity, notificationPolicy: row.policy } };
     const back: ChangeShape = { rule: { definition: row.previousDefinition, severity: row.previousSeverity, notificationPolicy: row.previousPolicy } };
-    const changeClass = classifyChange(now, back, samples);
+    // 定法 2 (roles review P1-3): a revoke after which the source cannot be read any more (the old rule cannot judge the
+    // newest data, or the old pair's source or key is gone) changes results: the item is a confirmation, it says so.
+    // No stored sample at all is not "cannot be read": there is nothing to judge either way.
+    const unreadable = ((await rollbackPrecheck(tx, row.previousId)) ?? [])
+      .filter((c) => UNREADABLE.includes(c.id) && !(c.id === "samples" && c.detail === "没有可核对的样本。"));
+    const changeClass = unreadable.length ? "alert.criteria.change" : classifyChange(now, back, samples);
     changes.push({
       key: `combination:${row.id}:${new Date(row.activatedAt).getTime()}`, type: "combination", objectId: row.id, at: row.activatedAt,
       by: row.createdBy === tx.scope.userId ? "you" : "moni",
       what: `「${row.ruleName}」从 v${row.previousRuleVersion} 换成 v${row.ruleVersion}`,
       changeClass,
-      effect: changeClass === "result_preserving" ? null
+      effect: unreadable.length ? `撤回后会再读不到：${unreadable.map((c) => c.detail).join(" ")}撤回后「${row.ruleName}」先停止自动修理，等你恢复。`
+        : changeClass === "result_preserving" ? null
         : `撤回后「${row.ruleName}」退回 v${row.previousRuleVersion}，用最近 ${samples.length} 条数据核对不能证明提醒结果不变。`,
       before: { combinationId: row.id, ruleVersion: row.ruleVersion },
       after: { combinationId: row.previousId, ruleVersion: row.previousRuleVersion, ruleId: row.ruleId },
@@ -223,6 +232,31 @@ async function settingChanges(tx: StoreTransaction): Promise<Change[]> {
   return out;
 }
 
+/**
+ * D5 table row 2 (roles review P1-2): a sub-Bot's configuration version, taken back by making its parent version the one
+ * new tasks get. The key carries when the version became active, so a version made active again (恢复, or a later
+ * rollback) is a change of its own. Going back to a parent with MonitorBot tools the current one lacks widens access.
+ */
+async function botChanges(tx: StoreTransaction): Promise<Change[]> {
+  const rows = (await tx.query<{ id: string; name: string; version: number; parent: number; promoted_at: Date; reason: string | null;
+    tools: string[] | null; parent_tools: string[] | null }>(
+    `SELECT b.id, b.name, v.version, v.parent_version AS parent, v.promoted_at, v.reason,
+            ARRAY(SELECT jsonb_array_elements_text(coalesce(v.spec->'moniTools','[]'::jsonb))) AS tools,
+            ARRAY(SELECT jsonb_array_elements_text(coalesce(p.spec->'moniTools','[]'::jsonb))) AS parent_tools
+       FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v ON v.managed_bot_id=b.id AND v.version=b.active_version
+       JOIN monitor_managed_bot_versions p ON p.managed_bot_id=b.id AND p.version=v.parent_version AND p.status IN ('RETIRED','ACTIVE')
+      WHERE b.organization_id=$1 AND b.project_id=$2 AND b.user_id=$3 AND b.status='ACTIVE' AND v.promoted_at IS NOT NULL
+      ORDER BY v.promoted_at DESC LIMIT 20`, owner(tx))).rows;
+  return rows.map((r) => {
+    const more = (r.parent_tools ?? []).filter((t) => !(r.tools ?? []).includes(t));
+    return { key: `bot:${r.id}:${r.version}:${new Date(r.promoted_at).getTime()}`, type: "bot" as const, objectId: r.id, by: "moni" as const, at: r.promoted_at,
+      what: `子 Bot「${short(r.name)}」从 v${r.parent} 换成 v${r.version}${r.reason ? `（${short(r.reason)}）` : ""}`,
+      changeClass: more.length ? "access.widen" as const : "result_preserving" as const,
+      effect: more.length ? `撤回后「${short(r.name)}」退回 v${r.parent}，又能用 ${more.join("、")}。` : null,
+      before: { version: r.version }, after: { version: r.parent } };
+  });
+}
+
 async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
   const rows = (await tx.query<{ key: string; at: Date }>(
     `SELECT change_key AS key, created_at AS at FROM monitor_revocations WHERE ${scoped} ORDER BY created_at DESC LIMIT 200`, owner(tx))).rows;
@@ -237,7 +271,7 @@ async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
 async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
   const revoked = await revokedKeys(tx);
   return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx), ...await proxyChanges(tx),
-    ...await settingChanges(tx)]
+    ...await settingChanges(tx), ...await botChanges(tx)]
     .filter((c) => !revoked.has(c.key)).sort((a, b) => b.at.getTime() - a.at.getTime());
 }
 
@@ -341,13 +375,20 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     if (!answer?.trim()) fail(400, "这是替你答的话，请写下正确的答案。");
     const fixed = await correctProxyAnswer(tx, change.objectId, { answer, requestId: `revoke-${cardId}-${change.objectId}` });
     change.after = { answer: fixed.proxy.corrected, revision: fixed.task.revision };
-  } else {
-    const back = await activateCombination(tx, String(change.after.combinationId), { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
-    // The trial read: a source that cannot be read any more means the revoke changes results; it is not done silently.
-    if (back.kind !== "activated") fail(409, `撤回后会再读不到数据，没有撤回：${back.kind === "conflict" ? back.message : "复查没通过"}`);
-    // 定法 2 / 红线 9: no automatic repair of this rule until the owner restores.
-    await tx.query(`UPDATE monitor_field_remap_grants SET status = 'REVOKED', revoked_by = $3, revoked_at = clock_timestamp()
-      WHERE organization_id = $1 AND project_id = $2 AND rule_id = $4 AND status = 'ACTIVE'`, [...owner(tx), String(change.after.ruleId)]);
+  } else if (change.type === "combination") {
+    // 定法 2 (roles review P1-3): a source that cannot be read after it was listed as such and confirmed (the card is the
+    // confirmation card); anything else that fails the re-check (a version moved, an approval gone) is not revoked.
+    const back = await activateCombination(tx, String(change.after.combinationId), { allowStatus: "SUPERSEDED",
+      ignoreChecks: confirm && change.changeClass === "alert.criteria.change" ? ["samples", "freshness", ...UNREADABLE] : ["samples", "freshness"] });
+    if (back.kind !== "activated") fail(409, `撤回后会再读不到数据，要你在撤回卡上确认：${back.kind === "conflict" ? back.message : "复查没通过"}`);
+    // 定法 2 / 红线 9: no automatic repair of this rule until the owner restores; the grants paused here are kept on the
+    // revocation, so 恢复 puts exactly those back.
+    const paused = (await tx.query<{ id: string }>(`UPDATE monitor_field_remap_grants SET status = 'REVOKED', revoked_by = $3, revoked_at = clock_timestamp()
+      WHERE organization_id = $1 AND project_id = $2 AND rule_id = $4 AND status = 'ACTIVE' RETURNING id`, [...owner(tx), String(change.after.ruleId)])).rows;
+    change.after = { ...change.after, pausedGrants: paused.map((g) => g.id) };
+  } else if (change.type === "bot") {
+    // D5 (roles review P1-2): a sub-Bot version taken back: new tasks get its parent version again (running ones keep theirs).
+    await rollbackBot(tx, change.objectId, Number(change.after.version));
   }
   const id = randomUUID();
   await tx.query(
@@ -363,6 +404,21 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     notice: `已改答案：${String(change.after.answer)}。原来替你答的已作废，子 Bot 按新答案重做这一步。` };
   return { revocationId: id, what: change.what, changeClass: change.changeClass, ...(trial ? { trial } : {}),
     notice: `已撤回：${change.what}。${change.type === "combination" ? "这条监控先停止自动修理，等你恢复。" : ""}${trial ? "先试读一次，读到了才接上。" : ""}撤错了可以点「恢复」。` };
+}
+
+/** D4 for a monitor's cadence: is `seconds` slower than its source keeps its data fresh? */
+async function slowerThanSource(tx: StoreTransaction, key: string, seconds: number): Promise<boolean> {
+  const { pollMonitors, CADENCE } = await import("./settings.ts");
+  const m = (await pollMonitors(tx)).find((x) => x.id === key.slice(CADENCE.length));
+  return !!m?.freshness && seconds > m.freshness;
+}
+
+/** The MonitorBot tools sub-Bot version `to` has and version `from` does not. */
+async function botToolsAdded(tx: StoreTransaction, botId: string, from: number, to: number): Promise<string[]> {
+  const rows = (await tx.query<{ version: number; tools: string[] }>(`SELECT version, ARRAY(SELECT jsonb_array_elements_text(coalesce(spec->'moniTools','[]'::jsonb))) AS tools
+    FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version = ANY($2::int[])`, [botId, [from, to]])).rows;
+  const of = (v: number) => rows.find((r) => r.version === v)?.tools ?? [];
+  return of(to).filter((t) => !of(from).includes(t));
 }
 
 /** 定法 16: the head of a revoke that needs the owner's confirmation, by category. */
@@ -395,9 +451,12 @@ async function applySettingChange(tx: StoreTransaction, change: Change, directio
           manifest_hash=$5, approved_hash=$5, status='TRIAL', status_reason='等试读', updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
         [...owner(tx), p.id, (await import("./plugins.ts")).manifestHash(p.previous)]);
       trial = p.kind === "source" ? p.id : undefined;
+      // The newer version's endpoints go; the trial read writes the older version's back.
+      await (await import("./plugins.ts")).syncPluginEndpoints(tx, p, false);
       if (p.kind === "channel") await tx.query(`UPDATE monitor_plugins SET status='ACTIVE', status_reason=NULL WHERE ${scoped} AND id=$4`, [...owner(tx), p.id]);
     } else if (target.status === "DISABLED" || target.status === "NONE") {
       await tx.query(`UPDATE monitor_plugins SET status='DISABLED', updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), p.id]);
+      await (await import("./plugins.ts")).syncPluginEndpoints(tx, p, false);
       if (p.capabilityId) await tx.query(`UPDATE capabilities SET status='DISABLED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
         [tx.scope.organizationId, tx.scope.projectId, p.capabilityId]);
     } else if (p.kind === "channel") {
@@ -431,11 +490,18 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
   // 定法 16 by direction: for a setting, a tool or a plugin, restoring asks only when it widens (a limit up again, a
   // tool on again, a plugin started again); restoring a narrowing takes effect on the click.
   const a = record(row.after_value), b = record(row.before_value);
-  const widens = row.object_type === "setting" ? ["model.daily_limit", "task.daily_limit", "triage.per_rule_day"].includes(row.object_id) && Number(a.value) > Number(b.value)
+  // Roles review P1-6: restoring a check cadence slower than the source keeps fresh changes alert results (D4), like
+  // making that change the first time.
+  const slower = row.object_type === "setting" && row.object_id.startsWith("monitor.cadence_seconds:") ? await slowerThanSource(tx, row.object_id, Number(a.value)) : false;
+  // Restoring a sub-Bot version that has MonitorBot tools its parent lacks widens access again.
+  const botWidens = row.object_type === "bot" && (await botToolsAdded(tx, row.object_id, Number(a.version), Number(b.version))).length > 0;
+  const widens = row.object_type === "setting" ? (["model.daily_limit", "task.daily_limit", "triage.per_rule_day"].includes(row.object_id) && Number(a.value) > Number(b.value)) || slower
     : row.object_type === "tool" ? a.off === false
     : row.object_type === "plugin" ? a.status !== "DISABLED" && row.change_class !== "result_preserving"
+    : row.object_type === "bot" ? botWidens
     : row.change_class !== "result_preserving";
-  if (widens && !confirm) fail(409, `恢复${CLASS_HEAD[row.change_class] ?? "会改告警结果"}，需要你确认。`);
+  const restoreClass: RevokeClass = slower ? "alert.criteria.change" : botWidens ? "access.widen" : row.change_class;
+  if (widens && !confirm) fail(409, `恢复${CLASS_HEAD[restoreClass] ?? "会改告警结果"}，需要你确认。`);
   if (row.object_type === "preference") {
     const before = record(row.before_value);
     const ok = record(row.after_value).deleted
@@ -460,10 +526,16 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
     const { recordChange } = await import("./settings.ts");
     await recordChange(tx, { objectType: type, objectKey: row.object_id, what: `恢复：${row.what}`.slice(0, 300), before: type === "setting" ? before.value : before,
       after: type === "setting" ? after.value : after, by: "owner", words: null,
-      categories: row.change_class === "result_preserving" ? [] : [row.change_class] });
+      categories: restoreClass === "result_preserving" ? [] : [restoreClass] });
+  } else if (row.object_type === "bot") {
+    await rollbackBot(tx, row.object_id, Number(b.version));
   } else {
     const back = await activateCombination(tx, row.object_id, { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
     if (back.kind !== "activated") fail(409, `没能恢复：${back.kind === "conflict" ? back.message : "复查没通过"}`);
+    // 定法 2 / D5 "恢复后解除暂停" (roles review P1-3): the automatic repair this revoke paused is on again.
+    const grants = Array.isArray(a.pausedGrants) ? a.pausedGrants.filter((g): g is string => typeof g === "string") : [];
+    if (grants.length) await tx.query(`UPDATE monitor_field_remap_grants SET status = 'ACTIVE', revoked_by = NULL, revoked_at = NULL
+      WHERE organization_id = $1 AND project_id = $2 AND id = ANY($3::uuid[]) AND status = 'REVOKED'`, [tx.scope.organizationId, tx.scope.projectId, grants]);
   }
   await tx.query(`UPDATE monitor_revocations SET status = 'RESTORED', restored_at = clock_timestamp() WHERE ${scoped} AND id = $4`, [...owner(tx), revocationId]);
   await appendAudit(tx, { action: "revoke.restored", objectType: row.object_type, objectId: row.object_id, outcome: "SUCCEEDED", details: { revocationId } });

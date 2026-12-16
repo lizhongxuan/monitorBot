@@ -214,6 +214,11 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
           AND r.user_id=$3 AND r.notification_id=n.id)
       ORDER BY n.created_at DESC, n.id DESC LIMIT $4`, [...owner, limit],
   )).rows;
+  // 定法 18 (roles review P1-8): a result, a recovery or a stale note told in the member's quiet hours is quiet like a
+  // one-line notice (shown, never rung); an alert never is. A NOTICE keeps the mark it was written with.
+  const { inQuietHours, settingValue } = await import("./settings.ts");
+  const hours = await settingValue(tx, "notice.quiet_hours");
+  for (const r of rows) if (r.kind !== "ALERT" && r.kind !== "NOTICE" && inQuietHours(hours, new Date(r.createdAt))) r.quiet = true;
   const items = [...unknown, ...rows].map(view).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
   const unread = Number((await tx.query<{ n: number }>(
     "SELECT count(*)::int AS n FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND state<>'READ'", owner,

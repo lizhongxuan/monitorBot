@@ -252,7 +252,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PORT must be a valid TCP port");
   // Retest G2 P2: in personal mode the server and the worker each drew their own random secret, and a restart drew
   // a new one, so an attempt's task key changed mid-task. With MONITOR_HOME (the launcher sets it) one secret is kept there.
+  // Roles review P2-2: without MONITOR_HOME the two processes still share one secret (the launcher's default home), or a
+  // plugin key the server sealed could never be opened by the worker. Tests keep a fresh secret per process.
   const sessionSecret = env.SESSION_SECRET ?? (personal && env.MONITOR_HOME?.trim() ? keptSecret(env.MONITOR_HOME.trim())
+    : personal && nodeEnv !== "test" ? keptSecret(join(homedir(), "Library", "Application Support", "MonitorBot"))
     : nodeEnv === "test" || personal ? randomBytes(32).toString("base64url") : "");
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must contain at least 32 characters");
   const databaseUrl = env.DATABASE_URL;

@@ -4,6 +4,7 @@ import { Component, useCallback, useEffect, useRef, useState, type ReactNode } f
 import type { ReminderView } from "./reminder-contract";
 import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import { TRIAGE_REASON } from "./RoleCards";
+import { ring, toRing } from "./ring";
 import "./local-reminders.css";
 
 const POLL_MS = 15_000;
@@ -38,15 +39,29 @@ export function LocalReminders({ openTask, openEvent, openGoal, openTarget, open
   const [failed, setFailed] = useState(false);
   const [readProblem, setReadProblem] = useState("");
   const sent = useRef(new Set<string>());
+  // Roles review P1-8: what rang already; the first read only learns what is there (nothing old rings).
+  const bell = useRef<{ rung: Set<string>; unseen: number; base: string; ready: boolean }>({ rung: new Set(), unseen: 0, base: "", ready: false });
   const load = useCallback(async (signal?: AbortSignal) => {
-    try { setItems((await reminderApi.list(signal)).items); setFailed(false); }
+    try {
+      const next = (await reminderApi.list(signal)).items;
+      const b = bell.current;
+      if (!b.ready) { b.ready = true; b.base = document.title; for (const i of next) b.rung.add(i.id); }
+      else ring(toRing(next, b.rung), b);
+      setItems(next); setFailed(false);
+    }
     catch { if (!signal?.aborted) setFailed(true); }
+  }, []);
+  useEffect(() => {
+    const seen = () => { const b = bell.current; if (document.visibilityState === "visible" && b.unseen) { b.unseen = 0; document.title = b.base; } };
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(controller.signal); }, POLL_MS);
+    // Read in the background too: that is when a ring is needed (P1-8). Marking "shown" still waits for a visible page.
+    const timer = window.setInterval(() => void load(controller.signal), POLL_MS);
     const wake = () => { if (document.visibilityState === "visible") void load(controller.signal); };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);

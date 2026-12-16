@@ -4,6 +4,8 @@
 // moni too on the owner's words. Turning it on widens: only the owner, on the page or on the card of a task that
 // stopped on it. moni's resident tools, moni_find / moni_call and the gates (cards, permission gateway, ledger, budget)
 // have no switch, so the main Bot's tool list stays the same every turn.
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { REGISTRY, type RegistryEntry } from "./tools/registry.ts";
@@ -81,6 +83,43 @@ export async function turnOn(tx: StoreTransaction, tool: string, by: ChangedBy =
 
 export const toolLabel = label;
 
+/**
+ * 定法 22 (roles review P1-1, P2-4): a running task hit a tool the owner turned off. That step fails and the task stops
+ * at "做不下去" (paused, so its sub-Bot run is stopped and nothing goes on without the owner), and it waits in 等你决定
+ * on its own card (one per task and tool: two tasks on one tool are two things). Returns the ask id.
+ */
+export async function blockTask(tx: StoreTransaction, task: { id: string; receipt?: string | null }, tool: string): Promise<string> {
+  const { openAsk } = await import("./setting-asks.ts");
+  const askId = await openAsk(tx, { kind: "tool.blocked", objectKey: `${tool}:${task.id}`, categories: ["access.widen"], taskId: task.id,
+    title: `做不下去：要用的工具被你关了（${label(tool)}）`, payload: { task: task.receipt ?? null, tool } });
+  const t = (await tx.query<{ revision: number; status: string }>(`SELECT revision, status FROM monitor_tasks WHERE ${scoped} AND id=$4`,
+    [...owner(tx), task.id])).rows[0];
+  if (t && ["QUEUED", "RUNNING", "NEEDS_CONFIRM", "CHECKING"].includes(t.status)) {
+    const { commandTask } = await import("./tasks.ts");
+    await tx.query("SAVEPOINT tool_blocked");
+    try {
+      await commandTask(tx, task.id, { requestId: `tool-blocked:${askId}:r${t.revision}`, kind: "pause", expectedRevision: t.revision });
+      await tx.query("RELEASE SAVEPOINT tool_blocked");
+    } catch (e) {
+      // A state a pause cannot take (already stopping) leaves the task as it is; the card still waits.
+      if ((e as { statusCode?: number }).statusCode !== 409) throw e;
+      await tx.query("ROLLBACK TO SAVEPOINT tool_blocked");
+    }
+    await tx.query(`UPDATE monitor_tasks SET summary=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), task.id,
+      `做不下去：要用的「${label(tool)}」你关了。等你决定：打开它，或换个做法`]);
+  }
+  return askId;
+}
+
+/** Roles review P2-12: MonitorBot's own secret files (the browser session, the session secret) and its home folder. */
+export function secretFileRefusal(card: { tool: string; input: string }, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const home = resolve(env.MONITOR_HOME?.trim() || join(homedir(), "Library", "Application Support", "MonitorBot"));
+  const text = card.input.normalize("NFC");
+  // The two files by name (wherever MONITOR_HOME points), and MONITOR_HOME's own top level (not task folders below it).
+  const top = new RegExp(home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\\\\/]+[^\\\\/\"'\\s]+[\"'\\s]|" + home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[\"'\\s]*$");
+  if (/browser-session\.json|session-secret/.test(text) || top.test(text)) return "这是 MonitorBot 自己的登录和密钥文件，谁都不能读写";
+}
+
 /** D10: the engine-native tool the switch reaches (registry no. 24): its file writes, answered on the executor's card. */
 export const NATIVE_WRITE = "code_write";
 
@@ -91,13 +130,17 @@ export const NATIVE_WRITE = "code_write";
  * Returns the reason, or undefined when the card is not a write or the tool is on.
  */
 export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; input: string }, task?: { id: string; receipt?: string | null }): Promise<string | undefined> {
+  // Roles review P2-12: only the owner can open a tool or start a plugin, and the browser session that proves it is
+  // kept in MONITOR_HOME. No engine card that names those files (read, write or a command) can be approved, by anyone.
+  const secret = secretFileRefusal(card);
+  if (secret) {
+    await appendAudit(tx, { action: "native.secret.refused", objectType: "tool", objectId: card.tool.slice(0, 80) || "native", outcome: "DENIED",
+      details: task ? { taskId: task.id } : {} });
+    return secret;
+  }
   const { permissionAction } = await import("./authorization.ts");
   if (permissionAction(card.tool, card.input).kind !== "file.write" || !await isOff(tx, NATIVE_WRITE)) return;
-  if (task) {
-    const { openAsk } = await import("./setting-asks.ts");
-    await openAsk(tx, { kind: "tool.blocked", objectKey: NATIVE_WRITE, categories: ["access.widen"], taskId: task.id,
-      title: `要用的工具被你关了：${label(NATIVE_WRITE)}`, payload: { task: task.receipt ?? null, tool: NATIVE_WRITE } });
-  }
+  if (task) await blockTask(tx, task, NATIVE_WRITE);
   await appendAudit(tx, { action: "tool.pref.refused", objectType: "tool", objectId: NATIVE_WRITE, outcome: "DENIED",
     details: { engineTool: card.tool.slice(0, 80), ...(task ? { taskId: task.id } : {}) } });
   return `这个工具你关了（${label(NATIVE_WRITE)}）`;

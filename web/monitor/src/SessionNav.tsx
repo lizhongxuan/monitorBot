@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import { pendingLabel, type PendingSplit } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, botLoad, buildSubRows, doneHead, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, botLoad, buildSubRows, doneHead, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, hashGroup, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -158,7 +158,8 @@ export function useSideUi(scope: string) {
     try {
       const saved = JSON.parse(readDraft(key)) as Partial<SideUi>;
       return { q: typeof saved.q === "string" ? saved.q.slice(0, 80) : "",
-        filter: (["all", "ask", "run", "done"] as const).find(f => f === saved.filter) ?? "all", doneOpen: saved.doneOpen === true,
+        // P1-7: filter is only "which group to scroll to" now; a reload starts at the top.
+        filter: "all", doneOpen: saved.doneOpen === true,
         // Review P2-4: "only this hand-over" is for this visit; a reload opens the whole list.
         goal: "" };
     } catch { return { q: "", filter: "all", doneOpen: false, goal: "" }; }
@@ -172,7 +173,8 @@ export function useSideUi(scope: string) {
   return [ui, update] as const;
 }
 
-const filters: [SubFilter, string][] = [["all", "全部"], ["ask", "等你决定"], ["run", "进行中"], ["done", "已完成"]];
+/** P1-7: what waits elsewhere (the 等你决定 head's 「另 N 件在别处 ›」), from the one pending source. */
+export interface Elsewhere { pending?: PendingSplit; anomalies: () => void; monitors: () => void; main: () => void }
 
 function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row: SubRow) => void }) {
   const meta = rowMeta(row);
@@ -186,17 +188,38 @@ function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row
   </button>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal }: {
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal, elsewhere }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
   currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; tools: () => void; settings: () => void; locked: boolean;
-  stopGoal?: (goalId: string) => Promise<string>;
+  stopGoal?: (goalId: string) => Promise<string>; elsewhere?: Elsewhere;
 }) {
   const { rows } = data;
   // A goal no longer listed (or a single task) shows the whole list.
   const batch = ui.goal ? goalBatches(rows).find(b => b.id === ui.goal) : undefined;
-  const groups = groupRows(rows, ui.q, ui.filter, batch?.id ?? "");
-  const ask = rows.filter(r => rowMeta(r).group === "ask").length;
-  const many = rows.length > 5 || !!ui.q || ui.filter !== "all";
+  // Roles review P1-7 (design: no filter tabs): every group is shown; a status picked elsewhere scrolls to its group.
+  const groups = groupRows(rows, ui.q, "all", batch?.id ?? "");
+  const [searching, setSearching] = useState(!!ui.q);
+  const [otherOpen, setOtherOpen] = useState(false);
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (searching) searchBox.current?.focus(); }, [searching]);
+  const nav = useRef<HTMLDivElement>(null);
+  const [scrollTo, setScrollTo] = useState<SubGroup | undefined>(() => typeof location !== "undefined" ? hashGroup(location.hash) : undefined);
+  useEffect(() => {
+    const changed = () => { const g = hashGroup(location.hash); if (g) setScrollTo(g); };
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  useEffect(() => { if (ui.filter !== "all") { setScrollTo(ui.filter); setUi({ filter: "all" }); } }, [ui.filter]);
+  useEffect(() => {
+    if (!scrollTo || !data.loaded) return;
+    if (scrollTo === "done" && !ui.doneOpen) setUi({ doneOpen: true });
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => nav.current?.querySelector<HTMLElement>(`[data-group="${scrollTo}"]`)?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" }));
+    setScrollTo(undefined);
+  }, [scrollTo, data.loaded]);
+  const p = elsewhere?.pending;
+  // The 等你决定 group's own count is the tasks part of the one number; the rest waits elsewhere.
+  const away = p ? p.total - p.tasks : 0;
   const [stopping, setStopping] = useState(false);
   const inFlight = useRef(false);
   const [stopNote, setStopNote] = useState("");
@@ -208,7 +231,8 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     setStopping(true);
     try { setStopNote(await stopGoal(id)); } finally { inFlight.current = false; setStopping(false); }
   }
-  const doneOpen = ui.doneOpen || !!ui.q.trim() || ui.filter === "done" || !!batch || groups.done.some(r => r.id === currentId);
+  const doneOpen = ui.doneOpen || !!ui.q.trim() || !!batch || groups.done.some(r => r.id === currentId);
+  const closeSearch = () => { setSearching(false); if (ui.q) setUi({ q: "" }); };
   // ↑ ↓ move between entries, like the design's sidebar.
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -218,36 +242,46 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     e.preventDefault();
     items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
   }
-  const part = (key: "ask" | "run" | "done", label: string) => {
+  // P1-7: 「另 N 件在别处 ›」: opened, it lists 异常, 监控 and moni 要你定的, each a link, and how they add up.
+  const otherParts: [string, string, number, () => void][] = p && elsewhere ? ([["anomaly", "异常", p.anomalies, elsewhere.anomalies],
+    ["monitor", "监控", p.monitors, elsewhere.monitors], ["main", `${mainName} 要你定的`, p.main, elsewhere.main]] as [string, string, number, () => void][])
+    .filter(x => x[2] > 0) : [];
+  const other = away > 0 && <button type="button" className="text-link task-other-toggle" aria-expanded={otherOpen} aria-controls="sub-other"
+    onClick={() => setOtherOpen(o => !o)}>另 {away} 件在别处 ›</button>;
+  const otherPanel = otherOpen && away > 0 && p && <div id="sub-other" className="task-other" role="region" aria-label="在别处等你决定的">
+    {otherParts.map(([k, l, v, go]) => <span key={k} data-part={k}><button type="button" className="text-link" onClick={go}>{l} {v} 件</button></span>)}
+    <small>加上这里的任务 {p.tasks} 件，一共 {p.total} 件</small></div>;
+  const part = (key: SubGroup, label: string) => {
     const list = groups[key];
-    if (!list.length) return null;
+    if (!list.length && !(key === "ask" && away > 0)) return null;
     // Final verify P2-4: 已完成 counts as 这次交办 does; what the sub-Bot said it could not do (and failures) are said apart.
     const finished = key === "done" ? doneHead(list) : undefined;
     const head = <>{label} <span className="count">{finished ? finished.done : list.length}</span>{finished?.note && <small className="sub-group-note">{finished.note}</small>}</>;
     const body = <div className="sub-rows">{list.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>;
-    if (key !== "done") return <section className="sub-group" aria-label={label}><h4>{head}</h4>{body}</section>;
-    // Controlled open state: the native toggle event is async, so persist on click.
-    const forced = !!ui.q.trim() || ui.filter === "done" || !!batch;
-    return <details className="sub-group" open={doneOpen}>
+    if (key === "ask") return <section className="sub-group" data-group={key} aria-label={label}><h4 className="mb-line">{head}{other}</h4>{otherPanel}{body}</section>;
+    if (key !== "done") return <section className="sub-group" data-group={key} aria-label={label}><h4>{head}</h4>{body}</section>;
+    // Controlled open state: the native toggle event is async, so persist on click. 已完成 is folded by default.
+    const forced = !!ui.q.trim() || !!batch;
+    return <details className="sub-group" data-group={key} open={doneOpen}>
       <summary onClick={e => { e.preventDefault(); if (!forced) setUi({ doneOpen: !doneOpen }); }}>{head}</summary>{body}</details>;
   };
-  return <div className="mb-session-nav" onKeyDown={keys}>
+  return <div className="mb-session-nav" onKeyDown={keys} ref={nav}>
     <div className="mb-session-scroll">
       <button className="mb-main-entry" disabled={locked} aria-current={mainCurrent ? "page" : undefined} aria-label={"主会话 · " + mainName} onClick={onMain}>
         <span className="mb-bot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4" /></svg></span>
         <span className="grow"><b>{mainName}</b><small>主会话</small></span>
       </button>
+      {/* P1-7 (design): the top is only 「任务 N」 and a magnifier; the search box opens on it and Esc closes it. */}
       <div className="sub-head">
-        <h3>子会话 <span className="count">{rows.length}</span></h3>
-        {ask > 0 && <span className="count amber" title={ask + " 件等你决定"}>{ask} 等你决定</span>}
+        <h3>任务 <span className="count">{rows.length}</span></h3>
+        <button type="button" className="icon-button sub-search-toggle" aria-label={searching ? "收起搜索" : "搜索任务"} aria-expanded={searching}
+          onClick={() => searching ? closeSearch() : setSearching(true)}>
+          <svg aria-hidden="true" viewBox="0 0 24 24">{searching ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />}</svg></button>
       </div>
-      {many && <div className="sub-tools">
-        <input type="search" placeholder="搜索任务或执行者" aria-label="搜索子会话" value={ui.q} maxLength={80}
+      {searching && <div className="sub-tools">
+        <input ref={searchBox} type="search" placeholder="搜索任务、子 Bot 或状态（Esc 收起）" aria-label="搜索任务" value={ui.q} maxLength={80}
           onChange={e => setUi({ q: e.target.value })}
-          onKeyDown={e => { if (e.key === "Escape" && ui.q) { e.preventDefault(); e.stopPropagation(); setUi({ q: "" }); } }} />
-        <div className="sub-filters" role="group" aria-label="按状态筛选">
-          {filters.map(([k, l]) => <button key={k} aria-pressed={ui.filter === k} onClick={() => setUi({ filter: k })}>{l}</button>)}
-        </div>
+          onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSearch(); } }} />
       </div>}
       {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
       {batch && <div className="batch-bar" role="group" aria-label={"这次交办：" + batch.title}>
@@ -259,8 +293,8 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
           : !rows.length ? <div className="sub-empty"><p>还没有子会话</p><small>交给 {mainName} 的事需要单独执行时，会在这里出现。</small></div>
-          : !groups.shown ? <div className="sub-empty"><p>没有匹配的子会话</p><button className="text-link" onClick={() => setUi({ q: "", filter: "all", goal: "" })}>清除筛选</button></div>
-          : <>{part("ask", "等你决定")}{part("run", "进行中")}{part("done", "已完成")}</>}
+          : !groups.shown && !away ? <div className="sub-empty"><p>没有符合条件的任务</p><button className="text-link" onClick={() => { closeSearch(); setUi({ goal: "" }); }}>清除搜索</button></div>
+          : <>{SUB_GROUPS.map(([k, l]) => <Fragment key={k}>{part(k, l)}</Fragment>)}</>}
       </div>
     </div>
     <div className="mb-session-tools">

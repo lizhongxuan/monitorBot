@@ -104,6 +104,8 @@ export interface TaskView {
   // voided card does not just disappear. voided: revoked grant, new revision,
   // reassigned executor or a changed executor request; reason says which. PA-02.
   lastConfirmation?: TaskConfirmationOutcome;
+  // 定法 22: the task stopped on a tool the owner turned off ("做不下去"); its 打开它 / 换个做法 card is this ask.
+  toolBlocked?: { askId: string; tool: string };
   // PA-05: the server's independent verdict on the current revision, from
   // workspace artifacts, never the sub-Bot's own report. Absent until checked.
   acceptanceEvidence?: TaskAcceptanceEvidence;

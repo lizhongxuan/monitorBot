@@ -1,5 +1,5 @@
 -- D8 说着改设置 + D9 数据来源插件（含通知渠道）+ D10「我的设置」（主Bot与子Bot职责设计方案 §5; the plan's 069 was taken,
--- 071 is the next free number). Only adds; released migrations stay as they are. Every table is per member, with RLS.
+-- 072 is the next free number after 069_token_estimate and this branch's 070/071). Only adds; released migrations stay as they are. Every table is per member, with RLS.
 
 -- D8: one row per member and setting key. The server's own table (server/monitor/settings.ts) says which keys exist,
 -- their range and default (the env vars are now the default and the upper limit). No row = the default.
@@ -43,9 +43,18 @@ CREATE TABLE monitor_plugins (
   last_read_at timestamptz,
   -- The capability a source plugin registered (its data source in the catalog).
   capability_id uuid,
+  -- Since when it is on (set each time it becomes ACTIVE): a channel gets only what was told after it (no catch-up).
+  active_since timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (organization_id, project_id, user_id, id)
 );
+CREATE FUNCTION monitor_plugins_active_since() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.status = 'ACTIVE' AND OLD.status IS DISTINCT FROM 'ACTIVE' THEN NEW.active_since := clock_timestamp(); END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER monitor_plugins_active_since BEFORE UPDATE OF status ON monitor_plugins
+  FOR EACH ROW EXECUTE FUNCTION monitor_plugins_active_since();
 
 -- D9: the keys a plugin needs, filled in the owner's browser. Sealed with the server secret (AES-256-GCM); never
 -- returned to a page or a Bot. One row per plugin and key name.
@@ -137,7 +146,8 @@ CREATE TABLE monitor_channel_sends (
   id uuid PRIMARY KEY,
   plugin_id text NOT NULL,
   ref text NOT NULL CHECK (char_length(ref) BETWEEN 1 AND 200),
-  tier text NOT NULL CHECK (tier IN ('alert', 'decision', 'notice', 'test')),
+  -- alert and decision go out in quiet hours too; notice and result (D1 告知档) do not (定法 18).
+  tier text NOT NULL CHECK (tier IN ('alert', 'decision', 'notice', 'result', 'test')),
   title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 300),
   body text NOT NULL DEFAULT '' CHECK (char_length(body) <= 2000),
   outcome text NOT NULL CHECK (outcome IN ('PENDING', 'SENT', 'FAILED', 'SKIPPED_QUIET')),
@@ -150,7 +160,7 @@ CREATE TABLE monitor_channel_sends (
 -- D5: settings, plugins and tool switches are revocable.
 ALTER TABLE monitor_revocations DROP CONSTRAINT monitor_revocations_object_type_check;
 ALTER TABLE monitor_revocations ADD CONSTRAINT monitor_revocations_object_type_check
-  CHECK (object_type IN ('preference', 'combination', 'lesson', 'proxy', 'setting', 'plugin', 'tool'));
+  CHECK (object_type IN ('preference', 'combination', 'lesson', 'proxy', 'setting', 'plugin', 'tool', 'bot'));
 -- 定法 16: a revoke of a channel changes where notices go, not alert results.
 ALTER TABLE monitor_revocations DROP CONSTRAINT monitor_revocations_change_class_check;
 ALTER TABLE monitor_revocations ADD CONSTRAINT monitor_revocations_change_class_check

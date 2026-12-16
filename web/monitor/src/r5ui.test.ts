@@ -135,7 +135,9 @@ describe("UI P2-7 状态一致", () => {
       sessions: [], legacy: [], mainId: null, mainName: "moni" });
     expect(subBots(rows)).toEqual([{ name: "消息筛选", live: 1, paused: 1, total: 2 }]);
     expect(botLoad({ live: 0, paused: 1 })).toBe("1 个已暂停");
-    expect(groupRows(rows, "", "run").run.map(r => rowMeta(r).label).sort()).toEqual(["已暂停", "监控中"]);
+    // Roles review P1-7: a paused task has its own 已暂停 group (design TASK_GROUPS), so 进行中 lists only what runs.
+    expect(groupRows(rows, "", "all").run.map(r => rowMeta(r).label)).toEqual(["监控中"]);
+    expect(groupRows(rows, "", "all").pause.map(r => rowMeta(r).label)).toEqual(["已暂停"]);
   });
   it("监控的按钮是暂停监控 / 继续监控", () => {
     expect(taskControls({ status: "DONE", monitor: { everyMinutes: 5, watching: true, runs: 1 } }, null).primary).toMatchObject({ kind: "pause", enabled: true, label: "暂停监控" });

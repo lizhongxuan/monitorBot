@@ -3,6 +3,8 @@ import { MonitorApiError, request } from "./api";
 import { MemorySettings } from "./MemorySettings";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingAskView, SettingRowView, ToolRowView } from "./my-settings-contract";
 import { mineHash, SETTINGS_PATH } from "./my-settings-contract";
+import { pendingChanged } from "./pending-contract";
+import { setSystemRing, systemRingOn } from "./ring";
 import "./my-settings.css";
 
 // D10「我的设置」 (design minePage) and the D8/D9 cards in the main session (design mineCard). Every row: the value,
@@ -54,6 +56,7 @@ function useAnchor(ready: boolean) {
 }
 
 export function MySettings({ name, say, toMain }: { name: string; say: (text: string) => void; toMain: () => void }) {
+  const [systemRing, setRing] = useState(systemRingOn);
   const [view, setView] = useState<MySettingsView>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
@@ -151,7 +154,11 @@ export function MySettings({ name, say, toMain }: { name: string; say: (text: st
       <p>{name} 能替你改的东西都在这里：现在是什么、谁改的、你当时怎么说的。要改，直接跟 {name} 说一句；改错了点「撤回」。</p>
       {open.length > 0 && <p className="mine-here" data-count={open.length}>这一页有关的 {open.length} 件等你决定：{open.map(a => a.title).join("、")}。卡都在主会话，
         <button className="text-link" onClick={toMain}>去主会话</button>。</p>}
-      {view.quietNow && <p className="mine-note">现在是安静时段：提醒照样当场出现，只是不响；告警和等你决定的卡照样弹。</p>}</div>
+      {view.quietNow && <p className="mine-note">现在是安静时段：提醒照样当场出现，只是不响；告警和等你决定的卡照样弹。</p>}
+      {/* Roles review P1-8: what 响 means here: the tab title counts new things while you are elsewhere, and a system notice if you allow it. */}
+      <p className="mine-note mine-ring">「响」：你在别的窗口时，标签页标题会显示新来了几件{systemRing ? "，并弹系统通知" : ""}。安静时段里只有告警和等你决定的卡会响。
+        <button type="button" className="text-link" aria-pressed={systemRing} onClick={() => void setSystemRing(!systemRing).then(setRing)}>
+          {systemRing ? "不弹系统通知" : "也弹系统通知"}</button></p></div>
     {error && <p className="mb-error" role="alert">{error}</p>}
     {note && <p className="bot-saved" role="status">{note}</p>}
     <section className="mine-block" aria-labelledby="mine-h-settings"><h2 id="mine-h-settings" tabIndex={-1}>设置</h2>
@@ -206,11 +213,12 @@ export function SettingAskCards({ name, openTask }: { name: string; openTask: (t
     try { const r = await work() as { notice?: string; ok?: boolean; reason?: string | null; read?: number };
       setTold(t => ({ ...t, [a.id]: r.notice ?? (r.ok ? `装好了${r.read ? `，试读读到 ${r.read} 条` : ""}。` : `试读没读到：${r.reason}`) })); }
     catch (e) { setError(x => ({ ...x, [a.id]: problem(e) })); }
-    finally { setBusy(""); focus.current = a.id; void load(); }
+    finally { setBusy(""); focus.current = a.id; void load(); pendingChanged(); }
   };
   return <div className="task-confirms mine-cards">{items.map(a => {
     const open = a.status === "OPEN", keying = open && (a.stage === "key" || a.stage === "fail");
-    const head = a.kind === "plugin.install" && a.stage !== "ask" && a.stage !== "draft" ? (a.stage === "fail" ? `${a.title}：试读没读到` : `${a.title}：填钥匙`) : a.title;
+    // Roles review P2-11: the stage title (定法 20: 等你填钥匙 / 试读失败：原因 / 草稿等你审) is the server's, the same everywhere.
+    const head = a.title;
     return <section key={a.id} data-ask={a.id} tabIndex={-1} className={"task-confirm mine-card" + (open ? "" : " ended") + (a.categories.includes("alert.criteria.change") ? " critical" : "")}
       aria-label={(open ? "等你决定 · " : "已答 · ") + head}>
       <header className="mb-line"><strong>{head}</strong><small>{open ? "等你决定" : "已答"} · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>
@@ -219,6 +227,9 @@ export function SettingAskCards({ name, openTask }: { name: string; openTask: (t
       {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}插件留在试用（TRIAL），这件还在等你。</div>}
       {/* 定法 20 stage 3b: still this one thing; the card to answer is the monitor draft's own review card. */}
       {open && a.stage === "draft" && <p className="mine-line">插件装好了。监控草稿审过，这件就完成。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
+      {/* 定法 20 (roles review P1-4): 先不装 / 先不建 ends this one thing at any stage. */}
+      {open && (keying || a.stage === "draft") && <div className="mb-options">
+        <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button></div>}
       {open && a.stage === "ask" && <div className="mb-options">
         <button className="mb-primary compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, true))}>{a.yes}</button>
         <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button>

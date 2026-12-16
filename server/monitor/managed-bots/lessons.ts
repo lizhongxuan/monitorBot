@@ -10,7 +10,7 @@ import type { StoreTransaction } from "../store/types.ts";
 // - written by the server when an independent acceptance fails and a rework starts: the failed checks are the
 //   pattern, moni's rework note is the lesson, the same pattern again counts up;
 // - carried: the 5 most repeated live ones go with every new task of the capability, at most 600 characters.
-// D7 评价账 is the view monitor_bot_scorecard (069), four numbers by capability.
+// D7 评价账 is the view monitor_bot_scorecard (070), four numbers by capability.
 
 export const LESSONS_CARRIED = 5;
 export const LESSONS_CHARS = 600;

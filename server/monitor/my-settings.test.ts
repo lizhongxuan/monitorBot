@@ -14,7 +14,7 @@ import { checkSetting, inQuietHours, pickMonitor, settingNumber, type PollMonito
 import { seal, unseal, validateManifest, upgradeCategories } from "./plugins.ts";
 import { usePluginFetch } from "./my-settings.ts";
 import { pendingDecisions, tellNotice } from "./notice-reminders.ts";
-import { queueChannelSend } from "./channels.ts";
+import { queueChannelSend, relayToChannels } from "./channels.ts";
 import { enqueuePatrol, patrolBucket } from "./patrol.ts";
 import { modelBudgetLeft } from "./model-budget.ts";
 import { issueTaskKey, issueToken, gatewayEnv } from "./tools/gateway.ts";
@@ -225,10 +225,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     await tx(t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "collector", id: randomUUID(), name: "模拟用户连接失败" }, version: 1 }));
     const [line] = await q<{ quiet: boolean; id: string }>("SELECT quiet, id FROM monitor_reminders WHERE notice_event='AUTO_REPAIR'");
     expect(line!.quiet).toBe(true);
-    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref=$1", ["reminder:" + line!.id])).toEqual([{ outcome: "SKIPPED_QUIET" }]);
+    // Roles review P0-2: every told thing reaches the channel through one relay, by its tier: a result is quiet like a
+    // notice; a 细查 to look at and moni's own ask are cards and go out in quiet hours too.
+    const result = randomUUID();
+    const done = (await api("POST", "/tasks", { requestId: randomUUID(), message: "写一份周报" })).json<{ task: { id: string } }>().task;
+    await q(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,1,'写周报 · 已完成','')`, [result, ORG, PROJECT, USER, "test-result:" + result, done.id]);
+    await tx(t => tellNotice(t, { event: "TRIAGE_UNKNOWN", target: { type: "rule", id: randomUUID(), name: "支付失败" }, version: 1, detail: "判不了" }));
+    const ask = await tx(t => import("./setting-asks.ts").then(m => m.openAsk(t, { kind: "budget.raise", objectKey: "model.daily_limit", categories: ["budget.raise"],
+      title: "调高花钱上限：模型每天 900 次", payload: { key: "model.daily_limit", from: 500, to: 900, fromText: "每天 500 次", toText: "每天 900 次", range: "0–1000 次" } })));
+    expect(await tx(relayToChannels)).toBeGreaterThanOrEqual(4);
+    const sent = async (ref: string) => (await q<{ tier: string; outcome: string }>("SELECT tier, outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref=$1", [ref]))[0];
+    expect(await sent("reminder:" + line!.id)).toEqual({ tier: "notice", outcome: "SKIPPED_QUIET" });
+    expect(await sent("reminder:" + result)).toEqual({ tier: "result", outcome: "SKIPPED_QUIET" });
+    expect(await sent("ask:" + ask)).toEqual({ tier: "decision", outcome: "PENDING" });
+    const triage = (await q<{ id: string; quiet: boolean }>("SELECT id, quiet FROM monitor_reminders WHERE notice_event='TRIAGE_UNKNOWN'"))[0]!;
+    expect(triage.quiet).toBe(false);
+    expect(await sent("reminder:" + triage.id)).toEqual({ tier: "decision", outcome: "PENDING" });
+    // Relayed once: a second pass writes nothing new.
+    expect(await tx(relayToChannels)).toBe(0);
+    await q("UPDATE monitor_setting_asks SET status='SUPERSEDED' WHERE id=$1", [ask]);
+    // P1-8: the reminder list says a result told in quiet hours is quiet too (never rung); the page rings by that mark.
+    const listed = (await tx(t => import("./local-reminders.ts").then(m => m.listReminders(t)))).items;
+    expect(listed.find(i => i.id === result)).toMatchObject({ quiet: true });
     await tx(t => queueChannelSend(t, { ref: "alert:x", tier: "alert", title: "支付监控 · 单笔 8800 元", quiet: true }));
     await tx(t => queueChannelSend(t, { ref: "decision:x", tier: "decision", title: "等你决定", quiet: true }));
-    expect(await q("SELECT ref, outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND tier<>'notice' ORDER BY ref"))
+    expect(await q("SELECT ref, outcome FROM monitor_channel_sends WHERE plugin_id='quietch' AND ref IN ('alert:x','decision:x') ORDER BY ref"))
       .toEqual([{ ref: "alert:x", outcome: "PENDING" }, { ref: "decision:x", outcome: "PENDING" }]);
     // No catch-up: nothing ever turns a SKIPPED_QUIET row back to PENDING.
     await moni("setting_change", { key: "notice.quiet_hours", value: null, words: "安静时段关掉" });
@@ -296,7 +318,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(text(denied)).toContain("关了");
     expect(await q("SELECT error_code FROM monitor_tool_calls WHERE role='sub' AND tool='api_call'")).toEqual([{ error_code: "TOOL_OFF" }]);
     const blocked = (await asks()).find(a => a.kind === "tool.blocked" && a.status === "OPEN")!;
-    expect(blocked).toMatchObject({ objectKey: "api_call", taskId: task.id, yes: "打开它", no: "换个做法" });
+    // Roles review P2-4: one card per task and tool (two tasks on one tool are two things).
+    expect(blocked).toMatchObject({ objectKey: `api_call:${task.id}`, taskId: task.id, yes: "打开它", no: "换个做法" });
     // A sub-Bot cannot be given a tool that is off.
     expect(text(await moni("bot_configure", { bot: bot, moniTools: ["api_call"], reason: "要调接口" }))).toContain("你关了");
     // moni has no way to turn it on: no tool does it, and the route refuses an in-process request.
@@ -358,9 +381,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect((await page()).plugins.find(p => p.id === "github")).toMatchObject({ status: "ACTIVE", hasKeys: true, last: { by: "agreed" } });
     // The same manifest again needs nothing; a changed one is an upgrade card.
     expect(JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: GITHUB }))).status).toBe("unchanged");
-    const up = JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: { ...GITHUB, version: 2, provides: { ...GITHUB.provides, fields: ["sha"] } } })));
+    // Roles review P2-5, D4 replay: no monitor reads the dropped fields, so results stay; the card is still there (always the owner's).
+    const v2 = { ...GITHUB, version: 2, provides: { ...GITHUB.provides, fields: ["sha"] } };
+    const up = JSON.parse(text(await moni("plugin_manage", { action: "install", manifest: v2 })));
     expect(up.status).toBe("needs_owner");
-    expect((await asks()).find(a => a.kind === "plugin.upgrade")!.categories).toContain("alert.criteria.change");
+    const quiet = (await asks()).find(a => a.kind === "plugin.upgrade" && a.status === "OPEN")!;
+    expect(quiet.categories).not.toContain("alert.criteria.change");
+    expect((await api("POST", `/setting-asks/${quiet.id}/answer`, { yes: false })).statusCode).toBe(200);
+    // A rule on this source reads "author", which v2 no longer gives: the replay says results change.
+    const { createRuleWithVersion } = await import("./store/repositories.ts");
+    const reading = await tx(t => createRuleWithVersion(t, { name: "提交作者 d9", content: { version: 1,
+      definition: { capabilityId: cap!.id, objectType: "commit", checks: [{ field: "author", operator: "exists" }] } } }));
+    expect(text(await moni("plugin_manage", { action: "install", manifest: v2, words: "还是升到第 2 版" }))).toContain("needs_owner");
+    expect((await asks()).filter(a => a.kind === "plugin.upgrade").map(a => [a.status, a.categories])).toContainEqual(["OPEN", expect.arrayContaining(["alert.criteria.change"])]);
+    await q("UPDATE rules SET status='RETIRED' WHERE id=$1", [String(reading.id)]);
     // Code in a manifest is refused before any card.
     expect((await moni("plugin_manage", { action: "install", manifest: { ...GITHUB, id: "evil", hook: "rm -rf /" } })).result!.isError).toBe(true);
   });
@@ -403,7 +437,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(add.categories).toEqual(["notify.recipients.change"]);
     await api("POST", `/setting-asks/${add.id}/answer`, { yes: true });
     expect((await api("POST", "/plugins/feishu/credentials", { keys: { FEISHU_APP_SECRET: "s3cret" } })).json()).toMatchObject({ ok: true, status: "ACTIVE" });
-    // The "飞书加好了" line itself and one test message, both through the server's own path.
+    // The "飞书加好了" line itself (through the relay, as everything told) and one test message, both the server's own path.
+    await tx(relayToChannels);
     expect(await q("SELECT tier, outcome FROM monitor_channel_sends WHERE plugin_id='feishu' ORDER BY tier")).toEqual([
       { tier: "notice", outcome: "PENDING" }, { tier: "test", outcome: "PENDING" }]);
     expect(JSON.parse(text(await moni("plugin_manage", { action: "disable", plugin: "feishu", words: "飞书别发了" }))).status).toBe("done");
@@ -474,7 +509,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(await tx(x => nativeRefusal(x, write, { id: t.id, receipt: t.receipt }))).toBe("这个工具你关了（写代码和文件）");
     // Reading is not writing: the switch does not touch it.
     expect(await tx(x => nativeRefusal(x, read, { id: t.id }))).toBeUndefined();
-    const blocked = (await asks()).find(a => a.kind === "tool.blocked" && a.objectKey === "code_write" && a.status === "OPEN")!;
+    const blocked = (await asks()).find(a => a.kind === "tool.blocked" && a.objectKey === `code_write:${t.id}` && a.status === "OPEN")!;
     expect(blocked).toMatchObject({ taskId: t.id, yes: "打开它", no: "换个做法" });
     // moni cannot turn it on; the owner's 打开它 does, and the next write card passes the switch.
     expect((await api("POST", "/tools/code_write/switch", { off: false }, { "x-monitor-internal": "x" })).statusCode).toBe(403);
@@ -544,5 +579,310 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(calls).toHaveLength(1);
     expect(await q("SELECT outcome, detail FROM monitor_channel_sends WHERE ref='alert:fs5'"))
       .toEqual([{ outcome: "FAILED", detail: expect.stringContaining("飞书换取 tenant_access_token 失败：200 code 10014") }]);
+  });
+
+  // ----- roles review (2026-12-16) fixes -----
+
+  const worker = { organizationId: ORG, projectId: PROJECT, userId: "system:monitor-worker" };
+
+  it("P0-1: the worker's own scope reads the owner's patrol interval, model limit, source plugin, channels and quiet hours", async () => {
+    const { resolveWorkerScopes } = await import("../worker-scopes.ts");
+    expect(resolveWorkerScopes({ localFixtureAuth: true } as never)).toContainEqual(worker);
+    const { ownerScope, memberScopes } = await import("./member-scope.ts");
+    const { ownerLimit, sweepProject } = await import("../worker.ts");
+    const owner = (await ownerScope(database, worker, origin))!;
+    expect((await memberScopes(database, worker)).map(s => s.userId)).toContain(USER);
+    const own = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(owner, work);
+    const { changeSetting } = await import("./settings.ts");
+    await own(t => changeSetting(t, { key: "patrol.interval_seconds", value: 1200, by: "owner" }));
+    // The worker's own scope has no settings of its own: it would read the default (that was the bug).
+    expect(await database.transaction(worker, t => settingNumber(t, "patrol.interval_seconds"))).toBe(300);
+    expect(await ownerLimit(database, worker, config(), "patrol.interval_seconds")).toBe(1200);
+    const now = new Date("2026-12-17T03:21:00Z");
+    await sweepProject(database, worker, config(), now);
+    expect(await q("SELECT 1 FROM jobs WHERE kind='patrol.run' AND dedupe_key=$1", [`patrol:${ORG}:${PROJECT}:${patrolBucket(now, 1200)}`])).toHaveLength(1);
+    await own(t => changeSetting(t, { key: "patrol.interval_seconds", value: 300, by: "owner" }));
+    expect(await ownerLimit(database, worker, config(), "model.daily_limit")).toBe(await own(t => settingNumber(t, "model.daily_limit")));
+    // A source plugin is the owner's row: the worker reads it in the owner's scope, with its key.
+    const { memberPluginSource, pluginSource, saveCredentials, writeApproved } = await import("./plugins.ts");
+    const checked = validateManifest({ ...GITHUB, id: "ghworker" });
+    if (!checked.ok) throw new Error(checked.reason);
+    await own(async t => { await writeApproved(t, checked.manifest, "owner"); await t.query("UPDATE monitor_plugins SET status='ACTIVE' WHERE id='ghworker'");
+      await saveCredentials(t, config().sessionSecret, "ghworker", { GITHUB_TOKEN: "ghp_worker" }); });
+    expect(await database.transaction(worker, t => pluginSource(t, config().sessionSecret, "plugin://ghworker"))).toBeNull();
+    expect(await memberPluginSource(database, worker, config().sessionSecret, "plugin://ghworker")).toMatchObject({ keys: { GITHUB_TOKEN: "ghp_worker" } });
+    await own(t => t.query("DELETE FROM monitor_plugins WHERE id='ghworker'"));
+    // A line the worker tells (巡检自动修好) is quiet for the member in quiet hours, and reaches the member's channel.
+    const nowHm = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const later = new Date(Date.now() + 2 * 3600_000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    // Quiet hours are each recipient's own: the line goes to every member, and USER's is quiet.
+    await tx(t => changeSetting(t, { key: "notice.quiet_hours", value: { start: nowHm, end: later }, by: "owner" }));
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'workerch','channel','工人渠道',1,$4::jsonb,repeat('b',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, JSON.stringify({ ...FEISHU, id: "workerch" })]);
+    const repaired = randomUUID();
+    await database.transaction(worker, t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "collector", id: repaired, name: "巡检修好的" }, version: 1 }));
+    const mine = (await q<{ id: string; quiet: boolean }>("SELECT id, quiet FROM monitor_reminders WHERE target_id=$1 AND user_id=$2", [repaired, USER]))[0]!;
+    expect(mine.quiet).toBe(true);
+    const { channelPass } = await import("./channels.ts");
+    let sends = 0;
+    await channelPass(database, worker, config().sessionSecret, async () => { sends++; return { status: 200, text: async () => "{}" }; });
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE plugin_id='workerch' AND ref=$1", ["reminder:" + mine.id])).toEqual([{ outcome: "SKIPPED_QUIET" }]);
+    expect(sends).toBe(0);
+    await tx(t => changeSetting(t, { key: "notice.quiet_hours", value: null, by: "owner" }));
+    await q("DELETE FROM monitor_plugins WHERE id='workerch'");
+  });
+
+  it("P2-1: a send is claimed: two passes at once send it once; it is sent on the pass the wake starts, not on a 60 s sweep", async () => {
+    const { channelPass } = await import("./channels.ts");
+    await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'claimch','channel','认领渠道',1,$4::jsonb,repeat('c',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, JSON.stringify({ ...FEISHU, id: "claimch", needs: [] })]);
+    await tx(t => queueChannelSend(t, { ref: "alert:claim", tier: "alert", title: "支付监控 · 单笔 9900 元" }));
+    let calls = 0;
+    // The first pass holds its claimed row (its send waits) until the second pass has run to its end: the second finds
+    // the row locked, skips it and sends nothing; then the first finishes. Order comes from the promises, no sleep.
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    let claimed!: () => void;
+    const inSend = new Promise<void>(r => { claimed = r; });
+    const send = async () => { calls++; claimed(); await held; return { status: 200, text: async () => "{}" }; };
+    const a = channelPass(database, worker, config().sessionSecret, send);
+    await inSend;
+    const b = await channelPass(database, worker, config().sessionSecret, send);
+    release();
+    const sent = (await a) + b;
+    expect(sent).toBe(1);
+    expect(calls).toBe(1);
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref='alert:claim'")).toEqual([{ outcome: "SENT" }]);
+    // Every table that holds something told notifies the worker on commit (073).
+    const triggers = await q<{ tgname: string }>(`SELECT tgname FROM pg_trigger WHERE tgname LIKE '%_channel_wake'
+      AND tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace = current_schema()::regnamespace) ORDER BY tgname`);
+    expect(triggers.map(t => t.tgname)).toEqual(["collector_versions_channel_wake", "gaps_channel_wake", "monitor_channel_sends_channel_wake",
+      "monitor_confirmations_channel_wake", "monitor_reminders_channel_wake", "monitor_setting_asks_channel_wake", "rule_versions_channel_wake"]);
+    const listener = await pool.connect();
+    try {
+      const woke = new Promise<string>(r => listener.on("notification", n => r(n.channel)));
+      await listener.query("LISTEN monitor_channel_wake");
+      await tx(t => queueChannelSend(t, { ref: "alert:wake", tier: "alert", title: "唤醒" }));
+      expect(await woke).toBe("monitor_channel_wake");
+    } finally { listener.release(); }
+    await q("DELETE FROM monitor_plugins WHERE id='claimch'");
+  });
+
+  it("P1-1 + P2-4: a task on a turned-off tool stops at 做不下去 with its own card; 打开它 goes on from that step; 换个做法 is a new revision", async () => {
+    const { blockTask } = await import("./tool-prefs.ts");
+    const made = async (message: string) => {
+      const t = (await api("POST", "/tasks", { requestId: randomUUID(), message })).json<{ task: { id: string; receipt: string } }>().task;
+      await q(`UPDATE monitor_tasks SET status='RUNNING',attempt=1,thread_id='thread-'||id::text,native_run='{"run":"r1"}'::jsonb WHERE id=$1`, [t.id]);
+      return t;
+    };
+    const one = await made("查一下 npm 上 vite 的最新版本");
+    const two = await made("查一下 npm 上 react 的最新版本");
+    await moni("tool_switch", { tool: "data_query", words: "别让它查数据" });
+    const before = await total();
+    const [a1, a2] = [await tx(t => blockTask(t, one, "data_query")), await tx(t => blockTask(t, two, "data_query"))];
+    expect(a1).not.toBe(a2);
+    expect(await total()).toBe(before + 2);
+    const status = async (id: string) => (await q<{ status: string; revision: number; summary: string }>("SELECT status, revision, summary FROM monitor_tasks WHERE id=$1", [id]))[0]!;
+    expect(await status(one.id)).toMatchObject({ status: "PAUSING", summary: expect.stringContaining("做不下去") });
+    const viewed = (await api("GET", `/tasks/${one.id}`)).json<{ toolBlocked?: { askId: string; tool: string } }>();
+    expect(viewed.toolBlocked).toEqual({ askId: a1, tool: "data_query" });
+    // While the stop is on its way, 打开它 waits (nothing is turned on yet).
+    expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(409);
+    await q("UPDATE monitor_tasks SET status='PAUSED' WHERE id = ANY($1::uuid[])", [[one.id, two.id]]);
+    // 换个做法 on the second: the tool stays off; "不用这个工具" is in a new revision, planned again.
+    expect((await api("POST", `/setting-asks/${a2}/answer`, { yes: false })).statusCode).toBe(200);
+    expect(await status(two.id)).toMatchObject({ status: "QUEUED", revision: 2 });
+    expect(await q("SELECT 1 FROM monitor_task_revisions WHERE task_id=$1 AND revision=2 AND spec LIKE '%不要用「查数据」%'", [two.id])).toHaveLength(1);
+    expect((await page()).tools.find(t => t.name === "data_query")!.off).toBe(true);
+    // 打开它 on the first: on again, and the stopped task goes on from that step (its thread continues).
+    expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(200);
+    expect(await status(one.id)).toMatchObject({ status: "QUEUED", revision: 1 });
+    expect(await q("SELECT 1 FROM jobs WHERE payload->>'taskId'=$1 AND payload->>'reason'='resume' AND payload->>'continueThread'=$2", [one.id, "thread-" + one.id])).toHaveLength(1);
+    expect((await page()).tools.find(t => t.name === "data_query")!.off).toBe(false);
+    expect(await total()).toBe(before);
+    for (const t of [one, two]) await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1", [t.id]);
+  });
+
+  it("P1-4 + P2-11: each 定法 20 stage has the server's title; 先不装 at 3a takes the plugin out; 先不建 at 3b ends it", async () => {
+    const gap = randomUUID();
+    await q(`INSERT INTO gaps (id,organization_id,project_id,gap_key,kind,title,reason,created_by) VALUES ($1,$2,$3,'jira-issues','DATA','Jira 问题监控','缺 Jira 数据来源',$4)`,
+      [gap, ORG, PROJECT, USER]);
+    const JIRA = { ...GITHUB, id: "jira", name: "Jira", provides: { ...GITHUB.provides, objects: ["issue"] }, needs: ["JIRA_TOKEN"] };
+    await moni("plugin_manage", { action: "install", manifest: JIRA, gap, words: "帮我盯 Jira" });
+    let card = (await asks()).find(a => a.objectKey === "jira" && a.status === "OPEN")!;
+    expect(card).toMatchObject({ title: "缺 Jira 数据来源", stage: "ask" });
+    await api("POST", `/setting-asks/${card.id}/answer`, { yes: true });
+    card = (await asks()).find(a => a.id === card.id)!;
+    expect(card).toMatchObject({ title: "等你填 Jira 钥匙", stage: "key", no: "先不装" });
+    reply = { status: 401, body: {} };
+    await api("POST", "/plugins/jira/credentials", { keys: { JIRA_TOKEN: "bad" } });
+    card = (await asks()).find(a => a.id === card.id)!;
+    expect(card.title).toMatch(/^Jira 试读失败：Jira 返回 401/);
+    // The same title on 「我的设置」's list of what waits (listAsks is the one source).
+    expect((await page()).asks.find(a => a.id === card.id)!.title).toBe(card.title);
+    const before = await total();
+    expect((await api("POST", `/setting-asks/${card.id}/answer`, { yes: false })).statusCode).toBe(200);
+    expect(await q("SELECT 1 FROM monitor_plugins WHERE id='jira'")).toHaveLength(0);
+    expect(await q("SELECT status FROM gaps WHERE id=$1", [gap])).toEqual([{ status: "REJECTED" }]);
+    expect(await total()).toBe(before - 1);
+    // Stage 3b, 先不建: the plugin stays, the draft on it is rejected, the one thing ends.
+    const gap2 = randomUUID();
+    await q(`INSERT INTO gaps (id,organization_id,project_id,gap_key,kind,title,reason,created_by) VALUES ($1,$2,$3,'jira-2','DATA','Jira 问题监控','缺 Jira 数据来源',$4)`,
+      [gap2, ORG, PROJECT, USER]);
+    await moni("plugin_manage", { action: "install", manifest: JIRA, gap: gap2, words: "还是盯 Jira 吧" });
+    const c2 = (await asks()).find(a => a.objectKey === "jira" && a.status === "OPEN")!;
+    await api("POST", `/setting-asks/${c2.id}/answer`, { yes: true });
+    reply = { status: 200, body: [{ sha: "j1", author: "li", time: "2026-12-16T03:00:00Z", message: "x" }] };
+    await api("POST", "/plugins/jira/credentials", { keys: { JIRA_TOKEN: "good" } });
+    expect((await asks()).find(a => a.id === c2.id)).toMatchObject({ stage: "draft", no: "先不建" });
+    const before2 = await total();
+    expect((await api("POST", `/setting-asks/${c2.id}/answer`, { yes: false })).json().notice).toContain("先不建");
+    expect(await q("SELECT status FROM monitor_plugins WHERE id='jira'")).toEqual([{ status: "ACTIVE" }]);
+    expect(await total()).toBe(before2 - 1);
+  });
+
+  it("P1-2: a sub-Bot's configuration version is on the revoke card; taking it back gives new tasks the parent; 恢复 brings it back", async () => {
+    const bot = randomUUID();
+    await q(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,active_version)
+      VALUES ($1,$2,$3,$4,'p12-test','版本助手','测试','ACTIVE',60,NULL)`, [ORG, PROJECT, USER, bot]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status,retired_at)
+      VALUES ($1,$2,$3,$4,1,$5,'{"moniTools":["api_call"]}','h1','RETIRED',now())`, [ORG, PROJECT, USER, bot, "up-" + randomUUID()]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,parent_version,spec,spec_hash,status,reason,promoted_at)
+      VALUES ($1,$2,$3,$4,2,$5,1,'{}','h2','ACTIVE','收窄工具',now())`, [ORG, PROJECT, USER, bot, "up-" + randomUUID()]);
+    await q("UPDATE monitor_managed_bots SET active_version=2 WHERE id=$1", [bot]);
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const card = (await cards()).find(c => c.status === "OPEN")!;
+    const item = card.items.find(i => i.what.startsWith("子 Bot「版本助手」"))!;
+    // Going back to v1 gives it api_call again: that widens access, so the card asks first.
+    expect(item).toMatchObject({ what: "子 Bot「版本助手」从 v1 换成 v2（收窄工具）", category: "access.widen" });
+    expect((await api("POST", `/revoke-cards/${card.id}/revoke`, { key: item.key })).statusCode).toBe(409);
+    expect((await api("POST", `/revoke-cards/${card.id}/revoke`, { key: item.key, confirm: true })).statusCode).toBe(200);
+    expect(await q("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot])).toEqual([{ active_version: 1 }]);
+    const revocation = (await cards()).find(c => c.id === card.id)!.revocation!;
+    expect((await api("POST", `/revocations/${revocation.id}/restore`, {})).statusCode).toBe(200);
+    expect(await q("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot])).toEqual([{ active_version: 2 }]);
+    await q("UPDATE monitor_managed_bots SET status='RECLAIMED' WHERE id=$1", [bot]);
+  });
+
+  it("P1-5: an open revoke card is moni 要你定的 in the one number; answering it takes it off at once", async () => {
+    await q("UPDATE monitor_revoke_cards SET status='DECLINED' WHERE status='OPEN'");
+    const before = await tx(pendingDecisions);
+    await moni("setting_change", { key: "triage.per_rule_day", value: 3, words: "每条规则每天细查 3 次" });
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const open = (await cards()).find(c => c.status === "OPEN")!;
+    const now = await tx(pendingDecisions);
+    expect(now.main).toBe(before.main + 1);
+    expect(now.total).toBe(before.total + 1);
+    expect((await api("POST", `/revoke-cards/${open.id}/decline`, {})).statusCode).toBe(200);
+    expect(await tx(pendingDecisions)).toEqual(before);
+  });
+
+  it("P1-6: restoring a check cadence slower than the source keeps fresh asks first (D4), like making that change", async () => {
+    const store = await import("./store/repositories.ts");
+    const capId = randomUUID();
+    const ids = await tx(async t => {
+      await store.upsertCapability(t, { id: capId, name: "构建记录 p16", businessDomain: "p16", objectType: "build", sourceType: "DATA_SOURCE",
+        sourceRef: "simulated://p16", scope: {}, freshnessSeconds: 120, status: "ACTIVE" } as never);
+      const c = await store.createCollectorWithVersion(t, { name: "构建采集 p16", sourceType: "DATA_SOURCE",
+        content: { version: 1, cadenceSeconds: 60, definition: { capabilityId: capId, objectType: "build" } } });
+      await store.reviewCollectorVersion(t, { collectorId: String(c.id), version: 1, decision: "approve", comment: "p16" });
+      await store.setCollectorAction(t, { collectorId: String(c.id), expectedCurrentVersion: 1, action: "activate" });
+      return { collectorId: String(c.id) };
+    });
+    // Faster first (60 -> 30): narrowing, applied; its revoke goes back to 60 (still within 120 s): no ask.
+    expect(JSON.parse(text(await moni("setting_change", { key: "monitor.cadence_seconds", value: 30, monitor: ids.collectorId, words: "快一点" }))).status).toBe("applied");
+    // Agreed slower (30 -> 600, past the 120 s freshness): then revoked (back to 30), then restored: 600 is slower than the source.
+    const card = JSON.parse(text(await moni("setting_change", { key: "monitor.cadence_seconds", value: 600, monitor: ids.collectorId, words: "十分钟一次" })));
+    expect(card.status).toBe("needs_owner");
+    const ask = (await asks()).find(a => a.kind === "cadence.change" && a.status === "OPEN")!;
+    expect((await api("POST", `/setting-asks/${ask.id}/answer`, { yes: true })).statusCode).toBe(200);
+    await api("POST", "/chats/messages", { chatId: main, message: "撤回", requestId: randomUUID() });
+    const rc = (await cards()).find(c => c.status === "OPEN")!;
+    const item = rc.items.find(i => i.what.includes("构建采集 p16"))!;
+    expect((await api("POST", `/revoke-cards/${rc.id}/revoke`, { key: item.key })).statusCode).toBe(200);
+    const revocation = (await cards()).find(c => c.id === rc.id)!.revocation!;
+    const refused = await api("POST", `/revocations/${revocation.id}/restore`, {});
+    expect(refused.statusCode).toBe(409);
+    expect(refused.body).toContain("会改告警结果");
+    expect((await api("POST", `/revocations/${revocation.id}/restore`, { confirm: true })).statusCode).toBe(200);
+  });
+
+  it("P2-2: a key that no longer opens (the server secret changed) is said as such, not read as \"not filled\"", async () => {
+    const { readCredentials, saveCredentials, writeApproved } = await import("./plugins.ts");
+    const checked = validateManifest({ ...GITHUB, id: "ghsecret" });
+    if (!checked.ok) throw new Error(checked.reason);
+    await tx(async t => { await writeApproved(t, checked.manifest, "owner"); await saveCredentials(t, "secret-one-".repeat(4), "ghsecret", { GITHUB_TOKEN: "ghp_x" }); });
+    await expect(tx(t => readCredentials(t, "secret-two-".repeat(4), "ghsecret"))).rejects.toThrow("钥匙解不开：GITHUB_TOKEN");
+    expect(await tx(t => readCredentials(t, "secret-one-".repeat(4), "ghsecret"))).toEqual({ GITHUB_TOKEN: "ghp_x" });
+    await q("DELETE FROM monitor_plugins WHERE id='ghsecret'");
+  });
+
+  it("P2-5: an ACTIVE source plugin's GET endpoints are in monitor_tool_endpoints (no key), gone when it stops; a webhook source is pushed with its own key", async () => {
+    const endpoints = async () => (await q<{ name: string; url: string; per_minute: number }>(
+      "SELECT name, url, per_minute FROM monitor_tool_endpoints WHERE name LIKE 'github%' AND revoked_at IS NULL ORDER BY name"));
+    expect(await endpoints()).toEqual([{ name: "github", url: "https://api.github.example/repos/zhongxuan-li/monitorBot/commits", per_minute: 30 }]);
+    // Webhook: installed with one key, tried without a read, then pushed to with that key as its bearer.
+    const HOOK = { id: "hook", name: "推送源", version: 1, kind: "source", adapter: "webhook", provides: { objects: ["deploy"], fields: ["env"] },
+      endpoints: [{ method: "GET", url: "https://hook.example/backfill" }], needs: ["HOOK_TOKEN"] };
+    const { readSource, settleTrial, saveCredentials, writeApproved, disablePlugin } = await import("./plugins.ts");
+    const checked = validateManifest({ ...HOOK, endpoints: [{ method: "GET", url: "https://hook.example/never" }] });
+    if (!checked.ok) throw new Error(checked.reason);
+    const pushOnly = { ...checked.manifest, endpoints: checked.manifest.endpoints.filter(() => false) };
+    expect(await readSource(pushOnly, { HOOK_TOKEN: "t" }, async () => { throw new Error("no read for a push-only source"); })).toMatchObject({ ok: true, count: 0 });
+    expect(await readSource(pushOnly, {}, async () => { throw new Error("no read"); })).toMatchObject({ ok: false, reason: expect.stringContaining("HOOK_TOKEN") });
+    await tx(async t => { await writeApproved(t, checked.manifest, "owner"); await saveCredentials(t, config().sessionSecret, "hook", { HOOK_TOKEN: "hook-token-1" }); });
+    await tx(t => settleTrial(t, "hook", { ok: true, count: 0, reason: "", sample: [] }));
+    const cap = (await q<{ id: string; source_profile: { push: string } }>("SELECT id, source_profile FROM capabilities WHERE source_ref='plugin://hook'"))[0]!;
+    expect(cap.source_profile.push).toBe("RELIABLE");
+    const push = (token: string) => app.inject({ method: "POST", url: `/api/monitor/sources/${cap.id}/events`, headers: { authorization: "Bearer " + token },
+      payload: { requestId: "push-" + randomUUID(), sourceEventId: randomUUID(), objectType: "deploy", objectRef: "prod", payload: { env: "prod" } } });
+    expect((await push("wrong")).statusCode).toBe(401);
+    expect((await push("hook-token-1")).statusCode).toBeLessThan(300);
+    await tx(t => disablePlugin(t, "hook", "owner", null));
+    expect(await q("SELECT 1 FROM monitor_tool_endpoints WHERE name='hook' AND revoked_at IS NULL")).toHaveLength(0);
+  });
+
+  it("P2-6: a repaired rule with its own card waiting says 另有 1 件要你决定", async () => {
+    const { createRuleWithVersion } = await import("./store/repositories.ts");
+    const rule = await tx(t => createRuleWithVersion(t, { name: "订单 p26", content: { version: 1, definition: { objectType: "order" } } }));
+    await tx(t => tellNotice(t, { event: "AUTO_REPAIR", target: { type: "rule", id: String(rule.id), name: "订单 p26" }, version: 1 }));
+    expect(await q("SELECT title FROM monitor_reminders WHERE target_id=$1", [String(rule.id)])).toEqual([{ title: "自动修好了规则「订单 p26」；另有 1 件要你决定" }]);
+    await q("UPDATE rules SET status='RETIRED' WHERE id=$1", [String(rule.id)]);
+  });
+
+  it("P2-12: no engine card that names MonitorBot's own session files can pass, read, write or command alike", async () => {
+    const { nativeRefusal, secretFileRefusal } = await import("./tool-prefs.ts");
+    const home = "/Users/someone/Library/Application Support/MonitorBot";
+    expect(secretFileRefusal({ tool: "read_file", input: JSON.stringify({ path: `${home}/browser-session.json` }) }, { MONITOR_HOME: home })).toContain("谁都不能");
+    expect(secretFileRefusal({ tool: "shell", input: `cat "${home}/session-secret"` }, { MONITOR_HOME: home })).toContain("谁都不能");
+    expect(secretFileRefusal({ tool: "read_file", input: JSON.stringify({ path: "/Users/someone/MonitorBot/workspace/a.txt" }) }, { MONITOR_HOME: home })).toBeUndefined();
+    expect(await tx(t => nativeRefusal(t, { tool: "read_file", input: JSON.stringify({ path: "/tmp/x/browser-session.json" }) }))).toContain("谁都不能");
+  });
+
+  it("P2-10: a database that ran another copy of a migration is refused with both checksums and the way out", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "p210-"));
+    const other = "p210_test_" + randomUUID().replaceAll("-", "");
+    const p = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + other, max: 1 });
+    try {
+      await p.query("CREATE SCHEMA " + other);
+      await writeFile(join(dir, "001_one.sql"), "CREATE TABLE p210 (id int);");
+      await applyMigrations(p, dir);
+      await writeFile(join(dir, "001_one.sql"), "CREATE TABLE p210 (id bigint);");
+      await expect(applyMigrations(p, dir)).rejects.toThrow(/001_one\.sql has changed.*applied [0-9a-f]{64}.*file [0-9a-f]{64}.*rebuild it/);
+    } finally {
+      await p.query("DROP SCHEMA IF EXISTS " + other + " CASCADE");
+      await p.end();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("P2-3: the per-rule day is this computer's own day, and the count is taken under the rule's lock", async () => {
+    const { localDay } = await import("./investigations.ts");
+    const at = new Date(2026, 11, 17, 0, 30);
+    expect(localDay(at)).toEqual({ start: new Date(2026, 11, 17), day: "2026-12-17" });
   });
 });
