@@ -9,6 +9,7 @@ import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
 import { bindings, engines, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
 import {
@@ -126,7 +127,8 @@ export async function hasCriteria(tx: StoreTransaction, taskId: string, revision
 }
 
 async function models(origin: string): Promise<ModelChoice[]> {
-  const list = await engines(origin);
+  // A first plan after start may wait for Kiro's model list (kiro-models.ts) rather than offer only its default.
+  const list = await engines(origin, { waitKiroMs: 20_000 });
   return list.flatMap(e => e.models.flatMap(m => [{ instanceId: e.id, model: m.id }, ...m.levels.map(l => ({ instanceId: e.id, model: m.id, intensity: l }))]));
 }
 
@@ -207,7 +209,7 @@ async function ensureUpstream(origin: string, v: VersionRow): Promise<"ok" | "re
   const body = { id: v.upstream_bot_id, useDefaults: false,
     settings: { name: profile.name, soul: soulOf(v.spec), approvalMode: "ask", browser: false,
       toolScope: profile.managed!.toolScope, cwd: v.spec.folder },
-    modelSelection: upstreamModel(v.spec.model), requireAvailableModel: true };
+    modelSelection: upstreamModel(v.spec.model), requireAvailableModel: requireListed(v.spec.model.instanceId, v.spec.model.model) };
   try {
     await native<{ bot: Upstream }>(origin, "bots", body);
   } catch (e) {

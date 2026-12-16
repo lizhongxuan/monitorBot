@@ -892,6 +892,7 @@ const paths={
   layers:'m12 3 10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5',
   health:'M2 12h5l3-8 4 16 3-8h5',play:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M10 8l6 4-6 4z',
   plus:'M5 12h14M12 5v14',close:'M6 6l12 12M18 6 6 18',right:'m9 5 7 7-7 7',left:'m15 5-7 7 7 7',
+  trace:'M4 6h16M4 12h9M4 18h6M16 14l4 4-4 4',
   arrow:'M3 12h18m-7-7 7 7-7 7',search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
   risk:'M10.3 4.5a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.5 2.5H3.8a1.7 1.7 0 0 1-1.5-2.5zM12 9v5m0 3v.2',
   shield:'M12 2 3.5 5.5v6Q4 18 12 22q8-4 8.5-10.5v-6zM12 8v5m0 3v.1',
@@ -1150,7 +1151,7 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   if(!db.taskRailOnly){db.foldRail=false;db.taskRailOnly=true}
   db.bots??=[
     {id:'B1',name:mainName(),engine:'OpenAI 兼容服务',model:'deepseek-flash',role:'回答问题、查询记录、跟进任务和设置监控。',main:'main',last:'main'},
-    {id:'B2',sub:true,name:'发版核对助手',model:'默认模型',role:'对照发布范围与候选制品，区分遗漏和证据不足。'},
+    {id:'B2',sub:true,name:'发版核对助手',engine:'Kiro',model:'claude-sonnet-5.5',effort:'高',role:'对照发布范围与候选制品，区分遗漏和证据不足。'},
     {id:'B3',sub:true,name:'代码助手',engine:'OpenAI 兼容服务',model:'deepseek-v4-pro',role:'改本机项目代码，跑通测试后交回结果。'},
     {id:'B4',sub:true,name:'测试看护',model:'默认模型',role:'盯本机测试结果，失败时整理原因。'}
   ];
@@ -1297,10 +1298,10 @@ function assistantPicker(){
       <small><span class="truncate">${esc(engine(main))}</span><span class="truncate">${esc(model(main))}</span></small></span></div>${btn('改名与模型','botEdit','compact ghost')}</div>
     <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
     <div class="between pair"><strong>子 Bot</strong><small>由 ${esc(main.name)} 管理 · 只读</small></div>
-    <small>${esc(main.name)} 按任务派活给子 Bot。每个任务一个子会话，在左侧「子会话」里查看。</small>
+    <small>${esc(main.name)} 按任务派活给子 Bot，并替它选模型和思考强度（这里只读）。每个任务一个子会话，在左侧「子会话」里查看。</small>
     ${subs.map(b=>`<div class="stack tight"><div class="picker-item"><div class="picker-choice">${tile('chat','blue')}
       <span class="grow"><span class="line"><strong class="truncate">${esc(b.name)}</strong></span>
-      <small><span class="truncate">${esc(engine(b))}</span><span class="truncate">${esc(model(b))}</span></small>
+      <small><span class="truncate">${esc(engine(b))}</span><span class="truncate">${esc(model(b))}</span><span class="truncate">思考 ${esc(b.effort||'默认')}</span></small>
       </span></div>${(n=>link(n?`${n} 个子会话`:'暂无子会话',`subBot:${b.id}`))(subChats().filter(t=>t.bot===b.id).length)}</div><small>${esc(b.role)}</small></div>`).join('')||'<small>暂无子 Bot。</small>'}
     <div class="between pair"><strong>模型与工具</strong><small>离线演示</small></div>
     <small>连接设置 ↗ 可管理 API Key 和本地工具。</small>
@@ -1403,17 +1404,23 @@ function parallelSave(){
 }
 function botSettings(){
   const b=db.bots.find(b=>!b.sub);
-  const providers={'OpenAI 兼容服务':['deepseek-flash','deepseek-v4-pro'],'Kiro':['agent-default']};
+  // 模型和思考强度都来自服务真实返回：Kiro 的列表读自一次 Kiro 会话（model / effortLevel），读不到时只剩“默认模型”并说明原因。
+  const providers={'OpenAI 兼容服务':['deepseek-flash','deepseek-v4-pro'],'Kiro':['默认模型','claude-sonnet-5.5','claude-haiku-5.5','claude-opus-5.5']};
+  const efforts={'OpenAI 兼容服务':['默认','低','高','最高'],'Kiro':['默认','低','中','高','很高','最高']};
   const engine=b.engine||'OpenAI 兼容服务';
+  const kiroNote=()=>$('#botEngine').value==='Kiro'?'<small>模型和思考强度读自 Kiro 本身。读不到时只能用默认模型，这里会写明原因，点「刷新模型」重读。</small>':'';
   modal('主 Bot 设置',`<label>主 Bot 名称<input id="botName" maxlength="32" value="${esc(b.name)}" placeholder="${MAIN_BOT_DEFAULT}"></label>
-    <small>默认叫 ${MAIN_BOT_DEFAULT}，改名后页面各处同步。</small>
+    <small>默认叫 ${MAIN_BOT_DEFAULT}，改名后页面各处同步（名字只存在这台电脑）。</small>
     ${field('AI 服务商或本地 AI 工具','botEngine',Object.keys(providers),engine)}
     ${field('模型','botModel',providers[engine],b.model)}
-    ${field('思考强度','botEffort',['自动','低','高','最高'],b.effort||'自动')}
+    ${field('思考强度','botEffort',efforts[engine],b.effort||'默认')}
+    <div id="botNote">${engine==='Kiro'?'<small>模型和思考强度读自 Kiro 本身。读不到时只能用默认模型，这里会写明原因，点「刷新模型」重读。</small>':''}</div>
+    <small>保存后从 ${esc(b.name)} 的下一轮开始生效；它正在做事时不能换。只改模型，不改工具、指令和审批。</small>
     <small>默认启用已接入的全部工具，包括网页、文件、终端、技能和 MCP。实际可用范围取决于模型和本机环境，需审批的操作仍按次确认。</small>
-    <p>离线演示 · 如需添加模型服务商的 API Key 或连接 Kiro 等本地 AI 工具，在实际项目点「连接设置」。配置后返回并点「刷新可用模型」。</p>`,
-    btn('保存设置','botSave','primary'));
-  $('#botEngine').onchange=()=>{$('#botModel').replaceChildren(...providers[$('#botEngine').value].map(m=>new Option(m,m)));$('#botEffort').value='自动' };
+    <p>离线演示 · 本机助手服务连不上时，这里提示“模型没有改，服务启动后再试”。如需添加 API Key 或连接 Kiro，在实际项目点「连接设置」，再点「刷新模型」。</p>`,
+    btn('刷新模型','close')+btn('保存设置','botSave','primary'));
+  $('#botEngine').onchange=()=>{const e=$('#botEngine').value;$('#botModel').replaceChildren(...providers[e].map(m=>new Option(m,m)));
+    $('#botEffort').replaceChildren(...efforts[e].map(m=>new Option(m,m)));$('#botNote').innerHTML=kiroNote()};
 }
 function saveBot(){
   const name=$('#botName').value.trim();
@@ -1426,7 +1433,7 @@ function saveBot(){
 function threadMenu(){
   const t=conversation();
   modal(isMain(t)?'主会话':'子会话',`${isMain(t)?`<p>${esc(mainBot().name)} 和你只用这一个会话长期对话。要并行做别的事，点输入框左侧「＋」另开子会话。</p>`:`<p>${esc(subInfo(t).title)} · ${esc(botLabel(t.bot))} · ${subStatus(t)}</p>`}
-    <div class="tool-grid">${btn('活动与用量','activity','','health')}${btn('导出会话','thread:export','','doc')}${btn('搜索会话内容','history:0','','search')}
+    <div class="tool-grid">${btn('上游会话','upstream','','trace')}${btn('活动与用量','activity','','health')}${btn('导出会话','thread:export','','doc')}${btn('搜索会话内容','history:0','','search')}
     ${btn('Bot 设置','botMenu:pick','','settings')}</div>`,btn('完成','close','primary'));
 }
 function threadAction(key){
@@ -1443,6 +1450,30 @@ function activity(){
   const t=conversation(),record=incident(t.ref)||monitor(t.ref)||gapById(t.ref)||jobFor(t.ref);
   const log=[...(t.log||[]),...(record?.log||[])];
   modal('活动与用量',facts([['Bot',currentBot().name],['会话',isMain(t)?'主会话':'子会话 · '+subInfo(t).title],['关联记录',t.ref||'无'],['已发消息',chatMessages(t).filter(([who])=>who==='me').length+' 条'],['模型用量','本地示例未调用模型']])+(log.length?historyList(log):'<p>暂无执行记录。</p>'),btn('返回对话','close','primary'));
+}
+// 上游会话：Bot 在本机助手服务里实际跑的会话（Kiro 等由服务直接启动，别处看不到）。
+// 主会话 = 主 Bot 自己的线程；子会话 = 主 Bot 的“安排”线程 + 子 Bot 的“试跑 / 执行”线程。只读，每条消息、工具调用、确认结果都在。
+function upstream(pick=-1){
+  const t=conversation(),main=isMain(t),bot=main?mainBot():db.bots.find(b=>b.id===t.bot)||mainBot();
+  const sessions=main?[{role:'主会话',bot:mainBot().name,model:'Kiro · claude-sonnet-5.5 · 高',live:false}]
+    :[{role:'安排',bot:mainBot().name,model:'Kiro · claude-sonnet-5.5 · 高',live:false},{role:'试跑',bot:bot.name,model:(bot.engine||'本机服务')+' · '+(bot.model||'默认模型'),live:false},
+      {role:'执行',bot:bot.name,model:(bot.engine||'本机服务')+' · '+(bot.model||'默认模型'),live:subStatus(t)==='运行中'}];
+  if(pick<0&&sessions.length>1)return modal('上游会话',`<p>${main?esc(mainBot().name)+' 的主会话':'子会话「'+esc(subInfo(t).title)+'」'}在本机助手服务里实际跑的会话：每条消息、工具调用和确认结果。只读。</p>
+    <div class="stack">${sessions.map((s,i)=>`<button class="item" data-do="upstream:${i}"><span class="grow"><strong>${s.role} · ${esc(s.bot)}</strong>
+      <small>${esc(s.model)}</small></span><span class="tag ${s.live?'blue':''}">${s.live?'运行中':'空闲'}</span></button>`).join('')}</div>`);
+  const s=sessions[Math.max(pick,0)];
+  const row=(cls,who,text)=>`<div class="line-item ${cls}"><small>${now()} · ${who}</small><div>${text}</div></div>`;
+  modal('上游会话 · '+s.role,`<p class="between"><span><strong>${esc(s.bot)}</strong> · ${esc(s.model)}</span><span class="tag ${s.live?'blue':''}">${s.live?'正在运行':'空闲'}</span></p>
+    <div class="stack tight">
+    ${row('','MonitorBot 发给 '+esc(s.bot),main?'帮我开发一个五子棋小游戏':esc(t.brief||subInfo(t).title))}
+    ${row('',esc(s.bot)+' · 过程','我来做一个单文件网页版五子棋，大约一两分钟。')}
+    ${row('','写文件 · 成功','<code>gomoku.html</code> <details><summary>输入与输出</summary><pre>{"path":"gomoku.html"}</pre></details>')}
+    ${row('ok','授权','Write File · 已允许（MonitorBot 回复）')}
+    ${row('bad','授权','Review changes · 已拒绝（MonitorBot 回复）')}
+    ${row('','提示','本机助手服务自动重试了一次')}
+    ${row('',esc(s.bot)+' · 回复','五子棋已经做好，文件在任务文件夹里。')}
+    </div><small>记录多时可“加载更早记录”；运行中每几秒自动刷新。</small>`,
+    (sessions.length>1?btn('返回列表','upstream'):'')+btn('返回对话','close','primary'));
 }
 function chatTools(){
   const trigger=$('.composer-line [data-do="chatTools"]');
@@ -1552,7 +1583,7 @@ function botHeading(){
     :`${btn('主会话','main','compact ghost back-main','left')}<span class="sub-heading truncate" title="${esc(info.title)}">${esc(info.title)}</span>${pill(info.status,info.color)}`;
   return `<div class="line grow">${side}${left}</div>
     <div class="actions">
-      ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看详情':db.foldRail?'展开详情栏':'收起详情栏','panel','railToggle')}</span></div>`;
+      ${square('上游会话','trace','upstream')}${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看详情':db.foldRail?'展开详情栏':'收起详情栏','panel','railToggle')}</span></div>`;
 }
 function quickResults(text){
   const needle=text.trim().toLowerCase();
@@ -3423,6 +3454,7 @@ function action(value){
     case 'threadMenu':return threadMenu();
     case 'thread':return threadAction(id);
     case 'activity':return activity();
+    case 'upstream':return upstream(id===undefined||id===''?-1:Number(id));
     case 'chatTools':return chatTools();
     case 'skills':return skillPanel();
     case 'useSkill':return start(id);
