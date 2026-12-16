@@ -55,7 +55,7 @@ function ProxyCard({ p, name, exec, saved }: { p: ProxyAnswerView; name: string;
     <p className={p.status === "VOID" ? "proxy-void" : ""}><b>答：</b>{p.answer}{p.status === "VOID" && "（已作废）"}</p>
     <p className="proxy-src"><button className="text-link" aria-expanded={source} onClick={() => setSource(!source)}>
       出处：{p.source.label}「{p.source.quote}」</button></p>
-    {source && <blockquote className="proxy-quote">{before}<mark>{mark}</mark>{after}
+    {source && <blockquote className="proxy-quote"><p>{before}<mark>{mark}</mark>{after}</p>
       <small>{name} 只用三处替你答：你交代任务时的原话、你的偏好、你以前做过的决定。找不到出处就不答，转来问你。</small></blockquote>}
     {p.status === "VOID" ? <><p className="task-picked">你改了答案：{p.corrected}</p><small>{exec}按新答案重做这一步。</small></>
       : editing ? <div className="inline-action">

@@ -166,7 +166,9 @@ export function doneHead(rows: readonly Pick<SubRow, "status" | "report" | "moni
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report" | "triage">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
+  // D2 定法 8: the standing 细查记录 never drops into the folded 已完成 group; between triages it says so.
+  if (row.triage && statusMeta[row.status].group === "done") return { label: "常驻 · 没在查", tone: "gray", group: "run", rank: 5.8 };
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
   // 进行中, so nothing in the list told the owner a card was waiting.
   if (row.asks) return statusMeta.NEEDS_CONFIRM;

@@ -223,5 +223,8 @@ describe("D2 定法 8：细查只有一个常驻子会话", () => {
     expect(triage).toEqual([expect.objectContaining({ id: "triage", title: "核查助手 · 细查记录", exec: "核查助手", status: "RUNNING", sections: 2,
       summary: "共 2 段细查", chatId: null, taskId: null })]);
     expect(rows.map(r => r.id).sort()).toEqual(["code-1", "triage"]);
+    // Standing: between triages it stays under 进行中, never in the folded 已完成.
+    expect(rowMeta({ ...triage[0]!, status: "DONE" })).toMatchObject({ label: "常驻 · 没在查", group: "run" });
+    expect(rowMeta({ ...triage[0]!, status: "RUNNING" })).toMatchObject({ label: "运行中", group: "run" });
   });
 });

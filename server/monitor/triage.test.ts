@@ -165,6 +165,16 @@ describe("D2 limits and verdict files", () => {
     } finally { for (const d of ws) await rm(d, { recursive: true, force: true }); }
   }, 60_000);
 
+  it("硬规则: a sub-Bot's PASS never turns the rule's RISK into PASS", async () => {
+    const [source] = await q<{ id: string }>("SELECT id FROM source_events WHERE source_id=$1 AND source_event_id='build-risk'", [capabilityId]);
+    const job = randomUUID();
+    await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: SOURCE_EVENT_MODEL, aggregateType: "source_event", aggregateId: source!.id,
+      payload: { sourceEventId: source!.id, sourceId: capabilityId, objectType: "build", objectRef: "build-risk",
+        investigated: { outcome: "PASS", reason: "细查子 Bot：误报，算正常。" } } }));
+    await drain([SOURCE_EVENT_MODEL]);
+    expect((await verdictOf("build-risk"))[0]).toMatchObject({ outcome: "RISK", reason: "构建失败" });
+  });
+
   it("a correlated event is triaged once: a new UNKNOWN record of an object already found RISK reuses that verdict", async () => {
     const job = randomUUID();
     await f.database.transaction(f.scope, tx => enqueueJob(tx, { id: job, kind: "d2.test.held", aggregateType: "source_event", aggregateId: job, payload: {} }));
