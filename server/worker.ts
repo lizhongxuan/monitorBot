@@ -2262,8 +2262,11 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
   skipRuleVersionIds?: readonly string[];
   /** Line E: appended to an UNKNOWN reason (the daily model limit was reached). */
   unknownNote?: string;
-  /** Design 7.7: what the 守触发 sub-Bot decided for the rules that could not decide (investigations.ts). */
-  investigated?: { outcome: "RISK" | "PASS"; reason: string };
+  /**
+   * Design 7.7 / D2: what the 细查 sub-Bot decided for the rules that could not decide (investigations.ts). Only a rule's
+   * UNKNOWN is replaced, never its RISK or PASS; UNKNOWN keeps the outcome and carries the sub-Bot's reason.
+   */
+  investigated?: { outcome: "RISK" | "PASS" | "UNKNOWN"; reason: string };
 } = {}): Promise<Record<string, unknown>> {
   const payload = record(job.payload);
   const sourceEventId = safeText(payload.sourceEventId, 80);
@@ -4273,7 +4276,8 @@ export async function processJob(
     const connection = record(job.payload).objectType === "connection_attempt";
     // Design 7.7: the 守触发 sub-Bot decided what the rules could not; its verdict is written to the events, no model call.
     const investigated = record(record(job.payload).investigated);
-    if (job.kind === SOURCE_EVENT_MODEL && (investigated.outcome === "RISK" || investigated.outcome === "PASS")) {
+    // D2: a sub-Bot that still could not decide leaves it to the owner; the model is not asked as well.
+    if (job.kind === SOURCE_EVENT_MODEL && (investigated.outcome === "RISK" || investigated.outcome === "PASS" || investigated.outcome === "UNKNOWN")) {
       const result = await evaluateSourceEvent(database, scope, job, { investigated: { outcome: investigated.outcome, reason: safeText(investigated.reason, 2_000) } });
       const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { ...result, investigated: true } }));
       if (!done) throw new Error("LEASE_LOST");

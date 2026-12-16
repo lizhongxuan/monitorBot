@@ -53,7 +53,14 @@ export interface SubRow {
   stepCount?: number;
   /** R7: the task's folder, where its files are. */
   folder?: string;
+  /** D2 定法 8: the standing 细查记录 row and how many triages (sections) it holds. */
+  triage?: true;
+  sections?: number;
 }
+
+/** D2 定法 8: the one standing sub-session all triages are shown in, and its row key. */
+export const TRIAGE_TITLE = "核查助手 · 细查记录";
+export const TRIAGE_ROW = "triage";
 
 /** R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot. */
 export const ARRANGING = "正在安排子 Bot";
@@ -202,6 +209,18 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
   }
   for (const t of tasks) {
     if (t.sessionId && t.sessionId === mainId) continue;
+    if (t.triage) {
+      // D2 定法 8: every triage is a section of the one standing 核查助手 · 细查记录, never a row of its own.
+      for (const [k, r] of rows) if (k !== TRIAGE_ROW && (r.taskId === t.id || (t.sessionId && r.chatId === t.sessionId))) rows.delete(k);
+      const old = rows.get(TRIAGE_ROW);
+      const newer = !old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0);
+      const n = (old?.sections ?? 0) + 1;
+      const status: TaskStatus = old && statusMeta[old.status].rank < statusMeta[t.status].rank ? old.status : t.status;
+      rows.set(TRIAGE_ROW, { id: TRIAGE_ROW, chatId: null, taskId: null, receipt: null, title: TRIAGE_TITLE, exec: newer ? exec(t.owner, t.status) : old!.exec,
+        ownerKind: newer ? t.owner.kind : old!.ownerKind, status, summary: `共 ${n} 段细查`, updatedAt: newer ? t.updatedAt : old!.updatedAt,
+        readOnly: true, triage: true, sections: n });
+      continue;
+    }
     const key = t.sessionId ?? "task:" + t.id;
     const old = rows.get(key) ?? [...rows.values()].find(r => r.taskId === t.id);
     if (old && old.id !== key) rows.delete(old.id);

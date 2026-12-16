@@ -209,3 +209,19 @@ describe("PA-21 这次交办", () => {
     expect(mergeTasks([listed], [answered])[0]).toMatchObject({ status: "PAUSED", goal: { id: "a" } });
   });
 });
+
+describe("D2 定法 8：细查只有一个常驻子会话", () => {
+  it("every triage task is one section of 核查助手 · 细查记录; other tasks keep their own rows", () => {
+    const sessions: SessionView[] = ["tri-1", "tri-2"].map((id, i) => ({ id, kind: "sub", title: "细查：x" + i, taskId: "tr" + i, receipt: null,
+      owner: { kind: "sub", name: "核查助手" }, status: "DONE", updatedAt: at(1) } as unknown as SessionView));
+    const rows = buildSubRows({ mainId: "main", mainName: "moni", legacy: [], sessions, tasks: [
+      task("DONE", { id: "tr0", sessionId: "tri-1", triage: true, owner: { kind: "sub", botId: "b5", name: "核查助手" } }),
+      task("RUNNING", { id: "tr1", sessionId: "tri-2", triage: true, owner: { kind: "sub", botId: "b5", name: "核查助手" } }),
+      task("RUNNING", { sessionId: "code-1" }),
+    ] });
+    const triage = rows.filter(r => r.triage);
+    expect(triage).toEqual([expect.objectContaining({ id: "triage", title: "核查助手 · 细查记录", exec: "核查助手", status: "RUNNING", sections: 2,
+      summary: "共 2 段细查", chatId: null, taskId: null })]);
+    expect(rows.map(r => r.id).sort()).toEqual(["code-1", "triage"]);
+  });
+});

@@ -38,8 +38,9 @@ import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
 import {
   answerPrompt, guessedTexts, improvePrompt, monitorProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
-  type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
+  type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
+import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
 
 // PA-05 job handlers. task.assign: the main Bot plans the revision (capability,
 // sub-Bot spec, acceptance checks); the server reuses or creates the sub-Bot,
@@ -1447,18 +1448,25 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (!current(task, p, "QUEUED") || task!.attempt !== p.attempt || !task!.native_run?.asked || !task!.managed_bot_id) return;
     const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
       AND purpose='assign' AND status='DONE' ORDER BY round DESC,seq DESC LIMIT 1`, [p.taskId, p.revision])).rows[0];
-    return { task: task!, asked: task!.native_run.asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
-      main: await mainProfile(tx, origin) };
+    const asked = task!.native_run.asked;
+    // D3: never for an ALWAYS_CONFIRM matter (红线 1), and at most MAX_PROXY answers per task (no back-and-forth between moni and the sub-Bot).
+    const topic = asked.kind === "question" ? alwaysConfirmTopic(asked.title, asked.options) : undefined;
+    const proxied = await proxyCount(tx, p.taskId);
+    const skip = topic ? `涉及${topic}，每次都要你自己定` : proxied >= MAX_PROXY ? `这个任务已经替你答了 ${proxied} 次，之后的都问你` : undefined;
+    return { task: task!, asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
+      main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx, task!.spec) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
-  const { task, asked, brief, main } = ctx;
+  const { task, asked, brief, main, skip, sources } = ctx;
   if (asked.kind !== "question") return finish(deps, scope, job, { stale: true });
-  // No main Bot (or it cannot answer in time): the owner gets the card, as before R9.
-  const planned = main ? await drivePlan<{ answer: string } | { owner: string }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
-    round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options }),
-    parse: async text => parseAnswer(text) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
+  // No main Bot (or it cannot answer in time): the owner gets the card, as before R9. D3: nor when moni may not answer it.
+  const planned = skip ? { state: "done" as const, value: { owner: skip } }
+    : main ? await drivePlan<ProxiedAnswer | { answer: string } | { owner: string }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
+      round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options, sources }),
+      parse: async text => parseAnswer(text, sources) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
   if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
-  const said = planned.state === "done" && "answer" in planned.value ? planned.value.answer : undefined;
+  const proxy = planned.state === "done" && "source" in planned.value ? planned.value : undefined;
+  const said = proxy?.answer;
   await database.transaction(user, async tx => {
     const locked = await loadTask(tx, p.taskId, true);
     if (!current(locked, p, "QUEUED") || locked!.attempt !== p.attempt || !locked!.native_run?.asked) {
@@ -1473,7 +1481,10 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
         [...owner(tx), p.taskId, JSON.stringify(rest), "主 Bot 答了子 Bot 的问题，子 Bot 接着做"]);
       await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: p.attempt + 1,
-        reason: "relay", note: `你问：${asked.title}\n主 Bot 的回答：${said}`, ...(locked!.thread_id ? { continueThread: locked!.thread_id } : {}) });
+        reason: "relay", note: `你问：${asked.title}\n主 Bot 的回答：${said}（出处：${proxy!.source.label}「${proxy!.quote}」）`,
+        ...(locked!.thread_id ? { continueThread: locked!.thread_id } : {}) });
+      // D3: recorded with its source and told at once (one line per task); the owner can put it right in the sub-session.
+      await recordProxyAnswer(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, question: asked.title, proxied: proxy!, title: locked!.title });
       await appendAudit(tx, { action: "task.question.answered_by_main", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
         details: { revision: p.revision, attempt: p.attempt } });
       return;

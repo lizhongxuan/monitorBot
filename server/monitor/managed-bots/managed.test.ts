@@ -1630,7 +1630,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("R9: a sub-Bot's question goes to the main Bot first; what the brief answers never reaches the owner", async () => {
     ledger = true;
-    plans.set("[R9问]", text => text.includes("子 Bot 停下来问了") ? { answer: "存成 notes.md，放在任务工作区根目录。" }
+    // D3: an answer names its source and quotes it (here the owner's own words in the requirement).
+    plans.set("[R9问]", text => text.includes("子 Bot 停下来问了") ? { answer: "存成 notes.md，放在任务工作区根目录。", source: { kind: "spec", id: "spec", quote: "存成 notes.md" } }
       : { capability: "md-notes", subBot: null, brief: { goal: "写 [R9问] 笔记", done: "notes.md 存在" }, acceptance: { checks: [{ kind: "file_contains", path: "notes.md", text: "笔记" }] } });
     const sub = fake.hooks.sub;
     const seen: string[] = [];
@@ -1641,13 +1642,102 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         : { reply: "存哪？\n```moni-report\n{\"status\":\"question\",\"question\":\"笔记存成什么文件名？\",\"options\":[]}\n```" };
     };
     try {
-      const t = await accept("[R9问] 写一份笔记");
+      const t = await accept("[R9问] 写一份笔记，存成 notes.md");
       const [done] = await settle([t.id], 60);
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 1, attempt: 2 });
       // The owner never saw a card for it.
       expect(await q("SELECT 1 FROM monitor_confirmations WHERE task_id=$1 AND action='question'", [t.id])).toEqual([]);
-      expect(seen[1]).toMatch(/^你问：笔记存成什么文件名？\n主 Bot 的回答：存成 notes.md，放在任务工作区根目录。\n\n这是主 Bot 按任务说明和主会话的对话替主人答的，需求和验收不变/);
+      expect(seen[1]).toMatch(/^你问：笔记存成什么文件名？\n主 Bot 的回答：存成 notes.md，放在任务工作区根目录。（出处：你交代任务时的原话「存成 notes.md」）\n\n这是主 Bot 按任务说明和主会话的对话替主人答的，需求和验收不变/);
       expect(await q("SELECT 1 FROM audit_log WHERE action='task.question.answered_by_main' AND object_id=$1", [t.id])).toHaveLength(1);
     } finally { fake.hooks.sub = sub; ledger = false; }
   }, 60_000);
+
+  // D3 提问经 moni: an answer moni gives is recorded with its quoted source, told at once, shown in the sub-session and put
+  // right by the owner ("不对" there or on the D5 revoke card): the owner's answer becomes a new revision, moni's 已作废.
+  it("D3: moni answers from a quoted source; it is told, listed, and 不对 (or the revoke card) makes the owner's answer the next revision", async () => {
+    ledger = true;
+    const ask = (q: string) => ({ reply: "问一下\n```moni-report\n" + JSON.stringify({ status: "question", question: q, options: [] }) + "\n```" });
+    plans.set("[D3代答]", text => text.includes("子 Bot 停下来问了")
+      ? { answer: "放在订单号后面。", source: { kind: "spec", id: "spec", quote: "放在订单号后面" } }
+      : { capability: "md-notes", subBot: null, brief: { goal: "在 cols.md 写 [D3代答] 列的位置", done: "cols.md 存在" },
+        acceptance: { checks: [{ kind: "file_contains", path: "cols.md", text: "客户名称" }] } });
+    const sub = fake.hooks.sub;
+    const seen: string[] = [];
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (!text.includes("[D3代答]") && !(latest ?? "").includes("[D3代答]") && !text.includes("主 Bot 的回答") && !text.includes("我的回答")) return sub(soul, text, ws);
+      seen.push(latest ?? text);
+      if (text.includes("我的回答：放在最后")) return { files: { "cols.md": "订单号,金额,客户名称\n" }, reply: "按新答案放到最后了" };
+      return text.includes("主 Bot 的回答") ? { files: { "cols.md": "订单号,客户名称\n" }, reply: "放好了" } : ask("客户名称这一列放在哪？");
+    };
+    try {
+      const t = await accept("[D3代答] 在订单导出里加客户名称列，放在订单号后面");
+      const [done] = await settle([t.id], 60);
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 1 });
+      expect(seen.find(s => s.includes("主 Bot 的回答"))).toContain("（出处：你交代任务时的原话「放在订单号后面」）");
+      // Told at once, one line per task.
+      expect(await q<{ title: string; notice_event: string }>("SELECT title, notice_event FROM monitor_reminders WHERE kind='NOTICE' AND target_id=$1", [t.id]))
+        .toEqual([{ title: expect.stringMatching(/里替你答了 1 个问题$/), notice_event: "MONI_ANSWERED" }]);
+      const listed = (await api("GET", `/tasks/${t.id}/proxy-answers`)).json<{ items: { id: string; nth: number; max: number; status: string;
+        question: string; source: { kind: string; quote: string; text: string } }[] }>().items;
+      expect(listed).toEqual([expect.objectContaining({ nth: 1, max: 3, status: "ACTIVE", question: "客户名称这一列放在哪？",
+        source: expect.objectContaining({ kind: "spec", quote: "放在订单号后面", text: expect.stringContaining("[D3代答] 在订单导出里加客户名称列") }) })]);
+      // D5: the answer is a revocable change; revoking it is giving the right answer in place.
+      const { openRevokeCard, revokeChange } = await import("../revoke.ts");
+      const card = (await database.transaction(user, tx => openRevokeCard(tx, { chatId: randomUUID(), turnId: randomUUID() })))!;
+      const key = `proxy:${listed[0]!.id}`;
+      expect((await q<{ keys: string[] }>("SELECT keys FROM monitor_revoke_cards WHERE id=$1", [card]))[0]!.keys).toContain(key);
+      await expect(database.transaction(user, tx => revokeChange(tx, card, key, false))).rejects.toMatchObject({ statusCode: 400 });
+      const r = await database.transaction(user, tx => revokeChange(tx, card, key, false, "放在最后"));
+      expect(r.notice).toBe("已改答案：放在最后。原来替你答的已作废，子 Bot 按新答案重做这一步。");
+      const [after] = await q<{ status: string; corrected: string; corrected_revision: number }>(
+        "SELECT status, corrected, corrected_revision FROM monitor_proxy_answers WHERE task_id=$1", [t.id]);
+      expect(after).toEqual({ status: "VOID", corrected: "放在最后", corrected_revision: 2 });
+      const [spec2] = await q<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=2", [t.id]);
+      expect(spec2!.spec).toMatch(/你问我：客户名称这一列放在哪？\n.+ 替我答的「放在订单号后面。」不对，作废。\n我的回答：放在最后\n请按这个答案重做这一步。$/);
+      expect(await q("SELECT 1 FROM monitor_task_events WHERE task_id=$1 AND revision=2 AND actor='person'", [t.id])).not.toHaveLength(0);
+      // An answer already put right cannot be put right again, nor "restored".
+      const fixed = await api("POST", `/proxy-answers/${listed[0]!.id}/correct`, { answer: "随便", requestId: "proxy-fix-" + randomUUID() });
+      expect(fixed.statusCode).toBe(409);
+      expect((await database.transaction(user, tx => import("../revoke.ts").then(m => m.recentChanges(tx)))).some(c => c.key === key)).toBe(false);
+      await expect(database.transaction(user, tx => import("../revoke.ts").then(m => m.restoreRevocation(tx, r.revocationId, false))))
+        .rejects.toMatchObject({ statusCode: 409 });
+      const [redo] = await settle([t.id], 60);
+      expect(redo).toMatchObject({ status: "DONE", revision: 2 });
+      expect(seen.at(-1)).toContain("我的回答：放在最后");
+    } finally { fake.hooks.sub = sub; ledger = false; }
+  }, 90_000);
+
+  it("D3: no quotable source, an ALWAYS_CONFIRM matter, or a question past the third answer goes to the owner", async () => {
+    ledger = true;
+    const ask = (q: string) => ({ reply: "问一下\n```moni-report\n" + JSON.stringify({ status: "question", question: q, options: ["要", "不要"] }) + "\n```" });
+    const asked: string[] = [];
+    for (const tag of ["[D3无源]", "[D3发布]", "[D3满了]"]) plans.set(tag, text => text.includes("子 Bot 停下来问了")
+      ? (asked.push(tag), { answer: "要。", source: { kind: "spec", id: "spec", quote: "主人从来没说过的话" } })
+      : { capability: "md-notes", subBot: null, brief: { goal: "写 " + tag, done: "a.md 存在" }, acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "文件" }] } });
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      const all = text + (latest ?? "");
+      if (all.includes("[D3发布]")) return ask("要不要上线发布到生产环境？");
+      if (all.includes("[D3无源]") || all.includes("[D3满了]")) return ask("文件名用 a.md 吗？");
+      return sub(soul, text, ws);
+    };
+    try {
+      const none = await accept("[D3无源] 写个文件");
+      const release = await accept("[D3发布] 写个文件");
+      const full = await accept("[D3满了] 写个文件");
+      // Three earlier answers by moni on this task: the next question is the owner's.
+      for (const n of [11, 12, 13]) await q(`INSERT INTO monitor_proxy_answers (organization_id,project_id,user_id,id,task_id,task_revision,attempt,question,answer,
+          source_kind,source_ref,source_label,quote,source_text) VALUES ($1,$2,$3,$4,$5,1,$6,'q','a','spec','spec','原话','x','x')`,
+        [user.organizationId, user.projectId, user.userId, randomUUID(), full.id, n]);
+      const views = await settle([none.id, release.id, full.id], 60);
+      for (const v of views) expect(v, v.title + "：" + v.summary).toMatchObject({ status: "NEEDS_CONFIRM", confirmation: { category: "question" } });
+      const detail = (v: TaskView) => (v.confirmation!.action as { detail: string }).detail;
+      expect(detail(views[0]!)).toContain("给不出能核对的出处，交给你答");
+      expect(detail(views[1]!)).toContain("涉及上线发布，每次都要你自己定");
+      expect(detail(views[2]!)).toContain("这个任务已经替你答了 3 次，之后的都问你");
+      // The main Bot was asked only where it may answer (red line 1: never for ALWAYS_CONFIRM; at most 3 per task).
+      expect(asked).toEqual(["[D3无源]"]);
+      expect(await q("SELECT 1 FROM monitor_proxy_answers WHERE task_id=ANY($1::uuid[])", [[none.id, release.id]])).toEqual([]);
+    } finally { fake.hooks.sub = sub; ledger = false; }
+  }, 90_000);
 });

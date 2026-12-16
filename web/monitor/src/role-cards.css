@@ -1,0 +1,18 @@
+/* D2 + D3 (design .proxy-card, roleUnknownCard, ROLE_TRIAGE): the same card as every other output card, a violet edge for
+   moni's answers. Colours are variables only, so dark mode follows (dark.css is generated from these). */
+.proxy-cards { display: grid; gap: 10px; margin: 10px 0; }
+.task-confirm.proxy-card { border-left: 3px solid var(--violet); }
+.task-confirm.proxy-card.pass { border-left-color: var(--muted); }
+.proxy-card .proxy-void { text-decoration: line-through; color: var(--muted); }
+.proxy-card .proxy-src { font-size: 13px; }
+.proxy-quote { margin: 0; padding: 8px 12px; border-left: 2px solid var(--edge); color: var(--text); font-size: 13px; white-space: pre-wrap; display: grid; gap: 6px; }
+.proxy-quote mark { background: var(--t-amber-bg); color: inherit; padding: 0 2px; border-radius: 3px; }
+.proxy-quote small, .proxy-card > small { color: var(--muted); font-size: 12px; }
+.inline-action { display: grid; gap: 8px; }
+.inline-action label { display: grid; gap: 4px; font-size: 13px; }
+.triage-cards { margin: 10px 0; }
+.triage-cards details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.triage-cards details p { font-size: 13px; }
+.triage-log { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.triage-log > li p { margin: 0; white-space: pre-wrap; }
+.triage-log ul { margin: 0; padding-left: 1.2em; font-size: 13px; }

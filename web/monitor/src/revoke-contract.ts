@@ -11,6 +11,8 @@ export interface RevokeItemView {
   revokedAt?: string | null;
   /** Changed again since the card was made: it can no longer be revoked from this card. */
   gone?: boolean;
+  /** D3: an answer moni gave a sub-Bot. Revoking it means writing the right answer (sent as `answer`). */
+  proxy?: { question: string };
 }
 
 export interface RevokeCardView {

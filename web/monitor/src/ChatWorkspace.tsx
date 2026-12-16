@@ -16,7 +16,8 @@ import { BotSettings } from "./BotSettings";
 import { UpstreamSessions } from "./UpstreamSessions";
 import { MemorySettings } from "./MemorySettings";
 import { MainRail, SessionSide, StageTrack, StepList, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
-import { appendLine, briefHead, briefView, doingLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { appendLine, briefHead, briefView, doingLine, rowMeta, sayInMainPrefix, statusMeta, subBots, TRIAGE_ROW, TRIAGE_TITLE, type SubFilter, type SubRow } from "./sessions";
+import { NoProxyNote, ProxyAnswers, proxyReadonlyNote, TriageCards, TriageLog } from "./RoleCards";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
@@ -152,6 +153,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     catch { return new Set(); }
   });
   const [cardBusy, setCardBusy] = useState<Record<string, boolean>>({});
+  // D3: how many answers moni gave in the open sub-session (its read-only note then names the one thing it allows).
+  const [proxyCount, setProxyCount] = useState(0);
+  useEffect(() => setProxyCount(0), [active]);
   const [cardError, setCardError] = useState<Record<string, string>>({});
   const [now, setNow] = useState(() => Date.now());
   const runner = useMemo(() => createCommandRunner({ send: taskApi.command, get: taskApi.get, key: id => commandKey(scope, id) }), [scope]);
@@ -635,7 +639,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   }
   function openTaskSession(taskId: string) {
     const r = data.rows.find(x => x.taskId === taskId);
-    if (r) void openSub(r); else showList();
+    if (r) void openSub(r); else if (data.tasks.find(t => t.id === taskId)?.triage) openTriage(); else showList();
+  }
+  // D2 定法 8: 看细查记录 opens the one standing sub-session of all triages.
+  function openTriage() {
+    void openSub(data.rows.find(x => x.id === TRIAGE_ROW) ?? { id: TRIAGE_ROW, chatId: null, taskId: null, receipt: null, title: TRIAGE_TITLE,
+      exec: "核查助手", ownerKind: "sub", status: "DONE", summary: "", updatedAt: "", readOnly: true, triage: true });
   }
   function goConfirm(taskId: string) {
     void toMain().then(() => requestAnimationFrame(() =>
@@ -952,12 +961,15 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
-        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} />}</> : <div className="mb-stream">
-          {!isMain && row && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
+        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} openTriage={openTriage} />}
+        {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}</> : <div className="mb-stream">
+          {/* D2 定法 8: the standing 核查助手 · 细查记录, one section per triage. */}
+          {!isMain && row?.triage && <TriageLog openEvent={viewEvent} openSession={id => openChat(id)} />}
+          {!isMain && row && !row.triage && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
             <p className="sub-request">{b.line}</p>
             {/* R9: the whole brief the sub-Bot got (goal, context, the user's words, deliverable, done, limits). */}
             {b.full && <details className="sub-brief-full"><summary>{b.label}</summary><pre>{b.full}</pre></details>}</div>)(briefView(row))}
-          {!isMain && !row?.chatId && !row?.taskId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
+          {!isMain && !row?.triage && !row?.chatId && !row?.taskId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
           {/* R7 (user run): a task's sub-session had no turns, so it showed nothing but the request. */}
           {!isMain && row?.taskId && <section className="sub-progress" aria-label="执行情况">
             <StageTrack row={row} />
@@ -968,6 +980,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               <StepList steps={row.steps} />
             </> : <small>还没有执行步骤。开始后，这里会一步步显示在做什么。</small>}
           </section>}
+          {/* D3: what moni answered the sub-Bot here, with its source and 「不对」; what it did not answer waits in the main session. */}
+          {!isMain && row?.taskId && <ProxyAnswers taskId={row.taskId} name={name} exec={row.exec} revision={row.revision ?? 0} count={setProxyCount} />}
+          {!isMain && activeTask && (q => q && <NoProxyNote name={name} exec={row?.exec ?? "子 Bot"} question={q.title}
+            {...(/（主 Bot：(.+)）$/.exec(q.detail ?? "")?.[1] ? { why: /（主 Bot：(.+)）$/.exec(q.detail ?? "")![1]! } : {})}
+            goMain={() => goConfirm(activeTask.id)} />)(liveCard(activeTask) && activeTask.confirmation?.action.kind === "question" ? activeTask.confirmation.action : undefined)}
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
           {chat?.messages.map((m) => m.role === "NOTICE" ?
             <article key={m.id} className="mb-chat-notice">
@@ -985,7 +1002,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               }}>⋯</button>
             </article>)}
           {/* UI P2-6: new results come after the conversation, where the view opens (at the bottom). */}
-          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} />}
+          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} openTriage={openTriage} />}
+          {/* D2: a triage that stayed UNKNOWN: the event's own 要你看 card (counted in 等你决定 as 异常). */}
+          {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
           {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
             const id = m.kind === "live" ? m.task.id : m.taskId;
             const t = taskOf(id);
@@ -1036,7 +1055,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <button type="button" className="mb-jump" title={split || `一共 ${total} 件等你决定`} aria-label={`${split || `一共 ${total} 件等你决定`}，跳到最早的一张`}
             onClick={jumpToCard}>{cardSide === "up" ? "↑" : "↓"} 一共 {total} 件等你决定</button></div>}
         {readOnly ? <div className="sub-readonly" role="note">
-          <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : "子会话只读。"}要补充或改方向，在主会话告诉 {name}。</p>
+          {/* D3 定法 5: the one opening in a read-only sub-session is 「不对」 on moni's answers. */}
+          <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。要补充或改方向，在主会话告诉 " + name + "。"
+            : proxyCount > 0 ? proxyReadonlyNote(name) : `子会话只读。要补充或改方向，在主会话告诉 ${name}。`}</p>
           {/* R9: while a decision waits, 去主会话决定 is the one primary button on the page. */}
           <button className={activeTask && liveCard(activeTask) ? "mb-secondary" : "mb-primary"} onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
           {phone && taskPanel(true)}

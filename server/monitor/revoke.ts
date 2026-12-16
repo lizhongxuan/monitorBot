@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { RevokeCardView, RevokeItemView } from "../../web/monitor/src/revoke-contract.ts";
 import { activateCombination, classifyChange, type ChangeClass, type ChangeShape } from "./config-combinations.ts";
+import { correctProxyAnswer } from "./proxy-answer.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 
@@ -12,9 +13,10 @@ import type { StoreTransaction } from "./store/types.ts";
 // audited, told at once, and can be restored. Revoked changes are not listed
 // again and a revoke is not itself a new change (定法 13).
 //
-// shortcut: lists preferences, rule + collector combinations and D6 lessons (a
-// new one, 作废, 自动去掉). Sub-Bot versions, moni's answers (D3), settings (D8),
-// plugins (D9) and tool switches (D10) join this list when those features land.
+// shortcut: lists preferences, rule + collector combinations, D6 lessons (a
+// new one, 作废, 自动去掉) and moni's answers to sub-Bots (D3: taken back by
+// giving the right answer in place). Sub-Bot versions, settings (D8), plugins
+// (D9) and tool switches (D10) join this list when those features land.
 
 export const RECENT_CHANGES = 5;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -24,7 +26,9 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 interface Change {
-  key: string; type: "preference" | "combination" | "lesson"; objectId: string; what: string; by: "you" | "moni";
+  key: string; type: "preference" | "combination" | "lesson" | "proxy"; objectId: string; what: string; by: "you" | "moni";
+  /** D3: the question moni answered; taking the answer back means giving the right one in place. */
+  question?: string;
   at: Date; changeClass: ChangeClass; effect: string | null;
   before: Record<string, unknown>; after: Record<string, unknown>;
 }
@@ -139,6 +143,21 @@ async function applyLesson(tx: StoreTransaction, id: string, kind: LessonChange,
   return !!r.rowCount;
 }
 
+/**
+ * D3: moni's answers to a sub-Bot that still stand. An answer the owner already put right (VOID) is not listed again
+ * (定法 13). An answer never decides an alert, so putting it right never changes one.
+ */
+async function proxyChanges(tx: StoreTransaction): Promise<Change[]> {
+  const rows = (await tx.query<{ id: string; question: string; answer: string; created_at: Date }>(
+    `SELECT id, question, answer, created_at FROM monitor_proxy_answers WHERE ${scoped} AND status = 'ACTIVE'
+      ORDER BY created_at DESC LIMIT 20`, owner(tx))).rows;
+  return rows.map((r) => ({
+    key: `proxy:${r.id}`, type: "proxy", objectId: r.id, by: "moni", at: r.created_at, changeClass: "result_preserving", effect: null,
+    what: `代答：${short(r.question.replace(/[？?]$/, ""))} → ${short(r.answer.replace(/。$/, ""))}`, question: r.question,
+    before: { answer: r.answer }, after: {},
+  }));
+}
+
 async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
   const rows = (await tx.query<{ key: string; at: Date }>(
     `SELECT change_key AS key, created_at AS at FROM monitor_revocations WHERE ${scoped} ORDER BY created_at DESC LIMIT 200`, owner(tx))).rows;
@@ -152,7 +171,7 @@ async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
  */
 async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
   const revoked = await revokedKeys(tx);
-  return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx)]
+  return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx), ...await proxyChanges(tx)]
     .filter((c) => !revoked.has(c.key)).sort((a, b) => b.at.getTime() - a.at.getTime());
 }
 
@@ -161,7 +180,7 @@ export async function recentChanges(tx: StoreTransaction): Promise<Change[]> {
 }
 
 const itemView = (c: Change): RevokeItemView => ({
-  key: c.key, what: c.what, by: c.by, at: c.at.toISOString(), effect: c.effect,
+  key: c.key, what: c.what, by: c.by, at: c.at.toISOString(), effect: c.effect, ...(c.question ? { proxy: { question: c.question } } : {}),
 });
 
 function cardView(row: { id: string; turn_id: string; keys: string[]; picked: string | null; status: RevokeCardView["status"]; created_at: Date },
@@ -216,7 +235,7 @@ export async function listRevokeCards(tx: StoreTransaction, chatId: string): Pro
 export interface RevokeResult { revocationId: string; what: string; notice: string; changeClass: ChangeClass }
 
 /** Revoke one listed change. A change that would change alert results needs `confirm` (the card is then the confirmation card). */
-export async function revokeChange(tx: StoreTransaction, cardId: string, key: string, confirm: boolean): Promise<RevokeResult> {
+export async function revokeChange(tx: StoreTransaction, cardId: string, key: string, confirm: boolean, answer?: string): Promise<RevokeResult> {
   const card = (await tx.query<{ status: string; keys: string[] }>(
     `SELECT status, keys FROM monitor_revoke_cards WHERE ${scoped} AND id = $4 FOR UPDATE`, [...owner(tx), cardId])).rows[0]
     ?? fail(404, "撤回卡不存在。");
@@ -237,6 +256,11 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     if (!restored.rowCount) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
   } else if (change.type === "lesson") {
     if (!await applyLesson(tx, change.objectId, change.before.kind as LessonChange, "revoke")) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
+  } else if (change.type === "proxy") {
+    // D3 + D5: the same "不对" as in the sub-session: the owner's answer replaces moni's in place (a new revision).
+    if (!answer?.trim()) fail(400, "这是替你答的话，请写下正确的答案。");
+    const fixed = await correctProxyAnswer(tx, change.objectId, { answer, requestId: `revoke-${cardId}-${change.objectId}` });
+    change.after = { answer: fixed.proxy.corrected, revision: fixed.task.revision };
   } else {
     const back = await activateCombination(tx, String(change.after.combinationId), { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
     // The trial read: a source that cannot be read any more means the revoke changes results; it is not done silently.
@@ -255,6 +279,8 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     [...owner(tx), cardId, key]);
   await appendAudit(tx, { action: "revoke.applied", objectType: change.type, objectId: change.objectId, outcome: "SUCCEEDED",
     details: { revocationId: id, cardId, key, changeClass: change.changeClass, before: change.before, after: change.after } });
+  if (change.type === "proxy") return { revocationId: id, what: change.what, changeClass: change.changeClass,
+    notice: `已改答案：${String(change.after.answer)}。原来替你答的已作废，子 Bot 按新答案重做这一步。` };
   return { revocationId: id, what: change.what, changeClass: change.changeClass,
     notice: `已撤回：${change.what}。${change.type === "combination" ? "这条监控先停止自动修理，等你恢复。" : ""}撤错了可以点「恢复」。` };
 }
@@ -271,6 +297,8 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
     `SELECT object_type, object_id, what, before_value, after_value, status, change_class FROM monitor_revocations
       WHERE ${scoped} AND id = $4 FOR UPDATE`, [...owner(tx), revocationId])).rows[0] ?? fail(404, "没有这次撤回。");
   if (row.status !== "REVOKED") fail(409, "已经恢复过了。");
+  // D3: a corrected answer is the owner's own new revision; there is no earlier answer of theirs to put back.
+  if (row.object_type === "proxy") fail(409, "改过的答案不用恢复；要再改，在子会话里点这条代答的「不对」。");
   if (row.change_class !== "result_preserving" && !confirm) fail(409, "恢复会改告警结果，需要你确认。");
   if (row.object_type === "preference") {
     const before = record(row.before_value);

@@ -128,6 +128,8 @@ interface TaskRow {
   kind: "task" | "monitor"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; brief: string | null;
   goal?: TaskGoalRef | null;
   report?: TaskReportView | null;
+  /** D2: a triage task (a 细查 section of the standing 细查记录). */
+  triage: boolean;
 }
 
 /** PA-21: a report row as TaskReportView (alias r). */
@@ -167,6 +169,8 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
 const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
+  EXISTS (SELECT 1 FROM monitor_event_investigations i WHERE i.organization_id=t.organization_id AND i.project_id=t.project_id
+    AND i.user_id=t.user_id AND i.task_id=t.id) AS triage,
   (SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(t.native_run->'steps')='array'
      THEN t.native_run->'steps' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(s,o)
     WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN t.native_run->'steps' ELSE '[]'::jsonb END)-${TASK_STEPS_MAX}) AS steps,
@@ -205,7 +209,7 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
 
 function taskView(row: TaskRow, mainName: string): TaskView {
   return {
-    id: row.id, receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    id: row.id, ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },

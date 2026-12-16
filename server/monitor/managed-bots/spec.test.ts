@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, errorLine, judge, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
+import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -124,6 +124,19 @@ describe("sub-Bot spec (PA-05)", () => {
 
   it("R9: the main Bot answers a sub-Bot's question or passes it to the owner, never both", () => {
     expect(parseAnswer('```json\n{"answer":"存成 notes.md"}\n```')).toEqual({ ok: { answer: "存成 notes.md" } });
+    // D3: with the listed sources, an answer must name one of them and quote it word for word, or it goes to the owner.
+    const sources = [{ kind: "spec" as const, id: "spec", label: "你交代任务时的原话", text: "在订单导出 CSV 里加“客户名称”列，放在订单号后面。没有客户名的就留空，别编。" },
+      { kind: "preference" as const, id: "p1", label: "偏好「报表」", text: "报表：先说结论，再附证据" }];
+    const says = (o: object) => parseAnswer("```json\n" + JSON.stringify(o) + "\n```", sources);
+    expect(says({ answer: "留空。", source: { kind: "spec", id: "spec", quote: "没有客户名的就留空，别编" } }))
+      .toEqual({ ok: { answer: "留空。", source: sources[0], quote: "没有客户名的就留空，别编" } });
+    // Quotes and spaces around the words do not matter; a changed word does.
+    expect("source" in (says({ answer: "放后面", source: { kind: "spec", id: "spec", quote: "“客户名称” 列，放在订单号后面" } }) as { ok: object }).ok).toBe(true);
+    for (const bad of [{ answer: "填未知客户" }, { answer: "填未知客户", source: { kind: "spec", id: "spec", quote: "填「未知客户」" } },
+      { answer: "x", source: { kind: "preference", id: "p2", quote: "先说结论" } }, { answer: "x", source: { kind: "decision", id: "spec", quote: "留空" } },
+      { answer: "x", source: { kind: "spec", id: "spec", quote: "空" } }])
+      expect(says(bad), JSON.stringify(bad)).toEqual({ ok: { owner: NO_SOURCE } });
+    expect(answerPrompt({ spec: "s", question: "q", options: [], sources })).toContain("[preference p1] 偏好「报表」：\n报表：先说结论，再附证据");
     expect(parseAnswer('{"owner":"要主人选方案"}')).toEqual({ ok: { owner: "要主人选方案" } });
     expect("problems" in parseAnswer('{"answer":"a","owner":"b"}')).toBe(true);
     expect("problems" in parseAnswer("不知道")).toBe(true);
