@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -214,6 +215,15 @@ function oidcConfig(env: NodeJS.ProcessEnv, nodeEnv: AppConfig["nodeEnv"]): Oidc
   };
 }
 
+/** The personal-mode secret kept under MONITOR_HOME (0600), made once; the server and the worker read the same one. */
+function keptSecret(home: string): string {
+  const file = join(home, "session-secret");
+  try { const s = readFileSync(file, "utf8").trim(); if (s.length >= 32) return s; } catch { /* first start */ }
+  const s = randomBytes(32).toString("base64url");
+  try { mkdirSync(home, { recursive: true, mode: 0o700 }); writeFileSync(file, s, { mode: 0o600, flag: "wx" }); return s; }
+  catch { try { const t = readFileSync(file, "utf8").trim(); if (t.length >= 32) return t; } catch { /* unwritable */ } return s; }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nodeEnv = env.NODE_ENV ?? "development";
   if (nodeEnv !== "development" && nodeEnv !== "test" && nodeEnv !== "production") {
@@ -240,7 +250,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   const port = Number(env.PORT ?? "4170");
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error("PORT must be a valid TCP port");
-  const sessionSecret = env.SESSION_SECRET ?? (nodeEnv === "test" || personal ? randomBytes(32).toString("base64url") : "");
+  // Retest G2 P2: in personal mode the server and the worker each drew their own random secret, and a restart drew
+  // a new one, so an attempt's task key changed mid-task. With MONITOR_HOME (the launcher sets it) one secret is kept there.
+  const sessionSecret = env.SESSION_SECRET ?? (personal && env.MONITOR_HOME?.trim() ? keptSecret(env.MONITOR_HOME.trim())
+    : nodeEnv === "test" || personal ? randomBytes(32).toString("base64url") : "");
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must contain at least 32 characters");
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -306,8 +319,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (/[\r\n]/.test(openMausBotApiKey)) throw new Error("OPENMAUSBOT_API_KEY contains invalid line breaks");
   const workspaceRoot = (env.MONITOR_WORKSPACE_ROOT?.trim() || join(homedir(), "MonitorBot", "workspace")).normalize("NFC");
+  // Retest G2 P2: a folder that contains the home folder (/Users) or is the home folder through a link is refused too.
+  const realRoot = (() => { try { return realpathSync(workspaceRoot); } catch { return resolve(workspaceRoot); } })();
+  const realHome = (() => { try { return realpathSync(homedir()); } catch { return resolve(homedir()); } })();
   if (!isAbsolute(workspaceRoot) || /[\u0000\r\n]/.test(workspaceRoot) || resolve(workspaceRoot) === resolve("/")
-    || resolve(workspaceRoot) === resolve(homedir())) {
+    || resolve(workspaceRoot) === resolve(homedir()) || realRoot === realHome || realHome.startsWith(realRoot.replace(/\/$/, "") + "/")) {
     throw new Error("MONITOR_WORKSPACE_ROOT must be an absolute folder other than / and the home folder");
   }
 

@@ -91,10 +91,13 @@ abstract class LocalSnapshotAdapter implements SourceAdapter {
   protected abstract load(): Promise<{ records: unknown[]; observedAt: string; freshnessSeconds: number | null }>;
 
   private current(): Promise<FixtureSourceAdapter | SourceAdapterError> {
+    // Retest G2 P2: a record the fixture adapter refuses (a line that is JSON but not an object, a too-long id) threw
+    // out of verify/readObject; it is the same "record invalid" error as any other bad record.
     this.snapshot ??= this.load().then(
       (loaded) => new FixtureSourceAdapter({ sourceId: this.options.sourceId, scope: this.options.scope, ...loaded }),
-      (error) => error instanceof SourceAdapterError ? error : new SourceAdapterError("SOURCE_UNAVAILABLE", "本机来源读取失败。"),
-    );
+    ).catch((error: unknown) => error instanceof SourceAdapterError ? error
+      : error instanceof Error && !(error as { code?: string }).code ? new SourceAdapterError("SOURCE_RECORD_INVALID", "本机来源里有读不懂的记录。")
+        : new SourceAdapterError("SOURCE_UNAVAILABLE", "本机来源读取失败。"));
     return this.snapshot;
   }
 
