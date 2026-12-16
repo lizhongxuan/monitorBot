@@ -1,0 +1,39 @@
+.mb-dialog.up-dialog { width: min(620px, 100vw); overflow-wrap: anywhere; }
+.up-dialog .mb-dialog-head { margin-bottom: 8px; }
+.up-dialog .mb-dialog-head button:first-child:not([aria-label]) { font-size: 14px; color: var(--accent); }
+.up-dialog .mb-dialog-head button[aria-label="关闭"] { font-size: 22px; line-height: 1; }
+.up-list { display: grid; gap: 8px; margin: 10px 0; }
+.up-list button { text-align: left; display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--edge); border-radius: 10px; color: inherit; }
+.up-list button:hover, .up-list button:focus-visible { border-color: #aaa7ff; background: #f6f6ff; }
+.up-list small { color: var(--subtle); font-size: 13px; }
+.up-facts { flex-wrap: wrap; gap: 6px 12px; margin: 8px 0 12px; font-size: 14px; }
+.up-facts small { color: var(--subtle); }
+.up-facts .task-state { margin-left: auto; }
+.up-transcript > button { color: var(--accent); font-size: 13px; margin-bottom: 8px; }
+.up-entries { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.up-entries li { display: grid; gap: 4px; padding: 10px 12px; border-radius: 10px; background: #f7f8fb; font-size: 14px; line-height: 1.6; }
+.up-entries time { color: var(--subtle); font-size: 12px; }
+.up-entries b { font-weight: 600; font-size: 13px; }
+.up-entries pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.6; max-height: 320px; overflow: auto; }
+.up-entries details pre { font: 12px/1.6 ui-monospace, monospace; background: #fff; border-radius: 8px; padding: 8px 10px; margin: 4px 0 8px; }
+.up-entries summary { cursor: pointer; color: var(--accent); width: fit-content; font-size: 13px; }
+.up-entries .up-sent { background: #f3f3ff; }
+.up-entries .up-reply { background: #fff; border: 1px solid var(--edge); }
+.up-entries .up-reply[data-failed] { border-color: #e8b4b4; }
+.up-entries .up-text > * { margin-block: 4px; }
+.up-entries .up-tool[data-ok="false"] b { color: #b63538; }
+.up-entries .up-tool[data-ok="true"] b { color: #10725a; }
+.up-entries .up-target { font-size: 12px; color: #39469a; background: none; padding: 0; }
+.up-entries .up-card { background: #fff6e8; }
+.up-entries .up-card[data-answer="allow"] { background: #edf9f4; }
+.up-entries .up-card[data-answer="deny"] { background: #fff2f1; }
+.up-entries .up-note { background: none; border-left: 2px solid var(--edge); border-radius: 0; color: var(--subtle); }
+.up-entries .up-note span { font-size: 13px; }
+/* Bot 设置: the main Bot's model, and what each sub-Bot runs on. */
+.bot-model { display: grid; gap: 8px; margin: 4px 0 6px; }
+.bot-model label { display: grid; gap: 4px; font-size: 13px; color: var(--subtle); }
+.bot-model select { font-size: 14px; padding: 7px 9px; border: 1px solid var(--edge); border-radius: 8px; background: #fff; color: inherit; }
+.bot-model .mb-line { gap: 8px; flex-wrap: wrap; }
+.bot-model .text-link { font-size: 13px; }
+.bot-sub-model { color: var(--subtle); font-size: 12px; }
+@media (max-width: 520px) { .up-facts .task-state { margin-left: 0; } }

@@ -13,6 +13,7 @@ import "./chat.css";
 import "./sessions.css";
 import { BotTasks } from "./BotTasks";
 import { BotSettings } from "./BotSettings";
+import { UpstreamSessions } from "./UpstreamSessions";
 import { MemorySettings } from "./MemorySettings";
 import { MainRail, SessionSide, StageTrack, StepList, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
 import { appendLine, doingLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
@@ -46,6 +47,7 @@ const paths = {
   doc: "M6 3h9l4 4v14H6zM9 12h7M9 16h5",
   sliders: "M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
   layers: "M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5",
+  trace: "M4 6h16M4 12h9M4 18h6M16 14l4 4-4 4",
 };
 function Icon({ name }: { name: keyof typeof paths }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24"><path d={paths[name]} /></svg>;
@@ -129,6 +131,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const [drawerProblem, setDrawerProblem] = useState("");
   const [loading, setLoading] = useState(false);
   const [activity, setActivity] = useState(false);
+  const [upstream, setUpstream] = useState(false);
   const [parallelText, setParallelText] = useState("");
   const [listRevision, setListRevision] = useState(0);
   // PA-03b task controls.
@@ -849,6 +852,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       settings={() => open("Bot 设置")} pickGoal={showGoal} />
     : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain}>{taskPanel(false)}</SubRail> : null;
   const meta = row && rowMeta(row);
+  // The upstream threads behind this session: the main chat's own, or a task's planning, trial and work threads.
+  const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
+    : row?.taskId ? { task: row.taskId } : row?.chatId ? { chat: row.chatId } : undefined;
   const liveCount = cards.filter(m => m.kind === "live" && !m.expired).length;
 
   return <div className={"mb-workspace" + (foldSide ? " fold-side" : "") + (foldRail ? " fold-rail" : "")}>
@@ -868,6 +874,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             </>}
         </span>
         <span className="mb-line">
+          {upTarget && <button className="up-open" aria-label="上游会话" title="上游会话：Bot 实际跑的消息、工具和确认" aria-haspopup="dialog"
+            onClick={() => setUpstream(true)}><Icon name="trace" /></button>}
           <button aria-label="会话设置" title="会话设置" aria-haspopup="dialog" onClick={() => open("会话设置")}><Icon name="more" /></button>
           <button className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"} title={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
             aria-expanded={phone ? undefined : !foldRail} aria-haspopup={phone ? "dialog" : undefined} onClick={toggleRail}><Icon name="rail" /></button>
@@ -1007,6 +1015,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     <aside className="mb-rail" aria-label={isMain ? "进度" : "任务详情"}>{!phone && rail}</aside>
     {visible && <BotTasks dialogOnly go={({ chatId, turnId }) => openChat(chatId, turnId)} fold={() => undefined}
       revision={chat?.updatedAt} showList={activity} closeList={() => setActivity(false)} />}
+    {visible && <UpstreamSessions target={upstream ? upTarget : undefined} close={() => setUpstream(false)}
+      heading={isMain ? name + " 的主会话" : "子会话「" + (row?.title ?? "") + "」"} />}
     <dialog ref={dialog} className="mb-dialog" aria-label={drawer} data-view={drawer} onCancel={close} onClose={() => setDrawer(undefined)}
       onClick={event => {
         if (event.target !== event.currentTarget) return;
@@ -1026,6 +1036,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       : drawer === "详情" ? <div className="mb-rail-dialog">{rail}</div>
       : drawer === "会话设置" ? <div className="mb-list">
         <p className="mb-dialog-note">{isMain ? `${name} 和你只用这一个会话长期对话。要并行做别的事，点输入框左侧「＋」另开子会话。` : `${row?.title ?? ""} · ${row?.exec ?? ""} · ${meta?.label ?? ""}`}</p>
+        <button disabled={!upTarget} onClick={() => { close(); setUpstream(true); }}><Icon name="trace" />上游会话</button>
         <button onClick={() => { close(); setActivity(true); }}><Icon name="health" />活动与用量</button>
         <button disabled={!chat?.messages.length} onClick={() => { close(); exportChat(); }}><Icon name="doc" />导出会话</button>
         <button onClick={() => open("Bot 设置")}><Icon name="sliders" />Bot 设置</button>
