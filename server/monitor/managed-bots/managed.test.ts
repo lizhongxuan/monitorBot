@@ -314,11 +314,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect([...fake.bots.values()].filter(b => b.id !== "main" && b.soul !== PLANNER_SOUL)).toHaveLength(1);
     // L1: every plan went to the planning Bot (no tools), none to the main Bot.
     const planner = plannerOf({ id: "main", name: "moni", instanceId: "local", model: "demo", intensity: "" });
-    // API engines (as OpenMausBot names them) plan with no tools at all; CLI engines keep only their native tools.
-    for (const id of ["openaiCompat", "openai-compat", "openai-compat-2", "groq"])
-      expect(plannerOf({ id: "main", name: "moni", instanceId: id, model: "m", intensity: "" }).managed!.toolScope.allow).toEqual([]);
-    for (const id of ["kiro", "codex", "minimaxCodeAgent"])
-      expect(plannerOf({ id: "main", name: "moni", instanceId: id, model: "m", intensity: "" }).managed!.toolScope.allow).toEqual(["native:*"]);
+    // Tool final audit P2-5: by the executor's own driverKind, not the instance's name. API engines plan with no tools
+    // at all (any instance id); CLI engines, and an engine whose kind was never read, keep only their native tools.
+    for (const kind of ["openai-compat", "groq", "mistral", "piAgent"])
+      expect(plannerOf({ id: "main", name: "moni", instanceId: "my-own-name", model: "m", intensity: "" }, kind).managed!.toolScope.allow).toEqual([]);
+    for (const kind of ["kiroAgent", "codex", "minimaxCodeAgent", undefined])
+      expect(plannerOf({ id: "main", name: "moni", instanceId: "openai-compat", model: "m", intensity: "" }, kind).managed!.toolScope.allow).toEqual(["native:*"]);
     expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, browser: false, toolScope: { allow: ["native:*"], deny: [] } });
     expect(fake.messages.filter(x => x.text.includes("你是主 Bot moni")).every(x => x.bot === "planner")).toBe(true);
     const trials = await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind='trial'");

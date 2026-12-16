@@ -8,7 +8,7 @@ import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
-import { bindings, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
 import { lessonsFor, versionTools } from "../tools/handlers.ts";
 import { requireListed } from "../../routes/monitor/kiro-models.ts";
@@ -625,7 +625,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
   // L1: the plan goes to the tool-less planning Bot. A failure to set it up is counted by converse (its verify fails).
-  const planner = plannerOf(input.profile);
+  const planner = plannerOf(input.profile, await driverKindOf(origin, input.profile.instanceId));
   if (!plan.native_run) {
     // Audit P0-1: a planning Bot the executor refuses ends the plan with the executor's own reason, not six
     // silent retries and "换个说法". An unreachable executor is still waited for (converse sees it).
@@ -929,8 +929,9 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (live) return live;
     if (!spec) return;
     const botId = randomUUID();
-    await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,'CREATING',$8,$9)`, [...owner(tx), botId, plan.capability, spec.name, spec.duty, spec.limits.idleReclaimMinutes, p.taskId]);
+    await tx.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id,expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'CREATING',$8,$9,CASE WHEN $10::int IS NULL THEN NULL ELSE clock_timestamp()+make_interval(hours=>$10::int) END)`,
+      [...owner(tx), botId, plan.capability, spec.name, spec.duty, spec.limits.idleReclaimMinutes, p.taskId, spec.temporary?.ttlHours ?? null]);
     await tx.query(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
       VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,$7,'CREATING')`, [...owner(tx), botId, randomUUID(), JSON.stringify(spec), specHash(spec)]);
     await tx.query(`UPDATE monitor_managed_bots SET status='TRIAL' WHERE id=$1`, [botId]);

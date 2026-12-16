@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, enqueueJob } from "../store/repositories.ts";
+import { expireTemporaryBots } from "./handlers.ts";
+import { sweepInvestigations } from "../investigations.ts";
 
 // The tool line's timed work, run by the worker every few seconds (database only, no model call):
 // - design 6.11 / audit P1-9: a rule or collector moni paused is resumed at its deadline and the owner is told;
@@ -110,18 +112,55 @@ async function ageBots(tx: StoreTransaction, now: Date) {
   return { archived, stale };
 }
 
+/**
+ * Design 10.4: rules and collectors age by last_used_at (a rule judged an event, a collector collected).
+ * 14 days unused: stale and one reminder; 30 days: archived (never deleted, never paused: asset_archive
+ * restore:true brings it back) and one reminder. Used again after that: back to active by itself.
+ */
+async function ageConfigs(tx: StoreTransaction, now: Date) {
+  const out = { archived: 0, stale: 0 };
+  for (const [type, table, word] of [["rule", "rules", "规则"], ["collector", "collectors", "采集器"]] as const) {
+    // An automatic mark is taken back once the asset is used again (a manual archive stays).
+    await tx.query(`UPDATE monitor_asset_states s SET state='active',reason='又用上了，自动恢复',changed_at=clock_timestamp() FROM ${table} c
+      WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.asset_type=$4 AND s.asset_id=c.id::text
+        AND c.organization_id=s.organization_id AND c.project_id=s.project_id AND s.state IN ('stale','archived') AND s.reason LIKE '%天没用%'
+        AND c.last_used_at>s.changed_at`, [...owner(tx), type]);
+    for (const [state, days] of [["archived", ARCHIVE_DAYS], ["stale", STALE_DAYS]] as const) {
+      const rows = (await tx.query<{ id: string; name: string }>(`INSERT INTO monitor_asset_states (organization_id,project_id,user_id,asset_type,asset_id,state,reason)
+        SELECT $1,$2,$3,$4,c.id::text,$5,$6 FROM ${table} c
+          LEFT JOIN monitor_asset_states s ON s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.asset_type=$4 AND s.asset_id=c.id::text
+        WHERE c.organization_id=$1 AND c.project_id=$2 AND c.last_used_at<$7::timestamptz-make_interval(days=>$8)
+          AND (s.state IS NULL OR s.state='active' OR (s.state='stale' AND $5='archived' AND s.reason LIKE '%天没用%'))
+        ON CONFLICT (organization_id,project_id,user_id,asset_type,asset_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,changed_at=clock_timestamp()
+        RETURNING asset_id AS id, (SELECT name FROM ${table} WHERE id::text=asset_id) AS name`,
+        [...owner(tx), type, state, `${days} 天没用，${state === "archived" ? "自动归档（没有删除，可恢复）" : "标为可能过期"}`, now, days])).rows;
+      for (const r of rows) await notice(tx, `asset-${state}:${type}:${r.id}:${now.toISOString().slice(0, 10)}`,
+        `${word}「${r.name ?? r.id.slice(0, 8)}」${days} 天没用，${state === "archived" ? "已自动归档" : "可能过期"}`,
+        state === "archived" ? `没有删除、也没有停：检索里不再默认出现。要留着就告诉 moni「恢复${word}${r.name ?? ""}」（asset_archive restore）。`
+          : `再过 ${ARCHIVE_DAYS - STALE_DAYS} 天还没用就自动归档。还要用就不用管；不要了可以让 moni 停用它。`);
+      out[state] += rows.length;
+    }
+  }
+  return out;
+}
+
 /** One pass for every active member of a project. */
 export async function toolSweep(database: MonitorDatabase, projectScope: StoreScope, now = new Date()) {
   const members = (await database.transaction(projectScope, tx => tx.query<{ userId: string }>(`SELECT user_id AS "userId" FROM project_memberships
     WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`, [projectScope.organizationId, projectScope.projectId]))).rows;
-  const out = { pauses: 0, approvals: 0, archived: 0, stale: 0 };
+  const out = { pauses: 0, approvals: 0, archived: 0, stale: 0, expired: 0, investigated: 0, fellBack: 0 };
   for (const { userId } of members) {
     await database.transaction({ ...projectScope, userId }, async tx => {
       out.pauses += await endPauses(tx, now);
       out.approvals += await expireApprovals(tx, now);
-      const aged = await ageBots(tx, now);
-      out.archived += aged.archived;
-      out.stale += aged.stale;
+      out.expired += await expireTemporaryBots(tx, now);
+      const inv = await sweepInvestigations(tx, now);
+      out.investigated += inv.decided;
+      out.fellBack += inv.fellBack;
+      for (const aged of [await ageBots(tx, now), await ageConfigs(tx, now)]) {
+        out.archived += aged.archived;
+        out.stale += aged.stale;
+      }
     });
   }
   return out;

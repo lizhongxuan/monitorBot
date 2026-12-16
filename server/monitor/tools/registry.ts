@@ -57,7 +57,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) =>
 export const REGISTRY: readonly RegistryEntry[] = [
   // ----- group 1: management (main Bot only) -----
   { no: 1, name: "bot_create", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
-    description: "Create a sub-Bot from a full spec (same JSON as a plan's subBot); it is trial-run before any task. 建子 Bot。",
+    description: "Create a sub-Bot from a full spec (same JSON as a plan's subBot); it is trial-run before any task. spec.temporary {ttlHours} makes it end by itself. 建子 Bot、临时子 Bot。",
     keywords: ["建 bot", "新建子 bot", "创建机器人", "组队", "加一个助手", "create bot", "new sub-bot", "专长"],
     inputSchema: obj({ spec: { type: "object", description: "SubBotSpec: name, duty, instructions, capabilities, model, tools, folder, limits, trial, moniTools?" } }, ["spec"]) },
   { no: 2, name: "bot_disable", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
@@ -102,9 +102,10 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["收回授权", "撤销权限", "取消授权", "revoke grant", "收权"],
     inputSchema: obj({ grant: uuid, reason: str(200) }, ["grant", "reason"]) },
   { no: 11, name: "rule_manage", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "outside",
-    description: "A trigger rule: list, pause (reason, at most hours), resume the version that was running, or (owner's card, with reason) activate a reviewed version or roll back. 规则管理。",
-    keywords: ["规则", "告警规则", "暂停规则", "恢复规则", "回滚规则", "启用规则", "rule", "alert rule", "阈值"],
-    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "activate", "rollback"] }, rule: uuid, version: { type: "integer", minimum: 1 },
+    description: "A trigger rule: list, pause (reason, at most hours), resume the version that was running, update (a new draft version, replayed on recent data first), or (owner's card, with reason) activate a reviewed version or roll back. 规则管理。",
+    keywords: ["规则", "告警规则", "暂停规则", "恢复规则", "回滚规则", "启用规则", "改规则", "rule", "alert rule", "阈值"],
+    inputSchema: obj({ action: { enum: ["list", "pause", "resume", "update", "activate", "rollback"] }, rule: uuid, version: { type: "integer", minimum: 1 },
+      definition: { type: "object", description: "update: the new rule definition (replayed on the source's last 7 days; too many alerts is refused)." },
       reason: str(300, "Why; required for pause, activate and rollback (the owner reads it on the card)."), hours: pauseHours }, ["action"]),
     confirm: { when: "activate, rollback", action: "alert.criteria.change" } },
   { no: 12, name: "collector_manage", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "outside",

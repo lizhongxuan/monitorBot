@@ -51,6 +51,19 @@ export const kiroUnavailable=(reason?:string)=>"读不到 Kiro 的模型列表"+
  * has the default; when that read fails the default stays and `note` says why.
  * waitKiroMs: how long a caller may wait for a first Kiro read (0: never).
  */
+const kinds=new Map<string,string>();
+/**
+ * Tool final audit P2-5: an instance's engine kind, as the executor reports it (GET /api/instances driverKind).
+ * The last kind read is kept, so an executor that is briefly unreachable does not flip what the planner expects.
+ */
+export async function driverKindOf(origin:string,instanceId:string):Promise<string|undefined> {
+  try {
+    const {instances}=await native<{instances:Instance[]}>(origin,"instances");
+    for(const i of instances)if(typeof i.driverKind==="string")kinds.set(origin+"\n"+i.instanceId,i.driverKind);
+  } catch { /* keep the last kind read */ }
+  return kinds.get(origin+"\n"+instanceId);
+}
+
 export async function engines(origin:string,{waitKiroMs=0,refreshKiro=false}={}):Promise<BotDirectory["engines"]> {
   const {instances}=await native<{instances:Instance[]}>(origin,"instances");
   return Promise.all(instances.filter(i=>i.snapshot.state==="available" && i.snapshot.authenticated && i.models?.options?.length)

@@ -215,6 +215,8 @@ export interface GatewayEnv {
   /** Tests: a registry and handlers of their own. */
   registry?: readonly RegistryEntry[];
   handlers?: Record<string, Handler>;
+  /** Tests: the thread's token use instead of the executor's usage ledger. */
+  usage?: ThreadUsage;
 }
 const envs = new WeakMap<MonitorDatabase, GatewayEnv>();
 /** The gateway runtime for this database (set by the gateway route); an approved card runs its call with it. */
@@ -258,17 +260,26 @@ async function taskOfKey(tx: StoreTransaction, bot: TokenRow, key: unknown): Pro
   if (k.expired) return "这个 task_key 已过期（任务键最长有效 " + TASK_KEY_HOURS + " 小时）。停下说明做到哪里。";
   if (k.revoked_at) return "这个 task_key 已失效（任务已暂停、取消、改版或开始了新的尝试）。用最新一条任务消息里的 task_key；没有就停下说明。";
   const t = (await tx.query<{ id: string; receipt: string; revision: number; attempt: number; status: string; workspace_path: string | null;
-    managed_bot_id: string | null; managed_version: number | null; capability: string | null; bound: boolean }>(
-    `SELECT t.id,t.receipt,t.revision,t.attempt,t.status,t.workspace_path,t.managed_bot_id,t.managed_version,b.capability,
+    managed_bot_id: string | null; managed_version: number | null; capability: string | null; bound: boolean; thread_id: string | null; max_tokens: number | null }>(
+    `SELECT t.id,t.receipt,t.revision,t.attempt,t.status,t.workspace_path,t.managed_bot_id,t.managed_version,b.capability,t.thread_id,
        EXISTS (SELECT 1 FROM monitor_managed_bot_versions v WHERE v.managed_bot_id::text=t.managed_bot_id AND v.version=t.managed_version
-         AND v.upstream_bot_id=$5) AS bound
+         AND v.upstream_bot_id=$5) AS bound,
+       (SELECT (v.spec->'limits'->>'maxTokensPerTask')::int FROM monitor_managed_bot_versions v WHERE v.managed_bot_id::text=t.managed_bot_id
+         AND v.version=t.managed_version) AS max_tokens
      FROM monitor_tasks t LEFT JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
      WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, [...owner(tx), k.task_id, bot.bot_id])).rows[0];
   if (!t || !t.bound || t.revision !== k.task_revision || t.attempt !== k.attempt || !["RUNNING", "NEEDS_CONFIRM"].includes(t.status))
     return "这个 task_key 对应的这次执行已结束或已变化，不能再用。";
   return { id: t.id, receipt: t.receipt, revision: t.revision, attempt: t.attempt, workspace: t.workspace_path, managedBotId: t.managed_bot_id,
-    version: t.managed_version, capability: t.capability };
+    version: t.managed_version, capability: t.capability, thread: t.thread_id, maxTokens: t.max_tokens ?? DEFAULT_TASK_TOKENS };
 }
+
+/** The spec default (LIMIT_DEFAULTS.maxTokensPerTask) for a version that predates limits. */
+const DEFAULT_TASK_TOKENS = 200_000;
+/** Design 4.5 / 9.3: what one call may still add to the thread (its result read back by the model, about 4 bytes a token). */
+export const CALL_TOKEN_ESTIMATE = Math.ceil(8 * 1024 / 4);
+/** Tokens a thread has used, from the executor's usage ledger; tests replace it. Unknown -> null. */
+export type ThreadUsage = (origin: string, thread: string | null) => Promise<{ input: number; output: number } | null>;
 
 // ----- one tools/call -----
 
@@ -331,6 +342,8 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     }
     const def = entry(tool, registry);
     let task: TaskContext | undefined;
+    // Design 4.5 / 9.3: the thread's token use when this call was checked, and the task's token budget (sub-Bot calls).
+    let meter: { used: number; budget: number } | undefined;
     const record = async (o: Omit<CallOutcome, "outcome"> & { outcome: CallOutcome["outcome"] | "STARTED"; dedupe?: string | undefined; confirmation?: string;
       approvalTask?: string; storeResult?: boolean }): Promise<CallOutcome> => {
       const text = cut(o.result.text);
@@ -339,13 +352,15 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       const argsText = JSON.stringify(raw);
       const stored = Buffer.byteLength(argsText) > MAX_ARGS_BYTES ? JSON.stringify({ _omitted: "too large", bytes: Buffer.byteLength(argsText) }) : argsText;
       await tx.query(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,task_id,task_revision,attempt,tool,via,args,
-          outcome,error_code,result_bytes,ms,risk,effect,args_sha256,dedupe_key,runner,result,confirmation_id,approval_task_id,finished_at)
+          outcome,error_code,result_bytes,ms,risk,effect,args_sha256,dedupe_key,runner,result,confirmation_id,approval_task_id,finished_at,
+          thread_tokens,token_budget)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
-          CASE WHEN $14 IN ('STARTED','NEEDS_APPROVAL') THEN NULL ELSE clock_timestamp() END)`,
+          CASE WHEN $14 IN ('STARTED','NEEDS_APPROVAL') THEN NULL ELSE clock_timestamp() END,$26,$27)`,
         [callId, ...owner(tx), row.id, row.bot_id, row.role, task?.id ?? null, task?.revision ?? null, task?.attempt ?? null, (tool || "?").slice(0, 64), via,
           stored, o.outcome, o.code ?? null, Buffer.byteLength(text), Date.now() - started,
           def?.risk ?? null, def?.effect ?? null, sha(JSON.stringify(canonical(raw))), o.dedupe ?? null, RUNNER,
-          o.storeResult === false ? null : text, o.confirmation ?? null, o.approvalTask ?? null]);
+          o.storeResult === false ? null : text, o.confirmation ?? null, o.approvalTask ?? null,
+          meter ? Math.min(meter.used, 2_000_000_000) : null, meter?.budget ?? null]);
       return { ...o, outcome: o.outcome === "STARTED" ? "OK" : o.outcome, callId, result: { ...o.result, text } };
     };
     const deny = (code: string, text: string) => record({ outcome: "DENIED", code, result: { text, isError: true } });
@@ -400,6 +415,17 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
         AND outcome<>'DENIED' AND tool<>'moni_find'`,
       [...owner(tx), task?.id ?? null, task?.revision ?? null, task?.attempt ?? null])).rows[0]!;
     if (used.ms >= DAILY_RUN_MS) return { done: await deny("BUDGET_EXCEEDED", `今天工具已运行 ${Math.round(used.ms / 60_000)} 分钟，到上限了。`) };
+    // Design 4.5 / 9.3: a sub-Bot call is metered against its task's token budget, from the executor's own usage
+    // ledger (usage.csv by thread). When this call's result would take the thread past the budget, it is refused first.
+    // shortcut: the usage read happens inside this transaction (10 s timeout); move it before the transaction if calls queue on it.
+    if (task?.thread && task.maxTokens && env.origin) {
+      const usage = await (env.usage ?? (async (o: string, t: string | null) => (await import("../managed-bots/runner.ts")).threadTokens(o, t)))(env.origin, task.thread);
+      if (usage) {
+        meter = { used: usage.input + usage.output, budget: task.maxTokens };
+        if (meter.used + CALL_TOKEN_ESTIMATE > meter.budget) return { done: await deny("TOKEN_BUDGET_EXCEEDED",
+          `这项任务已用 ${meter.used} 个 token，预算 ${meter.budget}；再调用会超出，没有执行。停下，写清楚做到哪里。`) };
+      }
+    }
     if (task && used.attempt >= ATTEMPT_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", `这次执行已调用工具 ${ATTEMPT_CALL_LIMIT} 次，到上限了。停下，写清楚做到哪里。`) };
     if (used.day >= DAILY_CALL_LIMIT) return { done: await deny("BUDGET_EXCEEDED", `今天的工具调用已到 ${DAILY_CALL_LIMIT} 次上限。`) };
 

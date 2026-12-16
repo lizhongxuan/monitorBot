@@ -31,6 +31,7 @@ import { processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS } f
 import { TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS } from "./monitor/tasks.ts";
 import { LocalReminderAdapter, generateTaskResultReminders } from "./monitor/local-reminders.ts";
 import { toolSweep } from "./monitor/tools/sweeps.ts";
+import { openInvestigation } from "./monitor/investigations.ts";
 import { ledgerPass } from "./monitor/ledger/settle.ts";
 import {
   MODEL_JOB_KINDS, SOURCE_EVENT_MODEL, deferToModel, modelBudgetLeft, modelBudgetNote, modelCallReason, recordModelCall,
@@ -2223,6 +2224,8 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
   skipRuleVersionIds?: readonly string[];
   /** Line E: appended to an UNKNOWN reason (the daily model limit was reached). */
   unknownNote?: string;
+  /** Design 7.7: what the 守触发 sub-Bot decided for the rules that could not decide (investigations.ts). */
+  investigated?: { outcome: "RISK" | "PASS"; reason: string };
 } = {}): Promise<Record<string, unknown>> {
   const payload = record(job.payload);
   const sourceEventId = safeText(payload.sourceEventId, 80);
@@ -2267,6 +2270,9 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       matching.push({ config, version: chosen });
     }
     if (!matching.length) return { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源事件已保留。" };
+    // Design 10.4: a rule that judged an event was used now (14/30-day aging in tools/sweeps.ts).
+    await tx.query(`UPDATE rules SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=ANY($3::uuid[])`,
+      [scope.organizationId, scope.projectId, matching.map(m => String(m.config.id))]);
 
     const results: Array<{ eventId: string; outcome: string }> = [];
     for (const { config, version } of matching) {
@@ -2274,6 +2280,10 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       if (!ruleVersionId || options.skipRuleVersionIds?.includes(ruleVersionId)) continue;
       const definition = record(version.definition);
       const verdict = evaluateDefinition(definition, eventPayload);
+      if (verdict.outcome === "UNKNOWN" && options.investigated) {
+        verdict.outcome = options.investigated.outcome;
+        verdict.reason = options.investigated.reason.slice(0, 2_000);
+      }
       if (verdict.outcome === "UNKNOWN" && options.unknownNote) verdict.reason = `${verdict.reason} ${options.unknownNote}`.slice(0, 2_000);
       const story = definition.scenario === "release-stories";
       const releaseId = safeText(eventPayload.releaseId,100);
@@ -2845,6 +2855,9 @@ async function saveCollectorPage(
           AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
       [...values, page.nextCursor, page.observedAt],
     );
+    // Design 10.4: a collector that collected was used now (14/30-day aging in tools/sweeps.ts).
+    await tx.query(`UPDATE collectors SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+      [values[0], values[1], values[2]]);
     return { cursor: page.nextCursor, read: page.records.length, emitted, conflicts, observedAt: page.observedAt };
   });
 }
@@ -4224,6 +4237,16 @@ export async function processJob(
     // PA-12: approved rules decide first, with or without a Bot. Only what they cannot
     // decide moves to the model loop; without a Bot it stays UNKNOWN by rule.
     const connection = record(job.payload).objectType === "connection_attempt";
+    // Design 7.7: the 守触发 sub-Bot decided what the rules could not; its verdict is written to the events, no model call.
+    const investigated = record(record(job.payload).investigated);
+    if (job.kind === SOURCE_EVENT_MODEL && (investigated.outcome === "RISK" || investigated.outcome === "PASS")) {
+      const result = await evaluateSourceEvent(database, scope, job, { investigated: { outcome: investigated.outcome, reason: safeText(investigated.reason, 2_000) } });
+      const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { ...result, investigated: true } }));
+      if (!done) throw new Error("LEASE_LOST");
+      return;
+    }
+    // Design 7.7: with managed sub-Bots on, a rule that cannot decide also opens a 守触发 investigation (even without a model Bot).
+    const investigate = !connection && job.kind === "source.event.evaluate" && !!config.managedRoot && !!config.localTaskOrigin;
     if (botAdapter && !connection && job.kind === SOURCE_EVENT_MODEL) {
       // Line E (P2-2): over the daily model limit the rest is decided by rule (UNKNOWN 待确认) for a person.
       const budget = await database.transaction(scope, (tx) => modelBudgetLeft(tx));
@@ -4239,13 +4262,19 @@ export async function processJob(
       await processBotSubmission(database, scope, job, config, botAdapter);
       return;
     }
-    const split = botAdapter && !connection && job.kind === "source.event.evaluate"
+    const split = (botAdapter || investigate) && !connection && job.kind === "source.event.evaluate"
       ? await database.transaction(scope, (tx) => sourceEventModelSplit(tx, job)) : { reasons: [], modelRuleVersionIds: [] };
     if (split.reasons.length) {
       // Line E (P2-1): rules that decide keep their result now; only the rest waits for the model.
       const decided = await evaluateSourceEvent(database, scope, job, { skipRuleVersionIds: split.modelRuleVersionIds });
       if (!(await database.transaction(scope, (tx) => deferToModel(tx, job, split.reasons, { ruleResults: (decided.results as unknown[] | undefined) ?? [] })))) {
         throw new Error("LEASE_LOST");
+      }
+      if (investigate) {
+        const p = record(job.payload);
+        await openInvestigation(database, scope, { origin: config.localTaskOrigin!, job, sourceEventId: safeText(p.sourceEventId, 80),
+          objectRef: safeText(p.objectRef, 500), objectType: safeText(p.objectType, 120), ruleVersionIds: split.modelRuleVersionIds, reasons: split.reasons })
+          .catch(() => process.stderr.write("event investigation failed\n"));
       }
       return;
     }
