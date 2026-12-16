@@ -1507,7 +1507,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         s = (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string; messages: { content: string }[] }>();
         if (s.status === "READY" || s.status === "FAILED") return s;
       }
-      throw new Error("main turn did not settle: " + JSON.stringify(s).slice(0, 600));
+      throw new Error("main turn did not settle: " + JSON.stringify(await q("SELECT seq,status,left(message,60) AS m,left(answer,80) AS a,native_run FROM monitor_chat_turns WHERE chat_id=$1 AND status<>$$READY$$ ORDER BY seq", [main])).slice(0, 1500));
     };
     try {
       await say("我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");
