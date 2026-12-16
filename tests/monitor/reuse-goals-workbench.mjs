@@ -304,8 +304,8 @@ try {
   await dialog.getByText("已返回结果").waitFor();
   await page.keyboard.press("Escape");
   assert(!/待处理|持续监控|发起长任务|目标任务/.test(await page.locator(".mb-workspace").innerText()));
-  // Asking for tasks shows the sub-session list instead of sending a message.
-  await input.fill("发起长任务");
+  // Asking to see tasks shows the sub-session list instead of sending a message (a create-intent like 发起长任务 is sent, retest H P2).
+  await input.fill("查看全部任务");
   await input.press("Enter");
   assert.equal(await input.inputValue(),"");
   await page.waitForFunction(()=>!!document.activeElement?.closest(".mb-side"));
