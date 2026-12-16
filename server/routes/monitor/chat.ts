@@ -719,10 +719,14 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         // Retest E P1-8 / P1-10: a turn left SUBMITTING (the process stopped mid-send), SUBMIT_UNKNOWN, or waiting on a
         // card it already answered and never heard back from, kept the main session read-only for good. Three minutes
         // after the message it ends FAILED with a plain line, so the owner can send again.
+        // Retest N13: a turn that still has a live thread is re-queried first (below); only a turn that cannot be
+        // re-queried (no thread, or a SUBMIT_UNKNOWN with no run to poll) ends at 3 minutes. A re-queryable turn is
+        // given much longer (15 minutes) as a last-resort backstop, so a slow-but-alive turn is not killed early.
         if (["SUBMIT_UNKNOWN", "WAITING_APPROVAL"].includes(chat.status) && !(chat.status === "WAITING_APPROVAL" && chat.run?.pending)) {
+          const requeryable = !!chat.thread && (["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && !!chat.run));
           const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
-            WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-interval '3 minutes'`,
-            [...owner(tx), chat.turnId, STUCK_TURN]);
+            WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-make_interval(mins=>$6)`,
+            [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
           if (ended.rowCount) return;
         }
         // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
