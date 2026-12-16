@@ -294,8 +294,42 @@ export function keptBrowserSession(env: NodeJS.ProcessEnv): { browser: string; c
   return fresh;
 }
 
+// Tool registry (full line): a gateway tool reuses the member's own HTTP route in process (app.inject), acting
+// with exactly the roles of the member its token was issued for. The request carries a per-process secret that
+// never leaves memory, so nothing outside this process can take this path; it is checked before anything else.
+const internalSecrets=new WeakMap<FastifyInstance,string>();
+const INTERNAL_HEADER="x-monitor-internal";
+const INTERNAL_ACTOR="x-monitor-internal-actor";
+
+/** Headers for an in-process request (app.inject only) that acts as this actor. */
+export function internalHeaders(app: FastifyInstance, actor: Actor): Record<string,string> {
+  const secret=internalSecrets.get(app);
+  if(!secret)throw new Error("authentication not installed");
+  return {[INTERNAL_HEADER]:secret,[INTERNAL_ACTOR]:Buffer.from(JSON.stringify(actor)).toString("base64url")};
+}
+
+function internalActor(app: FastifyInstance, request: FastifyRequest): Actor|undefined {
+  const supplied=request.headers[INTERNAL_HEADER];
+  if(supplied===undefined)return;
+  const secret=internalSecrets.get(app);
+  // A real socket never carries it: light-my-request marks injected requests.
+  const injected=(request.raw as {_lightMyRequest?: unknown})._lightMyRequest!==undefined;
+  if(!injected || !sameSecret(supplied,secret))return;
+  try {
+    const a=JSON.parse(Buffer.from(String(request.headers[INTERNAL_ACTOR]??""),"base64url").toString()) as Actor;
+    return typeof a?.userId==="string" && typeof a.organizationId==="string" && typeof a.projectId==="string" && Array.isArray(a.roles) ? a : undefined;
+  } catch { return; }
+}
+
 export function installAuthentication(app: FastifyInstance, config: AppConfig): void {
   app.decorateRequest("actor", null);
+  internalSecrets.set(app,randomBytes(32).toString("base64url"));
+  app.addHook("onRequest",async (request,reply)=>{
+    if(request.headers[INTERNAL_HEADER]===undefined)return;
+    const actor=internalActor(app,request);
+    if(!actor)return reply.code(403).send({error:{code:"FORBIDDEN",message:"forbidden"}});
+    request.actor=actor;
+  });
   const profile=config.personal;
   if(profile){
     if(config.oidc || config.localFixtureAuth || config.trustedProxies?.length ||
@@ -323,6 +357,7 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
     });
     app.addHook("onClose",async()=>{ if(onIpc)process.off("message",onIpc); onIpc=undefined; });
     app.addHook("onRequest",async (request,reply)=>{
+      if(request.actor)return; // an in-process tool request (internalActor), already authenticated
       reply.header("X-Frame-Options","DENY");
       reply.header("Cross-Origin-Resource-Policy","same-origin");
       const host=request.headers.host?.toLowerCase();
@@ -360,6 +395,7 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
     return;
   }
   app.addHook("preHandler", async (request, reply) => {
+    if (request.actor) return; // an in-process tool request (internalActor), already authenticated
     if (!request.url.startsWith("/api/monitor/")) return;
     const path = request.url.split("?", 1)[0];
     if (path === "/api/monitor/auth/options" || path === "/api/monitor/fixture-login"

@@ -4,7 +4,8 @@ import type { StoreScope, StoredJob, StoreTransaction } from "./store/types.ts";
 import {
   appendAudit, beginExternalSubmission, completeJob, finishExternalSubmission, rescheduleJob,
 } from "./store/repositories.ts";
-import { bindings, prefix } from "../routes/monitor/native-bots.ts";
+import { bindings, prefix, type Binding } from "../routes/monitor/native-bots.ts";
+import { issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
@@ -27,7 +28,7 @@ import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledg
 // holder can only append to the archive of its own revision.
 
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger">; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger"> & Partial<Pick<AppConfig, "sessionSecret" | "toolGateway">>; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 // R5 line H: OpenMausBot's default per-Bot thread limit (PA-04), used when the config names none.
 export const DEFAULT_TASK_MAX_RUNNING = 16;
 const LOCAL_QUEUE_MS = 3_000;
@@ -91,6 +92,10 @@ async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow |
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0];
 }
 
+/** What a sub-Bot message says about its MonitorBot tools: this attempt's key, valid only while this attempt runs. */
+export const toolKeyLine = (key: string) => `\n\nMonitorBot 工具（名字以 moni 开头的那组）每次调用都要带参数 task_key："${key}"。` +
+  "它只对这一次执行有效；任务暂停、取消或改版后会失效，以最新一条消息里的为准。不要把它写进产物或回复。";
+
 async function profileFor(tx: StoreTransaction, origin: string | undefined, botId: string | null,
   managed?: { managed_bot_id: string | null; managed_version: number | null }) {
   if (!origin || !botId) return;
@@ -137,7 +142,7 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
     if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
     return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}),
-      ...(deps.config.ledger ? { ledger: true } : {}) }, scope, job);
+      ...(deps.config.ledger ? { ledger: true } : {}), ...(deps.config.toolGateway ? { gateway: deps.config.toolGateway.url } : {}) }, scope, job);
   }
   throw new Error("UNKNOWN_JOB_KIND");
 }
@@ -189,7 +194,11 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
     const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
-    return { task, profile, brief };
+    // Per-task authorization: a sub-Bot version with its own gateway gets this attempt's task key in every message of it.
+    const server = (profile as Binding).managed?.server;
+    const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
+      revision: p.revision, attempt: p.attempt })) : "";
+    return { task, profile, brief, keyLine };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -229,7 +238,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     });
     return;
   }
-  const { task, profile, brief } = ctx;
+  const { task, profile, brief, keyLine } = ctx;
   let begun = false;
   let holderSeq = p.holderSeq;
   let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | undefined;
@@ -301,9 +310,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    state = await submit(p.continueThread ?? null, p.continueThread ? same : p.reason === "rework" || p.reason === "answer" ? resume : fresh);
+    state = await submit(p.continueThread ?? null, (p.continueThread ? same : p.reason === "rework" || p.reason === "answer" ? resume : fresh) + keyLine);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
-      state = await submit(null, resume);
+      state = await submit(null, resume + keyLine);
   } finally {
     clearInterval(touching);
     inFlight.delete(job.id);

@@ -9,6 +9,7 @@ import {
   renameAssistant, taskChanges,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
+import { settleToolApproval } from "../../monitor/tools/gateway.ts";
 import { getGoal, goalEvents, listGoals, stopGoal } from "../../monitor/ledger/goals.ts";
 import type { GoalState, GoalStopBody } from "../../../web/monitor/src/ledger-contract.ts";
 
@@ -117,6 +118,8 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
         return true;
       });
       if (!served) await respondTask({ database, config }, storeScope(actor), id, confirmationId, request.body);
+      // Tool registry: the card of a main-Bot ALWAYS_CONFIRM call; approved, the server runs that call once.
+      else await settleToolApproval(database, storeScope(actor), id, confirmationId, request.body.behavior === "allow");
       return tx(request, t => getTask(t, id));
     });
     routes.get<{ Querystring: { before?: string } }>("/api/monitor/sessions", {

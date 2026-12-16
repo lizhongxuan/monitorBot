@@ -8,7 +8,9 @@ import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
-import { bindings, engines, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { bindings, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
+import { lessonsFor, versionTools } from "../tools/handlers.ts";
 import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
 import { redactSecrets, requestDigest } from "../../routes/monitor/shared.ts";
@@ -20,7 +22,7 @@ import { blockedRoute, reportRule } from "../ledger/report.ts";
 import { CHOICE_CARD_PREFIX } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
-  DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
+  DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
   TASK_JOB_MAX_ATTEMPTS, TASK_WATCH, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
@@ -47,13 +49,17 @@ export { MANAGED_JOB_KINDS } from "../tasks.ts";
 
 // signal: the job's lease; a lost lease stops a running check command (R6 P2-14).
 // ledger: PA-21 on (MONITOR_LEDGER): a sub-Bot's "blocked" report may send a failed check to the owner.
-export interface ManagedDeps { database: MonitorDatabase; origin: string; root: string; sweepEveryMs?: number; signal?: AbortSignal; ledger?: boolean }
+export interface ManagedDeps { database: MonitorDatabase; origin: string; root: string; sweepEveryMs?: number; signal?: AbortSignal; ledger?: boolean;
+  // Tool registry: the gateway URL a version with moniTools gets its own entry for.
+  gateway?: string }
 
 // UI P1-1: three tries in one planning thread, then three more in a fresh
 // thread (a thread that went wrong tends to stay wrong). Only then does the
 // task stop, with a plain line for the owner; the problems stay in the plan rows.
 const FRESH_PLAN_SEQ = 4;
 const MAX_PLAN_SEQ = 6;
+export const PLANNER_REFUSED = "规划助手没能建起来（执行端拒绝：";
+const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…）" : s + "）";
 export const PLAN_FAILED = `${MAX_PLAN_SEQ} 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。`;
 const MAX_WAIT = 720; // ~1 hour of 5 s waits
 // R6z (real base, PA-20): 4 made 22 hand-overs plan in six waves (the last started 23 s after the first, after
@@ -105,9 +111,13 @@ export function effectiveTools(v: Pick<VersionRow, "spec" | "temporary_grant">, 
 
 export function managedProfile(v: VersionRow, now = Date.now()): Binding {
   const soul = soulOf(v.spec);
+  const scope = effectiveTools(v, now);
+  // Tool registry: a version with moniTools has its own gateway entry (bound to this upstream Bot); fixed with the version.
+  const server = v.spec.moniTools?.length ? gatewayServer(v.upstream_bot_id) : undefined;
   return { id: v.upstream_bot_id, name: upstreamName(v.spec, v.version), instanceId: v.spec.model.instanceId, model: v.spec.model.model,
     intensity: v.spec.model.intensity ?? "",
-    managed: { toolScope: effectiveTools(v, now), cwd: v.spec.folder, soulHash: createHash("sha256").update(soul).digest("hex") } };
+    managed: { toolScope: server ? { allow: [...scope.allow, `mcp:${server}:*`].sort(), deny: scope.deny } : scope, cwd: v.spec.folder,
+      soulHash: createHash("sha256").update(soul).digest("hex"), ...(server ? { server } : {}) } };
 }
 const upstreamName = (spec: SubBotSpec, version: number) => `moni·${spec.name}·v${version}`.slice(0, 40);
 
@@ -154,7 +164,7 @@ type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promis
  */
 async function converse(origin: string, ex: Exchange, profile: Binding, message: string, table: "monitor_task_plans" | "monitor_managed_bot_runs",
   db: { database: MonitorDatabase; user: StoreScope },
-  save: (patch: { thread?: string; run?: NativeRun }) => Promise<boolean>, authorize?: Authorize): Promise<Outcome> {
+  save: (patch: { thread?: string; run?: NativeRun }) => Promise<boolean>, authorize?: Authorize, refuseAll = false): Promise<Outcome> {
   const failure = async (limit: number, reason: string): Promise<Outcome> => {
     const errors = await db.database.transaction(db.user, tx => tx.query<{ errors: number }>(
       `UPDATE ${table} SET errors=errors+1 WHERE id=$1 RETURNING errors`, [ex.id])).then(r => r.rows[0]?.errors ?? limit);
@@ -173,7 +183,8 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       if ("offline" in res && res.offline) return { state: "pending", offline: true };
       return failure(10, res.answer ?? "无法发送");
     }
-    const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}) };
+    const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}),
+      ...(refuseAll ? { refuseAll: true } : {}) };
     const state = await nativeSettle(origin, call, await nativeInspect(origin, call));
     if (state.status === "READY") return { state: "done", text: state.answer ?? "" };
     if (state.status === "WORKING") { if ("run" in state && state.run) await save({ run: state.run }); return { state: "pending" }; }
@@ -205,8 +216,27 @@ export function offlineError(e: unknown): boolean {
 // ----- upstream sub-Bot lifecycle -----
 
 /** Create the version's upstream Bot (idempotent by id) and read it back. */
-async function ensureUpstream(origin: string, v: VersionRow): Promise<"ok" | "retry" | { failed: string }> {
+async function ensureUpstream(deps: ManagedDeps, user: StoreScope, v: VersionRow): Promise<"ok" | "retry" | { failed: string }> {
+  const origin = deps.origin;
   const profile = managedProfile(v);
+  const server = profile.managed!.server;
+  if (server) {
+    // Tool registry: the version's own gateway entry, bound to its upstream Bot (review P0-B), with the version's tools only.
+    // It is added switched off first (the add route drops bot) and then bound and switched on.
+    if (!deps.gateway) return { failed: "这个子 Bot 要用 MonitorBot 工具，但工具网关没有开（MONITOR_TOOL_GATEWAY）" };
+    try {
+      const { token } = await deps.database.transaction(user, tx => issueToken(tx, { origin, botId: v.upstream_bot_id, server, role: "sub",
+        tools: versionTools(v.spec.moniTools) }));
+      const fields = { type: "http", url: deps.gateway, headers: { Authorization: "Bearer " + token } };
+      await native(origin, "mcp/servers", { name: server, ...fields, enabled: false }).catch(e => {
+        if ((e as { statusCode?: number }).statusCode !== 409) throw e;
+      });
+      await native(origin, "mcp/servers/" + server, { ...fields, bot: v.upstream_bot_id, enabled: true }, "PUT");
+    } catch (e) {
+      if ((e as { statusCode?: number }).statusCode === 503 || offlineError(e)) return "retry";
+      return { failed: "执行端没接受子 Bot 的工具连接：" + String((e as Error)?.message ?? e).slice(0, 160) };
+    }
+  }
   const body = { id: v.upstream_bot_id, useDefaults: false,
     settings: { name: profile.name, soul: soulOf(v.spec), approvalMode: "ask", browser: false,
       toolScope: profile.managed!.toolScope, cwd: v.spec.folder },
@@ -229,6 +259,9 @@ async function ensureUpstream(origin: string, v: VersionRow): Promise<"ok" | "re
 }
 
 async function deleteUpstream(origin: string, id: string): Promise<boolean> {
+  // Its gateway entry, if it had one (best effort: its token is already revoked, and the entry only mounts on this Bot).
+  await fetch(origin + "/api/mcp/servers/" + gatewayServer(id), { method: "DELETE", redirect: "error", credentials: "omit",
+    signal: AbortSignal.timeout(10_000), headers: { Origin: origin } }).catch(() => undefined);
   try {
     const res = await fetch(origin + "/api/bots/" + encodeURIComponent(id), { method: "DELETE", redirect: "error", credentials: "omit",
       signal: AbortSignal.timeout(10_000), headers: { Origin: origin } });
@@ -346,7 +379,7 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
   if (["REJECTED", "UNKNOWN", "RECLAIMED"].includes(row.status)) return { failed: "该版本已被拒绝或回收" };
   if (row.status === "ACTIVE" || row.status === "RETIRED") return "passed";
   if (row.status === "CREATING") {
-    const made = await ensureUpstream(origin, row);
+    const made = await ensureUpstream(deps, user, row);
     // UI P1-4: an unreachable executor is waited for; nothing was created yet.
     if (made === "retry") return "pending";
     if (made !== "ok") {
@@ -512,10 +545,10 @@ async function ensurePlanner(origin: string, p: Binding) {
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
   const settings = { name: p.name, soul: PLANNER_SOUL, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
   try {
-    await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: true });
+    await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode !== 409) throw e;
-    await native(origin, "bots/" + p.id, { ...settings, computer: null, modelSelection, requireAvailableModel: true }, "PATCH");
+    await native(origin, "bots/" + p.id, { ...settings, computer: null, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) }, "PATCH");
   }
 }
 
@@ -588,8 +621,17 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   const p = plan;
   // L1: the plan goes to the tool-less planning Bot. A failure to set it up is counted by converse (its verify fails).
   const planner = plannerOf(input.profile);
-  if (!plan.native_run) await ensurePlanner(origin, planner).catch(() => undefined);
-  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch));
+  if (!plan.native_run) {
+    // Audit P0-1: a planning Bot the executor refuses ends the plan with the executor's own reason, not six
+    // silent retries and "换个说法". An unreachable executor is still waited for (converse sees it).
+    const refused = await ensurePlanner(origin, planner).then(() => undefined, e => offlineError(e) ? undefined
+      : PLANNER_REFUSED + clip(String((e as Error)?.message ?? e), 160));
+    if (refused) {
+      await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error=$2,updated_at=clock_timestamp() WHERE id=$1`, [p.id, refused]));
+      return { state: "failed", reason: refused };
+    }
+  }
+  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch), undefined, true);
   // R6 P2-2: how long this exchange has been waiting for an unreachable executor.
   const offline = await database.transaction(user, tx => tx.query<{ ms: number | null }>(`UPDATE monitor_task_plans
       SET offline_since=CASE WHEN $2 THEN coalesce(offline_since,clock_timestamp()) END WHERE id=$1
@@ -665,7 +707,22 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
   if (job.kind === TASK_IMPROVE) return improve(deps, scope, job);
   if (job.kind === MANAGED_SWEEP) return sweepJob(deps, scope, job);
   if (job.kind === TASK_WATCH) return watch(deps, scope, job);
+  if (job.kind === MANAGED_CREATE) return createVersion(deps, scope, job);
   throw new Error("UNKNOWN_JOB_KIND");
+}
+
+/**
+ * managed.create (tool registry: bot_create, bot_configure): create and trial-run one version no task waits for.
+ * Version 1 that fails frees its capability; a later version that fails is rejected and the active one stays.
+ */
+async function createVersion(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
+  const p = job.payload as { userId?: unknown; botId?: unknown; version?: unknown };
+  if (typeof p.userId !== "string" || typeof p.botId !== "string" || !Number.isInteger(p.version)) return finish(deps, scope, job, { invalid: true });
+  const user = { ...scope, userId: p.userId };
+  const driven = await driveVersion(deps, user, p.botId, p.version as number);
+  if (driven === "pending") return wait(deps, user, job, 3_000);
+  if (driven !== "passed" && p.version === 1) await deps.database.transaction(user, tx => creationFailed(tx, p.botId as string, driven.failed));
+  return finish(deps, scope, job, driven === "passed" ? { passed: true } : { failed: driven.failed.slice(0, 300) });
 }
 
 /** One short line about a check run: what failed, or how many passed. */
@@ -813,7 +870,16 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     } });
   if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p)
     : (planned.offlineMs ?? 0) > STALL_LIMIT_MS ? failTask(deps, user, job, p, STALLED, "QUEUED") : wait(deps, user, job, 10_000, OFFLINE_WAIT, p);
-  if (planned.state === "failed") return failTask(deps, user, job, p, "主 Bot " + PLAN_FAILED, "QUEUED", planned.reason);
+  if (planned.state === "failed") {
+    if (!planned.reason.startsWith(PLANNER_REFUSED)) return failTask(deps, user, job, p, "主 Bot " + PLAN_FAILED, "QUEUED", planned.reason);
+    const summary = planned.reason + "。这不是说法的问题：在「Bot 设置」里给主 Bot 换个模型，或检查本机助手服务，然后点「修改」重来。";
+    await failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
+    // Audit P2-10: the owner hears about it in the main session's reminders, once per task revision.
+    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), `planner-refused:${p.taskId}:${p.revision}`, p.taskId, p.revision, `${task.receipt} 没能开始`, summary.slice(0, 500)]));
+    return;
+  }
   const { plan, spec } = planned.value;
   // R6 P0-2: the main Bot's check files go where no sandboxed run can write; R6 P1-7: the
   // folder's inputs as they are before the sub-Bot starts, for a later regression sample.
@@ -970,8 +1036,13 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
     AND purpose='assign' AND status='DONE' ORDER BY seq DESC LIMIT 1`, [taskId, revision])).rows[0];
   if (!c) return;
   const brief = plan?.output.value.plan.brief;
+  // Tool registry (improvement_record_write): the capability's live lessons go with every new task of that kind.
+  const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
+    WHERE t.id=$1`, [taskId])).rows[0]?.capability;
+  const lessons = cap ? await lessonsFor(tx, cap) : [];
   return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
-    sandboxHint(c.workspace_path) + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + (brief ? `\n\n说明：${brief}` : "") + `\n\n需求：\n${spec}`;
+    sandboxHint(c.workspace_path) + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + (brief ? `\n\n说明：${brief}` : "") +
+    (lessons.length ? `\n\n以前同类任务的教训（照着避免）：\n${lessons.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
 }
 
 // ----- R6 P1-13: running sub-Bot code without the sandbox asks the owner -----
@@ -1347,24 +1418,9 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
 
 // ----- reclaim -----
 
-/**
- * Grant extra tools to a version until expiresAt. Only within the authorized
- * scope; the upstream Bot is patched to match, and the sweep revokes it.
- */
-export async function grantTemporaryTools(deps: ManagedDeps, user: StoreScope, botId: string, v: number, tools: string[], ttlMs: number) {
-  const scope = await authorizedScope(deps.root);
-  if (!tools.length || !tools.every(t => scope.tools.some(a => a === t || (a.endsWith("*") && t.startsWith(a.slice(0, -1))))))
-    throw Object.assign(new Error("临时权限超出授权范围。"), { statusCode: 403 });
-  const row = await deps.database.transaction(user, async tx => {
-    const expiresAt = new Date(Date.now() + Math.max(60_000, Math.min(86_400_000, ttlMs))).toISOString();
-    await tx.query(`UPDATE monitor_managed_bot_versions SET temporary_grant=$3::jsonb WHERE managed_bot_id=$1 AND version=$2 AND status IN ('ACTIVE','RETIRED')`,
-      [botId, v, JSON.stringify({ tools, expiresAt })]);
-    await appendAudit(tx, { action: "managed_bot.grant.temporary", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED", details: { version: v, tools, expiresAt } });
-    return version(tx, botId, v);
-  });
-  if (!row) throw Object.assign(new Error("版本不存在。"), { statusCode: 404 });
-  await native(deps.origin, "bots/" + row.upstream_bot_id, { toolScope: effectiveTools(row) }, "PATCH");
-}
+// Design P2-1: grantTemporaryTools (a temporary widening of a version's toolScope) is gone: it could only grant what
+// native:* already covered, and widening a running Bot crosses tasks (design P0-2). A grant is per task now (task keys
+// and PA-02 grants); the sweep still clears a temporary_grant an older install left behind.
 
 // P1-2: a replaced version stays available for rollback this long, and the
 // newest replaced version is always kept.
@@ -1428,6 +1484,7 @@ export async function sweepManaged(deps: ManagedDeps, user: StoreScope) {
       const r = await tx.query(`UPDATE monitor_managed_bot_versions SET status='RECLAIMED',reclaimed_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='RECLAIMING'`,
         [v.managed_bot_id, v.version]);
       if (!r.rowCount) return;
+      await revokeBotTokens(tx, [v.upstream_bot_id], "reclaimed");
       await appendAudit(tx, { action: "managed_bot.reclaimed", objectType: "managed_bot", objectId: v.managed_bot_id, outcome: "SUCCEEDED",
         details: { version: v.version, from: v.status } });
     });

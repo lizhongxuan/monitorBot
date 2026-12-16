@@ -22,9 +22,11 @@ export const TASK_ASSIGN = "task.assign";
 export const TASK_CHECK = "task.check";
 export const TASK_IMPROVE = "task.improve";
 export const MANAGED_SWEEP = "managed.sweep";
+// Tool registry (bot_create, bot_configure): create and trial-run one sub-Bot version that no task is waiting for.
+export const MANAGED_CREATE = "managed.create";
 // R5 line U: a passed monitor re-runs its frozen command checks (no model call).
 export const TASK_WATCH = "task.watch";
-export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP, TASK_WATCH] as const;
+export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
 export const DEFAULT_WATCH_MINUTES = 10;
 export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
 // R5 line H: the task loop only sends, polls and stops. Acceptance checks and
@@ -32,7 +34,7 @@ export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAG
 // a pause or a change never waits behind them.
 export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
 // R6 P1-11: monitor re-runs have their own loop, so slow monitors never hold up a new task's planning or acceptance.
-export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP] as const;
+export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, MANAGED_SWEEP, MANAGED_CREATE] as const;
 export const TASK_WATCH_LOOP_KINDS = [TASK_WATCH] as const;
 // Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
 export const TASK_COMMAND_PRIORITY = 10;

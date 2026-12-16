@@ -84,7 +84,20 @@ export function selectionOf(p:Pick<BotProfile,"instanceId"|"model"|"intensity">)
 // OpenMausBot's default tool selection is an absent scope. An empty allow
 // list explicitly disables tools. PATCH uses null to return to the defaults.
 const defaults={approvalMode:"ask",browser:true,browserProfile:"guest"};
-const instruction="自我介绍时只说“我是”加你当前的助手名称，名称末尾若没有 Bot 则补上 Bot。不提平台、服务或所属产品。普通问题直接回答。需要执行或核实时，按任务选择已接入的工具、技能和应用。遵守审批要求，不外发本地文件、凭证或内部信息。查公开资料优先参考官方文档和软件包仓库，注明实际访问过的来源。区分已验证的结果和推测，无法完成时说明原因。";
+export const instruction="自我介绍时只说“我是”加你当前的助手名称，名称末尾若没有 Bot 则补上 Bot。不提平台、服务或所属产品。普通问题直接回答。需要执行或核实时，按任务选择已接入的工具、技能和应用。遵守审批要求，不外发本地文件、凭证或内部信息。查公开资料优先参考官方文档和软件包仓库，注明实际访问过的来源。区分已验证的结果和推测，无法完成时说明原因。";
+
+/**
+ * Audit P1-2 / P1-5: the main Bot's own prompt (narrowed main Bot only; a user Bot keeps instruction). kiro lists the
+ * gateway's tools only in its on-demand catalog, so the prompt names them; and a file is read before it is quoted.
+ * It never carries preferences (review P1-j): it is fixed text, so the prompt-cache prefix and the fingerprint stay put.
+ */
+const MAIN_TOOLS_HEAD="你有一组 MonitorBot 工具";
+export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MCP 服务 ${server}）：主人问交代给你的事、任务进度、暂停或继续、持续监控、出了什么问题时，`+
+  `先用 task_progress、ledger_query、monitor_status、asset_health 查清再答，不凭记忆、不去本机文件里找；要做别的 MonitorBot 操作（派活、规则、采集器、授权、偏好、资产）先用 moni_find 找，再用 moni_call 调。`+
+  `工具列表里看不到它们时（kiro 把它们放在按需加载的目录里），按 id 加载后再调，例如 tool::${server}::task_progress、tool::${server}::moni_find、tool::${server}::moni_call。`+
+  "说文件里写了什么之前，必须先用读文件工具真的读过；没读到就说没读到，不编。";
+/** Any prompt this file ships for the main Bot (whatever its server), so a later version replaces it. */
+export const shippedMainPrompt=(soul:string|undefined)=>!!soul && soul.startsWith(instruction+MAIN_TOOLS_HEAD);
 
 function projectBot(b:Upstream,allowLegacy=false):BotProfile|undefined {
   if(!validId(b.id)||!b.modelSelection||b.approvalMode!=="ask"||b.autoApprove||b.alwaysAllow?.length)return;
@@ -99,7 +112,8 @@ function projectBot(b:Upstream,allowLegacy=false):BotProfile|undefined {
 // folder are restricted on purpose, so the user-Bot rule (all tools) does not
 // apply; instead the upstream Bot must match the registered version exactly.
 // cwd null: the planning Bot (tool registry L1) has no folder.
-export interface ManagedExpect { toolScope:{allow:string[];deny:string[]}; cwd:string|null; soulHash:string }
+// server: the sub-Bot version's own tool gateway entry (tool registry full line), when its spec has moniTools.
+export interface ManagedExpect { toolScope:{allow:string[];deny:string[]}; cwd:string|null; soulHash:string; server?:string }
 const sorted=(a?:string[])=>[...(a??[])].sort();
 const sameScope=(b:Upstream["toolScope"],m:{allow:string[];deny:string[]})=>Array.isArray(b?.allow) &&
   JSON.stringify(sorted(b.allow))===JSON.stringify(sorted(m.allow)) && JSON.stringify(sorted(b?.deny))===JSON.stringify(sorted(m.deny));
@@ -125,15 +139,22 @@ function managedBot(b:Upstream,m:ManagedExpect):BotProfile|undefined {
  * apps and the person's own MCP servers are left out on purpose.
  */
 export const gatewayServer=(botId:string)=>"moni"+createHash("sha256").update(botId).digest("hex").slice(0,8);
-export function mainToolScope(server:string) {
+/**
+ * gen (tool registry full line, the known kiro limit of the base line): when the gateway token is issued again,
+ * a deny of a tool that does not exist changes the scope and nothing else. kiro keys its warm process on the
+ * scope, so its running session restarts and mounts the server with the new token; API engines remount every
+ * turn anyway, and their tool list (the prompt-cache prefix) is unchanged.
+ */
+export function mainToolScope(server:string,gen?:string) {
   // data: the executor's own table tools (load/describe/sql/show/export an attached CSV or sheet), local only.
-  return {allow:["mcp:agents:attach_file","mcp:agents:tool_result_read","mcp:browser:*","mcp:computer:*","mcp:data:*",`mcp:${server}:*`,"native:*"],deny:[] as string[]};
+  return {allow:["mcp:agents:attach_file","mcp:agents:tool_result_read","mcp:browser:*","mcp:computer:*","mcp:data:*",`mcp:${server}:*`,"native:*"],
+    deny:gen?[`mcp:${server}:rotated-${gen}`]:[] as string[]};
 }
 /** The main Bot with the L4 scope: as a user Bot otherwise; loose accepts any scope (it is about to be narrowed). */
-function mainBot(b:Upstream,server:string,loose=false):BotProfile|undefined {
+function mainBot(b:Upstream,main:{server:string;gen?:string},loose=false):BotProfile|undefined {
   if(!validId(b.id)||!b.modelSelection||b.approvalMode!=="ask"||b.autoApprove||b.alwaysAllow?.length)return;
   if(b.browser!==true||b.browserProfile!=="guest"||(b.computer!=null&&b.computer!=="local"))return;
-  if(!loose&&!sameScope(b.toolScope,mainToolScope(server)))return;
+  if(!loose&&!sameScope(b.toolScope,mainToolScope(main.server,main.gen)))return;
   const {instanceId,model}=b.modelSelection;
   return {id:b.id,name:clean(b.name,40)||"专用助手",instanceId,model,intensity:intensity(b.modelSelection)};
 }
@@ -141,7 +162,7 @@ function mainBot(b:Upstream,server:string,loose=false):BotProfile|undefined {
 // Only upgrade MonitorBot's historical browser-only / chat-only profiles.
 // Never overwrite a custom tool policy or a user-edited system prompt.
 // main: the member's main Bot runs with mainToolScope(server) (written by ensureMainTools).
-export type Binding=BotProfile & {browser?:boolean;managed?:ManagedExpect;main?:{server:string}};
+export type Binding=BotProfile & {browser?:boolean;managed?:ManagedExpect;main?:{server:string;gen?:string}};
 function legacy(b:Upstream,p:Binding) {
   if(typeof p.browser!=="boolean" || b.browser!==p.browser || b.computer!==(p.browser?"browser":"off") ||
     (p.browser && b.browserProfile!=="guest") || (!p.browser && b.browserProfile) || b.toolScope?.deny?.length)return false;
@@ -165,7 +186,7 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
   if(!validId(p.id))refuse(403,"助手不可用");
   const {bot}=await native<{bot:Upstream}>(origin,"bots/"+p.id+"?messages=0");
   const old=!p.managed&&!p.main&&legacy(bot,p);
-  const current=p.managed?managedBot(bot,p.managed):p.main?mainBot(bot,p.main.server,mode==="send"):projectBot(bot,old);
+  const current=p.managed?managedBot(bot,p.managed):p.main?mainBot(bot,p.main,mode==="send"):projectBot(bot,old);
   if(!current||current.id!==p.id||current.instanceId!==p.instanceId||
     current.model!==p.model||current.intensity!==p.intensity)refuse(409,"助手权限或模型已变更，请在 Bot 设置中核对。");
   if(thread){
@@ -184,8 +205,10 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
   // Upgrading a legacy profile only resets its own defaults; other threads of
   // the Bot may keep running (PA-01 6.2: a busy Bot no longer blocks a send).
   // L4: narrowing the main Bot is never a widening, so it needs no idle executor (bot-patch only guards widening).
-  if (mode==="send" && p.main && (!mainBot(bot,p.main.server) || managedPrompt(bot))){
-    await native(origin,"bots/"+p.id,{toolScope:mainToolScope(p.main.server),...(managedPrompt(bot)?{soul:instruction}:{})},"PATCH");
+  // A shipped prompt (earlier ones, or the user-Bot instruction it was created with) becomes mainInstruction; an edited one is the owner's.
+  const shipped=!!p.main && (managedPrompt(bot) || bot.soul===instruction || (shippedMainPrompt(bot.soul) && bot.soul!==mainInstruction(p.main.server)));
+  if (mode==="send" && p.main && (!mainBot(bot,p.main) || shipped)){
+    await native(origin,"bots/"+p.id,{toolScope:mainToolScope(p.main.server,p.main.gen),...(shipped?{soul:mainInstruction(p.main.server)}:{})},"PATCH");
     return verify(origin,p,thread,"check");
   }
   if (mode==="send" && !p.managed && !p.main && (old || managedPrompt(bot))){
@@ -267,7 +290,10 @@ async function createMainBot(config:AppConfig,db:MonitorDatabase,actor:Actor,wan
     if(code!==409)return "no_model";
     try{({bot}=await native<{bot:Upstream}>(origin,"bots/"+id));}catch{return "offline";}
   }
-  const profile=projectBot(bot);
+  // The Bot may already exist narrowed (tool registry L4) when this database was set up again over the same executor:
+  // it is taken as the main Bot, marked so, instead of failing as "no model" forever.
+  const narrowed=!projectBot(bot) && mainBot(bot,{server:gatewayServer(id)},true);
+  const profile:Binding|undefined=projectBot(bot) ?? (narrowed ? {...narrowed,main:{server:gatewayServer(id)}} : undefined);
   if(!profile)return "no_model";
   await db.transaction(scope,async tx=>{
     const r=await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
@@ -344,7 +370,7 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
       requireAvailableModel:requireListed(instanceId,model)},"PATCH").catch(offline);
     const {bot}=await native<{bot:Upstream}>(origin,"bots/"+prev.id+"?messages=0").catch(offline);
     // Tool registry L4: a narrowed main Bot must still have exactly its scope after the model change.
-    const now=prev.main?mainBot(bot,prev.main.server):projectBot(bot,true);
+    const now=prev.main?mainBot(bot,prev.main):projectBot(bot,true);
     if(!now||now.id!==prev.id)refuse(409,"没能确认新模型，请在 Bot 设置里刷新后核对。");
     const saved:Binding={...prev,instanceId:now.instanceId,model:now.model,intensity:now.intensity};
     await db.transaction(scope,async tx=>{
@@ -406,9 +432,9 @@ export function registerNativeBots(routes:FastifyInstance,config:AppConfig,db:Mo
       // L4: editing the main Bot keeps its narrowed scope; it never goes back to every tool.
       const main=prev?.main;
       const result=await native<{bot:Upstream}>(origin,existing?"bots/"+nextId:"bots",existing?
-        {...settings,...(main?{computer:null,toolScope:mainToolScope(main.server)}:existing.toolScope?upgrade(existing):{toolScope:null}),modelSelection,requireAvailableModel:requireListed(instanceId!,model!)}:
+        {...settings,...(main?{computer:existing.computer==="local"?"local":null,toolScope:mainToolScope(main.server,main.gen)}:existing.toolScope?upgrade(existing):{toolScope:null}),modelSelection,requireAvailableModel:requireListed(instanceId!,model!)}:
         {id:nextId,useDefaults:false,settings:{...settings,soul:instruction},modelSelection,requireAvailableModel:requireListed(instanceId!,model!)},prev?"PATCH":"POST");
-      profile=main?mainBot(result.bot,main.server):projectBot(result.bot);
+      profile=main?mainBot(result.bot,main):projectBot(result.bot);
       if(!profile||profile.id!==nextId||profile.instanceId!==instanceId||profile.model!==model||profile.intensity!==intensity)refuse(409,"无法确认实际工具权限，未启用助手。");
       if(main)profile={...profile,main} as Binding;
     }

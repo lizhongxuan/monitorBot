@@ -12,6 +12,8 @@ const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
 assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
   "Set MONITOR_TEST_DATABASE_URL to a loopback test database ending in _test.");
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+// Audit P2-11: the app runs with nodeEnv "test", and the simulated data source reads the same from the environment.
+process.env.NODE_ENV ||= "test";
 const schema = "workbench_" + randomUUID().replaceAll("-", "");
 const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
 const database = new MonitorDatabase(pool);

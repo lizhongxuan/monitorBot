@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import type { AuthorizedScope } from "./scope.ts";
+import { SUB_TOOLS } from "../tools/registry.ts";
+
+// The MonitorBot tools a sub-Bot version may name in moniTools (its gateway entry serves only these, plus its own task's progress and ledger).
+export const MONI_SUB_TOOLS: readonly string[] = SUB_TOOLS;
 
 // PA-05: the structured sub-Bot spec the main Bot designs, its validation,
 // the acceptance-check vocabulary, and the main Bot's instruction for planning.
@@ -33,6 +37,8 @@ export interface SubBotSpec {
   folder: string;
   limits: SubBotLimits;
   trial: { prompt: string; checks: Check[] };
+  // Tool registry: the MonitorBot execution tools this version gets (its own gateway entry); absent on older versions.
+  moniTools?: string[];
 }
 
 // Concurrency is threads of one upstream Bot (OpenMausBot runs up to 16 per Bot and queues the rest).
@@ -80,6 +86,7 @@ export const SUB_BOT_SPEC_SCHEMA = {
     trial: { type: "object", required: ["prompt", "checks"], additionalProperties: false, properties: {
       prompt: { type: "string", minLength: 1, maxLength: 2000, description: "试跑样例；用 {workspace} 指代试跑目录" },
       checks: { type: "array", minItems: 1, maxItems: 8, items: checkSchema } } },
+    moniTools: { type: "array", maxItems: 8, items: { enum: MONI_SUB_TOOLS }, description: "可选：这个子 Bot 要用的 MonitorBot 执行工具（每次调用带任务键）" },
   },
 } as const;
 
@@ -278,10 +285,14 @@ export function validateSpec(raw: unknown, ctx: SpecContext): { spec: SubBotSpec
     if (checks.length > 8) out.push("trial.checks 最多 8 项");
     trial = { prompt: (tr.prompt as string).trim(), checks };
   }
+  const mt = raw.moniTools === undefined ? [] : raw.moniTools;
+  const moniTools = Array.isArray(mt) ? [...new Set(mt.filter((x): x is string => typeof x === "string"))].sort() : [];
+  if (!Array.isArray(mt) || mt.length > 8 || moniTools.some(x => !MONI_SUB_TOOLS.includes(x)) || moniTools.length !== mt.length)
+    out.push("moniTools 只能从这些里选（不重复）：" + MONI_SUB_TOOLS.join(","));
   if (out.length || !model || !tools || !folder || !trial) return { problems: out.length ? out : ["规格不完整"] };
   return { spec: { name: (raw.name as string).trim(), duty: (raw.duty as string).trim(), instructions: (raw.instructions as string).trim(),
     capabilities: caps as string[], model: { instanceId: model.instanceId, model: model.model, ...(model.intensity ? { intensity: model.intensity } : {}) },
-    tools, folder, limits, trial } };
+    tools, folder, limits, trial, ...(moniTools.length ? { moniTools } : {}) } };
 }
 
 function canonical(v: unknown): unknown {
@@ -320,6 +331,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 - capabilities：小写连字符标签，第一个是主能力，如 csv-export。
 - model：只能从“可用模型”里选。要读写文件或跑命令选 CLI 引擎；纯文字可选 API 模型。
 - tools：allow 写 ["native:*"]，本机工具只能整组开（多数 CLI 引擎不支持只开一部分），范围靠工作目录和权限卡片；agents 与 browser 工具服务端一律禁止。
+- moniTools（可选，不需要就不写）：子 Bot 要用的 MonitorBot 执行工具。test_run 交付前按验收检查自检；data_query 查已登记数据源（要主人授权）；api_call 调主人登记的接口；sandbox_exec 在沙箱里跑命令；pr_create 把仓库改动提交到评审分支；asset_search 找现成的规则和采集器。
 - folder：工作根目录，必须在“授权目录”内，通常就用授权目录本身。
 - limits：concurrency 1-16（默认 4，同时执行的任务数，超出的排队）；maxTokensPerTask（默认 200000）；reworkBudget 0-5（默认 2）；idleReclaimMinutes（默认 1440）。
 - trial：一个能在几十秒内完成的试跑样例，prompt 里用 {workspace} 指代试跑目录。试跑目录一开始是空的：prompt 要先让子 Bot 在 {workspace} 里写好输入文件（写明内容），不要引用别处或不存在的文件；checks 只查 prompt 里写明要产出的文件和原样文字，不猜子 Bot 的措辞。试跑只读写文件、不运行命令：试跑时没人点同意，要确认的操作会让试跑失败。试跑通过才会派活。

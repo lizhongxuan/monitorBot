@@ -6,7 +6,7 @@ import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
 import { native,verify,refuse,type Binding } from "./native-bots.ts";
-import { TOOLS } from "../../monitor/tools/gateway.ts";
+import { callable, entry } from "../../monitor/tools/registry.ts";
 import { PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
@@ -29,6 +29,8 @@ export type Call = {
   // PA-02b: a task's caller decides a permission card against its scope and
   // grants, writing the audit before this answers the card. Absent = ask.
   authorize?:(action:Extract<ChatAction,{kind:"permission"}>)=>Promise<boolean>;
+  // Audit P2-4: the planning Bot of a CLI engine keeps its native tools; any card it raises is refused so it goes on writing the plan.
+  refuseAll?:boolean;
   decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
 
 function publicQuery(q:unknown) {
@@ -212,12 +214,43 @@ export function unfinishedAfter(lines:readonly Entry[],final:Entry|undefined):st
 
 /** A card for one of the tool gateways' tools, as each engine names it: mcp__moni1a2b3c4d__task_progress (API engines), @moni1a2b3c4d/task_progress (kiro). */
 const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__|\/)([a-z_]{1,40})$/;
-/** The gateway tool this card is for, when it is this main Bot's own gateway; undefined otherwise. */
-export function gatewayAction(action:ChatAction|undefined,profile:BotProfile):string|undefined {
-  const server=(profile as Binding).main?.server;
+/**
+ * The gateway tool this card is for, when it is this Bot's own gateway (the main Bot's, or a sub-Bot version's);
+ * undefined otherwise. Review P1-e: moni_call carries every tool under one name, so its card is judged by the
+ * tool named inside it (a tool this Bot cannot run is refused here), and it is allowed once, never "for the
+ * conversation": one allow must not let every tool through. When the engine does not show the arguments
+ * (kiro's card only names moni_call), it is allowed once and the gateway, which checks every call, decides.
+ */
+export function gatewayAction(action:ChatAction|undefined,profile:BotProfile):{tool:string;always:boolean}|undefined|false {
+  const b=profile as Binding;
+  const server=b.main?.server ?? b.managed?.server;
   if(action?.kind!=="permission"||!server)return;
   const m=GATEWAY_TOOL.exec(action.tool.trim());
-  return m && m[1]===server && TOOLS.some(t=>t.name===m[2]) ? m[2] : undefined;
+  if(!m || m[1]!==server)return;
+  const role=b.main?"main":"sub";
+  const can=(name:string)=>callable(role).some(t=>t.name===name);
+  if(m[2]==="moni_call"&&role==="main"){
+    let inner:unknown;
+    try{ inner=(JSON.parse(action.input) as {name?:unknown})?.name; }catch{ inner=undefined; }
+    if(inner===undefined)return {tool:"moni_call",always:false};
+    return typeof inner==="string" && can(inner) && inner!=="moni_call" && inner!=="moni_find" ? {tool:inner,always:false} : false;
+  }
+  return can(m[2]!) ? {tool:m[2]!,always:true} : false;
+}
+
+/** The Chinese words a registry tool ends its description with ("查任务进度"), or its name. */
+export function toolWords(name:string):string {
+  const d=entry(name)?.description ?? "";
+  const zh=/([^.。]*\p{Script=Han}[^.]*?)。?$/u.exec(d.split(/\. /).at(-1) ?? "")?.[1]?.trim();
+  return zh || name;
+}
+
+/** Review P1-e: a step of moni_call is shown as the tool it ran (its arguments name it). */
+export function gatewayStepName(name:string|undefined,input:string|undefined):string|undefined {
+  const m=name?GATEWAY_TOOL.exec(name.trim()):null;
+  if(!m)return;
+  if(m[2]!=="moni_call")return m[2];
+  try{ const inner=(JSON.parse(input??"") as {name?:unknown})?.name; return typeof inner==="string" && /^[a-z_]{1,40}$/.test(inner) ? inner : m[2]; }catch{ return m[2]; }
 }
 
 export function matchesAction(action:ChatAction|undefined,decision:ChatDecision) {
@@ -234,8 +267,11 @@ function opensPage(name?:string) {
 export function sourceSteps(lines:Entry[]) {
   // Full tool records are read on demand by the task panel. Keep historical
   // chat snapshots small and independent of the upstream tool payload.
-  return lines.flatMap(line=>activity(line).map(({id,at,label,tool,result,summary,target:where})=>{
-    const name=browserName(tool);
+  return lines.flatMap(line=>activity(line).map(({id,at,label:shown,tool,result,summary,target:where})=>{
+    // Review P1-e / audit P2-9: a gateway step names the MonitorBot tool it ran, in words, not @moni1a2b3c4d/moni_call.
+    const own=gatewayStepName(tool,line.tool?.input);
+    const label=own ? "MonitorBot："+toolWords(own) : shown;
+    const name=own ?? browserName(tool);
     let brief=clean(summary,120);
     if(opensPage(tool)){
       try{
@@ -247,6 +283,21 @@ export function sourceSteps(lines:Entry[]) {
     const target=clean(where,120);
     return {id,at,label,...(name&&clean(name)?{tool:name}:{}),...(result?{result}:{}),...(brief?{summary:brief}:{}),...(target?{target}:{})};
   }));
+}
+
+/**
+ * Audit P1-5: asked what a file says, the Bot answered without reading anything. When the owner's message asks
+ * about a file's content and the turn ran no tool at all, the answer says so before anything else.
+ */
+export const UNREAD_FILE="（这一轮没有读取任何文件，下面关于文件内容的话没有经过核实。）\n\n";
+export function asksFileContent(message:string):boolean {
+  const file=/文件|[\w.-]+\.(?:txt|md|csv|json|log|ya?ml|ts|js|py|html|xml|ini|conf)\b|(?:^|\s)[~/][\w./-]+/i.test(message);
+  return file && /第[一二三四五六七八九十\d]+行|内容|写了什么|写的什么|里面|开头|结尾|读一下|读出|是什么/.test(message);
+}
+export function unreadFileNote(text:string,lines:Entry[]):string {
+  const asked=lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+  const ranTool=lines.some(l=>l.kind==="activity" && l.role==="bot");
+  return !ranTool && asksFileContent(asked) && !text.startsWith(UNREAD_FILE) ? UNREAD_FILE+text : text;
 }
 
 // A link in generated text is not a browser receipt.
@@ -421,9 +472,10 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     // Tool registry LC (review P0-A): the main Bot's own gateway tools are allowed here without a card, for the
     // rest of the conversation (the gateway itself checks the Bot's token and the tool on every call). Any other
     // Bot reaching for a gateway tool is refused the same way, so a sub-Bot's task never waits on such a card.
-    const gateway=action.kind==="permission" ? gatewayAction(action,p) : undefined;
+    const judged=action.kind==="permission" ? gatewayAction(action,p) : undefined;
+    const gateway=judged || undefined;
     const foreign=!gateway && action.kind==="permission" && GATEWAY_TOOL.test(action.tool.trim());
-    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign);
+    const broken=!decision && action.kind==="permission" && !gateway && (!action.canAllow || foreign || !!out.refuseAll);
     // A gateway card is the server's own to answer even on a turn already waiting (manual): no owner decision applies to it.
     const automatic=broken || (!!gateway && !decision) || (eligible && (browserPermission(lines,p.instanceId==="kiro") ||
       (action.kind==="permission" && action.canAllow && !!out.authorize && await out.authorize(action).catch(()=>false))));
@@ -433,7 +485,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     }
     const behavior=decision?.behavior??(broken?"deny":"allow");
     const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{}),
-      ...(gateway && behavior==="allow"?{always:true}:{})};
+      ...(gateway?.always && behavior==="allow"?{always:true}:{})};
     run.handled=[...run.handled??[],requestKey];
     await out.claim?.(run,action.id);
     const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
@@ -471,7 +523,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   }
   if(job.state==="running"||job.state==="queued")return {...partial,status:"WORKING",answer:null};
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
-  const answer=final?.text?.trim()?checkedAnswer(final.text,lines):"";
+  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines):"";
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
   const undone=unfinishedAfter(lines,final);
   if(undone)return {...partial,status:"FAILED",answer:undone+"\n\n助手之前说的是："+(answer||"（没有文字）")};

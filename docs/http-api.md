@@ -535,3 +535,19 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 **本地运行上限**　`MONITOR_TASK_MAX_RUNNING`（1–1000，默认 16，与 OpenMausBot 每个 Bot 的默认线程上限一致）限制一个成员同时占名额的任务数。占名额：`RUNNING`、`PAUSING`、已发给执行端但被执行端排队的任务，以及正在发送的派发。不占名额：`PAUSED`、`NEEDS_CONFIRM`、`CHECKING`、`UNKNOWN`，以及监控规则。满额时任务保持 `QUEUED`，`summary` 为“本地排队：同时运行已达 N 项上限”，约每 3 秒再看一次，不计入等待超时。名额在发送边界的同一事务里按成员加锁核对，多个 Worker 也不会超额。
 
 **沙箱回退**　`MONITOR_SANDBOX_FALLBACK=unisolated`（默认不设）：`sandbox-exec` 用不了时，`test_report`/`exit_code` 检查仍在任务目录、用冻结命令、用临时 HOME 和精简环境变量运行，只是不套沙箱。每项检查的 `detail` 以“未隔离运行（没有可用沙箱，按 MONITOR_SANDBOX_FALLBACK=unisolated 直接在任务目录运行）”开头，工作台的验收证据里能直接看到；运行日志多一个字段 `sandboxed:false`。不设时行为不变：命令不运行，检查判不通过。
+
+## 工具注册表与工具网关（补全线）
+
+**网关** `POST /api/monitor/tools/mcp`（MCP streamable HTTP，只认 Bearer，带 Origin 一律 401）。主 Bot 的 `tools/list` 固定 9 个：`task_progress`、`task_cancel`、`asset_health`、`ledger_query`、`task_pause`、`task_resume`、`monitor_status`、`moni_find`、`moni_call`；注册表再大，这个列表的字节不变。`moni_find {query}` 用中文二元组 + 关键词 + BM25 找，返回不超过 3 个完整定义；`moni_call {name, arguments}` 按里面那个工具检查、执行、记账（`monitor_tool_calls.tool` 是它，`via` 是 `moni_call`）。子 Bot 版本（规格里有 `moniTools`）有自己的网关条目（`bot` 字段绑定这个版本的上游 Bot），每次调用都要带这次执行消息里的 `task_key`；任务暂停、取消、改版、换执行者或结束后，这个键下一次调用就被拒。
+
+**账本** 每次调用（含拒绝）一行。只改数据库的调用和账本行同一事务；有外部效果的调用先提交 `STARTED`，进程死掉留下 `UNKNOWN`，同样的调用 10 分钟内不再执行（只和调用者最近一次写操作比）。改告警标准（`rule_manage` 的 `activate`/`rollback`）不会直接执行：网关建一条「待你确认」任务并开确认卡，主人在 `POST /tasks/:id/confirmations/:cid` 同意后服务端执行一次，拒绝则不执行。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/monitor/tool-registry` | 42 项设计全量登记：编号、组、期次、种类（tool/mechanism/workflow/native/later）、角色、风险，非工具项写明由什么代替 |
+| `GET /api/monitor/tool-calls?taskId=&limit=` | 账本：某任务（或全部）最近的工具调用，含拒绝 |
+| `GET /api/monitor/tool-endpoints` | `api_call` 可调的接口 |
+| `POST /api/monitor/tool-endpoints {name, url, params?, perMinute?}` | 主人登记一个只读接口（只发 GET；参数只收 `params` 里列的；每分钟上限 1–60，默认 10）；同名覆盖。进程内的工具请求一律 403 |
+| `POST /api/monitor/tool-endpoints/:id/revoke` | 收回一个接口 |
+
+以上 4 个管理接口要求 operator 或 admin（个人版即本机主人），写操作同样要本机浏览器 cookie。
