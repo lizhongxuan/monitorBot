@@ -20,7 +20,7 @@ import { appendLine, briefHead, briefView, doingLine, rowMeta, sayInMainPrefix, 
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
-import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
+import { AcceptanceBlock, TaskConfirmCard, TaskControlBar, TokensBlock } from "./TaskControls";
 import { LocalReminders } from "./LocalReminders";
 import { pendingApi } from "./local-reminders";
 import { pendingLabel, type PendingSplit } from "./pending-contract";
@@ -892,6 +892,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       run={kind => void command(activeTask, kind)} revise={() => startRevise(activeTask)} />
     {/* Success is already said by the control note and the status pill; only failures need a line. */}
     {taskNote?.taskId === activeTask.id && taskNote.error && <p className="mb-error" role="alert">{taskNote.text}</p>}
+    <TokensBlock task={activeTask} />
     {!compact && <AcceptanceBlock task={activeTask} />}
   </div>;
   const rail = isMain
