@@ -145,7 +145,7 @@ try {
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),375);
   await click("运行复评");
   await visible(/复评通过，告警已关闭/);
-  await visible("待办已清空");
+  await visible("没有要处理的异常");
   await processJobs("notification.deliver", deliverNotification);
   await page.setViewportSize({width:1320,height:850});
   await click("Bot 对话");
@@ -156,7 +156,7 @@ try {
   await visible(/原告警依据 · 3 次连接失败/);
   assert.equal((await text()).match(/\d\d:\d\d:\d\d、\d\d:\d\d:\d\d、\d\d:\d\d:\d\d/g)?.at(-1), times[0]);
   await click("异常");
-  await visible("待办已清空");
+  await visible("没有要处理的异常");
   await click("全部异常");
   await page.locator(".desk-item").first().click();
   await visible("站内通知 · 已送达");
