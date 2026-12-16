@@ -225,7 +225,8 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
     if (replay.dense) throw denseRefusal(replay);
     const v = await ctx.http("POST", `/rules/${id}/versions`, { requestId: requestId(ctx), name: item.name, definition: args.definition,
       expectedVersion: item.currentVersion ?? 1 }) as { version: number };
-    return json({ rule: brief({ ...item, currentVersion: v.version }), version: v.version, replay: replay.note,
+    const fresh = (await ctx.http("GET", "/rules") as { items: Versioned[] }).items.find(x => x.id === id);
+    return json({ rule: brief(fresh ?? { ...item, currentVersion: v.version }), version: v.version, replay: replay.note,
       note: `已存为第 ${v.version} 版待审草稿；主人审过后用 rule_manage activate 换上（要主人确认）。正在运行的版本不变。` });
   }
   const action = args.action === "resume" ? "activate" : String(args.action);

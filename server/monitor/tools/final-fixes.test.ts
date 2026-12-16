@@ -416,6 +416,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }))).toContain("告警太密");
     const v2 = JSON.parse(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(18) })));
     expect(v2.version).toBe(2);
+    expect(v2.rule.versions.some((s: string) => s.startsWith("v2"))).toBe(true);
     expect(v2.replay).toContain("会告警 1 次");
   });
 
