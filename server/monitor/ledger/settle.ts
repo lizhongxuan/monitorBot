@@ -22,15 +22,24 @@ export const settled = (t: Pick<ItemRow, "status" | "acceptance" | "kind">) =>
 const passed = (t: ItemRow) => t.status === "DONE" || (t.kind === "monitor" && t.acceptance === "PASSED");
 // Control characters are dropped: reminder text is shown as plain text.
 const clean = (s: string, max: number) => s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+/** Final review P2-7: a reason cut short ends in "…" (and never in half of a surrogate pair). */
+const cut = (s: string, max: number) => {
+  const all = [...clean(s, Number.MAX_SAFE_INTEGER)];
+  return all.length > max ? all.slice(0, max - 1).join("") + "…" : all.join("");
+};
 
 /** The merged reminder of one finished round: plain text built from the items' own data. */
 export function goalReminder(goal: Pick<GoalRow, "title">, items: readonly ItemRow[]): { title: string; body: string } {
-  const ok = items.filter(passed).length;
-  const title = clean(`「${goal.title}」${items.length} 件都有结果：${ok} 件完成` + (ok < items.length ? `，${items.length - ok} 件没完成` : ""), 300);
+  // Final review P1-1: a pass the sub-Bot itself called not done is counted on its own, never as 完成.
+  const said = items.filter(t => passed(t) && !!t.blocked).length;
+  const ok = items.filter(passed).length - said;
+  const failed = items.length - ok - said;
+  const title = clean(`「${goal.title}」${items.length} 件都有结果：${ok} 件完成` + (said ? `，${said} 件子 Bot 说没做成` : "") +
+    (failed ? `，${failed} 件没完成` : ""), 300);
   // Review P1-2: the evidence decides (R2), but a pass the sub-Bot itself called not done is said, not hidden.
-  const lines = items.map((t, i) => `${i + 1}. ${t.receipt}「${clean(t.title, 60)}」 · ${passed(t) ? (t.kind === "monitor" ? "已完成，持续监控中" : "已完成") : "没完成"}` +
-    (t.blocked ? (passed(t) ? `，但子 Bot 说没做成：${clean(t.blocked, 120)}` : `：子 Bot 说${clean(t.blocked, 120)}`)
-      : clean(t.summary, 120) ? `：${clean(t.summary, 120)}` : ""));
+  const lines = items.map((t, i) => `${i + 1}. ${t.receipt}「${clean(t.title, 60)}」 · ` +
+    (t.blocked ? (passed(t) ? `验收通过，但子 Bot 说没做成：${cut(t.blocked, 120)}` : `没完成：子 Bot 说${cut(t.blocked, 120)}`)
+      : (passed(t) ? (t.kind === "monitor" ? "已完成，持续监控中" : "已完成") : "没完成") + (clean(t.summary, 120) ? `：${cut(t.summary, 120)}` : "")));
   const body: string[] = [];
   for (const line of lines) {
     if ([...body, line].join("\n").length > 1_960) { body.push(`……另有 ${lines.length - body.length} 件，见左侧子会话`); break; }

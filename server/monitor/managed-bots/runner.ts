@@ -29,10 +29,10 @@ import {
   checkKey, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
-import { authorizedScope, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
+import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import {
-  improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  guessedTexts, improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
 } from "./spec.ts";
 
@@ -801,6 +801,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
+      // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
+      if (parsed.plan.checks.some(c => c.kind === "file_contains")) {
+        const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!));
+        if (guessed.length) return { problems: guessed };
+      }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
         WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')`, [parsed.plan.capability])).then(r => r.rows[0]);
       if (live) return { ok: { plan: parsed.plan, spec: null } };
@@ -949,8 +954,11 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
   if (status === "gone") return failTask(deps, user, job, p, "子 Bot 已不可用，未派活", "QUEUED");
 }
 
+export const UNISOLATED_NOTE = "（这次检查没有可用沙箱，是直接在任务目录里运行的。）";
 /** First line of a check's detail, at most 80 characters, "…" when cut. */
 export function shortDetail(detail: string | undefined): string {
+  // Final review P2-6: the "未隔离运行" note is said once for the whole card (unisolatedNote), not in each reason.
+  if (detail?.startsWith(UNISOLATED)) detail = detail.slice(UNISOLATED.length).replace(/^；/, "") || undefined;
   const line = (detail ?? "失败").split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? "失败";
   const chars = [...line];
   return chars.length > 80 || (detail !== undefined && detail.trim() !== line) ? chars.slice(0, 80).join("") + "…" : line;
@@ -1123,7 +1131,8 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const failed = recorded.checks.filter(c => !c.ok);
     // PA-21 review P2-C: cards and summaries get the check and one short line; raw output (stacks)
     // stays in the acceptance evidence of the sub-session.
-    const why = failed.map(c => `${c.name}：${shortDetail(c.detail)}`).join("；").slice(0, 300);
+    const why = failed.map(c => `${c.name}：${shortDetail(c.detail)}`).join("；").slice(0, 300) +
+      (failed.some(c => c.detail?.startsWith(UNISOLATED)) ? "\n" + UNISOLATED_NOTE : "");
     // The miss becomes a regression sample every later configuration must pass.
     // R6 P1-7: with the folder's inputs from before the sub-Bot ran and the main Bot's check files; P2-16: secrets masked.
     const files = await sampleCheckFiles(criteria);

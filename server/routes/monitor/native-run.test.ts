@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browserPermission, checkedAnswer, currentAction, gatewayAction, nativeTurn, sourceSteps } from "./native-run.ts";
+import { browserPermission, checkedAnswer, currentAction, gatewayAction, nativeTurn, plainStartError, sourceSteps } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -311,5 +311,68 @@ describe("Kiro ACP integration",()=>{
     expect((await nativeTurn(origin,call)).status).toBe("SUBMIT_UNKNOWN");
     lines=[...failedStart,{id:"r",at:3,parentId:"elsewhere",role:"user",kind:"text",text:"[From OpenMausBot · retry · x]"}];
     expect((await nativeTurn(origin,call)).status).toBe("SUBMIT_UNKNOWN");
+  });
+
+  it("final review P0-1: a turn whose thinking level could not be set is resent once at the default level, in the same thread",async()=>{
+    const leveled={...profile,model:"claude-haiku-5.5",intensity:"variant:low"};
+    const chosen={instanceId:"kiro",model:"claude-haiku-5.5",variant:"low"};
+    let thread:object=chosen, lines:object[]=[], fail=false, outcome:"ok"|"lost"|"refused"="ok";
+    const patches:unknown[]=[], sends:{text:string;sendId:string}[]=[];
+    const variantError=(id:string,at:number,q:string)=>({id,at,parentId:q,role:"bot",kind:"activity",requestMessageId:q,
+      tool:{name:"error: Kiro does not advertise variant low for this model",ok:false}});
+    lines=[{id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"只回复 OK"},variantError("e",2,"q"),
+      {id:"r",at:3,parentId:"e",role:"user",kind:"text",text:"[From OpenMausBot · retry · information only] Continue."},variantError("e2",4,"r")];
+    vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="bots/approved?messages=0")return Response.json({bot:{...leveled,approvalMode:"ask",browserProfile:"guest",
+        modelSelection:chosen,tasks:[{threadId:"thread",modelSelection:thread}]}});
+      if(path==="bots/approved/tasks/thread"&&init?.method==="PATCH"){
+        const body=JSON.parse(String(init.body));patches.push(body);thread=body.modelSelection;return Response.json({ok:true});
+      }
+      if(path==="threads/thread/job")return Response.json({now:10});
+      if(path.startsWith("threads/thread/job?"))return Response.json({threadId:"thread",state:"completed",nodes:[]});
+      if(path==="bots/approved/messages"){
+        const body=JSON.parse(String(init!.body));sends.push(body);
+        if(outcome==="lost")throw new TypeError("fetch failed");
+        if(outcome==="refused")return new Response("{}",{status:409});
+        lines=[...lines,{id:"q2",at:11,role:"user",kind:"text",sendId:body.sendId,text:body.text},
+          fail?variantError("e3",12,"q2"):{id:"a",at:12,parentId:"q2",role:"bot",kind:"text",requestMessageId:"q2",turnTerminal:true,turnSucceeded:true,text:"OK"}];
+        return Response.json({threadId:"thread",message:{id:"q2"}});
+      }
+      if(path.startsWith("threads/thread/messages?"))return Response.json({messages:lines});
+      throw Error("Unexpected call "+path);
+    });
+    const call={thread:send.thread,turnId:send.turnId,profile:leveled,run:{since:1,steps:[]}};
+    const first=await nativeTurn(origin,call);
+    expect(first).toMatchObject({status:"WORKING",answer:"这次没设上思考强度，已改用默认强度重发。",run:{fallback:"this-turn-default",since:10,request:"q2"}});
+    // The thread moves to the same model without a level, and the same message goes out once with its own sendId.
+    expect(patches).toEqual([{modelSelection:{instanceId:"kiro",model:"claude-haiku-5.5"},requireAvailableModel:false}]);
+    expect(sends).toEqual([{threadId:"thread",text:"只回复 OK",sendId:"this-turn-default"}]);
+    // The lowered thread is read as this turn's (not "原线程使用不同的模型"), and the reply is the result.
+    expect(await nativeTurn(origin,{...call,run:first.run!})).toMatchObject({status:"READY",answer:"OK"});
+    expect(sends).toHaveLength(1);
+    // A resend that fails the same way is not resent again: it fails and says why in plain words.
+    lines=lines.slice(0,4);thread=chosen;sends.length=0;fail=true;
+    const again=await nativeTurn(origin,call);
+    const failed=await nativeTurn(origin,{...call,run:again.run!});
+    expect(failed.status).toBe("FAILED");
+    expect(failed.answer).toContain("这一轮没能开始：没设上思考强度");
+    expect(failed.answer).not.toMatch(/advertise/);
+    expect(sends).toHaveLength(1);
+    // A resend whose reply is lost (connection dropped) may have arrived: it is followed, not failed.
+    lines=lines.slice(0,4);thread=chosen;sends.length=0;outcome="lost";
+    expect(await nativeTurn(origin,call)).toMatchObject({status:"WORKING",run:{fallback:"this-turn-default"}});
+    // A resend the executor refused sent nothing: the turn fails at once, in plain words.
+    thread=chosen;outcome="refused";
+    const refused=await nativeTurn(origin,call);
+    expect(refused.status).toBe("FAILED");
+    expect(refused.answer).toContain("这一轮没能开始：没设上思考强度");
+  });
+
+  it("final review P1-2: says in plain Chinese why a turn could not start",()=>{
+    expect(plainStartError("Kiro does not advertise variant low for this model")).toContain("没设上思考强度");
+    expect(plainStartError("429 rate limit exceeded")).toContain("额度");
+    expect(plainStartError("Unauthorized: please log in")).toContain("登录");
+    expect(plainStartError("something odd")).toBe("本机助手服务报错（something odd）");
   });
 });

@@ -92,7 +92,8 @@ export function reportLine(row: Pick<SubRow, "status" | "report">): { tone: "red
 }
 
 /** PA-21: one hand-over of two or more things, as the rail and the list filter show it. */
-export interface GoalBatch { id: string; title: string; total: number; done: number; failed: number; live: number; updatedAt: string }
+// said: passed, but the sub-Bot reported blocked (final review P1-1: never counted as done).
+export interface GoalBatch { id: string; title: string; total: number; done: number; said: number; failed: number; live: number; updatedAt: string }
 
 /**
  * The hand-overs among the rows, newest first, unfinished before finished.
@@ -104,22 +105,23 @@ export function goalBatches(rows: readonly SubRow[]): GoalBatch[] {
   const byId = new Map<string, GoalBatch>();
   for (const r of rows) {
     if (!r.goal) continue;
-    const b = byId.get(r.goal.id) ?? { id: r.goal.id, title: r.goal.title, total: r.goal.total, done: 0, failed: 0, live: 0, updatedAt: r.updatedAt };
-    if (r.status === "DONE" || r.monitor?.watching) b.done++;
+    const b = byId.get(r.goal.id) ?? { id: r.goal.id, title: r.goal.title, total: r.goal.total, done: 0, said: 0, failed: 0, live: 0, updatedAt: r.updatedAt };
+    if ((r.status === "DONE" || r.monitor?.watching) && r.report?.status === "blocked") b.said++;
+    else if (r.status === "DONE" || r.monitor?.watching) b.done++;
     else if (r.status === "FAILED") b.failed++;
     // Review P2-5, as the design: running, queued and waiting-for-you items are what 全部暂停 can stop.
     else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(r.status)) b.live++;
     if ((Date.parse(r.updatedAt) || 0) > (Date.parse(b.updatedAt) || 0)) b.updatedAt = r.updatedAt;
     byId.set(b.id, b);
   }
-  const over = (b: GoalBatch) => b.done + b.failed >= b.total;
+  const over = (b: GoalBatch) => b.done + b.said + b.failed >= b.total;
   return [...byId.values()].sort((a, b) => Number(over(a)) - Number(over(b))
     || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id));
 }
 
-/** "这次交办 · 2/3 完成 · 1 件没完成" */
-export const batchLabel = (b: Pick<GoalBatch, "done" | "total" | "failed">) =>
-  `这次交办 · ${b.done}/${b.total} 完成${b.failed ? ` · ${b.failed} 件没完成` : ""}`;
+/** "这次交办 · 2/3 完成 · 1 件子 Bot 说没做成 · 1 件没完成" */
+export const batchLabel = (b: Pick<GoalBatch, "done" | "total" | "failed"> & { said?: number }) =>
+  `这次交办 · ${b.done}/${b.total} 完成${b.said ? ` · ${b.said} 件子 Bot 说没做成` : ""}${b.failed ? ` · ${b.failed} 件没完成` : ""}`;
 
 /**
  * The label, tone and group a row shows. A monitor that keeps watching is

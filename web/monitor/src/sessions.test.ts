@@ -171,6 +171,13 @@ describe("PA-21 这次交办", () => {
     expect(groupRows(rows, "", "all", "b").shown).toBe(2);
     expect(groupRows(rows, "", "all").shown).toBe(rows.length);
   });
+  it("最终复查 P1-1：验收通过但子 Bot 说没做成的，单独计数，不算完成", () => {
+    const blocked = { source: "block", status: "blocked", why: "源文件不存在" } as unknown as NonNullable<TaskView["report"]>;
+    const tasks = [task("DONE", g("f", 3)), task("DONE", g("f", 3)), task("DONE", { ...g("f", 3), report: blocked })];
+    const [b] = goalBatches(buildSubRows({ tasks, sessions: [], legacy: [], mainId: "main", mainName: "moni" }));
+    expect(b).toMatchObject({ done: 2, said: 1, failed: 0 });
+    expect(batchLabel(b!)).toBe("这次交办 · 2/3 完成 · 1 件子 Bot 说没做成");
+  });
   it("单个任务的命令回包不带 goal 时保留列表里的 goal", () => {
     const listed = task("RUNNING", { ...g("a", 2), updatedAt: at(1) });
     const answered = { ...listed, status: "PAUSED" as const, updatedAt: at(2) };

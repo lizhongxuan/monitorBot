@@ -817,6 +817,7 @@ const paths={
   goal:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   point:'m9 9 12 5-5 2-2 5zM5 5 3 3m6 1V1m4 5 2-2M4 9H1m5 4-2 2',
   panel:'M3 4h18v16H3z M9 4v16',folder:'M3 6h7l2 2h9v12H3z M3 11h18',
+  trace:'M4 6h16M4 12h9M4 18h6M16 14l4 4-4 4',
   settings:'M3 7h4m4 0h10M3 17h10m4 0h4 M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   pin:'M9 3h6v2l-1 1v5l3 3v1H7v-1l3-3V6L9 5zM12 15v6',
   logo:'M2 13h5l3-9 4 16 3-9h5',inbox:'M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5',
@@ -1129,9 +1130,27 @@ function notifyPin(event){
   const thread=db.chats.find(t=>t.pinned);
   if(thread&&!event.closed)chatMessages(thread).push(['bot','监控通知 · '+event.title+' · '+event.summary,'lookup',[event.id]]);
 }
+// 与 design/monitorbot-design.html 的 botSettings 一致：名字和模型分开保存；模型和思考强度来自服务真实返回。
+const BOT_MODELS={'OpenAI 兼容服务':['deepseek-flash','deepseek-v4-pro'],'Kiro':['默认模型','claude-sonnet-5.5','claude-haiku-5.5','claude-opus-5.5']};
+const BOT_LEVELS={'OpenAI 兼容服务':['默认','低','高','最高'],'Kiro':['默认','低','中','高','很高','最高']};
 function assistantPicker(){
-  modal('Bot 设置',`<label>你的个人助理叫什么<input id="botName" maxlength="20" value="${esc(db.bots[0].name)}"></label><small>默认叫 moni，可以改成你喜欢的名字。</small><p>你交代的事我会安排好、跟到底，进度随时能看。需要你拍板的，我会先问你。</p>`+
-    '<div class="row">'+btn('记忆与偏好','paPrefs','compact')+'</div>',btn('保存名字','botName','primary')+btn('取消','close'));
+  const b=db.bots[0],engine=b.engine||'Kiro';
+  const levelNote=()=>$('#botEngine').value==='Kiro'&&$('#botEffort').value!=='默认'?'<small>Kiro 刚启动时可能设不上思考强度。这时那一轮会改用默认强度重发一次，并在对话里告诉你；之后的轮次仍按你选的强度。</small>':'';
+  modal('Bot 设置',`<label>你的个人助理叫什么<input id="botName" maxlength="20" value="${esc(b.name)}"></label><small>默认叫 moni，可以改成你喜欢的名字。</small>
+    <div class="row">${btn('保存名字','botName','primary compact')}</div>
+    ${field('模型服务','botEngine',Object.keys(BOT_MODELS),engine)}
+    ${field('模型','botModel',BOT_MODELS[engine],b.model||BOT_MODELS[engine][0])}
+    ${field('思考强度','botEffort',BOT_LEVELS[engine],b.effort||'默认')}
+    <small>模型和思考强度读自服务本身（Kiro 的列表读自一次 Kiro 会话）。读不到时只能用默认模型，这里会写明原因，点「刷新模型」重读。</small>
+    <div id="botLevelNote"></div>
+    <div class="row">${btn('保存模型','botModelSave','primary compact')}${link('刷新模型','close')}</div>
+    <small>保存后从 ${esc(b.name)} 的下一轮开始生效；它正在做事时不能换。子 Bot 的模型由 ${esc(b.name)} 按任务选，在子 Bot 列表里只读显示。</small>
+    <p>你交代的事我会安排好、跟到底，进度随时能看。需要你拍板的，我会先问你。</p>`+
+    '<div class="row">'+btn('记忆与偏好','paPrefs','compact')+'</div>',btn('完成','close'));
+  $('#botLevelNote').innerHTML=levelNote();
+  $('#botEffort').onchange=()=>{$('#botLevelNote').innerHTML=levelNote()};
+  $('#botEngine').onchange=()=>{const e=$('#botEngine').value;$('#botModel').replaceChildren(...BOT_MODELS[e].map(m=>new Option(m,m)));
+    $('#botEffort').replaceChildren(...BOT_LEVELS[e].map(m=>new Option(m,m)));$('#botLevelNote').innerHTML=levelNote()};
 }
 const jobOwner=j=>j.id==='S1'?'导出验收子 Bot':j.id==='S2'?'筛选验收子 Bot':j.pa?'回归核对子 Bot':botLabel(j.bot);
 // 会话模型：一个主会话长期使用。子会话＝一个任务一个会话（子 Bot 执行），或用户主动让主 Bot 并发开的会话。没有历史对话列表。
@@ -1156,8 +1175,34 @@ function botMenu(){
 function threadMenu(){
   const t=conversation(),bot=currentBot();
   modal('会话设置',`<p>${t.id===bot.main?'主会话：长期持续使用，不需要新建或归档。':'子会话：任务或并发工作完成后，在子会话列表里查看。'}</p>
-    <div class="tool-grid">${btn('活动与用量','activity','','health')}${btn('导出会话','thread:export','','doc')}
+    <div class="tool-grid">${btn('上游会话','upstream','','trace')}${btn('活动与用量','activity','','health')}${btn('导出会话','thread:export','','doc')}
     ${btn('Bot 设置','botEdit','','settings')}</div>`,btn('完成','close','primary'));
+}
+// 上游会话（与 design/monitorbot-design.html 一致）：Bot 在本机助手服务里实际跑的会话，只读。
+// 主会话 = 主 Bot 自己的线程；子会话 = 每一版“安排” + 子 Bot 的“试跑 / 执行”。模型是会话现在的设置。
+function upstream(pick=-1){
+  const t=conversation(),bot=db.bots[0],main=t.id===bot.main,job=jobFor(t.ref),title=main?'主会话':(job?.title||t.title);
+  const model='Kiro · claude-sonnet-5.5 · 高';
+  const sessions=main?[{role:'主会话',bot:bot.name,model,live:false}]
+    :[{role:'第 1 版安排',bot:bot.name+'·规划',model,live:false},{role:'第 2 版安排',bot:bot.name+'·规划',model,live:false},
+      {role:'试跑',bot:job?jobOwner(job):'子 Bot',model:'Kiro · 默认模型',live:false},{role:'执行',bot:job?jobOwner(job):'子 Bot',model:'Kiro · 默认模型',live:!!job&&jobStatus(job)==='运行中'}];
+  if(pick<0&&sessions.length>1)return modal('上游会话',`<p>${main?esc(bot.name)+' 的主会话':'子会话「'+esc(title)+'」'}在本机助手服务里实际跑的会话：每条消息、工具调用和确认结果。只读。</p>
+    <div class="stack">${sessions.map((s,i)=>`<button class="item" data-do="upstream:${i}"><span class="grow"><strong>${s.role} · ${esc(s.bot)}</strong>
+      <small>${esc(title)} · 现在用 ${esc(s.model)}</small></span>${badge(s.live?'运行中':'空闲')}</button>`).join('')}</div>
+    <small>另有 1 个用过的上游会话已不在助手服务里。子 Bot 的旧版本闲置后会被回收，它的会话记录随之删除；结果和验收证据仍在子会话里。</small>`);
+  const s=sessions[Math.max(pick,0)];
+  const row=(who,text)=>`<div class="raw-row"><small>${who}</small><div>${text}</div></div>`;
+  modal('上游会话 · '+s.role,`<p class="between"><span><strong>${esc(s.bot)}</strong> · 现在用 ${esc(s.model)}</span>${badge(s.live?'正在运行':'空闲')}</p>
+    <div class="stack tight">
+    ${row('MonitorBot 发给 '+esc(s.bot),main?'你现在用的是什么模型？':esc(title))}
+    ${row('提示','这一轮没能开始：没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）')}
+    ${row('提示','本机助手服务自动重试了一次')}
+    ${row('提示','没设上思考强度，MonitorBot 用默认强度把这条消息重发了一次')}
+    ${row('写文件 · 成功','<code>notes.md</code> <details><summary>输入与输出</summary><pre>{"path":"notes.md"}</pre></details>')}
+    ${row('授权','Write File · 已允许（MonitorBot 回复）')}
+    ${row(esc(s.bot)+' · 回复',main?'我现在用的是 claude-sonnet-5.5。':'便签已写好。')}
+    </div><small>记录多时可“加载更早记录”；运行中每几秒自动刷新，读不到时会自动重试。</small>`,
+    (sessions.length>1?btn('返回列表','upstream'):'')+btn('返回对话','close','primary'));
 }
 function threadAction(key){
   const t=conversation(),bot=currentBot();
@@ -1250,7 +1295,7 @@ function botHeading(){
   return `<div class="line grow">${square('会话列表','panel','foldBots')}
     <button class="btn compact ghost bot-picker" data-do="botMenu:pick" aria-label="Bot 设置"><span class="truncate">${esc(currentBot().name)}</span></button></div>
     <div class="actions">
-      ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看任务记录':db.foldRail?'展开任务栏':'收起任务栏','panel','railToggle')}</span></div>`;
+      ${square('上游会话','trace','upstream')}${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看任务记录':db.foldRail?'展开任务栏':'收起任务栏','panel','railToggle')}</span></div>`;
 }
 function quickResults(text){
   const needle=text.trim().toLowerCase();
@@ -3227,6 +3272,11 @@ function action(value){
       if(!name)return fail('名字不能为空。');
       db.bots[0].name=name;save();closeModal();return render();
     }
+    case 'botModelSave':{
+      Object.assign(db.bots[0],{engine:$('#botEngine').value,model:$('#botModel').value,effort:$('#botEffort').value});
+      save();closeModal();render();return toast('已保存，下一轮生效');
+    }
+    case 'upstream':return upstream(id===undefined||id===''?-1:Number(id));
     case 'threadMenu':return threadMenu();
     case 'thread':return threadAction(id);
     case 'activity':return activity();

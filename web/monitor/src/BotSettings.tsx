@@ -158,8 +158,8 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
           {draftModel?.levels.map(l => <option key={l} value={l}>{levelName(l)}</option>)}</select></label>
         {draftEngine?.note && <small role="status">{draftEngine.note}</small>}
         {draftModel && !draftModel.levels.length && model.model !== "agent-default" && <small>这个模型没有可选的思考强度，按默认运行。</small>}
-        {/* shortcut: a known executor race (kiro driver + kiro-cli 3.11, fresh process); drop this line once the executor waits for Kiro's level list. */}
-        {model.instanceId === "kiro" && model.intensity && <small>Kiro 刚启动时，本机助手服务偶尔设不上思考强度，那一轮会失败；再发一次即可。</small>}
+        {/* A known executor race (kiro driver + kiro-cli 3.11, fresh process), handled for good by native-run levelFallback. */}
+        {model.instanceId === "kiro" && model.intensity && <small>Kiro 刚启动时可能设不上思考强度。这时那一轮会改用默认强度重发一次，并在对话里告诉你；之后的轮次仍按你选的强度。</small>}
         <div className="mb-line">
           <button className="mb-primary" disabled={!changed || modelState.busy || !draftModel} onClick={() => void saveModel()}>{modelState.busy ? "保存中…" : "保存模型"}</button>
           <button className="text-link" disabled={refresh} onClick={reload}>{refresh ? "正在刷新…" : "刷新模型"}</button>

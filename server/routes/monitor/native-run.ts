@@ -5,7 +5,8 @@ import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
 import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
-import { native,verify,refuse,type Binding } from "./native-bots.ts";
+import { native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
+import { requireListed } from "./kiro-models.ts";
 import { TOOLS } from "../../monitor/tools/gateway.ts";
 import { PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
@@ -14,6 +15,8 @@ export interface NativeRun {
   respondingAt?:number;
   handled?:string[];
   receipts?:string[];
+  // Final review P0-1: the sendId of this turn's one resend at the default thinking level.
+  fallback?:string;
   since:number; steps:TaskActivity[]; request?:string; goal?:boolean; goalId?:string; filename?:string; queued?:boolean }
 export const THREAD_BUSY="该会话仍在处理上一条消息，请稍后再试。";
 type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number};parentId?:string;card?:Omit<Parameters<typeof permitted>[0],"tool"> & {
@@ -366,7 +369,7 @@ export async function nativeInspect(origin:string,out:Call):Promise<NativeObserv
   for(let page=0;page<10;page++){
     const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,path+"/messages?limit=100"+(cursor?"&before="+cursor:""));
     for(const l of messages)if(validId(l.id)&&stamp(l.at))rows.set(l.id,l);
-    if(!hasMore||messages.some(l=>l.sendId===turnId))break;
+    if(!hasMore||messages.some(l=>l.sendId===(run.fallback??turnId)))break;
     const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
     if(!validId(first?.id)||cursor===first.id)break;
     cursor=first.id;
@@ -382,10 +385,71 @@ function chainedTo(ordered:Entry[],line:Entry,root:string) {
   for(let at:Entry|undefined=line,n=0;at&&n<200;at=byId.get(at.parentId??""),n++)if(at.parentId===root)return true;
   return false;
 }
+/**
+ * Final review P0-1 (real base, kiro-cli 3.11): a fresh Kiro process lists a model's thinking levels 35-100 ms
+ * after it answers the model switch, and the executor checks the level at once, so the turn never starts
+ * ("Kiro does not advertise variant low for this model"). Its own retry opens a new process and meets the same
+ * race. The executor is not changed from here (the owner reports it upstream), so this is the lasting handling:
+ * the turn is sent once more at the default level, said in plain words, and never counted as a rework.
+ */
+export const LEVEL_UNSET=/does not advertise (?:variant|effort)|(?:variant|effort(?:Level)?)\b.{0,80}\bnot (?:available|supported|advertised)/i;
+export const FALLBACK_SENT="这次没设上思考强度，已改用默认强度重发。";
+export const FALLBACK_NOTE="（这次没设上思考强度，已用默认强度。）";
+/** The sendId of the one default-level resend of a turn (OpenMausBot: [A-Za-z0-9_-]{16,80}). */
+export const fallbackSend=(turnId:string)=>turnId.slice(0,72)+"-default";
+/** What the executor said when a turn could not start: its "error: …" activities, in order. */
+export const startErrors=(lines:readonly Entry[])=>lines.flatMap(l=>l.role==="bot"&&l.kind==="activity"&&typeof l.tool?.name==="string"&&
+  l.tool.name.startsWith("error: ")?[l.tool.name.slice(7)]:[]);
+/** Final review P1-2: why a turn could not start, in plain words (the executor writes English). */
+export function plainStartError(message:string):string {
+  if(LEVEL_UNSET.test(message))return "没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）";
+  if(/quota|rate.?limit|\b429\b|insufficient|balance|credit/i.test(message))return "模型额度用完了，或者请求太频繁";
+  if(/auth|log.?in|sign.?in|unauthori[sz]ed|credential|api.?key|forbidden|\b40[13]\b/i.test(message))return "模型服务没有登录，或者登录已过期";
+  if(/model\b.{0,80}\b(?:not (?:available|found|supported)|unknown|unavailable)|unknown model|requireAvailableModel/i.test(message))return "选的模型现在用不了";
+  if(/time.?out|timed out|took too long/i.test(message))return "模型服务启动超时";
+  if(/ENOENT|not installed|command not found|spawn/i.test(message))return "找不到模型服务的程序，可能没有安装";
+  const own=clean(message,80);
+  return own?"本机助手服务报错（"+own+"）":"本机助手服务报错";
+}
+
+/**
+ * P0-1 fallback: move this thread to the same model at the default level and send the same message once more,
+ * with its own sendId. Not a rework: the attempt is the same. Undefined when the resend did not go out.
+ */
+async function levelFallback(origin:string,p:BotProfile,thread:string,run:NativeRun,text:string,turnId:string) {
+  let next:NativeRun|undefined;
+  try {
+    await native(origin,"bots/"+p.id+"/tasks/"+thread,{modelSelection:selectionOf({...p,intensity:""}),
+      requireAvailableModel:requireListed(p.instanceId,p.model)},"PATCH");
+    const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
+    if(!stamp(now))return;
+    const sendId=fallbackSend(turnId);
+    next={...run,since:now,steps:[],fallback:sendId};
+    delete next.request;
+    const reply=await native<{threadId?:string;message?:Line}>(origin,"bots/"+p.id+"/messages",{threadId:thread,text,sendId});
+    if(validId(reply.message?.id))next.request=reply.message.id;
+    return {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next};
+  } catch(e) {
+    // A lost connection or timeout during the send (native() says 503) may still have delivered it: it is then
+    // followed by its own sendId, never read as a failure. A refusal the executor answered (409/502), or anything
+    // before the send, sent nothing, and the turn fails as it is.
+    return next && (e as {statusCode?:number}).statusCode===503 ? {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next} : undefined;
+  }
+}
+
 export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordered}:NativeObservation) {
   const {profile:p,turnId}=out;
   const path="threads/"+thread;
-  const input=ordered.find(l=>l.role==="user" && l.sendId===turnId);
+  // A default-level resend this run does not know yet (the process stopped before it was saved) is adopted.
+  if(!run.fallback){
+    const resent=ordered.find(l=>l.role==="user"&&l.sendId===fallbackSend(turnId));
+    if(resent){
+      const adopted:NativeRun={...run,since:resent.at,steps:[],fallback:fallbackSend(turnId)};
+      delete adopted.request;
+      return {status:"WORKING",thread,answer:FALLBACK_SENT,run:adopted};
+    }
+  }
+  const input=ordered.find(l=>l.role==="user" && l.sendId===(run.fallback??turnId));
   // The executor's own one automatic retry of a failed turn start (e.g. Kiro
   // answering a model switch before it lists that model's thinking levels) is
   // part of this turn: a user line it wrote itself, chained to this request.
@@ -470,8 +534,20 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     return {...partial,status:"READY",answer:result?.text?.trim() ? checkedAnswer(result.text,lines) : goal.detail || "目标已完成，未记录详细结果。"};
   }
   if(job.state==="running"||job.state==="queued")return {...partial,status:"WORKING",answer:null};
+  const started=startErrors(lines);
+  // P0-1: the turn never started because the chosen thinking level could not be set: once, at the default level.
+  if(!run.fallback && p.intensity && final?.turnSucceeded!==true && started.some(e=>LEVEL_UNSET.test(e)) && typeof input.text==="string"){
+    const resent=await levelFallback(origin,p,thread,run,input.text,turnId);
+    if(resent)return resent;
+  }
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
   const answer=final?.text?.trim()?checkedAnswer(final.text,lines):"";
+  // P1-2: a turn that never started says why, in plain words, where the owner reads it.
+  if(started.length && final?.turnSucceeded!==true && !answer){
+    const why=started.at(-1)!;
+    return {...partial,status:"FAILED",answer:"这一轮没能开始："+plainStartError(why)+"。"+
+      (LEVEL_UNSET.test(why)?"可以在「Bot 设置」里把思考强度改成默认再试。":"")+"详细记录可以点「上游会话」查看。"};
+  }
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
   const undone=unfinishedAfter(lines,final);
   if(undone)return {...partial,status:"FAILED",answer:undone+"\n\n助手之前说的是："+(answer||"（没有文字）")};
@@ -481,5 +557,5 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   if(mismatch)return {...partial,status:"FAILED",answer:mismatch+"。"};
   const reason=childFailed?"子任务执行失败":job.state==="completed"?"未记录本轮成功答复":
     job.nodes.some(n=>n.result?.includes("wasn't allowed"))?"有工具请求未获授权":"任务未完成";
-  return {...partial,status:"FAILED",answer:reason+"，请在任务中查看记录。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
+  return {...partial,status:"FAILED",answer:reason+"，详细记录可以点「上游会话」查看。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
 }

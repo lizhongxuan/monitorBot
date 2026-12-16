@@ -1,4 +1,4 @@
-import { mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { decide, ensureTaskWorkspace } from "../authorization.ts";
 
@@ -57,6 +57,24 @@ export async function sourceListing(root: string, spec: string, max = 40): Promi
     if (info?.isDirectory()) await walk(real, 0); else if (info?.isFile() && out.length < max) out.push(real);
   }
   return [...new Set(out)].slice(0, max);
+}
+
+/**
+ * Final review P1-1: the text a plan's file_contains may quote besides the requirement: the files the request
+ * names (as sourceListing lists them) and those already in the task folder. Bounded: files over 256 KB, and
+ * anything past 2 MB in all, are left out (a text quoted only from those must use a check script instead).
+ */
+export async function inputText(root: string, spec: string, workspace: string): Promise<string> {
+  const files = new Set([...await sourceListing(root, spec), ...await sourceListing(root, workspace)]);
+  const parts: string[] = [];
+  let total = 0;
+  for (const file of files) {
+    const info = await stat(file).catch(() => undefined);
+    if (!info?.isFile() || info.size > 256 * 1024 || total + info.size > 2 * 1024 * 1024) continue;
+    total += info.size;
+    parts.push(await readFile(file, "utf8").catch(() => ""));
+  }
+  return parts.join("\n");
 }
 
 /** Wider than the authorized scope: PA-02 decides, and it only ever asks. */

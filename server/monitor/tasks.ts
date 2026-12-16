@@ -552,13 +552,20 @@ export function taskTitle(message: string): string {
 }
 
 /** The full requirement of a new revision: the previous one plus this change, which wins on conflict. */
-export function revisedSpec(previous: string, revision: number, change: string): string {
+export function revisedSpec(previous: string, revision: number, change: string, max = MAX_SPEC): string {
   const spec = previous.trim() ? `${previous.trim()}\n\n【第 ${revision} 版修改，与上文冲突时以此为准】\n${change}` : change;
   // R6 P2-7: every change carries the whole history, so the planning prompt grows with it; stop at a fixed size.
-  if (spec.length > MAX_SPEC) reject(400, `累计需求已超过 ${MAX_SPEC / 10_000} 万字。请把完整需求整理成一条新任务交代。`);
+  if (spec.length > max) reject(400, `累计需求已超过 ${MAX_SPEC / 10_000} 万字。请把完整需求整理成一条新任务交代。`);
   return spec;
 }
 export const MAX_SPEC = 40_000;
+/**
+ * Final review P2-11: an answer to a sub-Bot's question is a revision too, and past MAX_SPEC it was refused (400),
+ * so the question card could not be answered and only expired after 24 h. Answers get room of their own: at most
+ * MAX_ASKS (5) per task, each at most 4000 characters plus the 400-character question and the markers, so an
+ * answer never hits the cap. The owner's own changes keep MAX_SPEC (they see the refusal as they send it).
+ */
+export const ANSWER_ROOM = 5 * 4_700;
 
 /**
  * answer (PA-21 review P1-A): a revise made by the owner's answer to the
@@ -606,7 +613,8 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     const previous = (await tx.query<{ spec: string }>(`SELECT spec FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
       [...keys, taskId, task.revision])).rows[0]?.spec ?? "";
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision, revisedSpec(previous, revision, message), body.requestId]);
+      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision,
+        revisedSpec(previous, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
     // An unfinished pause or an earlier revise still stopping the old run is

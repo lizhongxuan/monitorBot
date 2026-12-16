@@ -335,7 +335,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   it("does not dispatch when the trial fails", async () => {
     plans.set("[试跑失败]", () => ({ capability: "broken-export", subBot: spec("broken-export", { name: "坏掉的导出", instructions: "坏掉" }),
       acceptance: { checks: [{ kind: "file_exists", path: "x.csv" }, { kind: "file_contains", path: "x.csv", text: "1001" }] } }));
-    const t = await accept("[试跑失败] 导出订单");
+    const t = await accept("[试跑失败] 导出订单，要有订单 1001");
     const [after] = await settle([t.id]);
     expect(after).toMatchObject({ status: "FAILED", acceptance: "NONE" });
     expect(after!.summary).toContain("试跑未通过，未派活");
@@ -508,7 +508,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("ends a revision FAILED when the owner declines more rework", async () => {
     plans.set("[拒绝返工]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "再试" }
-      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_contains", path: "never.txt", text: "x" }], reworkBudget: 0 } });
+      : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "file_contains", path: "never.txt", text: "导出订单" }], reworkBudget: 0 } });
     const t = await accept("[拒绝返工] 导出订单");
     const [asked] = await settle([t.id], 40);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
@@ -686,6 +686,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const threads = await q<{ seq: number; thread_id: string | null }>("SELECT seq,thread_id FROM monitor_task_plans WHERE task_id=$1 ORDER BY seq", [t.id]);
     expect(threads.map(r => r.seq)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(threads[3]!.thread_id).not.toBe(threads[0]!.thread_id);
+  });
+
+  it("final review P1-1: a plan whose file_contains text is not in the requirement goes back to the main Bot", async () => {
+    let asked = 0;
+    // Real base: for a missing input the main Bot made "源文件不存在" the pass condition.
+    plans.set("[猜文字]", () => ({ capability: "guess-sum", subBot: spec("guess-sum"),
+      acceptance: { checks: [{ kind: "file_contains", path: "sum.txt", text: asked++ ? "合计" : "源文件不存在" }] } }));
+    const t = await accept("[猜文字] 算合同合计，把合计写进 sum.txt");
+    await settle([t.id]);
+    expect(asked).toBeGreaterThanOrEqual(2);
+    const retry = fake.messages.filter(m => m.bot === "planner" && m.text.startsWith("上一条回复不能使用"));
+    expect(retry.some(m => m.text.includes("「源文件不存在」在需求和输入文件里都没有原样出现"))).toBe(true);
+    const [c] = await q<{ checks: { text?: string }[] }>("SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1", [t.id]);
+    expect(c!.checks).toEqual([{ kind: "file_contains", path: "sum.txt", text: "合计" }]);
   });
 
   it("accepts a plan whose check command is one plain string (UI P1-1)", async () => {
@@ -956,7 +970,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return { capability: "keep-files", subBot: spec("keep-files"), acceptance: { checks } };
     });
     try {
-      const t = await accept("[保留] 写 a.md");
+      // Final review P1-1: a file_contains text must be quoted from the requirement.
+      const t = await accept("[保留] 写 a.md，内容是 A；以后可能要 b.md，内容是 B");
       expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
       await new Promise(r => setTimeout(r, 2_100)); // older than the next revision by more than the clock slack
       const revised = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一个 b.md" });
@@ -979,7 +994,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       ? { kind: "config", instructions: "复制输入：读 in.csv，写 out.txt", reason: "上次没读输入" }
       : { capability: "input-copy", subBot: spec("input-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.txt", text: "copied:" }] } });
     try {
-      const t = await accept("[输入] 把 in.csv 抄到 out.txt");
+      const t = await accept("[输入] 把 in.csv 抄到 out.txt，开头写 copied:");
       await mkdir(join(root, t.id), { recursive: true, mode: 0o700 });
       await writeFile(join(root, t.id, "in.csv"), "1,2\n");
       const [after] = await settle([t.id], 80);
@@ -994,7 +1009,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("R6 P1-5: one transient refusal late in a long assign job does not reject a good version", async () => {
     plans.set("[偶发]", () => ({ capability: "flaky-up", subBot: spec("flaky-up"), acceptance: { checks: [{ kind: "file_contains", path: "orders.csv", text: "1001" }] } }));
-    const t = await accept("[偶发] 导出订单");
+    const t = await accept("[偶发] 导出订单，要有订单 1001");
     fake.hooks.failSubSends = 1;
     let view: TaskView | undefined;
     for (let i = 0; i < 40; i++) {
@@ -1233,7 +1248,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     };
     try {
       // The fake sub-Bot, like kiro, has no tool that asks and waits: it asks with the block.
-      const t = await accept("[问格式] 导出订单");
+      const t = await accept("[问格式] 导出订单，列名用订单号");
       const [asked] = await settle([t.id]);
       expect(seen[0]).toContain("\"status\":\"question\"");
       expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "NONE", attempt: 1, summary: "子 Bot 有问题要问你",

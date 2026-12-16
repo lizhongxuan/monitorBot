@@ -460,6 +460,20 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
     reworkBudget: budget, ...(files.length ? { files } : {}) } };
 }
 
+/**
+ * Final review P1-1 (real base): the main Bot wrote `file_contains "源文件不存在"` for a task whose input was
+ * missing, so "could not do it" became the pass condition. The prompt rule alone (only text that appears in the
+ * requirement or the inputs) was not kept, so the server checks it: a text found in neither goes back to the
+ * main Bot. Whitespace runs count as one space.
+ */
+export function guessedTexts(checks: readonly Check[], source: string): Problems {
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+  const known = norm(source);
+  return checks.flatMap((c, i) => c.kind === "file_contains" && !known.includes(norm(c.text))
+    ? [`acceptance.checks[${i}]: file_contains 的 text「${c.text.slice(0, 60)}」在需求和输入文件里都没有原样出现。不要猜产物里的文字，也不要把"没做成"写成通过条件；改查需求里写明的文字，或者写检查脚本用 exit_code 核对`]
+    : []);
+}
+
 export type Improvement = { kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string };
 
 export function improvePrompt(input: { spec: string; revision: number; attempt: number; evidence: { name: string; ok: boolean; detail?: string }[];

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, extractJson, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
+import { ALWAYS_DENY, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -17,6 +17,16 @@ describe("sub-Bot spec (PA-05)", () => {
     model: { instanceId: "opencode", model: "m1" }, tools: { allow: ["native:shell"] }, folder: root,
     trial: { prompt: "在 {workspace} 写 a.csv", checks: [{ kind: "csv_header", path: "a.csv", columns: ["订单号"] }] },
   };
+
+  it("final review P1-1: a file_contains text in neither the requirement nor the inputs goes back to the main Bot", () => {
+    const checks: Check[] = [{ kind: "file_contains", path: "contracts_total.txt", text: "源文件不存在" },
+      { kind: "file_contains", path: "hello.txt", text: "hello  world" }, { kind: "file_exists", path: "x" }];
+    const problems = guessedTexts(checks, "写 hello.txt，内容是 hello world。读 /srv/in/contracts.csv 算合计");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^acceptance\.checks\[0\]: file_contains 的 text「源文件不存在」/);
+    // Text quoted from an input file is fine.
+    expect(guessedTexts(checks.slice(0, 1), "需求\n合计：源文件不存在时写这句")).toEqual([]);
+  });
 
   it("accepts a complete spec, fills limits and always denies agents and browser tools", () => {
     const r = validateSpec(good, ctx);

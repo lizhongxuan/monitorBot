@@ -1,5 +1,5 @@
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
-import { gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
+import { FALLBACK_NOTE,gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
 import { ensureMainTools } from "./main-tools.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
 import { registerBotTasks } from "./bot-tasks.ts";
@@ -434,8 +434,11 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     });
     version++;
   }
-  const state = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
+  const turn = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim})
     : await exchange(config, out);
+  // Final review P0-1: a turn that ran at the default level because the chosen one could not be set says so.
+  const state = (turn.status === "READY" || turn.status === "FAILED") && "run" in turn && turn.run?.fallback
+    ? { ...turn, answer: FALLBACK_NOTE + "\n\n" + (turn.answer ?? "") } : turn;
   // R7: the main session answers and looks things up. A permission card there (write a file, run a command)
   // means the message was hands-on work: stop that thread and run the work as a task in a sub-session.
   // Tool registry LC (review P0-A): a card for the main Bot's own gateway tool is not hands-on work; it never becomes a task.

@@ -1169,6 +1169,12 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     mainChat().messages.push(['bot','','blocked',['JOB-7','这台电脑没有给我日历的访问权限，系统设置里也找不到能替你打开的入口。我试过读取导出的 .ics 文件，但下载文件夹里没有这样的文件；再往下做只能猜明天的日程，这样同步出来的待办不可信，所以我停在这里。需要你先在系统设置里给日历授权，或者把明天的日历导出成 .ics 放到下载文件夹，',86,'待办文件不存在']]);
     db.blockedSeed=true;
   }
+  // 最终复查示例：验收通过但子 Bot 说没做成的，标题里单独算；Kiro 强度没设上时那一轮用默认强度并说明。
+  if(!db.finalSeed){
+    mainChat().messages.push(['bot','「写便签、订单导出 等 3 件」3 件都有结果：2 件完成，1 件子 Bot 说没做成\n1. 写便签 · 已完成\n2. 订单导出 · 已完成：export.csv 已生成\n3. 合同合计 · 验收通过，但子 Bot 说没做成：源文件 contracts.csv 不存在，没有算出合计，也没有写出 sum.txt'],
+      ['me','你现在用的是什么模型？'],['bot','（这次没设上思考强度，已用默认强度。）\n\n我现在用的是 claude-sonnet-5.5。']);
+    db.finalSeed=true;
+  }
   db.batches??=[];
   for(const j of db.jobs)subFor(j);
   mainChat().bot='B1';mainChat().title='主会话';
@@ -1320,7 +1326,7 @@ function subGroups(){
   const shown=rows.filter(r=>(ui.filter==='all'||r.group===ui.filter)&&(!batch||jobFor(r.t.ref)?.batch===batch.id)&&(!needle||[r.title,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle)));
   if(!rows.length)return `<div class="sub-empty">${icon('chat')}<p>还没有子会话</p><small>交给 ${esc(mainBot().name)} 的事需要单独执行时，会在这里出现。</small></div>`;
   // 从右栏“这次交办”点进来：只看这一组，可整组暂停。
-  const bar=batch?(c=>`<div class="batch-bar" role="status"><span class="grow" title="${esc(batch.title)}">这次交办 · ${c.done}/${c.total} 完成${c.failed?` · ${c.failed} 件没完成`:''}</span>
+  const bar=batch?(c=>`<div class="batch-bar" role="status"><span class="grow" title="${esc(batch.title)}">这次交办 · ${c.done}/${c.total} 完成${c.said?` · ${c.said} 件子 Bot 说没做成`:''}${c.failed?` · ${c.failed} 件没完成`:''}</span>
     ${c.live?link('全部暂停','batchPause:'+batch.id):''}${link('看全部','subBatchClear')}</div>`)(batchCount(batch.id)):'';
   if(!shown.length)return bar+`<div class="sub-empty"><p>没有匹配的子会话</p>${link('清除筛选','subClear')}</div>`;
   const part=(key,label)=>{
@@ -1337,7 +1343,8 @@ function subGroups(){
 const batchById=id=>id?db.batches.find(b=>b.id===id&&db.jobs.filter(j=>j.batch===id).length>=2):undefined;
 function batchCount(id){
   const jobs=db.jobs.filter(j=>j.batch===id),s=j=>subStatus(subFor(j));
-  return {total:jobs.length,done:jobs.filter(j=>s(j)==='已完成').length,failed:jobs.filter(j=>s(j)==='失败').length,
+  // 验收通过但子 Bot 自己说没做成（saidBlocked）的单独计数，不算完成。
+  return {total:jobs.length,done:jobs.filter(j=>s(j)==='已完成'&&!j.saidBlocked).length,said:jobs.filter(j=>s(j)==='已完成'&&j.saidBlocked).length,failed:jobs.filter(j=>s(j)==='失败').length,
     live:jobs.filter(j=>['运行中','排队','待你确认'].includes(s(j))).length};
 }
 function subHead(){
@@ -1409,26 +1416,39 @@ function botSettings(){
   const efforts={'OpenAI 兼容服务':['默认','低','高','最高'],'Kiro':['默认','低','中','高','很高','最高']};
   const engine=b.engine||'OpenAI 兼容服务';
   const kiroNote=()=>$('#botEngine').value==='Kiro'?'<small>模型和思考强度读自 Kiro 本身。读不到时只能用默认模型，这里会写明原因，点「刷新模型」重读。</small>':'';
+  // 与实现一致：名字和模型各自保存（名字只存本机，模型改的是本机助手服务里的主 Bot）。
+  // Kiro 选了强度时如实说明：刚启动时可能设不上，那一轮自动用默认强度重发一次，并在对话里说。
+  const levelNote=()=>$('#botEngine').value==='Kiro'&&$('#botEffort').value!=='默认'?'<small>Kiro 刚启动时可能设不上思考强度。这时那一轮会改用默认强度重发一次，并在对话里告诉你；之后的轮次仍按你选的强度。</small>':'';
   modal('主 Bot 设置',`<label>主 Bot 名称<input id="botName" maxlength="32" value="${esc(b.name)}" placeholder="${MAIN_BOT_DEFAULT}"></label>
     <small>默认叫 ${MAIN_BOT_DEFAULT}，改名后页面各处同步（名字只存在这台电脑）。</small>
+    <div class="row tight">${btn('保存名字','botSaveName','primary compact')}</div>
     ${field('AI 服务商或本地 AI 工具','botEngine',Object.keys(providers),engine)}
     ${field('模型','botModel',providers[engine],b.model)}
     ${field('思考强度','botEffort',efforts[engine],b.effort||'默认')}
     <div id="botNote">${engine==='Kiro'?'<small>模型和思考强度读自 Kiro 本身。读不到时只能用默认模型，这里会写明原因，点「刷新模型」重读。</small>':''}</div>
+    <div id="botLevelNote"></div>
+    <div class="row tight">${btn('保存模型','botSave','primary compact')}${link('刷新模型','close')}</div>
     <small>保存后从 ${esc(b.name)} 的下一轮开始生效；它正在做事时不能换。只改模型，不改工具、指令和审批。</small>
     <small>默认启用已接入的全部工具，包括网页、文件、终端、技能和 MCP。实际可用范围取决于模型和本机环境，需审批的操作仍按次确认。</small>
     <p>离线演示 · 本机助手服务连不上时，这里提示“模型没有改，服务启动后再试”。如需添加 API Key 或连接 Kiro，在实际项目点「连接设置」，再点「刷新模型」。</p>`,
-    btn('刷新模型','close')+btn('保存设置','botSave','primary'));
+    btn('完成','close'));
+  $('#botLevelNote').innerHTML=levelNote();
+  $('#botEffort').onchange=()=>{$('#botLevelNote').innerHTML=levelNote()};
   $('#botEngine').onchange=()=>{const e=$('#botEngine').value;$('#botModel').replaceChildren(...providers[e].map(m=>new Option(m,m)));
-    $('#botEffort').replaceChildren(...efforts[e].map(m=>new Option(m,m)));$('#botNote').innerHTML=kiroNote()};
+    $('#botEffort').replaceChildren(...efforts[e].map(m=>new Option(m,m)));$('#botNote').innerHTML=kiroNote();$('#botLevelNote').innerHTML=levelNote()};
 }
-function saveBot(){
+function saveBotName(){
   const name=$('#botName').value.trim();
   if(!name||db.bots.some(b=>b.sub&&b.name===name))return fail('请填写不与子 Bot 重名的名称。');
   const b=db.bots.find(b=>!b.sub);
-  Object.assign(b,{name,engine:$('#botEngine').value,model:$('#botModel').value,effort:$('#botEffort').value});
+  b.name=name;
   try{localStorage.setItem(nameKey,name)}catch{}
-  save();dialog.close();navigate('chat',db.currentChat);toast('已保存');
+  save();dialog.close();navigate('chat',db.currentChat);toast('已保存名字');
+}
+function saveBot(){
+  const b=db.bots.find(b=>!b.sub);
+  Object.assign(b,{engine:$('#botEngine').value,model:$('#botModel').value,effort:$('#botEffort').value});
+  save();dialog.close();navigate('chat',db.currentChat);toast('已保存，下一轮生效');
 }
 function threadMenu(){
   const t=conversation();
@@ -1455,16 +1475,24 @@ function activity(){
 // 主会话 = 主 Bot 自己的线程；子会话 = 主 Bot 的“安排”线程 + 子 Bot 的“试跑 / 执行”线程。只读，每条消息、工具调用、确认结果都在。
 function upstream(pick=-1){
   const t=conversation(),main=isMain(t),bot=main?mainBot():db.bots.find(b=>b.id===t.bot)||mainBot();
-  const sessions=main?[{role:'主会话',bot:mainBot().name,model:'Kiro · claude-sonnet-5.5 · 高',live:false}]
-    :[{role:'安排',bot:mainBot().name,model:'Kiro · claude-sonnet-5.5 · 高',live:false},{role:'试跑',bot:bot.name,model:(bot.engine||'本机服务')+' · '+(bot.model||'默认模型'),live:false},
-      {role:'执行',bot:bot.name,model:(bot.engine||'本机服务')+' · '+(bot.model||'默认模型'),live:subStatus(t)==='运行中'}];
+  // 与实现一致：安排写明是第几版（标题用任务标题，不用提示词开头）；模型是会话“现在”的设置，更早的轮次可能用别的模型。
+  const title=main?'主会话':subInfo(t).title;
+  const sessions=main?[{role:'主会话',title,bot:mainBot().name,model:'Kiro · claude-sonnet-5.5 · 高',live:false}]
+    :[{role:'第 1 版安排',title,bot:mainBot().name+'·规划',model:'Kiro · claude-sonnet-5.5 · 高',live:false},
+      {role:'第 2 版安排',title,bot:mainBot().name+'·规划',model:'Kiro · claude-sonnet-5.5 · 高',live:false},
+      {role:'试跑',title,bot:bot.name,model:(bot.engine||'本机服务')+' · '+(bot.model||'默认模型'),live:false},
+      {role:'执行',title,bot:bot.name,model:(bot.engine||'本机服务')+' · '+(bot.model||'默认模型'),live:subStatus(t)==='运行中'}];
   if(pick<0&&sessions.length>1)return modal('上游会话',`<p>${main?esc(mainBot().name)+' 的主会话':'子会话「'+esc(subInfo(t).title)+'」'}在本机助手服务里实际跑的会话：每条消息、工具调用和确认结果。只读。</p>
     <div class="stack">${sessions.map((s,i)=>`<button class="item" data-do="upstream:${i}"><span class="grow"><strong>${s.role} · ${esc(s.bot)}</strong>
-      <small>${esc(s.model)}</small></span><span class="tag ${s.live?'blue':''}">${s.live?'运行中':'空闲'}</span></button>`).join('')}</div>`);
+      <small>${esc(s.title)} · 现在用 ${esc(s.model)}</small></span><span class="tag ${s.live?'blue':''}">${s.live?'运行中':'空闲'}</span></button>`).join('')}</div>
+    ${main?'':'<small>另有 1 个用过的上游会话已不在助手服务里。子 Bot 的旧版本闲置后会被回收，它的会话记录随之删除；结果和验收证据仍在子会话里。</small>'}`);
   const s=sessions[Math.max(pick,0)];
   const row=(cls,who,text)=>`<div class="line-item ${cls}"><small>${now()} · ${who}</small><div>${text}</div></div>`;
-  modal('上游会话 · '+s.role,`<p class="between"><span><strong>${esc(s.bot)}</strong> · ${esc(s.model)}</span><span class="tag ${s.live?'blue':''}">${s.live?'正在运行':'空闲'}</span></p>
+  modal('上游会话 · '+s.role,`<p class="between"><span><strong>${esc(s.bot)}</strong> · 现在用 ${esc(s.model)}</span><span class="tag ${s.live?'blue':''}">${s.live?'正在运行':'空闲'}</span></p>
     <div class="stack tight">
+    ${main?row('','MonitorBot 发给 '+esc(s.bot),'只回复 OK')+row('bad','提示','这一轮没能开始：没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）')
+      +row('','提示','本机助手服务自动重试了一次')+row('bad','提示','这一轮没能开始：没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）')
+      +row('','提示','没设上思考强度，MonitorBot 用默认强度把这条消息重发了一次')+row('',esc(s.bot)+' · 回复','OK'):''}
     ${row('','MonitorBot 发给 '+esc(s.bot),main?'帮我开发一个五子棋小游戏':esc(t.brief||subInfo(t).title))}
     ${row('',esc(s.bot)+' · 过程','我来做一个单文件网页版五子棋，大约一两分钟。')}
     ${row('','写文件 · 成功','<code>gomoku.html</code> <details><summary>输入与输出</summary><pre>{"path":"gomoku.html"}</pre></details>')}
@@ -1625,10 +1653,10 @@ function jobRows(jobs,limit,action){
 // 进度下的“这次交办 · N/M 完成”：最近 3 组，没结束的在前。点开在左侧只看这一组。
 function railBatches(){
   const rows=[...db.batches].filter(b=>batchById(b.id)).map(b=>({b,c:batchCount(b.id)}))
-    .sort((x,y)=>Number(x.c.done+x.c.failed===x.c.total)-Number(y.c.done+y.c.failed===y.c.total)).slice(0,3);
+    .sort((x,y)=>Number(x.c.done+x.c.said+x.c.failed===x.c.total)-Number(y.c.done+y.c.said+y.c.failed===y.c.total)).slice(0,3);
   if(!rows.length)return '';
   return `<div class="rail-batches">${rows.map(({b,c})=>`<button class="rail-batch" data-do="subBatch:${b.id}" aria-label="这次交办 ${c.done}/${c.total} 完成，${esc(b.title)}，在列表中查看">
-    <b>这次交办 · ${c.done}/${c.total} 完成${c.failed?` · ${c.failed} 件没完成`:''}</b><small>${esc(b.title)}</small></button>`).join('')}</div>`;
+    <b>这次交办 · ${c.done}/${c.total} 完成${c.said?` · ${c.said} 件子 Bot 说没做成`:''}${c.failed?` · ${c.failed} 件没完成`:''}</b><small>${esc(b.title)}</small></button>`).join('')}</div>`;
 }
 // 右栏是“当前会话的详情”：主会话看进度汇总和子 Bot，子会话看这个任务的执行过程。任务列表只有左侧一份。
 function railPanel(){
@@ -3451,6 +3479,7 @@ function action(value){
       return assistantPicker();
     case 'botEdit':return botSettings();
     case 'botSave':return saveBot();
+    case 'botSaveName':return saveBotName();
     case 'threadMenu':return threadMenu();
     case 'thread':return threadAction(id);
     case 'activity':return activity();
