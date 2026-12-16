@@ -377,6 +377,122 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await decide({ ...card, id: "c3" })).decision).toBe("auto");
     expect((await decide({ ...write, id: "c4" })).decision).toBe("ask");
   });
+
+  // ----- the design's remaining boundaries (feat/tool-boundaries) -----
+
+  it("6.1: a temporary sub-Bot ends at its ttl: its tasks are cancelled, its keys and grants revoked, the owner told", async () => {
+    const { bot, t, sub } = await subTask(["data_query"]);
+    const grant = JSON.parse(text(await moni("grant_issue", { task: t.receipt, kind: "action", scope: { action: "query" }, expiresHours: 1 })));
+    await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, { behavior: "allow" });
+    expect((await sub("task_progress")).result!.isError).toBeUndefined();
+    await q("UPDATE monitor_managed_bots SET expires_at=now()-interval '1 second' WHERE id=$1", [bot]);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).expired).toBe(1);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bots WHERE id=$1", [bot]))[0]!.status).toBe("RECLAIMED");
+    expect(["CANCELLED", "PAUSING"]).toContain((await task(t.id)).status);
+    expect((await api("GET", "/grants?taskId=" + t.id)).json<{ items: { state: string }[] }>().items.every(g => g.state !== "active")).toBe(true);
+    expect((await sub("task_progress")).result!.isError).toBe(true);
+    expect((await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE dedupe_key=$1", ["bot-expired:" + bot]))[0]!.title).toContain("到期，已停用");
+    // The spec field is checked: 1–720 hours.
+    const { validateSpec } = await import("../managed-bots/spec.ts");
+    const base = { name: "临时", duty: "一次", instructions: "做", capabilities: ["tmp-x"], model: { instanceId: "i", model: "m" }, tools: { allow: [] },
+      folder: "/tmp", trial: { prompt: "在 {workspace} 写 a.txt，内容 hi", checks: [{ kind: "file_contains", path: "a.txt", text: "hi" }] } };
+    const ctx = { scope: { tools: ["native:*"], folders: ["/tmp"] }, models: [{ instanceId: "i", model: "m" }] } as never;
+    expect(validateSpec({ ...base, temporary: { ttlHours: 3 } }, ctx)).toMatchObject({ spec: { temporary: { ttlHours: 3 } } });
+    expect(validateSpec({ ...base, temporary: { ttlHours: 0 } }, ctx)).toHaveProperty("problems");
+  });
+
+  it("7.6 / 6.11: a rule is replayed on its source's recent data before register and update; too many alerts is refused", async () => {
+    const source = randomUUID();
+    for (let i = 0; i < 20; i++) await q(`INSERT INTO source_events (id,organization_id,project_id,source_id,source_event_id,event_key,payload)
+      VALUES ($1,$2,$3,$4,$5,'k',$6::jsonb)`, [randomUUID(), ORG, PROJECT, source, "e" + i, JSON.stringify({ defects: i })]);
+    const def = (value: number) => ({ capabilityId: source, objectType: "release", checks: [{ id: "c", field: "defects", operator: "greater_than", value, outcome: "RISK" }],
+      defaultOutcome: "PASS" });
+    const dense = await moni("rule_register", { name: "太密的规则", definition: def(1) });
+    expect(dense.result!.isError).toBe(true);
+    expect(text(dense)).toContain("告警太密");
+    expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE tool='rule_register' ORDER BY at DESC LIMIT 1"))[0]!.error_code).toBe("TOO_DENSE");
+    const ok = JSON.parse(text(await moni("rule_register", { name: "收紧的规则", definition: def(17) })));
+    expect(ok.replay).toContain("会告警 2 次");
+    expect(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }))).toContain("告警太密");
+    const v2 = JSON.parse(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(18) })));
+    expect(v2.version).toBe(2);
+    expect(v2.replay).toContain("会告警 1 次");
+  });
+
+  it("10.4: rules and collectors age by last use: 14 days stale and told, 30 days archived and told, used again comes back", async () => {
+    const id = await approvedRule("很久没用的规则");
+    await q("UPDATE rules SET last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
+    const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await sweep();
+    const state = async () => (await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [id]))[0]?.state;
+    expect(await state()).toBe("stale");
+    await q("UPDATE rules SET last_used_at=now()-interval '31 days' WHERE id=$1", [id]);
+    await sweep();
+    expect(await state()).toBe("archived");
+    // Each project member is told once (the fixture project has many members; this is the owner's own list).
+    expect((await q<{ title: string }>(`SELECT title FROM monitor_reminders WHERE dedupe_key LIKE $1 AND user_id=$2 ORDER BY created_at`,
+      [`asset-%:rule:${id}:%`, USER])).map(r => r.title))
+      .toEqual([expect.stringContaining("可能过期"), expect.stringContaining("已自动归档")]);
+    expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [id]))[0]!.status).not.toBe("ARCHIVED");
+    await q("UPDATE rules SET last_used_at=now() WHERE id=$1", [id]);
+    await sweep();
+    expect(await state()).toBe("active");
+  });
+
+  it("4.5 / 9.3: a sub-Bot call is metered on the executor's usage and refused before it would pass the task's token budget", async () => {
+    const { t, sub } = await subTask(["data_query"]);
+    await q("UPDATE monitor_tasks SET thread_id='thread-meter' WHERE id=$1", [t.id]);
+    let used = 1000;
+    const real = env.usage;
+    env.usage = async () => ({ input: used, output: 0 });
+    try {
+      expect((await sub("task_progress")).result!.isError).toBeUndefined();
+      expect((await q<{ thread_tokens: number; token_budget: number }>(`SELECT thread_tokens,token_budget FROM monitor_tool_calls WHERE task_id=$1
+        ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toEqual({ thread_tokens: 1000, token_budget: 200_000 });
+      used = 199_500;
+      const refused = await sub("task_progress");
+      expect(text(refused)).toContain("预算 200000");
+      expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE task_id=$1 ORDER BY at DESC LIMIT 1", [t.id]))[0]!.error_code)
+        .toBe("TOKEN_BUDGET_EXCEEDED");
+      // The latest metering (the refused call's) is what ledger_query shows.
+      expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens).toEqual({ used: 199_500, budget: 200_000, left: 500 });
+    } finally { env.usage = real; }
+  });
+
+  it("7.7: a 守触发 investigation writes its sub-Bot's verdict back to every event in it; without one it falls back to the server", async () => {
+    const { sweepInvestigations } = await import("../investigations.ts");
+    const { enqueueJob } = await import("../store/repositories.ts");
+    const ws = await mkdtemp(join(tmpdir(), "investigate-"));
+    try {
+      const rule = await approvedRule("守触发规则");
+      const open = async (status: string, workspace: string | null) => {
+        const t = await accept("守触发：研判 " + randomUUID().slice(0, 6));
+        await q("UPDATE monitor_tasks SET status=$2,workspace_path=$3 WHERE id=$1", [t.id, status, workspace]);
+        const jobs = [randomUUID(), randomUUID()];
+        await database.transaction(user, async tx => { for (const id of jobs) await enqueueJob(tx, { id, kind: "source.event.model", aggregateType: "source_event",
+          aggregateId: id, payload: {}, availableAt: new Date(Date.now() + 3_600_000) }); });
+        const id = randomUUID();
+        await q(`INSERT INTO monitor_event_investigations (id,organization_id,project_id,user_id,dedupe_key,rule_id,task_id,source_event_ids,jobs,window_until)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,ARRAY[$8::uuid,$9::uuid],$10::jsonb,now()+interval '30 minutes')`,
+          [id, ORG, PROJECT, USER, "k" + id, rule, t.id, randomUUID(), randomUUID(), JSON.stringify(jobs.map(j => ({ id: j })))]);
+        return { id, jobs };
+      };
+      await writeFile(join(ws, "verdict.json"), JSON.stringify({ verdict: "FALSE_ALARM", reason: "defects 字段是测试数据" }));
+      const decided = await open("DONE", ws);
+      const failed = await open("FAILED", null);
+      const before = (await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f;
+      expect(await database.transaction(user, tx => sweepInvestigations(tx))).toEqual({ decided: 1, fellBack: 1 });
+      const jobs = await q<{ id: string; payload: { investigated?: { outcome: string } }; due: boolean }>(
+        "SELECT id,payload,available_at<=now() AS due FROM jobs WHERE id=ANY($1::uuid[])", [[...decided.jobs, ...failed.jobs]]);
+      for (const j of jobs) {
+        expect(j.due, j.id).toBe(true);
+        if (decided.jobs.includes(j.id)) expect(j.payload.investigated).toMatchObject({ outcome: "PASS" });
+        else expect(j.payload.investigated).toBeUndefined();
+      }
+      expect((await q<{ f: number }>("SELECT false_positives AS f FROM rules WHERE id=$1", [rule]))[0]!.f - before).toBe(2);
+      expect((await q<{ status: string }>("SELECT status FROM monitor_event_investigations WHERE id=$1", [failed.id]))[0]!.status).toBe("FALLBACK");
+    } finally { await rm(ws, { recursive: true, force: true }); }
+  });
 });
 
 describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("audit P1-8: the app's own role is not a superuser and RLS holds for it", () => {

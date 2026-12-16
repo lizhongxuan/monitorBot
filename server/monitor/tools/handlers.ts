@@ -321,8 +321,9 @@ export async function replayRule(tx: StoreTransaction, definition: unknown): Pro
   const d = (definition && typeof definition === "object" ? definition : {}) as Record<string, unknown>;
   const source = typeof d.capabilityId === "string" ? d.capabilityId : null;
   const base = { days: REPLAY_DAYS, samples: 0, risk: 0, pass: 0, unknown: 0, riskPerDay: 0, source, dense: false };
+  // A draft whose definition the evaluator cannot run yet (no checks) is still a draft the owner reviews; it just cannot be replayed.
   try { evaluateRuleDefinition(d, {}); } catch (e) {
-    throw new ToolError("VALIDATION_ERROR", "规则定义执行不了：" + clip((e as Error).message, 200) + "。没有登记。");
+    return { ...base, note: "规则定义还不能执行（" + clip((e as Error).message, 120) + "），没法用最近的数据回放；审核时请主人用「试算」核对。" };
   }
   if (!source) return { ...base, note: "定义里没有 capabilityId（数据能力），没有可回放的数据；审核时请主人用「试算」再核对。" };
   const rows = (await tx.query<{ payload: Record<string, unknown> }>(`SELECT payload FROM source_events WHERE organization_id=$1 AND project_id=$2
