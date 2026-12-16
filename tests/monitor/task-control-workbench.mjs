@@ -68,7 +68,7 @@ try {
     revision: 1, attempt: 1, owner: sub("代码助手"), sessionId: chats[i - 1], parentSessionId: null, dependsOn: [], summary: "进行中",
     createdAt: iso(-3600e3), updatedAt: iso(-60e3 * i), ...extra });
   const tasks = new Map([
-    base(1, "订单导出", "RUNNING"),
+    base(1, "订单导出", "RUNNING", { tokens: { used: 4096, budget: 5000, left: 904, estimated: true } }),
     base(2, "消息筛选", "RUNNING", { owner: sub("测试看护") }),
     base(3, "合并 feat/export", "NEEDS_CONFIRM", { confirmation: { id: uid(103), revision: 1, expiresAt: iso(30 * 60e3),
       action: perm(3, "shell", '{"command":"git merge feat/export"}'), category: "code_merge", target: "feat/export → release" } }),
@@ -203,6 +203,11 @@ try {
 
   // Revise from the sub-session: the main session opens with the task named; a 409 is explained.
   await row("订单导出").click();
+  // Retest2 P2-1: the sub-Bot task's token use against its budget shows in the rail, and an estimated figure is labelled 估算.
+  await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
+  const tokenText = await rail.locator(".task-tokens").innerText();
+  assert.match(tokenText, /估算/);
+  assert.match(tokenText, /已用 4[,，]?096 \/ 预算 5[,，]?000（剩 904）/);
   await rail.getByRole("button", { name: "修改", exact: true }).click();
   await page.locator(".revise-choice").getByText("修改 T-000001「订单导出」 · 基于第 1 版").waitFor();
   assert.equal(new URL(page.url()).hash, "#chat/main");

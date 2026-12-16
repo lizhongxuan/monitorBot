@@ -262,7 +262,14 @@ function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: Chat
 export async function getTask(tx: StoreTransaction, id: string): Promise<TaskView | undefined> {
   const result = await tx.query<TaskRow>(`SELECT ${TASK_COLUMNS} FROM monitor_tasks t
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, [...owner(tx), id]);
-  return result.rows[0] && taskView(result.rows[0], await assistantName(tx));
+  if (!result.rows[0]) return undefined;
+  const view = taskView(result.rows[0], await assistantName(tx));
+  // Retest2 P2-1: the task's token use as the gateway last metered it, so the owner sees usage/budget on the task
+  // page. `estimated` (P1-V3/N7): under kiro or mid-turn the number is the gateway's per-call estimate, shown as 估算.
+  const meter = (await tx.query<{ used: number; budget: number; estimated: boolean }>(`SELECT thread_tokens AS used,token_budget AS budget,tokens_estimated AS estimated
+    FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND thread_tokens IS NOT NULL ORDER BY at DESC LIMIT 1`, [...owner(tx), id])).rows[0];
+  if (meter) view.tokens = { used: meter.used, budget: meter.budget, left: Math.max(0, meter.budget - meter.used), estimated: meter.estimated };
+  return view;
 }
 
 // R4 integration (line B2 PA-15 -> tasks): a monitoring rule set up for a task

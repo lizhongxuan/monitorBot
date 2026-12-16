@@ -53,6 +53,21 @@ export function AcceptanceBlock({ task }: { task: TaskView }) {
   </section>;
 }
 
+// Retest2 P2-1: how much of its token budget a sub-Bot task has spent. When the number is the gateway's per-call
+// estimate (kiro, or mid-turn before the executor's ledger catches up), it is labelled 估算, not shown as measured.
+export function TokensBlock({ task }: { task: TaskView }) {
+  const t = task.tokens;
+  if (!t) return null;
+  const n = (v: number) => v.toLocaleString("zh-CN");
+  const pct = t.budget > 0 ? Math.min(100, Math.round((t.used / t.budget) * 100)) : 0;
+  return <section className="task-tokens" aria-label="Token 用量">
+    <div className="mb-line"><h4>Token 用量</h4>{t.estimated && <span className="pill" data-tone="amber">估算</span>}</div>
+    <div className="task-tokens-bar" role="img" aria-label={`已用 ${n(t.used)}，预算 ${n(t.budget)}`}>
+      <span style={{ width: pct + "%" }} data-full={t.left === 0 || undefined} /></div>
+    <small>已用 {n(t.used)} / 预算 {n(t.budget)}（剩 {n(t.left)}）{t.estimated ? "，为估算值" : ""}</small>
+  </section>;
+}
+
 const shield = <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z" /><path d="m9 12 2 2 4-5" /></svg>;
 
 export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask }: {

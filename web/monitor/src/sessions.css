@@ -204,6 +204,14 @@
 .task-archive p { font-size: 12.5px; color: var(--muted); margin: 6px 0 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .sub-readonly .task-panel { margin: 0; }
 
+/* Retest2 P2-1: a sub-Bot task's token use against its budget; theme vars carry dark mode, the grid carries 360/760/1024. */
+.task-tokens { border-top: 1px solid var(--edge); padding-top: 10px; display: grid; gap: 6px; }
+.task-tokens h4 { margin: 0; font-size: 13px; flex: 1; }
+.task-tokens small { color: var(--muted); font-size: 12px; }
+.task-tokens-bar { height: 7px; border-radius: 4px; background: var(--edge); overflow: hidden; }
+.task-tokens-bar > span { display: block; height: 100%; min-width: 2px; background: var(--accent); border-radius: 4px; }
+.task-tokens-bar > span[data-full] { background: var(--t-red); }
+
 .task-confirms { display: grid; gap: 12px; }
 .task-confirm { display: grid; gap: 9px; padding: 14px 16px; border: 1px solid #dbdcf3; border-radius: 15px; background: white;
   font-size: 14px; line-height: 1.55; box-shadow: 0 3px 14px #28276907; overflow-wrap: anywhere; }

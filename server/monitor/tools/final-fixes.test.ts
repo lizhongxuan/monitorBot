@@ -655,6 +655,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
         WHERE task_id=$1 AND tool='data_query' ORDER BY at DESC LIMIT 1`, [t.id]))[0]).toMatchObject({ error_code: "TOKEN_BUDGET_EXCEEDED", tokens_estimated: true });
       // ledger_query marks the usage as estimated so the UI can say so.
       expect(JSON.parse(text(await moni("ledger_query", { task: t.receipt }))).tokens.estimated).toBe(true);
+      // Retest2 P2-1: the same metered number reaches the task-detail API, so the task page shows usage/budget and 估算.
+      const detail = (await api("GET", "/tasks/" + t.id)).json<{ tokens?: { budget: number; estimated: boolean; left: number } }>();
+      expect(detail.tokens).toMatchObject({ budget: 6000, estimated: true });
     } finally { if (real) env.usage = real; else delete env.usage; }
   });
 
