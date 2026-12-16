@@ -13,7 +13,7 @@ import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixt
 import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory.ts";
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
 import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
-import { evaluateRuleDefinition } from "./monitor/rule-evaluator.ts";
+import { evaluateRuleDefinition, type RuleOperator } from "./monitor/rule-evaluator.ts";
 // line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
 import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser, scheduleCollectorPoll } from "./monitor/collector-coverage.ts";
 import { acceptsPoll, hasReadAdapter } from "./monitor/source-profile.ts";
@@ -151,11 +151,13 @@ const BOT_DATA_FIELD_MAX = 20;
 const BOT_SUPPLEMENTAL_EVIDENCE_MAX_CHARS = 8_000;
 const BOT_MESSAGE_MAX_CHARS = 20_000;
 
+// Retest B P1-1: every operator the rule engine runs; a numeric rule's saved plan read back as null before.
+const BOT_PLAN_OPERATORS = new Set<unknown>(["exists", "equals", "not_equals", "contains", "greater_than", "greater_or_equal", "less_than", "less_or_equal"]);
 export interface BotPlanCheck {
   checkId: string;
   field: string;
-  operator: "exists" | "equals" | "not_equals" | "contains";
-  allOf?: Array<{ field: string; operator: "exists" | "equals" | "not_equals" | "contains"; value?: unknown }>;
+  operator: RuleOperator;
+  allOf?: Array<{ field: string; operator: RuleOperator; value?: unknown }>;
   actualPresent: boolean;
   actualValue?: unknown;
   expected?: unknown;
@@ -1890,7 +1892,7 @@ function authoritativeRuleOutcome(check: BotPlanCheck): ParsedBotCheck["status"]
   return check.expectedOutcome;
 }
 
-function botPlanFrom(value: unknown): BotJudgmentPlan | null {
+export function botPlanFrom(value: unknown): BotJudgmentPlan | null {
   const plan = record(value);
   if (typeof plan.sourceEventId !== "string" || typeof plan.sourceId !== "string"
     || typeof plan.objectType !== "string" || typeof plan.objectRef !== "string"
@@ -1951,7 +1953,7 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
       const check = record(rawCheck);
       if (typeof check.checkId !== "string" || typeof check.field !== "string"
         || typeof check.actualPresent !== "boolean"
-        || (check.operator !== "exists" && check.operator !== "equals" && check.operator !== "not_equals" && check.operator !== "contains")) return null;
+        || !BOT_PLAN_OPERATORS.has(check.operator)) return null;
       if (check.expectedOutcome !== undefined && check.expectedOutcome !== "PASS"
         && check.expectedOutcome !== "RISK" && check.expectedOutcome !== "UNKNOWN") return null;
       if (check.deterministicStatus !== undefined && check.deterministicStatus !== "PASS"
@@ -1963,7 +1965,7 @@ function botPlanFrom(value: unknown): BotJudgmentPlan | null {
           const field = item.field;
           return typeof field !== "string" || !field || field.length > 200 || isSensitivePath(field)
             || field.split(".").some((part) => !part || ["__proto__", "prototype", "constructor"].includes(part))
-            || (item.operator !== "exists" && item.operator !== "equals" && item.operator !== "not_equals" && item.operator !== "contains");
+            || !BOT_PLAN_OPERATORS.has(item.operator);
         }))) return null;
     }
     normalizedTargets.push({

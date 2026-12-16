@@ -1,5 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { runJobLoop } from "./worker.ts";
+import { botPlanFrom, runJobLoop } from "./worker.ts";
+
+describe("retest B P1-1: a saved model plan reads back with every rule operator", () => {
+  const plan = (operator: string) => ({ sourceEventId: "e", sourceId: "s", objectType: "release", objectRef: "r", happenedAt: null,
+    receivedAt: "2026-12-16T00:00:00Z", targets: [{ eventId: "ev", ruleId: "r", ruleVersionId: "rv", evidenceId: "x", ruleVersion: 1, severity: "HIGH",
+      evidence: { fields: {} }, forcedUnknown: [], checks: [{ checkId: "c", field: "defects", operator, actualPresent: false,
+        allOf: [{ field: "defects", operator }] }] }] });
+  it.each(["greater_than", "greater_or_equal", "less_than", "less_or_equal", "equals", "exists"])("%s", op => {
+    expect(botPlanFrom(plan(op))).not.toBeNull();
+  });
+  it("an operator the engine does not know is still refused", () => expect(botPlanFrom(plan("matches"))).toBeNull());
+});
 import type { MonitorDatabase } from "./monitor/store/database.ts";
 
 describe("retest B P1-4: the job loop survives a failed turn", () => {
