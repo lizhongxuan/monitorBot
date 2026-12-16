@@ -1,0 +1,106 @@
+// D10「我的设置」 (roles plan, 定法 21-23): one page for what moni may change for the owner. Every row says its value,
+// who changed it last (you / moni / 你同意的), when and the owner's own words, all from monitor_setting_changes, the
+// same rows the D5 revoke card lists, so the page and the card never disagree. Asks still waiting (raise a limit,
+// install a plugin, add a channel) are the same rows the main session shows as cards.
+import { randomUUID } from "node:crypto";
+import type { MonitorDatabase } from "./store/database.ts";
+import type { StoreScope, StoreTransaction } from "./store/types.ts";
+import type { ChangeMeta, MySettingsView, PluginRowView, SettingRowView, ToolRowView } from "../../web/monitor/src/my-settings-contract.ts";
+import { CADENCE, SETTINGS, SETTING_KEYS, quietNow, pollMonitors, range, settingValue, showSeconds } from "./settings.ts";
+import { getPlugin, listPlugins, pluginMonitors, readCredentials, readSource, settleTrial, type PluginFetch, type TrialResult } from "./plugins.ts";
+import { listAsks, settleAskTrial } from "./setting-asks.ts";
+import { offTools, residentNames, switchable, TOOL_LABELS } from "./tool-prefs.ts";
+import { REGISTRY } from "./tools/registry.ts";
+import { queueChannelSend } from "./channels.ts";
+
+const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
+const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+
+interface ChangeRow { id: string; object_type: string; object_key: string; what: string; changed_by: "owner" | "moni" | "agreed"; source_words: string | null;
+  created_at: Date; revoked_at: Date | null; revocable: boolean }
+
+async function lastChanges(tx: StoreTransaction): Promise<Map<string, ChangeMeta>> {
+  const rows = (await tx.query<ChangeRow>(`SELECT DISTINCT ON (object_type, object_key) id, object_type, object_key, what, changed_by, source_words, created_at, revoked_at
+      FROM monitor_setting_changes WHERE ${scoped} ORDER BY object_type, object_key, created_at DESC, id DESC`, [...owner(tx)])).rows;
+  const live = await liveKeys(tx);
+  return new Map(rows.map(r => [`${r.object_type}:${r.object_key}`, {
+    by: r.changed_by, at: (r.revoked_at ?? r.created_at).toISOString(), words: r.source_words, what: r.what,
+    changeKey: live.get(`${r.object_type}:${r.object_key}`) ?? null, revoked: !!r.revoked_at }]));
+}
+
+/** The revoke card key of each object's last change still in effect (定法 15), from the revoke module itself. */
+async function liveKeys(tx: StoreTransaction): Promise<Map<string, string>> {
+  const { revocableMine } = await import("./revoke.ts");
+  return new Map((await revocableMine(tx)).map(c => [`${c.type}:${c.objectId}`, c.key]));
+}
+
+export async function mySettings(tx: StoreTransaction): Promise<MySettingsView> {
+  const changes = await lastChanges(tx);
+  const asks = await listAsks(tx);
+  const open = asks.filter(a => a.status === "OPEN");
+  const waitingOn = (key: string) => open.find(a => a.objectKey === key)?.id ?? null;
+  const settings: SettingRowView[] = [];
+  for (const key of SETTING_KEYS) {
+    const def = SETTINGS[key], v = await settingValue(tx, key), d = def.fallback(process.env);
+    settings.push({ key, name: def.name, value: def.show(v), isDefault: JSON.stringify(v) === JSON.stringify(d), defaultText: def.show(d), range: range(key),
+      last: changes.get(`setting:${key}`) ?? null, waiting: waitingOn(key) });
+  }
+  for (const m of await pollMonitors(tx)) {
+    const key = CADENCE + m.id;
+    settings.push({ key, name: `「${m.name}」多久查一次`, value: m.mode === "SUBSCRIBE" ? "对方推送" : `${showSeconds(m.cadence)}`,
+      isDefault: !changes.has(`setting:${key}`), defaultText: "建监控时定", range: m.mode === "SUBSCRIBE" ? "对方一有变化就推过来，不用调" : `能设 ${showSeconds(m.floor).slice(1)}到 1 天`,
+      last: changes.get(`setting:${key}`) ?? null, ...(m.mode === "SUBSCRIBE" ? { pushed: true } : {}), waiting: waitingOn(key) });
+  }
+  const plugins: PluginRowView[] = [];
+  for (const p of await listPlugins(tx)) {
+    const keys = (await tx.query<{ name: string }>(`SELECT name FROM monitor_plugin_credentials WHERE ${scoped} AND plugin_id=$4`, [...owner(tx), p.id])).rows.map(r => r.name);
+    plugins.push({ id: p.id, kind: p.kind, name: p.name, status: p.status,
+      statusText: p.status === "ACTIVE" ? (p.kind === "channel" ? "已加 · 只发要告诉你的事" : "在用（ACTIVE）") : p.status === "TRIAL" ? (p.reason ? "试用中（TRIAL）· 试读没读到" : "试用中（TRIAL）· 等你填钥匙") : "已停用",
+      reason: p.reason, lastReadAt: p.lastReadAt?.toISOString() ?? null, monitors: await pluginMonitors(tx, p), needs: p.manifest.needs,
+      hasKeys: p.manifest.needs.every(n => keys.includes(n)), last: changes.get(`plugin:${p.id}`) ?? null, waiting: waitingOn(p.id) });
+  }
+  // An install still waiting (the plugin is not written yet) shows as its own row: 没装 · 等你决定.
+  for (const a of open.filter(a => (a.kind === "plugin.install" || a.kind === "channel.add") && !plugins.some(p => p.id === a.objectKey))) {
+    const m = a.manifest as { name?: string; kind?: "source" | "channel"; needs?: string[] };
+    plugins.push({ id: a.objectKey, kind: m.kind ?? "source", name: m.name ?? a.objectKey, status: "NONE", statusText: m.kind === "channel" ? "没加" : "没装",
+      reason: null, lastReadAt: null, monitors: [], needs: m.needs ?? [], hasKeys: false, last: null, waiting: a.id });
+  }
+  const off = new Map((await offTools(tx)).map(t => [t.tool, t]));
+  const tools: ToolRowView[] = switchable().map(t => ({ name: t.name, label: TOOL_LABELS[t.name]?.[0] ?? t.description.split(". ")[0]!.slice(0, 40),
+    use: TOOL_LABELS[t.name]?.[1] ?? (/[\u4e00-\u9fff].*$/.exec(t.description)?.[0] ?? ""), off: off.has(t.name), last: changes.get(`tool:${t.name}`) ?? null }));
+  const resident = residentNames().map(name => ({ name, label: REGISTRY.find(t => t.name === name)?.description.match(/[\u4e00-\u9fff][^。]*。?$/)?.[0]?.replace(/。$/, "") ?? name }));
+  const prefs = (await tx.query<{ id: string; topic: string; value: string; previous_value: string | null; updated_at: Date }>(
+    `SELECT id, topic, value, previous_value, updated_at FROM monitor_preferences WHERE ${scoped} ORDER BY updated_at DESC LIMIT 50`, [...owner(tx)])).rows;
+  return { settings, plugins, tools, resident, asks, quietNow: await quietNow(tx),
+    preferences: prefs.map(p => ({ id: p.id, topic: p.topic, value: p.value, previous: p.previous_value, at: p.updated_at.toISOString(),
+      changeKey: `preference:${p.id}:${p.updated_at.getTime()}` })) };
+}
+
+let fetchImpl: PluginFetch | undefined;
+/** Tests: the plugin's HTTP reads (a local server or a stub). */
+export const usePluginFetch = (f: PluginFetch | undefined) => { fetchImpl = f; };
+
+/**
+ * One trial read of a plugin, outside any transaction (it waits on the network), then its result in one: ACTIVE or
+ * TRIAL with the reason; the install card moves to done or fail (定法 20). A channel is "tried" by queueing one test
+ * message ("MonitorBot：…接上了") through the server's own path.
+ */
+export async function tryPlugin(database: MonitorDatabase, scope: StoreScope, secret: string, id: string): Promise<{ trial: TrialResult; plugin: PluginRowView["status"] }> {
+  const loaded = await database.transaction(scope, async tx => {
+    const p = await getPlugin(tx, id);
+    return p ? { p, keys: await readCredentials(tx, secret, id) } : undefined;
+  });
+  if (!loaded) throw Object.assign(new Error("没有这个插件。"), { statusCode: 404 });
+  const { p, keys } = loaded;
+  const missing = p.manifest.needs.filter(n => !keys[n]);
+  const trial: TrialResult = p.kind === "channel"
+    ? missing.length ? { ok: false, count: 0, reason: `还没填钥匙：${missing.join("、")}。`, sample: [] } : { ok: true, count: 0, reason: "", sample: [] }
+    : await readSource(p.manifest, keys, fetchImpl);
+  const after = await database.transaction(scope, async tx => {
+    const row = await settleTrial(tx, id, trial);
+    await settleAskTrial(tx, id, trial.ok, trial.reason);
+    if (trial.ok && p.kind === "channel") await queueChannelSend(tx, { ref: "test:" + randomUUID(), tier: "test", title: `MonitorBot：${p.name}通知接上了` });
+    return row.status;
+  });
+  return { trial, plugin: after };
+}

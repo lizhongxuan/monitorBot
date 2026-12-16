@@ -13,10 +13,10 @@ import type { StoreTransaction } from "./store/types.ts";
 // audited, told at once, and can be restored. Revoked changes are not listed
 // again and a revoke is not itself a new change (定法 13).
 //
-// shortcut: lists preferences, rule + collector combinations, D6 lessons (a
-// new one, 作废, 自动去掉) and moni's answers to sub-Bots (D3: taken back by
-// giving the right answer in place). Sub-Bot versions, settings (D8), plugins
-// (D9) and tool switches (D10) join this list when those features land.
+// Lists preferences, rule + collector combinations, D6 lessons (a new one, 作废,
+// 自动去掉), moni's answers to sub-Bots (D3: taken back by giving the right
+// answer in place), and D8-D10 settings, plugins and tool switches.
+// shortcut: sub-Bot versions are not listed yet; add them with a parent_version revoke.
 
 export const RECENT_CHANGES = 5;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -25,12 +25,17 @@ const fail = (statusCode: number, message: string): never => { throw Object.assi
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
+/** D4 classes plus the D8-D10 categories (定法 16): anything but result_preserving needs "确认撤回". */
+export type RevokeClass = ChangeClass | "notify.recipients.change" | "access.widen" | "budget.raise";
+
 interface Change {
-  key: string; type: "preference" | "combination" | "lesson" | "proxy"; objectId: string; what: string; by: "you" | "moni";
+  key: string; type: "preference" | "combination" | "lesson" | "proxy" | "setting" | "plugin" | "tool"; objectId: string; what: string; by: "you" | "moni";
   /** D3: the question moni answered; taking the answer back means giving the right one in place. */
   question?: string;
-  at: Date; changeClass: ChangeClass; effect: string | null;
+  at: Date; changeClass: RevokeClass; effect: string | null;
   before: Record<string, unknown>; after: Record<string, unknown>;
+  /** D8-D10: the monitor_setting_changes row. */
+  changeId?: string;
 }
 
 async function preferenceChanges(tx: StoreTransaction): Promise<Change[]> {
@@ -158,6 +163,66 @@ async function proxyChanges(tx: StoreTransaction): Promise<Change[]> {
   }));
 }
 
+/**
+ * D8-D10: the last change of each setting, plugin and tool switch that is still in effect (定法 15: only an object's
+ * last change; once it is taken back, the change before it is the last one). What taking it back would do is judged
+ * here, by direction: raising a spending limit again is budget.raise, turning a tool on again widens access, a plugin
+ * that monitors read stopping changes alert results, a channel coming or going changes where notices go.
+ */
+async function settingChanges(tx: StoreTransaction): Promise<Change[]> {
+  const rows = (await tx.query<{ id: string; object_type: "setting" | "plugin" | "tool"; object_key: string; what: string; before_value: unknown;
+    after_value: unknown; changed_by: string; categories: string[]; created_at: Date }>(
+    `SELECT DISTINCT ON (object_type, object_key) id, object_type, object_key, what, before_value, after_value, changed_by, categories, created_at
+       FROM monitor_setting_changes WHERE ${scoped} AND revoked_at IS NULL ORDER BY object_type, object_key, created_at DESC, id DESC`, owner(tx))).rows;
+  const off = new Set((await tx.query<{ tool: string }>(`SELECT tool FROM monitor_tool_prefs WHERE ${scoped}`, owner(tx))).rows.map(r => r.tool));
+  const out: Change[] = [];
+  const { SETTINGS, storedSetting, CADENCE, pollMonitors } = await import("./settings.ts");
+  const { getPlugin, pluginMonitors } = await import("./plugins.ts");
+  for (const r of rows) {
+    const before = record(r.before_value), after = record(r.after_value);
+    let changeClass: RevokeClass = "result_preserving", effect: string | null = null;
+    if (r.object_type === "setting") {
+      // Only while the value is what this change set (a later change of the same setting replaced it otherwise).
+      const now = await storedSetting(tx, r.object_key);
+      if (JSON.stringify(now ?? null) !== JSON.stringify(r.after_value ?? null)) continue;
+      const def = (SETTINGS as Record<string, { spend?: boolean; name: string }>)[r.object_key];
+      if (def?.spend && Number(r.before_value) > Number(r.after_value)) {
+        changeClass = "budget.raise"; effect = `撤回后${def.name}回到每天 ${String(r.before_value)}，比现在多。调高花钱上限要你点头。`;
+      }
+      if (r.object_key.startsWith(CADENCE)) {
+        const m = (await pollMonitors(tx)).find(x => x.id === r.object_key.slice(CADENCE.length));
+        if (m?.freshness && Number(r.before_value) > m.freshness) {
+          changeClass = "alert.criteria.change"; effect = `撤回后「${m.name}」回到每 ${String(r.before_value)} 秒查一次，比来源更新得慢，中间的变化可能来不及提醒你。`;
+        }
+      }
+    } else if (r.object_type === "tool") {
+      // Only while the switch is where this change put it.
+      if (off.has(r.object_key) !== (after.off === true)) continue;
+      if (after.off === true) { changeClass = "access.widen"; effect = `撤回后 moni 和它派的子 Bot 又能用${r.what.replace(/：.*$/, "")}。`; }
+    } else {
+      const p = await getPlugin(tx, r.object_key);
+      if (!p || (p.status === "DISABLED") !== (after.status === "DISABLED")) continue;
+      // An upgrade is still in effect only while that version runs.
+      if (after.hash && after.status !== "DISABLED" && after.hash !== p.manifestHash) continue;
+      const stop = after.status !== "DISABLED";
+      if (before.status === "ACTIVE" && after.status === "ACTIVE") {
+        // An upgrade: going back a version changes what monitors read, judged like any other change of a source (D4).
+        const monitors = p.kind === "source" ? await pluginMonitors(tx, p) : [];
+        if (monitors.length) { changeClass = "alert.criteria.change"; effect = `撤回后 ${p.name} 退回上一版，${monitors.map(m => `「${m}」`).join("、")}读到的字段可能不同。先试读一次。`; }
+      } else if (p.kind === "channel") {
+        changeClass = "notify.recipients.change";
+        effect = stop ? `撤回后要告诉你的事不再发到${p.name}，只在 MonitorBot 里出现。` : `撤回后要告诉你的事又会发一份到${p.name}。`;
+      } else if (stop) {
+        const monitors = await pluginMonitors(tx, p);
+        if (monitors.length) { changeClass = "alert.criteria.change"; effect = `撤回后${monitors.map(m => `「${m}」`).join("、")}读不到数据，不再提醒你。`; }
+      }
+    }
+    out.push({ key: `${r.object_type}:${r.id}`, type: r.object_type, objectId: r.object_key, changeId: r.id, at: r.created_at, what: r.what,
+      by: r.changed_by === "moni" ? "moni" : "you", changeClass, effect, before: { ...before, value: r.before_value }, after: { ...after, value: r.after_value } });
+  }
+  return out;
+}
+
 async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
   const rows = (await tx.query<{ key: string; at: Date }>(
     `SELECT change_key AS key, created_at AS at FROM monitor_revocations WHERE ${scoped} ORDER BY created_at DESC LIMIT 200`, owner(tx))).rows;
@@ -171,8 +236,15 @@ async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
  */
 async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
   const revoked = await revokedKeys(tx);
-  return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx), ...await proxyChanges(tx)]
+  return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx), ...await proxyChanges(tx),
+    ...await settingChanges(tx)]
     .filter((c) => !revoked.has(c.key)).sort((a, b) => b.at.getTime() - a.at.getTime());
+}
+
+/** D10: every setting, plugin and tool change the revoke card could take back now (「我的设置」's 撤回 buttons). */
+export async function revocableMine(tx: StoreTransaction): Promise<Change[]> {
+  const revoked = await revokedKeys(tx);
+  return (await settingChanges(tx)).filter(c => !revoked.has(c.key));
 }
 
 export async function recentChanges(tx: StoreTransaction): Promise<Change[]> {
@@ -181,6 +253,9 @@ export async function recentChanges(tx: StoreTransaction): Promise<Change[]> {
 
 const itemView = (c: Change): RevokeItemView => ({
   key: c.key, what: c.what, by: c.by, at: c.at.toISOString(), effect: c.effect, ...(c.question ? { proxy: { question: c.question } } : {}),
+  // 定法 16: the card says what would change by this category, not always "告警结果".
+  ...(c.changeClass !== "result_preserving" ? { category: c.changeClass } : {}),
+  ...(c.type === "setting" || c.type === "plugin" || c.type === "tool" ? { mine: true } : {}),
 });
 
 function cardView(row: { id: string; turn_id: string; keys: string[]; picked: string | null; status: RevokeCardView["status"]; created_at: Date },
@@ -232,7 +307,9 @@ export async function listRevokeCards(tx: StoreTransaction, chatId: string): Pro
   return { items: rows.map((row) => ({ ...cardView(row, live, revoked, items), revocation: made.get(row.id) ?? null })) };
 }
 
-export interface RevokeResult { revocationId: string; what: string; notice: string; changeClass: ChangeClass }
+export interface RevokeResult { revocationId: string; what: string; notice: string; changeClass: RevokeClass;
+  /** D9: a source plugin started again waits for one trial read (the route runs it: it holds the key's secret). */
+  trial?: string }
 
 /** Revoke one listed change. A change that would change alert results needs `confirm` (the card is then the confirmation card). */
 export async function revokeChange(tx: StoreTransaction, cardId: string, key: string, confirm: boolean, answer?: string): Promise<RevokeResult> {
@@ -246,7 +323,8 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
   if (done) fail(409, "这一项已经撤回了。");
   const change = (await liveChanges(tx)).find((c) => c.key === key)
     ?? fail(409, "这一项后来又改过了，不能按这张卡撤回。");
-  if (change.changeClass !== "result_preserving" && !confirm) fail(409, "撤回会改告警结果，需要你确认。");
+  if (change.changeClass !== "result_preserving" && !confirm) fail(409, `撤回${CLASS_HEAD[change.changeClass] ?? "会改告警结果"}，需要你确认。`);
+  let trial: string | undefined;
   if (change.type === "preference") {
     const restored = change.after.deleted
       ? await tx.query(`DELETE FROM monitor_preferences WHERE ${scoped} AND id = $4`, [...owner(tx), change.objectId])
@@ -256,6 +334,8 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     if (!restored.rowCount) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
   } else if (change.type === "lesson") {
     if (!await applyLesson(tx, change.objectId, change.before.kind as LessonChange, "revoke")) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
+  } else if (change.type === "setting" || change.type === "tool" || change.type === "plugin") {
+    trial = await applySettingChange(tx, change, "revoke");
   } else if (change.type === "proxy") {
     // D3 + D5: the same "不对" as in the sub-session: the owner's answer replaces moni's in place (a new revision).
     if (!answer?.trim()) fail(400, "这是替你答的话，请写下正确的答案。");
@@ -281,8 +361,56 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
     details: { revocationId: id, cardId, key, changeClass: change.changeClass, before: change.before, after: change.after } });
   if (change.type === "proxy") return { revocationId: id, what: change.what, changeClass: change.changeClass,
     notice: `已改答案：${String(change.after.answer)}。原来替你答的已作废，子 Bot 按新答案重做这一步。` };
-  return { revocationId: id, what: change.what, changeClass: change.changeClass,
-    notice: `已撤回：${change.what}。${change.type === "combination" ? "这条监控先停止自动修理，等你恢复。" : ""}撤错了可以点「恢复」。` };
+  return { revocationId: id, what: change.what, changeClass: change.changeClass, ...(trial ? { trial } : {}),
+    notice: `已撤回：${change.what}。${change.type === "combination" ? "这条监控先停止自动修理，等你恢复。" : ""}${trial ? "先试读一次，读到了才接上。" : ""}撤错了可以点「恢复」。` };
+}
+
+/** 定法 16: the head of a revoke that needs the owner's confirmation, by category. */
+export const CLASS_HEAD: Readonly<Record<string, string>> = Object.freeze({
+  "alert.criteria.change": "会改告警结果", "notify.recipients.change": "会改提醒发到哪", "access.widen": "会多给权限", "budget.raise": "会多花钱",
+});
+
+/**
+ * D8-D10 on the revoke card: put a setting back to the value before this change, turn a tool switch back, stop or start a
+ * plugin again. The change row is marked revoked (so the one before it becomes the object's last change, 定法 15);
+ * the revoke is not a new change (定法 13). Returns a plugin id when a source must be tried before it reads again.
+ */
+async function applySettingChange(tx: StoreTransaction, change: Change, direction: "revoke" | "restore"): Promise<string | undefined> {
+  const target = direction === "revoke" ? change.before : change.after;
+  let trial: string | undefined;
+  if (change.type === "setting") {
+    const { putSetting } = await import("./settings.ts");
+    await putSetting(tx, change.objectId, (target.value ?? null) as never);
+  } else if (change.type === "tool") {
+    const turnOff = target.off === true;
+    if (turnOff) await tx.query(`INSERT INTO monitor_tool_prefs (organization_id,project_id,user_id,tool,off_by) VALUES ($1,$2,$3,$4,'owner') ON CONFLICT DO NOTHING`,
+      [...owner(tx), change.objectId]);
+    else await tx.query(`DELETE FROM monitor_tool_prefs WHERE ${scoped} AND tool=$4`, [...owner(tx), change.objectId]);
+  } else {
+    const { getPlugin } = await import("./plugins.ts");
+    const p = await getPlugin(tx, change.objectId) ?? fail(409, "这个插件已经没有了。");
+    if (direction === "revoke" && typeof target.version === "number" && target.version !== p.version && p.previous) {
+      // An upgrade taken back: the version before it, tried once before it reads again (D5 table: 退回上一版).
+      await tx.query(`UPDATE monitor_plugins SET manifest=previous_version, previous_version=manifest, version=(previous_version->>'version')::int,
+          manifest_hash=$5, approved_hash=$5, status='TRIAL', status_reason='等试读', updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
+        [...owner(tx), p.id, (await import("./plugins.ts")).manifestHash(p.previous)]);
+      trial = p.kind === "source" ? p.id : undefined;
+      if (p.kind === "channel") await tx.query(`UPDATE monitor_plugins SET status='ACTIVE', status_reason=NULL WHERE ${scoped} AND id=$4`, [...owner(tx), p.id]);
+    } else if (target.status === "DISABLED" || target.status === "NONE") {
+      await tx.query(`UPDATE monitor_plugins SET status='DISABLED', updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), p.id]);
+      if (p.capabilityId) await tx.query(`UPDATE capabilities SET status='DISABLED', updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+        [tx.scope.organizationId, tx.scope.projectId, p.capabilityId]);
+    } else if (p.kind === "channel") {
+      await tx.query(`UPDATE monitor_plugins SET status='ACTIVE', status_reason=NULL, updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), p.id]);
+    } else {
+      // 定法 19: starting a source again is back to what the owner approved only with the same manifest; it is tried first.
+      if (p.approvedHash !== p.manifestHash) fail(409, `${p.name} 的配置改过了，要重新装一次。`);
+      await tx.query(`UPDATE monitor_plugins SET status='TRIAL', status_reason='等试读', updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), p.id]);
+      trial = p.id;
+    }
+  }
+  if (direction === "revoke") await tx.query(`UPDATE monitor_setting_changes SET revoked_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), change.changeId]);
+  return trial;
 }
 
 export async function declineRevokeCard(tx: StoreTransaction, cardId: string): Promise<void> {
@@ -292,14 +420,22 @@ export async function declineRevokeCard(tx: StoreTransaction, cardId: string): P
 }
 
 /** "恢复": a change of its own, judged by D4 like any other (a combination may change results again). */
-export async function restoreRevocation(tx: StoreTransaction, revocationId: string, confirm: boolean): Promise<{ notice: string }> {
-  const row = (await tx.query<{ object_type: string; object_id: string; what: string; before_value: Record<string, unknown>; after_value: Record<string, unknown>; status: string; change_class: ChangeClass }>(
+export async function restoreRevocation(tx: StoreTransaction, revocationId: string, confirm: boolean): Promise<{ notice: string; trial?: string }> {
+  let trial: string | undefined;
+  const row = (await tx.query<{ object_type: string; object_id: string; what: string; before_value: Record<string, unknown>; after_value: Record<string, unknown>; status: string; change_class: RevokeClass }>(
     `SELECT object_type, object_id, what, before_value, after_value, status, change_class FROM monitor_revocations
       WHERE ${scoped} AND id = $4 FOR UPDATE`, [...owner(tx), revocationId])).rows[0] ?? fail(404, "没有这次撤回。");
   if (row.status !== "REVOKED") fail(409, "已经恢复过了。");
   // D3: a corrected answer is the owner's own new revision; there is no earlier answer of theirs to put back.
   if (row.object_type === "proxy") fail(409, "改过的答案不用恢复；要再改，在子会话里点这条代答的「不对」。");
-  if (row.change_class !== "result_preserving" && !confirm) fail(409, "恢复会改告警结果，需要你确认。");
+  // 定法 16 by direction: for a setting, a tool or a plugin, restoring asks only when it widens (a limit up again, a
+  // tool on again, a plugin started again); restoring a narrowing takes effect on the click.
+  const a = record(row.after_value), b = record(row.before_value);
+  const widens = row.object_type === "setting" ? ["model.daily_limit", "task.daily_limit", "triage.per_rule_day"].includes(row.object_id) && Number(a.value) > Number(b.value)
+    : row.object_type === "tool" ? a.off === false
+    : row.object_type === "plugin" ? a.status !== "DISABLED" && row.change_class !== "result_preserving"
+    : row.change_class !== "result_preserving";
+  if (widens && !confirm) fail(409, `恢复${CLASS_HEAD[row.change_class] ?? "会改告警结果"}，需要你确认。`);
   if (row.object_type === "preference") {
     const before = record(row.before_value);
     const ok = record(row.after_value).deleted
@@ -310,11 +446,26 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
     if (!ok.rowCount) fail(409, "这一项后来又改过了，不能恢复。");
   } else if (row.object_type === "lesson") {
     if (!await applyLesson(tx, row.object_id, record(row.before_value).kind as LessonChange, "restore")) fail(409, "这一项后来又改过了，不能恢复。");
+  } else if (row.object_type === "setting" || row.object_type === "tool" || row.object_type === "plugin") {
+    const type = row.object_type as "setting" | "tool" | "plugin";
+    const before = record(row.before_value), after = record(row.after_value);
+    // Only while the object is still where the revoke put it.
+    if (type === "setting") {
+      const { storedSetting } = await import("./settings.ts");
+      if (JSON.stringify(await storedSetting(tx, row.object_id) ?? null) !== JSON.stringify(before.value ?? null)) fail(409, "这一项后来又改过了，不能恢复。");
+    }
+    trial = await applySettingChange(tx, { key: "", type, objectId: row.object_id, what: row.what, by: "you", at: new Date(), changeClass: row.change_class,
+      effect: null, before, after }, "restore");
+    // "恢复" is a change of its own (D5): a new row, so it is listed and can be taken back again.
+    const { recordChange } = await import("./settings.ts");
+    await recordChange(tx, { objectType: type, objectKey: row.object_id, what: `恢复：${row.what}`.slice(0, 300), before: type === "setting" ? before.value : before,
+      after: type === "setting" ? after.value : after, by: "owner", words: null,
+      categories: row.change_class === "result_preserving" ? [] : [row.change_class] });
   } else {
     const back = await activateCombination(tx, row.object_id, { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
     if (back.kind !== "activated") fail(409, `没能恢复：${back.kind === "conflict" ? back.message : "复查没通过"}`);
   }
   await tx.query(`UPDATE monitor_revocations SET status = 'RESTORED', restored_at = clock_timestamp() WHERE ${scoped} AND id = $4`, [...owner(tx), revocationId]);
   await appendAudit(tx, { action: "revoke.restored", objectType: row.object_type, objectId: row.object_id, outcome: "SUCCEEDED", details: { revocationId } });
-  return { notice: `已恢复：${row.what}。` };
+  return { notice: `已恢复：${row.what}。${trial ? "先试读一次，读到了才接上。" : ""}`, ...(trial ? { trial } : {}) };
 }

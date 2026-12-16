@@ -13,7 +13,7 @@ describe("D1 告知分档", () => {
     expect(noticeTier("TASK_RESULT").route).toBe("RESULT");
     expect(noticeTier("DECISION_NEEDED").route).toBe("DECISION");
     for (const e of ["PROGRESS", "AUTO_RETRY", "RECOVERY_NO_GAP", "TRIAGE_PASS"] as const) expect(noticeTier(e), e).toEqual({ tier: "silent", route: "AUDIT" });
-    expect(Object.keys(NOTICE_TIERS)).toHaveLength(15);
+    expect(Object.keys(NOTICE_TIERS)).toHaveLength(18);
   });
   it("an unknown event is told, never dropped", () => {
     expect(noticeTier("SOMETHING_NEW" as never)).toEqual({ tier: "tell", route: "NOTICE" });

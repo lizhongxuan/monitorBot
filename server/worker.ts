@@ -78,6 +78,9 @@ import type { StoreScope, StoredJob, StoreTransaction } from "./monitor/store/ty
 import { runStartupChecks } from "./desktop/startup-check.ts";
 import { PATROL_REMAP, PATROL_RUN, enqueuePatrol, runPatrol } from "./monitor/patrol.ts";
 import { runFieldRemap } from "./monitor/field-remap.ts";
+import { collectorCadence } from "./monitor/settings.ts";
+import { pluginSource, type PluginFetch } from "./monitor/plugins.ts";
+import { flushChannelSends } from "./monitor/channels.ts";
 
 const workerId = `monitor-worker:${process.pid}:${randomUUID()}`;
 const pollMs = Number(process.env.WORKER_POLL_MS ?? 500);
@@ -2720,6 +2723,10 @@ function evidenceStaleAt(capturedAt: Date, freshnessSeconds: unknown): Date | un
 export interface CollectorPollOptions {
   /** Allows isolated tests to inject a deterministic adapter failure. Production uses the registered fixture adapter. */
   createAdapter?: (options: FixtureSourceAdapterOptions) => SourceAdapter;
+  /** D9: the server secret that unseals a source plugin's key. Without it a plugin source is not read. */
+  secret?: string;
+  /** D9 tests: the plugin's HTTP reads. */
+  pluginFetch?: PluginFetch;
 }
 
 interface CollectorPollConfiguration {
@@ -3027,6 +3034,12 @@ export async function pollCollector(
         freshnessSeconds: configuration.freshnessSeconds && configuration.freshnessSeconds > 0
           ? configuration.freshnessSeconds : null,
         cadenceSeconds: configuration.cadenceSeconds,
+        // D9: a source plugin is read with its manifest and the owner's key (only the server holds it).
+        ...(options.secret && configuration.sourceRef.startsWith("plugin://")
+          ? await database.transaction(scope, async (tx) => {
+            const plugin = await pluginSource(tx, options.secret!, configuration.sourceRef);
+            return plugin ? { plugin: { ...plugin, ...(options.pluginFetch ? { fetch: options.pluginFetch } : {}) } } : {};
+          }) : {}),
       };
       const registeredAdapter = createRegisteredSourceAdapter(sourceAdapterOptions);
       adapter = isSimulatedUserSourceRef(configuration.sourceRef)
@@ -3097,7 +3110,8 @@ export async function pollCollector(
     }
   }
 
-  const cadenceSeconds = Math.max(10, Math.min(86_400, configuration.cadenceSeconds || 60));
+  // D8: the member's "这条每 30 秒查一次" (monitor.cadence_seconds:<collector>) wins over the version's cadence.
+  const cadenceSeconds = await database.transaction(scope, (tx) => collectorCadence(tx, collectorId, configuration.cadenceSeconds));
   const nextRunAt = new Date(Date.now() + cadenceSeconds * 1000);
   await database.transaction(scope, async (tx) => {
     // Line E: a second chain (a resume or rollback poll queued meanwhile) is merged, not doubled.
@@ -4345,7 +4359,7 @@ export async function processJob(
     return;
   }
   if (job.kind === "collector.poll") {
-    const result = await pollCollector(database, scope, job);
+    const result = await pollCollector(database, scope, job, { secret: config.sessionSecret });
     const done = await database.transaction(scope, (tx) => completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result }));
     if (!done) throw new Error("LEASE_LOST");
     return;
@@ -4379,6 +4393,10 @@ async function run(): Promise<void> {
       await reconcileInterruptedNotifications(database, scope, 60_000);
       // PA-16: one patrol per fixed slot (patrol:<scope>:<slot>), however many workers or restarts.
       await database.transaction(scope, (tx) => enqueuePatrol(tx));
+      // D9: what the server's notice path queued for a channel (飞书) goes out here; nothing else sends to it.
+      await flushChannelSends(database, scope, config.sessionSecret).catch((error: unknown) => {
+        process.stderr.write(`channel send failed: ${String((error as Error)?.message ?? error).slice(0, 200)}\n`);
+      });
     }
   };
   // B3: task sends touch their job every few seconds, so a crashed send is

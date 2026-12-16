@@ -80,7 +80,7 @@ interface LocalOptions {
 }
 
 /** Shared shape: load one snapshot per adapter (one adapter per poll), then answer like the fixture adapter. */
-abstract class LocalSnapshotAdapter implements SourceAdapter {
+export abstract class LocalSnapshotAdapter implements SourceAdapter {
   protected readonly options: LocalOptions;
   private snapshot: Promise<FixtureSourceAdapter | SourceAdapterError> | null = null;
 

@@ -7,6 +7,7 @@ import { appendAudit, createVerdict, monitorEventCorrelationKey } from "./store/
 import { acceptTask, mainBotId } from "./tasks.ts";
 import { enqueueInAppNotification } from "./in-app.ts";
 import { tellNotice } from "./notice-reminders.ts";
+import { settingNumber } from "./settings.ts";
 import { prefix } from "../routes/monitor/native-bots.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
 import type { TriageRecordView } from "../../web/monitor/src/task-contract.ts";
@@ -80,8 +81,9 @@ export async function openInvestigation(database: MonitorDatabase, projectScope:
   sourceEventId: string; objectRef: string; objectType: string; ruleVersionIds: string[]; reasons: string[]; limit?: number }): Promise<OpenResult> {
   const who = await investigator(database, projectScope, input.origin);
   if (!who) return;
-  const limit = input.limit ?? triagePerRuleDay();
   return database.transaction(who.scope, async tx => {
+    // D8: the member's own limit (triage.per_rule_day, 0–20); MONITOR_TRIAGE_PER_RULE_DAY is its default.
+    const limit = input.limit ?? await settingNumber(tx, "triage.per_rule_day");
     const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
     const correlation = monitorEventCorrelationKey(input.objectType, input.objectRef);
     const dedupe = cut(requestDigest(["investigate", [...input.ruleVersionIds].sort(), correlation ?? input.objectRef]), 300);

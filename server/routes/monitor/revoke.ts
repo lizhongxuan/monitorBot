@@ -5,6 +5,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { declineRevokeCard, listRevokeCards, restoreRevocation, revokeChange } from "../../monitor/revoke.ts";
 import { correctProxyAnswer, listProxyAnswers } from "../../monitor/proxy-answer.ts";
 import { decideTriage, listTriage } from "../../monitor/investigations.ts";
+import { tryPlugin } from "../../monitor/my-settings.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { strictKeys } from "./tasks.ts";
 
@@ -15,7 +16,7 @@ const idParams = { type: "object", required: ["id"], properties: { id: uuid } };
 // D5 撤回卡. The card is opened by the chat route ("不对" in the main session);
 // these routes read it and act on it. Writes need the local browser cookie
 // like every write in personal mode (auth.ts onRequest).
-export async function registerRevokeRoutes(app: FastifyInstance, { database }: Deps) {
+export async function registerRevokeRoutes(app: FastifyInstance, { config, database }: Deps) {
   await app.register(async routes => {
     routes.addHook("preHandler", async (request, reply) => {
       const actor = requestActor(request);
@@ -34,7 +35,12 @@ export async function registerRevokeRoutes(app: FastifyInstance, { database }: D
       schema: { params: idParams, body: { type: "object", additionalProperties: false, required: ["key"],
         properties: { key: { type: "string", minLength: 1, maxLength: 300 }, confirm: { type: "boolean" },
           answer: { type: "string", minLength: 1, maxLength: 1000 } } } },
-    }, async request => tx(request, t => revokeChange(t, request.params.id, request.body.key, request.body.confirm === true, request.body.answer)));
+    }, async request => {
+      const out = await tx(request, t => revokeChange(t, request.params.id, request.body.key, request.body.confirm === true, request.body.answer));
+      // D9: a source plugin started again by the revoke is tried once before it reads (ACTIVE only when it read).
+      if (out.trial) await tryPlugin(database, storeScope(requestActor(request)), config.sessionSecret, out.trial).catch(() => undefined);
+      return out;
+    });
 
     // D3: moni's answers on one task (the sub-session shows each with its source) and the owner's "不对".
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/proxy-answers", { schema: { params: idParams } },
@@ -62,6 +68,10 @@ export async function registerRevokeRoutes(app: FastifyInstance, { database }: D
     routes.post<{ Params: { id: string }; Body: { confirm?: boolean } }>("/api/monitor/revocations/:id/restore", {
       preValidation: strictKeys(["confirm"]),
       schema: { params: idParams, body: { type: "object", additionalProperties: false, properties: { confirm: { type: "boolean" } } } },
-    }, async request => tx(request, t => restoreRevocation(t, request.params.id, request.body?.confirm === true)));
+    }, async request => {
+      const out = await tx(request, t => restoreRevocation(t, request.params.id, request.body?.confirm === true));
+      if (out.trial) await tryPlugin(database, storeScope(requestActor(request)), config.sessionSecret, out.trial).catch(() => undefined);
+      return out;
+    });
   });
 }

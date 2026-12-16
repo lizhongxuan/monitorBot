@@ -234,6 +234,27 @@ export const REGISTRY: readonly RegistryEntry[] = [
   { no: 42, name: "playground_trial", group: "later", stage: "later", kind: "later", roles: [], risk: "write", effect: "outside",
     description: "Sandbox trial of a new idea. 新玩法试用。", keywords: ["试用"], instead: "后期：{idea_text} → {trial_id, access_hint}，隔离沙箱、有期限、转正要评分加审批。" },
 
+  // ----- D8-D10: settings, plugins, the tool switch (main Bot only, found with moni_find; not in the 42) -----
+  { no: 0, name: "setting_read", group: "manage", stage: 4, kind: "tool", roles: ["main"], risk: "read", effect: "none",
+    description: "The owner's settings moni may change when asked (patrol interval, quiet hours, daily model and task limits, triages per rule, how often a monitor is checked): value, default, range, who changed it last. 读设置。",
+    keywords: ["巡检间隔", "安静时段", "花钱上限", "模型上限", "任务上限", "细查次数", "多久查一次", "现在的设置", "settings"],
+    inputSchema: obj({}) },
+  { no: 0, name: "setting_change", group: "manage", stage: 4, kind: "tool", roles: ["main"], risk: "write", effect: "db",
+    description: "Change one setting the owner just asked for, with their own words. The server checks the range (out of range is refused with it), raising a spending limit opens the owner's card, a vague ask (\"省点钱\") is not a value: ask for the number first. key monitor.cadence_seconds needs monitor (its name) unless one monitor is meant. 说着改设置。",
+    keywords: ["改巡检", "巡检改成", "别响", "安静时段改", "每天最多", "调高上限", "调低上限", "每条规则每天细查", "这条每", "查一次", "change setting"],
+    inputSchema: obj({ key: { enum: ["patrol.interval_seconds", "notice.quiet_hours", "model.daily_limit", "task.daily_limit", "triage.per_rule_day", "monitor.cadence_seconds"] },
+      value: { description: "Seconds or a count (an integer); notice.quiet_hours: {\"start\":\"23:00\",\"end\":\"08:00\"} or null to turn it off." },
+      words: str(300, "The owner's own words this change comes from."), monitor: str(200, "monitor.cadence_seconds: the monitor's name as the owner said it.") }, ["key", "value", "words"]) },
+  { no: 0, name: "plugin_manage", group: "manage", stage: 4, kind: "tool", roles: ["main"], risk: "write", effect: "db",
+    description: "Data-source and notification-channel plugins (configuration only, never code): list; install one from its manifest (always the owner's card: it widens access or changes who is notified); disable one the owner asked to stop (a source monitors read waits for the owner's card). Turning one back on is the owner's own click. 数据来源插件、通知渠道（飞书）。",
+    keywords: ["插件", "装插件", "数据来源", "接上", "飞书", "通知渠道", "发我飞书", "停用插件", "plugin", "channel", "manifest"],
+    inputSchema: obj({ action: { enum: ["list", "install", "disable"] }, manifest: { type: "object", description: "install: the plugin manifest (id, name, version, kind, adapter, provides, endpoints, needs)." },
+      plugin: str(40, "disable: the plugin id."), words: str(300, "The owner's own words."), gap: uuid }, ["action"]) },
+  { no: 0, name: "tool_switch", group: "manage", stage: 4, kind: "tool", roles: ["main"], risk: "write", effect: "db",
+    description: "Turn one tool off (不让 moni 用) when the owner asks: moni and every sub-Bot it sends lose it at once. Only the owner can turn a tool back on (give them the 「我的设置」 link). 关工具、不让用。",
+    keywords: ["别让它用", "不让用", "关掉工具", "禁用工具", "不许用", "tool off", "disable tool"],
+    inputSchema: obj({ tool: str(48), words: str(300, "The owner's own words.") }, ["tool", "words"]) },
+
   // ----- the gateway's own tools (not in the 42) -----
   { no: 0, name: "task_pause", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "db", resident: true,
     description: "Pause one running or queued task when the owner asked to stop or wait. task_resume undoes it. 暂停任务。",

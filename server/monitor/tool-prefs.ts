@@ -1,0 +1,77 @@
+// D10 工具开关 (roles plan, 定法 22, red lines 15, 16): the one switch, 不让 moni 用, per member. Off means off for moni
+// and every sub-Bot it sends: moni_find no longer finds it and the gateway refuses it on the very next call (a task's
+// frozen tool list is not changed; the switch is checked on every call). Turning a tool off narrows: anyone may do it,
+// moni too on the owner's words. Turning it on widens: only the owner, on the page or on the card of a task that
+// stopped on it. moni's resident tools, moni_find / moni_call and the gates (cards, permission gateway, ledger, budget)
+// have no switch, so the main Bot's tool list stays the same every turn.
+import type { StoreTransaction } from "./store/types.ts";
+import { appendAudit } from "./store/repositories.ts";
+import { REGISTRY, type RegistryEntry } from "./tools/registry.ts";
+import { recordChange, type ChangedBy } from "./settings.ts";
+
+const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
+const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
+const fail = (statusCode: number, message: string): never => { throw Object.assign(new Error(message), { statusCode }); };
+
+/** Plain names for the page (design MINE_TOOLS); the registry's own description is the fallback. */
+export const TOOL_LABELS: Readonly<Record<string, [string, string]>> = Object.freeze({
+  api_call: ["调外部网站的接口", "查网页上的版本说明、调别的服务的公开接口"],
+  test_run: ["跑测试", "在本机跑项目的测试"],
+  pr_create: ["开合并请求", "把改好的代码提成合并请求。合并本身每次都要你点头，和这个开关无关"],
+  sandbox_exec: ["在隔离目录里跑命令", "装依赖、跑脚本"],
+  data_query: ["查数据", "查监控读到的数据和记录"],
+  setting_change: ["说着改设置", "你说一句，改巡检间隔、上限这些"],
+  user_profile_write: ["记下你的偏好", "你说「以后先说结论」这类话时记下来"],
+});
+
+/** Tools that have a switch: callable tools that are not resident, not moni_find / moni_call and not a gate. */
+export function switchable(registry: readonly RegistryEntry[] = REGISTRY): RegistryEntry[] {
+  return registry.filter(t => t.kind === "tool" && !t.resident && t.group !== "meta" && t.group !== "gate" && t.roles.length > 0);
+}
+export const canSwitch = (tool: string, registry: readonly RegistryEntry[] = REGISTRY) => switchable(registry).some(t => t.name === tool);
+/** The resident tools the page lists as 常用，不能关. */
+export const residentNames = (registry: readonly RegistryEntry[] = REGISTRY) =>
+  registry.filter(t => t.kind === "tool" && (t.resident || t.group === "meta")).map(t => t.name);
+
+export interface ToolPref { tool: string; offAt: Date; offBy: "owner" | "moni"; words: string | null }
+
+export async function offTools(tx: StoreTransaction): Promise<ToolPref[]> {
+  return (await tx.query<ToolPref>(`SELECT tool, off_at AS "offAt", off_by AS "offBy", source_words AS words FROM monitor_tool_prefs WHERE ${scoped} ORDER BY tool`,
+    [...owner(tx)])).rows;
+}
+export async function isOff(tx: StoreTransaction, tool: string): Promise<boolean> {
+  return !!(await tx.query(`SELECT 1 FROM monitor_tool_prefs WHERE ${scoped} AND tool=$4`, [...owner(tx), tool])).rowCount;
+}
+
+const label = (tool: string) => TOOL_LABELS[tool]?.[0] ?? tool;
+
+/** 关: a narrowing, at once. `by` moni = moni on the owner's words ("别让它用沙箱跑命令"). */
+export async function turnOff(tx: StoreTransaction, tool: string, by: "owner" | "moni", words: string | null): Promise<{ what: string; changeId: string | null }> {
+  if (!canSwitch(tool)) fail(400, residentNames().includes(tool) ? `「${label(tool)}」是常用的，不能关。` : "没有这个工具开关。");
+  const r = await tx.query(`INSERT INTO monitor_tool_prefs (organization_id,project_id,user_id,tool,off_by,source_words) VALUES ($1,$2,$3,$4,$5,$6)
+    ON CONFLICT DO NOTHING`, [...owner(tx), tool, by, words?.trim() ? words.trim().slice(0, 300) : null]);
+  const what = `「${label(tool)}」：不让 moni 用`;
+  if (!r.rowCount) return { what, changeId: null };
+  const changeId = await recordChange(tx, { objectType: "tool", objectKey: tool, what, before: { off: false }, after: { off: true }, by, words });
+  await appendAudit(tx, { action: "tool.pref.off", objectType: "tool", objectId: tool, outcome: "SUCCEEDED", details: { by, changeId } });
+  const { tellNotice } = await import("./notice-reminders.ts");
+  await tellNotice(tx, { event: "TOOL_CHANGED", target: { type: "tool", id: tool, name: `关了「${label(tool)}」：moni 和它派的子 Bot 都用不了` }, version: changeId });
+  return { what, changeId };
+}
+
+/**
+ * 开: a widening, the owner's own click only (定法 22, red line 16). The caller (an owner-only route) is the check;
+ * there is no tool for it, so neither moni nor a sub-Bot can reach it.
+ */
+export async function turnOn(tx: StoreTransaction, tool: string, by: ChangedBy = "owner"): Promise<{ what: string; changeId: string | null }> {
+  const r = await tx.query(`DELETE FROM monitor_tool_prefs WHERE ${scoped} AND tool=$4`, [...owner(tx), tool]);
+  const what = `「${label(tool)}」：重新让 moni 用`;
+  if (!r.rowCount) return { what, changeId: null };
+  const changeId = await recordChange(tx, { objectType: "tool", objectKey: tool, what, before: { off: true }, after: { off: false }, by, categories: ["access.widen"] });
+  await appendAudit(tx, { action: "tool.pref.on", objectType: "tool", objectId: tool, outcome: "SUCCEEDED", details: { by, changeId } });
+  const { tellNotice } = await import("./notice-reminders.ts");
+  await tellNotice(tx, { event: "TOOL_CHANGED", target: { type: "tool", id: tool, name: `打开了「${label(tool)}」` }, version: changeId });
+  return { what, changeId };
+}
+
+export const toolLabel = label;
