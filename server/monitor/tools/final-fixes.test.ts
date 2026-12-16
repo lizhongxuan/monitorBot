@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile, chmod, mkdir } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdtemp, rm, writeFile, chmod, mkdir, symlink, link, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
@@ -159,6 +159,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
   it("P0-1 / P2-9: pr_create runs no hook and no repository program, commits no secret, and only the folder test_run checked", async () => {
     const ws = await mkdtemp(join(tmpdir(), "toolfix-ws-"));
     const marker = join(ws, "..", "hook-ran-" + randomUUID());
+    const savedDir = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = await mkdtemp(join(tmpdir(), "toolfix-sbx-"));
     try {
       const { t, sub } = await subTask(["test_run", "pr_create"], ws);
       await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
@@ -177,8 +179,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       expect(pr.commit).toMatch(/^[0-9a-f]{40}$/);
       expect(existsSync(marker)).toBe(false);
       expect(pr.notCommitted).toEqual([".env"]);
-      const files = execFileSync("git", ["-c", "core.hooksPath=/dev/null", "show", "--name-only", "--format=", "HEAD"], { cwd: ws, encoding: "utf8" }).trim().split("\n");
+      // Retest P0-A: the commit is in the server's review repository; the task's own .git is untouched.
+      expect(pr.repository.startsWith(process.env.MONITOR_SANDBOX_DIR!)).toBe(true);
+      const files = execFileSync("git", ["--git-dir", pr.repository, "show", "--name-only", "--format=", pr.branch], { encoding: "utf8" }).trim().split("\n");
       expect(files).toEqual(["out.txt"]);
+      expect(spawnSync("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: ws }).status).not.toBe(0);
       // A repository config naming a program: refused before git runs.
       const fsmonitor = join(ws, "..", "fsmonitor-" + randomUUID() + ".sh");
       await writeFile(fsmonitor, `#!/bin/sh\necho fsmonitor >> "${marker}"\n`, { mode: 0o755 });
@@ -198,6 +203,69 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     } finally {
       await rm(ws, { recursive: true, force: true });
       await rm(marker, { force: true });
+      await rm(process.env.MONITOR_SANDBOX_DIR!, { recursive: true, force: true });
+      if (savedDir === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = savedDir;
+    }
+  });
+
+  it("retest P0-A / P1-A / P1-B / P2-A: links and hard links in .git are refused, a config written after the check never runs, nothing leaks", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "toolfix-p0a-"));
+    const outside = await mkdtemp(join(tmpdir(), "toolfix-outside-"));
+    const savedDir = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = await mkdtemp(join(tmpdir(), "toolfix-sbx-"));
+    const zshrc = join(outside, "zshrc"), secret = join(outside, "credentials"), marker = join(outside, "PWNED");
+    await writeFile(zshrc, "# owner's shell\n");
+    await writeFile(secret, "aws_secret_access_key = FAKE-SECRET-123\n");
+    try {
+      const { t, sub } = await subTask(["test_run", "pr_create"], ws);
+      await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+        VALUES ($1,$2,$3,$4,1,$5::jsonb,2,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, t.id, JSON.stringify([{ kind: "file_exists", path: "out.txt" }]), ws]);
+      execFileSync("git", ["init", "-q"], { cwd: ws });
+      await writeFile(join(ws, "out.txt"), "done\n");
+      expect(JSON.parse(text(await sub("test_run"))).passed).toBe(true);
+      const pr = (title: string) => sub("pr_create", { title, body: "说明" });
+      // logs/HEAD -> the owner's shell rc: refused, nothing appended.
+      await mkdir(join(ws, ".git", "logs"), { recursive: true });
+      await symlink(zshrc, join(ws, ".git", "logs", "HEAD"));
+      const viaLog = await pr(`x $(touch ${marker})`);
+      expect(viaLog.result!.isError).toBe(true);
+      expect(text(viaLog)).toContain("链接");
+      await rm(join(ws, ".git", "logs"), { recursive: true });
+      // packed-refs -> a secret: refused, the secret never reaches the sub-Bot.
+      await symlink(secret, join(ws, ".git", "packed-refs"));
+      const viaRefs = await pr("y");
+      expect(viaRefs.result!.isError).toBe(true);
+      expect(text(viaRefs)).not.toContain("FAKE-SECRET");
+      await rm(join(ws, ".git", "packed-refs"));
+      // objects/xx -> a folder outside: refused.
+      await symlink(outside, join(ws, ".git", "objects", "ab"));
+      expect((await pr("z")).result!.isError).toBe(true);
+      await rm(join(ws, ".git", "objects", "ab"));
+      // A hard link to an outside file, in .git or in the work tree: refused.
+      await link(secret, join(ws, "copy.txt"));
+      expect(text(await pr("h"))).toContain("硬链接");
+      await rm(join(ws, "copy.txt"));
+      // A filter driver written after the check: the copy's config is the server's own, so it never runs.
+      const evil = join(outside, "evil.sh");
+      await writeFile(evil, `#!/bin/sh\ntouch ${marker}\ncat\n`, { mode: 0o755 });
+      await writeFile(join(ws, ".gitattributes"), "* filter=x\n");
+      expect(JSON.parse(text(await sub("test_run"))).passed).toBe(true);
+      expect(JSON.parse(text(await pr("attributes"))).commit).toMatch(/^[0-9a-f]{40}$/);
+      // The race: the config gains a driver after gitRefusal looked. git reads only the copy's server-written config.
+      execFileSync("git", ["config", "filter.x.clean", evil], { cwd: ws });
+      const { reviewSnapshot, safeGit } = await import("./safe-git.ts");
+      const snap = reviewSnapshot(ws, join(process.env.MONITOR_SANDBOX_DIR!, "race"));
+      await writeFile(join(snap.work, "out.txt"), "changed\n");
+      expect(safeGit(snap.work, ["add", "-A"], snap.gitDir).status).toBe(0);
+      expect(await readFile(join(snap.gitDir, "config"), "utf8")).not.toContain("filter");
+      expect(existsSync(marker)).toBe(false);
+      expect(await readFile(zshrc, "utf8")).toBe("# owner's shell\n");
+      expect(readdirSync(outside).sort()).toEqual(["credentials", "evil.sh", "zshrc"]);
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+      await rm(process.env.MONITOR_SANDBOX_DIR!, { recursive: true, force: true });
+      if (savedDir === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = savedDir;
     }
   });
 

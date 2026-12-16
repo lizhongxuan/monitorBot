@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { folderDigest, gitRefusal, safeGit, SECRET_FILE, SECRET_PATHSPEC } from "./safe-git.ts";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { folderDigest, gitRefusal, reviewSnapshot, safeGit, SECRET_FILE, SECRET_PATHSPEC, SnapshotRefused } from "./safe-git.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
-import { runSandboxed, sandboxAvailable } from "../sandbox.ts";
+import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
 import { buildHealthResponse } from "../../routes/monitor/health.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import type { ToolRole } from "./registry.ts";
@@ -755,20 +757,35 @@ const prCreate: Handler = async (ctx, args) => {
   // The head of the stored result (it may be cut at 8 KB): {"passed":true,"folder":"<sha256>"
   const checked = /^\{"passed":(true|false),"folder":(?:"([0-9a-f]{64})"|null)/.exec(last?.result ?? "");
   if (checked?.[1] !== "true") throw new ToolError("EVIDENCE_REQUIRED", "先用 test_run 自检并全部通过，再开 PR。");
-  const now = folderDigest(ws);
+  // Retest P0-A: git runs only on the server's own copy (reviewSnapshot), and the copy is what was checked.
+  const dest = join(sandboxDir(), "reviews", task.id);
+  let snap: { work: string; gitDir: string };
+  try { snap = reviewSnapshot(ws, dest); } catch (e) {
+    rmSync(dest, { recursive: true, force: true });
+    if (e instanceof SnapshotRefused) throw new ToolError("PERMISSION_DENIED", e.message);
+    throw e;
+  }
+  const now = folderDigest(snap.work);
   if (!now) throw new ToolError("FAILED", "任务目录太大（超过 2 万个文件或 200 MB），不能确认提交的就是自检过的内容。");
   if (!checked[2] || checked[2] !== now.digest) throw new ToolError("EVIDENCE_REQUIRED", "自检之后任务目录又改过了：再跑一次 test_run，通过后再开 PR。");
   const branch = `moni/${task.receipt.toLowerCase()}`;
-  for (const argv of [["checkout", "-B", branch], ["add", "-A", "--", ".", ...SECRET_PATHSPEC]]) {
-    const r = safeGit(ws, argv);
-    if (r.status !== 0) throw new ToolError("FAILED", clip(`git ${argv[0]} 失败：${r.stderr}`, 300));
-  }
-  const commit = safeGit(ws, ["commit", "--no-verify", "--allow-empty", "-m", clip(String(args.title), 120), "-m", `${String(args.body)}\n\n任务 ${task.receipt}，自检证据 test_run（本次执行）。`]);
-  if (commit.status !== 0) throw new ToolError("FAILED", clip("git commit 失败：" + commit.stderr, 300));
-  const sha = safeGit(ws, ["rev-parse", "HEAD"]).stdout.trim();
+  const git = (argv: string[]) => {
+    const r = safeGit(snap.work, argv, snap.gitDir);
+    // Retest P1-B: git's own words can quote a file it read; they go to the server log, not to the sub-Bot.
+    if (r.status !== 0) { process.stderr.write(`pr_create git ${argv[0]} failed: ${clip(r.stderr ?? "", 300)}\n`); throw new ToolError("FAILED", `git ${argv[0]} 失败（详情在服务日志）。`); }
+    return r.stdout.trim();
+  };
+  const head = safeGit(snap.work, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], snap.gitDir);
+  if (head.status === 0) git(["update-ref", "refs/heads/" + branch, head.stdout.trim()]);
+  git(["symbolic-ref", "HEAD", "refs/heads/" + branch]);
+  git(["add", "-A", "--", ".", ...SECRET_PATHSPEC]);
+  git(["commit", "--no-verify", "--allow-empty", "-m", clip(String(args.title), 120), "-m", `${String(args.body)}\n\n任务 ${task.receipt}，自检证据 test_run（本次执行）。`]);
+  const sha = git(["rev-parse", "HEAD"]);
+  rmSync(snap.work, { recursive: true, force: true });
   const skipped = now.files.filter(f => SECRET_FILE.test(f));
-  return json({ branch, commit: sha, ...(skipped.length ? { notCommitted: skipped.slice(0, 20) } : {}),
-    note: "已在任务目录提交到评审分支；不推送、不合并，合并永远由人决定。" + (skipped.length ? "像密钥的文件（.env、*.key 等）没有提交。" : "") });
+  return json({ branch, commit: sha, repository: snap.gitDir, ...(skipped.length ? { notCommitted: skipped.slice(0, 20) } : {}),
+    note: `已在服务端的评审仓库提交到评审分支（git fetch ${snap.gitDir} ${branch}）；任务目录的 .git 没有动。不推送、不合并，合并永远由人决定。` +
+      (skipped.length ? "像密钥的文件（.env、*.key 等）没有提交。" : "") });
 };
 
 const apiCall: Handler = async (ctx, args) => {
