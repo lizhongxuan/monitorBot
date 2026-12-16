@@ -224,7 +224,7 @@ const configManage = (kind: "rules" | "collectors"): Handler => async (ctx, args
     // Design 6.11: a new version is a draft for the owner's review; it is replayed first and refused when too dense.
     if (type !== "rule" || !args.definition || typeof args.definition !== "object") throw new ToolError("VALIDATION_ERROR", "update 只用于规则，要给新的 definition。");
     const replay = await inTx(ctx, tx => replayRule(tx, args.definition));
-    if (replay.dense) throw denseRefusal(replay);
+    if (replay.dense) throw denseRefusal(replay, "没有存成新版本");
     const v = await ctx.http("POST", `/rules/${id}/versions`, { requestId: requestId(ctx), name: item.name, definition: args.definition,
       expectedVersion: item.currentVersion ?? 1 }) as { version: number };
     const fresh = (await ctx.http("GET", "/rules") as { items: Versioned[] }).items.find(x => x.id === id);
@@ -356,7 +356,8 @@ export async function replayRule(tx: StoreTransaction, definition: unknown): Pro
     : `用最近 ${REPLAY_DAYS} 天的 ${r.samples} 条数据回放：会告警 ${r.risk} 次（每天约 ${r.riskPerDay} 次），通过 ${r.pass}，判不了 ${r.unknown}。`;
   return { ...r, note };
 }
-const denseRefusal = (r: ReplayReport) => new ToolError("TOO_DENSE", `${r.note}告警太密（超过 ${Math.round(DENSE_SHARE * 100)}% 的数据都会告警），没有登记。` +
+// Retest P2-N12: register says "没有登记", update says "没有存成新版本" (update saves a draft version, it does not register).
+const denseRefusal = (r: ReplayReport, outcome = "没有登记") => new ToolError("TOO_DENSE", `${r.note}告警太密（超过 ${Math.round(DENSE_SHARE * 100)}% 的数据都会告警），${outcome}。` +
   "把条件收紧（提高阈值、加条件、缩小对象）再试。");
 
 const ruleRegister: Handler = async (ctx, args) => {

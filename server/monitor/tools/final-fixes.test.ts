@@ -522,7 +522,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ error_code: string }>("SELECT error_code FROM monitor_tool_calls WHERE tool='rule_register' ORDER BY at DESC LIMIT 1"))[0]!.error_code).toBe("TOO_DENSE");
     const ok = JSON.parse(text(await moni("rule_register", { name: "收紧的规则", definition: def(17) })));
     expect(ok.replay).toContain("会告警 2 次");
-    expect(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }))).toContain("告警太密");
+    // Retest P2-N12: update refusal says it did not save a new version (not "没有登记").
+    const denseUpdate = text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(0) }));
+    expect(denseUpdate).toContain("告警太密");
+    expect(denseUpdate).toContain("没有存成新版本");
     const v2 = JSON.parse(text(await moni("rule_manage", { action: "update", rule: ok.rule.id, definition: def(18) })));
     expect(v2.version).toBe(2);
     expect(v2.rule.versions.some((s: string) => s.startsWith("v2"))).toBe(true);
