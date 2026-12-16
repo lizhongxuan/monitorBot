@@ -247,7 +247,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl) || process.platform ==
     expect(worker).toMatch(/"legacy":\{"totals":\{"sessions":\d+,"goalRuns":\d+,"monitors":/);
     const thread = await until("the thread", () => [...fake.threads.keys()][0], 5_000);
     fake.finish(thread);
-    const task = (id: string) => fetch(base + "/api/monitor/tasks/" + id).then(r => r.json() as Promise<{ status: string; attempt: number }>);
+    const task = (id: string) => fetch(base + "/api/monitor/tasks/" + id, { headers: { cookie: localCookie } })
+      .then(r => r.json() as Promise<{ status: string; attempt: number }>);
     const done = await until("the task to finish", async () => { const t = await task(taskId); return t.status === "DONE" ? t : undefined; }, 60_000);
     expect(done.attempt).toBe(1);
     expect(fake.posts).toHaveLength(1);

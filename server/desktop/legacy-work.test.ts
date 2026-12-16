@@ -117,15 +117,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R5 line S with Postg
         lastRun: { result: { goalRuns: { marked: 0, legacy: 1 } } } });
       // Read-only listing: the old task sits with its legacy chat in the sub-session list.
       const csrf = (await app.inject({ method: "GET", url: "/api/monitor/session", headers: browser })).json().csrfToken as string;
-      const sessions = (await app.inject({ method: "GET", url: "/api/monitor/sessions", headers: browser })).json();
-      expect(sessions.items.map((s: { id: string }) => s.id)).toContain(ids.chat);
-      const legacy = (await app.inject({ method: "GET", url: "/api/monitor/legacy", headers: browser })).json();
-      expect(legacy.goalRuns).toEqual([expect.objectContaining({ id: ids.turn, chatId: ids.chat, status: "RUNNING", readOnly: true })]);
-      expect(legacy.monitors.rules).toEqual([{ id: ids.rule, title: "旧规则", status: "DRAFT", label: "旧监控" }]);
-      // Even from the owner's browser, the old assistant is never refreshed or stopped again.
+      // Retest P1-D: reads need the owner's browser cookie too.
       const claim = await app.inject({ method: "POST", url: "/api/monitor/session/claim", headers: { ...browser, "x-csrf-token": csrf },
         payload: { token: issueLaunchToken(app) } });
       const cookie = String(claim.headers["set-cookie"]).split(";")[0]!;
+      const sessions = (await app.inject({ method: "GET", url: "/api/monitor/sessions", headers: { ...browser, cookie } })).json();
+      expect(sessions.items.map((s: { id: string }) => s.id)).toContain(ids.chat);
+      const legacy = (await app.inject({ method: "GET", url: "/api/monitor/legacy", headers: { ...browser, cookie } })).json();
+      expect(legacy.goalRuns).toEqual([expect.objectContaining({ id: ids.turn, chatId: ids.chat, status: "RUNNING", readOnly: true })]);
+      expect(legacy.monitors.rules).toEqual([{ id: ids.rule, title: "旧规则", status: "DRAFT", label: "旧监控" }]);
+      // Even from the owner's browser, the old assistant is never refreshed or stopped again.
       for (const [suffix, payload] of [["refresh", {}], ["stop", { version: 1 }]] as const) {
         const res = await app.inject({ method: "POST", url: `/api/monitor/chats/goals/${ids.turn}/${suffix}`,
           headers: { ...browser, cookie, "x-csrf-token": csrf }, payload });

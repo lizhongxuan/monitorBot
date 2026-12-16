@@ -439,6 +439,12 @@ export function App() {
       setRefreshing(false);
       return signedOut;
     }
+    // Retest P1-D: an unconfirmed page reads nothing (the server refuses it); it only shows how to open the local link.
+    if (session.value.confirmReady === false) {
+      setData({ ...emptySnapshot(), session });
+      setRefreshing(false);
+      return emptySnapshot();
+    }
     const key = draftKey(session.value.actor);
     if (key !== sessionKey.current) {
       if (sessionKey.current) {
@@ -1411,15 +1417,16 @@ export function App() {
     setRequestSearch("");setListStatus("");
   };
 
+  if (data.session.state==="ready" && data.session.value.confirmReady===false) return (
+    <div className="work-shell"><main className="view-only-page">
+      <p className="view-only-banner" role="status">这个页面还没确认是本机浏览器，看不到任何记录。请再运行一次 npm run desktop:start，它会打开新的本机链接。</p>
+    </main></div>);
+
   return (
     <div className="work-shell">
       <Header view={chatOpen?"chat":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
-      {/* R5 merge: in personal mode a page without the local browser cookie (a bookmark, or opened before the
-          server restarted) can only view; say so up front instead of failing every change. */}
-      {data.session.state==="ready" && data.session.value.confirmReady===false &&
-        <p className="view-only-banner" role="status">这个页面只能查看。要交代、修改或确认，请再运行一次 npm run desktop:start，它会打开新的本机链接。</p>}
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
         ...(Object.keys(paths) as Destination[]).filter(id=>(canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
           .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id],kind:"页面",detail:"",target:()=>navigate(id)})),

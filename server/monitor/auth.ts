@@ -381,6 +381,12 @@ export function installAuthentication(app: FastifyInstance, config: AppConfig): 
       if(path==="/api/monitor/session" && site!=="same-origin")
         return reply.code(403).send({error:{code:"LOCAL_ONLY",message:"请从本机页面访问"}});
       const write=!["GET","HEAD","OPTIONS"].includes(request.method);
+      // Retest P1-D: any local process (a command a sub-Bot was allowed to run, another user) read every task
+      // without a credential. Reads need the local browser cookie too; only the session itself answers without it,
+      // so the page can say it is not confirmed (it carries no record, and its CSRF token alone permits nothing).
+      if(!write && path!=="/api/monitor/session" && !localBrowserConfirmed(app,request))
+        return reply.code(403).send({error:{code:"LOCAL_CONFIRM_REQUIRED",
+          message:"这个页面还没确认是本机浏览器：请用最近一次启动给出的本机链接打开（再运行一次 npm run desktop:start 会打开新的链接）。"}});
       // A data source authenticates with its own Bearer credential; the route checks it and acts as that source.
       // Tool registry L2: the executor calls the main Bot's tool gateway with that Bot's token, never a browser.
       if(write && request.method==="POST" && (SOURCE_PUSH.test(path) || path===TOOL_GATEWAY) &&

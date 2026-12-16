@@ -56,12 +56,12 @@ try {
   const stranger = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
   stranger.setDefaultTimeout(15000);
   await stranger.goto(url + "/#chat/main");
-  await stranger.getByLabel(/给 .+ 发消息/).waitFor();
-  assert.equal((await call(stranger, "tasks")).confirmReady, false);
-  const theirs = stranger.locator('.task-confirm[data-confirm="' + target.id + '"]');
-  await theirs.waitFor({ timeout: 20000 });
-  await theirs.getByRole("button", { name: "同意本次" }).click();
-  await stranger.getByText(/确认只能在本机浏览器里完成/).first().waitFor();
+  // Retest P1-D: without the start-up link the page reads nothing at all, and says how to open it.
+  await stranger.getByText(/还没确认是本机浏览器/).waitFor();
+  const strangerRead = await call(stranger, "tasks");
+  assert.equal(strangerRead.confirmReady, false);
+  assert.equal(strangerRead.status, 403);
+  assert.equal(strangerRead.body.error.code, "LOCAL_CONFIRM_REQUIRED");
   // A script with no browser headers at all cannot even read the CSRF token.
   assert.equal((await fetch(url + "/api/monitor/session")).status, 403);
 
