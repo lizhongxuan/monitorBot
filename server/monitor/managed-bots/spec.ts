@@ -435,7 +435,8 @@ export function validateCheckFiles(raw: unknown, checks: Check[], out: Problems)
   return files;
 }
 
-export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[] }
+/** scorecard: D7 评价账 in words, a reference for choosing; the plan never picks a sub-Bot by these numbers alone. */
+export interface ExistingBot { capability: string; name: string; duty: string; version: number; folder: string; tools: string[]; scorecard?: string }
 
 /** R5 line U: what a monitor's plan must add to the guide. */
 export const monitorGuide = (everyMinutes: number) =>
@@ -453,7 +454,7 @@ export function planPrompt(input: { spec: string; revision: number; workspace: s
   return [MAIN_BOT_GUIDE, ...(input.monitor ? ["", monitorGuide(input.monitor.everyMinutes)] : []), "",
     "子 Bot 规格 JSON Schema：", JSON.stringify(SUB_BOT_SPEC_SCHEMA),
     "回复格式：", PLAN_SCHEMA_HINT, "",
-    "已有子 Bot：", input.existing.length ? JSON.stringify(input.existing) : "无",
+    "已有子 Bot（scorecard 是这类活的评价账，只作参考，不要只凭这些数换子 Bot）：", input.existing.length ? JSON.stringify(input.existing) : "无",
     "授权目录：" + JSON.stringify(input.scope.folders), "授权工具：" + JSON.stringify(input.scope.tools),
     // R6 (real base): every model times every effort level was ~300 objects in each plan; one line per engine is
     // enough to choose (intensity stays optional, so the plain model id is always on the list).

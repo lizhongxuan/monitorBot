@@ -12,9 +12,9 @@ import type { StoreTransaction } from "./store/types.ts";
 // audited, told at once, and can be restored. Revoked changes are not listed
 // again and a revoke is not itself a new change (定法 13).
 //
-// shortcut: lists preferences and rule + collector combinations only. Sub-Bot
-// versions, moni's answers (D3), settings (D8), plugins (D9) and tool switches
-// (D10) join this list when those features land.
+// shortcut: lists preferences, rule + collector combinations and D6 lessons (a
+// new one, 作废, 自动去掉). Sub-Bot versions, moni's answers (D3), settings (D8),
+// plugins (D9) and tool switches (D10) join this list when those features land.
 
 export const RECENT_CHANGES = 5;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -24,7 +24,7 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 interface Change {
-  key: string; type: "preference" | "combination"; objectId: string; what: string; by: "you" | "moni";
+  key: string; type: "preference" | "combination" | "lesson"; objectId: string; what: string; by: "you" | "moni";
   at: Date; changeClass: ChangeClass; effect: string | null;
   before: Record<string, unknown>; after: Record<string, unknown>;
 }
@@ -89,6 +89,56 @@ async function combinationChanges(tx: StoreTransaction): Promise<Change[]> {
   return changes;
 }
 
+type LessonChange = "created" | "invalidated" | "retired";
+const short = (s: string) => s.length > 60 ? s.slice(0, 59) + "…" : s;
+
+/**
+ * D6: a lesson's last change. A lesson never decides an alert, so taking one back never changes one. A
+ * lesson revoked after its last change lists nothing (the revoke is not a change of its own, 定法 13).
+ */
+async function lessonChanges(tx: StoreTransaction): Promise<Change[]> {
+  const rows = (await tx.query<{ id: string; capability: string; lesson: string; hits: number; created_at: Date; invalidated_at: Date | null;
+    invalidated_by: string | null; retired_at: Date | null; revoked_at: Date | null; bot: string | null }>(
+    `SELECT m.id, m.capability, m.lesson, m.hits, m.created_at, m.invalidated_at, m.invalidated_by, m.retired_at,
+            (SELECT max(r.created_at) FROM monitor_revocations r WHERE r.organization_id=m.organization_id AND r.project_id=m.project_id
+              AND r.user_id=m.user_id AND r.object_type='lesson' AND r.object_id=m.id::text) AS revoked_at,
+            (SELECT b.name FROM monitor_managed_bots b WHERE b.organization_id=m.organization_id AND b.project_id=m.project_id
+              AND b.user_id=m.user_id AND b.capability=m.capability ORDER BY b.created_at DESC LIMIT 1) AS bot
+       FROM monitor_improvement_records m WHERE m.organization_id=$1 AND m.project_id=$2 AND m.user_id=$3
+        AND (m.invalidated_at IS NOT NULL OR m.retired_at IS NOT NULL OR m.hits = 1)
+      ORDER BY greatest(m.created_at, coalesce(m.invalidated_at, m.created_at), coalesce(m.retired_at, m.created_at)) DESC LIMIT 20`, owner(tx))).rows;
+  const out: Change[] = [];
+  for (const r of rows) {
+    const [kind, at]: [LessonChange, Date] = r.invalidated_at ? ["invalidated", r.invalidated_at] : r.retired_at ? ["retired", r.retired_at] : ["created", r.created_at];
+    if (r.revoked_at && r.revoked_at >= at) continue;
+    const of = `「${r.bot ?? r.capability}」的改进档案`;
+    out.push({
+      key: `lesson:${r.id}:${kind}:${at.getTime()}`, type: "lesson", objectId: r.id, at, changeClass: "result_preserving", effect: null,
+      by: kind === "invalidated" && r.invalidated_by === "owner" ? "you" : "moni",
+      what: kind === "invalidated" ? `${of}作废了一条：${short(r.lesson)}`
+        : kind === "retired" ? `${of}自动去掉了一条：${short(r.lesson)}` : `${of}记下一条：${short(r.lesson)}`,
+      before: { kind, capability: r.capability }, after: { kind },
+    });
+  }
+  return out;
+}
+
+/** Put a lesson back (revoke) or apply its change again (restore). */
+async function applyLesson(tx: StoreTransaction, id: string, kind: LessonChange, direction: "revoke" | "restore"): Promise<boolean> {
+  const set = direction === "revoke"
+    ? { created: "invalidated_at=clock_timestamp(), invalidated_by='owner', invalid_reason='撤回'", invalidated: "invalidated_at=NULL, invalidated_by=NULL, invalid_reason=NULL",
+        // The count of clean tasks starts again, or the next passed task would take it out at once.
+        retired: "retired_at=NULL, last_hit_at=clock_timestamp()" }[kind]
+    : { created: "invalidated_at=NULL, invalidated_by=NULL, invalid_reason=NULL", invalidated: "invalidated_at=clock_timestamp(), invalidated_by='owner'",
+        retired: "retired_at=clock_timestamp()" }[kind];
+  const guard = direction === "revoke"
+    ? { created: "invalidated_at IS NULL AND retired_at IS NULL", invalidated: "invalidated_at IS NOT NULL", retired: "retired_at IS NOT NULL AND invalidated_at IS NULL" }[kind]
+    : { created: "invalidated_at IS NOT NULL", invalidated: "invalidated_at IS NULL", retired: "retired_at IS NULL AND invalidated_at IS NULL" }[kind];
+  const r = await tx.query(`UPDATE monitor_improvement_records SET ${set}, updated_at=clock_timestamp() WHERE ${scoped} AND id=$4::uuid AND ${guard}`,
+    [...owner(tx), id]);
+  return !!r.rowCount;
+}
+
 async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
   const rows = (await tx.query<{ key: string; at: Date }>(
     `SELECT change_key AS key, created_at AS at FROM monitor_revocations WHERE ${scoped} ORDER BY created_at DESC LIMIT 200`, owner(tx))).rows;
@@ -102,7 +152,7 @@ async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
  */
 async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
   const revoked = await revokedKeys(tx);
-  return [...await preferenceChanges(tx), ...await combinationChanges(tx)]
+  return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx)]
     .filter((c) => !revoked.has(c.key)).sort((a, b) => b.at.getTime() - a.at.getTime());
 }
 
@@ -185,6 +235,8 @@ export async function revokeChange(tx: StoreTransaction, cardId: string, key: st
       : await tx.query(`UPDATE monitor_preferences SET value = previous_value, previous_value = NULL WHERE ${scoped} AND id = $4 AND previous_value IS NOT NULL`,
         [...owner(tx), change.objectId]);
     if (!restored.rowCount) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
+  } else if (change.type === "lesson") {
+    if (!await applyLesson(tx, change.objectId, change.before.kind as LessonChange, "revoke")) fail(409, "这一项后来又改过了，不能按这张卡撤回。");
   } else {
     const back = await activateCombination(tx, String(change.after.combinationId), { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
     // The trial read: a source that cannot be read any more means the revoke changes results; it is not done silently.
@@ -228,6 +280,8 @@ export async function restoreRevocation(tx: StoreTransaction, revocationId: stri
       : await tx.query(`UPDATE monitor_preferences SET previous_value = value, value = $5, updated_at = clock_timestamp() WHERE ${scoped} AND id = $4`,
         [...owner(tx), row.object_id, String(before.value)]);
     if (!ok.rowCount) fail(409, "这一项后来又改过了，不能恢复。");
+  } else if (row.object_type === "lesson") {
+    if (!await applyLesson(tx, row.object_id, record(row.before_value).kind as LessonChange, "restore")) fail(409, "这一项后来又改过了，不能恢复。");
   } else {
     const back = await activateCombination(tx, row.object_id, { allowStatus: "SUPERSEDED", ignoreChecks: ["samples", "freshness"] });
     if (back.kind !== "activated") fail(409, `没能恢复：${back.kind === "conflict" ? back.message : "复查没通过"}`);

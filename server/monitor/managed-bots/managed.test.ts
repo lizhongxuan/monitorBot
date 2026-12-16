@@ -1447,6 +1447,39 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.sub = sub; }
   }, 60_000);
 
+  it("D6/D7: the same miss in two reworks is one lesson with hits 2, the next task carries it, the page shows it with the capability's scorecard; 作废 takes it out", async () => {
+    const sub = fake.hooks.sub;
+    const seen = new Set<string>();
+    let carried = "";
+    plans.set("[档案]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "补上表头里的金额列" }
+      : { capability: "lesson-flow", subBot: spec("lesson-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[档案]")) return sub(soul, text, ws);
+      const which = /\[档案\] ([ABC])/.exec(text)?.[1] ?? "";
+      if (which === "C" && !carried) carried = text;
+      const good = which === "C" || seen.has(which);
+      seen.add(which);
+      return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
+    };
+    try {
+      for (const which of ["A", "B"]) {
+        const t = await accept(`[档案] ${which} 导出订单`);
+        expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      }
+      expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "补上表头里的金额列", hits: 2 }]);
+      const c = await accept("[档案] C 导出订单");
+      expect((await settle([c.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
+      expect(carried).toContain("以前同类任务的教训（照着避免）：\n- 补上表头里的金额列（已出现 2 次）");
+      const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='lesson-flow'");
+      const record = (await api("GET", `/managed-bots/${bot!.id}/record`)).json<{ scorecard: object; total: number; lessons: { id: string; hits: number; carried: boolean }[] }>();
+      expect(record).toMatchObject({ total: 1, scorecard: { tasks: 3, firstPass: 1, reworks: 2 }, lessons: [{ hits: 2, carried: true }] });
+      expect((await api("POST", `/improvement-records/${record.lessons[0]!.id}/invalidate`, {})).statusCode).toBe(200);
+      expect((await api("POST", `/improvement-records/${record.lessons[0]!.id}/invalidate`, {})).statusCode).toBe(409);
+      expect((await api("GET", `/managed-bots/${bot!.id}/record`)).json()).toMatchObject({ total: 0, invalidated: 1, lessons: [] });
+      expect((await api("GET", `/managed-bots/${randomUUID()}/record`)).statusCode).toBe(404);
+    } finally { fake.hooks.sub = sub; plans.delete("[档案]"); }
+  }, 90_000);
+
   it("PA-21 review P2-1: a reply read before a revise and written back after it leaves no report on any attempt (R10)", async () => {
     ledger = true;
     const sub = fake.hooks.sub;

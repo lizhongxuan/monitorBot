@@ -35,6 +35,7 @@ import {
 } from "./acceptance.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
+import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
 import {
   answerPrompt, guessedTexts, improvePrompt, monitorProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
@@ -567,10 +568,16 @@ async function ensurePlanner(origin: string, p: Binding) {
 }
 
 async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
-  const rows = await tx.query<{ capability: string; name: string; duty: string; version: number; spec: SubBotSpec }>(
-    `SELECT b.capability,b.name,b.duty,v.version,v.spec FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v
-      ON v.managed_bot_id=b.id AND v.version=b.active_version WHERE b.status='ACTIVE' ORDER BY b.capability`);
-  return rows.rows.map(r => ({ capability: r.capability, name: r.name, duty: r.duty, version: r.version, folder: r.spec.folder, tools: r.spec.tools.allow }));
+  // D7: the capability's scorecard goes along as words for moni to read; it never picks the sub-Bot by itself.
+  const rows = await tx.query<{ capability: string; name: string; duty: string; version: number; spec: SubBotSpec;
+    tasks: number | null; first_pass: number | null; reworks: number | null; last_failed_at: Date | null }>(
+    `SELECT b.capability,b.name,b.duty,v.version,v.spec,s.tasks,s.first_pass,s.reworks,s.last_failed_at
+       FROM monitor_managed_bots b JOIN monitor_managed_bot_versions v ON v.managed_bot_id=b.id AND v.version=b.active_version
+       LEFT JOIN monitor_bot_scorecard s ON s.organization_id=b.organization_id AND s.project_id=b.project_id AND s.user_id=b.user_id
+        AND s.capability=b.capability
+      WHERE b.status='ACTIVE' ORDER BY b.capability`);
+  return rows.rows.map(r => ({ capability: r.capability, name: r.name, duty: r.duty, version: r.version, folder: r.spec.folder, tools: r.spec.tools.allow,
+    scorecard: scorecardWords({ tasks: r.tasks ?? 0, firstPass: r.first_pass ?? 0, reworks: r.reworks ?? 0, lastFailedAt: r.last_failed_at?.toISOString() ?? null }) }));
 }
 
 // R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
@@ -1241,6 +1248,10 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       outcome: recorded.verdict === "PASSED" ? "SUCCEEDED" : "FAILED", details: { revision: p.revision, attempt: task.attempt,
         failed: recorded.checks.filter(c => !c.ok).map(c => c.name).slice(0, 8) } });
     if (recorded.verdict === "PASSED") {
+      // D6: one more task of this capability passed; lessons not seen for 30 tasks in a row retire (told at once).
+      const bot = task.managed_bot_id ? (await tx.query<{ id: string; name: string; capability: string }>(
+        `SELECT id::text AS id,name,capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0] : undefined;
+      if (bot) await retireLessons(tx, bot.capability, { id: bot.id, name: bot.name });
       if (task.kind === "monitor") {
         // R5 line U: from now on the server re-runs the frozen commands; no Bot is involved.
         const every = task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
@@ -1515,7 +1526,13 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
   const evidenceText = failedEvidence.map(c => `${c.name}：${c.detail ?? "失败"}`).join("；");
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
-  const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: "请对照验收证据逐项修正。" };
+  const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
+  // D6: the rework starts, so the miss goes to the capability's record (moni's note is the lesson; counted once per round).
+  await database.transaction(user, async tx => {
+    const cap = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0]?.capability;
+    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, attempt: task.attempt, revision: p.revision, round,
+      note: fix.kind === "rework" ? fix.message : fix.reason, failed: failedEvidence });
+  });
   if (fix.kind === "rework") return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `第 ${round} 次返工，交给子 Bot`, {
     attempt: task.attempt + 1, reason: "rework", note: `${fix.message}\n\n验收证据：${evidenceText}`,
     ...(task.thread_id ? { continueThread: task.thread_id } : {}) });

@@ -1,7 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { rollback } from "../../monitor/managed-bots/runner.ts";
+import { capabilityRecord, invalidateLesson } from "../../monitor/managed-bots/lessons.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
+
+const uuidParams = { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string", format: "uuid" } } };
 
 // PA-05: the user sees managed sub-Bots read-only. There is no route to create,
 // edit, bind or message one: only the main Bot's plan, through the server, does that.
@@ -43,6 +46,29 @@ export async function registerManagedBotRoutes(app: FastifyInstance, { database 
       ...(r.model ? { model: { instanceId: r.model.instanceId, model: r.model.model, intensity: r.model.intensity ?? "" } } : {}),
       usage: { runs: r.runs, tasks: r.tasks, tokens: r.tokens === null ? null : Number(r.tokens), maxRework: r.reworks,
         avgDurationMs: r.avg_ms === null ? null : Math.round(r.avg_ms) } })) };
+  });
+  // D6 + D7: the sub-Bot page shows its capability's scorecard and lessons (shared by every sub-Bot of that kind).
+  app.get<{ Params: { id: string } }>("/api/monitor/managed-bots/:id/record", { schema: { params: uuidParams } }, async (request, reply) => {
+    const actor = requestActor(request);
+    reply.header("Cache-Control", "no-store");
+    if (!requireRoles(actor, "operator", "admin", "reviewer"))
+      return denyRole(database, actor, reply, { action: "managed_bot.access", objectType: "managed_bot" });
+    const out = await database.transaction(storeScope(actor), async tx => {
+      const bot = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1`, [request.params.id])).rows[0];
+      return bot && capabilityRecord(tx, bot.capability);
+    });
+    if (!out) return reply.code(404).send({ error: "NOT_FOUND", message: "没有这个子 Bot。" });
+    return out;
+  });
+  // D6 定法 12: 作废 (never a delete). The owner confirmed in the row; 撤回 in the main session puts it back.
+  app.post<{ Params: { id: string } }>("/api/monitor/improvement-records/:id/invalidate", { schema: { params: uuidParams } }, async (request, reply) => {
+    const actor = requestActor(request);
+    reply.header("Cache-Control", "no-store");
+    if (!requireRoles(actor, "operator", "admin"))
+      return denyRole(database, actor, reply, { action: "improvement.invalidate", objectType: "capability" });
+    const out = await database.transaction(storeScope(actor), tx => invalidateLesson(tx, request.params.id, "owner"));
+    if (!out) return reply.code(409).send({ error: "CONFLICT", message: "这条已经作废了，或者不存在。" });
+    return { invalidated: true, capability: out.capability };
   });
   app.post<{ Params: { id: string }; Body: { version: number } }>("/api/monitor/managed-bots/:id/rollback", {
     schema: { params: { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string", format: "uuid" } } },

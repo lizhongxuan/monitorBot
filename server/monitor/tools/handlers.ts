@@ -8,6 +8,7 @@ import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, lis
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
+import { carriedLessons, invalidateLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
 import { buildHealthResponse } from "../../routes/monitor/health.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -460,25 +461,20 @@ export async function recordLesson(tx: StoreTransaction, capability: string, les
   const r = (await tx.query<{ id: string; hits: number }>(`INSERT INTO monitor_improvement_records
       (id,organization_id,project_id,user_id,capability,lesson,lesson_digest,severity,source_task_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
     ON CONFLICT (organization_id,project_id,user_id,capability,lesson_digest) DO UPDATE SET hits=monitor_improvement_records.hits+1,
-      severity=EXCLUDED.severity,source_task_id=EXCLUDED.source_task_id,invalidated_at=NULL,invalid_reason=NULL,updated_at=clock_timestamp()
+      severity=EXCLUDED.severity,source_task_id=EXCLUDED.source_task_id,invalidated_at=NULL,invalid_reason=NULL,invalidated_by=NULL,
+      last_hit_at=clock_timestamp(),retired_at=NULL,updated_at=clock_timestamp()
     RETURNING id,hits`, [randomUUID(), ...owner(tx), capability, text, digest, severity, taskId])).rows[0]!;
   await appendAudit(tx, { action: "improvement.recorded", objectType: "capability", objectId: capability, outcome: "SUCCEEDED",
     details: { recordId: r.id, hits: r.hits, taskId } });
   return r;
 }
 
-/** The live lessons of a capability, most repeated first: attached to a new task of that kind (managedMessage). */
-export async function lessonsFor(tx: StoreTransaction, capability: string): Promise<string[]> {
-  return (await tx.query<{ lesson: string; hits: number }>(`SELECT lesson,hits FROM monitor_improvement_records WHERE organization_id=$1 AND project_id=$2
-    AND user_id=$3 AND capability=$4 AND invalidated_at IS NULL ORDER BY hits DESC,updated_at DESC LIMIT 5`, [...owner(tx), capability])).rows
-    .map(r => r.hits > 1 ? `${r.lesson}（已出现 ${r.hits} 次）` : r.lesson);
-}
+/** The live lessons of a capability, most repeated first: attached to a new task of that kind (managedMessage). D6: 5 at most, 600 characters. */
+export const lessonsFor = carriedLessons;
 
 const improvementWrite: Handler = async (ctx, args) => inTx(ctx, async tx => {
   if (args.invalidate) {
-    const r = await tx.query(`UPDATE monitor_improvement_records SET invalidated_at=clock_timestamp(),invalid_reason=$5,updated_at=clock_timestamp()
-      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND invalidated_at IS NULL`, [...owner(tx), args.invalidate, clip(String(args.reason ?? ""), 200)]);
-    if (!r.rowCount) throw new ToolError("NOT_FOUND", "没有这条有效的教训。");
+    if (!await invalidateLesson(tx, String(args.invalidate), "moni", String(args.reason ?? ""))) throw new ToolError("NOT_FOUND", "没有这条有效的教训。");
     return json({ record: args.invalidate, invalidated: true });
   }
   if (!args.capability || !args.lesson || !args.task) throw new ToolError("VALIDATION_ERROR", "写教训要 capability、lesson 和来源任务 task（没有来源不收）。");
