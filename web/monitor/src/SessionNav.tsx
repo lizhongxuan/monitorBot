@@ -276,7 +276,8 @@ export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }
   // PA-21: the latest three hand-overs of two or more things, unfinished first.
   const batches = goalBatches(data.rows).slice(0, 3);
   // Final verify P2-4: 已完成 is counted the same way as the left list's 已完成 head.
-  const n = (g: "ask" | "run" | "done") => (list => g === "done" ? doneHead(list).done : list.length)(data.rows.filter(r => rowMeta(r).group === g));
+  const finished = doneHead(data.rows.filter(r => rowMeta(r).group === "done"));
+  const n = (g: "ask" | "run" | "done") => g === "done" ? finished.done : data.rows.filter(r => rowMeta(r).group === g).length;
   const c = data.counts;
   const bots = subBots(data.rows);
   const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["待确认", c.needsConfirm], ["暂停", c.paused],
@@ -288,6 +289,7 @@ export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal }
         {([["ask", "待你确认", "amber"], ["run", "进行中", "green"], ["done", "已完成", "gray"]] as const).map(([k, l, tone]) =>
           <button key={k} className="stat" aria-label={`${l} ${n(k)} 个，在列表中查看`} onClick={() => filter(k)}>
             <span className="mb-line"><span className="sub-dot" data-tone={tone} aria-hidden="true" /><b>{n(k)}</b></span><small>{l}</small>
+            {k === "done" && finished.note && <small className="stat-note">另 {finished.note.slice(3)}</small>}
           </button>)}
       </div>
       {pickGoal && batches.length > 0 && <div className="rail-batches">

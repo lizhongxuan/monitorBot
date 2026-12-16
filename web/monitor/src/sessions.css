@@ -120,6 +120,7 @@
 .rail-stats .stat .mb-line { gap: 6px; }
 .rail-stats .stat b { font-size: 20px; color: var(--ink); line-height: 1.2; }
 .rail-stats .stat .sub-dot { margin: 0; }
+.rail-stats .stat .stat-note { font-size: 11px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .rail-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--muted); margin: 0 4px 8px; }
 .rail-counts b { color: var(--ink); font-weight: 600; }
 .rail-note { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 4px 4px 0; }
