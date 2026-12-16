@@ -386,7 +386,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     await api("POST", `/tasks/${t.id}/confirmations/${grant.confirmation}`, { behavior: "allow" });
     expect((await sub("task_progress")).result!.isError).toBeUndefined();
     await q("UPDATE monitor_managed_bots SET expires_at=now()-interval '1 second' WHERE id=$1", [bot]);
+    // Real base: a sweep already queued 10 minutes out left the upstream Bot alive that long; expiry brings it forward.
+    const { armSweep } = await import("../managed-bots/runner.ts");
+    await database.transaction(user, tx => armSweep(tx, 600_000));
+    await q("UPDATE jobs SET status='QUEUED',available_at=now()+interval '10 minutes' WHERE kind='managed.sweep' AND dedupe_key=$1", ["managed.sweep:" + USER]);
     expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).expired).toBe(1);
+    expect((await q<{ due: boolean }>("SELECT available_at<=now() AS due FROM jobs WHERE kind='managed.sweep' AND dedupe_key=$1", ["managed.sweep:" + USER]))[0]!.due).toBe(true);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bots WHERE id=$1", [bot]))[0]!.status).toBe("RECLAIMED");
     expect(["CANCELLED", "PAUSING"]).toContain((await task(t.id)).status);
     expect((await api("GET", "/grants?taskId=" + t.id)).json<{ items: { state: string }[] }>().items.every(g => g.state !== "active")).toBe(true);
