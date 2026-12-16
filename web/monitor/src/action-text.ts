@@ -42,9 +42,14 @@ export function describeAction(tool: string, input: string, who: string): Action
   const a = args(input) ?? {};
   const deny = "拒绝：不做这一步，它会换个做法，或告诉你做不了。";
   if (tool === "Fetch URL") {
-    let host = str(a.url);
-    try { host = new URL(host).hostname; } catch { /* keep the text */ }
-    return { headline: `${who} 想打开一个公开网页`, target: host,
+    let host = str(a.url), publicWeb = false;
+    try {
+      const u = new URL(host);
+      host = u.hostname;
+      // Retest I P2: only an http(s) address outside this computer and the local network is a public page.
+      publicWeb = /^https?:$/.test(u.protocol) && !/^(localhost|.*\.local|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[?::1\]?|\[?f[cd])/i.test(host);
+    } catch { /* keep the text */ }
+    return { headline: publicWeb ? `${who} 想打开一个公开网页` : `${who} 想打开一个本机或内网的地址`, target: host,
       facts: [...(str(a.url) ? ["网址：" + str(a.url)] : []), ...(str(a.searchPhrase) ? [`只找和「${str(a.searchPhrase)}」有关的内容`] : [])],
       after: "允许：只读这个网页的内容来回答你。" + deny };
   }

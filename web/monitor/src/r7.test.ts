@@ -82,6 +82,9 @@ describe("R7 卡片说人话", () => {
       .toMatchObject({ target: "a.js、b.js", after: expect.stringContaining("拒绝：撤回这些改动") });
     expect(describeAction("Fetch URL", JSON.stringify({ url: "https://example.org/a", mode: "selective", searchPhrase: "AI 新闻" }), "moni"))
       .toMatchObject({ target: "example.org", facts: ["网址：https://example.org/a", "只找和「AI 新闻」有关的内容"] });
+    // Retest I P2: a local or private address is never called a public page.
+    for (const url of ["http://127.0.0.1:4170/api/monitor/tasks", "http://192.168.1.5/", "http://localhost:3000/"])
+      expect(describeAction("Fetch URL", JSON.stringify({ url }), "moni").headline, url).toBe("moni 想打开一个本机或内网的地址");
     expect(describeAction("web_search", JSON.stringify({ query: "五子棋规则" }), "moni").target).toBe("「五子棋规则」");
     expect(describeAction("Mystery", "{}", "moni").headline).toBe("moni 想使用工具「Mystery」");
   });

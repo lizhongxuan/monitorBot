@@ -122,6 +122,6 @@ export function Audit({revision}:{revision:number}){
       <small>{row.actor}</small><span>{outcomes[row.outcome]??row.outcome}</span>
       <time>{new Date(row.occurredAt).toLocaleString("zh-CN")}</time></div>)}
     </div>}</Records>
-    {!result.length && <p>暂无匹配的操作记录</p>}
+    {!result.length && <p>{query.trim() ? "没有匹配的操作记录" : "暂无操作记录"}</p>}
   </section>;
 }

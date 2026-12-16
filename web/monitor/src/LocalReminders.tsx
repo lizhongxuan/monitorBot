@@ -8,15 +8,20 @@ import "./local-reminders.css";
 const POLL_MS = 15_000;
 const SHOWN_AFTER_MS = 1_000;
 
-class DisplayGuard extends Component<{ onFail: () => void; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+// Retest I P2: the guard tries again when the reminders change (it said "稍后会重新显示" and never did).
+class DisplayGuard extends Component<{ onFail: () => void; version: string; children: ReactNode }, { failed: boolean; version: string }> {
+  state = { failed: false, version: this.props.version };
   static getDerivedStateFromError() { return { failed: true }; }
+  static getDerivedStateFromProps(props: { version: string }, state: { failed: boolean; version: string }) {
+    return props.version !== state.version ? { failed: false, version: props.version } : null;
+  }
   componentDidCatch() { this.props.onFail(); }
-  render() { return this.state.failed ? <p className="mb-reminder-failed" role="status">提醒暂时无法显示，稍后会重新显示。</p> : this.props.children; }
+  render() { return this.state.failed ? <p className="mb-reminder-failed" role="status">提醒暂时无法显示，有新提醒时会再试。</p> : this.props.children; }
 }
 
+// Retest I P2: this computer's time zone, as everywhere else.
 function time(value: string) {
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" }).format(new Date(value));
+  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 }
 
 export function LocalReminders({ openTask, openEvent, openGoal }: {
@@ -24,6 +29,7 @@ export function LocalReminders({ openTask, openEvent, openGoal }: {
 }) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
+  const [readProblem, setReadProblem] = useState("");
   const sent = useRef(new Set<string>());
   const load = useCallback(async (signal?: AbortSignal) => {
     try { setItems((await reminderApi.list(signal)).items); setFailed(false); }
@@ -67,13 +73,16 @@ export function LocalReminders({ openTask, openEvent, openGoal }: {
   };
   const read = async (item: ReminderView) => {
     if (item.state === "UNKNOWN") return;
-    try { const next = await reminderApi.read(item.id); setItems((old) => old.map((x) => x.id === next.id ? next : x)); } catch { /* stays unread */ }
+    setReadProblem("");
+    try { const next = await reminderApi.read(item.id); setItems((old) => old.map((x) => x.id === next.id ? next : x)); }
+    catch { setReadProblem("没能标为已读，请稍后再点一次。"); } // retest I P2: it failed silently
   };
 
   if (!shown.length && !failed) return null;
   return <section ref={box} className="mb-reminders" aria-label="本机提醒">
     {failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
-    <DisplayGuard onFail={displayFailed}>
+    {readProblem && <p className="mb-reminder-failed" role="alert">{readProblem}</p>}
+    <DisplayGuard onFail={displayFailed} version={shown.map((item) => item.id + item.state).join(",")}>
       {shown.map((item) => item.goal ? <article key={item.id} className="mb-chat-notice mb-goal-result" data-state={item.state}>
         {/* PA-21: several things handed over together report once, as a notice in the main session. */}
         <small>这次交办的结果 · {time(item.createdAt)}</small>
@@ -81,7 +90,8 @@ export function LocalReminders({ openTask, openEvent, openGoal }: {
         {item.body && <p>{item.body}</p>}
         <footer>
           {openGoal && <button className="text-link" onClick={() => { void read(item); openGoal(item.goal!.id); }}>在左侧看这组</button>}
-          <button className="text-link" onClick={() => void read(item)}>标为已读</button>
+          {item.state === "UNKNOWN" ? <span className="mb-reminder-note">送达未确认，正在核对原记录</span>
+            : <button className="text-link" onClick={() => void read(item)}>标为已读</button>}
         </footer>
       </article> : <article key={item.id} className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
         <header>

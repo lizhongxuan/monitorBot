@@ -77,7 +77,8 @@ function errorDetail(body: unknown, status: number): string {
 }
 
 export async function request<T>(path: string, init: ApiInit = {}): Promise<T> {
-  const { timeoutMs = (init.method ?? "GET").toUpperCase() === "GET" ? 15000 : undefined, signal, headers: initHeaders, ...rest } = init;
+  // Retest I P2: writes had no default timeout, so a stuck server left a button on 保存中… for good.
+  const { timeoutMs = (init.method ?? "GET").toUpperCase() === "GET" ? 15000 : 120000, signal, headers: initHeaders, ...rest } = init;
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)) {
     throw new RangeError("timeoutMs 必须是 1 至 2147483647 之间的整数。");
   }
@@ -137,9 +138,18 @@ async function claimLaunchToken(): Promise<boolean> {
   if (!token) return false;
   url.searchParams.delete("launch");
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-  const claimed = await request<{ confirmReady?: boolean }>("/api/monitor/session/claim", { method: "POST", body: JSON.stringify({ token }) })
-    .catch(() => undefined);
-  return claimed?.confirmReady === true;
+  // Retest I P2: a server that is still starting (5xx, network) gets two more tries before the page gives up;
+  // a refused token (403: spent or wrong) is final.
+  for (let i = 0; i < 3; i++) {
+    try {
+      const claimed = await request<{ confirmReady?: boolean }>("/api/monitor/session/claim", { method: "POST", body: JSON.stringify({ token }) });
+      return claimed?.confirmReady === true;
+    } catch (e) {
+      if (e instanceof MonitorApiError && e.status < 500) return false;
+      await new Promise(r => setTimeout(r, 500 * 2 ** i));
+    }
+  }
+  return false;
 }
 
 async function collection<T>(path: string, options?: MonitorRequestOptions): Promise<ApiList<T>> {

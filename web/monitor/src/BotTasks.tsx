@@ -113,6 +113,8 @@ function TaskDetail({task,go}:{task:BotTask;go:(origin:ChatAnchor)=>void}) {
         }
       } catch(e) {
         if (signal.aborted) return;
+        // Retest I P2: one failed automatic refresh (a network blip) keeps what was read and tries again.
+        if (automatic && !(e instanceof MonitorApiError && e.status < 500)) { timer=window.setTimeout(()=>void load(true),10000); return; }
         setError(e instanceof MonitorApiError && e.status===400 ? "记录位置已失效，请重新读取" :
           e instanceof MonitorApiError && [401,403,404].includes(e.status) ?
           "任务不存在或当前无权查看" : "暂时无法读取任务详情，请重试");
@@ -200,7 +202,8 @@ export function BotTasks({ revision, showList, closeList, fold, go, dialogOnly =
       } catch (e) {
         if (!signal.aborted) {
           if (e instanceof MonitorApiError && [401,403].includes(e.status)) setSelected(undefined);
-          setCatalog({items:[], warning:"任务读取失败，请刷新重试"});
+          // Retest I P2: a failed refresh keeps the list it had and says the list may be old.
+          setCatalog(prev => prev?.items.length ? { ...prev, warning: "刷新失败，下面是上次读到的任务" } : { items: [], warning: "任务读取失败，请刷新重试" });
         }
       } finally {
         if (!signal.aborted) timer = window.setTimeout(load, 20000);

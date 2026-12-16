@@ -93,7 +93,7 @@ export function SectionTabs({view,navigate,canChat,canAudit,count=0}:Nav & {canC
     : ["reviews","requests","gaps","capabilities"];
   return <nav className="section-nav" aria-label="分类">
     {order.map(id=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id)}>
-      {sections[id]}{(id==="todo" || id==="gaps") && count>0 && <small aria-hidden="true">{count}</small>}
+      {sections[id]}{(id==="todo" || id==="gaps") && count>0 && <small aria-label={count + " 条"}>{count}</small>}
     </button>)}
   </nav>;
 }

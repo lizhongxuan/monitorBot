@@ -70,9 +70,11 @@ function Transcript({ session }: { session: UpstreamSession }) {
       } catch (e) {
         if (controller.signal.aborted) return;
         const refused = e instanceof MonitorApiError && e.status < 500;
-        setError(refused ? e.message : "暂时读不到这个上游会话，正在重试…");
         // P2-5: a failed read of a live (or not yet known) session is tried again, waiting longer each time (up to 1 min).
-        if (!refused && failures < 8) timer = window.setTimeout(() => void load(), Math.min(60_000, 4000 * 2 ** failures++));
+        // Retest I P2: after the last try it no longer says it is retrying.
+        const again = !refused && failures < 8;
+        setError(refused ? e.message : again ? "暂时读不到这个上游会话，正在重试…" : "一直读不到这个上游会话，已停止重试：关闭后重新打开再试。");
+        if (again) timer = window.setTimeout(() => void load(), Math.min(60_000, 4000 * 2 ** failures++));
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }
     void load();
@@ -82,7 +84,7 @@ function Transcript({ session }: { session: UpstreamSession }) {
     if (!cursor) return;
     setLoading(true);
     try {
-      const page = await request<UpstreamTranscript>(`${endpoint}/${session.id}?before=${cursor}`);
+      const page = await request<UpstreamTranscript>(`${endpoint}/${session.id}?before=${encodeURIComponent(cursor)}`);
       setOlder(o => [...page.entries, ...o]);
       setCursor(page.before);
     } catch { setError("更早的记录读不到了，请关闭后重新打开。"); }
