@@ -301,6 +301,9 @@ export function mergeTasks(current: TaskView[], changes: TaskView[]) {
     // and the listed report while it is still about the same attempt.
     if (!old || (Date.parse(t.updatedAt) || 0) >= (Date.parse(old.updatedAt) || 0)) byId.set(t.id, {
       ...t, ...(!t.goal && old?.goal ? { goal: old.goal } : {}),
+      // Retest3 P2-1: the list carries no token meter (it changes per tool call, not per task update); keep the
+      // figure fetched from the task detail so a list poll does not drop it between detail fetches.
+      ...(!t.tokens && old?.tokens ? { tokens: old.tokens } : {}),
       ...(!t.report && old?.report && old.revision === t.revision && old.attempt === t.attempt ? { report: old.report } : {}) });
   }
   return [...byId.values()];

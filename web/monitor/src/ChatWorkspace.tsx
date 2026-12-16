@@ -211,6 +211,19 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const textKey = isMain ? (revising ? "revise:" + revising.taskId : "main") : row?.chatId ?? active;
   const taskOf = (id: string | null | undefined) => id ? data.tasks.find(t => t.id === id) : undefined;
   const activeTask = taskOf(row?.taskId);
+  // Retest3 P2-1: the task list carries no token meter, so when a sub-Bot task is open fetch its detail
+  // (GET /tasks/:id, which does) and merge the figure in; mergeTasks keeps it across list polls. A light
+  // refresh keeps the number current while the task spends its budget. The hot list query is left untouched.
+  const openTaskId = isMain ? undefined : row?.taskId ?? undefined;
+  useEffect(() => {
+    if (!openTaskId) return;
+    let stop = false;
+    const pull = () => { if (document.visibilityState === "visible") taskApi.get(openTaskId).then(t => { if (!stop) data.apply(t); }, () => undefined); };
+    pull();
+    const timer = window.setInterval(pull, 5_000);
+    return () => { stop = true; window.clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTaskId]);
   const cardKey = (m: CardModel) => m.kind === "live" ? m.task.id + "@" + m.confirmation.id : m.taskId + "@ended";
   // Dismissed per task revision: an ended or expired card stays away, a new live card still shows.
   const dismissKey = (m: CardModel) => m.kind === "live" ? m.task.id + "#" + m.task.revision : m.taskId + "#" + (taskOf(m.taskId)?.revision ?? 0);

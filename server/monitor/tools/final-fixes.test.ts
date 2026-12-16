@@ -367,6 +367,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect((await q<{ end_reason: string }>("SELECT end_reason FROM monitor_config_pauses WHERE config_id=$1 ORDER BY created_at DESC LIMIT 1", [rule]))[0]!.end_reason).toBe("expired_resumed");
   });
 
+  it("retest3 ④: when the re-pause status step fails, the superseded record is restored so the rule keeps a live deadline", async () => {
+    const rule = await approvedRule("回滚保号规则");
+    await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
+    expect(JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "先停一下", hours: 1 }))).pausedUntil).toBeTruthy();
+    const first = (await q<{ id: string }>("SELECT id FROM monitor_config_pauses WHERE config_id=$1 AND ended_at IS NULL", [rule]))[0]!.id;
+    // Force the route's status step to fail: a trigger that rejects setting a rule to PAUSED.
+    await q(`CREATE FUNCTION rt3_block_pause() RETURNS trigger LANGUAGE plpgsql AS $fn$ BEGIN IF NEW.status='PAUSED' THEN RAISE EXCEPTION 'rt3 blocked'; END IF; RETURN NEW; END $fn$`);
+    await q("CREATE TRIGGER rt3_block BEFORE UPDATE ON rules FOR EACH ROW EXECUTE FUNCTION rt3_block_pause()");
+    try {
+      expect((await moni("rule_manage", { action: "pause", rule, reason: "改成两小时", hours: 2 })).result!.isError).toBe(true);
+    } finally {
+      await q("DROP TRIGGER rt3_block ON rules");
+      await q("DROP FUNCTION rt3_block_pause()");
+    }
+    // The superseded record is restored (open again), the new one is rolled_back, and exactly one record is open —
+    // the rule is never left paused with no open deadline record.
+    expect((await q<{ id: string }>("SELECT id FROM monitor_config_pauses WHERE config_id=$1 AND ended_at IS NULL", [rule])).map(r => r.id)).toEqual([first]);
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_config_pauses WHERE config_id=$1 AND end_reason='rolled_back'", [rule]))[0]!.n).toBe(1);
+    // The deadline slot is not stuck: a later pause still works.
+    expect(JSON.parse(text(await moni("rule_manage", { action: "pause", rule, reason: "恢复后重停", hours: 3 }))).pausedUntil).toBeTruthy();
+  });
+
   it("P1-7: cancel is final (running, paused, or a card waiting for the owner); nothing resumes or revises it", async () => {
     const t = await accept("取消测试");
     await call(mainToken, "task_pause", { task: t.receipt });
