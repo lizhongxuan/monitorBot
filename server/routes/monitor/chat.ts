@@ -17,7 +17,9 @@ import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source
 import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
-import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
+import { requestIntent, requestPrompt, revokeIntent } from "../../../web/monitor/src/request-intent.ts";
+import { NOTHING_TO_REVOKE, REVOKE_PROMPT } from "../../../web/monitor/src/revoke-contract.ts";
+import { openRevokeCard } from "../../monitor/revoke.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, handoverSpec, mainBotId, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
@@ -203,6 +205,18 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
     if (!profile) reject(403,"无权使用该助手。");
     if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"切换助手请新建对话。");
+  }
+  // D5: a whole-sentence "不对 / 改回去 / 撤回" in the main session gives the revoke card (no model call).
+  if (isMain && !toolRequest && !body.localOnly && revokeIntent(message)) {
+    const turnId = randomUUID();
+    await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
+      [...owner(tx), id, turnId, body.requestId, digest, message, REVOKE_PROMPT]);
+    const card = await openRevokeCard(tx, { chatId: id, turnId });
+    if (!card) await tx.query(`UPDATE monitor_chat_turns SET answer=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), turnId, NOTHING_TO_REVOKE]);
+    await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
+    return id;
   }
   // UI P0-1: a hand-over of one or more things in the main session becomes one
   // task per item, each in its own sub-session, even while the session is busy.

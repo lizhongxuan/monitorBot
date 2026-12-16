@@ -12,6 +12,7 @@ import { PATROL_REMAP, PATROL_RUN, detectFieldChange, enqueuePatrol, ensureFixTa
 import { createRemapGrant, isFieldRemapOnly, renameRuleFields, revokeRemapGrant, runFieldRemap } from "./field-remap.ts";
 import { hasB2Database, openB2Fixture, type B2Fixture } from "./b2-test-fixture.ts";
 import { acceptTask } from "./tasks.ts";
+import { openRevokeCard, recentChanges, revokeChange } from "./revoke.ts";
 import { registerDemand } from "../routes/monitor/requests.ts";
 import {
   claimJobs, createCollectorWithVersion, createMonitorRequest, createRuleWithVersion, reviewCollectorVersion,
@@ -293,8 +294,9 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
   });
 
   /** Old-format history judged by v1, then the source renames durationMs -> elapsedMs. */
-  async function renamed(label: string, newValue: (i: number) => unknown = (i) => (i === 0 ? 4000 : 20)) {
-    const s = await scenario(label, [build(`${label}-1`, { durationMs: 10 }), build(`${label}-2`, { durationMs: 3000 })]);
+  async function renamed(label: string, newValue: (i: number) => unknown = (i) => (i === 0 ? 4000 : 20), history = 10) {
+    // D4: an automatic remap needs at least 10 judged history samples with both PASS and RISK.
+    const s = await scenario(label, Array.from({ length: history }, (_, i) => build(`${label}-${i + 1}`, { durationMs: i % 2 ? 3000 : 10 })));
     await poll(s.collectorId);
     await drain(["source.event.evaluate"]);
     await q("UPDATE source_events SET received_at = received_at - interval '10 minutes' WHERE source_id=$1", [s.capabilityId]);
@@ -341,6 +343,35 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     "SELECT status, reason, checks, evidence, diff FROM monitor_field_remap_runs WHERE fault_id=$1", [faultId]))[0]!;
   const running = async (ruleId: string) => (await q<{ v: number }>("SELECT running_version AS v FROM rules WHERE id=$1", [ruleId]))[0]!.v;
 
+  it("D5: revoking an automatic rename needs confirmation (the old field is gone), puts v1 back and stops auto-repair", async () => {
+    const { s, faultId, grantId } = await grantedFault("undo");
+    await runFieldRemap(f.database, f.scope, faultId);
+    expect(await running(s.ruleIds[0]!)).toBe(2);
+    const cardId = await f.database.transaction(f.scope, (tx) => openRevokeCard(tx, { chatId: randomUUID(), turnId: randomUUID() }));
+    const item = (await f.database.transaction(f.scope, recentChanges)).find((c) => c.type === "combination" && c.what.includes("v1 换成 v2"))!;
+    expect(item.changeClass).toBe("alert.criteria.change");
+    await expect(f.database.transaction(f.scope, (tx) => revokeChange(tx, cardId!, item.key, false))).rejects.toThrow("需要你确认");
+    expect(await running(s.ruleIds[0]!)).toBe(2);
+    const done = await f.database.transaction(f.scope, (tx) => revokeChange(tx, cardId!, item.key, true));
+    expect(done.notice).toContain("停止自动修理");
+    expect(await running(s.ruleIds[0]!)).toBe(1);
+    expect((await q<{ status: string }>("SELECT status FROM monitor_field_remap_grants WHERE id=$1", [grantId]))[0]!.status).toBe("REVOKED");
+    expect((await f.database.transaction(f.scope, recentChanges)).some((c) => c.key === item.key)).toBe(false);
+  });
+
+  it("D4: with a grant but fewer than 10 history samples, the remap goes back to per-use confirmation", async () => {
+    const s = await renamed("few", undefined, 4);
+    const grant = await f.database.transaction(f.scope, (tx) => createRemapGrant(tx, { ruleId: s.ruleIds[0]!, fields: ["durationMs"] }));
+    expect(grant.kind).toBe("created");
+    await runPatrol(f.database, f.scope);
+    const faultId = (await q<{ id: string }>("SELECT id FROM monitor_patrol_faults WHERE collector_id=$1 AND kind='FIELD_CHANGE'", [s.collectorId]))[0]!.id;
+    await runFieldRemap(f.database, f.scope, faultId);
+    const row = await run(faultId);
+    expect(row.status).toBe("NEEDS_CONFIRM");
+    expect(row.checks.find((c) => c.id === "power_boundary")).toMatchObject({ ok: false });
+    expect(await running(s.ruleIds[0]!)).toBe(1);
+  });
+
   it("PA-17: with a grant, parallel re-checks pass, v2 runs, one notice only, diff and rollback evidence kept; patrol then recovers", async () => {
     const { s, faultId } = await grantedFault("remap");
     const noticesBefore = await notices("采集 remap");
@@ -348,7 +379,7 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     expect(done.runs).toEqual([{ ruleId: s.ruleIds[0], status: "SWITCHED" }]);
     const row = await run(faultId);
     expect(row.checks.map((c) => [c.id, c.ok])).toEqual([
-      ["grant", true], ["remap_only", true], ["value_kind", true], ["meaning", true], ["history", true], ["missing", true], ["duplicate", true], ["fresh", true], ["post_switch", true],
+      ["grant", true], ["remap_only", true], ["value_kind", true], ["meaning", true], ["power_boundary", true], ["history", true], ["missing", true], ["duplicate", true], ["fresh", true], ["post_switch", true],
     ]);
     expect(row.diff.length).toBeGreaterThan(0);
     expect(row.evidence).toMatchObject({ before: { ruleVersion: 1 }, after: { ruleVersion: 2 }, rollback: { how: expect.stringContaining("rollback") } });

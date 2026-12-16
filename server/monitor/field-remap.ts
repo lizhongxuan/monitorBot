@@ -20,8 +20,9 @@ import { randomUUID } from "node:crypto";
 import { diffConfiguration } from "../../web/monitor/src/configuration-diff.ts";
 import type { FieldRemapRunView, FieldRemapStatus } from "../../web/monitor/src/patrol-contract.ts";
 import {
-  activateCombination, ensureRunningCombination, proposeCombination, restoreCombination,
+  activateCombination, classifyChange, ensureRunningCombination, MIN_REPLAY_SAMPLES, proposeCombination, repairActionKind, restoreCombination,
 } from "./config-combinations.ts";
+import { authorizeRepair } from "./authorization.ts";
 import { ensureFixTask, notifyFault, readPath, ruleFields, valueKind } from "./patrol.ts";
 import { evaluateRuleDefinition } from "./rule-evaluator.ts";
 import { appendAudit, createRuleVersion, reviewRuleVersion } from "./store/repositories.ts";
@@ -323,6 +324,16 @@ export function meaningCheck(input: { mapping: Mapping; v2: unknown; history: Ar
     : "字段名单位一致，数值量级和风险比例与历史相近。" };
 }
 
+/** D4: the shared power-boundary judgement; history is replayed as the renamed source would send it. */
+function powerBoundaryCheck(p: Prepared, v2: Record<string, unknown>): Check {
+  const shape = (definition: unknown) => ({ rule: { definition, severity: p.severity, notificationPolicy: p.notificationPolicy } });
+  const samples = p.history.map((row) => ({ payload: row.payload, next: renamePayload(row.payload, p.mapping) }));
+  const decision = authorizeRepair(repairActionKind(classifyChange(shape(p.v1), shape(v2), samples)));
+  return { id: "power_boundary", ok: decision.decision === "auto", detail: decision.decision === "auto"
+    ? `${samples.length} 条历史样本按新旧规则结论一致，通知对象不变。`
+    : `历史样本不足 ${MIN_REPLAY_SAMPLES} 条、缺通过或风险，或新旧规则结论不一致，会改告警结果，交你确认。` };
+}
+
 async function grantCheck(tx: StoreTransaction, p: Prepared): Promise<Check> {
   if (!p.grantId) return { id: "grant", ok: false, detail: "没有有效的预授权（未授权或已撤销），退回逐次确认。" };
   const missing = Object.keys(p.mapping).filter((field) => !p.grantFields.includes(field));
@@ -419,7 +430,7 @@ export async function runFieldRemap(database: MonitorDatabase, scope: StoreScope
     const remapOnly: Check = { id: "remap_only", ok: isFieldRemapOnly(p.v1, v2, p.mapping),
       detail: "代码比对 v1/v2：只改字段名，比较方式、阈值、单位、时间窗都不变。" };
     const diff = diffConfiguration({ rule: { definition: p.v1 } }, { rule: { definition: v2 } });
-    const gate = [grant, remapOnly, valueKindCheck(p), meaningCheck({ mapping: p.mapping, v2, history: p.history, fresh: p.fresh })];
+    const gate = [grant, remapOnly, valueKindCheck(p), meaningCheck({ mapping: p.mapping, v2, history: p.history, fresh: p.fresh }), powerBoundaryCheck(p, v2)];
     if (gate.some((check) => !check.ok)) {
       await saveRun(database, scope, faultId, p, { status: "NEEDS_CONFIRM", reason: gate.filter((c) => !c.ok).map((c) => c.detail).join(" "), checks: gate, diff });
       outcomes.push({ ruleId, status: "NEEDS_CONFIRM" });

@@ -31,7 +31,10 @@ export const ALWAYS_CONFIRM = Object.freeze([
 export type AlwaysConfirmAction = typeof ALWAYS_CONFIRM[number];
 
 // 查询、采集、巡检、重试、补采、开发、测试: may run without asking inside the scope.
-export const SCOPED_ACTIONS = Object.freeze(["query", "collect", "inspect", "retry", "backfill", "develop", "test"] as const);
+// D4: repair.result_preserving is an automatic repair that classifyChange()
+// (config-combinations.ts) proved leaves every sample's verdict and the
+// notification targets as they were.
+export const SCOPED_ACTIONS = Object.freeze(["query", "collect", "inspect", "retry", "backfill", "develop", "test", "repair.result_preserving"] as const);
 export type ScopedAction = typeof SCOPED_ACTIONS[number];
 
 export type PathAccess = "read" | "write";
@@ -159,6 +162,17 @@ export function taskSandbox(folder: string): string | null {
 // Decision (pure apart from reading the file system to resolve links)
 
 const ask = (reason: string): Evaluation => ({ decision: "ask", reason, grantIds: [] });
+
+/**
+ * D4: an automatic repair outside any task (a patrol fix, a revoke, a restore).
+ * `kind` comes from repairActionKind(classifyChange(...)), never from a model.
+ * Only repair.result_preserving runs without asking; ALWAYS_CONFIRM stays per use.
+ */
+export function authorizeRepair(kind: string): Evaluation {
+  if (alwaysConfirm(kind)) return ask("这类操作必须每次由你确认");
+  if (kind === "repair.result_preserving") return { decision: "auto", reason: "改动前后同一批样本的结论和通知对象都不变", grantIds: [] };
+  return ask("不在可自动执行的操作类别内");
+}
 
 export function decide(action: AuthorizationAction, task: AuthorizationTask | null, ctx?: AuthorizationContext): AuthorizationDecision {
   return evaluate(action, task, ctx).decision;
@@ -592,6 +606,7 @@ export function normalizeGrantScope(kind: unknown, raw: unknown): GrantScope {
 const ACTION_TEXT: Record<ScopedAction, string> = {
   query: "查询数据", collect: "采集数据", inspect: "巡检", retry: "重试", backfill: "补采数据", develop: "在任务文件夹里开发",
   test: "在没有沙箱隔离的情况下运行验收用的检查命令",
+  "repair.result_preserving": "做不改告警结果的自动修理",
 };
 function grantTarget(scope: GrantScope, ttlMs: number): string {
   const hours = ttlMs < 3_600_000 ? 0 : Math.round(ttlMs / 360_000) / 10;

@@ -22,6 +22,8 @@ import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { AcceptanceBlock, TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import { LocalReminders } from "./LocalReminders";
+import { RevokeCard, revokeApi } from "./RevokeCard";
+import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
 import {
   commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, parseTaskCommand, taskControls, type CardModel, type SeenCard,
 } from "./task-control";
@@ -677,6 +679,17 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     const timer = window.setTimeout(() => setNow(Date.now()), Math.max(50, Math.min(soon + 50, 30_000)));
     return () => window.clearTimeout(timer);
   }, [now, liveCards.map(m => m.confirmation.id).join()]);
+  // D5: revoke cards hang under the reply of the "不对" turn that opened them.
+  const [revokeCards, setRevokeCards] = useState<RevokeCardView[]>([]);
+  const [revokeTick, setRevokeTick] = useState(0);
+  const revokeChat = isMain ? chat?.id : undefined;
+  const revokeTurns = chat?.messages.filter(m => m.role === "ASSISTANT" && m.content === REVOKE_PROMPT).length ?? 0;
+  useEffect(() => {
+    if (!revokeChat || !revokeTurns) { setRevokeCards([]); return; }
+    let live = true;
+    revokeApi.list(revokeChat).then(r => { if (live) setRevokeCards(r.items); }, () => { if (live) setRevokeCards([]); });
+    return () => { live = false; };
+  }, [revokeChat, revokeTurns, revokeTick]);
   // The last command explains an UNKNOWN ("未确认是否已停止") and shows its result.
   useEffect(() => {
     const id = activeTask?.id;
@@ -919,6 +932,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               {m.role === "ASSISTANT" && <span className="mb-bot"><Icon name="bot" /></span>}
               <div>{m.role === "ASSISTANT" ? <MarkdownReply content={m.content} /> : m.content}{refs(m.references, true)}
                 {m.receipts?.map((receipt, i) => <small className="mb-receipt" key={i}>{receipt}</small>)}
+                {revokeCards.filter(c => c.turnId + "-reply" === m.id).map(c =>
+                  <RevokeCard key={c.id} card={c} name={name} changed={() => setRevokeTick(t => t + 1)} />)}
               </div>
               <button className="mb-more" aria-label="消息操作" onClick={() => {
                 setChosen(m.content); setCopied(false); open("消息操作");

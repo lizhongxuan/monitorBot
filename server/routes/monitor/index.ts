@@ -13,6 +13,7 @@ import { registerTaskRoutes } from "./tasks.ts";
 import { registerGrantRoutes } from "./grants.ts";
 import { registerManagedBotRoutes } from "./managed-bots.ts";
 import { registerMemoryRoutes } from "./memory.ts";
+import { registerRevokeRoutes } from "./revoke.ts";
 import { registerLineB1Routes } from "./line-b1.ts";
 import { registerReminderRoutes } from "./reminders.ts";
 import { registerLegacyRoutes } from "./legacy.ts";
@@ -29,6 +30,7 @@ export async function registerMonitorRoutes(
   await registerGrantRoutes(app, deps);
   await registerManagedBotRoutes(app, deps);
   await registerMemoryRoutes(app, deps);
+  await registerRevokeRoutes(app, deps);
   await registerConnectionRoutes(app, deps);
   await registerRequestRoutes(app, deps);
   await registerCatalogRoutes(app, deps);
