@@ -215,15 +215,19 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   // (GET /tasks/:id, which does) and merge the figure in; mergeTasks keeps it across list polls. A light
   // refresh keeps the number current while the task spends its budget. The hot list query is left untouched.
   const openTaskId = isMain ? undefined : row?.taskId ?? undefined;
+  // Retest4 P2-a: a task at a terminal state (done, failed, cancelled) spends no more tokens, so fetch once more
+  // and stop the 5s poll — no point requesting an unchanging number.
+  const taskDone = !!activeTask && (activeTask.status === "DONE" || activeTask.status === "FAILED" || activeTask.status === "CANCELLED");
   useEffect(() => {
     if (!openTaskId) return;
     let stop = false;
     const pull = () => { if (document.visibilityState === "visible") taskApi.get(openTaskId).then(t => { if (!stop) data.apply(t); }, () => undefined); };
     pull();
+    if (taskDone) return () => { stop = true; };
     const timer = window.setInterval(pull, 5_000);
     return () => { stop = true; window.clearInterval(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openTaskId]);
+  }, [openTaskId, taskDone]);
   const cardKey = (m: CardModel) => m.kind === "live" ? m.task.id + "@" + m.confirmation.id : m.taskId + "@ended";
   // Dismissed per task revision: an ended or expired card stays away, a new live card still shows.
   const dismissKey = (m: CardModel) => m.kind === "live" ? m.task.id + "#" + m.task.revision : m.taskId + "#" + (taskOf(m.taskId)?.revision ?? 0);

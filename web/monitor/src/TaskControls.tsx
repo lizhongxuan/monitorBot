@@ -61,7 +61,7 @@ export function TokensBlock({ task }: { task: TaskView }) {
   const n = (v: number) => v.toLocaleString("zh-CN");
   const pct = t.budget > 0 ? Math.min(100, Math.round((t.used / t.budget) * 100)) : 0;
   return <section className="task-tokens" aria-label="Token 用量">
-    <div className="mb-line"><h4>Token 用量</h4>{t.estimated && <span className="pill" data-tone="amber">估算</span>}</div>
+    <div className="mb-line"><h4>Token 用量</h4>{t.estimated && <span className="task-estimate">估算</span>}</div>
     <div className="task-tokens-bar" role="img" aria-label={`已用 ${n(t.used)}，预算 ${n(t.budget)}`}>
       <span style={{ width: pct + "%" }} data-full={t.left === 0 || undefined} /></div>
     <small>已用 {n(t.used)} / 预算 {n(t.budget)}（剩 {n(t.left)}）{t.estimated ? "，为估算值" : ""}</small>

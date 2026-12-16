@@ -1,6 +1,7 @@
-// Retest3 P2-1: the task list carries no token meter, so the task detail must fetch GET /tasks/:id to show it.
-// Everything here is REAL — the server, login, the task row and its metered tool call — and nothing is injected
-// into a browser route, so this catches the bug the mocked task-control workbench missed.
+// Retest3/4 P2-1: the task list carries no token meter, so the task detail must fetch GET /tasks/:id to show it.
+// Everything here is REAL — the server, login, the task rows and their metered tool calls — and nothing is injected
+// into a browser route, so this catches the bug the mocked task-control workbench missed. Covers a measured value
+// (no 估算) and an estimated one, the 5s poll refresh (without the block vanishing), dark mode, and 360/760 widths.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -36,41 +37,98 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(12000);
   await page.goto(url);
   await page.locator("select").first().selectOption("fixture-super-admin");
   await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
   await page.getByLabel("给 moni 发消息").waitFor();
   const csrf = (await (await page.request.get(url + "/api/monitor/session")).json()).csrfToken;
 
-  // A real sub-Bot task with a metered tool call, so GET /tasks/:id reports usage. No session, so it is its own
-  // "task:<id>" sub-row (a session equal to the main chat would be filtered out of the sub list).
-  const task = (await (await page.request.post(url + "/api/monitor/tasks",
-    { headers: { "x-csrf-token": csrf }, data: { requestId: randomUUID(), message: "导出本月订单给财务对账" } })).json()).task;
-  await database.transaction(scope, async tx => {
-    await tx.query("UPDATE monitor_tasks SET status='RUNNING',owner_kind='sub',attempt=1 WHERE id=$1", [task.id]);
+  // Append a metered tool call so GET /tasks/:id reports it (the same ledger table the gateway writes).
+  const addCall = (taskId, used, estimated) => database.transaction(scope, async tx => {
     const tokenId = randomUUID();
+    const botId = "up-" + tokenId.slice(0, 8); // the live-token unique index is per (origin, bot_id, task_id)
     await tx.query(`INSERT INTO monitor_tool_tokens (id,organization_id,project_id,user_id,origin,bot_id,server,role,token_sha256)
-      VALUES ($1,$2,$3,$4,'http://127.0.0.1:9','up-token','moni000000f1','sub',$5)`,
-      [tokenId, scope.organizationId, scope.projectId, scope.userId, "sha-" + tokenId]);
+      VALUES ($1,$2,$3,$4,'http://127.0.0.1:9',$6,'moni000000f1','sub',$5)`,
+      [tokenId, scope.organizationId, scope.projectId, scope.userId, "sha-" + tokenId, botId]);
     await tx.query(`INSERT INTO monitor_tool_calls
         (id,organization_id,project_id,user_id,token_id,bot_id,role,task_id,tool,args,outcome,result_bytes,ms,thread_tokens,token_budget,tokens_estimated)
-      VALUES ($1,$2,$3,$4,$5,'up-token','sub',$6,'data_query','{}'::jsonb,'OK',0,1,4096,6000,true)`,
-      [randomUUID(), scope.organizationId, scope.projectId, scope.userId, tokenId, task.id]);
+      VALUES ($1,$2,$3,$4,$5,$9,'sub',$6,'data_query','{}'::jsonb,'OK',0,1,$7,6000,$8)`,
+      [randomUUID(), scope.organizationId, scope.projectId, scope.userId, tokenId, taskId, used, estimated, botId]);
   });
+  // A real sub-Bot task with no session, so it is its own "task:<id>" sub-row.
+  const mkTask = async (message, used, estimated) => {
+    const task = (await (await page.request.post(url + "/api/monitor/tasks",
+      { headers: { "x-csrf-token": csrf }, data: { requestId: randomUUID(), message } })).json()).task;
+    await database.transaction(scope, tx => tx.query("UPDATE monitor_tasks SET status='RUNNING',owner_kind='sub',attempt=1 WHERE id=$1", [task.id]));
+    await addCall(task.id, used, estimated);
+    return task;
+  };
+  const measured = await mkTask("导出本月订单给财务对账", 4500, false);
+  const estimate = await mkTask("生成季度风险简报", 4096, true);
 
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
+  const block = page.locator(".task-tokens");
+  const openWide = title => side.locator(".mb-sub-row").filter({ hasText: title }).first().click();
+  const openNarrow = async title => {
+    await page.getByRole("button", { name: "查看会话" }).click();
+    await page.getByRole("dialog", { name: "会话" }).locator(".mb-sub-row").filter({ hasText: title }).first().click();
+  };
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
-  // The list (GET /tasks) has no token meter; opening the sub-session fetches GET /tasks/:id, which does.
-  await side.locator(".mb-sub-row").filter({ hasText: task.title }).first().click();
+
+  // 1024-and-up right rail: the measured task shows usage without 估算; the heading is a real heading.
+  await openWide(measured.title);
   await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
-  const tokens = await rail.locator(".task-tokens").innerText();
-  assert.match(tokens, /估算/, "an estimated figure is labelled 估算");
-  assert.match(tokens, /已用 4[,，]?096 \/ 预算 6[,，]?000（剩 1[,，]?904）/, tokens);
+  const measuredText = await rail.locator(".task-tokens").innerText();
+  assert.match(measuredText, /已用 4[,，]?500 \/ 预算 6[,，]?000（剩 1[,，]?500）/, measuredText);
+  assert.doesNotMatch(measuredText, /估算/, "a measured figure carries no 估算 label");
+
+  // The 5s poll refreshes the number without the block ever vanishing, and stops implicitly when nothing changes.
+  assert.equal(await block.count(), 1);
+  await addCall(measured.id, 5100, false);
+  await page.waitForFunction(() => /剩 900/.test(document.querySelector(".task-tokens")?.textContent ?? ""), null, { timeout: 12000 });
+  assert.equal(await block.count(), 1, "the token block stays present across polls");
+
+  // The estimated task is labelled 估算.
+  await openWide(estimate.title);
+  await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
+  const estimateText = await rail.locator(".task-tokens").innerText();
+  assert.match(estimateText, /估算/, "an estimated figure is labelled 估算");
+  assert.match(estimateText, /已用 4[,，]?096 \/ 预算 6[,，]?000（剩 1[,，]?904）/, estimateText);
+  // P3: the 估算 badge no longer uses the fixed light-yellow pill background (unreadable on a dark page).
+  const estimateBg = await rail.locator(".task-estimate").evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.notEqual(estimateBg, "rgb(255, 200, 102)", "the 估算 badge is not the old light-yellow block");
+
+  // Dark mode: the block and its 估算 badge still render; the badge background is a translucent tint, not a light block.
+  await page.emulateMedia({ colorScheme: "dark" });
+  await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
+  const darkBadge = await rail.locator(".task-estimate").evaluate(el => getComputedStyle(el).backgroundColor);
+  // A translucent amber tint over the dark page (color-mix 16%), not a fixed light block: alpha < 1 in rgba()/color().
+  assert.match(darkBadge, /(rgba\([^)]*,\s*0?\.\d+\)|\/\s*0?\.\d+\s*\))/, "the 估算 badge tint is translucent in dark mode: " + darkBadge);
+  await page.emulateMedia({ colorScheme: "light" });
+
+  // 760 and 360: the token block is in the read-only bar; the heading is reachable to a screen reader.
+  for (const width of [760, 360]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.getByRole("button", { name: "主会话", exact: true }).click().catch(() => undefined);
+    await openNarrow(estimate.title);
+    const narrowBlock = page.locator(".sub-readonly .task-tokens");
+    await narrowBlock.getByRole("heading", { name: "Token 用量" }).waitFor();
+    assert.match(await narrowBlock.innerText(), /估算[\s\S]*已用 4[,，]?096/, "width " + width + " shows the token meter");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no horizontal overflow at " + width);
+  }
+
+  // P3: the report saw role=heading time out inside the phone 详情 dialog. It is a real heading there too (the
+  // dialog renders the same rail). Viewport is 360 from the loop above.
+  await page.getByRole("button", { name: "查看详情" }).click();
+  const detail = page.getByRole("dialog", { name: "详情" });
+  await detail.getByRole("heading", { name: "Token 用量" }).waitFor();
+  assert.match(await detail.locator(".task-tokens").innerText(), /估算[\s\S]*已用 4[,，]?096/, "the 详情 dialog shows the token meter");
+
   assert.equal(errors.length, 0, "no page errors: " + errors.join("; "));
-  console.log("PASS: real /tasks/:id token meter shows usage and 估算 in the task detail (list has none)");
+  console.log("PASS: real /tasks/:id token meter — measured and 估算, poll refresh, dark mode, 760/360 widths, 详情 dialog heading");
 } finally {
   if (browser) await browser.close();
   if (app) await app.close();
