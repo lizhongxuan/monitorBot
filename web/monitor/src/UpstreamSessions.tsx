@@ -92,9 +92,9 @@ function Transcript({ session }: { session: UpstreamSession }) {
   const seen = new Set<string>();
   const entries = [...older, ...(data?.entries ?? [])].filter(e => !seen.has(e.id) && !!seen.add(e.id));
   return <section className="up-transcript" aria-label={"上游会话 · " + session.bot}>
-    <div className="mb-line up-facts"><span><b>{session.bot}</b> · {session.role}</span>
+    <div className="mb-line up-facts"><span><b>{session.bot}</b>
       {/* Final review P2-1: the thread's model setting now; an earlier turn may have run on another one. */}
-      {session.model && <small title="这是这个会话现在的模型设置，更早的轮次可能用的是别的模型">现在用 {session.model}</small>}
+      {session.model && <span title="这是这个会话现在的模型设置，更早的轮次可能用的是别的模型"> · 现在用 {session.model}</span>}</span>
       <span className="task-state" data-tone={live ? "live" : "neutral"}>{live ? "正在运行" : "空闲"}</span></div>
     {cursor && <button disabled={loading} onClick={() => void more()}>加载更早记录</button>}
     {error && <p className="mb-error" role="alert">{error}</p>}
@@ -132,11 +132,14 @@ export function UpstreamSessions({ target, heading, close }: {
     return () => controller.abort();
   }, [query]);
   const back = list && list.items.length > 1 && picked;
+  // Final review P2-3: a centred dialog as in the design draft (upstream()): title, scrolling body, and
+  // 返回列表 / 返回对话 at the bottom.
   return <dialog ref={dialog} className="mb-dialog up-dialog" aria-label="上游会话" onCancel={close} onClose={() => target && close()}>
     <div className="mb-line mb-dialog-head">
-      {back ? <button onClick={() => setPicked(undefined)}>‹ 返回列表</button> : <h2>上游会话</h2>}
+      <h2>{picked ? "上游会话 · " + picked.role : "上游会话"}</h2>
       <button aria-label="关闭" onClick={close}>×</button>
     </div>
+    <div className="up-body">
     {!picked && <>
       <p className="mb-dialog-note">{heading} 在本机助手服务里实际跑的会话：每条消息、工具调用和确认结果。只读。</p>
       {error && <p className="mb-error" role="alert">{error}</p>}
@@ -150,5 +153,10 @@ export function UpstreamSessions({ target, heading, close }: {
       {!!list?.missing && !!list.items.length && <small>另有 {list.missing} 个用过的上游会话已不在助手服务里。{GONE}</small>}
     </>}
     {picked && <Transcript key={picked.id} session={picked} />}
+    </div>
+    <div className="up-actions">
+      {back && <button onClick={() => setPicked(undefined)}>返回列表</button>}
+      <button className="mb-primary" onClick={close}>返回对话</button>
+    </div>
   </dialog>;
 }

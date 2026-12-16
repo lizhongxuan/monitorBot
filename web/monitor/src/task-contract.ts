@@ -50,6 +50,8 @@ export interface TaskView {
   summary: string;
   // R5 line U: what the owner asked for in the current revision (first 1000 characters).
   request: string;
+  // R9: the task brief the main Bot wrote for the sub-Bot (goal, context, the user's words, deliverable, done, limits).
+  brief?: string;
   createdAt: string;
   updatedAt: string;
   // Only while status is NEEDS_CONFIRM: the one live card the owner may answer

@@ -1422,7 +1422,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const engine = (to: string) => q(`UPDATE monitor_managed_bot_versions SET spec=jsonb_set(spec,'{model,instanceId}',to_jsonb($1::text))
       WHERE managed_bot_id IN (SELECT id FROM monitor_managed_bots WHERE capability='order-export')`, [to]);
     // Review P1-A: before the answer the main Bot guesses a CSV check; with the answer (a new revision) it plans for JSON.
-    plans.set("[问格式]", text => ({ capability: "order-export", subBot: null, acceptance: { checks: text.includes("我的回答：JSON")
+    // R9: the question reaches the main Bot first; a choice of format is the owner's, so it passes it on.
+    plans.set("[问格式]", text => text.includes("子 Bot 停下来问了") ? { owner: "导出格式要主人自己定" } : ({ capability: "order-export", subBot: null, acceptance: { checks: text.includes("我的回答：JSON")
       ? [{ kind: "file_contains", path: "orders.json", text: "订单号" }] : [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
     const seen: string[] = [];
     fake.hooks.sub = (soul, text, ws, latest) => {
@@ -1469,5 +1470,93 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(kiroBrief).not.toContain("提问工具");
       expect(seen[0]).toContain("有提问工具就用它问");
     } finally { fake.hooks.sub = sub; ledger = false; await engine("opencode"); }
+  }, 60_000);
+
+  it("R9: a bare 可以 hands over the whole conversation; the main Bot names the task and writes the brief the sub-Bot gets", async () => {
+    const main = (await api("POST", "/sessions/main", {})).json<{ id: string }>().id;
+    let n = 0;
+    // The main Bot reaches for a file tool when the owner agrees (live 4170: "可以" became the task).
+    fake.hooks.mainChat = (text, sent) => !text.startsWith("可以") ? undefined : [
+      { id: "w9" + (++n), at: Date.now(), role: "bot", kind: "activity", requestMessageId: sent.id,
+        tool: { name: "Write File", input: JSON.stringify({ path: join(root, "x.md"), text: "x" }), step: { activity: "write", target: "x.md" } } },
+      { id: "c9" + n, at: Date.now() + 1, role: "bot", kind: "options", requestMessageId: sent.id, parentId: "w9" + n,
+        card: { title: "Approval needed", subtitle: "Write File", tool: "tool", requestType: "permission", requestId: "r9" + n, options: ["Allow", "Deny"] } } as Line,
+    ];
+    // The hand-over carries earlier main-session turns, which name other tests' tags: only this test's plan answers.
+    plans.clear();
+    // The second hand-over's context still holds the first conversation; the main Bot sees it is about something else.
+    plans.set("[R9笔记]", text => text.includes("[R9空]") ? { ask: "你说的「可以」是指哪件事？" } : ({ title: "Markdown 记事本", capability: "md-notes", subBot: spec("md-notes", { name: "记事本" }),
+      brief: { goal: "写一个单文件 markdown 记事本网页 notes.html", context: "用户想在浏览器里记笔记", userWords: ["存到任务文件夹"],
+        deliverable: "任务工作区里的 notes.html", done: "notes.html 存在且含 textarea", limits: "只在任务工作区读写；不联网" },
+      acceptance: { checks: [{ kind: "file_contains", path: "notes.html", text: "textarea" }] } }));
+    const sub = fake.hooks.sub;
+    const got: string[] = [];
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (!text.includes("notes.html")) return sub(soul, text, ws);
+      got.push(latest ?? text);
+      return { files: { "notes.html": "<textarea></textarea>" }, reply: "写好了" };
+    };
+    const say = async (message: string) => {
+      const r = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message });
+      expect(r.statusCode, r.body).toBe(200);
+      let s: { status: string; messages: { content: string }[] } | undefined;
+      for (let i = 0; i < 10; i++) {
+        s = (await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string; messages: { content: string }[] }>();
+        if (s.status === "READY" || s.status === "FAILED") return s;
+      }
+      throw new Error("main turn did not settle: " + JSON.stringify(s).slice(0, 600));
+    };
+    try {
+      await say("我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");
+      const after = await say("可以");
+      expect(after.messages.at(-1)!.content).toContain("我先按前面的对话把任务说明写清楚，再交给子 Bot");
+      const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
+      expect(row!.title).toBe("正在整理任务说明");
+      // While planning, no executor is named: the UI says 正在安排子 Bot (owner is still the main Bot).
+      expect((await task(row!.id)).owner.kind).toBe("main");
+      const [rev] = await q<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1", [row!.id]);
+      expect(rev!.spec).toMatch(/^用户在主会话里最后说：「可以」/);
+      expect(rev!.spec).toContain("用户：我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");
+      const [done] = await settle([row!.id]);
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", title: "Markdown 记事本", owner: { kind: "sub", name: "记事本" } });
+      expect(done!.brief).toMatch(/^要做什么：写一个单文件 markdown 记事本网页 notes.html\n/);
+      expect(done!.brief).toContain("用户原话：「存到任务文件夹」");
+      expect((await q<{ title: string }>("SELECT title FROM monitor_chats WHERE task_id=$1", [row!.id]))[0]!.title).toBe("Markdown 记事本");
+      // The sub-Bot got the brief and the checks the verifier runs, and never had to ask what "可以" means.
+      expect(got[0]).toContain("说明：要做什么：写一个单文件 markdown 记事本网页 notes.html");
+      expect(got[0]).toContain("服务端独立验收会查：notes.html 含“textarea”");
+
+      // Nothing to go on: the main Bot asks the owner in the main session; no sub-Bot gets an empty task.
+      await say("今天天气不错 [R9空]");
+      await say("可以");
+      const [empty] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
+      const [asked] = await settle([empty!.id]);
+      expect(asked).toMatchObject({ status: "FAILED", owner: { kind: "main" }, summary: expect.stringContaining("已在主会话问你：你说的「可以」是指哪件事？") });
+      expect(await q("SELECT 1 FROM monitor_tasks WHERE id=$1 AND managed_bot_id IS NOT NULL", [empty!.id])).toEqual([]);
+      expect((await q<{ body: string }>("SELECT body FROM monitor_reminders WHERE task_id=$1", [empty!.id]))[0]!.body).toContain("你说的「可以」是指哪件事？");
+    } finally { fake.hooks.mainChat = undefined; fake.hooks.sub = sub; }
+  }, 60_000);
+
+  it("R9: a sub-Bot's question goes to the main Bot first; what the brief answers never reaches the owner", async () => {
+    ledger = true;
+    plans.set("[R9问]", text => text.includes("子 Bot 停下来问了") ? { answer: "存成 notes.md，放在任务工作区根目录。" }
+      : { capability: "md-notes", subBot: null, brief: { goal: "写 [R9问] 笔记", done: "notes.md 存在" }, acceptance: { checks: [{ kind: "file_contains", path: "notes.md", text: "笔记" }] } });
+    const sub = fake.hooks.sub;
+    const seen: string[] = [];
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (!text.includes("[R9问]")) return sub(soul, text, ws);
+      seen.push(latest ?? text);
+      return text.includes("主 Bot 的回答") ? { files: { "notes.md": "# 笔记\n" }, reply: "写好了" }
+        : { reply: "存哪？\n```moni-report\n{\"status\":\"question\",\"question\":\"笔记存成什么文件名？\",\"options\":[]}\n```" };
+    };
+    try {
+      const t = await accept("[R9问] 写一份笔记");
+      const [done] = await settle([t.id], 60);
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 1, attempt: 2 });
+      // The owner never saw a card for it.
+      expect(await q("SELECT 1 FROM monitor_confirmations WHERE task_id=$1 AND action='question'", [t.id])).toEqual([]);
+      expect(seen[1]).toMatch(/^你问：笔记存成什么文件名？\n主 Bot 的回答：存成 notes.md，放在任务工作区根目录。\n\n这是主 Bot 按任务说明和主会话的对话替主人答的，需求和验收不变/);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.question.answered_by_main' AND object_id=$1", [t.id])).toHaveLength(1);
+    } finally { fake.hooks.sub = sub; ledger = false; }
   }, 60_000);
 });

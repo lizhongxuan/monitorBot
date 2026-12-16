@@ -19,7 +19,7 @@ import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./chat-demand.ts";
 import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
-import { acceptTask, assistantName, createGoal, distinctTitles, mainBotId, taskTitle } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, handoverSpec, mainBotId, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -339,7 +339,8 @@ export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | {
 
 /** UI P0-1: the main session's reply after a hand-over: one line per sub-session or monitor request. */
 export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
-  const line = (t: DelegatedEntry) => "demand" in t ? `「${t.title}」 · ${t.demand}` : `${t.receipt}「${t.title}」` +
+  const line = (t: DelegatedEntry) => "demand" in t ? `「${t.title}」 · ${t.demand}` : t.title === PENDING_TITLE
+    ? `${t.receipt} · 我先按前面的对话把任务说明写清楚，再交给子 Bot` : `${t.receipt}「${t.title}」` +
     (t.monitor ? ` · 持续监控，跑通后每 ${t.monitor.everyMinutes} 分钟自动检查一次，有变化就提醒你` : "");
   const sessions = entries.filter(t => !("demand" in t)).length;
   const head = entries.length === 1
@@ -363,8 +364,8 @@ export const TASK_COUNT_QUESTION = /(?:交给|交代给|交办给|派给|给)了
 export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>): string {
   if (!rows.length) return "你还没有交给我要动手做的事。";
   const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "PAUSED" || s === "PAUSING" ? "已暂停"
-    : s === "NEEDS_CONFIRM" ? "等你确认" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
-  const order = ["在做", "排队中", "等你确认", "待核对", "已暂停", "已完成", "没做成"];
+    : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
+  const order = ["在做", "排队中", "等你决定", "待核对", "已暂停", "已完成", "没做成"];
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(bucket(r.status), (counts.get(bucket(r.status)) ?? 0) + 1);
   const open = rows.filter(r => !["DONE", "FAILED", "CANCELLED"].includes(r.status)).slice(0, 5);
@@ -447,12 +448,19 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
      WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.chat_id=$4 AND t.id=$5 AND t.version=$6
        AND c.kind='main' AND c.task_id IS NULL`, [...owner(tx), out.id, out.turnId, out.version]))).rows[0];
   if (!turn?.message) return false;
+  // R9: the turns before this one go with it, so "可以" carries what it agreed to (the main Bot writes the brief from them).
+  const history = await database.transaction(storeScope(actor), async tx => ({
+    name: await assistantName(tx),
+    turns: (await tx.query<HandoverTurn>(`SELECT message AS said,answer FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
+      AND message IS NOT NULL AND seq < (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND id=$5) ORDER BY seq DESC LIMIT 6`,
+      [...owner(tx), out.id, out.turnId])).rows.reverse() }));
+  const spec = handoverSpec(turn.message, history.turns, history.name);
   const { pending: _card, ...rest } = run;
   const stop = () => native(origin, "bots/" + out.profile!.id + "/interrupt", { threadId: thread });
   try {
     await database.transaction(storeScope(actor), async tx => {
-      const { task } = await acceptTask(tx, { requestId: ("turn:" + out.turnId).slice(0, 200), message: turn.message,
-        title: taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor));
+      const { task } = await acceptTask(tx, { requestId: ("turn:" + out.turnId).slice(0, 200), message: spec,
+        title: BARE_REPLY.test(turn.message.trim()) ? PENDING_TITLE : taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor));
       const closed = await tx.query(`UPDATE monitor_chat_turns SET status='READY',answer=$6,native_run=$7::jsonb,version=version+1,
           updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND version=$5`,
         [...owner(tx), out.turnId, out.version, HANDED_OVER_NOTE + "\n" + delegationAnswer([task]),

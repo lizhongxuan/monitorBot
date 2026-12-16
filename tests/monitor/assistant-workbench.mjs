@@ -119,6 +119,46 @@ try {
   await page.locator(".mb-reply").getByText(/^我是 moni，你的个人助理。你交代的事我会安排好、跟到底/).waitFor();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].nativeBot, undefined);
+
+  // Final verify P2-1/P2-2/P2-3: 上游会话 is the design draft's centred dialog; every row is titled by the task,
+  // starts at the same left edge, and says the model as Bot 设置 does.
+  const upItems = [["第 1 版安排", "moni·规划", "Kiro · claude-sonnet-5.5 · 高"], ["第 2 版安排", "moni·规划", "Kiro · claude-sonnet-5.5 · 高"],
+    ["执行", "订单导出", "OpenAI 兼容 · deepseek-chat"]].map(([role, bot, model], i) =>
+    ({ id: String(i + 1).repeat(32), bot, role, title: "F2 订单导出", model, live: false, updatedAt: Date.now() - (3 - i) * 60000 }));
+  await page.route(/\/api\/monitor\/chats\/upstream\?/, route => route.fulfill({ json: { items: upItems, missing: 1 } }));
+  await page.route(/\/api\/monitor\/chats\/upstream\/[a-f0-9]{32}$/, route => route.fulfill({ json: { session: { ...upItems[0], role: "上游会话" }, entries: [
+    { id: "a".repeat(32), at: Date.now() - 90000, kind: "sent", text: "订单导出：导出格式（CSV 还是 JSON）必须先问我" },
+    { id: "b".repeat(32), at: Date.now() - 80000, kind: "note", text: "本机助手服务自动重试了一次，已开始。第一次是因为没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）" },
+    { id: "c".repeat(32), at: Date.now() - 70000, kind: "reply", text: "已安排订单导出。", final: true }] } }));
+  await page.getByRole("button", { name: "上游会话", exact: true }).click();
+  const upDialog = page.getByRole("dialog", { name: "上游会话" });
+  await upDialog.locator(".up-list button").first().waitFor();
+  const box = await upDialog.boundingBox();
+  assert(Math.abs(box.x + box.width / 2 - 720) < 2 && box.width <= 576 && box.y > 0, "upstream sessions is a centred dialog: " + JSON.stringify(box));
+  assert.deepEqual(await upDialog.locator(".up-list button small").allInnerTexts().then(t => t.map(s => s.split(" · 现在用 ")[0])), ["F2 订单导出", "F2 订单导出", "F2 订单导出"]);
+  assert.match(await upDialog.locator(".up-list").innerText(), /现在用 Kiro · claude-sonnet-5\.5 · 高[\s\S]*现在用 OpenAI 兼容 · deepseek-chat/);
+  const lefts = await upDialog.locator(".up-list button b").evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().left)));
+  assert.equal(new Set(lefts).size, 1, "rows start at the same left edge: " + lefts);
+  assert.deepEqual(await upDialog.locator(".up-actions button").allInnerTexts(), ["返回对话"]);
+  if (shots) await page.screenshot({ path: shots + "/upstream-list.png" });
+  await upDialog.locator(".up-list button").first().click();
+  await upDialog.getByRole("heading", { name: "上游会话 · 第 1 版安排" }).waitFor();
+  await upDialog.getByText("已安排订单导出。").waitFor();
+  assert.match(await upDialog.locator(".up-note").innerText(), /自动重试了一次，已开始/);
+  assert.match(await upDialog.locator(".up-facts").innerText(), /moni·规划 · 现在用 Kiro · claude-sonnet-5\.5 · 高/);
+  assert.doesNotMatch(await upDialog.innerText(), /没能开始/);
+  assert.deepEqual(await upDialog.locator(".up-actions button").allInnerTexts(), ["返回列表", "返回对话"]);
+  if (shots) await page.screenshot({ path: shots + "/upstream-transcript.png" });
+  await upDialog.getByRole("button", { name: "返回列表" }).click();
+  await upDialog.locator(".up-list button").first().waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await upDialog.evaluate(el => el.scrollWidth <= el.clientWidth), "no sideways scroll at 390");
+  if (shots) await page.screenshot({ path: shots + "/upstream-390.png" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await upDialog.getByRole("button", { name: "返回对话" }).click();
+  await upDialog.waitFor({ state: "hidden" });
+  await page.unroute(/\/api\/monitor\/chats\/upstream\?/);
+  await page.unroute(/\/api\/monitor\/chats\/upstream\/[a-f0-9]{32}$/);
   // Another chat made outside the main session becomes a read-only sub-session (an old link target).
   const login = await page.request.get(url + "/api/monitor/session");
   const csrf = (await login.json()).csrfToken;
@@ -130,26 +170,30 @@ try {
 
   // 20+ sub-sessions: groups, counts, search, filter, long titles.
   const side = page.locator(".mb-workspace > .mb-side");
-  await side.getByText("待你确认", { exact: false }).first().waitFor();
+  await side.getByText("等你决定", { exact: false }).first().waitFor();
   assert.match(await side.locator(".sub-head").innerText(), /子会话\s*22/);
-  assert.match(await side.locator(".sub-head").innerText(), /3 待确认/);
-  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ")), ["待你确认 3", "进行中 14", "已完成 5"]);
+  assert.match(await side.locator(".sub-head").innerText(), /3 等你决定/);
+  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ")), ["等你决定 3", "进行中 14", "已完成 3 · 2 件没完成"]);
+  // Final verify P2-4: 已完成 counts as 这次交办 and the rail do; failures (and said-not-done) are said apart.
+
   assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), false);
   const long = side.locator(".mb-sub-row").filter({ hasText: "依赖升级检查" });
   assert.equal(await long.getAttribute("title"), tasks()[3].title);
   assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
   const rail = page.locator(".mb-workspace > .mb-rail");
-  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*待确认 3.*暂停 3.*验收中 2/s);
-  assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "14", "5"]);
+  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*等你决定 3.*暂停 3.*验收中 2/s);
+  assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "14", "3"]);
+  // Final verify P2-4: nothing drops out of the rail either: the 2 failures are named under 已完成.
+  assert.equal(await rail.locator(".rail-stats .stat-note").innerText(), "另 2 件没完成");
   await side.getByLabel("搜索子会话").fill("代码助手");
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 11);
   await side.getByLabel("搜索子会话").press("Escape");
   assert.equal(await side.getByLabel("搜索子会话").inputValue(), "");
-  await side.getByRole("button", { name: "待确认", exact: true }).click();
+  await side.getByRole("button", { name: "等你决定", exact: true }).click();
   assert.equal(await side.locator(".mb-sub-row:visible").count(), 3);
   await page.reload();
   await side.locator(".mb-sub-row").first().waitFor();
-  assert.equal(await side.getByRole("button", { name: "待确认", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await side.getByRole("button", { name: "等你决定", exact: true }).getAttribute("aria-pressed"), "true");
   await side.getByLabel("搜索子会话").fill("没有这个");
   await side.getByText("没有匹配的子会话").waitFor();
   await click("清除筛选");
@@ -171,9 +215,12 @@ try {
   await page.locator(".mb-chat-head .sub-heading").getByText("订单导出加客户名称列").waitFor();
   await page.locator(".mb-stream").getByText(/事件记录/).first().waitFor();
   assert.equal(await page.locator(".mb-compose textarea").count(), 0);
-  await page.locator(".sub-readonly").getByText("这是 代码助手 的子会话，只读。要补充或改方向，回主会话告诉 moni。").waitFor();
+  await page.locator(".sub-readonly").getByText("子会话只读。要补充或改方向，在主会话告诉 moni。").waitFor();
   await rail.getByText("任务详情").waitFor();
   assert.match(await rail.innerText(), /执行者\s*代码助手[\s\S]*交代人\s*moni[\s\S]*编号\s*T-000001/);
+  // R9: one way back (the header's ‹ 主会话) and one way to say something (the read-only bar); the rail has neither.
+  assert.equal(await rail.getByRole("button", { name: /回主会话|在主会话里说/ }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: /回主会话|在主会话里说|主会话$/ }).count(), 2);
   assert.equal(new URL(page.url()).hash, "#chat/" + legacyId);
   if (shots) await page.screenshot({ path: shots + "/1440-sub.png" });
   await page.locator(".sub-readonly").getByRole("button", { name: "在主会话里说" }).click();

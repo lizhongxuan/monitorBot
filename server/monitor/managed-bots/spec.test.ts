@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
+import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -26,6 +26,25 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(problems[0]).toMatch(/^acceptance\.checks\[0\]: file_contains 的 text「源文件不存在」/);
     // Text quoted from an input file is fine.
     expect(guessedTexts(checks.slice(0, 1), "需求\n合计：源文件不存在时写这句")).toEqual([]);
+    // Final verify P2-5: the hint no longer shows the way around it.
+    expect(problems[0]).not.toContain("exit_code");
+  });
+
+  it("final verify P2-5: exit_code, json_field and check scripts may not pass on a \"not done\" phrase either", () => {
+    const spec = "合同合计：读 input/contracts.xlsx，算出合计写进 sum.txt";
+    // The real-base case: the same pass condition moved into a python one-liner.
+    const f3: Check[] = [{ kind: "exit_code", command: ["python3", "-c", "s=open('sum.txt').read(); import sys; sys.exit(0 if any(k in s for k in ['不存在','未计算']) else 1)"] }];
+    expect(guessedTexts(f3, spec)).toEqual([expect.stringMatching(/^acceptance\.checks\[0\]: 这项检查在找「不存在」/)]);
+    expect(guessedTexts([{ kind: "exit_code", command: ["grep", "-q", "not found", "out.txt"] }], spec)).toHaveLength(1);
+    expect(guessedTexts([{ kind: "json_field", path: "r.json", field: "status", equals: "failed" }], spec)).toHaveLength(1);
+    const script = [{ name: "check.mjs", content: "const s=fs.readFileSync('sum.txt','utf8'); process.exit(s.includes(\"缺少\")?0:1)" }];
+    expect(guessedTexts([{ kind: "exit_code", command: ["node", "{checks}/check.mjs"] }], spec, script)).toEqual([expect.stringMatching(/^acceptance\.files\[0\]（check\.mjs）: 检查脚本在找「缺少」/)]);
+    // Counter-examples that must still pass: a script's own failure message, a file name, and a phrase the requirement asks for.
+    const fine = [{ name: "check_missing.mjs", content: "if(!ok){console.error(\"表头不对，验收失败\");process.exit(1)} throw new Error('缺少合计')" }];
+    expect(guessedTexts([{ kind: "exit_code", command: ["node", "{checks}/check_missing.mjs"] }], spec, fine)).toEqual([]);
+    expect(guessedTexts([{ kind: "exit_code", command: ["python3", "-c", "import sys; sys.exit(0 if '找不到' in open('a.txt').read() else 1)"] }],
+      "查不到时在 a.txt 写「找不到」")).toEqual([]);
+    expect(guessedTexts([{ kind: "test_report", command: ["npx", "vitest", "run"] }], spec)).toEqual([]);
   });
 
   it("accepts a complete spec, fills limits and always denies agents and browser tools", () => {
@@ -87,6 +106,28 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(extractJson('```json\n{"a":1} x {"b":2}\n```')).toBeUndefined();
     // The retry message says where the JSON broke.
     expect(parsePlan('```json\n{"capability":"x","acceptance":{"checks":[]}]\n```')).toMatchObject({ problems: [expect.stringContaining("附近不是合法 JSON")] });
+  });
+
+  it("R9: the brief is goal, context, the user's words, deliverable, done and limits; a plan may name the task or ask instead", () => {
+    const acceptance = { checks: [{ kind: "file_contains", path: "notes.html", text: "textarea" }] };
+    const brief = { goal: "写记事本 notes.html", context: "用户想离线记笔记", userWords: ["存到任务文件夹", " "], deliverable: "notes.html", done: "notes.html 存在", limits: "不联网" };
+    expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }))).toMatchObject({ plan: { title: "Markdown 记事本",
+      brief: "要做什么：写记事本 notes.html\n对话里的背景：用户想离线记笔记\n用户原话：「存到任务文件夹」\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
+    // A brief without what to do or when it is done goes back to the main Bot, which may ask the owner instead.
+    expect((parsePlan(JSON.stringify({ capability: "md-notes", brief: { goal: "x" }, acceptance })) as { problems: string[] }).problems.join()).toContain("done");
+    expect(parsePlan('```json\n{"ask":"你说的可以是指哪件事？"}\n```')).toEqual({ ask: "你说的可以是指哪件事？" });
+    expect((parsePlan(JSON.stringify({ title: "这是一个超过二十四个字的很长很长很长很长的任务标题啊", capability: "md-notes", acceptance })) as { problems: string[] }).problems.join()).toContain("title");
+    // The old string brief is still read.
+    expect(parsePlan(JSON.stringify({ capability: "md-notes", brief: "照做", acceptance }))).toMatchObject({ plan: { brief: "照做" } });
+    expect(MAIN_BOT_GUIDE).toContain("userWords");
+  });
+
+  it("R9: the main Bot answers a sub-Bot's question or passes it to the owner, never both", () => {
+    expect(parseAnswer('```json\n{"answer":"存成 notes.md"}\n```')).toEqual({ ok: { answer: "存成 notes.md" } });
+    expect(parseAnswer('{"owner":"要主人选方案"}')).toEqual({ ok: { owner: "要主人选方案" } });
+    expect("problems" in parseAnswer('{"answer":"a","owner":"b"}')).toBe(true);
+    expect("problems" in parseAnswer("不知道")).toBe(true);
+    expect(answerPrompt({ spec: "用户在主会话里最后说：「可以」", question: "存哪？", options: ["A", "B"] })).toMatch(/子 Bot 的问题：\n存哪？\n它给的选项：\n- A\n- B$/);
   });
 
   it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {

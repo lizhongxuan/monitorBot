@@ -13,6 +13,7 @@ import { errorBody, requestActor, storeScope } from "./shared.ts";
 import { activity, interruptedTurn, withReplyEvidence, taskText, conclusion, key, runs, scopedLines, stamp, stateOf, validId,
   type Assignment, type Job, type Line, type Run, type Source } from "./task-model.ts";
 import { goals, schedules, type Routines } from "./task-receipts.ts";
+import { modelLine } from "../../../web/monitor/src/model-labels.ts";
 
 export interface Task {
   threadId: string; title?: string; activity?: string; busy?: boolean;
@@ -55,12 +56,14 @@ export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
   const own=new Set([...managed.map(p=>p.id),...subs.map(s=>s.upstream_bot_id),...(planner?[planner]:[])]);
   const models=new Map<string,string>();
   const busy=new Set<string>();
+  const selections=new Map<string,NonNullable<Task["modelSelection"]>>();
+  const names=readEngineNames(config.localTaskOrigin!);
   const pages=await Promise.allSettled([...bots].map(async ([botId,bot])=>{
     if (!validId(botId)) throw Error("Invalid bot");
     const result=await read<{bot:{id:string;mainThreadId?:string;tasks:Task[]}}>(config.localTaskOrigin!,"/bots/"+botId+"?messages=0");
     if (result.bot.id!==botId) throw Error("Bot mismatch");
     return result.bot.tasks.filter(t=>!(own.has(botId)&&t.threadId===result.bot.mainThreadId&&t.title==="Main"&&t.activity==="idle"&&t.createdAt===t.updatedAt)).map(t=>{
-      if (t.modelSelection?.model) models.set(t.threadId,modelLabel(t.modelSelection));
+      if (t.modelSelection?.model) selections.set(t.threadId,t.modelSelection);
       if (t.busy) busy.add(t.threadId);
       if (!validId(t.threadId) || !stamp(t.createdAt) || !stamp(t.updatedAt)) throw Error("Invalid task");
       const state=stateOf(t.busy && (!t.activity || t.activity==="idle")?"working":t.activity);
@@ -69,6 +72,8 @@ export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
       return {botId,task,thread:t.threadId};
     });
   }));
+  await names;
+  for (const [thread,s] of selections) models.set(thread,modelLabel(s));
   let partial=false;
   const allowed=new Map<string,Source>();
   const duplicates=new Set<string>();
@@ -86,10 +91,18 @@ export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
   for (const thread of duplicates) {partial=true;allowed.delete(thread);}
   return {allowed,partial,bots:visibleBots,origin:config.localTaskOrigin!,models,busy};
 }
-/** "kiro · claude-sonnet-5.5 · high", or "默认模型" for the engine's own default. */
-export function modelLabel(s:NonNullable<Task["modelSelection"]>) {
-  const model=s.model==="agent-default"?"默认模型":s.model;
-  return [s.instanceId,model,s.effort??s.variant].filter(Boolean).join(" · ").slice(0,120);
+/** The services' own names (instance id -> display name), from the last read; an unread id keeps its id. */
+const engineNames=new Map<string,string>();
+async function readEngineNames(origin:string) {
+  try {
+    const {instances}=await read<{instances?:{instanceId?:unknown;displayName?:unknown}[]}>(origin,"/instances");
+    for (const i of instances ?? []) if (typeof i.instanceId==="string" && typeof i.displayName==="string" && i.displayName.trim())
+      engineNames.set(i.instanceId,i.displayName.trim().slice(0,60));
+  } catch { /* names stay as last read */ }
+}
+/** Final verify P2-1: "Kiro · claude-sonnet-5.5 · 高", said as Bot 设置 and the design draft say it. */
+export function modelLabel(s:NonNullable<Task["modelSelection"]>,names:ReadonlyMap<string,string>=engineNames) {
+  return modelLine(names.get(s.instanceId ?? "") ?? s.instanceId ?? "",s.model ?? "",s.effort ?? s.variant ?? "").slice(0,120);
 }
 type Catalog=Awaited<ReturnType<typeof catalog>>;
 const plans=async (c:Catalog)=>schedules(await read<Routines>(c.origin,"/routines"),c.allowed,c.bots);

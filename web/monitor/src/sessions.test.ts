@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, buildSubRows, countTasks, fromLegacy, goalBatches, groupRows, mergeTasks, rowMeta, sayInMainPrefix, subBots } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, mergeTasks, rowMeta, sayInMainPrefix, statusMeta, subBots } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -49,10 +49,23 @@ describe("子会话分组、排序与筛选", () => {
     expect(rows.find(r => r.id === "old")).toMatchObject({ readOnly: true, ownerKind: "legacy", status: "RUNNING" });
     expect(rows.find(r => r.id === "task:" + t2.id)?.chatId).toBeNull();
   });
-  it("R6z：验收中等着扩权卡的任务在列表里算待你确认", () => {
+  it("R9：子 Bot 绑定前不写「moni 交代给 moni」，执行者是正在安排子 Bot；说明一行在外、全文可展开", () => {
+    const rows = (t: TaskView) => buildSubRows({ tasks: [t], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!;
+    const queued = rows(task("QUEUED", { owner: { kind: "main", botId: null, name: "moni" } }));
+    expect(queued.exec).toBe("正在安排子 Bot");
+    expect(briefHead(queued, "moni")).toBe("moni 正在安排子 Bot");
+    expect(briefHead(rows(task("FAILED", { owner: { kind: "main", botId: null, name: "moni" } })), "moni")).toBe("moni 没能安排子 Bot");
+    const bound = rows(task("RUNNING", { brief: "要做什么：写记事本\n怎么算做完：notes.html 存在", request: "用户在主会话里最后说：「可以」\n…" }));
+    expect(briefHead(bound, "moni")).toBe("moni 交代给 代码助手");
+    expect(briefView(bound)).toEqual({ line: "写记事本", full: "要做什么：写记事本\n怎么算做完：notes.html 存在", label: "看完整任务说明" });
+    expect(briefView(rows(task("QUEUED", { title: "导出", request: "导出订单" })))).toEqual({ line: "导出订单", label: "看交代时的原文" });
+    // The words the owner sees are 等你决定, never 待你确认 / 待确认.
+    expect(statusMeta.NEEDS_CONFIRM.label).toBe("等你决定");
+  });
+  it("R6z：验收中等着扩权卡的任务在列表里算等你决定", () => {
     const waiting = task("CHECKING", { confirmation: { id: "c1" } as NonNullable<TaskView["confirmation"]> });
     const [row] = buildSubRows({ tasks: [waiting], sessions: [], legacy: [], mainId: null, mainName: "moni" });
-    expect(rowMeta(row!)).toMatchObject({ label: "待你确认", group: "ask" });
+    expect(rowMeta(row!)).toMatchObject({ label: "等你决定", group: "ask" });
     expect(rowMeta(buildSubRows({ tasks: [task("CHECKING")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("验收中");
   });
   it("主 Bot 改名后执行者同步", () => {
@@ -177,6 +190,17 @@ describe("PA-21 这次交办", () => {
     const [b] = goalBatches(buildSubRows({ tasks, sessions: [], legacy: [], mainId: "main", mainName: "moni" }));
     expect(b).toMatchObject({ done: 2, said: 1, failed: 0 });
     expect(batchLabel(b!)).toBe("这次交办 · 2/3 完成 · 1 件子 Bot 说没做成");
+  });
+  it("复验 P2-4：左侧「已完成」和右栏一样数，说没做成的单独标", () => {
+    const blocked = { source: "block", status: "blocked", why: "源文件不存在" } as unknown as NonNullable<TaskView["report"]>;
+    const tasks = [task("DONE", g("f", 3)), task("DONE", g("f", 3)), task("DONE", { ...g("f", 3), report: blocked }), task("FAILED")];
+    const rows = buildSubRows({ tasks, sessions: [], legacy: [], mainId: "main", mainName: "moni" });
+    const said = rows.find(r => r.report)!;
+    expect(rowMeta(said)).toMatchObject({ label: "子 Bot 说没做成", tone: "red", group: "done" });
+    const done = groupRows(rows, "", "all").done;
+    expect(done).toHaveLength(4);
+    expect(doneHead(done)).toEqual({ done: 2, note: " · 1 件子 Bot 说没做成 · 1 件没完成" });
+    expect(doneHead(done.filter(r => r.status === "DONE" && !r.report))).toEqual({ done: 2, note: "" });
   });
   it("单个任务的命令回包不带 goal 时保留列表里的 goal", () => {
     const listed = task("RUNNING", { ...g("a", 2), updatedAt: at(1) });

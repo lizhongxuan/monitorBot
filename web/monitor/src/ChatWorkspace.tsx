@@ -16,7 +16,7 @@ import { BotSettings } from "./BotSettings";
 import { UpstreamSessions } from "./UpstreamSessions";
 import { MemorySettings } from "./MemorySettings";
 import { MainRail, SessionSide, StageTrack, StepList, SubRail, clock, useSessionData, useSideUi } from "./SessionNav";
-import { appendLine, doingLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
+import { appendLine, briefHead, briefView, doingLine, rowMeta, sayInMainPrefix, statusMeta, subBots, type SubFilter, type SubRow } from "./sessions";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
@@ -76,7 +76,7 @@ interface Props {
 }
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const statusNames: Record<string, string> = {
-  READY: "可继续", SUBMITTING: "提交中", WORKING: "处理中", WAITING_APPROVAL: "待确认", SUBMIT_UNKNOWN: "提交结果未知",
+  READY: "可继续", SUBMITTING: "提交中", WORKING: "处理中", WAITING_APPROVAL: "等你决定", SUBMIT_UNKNOWN: "提交结果未知",
   FAILED: "失败", DONE: "已完成", QUEUED: "已排队", RUNNING: "运行中", COMPLETED: "已完成", CANCELLED: "已取消", STOPPED: "本地已停止",
 };
 const label = (status: string) => statusNames[status] ?? status;
@@ -844,7 +844,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal}
     tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
   const taskPanel = (compact: boolean) => activeTask && <div className="task-panel">
-    {liveCard(activeTask) && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话确认</button>}
+    {liveCard(activeTask) && <button className="mb-primary task-go-confirm" onClick={() => goConfirm(activeTask.id)}>去主会话决定</button>}
     <TaskControlBar task={activeTask} flying={flying[activeTask.id] ?? null} last={lastCommand[activeTask.id]} compact={compact}
       run={kind => void command(activeTask, kind)} revise={() => startRevise(activeTask)} />
     {/* Success is already said by the control note and the status pill; only failures need a line. */}
@@ -854,7 +854,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const rail = isMain
     ? <MainRail data={data} mainName={name} filter={f => showList(f, "")} pickBot={bot => showList("all", bot)}
       settings={() => open("Bot 设置")} pickGoal={showGoal} />
-    : row ? <SubRail row={row} mainName={name} toMain={() => void toMain()} sayInMain={sayInMain}>{taskPanel(false)}</SubRail> : null;
+    : row ? <SubRail row={row} mainName={name}>{taskPanel(false)}</SubRail> : null;
   const meta = row && rowMeta(row);
   // The upstream threads behind this session: the main chat's own, or a task's planning, trial and work threads.
   const upTarget = isMain ? (chat?.id ? { chat: chat.id } : undefined)
@@ -890,13 +890,15 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
           <small>{name} · 你的个人助理</small>
-          {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 个任务在等你确认，但确认已失效（原因后端未提供）。
+          {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 个任务在等你决定，但这张卡已失效（原因后端未提供）。
             <button className="text-link" onClick={() => showList("ask", "")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
         {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} />}</> : <div className="mb-stream">
-          {!isMain && row && row.ownerKind !== "legacy" && <div className="sub-brief"><small>{name} 交代给 {row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
-            <p className="sub-request">{row.request || row.title}</p></div>}
+          {!isMain && row && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
+            <p className="sub-request">{b.line}</p>
+            {/* R9: the whole brief the sub-Bot got (goal, context, the user's words, deliverable, done, limits). */}
+            {b.full && <details className="sub-brief-full"><summary>{b.label}</summary><pre>{b.full}</pre></details>}</div>)(briefView(row))}
           {!isMain && !row?.chatId && !row?.taskId && !busy && <p className="mb-progress" role="status">{row ? row.summary || "还没开始执行，开始后这里会显示过程。" : "找不到这个子会话。"}</p>}
           {/* R7 (user run): a task's sub-session had no turns, so it showed nothing but the request. */}
           {!isMain && row?.taskId && <section className="sub-progress" aria-label="执行情况">
@@ -947,7 +949,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               void exchange(operation, "正在提交…");
             }} />}
           {blocked && !busy && (!chat.pending || readOnly) && <div className="mb-progress" role="status">
-            {readOnly ? <span>{chat.status === "WAITING_APPROVAL" ? "等待确认，请回主会话处理。" : "正在执行，进度会自动更新。"}</span>
+            {readOnly ? <span>{chat.status === "WAITING_APPROVAL" ? "等你决定，在主会话里处理。" : "正在执行，进度会自动更新。"}</span>
               : autoWaiting && !problem ? <span>{chat.nativeBot ? name + " 正在执行，进度会自动更新。" : "正在等待回复，收到后会自动显示。"}</span>
               : paused ? <><span>正在等待任务更新</span><button onClick={check}>重新核对</button></>
               : chat.status === "SUBMIT_UNKNOWN" ? <span>消息是否送达尚未确认，请勿重复发送。可以先查询告警或任务。</span>
@@ -970,10 +972,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             ? <button className="text-link" onClick={() => open("Bot 设置")}>选模型</button>
             : <button className="text-link" onClick={() => void connectMain()}>现在创建</button>)}</p>}
         {isMain && liveCount > 0 && <p className="mb-await" role="status"><span className="sub-dot" data-tone="amber" aria-hidden="true" />
-          <span>{liveCount} 件事等你确认</span>
-          <button className="text-link" onClick={() => document.querySelector<HTMLElement>(".task-confirms [data-confirm]")?.scrollIntoView({ block: "center" })}>去确认</button></p>}
+          <span>{liveCount} 件等你决定</span>
+          <button className="text-link" onClick={() => document.querySelector<HTMLElement>(".task-confirms [data-confirm]")?.scrollIntoView({ block: "center" })}>去看</button></p>}
         {readOnly ? <div className="sub-readonly" role="note">
-          <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : `这是 ${row?.exec ?? "子 Bot"} 的子会话，只读。`}要补充或改方向，回主会话告诉 {name}。</p>
+          <p>{row?.ownerKind === "legacy" ? "这是旧版的对话，只读。" : "子会话只读。"}要补充或改方向，在主会话告诉 {name}。</p>
           <button className="mb-primary" onClick={sayInMain}><Icon name="chat" />在主会话里说</button>
           {phone && taskPanel(true)}
         </div> : <>

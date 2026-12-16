@@ -19,22 +19,23 @@ import {
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { blockedRoute, reportRule } from "../ledger/report.ts";
+import { openAsk } from "../ledger/ask.ts";
 import { CHOICE_CARD_PREFIX } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
-  DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, sendIdOf, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
+  DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
   TASK_JOB_MAX_ATTEMPTS, TASK_WATCH, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import {
-  checkKey, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
+  checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import {
-  guessedTexts, improvePrompt, monitorProblems, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type SubBotSpec,
 } from "./spec.ts";
 
@@ -560,12 +561,15 @@ async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
   return rows.rows.map(r => ({ capability: r.capability, name: r.name, duty: r.duty, version: r.version, folder: r.spec.folder, tools: r.spec.tools.allow }));
 }
 
-async function latestPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: "assign" | "improve", round: number) {
+// R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
+type PlanPurpose = "assign" | "improve" | "answer";
+
+async function latestPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: PlanPurpose, round: number) {
   return (await tx.query<PlanRow>(`SELECT * FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4
     ORDER BY seq DESC LIMIT 1`, [taskId, revision, purpose, round])).rows[0];
 }
 
-async function newPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: "assign" | "improve", round: number, seq: number, thread: string | null) {
+async function newPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: PlanPurpose, round: number, seq: number, thread: string | null) {
   const id = randomUUID();
   await tx.query(`INSERT INTO monitor_task_plans (organization_id,project_id,user_id,id,task_id,task_revision,purpose,round,seq,send_id,thread_id,status)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'SENDING') ON CONFLICT (task_id,task_revision,purpose,round,seq) DO NOTHING`,
@@ -585,7 +589,7 @@ const correction = (problems: string[]) => `上一条回复不能使用：${prob
  * Drive the plan exchange one step. Returns the accepted output, "pending",
  * or a failure after MAX_PLAN_SEQ unusable replies.
  */
-async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId: string; revision: number; purpose: "assign" | "improve"; round: number;
+async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId: string; revision: number; purpose: PlanPurpose; round: number;
   profile: Binding; first: () => Promise<string>; parse: (text: string) => Promise<{ ok: T } | { problems: string[] }> })
   : Promise<{ state: "pending"; offline?: true; offlineMs?: number } | { state: "done"; value: T } | { state: "failed"; reason: string }> {
   const { database, origin } = deps;
@@ -706,6 +710,7 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
   if (job.kind === TASK_ASSIGN) return assign(deps, scope, job);
   if (job.kind === TASK_CHECK) return check(deps, scope, job);
   if (job.kind === TASK_IMPROVE) return improve(deps, scope, job);
+  if (job.kind === TASK_ANSWER) return answer(deps, scope, job);
   if (job.kind === MANAGED_SWEEP) return sweepJob(deps, scope, job);
   if (job.kind === TASK_WATCH) return watch(deps, scope, job);
   if (job.kind === MANAGED_CREATE) return createVersion(deps, scope, job);
@@ -822,7 +827,11 @@ export async function enqueueManaged(tx: StoreTransaction, kind: string, input: 
 
 // ----- task.assign -----
 
-interface Assigned { plan: Plan; spec: SubBotSpec | null }
+// R9: { ask } when the main Bot could not tell what to do; nothing is sent to a sub-Bot then.
+type Assigned = { plan: Plan; spec: SubBotSpec | null } | { ask: string };
+
+/** R9: the main session's reminder when the main Bot asks the owner instead of sending a task it cannot describe. */
+export const ASKED_IN_MAIN = "信息不够，没有交给子 Bot，已在主会话问你";
 
 async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;
@@ -858,10 +867,14 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     parse: async text => {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
+      if ("ask" in parsed) return { ok: parsed };
+      // R9: a task handed over with a bare "可以" has no title yet; the main Bot names it.
+      if (!parsed.plan.title && task.title === PENDING_TITLE) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
       // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
-      if (parsed.plan.checks.some(c => c.kind === "file_contains")) {
-        const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!));
+      // Final verify P2-5: nor may any other check (or check script) look for a "could not do it" phrase.
+      if (parsed.plan.checks.some(c => c.kind !== "file_exists" && c.kind !== "csv_header")) {
+        const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!), parsed.plan.files);
         if (guessed.length) return { problems: guessed };
       }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
@@ -886,7 +899,22 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       [randomUUID(), ...owner(tx), `planner-refused:${p.taskId}:${p.revision}`, p.taskId, p.revision, `${task.receipt} 没能开始`, summary.slice(0, 500)]));
     return;
   }
+  if ("ask" in planned.value) {
+    const question = planned.value.ask;
+    await failTask(deps, user, job, p, `${ASKED_IN_MAIN}：${question}`.slice(0, 500), "QUEUED", question);
+    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
+      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
+      [randomUUID(), ...owner(tx), `plan-ask:${p.taskId}:${p.revision}`, p.taskId, p.revision, `${task.receipt} 要你补充`,
+        `${question}\n直接在主会话回答，我按你的回答重新交代。`.slice(0, 500)]));
+    return;
+  }
   const { plan, spec } = planned.value;
+  // R9: the main Bot's short title replaces the placeholder (or the first clause of the message) everywhere the task is named.
+  if (plan.title && plan.title !== task.title) await database.transaction(user, async tx => {
+    await tx.query(`UPDATE monitor_tasks SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, plan.title]);
+    await tx.query(`UPDATE monitor_chats SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [...owner(tx), p.taskId, plan.title]);
+    await tx.query(`UPDATE monitor_work_goals SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, plan.title]);
+  });
   // R6 P0-2: the main Bot's check files go where no sandboxed run can write; R6 P1-7: the
   // folder's inputs as they are before the sub-Bot starts, for a later regression sample.
   const checkFiles = plan.files?.length ? await freezeCheckFiles(workspace, p.revision, plan.files) : {};
@@ -1044,7 +1072,9 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
   const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
     AND purpose='assign' AND status='DONE' ORDER BY seq DESC LIMIT 1`, [taskId, revision])).rows[0];
   if (!c) return;
-  const brief = plan?.output.value.plan.brief;
+  const planned = plan && "plan" in plan.output.value ? plan.output.value.plan : undefined;
+  // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
+  const brief = planned?.brief ? planned.brief + (planned.checks.length ? `\n服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : "") : undefined;
   // Tool registry (improvement_record_write): the capability's live lessons go with every new task of that kind.
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
@@ -1361,6 +1391,61 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
     await appendAudit(tx, { action: "task.rework." + (again ? "granted" : "declined"), objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
       details: { confirmationId, revision: task.revision } });
     return true;
+  });
+}
+
+// ----- task.answer (R9): the main Bot answers a sub-Bot's question first -----
+
+export const RELAY_WAIT = "子 Bot 问了个问题，主 Bot 先看能不能从任务说明和对话里答";
+
+async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
+  const { database, origin } = deps;
+  const p = payloadOf(job);
+  const user = { ...scope, userId: p.userId };
+  const ctx = await database.transaction(user, async tx => {
+    const task = await loadTask(tx, p.taskId);
+    if (!current(task, p, "QUEUED") || task!.attempt !== p.attempt || !task!.native_run?.asked || !task!.managed_bot_id) return;
+    const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
+      AND purpose='assign' AND status='DONE' ORDER BY round DESC,seq DESC LIMIT 1`, [p.taskId, p.revision])).rows[0];
+    return { task: task!, asked: task!.native_run.asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
+      main: await mainProfile(tx, origin) };
+  });
+  if (!ctx) return finish(deps, scope, job, { stale: true });
+  const { task, asked, brief, main } = ctx;
+  if (asked.kind !== "question") return finish(deps, scope, job, { stale: true });
+  // No main Bot (or it cannot answer in time): the owner gets the card, as before R9.
+  const planned = main ? await drivePlan<{ answer: string } | { owner: string }>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "answer",
+    round: p.attempt, profile: main, first: async () => answerPrompt({ spec: task.spec, ...(brief ? { brief } : {}), question: asked.title, options: asked.options }),
+    parse: async text => parseAnswer(text) }) : { state: "failed" as const, reason: "没有可用的主 Bot" };
+  if (planned.state === "pending" && !("offline" in planned && planned.offline)) return wait(deps, user, job, 2_000, RELAY_WAIT, p);
+  const said = planned.state === "done" && "answer" in planned.value ? planned.value.answer : undefined;
+  await database.transaction(user, async tx => {
+    const locked = await loadTask(tx, p.taskId, true);
+    if (!current(locked, p, "QUEUED") || locked!.attempt !== p.attempt || !locked!.native_run?.asked) {
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { stale: true } })) throw new Error("LEASE_LOST");
+      return;
+    }
+    const { asked: _a, ...rest } = locked!.native_run;
+    if (said) {
+      // Same revision and checks (R3: only the owner changes the measure); the sub-Bot continues its thread.
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
+      const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET native_run=$5::jsonb,holder=NULL,holder_seq=holder_seq+1,attempt=attempt+1,summary=$6
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
+        [...owner(tx), p.taskId, JSON.stringify(rest), "主 Bot 答了子 Bot 的问题，子 Bot 接着做"]);
+      await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: p.attempt + 1,
+        reason: "relay", note: `你问：${asked.title}\n主 Bot 的回答：${said}`, ...(locked!.thread_id ? { continueThread: locked!.thread_id } : {}) });
+      await appendAudit(tx, { action: "task.question.answered_by_main", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
+        details: { revision: p.revision, attempt: p.attempt } });
+      return;
+    }
+    // The owner answers: the card opens as it did before R9, with the main Bot's reason when it gave one.
+    if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
+    const why = planned.state === "done" && "owner" in planned.value ? planned.value.owner : undefined;
+    const card = { ...asked, ...(why ? { detail: `${asked.detail}（主 Bot：${why}）`.slice(0, 600) } : {}) };
+    await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=$5::jsonb,summary=$6
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+      [...owner(tx), p.taskId, JSON.stringify({ ...rest, pending: card }), "子 Bot 有问题要问你"]);
+    await openAsk(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt }, card);
   });
 }
 

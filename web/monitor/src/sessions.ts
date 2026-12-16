@@ -9,7 +9,7 @@ export type Tone = "amber" | "green" | "blue" | "gray" | "red";
 export type SubFilter = "all" | SubGroup;
 
 export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: SubGroup; rank: number }> = {
-  NEEDS_CONFIRM: { label: "待你确认", tone: "amber", group: "ask", rank: 0 },
+  NEEDS_CONFIRM: { label: "等你决定", tone: "amber", group: "ask", rank: 0 },
   UNKNOWN: { label: "待核对", tone: "amber", group: "run", rank: 1 },
   RUNNING: { label: "运行中", tone: "green", group: "run", rank: 2 },
   PAUSING: { label: "暂停中", tone: "green", group: "run", rank: 3 },
@@ -39,6 +39,8 @@ export interface SubRow {
   readOnly: boolean;
   // R5 line U: the owner's full request (current revision) and, for a monitor, its watch state.
   request?: string;
+  // R9: the brief the main Bot wrote for the sub-Bot.
+  brief?: string;
   monitor?: TaskMonitorView;
   // PA-21: only for one of several things handed over together.
   goal?: TaskGoalRef;
@@ -51,6 +53,25 @@ export interface SubRow {
   stepCount?: number;
   /** R7: the task's folder, where its files are. */
   folder?: string;
+}
+
+/** R9: who a task's executor is while the main Bot is still choosing or creating its sub-Bot. */
+export const ARRANGING = "正在安排子 Bot";
+/** R9: a task that ended before any sub-Bot took it. */
+export const NOT_ARRANGED = "没安排上子 Bot";
+
+/** R9: the line above a sub-session's brief: who handed it to whom, never "moni 交代给 moni". */
+export function briefHead(row: Pick<SubRow, "exec" | "ownerKind">, mainName: string): string {
+  if (row.ownerKind === "sub") return `${mainName} 交代给 ${row.exec}`;
+  return row.exec === ARRANGING ? `${mainName} 正在安排子 Bot` : row.exec === NOT_ARRANGED ? `${mainName} 没能安排子 Bot` : `${mainName} 处理`;
+}
+
+/** R9: the brief as the sub-session shows it: one line in view, the whole text behind 展开. */
+export function briefView(row: Pick<SubRow, "brief" | "request" | "title">): { line: string; full?: string; label: string } {
+  const text = (row.brief || row.request || "").trim();
+  const line = row.brief ? (text.split("\n")[0] ?? "").replace(/^要做什么：/, "") : text.split("\n")[0] ?? "";
+  const full = text.includes("\n") ? text : undefined;
+  return { line: line || row.title, ...(full ? { full } : {}), label: row.brief ? "看完整任务说明" : "看交代时的原文" };
 }
 
 /** R7: the stages a task goes through, as the sub-session shows them. */
@@ -124,14 +145,25 @@ export function goalBatches(rows: readonly SubRow[]): GoalBatch[] {
 export const batchLabel = (b: Pick<GoalBatch, "done" | "total" | "failed"> & { said?: number }) =>
   `这次交办 · ${b.done}/${b.total} 完成${b.said ? ` · ${b.said} 件子 Bot 说没做成` : ""}${b.failed ? ` · ${b.failed} 件没完成` : ""}`;
 
+/** Final review P1-1: a finished task whose sub-Bot reported blocked is never counted as done. */
+export const saidNotDone = (row: Pick<SubRow, "status" | "report">) => row.status === "DONE" && row.report?.status === "blocked";
+
+/** Final verify P2-4: the 已完成 group's head, counted as 这次交办 counts: "2" or "2 · 1 件子 Bot 说没做成 · 1 件没完成". */
+export function doneHead(rows: readonly Pick<SubRow, "status" | "report" | "monitor" | "asks">[]): { done: number; note: string } {
+  const said = rows.filter(saidNotDone).length, failed = rows.filter(r => r.status === "FAILED").length;
+  return { done: rows.length - said - failed, note: (said ? ` · ${said} 件子 Bot 说没做成` : "") + (failed ? ` · ${failed} 件没完成` : "") };
+}
+
 /**
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks">): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
   // 进行中, so nothing in the list told the owner a card was waiting.
   if (row.asks) return statusMeta.NEEDS_CONFIRM;
+  // Final verify P2-4: passed, but the sub-Bot said it could not do it. Counted apart, as goalBatches and the rail do.
+  if (saidNotDone(row)) return { label: "子 Bot 说没做成", tone: "red", group: "done", rank: 7.5 };
   const m = row.monitor;
   if (m?.watching) return m.lastOk === false ? { label: "监控 · 发现问题", tone: "red", group: "run", rank: 1.5 }
     : { label: "监控中", tone: "blue", group: "run", rank: 5.5 };
@@ -154,7 +186,9 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
   tasks: TaskView[]; sessions: SessionView[]; legacy: ChatSummary[]; mainId: string | null; mainName: string;
 }): SubRow[] {
   const rows = new Map<string, SubRow>();
-  const exec = (owner: { kind: "main" | "sub"; name: string }) => owner.kind === "main" ? mainName : owner.name;
+  // R9 (live 4170: "moni 交代给 moni"): a task is the main Bot's until a sub-Bot is bound; that is arranging, not doing.
+  const exec = (owner: { kind: "main" | "sub"; name: string }, status?: TaskStatus) => owner.kind === "sub" ? owner.name
+    : status === "QUEUED" ? ARRANGING : status === "FAILED" ? NOT_ARRANGED : mainName;
   // Every sub-session is read-only (TODO PA-03; the server answers 403 for a
   // task's sub-session): changes are said in the main session. A sub session
   // without a task is a migrated old chat.
@@ -162,7 +196,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     if (s.kind !== "sub" || s.id === mainId) continue;
     const legacy = !s.taskId;
     rows.set(s.id, { id: s.id, chatId: s.id, taskId: s.taskId, receipt: s.receipt, title: s.title || (legacy ? "旧对话" : ""),
-      exec: legacy ? "旧对话" : exec(s.owner), ownerKind: legacy ? "legacy" : s.owner.kind, status: s.status, summary: "",
+      exec: legacy ? "旧对话" : exec(s.owner, s.status), ownerKind: legacy ? "legacy" : s.owner.kind, status: s.status, summary: "",
       updatedAt: s.updatedAt, readOnly: true });
   }
   for (const t of tasks) {
@@ -171,9 +205,9 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     const old = rows.get(key) ?? [...rows.values()].find(r => r.taskId === t.id);
     if (old && old.id !== key) rows.delete(old.id);
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
-      exec: exec(t.owner), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
+      exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
-      readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
+      readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
       ...(t.confirmation && t.status !== "NEEDS_CONFIRM" ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),

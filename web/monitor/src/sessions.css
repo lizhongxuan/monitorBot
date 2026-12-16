@@ -46,6 +46,7 @@
 .sub-group { margin-bottom: 10px; }
 .sub-group h4, .sub-group summary { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px; display: flex; gap: 6px; align-items: center; margin: 0; }
 .sub-group summary { cursor: pointer; list-style: none; border-radius: 8px; }
+.sub-group .sub-group-note { font-weight: 400; font-size: 12px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .sub-group summary::-webkit-details-marker { display: none; }
 .sub-group summary:hover { color: var(--text); }
 .sub-group summary:before { content: ""; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; margin: 0 3px 0 1px; }
@@ -104,6 +105,12 @@
 .mb-offline span, .mb-await span:not(.sub-dot) { flex: 1; }
 .mb-workspace .mb-offline button, .mb-workspace .mb-await button { min-height: 28px; padding: 2px 6px; }
 .sub-brief .sub-request { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* R9: the whole task brief, folded; theme colours only (dark mode follows). */
+.sub-brief-full { margin-top: 6px; }
+.sub-brief-full summary { cursor: pointer; color: var(--muted); font-size: 12px; min-height: 24px; display: flex; align-items: center; }
+.sub-brief-full summary:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+.sub-brief-full pre { margin: 6px 0 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px;
+  line-height: 1.6; border: 1px solid var(--edge); border-radius: 8px; max-height: 50vh; overflow: auto; }
 .task-picked { display: block; margin-top: 4px; }
 .bot-connect { display: grid; gap: 8px; margin: 10px 0; }
 .bot-connect select { font: inherit; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 8px; margin-top: 4px; width: 100%; }
@@ -119,6 +126,7 @@
 .rail-stats .stat .mb-line { gap: 6px; }
 .rail-stats .stat b { font-size: 20px; color: var(--ink); line-height: 1.2; }
 .rail-stats .stat .sub-dot { margin: 0; }
+.rail-stats .stat .stat-note { font-size: 11px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .rail-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--muted); margin: 0 4px 8px; }
 .rail-counts b { color: var(--ink); font-weight: 600; }
 .rail-note { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 4px 4px 0; }
@@ -132,8 +140,7 @@
 .rail-facts > div { display: grid; grid-template-columns: 5.5em minmax(0,1fr); gap: 8px; }
 .rail-facts dt { color: var(--muted); }
 .rail-facts dd { margin: 0; overflow-wrap: anywhere; }
-.rail-actions { display: grid; gap: 8px; margin-top: 14px; }
-.mb-workspace .rail-actions button, .mb-dialog .rail-actions button { border: 1px solid var(--edge); width: 100%; }
+
 
 /* Dialogs */
 .mb-dialog[data-view="会话"] { width: min(340px, 92vw); padding-bottom: 12px; display: flex; flex-direction: column; }

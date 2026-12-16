@@ -14,9 +14,9 @@ import { mainBotId, reject } from "./tasks.ts";
 import type { ChatAction, ChatDecision } from "../../web/monitor/src/chat-contract.ts";
 import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.ts";
 import type { Job, Line } from "../routes/monitor/task-model.ts";
-import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
+import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, respondRework, STALL_LIMIT_MS, STALLED,
+  enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
@@ -297,6 +297,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const change = at >= 0 ? task.spec.slice(at) : task.spec;
   const head = p.reason === "answer"
     ? `${p.note ?? ""}\n\n需求已按这个回答更新为第 ${p.revision} 版，验收按新要求。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
+    : p.reason === "relay"
+    ? `${p.note ?? ""}\n\n这是主 Bot 按任务说明和主会话的对话替主人答的，需求和验收不变。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
     : p.reason === "rework"
     ? `服务端独立验收没有通过，需要返工（第 ${p.attempt} 次尝试）。${p.note ?? ""}\n\n验收标准不变。测试文件和测试配置在第一次验收时已冻结，改动它们会直接判不通过，只改实现。`
     : p.reason === "revise"
@@ -310,7 +312,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    state = await submit(p.continueThread ?? null, (p.continueThread ? same : p.reason === "rework" || p.reason === "answer" ? resume : fresh) + keyLine);
+    state = await submit(p.continueThread ?? null, (p.continueThread ? same : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? resume : fresh) + keyLine);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
       state = await submit(null, resume + keyLine);
   } finally {
@@ -488,20 +490,32 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       if (asked < MAX_ASKS) ask = askAction(attemptKey, report);
       else report = { ...report, status: "blocked", options: [], why: `已经问了 ${asked} 次，还是没法往下做：${report.why}`.slice(0, 300) };
     }
+    // R9: a managed sub-Bot's question goes to the main Bot first (task.answer); only what it cannot answer reaches the owner.
+    const relay = !!ask && !!task.managed_bot_id && !!task.thread_id;
     // PA-05: a reported completion only triggers the independent verifier.
     if (status === "DONE" && !ask && await hasCriteria(tx, p.taskId, p.revision)) status = "CHECKING";
-    if (ask) status = "NEEDS_CONFIRM";
-    const summary = ask ? "子 Bot 有问题要问你" : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
+    if (ask) status = relay ? "QUEUED" : "NEEDS_CONFIRM";
+    const summary = relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
-    const ok = live
+    const ok = live && !relay
       ? await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: status === "RUNNING" ? 3_000 : 5_000 })
       : await completeJob(tx, { jobId: job.id, leaseToken: token, result: { status } });
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
-    const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), pending: ask } : run;
+    // relay: the question is kept (asked) for the owner's card in case the main Bot cannot answer it; no card is open yet.
+    const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), ...(relay ? { asked: ask } : { pending: ask }) } : run;
     if (!await writeBack(tx, key, { status, summary, ...(written ? { run: written } : {}) })) return;
     // Stored only with this successful write-back (R10), keyed by the attempt the polled sendId belongs to.
     // It is data for the board and the blocked route, never the verdict.
     if (report) await recordReport(tx, attemptKey, report);
+    if (relay) {
+      await voidCardConfirmations(tx, p.taskId, null, "子 Bot 的问题先交给主 Bot");
+      const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=NULL,holder_seq=holder_seq+1
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$5 AND holder_seq=$6 RETURNING holder_seq`,
+        [user.organizationId, user.projectId, user.userId, p.taskId, p.revision, p.holderSeq]);
+      if (moved.rows[0]) await enqueueManaged(tx, TASK_ANSWER, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0].holder_seq),
+        attempt: task.attempt, round: task.attempt });
+      return;
+    }
     if (ask) {
       await voidCardConfirmations(tx, p.taskId, ask.id, "子 Bot 改为直接问你");
       await openAsk(tx, attemptKey, ask);
