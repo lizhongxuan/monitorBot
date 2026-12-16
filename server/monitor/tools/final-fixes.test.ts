@@ -57,10 +57,17 @@ describe("audit P1-5 / P1-6: remembering is an instruction, asking is a question
 });
 
 describe("audit P1-10: read-only looks inside the folder do not ask", () => {
-  it("od, tail, grep, sort and pipes of them are inspections; an output option is not", () => {
-    for (const c of ["od -c out.csv", "od -c out.csv | tail -1", "grep -n total out.csv", "sort out.csv | head -3", "shasum out.csv"])
+  it("od, tail, grep and pipes of them are inspections; an output option is not", () => {
+    for (const c of ["od -c out.csv", "od -c out.csv | tail -1", "grep -n total out.csv", "head -n 3 out.csv", "tail -n5 out.csv",
+      "ls -la", "cut -d , -f 1,2 out.csv", "shasum -a 256 out.csv", "wc -l out.csv"])
       expect(permissionAction("shell", JSON.stringify({ command: c, cwd: "/tmp/ws" })).kind, c).toBe("inspect");
     expect(permissionAction("shell", JSON.stringify({ command: "sort -o x out.csv", cwd: "/tmp/ws" })).kind).toBe("tool.permission");
+  });
+  it("retest P0-B / P1-C / P2-C: sort is not a look, and any option outside a command's own table asks", () => {
+    for (const c of ["sort out.csv", "sort out.csv | head -3", "sort --compress-program /tmp/ws/evil.sh -S 1K big.txt", "sort -o/tmp/ws2/x in.txt",
+      "sort -T /tmp/ws2 in.txt", "diff --to-file in.txt in.txt", "stat -f %N in.txt", "head -n x in.txt", "grep --include x y .", "ls --color=always",
+      "tail -f log.txt", "wc --files0-from=list"])
+      expect(permissionAction("shell", JSON.stringify({ command: c, cwd: "/tmp/ws" })).kind, c).toBe("tool.permission");
   });
 });
 

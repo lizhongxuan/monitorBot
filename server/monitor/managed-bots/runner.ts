@@ -505,10 +505,10 @@ export async function armSweep(tx: StoreTransaction, delayMs = 60_000) {
   const dedupeKey = `${MANAGED_SWEEP}:${tx.scope.userId}`;
   const { inserted } = await enqueueJob(tx, { id: randomUUID(), kind: MANAGED_SWEEP, aggregateType: "managed_bot",
     dedupeKey, payload: { userId: tx.scope.userId }, maxAttempts: TASK_JOB_MAX_ATTEMPTS, availableAt: new Date(Date.now() + delayMs) });
-  // A sweep already queued for later is brought forward (bot_disable / a temporary Bot's expiry asks for one now).
+  // An immediate sweep (bot_disable, a temporary Bot's expiry: delayMs 0) also brings a later-queued one forward.
   if (!inserted) await tx.query(`UPDATE jobs SET status='QUEUED',available_at=now()+make_interval(secs=>$4::double precision/1000),
       version=version+1,updated_at=now() WHERE organization_id=$1 AND project_id=$2 AND dedupe_key=$3 AND (status IN ('DONE','FAILED')
-      OR (status='QUEUED' AND available_at > now()+make_interval(secs=>$4::double precision/1000)))`,
+      OR ($4=0 AND status='QUEUED' AND available_at > now()))`,
     [tx.scope.organizationId, tx.scope.projectId, dedupeKey, delayMs]);
 }
 

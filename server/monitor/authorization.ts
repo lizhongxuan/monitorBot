@@ -311,6 +311,50 @@ export function gitSubcommand(words: string[]): string | undefined {
   }
 }
 const SANDBOX_PREFIX = /^(?:\/usr\/bin\/)?sandbox-exec +-f +(\/\S+) +/;
+/**
+ * Retest P0-B / P1-C / P2-C: `sort --compress-program x`, `sort -o<path>` and `sort -T <dir>` passed as read-only.
+ * A read-only look runs automatically only with options from its own table: `flags` are single letters without a
+ * value (they may be combined, -la); `valued` letters take one value, attached or next, which must match `value`
+ * and is never a path; `long` options are taken as written (no =value). Any other option asks. sort is not here
+ * (its -o, -T and --compress-program write or run). shortcut: GNU long forms (--lines=5) ask; add them per command.
+ */
+const NUM = /^\d{1,9}$/, WORDISH = /^[^/]{1,40}$/;
+// `count`: the old -50 form of -n 50 (head, tail).
+const INSPECT_OPTIONS: Record<string, { flags: string; valued?: Record<string, RegExp>; long?: string[]; count?: true }> = {
+  ls: { flags: "1aAdFhilnrRsStG" }, pwd: { flags: "LP" }, cat: { flags: "bensuvtAET" },
+  head: { flags: "qv", valued: { n: NUM, c: NUM }, count: true }, tail: { flags: "qr", valued: { n: NUM, c: NUM }, count: true },
+  wc: { flags: "clmwL" }, od: { flags: "bcdosxv", valued: { A: /^[doxn]$/, t: /^[a-z0-9]{1,8}$/, N: NUM, j: NUM } },
+  hexdump: { flags: "bcCdovx", valued: { n: NUM, s: NUM } }, stat: { flags: "Lnrsx" },
+  grep: { flags: "cEFhHiIlLnoqrRsvwxZ", valued: { m: NUM, A: NUM, B: NUM, C: NUM, e: WORDISH }, long: ["--color=never"] },
+  cut: { flags: "ns", valued: { b: /^[\d,-]{1,40}$/, c: /^[\d,-]{1,40}$/, f: /^[\d,-]{1,40}$/, d: /^.$/ } },
+  diff: { flags: "abBiNqrsuw", valued: { U: NUM } }, cmp: { flags: "ls" },
+  nl: { flags: "", valued: { b: /^[atn]$/, n: /^(ln|rn|rz)$/, w: NUM, s: WORDISH } },
+  md5: { flags: "qr" }, shasum: { flags: "bct", valued: { a: /^(1|224|256|384|512)$/ } }, sha256sum: { flags: "bct" },
+};
+/** The operands (files) of an allowed read-only look, or undefined when any option is not in its table. */
+export function inspectOperands(command: string, args: string[]): string[] | undefined {
+  const table = INSPECT_OPTIONS[command];
+  if (!table) return;
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w === "--") { out.push(...args.slice(i + 1)); break; }
+    if (!w.startsWith("-") || w === "-") { if (w !== "-") out.push(w); continue; }
+    if (w.startsWith("--")) { if (!table.long?.includes(w)) return; continue; }
+    if (table.count && /^-\d{1,9}$/.test(w)) continue;
+    for (let j = 1; j < w.length; j++) {
+      const c = w[j]!;
+      const want = table.valued?.[c];
+      if (want) {
+        const value = j + 1 < w.length ? w.slice(j + 1) : args[++i];
+        if (value === undefined || !want.test(value)) return;
+        break;
+      }
+      if (!table.flags.includes(c)) return;
+    }
+  }
+  return out;
+}
 function shellAction(command: string, cwd: string | undefined): Omit<AuthorizationAction, "tool" | "input"> | null {
   if (SHELL_META.test(command) || command.length > 1000) return null;
   // P0-2: `sandbox-exec -f <profile> <command>` runs the command in the task's sandbox.
@@ -326,9 +370,20 @@ function shellAction(command: string, cwd: string | undefined): Omit<Authorizati
   // git runs programs named in the repository's own config (core.fsmonitor,
   // diff.external, core.pager), so even "read-only" git is only automatic inside the sandbox.
   if (["git status", "git diff", "git log", "git show"].includes(two)) { if (!wrapped) return null; kind = "inspect"; skip = 2; }
-  // Tool final audit P1-10: more read-only looks (none of these writes a file; -o/--output and k=v options are refused below).
-  else if (["ls", "pwd", "cat", "head", "tail", "wc", "od", "hexdump", "stat", "grep", "cut", "diff", "cmp", "nl",
-    "md5", "shasum", "sha256sum", "sort"].includes(a)) kind = "inspect";
+  // Tool final audit P1-10: more read-only looks. Retest P0-B: each one only with the options in its own table.
+  else if (Object.hasOwn(INSPECT_OPTIONS, a)) {
+    const operands = inspectOperands(a, words.slice(1));
+    if (!operands || !cwd || !isAbsolute(cwd)) return null;
+    const paths: { path: string; access: PathAccess }[] = [{ path: cwd, access: "read" }];
+    for (const word of operands) {
+      if (/(^|\/)\.\.(\/|$)/.test(word)) return null;
+      // Every operand of an inspection is a file it may read (a bare name can be a link).
+      const p = absolute(word, cwd);
+      if (!p) return null;
+      paths.push({ path: p, access: "read" });
+    }
+    return { kind: "inspect", paths, executes: false, ...(wrapped ? { sandbox: wrapped[1]! } : {}) };
+  }
   else if (["npm test", "pnpm test", "yarn test", "go test", "cargo test", "make test"].includes(two) || a === "pytest" ||
     ((a === "python" || a === "python3") && b === "-m" && words[2] === "pytest") || (a === "npx" && b === "vitest") ||
     (a === "node" && b === "--test")) { kind = "test"; executes = true; access = "write"; }
