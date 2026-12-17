@@ -119,7 +119,7 @@ try {
       if (body.expectedRevision !== t.revision)
         return route.fulfill({ status: 409, json: { error: { code: "CONFLICT", message: "任务已有更新，请核对最新版本后再操作。" } } });
       let status = "APPLIED";
-      if (body.kind === "pause") { status = "ACCEPTED"; pauseAt = Date.now(); touch(t, { status: "PAUSING", summary: "正在暂停，等待执行端确认" }); }
+      if (body.kind === "pause") { status = "ACCEPTED"; pauseAt = Date.now(); touch(t, { status: "PAUSING", summary: "暂停中，停下了告诉你" }); }
       if (body.kind === "resume") touch(t, { status: "QUEUED", attempt: t.attempt + 1, summary: "继续执行" });
       if (body.kind === "revise") touch(t, { status: "QUEUED", revision: t.revision + 1, acceptance: "NONE", summary: "需求已更新" });
       const command = { id: randomUUID(), taskId: id, kind: body.kind, status: t.receipt === "T-000001" && body.kind === "pause" ? "ACCEPTED" : status,
@@ -227,16 +227,18 @@ try {
   assert.equal(await field().inputValue(), "");
   await skip.waitFor({ state: "detached" });
 
-  // Pause one task: "正在暂停…" until PAUSED; the other task keeps running.
+  // Pause one task: "暂停中…" until PAUSED; the other task keeps running.
   assert.equal(await stateOf("订单导出"), "运行中");
   // The right column's task row opens the task's detail on the 任务 page, where its controls are.
   await rail.locator(".task-row").filter({ hasText: "消息筛选" }).click();
   await detail.locator("h1").getByText("消息筛选", { exact: true }).waitFor();
   const dock = page.locator(".task-dock");
   await dock.getByRole("button", { name: "暂停这件", exact: true }).dblclick();
-  await dock.getByRole("button", { name: "正在暂停…" }).waitFor();
+  await dock.getByRole("button", { name: "暂停中…" }).waitFor();
   assert.equal(commands.filter(c => c.kind === "pause").length, 1, "a double click sends one pause");
-  await dock.getByText(/已发出暂停|等执行端确认/).first().waitFor();
+  // O6/P8: before the receipt only 暂停中, never 执行端.
+  await dock.getByText(/暂停中，停下了告诉你/).first().waitFor();
+  assert.equal(await dock.getByText(/执行端/).count(), 0);
   assert.equal(await stateOf("消息筛选"), "暂停中");
   if (shots) await page.screenshot({ path: shots + "/1440-task-pausing.png" });
   await dock.getByRole("button", { name: "继续这件", exact: true }).waitFor({ timeout: 15000 });

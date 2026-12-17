@@ -34,8 +34,9 @@ describe("UI P0-1 一句话交办多件事", () => {
     // A monitor word the request parser does not take stays a monitor task (no silent drop).
     expect(splitDelegation("帮我做两件事：1) 导出订单 2) 持续关注报表")!.items.map(i => i.kind)).toEqual(["task", "monitor"]);
     const text = delegationAnswer([{ receipt: "T-000001", title: "导出订单" }, { title: "监控支付接口", demand: "已登记监控需求「支付接口」。" }]);
-    expect(text).toContain("拆成 2 件事，同时进行");
+    expect(text).toContain("好，2 件同时做：");
     expect(text).toContain("2. 「监控支付接口」 · 已登记监控需求");
+    expect(text).toMatch(/每件做好告诉你。监控需求在「监控」页审核后启用。$/);
     expect(delegationAnswer([{ title: "监控支付接口", demand: "已登记。" }])).toMatch(/^好的，这件事我登记成了监控需求：\n「监控支付接口」 · 已登记。\n监控需求在「监控」页审核后启用/);
   });
   it("说明背景时每一项都带上", () => {
@@ -61,11 +62,11 @@ describe("UI P0-1 一句话交办多件事", () => {
     expect(everyMinutes("每隔 2 小时")).toBe(120);
     expect(everyMinutes("每 0 分钟")).toBeUndefined();
   });
-  it("回复逐项列出子会话，监控说明间隔", () => {
+  it("回复逐项列出要做的事，监控说明间隔，不出编号和子会话（G1、G9）", () => {
     const text = delegationAnswer([{ receipt: "T-000001", title: "S1 订单导出" },
       { receipt: "T-000002", title: "监控本机测试", monitor: { everyMinutes: 10, watching: false, runs: 0 } }]);
-    expect(text).toContain("拆成 2 件事");
-    expect(text).toContain("2. T-000002「监控本机测试」 · 持续监控，跑通后每 10 分钟自动检查一次");
+    expect(text).toBe("好，2 件同时做：\n1. 「S1 订单导出」\n2. 「监控本机测试」 · 跑通后每 10 分钟检查一次，有变化就提醒你\n每件做好告诉你。");
+    expect(text).not.toMatch(/T-\d|子会话|子 Bot/);
   });
 });
 

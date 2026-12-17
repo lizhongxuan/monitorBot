@@ -1517,8 +1517,8 @@ function subFor(j){
   return t;
 }
 // 已暂停单独一栏：暂停的件不算进行中；继续后回到进行中。左侧分组、任务页标签、进度面板都用这一个分法。
-const subGroup=s=>s==='等你决定'?'ask':s==='已暂停'?'pause':/运行中|排队/.test(s)?'run':'done';
-const subColor=s=>({'运行中':'green','排队':'blue','等你决定':'amber','已暂停':'gray','已完成':'gray','失败':'red'})[s]||'gray';
+const subGroup=s=>s==='等你决定'?'ask':s==='已暂停'?'pause':/运行中|排队|暂停中/.test(s)?'run':'done';
+const subColor=s=>({'运行中':'green','排队':'blue','等你决定':'amber','暂停中':'gray','已暂停':'gray','已完成':'gray','失败':'red'})[s]||'gray';
 function subStatus(t){
   if(t.work||t.permission)return '等你决定';
   const j=jobFor(t.ref),m=monitor(t.ref),e=incident(t.ref),g=gapById(t.ref);
@@ -2490,7 +2490,7 @@ function taskMainCards(jobId){
 // 同一份数据：执行步骤只取 j.log；你点的暂停 / 继续记在 j.controls，进「改动和撤回」，不算步骤，也不改「最近更新」。
 const taskSteps=j=>j.log||[];
 const taskUpdated=(r,j)=>taskSteps(j).at(-1)?.[0]||r.time||'—';
-const taskStep=(r,j)=>r.status==='已完成'?'已做完':r.status==='已暂停'?'暂停中，进度已保存':taskSteps(j).at(-1)?.[1]||'还没开始';
+const taskStep=(r,j)=>r.status==='已完成'?'已做完':r.status==='已暂停'?'停了，进度已保存':r.status==='暂停中'?'暂停中，停下了告诉你':taskSteps(j).at(-1)?.[1]||'还没开始';
 function taskAccept(j){
   const known=roleHost.accept[j.id];
   if(known)return known;
@@ -2591,9 +2591,12 @@ function taskPause(id){
   const j=jobFor(id);
   if(!j?.agent)return;
   const note=text=>{(j.controls??=[]).push([now(),text]);j.updatedAt=Date.now()};
-  if(['运行中','排队'].includes(j.state)){j.state='已暂停';note('你暂停了这件，进度已保存')}
+  // O6/P8：发出暂停到收到停下的回执之间只写「暂停中」，仍在进行中组；回执到了才进已暂停组、写「停了」。
+  if(['运行中','排队'].includes(j.state)){j.state='暂停中';note('你让这件停一下，暂停中');
+    setTimeout(()=>{if(j.state!=='暂停中')return;j.state='已暂停';note('停了，进度已保存');save();render(true)},1200)}
   else if(j.state==='已暂停'){j.state='运行中';note('你让这件继续')}
-  save();render(true);toast(j.state==='已暂停'?'已暂停这件，其他任务不变':'已继续');
+  else return;
+  save();render(true);toast(j.state==='暂停中'?'「'+j.title+'」暂停中，停下了告诉你。其他任务不变。':'已继续');
 }
 // 记忆与偏好（从交互原型并入）：moni 替你答时只用这里的偏好和决定，外加你交代任务时的原话。
 // 定法 23：偏好只有一个家。看、改、撤回都在「我的设置 · 偏好」；这里只留一行链接，读的是同一份数据。

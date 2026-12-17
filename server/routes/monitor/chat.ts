@@ -370,19 +370,24 @@ export function personalTaskQuestion(message: string): boolean {
 /** One handed-over item in the reply: a task (its own sub-session) or a registered monitor request. */
 export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | { title: string; demand: string };
 
-/** UI P0-1: the main session's reply after a hand-over: one line per sub-session or monitor request. */
+/**
+ * UI P0-1: the main session's reply after a hand-over. Test cases G1/G9 (2026-12-17): only what moni will do and
+ * what comes back, never who does it (子 Bot), where (子会话) or the task number; those stay in the task list.
+ */
 export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
   const line = (t: DelegatedEntry) => "demand" in t ? `「${t.title}」 · ${t.demand}` : t.title === PENDING_TITLE
-    ? `${t.receipt} · 我先按前面的对话把任务说明写清楚，再交给子 Bot` : `${t.receipt}「${t.title}」` +
-    (t.monitor ? ` · 持续监控，跑通后每 ${t.monitor.everyMinutes} 分钟自动检查一次，有变化就提醒你` : "");
-  const sessions = entries.filter(t => !("demand" in t)).length;
-  const head = entries.length === 1
-    ? sessions ? "好的，这件事我开了一个子会话：" : "好的，这件事我登记成了监控需求："
-    : sessions === entries.length ? `好的，我拆成 ${entries.length} 件事，各开了一个子会话，同时进行：`
-      : `好的，我拆成 ${entries.length} 件事，同时进行：`;
-  return [head, ...entries.map((t, i) => entries.length === 1 ? line(t) : `${i + 1}. ${line(t)}`),
-    sessions ? "进度在左侧「子会话」里看。做完或需要你拍板时，我回这里告诉你。你可以接着说别的。"
-      : "监控需求在「监控」页审核后启用。你可以接着说别的。"].join("\n");
+    ? "我先把要做的事理清楚" : `「${t.title}」` +
+    (t.monitor ? ` · 跑通后每 ${t.monitor.everyMinutes} 分钟检查一次，有变化就提醒你` : "");
+  const tasks = entries.filter(t => !("demand" in t)).length;
+  const demands = entries.length - tasks;
+  const tail = [tasks ? (entries.length === 1 ? "做好告诉你。" : "每件做好告诉你。") : "", demands ? "监控需求在「监控」页审核后启用。" : ""].join("");
+  if (entries.length === 1) {
+    const only = entries[0]!;
+    return "demand" in only ? `好的，这件事我登记成了监控需求：\n${line(only)}\n${tail}`
+      : only.title === PENDING_TITLE ? `好，${line(only)}，${tail}`
+      : only.monitor ? `好，我来盯${line(only)}。` : `好，我来做${line(only)}，${tail}`;
+  }
+  return [`好，${entries.length} 件同时做：`, ...entries.map((t, i) => `${i + 1}. ${line(t)}`), tail].join("\n");
 }
 
 /** An instruction to remember how the owner wants things (not a task): saved with user_profile_write. */
@@ -398,14 +403,16 @@ export function taskCountAnswer(rows: ReadonlyArray<{ receipt: string; title: st
   if (!rows.length) return "你还没有交给我要动手做的事。";
   // Retest E P2: a cancelled task is counted as cancelled, never as 在做.
   const bucket = (s: TaskView["status"]) => s === "DONE" ? "已完成" : s === "FAILED" ? "没做成" : s === "CANCELLED" ? "已取消"
-    : s === "PAUSED" || s === "PAUSING" ? "已暂停" : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
-  const order = ["在做", "排队中", "等你决定", "待核对", "已暂停", "已完成", "没做成", "已取消"];
+    // O6/P8: a pause without its receipt is 暂停中, never 已暂停.
+    : s === "PAUSED" ? "已暂停" : s === "PAUSING" ? "暂停中" : s === "NEEDS_CONFIRM" ? "等你决定" : s === "QUEUED" ? "排队中" : s === "UNKNOWN" ? "待核对" : "在做";
+  const order = ["在做", "排队中", "等你决定", "待核对", "暂停中", "已暂停", "已完成", "没做成", "已取消"];
   const counts = new Map<string, number>();
   for (const r of rows) counts.set(bucket(r.status), (counts.get(bucket(r.status)) ?? 0) + 1);
   const open = rows.filter(r => !["DONE", "FAILED", "CANCELLED"].includes(r.status)).slice(0, 5);
+  // G1: no task numbers or 子会话 in the main session; the task list has both.
   return [`你交给我的事一共 ${rows.length} 件：${order.filter(k => counts.get(k)).map(k => `${k} ${counts.get(k)}`).join("、")}。`,
-    ...open.map(r => `- ${r.receipt}「${r.title}」· ${bucket(r.status)}`),
-    "每件都在左侧「子会话」里，点开看进度。"].join("\n");
+    ...open.map(r => `- 「${r.title}」· ${bucket(r.status)}`),
+    "点右边任务列表里的一件，能看它每一步。"].join("\n");
 }
 
 /** PA-08: what MonitorBot remembers, answered locally from the saved preferences only. */
@@ -461,9 +468,6 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
   return state;
 }
 
-/** R7: the main session's reply when its main Bot reached for a tool: the work moved to a sub-session. */
-export const HANDED_OVER_NOTE = "这件事要在电脑上动手做，我没有在主会话里直接改文件或跑命令，改成交给子会话去办。";
-
 /**
  * R7: a permission card in the main session is turned into a task instead of
  * being shown. The main thread is interrupted first (nothing it started may go
@@ -497,8 +501,8 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
         title: BARE_REPLY.test(turn.message.trim()) ? PENDING_TITLE : taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor));
       const closed = await tx.query(`UPDATE monitor_chat_turns SET status='READY',answer=$6,native_run=$7::jsonb,version=version+1,
           updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND version=$5`,
-        [...owner(tx), out.turnId, out.version, HANDED_OVER_NOTE + "\n" + delegationAnswer([task]),
-          JSON.stringify({ ...rest, receipts: [...rest.receipts ?? [], "已转为子会话 · " + task.receipt] })]);
+        // G1/G9: the reply says what moni will do, nothing about sub-sessions, task numbers or why it moved.
+        [...owner(tx), out.turnId, out.version, delegationAnswer([task]), JSON.stringify(rest)]);
       if (!closed.rowCount) reject(409, "请求已变化");
       await tx.query(`UPDATE monitor_chats SET thread_id=COALESCE(thread_id,$5),updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
         [...owner(tx), out.id, thread]);

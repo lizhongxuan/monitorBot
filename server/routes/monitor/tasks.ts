@@ -15,7 +15,7 @@ import type { GoalState, GoalStopBody } from "../../../web/monitor/src/ledger-co
 
 // Review P2-2: task changes made by the owner's own command are recorded as actor "person" in task events.
 const person = (t: StoreTransaction) => t.query("SELECT set_config('app.actor','person',true)");
-import { alwaysConfirm, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
+import { alwaysConfirm, ANSWERED_ALREADY, answeredAlready, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, prefix } from "./native-bots.ts";
 import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
@@ -110,6 +110,9 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       const actor = requestActor(request);
       if (!enabled(config, actor)) throw Object.assign(new Error("此工作区未开放助手操作。"), { statusCode: 403 });
       const { id, confirmationId } = request.params;
+      // P12: the same card answered in another window says so, instead of 已失效.
+      if (await tx(request, t => answeredAlready(t, id, confirmationId)))
+        throw Object.assign(new Error(ANSWERED_ALREADY), { statusCode: 409 });
       // A server-side request (扩权, 合并, 发布, 告警) is answered here; an executor card goes back to the executor.
       const served = await tx(request, async t => {
         await person(t);

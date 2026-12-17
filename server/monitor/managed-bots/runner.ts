@@ -19,7 +19,7 @@ import {
   authorizationContext, evaluate, permissionAction, requestConfirmation, requestGrant, taskSandbox, taskWorkspace as taskFolder, type Evaluation,
 } from "../authorization.ts";
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
-import { blockedRoute, reportRule } from "../ledger/report.ts";
+import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
@@ -863,8 +863,13 @@ export async function enqueueManaged(tx: StoreTransaction, kind: string, input: 
 // R9: { ask } when the main Bot could not tell what to do; nothing is sent to a sub-Bot then.
 type Assigned = { plan: Plan; spec: SubBotSpec | null } | { ask: string };
 
-/** R9: the main session's reminder when the main Bot asks the owner instead of sending a task it cannot describe. */
-export const ASKED_IN_MAIN = "信息不够，没有交给子 Bot，已在主会话问你";
+/** R9: the task's line when the main Bot asks the owner instead of sending a task it cannot describe. */
+export const ASKED_IN_MAIN = "等你补充";
+
+/** Concurrency round 1: moni's own question on a task it cannot describe yet, answered like a sub-Bot's question card. */
+export const planAsk = (key: { taskId: string; revision: number; attempt: number }, question: string): Extract<ChatAction, { kind: "question" }> =>
+  ({ kind: "question", id: askCardId(key), turnId: sendIdOf(key), title: question, plain: question, plainBy: "moni",
+    detail: "回答后我按你说的安排，不用再说一遍。", options: [] });
 
 async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;
@@ -936,12 +941,21 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     return;
   }
   if ("ask" in planned.value) {
-    const question = planned.value.ask;
-    await failTask(deps, user, job, p, `${ASKED_IN_MAIN}：${question}`.slice(0, 500), "QUEUED", question);
-    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
-      VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
-      [randomUUID(), ...owner(tx), `plan-ask:${p.taskId}:${p.revision}`, p.taskId, p.revision, `${task.receipt} 要你补充`,
-        `${question}\n直接在主会话回答，我按你的回答重新交代。`.slice(0, 500)]));
+    // Concurrency round 1 (P1/P9, G5): moni's question is a 等你决定 card on this task, not a failed task with a
+    // reminder. It was FAILED + a "T-… 要你补充" line: not counted (3 waiting showed 1), and an answer typed in the
+    // main session reached nothing. The owner's answer revises the task (respondAsk) and moni plans it again.
+    const question = planned.value.ask.slice(0, 400);
+    await database.transaction(user, async tx => {
+      if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
+      const key = { taskId: p.taskId, revision: p.revision, attempt: task.attempt };
+      const card = planAsk(key, question);
+      const r = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',native_run=coalesce(native_run,'{}'::jsonb)||jsonb_build_object('pending',$8::jsonb),
+          summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$6 AND holder_seq=$7 AND status='QUEUED'`,
+        [...owner(tx), p.taskId, `${ASKED_IN_MAIN}：${question}`.slice(0, 500), p.revision, p.holderSeq, JSON.stringify(card)]);
+      if (!r.rowCount) return;
+      await openAsk(tx, key, card);
+      await armTitle(tx, p.taskId);
+    });
     return;
   }
   const { plan } = planned.value;

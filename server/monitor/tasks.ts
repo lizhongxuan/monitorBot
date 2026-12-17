@@ -766,14 +766,19 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     await set(`status='DONE',summary='监控已继续，马上检查一次',watch_state=watch_state-'paused'`, []);
     await enqueueWatch(tx, { taskId, revision: task.revision, holderSeq, attempt: task.attempt });
   } else if (body.kind === "pause") {
-    if (task.status === "QUEUED" && !dispatched) {
-      await set(`status='PAUSED',summary='已暂停，尚未开始执行'`, []);
+    if ((task.status === "QUEUED" || task.status === "NEEDS_CONFIRM") && !dispatched) {
+      // Concurrency round 1: moni's own question (nothing sent to a sub-Bot yet) pauses like a queued task; its card
+      // goes away (it would still count as 等你决定), and 继续 plans the task again.
+      await set(`status='PAUSED',summary='已暂停，尚未开始执行',native_run=native_run-'pending'`, []);
+      await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务已暂停'
+        WHERE ${scoped} AND task_id=$4 AND state='PENDING'`, [...keys, taskId]);
     } else if (task.status === "CHECKING") {
       // R6 P2-3: the sub-Bot is done; only the verifier runs. Its result goes to the retired holder and is dropped.
       await set(`status='PAUSED',summary='已暂停，这次验收作废；继续时重新验收'`, []);
     } else if (["QUEUED", "RUNNING", "NEEDS_CONFIRM"].includes(task.status) && dispatched) {
       status = "ACCEPTED";
-      await set(`status='PAUSING',summary='正在暂停，等待执行端确认'`, []);
+      // O6/P8 (X26): no receipt yet, so 暂停中; never 执行端 (G1).
+      await set(`status='PAUSING',summary='暂停中，停下了告诉你'`, []);
       await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision: task.revision, holderSeq, attempt: task.attempt, commandId, then: "pause" });
     } else reject(409, "当前状态不能暂停。");
   } else {

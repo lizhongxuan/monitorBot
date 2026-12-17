@@ -23,7 +23,7 @@ describe("按钮状态机", () => {
   it("每个状态的暂停、继续、修改与服务端规则一致", () => {
     const expected: Record<TaskStatus, [string, boolean, string]> = {
       QUEUED: ["pause", true, "暂停这件"], RUNNING: ["pause", true, "暂停这件"], NEEDS_CONFIRM: ["pause", true, "暂停这件"],
-      PAUSING: ["pause", false, "正在暂停…"], PAUSED: ["resume", true, "继续这件"], UNKNOWN: ["pause", false, "暂停这件"],
+      PAUSING: ["pause", false, "暂停中…"], PAUSED: ["resume", true, "继续这件"], UNKNOWN: ["pause", false, "暂停这件"],
       // R6 P2-3: acceptance can be paused (the result is dropped).
       CHECKING: ["pause", true, "暂停这件"], DONE: ["pause", false, "暂停这件"], FAILED: ["pause", false, "暂停这件"],
       CANCELLED: ["resume", false, "已取消"],
@@ -36,8 +36,10 @@ describe("按钮状态机", () => {
   });
   it("命令进行中时全部按钮禁用，暂停显示正在暂停", () => {
     const c = taskControls({ status: "RUNNING" }, "pause");
-    expect(c.primary).toMatchObject({ enabled: false, label: "正在暂停…" });
+    expect(c.primary).toMatchObject({ enabled: false, label: "暂停中…" });
     expect(c.revise.enabled).toBe(false);
+    // O6/P8: before the receipt the note says 暂停中, and never 执行端 (G1).
+    expect(taskControls({ status: "PAUSING" }, null).note).toBe("暂停中，停下了告诉你。");
     expect(taskControls({ status: "PAUSED" }, "resume").primary).toMatchObject({ enabled: false, label: "正在继续…" });
   });
   it("暂停没有回执的 UNKNOWN 如实写未确认是否已停止，其他 UNKNOWN 写待核对", () => {

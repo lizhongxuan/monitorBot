@@ -18,7 +18,7 @@ export const beforeAcceptance = (t: TaskView) => t.acceptance === "NONE" && BEFO
 
 const commandText: Record<TaskCommandView["kind"], string> = { pause: "你暂停了这件", resume: "你让这件继续", revise: "你改了要求" };
 const commandState: Record<TaskCommandView["status"], string> = {
-  ACCEPTED: "等执行端确认", APPLIED: "已生效", REJECTED: "没执行", UNKNOWN: "没确认结果", SUPERSEDED: "被后来的修改取代",
+  ACCEPTED: "正在停下", APPLIED: "已生效", REJECTED: "没执行", UNKNOWN: "没确认结果", SUPERSEDED: "被后来的修改取代",
 };
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
