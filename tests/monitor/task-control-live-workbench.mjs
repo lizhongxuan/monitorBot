@@ -74,8 +74,9 @@ try {
   const pause = process.env.MONITOR_LIVE_PAUSE;
   if (pause) {
     const t = (await call(owner, "tasks/" + pause)).body;
-    const rail = owner.locator(".mb-workspace > .mb-rail");
-    await owner.goto(url + "/#chat/" + t.sessionId);
+    // Design round 11: pause and resume are on the 任务 page's detail dock.
+    const rail = owner.locator(".task-dock");
+    await owner.goto(url + "/#tasks/t/" + t.id);
     await rail.getByRole("button", { name: "暂停", exact: true }).click();
     await rail.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 60000 });
     await rail.getByRole("button", { name: "继续", exact: true }).click();

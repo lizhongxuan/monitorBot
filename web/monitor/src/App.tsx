@@ -623,12 +623,14 @@ export function App() {
   const chatOpen = canChat && destination === "chat";
   // D10: 「我的设置」 (#settings/mine), for a member who talks to moni.
   const settingsOpen = canChat && destination === "settings";
-  const view: View = destination==="chat" || destination==="settings" ? "reviews" : destination==="todo" && !canChat ? "events"
+  // Design: the 任务 page, drawn by the chat workspace (it holds the tasks, cards and commands).
+  const tasksOpen = canChat && destination === "tasks";
+  const view: View = destination==="chat" || destination==="settings" || destination==="tasks" ? "reviews" : destination==="todo" && !canChat ? "events"
     : destination==="audit" && !isAdmin ? "health" : destination;
   // UI P1-3: the navigation marks 系统健康 when the local assistant service is offline.
   const assistantStatus = useAssistantStatus(canChat);
   // UI P2-10: the window title names the page, as in the design ("页名 · MonitorBot").
-  useEffect(() => { document.title = (chatOpen ? "Bot 对话" : settingsOpen ? "我的设置" : sections[view]) + " · MonitorBot"; }, [chatOpen, settingsOpen, view]);
+  useEffect(() => { document.title = (chatOpen ? "Bot 对话" : tasksOpen ? "任务" : settingsOpen ? "我的设置" : sections[view]) + " · MonitorBot"; }, [chatOpen, tasksOpen, settingsOpen, view]);
 
   if (data.session.state === "loading" || (!actor && authOptions===undefined)) return <LoadState state="loading" onRetry={() => void refresh()} />;
 
@@ -1429,12 +1431,12 @@ export function App() {
 
   return (
     <div className="work-shell">
-      <Header view={chatOpen?"chat":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
+      <Header view={chatOpen?"chat":tasksOpen?"tasks":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
-        ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && (canChat || (id!=="chat" && id!=="todo")) && (isAdmin||id!=="audit"))
-          .map(id=>({id,title:id==="chat"?"Bot 对话":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
+        ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && (canChat || (id!=="chat" && id!=="todo" && id!=="tasks")) && (isAdmin||id!=="audit"))
+          .map(id=>({id,title:id==="chat"?"Bot 对话":id==="tasks"?"任务":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「我的设置」.
         ...(canChat ? [
           {id:"mine-settings",title:"我的设置 · 设置",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、花钱上限",target:()=>{location.hash=mineHash("settings");}},
@@ -1450,8 +1452,9 @@ export function App() {
           <button type="button" onClick={()=>openEventDetails(incoming.id)}>新告警 · {incoming.title}</button>
           <button type="button" aria-label="收起告警提示" onClick={()=>setIncoming(undefined)}>×</button>
         </div>}
-      {canChat && actor && <div hidden={!chatOpen}>
+      {canChat && actor && <div hidden={!chatOpen && !tasksOpen}>
         <ChatWorkspace
+          page={tasksOpen ? "tasks" : "chat"}
           key={draftKey(actor)}
           scope={draftKey(actor)}
           linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)}
@@ -1461,7 +1464,7 @@ export function App() {
           saveAssistantName={async name=>{ setAssistantName((await assistantApi.save(name)).name); }}
           target={reviewTarget}
           clearTarget={() => setReviewTarget(undefined)}
-          visible={chatOpen}
+          visible={chatOpen || tasksOpen}
           simulator={canManagePairs}
           events={eventList}
           refresh={() => void refresh()}
@@ -1474,7 +1477,7 @@ export function App() {
       {settingsOpen && <main className="main-area tab-page mine-main" aria-label="我的设置">
         <MySettings name={assistantName} say={text=>{ setPrefill(text); navigate("chat"); }} toMain={()=>navigate("chat")} />
       </main>}
-      {!chatOpen && !settingsOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
+      {!chatOpen && !tasksOpen && !settingsOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
         <h1 className="sr-only">{sections[view]}</h1>
         {isDesk(view) ? pageContent : <div className="work-sheet">
           <div className="tab-strip">

@@ -66,7 +66,9 @@ try {
   assert.equal(mergeFourth.delegate, false);
 
   const openSettings = async () => {
-    await page.locator(".bot-pill").click();
+    // Design round 11: no moni pill in the head; Bot 设置 is under 会话设置.
+    await page.getByRole("button", { name: "会话设置" }).click();
+    await page.locator("dialog[open]").getByRole("button", { name: "Bot 设置" }).click();
     const dialog = page.getByRole("dialog", { name: "Bot 设置" });
     await dialog.getByLabel("记忆与偏好").waitFor();
     return dialog;

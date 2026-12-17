@@ -83,6 +83,13 @@ try {
       return route.fulfill({ json: { items, counts: counts(items), cursor: "1" } });
     });
     await page.route(/\/api\/monitor\/sessions(\?.*)?$/, route => route.fulfill({ json: { main: null, items: [] } }));
+    // The one 等你决定 source, with the rows it is counted from (here: the mocked tasks waiting on you, and one 异常).
+    await page.route(/\/api\/monitor\/pending$/, route => {
+      const items = [...tasks().filter(t => t.status === "NEEDS_CONFIRM").map(t => ({ part: "tasks", kind: "task", id: t.id, title: t.title, taskId: t.id })),
+        { part: "anomalies", kind: "event", id: "00000000-0000-4000-8000-000000000901", title: "候选版本遗漏修复", taskId: null }];
+      const n = p => items.filter(i => i.part === p).length;
+      return route.fulfill({ json: { main: n("main"), tasks: n("tasks"), anomalies: n("anomalies"), monitors: n("monitors"), total: items.length, items } });
+    });
     page.on("request", r => { if (r.url().endsWith("/api/monitor/chats/messages") && r.method() === "POST") sent.push(r.postDataJSON()); });
     return page;
   }
@@ -170,55 +177,58 @@ try {
   await page.reload();
   await page.locator(".mb-reply").getByText(/^我是 moni/).first().waitFor();
 
-  // 20+ sub-sessions: groups, counts, search, filter, long titles.
+  // 20+ sub-sessions. Design round 11: the left column is moni (with the one 等你决定 number) and every sub-session
+  // in one list, newest first; the right column is the task list (等你决定 / 进行中 / 已暂停 / 已完成) with a magnifier.
   const side = page.locator(".mb-workspace > .mb-side");
-  await side.getByText("等你决定", { exact: false }).first().waitFor();
-  // Roles review P1-7 (design): the top is only 「任务 N」 and a magnifier; four groups, 已暂停 its own, no filter tabs.
-  assert.match(await side.locator(".sub-head").innerText(), /^任务\s*22$/);
-  assert.equal(await side.getByRole("group", { name: "按状态筛选" }).count(), 0);
-  assert.deepEqual((await side.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ").replace(/ ?另 \d+ 件在别处 ›/, "")),
-    ["等你决定 3", "进行中 11", "已暂停 3", "已完成 3 · 2 件没完成"]);
-  // Final verify P2-4: 已完成 counts as 这次交办 and the rail do; failures (and said-not-done) are said apart.
-
-  assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), false);
-  const long = side.locator(".mb-sub-row").filter({ hasText: "依赖升级检查" });
-  assert.equal(await long.getAttribute("title"), tasks()[3].title);
-  assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
   const rail = page.locator(".mb-workspace > .mb-rail");
-  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3.*排队 3.*待核对 3.*等你决定 3.*暂停 3.*验收中 2/s);
-  // A paused task is not 进行中 anywhere (its own 已暂停 group; 暂停 3 in the counts).
-  assert.deepEqual(await rail.locator(".rail-stats b").allInnerTexts(), ["3", "11", "3"]);
-  // Final verify P2-4: nothing drops out of the rail either: the 2 failures are named under 已完成.
-  assert.equal(await rail.locator(".rail-stats .stat-note").innerText(), "另 2 件没完成");
+  await side.locator(".mb-sub-row").first().waitFor();
+  await side.locator(".mb-main-entry .entry-count").getByText("4", { exact: true }).waitFor();
+  assert.equal(await side.locator(".sub-group, .sub-head").count(), 0);
+  assert.equal(await side.locator(".mb-sub-row").count(), 22);
+  assert.deepEqual(await side.locator(".mb-sub-row strong").evaluateAll(els => els.slice(0, 2).map(e => e.textContent)), ["示例任务 22", "示例任务 21"]);
+  const long = side.locator(".mb-sub-row").filter({ hasText: "依赖升级检查" });
+  assert.match(await long.getAttribute("title"), new RegExp("^" + tasks()[3].title.replace(/[()（）]/g, ".") + " · "));
+  assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
+  await rail.locator(".sub-group").first().waitFor();
+  const heads = async () => (await rail.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
+  // 等你决定 is the one number (3 tasks + 1 异常 = 4); a paused task is not 进行中; 已完成 says its failures apart.
+  assert.deepEqual(await heads(), ["等你决定 4", "进行中 11", "已暂停 3", "已完成 3 · 2 件没完成"]);
+  assert.deepEqual(await rail.locator(".decision-row .sub-meta").allInnerTexts(), ["任务", "任务", "任务", "异常 · 在「异常」页"]);
+  assert.equal(await rail.locator("details.sub-group").evaluate(el => el.open), false);
   // The magnifier opens the search box with the cursor in it; Esc closes it and clears the words.
-  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
-  await side.getByRole("button", { name: "搜索任务" }).click();
-  assert.equal(await side.locator('input[aria-label="搜索任务"]').evaluate(el => el === document.activeElement), true);
-  await side.locator('input[aria-label="搜索任务"]').fill("代码助手");
-  assert.equal(await side.locator(".mb-sub-row:visible").count(), 11);
-  await side.locator('input[aria-label="搜索任务"]').press("Escape");
-  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
-  assert.equal(await side.locator(".mb-sub-row:visible").count(), 17);
-  await side.getByRole("button", { name: "搜索任务" }).click();
-  await side.locator('input[aria-label="搜索任务"]').fill("没有这个");
-  await side.getByText("没有符合条件的任务").waitFor();
-  await click("清除搜索");
-  assert.equal(await side.locator('input[aria-label="搜索任务"]').count(), 0);
-  // An old #tasks/<filter> address opens the list at that group (已完成 unfolds).
-  await page.evaluate(() => { location.hash = "#tasks/done"; });
-  await page.waitForFunction(() => document.querySelector(".mb-side details.sub-group[data-group=done]")?.hasAttribute("open"));
-  await page.evaluate(() => { location.hash = ""; });
-  await side.locator("details.sub-group > summary").click();
+  assert.equal(await rail.locator('input[aria-label="搜索任务"]').count(), 0);
+  await rail.getByRole("button", { name: "搜索任务" }).click();
+  assert.equal(await rail.locator('input[aria-label="搜索任务"]').evaluate(el => el === document.activeElement), true);
+  await rail.locator('input[aria-label="搜索任务"]').fill("代码助手");
+  assert.equal(await rail.locator(".task-row:not(.decision-row):visible").count(), 8);
+  await rail.locator('input[aria-label="搜索任务"]').press("Escape");
+  assert.equal(await rail.locator('input[aria-label="搜索任务"]').count(), 0);
+  await page.waitForFunction(() => document.activeElement?.matches(".mb-rail .task-search-toggle"), null, { timeout: 2000 });
+  await rail.getByRole("button", { name: "搜索任务" }).click();
+  await rail.locator('input[aria-label="搜索任务"]').fill("没有这个");
+  // As the design: 等你决定 keeps its head (the number still waits) and says nothing matched; no task row is left.
+  await rail.locator(".sub-group[data-group=ask]").getByText("没有符合的").waitFor();
+  assert.equal(await rail.locator(".task-row").count(), 0);
+  await rail.locator('input[aria-label="搜索任务"]').press("Escape");
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
+  // An old #tasks/<filter> address opens the 任务 page at that group (已完成 unfolds); a task row opens its detail there.
+  await page.evaluate(() => { location.hash = "#tasks/done"; });
+  await page.waitForFunction(() => document.querySelector(".task-list-panel details.sub-group[data-group=done]")?.hasAttribute("open"));
+  await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
+  await rail.locator('.task-row[data-row="task:00000000-0000-4000-8000-000000000002"]').click();
+  await page.locator(".task-reader h1").getByText("示例任务 2").waitFor();
+  assert.equal(new URL(page.url()).hash, "#tasks/t/00000000-0000-4000-8000-000000000002");
+  await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
 
-  // Keyboard: arrows move through the list, Enter opens, focus is visible.
+  // Keyboard: arrows move through the list, focus is visible; 已完成 stays open after a reload once opened.
   await side.getByRole("button", { name: "主会话 · moni" }).focus();
   await page.keyboard.press("ArrowDown");
   assert(await page.evaluate(() => document.activeElement?.classList.contains("mb-sub-row")));
   assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
-  await side.locator(".sub-group").filter({ hasText: "已完成" }).locator("summary").click();
+  await rail.locator("details.sub-group > summary").click();
   await page.reload();
-  assert.equal(await side.locator("details.sub-group").evaluate(el => el.open), true);
+  await rail.locator("details.sub-group").waitFor();
+  assert.equal(await rail.locator("details.sub-group").evaluate(el => el.open), true);
 
   // A sub-Bot's sub-session is read-only; "在主会话里说" returns with a prefilled draft.
   await field().fill("主会话里的草稿");
@@ -227,8 +237,8 @@ try {
   await page.locator(".mb-stream").getByText(/事件记录/).first().waitFor();
   assert.equal(await page.locator(".mb-compose textarea").count(), 0);
   await page.locator(".sub-readonly").getByText("子会话只读。要补充或改方向，在主会话告诉 moni。").waitFor();
-  await rail.getByText("任务详情").waitFor();
-  assert.match(await rail.innerText(), /执行者\s*代码助手[\s\S]*交代人\s*moni[\s\S]*编号\s*T-000001/);
+  // Design round 11: the sub-session's right column is the same task list, with this task marked.
+  await rail.locator(".rail-tasks .task-row[aria-current]").filter({ hasText: "订单导出加客户名称列" }).waitFor();
   // R9: one way back (the header's ‹ 主会话) and one way to say something (the read-only bar); the rail has neither.
   assert.equal(await rail.getByRole("button", { name: /回主会话|在主会话里说/ }).count(), 0);
   assert.equal(await page.getByRole("button", { name: /回主会话|在主会话里说|主会话$/ }).count(), 2);
@@ -277,7 +287,7 @@ try {
   assert.equal(await field().inputValue(), "");
 
   // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
-  await page.locator(".bot-pill").click();
+  await side.getByRole("button", { name: "Bot 设置" }).click();
   const settings = page.getByRole("dialog", { name: "Bot 设置" });
   assert.match(await settings.innerText(), /主 Bot[\s\S]*子 Bot[\s\S]*只读/);
   assert.doesNotMatch(await settings.innerText(), /新建助手|切换|绑定并使用|编辑/);
@@ -290,7 +300,7 @@ try {
   assert.deepEqual(patches, ["小助"]);
   await page.keyboard.press("Escape");
   await page.getByLabel("给 小助 发消息").waitFor();
-  assert.equal((await page.locator(".bot-pill").innerText()).trim(), "小助");
+  assert.equal((await side.locator(".mb-main-entry b").innerText()).trim(), "小助");
   await side.getByRole("button", { name: "主会话 · 小助" }).waitFor();
   await side.locator(".mb-sub-row").filter({ hasText: "示例任务 6" }).getByText(/^小助 ·/).waitFor();
   await page.reload();
@@ -347,12 +357,10 @@ try {
   await page.getByLabel("给 小助 发消息").waitFor();
   assert.equal(await field().inputValue(), "窄屏草稿");
   await click("查看详情");
-  await page.getByRole("dialog", { name: "详情" }).getByText("进度", { exact: true }).waitFor();
+  await page.getByRole("dialog", { name: "详情" }).locator(".rail-tasks h3").getByText("任务", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
   if (shots) {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const box = page.locator('.mb-workspace > .mb-side input[aria-label="搜索任务"]');
-    if (await box.count()) await box.fill("");
     await page.screenshot({ path: shots + "/1440-many.png", fullPage: false });
   }
   await field().fill("");

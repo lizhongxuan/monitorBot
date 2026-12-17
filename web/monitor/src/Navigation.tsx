@@ -7,10 +7,12 @@ export const sections = {
   overview: "运行总览",
 };
 export type View = keyof typeof sections;
-export type Destination = View | "chat" | "settings";
+export type Destination = View | "chat" | "settings" | "tasks";
 export const paths: Record<Destination,string> = {
   // 定法 21: 「我的设置」 is the first column of the settings page (#settings/mine/<block>/<row>).
   settings:"settings/mine",
+  // Design: the 任务 page (#tasks, #tasks/<group>, #tasks/t/<task id>).
+  tasks:"tasks",
   chat:"chat/main", todo:"desk/todo", events:"desk/events", reviews:"monitors/rules",
   requests:"monitors/requests", gaps:"monitors/gaps", capabilities:"monitors/catalog",
   health:"health/overview", notifications:"health/notifications", audit:"health/audit", overview:"overview",
@@ -25,6 +27,7 @@ export const isHealth = (view: Destination) => ["health","notifications","audit"
 const lines = {
   risk:"M10 4a2.3 2.3 0 0 1 4 0l8 14a2 2 0 0 1-2 3H4a2 2 0 0 1-2-3zM12 9v4m0 3v.2",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+  tasks:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
   computer:"M3 4h18v12H3zM12 16v4m-5 0h10",
   chat:"M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.3-4.8a9 9 0 1 1 16.7-4.7M8 10h8m-8 4h5",
   reviews:"M3 4h18v13H3zM12 17v4M8 21h8M6 11h3l2-4 3 7 2-3h2",
@@ -61,14 +64,14 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
       document.removeEventListener("focusin",close);
     };
   },[]);
-  const group = view==="chat" ? "chat" : view==="settings" ? "settings" : isDesk(view) ? "events" : isHealth(view) ? "health" : "reviews";
+  const group = view==="chat" ? "chat" : view==="tasks" ? "tasks" : view==="settings" ? "settings" : isDesk(view) ? "events" : isHealth(view) ? "health" : "reviews";
   return <header className="work-header">
     <div className="product"><Mark /><strong>MonitorBot</strong>{actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}</div>
     <nav aria-label="主导航">
-      {(["chat","events","reviews","health"] as const).map(id => id === "chat" && !canChat ? null :
+      {(["chat","tasks","events","reviews","health"] as const).map(id => (id === "chat" || id === "tasks") && !canChat ? null :
         <button key={id} aria-current={group===id ? "page":undefined} aria-description={id==="health" && healthAlert ? "有异常" : undefined}
           onClick={()=>navigate(id==="events" && canChat ? "todo" : id)}>
-          <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",reviews:"监控",events:"异常",health:"系统健康"}[id]}
+          <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",tasks:"任务",reviews:"监控",events:"异常",health:"系统健康"}[id]}
           {/* The name stays "系统健康"; the dot is announced through the description. */}
           {id==="health" && healthAlert && <span className="nav-signal" aria-hidden="true" />}
         </button>)}

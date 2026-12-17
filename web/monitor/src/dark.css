@@ -584,6 +584,88 @@
   :root .sub-progress {
     background: #141414;
   }
+  /* sessions.css */
+  :root .task-search input {
+    background: #141414 !important;
+  }
+  /* sessions.css */
+  :root .mb-workspace button.task-row[aria-current],
+  :root .task-main button.task-row[aria-current] {
+    background: #12112d;
+  }
+  /* sessions.css */
+  :root .mb-workspace .mb-latest {
+    background: #141414;
+    box-shadow: 0 1px 4px rgba(5, 9, 15, 0.071);
+  }
+  /* sessions.css */
+  :root .mb-workspace .mb-jump {
+    background: #141414;
+    border-color: #1f1b52;
+    box-shadow: 0 1px 4px rgba(5, 9, 15, 0.071);
+  }
+  /* sessions.css */
+  :root .mb-workspace .mb-jump:hover:enabled {
+    background: #0b0b25;
+  }
+  /* sessions.css */
+  :root .task-main {
+    --ink: #ced5e8;
+    --text: #a5b0c6;
+    --muted: #909aac;
+    --soft: #131721;
+    --violet: #746ecc;
+    --accent: #8479e6;
+    --edge: #2d3139;
+    --subtle: #919aab;
+    --t-amber: #f29527;
+    --t-amber-bg: #ffc866;
+    --t-green: #28f1be;
+    --t-green-bg: #8bdabe;
+    --t-blue: #4080d8;
+    --t-blue-bg: #66abff;
+    --t-red: #d15a65;
+    --t-red-bg: #ff6666;
+    --t-gray: #8492a9;
+    --t-gray-bg: #1b1f26;
+    background: #141921;
+    color: #c7d0e6;
+  }
+  /* sessions.css */
+  :root .task-list-panel,
+  :root .task-reader {
+    background: #141414;
+  }
+  /* sessions.css */
+  :root .task-dock {
+    background: #141414;
+  }
+  /* sessions.css */
+  :root .task-dock > button.mb-primary {
+    color: #f5f5f5;
+  }
+  /* sessions.css */
+  :root .task-dock .task-buttons button {
+    background: #141414;
+  }
+  /* sessions.css */
+  :root .task-dock .task-buttons button.mb-primary {
+    color: #f5f5f5;
+  }
+  /* sessions.css */
+  :root .task-main .task-confirm footer button,
+  :root .task-main .task-confirm .mb-options button {
+    background: #141414;
+  }
+  /* sessions.css */
+  :root .task-main .task-confirm footer button.mb-primary,
+  :root .task-main .task-confirm .mb-options button.mb-primary {
+    color: #f5f5f5;
+  }
+  /* sessions.css */
+  :root :is(.mb-workspace, .task-main) :is(.task-confirm, .mb-chat-notice):not(#_) {
+    background: #141414;
+  }
   /* styles.css */
   :root:root {
     --accent: #8479e6;

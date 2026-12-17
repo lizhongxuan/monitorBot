@@ -327,6 +327,27 @@ export function subBots(rows: SubRow[]) {
 export const botLoad = (b: { live: number; paused?: number }) =>
   b.live ? b.live + " 个进行中" : b.paused ? b.paused + " 个已暂停" : "空闲";
 
+/** Design (taskRows): the task list is the tasks (and the standing 细查记录), never the old chats. */
+export const taskRows = (rows: readonly SubRow[]) => rows.filter(r => r.taskId || r.triage);
+
+/** Design (subGroups): the left column is every sub-session, newest first, in one list. */
+export const recentRows = (rows: readonly SubRow[]) => [...rows].sort((a, b) =>
+  (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id));
+
+/** Design (taskStep): the line under a task's title: where it is now. */
+export function taskStepText(row: Pick<SubRow, "status" | "summary" | "steps">): string {
+  if (row.status === "DONE") return "已做完";
+  if (row.status === "PAUSED") return "暂停中，进度已保存";
+  const last = row.steps?.at(-1);
+  return row.summary || (last ? stepLine(last) : "") || "还没开始";
+}
+
+/** Design: an address for the task page. #tasks, #tasks/<group> (scrolls to it) or #tasks/t/<task id> (opens it). */
+export const taskHash = (taskId?: string) => "#tasks" + (taskId ? "/t/" + taskId : "");
+export function hashTask(hash: string): string | undefined {
+  return /^#tasks\/t\/([0-9a-f-]{36})$/i.exec(hash)?.[1]?.toLowerCase();
+}
+
 export const sayInMainPrefix = (title: string) => `关于子会话「${title}」：`;
 export function appendLine(draft: string, line: string) {
   return draft.trim() ? draft.replace(/\s*$/, "") + "\n" + line : line;

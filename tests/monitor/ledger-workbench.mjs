@@ -115,47 +115,50 @@ try {
 
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
-  // Rail: two hand-overs, unfinished first; the single task is not a group.
-  const batches = rail.locator(".rail-batch");
-  await batches.first().waitFor();
-  assert.equal(await batches.count(), 2);
-  assert.match(await batches.nth(0).innerText(), /这次交办 · 1\/3 完成[\s\S]*订单导出加列，顺便查依赖/);
-  assert.match(await batches.nth(1).innerText(), /这次交办 · 1\/2 完成 · 1 件没完成[\s\S]*同步日历，整理周报/);
+  // Design round 11: the right column is the task list (no 这次交办 rows there); a hand-over is opened from its result line.
+  await rail.locator(".rail-tasks .task-row").first().waitFor();
+  assert.equal(await rail.locator(".rail-batch").count(), 0);
   // Merged result: one notice in the main session, plain text.
   const notice = page.locator(".mb-goal-result");
   await notice.waitFor();
   assert.match(await notice.innerText(), /这次交办的结果[\s\S]*2 件都有结果：1 件完成，1 件没完成[\s\S]*T-000004「同步日历」 · 没完成/);
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
 
-  // Click a hand-over: the left list shows only its items, with 全部暂停 and 看全部.
-  await batches.nth(0).click();
+  // The notice opens its hand-over in the left list and marks itself read.
+  await notice.getByRole("button", { name: "在左侧看这组" }).click();
   const bar = side.locator(".batch-bar");
+  await bar.getByText(/1\/2 完成 · 1 件没完成/).waitFor();
+  assert.equal(await side.locator(".mb-sub-row").count(), 2);
+  assert.deepEqual(reads, [uid(950)]);
+  await bar.getByRole("button", { name: "看全部" }).click();
+  await bar.waitFor({ state: "detached" });
+  assert.equal(await side.locator(".mb-sub-row").count() >= 6, true);
+
+  // The unfinished hand-over: only its items, with 全部暂停 (one stop for a double click) and 看全部.
+  // It is reached from any of its tasks on the 任务 page.
+  await rail.locator(".task-row").filter({ hasText: "订单导出加列" }).click();
+  await page.locator(".task-reader h1").getByText("订单导出加列", { exact: true }).waitFor();
+  await page.locator(".task-reader .task-goal").getByText(/这次交办 · 1\/3 完成 · 订单导出加列，顺便查依赖 · 在左侧看这组/).click();
   await bar.waitFor();
+  assert.match(await bar.innerText(), /这次交办 · 1\/3 完成/);
   assert.equal(await side.locator(".mb-sub-row").count(), 3);
   await bar.getByRole("button", { name: "全部暂停" }).dblclick();
   await bar.getByText(/已暂停 2 件，1 件已结束或正在确认，没动/).waitFor();
   assert.equal(stops.length, 1, "a double click sends one stop");
   assert.equal(stops[0].id, GOAL);
   assert.match(stops[0].requestId, /^goal-stop-/);
-  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].filter(r => r.textContent.includes("已暂停")).length === 2, null, { timeout: 15000 });
+  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].filter(r => r.title.endsWith(" · 已暂停")).length === 2, null, { timeout: 15000 });
   if (shots) await page.screenshot({ path: shots + "/1440-batch.png" });
   await bar.getByRole("button", { name: "看全部" }).click();
   await bar.waitFor({ state: "detached" });
-  assert.equal(await side.locator(".mb-sub-row").count() >= 6, true);
 
-  // The notice opens its hand-over in the list and marks itself read.
-  await notice.getByRole("button", { name: "在左侧看这组" }).click();
-  await side.locator(".batch-bar").getByText(/1\/2 完成 · 1 件没完成/).waitFor();
-  assert.equal(await side.locator(".mb-sub-row").count(), 2);
-  assert.deepEqual(reads, [uid(950)]);
-  // A status filter from the rail shows the whole list again.
-  await rail.getByRole("button", { name: /进行中 \d+ 个/ }).click();
-  await side.locator(".batch-bar").waitFor({ state: "detached" });
-
-  // Review P0-2: the "子 Bot 说做不下去" card is a two-way choice: no text box, no 拒绝; the cut is said.
+  // Review P0-2 + design round 11: the "子 Bot 说做不下去" card is a two-way choice (no text box, no 拒绝) with one plain
+  // line in view; the sub-Bot's words, the cut and the rules are under 看原话.
   const choice = page.locator('.task-confirm.choice-only[data-confirm="' + uid(7) + '"]');
   await choice.waitFor();
-  assert.match(await choice.innerText(), /需要你决定[\s\S]*子 Bot 说做不下去[\s\S]*没有日历权限…（已截去 12 字，原文见子会话）[\s\S]*只能二选一/);
+  assert.match(await choice.innerText(), /等你决定 · [\s\S]*同步日历[\s\S]*这件做不下去，我停在这里了[\s\S]*没有日历权限/);
+  await choice.locator(".card-raw > summary").click();
+  assert.match(await choice.locator(".card-raw").innerText(), /子 Bot 说：没有日历权限…（已截去 12 字，原文见子会话）[\s\S]*只能二选一/);
   assert.equal(await choice.locator("textarea").count(), 0);
   assert.equal(await choice.getByRole("button", { name: "拒绝" }).count(), 0);
   if (shots) await page.screenshot({ path: shots + "/1440-choice.png" });
@@ -163,12 +166,13 @@ try {
   await choice.waitFor({ state: "detached" });
   assert.deepEqual(answers, [{ behavior: "answer", message: "再返工一次" }]);
 
-  // P1-5: the sub-session's rail shows what the sub-Bot said, with the cut and its files.
-  await side.locator(".mb-sub-row").filter({ hasText: "单独一件事" }).click();
-  const said = rail.getByLabel("子 Bot 的汇报");
+  // P1-5: the task's detail (任务 page, 谁在做) shows what the sub-Bot said, with the cut and its files.
+  await rail.locator(".task-row").filter({ hasText: "单独一件事" }).click();
+  const said = page.locator(".task-reader").getByLabel("子 Bot 的汇报");
   await said.waitFor();
   assert.match(await said.innerText(), /子 Bot 说：导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格：out\/orders\.csv[\s\S]*以独立验收为准/);
   if (shots) await page.screenshot({ path: shots + "/1440-report.png" });
+  await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
   await side.getByRole("button", { name: "主会话 · moni" }).click();
 
   // 390 px: nothing overflows.

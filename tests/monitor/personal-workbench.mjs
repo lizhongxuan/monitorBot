@@ -125,7 +125,9 @@ try{
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   // The member talks to one main Bot (moni); there is no Bot picker or direct chat.
   assert.equal(await page.locator(".native-picker,.new-thread").count(),0);
-  await page.locator(".bot-pill").click();
+  // Design round 11: the main head has no moni pill; Bot 设置 is under 会话设置 (and the left column's foot).
+  await page.getByRole("button",{name:"会话设置"}).click();
+  await page.locator("dialog[open]").getByRole("button",{name:"Bot 设置"}).click();
   const settings=page.locator("dialog[open]");
   assert.equal(await settings.getByLabel("主 Bot 名称").inputValue(),"moni");
   await settings.getByText("模型服务",{exact:true}).waitFor();

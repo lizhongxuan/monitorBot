@@ -69,7 +69,8 @@ try {
     assert.equal(await header.locator("h1").count(),0);
     // One main Bot: no picker, new-chat, history or guide entries.
     assert.equal(await page.locator(".native-picker,.new-thread,.nav-guide,.mb-history-row").count(),0);
-    assert.equal((await header.locator(".bot-pill").innerText()).trim(),"moni");
+    // Design round 11: the main head carries no moni pill and no count; they are on the left column's main entry.
+    assert.equal(await header.locator(".bot-pill,.head-pending").count(),0);
     const toggle = header.locator(".rail-toggle");
     const box = await toggle.boundingBox();
     const column = await page.locator(".mb-chat").boundingBox();
@@ -85,7 +86,7 @@ try {
       assert(await rail.isVisible());
     } else {
       await click("查看详情");
-      await page.getByRole("dialog",{name:"详情"}).getByText("进度",{exact:true}).waitFor();
+      await page.getByRole("dialog",{name:"详情"}).locator(".rail-tasks h3").getByText("任务",{exact:true}).waitFor();
       await page.keyboard.press("Escape");
     }
     if (width >= 1160) {
@@ -102,7 +103,8 @@ try {
       await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-sessions.png"});
     if (width < 1160) await page.keyboard.press("Escape");
   };
-  await page.locator(".bot-pill").click();
+  await click("会话设置");
+  await page.locator("dialog[open]").getByRole("button",{name:"Bot 设置"}).click();
   const settings=page.getByRole("dialog").filter({hasText:"Bot 设置"});
   await settings.waitFor();
   assert.doesNotMatch(await settings.innerText(),/发送方式|按 Enter 发送|对话指南|退出登录后重置/);

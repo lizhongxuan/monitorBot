@@ -11,6 +11,35 @@ export function pendingSplit(parts: Omit<PendingSplit, "total">): PendingSplit {
   return { ...s, total: s.main + s.tasks + s.anomalies + s.monitors };
 }
 
+/**
+ * Design (taskGroupsHtml, 等你决定 group): each waiting thing is one row with what it is and where it waits.
+ * part: which of the four counts it adds to. kind: task (a task waits on you), ask (moni's ask card), revoke (the
+ * 撤回哪一次 card), event (an open 异常), rule / collector (a monitor draft to review), gap (a missing data source),
+ * plugin (the install-a-plugin card), source-off (a monitor whose source plugin was stopped).
+ */
+export type PendingPart = "main" | "tasks" | "anomalies" | "monitors";
+export type PendingKind = "task" | "ask" | "revoke" | "event" | "rule" | "collector" | "gap" | "plugin" | "source-off";
+export interface PendingItem { part: PendingPart; kind: PendingKind; id: string; title: string; taskId: string | null }
+/** GET /api/monitor/pending: the split and the rows it is counted from. */
+export interface PendingView extends PendingSplit { items: PendingItem[] }
+
+export function pendingFromItems(items: readonly Pick<PendingItem, "part">[]): PendingSplit {
+  const n = (p: PendingPart) => items.filter(i => i.part === p).length;
+  return pendingSplit({ main: n("main"), tasks: n("tasks"), anomalies: n("anomalies"), monitors: n("monitors") });
+}
+
+/** Design: the line under a waiting row's title, saying what it is and where it waits. */
+export function pendingPlace(item: Pick<PendingItem, "part" | "kind">): string {
+  switch (item.kind) {
+    case "event": return "异常 · 在「异常」页";
+    case "rule": case "collector": return "监控草稿 · 在监控页「监控需求」";
+    case "gap": return "缺的数据来源 · 在监控页「AI 述求箱」";
+    case "plugin": return "缺的数据来源 · 卡在主会话，监控页「AI 述求箱」里也是这张";
+    case "source-off": return "数据中断 · 在监控页「监控列表」";
+    default: return item.part === "main" ? "主会话" : "任务";
+  }
+}
+
 /** True when the parts add up to the total: the check behind every place that shows the split. */
 export const pendingAddsUp = (p: PendingSplit) => p.main + p.tasks + p.anomalies + p.monitors === p.total;
 

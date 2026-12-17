@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, mergeTasks, rowMeta, sayInMainPrefix, statusMeta, subBots } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, mergeTasks, recentRows, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -226,5 +226,29 @@ describe("D2 定法 8：细查只有一个常驻子会话", () => {
     // Standing: between triages it stays under 进行中, never in the folded 已完成.
     expect(rowMeta({ ...triage[0]!, status: "DONE" })).toMatchObject({ label: "常驻 · 没在查", group: "run" });
     expect(rowMeta({ ...triage[0]!, status: "RUNNING" })).toMatchObject({ label: "运行中", group: "run" });
+  });
+});
+
+describe("design round 11: the task list, the left list and the task page address", () => {
+  const row = (id: string, extra: Partial<SubRow> = {}): SubRow => ({ id, chatId: id, taskId: null, receipt: null, title: id, exec: "代码助手",
+    ownerKind: "sub", status: "RUNNING", summary: "", updatedAt: at(1), readOnly: true, ...extra });
+  it("the task list holds tasks and the standing 细查记录, never old chats; the left list is newest first", () => {
+    const rows = [row("old", { ownerKind: "legacy", updatedAt: at(9) }), row("t1", { taskId: "x1", updatedAt: at(2) }), row("triage", { triage: true, updatedAt: at(5) })];
+    expect(taskRows(rows).map(r => r.id)).toEqual(["t1", "triage"]);
+    expect(recentRows(rows).map(r => r.id)).toEqual(["old", "triage", "t1"]);
+  });
+  it("says where a task is now, as the design's taskStep", () => {
+    expect(taskStepText(row("a", { status: "DONE", summary: "已完成" }))).toBe("已做完");
+    expect(taskStepText(row("a", { status: "PAUSED", summary: "已暂停" }))).toBe("暂停中，进度已保存");
+    expect(taskStepText(row("a", { summary: "已加列，正在跑导出测试 2/3" }))).toBe("已加列，正在跑导出测试 2/3");
+    expect(taskStepText(row("a", { steps: [{ at: 0, label: "运行命令", target: "npm test", result: "成功" } as never] }))).toBe("运行命令 · npm test");
+    expect(taskStepText(row("a"))).toBe("还没开始");
+  });
+  it("#tasks/t/<id> opens one task; other addresses do not", () => {
+    const id = "00000000-0000-4000-8000-000000000003";
+    expect(taskHash(id)).toBe("#tasks/t/" + id);
+    expect(hashTask(taskHash(id))).toBe(id);
+    expect(hashTask("#tasks/ask")).toBeUndefined();
+    expect(hashTask("#tasks/t/../x")).toBeUndefined();
   });
 });

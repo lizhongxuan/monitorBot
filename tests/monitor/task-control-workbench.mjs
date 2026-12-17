@@ -140,7 +140,16 @@ try {
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
   const row = title => side.locator(".mb-sub-row").filter({ hasText: title });
-  const stateOf = async title => (await row(title).locator(".sub-state").innerText()).trim();
+  // Design round 11: a left row names its state in its title and screen-reader name ("消息筛选 · 运行中").
+  const stateOf = async title => (await row(title).getAttribute("title")).split(" · ").at(-1);
+  // Pause, resume, revise, acceptance and tokens live on the 任务 page's detail (#tasks/t/<id>).
+  const detail = page.locator(".task-reader");
+  const openTask = async title => {
+    const t = [...tasks.values()].find(x => x.title === title);
+    await page.evaluate(id => { location.hash = "#tasks/t/" + id; }, t.id);
+    await detail.locator("h1").getByText(title, { exact: true }).waitFor();
+  };
+  const toChat = () => page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
   const field = () => page.locator(".mb-compose textarea");
 
   // Confirmation cards in the main session: action, target, validity; ALWAYS_CONFIRM is loud.
@@ -176,22 +185,27 @@ try {
 
   // Pause one task: "正在暂停…" until PAUSED; the other task keeps running.
   assert.equal(await stateOf("订单导出"), "运行中");
-  await row("消息筛选").click();
-  await rail.getByRole("button", { name: "暂停", exact: true }).dblclick();
-  await rail.getByRole("button", { name: "正在暂停…" }).waitFor();
+  // The right column's task row opens the task's detail on the 任务 page, where its controls are.
+  await rail.locator(".task-row").filter({ hasText: "消息筛选" }).click();
+  await detail.locator("h1").getByText("消息筛选", { exact: true }).waitFor();
+  const dock = page.locator(".task-dock");
+  await dock.getByRole("button", { name: "暂停", exact: true }).dblclick();
+  await dock.getByRole("button", { name: "正在暂停…" }).waitFor();
   assert.equal(commands.filter(c => c.kind === "pause").length, 1, "a double click sends one pause");
-  await rail.getByText(/已发出暂停/).first().waitFor();
+  await dock.getByText(/已发出暂停|等执行端确认/).first().waitFor();
   assert.equal(await stateOf("消息筛选"), "暂停中");
-  if (shots) await page.screenshot({ path: shots + "/1440-sub-pausing.png" });
-  await rail.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 15000 });
+  if (shots) await page.screenshot({ path: shots + "/1440-task-pausing.png" });
+  await dock.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 15000 });
   assert.equal(await stateOf("消息筛选"), "已暂停");
   assert.equal(await stateOf("订单导出"), "运行中");
-  assert.match(await page.locator(".mb-workspace > .mb-rail").innerText(), /已暂停，已有产物保留/);
+  // The paused task leaves 进行中 for its own 已暂停 group, in the task page list and the chat's right column alike.
+  await page.locator(".task-list-panel .sub-group[data-group=pause]").getByText("消息筛选").waitFor();
 
-  // Counters follow: back in the main session the paused count shows it.
+  // Counters follow: back in the main session the right column's groups show it.
+  await toChat();
   await side.getByRole("button", { name: "主会话 · moni" }).click();
-  await rail.getByLabel("任务计数").waitFor();
-  assert.match(await rail.getByLabel("任务计数").innerText(), /运行 3[\s\S]*暂停 1/);
+  await rail.locator(".sub-group[data-group=pause]").getByText("消息筛选").waitFor();
+  assert.match(await rail.locator(".sub-group[data-group=run] h4").innerText(), /进行中\s*3/);
 
   // Resume by natural language in the main session.
   await field().fill("继续 T-000002");
@@ -199,16 +213,16 @@ try {
   await page.locator(".mb-notice").getByText(/T-000002「消息筛选」：已继续/).waitFor();
   assert.deepEqual(commands.at(-1), { id: uid(2), requestId: commands.at(-1).requestId, kind: "resume", expectedRevision: 1 });
   assert.equal(await field().inputValue(), "");
-  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].some(r => r.textContent.includes("消息筛选") && r.textContent.includes("排队")));
+  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].some(r => r.title === "消息筛选 · 排队"));
 
-  // Revise from the sub-session: the main session opens with the task named; a 409 is explained.
-  await row("订单导出").click();
-  // Retest2 P2-1: the sub-Bot task's token use against its budget shows in the rail, and an estimated figure is labelled 估算.
-  await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
-  const tokenText = await rail.locator(".task-tokens").innerText();
+  // Revise from the task page: the main session opens with the task named; a 409 is explained.
+  await openTask("订单导出");
+  // Retest2 P2-1: the sub-Bot task's token use against its budget shows under 现在在哪一步, and an estimated figure is labelled 估算.
+  await detail.getByRole("heading", { name: "Token 用量" }).waitFor();
+  const tokenText = await detail.locator(".task-tokens").innerText();
   assert.match(tokenText, /估算/);
   assert.match(tokenText, /已用 4[,，]?096 \/ 预算 5[,，]?000（剩 904）/);
-  await rail.getByRole("button", { name: "修改", exact: true }).click();
+  await page.locator(".task-dock").getByRole("button", { name: "修改", exact: true }).click();
   await page.locator(".revise-choice").getByText("修改 T-000001「订单导出」 · 基于第 1 版").waitFor();
   assert.equal(new URL(page.url()).hash, "#chat/main");
   assert.equal(await field().getAttribute("placeholder"), "写下要怎么改，例如：加一列客户名称");
@@ -228,35 +242,33 @@ try {
   assert.equal(await page.locator(".revise-choice").count(), 0);
 
   // Acceptance: only a passed check of the current revision is "已交付"; older results are archive only.
-  await side.locator("details.sub-group > summary").click();
-  await row("周报整理").click();
-  await rail.getByText("已交付 · 验收通过").waitFor();
-  assert.match(await rail.innerText(), /字段齐全[\s\S]*金额核对[\s\S]*12 条一致/);
-  await rail.getByText("旧版本，仅归档", { exact: true }).first().click();
-  assert.match(await rail.innerText(), /第 1 版 · 第 1 次 · 需求已更新：旧版缺客户名称列/);
-  await row("依赖检查").click();
-  await rail.getByText("已完成，未验收").waitFor();
-  assert.doesNotMatch(await rail.innerText(), /已交付/);
-  assert.match(await rail.innerText(), /还没有验收证据/);
+  await openTask("周报整理");
+  await detail.getByText("已交付 · 验收通过").waitFor();
+  assert.match(await detail.innerText(), /字段齐全[\s\S]*金额核对[\s\S]*12 条一致/);
+  await detail.getByText("旧版本，仅归档", { exact: true }).first().click();
+  assert.match(await detail.innerText(), /第 1 版 · 第 1 次 · 需求已更新：旧版缺客户名称列/);
+  await openTask("依赖检查");
+  await detail.getByText("已完成，未验收").waitFor();
+  assert.doesNotMatch(await detail.innerText(), /已交付/);
+  assert.match(await detail.innerText(), /还没有验收证据/);
 
   // An unconfirmed pause is shown as such, never as paused.
-  await row("订单导出").click();
-  await rail.getByRole("button", { name: "暂停", exact: true }).click();
-  await rail.getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
-  assert.equal(await rail.getByRole("button", { name: "继续", exact: true }).count(), 0);
+  await openTask("订单导出");
+  await page.locator(".task-dock").getByRole("button", { name: "暂停", exact: true }).click();
+  await page.locator(".task-dock").getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
+  assert.equal(await page.locator(".task-dock").getByRole("button", { name: "继续", exact: true }).count(), 0);
   assert.equal(await stateOf("订单导出"), "待核对");
 
-  // 390 px: controls sit in the read-only bar; cards fit the width.
+  // 390 px: the task page shows the list first, then one task with its controls; cards fit the width.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "主会话", exact: true }).click();
+  await toChat();
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-main-confirm.png" });
-  await page.getByRole("button", { name: "查看会话" }).click();
-  await page.getByRole("dialog", { name: "会话" }).locator(".mb-sub-row").filter({ hasText: "消息筛选" }).click();
-  await page.locator(".sub-readonly .task-controls").waitFor();
+  await openTask("消息筛选");
+  await page.locator(".task-dock .task-controls").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
-  if (shots) await page.screenshot({ path: shots + "/390-sub-controls.png" });
+  if (shots) await page.screenshot({ path: shots + "/390-task-controls.png" });
   assert.deepEqual(errors, []);
   console.log("PASS: confirm allow/deny/expiry + ALWAYS_CONFIRM, pause one (other unchanged), resume by words, revise prefill + 409, acceptance, unconfirmed stop, 390");
 } finally {
