@@ -9,7 +9,7 @@ import { isChoiceCard, plainFallback } from "./ledger-contract";
 const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
 const archivedStatus: Record<string, string> = { DONE: "当时已完成", FAILED: "当时没做成", RUNNING: "当时在做", QUEUED: "当时在排队", PAUSED: "当时已暂停", CHECKING: "当时在验收" };
 const commandState: Record<TaskCommandView["status"], string> = {
-  ACCEPTED: "等待执行端确认", APPLIED: "已生效", REJECTED: "未执行", UNKNOWN: "未确认结果", SUPERSEDED: "已被后来的修改取代",
+  ACCEPTED: "正在停下", APPLIED: "已生效", REJECTED: "未执行", UNKNOWN: "未确认结果", SUPERSEDED: "已被后来的修改取代",
 };
 
 // Pause / resume / revise for one task. Commands go through

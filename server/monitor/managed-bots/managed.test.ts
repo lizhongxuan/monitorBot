@@ -1737,9 +1737,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await say("可以");
       const [empty] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
       const [asked] = await settle([empty!.id]);
-      expect(asked).toMatchObject({ status: "FAILED", owner: { kind: "main" }, summary: expect.stringContaining("已在主会话问你：你说的「可以」是指哪件事？") });
+      // Concurrency round 1 (P1/P9, G5): moni's question is a 等你决定 card on the task (it was FAILED + a reminder,
+      // not counted, and a typed answer reached nothing).
+      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", owner: { kind: "main" }, summary: "等你补充：你说的「可以」是指哪件事？",
+        confirmation: { action: { kind: "question", title: "你说的「可以」是指哪件事？" } } });
       expect(await q("SELECT 1 FROM monitor_tasks WHERE id=$1 AND managed_bot_id IS NOT NULL", [empty!.id])).toEqual([]);
-      expect((await q<{ body: string }>("SELECT body FROM monitor_reminders WHERE task_id=$1", [empty!.id]))[0]!.body).toContain("你说的「可以」是指哪件事？");
+      expect(await q("SELECT 1 FROM monitor_reminders WHERE task_id=$1", [empty!.id])).toEqual([]);
+      const pending = (await api("GET", "/pending")).json<{ total: number; items: { taskId: string | null }[] }>();
+      expect(pending.items.filter(i => i.taskId === empty!.id)).toHaveLength(1);
+      // The answer revises the task, and moni plans it again with the question and the answer in it.
+      const answered = await api("POST", `/tasks/${empty!.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "写一个 [R9笔记] 记事本" });
+      expect(answered.statusCode, answered.body).toBe(200);
+      expect(answered.json<TaskView>()).toMatchObject({ status: "QUEUED", revision: 2 });
+      expect((await q<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=2", [empty!.id]))[0]!.spec)
+        .toContain("主人的回答：写一个 [R9笔记] 记事本");
+      // A second answer on the same card (another window) is refused, nothing is recorded twice (P12).
+      const again = await api("POST", `/tasks/${empty!.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "再答一次" });
+      expect(again.statusCode).toBe(409);
+      expect(again.body).toContain("这张已经答过了");
+      expect((await q("SELECT 1 FROM monitor_task_revisions WHERE task_id=$1", [empty!.id])).length).toBe(2);
     } finally { fake.hooks.mainChat = undefined; fake.hooks.sub = sub; }
   }, 60_000);
 

@@ -732,6 +732,13 @@ export async function consumeActionConfirmation(tx: StoreTransaction, input: { t
     actionDigest: requestDigest([input.action, request]), targetDigest: bindingDigest(task, request) });
 }
 
+/** P12: true when the owner already answered this card (in this window or another); a second answer is refused. */
+export async function answeredAlready(tx: StoreTransaction, taskId: string, id: string): Promise<boolean> {
+  return !!(await tx.query(`SELECT 1 FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND id=$5
+    AND state IN ('APPROVED','DENIED','CONSUMED') AND decision IS NOT NULL`, [...owner(tx), taskId, id])).rowCount;
+}
+export const ANSWERED_ALREADY = "这张已经答过了，不用再答。";
+
 /** The action a confirmation is for, or undefined if it is not this task's. */
 export async function confirmationAction(tx: StoreTransaction, taskId: string, id: string): Promise<string | undefined> {
   return (await tx.query<{ action: string }>(`SELECT action FROM monitor_confirmations WHERE ${scoped} AND task_id=$4 AND id=$5`,
