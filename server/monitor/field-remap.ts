@@ -137,8 +137,8 @@ export async function verifyRemap(input: VerifyInput): Promise<Check[]> {
     const first = input.fresh.map((event) => outcome(v2, event.payload));
     const again = [...input.fresh, ...input.fresh].map((event) => outcome(v2, event.payload)).slice(input.fresh.length);
     const ok = ids.length > 0 && new Set(ids).size === ids.length && stable(first) === stable(again);
-    return { id: "duplicate", ok, detail: ok ? `同一批 ${ids.length} 条数据判两次结果一致，这批数据里来源事件号不重复。`
-      : "重复判断结果不一致，或新数据里有重复的来源事件号。" };
+    return { id: "duplicate", ok, detail: ok ? `同一批 ${ids.length} 条数据判两次结果一致，这批数据里来源异常编号不重复。`
+      : "重复判断结果不一致，或新数据里有重复的来源异常编号。" };
   };
   const fresh = async (): Promise<Check> => {
     if (!input.fresh.length) return { id: "fresh", ok: false, detail: "故障开始后还没有新数据。" };

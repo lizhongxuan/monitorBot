@@ -107,7 +107,7 @@ export function sourceDelivery(capability: {
   }
   if (profile.incrementalQuery && !reader) return off("来源支持查询，但本机还没有它的读取适配器。");
   if (profile.push === "BEST_EFFORT") {
-    return { mode: "SUBSCRIBE", label: "推送（不保证送达）", declared, backfill: false, reason: "只能接收推送，丢失的事件无法补查，会显示缺失区间。" };
+    return { mode: "SUBSCRIBE", label: "推送（不保证送达）", declared, backfill: false, reason: "只能接收推送，丢失的异常无法补查，会显示缺失区间。" };
   }
   return off("来源既不推送也不能查询。");
 }

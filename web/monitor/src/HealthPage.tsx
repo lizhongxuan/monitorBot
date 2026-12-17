@@ -21,6 +21,33 @@ function Readings({ health }: Pick<Props, "health">) {
   </span>;
 }
 
+const clockOf = (v: string | null) => v ? new Date(v).toLocaleTimeString("zh-CN", { hour12: false }) : "--";
+/** 4 秒 / 5 分 2 秒 / 1 小时 3 分. */
+export function spanText(ms: number | null): string {
+  if (ms == null) return "--";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} 秒`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分${s % 60 ? ` ${s % 60} 秒` : ""}`;
+  return `${Math.floor(s / 3600)} 小时${Math.floor(s % 3600 / 60) ? ` ${Math.floor(s % 3600 / 60)} 分` : ""}`;
+}
+
+/** Design (health 「发现与送达时延」): the latest alerts' stage times; a missing time is 「--」 with the reason under the row. */
+export function LatencyTable({ rows }: { rows: NonNullable<Health["latency"]> }) {
+  return <section className="hp-box hp-latency" aria-label="发现与送达时延">
+    <div className="mb-line"><h3>发现与送达时延</h3><small>最近 24 小时的 {rows.length} 条告警</small></div>
+    {rows.length ? <div className="table-wrap"><table>
+      <thead><tr><th>异常 · 接入</th><th>源头发生</th><th>采集</th><th>触发</th><th>研判</th><th>送达</th><th>发生 → 发现 / 发现 → 通知</th></tr></thead>
+      <tbody>{rows.map(r => <tr key={r.eventId}>
+        <td>{r.title}<small>{r.mode}</small>{r.missing.length > 0 && <small>{r.missing.join("；")}</small>}</td>
+        <td>{clockOf(r.happenedAt)}</td><td>{clockOf(r.receivedAt)}</td><td>{clockOf(r.triggeredAt)}</td><td>{clockOf(r.judgedAt)}</td>
+        <td>{clockOf(r.deliveredAt)}{r.shownAt && <small>展示 {clockOf(r.shownAt)}</small>}</td>
+        <td>{(r.findToNotifyMs ?? 0) > 600_000 ? <span className="slow">超过 10 分钟</span> : `${spanText(r.occurToFindMs)} / ${spanText(r.findToNotifyMs)}`}</td>
+      </tr>)}</tbody></table></div>
+      : <p>最近 24 小时没有告警，暂无时延可算。</p>}
+    <small>源时间、采集、触发、研判和送达分别计时；「--」是那一步没有时间，原因写在那一行下面。</small>
+  </section>;
+}
+
 export function HealthBrief({ health, onOpen }: Props) {
   const { title, tone } = healthSummary(health);
   return <button className="hp-box hp-brief" onClick={onOpen}>
@@ -64,6 +91,7 @@ export function HealthPage({ health, revision, canInspect, onOpen, receipts }: P
           <small>不含已静默通知</small></div>
       </div>
     </section>
+    {health.latency && <LatencyTable rows={health.latency} />}
     {canInspect && <HealthIssues revision={revision} onRetried={onOpen} />}
     <section className="hp-box hp-metrics" aria-label="详细指标">
       <h3>运行明细</h3>

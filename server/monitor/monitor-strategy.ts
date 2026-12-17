@@ -68,7 +68,7 @@ export function chooseStrategy(input: StrategyInput): { ok: true; plan: Strategy
       ok: true,
       plan: {
         mode, cadenceSeconds: null, expectedLatencySeconds: PUSH_LATENCY_SECONDS, pollsPerDay: 0, modelCallsPerDay: 0, notes,
-        reason: `${input.delivery.reason}选择订阅：事件到达即按规则判断，约 ${PUSH_LATENCY_SECONDS} 秒内处理，不产生轮询。按固定规则判断，不调用模型。`,
+        reason: `${input.delivery.reason}选择订阅：新数据到达即按规则判断，约 ${PUSH_LATENCY_SECONDS} 秒内处理，不产生轮询。按固定规则判断，不调用模型。`,
       },
     };
   }

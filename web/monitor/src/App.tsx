@@ -10,6 +10,7 @@ import { useAssistantStatus } from "./assistant-status";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
 import { MySettings } from "./MySettings";
 import { mineHash, OPEN_BOT_SETTINGS } from "./my-settings-contract";
+import { OPEN_MAIN, OPEN_SESSION, type FinderSessions } from "./sessions";
 import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
@@ -132,6 +133,8 @@ function orderReviewItems(itemsToOrder: ReviewItem[], order: ReviewOrder): Revie
     || left.currentVersion - right.currentVersion
     || left.id.localeCompare(right.id));
 }
+
+const NOTICE_KIND: Record<NonNullable<Notification["kind"]>, string> = { RISK_ALERT: "风险告警", REVIEW_REMINDER: "人工复核提醒", RECOVERY: "恢复通知" };
 
 // Design (library 触发条件): what makes it alert, in words: the rule's first RISK check (or its condition text).
 function configCondition(item: ReviewItem, kindLabel: string): string {
@@ -383,6 +386,8 @@ export function App() {
   const [destination, setDestination] = useState<Destination>(locationView);
   const [editor, setEditor] = useState<"capability" | "sample">();
   const [linkedChat,setLinkedChat]=useState<string|undefined>(chatLink);
+  // Design (quickFind): sub-sessions and sub-Bots for ⌘K, published by the chat workspace (one source).
+  const [found,setFound]=useState<FinderSessions>({sessions:[],bots:[]});
   const [ask,setAsk]=useState<string>();
   const [prefill,setPrefill]=useState<string>();
   const [assistantName,setAssistantName]=useState(assistantApi.cached);
@@ -1252,14 +1257,16 @@ export function App() {
       </div>
       {selected.length===0 && <EmptyState title={failedOnly?"没有送达异常":"暂无通知"} detail="" />}
       <Records items={selected} key={String(failedOnly)}>{items=><div className="record-table receipts-table">
-        {!!items.length && <div className="record-head"><span>异常</span><span>通道</span><span>时间</span><span>状态</span><span>操作</span></div>}
+        {!!items.length && <div className="record-head"><span>异常</span><span>通知</span><span>通道</span><span>时间</span><span>状态</span><span>操作</span></div>}
         {items.map(item=><article key={item.id} className="record-entry">
           <div><strong>{item.title}</strong>
             {item.reason && !item.title.includes(item.reason) && <small>{item.reason}</small>}
             {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <small>{item.objectRef}</small>}
           </div>
-          {/* Design (notifications 通道): 「站内 · 我」, not the raw channel code (in-app). */}
-          <span>{!item.channel ? "未记录" : /^in[-_]app$/i.test(item.channel) ? (actor?.authMode === "local" ? "站内 · 我" : "站内") : item.channel === "feishu" ? "飞书" : item.channel}</span>
+          {/* Design (notifications 通知): what kind of notice it was (076). */}
+          <span>{item.kind ? NOTICE_KIND[item.kind] : "风险告警"}</span>
+          {/* Design (notifications 通道): 「站内 · 我」, not the raw channel name. */}
+          <span>{!item.channel ? "未记录" : /^(in[-_]app|站内通知)$/i.test(item.channel) ? (actor?.authMode === "local" ? "站内 · 我" : "站内") : item.channel === "feishu" ? "飞书" : item.channel}</span>
           <div>{formatDate(item.createdAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(item.createdAt).slice(-5) : formatDate(item.createdAt)}
             {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <small>证据时间 {formatDate(item.evidenceAt)}</small>}
           </div>
@@ -1427,6 +1434,8 @@ export function App() {
     ? <HealthPage receipts={()=>{setFailedOnly(false);navigate("notifications");}} key={draftKey(actor)} health={data.health.value} revision={generation} onOpen={reload} canInspect={canChat}/>
     : <LoadState state={data.health.state} error={data.health.state==="error"?data.health.error:undefined} onRetry={reload}/>;
 
+  function openBotSettings() { navigate("chat"); window.dispatchEvent(new Event(OPEN_BOT_SETTINGS)); }
+
   function navigate(next: Destination, target?: ReviewAdvance) {
     setOverlay(undefined);
     setShowFilters(false);setReviewQuery("");setStatusFilter("");setFocusConfig("");setRequestSearch("");setListStatus("");
@@ -1458,8 +1467,20 @@ export function App() {
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {/* Design (quickFind): things first (异常, 监控, 需求), then settings, then pages. */}
+      {/* Design order: open 异常 → 子会话 → 监控 → 需求 → closed 异常 → Bot → 主会话 / 子会话 / Bot 设置 → 我的设置 → pages. */}
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
-        ...eventRows,...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
+        ...eventRows.filter((_,i)=>activeEvent(eventList[i]!)),
+        ...(canChat ? found.sessions.map(s=>({id:"session:"+s.id,title:s.title,kind:"子会话",detail:`子会话 · ${s.exec} · ${s.status}`,
+          target:()=>{navigate("chat");window.dispatchEvent(new CustomEvent(OPEN_SESSION,{detail:s.id}));}})) : []),
+        ...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
+        ...eventRows.filter((_,i)=>!activeEvent(eventList[i]!)),
+        ...(canChat ? [
+          {id:"bot:main",title:assistantName,kind:"Bot",detail:"主 Bot 设置",target:openBotSettings},
+          ...found.bots.map(b=>({id:"bot:"+b,title:b,kind:"Bot",detail:"子 Bot 信息",target:openBotSettings})),
+          {id:"open:main",title:"主会话",kind:"会话",detail:assistantName,target:()=>{navigate("chat");window.dispatchEvent(new Event(OPEN_MAIN));}},
+          {id:"open:subs",title:"子会话",kind:"会话",detail:"查看全部子会话",target:()=>navigate("tasks")},
+          {id:"open:bot",title:"Bot 设置",kind:"操作",detail:"操作",target:openBotSettings},
+        ] : []),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「我的设置」.
         ...(canChat ? [
           {id:"mine-settings",title:"我的设置 · 设置",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、花钱上限",target:()=>{location.hash=mineHash("settings");}},
@@ -1481,7 +1502,7 @@ export function App() {
           page={tasksOpen ? "tasks" : "chat"}
           key={draftKey(actor)}
           scope={draftKey(actor)}
-          linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)}
+          linkedChat={linkedChat} clearLinkedChat={()=>setLinkedChat(undefined)} publishFinder={setFound}
           ask={ask} clearAsk={()=>setAsk(undefined)}
           prefill={prefill} clearPrefill={()=>setPrefill(undefined)}
           assistantName={assistantName}
@@ -1500,7 +1521,7 @@ export function App() {
       </div>}
       {settingsOpen && <main className="main-area tab-page mine-main" aria-label="我的设置">
         <MySettings name={assistantName} say={text=>{ setPrefill(text); navigate("chat"); }} toMain={()=>navigate("chat")}
-          botSettings={()=>{ navigate("chat"); window.dispatchEvent(new Event(OPEN_BOT_SETTINGS)); }} />
+          botSettings={openBotSettings} />
       </main>}
       {!chatOpen && !tasksOpen && !settingsOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
         <h1 className="sr-only">{sections[view]}</h1>

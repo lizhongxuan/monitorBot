@@ -17,7 +17,7 @@ import { UpstreamSessions } from "./UpstreamSessions";
 import { MemorySettings } from "./MemorySettings";
 import { SessionSide, StageTrack, StepList, TaskRail, clock, useSessionData, useSideUi } from "./SessionNav";
 import { TaskPage } from "./TaskPage";
-import { appendLine, briefHead, briefView, doingLine, recentRows, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, TRIAGE_ROW, TRIAGE_TITLE, type SubFilter, type SubRow } from "./sessions";
+import { appendLine, briefHead, briefView, doingLine, finderSessions, OPEN_MAIN, OPEN_SESSION, recentRows, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, TRIAGE_ROW, TRIAGE_TITLE, type FinderSessions, type SubFilter, type SubRow } from "./sessions";
 import { NoProxyNote, ProxyAnswers, proxyReadonlyNote, TriageCards, TriageLog } from "./RoleCards";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
@@ -88,6 +88,8 @@ interface Props {
   openRequest: (id: string) => void;
   refresh: () => void;
   navigate: (destination: Destination, target?: { kind: "rules"; id: string; version: number; name: string }) => void;
+  /** Design (quickFind): the sub-sessions and sub-Bots for ⌘K, from this workspace's session data. */
+  publishFinder?: (found: FinderSessions) => void;
 }
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 const statusNames: Record<string, string> = {
@@ -122,7 +124,7 @@ function useWidth(query: string) {
 }
 
 export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAsk, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
-  visible, page = "chat", simulator, events, refresh, openEvent, openRequest, openGap, navigate }: Props) {
+  visible, page = "chat", simulator, events, refresh, openEvent, openRequest, openGap, navigate, publishFinder }: Props) {
   const [mainId, setMainId] = useState<string | null>(null);
   const [mainResolved, setMainResolved] = useState(false);
   const [mainTried, setMainTried] = useState(false);
@@ -329,6 +331,17 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const canUseTools = !!chat?.nativeBot && !readOnly;
   const editingLocked = busy === "正在发送…" || busy === "读取对话…";
   const subs = subBots(data.rows);
+  // Rows are rebuilt each render; publish only when what ⌘K shows changed.
+  const finderKey = JSON.stringify(finderSessions(data.rows));
+  useEffect(() => { publishFinder?.(JSON.parse(finderKey) as FinderSessions); }, [finderKey]);
+  // ⌘K picked a sub-session or the main session (the app has switched to the chat page first).
+  useEffect(() => {
+    const sub = (e: Event) => { const r = data.rows.find(x => x.id === (e as CustomEvent<string>).detail); if (r) void openSub(r); };
+    const main = () => void toMain();
+    window.addEventListener(OPEN_SESSION, sub);
+    window.addEventListener(OPEN_MAIN, main);
+    return () => { window.removeEventListener(OPEN_SESSION, sub); window.removeEventListener(OPEN_MAIN, main); };
+  });
 
   function updateTool(value: { goal?: boolean; attachment?: ChatAttachment }) {
     saveDraft(inputKey + ":pending");

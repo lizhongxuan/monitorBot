@@ -1600,7 +1600,7 @@ async function prepareBotJudgment(
       [scope.organizationId, scope.projectId, sourceEventId],
     );
     const source = sourceResult.rows[0];
-    if (!source) return { kind: "skip", result: { status: "FAILED", reason: "来源事件不存在。" } };
+    if (!source) return { kind: "skip", result: { status: "FAILED", reason: "来源异常不存在。" } };
 
     const payload = record(source.payload);
     const objectType = safeText(payload.objectType ?? jobPayload.objectType, 120);
@@ -1630,7 +1630,7 @@ async function prepareBotJudgment(
       if (!ruleVersionId) return [];
       return [{ config, version, definition, ruleVersionId }];
     });
-    if (matching.length === 0) return { kind: "skip", result: { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源事件已保留。" } };
+    if (matching.length === 0) return { kind: "skip", result: { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源异常已保留。" } };
 
     const targets: BotPlanTarget[] = [];
     const alreadyEvaluated: string[] = [];
@@ -2082,7 +2082,7 @@ async function botSingleEvidenceProblem(
     || (supplemental ? row.evidenceSourceRef !== plan.objectRef : row.evidenceSourceRef !== row.sourceEventId)
     || row.eventObjectType !== plan.objectType
     || row.eventObjectRef !== plan.objectRef || row.eventRuleVersionId !== target.ruleVersionId) {
-    return "研判证据与来源事件、对象或规则版本不匹配，结论判不了。";
+    return "研判证据与来源异常、对象或规则版本不匹配，结论判不了。";
   }
   if ((!supplemental && row.authorizationRef !== `project:${scope.projectId}`)
     || (supplemental && typeof row.authorizationRef !== "string")) {
@@ -2295,7 +2295,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       [scope.organizationId, scope.projectId, sourceEventId],
     );
     const source = sourceResult.rows[0];
-    if (!source) return { status: "FAILED", reason: "来源事件不存在。" };
+    if (!source) return { status: "FAILED", reason: "来源异常不存在。" };
     const receivedAt = source.receivedAt instanceof Date
       ? source.receivedAt
       : typeof source.receivedAt === "string" && Number.isFinite(Date.parse(source.receivedAt))
@@ -2313,7 +2313,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
       if (definition.capabilityId !== String(source.sourceId) || definition.objectType !== objectType) continue;
       matching.push({ config, version: chosen });
     }
-    if (!matching.length) return { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源事件已保留。" };
+    if (!matching.length) return { status: "GAPS", reason: "没有已批准并启用的匹配规则，来源异常已保留。" };
     // Design 10.4: a rule that judged an event was used now (14/30-day aging in tools/sweeps.ts).
     await tx.query(`UPDATE rules SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=ANY($3::uuid[])`,
       [scope.organizationId, scope.projectId, matching.map(m => String(m.config.id))]);
@@ -2417,7 +2417,7 @@ export async function evaluateSourceEvent(database: MonitorDatabase, scope: Stor
           schemaVersion: 1,
           ruleVersionId,
           // R8: real local sources use this path too, so the text names the source event instead of saying "synthetic".
-          summary: safeText(eventPayload.summary) || `来源事件 ${safeText(source.sourceEventId, 80)}：${verdict.reason}`,
+          summary: safeText(eventPayload.summary) || `来源异常 ${safeText(source.sourceEventId, 80)}：${verdict.reason}`,
           fields: verdict.fields ?? {},
         },
         authorizationRef: `project:${scope.projectId}`,
@@ -3651,7 +3651,7 @@ async function processBotSubmission(
   }
   if (!job.operation_id) {
     const done = await database.transaction(scope, async (tx) => {
-      await writeBotVerdicts(tx, scope, plan!, null, "monitor-rule-validator", "operation-missing", "来源事件缺少可追踪的持久操作记录。");
+      await writeBotVerdicts(tx, scope, plan!, null, "monitor-rule-validator", "operation-missing", "来源异常缺少可追踪的持久操作记录。");
       return completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { status: "FAILED", reason: "缺少 operationId。" } });
     });
     if (!done) throw new Error("LEASE_LOST");
@@ -4223,7 +4223,7 @@ export async function expireTicketSilence(
      SELECT $4, organization_id, project_id, id, $5, 'COMMENT', $6, version - 1
        FROM tickets WHERE organization_id = $1 AND project_id = $2 AND id = $3`,
     [tx.scope.organizationId, tx.scope.projectId, input.ticketId, randomUUID(), tx.scope.userId,
-      `静默期限已到（${new Date(deadline).toISOString()}），系统已恢复事件提醒。`],
+      `静默期限已到（${new Date(deadline).toISOString()}），系统已恢复异常提醒。`],
   );
   await appendOutboxEvent(tx, {
     eventType: "monitor.event.silence_expired",
@@ -4242,7 +4242,7 @@ export async function expireTicketSilence(
       summary: {
         summary: `静默结束，仍需关注：${row.objectRef || row.title}`,
         outcome: row.outcome,
-        reason: safeText(row.reason, 700) || "静默期限结束时，事件仍未获得通过结论。",
+        reason: safeText(row.reason, 700) || "静默期限结束时，异常仍未获得通过结论。",
         evidenceAt: evidenceAt instanceof Date ? evidenceAt.toISOString() : evidenceAt,
       },
     });

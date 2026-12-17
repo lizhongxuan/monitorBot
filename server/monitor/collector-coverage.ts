@@ -132,10 +132,11 @@ export async function openCoverageGap(tx: StoreTransaction, input: {
   const backfill = Boolean(profile?.incrementalQuery && profile.historyRetentionSeconds !== null
     && profile.historyRetentionSeconds >= spanSeconds);
   const reason = backfill
-    ? "按游标补查这段时间的事件，按来源事件号去重，只补报一次。"
+    // Design wording: the page never says 「事件」; a record from the source is a 来源异常 / 来源记录.
+    ? "按游标补查这段时间的记录，按来源异常编号去重，只补报一次。"
     : !profile ? "来源未声明历史保留，不能证明这段时间已补齐。"
-      : !profile.incrementalQuery ? "来源不能回查，这段时间的事件可能缺失。"
-        : "来源历史保留不足以覆盖这段时间，事件可能缺失。";
+      : !profile.incrementalQuery ? "来源不能回查，这段时间的异常可能缺失。"
+        : "来源历史保留不足以覆盖这段时间，异常可能缺失。";
   const result = await tx.query<{ id: string; status: string }>(
     `INSERT INTO collector_coverage_gaps
        (id, organization_id, project_id, collector_id, capability_id, gap_start, gap_end, cause, status, reason, resolved_at)

@@ -193,7 +193,7 @@ export async function registerLineB1Routes(app: FastifyInstance, deps: { databas
   app.get<{ Params: { id: string } }>("/api/monitor/source-events/:id/replay", { schema: { params: idParams } }, async (request, reply) => {
     const actor = requestActor(request);
     const replay = await deps.database.transaction(storeScope(actor), (tx) => replaySourceEvent(tx, request.params.id));
-    return replay ?? reply.code(404).send(errorBody("NOT_FOUND", "来源事件不存在或不可见"));
+    return replay ?? reply.code(404).send(errorBody("NOT_FOUND", "来源异常不存在或不可见"));
   });
 
   app.get<{ Params: { id: string } }>("/api/monitor/collectors/:id/coverage", { schema: { params: idParams } }, async (request, reply) => {

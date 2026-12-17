@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
-import { getHealthSummary, listAudit, listNotifications } from "../../monitor/store/repositories.ts";
+import { getHealthSummary, listAudit, listNotifications, notificationKind } from "../../monitor/store/repositories.ts";
 import { reminderReceipts } from "../../monitor/local-reminders.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { denyRole, requestActor, requireRoles, storeScope } from "./shared.ts";
@@ -46,6 +46,8 @@ export function buildNotificationListItem(row: Record<string, unknown>) {
     evidenceAt: notificationTime(summary.evidenceAt),
     detailsAvailable: Boolean(eventId),
     channel: row.channel==="in-app" ? "站内通知" : "其他通道",
+    // 076 (design 「通知」 column): 风险告警 / 人工复核提醒 / 恢复通知.
+    kind: ["RISK_ALERT", "REVIEW_REMINDER", "RECOVERY"].includes(String(row.kind)) ? String(row.kind) : notificationKind(summary),
     status,
     createdAt: notificationTime(row.createdAt),
   };
@@ -315,6 +317,54 @@ async function recoverySnapshot(tx: StoreTransaction, admin: boolean, category?:
   return { groups, observedAt: result.rows[0]?.observedAt ?? new Date() };
 }
 
+/**
+ * Design (health 「发现与送达时延」): for the latest alerts of the last 24 hours, when each stage happened:
+ * 源头发生 (the source's own time), 采集 (we received it), 触发 (the 异常 was raised), 研判 (first verdict),
+ * 送达 (the notice was delivered) and 展示 (the open window showed it). 发生 → 发现 is 触发 − 源头发生, 发现 → 通知
+ * is 送达 − 触发. A stage with no time says why instead of a number.
+ */
+export type LatencyRow = {
+  eventId: string; title: string; mode: string;
+  happenedAt: string | null; receivedAt: string | null; triggeredAt: string | null; judgedAt: string | null;
+  deliveredAt: string | null; shownAt: string | null;
+  occurToFindMs: number | null; findToNotifyMs: number | null; missing: string[];
+};
+export function latencyRow(row: Record<string, unknown>): LatencyRow {
+  const t = (v: unknown) => v instanceof Date ? v : typeof v === "string" && v ? new Date(v) : null;
+  const iso = (v: unknown) => t(v)?.toISOString() ?? null;
+  const happened = t(row.happenedAt), triggered = t(row.triggeredAt), delivered = t(row.deliveredAt);
+  const missing: string[] = [];
+  if (!happened) missing.push("来源没给发生时间，算不出发生 → 发现");
+  if (!delivered) missing.push(row.status === "SILENCED" ? "已静默，没有送达" : row.status === "FAILED" ? "送达失败" : "还没送达");
+  if (!t(row.receivedAt)) missing.push("这条异常不是从数据来源采集的（旧数据没有采集时间）");
+  const cadence = Number(row.cadenceSeconds);
+  return {
+    eventId: String(row.eventId), title: String(row.title ?? "").slice(0, 300),
+    mode: Number.isFinite(cadence) && cadence > 0 ? (cadence % 60 === 0 ? `定时 ${cadence / 60} 分钟` : `定时 ${cadence} 秒`) : row.collectorVersionId ? "对方推送" : "—",
+    happenedAt: iso(row.happenedAt), receivedAt: iso(row.receivedAt), triggeredAt: iso(row.triggeredAt), judgedAt: iso(row.judgedAt),
+    deliveredAt: iso(row.deliveredAt), shownAt: iso(row.shownAt),
+    occurToFindMs: happened && triggered ? Math.max(0, triggered.getTime() - happened.getTime()) : null,
+    findToNotifyMs: triggered && delivered ? Math.max(0, delivered.getTime() - triggered.getTime()) : null,
+    missing,
+  };
+}
+async function latencyRows(tx: StoreTransaction): Promise<LatencyRow[]> {
+  const result = await tx.query(
+    `SELECT e.id AS "eventId", e.title, e.first_seen_at AS "triggeredAt", e.collector_version_id AS "collectorVersionId",
+            s.happened_at AS "happenedAt", s.received_at AS "receivedAt", cv.cadence_seconds AS "cadenceSeconds",
+            (SELECT min(v.created_at) FROM verdicts v WHERE v.organization_id=e.organization_id AND v.project_id=e.project_id AND v.event_id=e.id) AS "judgedAt",
+            n.sent_at AS "deliveredAt", n.status,
+            (SELECT min(r.shown_at) FROM monitor_reminders r WHERE r.organization_id=n.organization_id AND r.project_id=n.project_id AND r.notification_id=n.id) AS "shownAt"
+       FROM notifications n
+       JOIN tickets k ON k.organization_id=n.organization_id AND k.project_id=n.project_id AND k.id=n.ticket_id
+       JOIN monitor_events e ON e.organization_id=k.organization_id AND e.project_id=k.project_id AND e.id=k.event_id
+       LEFT JOIN source_events s ON s.organization_id=e.organization_id AND s.project_id=e.project_id AND s.id=e.source_event_id
+       LEFT JOIN collector_versions cv ON cv.organization_id=e.organization_id AND cv.project_id=e.project_id AND cv.id=e.collector_version_id
+      WHERE n.organization_id=$1 AND n.project_id=$2 AND n.kind<>'RECOVERY' AND n.created_at >= now() - interval '24 hours'
+      ORDER BY n.created_at DESC, n.id LIMIT 5`, [tx.scope.organizationId, tx.scope.projectId]);
+  return result.rows.map(latencyRow);
+}
+
 export async function registerHealthRoutes(app: FastifyInstance, deps: { database: MonitorDatabase; config?: AppConfig }): Promise<void> {
   app.get<{ Querystring: { category?: RecoveryCategory; offset?: number } }>("/api/monitor/health/issues", {
     schema: {
@@ -368,8 +418,9 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
       const failed = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
         AND user_id=$3 AND status='FAILED' AND updated_at >= now() - interval '24 hours'`,
         [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId]);
-      return { summary, recentAudit, failedTasks24h: failed.rows[0]?.n ?? 0 };
+      return { summary, recentAudit, failedTasks24h: failed.rows[0]?.n ?? 0, latency: await latencyRows(tx) };
     }), deps.config ? executorStatus(deps.config) : Promise.resolve(undefined)]);
-    return buildHealthResponse(data.summary, data.recentAudit, { failedTasks24h: data.failedTasks24h, ...(assistant ? { assistant } : {}) });
+    return { ...buildHealthResponse(data.summary, data.recentAudit, { failedTasks24h: data.failedTasks24h, ...(assistant ? { assistant } : {}) }),
+      latency: data.latency };
   });
 }
