@@ -393,7 +393,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
         expect(text(await sub("sandbox_exec", { argv: ["node", "-e", "console.log(1+1)"] }))).toContain("这个任务已经做过");
         expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE task_id=$1 AND tool='sandbox_exec' AND error_code='DUPLICATE'", [t.id]))
           .toEqual([{ n: 1 }]);
-      } finally { env.dedupeMs = savedDedupe; }
+      } finally { if (savedDedupe === undefined) delete env.dedupeMs; else env.dedupeMs = savedDedupe; }
       // api_call: unknown endpoint refused; the owner registers one in the browser (never through a tool), then it works.
       expect(text(await sub("api_call", { endpoint: "status" }))).toContain("没有这个登记过的接口");
       const port = (http.address() as { port: number }).port;
