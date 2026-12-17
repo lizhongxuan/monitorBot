@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeTurn, plainStartError, sourceSteps, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -422,7 +422,7 @@ describe("Kiro ACP integration",()=>{
     });
     const call={thread:send.thread,turnId:send.turnId,profile:leveled,run:{since:1,steps:[]}};
     const first=await nativeTurn(origin,call);
-    expect(first).toMatchObject({status:"WORKING",answer:"这次没设上思考强度，已改用默认强度重发。",run:{fallback:"this-turn-default",since:10,request:"q2"}});
+    expect(first).toMatchObject({status:"WORKING",answer:"刚才没回上，换了个默认设置再发一次，稍等。",run:{fallback:"this-turn-default",since:10,request:"q2"}});
     // The thread moves to the same model without a level, and the same message goes out once with its own sendId.
     expect(patches).toEqual([{modelSelection:{instanceId:"kiro",model:"claude-haiku-5.5"},requireAvailableModel:false}]);
     expect(sends).toEqual([{threadId:"thread",text:"只回复 OK",sendId:"this-turn-default"}]);
@@ -434,8 +434,8 @@ describe("Kiro ACP integration",()=>{
     const again=await nativeTurn(origin,call);
     const failed=await nativeTurn(origin,{...call,run:again.run!});
     expect(failed.status).toBe("FAILED");
-    expect(failed.answer).toContain("这一轮没能开始：没设上思考强度");
-    expect(failed.answer).not.toMatch(/advertise/);
+    expect(failed.answer).toContain("这次没回上：kiro 刚启动，还没准备好");
+    expect(failed.answer).not.toMatch(/advertise|上游会话/);
     expect(sends).toHaveLength(1);
     // A resend whose reply is lost (connection dropped) may have arrived: it is followed, not failed.
     lines=lines.slice(0,4);thread=chosen;sends.length=0;outcome="lost";
@@ -444,7 +444,24 @@ describe("Kiro ACP integration",()=>{
     thread=chosen;outcome="refused";
     const refused=await nativeTurn(origin,call);
     expect(refused.status).toBe("FAILED");
-    expect(refused.answer).toContain("这一轮没能开始：没设上思考强度");
+    expect(refused.answer).toContain("这次没回上：kiro 刚启动，还没准备好");
+  });
+
+  it("test cases C3, K1-K5, T3 (X5): a turn that could not start names the engine's own fix and a next step, never 上游会话",()=>{
+    const kiro={instanceId:"kiro",model:"claude-sonnet-4.5"}, ds={instanceId:"openai-compat",model:"deepseek-chat"};
+    // T3: the same failure, the right fix for each engine.
+    expect(startFailure("Unauthorized: please log in",kiro)).toContain("kiro 的登录过期了。在终端运行 kiro-cli login");
+    expect(startFailure("401 Incorrect API key provided",ds)).toMatch(/^DeepSeek 的 Key 用不了了.*「连接设置」换一个/);
+    expect(startFailure("401",{instanceId:"openai-compat",model:"qwen-max"})).toMatch(/^模型服务的 Key/);
+    // K3: quota or 429/402 is said as such, never as busy.
+    expect(startFailure("429 rate limit exceeded",ds)).toMatch(/^DeepSeek 的额度用完了，或者请求太频繁。过一会儿再说一次/);
+    expect(startFailure("402 Insufficient Balance",ds)).toContain("额度用完了");
+    // K5: a timeout ends the turn with a way to try again.
+    expect(startFailure("model startup timed out",kiro)).toBe("模型启动太慢，这次没回上。再说一次试试。");
+    expect(startFailure("spawn kiro-cli ENOENT",kiro)).toContain("找不到 kiro-cli");
+    expect(startFailure("something odd",ds)).toBe("这次没回上：本机助手服务报错（something odd）。再说一次试试；还不行，打开「Bot 设置」看看模型和连接。");
+    for(const why of ["Unauthorized","429","timed out","Kiro does not advertise variant low for this model","odd"])
+      for(const p of [kiro,ds])expect(startFailure(why,p)).not.toMatch(/上游会话|执行端|Bot 正忙/);
   });
 
   it("final review P1-2: says in plain Chinese why a turn could not start",()=>{

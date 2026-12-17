@@ -424,6 +424,22 @@
 - **已知限制**　列表第二行跟着任务行的变化刷新；一次没有改动任务行的安排重试，要等下一次任务变化或每 6 轮一次的全量重读（≈30 秒）才到列表，打开的任务页自己每 5 秒读一次工作项。
 - **验证**（主工作区，测试库 `monitor_fin_test`、smoke 库 `monitor_fin_smoke_test`@55433，用完 dropdb）：合入最新 release（`131f541` → 合并提交 `18897f9`，`--no-ff`）后 `npx tsc --noEmit` 通过；`npm test` 1050 项通过、4 跳过（全量并发时 `my-settings` 的 P2-10 迁移校验用例偶发超时 / `too many clients already`，单独重跑 33 项全过，属本机 Postgres 连接数上限，非本改动）；`npm run build` 通过；`npm run e2e:workbench` 13 个脚本全过（含新 `task-page-workbench` 的详情层进出 / 直达 / 返回保留滚动、中间行单行截断断言）；`npm run e2e:smoke`（fixture server + worker 在 4298）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0。
 
+### 18. 对话用例修复线第 1 轮：模型出错怎么说（2026-12-17 夜，分支 `fix/dialog-round1`，从 release `c33427c` 起；报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/moni-fix-round1-2026-12-17.md`）
+
+用例 `docs/个人助理/moni对话测试用例.md` 的 K1–K10、C3、T3、T4；偏差 X5、X6（第 4 节 4.1 按 `c33427c` 复核了 X1–X29）。真底座：隔离 OpenMausBot（DeepSeek 39681、kiro 39691）+ MonitorBot 4682 / 4681，库 `monitor_fr1_{ds,kiro}_test`。
+
+- [x] **X5 没能开始按引擎说办法**　`startFailure`（`native-run.ts`）：kiro 没登录说 `kiro-cli login`，DeepSeek Key 不对说「Bot 设置」→「连接设置」换 Key，额度 / 429 / 402、超时、找不到程序、模型用不了各一句下一步；不再说"详细记录可以点「上游会话」查看"。真测：DeepSeek 填错 Key（真 401）、kiro 用没登录过的 HOME（模拟，没动用户的登录）、假 OpenAI 兼容服务回 429 / 402（模拟）。`02b9268`。
+- [x] **X6 额度不说成忙**　旧适配器路径 `rate_limited` 和 `busy` 分开说。`02b9268`，回归在 `chat.test.ts`（假服务回 429）。真底座走的是原生路径，同类情形由 X5 那段说（DeepSeek 429 / 402 真测过）。
+- [x] **K5 一直没回话**　OpenMausBot 自己会在超时后结束这一轮（真测：假服务不回话，约 12 分钟后回"模型启动太慢，这次没回上。再说一次试试。"）；MonitorBot 补上 15 分钟兜底（原兜底不管 WORKING），到点结束并停掉上游这一轮。`d9face6`。
+- [x] **K7 回复丢了**　说"不确定发没发出去，再点一次发送不会发成两遍"；同一句只建 1 轮、交办只建 1 件（Playwright 送达后丢回复，模拟）。`ce085bc`。
+- [x] **K8 默认强度重发**　说明改成"（这次换了个默认设置才回上。）"放在回复末尾（kiro，故意配一个模型不支持的强度，模拟）。`02b9268`。
+- [x] **K9 太长**　输入框不再按 4000 字静默截断；超过 2 万字提示上限和办法，不发出（两种引擎各一次）。`02b9268`。
+- [x] **K6、K10**　本机助手服务停了说"暂时连不上，这条消息没有发出。服务恢复后再发一次即可。"（两种引擎）；MonitorBot 重启后任务还在并做完（DeepSeek）。没改代码。
+- [ ] **K4 工具没连上**　主 Bot 提示词加了"查不到就直说、指到任务列表、不凭记忆说进度"（`5b8790f`，真主 Bot 的 soul 已带上）。没勾：真底座只模拟了关掉网关，网关开着但调用失败的情形没模拟出来。
+- [ ] **T4 用量**　两种引擎都没显示成 0，但 moni 拿不到当天用量，也没有"kiro 不报用量"这句；设计稿里没有这个场景，等设计稿。
+- [ ] **重试按钮、直达「Bot 设置 · 连接」的链接**　等设计稿；文字现在写"再说一次"。
+- **验证**：见报告第 5 节。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。

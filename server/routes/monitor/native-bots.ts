@@ -117,6 +117,8 @@ export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MC
   "回主人时只说结果，用他的话：不提子 Bot、助手名、子会话、任务编号 T-…（他先说了编号除外）；先说结论，默认不超过 3 句。"+
   "交办后用一两句说你打算怎么做、做好给他什么，之后不报进度，只在拿不定主意、要他授权或做不到他要的结果时找他。"+
   "他问做到哪时，说阶段、还差什么，并告诉他点任务列表里那一件能看每一步。"+
+  // Test case K4: a tool that fails or is not connected is said as such, with the task list as the way to look.
+  "查进度的工具报错或连不上时，直说现在查不到（工具没连上），让他点任务列表里那一件看；不凭记忆说进度，不编数字。"+
   "说文件里写了什么之前，必须先用读文件工具真的读过；没读到就说没读到，不编。"+
   // Tool final audit P1-6: a preference is saved with the tool, never written to a file; an attachment is read where it was put.
   "主人让你记住偏好或以后的做法时，用 moni_find 找 user_profile_write 再用 moni_call 保存，不要写文件；主人发来的附件，直接读消息里给出的路径。";

@@ -23,6 +23,8 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     const text = mainInstruction("monitorbot-x");
     expect(text).toContain("不提子 Bot、助手名、子会话、任务编号");
     expect(text).toContain("之后不报进度");
+    // K4: a failing tool is said as such, with the task list as the way to look, never a progress from memory.
+    expect(text).toContain("直说现在查不到（工具没连上），让他点任务列表里那一件看；不凭记忆说进度");
   });
   it("the main session's reply does not call the task 可以 while its brief is being written", () => {
     // Test cases G1/G9: what moni will do, never the task number, 子会话 or 子 Bot.

@@ -76,7 +76,10 @@ const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC
 
 // PA-18: chats from before the personal assistant (migration 027) are read-only.
 const LEGACY_READ_ONLY = "这是旧版的对话，只读。要继续，请回到主会话交代。";
-export const STUCK_TURN = "这条消息一直没能确认结果（发送中断或执行端没有回应）。如果还需要，请再发一次。";
+// K-group (G1): the owner's words, never 执行端.
+export const STUCK_TURN = "这条消息一直没等到回复（发送中断，或本机助手服务没回应）。如果还需要，请再发一次。";
+/** Test case K5: the model never answered a turn that did go out. */
+export const SLOW_TURN = "模型一直没回话，这次没回上，我已经停下了。再说一次试试；还不行，打开「Bot 设置」换个模型。";
 async function isLegacy(tx: StoreTransaction, id: string): Promise<boolean> {
   const result = await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 AND legacy_at IS NOT NULL`, [...owner(tx), id]);
   return !!result.rowCount;
@@ -205,7 +208,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   // Only MonitorBot's own answers are possible until it is connected again.
   const disconnected = actor.authMode==="local" && !origin && chat?.botId?.startsWith("native:") && !toolRequest;
   if (chosen && !disconnected) {
-    if (!origin || !enabled(config,actor)) reject(403,"暂未连接助手服务。");
+    // Test case K6: what is down and what to do.
+    if (!origin || !enabled(config,actor)) reject(403,"本机助手服务没开，我还说不了话。启动后刷新一下就好。");
     profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
     if (!profile) reject(403,"无权使用该助手。");
     if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"切换助手请新建对话。");
@@ -449,9 +453,11 @@ function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitR
       return { status: "SUBMIT_UNKNOWN", answer: "提交结果未知，已保留原消息。请先核实，勿重复发送。" };
     default:
       if (!out.message) return null;
+      // Test case K3 (X6): a quota or rate limit is said as such, never as "busy"; each case has a next step (G6).
       return {
-        status: "FAILED", answer: result.status === "rate_limited" || result.status === "busy" ?
-          "Bot 正忙，本次消息未受理。请稍后再试。" : "Bot 暂时无法处理消息，请核对配置。"
+        status: "FAILED", answer: result.status === "rate_limited" ? "模型额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。"
+          : result.status === "busy" ? "上一句还没答完，这句没收下。等它答完再说一次。"
+          : "模型服务这次没回上。再说一次试试；还不行，打开「Bot 设置」看看模型和连接。"
       };
   }
 }
@@ -544,7 +550,8 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     : await exchange(config, out);
   // Final review P0-1: a turn that ran at the default level because the chosen one could not be set says so.
   const state = (turn.status === "READY" || turn.status === "FAILED") && "run" in turn && turn.run?.fallback
-    ? { ...turn, answer: FALLBACK_NOTE + "\n\n" + (turn.answer ?? "") } : turn;
+    // Test case K8: one plain line at the end of the reply.
+    ? { ...turn, answer: (turn.answer ? turn.answer + "\n\n" : "") + FALLBACK_NOTE } : turn;
   // R7: the main session answers and looks things up. A permission card there (write a file, run a command)
   // means the message was hands-on work: stop that thread and run the work as a task in a sub-session.
   // Tool registry LC (review P0-A): a card for the main Bot's own gateway tool is not hands-on work; it never becomes a task.
@@ -751,6 +758,16 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
             [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
           if (ended.rowCount) return;
         }
+        // Test case K5 (fix round 1): the 15-minute backstop above never covered WORKING, so a turn the executor
+        // never ends (OpenMausBot does end a silent model after its own timeout; a hung engine may not) kept the
+        // spinner turning for good. A main-session turn still WORKING 15 minutes after the message ends FAILED with
+        // a plain line and a next step, and its upstream turn is stopped so the next message is not queued behind it.
+        if (chat.status === "WORKING" && chat.thread && chat.botId?.startsWith("native:")) {
+          const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
+            WHERE ${scoped} AND id=$4 AND status='WORKING' AND created_at < now()-make_interval(mins=>15)`,
+            [...owner(tx), chat.turnId, SLOW_TURN]);
+          if (ended.rowCount) return { stop: { bot: chat.botId.split("/").at(-1)!, thread: chat.thread } };
+        }
         // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
         if (!chat.thread || !(["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && chat.run))
           || await isLegacy(tx, chat.id)) return;
@@ -767,7 +784,10 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         await reserve(tx, config, "inspect:" + botId);
         return { id: chat.id, turnId: chat.turnId, version: chat.version, thread: chat.thread, botId };
       });
-      if (turn) await runTurn(deps, actor, turn);
+      if (turn && "stop" in turn) {
+        // Best effort: a stop that does not arrive leaves the upstream turn to end on its own; the owner's turn has ended.
+        if (config.localTaskOrigin) await native(config.localTaskOrigin, "bots/" + turn.stop.bot + "/interrupt", { threadId: turn.stop.thread }).catch(() => undefined);
+      } else if (turn) await runTurn(deps, actor, turn);
       return database.transaction(storeScope(actor), tx => detail(tx, request.params.id));
     });
   });
