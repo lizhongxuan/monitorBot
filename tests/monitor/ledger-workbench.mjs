@@ -82,6 +82,15 @@ try {
       Object.assign(t, { status: "QUEUED", summary: "按你的决定再返工一次", updatedAt: iso() });
       return route.fulfill({ json: t });
     }
+    // 2026-12-17: the task page lists work items (GET /tasks/:id/work, the server's shape); the report is the sub-Bot's item.
+    if (id && sub2 === "work") {
+      const t = tasks.get(id);
+      const report = t?.report && { id: "report:1:1", kind: "report", at: t.report.at, attempt: 1, status: "done", title: "汇报：做完了", line: t.report.summary,
+        detail: { text: t.report.summary + `…（已截去 ${t.report.clipped} 字，原文见子会话）`, files: Object.entries(t.report.artifacts).map(([label, path]) => ({ label, path })), selfReported: true } };
+      const groups = [{ actor: { kind: "main", name: "moni", botId: null }, items: [{ id: "accept", kind: "accept", at: t.createdAt, title: "接下这件事", line: t.title, status: "done" }] },
+        ...(report ? [{ actor: { kind: "sub", name: "导出助手", botId: null }, items: [report], attempts: [{ attempt: 1, steps: 0, hidden: 0 }] }] : [])];
+      return route.fulfill({ json: { taskId: id, revision: 1, groups, total: groups.reduce((n, g) => n + g.items.length, 0) } });
+    }
     if (path) return route.fallback();
     const items = [...tasks.values()];
     return route.fulfill({ json: { items, counts: counts(items), cursor: String(Date.now()) } });
@@ -166,11 +175,13 @@ try {
   await choice.waitFor({ state: "detached" });
   assert.deepEqual(answers, [{ behavior: "answer", message: "再返工一次" }]);
 
-  // P1-5: the task's detail (任务 page, 谁在做) shows what the sub-Bot said, with the cut and its files.
+  // P1-5 (2026-12-17: as a work item): the task's detail shows what the sub-Bot said under its own group, with the cut and its files.
   await rail.locator(".task-row").filter({ hasText: "单独一件事" }).click();
-  const said = page.locator(".task-reader").getByLabel("子 Bot 的汇报");
+  const group = page.locator(".task-reader").getByLabel("子 Bot · 导出助手 做的");
+  await group.getByRole("button", { name: /汇报：做完了/ }).click();
+  const said = group.locator(".work-detail");
   await said.waitFor();
-  assert.match(await said.innerText(), /子 Bot 说：导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格：out\/orders\.csv[\s\S]*以独立验收为准/);
+  assert.match(await said.innerText(), /导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格[\s\S]*out\/orders\.csv[\s\S]*以验收为准/);
   if (shots) await page.screenshot({ path: shots + "/1440-report.png" });
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
   await side.getByRole("button", { name: "主会话 · moni" }).click();

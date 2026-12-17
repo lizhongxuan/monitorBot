@@ -6,7 +6,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import type { AcceptTaskBody, AssistantProfile, TaskCommandBody } from "../../../web/monitor/src/task-contract.ts";
 import {
   acceptTask, assistantName, commandTask, ensureMainSession, getSession, getTask, listCommands, listSessions, mainBotId,
-  renameAssistant, taskChanges,
+  renameAssistant, taskChanges, taskWork,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
 import { settleToolApproval } from "../../monitor/tools/gateway.ts";
@@ -99,6 +99,9 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
           message: { type: "string", minLength: 1, maxLength: 20_000 },
         } } },
     }, async request => tx(request, async t => { await person(t); return commandTask(t, request.params.id, request.body); }));
+    // 2026-12-17: the task's work items, grouped by who did them (moni, then each sub-Bot).
+    routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/work", { schema: { params } }, async (request, reply) =>
+      (await tx(request, t => taskWork(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {

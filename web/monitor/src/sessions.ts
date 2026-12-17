@@ -68,6 +68,14 @@ export interface SubRow {
   /** D2 定法 8: the standing 细查记录 row and how many triages (sections) it holds. */
   triage?: true;
   sections?: number;
+  /** 2026-12-17: the task's work-item count and newest item (the list row's second line). */
+  work?: TaskView["work"];
+}
+
+/** 2026-12-17: a task row's second line: who did the newest work item and what it was; before any item, where it is. */
+export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps">): string {
+  const w = row.work?.latest;
+  return w ? `${w.actor} · ${w.title}` : `${row.exec} · ${taskStepText(row)}`;
 }
 
 /** D2 定法 8: the one standing sub-session all triages are shown in, and its row key. */
@@ -246,7 +254,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       // Retest H P2: an ended task's leftover card is not 等你决定.
       ...((t.confirmation || t.toolBlocked) && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
-      ...(t.workspacePath ? { folder: t.workspacePath } : {}) });
+      ...(t.workspacePath ? { folder: t.workspacePath } : {}), ...(t.work ? { work: t.work } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;

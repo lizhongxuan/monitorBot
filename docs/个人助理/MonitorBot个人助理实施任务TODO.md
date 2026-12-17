@@ -401,6 +401,18 @@
 - [ ] **D1–D10 真 OpenMausBot 底座端到端**　没勾（D2 之前的"判不了派子 Bot 研判"（第 12 节边界 5）在真底座复测二跑过一次，那时 D2 的规则先判、每规则每天上限还没合入；D1–D10 本身都没在真底座跑）：本轮没起隔离的 OpenMausBot 和真 kiro（要主人的 Bot 凭据、会花额度），只跑了本地真库单测和工作台 e2e。
 - **验证**（worktree `.worktrees/kiro-review-card`；测试库 `fix1217_test`、smoke 库 `fix1217_smoke_test`@55433，用完 dropdb）：分支 `feat/d8-d10`（`d220005`，已合 release `e4b24db`）和 release（`f77bcac`）上各跑一遍，结果相同：`npx tsc --noEmit` 通过；`npm test` 93 个文件、1024 项通过、4 跳过；`npm run build` 通过（只有主包体积提示）；`npm run e2e:workbench` 11 个脚本、15 行 PASS；`npm run e2e:smoke`（fixture server + worker 在 4373）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0。
 
+### 16. 任务页按工作项重做 + 任务页滚到对话页（2026-12-17，分支 `feat/task-workitems`，从 release `9b1f445` 起）
+
+用户原话：「1.在任务页能鼠标下滑到对话页; 2.任务的定义不准确,你参考muse的设计(任务-工作项-工作项详情)……能看到主bot做了什么,子bot做了什么」。截图和设计稿 / 真应用对照图在 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/task-page-redesign-shots/`。
+
+- [x] **任务页滚到底露出对话页（根因）**　对话页在任务页底下一直挂着（保留草稿和滚动位置），用 `hidden` 藏；但 `.mb-workspace { display: grid }` 盖过了浏览器默认的 `[hidden] { display: none }`，于是整页变高、往下滚就看到主会话。修法：`styles.css` 全局 `[hidden] { display: none !important; }`，任何带 `hidden` 的元素都真的不画。异常、监控、系统健康、我的设置是条件渲染，原本就没有这个问题，回归里一并断言。e2e `task-page-workbench`（滚到底文档不多出高度、对话页不画；四个页同样断言）。
+- [x] **工作项读模型（服务端）**　`server/monitor/work-items.ts` + `GET /api/monitor/tasks/:id/work`；`TaskView.work = { total, latest }` 给列表第二行，和任务页同一个函数算（一件事一个数）。每一项都来自服务端记录：moni 的接活（任务行）、每次改要求（`monitor_task_revisions`）、每一次安排（`monitor_task_plans`，没排出的写白话原因，原文折在「看原话」）、起名、返工决定、验收（`monitor_task_acceptance_results`）、替你答（`monitor_proxy_answers`，可「不对」）、问你的卡（`monitor_confirmations`）、你的暂停 / 继续（`monitor_task_commands`）、定时检查、最后回报；子 Bot 的试跑（`monitor_managed_bot_runs` trial）、每一次执行的每一步、它的汇报（`monitor_task_reports`，标「子 Bot 自己说的」）、工具卡。`work-items.test.ts`（6 次没排出各自的原因、列表 / 单件 / 工作项三处同一个总数和最新一项、两次执行的步骤数和子会话一致、列表轻读和全读总数一致）。
+- [x] **迁移 078 `monitor_task_attempt_steps`**　以前 `native_run` 只装当前这一次的步骤，返工 / 继续 / 按回答接着做后前一次的步骤就没了。触发器在 attempt 或 revision 变的那一刻把上一次步骤存一行（同一事务、按成员 RLS）。只对合并之后发生的执行有效；更早的执行步骤没有留存，任务页如实只列有记录的。
+- [x] **设计稿（唯一稿 `design/monitorbot-design.html` 的 `#tasks/all`）**　任务头部：状态、编号、最近更新、标题、目标一行；下面按 moni 和每个子 Bot 分组的工作项，每项一行标题、一行说明、状态、时间，点开就地看详情；等你决定的卡放在问你的那一项里；改动和撤回（代答「不对」、换版本「撤回」、你的暂停 / 继续）都是 moni 的一项；验收单独一块；底部打开子会话和暂停 / 修改。示例：「订单导出加客户名称列」（moni + 代码助手 + 测试看护）、「写一个五子棋小游戏」（moni 6 次没排出）、「监控本机测试结果」（等你决定）。360 / 760 / 1024 × 明暗各一张，键盘展开、reduced-motion 停动效（脚本 `shoot-design.mjs`）。
+- [x] **真应用对齐设计稿**　`TaskPage.tsx` 重写；删掉旧的「现在在哪一步 / 谁在做 / 等你决定 / 改动和撤回」分节、五段进度条、执行者 / 交代人 / 编号 / 执行次数这些重复字段（`TaskFacts` 删除），任务页上的卡不再放「查看子会话」（底部已有「打开子会话」）。列表第二行改为「谁 · 最新一项」。Token 用量、验收单独一块；文件夹、需求版本、监控节奏在「更多信息」。e2e `task-page-workbench`（真服务端真库，无浏览器 mock）进 `e2e:workbench`；`ledger-workbench`、`task-control-workbench` 按新页面改了断言。
+- [ ] **真 OpenMausBot 底座端到端**　没勾：这轮没起隔离的 OpenMausBot 和真模型，工作项的数据都是按服务端会写的样子直接写进真库（plans / runs / 步骤 / 验收 / 卡），属于模拟数据走真读路径。要在真底座上交代一件事，看 moni 的安排、子 Bot 的步骤、验收和回报是否按时出现在任务页。
+- **已知限制**　列表第二行跟着任务行的变化刷新；一次没有改动任务行的安排重试，要等下一次任务变化或每 6 轮一次的全量重读（≈30 秒）才到列表，打开的任务页自己每 5 秒读一次工作项。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。

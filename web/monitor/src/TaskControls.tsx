@@ -72,7 +72,9 @@ const shield = <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q
 
 export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, dismiss, openTask }: {
   model: CardModel; exec: string; mainName: string; busy: boolean; error?: string;
-  answer: (allow: boolean, text?: string) => void; dismiss: () => void; openTask: () => void;
+  answer: (allow: boolean, text?: string) => void; dismiss: () => void;
+  /** Absent on the task page: its dock already has 打开子会话 (one way there per screen). */
+  openTask?: () => void;
 }) {
   const [text, setText] = useState("");
   const [writing, setWriting] = useState(false);
@@ -81,7 +83,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     <header className="mb-line">{shield}<strong>{model.critical ? "要你在本机决定 · " + model.critical : "等你决定"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
     <small className="task-confirm-of">{model.receipt} · {model.title}</small>
     <p>{model.reason}</p>
-    <footer><button onClick={openTask}>打开子会话</button><button onClick={dismiss}>知道了</button></footer>
+    <footer>{openTask && <button onClick={openTask}>打开子会话</button>}<button onClick={dismiss}>知道了</button></footer>
   </section>;
   const { task, confirmation: c, critical, expired, left } = model;
   const a = c.action;
@@ -104,7 +106,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
         : <div className="mb-options card-actions">{a.options.map((o, i) =>
           <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} onClick={() => answer(true, o)}>{o}</button>)}
-          <button type="button" className="text-link" onClick={openTask}>查看子会话</button></div>}
+          {openTask && <button type="button" className="text-link" onClick={openTask}>查看子会话</button>}</div>}
       {error && <p className="mb-error" role="alert">{error}</p>}
       {expired && <footer><button onClick={dismiss}>知道了</button></footer>}
       <details className="card-raw"><summary>看原话</summary>
@@ -153,7 +155,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
           <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : "同意本次"}</button>
           <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>
         </>}
-        <button type="button" className="text-link" onClick={openTask}>查看子会话</button>
+        {openTask && <button type="button" className="text-link" onClick={openTask}>查看子会话</button>}
         {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
         {question && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
       </div>}

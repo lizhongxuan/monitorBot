@@ -1,7 +1,7 @@
 import { request } from "./api";
 import type {
   AcceptTaskBody, AcceptTaskResult, SessionList, SessionView, TaskChanges, TaskCommandBody, TaskCommandResult, TaskCommandView,
-  TaskConfirmationBody, TaskView,
+  TaskConfirmationBody, TaskView, TaskWorkView,
 } from "./task-contract";
 import type { GoalStopBody, GoalStopView } from "./ledger-contract";
 
@@ -20,6 +20,8 @@ export const taskApi = {
   get: (taskId: string) => request<TaskView>(base + "/tasks/" + id(taskId)),
   command: (taskId: string, body: TaskCommandBody) =>
     request<TaskCommandResult>(base + "/tasks/" + id(taskId) + "/commands", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 }),
+  work: (taskId: string, signal?: AbortSignal) =>
+    request<TaskWorkView>(base + "/tasks/" + id(taskId) + "/work", signal ? { signal } : {}),
   commands: (taskId: string, signal?: AbortSignal) =>
     request<{ items: TaskCommandView[] }>(base + "/tasks/" + id(taskId) + "/commands", signal ? { signal } : {}),
   confirm: (taskId: string, confirmationId: string, body: TaskConfirmationBody) =>

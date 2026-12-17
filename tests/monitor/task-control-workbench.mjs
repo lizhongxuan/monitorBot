@@ -262,7 +262,8 @@ try {
 
   // Revise from the task page: the main session opens with the task named; a 409 is explained.
   await openTask("订单导出");
-  // Retest2 P2-1: the sub-Bot task's token use against its budget shows under 现在在哪一步, and an estimated figure is labelled 估算.
+  // Retest2 P2-1: the sub-Bot task's token use against its budget shows on the task (2026-12-17: in its own block
+  // under the work items), and an estimated figure is labelled 估算.
   await detail.getByRole("heading", { name: "Token 用量" }).waitFor();
   const tokenText = await detail.locator(".task-tokens").innerText();
   assert.match(tokenText, /估算/);

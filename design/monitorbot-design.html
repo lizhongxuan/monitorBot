@@ -1080,6 +1080,50 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
 .task-row .pill{flex:none;margin-left:6px}
 .task-row .task-main-ask{color:var(--amber);font-weight:550}
 .task-now{font-weight:600;color:var(--ink)}
+/* 工作项：按谁做的分组，每项一行标题、一行说明、状态、时间；竖虚线把同一组串起来（参考 Muse）。颜色全走变量，暗色自动跟。 */
+.task-goal{color:var(--text);font-size:14px;line-height:1.6}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.work{display:grid;gap:22px;margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}
+.work-actor{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:650;letter-spacing:.02em;color:var(--ink);margin-bottom:8px}
+.work-actor small{font-weight:500;color:var(--muted)}
+.work-actor .work-record{margin-left:auto;font-size:12.5px;font-weight:550}
+.work-avatar{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:7px;background:var(--brand);color:white;flex:none}
+.work-avatar.sub{background:var(--lavender);color:var(--violet)}
+.work-avatar svg{width:14px;height:14px}
+.work-list{list-style:none;padding:0;margin:0}
+.work-item{position:relative}
+.work-item:not(:last-child):after{content:"";position:absolute;left:19px;top:34px;bottom:-4px;border-left:1px dashed var(--line)}
+.work-head{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;padding:8px 8px;border-radius:10px;font:inherit;color:inherit;background:none;border:0}
+button.work-head{cursor:pointer}
+button.work-head:hover{background:var(--soft)}
+button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1px}
+.work-head .grow{display:grid;gap:1px;min-width:0}
+.work-head strong{font-size:13.5px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.work-line{font-size:12.5px;color:var(--muted);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.work-head time{flex:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;padding-top:2px}
+.work-state{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;margin-top:1px;border-radius:50%;border:1.5px solid var(--green);color:var(--green);background:var(--surface,transparent)}
+.work-state svg{width:13px;height:13px;stroke-width:2.4}
+.work-state[data-status=failed]{border-color:var(--red);color:var(--red);background:var(--rose)}
+.work-state[data-status=ask]{border-color:var(--amber);background:var(--sand)}
+.work-state[data-status=ask]:before{content:"!";font-size:12px;font-weight:800;color:var(--amber);line-height:1}
+.work-state[data-status=running]{border-color:var(--blue);background:var(--sky)}
+.work-state[data-status=running]:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--blue);animation:work-pulse 1.4s ease-in-out infinite}
+@keyframes work-pulse{50%{opacity:.35}}
+.work-item[data-status=failed] .work-head strong{color:var(--red)}
+.work-detail{margin:0 0 8px 40px;padding:10px 12px;border-radius:10px;background:var(--soft);display:grid;gap:8px;font-size:13px}
+.work-detail[hidden]{display:none}
+.work-item[data-status=ask] .work-detail{background:none;padding:2px 0 0}
+.work-text{color:var(--text);line-height:1.65;overflow-wrap:anywhere}
+.work-checks,.work-raw{list-style:none;padding:0;margin:0;display:grid;gap:4px}
+.work-checks li[data-ok=false]{color:var(--red)}
+.work-checks li[data-ok=true]{color:var(--green)}
+.work-files{display:grid;gap:4px;margin:0}
+.work-files div{display:flex;gap:10px;flex-wrap:wrap}
+.work-files dt{color:var(--muted)}
+.work-files dd{margin:0;overflow-wrap:anywhere}
+.work-more{margin:0 0 4px 8px;font-size:12.5px}
+@media(max-width:760px){.work-detail{margin-left:8px}.work-item:not(:last-child):after{display:none}}
+@media(prefers-reduced-motion:reduce){.work-state[data-status=running]:before{animation:none}}
 .reader .section .role-card,.reader .section .blocked-card,.reader .section .decision{max-width:100%;margin-top:6px}
 .blocked-card .said+.row{margin-top:2px}
 /* 输入框正上方一行：「回到最新」和「N 件等你决定」并排成一组，居中，占自己的位置，不压对话内容。没有可见按钮时整行收起。 */
@@ -1490,6 +1534,9 @@ function seedAgentTasks(){
     task('JOB-7','B6','失败','同步明天的日历到待办','把明天的日历事件同步成待办。',
       [['09:40','读取日历失败：没有日历访问权限']],
       [['bot','读取日历失败：这台电脑还没给我日历访问权限。']],{ago:60}),
+    // 主 Bot 6 次都没排出能执行的安排：没有子 Bot 接手，工作项里能看到 moni 每一次做了什么、为什么不行。
+    task('JOB-11','B1','失败','写一个五子棋小游戏','你帮我写个五子棋的游戏',
+      [['19:15','6 次都没排出能执行的安排，这件事还没开始做']],[],{ago:30}),
     task('JOB-8','B6','已完成','本周周报素材整理','把本周完成的事和风险整理成周报素材。',
       [['09:05','汇总本周会话和任务'],['09:12','已整理 5 条完成项、2 条风险']],
       [['bot','已整理 5 条完成项、2 条风险，放在主会话里了。']],{ago:120})
@@ -1525,11 +1572,11 @@ function subStatus(t){
 }
 function subTime(t){
   const j=jobFor(t.ref),rec=monitor(t.ref)||incident(t.ref)||gapById(t.ref);
-  return j?.log?.at(-1)?.[0]||rec?.time||t.time||'';
+  return (j?.agent?taskLatest(j)?.time:'')||j?.log?.at(-1)?.[0]||rec?.time||t.time||'';
 }
 function subInfo(t){
   const status=subStatus(t),j=jobFor(t.ref);
-  return {t,status,group:subGroup(status),color:subColor(status),title:j?.title||threadTitle(t),exec:db.bots.find(b=>b.id===t.bot)?.sub?botLabel(t.bot):'正在安排子 Bot',time:subTime(t),order:j?.updatedAt||t.visited||0};
+  return {t,status,group:subGroup(status),color:subColor(status),title:j?.title||threadTitle(t),exec:db.bots.find(b=>b.id===t.bot)?.sub?botLabel(t.bot):status==='失败'?'没安排上子 Bot':'正在安排子 Bot',time:subTime(t),order:j?.updatedAt||t.visited||0};
 }
 const currentBot=()=>db.bots.find(b=>b.id===conversation().bot);
 const botChats=()=>db.chats.filter(t=>t.bot===currentBot().id);
@@ -1847,7 +1894,7 @@ const roleHost={
   // 主会话里卡片属于哪个任务（任务详情里也显示这张卡）。
   cardJob:id=>id==='ask'?'JOB-4':id==='subask'?'JOB-3':'',
   cardRef:{unknown:'EVT-2407'},
-  accept:{'JOB-2':'还没到验收：导出测试跑到 2/3','JOB-7':'没通过：待办文件不存在','JOB-8':'通过：5 条完成项、2 条风险都有出处','JOB-9':'细查不走验收，每段结论都带证据交回'},
+  accept:{'JOB-2':'还没到验收：导出测试跑到 2/3','JOB-7':'没通过：待办文件不存在','JOB-8':'通过：5 条完成项、2 条风险都有出处','JOB-9':'细查不走验收，每段结论都带证据交回','JOB-11':'还没到验收：没安排上子 Bot，没开始做'},
   refresh(focus){
     if(view!=='chat'){save();if(!dialog.open)render(true);return roleFocus(focus)}
     const y=$('.transcript')?.scrollTop;refreshChat();if(y!=null&&$('.transcript'))$('.transcript').scrollTop=y;roleFocus(focus);
@@ -2366,6 +2413,9 @@ function roleAction(key,id,arg){
       return roleAnswer(card,value);
     }
     case 'roleTaskPause':return taskPause(id);
+    // 工作项就地展开 / 收起；焦点留在这一项上。
+    case 'roleWork':(ui.workOpen??={})[id]=!ui.workOpen[id];saveUi();render(true);return roleFocus(`[data-do="roleWork:${id}"]`);
+    case 'roleWorkMore':(ui.workMore??={})[id]=true;saveUi();render(true);return roleFocus(`.work-group [data-do^="roleWork:w-${id}-"]`);
     case 'roleRailSearch':ui.railSearch=!ui.railSearch;if(!ui.railSearch)ui.railQ='';saveUi();render(true);return roleFocus(ui.railSearch?'#railQuery':'.rail-tasks [data-do="roleRailSearch"]');
     case 'roleTaskOther':ui.taskOther=!ui.taskOther;saveUi();render(true);return roleFocus('.task-other-toggle');
     case 'roleAnomaly':return navigate('desk',incident(id)?.closed?'events':'todo',id);
@@ -2455,7 +2505,7 @@ document.addEventListener('keydown',ev=>{
 // ===== 职责示例共用段结束 =====
 // ===== 任务页（从交互原型并入，按本稿样式重画）：任务列表 + 任务详情 =====
 // 列表就是左侧的子会话里的任务（每个任务一个子会话），状态、筛选和「等你决定」的数都和左侧、主会话同一个来源。
-// 任务详情一页放全：目标、现在在哪一步、谁在做、验收、等你决定的卡、改动和撤回、子会话入口。
+// 任务详情：头部是状态、标题和目标；下面是工作项，按 moni 和每个子 Bot 分组（见 taskWork）；底部是打开子会话和暂停 / 继续。
 const taskRows=()=>subChats().map(subInfo).filter(r=>jobFor(r.t.ref)).sort((a,b)=>b.order-a.order);
 // 这个任务在主会话里还没处理的卡（算在主会话 N 里，不重复算进子会话 M）。
 function taskMainCards(jobId){
@@ -2466,10 +2516,10 @@ function taskMainCards(jobId){
   });
   return out;
 }
-// 同一份数据：执行步骤只取 j.log；你点的暂停 / 继续记在 j.controls，进「改动和撤回」，不算步骤，也不改「最近更新」。
+// 同一份数据：执行步骤只取 j.log；你点的暂停 / 继续记在 j.controls。两样都进工作项（taskWork），「最近更新」和列表第二行取最新一项。
 const taskSteps=j=>j.log||[];
-const taskUpdated=(r,j)=>taskSteps(j).at(-1)?.[0]||r.time||'—';
-const taskStep=(r,j)=>r.status==='已完成'?'已做完':r.status==='已暂停'?'暂停中，进度已保存':taskSteps(j).at(-1)?.[1]||'还没开始';
+const taskUpdated=(r,j)=>taskLatest(j)?.time||taskSteps(j).at(-1)?.[0]||r.time||'—';
+const taskStep=(r,j)=>{const w=taskLatest(j);return w?`${w.name} · ${w.title}`:'还没开始'};
 function taskAccept(j){
   const known=roleHost.accept[j.id];
   if(known)return known;
@@ -2490,21 +2540,128 @@ function taskChanges(j){
   for(const [time,text] of j.controls||[])rows.push([time,text,'']);
   return rows;
 }
+// ===== 工作项（2026-12-17，参考 Muse：任务 → 工作项 → 工作项详情） =====
+// 一件任务里每一步都是一项，按谁做的分组：moni（接活、写简报、派给谁、验收、返工、替你答、问你、回报）和每个子 Bot（它的每一步）。
+// 每项一行标题、一行说明、状态（完成 / 进行中 / 失败 / 等你决定）和时间。点一项就地展开，看完整说明、证据、文件和卡的结果。
+// 目标在任务头部；等你决定的卡就放在问你的那一项里（不另起一块）；改动和撤回（代答、换版本、你的暂停 / 继续）都是 moni 的一项。
+// 示例数据照服务端 GET /tasks/:id/work 会给的样子写；没写的任务从执行步骤推出来。真应用里每一项都来自服务端记录，不由页面编。
+const W=(who,time,status,title,line,more={})=>({who,time,status,title,line,...more});
+const WORK_SEED={
+  'JOB-2':[
+    W('moni','10:30','done','接下这件事',ROLE_CODE_GOAL,{text:ROLE_CODE_GOAL}),
+    W('moni','10:30','done','写好简报，交给「代码助手」','改 src/export/orders.ts，订单号后面加客户名称列',{text:'要做什么：在订单导出 CSV 里加“客户名称”列，放在订单号后面。\n背景：客户名称按 customer_id 从客户表取。你的原话：没有客户名的就留空，别编。\n交付：改好的 src/export/orders.ts，导出测试全过。\n怎么算做完：导出测试 3/3 通过；导出文件第二列是「客户名称」。\n边界：只改导出相关文件，不动 package-lock.json。',
+      checks:[{name:'导出测试全部通过',ok:null},{name:'orders.csv 第二列是「客户名称」',ok:null}]}),
+    W('B3','10:31','done','收到简报','读了任务说明和 2 条验收标准'),
+    W('B3','10:33','done','读取文件','src/export/orders.ts',{tool:'read_file'}),
+    W('B3','10:42','done','问了两个问题','列放哪、空值怎么办，moni 替你答了'),
+    W('B3','10:46','done','写入文件','src/export/orders.ts：订单号后面加「客户名称」列，空值留空',{tool:'write_file',files:[['改的文件','src/export/orders.ts']]}),
+    W('B3','10:47','done','汇报：改好了','已加列，自己导出了一次，表头对',{self:true,text:'已在订单号后面加「客户名称」列，没有客户名的留空。自己导出了一次 orders.csv，表头正确。',files:[['导出样例','~/MonitorBot/workspace/JOB-2/orders.csv']]}),
+    W('moni','10:47','done','交给「测试看护」独立跑导出测试','代码助手说改好了，换一个子 Bot 来验',{text:'要做什么：在 ~/MonitorBot/workspace/JOB-2 跑 npm test -- export，失败就附上第一行报错。\n边界：只跑测试，不改代码。'}),
+    W('B4','10:48','done','运行命令','npm test -- export',{tool:'run_command'}),
+    W('B4','10:49','failed','第 1 轮：2/3 通过','「客户名为空」用例：期望空字符串，实际 undefined',{text:'export.test.ts › 客户名为空时留空\nExpected: ""\nReceived: undefined'}),
+    W('moni','10:50','done','让「代码助手」返工（第 1 次）','空值时写空字符串，不写 undefined',{text:'测试看护跑出来：客户名为空时这一列是 undefined。改成空字符串，再交回。'}),
+    W('B3','10:52','running','写入文件','src/export/orders.ts：空值写成空字符串',{tool:'write_file'})
+  ],
+  'JOB-11':[
+    W('moni','19:14','done','接下这件事','你帮我写个五子棋的游戏',{text:'你帮我写个五子棋的游戏'}),
+    W('moni','19:14','failed','第 1 次安排没排出','没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事']}),
+    W('moni','19:14','failed','第 2 次安排没排出','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
+    W('moni','19:14','failed','第 3 次安排没排出','验收标准写得不对',{raw:['acceptance.checks[1]: text 需要 1 到 200 字']}),
+    W('moni','19:15','failed','第 4 次安排没排出','换了个新对话重来，还是没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事'],text:'前 3 次在同一个对话里改不过来，第 4 次换了个新对话重来。'}),
+    W('moni','19:15','failed','第 5 次安排没排出','子 Bot 的设置写得不对',{raw:['subBot.folder 必须包含任务工作区 ~/MonitorBot/workspace/JOB-11']}),
+    W('moni','19:15','failed','第 6 次安排没排出','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
+    W('moni','19:15','failed','没做成，告诉你了','6 次都没排出能执行的安排，这件事还没开始做',{text:'主 Bot 6 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。',files:[['工作文件夹','~/MonitorBot/workspace/JOB-11']]})
+  ]
+};
+const WORK_MARK={done:['完成','check'],running:['进行中',''],failed:['失败','close'],ask:['等你决定','']};
+const WORK_STEPS_SHOWN=6;
+// 这件任务的工作项，按谁做的分组。顺序：moni 在前，子 Bot 按第一次出场排。
+function taskWork(j){
+  const name=roleName(),bot=j.bot,sub=db.bots.find(b=>b.id===bot)?.sub;
+  let items=WORK_SEED[j.id]?.map(x=>({...x}));
+  if(!items){
+    const goal=j.goal||j.config?.condition||'',start=taskSteps(j)[0]?.[0]||j.time||'—';
+    items=[W('moni',start,'done','接下这件事',goal,{text:goal})];
+    if(sub)items.push(W('moni',start,'done',`写好简报，交给「${botLabel(bot)}」`,'写清要做什么、交付什么、怎么算做完',{text:'要做什么：'+goal}));
+    const steps=taskSteps(j).filter(([,v])=>!/^你答/.test(v));
+    steps.forEach(([time,text],i)=>{
+      const last=i===steps.length-1;
+      const status=!last?'done':j.state==='运行中'?'running':j.state==='失败'?'failed':'done';
+      items.push(W(sub?bot:'moni',time,status,text,''));
+    });
+    const end=steps.at(-1)?.[0]||start,verdict=roleHost.accept[j.id];
+    if(j.state==='已完成'){items.push(W('moni',end,'done','验收通过',verdict?.replace(/^通过：/,'')||'按验收标准查了做出来的东西'));items.push(W('moni',end,'done','把结果告诉你',steps.at(-1)?.[1]||''))}
+    if(j.state==='失败'){if(verdict)items.push(W('moni',end,'failed','验收没过',verdict.replace(/^没通过：/,'')));items.push(W('moni',end,'failed','没做成，告诉你了',steps.at(-1)?.[1]||''))}
+  }
+  // 改动和撤回：moni 替你答的（能点「不对」）、换版本（能撤回）和你答过的，都是 moni 的一项。
+  const r=db.roles;
+  if(j.id===roleHost.job.code)for(const [id,p] of Object.entries(ROLE_PROXY)){
+    const fixed=r.proxy[id]?.fixed;
+    items.push(W('moni',p.time,'done',fixed?'替你答的被你改了':'替你答了子 Bot 的问题',`问：${p.q} 答：${fixed||p.a}`,
+      {text:`代码助手问：${p.q}\n${name} 答：${p.a}\n出处：你交代任务时的原话「${p.quote}」${fixed?`\n你改成：${fixed}`:''}`,act:fixed?'':link('不对','roleProxyEdit:'+id)}));
+  }
+  if(botLabel(j.bot)==='代码助手'){
+    const x=roleChange('coder-v3'),gone=r.revoked['coder-v3'];
+    // 版本是 09:58 换的；这一项记在交给它的那一刻（10:30），说明这次用的是哪一版。
+    items.push(W('moni',items.find(y=>/交给「代码助手」/.test(y.title))?.time||'09:58','done',gone?'「代码助手」的新版本已撤回':'「代码助手」用的是新版本',x.what,{act:gone?link('恢复','roleRestore:coder-v3'):link('撤回','roleRevoke:coder-v3')}));
+  }
+  for(const [time,text] of taskSteps(j))if(/^你答/.test(text))items.push(W('moni',time,'done','按你的回答接着做',text));
+  for(const [time,text] of j.controls||[])items.push(W('moni',time,'done',/暂停/.test(text)?'按你的话暂停':'按你的话接着做',text));
+  // 等你决定：卡就放在问你的那一项里，就地能答。
+  // 卡里的「看子会话」去掉：底部已有「打开子会话」，同一屏不放两个。
+  const cards=taskMainCards(j.id).map(h=>h.replace(/<button class="link[^"]*" data-do="jobInfo:[^"]*">[^<]*<\/button>/g,''));
+  if(cards.length||j.state==='等你决定'){
+    const time=taskSteps(j).at(-1)?.[0]||'—';
+    items.push(W('moni',time,'ask',j.ask?'问你：'+j.ask:'有件事要你决定',j.ask?'子 Bot 拿不准，你的偏好里也没说过':'在下面直接答',{card:cards.join('')||(j.id==='JOB-3'?roleSubAskCard():'')}));
+  }
+  const order=[...new Set(['moni',...items.map(x=>x.who)])];
+  // 同一分钟里按记录先后，不按字面排。
+  const groups=order.map(who=>({who,name:who==='moni'?name:botLabel(who),items:items.map((x,i)=>({...x,i})).filter(x=>x.who===who).sort((a,b)=>a.time.localeCompare(b.time)||a.i-b.i)}));
+  return groups.filter(g=>g.items.length);
+}
+const firstLine=s=>String(s||'').split('\n').find(l=>l.trim())||'';
+// 最新一项：任务列表第二行、「最近更新」都取它（和服务端 TaskView.work.latest 同一个意思）。同一分钟取后记的。
+function taskLatest(j){
+  let best;
+  for(const g of taskWork(j))for(const x of g.items)if(!best||x.time>=best.time)best={...x,name:g.name};
+  return best;
+}
+function workItemHtml(j,g,x,k){
+  const id=`w-${j.id}-${g.who}-${k}`,open=x.status==='ask'||ui.workOpen?.[id];
+  const [label,glyph]=WORK_MARK[x.status];
+  const detail=[
+    x.card||'',
+    x.text?`<p class="work-text">${esc(x.text).replace(/\n/g,'<br>')}</p>`:'',
+    x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}</li>`).join('')}</ul>`:'',
+    x.files?.length?`<dl class="work-files">${x.files.map(([l,p])=>`<div><dt>${esc(l)}</dt><dd><code>${esc(p)}</code></dd></div>`).join('')}</dl>`:'',
+    x.tool?`<small>工具：<code>${esc(x.tool)}</code></small>`:'',
+    x.raw?.length?fold('看原话',`<ul class="work-raw">${x.raw.map(t=>`<li><code>${esc(t)}</code></li>`).join('')}</ul>`):'',
+    x.self?'<small>这是子 Bot 自己说的，做没做好以验收为准。</small>':'',
+    x.act?`<div class="row tight">${x.act}</div>`:''
+  ].join('');
+  const can=!!detail&&x.status!=='ask';
+  const head=`<span class="work-state" data-status="${x.status}" aria-hidden="true">${glyph?icon(glyph):''}</span>
+    <span class="grow"><strong>${esc(x.title)}</strong>${x.line?`<span class="work-line">${esc(x.line)}</span>`:''}</span>
+    <time>${esc(x.time)}</time><span class="sr-only">，${label}</span>`;
+  return `<li class="work-item" data-status="${x.status}">${can?`<button type="button" class="work-head" aria-expanded="${!!open}" aria-controls="${id}" data-do="roleWork:${id}">${head}</button>`
+    :`<div class="work-head">${head}</div>`}${detail?`<div class="work-detail" id="${id}" ${open?'':'hidden'}>${detail}</div>`:''}</li>`;
+}
+function workGroupHtml(j,g){
+  // 只有子 Bot 的步骤会很多：超过 6 项先收起前面的。moni 的每一项都是要你看得到的决定，不收。
+  const sub=g.who!=='moni',more=ui.workMore?.[j.id+'-'+g.who],hidden=more||!sub?0:Math.max(0,g.items.length-WORK_STEPS_SHOWN);
+  const shown=g.items.slice(hidden);
+  return `<section class="work-group" aria-label="${esc((sub?'子 Bot · ':'')+g.name)} 做的">
+    <h3 class="work-actor"><span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span>${sub?'子 Bot · ':''}${esc(g.name)}<small>${g.items.length} 项</small>
+      ${sub?link('档案与评价','roleBot:'+g.name,'work-record'):''}</h3>
+    ${hidden?`<button type="button" class="link work-more" data-do="roleWorkMore:${j.id}-${g.who}">前面还有 ${hidden} 项 · 展开</button>`:''}
+    <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}</ol></section>`;
+}
 function taskDetail(t){
-  const r=subInfo(t),j=jobFor(t.ref),cards=taskMainCards(j.id);
-  const owner=db.bots.find(b=>b.id===j.bot),steps=taskSteps(j),changes=taskChanges(j);
-  const who=owner?.sub?`<span>${esc(owner.name)}（子 Bot）</span>${link('档案与评价','roleBot:'+owner.name)}`:'<span>正在安排子 Bot</span>';
-  const running=j.agent&&j.state==='运行中';
-  const section=(title,body)=>`<section class="section"><h3>${title}</h3>${body}</section>`;
+  const r=subInfo(t),j=jobFor(t.ref),groups=taskWork(j);
   return {body:`<div class="intro"><div class="meta row">${badge(r.status)}<span class="code">${esc(j.id)}</span><span class="task-updated">最近更新 ${esc(taskUpdated(r,j))}</span></div>
-      <h1 tabindex="-1">${esc(r.title)}</h1></div>
-    ${section('目标',`<p>${esc(j.goal||j.config?.condition||'')}</p>`)}
-    ${section('现在在哪一步',`${running?`<progress aria-label="进度" class="job-progress" max="3" value="${j.progress||1}"></progress>`:''}<p class="task-now">${esc(taskStep(r,j))}</p>
-      ${steps.length?fold(`看全部 ${steps.length} 步`,historyList(steps)):''}`)}
-    ${section('谁在做',`<p class="row tight">${who}</p>`)}
-    ${section('验收',`<p>${esc(taskAccept(j))}</p>`)}
-    ${section('等你决定',cards.map(h=>h.replace(/<button class="link[^"]*" data-do="jobInfo:[^"]*">[^<]*<\/button>/g,'')).join('')||'<p class="muted">没有要你决定的事。</p>')}
-    ${section('改动和撤回',changes.length?`<ol class="log">${changes.map(([time,text,a])=>`<li><time>${esc(time)}</time><span>${esc(text)} ${a}</span></li>`).join('')}</ol>`:'<p class="muted">没有改动。</p>')}`,
+      <h1 tabindex="-1">${esc(r.title)}</h1><p class="task-goal">${esc(j.goal||j.config?.condition||'')}</p></div>
+    <div class="work">${groups.map(g=>workGroupHtml(j,g)).join('')}</div>
+    ${/^还没到/.test(taskAccept(j))?'':`<section class="section"><h3>验收</h3><p>${esc(taskAccept(j))}</p></section>`}`,
     dock:`<div class="actions">${btn('打开子会话','jobInfo:'+j.id,'primary','chat')}${j.agent&&['运行中','排队'].includes(j.state)?btn('暂停这件','roleTaskPause:'+j.id):j.agent&&j.state==='已暂停'?btn('继续这件','roleTaskPause:'+j.id):''}</div><span class="dock-note" role="status" aria-live="polite"></span>`};
 }
 // 任务列表：不放标签，按状态分组（等你决定 / 进行中 / 已暂停 / 已完成），样式和对话页左栏的分组一样。已完成默认收起。
@@ -2515,7 +2672,7 @@ function taskRowHtml(r){
   const j=jobFor(r.t.ref),extra=taskMainCards(j.id).length;
   return `<button class="item task-row" data-do="pick:${r.t.ref}" ${current(r.t.ref===selected)}><span class="sub-dot ${r.color}" aria-hidden="true"></span>
     <span class="grow"><span class="line"><strong>${esc(r.title)}</strong><time>${esc(r.time)}</time></span>
-    <span class="desc">${esc(r.exec)} · ${esc(taskStep(r,j))}</span></span>${badge(r.status)}</button>`;
+    <span class="desc">${esc(taskStep(r,j))}</span></span>${badge(r.status)}</button>`;
 }
 // 「等你决定」组头右边的短链：另有几件在别处，点开才显示拆分，每项都能跳过去。
 function taskOtherLink(c,pre='task'){
@@ -3204,7 +3361,7 @@ function railRowHtml(r){
   const j=jobFor(r.t.ref),extra=taskMainCards(j.id).length;
   return `<button class="item task-row rail-task-row" data-do="roleTaskOpen:${r.t.ref}" ${current(conversation()===r.t)} title="打开这件任务的详情"><span class="sub-dot ${r.color}" aria-hidden="true"></span>
     <span class="grow"><span class="line"><strong class="truncate">${esc(r.title)}</strong><time>${esc(r.time)}</time></span>
-    <span class="desc">${esc(r.exec)} · ${esc(taskStep(r,j))}</span></span></button>`;
+    <span class="desc">${esc(taskStep(r,j))}</span></span></button>`;
 }
 function railPanel(){
   const needle=(ui.railQ||'').trim().toLowerCase(),all=taskRows();

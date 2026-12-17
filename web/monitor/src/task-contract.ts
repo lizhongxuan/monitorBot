@@ -132,10 +132,71 @@ export interface TaskView {
   // estimated: the number is the gateway's per-call estimate — under kiro, or mid-turn before the executor's
   // ledger catches up — so the page shows it as 估算 rather than a measured figure.
   tokens?: { used: number; budget: number; left: number; estimated: boolean };
+  // 2026-12-17: how many work items the task has and its newest one (the list row's second line).
+  work?: { total: number; latest?: WorkLatest };
 }
 
 /** R7: one step of the current attempt, as the sub-session shows it. */
 export interface TaskStepView { at: number; label: string; tool?: string; target?: string; result?: string; summary?: string }
+
+// ----- 2026-12-17 任务页按工作项：任务 → 工作项（按谁做的分组）→ 工作项详情 -----
+// Every item comes from a server record: the task's own rows (revisions, plans, acceptance results, reports,
+// confirmations, commands, moni's answers) and the sub-Bot's recorded steps (monitor_task_attempt_steps for an
+// earlier attempt, native_run for the current one, the same steps the sub-session lists). Nothing is made up.
+export type WorkStatus = "done" | "running" | "failed" | "ask";
+export type WorkKind =
+  | "accept" | "revise" | "title" | "plan" | "plan_ask" | "improve" | "trial" | "step" | "report" | "check"
+  | "answer" | "card" | "command" | "result";
+export interface WorkItem {
+  /** Stable within the task: the record it came from (e.g. "plan:<id>", "step:2:5"). */
+  id: string;
+  kind: WorkKind;
+  at: string;
+  /** One line: what was done ("第 3 次安排没排出"). */
+  title: string;
+  /** One line under it: the gist ("没给这件事起标题"). */
+  line: string;
+  status: WorkStatus;
+  /** A sub-Bot's step or report: the attempt it belongs to. */
+  attempt?: number;
+  detail?: WorkDetail;
+}
+export interface WorkDetail {
+  /** The whole text (the brief, moni's answer, the sub-Bot's report, the server's summary). */
+  text?: string;
+  /** Acceptance checks (the server's verifier, never the sub-Bot's word). */
+  checks?: { name: string; ok: boolean; detail?: string }[];
+  /** Files and folders it names (workspace, artifacts). */
+  files?: { label: string; path: string }[];
+  /** What was raw (a validator's problems, the sub-Bot's own words), folded under 看原话. */
+  raw?: string[];
+  /** A card: how it was answered (approved / rejected / expired / voided) or, while open, its id. */
+  card?: { state: "open" | "approved" | "rejected" | "expired" | "voided"; reason?: string; confirmationId?: string };
+  /** moni's answer for the sub-Bot: the 不对 action takes this id. */
+  proxyId?: string;
+  /** A step's tool and target, as the task log has them. */
+  tool?: string;
+  target?: string;
+  /** This item is the sub-Bot's word, not a verdict. */
+  selfReported?: true;
+}
+export interface WorkGroup {
+  actor: { kind: "main" | "sub"; name: string; botId: string | null };
+  items: WorkItem[];
+  /** Sub-Bot groups: steps per attempt, the same numbers the sub-session shows ("执行过程 · N 步"). */
+  attempts?: { attempt: number; steps: number; hidden: number }[];
+}
+/** GET /tasks/:id/work -> TaskWorkView. */
+export interface TaskWorkView {
+  taskId: string;
+  revision: number;
+  groups: WorkGroup[];
+  /** Same as TaskView.work. */
+  total: number;
+  latest?: WorkLatest;
+}
+/** The newest item of a task, for its list row (the same source as GET /tasks/:id/work). */
+export interface WorkLatest { actor: string; title: string; line: string; at: string; status: WorkStatus }
 
 export interface TaskMonitorView {
   everyMinutes: number;

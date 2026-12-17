@@ -1,0 +1,117 @@
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seedLocalFixture } from "./seed.ts";
+import { MonitorDatabase } from "./store/database.ts";
+import { applyMigrations } from "./store/migrations.ts";
+import type { StoreTransaction } from "./store/types.ts";
+import { acceptTask, ensureMainSession, getTask, taskChanges } from "./tasks.ts";
+import { isDisposableTestDatabaseUrl } from "./test-database.ts";
+import { planProblemLine, workFor } from "./work-items.ts";
+import { PLAN_FAILED } from "./managed-bots/runner.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+
+describe("work items: plain words for a refused plan", () => {
+  it("says what was wrong without the validator's terms, at most two reasons", () => {
+    expect(planProblemLine(["title 必填：给主人看的短标题，概括这件事"])).toBe("没给这件事起名");
+    expect(planProblemLine(["回复里没有可解析的 JSON 对象"])).toBe("回复不是能读的安排");
+    expect(planProblemLine(["acceptance.checks[0]: text 需要 1 到 200 字", "subBot.capabilities 的第一个必须等于 capability", "brief 最多 4000 字"]))
+      .toBe("验收标准写得不对；子 Bot 的设置写得不对");
+    expect(planProblemLine([])).toBe("回复不能用");
+    for (const p of ["capability 必须是小写连字符标签", "tools.allow 超出授权范围：native:shell"]) expect(planProblemLine([p])).not.toMatch(/capability|tools|JSON/);
+  });
+});
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database)", () => {
+  const schema = "work_items_test_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(user, work);
+  const run = (sql: string, args: unknown[] = []) => tx(t => t.query(sql, args));
+  const task = async (message: string) => (await tx(t => acceptTask(t, { requestId: randomUUID(), message }, null))).task.id;
+  const plan = (taskId: string, seq: number, status: string, extra: { output?: unknown; error?: string } = {}) => run(
+    `INSERT INTO monitor_task_plans (organization_id,project_id,user_id,id,task_id,task_revision,purpose,round,seq,send_id,status,output,error)
+      VALUES ($1,$2,$3,$4,$5,1,'assign',0,$6,$7,$8,$9::jsonb,$10)`,
+    [ORG, PROJECT, USER, randomUUID(), taskId, seq, "plan_" + randomUUID(), status, extra.output ? JSON.stringify(extra.output) : null, extra.error ?? null]);
+  const step = (at: number, label: string, target?: string) => ({ at, label, ...(target ? { target } : {}) });
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    await tx(ensureMainSession);
+  }, 60_000);
+  afterAll(async () => {
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("a task moni could not plan shows each of the six tries and why, and the list row's line is the last item", async () => {
+    const id = await task("你帮我写个五子棋的游戏");
+    const problems = [["title 必填：给主人看的短标题，概括这件事"], ["回复里没有可解析的 JSON 对象"], ["brief 最多 4000 字"],
+      ["acceptance.checks[0]: text 需要 1 到 200 字"], ["subBot.capabilities 的第一个必须等于 capability"], ["title 必填"]];
+    for (const [i, p] of problems.entries()) await plan(id, i + 1, "INVALID", { error: JSON.stringify(p) });
+    await run(`UPDATE monitor_tasks SET status='FAILED',summary=$2 WHERE id=$1`, [id, "主 Bot " + PLAN_FAILED]);
+    const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
+    expect(work.groups).toHaveLength(1);
+    const [moni] = work.groups;
+    expect(moni!.actor).toEqual({ kind: "main", name: "moni", botId: null });
+    expect(moni!.items.map(i => i.title)).toEqual(["接下这件事", ...[1, 2, 3, 4, 5, 6].map(n => `第 ${n} 次安排没排出`), "没做成，告诉你了"]);
+    expect(moni!.items.slice(1, 7).map(i => i.line)).toEqual(["没给这件事起名", "回复不是能读的安排", "简报没写清要做什么、怎么算做完",
+      "验收标准写得不对", "子 Bot 的设置写得不对", "没给这件事起名"]);
+    expect(moni!.items.slice(1, 7).every(i => i.status === "failed" && i.detail?.raw?.length === 1)).toBe(true);
+    expect(moni!.items[0]!.line).toBe("你帮我写个五子棋的游戏");
+    expect(work.total).toBe(8);
+    expect(work.latest).toMatchObject({ actor: "moni", title: "没做成，告诉你了", status: "failed" });
+    // One number: the list row and the task read carry the same total and newest item as the task page.
+    const listed = (await tx(t => taskChanges(t))).items.find(t => t.id === id)!;
+    expect(listed.work).toEqual({ total: 8, latest: work.latest });
+    expect((await tx(t => getTask(t, id)))!.work).toEqual(listed.work);
+  });
+
+  it("groups moni and each sub-Bot, keeps an earlier attempt's steps and counts them as the sub-session does", async () => {
+    const id = await task("在订单导出 CSV 里加客户名称列");
+    const bot = randomUUID();
+    await run(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id)
+      VALUES ($1,$2,$3,$4,'order-export','导出助手','改导出脚本','ACTIVE',60,$5)`, [ORG, PROJECT, USER, bot, id]);
+    await plan(id, 1, "DONE", { output: { value: { plan: { capability: "order-export", title: "订单导出加客户名称列",
+      brief: "要做什么：在订单导出里加客户名称列\n怎么算做完：导出测试通过", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: { name: "导出助手" } } } });
+    // Attempt 1: three steps, then a failed acceptance; attempt 2 (rework) has two so far.
+    await run(`UPDATE monitor_tasks SET status='RUNNING',owner_kind='sub',managed_bot_id=$2,attempt=1,native_run=$3::jsonb WHERE id=$1`,
+      [id, bot, JSON.stringify({ since: 1, steps: [step(1_000, "读取文件", "orders.ts"), step(2_000, "写入文件", "orders.ts"), step(3_000, "运行命令", "npm test")] })]);
+    await run(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+      VALUES ($1,$2,$3,$4,1,'[{"kind":"file_exists","path":"orders.csv"}]'::jsonb,2,'/tmp/x')`, [ORG, PROJECT, USER, id]);
+    await run(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,1,$6,1,'FAILED',$7::jsonb)`, [ORG, PROJECT, USER, randomUUID(), id, bot,
+      JSON.stringify([{ name: "CSV 表头含 客户名称（orders.csv）", ok: false, detail: "缺少列" }, { name: "文件存在 orders.csv", ok: true }])]);
+    await run(`UPDATE monitor_tasks SET attempt=2,native_run=$2::jsonb WHERE id=$1`,
+      [id, JSON.stringify({ since: 4, steps: [step(4_000, "读取文件", "orders.ts"), step(5_000, "写入文件", "orders.ts")] })]);
+    await run(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary,artifacts)
+      VALUES ($1,$2,$3,$4,1,1,'done','block','已加列',$5::jsonb)`, [ORG, PROJECT, USER, id, JSON.stringify({ file: "orders.csv" })]);
+    await run(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,request)
+      VALUES ($1,$2,$3,$4,$5,1,'code.merge','d','t',clock_timestamp()+interval '1 hour',$6::jsonb)`, [ORG, PROJECT, USER, randomUUID(), id, JSON.stringify({ target: "合并到 main" })]);
+    const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
+    expect(work.groups.map(g => g.actor.name)).toEqual(["moni", "导出助手"]);
+    const [moni, sub] = work.groups;
+    expect(moni!.items.map(i => i.title)).toEqual(["接下这件事", "写好简报，交给「导出助手」（新建）", "验收没过（1/2 项没过）", "要你点头：合并代码"]);
+    expect(moni!.items[1]!.line).toBe("在订单导出里加客户名称列");
+    expect(moni!.items[2]!.detail?.checks).toHaveLength(2);
+    expect(moni!.items[3]).toMatchObject({ status: "ask", line: "合并到 main", detail: { card: { state: "open" } } });
+    expect(sub!.attempts).toEqual([{ attempt: 1, steps: 3, hidden: 0 }, { attempt: 2, steps: 2, hidden: 0 }]);
+    expect(sub!.items.filter(i => i.kind === "step").map(i => `${i.attempt}:${i.title}:${i.status}`))
+      .toEqual(["1:读取文件:done", "1:写入文件:done", "1:运行命令:done", "2:读取文件:done", "2:写入文件:running"]);
+    expect(sub!.items.find(i => i.kind === "report")).toMatchObject({ title: "汇报：做完了", attempt: 1, detail: { selfReported: true, files: [{ label: "file", path: "orders.csv" }] } });
+    // The sub-session's "执行过程 · N 步" is the current attempt's stepCount: the same number as attempt 2 here.
+    const view = (await tx(t => getTask(t, id)))!;
+    expect(view.stepCount).toBe(sub!.attempts!.at(-1)!.steps);
+    expect(work.total).toBe(moni!.items.length + sub!.items.length);
+    // The list reads only the newest step of each attempt, and still counts them all.
+    const light = (await tx(t => workFor(t, [id], "moni", false))).get(id)!;
+    expect(light.total).toBe(work.total);
+    expect(light.latest).toEqual(work.latest);
+  });
+});

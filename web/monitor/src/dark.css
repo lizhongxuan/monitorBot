@@ -662,6 +662,11 @@
     color: #f3f4f7;
   }
   /* sessions.css */
+  :root .work-avatar {
+    color: #f3f4f7;
+    background: linear-gradient(145deg,#2b2376,#4d3bd5);
+  }
+  /* sessions.css */
   :root .task-main .task-confirm footer button,
   :root .task-main .task-confirm .mb-options button {
     background: #0e121b;

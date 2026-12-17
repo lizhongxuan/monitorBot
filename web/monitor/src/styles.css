@@ -1,3 +1,8 @@
+/* 2026-12-17 root cause of "任务页往下滚露出对话页": the chat workspace stays mounted under the task page with the
+   hidden attribute, but `.mb-workspace { display: grid }` beat the browser's `[hidden] { display: none }`. hidden
+   always wins here, for every element. */
+[hidden] { display: none !important; }
+
 :root {
   --bar-height: 60px;
   --accent: #5546dc;
