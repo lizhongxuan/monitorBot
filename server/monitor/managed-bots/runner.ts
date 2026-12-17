@@ -381,6 +381,14 @@ export function sandboxHint(ws: string) {
  */
 export const SCRATCH_RULE = "\n\n临时文件和自检脚本也写在工作目录里（放在 .scratch/ 子目录），不要写到 /tmp 或工作目录以外：工作目录外的写入每次都要主人同意。" +
   "每条命令只做一件事、写短（不用 ;、&&、管道串起很多步，不用很长的 node -e / python3 -c）：长的检查先用写文件工具写成脚本，再运行它。";
+/**
+ * P4 (docs/moni提示词-终版.md §2): the sub-Bot's own rules, in every task's first message after the report rule.
+ * Not in soulOf: verify compares the upstream soul with its hash (native-bots.ts managedBot), so a new soul would
+ * refuse every sub-Bot version made before it.
+ */
+export const SUB_BOT_RULES = "\n只做这一件，以验收检查为准。前提不成立就停下来报告，不要顺手去修。" +
+  "\n不联系用户，也不把活派给别的 Bot。需要登录、验证码、付款、密钥时，问题里同时写上 sign in / password / payment。" +
+  "\n合并、发布、扩权、改告警：不做，遇到了就停下说明。";
 // R6 (real base, kiro-cli): without a sandbox every command a trial runs (even an inline check script) asks,
 // and nobody can answer a trial's card, so the trial failed. Say so up front.
 const runMessage = (prompt: string, ws: string) => `这是一次试跑。${prompt.replaceAll("{workspace}", ws)}\n\n工作目录：${ws}。所有产物写在这个目录里。` +
@@ -1154,7 +1162,7 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
   const lessons = cap ? await lessonsFor(tx, cap) : [];
   return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
-    sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + (brief ? `\n\n说明：${brief}` : "") +
+    sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES + (brief ? `\n\n说明：${brief}` : "") +
     (lessons.length ? `\n\n以前同类任务的教训（照着避免）：\n${lessons.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
 }
 
