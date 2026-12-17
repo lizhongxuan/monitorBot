@@ -503,11 +503,15 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
  */
 /** What the owner's words were, without spaces and punctuation, so 「帮我做个五子棋。」 and 「帮我做个五子棋」 match. */
 const sameWords = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
+const POINTS_BACK = /它|他们|它们|这个|那个|这张|那张|这份|那份|这些|那些|上面|刚才|前面|之前|同样|一样的/;
 /**
  * Test case D14: an open task (not finished, failed or cancelled) whose first requirement is these same words.
  * shortcut: exact words only; a reworded repeat goes to the main Bot, whose prompt checks task_progress first.
  */
 async function openTwin(tx: StoreTransaction, said: string): Promise<{ title: string; status: string } | undefined> {
+  // Real base: 「把它导出成 csv 文件」 said again about another table matched the first one. Words that point back at
+  // the conversation (它、这个、刚才…) mean something new each time, so they are never a repeat.
+  if (POINTS_BACK.test(said)) return;
   const want = sameWords(said);
   if (!want) return;
   const rows = (await tx.query<{ title: string; status: string; spec: string }>(`SELECT t.title,t.status,r.spec FROM monitor_tasks t

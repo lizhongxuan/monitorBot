@@ -831,10 +831,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(spec).toContain("订单表在 ~/work/orders.xlsx");
     // D14: the same words again while that task is open make no second task; moni says it is already being done.
     const count = async () => (await database.transaction(user, tx => tx.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tasks"))).rows[0]!.n;
+    expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 csv" })).statusCode).toBe(200);
     const before = await count();
-    const again = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把它导出成 CSV。" });
+    const again = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 CSV。" });
     expect(again.json<ChatDetail>().messages.at(-1)!.content).toMatch(/^「.+」已经在做了，做好告诉你。$/);
     expect(await count()).toBe(before);
+    // Words that point back (它) mean something new each time: never a repeat.
+    await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把它导出成 csv" });
+    expect(await count()).toBe(before + 1);
+    // A line with a password in the history is left out of later briefs, so the next hand-over is not refused.
+    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`, [user.organizationId, user.projectId, user.userId, main, randomUUID(), randomUUID(),
+      "x".repeat(64), "密码：abc123 记一下", "这句里有密码"]));
+    const after = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：写一个 hello.txt" });
+    expect(after.statusCode, after.body).toBe(200);
+    expect(await count()).toBe(before + 2);
   });
 
   it("R6 P2-3: a task under acceptance can be paused; the result is dropped", async () => {
