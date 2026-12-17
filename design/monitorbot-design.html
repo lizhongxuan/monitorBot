@@ -1805,7 +1805,7 @@ function parallelSave(){
     seedMessages:[['bot','好的，我在这个子会话里单独做这件事。做完回主会话告诉你。']]};
   db.jobs.unshift(j);subFor(j);
   if(main.input?.trim()===text)main.input='';
-  main.messages.push(['bot',`已另开子会话「${j.title}」，我在那边单独处理。你可以继续在这里和我说别的。`,'lookup',[j.id]]);
+  main.messages.push(['bot',`好，我来做「${j.title}」，做好发你。你可以接着跟我说别的。`,'lookup',[j.id]]);
   refreshChat();toast('已另开子会话');
 }
 function botSettings(focus=''){
@@ -2096,7 +2096,7 @@ function roleSeed(){
   }
   roleHost.seedJobs();
   db.roles.cards.rv1={keys:roleKeys(),pick:0,time:'10:56'};
-  roleHost.main().messages.push(['bot','','tell',['repair']],['bot','','tell',['proxy']],['bot','','roleCard',['ask']],['bot','','tell',['risk']],
+  roleHost.main().messages.push(['bot','','tell',['repair']],['bot','','roleCard',['ask']],['bot','','tell',['risk']],
     ['bot','','roleCard',['unknown']],['bot','','tell',['quota']],['bot','','roleCard',['subask']],['bot','','roleCard',['repair']],['bot','','tell',['small']],['me','不对，改回去'],['bot','','roleCard',['rv1']]);
 }
 const roleBy=by=>({fix:roleName()+' 自动修理',tune:roleName()+' 自动调整',you:'你说的',agreed:'你同意的',proxy:roleName()+' 替你答的'})[by];
@@ -2109,7 +2109,7 @@ function roleChange(key){
 // 最近 5 次：配置改动和代答放在一起排，已撤回的、已改过的代答不再列（定法 13）。
 function roleKeys(){
   const r=db.roles;
-  return [...(r.repair==='yes'?['risk-scale']:[]),...Object.keys(ROLE_PROXY).filter(id=>!r.proxy[id]?.fixed).map(id=>'proxy-'+id),...ROLE_CHANGES.map(x=>x.key)]
+  return [...(r.repair==='yes'?['risk-scale']:[]),...ROLE_CHANGES.map(x=>x.key)]
     .filter(k=>!r.revoked[k]).map(roleChange).sort((a,b)=>b.at-a.at).slice(0,5).map(x=>x.key);
 }
 const roleOpenRevoke=()=>Object.entries(db.roles.cards).find(([id,c])=>id.startsWith('rv')&&!c.done&&!c.superseded);
@@ -2229,7 +2229,7 @@ function roleFmtCard(){
   return roleCardShell('fmt',done?'revoke-card':'blocked-card','需要你决定 · 周报素材存成 Markdown 还是 Word','09:06 · 本周周报素材整理',
     `<p class="said">周报素材存成哪种？你的偏好里没说过。Markdown 好改，Word 好直接发给别人。</p>
     ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('Markdown','roleFmt:Markdown','primary compact')}${btn('Word','roleFmt:Word','compact')}</div>`}
-    ${fold('看原话','<p class="said">日常助手问：周报素材要输出成 .md 还是 .docx？</p>')}`);
+    ${fold('看原话','<p class="said">周报素材要输出成 .md 还是 .docx？</p>')}`);
 }
 function roleMatch(text){
   const s=text.replace(/[\s，,。.！!～~]/g,''),hits=[];
@@ -2278,24 +2278,14 @@ function roleTellData(id){
       undo:'撤回改名对应',undoNote:'重新连上不用撤回',
       merged:[['10:41:02','数据来源断开了一下，已重新连上'],['10:41:05','金额那一栏改了名，已对上'],['10:41:09','改完复查：最近 24 条记录用改前、改后各算一遍，结论和提醒对象都一样']],
       links:[['为什么说结果没变','roleWhy:repair'],['看监控','live:'+pay]]},
-    proxy:{quiet:true,head:n+' 替你答了',time:Object.values(ROLE_PROXY).at(-1).time,title:`替你答了「代码助手」${Object.keys(ROLE_PROXY).length} 个问题`,proxy:true,
-      links:[['看子会话','jobInfo:'+job.code]]},
     risk:{tone:'alert',head:'监控通知 · 细查后告警',time:'10:50',title:'敏感报表访问异常 · demo-user-02',
-      body:'规则判不了：设备记录缺 10:20–10:30 这一段，算不出风险分。\n「核查助手」查了登录日志：同一台没登记的设备 10 分钟内认证失败 6 次，判为风险。',
+      body:'规则判不了：设备记录缺 10:20–10:30 这一段，算不出风险分。\n又查了登录日志：同一台没登记的设备 10 分钟内认证失败 6 次，判为风险。',
       links:[['看这条异常','roleAnomaly:EVT-2410'],['看依据','roleWhy:triage'],['看细查记录','jobInfo:'+job.triage]]},
     quota:{quiet:true,tone:'ask',head:'细查次数用完',time:'10:53',title:'「敏感报表异常访问」今天细查次数用完（5/5）',
       body:'之后这条规则判不了的，都直接放进「异常」页，等你看。今天不再提示这句。',links:[['去「异常」页看','nav:desk']]},
     small:{quiet:true,head:n+' 自动修好了',time:'10:55',title:'「敏感报表异常访问」数据来源断开了一下，已重新连上',
       body:'同一条监控 10 秒内还有 1 件要你决定，在上面那张卡里。重新连上不用撤回。',links:[['看要你决定的那件','roleJump:repair'],['看监控','live:'+access]]}
   }[id]||(id==='subwait'?roleHost.subwait?.():db.roles.tells[id]);
-}
-function roleProxyLines(){
-  const r=db.roles;
-  return Object.entries(ROLE_PROXY).map(([id,p],i)=>{
-    const fixed=r.proxy[id]?.fixed;
-    return `<li><span>${esc(p.time)}　问：${esc(p.q)}<br>${fixed?`<s>答：${esc(p.a)}</s> → 你改成：${esc(fixed)}`:`答：${esc(p.a)}`}
-      <br>${link('出处：你交代任务时的原话','roleSource:'+id)}${fixed?'':link('不对','roleProxyEdit:'+id)}</span></li>`;
-  }).join('');
 }
 function roleTell(id){
   const x=roleTellData(id);
@@ -2304,7 +2294,6 @@ function roleTell(id){
   const undo=x.change?gone?`<small>已撤回 · ${esc(gone)}</small>`:link(x.undo||'撤回','roleRevoke:'+x.change):'';
   const restore=x.restore&&r.revoked[x.restore]?link('恢复','roleRestore:'+x.restore):x.restore?'<small>已恢复</small>':'';
   const detail=`${x.merged?`<span class="merged">同一条监控 10 秒内的 ${x.merged.length} 件事，合成这一条</span><div class="body">${esc(x.merged.map(([t,v])=>t+'　'+v).join('\n'))}</div>`:''}
-    ${x.proxy?`<ol class="log proxy-lines">${roleProxyLines()}</ol><small>这个任务已代答 ${Object.keys(ROLE_PROXY).length} 次，最多 3 次，之后都问你。</small>`:''}
     ${x.body?`<div class="body">${esc(x.body)}</div>`:''}`;
   const actions=`<div class="row tight">${undo}${x.undoNote&&!gone?`<small>${esc(x.undoNote)}</small>`:''}${restore}${(x.links||[]).map(([l,a])=>link(l,a)).join('')}</div>`;
   if(x.quiet)return `<article class="chat-notice quiet ${x.tone||''}" aria-label="${esc(x.head)}"><details><summary><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>${esc(x.head)} · ${esc(x.time)}</small><b class="card-title">${esc(x.title)}</b></summary>${detail}</details>${actions}</article>`;
@@ -2331,7 +2320,7 @@ function roleAskCard(){
   return roleCardShell('ask',done?'revoke-card':'blocked-card','需要你决定 · 跳过的 2 个用例要算失败吗','10:46 · 监控本机测试结果',
     `<p class="said">本机测试里有 2 个用例一直被跳过。你的原话、偏好和以前的决定里都没说过，我来问你：要算失败告诉你吗？</p>
     ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('算失败，告诉我','roleAsk:算失败，告诉我','primary compact')}${btn('不算，跳过就行','roleAsk:不算，跳过就行','compact')}${link('看过程','roleTaskOpen:'+roleHost.job.test)}</div>`}
-    ${fold('看原话','<p class="said">测试看护问：有 2 个用例在这台电脑上一直被跳过，要算失败告诉你吗？</p>')}`);
+    ${fold('看原话','<p class="said">有 2 个用例在这台电脑上一直被跳过，要算失败告诉你吗？</p>')}`);
 }
 function roleUnknownCard(){
   const done=db.roles.unknown;
@@ -2759,7 +2748,7 @@ function taskWork(j){
   }
   for(const [time,text] of taskSteps(j))if(/^你答/.test(text))items.push(W('moni',after(time),'done',/先放下/.test(text)?'按你的回答先放下，没做成':'按你的回答接着做',text));
   // U14：你停了这件事，写清停在哪一步、已有的东西在哪、能不能接着做。
-  for(const [time,text] of j.controls||[])items.push(W('moni',after(time),'done',/暂停中/.test(text)?'你让这件停一下':/^停了/.test(text)?'你停了这件事':'你让这件继续',text,{text}));
+  for(const [time,text] of j.controls||[])items.push(W('moni',after(time),'done',/暂停中/.test(text)?'你让这件停一下':/^停了/.test(text)?'你停了这件事':'你让这件继续',text));
   // 等你决定：卡就放在问你的那一项里，就地能答。
   // 卡里的「看子会话」去掉：底部已有「打开子会话」，同一屏不放两个。
   const cards=taskMainCards(j.id).map(h=>h.replace(/<button class="link[^"]*" data-do="(?:jobInfo|roleTaskOpen):[^"]*">[^<]*<\/button>/g,''));
@@ -2962,7 +2951,7 @@ function roleSubAskCard(){
   return roleCardShell('subask',open?'blocked-card':'revoke-card','需要你决定 · 3 条「耗费录入提醒」算不算你要处理的','10:21 · '+j.title,
     `<p class="said">今天 126 条消息里筛出 9 条要你回复，还有 3 条「耗费录入提醒」拿不准。你的偏好里没说过，我来问你。</p>
     ${open?`<div class="row tight">${(j.choices||[]).map((c,i)=>btn(c,`roleSubAnswer:${j.id}:${c}`,i?'compact':'primary compact')).join('')}${link('看过程','roleTaskOpen:'+j.id)}</div>`:`<p class="picked">你答了：${esc(j.answer||'')}</p>`}
-    ${fold('看原话',`<p class="said">日常助手问：3 条“耗费录入提醒”要不要算作需要你处理？</p>`)}`);
+    ${fold('看原话',`<p class="said">3 条“耗费录入提醒”要不要算作需要你处理？</p>`)}`);
 }
 {const _w=roleWaiting;roleWaiting=()=>[..._w(),...(db.rolesSeed&&jobFor('JOB-3')?.state==='等你决定'?['subask']:[])];
  const _b=roleBubble;roleBubble=(kind,refs)=>kind==='roleCard'&&refs[0]==='subask'?roleSubAskCard():_b(kind,refs);}
@@ -3009,7 +2998,7 @@ function bubble(t,[who,text,kind,refs],i){
     return `<article class="chat-notice"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>这次交办的结果 · ${esc(now())}</small><b class="card-title">${esc(head)}</b>${rest.length?`<div class="body">${esc(rest.join('\n'))}</div>`:''}
 </article>`;
   }
-  const links=kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('打开子会话 · '+jobFor(id).title,'jobInfo:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看 AI 述求','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
+  const links=kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('看任务 · '+jobFor(id).title,'roleTaskOpen:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看 AI 述求','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
   const mine=who==='me',file=t.attachments?.[i];
   // H1：打字答了卡，这条气泡下挂一个小标，卡滚出屏幕时也看得到答上了哪张；点了跳回那张卡。不算 moni 发话。
   const tag=mine&&kind==='answered'?`<p class="answered-tag">答了${link('「'+roleCardTitle(refs[0])+'」','roleJump:'+refs[0])}</p>`:'';
@@ -3236,7 +3225,7 @@ function mineSeed(){
     ['me','省点钱'],['bot','想怎么省？给我一个具体的数，我照着改：\n- 模型每天最多调用多少次（现在 200 次，今天用了 143 次）\n- 一天最多开多少个任务（现在 300 个）\n我不替你猜。比如把模型调成 0 次，规则判不了的就都会转给你看，反而更吵。'],
     ['me','帮我盯 GitHub 提交'],['bot','','mine',['nosource']],['bot','','roleCard',['plugin']],
     ['me','告警也发我飞书'],['bot','','roleCard',['channel']],
-    ['me','帮我查一下 typescript 新版本有哪些破坏性变更'],['bot','好的，交给「代码助手」去查，查到了告诉你。','lookup',['JOB-10']],['bot','','roleCard',['toolblk']],
+    ['me','帮我查一下 typescript 新版本有哪些破坏性变更'],['bot','好，我去查 TypeScript 新版本有哪些破坏性变更，查好发你。','lookup',['JOB-10']],['bot','','roleCard',['toolblk']],
     // 定法 17：「这条」指不清就问，只列定时去查的；对方推送的不改。
     ['me','这条每 30 秒查一次'],['bot','','mine',['which']],
     ['me','「支付监控」每 1 分钟查一次'],['bot','「支付监控」是对方推送的，一有变化就到，不用调多久查一次。'],
@@ -3324,10 +3313,10 @@ function mineCard(id){
     const s=m.toolblk,t=m.tools.api_call,opened=!mineToolOff('api_call');
     return roleCardShell('toolblk',s?'revoke-card':'blocked-card','需要你决定 · 查更新说明要用的工具被你关了','11:25 · 查 typescript 新版本的更新说明',
       `<p class="said">查更新说明要用「调外部网站的接口」去 registry.npmjs.org，这个工具你关了。要打开它，还是换个做法？</p>
-      ${!s&&opened?`<div class="notice">「调外部网站的接口」已经打开了（${esc(t.time)} · ${esc(t.how)}）。点「打开它」让代码助手接着查。</div>`:''}
-      ${s?`<p class="picked">${s==='on'?'已打开「调外部网站的接口」，代码助手接着查':'换个做法：不打开工具，代码助手改读本机 node_modules 里 typescript 自带的更新说明'}</p>`
-        :`<div class="row tight">${btn('打开它','roleMineToolBlk:on','primary compact')}${btn('换个做法','roleMineToolBlk:other','compact')}${link('看子会话','jobInfo:JOB-10')}</div>`}
-      ${fold('看详情',facts([['工具','调外部网站的接口（api_call）'],['谁关的','你 · 今天 09:20 · 在「我的设置」关的'],['打开它','在「我的设置」里重新打开，代码助手接着查。以后 '+n+' 和它派的子 Bot 都能用'],['换个做法','工具还关着。代码助手改读本机 node_modules 里 typescript 自带的更新说明，可能不是最新版']])
+      ${!s&&opened?`<div class="notice">「调外部网站的接口」已经打开了（${esc(t.time)} · ${esc(t.how)}）。点「打开它」我就接着查。</div>`:''}
+      ${s?`<p class="picked">${s==='on'?'你答了：打开它 · 已打开「调外部网站的接口」，我接着查':'你答了：换个做法 · 不打开工具，改读本机 node_modules 里 typescript 自带的更新说明'}</p>`
+        :`<div class="row tight">${btn('打开它','roleMineToolBlk:on','primary compact')}${btn('换个做法','roleMineToolBlk:other','compact')}${link('看过程','roleTaskOpen:JOB-10')}</div>`}
+      ${fold('看详情',facts([['工具','调外部网站的接口（api_call）'],['谁关的','你 · 今天 09:20 · 在「我的设置」关的'],['打开它','在「我的设置」里重新打开，接着查。以后 '+n+' 和它派的子 Bot 都能用'],['换个做法','工具还关着。改读本机 node_modules 里 typescript 自带的更新说明，可能不是最新版']])
         +`<div class="row tight">${link('在我的设置里看','roleMineOpen:tool-api')}</div>`)}`);
   }
   return '';
@@ -3489,7 +3478,7 @@ function mineAction(key,id){
       if(id==='on'){
         if(mineToolOff('api_call'))m.tools.api_call={off:false,time:'今天 '+now(),how:'你在「做不下去」卡上打开的'};
         record(j,'你打开了「调外部网站的接口」，接着查');sub.push(['bot','收到，工具打开了。接着去 registry.npmjs.org 查更新说明。']);
-        tell({head:'工具已打开',title:'「调外部网站的接口」打开了，「代码助手」接着查',links:[['看子会话','jobInfo:JOB-10'],['在我的设置里看','roleMineOpen:tool-api']]});
+        tell({head:'工具已打开',title:'「调外部网站的接口」打开了，我接着查',links:[['看过程','roleTaskOpen:JOB-10'],['在我的设置里看','roleMineOpen:tool-api']]});
       }else{record(j,'换个做法：改读本机 node_modules/typescript 里的更新说明');sub.push(['bot','收到，换个做法：不调外部接口，改读本机 node_modules/typescript 里自带的更新说明。可能不是最新版，交回时会写明。'])}
       return done('#role-toolblk');
     }
@@ -3760,8 +3749,7 @@ function demoAnswer(t,text,reply){
   if(/^(帮助|你是谁|你能干嘛|你能做什么|能做什么|介绍一下自己)[？?！!。]?$/.test(text))
     return reply('我是 '+name+'，你的个人助理。你交代的事我会安排好、跟到底，进度随时能看；需要你拍板的，我会先问你。');
   if(text===chatExamples.task){
-    const sub=db.bots.find(b=>b.sub)?.name||name;
-    return reply('好的，这件事我交给「'+sub+'」去核对，我来盯着。进度在右侧任务里能看；有结论或需要你拍板时，我会先来问你。');
+    return reply('好，我去核对这次候选版本的发版，有结论发你。');
   }
   const id=text.match(/\b(?:EVT|JOB)-\d+\b/i)?.[0].toUpperCase();
   if(id?.startsWith('JOB-')||!id&&/长任务|任务进度|任务详情/.test(text)){
@@ -3835,7 +3823,7 @@ function sendMessage(value){
     const tasks=text.includes('任务');
     if(!tasks)return reply('等你决定的事都在「任务」页的「等你决定」里，异常在「异常」页。');
     const rows=subChats().map(subInfo),n=k=>rows.filter(r=>r.group===k).length;
-    return reply(`现在有 ${n('run')} 个进行中、${n('ask')} 个等你决定、${n('done')} 个已完成。每个任务一个子会话，在左侧「子会话」里查看。`,
+    return reply(`现在有 ${n('run')} 个进行中、${n('ask')} 个等你决定、${n('done')} 个已完成。点上面的「任务」能看每一件。`,
       rows.filter(r=>r.group==='ask').map(r=>jobFor(r.t.ref)?.id).filter(Boolean).slice(0,3));
   }
   if(/^(发起|开始|新建)(长任务|任务|回放|历史回放)$/.test(text))return reply('任务仅供查看，已有任务会自动显示在任务栏。');
