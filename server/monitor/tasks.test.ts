@@ -829,6 +829,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [it + ":t1"]))).rows[0]!.spec;
     expect(spec).toContain("用户在主会话里最后说：「把它导出成 csv」");
     expect(spec).toContain("订单表在 ~/work/orders.xlsx");
+    // D14: the same words again while that task is open make no second task; moni says it is already being done.
+    const count = async () => (await database.transaction(user, tx => tx.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tasks"))).rows[0]!.n;
+    const before = await count();
+    const again = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把它导出成 CSV。" });
+    expect(again.json<ChatDetail>().messages.at(-1)!.content).toMatch(/^「.+」已经在做了，做好告诉你。$/);
+    expect(await count()).toBe(before);
   });
 
   it("R6 P2-3: a task under acceptance can be paused; the result is dropped", async () => {

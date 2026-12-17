@@ -34,10 +34,17 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(text).toContain("之后不报进度");
     // K4: a failing tool is said as such, with the task list as the way to look, never a progress from memory.
     expect(text).toContain("直说现在查不到（工具没连上），让他点任务列表里那一件看；不凭记忆说进度");
+    // Fix round 2 (D14, F3, F5): no second dispatch of the same thing; 刚才那个 = the newest hand-over; only the named task is touched.
+    expect(text).toContain("交办前先用 task_progress 看是不是已经在做同一件事");
+    expect(text).toContain("按 task_progress 里的交办时间找");
+    expect(text).toContain("暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动");
   });
   it("the main session's reply does not call the task 可以 while its brief is being written", () => {
     // Test cases G1/G9: what moni will do, never the task number, 子会话 or 子 Bot.
     expect(delegationAnswer([{ receipt: "T-000001", title: "正在整理任务说明" }])).toBe("好，我先把要做的事理清楚，做好告诉你。");
-    expect(delegationAnswer([{ receipt: "T-000002", title: "写记事本" }])).toBe("好，我来做「写记事本」，做好告诉你。");
+    // A title that starts with its own verb is not doubled (fix round 2: 「我来做「做一个五子棋…」」).
+    expect(delegationAnswer([{ receipt: "T-000002", title: "写记事本" }])).toBe("好，我来写记事本，做好告诉你。");
+    expect(delegationAnswer([{ receipt: "T-000003", title: "做一个五子棋小游戏，网页版" }])).toBe("好，我来做一个五子棋小游戏，网页版，做好告诉你。");
+    expect(delegationAnswer([{ receipt: "T-000004", title: "网页版五子棋" }])).toBe("好，我来做「网页版五子棋」，做好告诉你。");
   });
 });

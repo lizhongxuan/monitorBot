@@ -117,6 +117,11 @@ export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MC
   "回主人时只说结果，用他的话：不提子 Bot、助手名、子会话、任务编号 T-…（他先说了编号除外）；先说结论，默认不超过 3 句。"+
   "交办后用一两句说你打算怎么做、做好给他什么，之后不报进度，只在拿不定主意、要他授权或做不到他要的结果时找他。"+
   "他问做到哪时，说阶段、还差什么，并告诉他点任务列表里那一件能看每一步。"+
+  // Fix round 2 (real base, DeepSeek): "帮我做个五子棋" was dispatched a second time (D14); "刚才那个任务停一下" paused the
+  // wrong one (F3); "不对，我要 Excel" paused five tasks before asking which one (F5). Only the named one is touched.
+  "交办前先用 task_progress 看是不是已经在做同一件事；是就说「这个已经在做了，做好发你」，不再派。"+
+  "「刚才那个」「最近那个」是最近交办的那一件，按 task_progress 里的交办时间找。"+
+  "暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动。主人说「不对，我要…」是改那一件的要求（用修改），不是叫你停下别的事。"+
   // Test case K4: a tool that fails or is not connected is said as such, with the task list as the way to look.
   "查进度的工具报错或连不上时，直说现在查不到（工具没连上），让他点任务列表里那一件看；不凭记忆说进度，不编数字。"+
   "说文件里写了什么之前，必须先用读文件工具真的读过；没读到就说没读到，不编。"+

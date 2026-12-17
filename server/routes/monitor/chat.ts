@@ -232,6 +232,17 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (handed) {
     if (handed.tooMany) reject(400,`一次最多交代 ${MAX_ITEMS} 件事（这次是 ${handed.tooMany} 件），请分两次说。`);
     if (SECRET.test(message)) reject(400,"请移除消息中的密码、密钥或令牌后重试。");
+    // Test case D14: the same words handed over again while that task is open make no second task.
+    const twin = handed.items.length === 1 && handed.items[0]!.kind === "task" ? await openTwin(tx, handed.items[0]!.spec) : undefined;
+    if (twin) {
+      await tx.query(`INSERT INTO monitor_chat_turns
+          (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message, twin.status === "PAUSED"
+          ? `「${twin.title}」之前交给我了，现在暂停着。说「继续」就接着做，已有的不用重做。` : `「${twin.title}」已经在做了，做好告诉你。`]);
+      await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
+      return id;
+    }
     // R6 P1-3: without sub-Bot management nothing re-runs a monitor's checks, so it is an ordinary task and the reply promises no schedule.
     if (!config.managedRoot) handed.items = handed.items.map(i => i.kind === "monitor" ? { title: i.title, spec: i.spec, kind: "task" as const } : i);
     const executor = await mainBot(tx, config, actor);
@@ -383,6 +394,7 @@ export type DelegatedEntry = Pick<TaskView, "receipt" | "title" | "monitor"> | {
  * UI P0-1: the main session's reply after a hand-over. Test cases G1/G9 (2026-12-17): only what moni will do and
  * what comes back, never who does it (子 Bot), where (子会话) or the task number; those stay in the task list.
  */
+const LEADING_VERB = /^(?:做|写|开发|搭|建|弄|整理|生成|导出|画|改|查|跑|装|配)/;
 export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
   const line = (t: DelegatedEntry) => "demand" in t ? `「${t.title}」 · ${t.demand}` : t.title === PENDING_TITLE
     ? "我先把要做的事理清楚" : `「${t.title}」` +
@@ -394,7 +406,9 @@ export function delegationAnswer(entries: readonly DelegatedEntry[]): string {
     const only = entries[0]!;
     return "demand" in only ? `好的，这件事我登记成了监控需求：\n${line(only)}\n${tail}`
       : only.title === PENDING_TITLE ? `好，${line(only)}，${tail}`
-      : only.monitor ? `好，我来盯${line(only)}。` : `好，我来做${line(only)}，${tail}`;
+      : only.monitor ? `好，我来盯${line(only)}。`
+      // Fix round 2 (D1 on the real base): a title that starts with its own verb read 「我来做「做一个五子棋…」」.
+      : LEADING_VERB.test(only.title) ? `好，我来${only.title}，${tail}` : `好，我来做${line(only)}，${tail}`;
   }
   return [`好，${entries.length} 件同时做：`, ...entries.map((t, i) => `${i + 1}. ${line(t)}`), tail].join("\n");
 }
@@ -487,6 +501,24 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
  * Returns false (the card is shown as before) when the chat is not the main
  * session, the turn moved on, or the message cannot be a task.
  */
+/** What the owner's words were, without spaces and punctuation, so 「帮我做个五子棋。」 and 「帮我做个五子棋」 match. */
+const sameWords = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
+/**
+ * Test case D14: an open task (not finished, failed or cancelled) whose first requirement is these same words.
+ * shortcut: exact words only; a reworded repeat goes to the main Bot, whose prompt checks task_progress first.
+ */
+async function openTwin(tx: StoreTransaction, said: string): Promise<{ title: string; status: string } | undefined> {
+  const want = sameWords(said);
+  if (!want) return;
+  const rows = (await tx.query<{ title: string; status: string; spec: string }>(`SELECT t.title,t.status,r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id
+        AND r.task_id=t.id AND r.revision=1
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.kind='task'
+      AND t.status IN ('QUEUED','RUNNING','CHECKING','NEEDS_CONFIRM','PAUSING','PAUSED','UNKNOWN')
+    ORDER BY t.created_at DESC LIMIT 50`, owner(tx))).rows;
+  return rows.find(r => sameWords(/^用户在主会话里最后说：「([\s\S]*?)」\n/.exec(r.spec)?.[1] ?? r.spec) === want);
+}
+
 /** R9 / X10 / X11: the main-session turns before `turnId` (every turn when absent), oldest first, for a hand-over. */
 async function handoverHistory(tx: StoreTransaction, chatId: string, turnId?: string): Promise<HandoverTurn[]> {
   return (await tx.query<HandoverTurn>(`SELECT message AS said,answer FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
