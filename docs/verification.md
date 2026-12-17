@@ -1,5 +1,40 @@
 # 本地验证记录
 
+## 2026-12-17 当前 release d4a94d9 状态
+
+本节写当前状态。下面各节按时间保留当次结果，其中的测试数、页面名和"未做"都以当时版本为准。本节对照了代码、`package.json` 和本机工作目录 `reports/` 下的验证报告，测试数是 2026-12-17 在 feat/docs-sync（= release d4a94d9 加文档改动）上的实跑结果。
+
+- **页面名对照**　旧记录里的「处理台」现为顶部导航「异常」（`web/monitor/src/Navigation.tsx:71`），其中「待处理 / 全部事件」现为「没处理的 / 全部异常」（`Navigation.tsx:6`），地址仍是 `#desk/todo`、`#desk/events`。监控页「需求邮箱」现为「监控需求」（`Navigation.tsx:5`）。规则命中预览的 UNKNOWN 计数现标「判不了」（`App.tsx:1072`）。要本人处理的事项统一叫「等你决定」。
+- **迁移**　`migrations/` 共 55 个迁移，编号 001–074，最新为 071_lessons、072_triage_proxy、073_settings、074_roles_gaps。未用的编号：029、034、038、039、043、044、046、047、049–059。已发布迁移的 sha 冻结在 `migrations/released.sha256`。
+- **测试数**　`npm test` 93 个文件、1025 项通过、4 跳过（测试库 `monitor_docs_test`@55433）；`npx tsc --noEmit`、`npm run build` 通过（只有主包体积提示）；`npm run e2e:workbench` 11 个脚本、15 行 PASS；`npm run e2e:smoke`（fixture server + worker 在 4381）通过，判定 `RISK`、`notification: DELIVERED`、跨租户 0。机器忙时 `npm test` 全量会有几项因 5 秒超时失败（起子进程、跑 git 的用例），单独重跑即过，属环境问题。
+
+| 命令（`package.json`） | 运行内容 | 备注 |
+| --- | --- | --- |
+| `npm run typecheck`、`npm run build` | `tsc --noEmit`；build 另跑 `vite build` 写 `dist/web` | |
+| `npm test` | vitest 默认匹配的全部 `*.test.ts(x)`（在 `server/` 与 `web/monitor/src/`），排除 `.worktrees/`（`vite.config.ts:12`） | 数据库测试要 `MONITOR_TEST_DATABASE_URL` 指向回环地址、库名以 `_test` 结尾的库 |
+| `npm run e2e:workbench` | 依次跑 `tests/monitor/` 下 11 个浏览器脚本：personal、connection、reuse-goals、pages、first-use、assistant、task-control、token-detail、ledger、roles、settings（均为 `*-workbench.mjs`） | 记录里按 `NODE_ENV=test` 运行；用 Playwright 与本机 Chrome，自建并清理独立 schema |
+| `npm run e2e:memory` | `tests/monitor/memory-workbench.mjs` | |
+| `npm run e2e:smoke` | `tests/monitor/e2e-smoke.mjs` | 要先起 API（默认 `127.0.0.1:4170`），只接受回环地址 |
+| `npm run load:smoke` | `tests/monitor/load/runner.mjs` | `MONITOR_LOAD_MODE` 为 `read-only`（默认）或 `mixed`，只接受回环地址 |
+| `npm run e2e:openmausbot-smoke` | `tests/monitor/openmausbot-worker-smoke.mjs`，自起 API、Worker 和合成 Bot | 用 `.env` 的库。R4（2026-12-15）报告写明没跑、按"每条都调 Bot"的断言可能要改；之后的报告里没找到运行记录 |
+| `npm run e2e:openmausbot-real-needs-data` | `tests/monitor/openmausbot-real-needs-data.mjs` | 连真实本机 OpenMausBot，合成数据 |
+| `npm run db:migrate`、`npm run db:app-role` | 迁移；建应用连库角色 | |
+| `npm run desktop:start / stop / status / agent:install / uninstall` | 本机启动器 `server/desktop/launcher.ts`、`launch-agent.ts` | |
+
+不在 npm 脚本里、要手动运行的：`tests/monitor/task-control-live-workbench.mjs`（对运行中的个人模式实例和真执行端）、`tests/monitor/kiro-model-live.ts`（真 kiro-cli，耗 Kiro 额度）。`tests/monitor/source-poll-worker-child.ts` 是游标恢复测试用的子进程。
+
+**最近的验证报告**（本机 `reports/`，不在仓库）：`monitorbot-tool-final-retest-2026-12-16.md`（release 02ad25b）、`monitorbot-tool-realbase-verify-2026-12-16.md`（69a95e0）、`monitorbot-tool-realbase-retest2-2026-12-17.md`（0be5f54）、`monitorbot-roles-impl-review-2026-12-16.md` 与 `monitorbot-roles-impl-rereview-2026-12-17.md`（feat/d8-d10，已合入）。真底座两份用的是从源码起的隔离 OpenMausBot、真 kiro-cli 和返回 usage 的假 OpenAI，没碰用户的 28799/28800 实例。
+
+**仍未在真实外部系统验证**
+
+- 真飞书：渠道插件 `server/monitor/channels.ts`（换 tenant_access_token、发 im/v1/messages）只有替身测试，复核报告写明没跑真飞书。
+- 真 GitHub：GitHub 走通用插件来源 `plugin://`（`server/monitor/adapters/source/plugin.ts`，安装流程在 `server/monitor/setting-asks.ts`），未对真实 GitHub 联调。
+- 真 OpenMausBot 底座：工具网关、研判、token 预算在上述隔离底座测过；主 Bot 与子 Bot 职责 D1–D10 没上真底座（提交 38f9c5a）。`e2e:openmausbot-smoke` 见上表。
+- sandbox-exec 实跑（本机嵌套沙箱不可用）、真 launchd 注册与崩溃重启、Linux。
+- 企业 IdP、真实业务数据源、生产容量与 SLO。
+
+**旧记录里写"未做"、现在已有代码的**（只看了代码和测试文件，未重跑）：工作台暂停、继续、修改和确认卡片的按钮（`web/monitor/src/TaskControls.tsx`、`tests/monitor/task-control-workbench.mjs`）；受管子 Bot（`migrations/025_managed_bots.sql`、`server/routes/monitor/managed-bots.ts`）；首页 Bot 自由对话（`migrations/015_chat.sql`、`server/routes/monitor/chat.ts`）；飞书渠道和非 `fixture://` 来源（本机文件、本机 git、插件 HTTP，`server/monitor/adapters/source/factory.ts:48`、`:55`）。
+
 ## 个人助理底座实测（PA-04）
 
 2026-12-15 13:38–13:58（上海）。OpenMausBot 0.1.198，从源码起的隔离实例（端口 38799，数据目录在沙箱内），用户自己的 28799 实例未调用。请求头与 MonitorBot `native()` 相同（本机 Origin，无凭证）。模型约 35 次调用，均为合成文本。复现脚本和逐条日志不在仓库内，保存在本机工作目录 `reports/pa04-sandbox/`。
@@ -51,7 +86,7 @@
 
 ## 个人电脑模式
 
-2026-12-15 · [首次使用截图](images/pc-local.png) · [操作手册](../MonitorBot用户使用手册.md) · [回归脚本](../tests/monitor/personal-workbench.mjs)
+2026-12-15 · [首次使用截图](images/pc-local.png) · [操作手册](MonitorBot用户使用手册.md) · [回归脚本](../tests/monitor/personal-workbench.mjs)
 
 - 生产构建使用空的 PostgreSQL 测试空间和新 Chrome 浏览器。直接进入对话，无登录 Cookie、角色和退出入口。接口拒绝外部来源及缺少校验值的写请求。
 - 接入本机模拟助手服务，创建资料助手、写作助手。带检索词的公开页面读取由助手自动继续一次，重启后恢复置顶记录。撤下助手服务后，仍能在原会话获得本机告警查询结果。没有调用真实模型。
@@ -61,17 +96,17 @@
 
 ## 对话内确认
 
-2026-12-15 02:44（北京时间） · [资料助手实际卡片](images/chat-action.png) · [使用手册](../MonitorBot用户使用手册.md) · [接口](http-api.md)
+2026-12-15 02:44（北京时间） · [资料助手实际卡片](images/chat-action.png) · [使用手册](MonitorBot用户使用手册.md) · [接口](http-api.md)
 
 - **真实会话**　访问本机 4276 的资料助手，在原来的“帮我看下今天有什么AI新闻”下看到了网页读取卡片。工具传入 `url`、`mode` 和 `searchPhrase`，超出原本仅含网址与可选模式的自动读取范围。保留逐次确认，无需离开页面。刷新仍可见、未代用户选择，未验证这条真实请求的最终新闻内容。
-- **隔离回归**　测试服务复现待确认、一次允许、补充回答、拒绝、自动返回同一会话。替换参数后旧决定失效。两个并发决定只有一个能发送。失效卡片和丢失回执不重放。兼容只有状态的受限接口，此时仅跟踪，不代批。工具和回答均使用本地模拟服务。
+- **隔离回归**　测试服务复现等你决定、一次允许、补充回答、拒绝、自动返回同一会话。替换参数后旧决定失效。两个并发决定只有一个能发送。失效卡片和丢失回执不重放。兼容只有状态的受限接口，此时仅跟踪，不代批。工具和回答均使用本地模拟服务。
 - **页面与交互稿**　706、375、320 像素宽度下卡片无横向溢出。离线交互稿中同一句提问可走通刷新恢复、允许和拒绝。构建、42 个测试文件的 387 项测试、四组工作台回归通过。
 
 ## 助手身份和审批提示
 
 2026-12-15 02:30（北京时间） · [资料助手审批提示](images/named-bot-approval.png)
 
-本地 4276 页面回读资料助手会话的 5 条回复，三处自我介绍和工具确认均使用资料助手Bot，未见旧平台身份说明。设置页和离线交互稿同步验证。保留用户原话、原始存储和审批状态。没有批准或重新提交待确认的操作。类型检查、构建、384 项测试与四组工作台浏览器回归通过。
+本地 4276 页面回读资料助手会话的 5 条回复，三处自我介绍和工具确认均使用资料助手Bot，未见旧平台身份说明。设置页和离线交互稿同步验证。保留用户原话、原始存储和审批状态。没有批准或重新提交等你决定的操作。类型检查、构建、384 项测试与四组工作台浏览器回归通过。
 
 ## 对话顶部精简
 
@@ -89,7 +124,7 @@
 
 2026-12-15 02:01（北京时间） · [截图相同宽度 813px](images/native-assistant-813.png) · [手机 390px](images/native-assistant-390.png) · [窄屏 320px](images/native-assistant-320.png)
 
-- [工作区助手](../web/monitor/src/NativeBots.tsx)与[样式](../web/monitor/src/native-bots.css)按列对齐名称、服务商、模型和操作。仅缩短显示名称，保留原始服务商和模型标识作为悬停提示。同步[交互稿](../design/monitorbot-design.html)。
+- 工作区助手 `web/monitor/src/NativeBots.tsx` 与样式 `native-bots.css`（这两个文件已在提交 b047352 删除，助手设置现在是 [BotSettings.tsx](../web/monitor/src/BotSettings.tsx)）按列对齐名称、服务商、模型和操作。仅缩短显示名称，保留原始服务商和模型标识作为悬停提示。同步[交互稿](../design/monitorbot-design.html)。
 - 本地演示验证新建、编辑和返回列表，未提交配置修改。三种宽度均无横向溢出。另用模拟数据检查超长名称、模型和待绑定助手，卡片等高。构建和四组浏览器回归通过，[自动检查](../tests/monitor/reuse-goals-workbench.mjs)包含列对齐和切换后恢复对话。
 
 ## 对话 Markdown 排版
@@ -110,6 +145,8 @@
 - `npm run build`、`npm test`（40 个文件，377 项）和 `npm run e2e:workbench`（四组）通过。测试库已清理。主要改动在 `web/monitor/src/ChatWorkspace.tsx`、`composer-tools.ts`、`NativeBots.tsx`、`server/routes/monitor/chat.ts`、`native-run.ts` 与[交互稿](../design/monitorbot-design.html)。
 
 ## 处理台精简
+
+处理台现名「异常」，「全部事件」现为「全部异常」，见文首对照。
 
 2026-12-15 01:34（上海时间）核对本机 [处理台](http://127.0.0.1:4276/#desk/todo) 及[离线交互稿](../design/monitorbot-design.html)。桌面、手机为本机演示数据。处置写入使用隔离测试库，未操作用户的工单，未向生产环境发布。
 
@@ -218,8 +255,8 @@
 | 页面 | 核对结果 |
 | --- | --- |
 | Bot 对话 | 左栏仅显示历史对话和搜索，收起任务栏后在标题最右侧展开，手机从右上角打开长任务。新对话与 Bot 设置在输入框的“＋”中。 |
-| 处理台 · 待处理、全部事件 | 保留事件列表、判断依据与底部处置操作。进入处理台后收起刚收到的告警提示。 |
-| 监控 · 监控列表、需求邮箱、AI 述求箱、能力目录 | 切换标签不再重复显示大标题，搜索、筛选与操作就近放在列表上方。 |
+| 处理台 · 待处理、全部事件（现为「异常 · 没处理的、全部异常」） | 保留事件列表、判断依据与底部处置操作。进入处理台后收起刚收到的告警提示。 |
+| 监控 · 监控列表、需求邮箱（现为「监控需求」）、AI 述求箱、能力目录 | 切换标签不再重复显示大标题，搜索、筛选与操作就近放在列表上方。 |
 | 系统健康 · 运行概览、通知回执、操作记录 | 近 24 小时统计与当前积压分开显示，回执与操作记录按权限分页。 |
 
 本地浏览器回归覆盖以上 10 个视图，宽度为 320、375、713、768、1112、1320 像素。交互测试使用隔离数据库与合成数据，未验证生产通知送达。
@@ -296,7 +333,7 @@
 
 **真实模型核对**　本机 OpenMausBot 对合成文本返回 DONE。首轮 `d0afdb9a-f51a-4b9c-8e65-f58dcd0304c6` 算对 4 分钟内 3 次失败，却错误推断所有滑动窗口都包含这 3 次。补充窗口起止与次数要求并在详情标明模型分析仅作参考。复测 `b4acee73-ad54-4718-860a-0f264e0b8186` 使用同样三条记录，左开右闭，(09:00, 09:05] 为 3 次，(09:02, 09:07] 为 2 次，两项判断正确。[实际详情](images/user-guide/goal-check.png)。核验不生成监控、告警或工单。该样例不代表准确率，也未触发真实原生审批。
 
-**复现**　按[二轮环境准备](#二轮验收与复现)运行四条命令。`npm run e2e:workbench` 现串行运行两组脚本。混合负载使用另一个空的回环测试库，令 `DATABASE_URL` 与 `MONITOR_TEST_DATABASE_URL` 均指向该库，使用合成身份与合成 Bot。
+**复现**　按[二轮环境准备](#二轮验收与复现)运行四条命令。`npm run e2e:workbench` 当时串行运行两组脚本，现为 11 个，见文首。混合负载使用另一个空的回环测试库，令 `DATABASE_URL` 与 `MONITOR_TEST_DATABASE_URL` 均指向该库，使用合成身份与合成 Bot。
 
 ```sh
 MONITOR_LOAD_BOT_COUNT=2 MONITOR_LOAD_DURATION_MS=30000 MONITOR_LOAD_VIEWER_INTERVAL_MS=1000 \
@@ -361,7 +398,7 @@ MONITOR_LOAD_HEALTH_SAMPLE_INTERVAL_MS=300 MONITOR_LOAD_TASKS=12 MONITOR_LOAD_TA
 MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run e2e:openmausbot-smoke
 ```
 
-**未验范围**　真实身份源、企业数据与外部送达、首次使用者无引导测试、生产 SLO、多业务域和全量交互矩阵。完整分期见 [实施 TODO](../MonitorBot实施任务todo清单文档.md)。
+**未验范围**　真实身份源、企业数据与外部送达、首次使用者无引导测试、生产 SLO、多业务域和全量交互矩阵。完整分期见 [实施 TODO](MonitorBot实施任务todo清单文档.md)。
 
 ## 环境
 
@@ -371,13 +408,13 @@ MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run 
 
 ## 已完成验证
 
-> 当前全量基线：截至 2026-12-14，项目 `npm test` 为 **23 个测试文件、213 项通过**（见本轮增补）。下方功能记录中标为“历史全量测试快照”的计数仅保留当时结果，不代表当前全量总数；专项测试计数只表示对应专项。
+> 本节是 2026-12-14 的记录：当时 `npm test` 为 23 个测试文件、213 项通过（见本轮增补）。当前全量结果见文首「2026-12-17 当前 release d4a94d9 状态」。下方标为“历史全量测试快照”的计数只保留当时结果；专项测试计数只表示对应专项。
 
 | 验证 | 结果 |
 | --- | --- |
 | OpenMausBot 官方隔离 API 定向测试（独立 fixture，不计入项目套件） | `pnpm exec vitest run server/bot-api.e2e.test.ts server/bot-api.test.ts`：2 个测试文件、26 项通过。覆盖正常回复、thread 查询/续聊、禁用/错误 key、限流、审批及受限执行；该官方 fixture 本身没有 Unix socket、多 Bot 持续容量及进程重启隔离测量。 |
 | MonitorBot Bot API 私有 Unix socket | `server/monitor/adapters/openmausbot/client.test.ts` 和 `server/config.test.ts` 定向共 25 项通过，覆盖 socket POST/GET、Bearer 认证、无重定向、配置互斥及路径边界。`npm run e2e:openmausbot-smoke` 的第一段常驻 Worker 流程使用临时 Unix socket mock 完成需求/规则/事件处理，后续 HTTP mock 场景继续覆盖审批、补查、恢复与模拟用户闭环。实际 OpenMausBot socket 路径、文件权限及容器挂载未验收。 |
-| 项目测试套件（当前最新全量结果） | 截至 2026-12-14，`npm test`：23 个测试文件、213 项通过（本机 loopback PostgreSQL 18.7 disposable 项目库，经 `.env` 的 `DATABASE_URL` 连接）。覆盖超级管理员与只读用户权限、组织/项目等权轮转及 12:1 积压下的无饥饿调度、并发来源事件容量拒绝与事务回滚、前端 API 超时/取消/错误处理、规则字段类型与数值比较、Bot 联合规则/采集器草稿合同、来源刷新周期到证据过期时间的推导、新鲜度健康状态，以及采集轮询审计成功率、最近一次来源轮询失败/恢复、凭证拒绝/脱敏/恢复、Bot 明确 502 故障与成功后恢复、排队等待、Bot 限流策略配置、受影响规则健康指标；新增模拟用户来源单测和 Worker 入库集成验证、OIDC Worker scope 解析测试、超级管理员权限路由及 Unix socket 配置/HTTP 传输测试、管理员规则预览 RISK/PASS/UNKNOWN 与只读副作用断言、能力目录筛选与状态校验，以及超过 100 条无关规则时的精确规则匹配回归；原有租户 RLS、幂等、租约恢复、来源游标、通知和证据生命周期测试均通过。 |
+| 项目测试套件（2026-12-14 全量快照） | 截至 2026-12-14，`npm test`：23 个测试文件、213 项通过（本机 loopback PostgreSQL 18.7 disposable 项目库，经 `.env` 的 `DATABASE_URL` 连接）。覆盖超级管理员与只读用户权限、组织/项目等权轮转及 12:1 积压下的无饥饿调度、并发来源事件容量拒绝与事务回滚、前端 API 超时/取消/错误处理、规则字段类型与数值比较、Bot 联合规则/采集器草稿合同、来源刷新周期到证据过期时间的推导、新鲜度健康状态，以及采集轮询审计成功率、最近一次来源轮询失败/恢复、凭证拒绝/脱敏/恢复、Bot 明确 502 故障与成功后恢复、排队等待、Bot 限流策略配置、受影响规则健康指标；新增模拟用户来源单测和 Worker 入库集成验证、OIDC Worker scope 解析测试、超级管理员权限路由及 Unix socket 配置/HTTP 传输测试、管理员规则预览 RISK/PASS/UNKNOWN 与只读副作用断言、能力目录筛选与状态校验，以及超过 100 条无关规则时的精确规则匹配回归；原有租户 RLS、幂等、租约恢复、来源游标、通知和证据生命周期测试均通过。 |
 | 本机真实 OpenMausBot + DeepSeek E2E（仅合成数据） | 临时 PostgreSQL 18 上由 MonitorBot API/Worker 真实调用本机 OpenMausBot 0.1.198 专用 Bot。模型生成的规则/采集器联合配置分别写为 PENDING_REVIEW 版本；合成事件结果为 RISK、UNKNOWN、UNKNOWN，RISK 事件有证据、工单及已送达站内通知，严重级别与模型返回一致。UNKNOWN 样例包含模型草稿中未明确通过的检查，按当前判定规则继续保留 UNKNOWN。Viewer 可读授权证据，写入返回 403，跨范围能力/健康查询为 0；登出返回 204，随后匿名请求返回 401。该次通过验证实际 Bot/API/模型调用和待审配置落库，不证明模型准确率、真实数据源或生产容量。临时 API/Worker 与 PostgreSQL 已清理，常驻 OpenMausBot 服务保留。 |
 | T07 本机真实多字段 `needs_data` E2E（仅合成数据） | 隔离 PostgreSQL 18.7 上的本地 API/Worker 实际调用本机 OpenMausBot 0.1.198 与配置模型。合成已批准规则要求 `supplementalNote` 和 `approvalState` 同时满足；Worker 从已批准 fixture 采集器仅返回这两个获准字段，脚本核对持久化 `supportingEvidence` 无额外字段、补查轮数与补充证据数一致且不超过 2。结果为 `dataRound=1`、一份合并字段的补充证据、总证据 2 份、`RISK`、工单已创建、`validation=accepted`。真实模型选择在一轮合并两个字段；尝试要求顺序两轮时仍返回合并请求，因此不记为双轮验收。临时 API/Worker 和数据库均已清理。精确双轮、需审批续查和故障恢复仍只有 mock 证据，不代表真实来源或生产效果。 |
 | T14 合成单/双 Bot Worker 对照（非生产容量验收） | 在两份独立临时 PostgreSQL 数据库中使用相同参数：100 个合成 viewer 各跑 1 轮、20 个监控任务、提交间隔 50ms（λ≈20/s）、Worker 轮询 50ms、每次合成 Bot 回复延迟 150ms。N=1：20/20 完成、20 次 Bot POST、操作观测耗时 P50/P95=1,646/2,886ms、混合运行 3,868ms；N=2：两个不同 Bot ID 均收到任务，20/20 完成、20 次 Bot POST、P50/P95=821/1,034ms、混合运行 1,991ms。两组均为 0 失败/UNKNOWN。该结果说明在本机 mock 延迟和本次小样本下增加 Worker/Bot 可缩短队列等待；样本短、延迟人工设定、测试阈值未配置，不代表真实 Bot、稳定吞吐、线性扩容或生产容量。复现可分别设置 `MONITOR_LOAD_BOT_COUNT=1` 和 `2`，并用 `MONITOR_LOAD_REQUIRE_ALL_BOTS=true` 验证每个 mock 实例实际收到请求。 |
@@ -399,10 +436,10 @@ MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run 
 | T05/T06 数据能力、澄清和连接器参数边界 | `connector-parameters.test.ts` 17/17；全量 E2E 确认只有精确对象和完整授权范围、ACTIVE `DATA_SOURCE`、受支持 `fixture://` 适配器且合同参数可满足，数据能力才会解除缺口。新增人工澄清：保留答复人/时间/前序描述，追加进需求上下文并自动按新版本复试；幂等重放复用原 operation，缺口未补齐仍 OPEN，Viewer 写入被拒。内置浏览器核对 Viewer 可展开查看提交人/时间而没有答复表单，超级管理员在待澄清需求中可看到答复输入框。仅有 TOOL/未支持来源保持 `OPEN`；结构化范围中只差部门字段仍保持 `OPEN`，范围完全一致后才 `RESOLVED`；未登记参数与恶意/无效合同被拒绝，未知值不回显。符合安全子集但含非空参数的采集器可作为草稿和待审核版本保存，批准启用时由于 fixture 适配器不消费这些参数而返回 `409 CONNECTOR_PARAMETERS_UNSUPPORTED`。未连接真实来源，E2E 不证明真实来源读取成功。 |
 | T10 通知内容、授权详情与状态呈现 | API 返回通知对象类型/业务引用、级别、理由、证据时间和关联事件详情可用状态；`SENDING` 显示待发送，`FAILED / UNKNOWN / SILENCED` 保持不同状态。E2E 验证同项目 viewer 可读授权事件详情，其他组织的通知列表为空且事件详情为 404。内置浏览器核对通知页字段和“查看授权详情”抽屉。没有接入真实 IM、按用户单独授权或升级/静默/恢复时限策略。 |
 | T11 首期普通用户只读范围 | 用户确认首期普通用户只读查看事件/证据。API E2E 验证 viewer 可读授权事件与证据，事件处置 POST 返回 `403`，跨组织详情返回 `404`；需求写入 `403`，退出 `204` 后匿名 session 为 `401`。内置浏览器以 viewer 登录，能读事件列表和证据详情；配置页的审核、暂停、创建版本按钮禁用。OIDC 登录已通过合成 Provider 的浏览器验证；企业权限映射和生产用户接入仍待真实 IdP 验收。 |
-| T03 超级管理员范围和只读边界 | PostgreSQL 路由集成覆盖超管创建能力、提交/读取需求、创建并分别审核/启用采集器和规则、处置事件；审计保留 `super_admin`，Viewer 写入返回 `403`，另一组织数据不可见。新增通用 OIDC 授权码 + PKCE：签名 ID Token 验证 issuer/audience，校验 state、nonce 与 PKCE；subject 白名单映射 `super_admin`，其他有效身份默认为 `viewer`，已撤销成员不自动恢复；审计不保存 token 或原始 subject。Worker scope 专项测试覆盖 fixture 范围、显式 OIDC 单工作区和缺失配置拒绝（3/3）。历史全量测试快照：19 个测试文件/182 项通过；当前最新全量结果见本表上方。内置浏览器经合成 Provider 分别登录超级管理员与只读用户并退出。企业 IdP、真实账号/角色映射、凭证服务和生产配置尚未验证，部门隔离仍未建模。 |
+| T03 超级管理员范围和只读边界 | PostgreSQL 路由集成覆盖超管创建能力、提交/读取需求、创建并分别审核/启用采集器和规则、处置事件；审计保留 `super_admin`，Viewer 写入返回 `403`，另一组织数据不可见。新增通用 OIDC 授权码 + PKCE：签名 ID Token 验证 issuer/audience，校验 state、nonce 与 PKCE；subject 白名单映射 `super_admin`，其他有效身份默认为 `viewer`，已撤销成员不自动恢复；审计不保存 token 或原始 subject。Worker scope 专项测试覆盖 fixture 范围、显式 OIDC 单工作区和缺失配置拒绝（3/3）。历史全量测试快照：19 个测试文件/182 项通过；当前全量结果见文首。内置浏览器经合成 Provider 分别登录超级管理员与只读用户并退出。企业 IdP、真实账号/角色映射、凭证服务和生产配置尚未验证，部门隔离仍未建模。 |
 | T12 健康指标可读性和组织隔离 | API 将健康数据按当前组织/项目汇总；来源新鲜度按 ACTIVE 数据源登记的 `refresh_seconds` 计算。近 24 小时采集轮询成功率从带租户范围的 `collector.poll` 审计结果统计，不把 job 成功完成误当来源读取成功；当前故障看每个采集器的最近一次结果，不受 24 小时统计窗口清除。PostgreSQL 故障恢复集成模拟第二页断连，确认 warning 与 `SOURCE_UNAVAILABLE`、已提交分页游标保留；恢复后续采读，当前故障提示清除，24 小时历史失败数/成功率仍准确。store 测试覆盖 25 小时前仍未恢复的失败，内置浏览器确认当前故障数为 1、近 24 小时轮询为 0 且告警持续；跨项目计数为 0。新增常驻 Worker loopback 恢复验收：mock Bot 对 1 条活动先返回 HTTP 429，健康 API 观测到 1 个 `botRateLimitedJobs` 与 1 次 `botRateLimitEvents24h`，重试任务持久排队，操作最终为 DONE；其余 4 条一次完成。最新 `npm test` 20 个文件/190 项、`npm run build` 和 `npm run e2e:openmausbot-smoke` 均通过。PostgreSQL 集成测试确认明确的 `SOURCE_CREDENTIAL_INVALID` 会显示 INVALID 与健康告警，审计错误文本经过脱敏，后续成功轮询清除当前故障；未探测凭证仍为 UNKNOWN。常驻 Worker E2E 模拟 OpenMausBot 返回 HTTP 502，健康 API 显示 `BOT_BOT_FAILED`/`UNAVAILABLE`；明确失败的操作保持 FAILED 且不会自动重发，需由操作员按授权恢复流程处置；同 Bot 后续成功调用清除不可用计数，连接状态回到 UNKNOWN，不把单次历史成功当健康探测。真实源/凭证/Bot 连通性探测、业务等待阈值和企业故障恢复仍未验收。 |
 | T04/T08 来源分页、推送鉴权与持久游标恢复 | SourceAdapter 单测 12/12；PostgreSQL 18 采集集成 3/3；来源推送端点 6/6。机器推送凭证从独立环境变量载入，服务端按 source ID、组织/项目、登记的 `credentialRef` 和对象类型校验；无效/缺失 token、引用不匹配及非回环 HTTP 均被拒绝。允许列表代理可传递 HTTPS 协议，未授权地址伪造 `X-Forwarded-Proto` 仍被拒绝；来源身份写入审计；请求重放和同一 sourceEventId 重复投递不会重复建任务。游标恢复测试用 27 条样本：第一页提交 25 条后强杀持有任务租约的子进程，确认 25 条事件/评估任务与 RUNNING 租约已持久化；租约到期后第二子进程重新领取（attempts=2），只读取剩余 2 条并完成任务，最终各 27 条，游标清空、错误清除。调用了生产 `claimJobs` / `completeJob` 仓储操作，但未启动常驻 Worker 主循环；没有连接真实来源、验证实际源凭证、补收语义或新鲜度规则。 |
-| T09 证据校验与事件/工单生命周期 | PostgreSQL 集成验证同业务对象的持续风险合并、重复处理幂等、PASS 恢复关闭工单、后续风险重新开事件/工单；事件保留 3 个来源关联、证据与判定记录。已登记 `refresh_seconds` 现在同时生成普通事件与 Bot 源证据的 `stale_at`，集成断言核对期限等于刷新周期；过期证据面对 Bot PASS 回执被降为 UNKNOWN、无效证据不引用，RISK 与 UNKNOWN 子项同时保留且整体为 RISK。新增 Worker loopback 竞态验收：Bot 等待期间批准新规则版本或将来源能力设为 `UNAVAILABLE`，迟到回复均为 `UNKNOWN` 且 verdict 不引用证据；具体流程见上一行。历史全量测试快照：18 个文件、175 项通过；当前最新全量结果见上表。真实来源的观测时间语义、未设置刷新周期的策略、真实凭证服务撤销语义、真实模型、人工升级及生产通知/工单策略仍未验收。 |
+| T09 证据校验与事件/工单生命周期 | PostgreSQL 集成验证同业务对象的持续风险合并、重复处理幂等、PASS 恢复关闭工单、后续风险重新开事件/工单；事件保留 3 个来源关联、证据与判定记录。已登记 `refresh_seconds` 现在同时生成普通事件与 Bot 源证据的 `stale_at`，集成断言核对期限等于刷新周期；过期证据面对 Bot PASS 回执被降为 UNKNOWN、无效证据不引用，RISK 与 UNKNOWN 子项同时保留且整体为 RISK。新增 Worker loopback 竞态验收：Bot 等待期间批准新规则版本或将来源能力设为 `UNAVAILABLE`，迟到回复均为 `UNKNOWN` 且 verdict 不引用证据；具体流程见上一行。历史全量测试快照：18 个文件、175 项通过；当前全量结果见文首。真实来源的观测时间语义、未设置刷新周期的策略、真实凭证服务撤销语义、真实模型、人工升级及生产通知/工单策略仍未验收。 |
 | T13 规则场景回放与适配器替换 | 安全规则评估器单测 21/21；PostgreSQL 集成回放六类合成发版样本及三个 invoice 样本，invoice 逾期/已付款/状态缺失分别得到 RISK/PASS/UNKNOWN；逐条核对事件、verdict、批准规则版本和证据快照。替代通知 adapter 将同一合成 RISK 样本送达后，数据库中的回执、通知→工单→事件→verdict→证据关系保持一致。2026-12-14 新增管理员规则预览 API 与工作台按钮；管理员浏览器以三条本地合成来源事件确认 RISK/PASS/UNKNOWN 各 1 条，接口返回 `sideEffects:false`，PostgreSQL 核对来源/事件/通知/任务数量未变化，Viewer 返回 403；另用 501 条合成来源验证只试算 500 条、标记 `truncated`，最多返回 25 条引用。只读试算最多覆盖近 24 小时，不返回原始 payload，潜在告警数不扣除去重/静默。当时全量测试 22 个文件/208 项通过，构建通过。尚无已标注历史业务样本、真实模型精度数据、告警频率业务阈值、真实来源/通知通道替换验收。 |
 | T14 本地操作和恢复说明 | README 记录 API、前端、Worker 和数据库的本机启动方式、纯只读/混合负载条件、合成角色操作范围、证据核对、异常提示与清理步骤；HTTP API 文档说明 PostgreSQL 持久分页游标、新会话/进程强杀后续采及来源事件过载合同。100 个不同 viewer 与 4 个获批配置下的 30 秒合成混合负载已并行回放；项目容量拒绝与小规模跨组织无饥饿场景已通过数据库集成验证。持续高频压力、目标资源、生产公平性和容量阈值仍未验收。 |
 | 通知状态和崩溃恢复合同 | 通知合同 PostgreSQL 测试 8/8 通过：发送前写入 `SENDING` 与尝试次数；已送达/失败/未知不会因本地重启而自动重发；陈旧 `SENDING` 归为 `UNKNOWN`，迟到结果不能改写未知。只有本地 in-app adapter 接入，未验证外部 IM 的真实回执。 |
@@ -415,7 +452,7 @@ MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run 
 
 - OpenMausBot 本机源码部署与真实 API 联调：在 /Users/zhongxuan_li/Desktop/bot-project/OpenMausBot 以 Node.js 26.13.0 执行 pnpm build 通过（Vite 有 CSS pseudo-element、循环分包和大 chunk 警告），以独立数据目录启动 macOS LaunchAgent com.openmausbot.serve。OpenMausBot 0.1.198 主服务和 Bot API 分别只监听 127.0.0.1:28799、127.0.0.1:28800；launchctl 报告 running，GET /api/health 返回 200、static:true，首页返回 HTML 200。MonitorBot 专用 Bot 已接入 DeepSeek，Acts as me 未启用；项目连接凭证仅在本机忽略文件/隔离配置中。未修改 OpenMausBot 源码或默认 ~/.openmausbot 数据。
 - `npm test`：22 个测试文件、209 项通过；`npm run typecheck`、`npm run build` 通过。`npm run e2e:smoke` 在本地 PostgreSQL、API 和 Worker 均启动后通过；本轮 `npm run e2e:openmausbot-smoke` 也通过，Worker 首段经 Unix socket mock 完成研判流程。
-- 规则命中预览的内置浏览器验收：以本机合成超级管理员进入规则审核页，点击“预览命中”，页面显示风险 1、未命中 1、待确认 1、潜在告警 1；展开样本可见三种结论。路由集成同时验证 Viewer 返回 403 且预览前后来源事件、监控事件、通知和任务计数不变。潜在告警只是已存样本试算值，不是预测或实际送达频率。
+- 规则命中预览的内置浏览器验收：以本机合成超级管理员进入规则审核页，点击“预览命中”，页面显示风险 1、未命中 1、UNKNOWN 1（该标签现为「判不了」）、潜在告警 1；展开样本可见三种结论。路由集成同时验证 Viewer 返回 403 且预览前后来源事件、监控事件、通知和任务计数不变。潜在告警只是已存样本试算值，不是预测或实际送达频率。
 - 模拟用户采集器快速入口：管理员在能力目录输入用户 ID 和采集周期，服务端幂等地创建仅 development/test 可用的用户隔离来源能力及待审采集器草稿，并在同一事务写入审计。创建后必须独立批准和启用。浏览器完成创建、批准、启用；临时 PostgreSQL 查询确认 scope 仅含 `demo-codex-20261214`，采集器为 ACTIVE，来源收到 65 条活动事件。API 集成测试覆盖创建、请求幂等重放、sourceRef/scope/cadence 持久化及 Viewer 拒绝。`npm test -- server/routes/monitor/super-admin.test.ts server/monitor/adapters/source/simulated-user.test.ts` 2 个测试文件/6 项、`npm run typecheck` 和 `npm run build` 通过。数据全为本机合成数据，临时数据库已停止；没有接入真实用户目录或业务来源。
 - OpenMausBot 服务端复核：LaunchAgent `com.openmausbot.serve` 仍从 `/Users/zhongxuan_li/Desktop/bot-project/OpenMausBot/server/openmausbot.ts` 直接启动版本 `0.1.198`，运行态为 `running`，`GET http://127.0.0.1:28799/api/health` 返回 HTTP 200；监听仅限 loopback，数据目录为 `~/Library/Application Support/OpenMausBot-MonitorBot`。未重启服务、改动源码或触碰已有会话数据。
 - MonitorBot T10 时间窗静默：管理员选择 1–10080 分钟（默认 60）；截止时间、静默前工单和事件状态及独立到期任务均持久化。恢复或新一轮静默会使旧任务失效；到期处理恢复原状态，并在最新结论仍为 RISK/UNKNOWN 时持久化一条站内提醒。PostgreSQL 超级管理员集成测试实际执行计时静默路由、到期任务处理与通知创建，断言恢复到 ACKNOWLEDGED、新提醒 PENDING、到期任务 DONE。内置浏览器确认事件操作表单默认值和时长边界提示；详情接口返回 `silencedUntil`。完整 `pnpm test` 23 个测试文件/211 项、`pnpm run typecheck`、`pnpm run build`、`git diff --check` 通过。测试临时改写的截止时间仅用于加速到期场景；本地 API 已停止，OpenMausBot 服务保持运行。
@@ -436,15 +473,15 @@ MONITOR_LOAD_OPERATION_TIMEOUT_MS=20000 MONITOR_LOAD_WORKER_POLL_MS=150 npm run 
 - Worker 已通过真实配置调用 OpenMausBot/DeepSeek，POST 前持久化 SUBMITTING，并执行严格 JSON 合同解析、每 Bot 全局滚动窗口限流及中断恢复；monitor.request-config-draft.v1 与单轮 needs_data 补查均有真实模型合成 E2E，needs_data 双轮取证、需审批续查和 thread 故障恢复仍由 loopback mock 验证。联合配置草稿绑定当前项目获准的 fixture 能力、outputContract 字段/类型和 inputContract；规则、采集器分别写入待审核版本，并在同一事务保存；同一需求复试会为原规则和采集器追加待审版本，绝不自动批准/启用。需要审批的 thread 可续查。
 - MonitorBot 的 per-Bot API 保护默认值为 10 次/60 秒，现可用 `MONITOR_BOT_API_RATE_LIMIT`（1–10,000）和 `MONITOR_BOT_API_RATE_WINDOW_MS`（1,000–3,600,000）配置。它是本项目运行策略，不是已核实的 OpenMausBot 官方配额；真实连接前需按获准 Bot 配额设置。配置单测覆盖默认、合法覆盖和非法范围。
 - 此前曾单独用 DeepSeek 对合成规则样例做两次合同检查；本轮完成两次真实 MonitorBot → OpenMausBot → DeepSeek 的合成数据 E2E，分别验证研判/配置草稿及单轮 needs_data 补查。请求只包含合成配置/事件，没有发送项目文件、源码、日志或真实业务数据。MonitorBot Bot API 凭证保存在权限受限的忽略文件，模型凭证保存在 OpenMausBot 隔离配置；该单次结果只能证明集成调用与合同落库，不代表模型准确率或生产效果。
-- T08 已实现合成来源的 PostgreSQL 持久分页游标和来源专属 Bearer 推送认证；每页事件、评估任务与游标同事务，机器凭证限定租户/来源并匹配能力的 `credentialRef`，非回环请求要求 HTTPS。模拟页错误、新数据库会话及轮询 OS 子进程强杀后，均能从已提交游标继续；进程恢复集成通过生产 `claimJobs` / `completeJob` 仓储操作验证到期租约重领，但没有启动常驻 Worker 主循环。未配置真实来源凭证，也未验证源端超时、补收语义和数据新鲜度；轮询适配器对非 `fixture://` 来源仍返回 UNKNOWN。
+- T08 已实现合成来源的 PostgreSQL 持久分页游标和来源专属 Bearer 推送认证；每页事件、评估任务与游标同事务，机器凭证限定租户/来源并匹配能力的 `credentialRef`，非回环请求要求 HTTPS。模拟页错误、新数据库会话及轮询 OS 子进程强杀后，均能从已提交游标继续；进程恢复集成通过生产 `claimJobs` / `completeJob` 仓储操作验证到期租约重领，但没有启动常驻 Worker 主循环。未配置真实来源凭证，也未验证源端超时、补收语义和数据新鲜度；当时轮询适配器对非 `fixture://` 来源返回 UNKNOWN。（2026-12-17 注：现已有本机文件、本机 git 和插件 HTTP 来源，`server/monitor/adapters/source/factory.ts:48`、`:55`；其余未登记的来源报 `SOURCE_NOT_READY`，`:60`。真实 GitHub 等插件来源未联调。）
 - T09 合成能力配置了 `refresh_seconds` 时，普通事件证据和 Bot 研判源证据会自动生成 `stale_at`；缺少刷新周期时仍无法判定长期有效性。真实来源的观测时间语义尚未确认，规则版本变化、来源撤权与 capability/credentialRef 轮换竞态已通过本机 E2E；真实凭证服务撤销语义仍待验。
-- T10 仅接入本地站内通知适配器；规则可显式启用风险恢复通知，默认关闭，且只在 `PASS` 关闭活动工单时创建。管理员可设置事件级时间窗静默，到期恢复原状态，风险仍在时创建一条新提醒。升级策略、按用户通知权限、外部通道和真实送达回执尚未接入或验收。已开始的 `SENDING` 外部投递无法由本地状态变更撤回。
+- T10 当时仅接入本地站内通知适配器（2026-12-17 注：现已有飞书渠道插件 `server/monitor/channels.ts:78`、`:232`，只有替身测试，真飞书未联调）；规则可显式启用风险恢复通知，默认关闭，且只在 `PASS` 关闭活动工单时创建。管理员可设置事件级时间窗静默，到期恢复原状态，风险仍在时创建一条新提醒。升级策略、按用户通知权限、外部通道和真实送达回执尚未接入或验收。已开始的 `SENDING` 外部投递无法由本地状态变更撤回。
 - T12 健康接口按组织/项目汇总来源新鲜度和已持久化任务状态；近 24 小时采集成功率依据 `collector.poll` 审计结果。最近一次失败会形成待关注项，超过 24 小时仍保持到后续成功轮询，24 小时历史失败指标单独滚动统计。真实企业数据源连通性、推送凭证有效性、Bot 健康探测和业务等待阈值仍未实现或验证，不能据此判定企业连接健康。
-- 生产启动现在要求有效 OIDC 配置、HTTPS 回调、会话密钥及工作区 ID；只验证过本地合成 Provider，未对接真实企业 IdP，不能视为已完成生产身份接入。企业凭证服务、真实数据源/通知、健康故障模拟及目标环境的持续混合并发也未验收。来源事件已有按项目的未完成任务容量上限，超限返回 429；拒绝路径仅用合成并发样本验证。跨组织轮转在小规模积压测试通过，仍需用生产租户注册表、工作负载和业务 SLO 复验。
+- 当时生产启动要求有效 OIDC 配置、HTTPS 回调、会话密钥及工作区 ID（2026-12-17 注：现在不配 OIDC、也不开 `LOCAL_FIXTURE_AUTH` 时按个人电脑模式启动，只许绑回环地址，`server/config.ts:237`、`:245-246`；配了 OIDC 时 issuer 和回调仍要 HTTPS，`:185-192`）；只验证过本地合成 Provider，未对接真实企业 IdP，不能视为已完成生产身份接入。企业凭证服务、真实数据源/通知、健康故障模拟及目标环境的持续混合并发也未验收。来源事件已有按项目的未完成任务容量上限，超限返回 429；拒绝路径仅用合成并发样本验证。跨组织轮转在小规模积压测试通过，仍需用生产租户注册表、工作负载和业务 SLO 复验。
 - 最新普通验收（2026-12-14）为临时 PostgreSQL 上的 30 秒 soak：100 个 viewer 各 30 轮、6,000 GET、3,000/3,000 viewer 流程成功；4 个监控任务分布在窗口内，λ≈0.13/s，4/4 DONE，单 Bot `N=1`、每任务 1 次 POST；85 次健康采样无失败、队列峰值14；viewer 延迟 P50/P95/P99 为 125/148/154ms。另一个 10 秒高频观察以 λ=5/s 接收 50 项，其中 7 完成、43 未收敛，显示 Bot 限流积压；该观察未通过验收。持续高频排空、多 Bot 扩展、业务阈值和目标部署容量仍未验证。
 - 将本项目限流调为 500 次/60 秒的隔离 mock 回放以 λ=5/s 完成 50/50，排空约10.2秒；默认 10 次/60秒样例则仅 7/50 完成。前者仅证明本地保护值可配置和 mock 队列能处理该负载，不能证明真实 OpenMausBot 配额、真实模型吞吐或生产容量。持续高频目标、多 Bot 扩展和业务时限仍未确认。
 
-- T11 持久需求对话时间线：迁移 `013_request_conversations.sql` 新建按组织/项目隔离的消息表并回填已有需求与澄清；需求创建、补充答复和试跑状态/结果在数据库中持久关联，包含需求版本、operation ID，以及可用的 Bot ID、OpenMausBot thread 和规则/采集器草稿版本。工作台可从需求项展开查看用户消息、流程状态和助手试跑摘要。浏览器确认时间线实际呈现；`super-admin.test.ts` 2/2；全量 `pnpm test` 23 个文件/212 项；`pnpm typecheck`、`pnpm build`、`git diff --check` 通过。`pnpm e2e:openmausbot-smoke` 通过，其中验证了用户澄清、试跑结论、审批续查后的 `READY` 状态，以及 Bot/thread 和草稿链接；套件的 100 个 Viewer/4 个监控任务是一次性合成检查，不能作为容量验收。T11 仍部分实现：当前对话是监控需求/试跑的持久时间线，不提供首页 Bot 自由聊天或跨轮复用主线程；真实 IdP/企业数据接入仍待验证。
+- T11 持久需求对话时间线：迁移 `013_request_conversations.sql` 新建按组织/项目隔离的消息表并回填已有需求与澄清；需求创建、补充答复和试跑状态/结果在数据库中持久关联，包含需求版本、operation ID，以及可用的 Bot ID、OpenMausBot thread 和规则/采集器草稿版本。工作台可从需求项展开查看用户消息、流程状态和助手试跑摘要。浏览器确认时间线实际呈现；`super-admin.test.ts` 2/2；全量 `pnpm test` 23 个文件/212 项；`pnpm typecheck`、`pnpm build`、`git diff --check` 通过。`pnpm e2e:openmausbot-smoke` 通过，其中验证了用户澄清、试跑结论、审批续查后的 `READY` 状态，以及 Bot/thread 和草稿链接；套件的 100 个 Viewer/4 个监控任务是一次性合成检查，不能作为容量验收。T11 当时部分实现：对话只是监控需求/试跑的持久时间线，不提供首页 Bot 自由聊天或跨轮复用主线程（2026-12-17 注：现已有首页对话和主会话，`migrations/015_chat.sql`、`server/routes/monitor/chat.ts`）；真实 IdP/企业数据接入仍待验证。
 
 ## 可复现命令
 
@@ -460,7 +497,7 @@ npm run load:smoke
 
 `load:smoke` 默认为只读；混合负载可在本地已有 ACTIVE 规则及对应数据能力、API 和 Worker 时运行 `MONITOR_LOAD_MODE=mixed npm run load:smoke`。集成命令会自动使用单个合成 Bot 测量，并由脚本记录 Bot POST 次数；独立运行时除非已知 Bot 数，否则 N 报为未知。
 
-停止本地服务后再停止 PostgreSQL 容器。自动化脚本会拒绝非 loopback 地址；只对隔离 fixture 执行。
+停止本地服务后再停止 PostgreSQL 容器。自动化脚本会拒绝非 loopback 地址；只对隔离 fixture 执行。浏览器回归 `npm run e2e:workbench`、`npm run e2e:memory` 及其余脚本见文首。
 
 ### T06 分步审核界面（2026-12-14）
 
