@@ -497,7 +497,7 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     const confirmable = !!def.confirm && (def.confirm.when === "always" || def.confirm.when === "widen" || def.confirm.when.split(/,\s*/).includes(String(clean.action)));
     let facts: CardFacts | null = null;
     if (confirmable) {
-      if (row.role !== "main") return { done: await deny("PERMISSION_DENIED", "这类操作要主人确认，子 Bot 不能发起。") };
+      if (row.role !== "main") return { done: await deny("PERMISSION_DENIED", "这类操作要主人确认，子 Bot 不能发起。不要换条路做同一件事，停下在汇报里说明。") };
       // Audit P1-4: check the target and write the card in plain words before anything opens.
       const factsOf = CARD_FACTS[def.name];
       try {
@@ -533,7 +533,10 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       await appendAudit(tx, { action: "tool.approval.requested", objectType: "task", objectId: holder.id, outcome: "SUCCEEDED",
         details: { tool: def.name, callId, confirmationId: card.id } });
       return { done: await record({ outcome: "NEEDS_APPROVAL", code: "NEEDS_APPROVAL", dedupe, confirmation: card.id, approvalTask: holder.id,
-        result: { text: `这一步要主人确认：已在任务 ${holder.receipt} 上开了确认卡（30 分钟内有效）。主人同意后服务端会执行一次，你不用再调；告诉主人去确认即可。` } }) };
+        // P6 (docs/moni提示词-终版.md §2): the owner's no (or a card that expired) never comes back to the model, so it is said here.
+        // Adapted from hermes-agent tools/approval.py (MIT), modified.
+        result: { text: `这一步要主人确认：已在任务 ${holder.receipt} 上开了确认卡（30 分钟内有效）。主人同意后服务端会执行一次，你不用再调；告诉主人去确认即可。` +
+          "主人没同意或卡片过期都算没做：不要重试、不要换说法、不要换条路达成同一结果。" } }) };
     }
     if (def.effect !== "outside") {
       await tx.query("SAVEPOINT tool_call");

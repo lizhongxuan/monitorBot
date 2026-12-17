@@ -49,6 +49,13 @@ describe("tool registry (design section 5, 42 items)", () => {
     for (const t of REGISTRY) expect(("mcp__moni00000000__" + t.name).length).toBeLessThanOrEqual(64);
   });
 
+  it("P7 (docs/moni提示词-终版.md): the rule each tool needs sits in its own description", () => {
+    const said = (name: string) => REGISTRY.find(t => t.name === name)!.description;
+    expect(said("user_profile_write")).toContain("source copies their words from this message exactly; a one-off request is not saved");
+    expect(said("task_dispatch")).toContain("done condition that can be checked; summing up and deciding the next step are your own work, never a task");
+    for (const name of ["task_pause", "task_resume"]) expect(said(name)).toContain("if it matches none, say so and never guess");
+  });
+
   it("design A5: the 60 fixed Chinese queries find their tool, top-1 >= 85% and top-3 >= 95%", () => {
     expect(TOOL_QUERIES).toHaveLength(60);
     let top1 = 0, top3 = 0;
@@ -185,6 +192,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
       const ask = async () => {
         const r = await moni("rule_manage", { action: "activate", rule: reg.rule.id, version: 1, reason: "发版后要盯缺陷" });
         expect(text(r)).toContain("确认卡");
+        // P6: the owner's answer never comes back to the model, so the card's receipt says what a no means.
+        expect(text(r)).toContain("主人没同意或卡片过期都算没做：不要重试、不要换说法、不要换条路达成同一结果。");
         const [c] = await q<{ approval_task_id: string; confirmation_id: string }>(`SELECT approval_task_id,confirmation_id FROM monitor_tool_calls
           WHERE tool='rule_manage' AND outcome='NEEDS_APPROVAL' ORDER BY at DESC LIMIT 1`);
         const view = (await api("GET", "/tasks/" + c!.approval_task_id)).json<{ status: string; title: string; confirmation?: { id: string; category: string } }>();
