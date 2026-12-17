@@ -814,7 +814,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         message: "帮我同时做两件事：1) [交办导出] 导出订单；2) [交办监控] 每 5 分钟监控本机测试，保持 ok.flag 存在" });
       expect(sent.statusCode).toBe(200);
       const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!;
-      expect(reply.content).toMatch(/拆成 2 件事/);
+      expect(reply.content).toMatch(/^好，2 件同时做：/);
+      expect(reply.content).not.toMatch(/T-\d|子会话/);
       // No chat message went to the main Bot: the hand-over was split locally.
       expect(fake.messages.some(m => m.bot === "main" && m.text.includes("帮我同时做两件事"))).toBe(false);
       const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(
@@ -868,7 +869,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const requestId = randomUUID();
     const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我开发一个五子棋小游戏" });
     expect(sent.statusCode, sent.body).toBe(200);
-    expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toMatch(/^好的，这件事我开了一个子会话：\nT-\d+「开发一个五子棋小游戏」/);
+    expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toBe("好，我来做「开发一个五子棋小游戏」，做好告诉你。");
     expect(fake.messages.slice(before).some(m => m.bot === "main" && m.text.includes("五子棋"))).toBe(false);
     const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]);
     expect(row).toMatchObject({ parent_chat_id: main, status: "QUEUED" });
@@ -903,9 +904,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(after.pending).toBeUndefined();
       expect(after.status).toBe("READY");
       const reply = after.messages.at(-1)!;
-      expect(reply.content).toContain("改成交给子会话去办");
-      expect(reply.content).toMatch(/T-\d+「这个页面你觉得能不能用」/);
-      expect(after.messages.at(-2)!.receipts).toEqual([expect.stringMatching(/^已转为子会话 · T-\d+$/)]);
+      // Test cases G1/G9 (X1, X3): only what moni will do; no 子会话, task number or reason it moved.
+      expect(reply.content).toBe("好，我来做「这个页面你觉得能不能用」，做好告诉你。");
+      expect(after.messages.at(-2)!.receipts ?? []).toEqual([]);
       expect(fake.log).toContain("POST bots/main/interrupt");
       // The card was never answered (no allow went upstream), and the task exists once.
       expect(fake.log.filter(l => l.endsWith("/respond"))).toHaveLength(0);
@@ -1394,7 +1395,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       message: "帮我同时做两件事：1) [交办导出二] 导出订单；2) 监控支付接口 5 分钟内失败 3 次时提醒我" });
     expect(sent.statusCode, sent.body).toBe(200);
     const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!.content;
-    expect(reply).toMatch(/拆成 2 件事，同时进行/);
+    expect(reply).toMatch(/^好，2 件同时做：/);
     expect(reply).toMatch(/2\. 「监控支付接口 5 分钟内失败 3 次时提醒我」 · 已登记监控需求/);
     const tasks = await q<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2", [main, requestId + ":%"]);
     expect(tasks.map(t => t.kind)).toEqual(["task"]);
@@ -1714,7 +1715,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     try {
       await say("我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");
       const after = await say("可以");
-      expect(after.messages.at(-1)!.content).toContain("我先按前面的对话把任务说明写清楚，再交给子 Bot");
+      expect(after.messages.at(-1)!.content).toBe("好，我先把要做的事理清楚，做好告诉你。");
       const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
       expect(row!.title).toBe("正在整理任务说明");
       // While planning, no executor is named: the UI says 正在安排子 Bot (owner is still the main Bot).

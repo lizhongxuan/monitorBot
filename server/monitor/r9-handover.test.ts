@@ -19,7 +19,8 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(many.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
   });
   it("the main session's reply does not call the task 可以 while its brief is being written", () => {
-    expect(delegationAnswer([{ receipt: "T-000001", title: "正在整理任务说明" }])).toContain("T-000001 · 我先按前面的对话把任务说明写清楚，再交给子 Bot");
-    expect(delegationAnswer([{ receipt: "T-000002", title: "写记事本" }])).toContain("T-000002「写记事本」");
+    // Test cases G1/G9: what moni will do, never the task number, 子会话 or 子 Bot.
+    expect(delegationAnswer([{ receipt: "T-000001", title: "正在整理任务说明" }])).toBe("好，我先把要做的事理清楚，做好告诉你。");
+    expect(delegationAnswer([{ receipt: "T-000002", title: "写记事本" }])).toBe("好，我来做「写记事本」，做好告诉你。");
   });
 });

@@ -24,8 +24,12 @@ describe("R8 how many things did I hand you", () => {
       { receipt: "T-000001", title: "订单", status: "DONE", acceptance: "PASSED" },
     ]);
     expect(text).toMatch(/^你交给我的事一共 3 件：在做 1、等你决定 1、已完成 1。/);
-    expect(text).toContain("T-000003「写便签」· 在做");
-    expect(text).not.toContain("T-000001");
+    expect(text).toContain("「写便签」· 在做");
+    expect(text).not.toContain("「订单」");
+    // Test cases G1 (X4): no task numbers and no 子会话 in the main session.
+    expect(text).not.toMatch(/T-\d|子会话/);
+    // O6/P8: a pause still waiting for its receipt is 暂停中, never 已暂停.
+    expect(taskCountAnswer([{ receipt: "T-000005", title: "五子棋", status: "PAUSING", acceptance: "NONE" }])).toMatch(/一共 1 件：暂停中 1。\n- 「五子棋」· 暂停中/);
     // Retest E P2: a cancelled one is 已取消, not 在做.
     expect(taskCountAnswer([{ receipt: "T-000004", title: "取消的", status: "CANCELLED", acceptance: "NONE" }])).toMatch(/一共 1 件：已取消 1。/);
   });
