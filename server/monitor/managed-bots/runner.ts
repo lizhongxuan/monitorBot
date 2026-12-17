@@ -21,11 +21,11 @@ import {
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
-import { CHOICE_CARD_PREFIX } from "../../../web/monitor/src/ledger-contract.ts";
+import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
   DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
-  TASK_JOB_MAX_ATTEMPTS, TASK_WATCH, type TaskJobPayload, type WatchState,
+  TASK_JOB_MAX_ATTEMPTS, TASK_PLAIN, TASK_WATCH, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import { nativeRefusal } from "../tool-prefs.ts";
@@ -38,7 +38,7 @@ import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspa
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlan, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, plainPrompt, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -587,7 +587,8 @@ async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
 }
 
 // R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
-type PlanPurpose = "assign" | "improve" | "answer";
+// plain (design round 11, migration 075): moni's one line on a "子 Bot 说做不下去" card (round = the card's rework count).
+type PlanPurpose = "assign" | "improve" | "answer" | "plain";
 
 async function latestPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: PlanPurpose, round: number) {
   return (await tx.query<PlanRow>(`SELECT * FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4
@@ -738,6 +739,7 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
   if (job.kind === TASK_CHECK) return check(deps, scope, job);
   if (job.kind === TASK_IMPROVE) return improve(deps, scope, job);
   if (job.kind === TASK_ANSWER) return answer(deps, scope, job);
+  if (job.kind === TASK_PLAIN) return plainLine(deps, scope, job);
   if (job.kind === MANAGED_SWEEP) return sweepJob(deps, scope, job);
   if (job.kind === TASK_WATCH) return watch(deps, scope, job);
   if (job.kind === MANAGED_CREATE) return createVersion(deps, scope, job);
@@ -1373,13 +1375,18 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
   const id = `${REWORK_CARD}${task.id}:${task.revision}:${rework}${blocked !== undefined ? ":blocked" : ""}`;
   const action: ChatAction = { kind: "question", id, turnId: sendIdOf({ taskId: task.id, revision: task.revision, attempt: task.attempt }),
     ...(blocked !== undefined
-      ? { title: "子 Bot 说做不下去", detail: `子 Bot 说：${blocked || "没有说原因"}\n验收没通过：${why}`.slice(0, 600) }
+      // Design round 11: the card shows one plain line. moni writes it (task.plain); until then, and if it cannot,
+      // the line is the first sentence of the sub-Bot's words, so the card never waits on a model.
+      ? { title: "子 Bot 说做不下去", detail: `子 Bot 说：${blocked || "没有说原因"}\n验收没通过：${why}`.slice(0, 600),
+        plain: plainFallback(blocked), plainBy: "first-sentence" as const }
       : { title: `已返工 ${rework} 次仍未通过验收`, detail: exhausted ? `${why}\n已追加 ${REWORK_GRANT_MAX} 次返工，不能再加；请结束，或在主会话里修改需求。` : why }),
     options: exhausted ? [REWORK_END] : [REWORK_AGAIN, REWORK_END] };
   const run = { ...(task.native_run ?? { since: Date.now(), steps: [] }), pending: action };
   const moved = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',acceptance='FAILED',native_run=$7::jsonb,summary=$8 WHERE ${where}`,
     [...key, JSON.stringify(run), blocked !== undefined ? "子 Bot 说做不下去，需要你决定" : `返工 ${rework} 次仍未通过验收，需要你决定`]);
   if (!moved.rowCount) return;
+  if (blocked !== undefined) await enqueueManaged(tx, TASK_PLAIN, { taskId: task.id, revision: task.revision, holderSeq: Number(task.holder_seq),
+    attempt: task.attempt, round: rework, cardId: id, since: Date.now() });
   await requestConfirmation(tx, { taskId: task.id, revision: task.revision, action: "rework.extend", actionDigest: id,
     targetDigest: requestDigest([task.id, task.revision, id]), ttlMs: 24 * 3_600_000 });
 }
@@ -1510,6 +1517,51 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), p.taskId, JSON.stringify({ ...rest, pending: card }), "子 Bot 有问题要问你"]);
     await openAsk(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt }, card);
+  });
+}
+
+// ----- task.plain (design round 11): moni writes the one plain line of a "子 Bot 说做不下去" card -----
+
+/** How long moni has to write the line; after that the card keeps the first sentence of the sub-Bot's words. */
+export const PLAIN_WAIT_MS = 90_000;
+
+async function plainLine(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
+  const { database, origin } = deps;
+  const p = payloadOf(job);
+  const user = { ...scope, userId: p.userId };
+  const open = (task: TaskRow | undefined) => !!task && task.status === "NEEDS_CONFIRM" && task.revision === p.revision
+    && task.native_run?.pending?.id === p.cardId && task.native_run?.pending?.kind === "question";
+  const ctx = await database.transaction(user, async tx => {
+    const task = await loadTask(tx, p.taskId);
+    if (!open(task)) return;
+    return { task: task!, main: await mainProfile(tx, origin) };
+  });
+  if (!ctx) return finish(deps, scope, job, { stale: true });
+  const pending = ctx.task.native_run!.pending as Extract<ChatAction, { kind: "question" }>;
+  const said = /^子 Bot 说：(.*)$/m.exec(pending.detail)?.[1] ?? "";
+  const why = /^验收没通过：(.*)$/m.exec(pending.detail)?.[1] ?? "";
+  const keep = async (reason: string) => {
+    await database.transaction(user, tx => appendAudit(tx, { action: "task.plain.fallback", objectType: "task", objectId: p.taskId, outcome: "FAILED",
+      details: { revision: p.revision, reason: reason.slice(0, 300) } }));
+    return finish(deps, scope, job, { fallback: reason.slice(0, 300) });
+  };
+  if (!ctx.main) return keep("没有可用的主 Bot");
+  const planned = await drivePlan<string>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "plain", round: p.round ?? 0, profile: ctx.main,
+    first: async () => plainPrompt({ title: ctx.task.title, said, why }), parse: async text => parsePlain(text) });
+  if (planned.state === "pending") {
+    if (Date.now() - (p.since ?? 0) > PLAIN_WAIT_MS) return keep("主 Bot 没在 " + PLAIN_WAIT_MS / 1000 + " 秒内写好");
+    return wait(deps, user, job, 2_000);
+  }
+  if (planned.state === "failed") return keep(planned.reason);
+  await database.transaction(user, async tx => {
+    const locked = await loadTask(tx, p.taskId, true);
+    if (open(locked)) {
+      const run = { ...locked!.native_run!, pending: { ...locked!.native_run!.pending!, plain: planned.value, plainBy: "moni" } };
+      await tx.query(`UPDATE monitor_tasks SET native_run=$5::jsonb WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+        [...owner(tx), p.taskId, JSON.stringify(run)]);
+      await appendAudit(tx, { action: "task.plain.written", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED", details: { revision: p.revision } });
+    }
+    if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
   });
 }
 

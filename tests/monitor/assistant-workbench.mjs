@@ -218,6 +218,10 @@ try {
   await rail.locator('.task-row[data-row="task:00000000-0000-4000-8000-000000000002"]').click();
   await page.locator(".task-reader h1").getByText("示例任务 2").waitFor();
   assert.equal(new URL(page.url()).hash, "#tasks/t/00000000-0000-4000-8000-000000000002");
+  // A task in the address that is not in the list is never swapped for another one (its controls would act on that one).
+  await page.evaluate(() => { location.hash = "#tasks/t/00000000-0000-4000-8000-000000000999"; });
+  await page.locator(".task-reader").getByText(/正在读取这件任务/).waitFor();
+  assert.equal(await page.locator(".task-dock").count(), 0);
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
 
   // Keyboard: arrows move through the list, focus is visible; 已完成 stays open after a reload once opened.

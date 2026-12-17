@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ActionSummary, displayArgs } from "./ChatActionCard";
-import { rawArgs } from "./action-text";
+import { describeAction, rawArgs } from "./action-text";
 import { clock } from "./SessionNav";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { NOT_PROVIDED, acceptanceView, archiveReason, taskControls, type CardModel } from "./task-control";
-import { isChoiceCard } from "./ledger-contract";
+import { isChoiceCard, plainFallback } from "./ledger-contract";
 
 const commandName: Record<TaskCommandKind, string> = { pause: "暂停", resume: "继续", revise: "修改" };
 const archivedStatus: Record<string, string> = { DONE: "当时已完成", FAILED: "当时没做成", RUNNING: "当时在做", QUEUED: "当时在排队", PAUSED: "当时已暂停", CHECKING: "当时在验收" };
@@ -75,6 +75,8 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   answer: (allow: boolean, text?: string) => void; dismiss: () => void; openTask: () => void;
 }) {
   const [text, setText] = useState("");
+  const [writing, setWriting] = useState(false);
+  const box = useRef<HTMLTextAreaElement>(null);
   if (model.kind === "ended") return <section className={"task-confirm ended" + (model.critical ? " critical" : "")} data-confirm={model.taskId} aria-label={"确认" + model.label}>
     <header className="mb-line">{shield}<strong>{model.critical ? "要你在本机决定 · " + model.critical : "等你决定"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
     <small className="task-confirm-of">{model.receipt} · {model.title}</small>
@@ -91,10 +93,9 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   // Design round 11 (blocked card): one plain line in view, two choices and 查看子会话; the sub-Bot's own words,
   // the failed check and the rules are folded under 看原话.
   if (choiceOnly) {
-    const said = /^子 Bot 说：(.+)$/m.exec(a.detail ?? "")?.[1] ?? "";
     const blocked = a.title === "子 Bot 说做不下去";
-    const first = (said.match(/^[^。！？!?]+[。！？!?]?/)?.[0] ?? said).trim();
-    const plain = blocked ? (first.length > 90 ? first.slice(0, 88) + "…" : first) || "子 Bot 没说原因，验收也没通过。"
+    // The line moni wrote when the card was made (or the first sentence of the sub-Bot's words, when moni could not).
+    const plain = blocked ? a.plain || plainFallback(/^子 Bot 说：(.+)$/m.exec(a.detail ?? "")?.[1] ?? "")
       : (a.detail ?? "").split("\n")[0] ?? "";
     return <section className="task-confirm choice-only card-unified" data-confirm={task.id} data-mark="amber" aria-label="等你决定 · 停下了">
       <small className="card-meta"><span className="card-dot" aria-hidden="true" />等你决定 · {clock(task.updatedAt)} · {task.title}</small>
@@ -113,12 +114,12 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       </details>
     </section>;
   }
-  return <section className={"task-confirm" + (critical ? " critical" : "") + (choiceOnly ? " choice-only" : "")} data-confirm={task.id}
-    aria-label={critical ? "要你在本机决定：" + critical : "需要你决定"}>
-    <header className="mb-line">{shield}<strong>{critical ? "要你在本机决定 · " + critical : question && !choiceOnly ? "需要你补充信息" : "需要你决定"}</strong>
-      {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</header>
-    <small className="task-confirm-of">{task.receipt} · {task.title} · {exec}</small>
-    {c.explain ? <dl className="task-confirm-facts" data-explained="">
+  // Design round 11 (roleCard): one title line, the options, 查看子会话; what exactly runs, the target and how long the
+  // card is valid are folded under 看原话. A question keeps its free answer as one more option, 「自己写」.
+  const said = !question ? describeAction(a.tool, a.input, exec) : undefined;
+  const headline = question ? a.title : c.explain?.what ?? said!.headline;
+  const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ?? said!.target;
+  const facts = c.explain ? <dl className="task-confirm-facts" data-explained="">
       {/* Tool final audit P1-4 (design 9.1): what, why, effect, undo in plain words; the exact call is folded away. */}
       <div><dt>做什么</dt><dd><b>{c.explain.what}</b></dd></div>
       <div><dt>为什么</dt><dd>{c.explain.why}</dd></div>
@@ -133,35 +134,37 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       {/* Review P2-A: a question's "target" is the question again; only operations show one. */}
       {!question && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
       <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
-    </dl>}
+    </dl>;
+  return <section className={"task-confirm card-unified" + (critical ? " critical" : "")} data-confirm={task.id}
+    aria-label={critical ? "要你在本机决定：" + critical : "等你决定：" + headline}>
+    <small className="card-meta"><span className="card-dot" aria-hidden="true" />{critical ? "要你在本机决定 · " + critical : "等你决定"} · {clock(task.updatedAt)} · {task.receipt} · {task.title} · {exec}
+      {expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>}</small>
+    <strong className="card-title">{headline}</strong>
+    {sub && sub !== headline && <p className="card-said">{sub}</p>}
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
-    {expired && <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>}
-    {choiceOnly && !expired && <>
-      <div className="mb-options">{a.options.map((o, i) =>
-        <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} onClick={() => answer(true, o)}>{o}</button>)}</div>
-      <small className="task-choice-note">只能二选一。要换做法，回主会话说「修改」。</small>
-    </>}
-    {question && !choiceOnly && !expired && <>
-      {!!a.options.length && <div className="mb-options">{a.options.map((o, i) =>
-        <button key={i} disabled={locked} aria-pressed={text === o} onClick={e => {
-          setText(o);
-          // UI P2-10: picking an option only fills the answer; the submit button is next.
-          const submit = e.currentTarget.closest(".task-confirm")?.querySelector<HTMLButtonElement>("[data-answer=allow]");
-          requestAnimationFrame(() => submit?.focus());
-        }}>{o}</button>)}</div>}
-      {a.options.includes(text) && <small className="task-picked" role="status">已选「{text}」，点「提交回答」后生效。</small>}
-      <textarea rows={2} aria-label="补充回答" placeholder="输入回答…" maxLength={4000} value={text} disabled={locked} onChange={e => setText(e.target.value)} />
-    </>}
+    {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
+      : <div className="mb-options card-actions">
+        {question ? <>
+          {a.options.map((o, i) => <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} data-option={o} onClick={() => answer(true, o)}>{o}</button>)}
+          {/* The free answer stays: 「自己写」 opens the box on the card. */}
+          <button type="button" disabled={locked} aria-expanded={writing} data-answer="write" className={a.options.length ? undefined : "mb-primary"}
+            onClick={() => { setWriting(w => !w); requestAnimationFrame(() => box.current?.focus()); }}>自己写</button>
+        </> : <>
+          <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : "同意本次"}</button>
+          <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>
+        </>}
+        <button type="button" className="text-link" onClick={openTask}>查看子会话</button>
+        {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
+        {question && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
+      </div>}
+    {question && writing && !expired && <div className="card-write">
+      <textarea ref={box} rows={2} aria-label="自己写回答" placeholder="写下你的回答…" maxLength={4000} value={text} disabled={locked} onChange={e => setText(e.target.value)} />
+      <div className="mb-line card-write-actions"><button type="button" onClick={() => setWriting(false)} disabled={locked}>收起</button>
+        <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>{busy ? "正在提交…" : "提交回答"}</button></div>
+    </div>}
     {error && <p className="mb-error" role="alert">{error}</p>}
-    <footer>
-      <button onClick={openTask}>查看子会话</button>
-      {expired && <button onClick={dismiss}>知道了</button>}
-      {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
-      {!choiceOnly && <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>{question ? "不回答，让它自己定" : "拒绝"}</button>}
-      {choiceOnly ? null : question ? <button className="mb-primary" disabled={locked || !text.trim()} data-answer="allow" onClick={() => answer(true, text)}>提交回答</button>
-        : <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>
-          {busy ? "正在提交…" : "同意本次"}</button>}
-    </footer>
+    {expired && <footer><button onClick={dismiss}>知道了</button></footer>}
     {!question && !a.canAllow && <small>这一步的参数不完整，没法核对，只能拒绝。</small>}
+    <details className="card-raw"><summary>看原话</summary>{facts}</details>
   </section>;
 }

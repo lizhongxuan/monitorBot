@@ -1,5 +1,5 @@
 // PA-08 browser check on the real server and database: preferences are added,
-// changed and deleted in Bot 设置 and survive a server restart; a habit shows
+// changed and deleted in 我的设置 · 偏好 (定法 23) and survive a server restart; a habit shows
 // its streak, a delegation shows its three bases, per-use actions say they are
 // always confirmed, and forgetting removes the habit.
 import assert from "node:assert/strict";
@@ -65,7 +65,10 @@ try {
   const mergeFourth = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "code.merge" }, pattern: merge, itemRef: "PR-4" }));
   assert.equal(mergeFourth.delegate, false);
 
+  // 定法 23: preferences have one home, 「我的设置 · 偏好」; Bot 设置 keeps the decision habits and links there.
   const openSettings = async () => {
+    await page.evaluate(() => { location.hash = "#chat/main"; });
+    await page.getByLabel("给 moni 发消息").waitFor();
     // Design round 11: no moni pill in the head; Bot 设置 is under 会话设置.
     await page.getByRole("button", { name: "会话设置" }).click();
     await page.locator("dialog[open]").getByRole("button", { name: "Bot 设置" }).click();
@@ -73,33 +76,46 @@ try {
     await dialog.getByLabel("记忆与偏好").waitFor();
     return dialog;
   };
-  let settings = await openSettings();
-  const memory = settings.getByLabel("记忆与偏好");
-  await memory.getByText("还没有记下偏好。").waitFor();
+  const openPrefs = async () => {
+    const memory = (await openSettings()).getByLabel("记忆与偏好");
+    await memory.getByText("偏好在「我的设置」里改。").waitFor();
+    assert.equal(await memory.getByLabel("偏好列表").count(), 0, "Bot 设置 no longer edits preferences");
+    await memory.getByRole("button", { name: "去「我的设置 · 偏好」" }).click();
+    const prefs = page.locator(".mine-prefs");
+    await prefs.waitFor();
+    return prefs;
+  };
+  let mine = await openPrefs();
+  await mine.getByText(/还没有记下偏好。/).waitFor();
 
   // Add, then change, a preference.
-  await memory.getByRole("button", { name: "新增", exact: true }).click();
-  await memory.getByLabel("名称").fill("报表格式");
-  await memory.getByLabel("内容").fill("CSV，带表头");
-  await memory.getByRole("button", { name: "保存", exact: true }).click();
-  const prefs = memory.getByLabel("偏好列表");
+  await mine.getByRole("button", { name: "新增", exact: true }).click();
+  await mine.getByLabel("名称").fill("报表格式");
+  await mine.getByLabel("内容").fill("CSV，带表头");
+  await mine.getByRole("button", { name: "保存", exact: true }).click();
+  const prefs = mine.getByLabel("偏好列表");
   await prefs.getByText("CSV，带表头").waitFor();
   assert.match(await prefs.innerText(), /报表格式[\s\S]*全部项目/);
   await prefs.getByRole("button", { name: "修改", exact: true }).click();
-  await memory.getByLabel("内容").fill("Excel");
-  await memory.getByLabel("适用项目").fill("orders");
-  await memory.getByRole("button", { name: "保存", exact: true }).click();
+  await mine.getByLabel("内容").fill("Excel");
+  await mine.getByLabel("适用项目").fill("orders");
+  await mine.getByRole("button", { name: "保存", exact: true }).click();
   await prefs.getByText("Excel").waitFor();
   assert.match(await prefs.innerText(), /项目 orders/);
+  if (shots) await page.screenshot({ path: shots + "/mine-prefs.png" });
 
-  // The habit: streak, delegation and its three bases; merges are always confirmed.
-  const habits = memory.getByLabel("习惯决定列表");
-  const exportRow = habits.locator(".memory-pattern").filter({ hasText: "question.export-format" });
+  // The habit (in Bot 设置, in words, no internal codes): streak, delegation and its three bases; merges are always confirmed.
+  let settings = await openSettings();
+  const habits = settings.getByLabel("习惯决定列表");
+  const exportRow = habits.locator(".memory-pattern").filter({ hasText: "S4" });
   await exportRow.getByText("已连续 3 次选「CSV」，下次在授权内照办").waitFor();
+  assert.match(await exportRow.innerText(), /适用「orders」这类任务 · 只动任务自己的文件夹 · 带附加条件/);
+  assert.doesNotMatch(await habits.innerText(), /question\.export-format|code\.merge/);
   await exportRow.getByText(/代办 · S4 · 选「CSV」/).waitFor();
   await exportRow.getByRole("button", { name: "依据 3 项" }).click();
   assert.deepEqual((await exportRow.getByLabel("代办依据").locator("li").allInnerTexts()).map(t => t.split(" · ")[0]), ["S3", "S2", "S1"]);
-  await habits.locator(".memory-pattern").filter({ hasText: "code.merge" }).getByText("这类操作每次都由你确认").waitFor();
+  const mergeRow = habits.locator(".memory-pattern").filter({ hasText: "PR-1" });
+  await mergeRow.getByText("这类操作每次都由你确认").waitFor();
   if (shots) await settings.screenshot({ path: shots + "/bot-settings-memory.png" });
   await page.keyboard.press("Escape");
 
@@ -111,29 +127,33 @@ try {
   await startServer();
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
-  settings = await openSettings();
-  const after = settings.getByLabel("记忆与偏好");
-  await after.getByLabel("偏好列表").getByText("Excel").waitFor();
-  await after.getByLabel("习惯决定列表").getByText("question.export-format").waitFor();
+  mine = await openPrefs();
+  await mine.getByLabel("偏好列表").getByText("Excel").waitFor();
 
-  // Delete the preference; forget the habit (two steps).
-  await after.getByRole("button", { name: "删除偏好 报表格式" }).click();
-  await after.getByText("还没有记下偏好。").waitFor();
-  await after.getByRole("button", { name: "忘记 question.export-format" }).click();
-  await after.getByText("忘记后不再沿用，也不会从旧记录恢复。").waitFor();
-  await after.getByRole("button", { name: "确认忘记" }).click();
-  await after.getByLabel("习惯决定列表").getByText("question.export-format").waitFor({ state: "detached" });
-  await after.getByLabel("习惯决定列表").getByText("code.merge").waitFor();
+  // Delete the preference (asks once).
+  await mine.getByRole("button", { name: "删除偏好 报表格式" }).click();
+  await mine.getByRole("button", { name: "确认删除" }).click();
+  await mine.getByText(/还没有记下偏好。/).waitFor();
+
+  // Forget the habit (two steps); the merge habit stays.
+  settings = await openSettings();
+  const after = settings.getByLabel("习惯决定列表");
+  await after.locator(".memory-pattern").filter({ hasText: "S4" }).waitFor();
+  await after.locator(".memory-pattern").filter({ hasText: "S4" }).getByRole("button", { name: /^忘记/ }).click();
+  await settings.getByText("忘记后不再沿用，也不会从旧记录恢复。").waitFor();
+  await settings.getByRole("button", { name: "确认忘记" }).click();
+  await after.locator(".memory-pattern").filter({ hasText: "S4" }).waitFor({ state: "detached" });
+  await after.locator(".memory-pattern").filter({ hasText: "PR-1" }).waitFor();
   const again = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "develop" }, pattern: habit, itemRef: "S5" }));
   assert.equal(again.delegate, false);
 
   // Narrow screen: the dialog fits.
   await page.setViewportSize({ width: 390, height: 844 });
-  await after.waitFor();
+  await settings.waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-bot-settings-memory.png" });
   assert.deepEqual(errors, []);
-  console.log("PASS: preference add/change/delete across a server restart, streak and delegation with three bases, merges always confirmed, forget");
+  console.log("PASS: preference add/change/delete in 我的设置 across a server restart, habits in words with streak, delegation and three bases, merges always confirmed, forget");
 } finally {
   await browser?.close();
   await app?.close();

@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MonitorApiError } from "./api";
 import { shiftCounts, countTasks } from "./sessions";
 import {
-  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, confirmBody, confirmCards, createCommandRunner, parseTaskCommand,
+  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, confirmBody, confirmCards, createCommandRunner, matchTyped, parseTaskCommand,
   taskControls, timeLeft, type SeenCard,
 } from "./task-control";
+import { plainFallback, plainProblems } from "./ledger-contract";
 import { TASK_STATUSES, type TaskCommandBody, type TaskConfirmation, type TaskStatus, type TaskView } from "./task-contract";
 
 const at = (m: number) => new Date(Date.UTC(2026, 11, 15, 2, m)).toISOString();
@@ -217,5 +218,40 @@ describe("主会话里的自然语言命令", () => {
     expect(parseTaskCommand("给订单导出", rows)).toBeNull();
     const twins = [...rows, { taskId: "c", receipt: "T-000003", title: "订单导出" }];
     expect(parseTaskCommand("暂停 订单导出", twins)).toHaveProperty("error");
+  });
+});
+
+describe("design round 11: typed answers and the plain line", () => {
+  const q = (options: string[]): TaskConfirmation => ({ id: "c", revision: 1, expiresAt: at(90),
+    action: { kind: "question", id: "q", turnId: "t", title: "跳过的 2 个用例要算失败吗", detail: "", options } });
+  const tool = (canAllow = true): TaskConfirmation => ({ id: "p", revision: 1, expiresAt: at(90),
+    action: { kind: "permission", id: "p", turnId: "t", tool: "shell", input: "{}", canAllow } });
+  const card = (key: string, c: TaskConfirmation) => ({ key, title: key, confirmation: c });
+  it("matches a card's own choice, said in full or by its short form, and nothing else", () => {
+    const cards = [card("测试", q(["算失败，告诉我", "不算，跳过就行"]))];
+    expect(matchTyped("算失败", cards)).toEqual([{ key: "测试", title: "测试", choice: { allow: true, answer: "算失败，告诉我", label: "算失败，告诉我" } }]);
+    expect(matchTyped("不算，跳过就行。", cards)[0]!.choice.answer).toBe("不算，跳过就行");
+    expect(matchTyped("不算吧", cards)[0]!.choice.answer).toBe("不算，跳过就行");
+    expect(matchTyped("帮我把订单导出一下", cards)).toEqual([]);
+    expect(matchTyped("可以", [card("工具", tool())])).toEqual([]);
+  });
+  it("on a tool card 同意 allows (only when it can be allowed) and 不同意 / 拒绝 deny", () => {
+    expect(matchTyped("同意", [card("工具", tool())])[0]!.choice).toEqual({ allow: true, label: "同意本次" });
+    expect(matchTyped("不同意", [card("工具", tool())])[0]!.choice).toEqual({ allow: false, label: "拒绝" });
+    expect(matchTyped("同意", [card("工具", tool(false))])).toEqual([]);
+    expect(matchTyped("拒绝", [card("工具", tool(false))])[0]!.choice.allow).toBe(false);
+  });
+  it("one word matching two cards gives both (moni then asks which one)", () => {
+    const hits = matchTyped("同意", [card("A", tool()), card("B", tool()), card("C", q(["再返工一次", "按现状结束"]))]);
+    expect(hits.map(h => h.key)).toEqual(["A", "B"]);
+  });
+  it("the plain line falls back to the sub-Bot's first sentence, and moni's line is one short line", () => {
+    expect(plainFallback("没有日历权限。系统设置里也找不到入口")).toBe("没有日历权限。");
+    expect(plainFallback("")).toBe("子 Bot 没说原因，验收也没通过。");
+    expect(plainFallback("长".repeat(120))).toHaveLength(89);
+    expect(plainProblems("没有订单库的读权限，先开权限或按现状结束。")).toEqual([]);
+    expect(plainProblems("短")).toHaveLength(1);
+    expect(plainProblems("第一行\n第二行很长很长")).toHaveLength(1);
+    expect(plainProblems("看 https://x.example 这里")).toHaveLength(1);
   });
 });

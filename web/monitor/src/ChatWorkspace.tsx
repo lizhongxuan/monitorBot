@@ -33,7 +33,7 @@ import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
 import { mineHash } from "./my-settings-contract";
 import { SettingAskCards } from "./MySettings";
 import {
-  commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, parseTaskCommand, taskControls, type CardModel, type SeenCard,
+  commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, matchTyped, parseTaskCommand, taskControls, type CardModel, type SeenCard, type TypedHit,
 } from "./task-control";
 
 const paths = {
@@ -570,7 +570,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     void exchange(chatApi.send({ ...(localOnly ? { localOnly: true } : {}), ...(chat ? { chatId: chat.id } : mainId && isMain ? { chatId: mainId } : {}),
       requestId, message }), "正在发送…", false, requestId);
   }
-  function send(raw = text) {
+  // asMessage: 「都不是，当普通消息」 sends the typed words on as an ordinary message.
+  function send(raw = text, asMessage = false) {
     const message = raw.trim();
     if (!message || locked || readOnly) return;
     if (!isMain && !chat) { setProblem("这个子会话还没开始，稍后再试。"); return; }
@@ -585,6 +586,19 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     }
     if (message.length > 4000) { setProblem("消息过长，请分段发送。"); return; }
     if (isMain && revising) { void submitRevise(message); return; }
+    // Design round 11 (roleMatch): a choice typed in the main session answers its card. With one card waiting it is
+    // answered and moni says which; with two or more, moni first asks which one (以免答错).
+    if (isMain && !asMessage) {
+      const hits = matchTyped(message, liveCards.map(m => ({ key: m.task.id, title: m.confirmation.action.kind === "question" ? m.confirmation.action.title : m.task.title,
+        confirmation: m.confirmation })));
+      if (hits.length) {
+        if (raw === text) setText("");
+        const waitingHere = liveCards.length + askCount;
+        if (waitingHere === 1) void answerTyped(hits[0]!);
+        else setPicking({ text: message, hits, total: waitingHere });
+        return;
+      }
+    }
     if (isMain) {
       const parsed = parseTaskCommand(message, data.rows);
       if (parsed && "error" in parsed) { setProblem(parsed.error); return; }
@@ -721,7 +735,15 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     void toMain().then(() => requestAnimationFrame(() =>
       document.querySelector<HTMLElement>(`[data-confirm="${CSS.escape(taskId)}"]`)?.scrollIntoView({ block: "center" })));
   }
-  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string) {
+  // Typed answers waiting for 「你在回答哪一张？」 (two or more cards matched or waiting).
+  const [picking, setPicking] = useState<{ text: string; hits: TypedHit[]; total: number }>();
+  async function answerTyped(hit: TypedHit) {
+    setPicking(undefined);
+    const m = liveCards.find(x => x.task.id === hit.key);
+    if (!m) { setProblem("这张卡已经答过或过期了。"); return; }
+    await answerCard(m, hit.choice.allow, hit.choice.answer, `好的，已回答「${hit.title}」：${hit.choice.label}。`);
+  }
+  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string, typed?: string) {
     const c = m.confirmation, t = m.task;
     // One answer per card: a second click while the first is in flight is dropped.
     if (answering.current.has(c.id) || m.expired) return;
@@ -732,7 +754,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
       setSeen(prev => { const copy = new Map(prev); copy.delete(t.id); return copy; });
       data.apply(next);
-      setNotice({ text: `${t.receipt}「${t.title}」：${!allow ? "已拒绝" : c.action.kind === "question" ? "已提交回答" : "已同意本次"}，${t.owner.name} 会接着处理。`,
+      setNotice({ text: typed ? `${typed}${t.owner.name} 会接着处理。` : `${t.receipt}「${t.title}」：${!allow ? "已拒绝" : c.action.kind === "question" ? "已提交回答" : "已同意本次"}，${t.owner.name} 会接着处理。`,
         row: t.sessionId ?? "task:" + t.id });
     } catch (e) {
       revoke(e);
@@ -1139,6 +1161,16 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               answer={(allow, answer) => { if (m.kind === "live") void answerCard(m, allow, answer); }}
               dismiss={() => dismissCard(m)} openTask={() => openTaskSession(id)} />;
           })}</div>}
+          {/* Design round 11 (rolePickCard): a typed choice when two or more cards wait: moni asks which one first. */}
+          {isMain && picking && <section className="task-confirm card-unified pick-card" aria-label="你在回答哪一张？">
+            <small className="card-meta"><span className="card-dot" aria-hidden="true" />{name} · 主会话里有 {picking.total} 件等你决定</small>
+            <strong className="card-title">你在回答哪一张？</strong>
+            <p className="card-said">你说：「{picking.text}」</p>
+            <div className="mb-options card-actions pick-actions">
+              {picking.hits.map((h, i) => <button key={h.key} className={i ? undefined : "mb-primary"} onClick={() => void answerTyped(h)}>回答「{h.title}」：{h.choice.label}</button>)}
+              <button onClick={() => { const t = picking.text; setPicking(undefined); send(t, true); }}>都不是，当普通消息</button>
+            </div>
+          </section>}
           {busy && <p className="mb-progress" role="status">{busy}</p>}
           {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked} who={name}
             respond={choice => {

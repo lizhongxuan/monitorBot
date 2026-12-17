@@ -1416,13 +1416,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const improvePrompts: string[] = [];
     plans.set("[卡住]", text => text.includes("没有通过服务端的独立验收") ? (improvePrompts.push(text), { kind: "rework", message: "再试一次" })
       : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } });
-    plans.set("[卡住到底]", () => ({ capability: "order-export", subBot: null,
+    // Design round 11: moni writes the card's one plain line ([卡住到底]); for [卡住白话坏] it never gives a usable one.
+    const PLAIN = "没有订单库的读权限，先给它开读权限，或者按现状结束。";
+    plans.set("[卡住到底]", text => text.includes("写一句给主人看的结论") ? { plain: PLAIN } : ({ capability: "order-export", subBot: null,
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }], reworkBudget: 0 } }));
+    plans.set("[卡住白话坏]", text => text.includes("写一句给主人看的结论") || text.includes("上一条回复不能使用") ? { plain: "" } : ({ capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }], reworkBudget: 0 } }));
     plans.set("[说卡住但做完了]", () => ({ capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
     fake.hooks.sub = (soul, text, ws) => {
       if (text.includes("[说卡住但做完了]")) return { files: { "orders.csv": header(["订单号"]) }, reply: "做完了\n" + said };
-      if (text.includes("[卡住到底]")) return { reply: "做不下去了。\n" + said };
+      if (text.includes("[卡住到底]") || text.includes("[卡住白话坏]")) return { reply: "做不下去了。\n" + said };
       if (!text.includes("[卡住]") && !text.includes("再试一次")) return sub(soul, text, ws);
       calls++;
       // Attempts 1 and 2 say blocked and write nothing; attempt 3 does the work.
@@ -1454,6 +1458,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((asked!.confirmation!.action as { detail: string }).detail).toContain("没有订单库的读权限");
       expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [end.id])).toEqual([]);
       expect(await q("SELECT 1 FROM audit_log WHERE action='task.blocked.routed' AND object_id=$1", [end.id])).toHaveLength(1);
+      // Design round 11: the card is there at once with the first sentence of the sub-Bot's words; moni then writes its own line.
+      expect((asked!.confirmation!.action as { plain?: string }).plain).toMatch(/^(没有订单库的读权限|没有订单库的读权限，先给它开读权限，或者按现状结束。)$/);
+      const written = (await settle([end.id], 40, x => (x.confirmation?.action as { plainBy?: string } | undefined)?.plainBy === "moni"))[0]!;
+      expect(written.confirmation!.action).toMatchObject({ plain: PLAIN, plainBy: "moni" });
+      expect(written.confirmation!.id).toBe(asked!.confirmation!.id);
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.plain.written' AND object_id=$1", [end.id])).toHaveLength(1);
+      expect(fake.messages.filter(m => m.text.includes("写一句给主人看的结论") && m.text.includes("没有订单库的读权限")).length).toBe(1);
+      // moni gives no usable line: the card keeps the first sentence, and that is recorded.
+      const bad = await accept("[卡住白话坏] 导出订单");
+      const [badAsked] = await settle([bad.id]);
+      expect(badAsked!.confirmation!.action).toMatchObject({ plain: "没有订单库的读权限", plainBy: "first-sentence" });
+      for (let i = 0; i < 40 && !(await q("SELECT 1 FROM audit_log WHERE action='task.plain.fallback' AND object_id=$1", [bad.id])).length; i++) await tick();
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.plain.fallback' AND object_id=$1", [bad.id])).toHaveLength(1);
+      expect((await task(bad.id))!.confirmation!.action).toMatchObject({ plain: "没有订单库的读权限", plainBy: "first-sentence" });
       // Review P0-2: free text on this choice card is refused (409) and changes nothing; the card stays open.
       const typed = await api("POST", `/tasks/${end.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "用 CSV 吧" });
       expect(typed.statusCode).toBe(409);
