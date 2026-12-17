@@ -422,7 +422,7 @@
 - [x] **真应用对齐设计稿**　`TaskPage.tsx` 重写；删掉旧的「现在在哪一步 / 谁在做 / 等你决定 / 改动和撤回」分节、五段进度条、执行者 / 交代人 / 编号 / 执行次数这些重复字段（`TaskFacts` 删除）。Token 用量、文件夹、需求版本、监控节奏收进任务头卡的「更多」。e2e `task-page-workbench`（真服务端真库，无浏览器 mock）进 `e2e:workbench`，断言详情层可进可退可直达、中间行单行截断；`ledger-workbench`、`task-control-workbench`、`token-detail-workbench` 按新页面改了断言。
 - [ ] **真 OpenMausBot 底座端到端**　没勾：这轮没起隔离的 OpenMausBot 和真模型，工作项的数据都是按服务端会写的样子直接写进真库（plans / runs / 步骤 / 验收 / 卡），属于模拟数据走真读路径。工具参数 / 返回在真底座才有真内容；本轮用例里的参数 / 返回是写进 `native_run.steps` 的样例。要在真底座上交代一件事，看 moni 的安排、子 Bot 的步骤、验收和回报是否按时出现在任务页，点进某一步能看到真工具调用。
 - **已知限制**　列表第二行跟着任务行的变化刷新；一次没有改动任务行的安排重试，要等下一次任务变化或每 6 轮一次的全量重读（≈30 秒）才到列表，打开的任务页自己每 5 秒读一次工作项。
-- **验证**（worktree `.worktrees/kiro-review-card`，测试库 `monitor_twi_test`@55433，用完 dropdb）：合入 release `b04e9bb` 后 `npx tsc --noEmit`、`npm test`、`npm run build`、`npm run e2e:workbench`、`npm run e2e:smoke` 全绿（见本节下方合并说明）。
+- **验证**（主工作区，测试库 `monitor_fin_test`、smoke 库 `monitor_fin_smoke_test`@55433，用完 dropdb）：合入最新 release（`131f541` → 合并提交 `18897f9`，`--no-ff`）后 `npx tsc --noEmit` 通过；`npm test` 1050 项通过、4 跳过（全量并发时 `my-settings` 的 P2-10 迁移校验用例偶发超时 / `too many clients already`，单独重跑 33 项全过，属本机 Postgres 连接数上限，非本改动）；`npm run build` 通过；`npm run e2e:workbench` 13 个脚本全过（含新 `task-page-workbench` 的详情层进出 / 直达 / 返回保留滚动、中间行单行截断断言）；`npm run e2e:smoke`（fixture server + worker 在 4298）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0。
 
 ## 后续对接
 
