@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildHealthResponse, buildNotificationListItem } from "./health.ts";
+import { buildHealthResponse, buildNotificationListItem, latencyRow } from "./health.ts";
 
 function summary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -259,11 +259,30 @@ describe("notification list response", () => {
       evidenceAt: "2026-12-13T00:00:00.000Z",
       detailsAvailable: true,
       channel: "站内通知",
+      kind: "RISK_ALERT",
       status: "DELIVERED",
       createdAt: "2026-12-13T00:01:00.000Z",
     });
     expect(buildNotificationListItem({ ...baseNotification, eventId: null, status: "FAILED", createdAt: "invalid" }))
       .toMatchObject({ detailsAvailable: false, eventId: "", status: "FAILED", createdAt: null });
+  });
+
+  it("076: says which kind of notice it was (风险告警 / 人工复核提醒 / 恢复通知), stored or from the summary", () => {
+    expect(buildNotificationListItem({ ...baseNotification, status: "DELIVERED", kind: "REVIEW_REMINDER" }).kind).toBe("REVIEW_REMINDER");
+    expect(buildNotificationListItem({ ...baseNotification, status: "DELIVERED", summary: { outcome: "UNKNOWN" } }).kind).toBe("REVIEW_REMINDER");
+    expect(buildNotificationListItem({ ...baseNotification, status: "DELIVERED", summary: { notificationKind: "RECOVERY", outcome: "PASS" } }).kind).toBe("RECOVERY");
+    expect(buildNotificationListItem({ ...baseNotification, status: "DELIVERED", kind: "bogus", summary: { outcome: "RISK" } }).kind).toBe("RISK_ALERT");
+  });
+
+  it("design 发现与送达时延: 发生 → 发现 and 发现 → 通知 from the stored stage times; a missing time says why", () => {
+    const row = latencyRow({ eventId: "e1", title: "候选版本遗漏修复", cadenceSeconds: 300, collectorVersionId: "c1", status: "DELIVERED",
+      happenedAt: "2026-12-17T01:41:50Z", receivedAt: "2026-12-17T01:41:52Z", triggeredAt: "2026-12-17T01:41:54Z",
+      judgedAt: "2026-12-17T01:42:00Z", deliveredAt: "2026-12-17T01:42:02Z", shownAt: null });
+    expect(row).toMatchObject({ mode: "定时 5 分钟", occurToFindMs: 4000, findToNotifyMs: 8000, missing: [] });
+    const old = latencyRow({ eventId: "e2", title: "旧", collectorVersionId: "c1", status: "PENDING", happenedAt: null, receivedAt: null,
+      triggeredAt: "2026-12-17T01:00:00Z", judgedAt: null, deliveredAt: null });
+    expect(old).toMatchObject({ mode: "对方推送", occurToFindMs: null, findToNotifyMs: null });
+    expect(old.missing).toEqual(["来源没给发生时间，算不出发生 → 发现", "还没送达", "这条异常不是从数据来源采集的（旧数据没有采集时间）"]);
   });
 
   it("keeps sending, unknown, failed, and silenced statuses distinct", () => {

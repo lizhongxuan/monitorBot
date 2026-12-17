@@ -1518,6 +1518,16 @@
     color: #958bda;
   }
   /* workbench.css */
+  :root .hp-latency th {
+    color: #8f9aad;
+    background: #13161e;
+  }
+  /* workbench.css */
+  :root .hp-latency .slow {
+    color: #fcbe69;
+    background: #34270f;
+  }
+  /* workbench.css */
   :root .record-head,
   :root .grid-head {
     color: #8f98ad;

@@ -435,7 +435,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
       const objectRef = typeof plan.objectRef === "string" ? plan.objectRef : "";
       if (!sourceEventId || input.sourceEventId !== sourceEventId || plan.sourceEventId !== sourceEventId
         || !sourceId || !objectType || !objectRef || !Array.isArray(plan.targets) || plan.targets.length === 0) {
-        return { status: 409, body: errorBody("BOT_RETRY_CONTEXT_MISSING", "操作缺少可复核的来源事件和已保存研判计划") };
+        return { status: 409, body: errorBody("BOT_RETRY_CONTEXT_MISSING", "操作缺少可复核的来源异常和已保存研判计划") };
       }
 
       const source = await tx.query<{ id: string }>(
@@ -456,7 +456,7 @@ export async function registerRequestRoutes(app: FastifyInstance, deps: { databa
         [actor.organizationId, actor.projectId, sourceEventId, sourceId, objectRef, objectType],
       );
       if (!source.rowCount) {
-        return { status: 409, body: errorBody("BOT_RETRY_SOURCE_INACTIVE", "来源已停用或事件不再匹配，不能重发") };
+        return { status: 409, body: errorBody("BOT_RETRY_SOURCE_INACTIVE", "来源已停用或异常不再匹配，不能重发") };
       }
 
       const pending = await tx.query(

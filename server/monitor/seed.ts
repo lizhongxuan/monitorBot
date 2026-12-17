@@ -67,7 +67,7 @@ export async function seedLocalFixture(pool: Pool): Promise<void> {
          source_type, source_ref, scope, input_contract, output_contract, refresh_seconds,
          version, status, created_by)
        VALUES
-        ($1, $2, $3, '合成发版事件样本', '研发发布', 'release', ARRAY['fixture','release'],
+        ($1, $2, $3, '合成发版异常样本', '研发发布', 'release', ARRAY['fixture','release'],
          'DATA_SOURCE', 'fixture://release-events', '{"project":"synthetic"}'::jsonb,
          '{"type":"object","properties":{"from":{"type":"string","maxLength":80},"to":{"type":"string","maxLength":80}}}'::jsonb,
          '{"items":"array","cursor":"string|null"}'::jsonb, 60, 1, 'ACTIVE', $4),

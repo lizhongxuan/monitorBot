@@ -359,7 +359,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const first = (await send("第一条为什么告警？", chat.id)).json<ChatDetail>().messages.at(-1);
     expect(first?.content).toContain("原因-1");
     expect(first?.content).toContain("证据已过期");
-    expect(first?.content).toContain("来源 合成发版事件样本");
+    expect(first?.content).toContain("来源 合成发版异常样本");
     expect(first?.content).toContain("采集于");
     expect(first?.content).not.toContain("private-");
     const second = (await send("第二条呢？", chat.id)).json<ChatDetail>().messages.at(-1);

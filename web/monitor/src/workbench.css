@@ -177,6 +177,16 @@
 .monitor-search .button {padding:6px 11px;}
 .record-table {--columns:2fr 1fr 2fr 1fr 92px;}
 .audit-list {--columns:2fr 1fr 1fr 1.3fr;margin-top:14px;}
+/* Design (notifications): 异常 · 通知 · 通道 · 时间 · 状态 · 操作. */
+.record-table.receipts-table {--columns:2fr 1fr 1fr 1fr 1fr 80px;}
+/* Design (health 发现与送达时延). */
+.hp-latency table {width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;}
+.hp-latency th {text-align:left;color:#657289;font-weight:600;background:#f8f9fc;padding:10px 12px;}
+.hp-latency td {padding:12px;border-top:1px solid var(--edge);vertical-align:top;}
+.hp-latency th:last-child,.hp-latency td:last-child {text-align:right;}
+.hp-latency td small {display:block;color:var(--subtle);margin-top:3px;}
+.hp-latency .table-wrap {overflow-x:auto;}
+.hp-latency .slow {display:inline-block;color:#975903;background:#fff5e2;border-radius:999px;padding:1px 9px;font-weight:600;}
 .record-head,.record-table .record-entry {display:grid;grid-template-columns:var(--columns);gap:12px;align-items:center;}
 .record-head,.grid-head {margin:0 -22px;padding:13px 22px;color:#636e87;font-size:13px;font-weight:600;background:#f7f9fc;}
 .record-head>:last-child {text-align:right;}

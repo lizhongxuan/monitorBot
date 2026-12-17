@@ -273,7 +273,16 @@ export interface HealthMetric {
   details?: string;
 }
 
+/** Design 「发现与送达时延」: one alert's stage times (server/routes/monitor/health.ts latencyRow). */
+export interface LatencyRow {
+  eventId: string; title: string; mode: string;
+  happenedAt: string | null; receivedAt: string | null; triggeredAt: string | null; judgedAt: string | null;
+  deliveredAt: string | null; shownAt: string | null;
+  occurToFindMs: number | null; findToNotifyMs: number | null; missing: string[];
+}
+
 export interface Health {
+  latency?: LatencyRow[];
   status: string;
   metrics: Record<string, HealthMetric | string | number | null>;
   issues: Array<{
@@ -296,6 +305,8 @@ export interface Notification {
   evidenceAt?: string | null;
   detailsAvailable: boolean;
   channel?: string;
+  /** 076: 风险告警 / 人工复核提醒 / 恢复通知. */
+  kind?: "RISK_ALERT" | "REVIEW_REMINDER" | "RECOVERY";
   status: "PENDING" | "DELIVERED" | "FAILED" | "UNKNOWN" | "SILENCED";
   createdAt: string;
   /** Line B2 (PA-15): this member's local reminder and the task it belongs to. */

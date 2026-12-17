@@ -1938,18 +1938,25 @@ export async function listEvidence(
   return result.rows;
 }
 
+/** 076: 风险告警 / 人工复核提醒 / 恢复通知, from the verdict the notice carries (the same rule backfilled old rows). */
+export type NotificationKind = "RISK_ALERT" | "REVIEW_REMINDER" | "RECOVERY";
+export function notificationKind(summary: Record<string, unknown>): NotificationKind {
+  if (summary.notificationKind === "RECOVERY" || summary.outcome === "PASS") return "RECOVERY";
+  return summary.outcome === "UNKNOWN" ? "REVIEW_REMINDER" : "RISK_ALERT";
+}
+
 export async function createNotification(
   tx: StoreTransaction,
-  input: { id?: string; ticketId: string; notificationKey: string; channel: string; summary: Record<string, unknown> },
+  input: { id?: string; ticketId: string; notificationKey: string; channel: string; summary: Record<string, unknown>; kind?: NotificationKind },
 ): Promise<{ notification: Record<string, unknown>; inserted: boolean }> {
   const result = await tx.query(
     `INSERT INTO notifications
-       (id, organization_id, project_id, ticket_id, notification_key, channel, summary)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+       (id, organization_id, project_id, ticket_id, notification_key, channel, summary, kind)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
      ON CONFLICT (organization_id, project_id, notification_key) DO NOTHING
      RETURNING id`,
     [input.id ?? randomUUID(), tx.scope.organizationId, tx.scope.projectId,
-      input.ticketId, input.notificationKey, input.channel, JSON.stringify(input.summary)],
+      input.ticketId, input.notificationKey, input.channel, JSON.stringify(input.summary), input.kind ?? notificationKind(input.summary)],
   );
   const inserted = result.rowCount === 1;
   const notificationId = result.rows[0]?.id as string | undefined;
@@ -1979,7 +1986,7 @@ export async function listNotifications(
             event_row.object_ref AS "objectRef", event_row.severity,
             latest_verdict.reason AS "verdictReason",
             notification_row.ticket_id AS "ticketId", notification_row.notification_key AS "notificationKey",
-            notification_row.channel, notification_row.status, notification_row.summary,
+            notification_row.channel, notification_row.status, notification_row.summary, notification_row.kind,
             notification_row.delivery_ref AS "deliveryRef", notification_row.attempt_count AS "attemptCount",
             notification_row.last_error AS "lastError", notification_row.created_at AS "createdAt",
             notification_row.sent_at AS "sentAt", notification_row.updated_at AS "updatedAt"
