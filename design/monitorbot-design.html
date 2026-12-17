@@ -1404,6 +1404,8 @@ function phase(m){
 }
 const severity=status=>({'高风险':'red','风险':'red','正常':'green','已恢复':'green','已关闭':'gray','等你决定':'amber','待补权限':'amber','数据中断':'amber','已退回':'amber','运行中':'green','已审核':'green','待审核':'purple','待生效':'blue','已送达':'green','回执未知':'amber','失败':'red','待补充':'amber','待审批':'purple','已达上限':'amber','受阻':'red','已完成':'green','等你决定':'amber','排队':'blue','已暂停':'gray','已拒绝':'red','试跑受阻':'red','已静默':'blue'}[status]||'gray');
 const badge=s=>pill(s,severity(s));
+// 任务的状态牌：失败的任务写「没做成」（G6），颜色不变。
+const taskBadge=s=>pill(s==='失败'?'没做成':s,severity(s));
 const record=(o,text)=>{if(o.id?.startsWith('JOB-'))o.updatedAt=Date.now();o.log.push([now(),text])};
 function save(){
   try{sessionStorage.setItem(storageKey,JSON.stringify(db));$('#storageAlert').textContent='';return true}
@@ -1539,11 +1541,12 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   if(!db.batchSeed){
     db.batches=[{id:'G-1',title:'订单导出加列，顺便查依赖升级'},{id:'G-0',title:'同步日历，整理周报素材'}];
     for(const [id,batch] of [['JOB-2','G-1'],['JOB-5','G-1'],['JOB-7','G-0'],['JOB-8','G-0']]){const j=jobFor(id);if(j)j.batch=batch}
-    mainChat().messages.push(['bot','「同步日历，整理周报素材」2 件都有结果：1 件完成，1 件没完成\n1. 同步明天的日历到待办 · 没完成：没有日历访问权限\n2. 本周周报素材整理 · 已完成：5 条完成项、2 条风险','notice',['G-0']]);
+    mainChat().messages.push(['bot','「同步日历，整理周报素材」2 件都有结果：1 件完成，1 件没做成\n1. 同步明天的日历到待办 · 没做成：读不到明天的日历\n2. 本周周报素材整理 · 已完成：5 条完成项、2 条风险','notice',['G-0']]);
     db.batchSeed=true;
   }
   if(!db.blockedSeed){
-    mainChat().messages.push(['bot','','blocked',['JOB-7','这台电脑没有给我日历的访问权限，系统设置里也找不到能替你打开的入口。我试过读取导出的 .ics 文件，但下载文件夹里没有这样的文件；再往下做只能猜明天的日程，这样同步出来的待办不可信，所以我停在这里。需要你先在系统设置里给日历授权，或者把明天的日历导出成 .ics 放到下载文件夹，',86,'待办文件不存在','需要你给日历访问权限，或把明天的日历导出成 .ics 放到下载文件夹。']]);
+    mainChat().messages.push(['bot','','blocked',['JOB-7','这台电脑没有给我日历的访问权限，系统设置里也找不到能替你打开的入口。我试过读取导出的 .ics 文件，但下载文件夹里没有这样的文件；再往下做只能猜明天的日程，这样同步出来的待办不可信，所以我停在这里。需要你先在系统设置里给日历授权，或者把明天的日历导出成 .ics 放到下载文件夹，',86,'待办文件不存在',
+      '这台电脑没给日历权限，下载文件夹里也没有导出的 .ics，试了 2 次都没读到。给了权限或放好 .ics，选「换个做法再试」我就接着做。','没做成：读不到明天的日历']]);
     db.blockedSeed=true;
   }
   // 最终复查示例：验收通过但子 Bot 说没做成的，标题里单独算；Kiro 强度没设上时那一轮用默认强度并说明。
@@ -2055,6 +2058,9 @@ const ROLE_PROXY={
   p2:{at:644,time:'10:44',bot:'代码助手',q:'有的订单没有客户名称，这一列留空还是填「未知客户」？',a:'留空，不要编。',quote:'没有客户名的就留空，别编'}
 };
 const ROLE_CODE_GOAL='在订单导出 CSV 里加“客户名称”列，放在订单号后面，跑通导出测试。没有客户名的就留空，别编。';
+// 用户交代时的原话（逐字）和 moni 写的简报（D2 六项）。代答的出处引的就是这句原话里的话。
+const ROLE_CODE_ASK='订单导出的 CSV 帮我加一列客户名称，放在订单号后面，跑通导出测试。没有客户名的就留空，别编。';
+const ROLE_CODE_BRIEF='目标：在订单导出 CSV 里加「客户名称」列，放在订单号后面。\n背景：客户名称按 customer_id 从客户表取；导出代码在 src/export/orders.ts。\n你的原话（逐字）：「'+ROLE_CODE_ASK+'」\n交付物和位置：改好的 src/export/orders.ts；导出样例放 ~/MonitorBot/workspace/JOB-2/orders.csv。\n怎么算做完：导出测试 3/3 通过；orders.csv 第二列是「客户名称」。\n限制：只改导出相关文件，不动 package-lock.json；不对外发，不合并代码。';
 // 细查只有一个常驻子会话，每次细查追加一段，不刷子会话列表。
 const ROLE_TRIAGE={title:'核查助手 · 细查记录',goal:'规则判不了的事都在这里细查。每次一段，带上证据交回 moni。',
   log:[['10:47','细查 demo-user-02 访问销售汇总报表'],['10:50','判为风险，证据已交回'],['10:52','细查「测试报告已过期」：判不了，已交给你看']],
@@ -2659,22 +2665,45 @@ function taskChanges(j){
 const W=(who,time,status,title,line,more={})=>({who,time,status,title,line,...more});
 const WORK_SEED={
   'JOB-2':[
-    W('moni','10:30','done','接下这件事',ROLE_CODE_GOAL,{text:ROLE_CODE_GOAL}),
-    W('moni','10:30','done','写好简报，交给「代码助手」','改 src/export/orders.ts，订单号后面加客户名称列',{text:'要做什么：在订单导出 CSV 里加“客户名称”列，放在订单号后面。\n背景：客户名称按 customer_id 从客户表取。你的原话：没有客户名的就留空，别编。\n交付：改好的 src/export/orders.ts，导出测试全过。\n怎么算做完：导出测试 3/3 通过；导出文件第二列是「客户名称」。\n边界：只改导出相关文件，不动 package-lock.json。',
+    W('moni','10:30','done','收到你的请求',ROLE_CODE_ASK,{text:'你在主会话 10:30 说：\n「'+ROLE_CODE_ASK+'」'}),
+    W('moni','10:30','done','写好简报，交给「代码助手」','六项写全：目标、背景、你的原话、交付物、怎么算做完、限制',{text:ROLE_CODE_BRIEF,
       checks:[{name:'导出测试全部通过',ok:null},{name:'orders.csv 第二列是「客户名称」',ok:null}]}),
-    W('B3','10:31','done','收到简报','读了任务说明和 2 条验收标准'),
-    W('B3','10:33','done','读取文件','src/export/orders.ts',{tool:'read_file',io:{input:{text:'{"path": "src/export/orders.ts"}'},
+    W('B3','10:31','done','收到简报','读了简报和 2 条验收标准'),
+    W('B3','10:33','done','读了导出代码','src/export/orders.ts',{tool:'read_file',ok:true,ms:'0.04 秒',io:{input:{text:'{"path": "src/export/orders.ts"}'},
       output:{text:'import { customers } from "../db";\n\nexport function toCsv(orders) {\n  const head = ["订单号", "下单时间", "金额"];\n  const rows = orders.map(o => [o.id, o.createdAt, o.amount]);',cut:2140}}}),
-    W('B3','10:42','done','问了两个问题','列放哪、空值怎么办，moni 替你答了'),
-    W('B3','10:46','done','写入文件','src/export/orders.ts：订单号后面加「客户名称」列，空值留空',{tool:'write_file',files:[['改的文件','src/export/orders.ts']],
+    W('B3','10:42','done','问了两个问题','客户名称放哪一列、没有客户名时填什么',{text:'1. 客户名称这一列放在订单号后面，还是放在最后？\n2. 有的订单没有客户名称，这一列留空还是填「未知客户」？'}),
+    W('B3','10:45','done','问：日期列要不要改格式','现在是 2026-12-17，要不要改成 12/17/2026',{text:'下单时间现在写成 2026-12-17。要不要顺手改成 12/17/2026？'}),
+    W('moni','10:45','done','选了默认做法：日期格式不改','简报没写，不改就是你现在拿到的样子',{text:'代码助手问：下单时间要不要从 2026-12-17 改成 12/17/2026？\nmoni 选了：不改，沿用文件里现有的 2026-12-17。\n为什么自己定、没问你：简报和你的偏好都没提日期；不改就是你现在拿到的样子，以后要改随时能改。\n这一条不算代答，不占「最多 3 次」。'}),
+    W('B3','10:46','done','改了导出代码 · 加了「客户名称」列','src/export/orders.ts：订单号后面加一列，没有客户名的留空',{tool:'write_file',ok:true,ms:'0.1 秒',files:[['改的文件','src/export/orders.ts']],
       io:{input:{text:'{"path": "src/export/orders.ts", "content": "import { customers } from \\"../db\\";\\n\\nexport function toCsv(orders) {\\n  const head = [\\"订单号\\", \\"客户名称\\", \\"下单时间\\", \\"金额\\"];',cut:1980},output:{text:'已写入 2,316 字节'}}}),
     W('B3','10:47','done','汇报：改好了','已加列，自己导出了一次，表头对',{self:true,text:'已在订单号后面加「客户名称」列，没有客户名的留空。自己导出了一次 orders.csv，表头正确。',files:[['导出样例','~/MonitorBot/workspace/JOB-2/orders.csv']]}),
-    W('moni','10:47','done','交给「测试看护」独立跑导出测试','代码助手说改好了，换一个子 Bot 来验',{text:'要做什么：在 ~/MonitorBot/workspace/JOB-2 跑 npm test -- export，失败就附上第一行报错。\n边界：只跑测试，不改代码。'}),
-    W('B4','10:48','done','运行命令','npm test -- export',{tool:'run_command',io:{input:{text:'{"command": "npm test -- export", "cwd": "~/MonitorBot/workspace/JOB-2", "env": {"NPM_TOKEN": "***"}}'},
-      output:{text:'> vitest run export\n\n ✓ 导出订单号列\n ✓ 导出金额列\n ✗ 客户名为空时留空\n   Expected: ""\n   Received: undefined\n\nTests  1 failed | 2 passed (3)'}}}),
-    W('B4','10:49','failed','第 1 轮：2/3 通过','「客户名为空」用例：期望空字符串，实际 undefined',{text:'export.test.ts › 客户名为空时留空\nExpected: ""\nReceived: undefined'}),
-    W('moni','10:50','done','让「代码助手」返工（第 1 次）','空值时写空字符串，不写 undefined',{text:'测试看护跑出来：客户名为空时这一列是 undefined。改成空字符串，再交回。'}),
-    W('B3','10:52','running','写入文件','src/export/orders.ts：空值写成空字符串',{tool:'write_file'})
+    W('moni','10:47','done','交给「测试看护」独立跑导出测试','代码助手说改好了，换一个子 Bot 来验',{text:'要做什么：在 ~/MonitorBot/workspace/JOB-2 跑 npm test -- export，失败就附上第一行报错。\n限制：只跑测试，不改代码。'}),
+    W('B4','10:48','failed','跑了导出测试 · 2 个通过，1 个没过','「客户名为空时留空」没过',{tool:'run_command',ok:true,okNote:'命令跑完了，有 1 个测试没过（退出码 1）',ms:'8.4 秒',
+      io:{input:{text:'{"command": "npm test -- export", "cwd": "~/MonitorBot/workspace/JOB-2", "env": {"NPM_TOKEN": "npm_****9f2c", "DEEPSEEK_API_KEY": "sk-****abcd"}}'},
+      output:{text:'> monitor-demo@1.4.0 test\n> vitest run export\n\n RUN  v3.2.4 ~/MonitorBot/workspace/JOB-2\n\n ✓ src/export/orders.test.ts > 导出订单号列 3ms\n ✓ src/export/orders.test.ts > 导出金额列 2ms\n ✗ src/export/orders.test.ts > 客户名为空时留空 4ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  src/export/orders.test.ts > 客户名为空时留空\nAssertionError: expected undefined to be \'\'\n\n- Expected\n+ Received\n\n- ""\n+ undefined\n\n ❯ src/export/orders.test.ts:41:28\n\n Test Files  1 failed (1)\n      Tests  1 failed | 2 passed (3)\n   Start at  10:48:02\n   Duration  8.37s'}}}),
+    W('B4','10:49','done','交回结果','附上第一行报错：期望空字符串，实际 undefined',{self:true,text:'export.test.ts › 客户名为空时留空\nExpected: ""\nReceived: undefined'}),
+    W('moni','10:49','failed','验收：2 项里 1 项没过（第 1 次）','看到：客户名为空时这一列是 undefined。要求：留空',{text:'看到：测试看护跑出 2/3，「客户名为空时留空」没过，这一列写成了 undefined。\n要求：没有客户名的就留空（你的原话「没有客户名的就留空，别编」）。\n→ 让代码助手返工，这是第 1 次，最多 2 次。',
+      checks:[{name:'导出测试全部通过',ok:false,note:'看到 2/3'},{name:'orders.csv 第二列是「客户名称」',ok:true}]}),
+    W('moni','10:50','done','让「代码助手」返工（第 1 次）','空值写空字符串，不写 undefined',{text:'测试看护跑出来：客户名为空时这一列是 undefined。改成空字符串，再交回。返工最多 2 次，用完还不过，就来问你。'}),
+    W('B3','10:52','running','改空值的写法','src/export/orders.ts：空值写成空字符串',{tool:'write_file'})
+  ],
+  // G6、U7：做不下去的任务。返工 1 次后还是读不到日历，moni 停下问你；顶部那句和主会话那张卡是同一句。
+  'JOB-7':[
+    W('moni','09:30','done','收到你的请求','把明天的日历同步成待办，明早我要看。',{text:'你在主会话 09:30 说：\n「把明天的日历同步成待办，明早我要看。」'}),
+    W('moni','09:30','done','写好简报，交给「日常助手」','六项写全：目标、背景、你的原话、交付物、怎么算做完、限制',{text:'目标：把明天（12 月 18 日）的日历事件同步成待办。\n背景：你用的是 macOS 自带的日历；待办放在「文稿」里的待办文件夹。\n你的原话（逐字）：「把明天的日历同步成待办，明早我要看。」\n交付物和位置：~/Documents/待办/2026-12-18.md，每个日程一条，带开始时间。\n怎么算做完：文件存在；明天的每个日程都有一条待办。\n限制：只读日历，不改、不删日程；不对外发。',
+      checks:[{name:'~/Documents/待办/2026-12-18.md 存在',ok:null},{name:'明天每个日程一条待办，带开始时间',ok:null}]}),
+    W('B6','09:31','done','收到简报','读了简报和 2 条验收标准'),
+    W('B6','09:32','failed','读日历 · 没有权限','系统拒绝：这台电脑没给日历访问权限',{tool:'calendar_read',ok:false,okNote:'系统拒绝访问日历',ms:'0.3 秒',
+      io:{input:{text:'{"from": "2026-12-18T00:00", "to": "2026-12-18T23:59"}'},output:{text:'Error: 没有日历访问权限（系统设置 › 隐私与安全性 › 日历 里没有勾上本机助手服务）'}}}),
+    W('B6','09:33','done','汇报：读不到日历','没写出待办文件',{self:true,text:'读不到日历：系统没给权限。没写出待办文件。'}),
+    W('moni','09:34','failed','验收：2 项都没过（第 1 次）','看到：待办文件不存在。要求：明天每个日程一条待办',{text:'看到：~/Documents/待办/2026-12-18.md 不存在。\n要求：明天每个日程一条待办。\n→ 让日常助手返工，换个读法：找下载文件夹里导出的 .ics 文件。这是第 1 次，最多 1 次。',
+      checks:[{name:'~/Documents/待办/2026-12-18.md 存在',ok:false,note:'没有这个文件'},{name:'明天每个日程一条待办，带开始时间',ok:false,note:'0 条'}]}),
+    W('moni','09:34','done','让「日常助手」返工（第 1 次）','换个读法：找下载文件夹里导出的 .ics',{text:'日历读不了，先找 ~/Downloads 里有没有导出的 .ics 文件，有就从它读明天的日程。'}),
+    W('B6','09:36','failed','找导出的日历文件 · 没找到','~/Downloads 里没有 .ics 文件',{tool:'list_dir',ok:true,okNote:'找了，0 个文件',ms:'0.1 秒',
+      io:{input:{text:'{"path": "~/Downloads", "pattern": "*.ics"}'},output:{text:'（0 个文件）'}}}),
+    W('B6','09:38','done','汇报：还是读不到','再往下做只能猜明天的日程，所以停下',{self:true,text:'下载文件夹里没有 .ics。再往下做只能猜明天的日程，这样同步出来的待办不可信，所以我停在这里。'}),
+    W('moni','09:40','failed','验收：还是没过，返工次数用完了','我也想不出不用你帮忙的办法，停下问你',{text:'看到：还是没有待办文件。\n返工 1 次，次数用完了。剩下的办法都要你来：在系统设置里给日历权限，或者把明天的日历导出成 .ics 放到下载文件夹。所以停下问你。',
+      checks:[{name:'~/Documents/待办/2026-12-18.md 存在',ok:false,note:'没有这个文件'},{name:'明天每个日程一条待办，带开始时间',ok:false,note:'0 条'}]})
   ],
   'JOB-11':[
     W('moni','19:14','done','接下这件事','你帮我写个五子棋的游戏',{text:'你帮我写个五子棋的游戏'}),
@@ -2689,14 +2718,19 @@ const WORK_SEED={
 };
 const WORK_MARK={done:['完成','check'],running:['进行中',''],failed:['失败','close'],ask:['等你决定','']};
 const WORK_STEPS_SHOWN=6;
+// 子 Bot 的版本（U13）：每一项都写清是谁、第几版做的。同一件任务里换了版本，前后两版分成两组（「代码助手（第 2 版）」「代码助手（第 3 版）」）。
+// 示例里「代码助手」09:58 换到第 3 版，撤回后回到第 2 版。
+const BOT_VER={B2:1,B3:3,B4:1,B5:1,B6:2};
+const botVer=who=>who==='B3'&&db.roles?.revoked['coder-v3']?2:BOT_VER[who];
 // 这件任务的工作项，按谁做的分组。顺序：moni 在前，子 Bot 按第一次出场排。
 function taskWork(j){
   const name=roleName(),bot=j.bot,sub=db.bots.find(b=>b.id===bot)?.sub;
   let items=WORK_SEED[j.id]?.map(x=>({...x}));
   if(!items){
     const goal=j.goal||j.config?.condition||'',start=taskSteps(j)[0]?.[0]||j.time||'—';
-    items=[W('moni',start,'done','接下这件事',goal,{text:goal})];
-    if(sub)items.push(W('moni',start,'done',`写好简报，交给「${botLabel(bot)}」`,'写清要做什么、交付什么、怎么算做完',{text:'要做什么：'+goal}));
+    items=[W('moni',start,'done','收到你的请求',goal,{text:'你在主会话说：\n「'+goal+'」'})];
+    if(sub)items.push(W('moni',start,'done',`写好简报，交给「${botLabel(bot)}」`,'六项写全：目标、背景、你的原话、交付物、怎么算做完、限制',
+      {text:`目标：${goal}\n背景：${botLabel(bot)}做「${ROLE_BOTS[botLabel(bot)]?.cap||'这类活'}」这类活。\n你的原话（逐字）：「${goal}」\n交付物和位置：~/MonitorBot/workspace/${j.id}\n怎么算做完：${taskAccept(j).replace(/^(通过|没通过|还没到验收)：?/,'')||'按上面的目标做完，交回能打开的结果'}\n限制：只在任务文件夹里读写；对外发、删除、合并都先问你。`}));
     const steps=taskSteps(j).filter(([,v])=>!/^你答/.test(v));
     steps.forEach(([time,text],i)=>{
       const last=i===steps.length-1;
@@ -2707,30 +2741,35 @@ function taskWork(j){
     if(j.state==='已完成'){items.push(W('moni',end,'done','验收通过',verdict?.replace(/^通过：/,'')||'按验收标准查了做出来的东西'));items.push(W('moni',end,'done','把结果告诉你',steps.at(-1)?.[1]||''))}
     if(j.state==='失败'){if(verdict)items.push(W('moni',end,'failed','验收没过',verdict.replace(/^没通过：/,'')));items.push(W('moni',end,'failed','没做成，告诉你了',steps.at(-1)?.[1]||''))}
   }
+  // 后加的项（你答的、你的暂停 / 继续）不会早于已有的最后一项：离线稿里它们记的是此刻的钟点。
+  const latest=items.reduce((m,x)=>x.time>m?x.time:m,'00:00'),after=t=>t<latest?latest:t;
   // 改动和撤回：moni 替你答的（能点「不对」）、换版本（能撤回）和你答过的，都是 moni 的一项。
   const r=db.roles;
-  if(j.id===roleHost.job.code)for(const [id,p] of Object.entries(ROLE_PROXY)){
+  if(j.id===roleHost.job.code)Object.entries(ROLE_PROXY).forEach(([id,p],k)=>{
+    // U9、I5：代答这一项看得到问的原话、答案、出处、第几次（最多 3 次）。点「不对」改了以后，原代答标「已作废」，下面写改成了什么、重做这一步。
     const fixed=r.proxy[id]?.fixed;
-    items.push(W('moni',p.time,'done',fixed?'替你答的被你改了':'替你答了子 Bot 的问题',`问：${p.q} 答：${fixed||p.a}`,
-      {text:`代码助手问：${p.q}\n${name} 答：${p.a}\n出处：你交代任务时的原话「${p.quote}」${fixed?`\n你改成：${fixed}`:''}`,act:fixed?'':link('不对','roleProxyEdit:'+id)}));
-  }
+    items.push(W('moni',p.time,'done',fixed?'替你答了子 Bot 的问题 · 已作废':'替你答了子 Bot 的问题',fixed?`问：${p.q} 已改成：${fixed}，重做这一步`:`问：${p.q} 答：${p.a}`,
+      {text:`代码助手问：${p.q}\n${name} 答：${p.a}${fixed?'（已作废）':''}\n出处：你交代任务时的原话「${p.quote}」（主会话 10:30）\n这是这件任务第 ${k+1} 次代答，最多 3 次，之后都问你。${fixed?`\n你改成：${fixed}。代码助手按新答案重做这一步。`:''}`,
+        act:link('看出处','roleSource:'+id)+(fixed?'':link('不对','roleProxyEdit:'+id))}));
+  });
   if(botLabel(j.bot)==='代码助手'){
     const x=roleChange('coder-v3'),gone=r.revoked['coder-v3'];
     // 版本是 09:58 换的；这一项记在交给它的那一刻（10:30），说明这次用的是哪一版。
-    items.push(W('moni',items.find(y=>/交给「代码助手」/.test(y.title))?.time||'09:58','done',gone?'「代码助手」的新版本已撤回':'「代码助手」用的是新版本',x.what,{act:gone?link('恢复','roleRestore:coder-v3'):link('撤回','roleRevoke:coder-v3')}));
+    items.push(W('moni',items.find(y=>/交给「代码助手」/.test(y.title))?.time||'09:58','done',gone?'「代码助手」的新版本已撤回':'「代码助手」用的是第 3 版',x.what,{act:gone?link('恢复','roleRestore:coder-v3'):link('撤回','roleRevoke:coder-v3')}));
   }
-  for(const [time,text] of taskSteps(j))if(/^你答/.test(text))items.push(W('moni',time,'done','按你的回答接着做',text));
-  for(const [time,text] of j.controls||[])items.push(W('moni',time,'done',/暂停/.test(text)?'按你的话暂停':'按你的话接着做',text));
+  for(const [time,text] of taskSteps(j))if(/^你答/.test(text))items.push(W('moni',after(time),'done',/先放下/.test(text)?'按你的回答先放下，没做成':'按你的回答接着做',text));
+  // U14：你停了这件事，写清停在哪一步、已有的东西在哪、能不能接着做。
+  for(const [time,text] of j.controls||[])items.push(W('moni',after(time),'done',/暂停中/.test(text)?'你让这件停一下':/^停了/.test(text)?'你停了这件事':'你让这件继续',text,{text}));
   // 等你决定：卡就放在问你的那一项里，就地能答。
   // 卡里的「看子会话」去掉：底部已有「打开子会话」，同一屏不放两个。
   const cards=taskMainCards(j.id).map(h=>h.replace(/<button class="link[^"]*" data-do="(?:jobInfo|roleTaskOpen):[^"]*">[^<]*<\/button>/g,''));
   if(cards.length||j.state==='等你决定'){
-    const time=taskSteps(j).at(-1)?.[0]||'—';
-    items.push(W('moni',time,'ask',j.ask?'问你：'+j.ask:'有件事要你决定',j.ask?'子 Bot 拿不准，你的偏好里也没说过':'在下面直接答',{card:cards.join('')||(j.id==='JOB-3'?roleSubAskCard():'')}));
+    const blk=cards.some(h=>/id="role-blk-/.test(h));
+    items.push(W('moni',latest,'ask',blk?'问你：换个做法再试，还是先放下':j.ask?'问你：'+j.ask:'有件事要你决定',blk?'返工次数用完了，剩下的办法要你来':j.ask?'子 Bot 拿不准，你的偏好里也没说过':'在下面直接答',{card:cards.join('')||(j.id==='JOB-3'?roleSubAskCard():'')}));
   }
   const order=[...new Set(['moni',...items.map(x=>x.who)])];
   // 同一分钟里按记录先后，不按字面排。
-  const groups=order.map(who=>({who,name:who==='moni'?name:botLabel(who),items:items.map((x,i)=>({...x,i})).filter(x=>x.who===who).sort((a,b)=>a.time.localeCompare(b.time)||a.i-b.i)}));
+  const groups=order.map(who=>({who,name:who==='moni'?name:botLabel(who),ver:who==='moni'?0:botVer(who),items:items.map((x,i)=>({...x,i})).filter(x=>x.who===who).sort((a,b)=>a.time.localeCompare(b.time)||a.i-b.i)}));
   return groups.filter(g=>g.items.length);
 }
 const firstLine=s=>String(s||'').split('\n').find(l=>l.trim())||'';
@@ -2763,7 +2802,15 @@ function workLong(s){
   const p=t=>`<p class="work-text">${esc(t).replace(/\n/g,'<br>')}</p>`;
   return s.length<=WORK_CUT?p(s):p(s.slice(0,WORK_CUT)+'…')+fold(`后面还有 ${s.length-WORK_CUT} 字 · 展开`,p(s.slice(WORK_CUT)),'work-rest');
 }
-const workIo=(label,v)=>v?`<div class="work-io"><b>${label}</b><pre>${esc(v.text||'（空）')}</pre>${v.cut?`<small>已截断：后面 ${v.cut} 字没记下，完整的在子会话。</small>`:''}</div>`:'';
+// U3：返回超过 20 行先收起，点「看全部」再展开；只记下一部分的，明写记下了多少、后面多少没记下。
+const WORK_LINES=20;
+const TOOL_LABEL={read_file:'读文件',write_file:'写文件',run_command:'跑命令',calendar_read:'读日历',list_dir:'列文件夹'};
+function workIo(label,v){
+  if(!v)return '';
+  const lines=String(v.text||'（空）').split('\n'),long=lines.length>WORK_LINES;
+  const body=long?`<pre>${esc(lines.slice(0,WORK_LINES).join('\n'))}</pre>${fold(`看全部 ${lines.length} 行`,`<pre>${esc(lines.slice(WORK_LINES).join('\n'))}</pre>`,'work-rest')}`:`<pre>${esc(lines.join('\n'))}</pre>`;
+  return `<div class="work-io"><b>${label}</b>${body}${v.cut?`<small>只记下了前 6000 字，后面 ${v.cut} 字没记下。</small>`:''}</div>`;
+}
 function workDetailHtml(j,r,groups,key){
   const [who,k]=key.split('.'),g=groups.find(g=>g.who===who),x=g?.items[+k];
   if(!x||x.status==='ask')return '';
@@ -2774,10 +2821,10 @@ function workDetailHtml(j,r,groups,key){
     <div class="meta row"><span class="work-state" data-status="${x.status}" aria-hidden="true">${glyph?icon(glyph):''}</span><span>${label}</span></div>
     <h1 tabindex="-1" class="work-title">${esc(x.title)}</h1>
     ${x.line?`<p class="work-gist">${esc(x.line)}</p>`:''}
-    <dl class="rail-facts work-facts"><div><dt>谁</dt><dd>${sub?'子 Bot · ':''}${esc(g.name)}</dd></div><div><dt>何时</dt><dd>${esc(x.time)}</dd></div></dl>
+    <dl class="rail-facts work-facts"><div><dt>谁</dt><dd>${sub?'子 Bot · ':''}${esc(g.name)}${g.ver?`（第 ${g.ver} 版）`:''}</dd></div><div><dt>何时</dt><dd>${esc(x.time)}</dd></div></dl>
     ${sec('做了什么',x.text?workLong(x.text):'')}
-    ${sec('调用的工具',x.tool?`<p><code>${esc(x.tool)}</code></p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':'<small>这一步没记下参数和返回。</small>'}`:'')}
-    ${sec('验收依据',x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}</li>`).join('')}</ul>`:'')}
+    ${sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
+    ${sec('验收依据',x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}${c.note?`（${esc(c.note)}）`:''}</li>`).join('')}</ul>`:'')}
     ${sec('相关文件',x.files?.length?`<dl class="work-files">${x.files.map(([l,p])=>`<div><dt>${esc(l)}</dt><dd><code>${esc(p)}</code></dd></div>`).join('')}</dl>`:'')}
     ${sec('卡的结果',x.answered?`<p>${esc(x.answered)}</p>`:'')}
     ${x.raw?.length?fold('看原话',`<ul class="work-raw">${x.raw.map(t=>`<li><code>${esc(t)}</code></li>`).join('')}</ul>`):''}
@@ -2790,10 +2837,18 @@ function workGroupHtml(j,g){
   const sub=g.who!=='moni',more=ui.workMore?.[j.id+'-'+g.who],hidden=more||!sub?0:Math.max(0,g.items.length-WORK_STEPS_SHOWN);
   const shown=g.items.slice(hidden);
   return `<section class="work-group" aria-label="${esc((sub?'子 Bot · ':'')+g.name)} 做的">
-    <h3 class="work-actor"><span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span>${sub?'子 Bot · ':''}${esc(g.name)}<small>${g.items.length} 项</small>
+    <h3 class="work-actor"><span class="work-avatar ${sub?'sub':''}" aria-hidden="true">${icon('bot')}</span>${sub?'子 Bot · ':''}${esc(g.name)}${g.ver?`（第 ${g.ver} 版）`:''}<small>${g.items.length} 项</small>
       ${sub?link('档案与评价','roleBot:'+g.name,'work-record'):''}</h3>
     ${hidden?`<button type="button" class="link work-more" data-do="roleWorkMore:${j.id}-${g.who}">前面还有 ${hidden} 项 · 展开</button>`:''}
     <ol class="work-list">${shown.map((x,k)=>workItemHtml(j,g,x,k+hidden)).join('')}</ol></section>`;
+}
+// U2、U5、U7：任务头一句话说现在到哪。和列表第二行、moni 答「做到哪了」用同一个来源（taskStep）。
+// 做不下去的任务写那张卡的标题（主会话卡、这里、moni 的话是同一句）。
+function taskNowTop(r,j){
+  const blk=mainChat().messages.find(m=>m[2]==='blocked'&&m[3][0]===j.id)?.[3]?.[5];
+  if(blk&&r.status!=='运行中')return `<b>${esc(blk)}</b>`;
+  const s=r.status,lead=s==='已完成'?'结果':s==='失败'?'没做成':s==='已暂停'?'停在':s==='等你决定'?'在等你':'现在';
+  return `<b>${lead}：</b>${esc(taskStep(r,j))}`;
 }
 function taskDetail(t){
   const r=subInfo(t),j=jobFor(t.ref),groups=taskWork(j);
@@ -2805,8 +2860,9 @@ function taskDetail(t){
   // 目标和验收点开才显示，等你决定跳到问你的那一项。
   const info=ui.taskInfo?.[j.id],ask=groups.some(g=>g.items.some(x=>x.status==='ask'));
   const tlink=(k,l)=>`<button type="button" class="link" data-do="roleTaskInfo:${j.id}.${k}" aria-expanded="${info===k}" aria-controls="task-info-${j.id}">${l}</button>`;
-  return {body:`<div class="task-card"><div class="meta row">${badge(r.status)}<span class="code">${esc(j.id)}</span><span class="task-updated">最近更新 ${esc(taskUpdated(r,j))}</span></div>
+  return {body:`<div class="task-card"><div class="meta row">${taskBadge(r.status)}<span class="code">${esc(j.id)}</span><span class="task-updated">最近更新 ${esc(taskUpdated(r,j))}</span></div>
       <div class="task-headline"><h1 tabindex="-1">${esc(r.title)}</h1><span class="task-links">${tlink('goal','目标')}${tlink('accept','验收')}${ask?link('等你决定','roleTaskAskJump:'+j.id,'task-ask-link'):''}</span></div>
+      <p class="task-now-top">${taskNowTop(r,j)}</p>
       ${info?`<div class="task-info" id="task-info-${j.id}" role="region" aria-label="${info==='goal'?'目标':'验收'}">${info==='goal'?`<p class="task-goal">${esc(j.goal||j.config?.condition||'（没写目标）')}</p>`:`<p>${esc(taskAccept(j))}</p>`}</div>`:''}</div>
     <div class="work">${groups.map(g=>workGroupHtml(j,g)).join('')}</div>`,dock};
 }
@@ -2825,7 +2881,7 @@ function taskRowHtml(r){
   const j=jobFor(r.t.ref),line=taskStep(r,j);
   return `<button class="item task-row" data-do="pick:${r.t.ref}" ${current(r.t.ref===selected)}><span class="sub-dot ${r.color}" aria-hidden="true"></span>
     <span class="grow"><span class="line"><strong>${esc(r.title)}</strong><time>${esc(r.time)}</time></span>
-    <span class="desc task-now-line" title="${esc(line)}">${esc(line)}</span></span>${badge(r.status)}</button>`;
+    <span class="desc task-now-line" title="${esc(line)}">${esc(line)}</span></span>${taskBadge(r.status)}</button>`;
 }
 // 「等你决定」组头右边的短链：另有几件在别处，点开才显示拆分，每项都能跳过去。
 function taskOtherLink(c,pre='task'){
@@ -2843,12 +2899,12 @@ function taskOtherPanel(c,pre='task'){
 // 任务页和对话页左栏共用：同一份 taskRows()，同一套分组；只有每行点了去哪不同。
 // pre：组的 id 前缀；row：画一行；openDone：已完成要不要展开；needle：搜索词。
 function taskGroupsHtml({pre,row,openDone,needle}){
-  const c=roleCounts(),shown=taskRows().filter(r=>!needle||[r.title,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle));
+  const c=roleCounts(),shown=taskRows().filter(r=>!needle||[r.title,r.t.ref,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle));
   return TASK_GROUPS.map(([k,l])=>{
     if(k==='ask'){
       // 等你决定 = moni 要你定的全部事（roleCounts().total，和 moni 卡、跳转钮同一个数）。每一件都在这里有一行。
       if(!c.total)return '';
-      const ds=c.all.filter(x=>!needle||[x.title,x.place].join(' ').toLowerCase().includes(needle));
+      const ds=c.all.filter(x=>!needle||[x.title,x.place,x.key].join(' ').toLowerCase().includes(needle));
       const body=`<div class="sub-rows">${ds.map(x=>`<button class="item task-row decision-row" data-do="${x.open}"><span class="sub-dot amber" aria-hidden="true"></span><span class="grow"><span class="line"><strong class="truncate">${esc(x.title)}</strong></span><span class="desc" title="${esc(x.place)}">${esc(x.place)}</span></span></button>`).join('')||'<small class="task-none">没有符合的</small>'}</div>`;
       return `<section class="sub-group" id="${pre}-group-ask" aria-label="${l}"><h4>${l} <span class="count">${ds.length}</span></h4>${body}</section>`;
     }
@@ -2862,7 +2918,7 @@ function taskGroupsHtml({pre,row,openDone,needle}){
 function taskPage(){
   const c=roleCounts(),all=taskRows(),needle=query.trim().toLowerCase();
   const key=TASK_GROUPS.some(([k])=>k===tab)?tab:'all';
-  const shown=all.filter(r=>!needle||[r.title,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle));
+  const shown=all.filter(r=>!needle||[r.title,r.t.ref,r.exec,r.status,r.t.brief].join(' ').toLowerCase().includes(needle));
   const ordered=TASK_GROUPS.flatMap(([k])=>shown.filter(r=>r.group===k));
   if(!selected&&!mobile())selected=ordered.find(r=>r.group!=='done')?.t.ref||ordered[0]?.t.ref||'';
   const pick=all.find(r=>r.t.ref===selected);
@@ -2882,7 +2938,7 @@ function taskPause(id){
   const note=text=>{(j.controls??=[]).push([now(),text]);j.updatedAt=Date.now()};
   // O6/P8：发出暂停到收到停下的回执之间只写「暂停中」，仍在进行中组；回执到了才进已暂停组、写「停了」。
   if(['运行中','排队'].includes(j.state)){j.state='暂停中';note('你让这件停一下，暂停中');
-    setTimeout(()=>{if(j.state!=='暂停中')return;j.state='已暂停';note('停了，进度已保存');save();render(true)},1200)}
+    setTimeout(()=>{if(j.state!=='暂停中')return;j.state='已暂停';note(`停了：停在「${taskNow(j)?.title||'当前这一步'}」这一步。已有的东西在 ~/MonitorBot/workspace/${j.id}，点「继续这件」从这一步接着做，不用重做。`);save();render(true)},1200)}
   else if(j.state==='已暂停'){j.state='运行中';note('你让这件继续')}
   else return;
   save();render(true);toast(j.state==='暂停中'?'「'+j.title+'」暂停中，停下了告诉你。其他任务不变。':'已继续');
@@ -2936,13 +2992,16 @@ function bubble(t,[who,text,kind,refs],i){
   if(kind==='modelErr')return modelErrCard(t,refs,i);
   // 子 Bot 说做不下去（验收也没过）：只能二选一，没有文本框。子 Bot 原话照登，太长就写明截去多少。
   if(kind==='blocked'){
-    // 正文只放一句白话结论；子 Bot 原话和验收结果折叠在「看原话」里。
-    const [jobId,said,cut,check,plain]=refs,j=jobFor(jobId),done=mainChat().picked?.[i];
-    return `<section id="role-blk-${i}" tabindex="-1" class="box stack tight role-card ${done?'revoke-card':'blocked-card'}" aria-label="等你决定 · 停下了"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>${done?'已答':'等你决定'} · 09:40 · ${esc(j?.title||'')}</small><strong class="card-title">这件做不下去，我停在这里了</strong>
+    // G6、J4：返工用完、moni 也想不出办法时的「做不下去」卡。标题是一行白话结论（哪没做到），正文一句为什么和怎么接着做，
+    // 两个按钮「换个做法再试 / 先放下」。子 Bot 原话和验收结果折在「看原话」里。没答之前这件算在等你决定里，不进已完成组；
+    // 选了「先放下」才进已完成组，标「没做成」。任务详情顶部那句和这张卡的标题是同一句。
+    const [jobId,said,cut,check,plain,head]=refs,j=jobFor(jobId),done=mainChat().picked?.[i];
+    return `<section id="role-blk-${i}" tabindex="-1" class="box stack tight role-card ${done?'revoke-card':'blocked-card'}" aria-label="${done?'已答':'等你决定'} · ${esc(head||'做不下去')}"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>${done?'已答':'等你决定'} · 09:40 · ${esc(j?.title||'')}</small><strong class="card-title">${esc(head||'这件做不下去，我停在这里了')}</strong>
       <p class="said">${esc(plain||said)}</p>
-      ${done?`<p class="picked">已选「${esc(done)}」</p>`:`<div class="row tight">${btn('再返工一次',`blockedPick:${i}:again`,'primary compact')}${btn('按现状结束',`blockedPick:${i}:end`,'compact')}${link('查看子会话','jobInfo:'+jobId)}</div>`}
-      ${fold('看原话',`<p class="said">子 Bot 说：${esc(said)}${cut?`<span class="cut">…（已截去 ${cut} 字，原文见子会话）</span>`:''}</p>
-      <small>验收没通过：${esc(check)}</small><small>只能二选一，这次不算返工次数。要换做法，在主会话里说「修改」。</small>`)}</section>`;
+      ${done?`<p class="picked">你答了：${esc(done)}</p><small>${done==='先放下'?'这件放进「已完成」，标「没做成」。改主意了，在主会话说「接着做日历那件」。':'接着做了，做好发你。'}</small>`
+        :`<div class="row tight">${btn('换个做法再试',`blockedPick:${i}:again`,'primary compact')}${btn('先放下',`blockedPick:${i}:end`,'compact')}${link('看过程','roleTaskOpen:'+jobId)}</div>`}
+      ${fold('看原话',`<p class="said">${esc(said)}${cut?`<span class="cut">…（已截去 ${cut} 字，全文在任务详情里）</span>`:''}</p>
+      <small>验收没过：${esc(check)}。已返工 1 次，返工次数用完了。</small>`)}</section>`;
   }
   // 一组交办的合并结果：第一行是结论，下面逐件一行。用通知样式，不是 Bot 的回复气泡。
   if(kind==='notice'){
@@ -3532,7 +3591,7 @@ function railBatches(){
     .sort((x,y)=>Number(x.c.done+x.c.said+x.c.failed===x.c.total)-Number(y.c.done+y.c.said+y.c.failed===y.c.total)).slice(0,3);
   if(!rows.length)return '';
   return `<div class="rail-batches">${rows.map(({b,c})=>`<button class="rail-batch" data-do="subBatch:${b.id}" aria-label="这次交办 ${c.done}/${c.total} 完成，${esc(b.title)}，在列表中查看">
-    <b>这次交办 · ${c.done}/${c.total} 完成${c.said?` · ${c.said} 件子 Bot 说没做成`:''}${c.failed?` · ${c.failed} 件没完成`:''}</b><small>${esc(b.title)}</small></button>`).join('')}</div>`;
+    <b>这次交办 · ${c.done}/${c.total} 完成${c.said?` · ${c.said} 件子 Bot 说没做成`:''}${c.failed?` · ${c.failed} 件没做成`:''}</b><small>${esc(b.title)}</small></button>`).join('')}</div>`;
 }
 // 右栏是“当前会话的详情”：主会话看进度汇总和子 Bot，子会话看这个任务的执行过程。任务列表只有左侧一份。
 // 右栏就是任务列表：和任务页同一份 taskRows()、同一套分组（taskGroupsHtml）。点一行和任务页一样，打开那件任务的详情。
@@ -5352,10 +5411,13 @@ function action(value){
     }
     case 'blockedPick':{
       // 这张卡只在主会话里；任务详情里也能点，所以记在主会话上。
-      const t=mainChat(),again=arg==='again';
+      // G6：答完卡原地变「你答了：…」，moni 不另发话。换个做法再试 → 回到进行中；先放下 → 进已完成组，标「没做成」。
+      const t=mainChat(),again=arg==='again',row=t.messages[+id],j=jobFor(row?.[3]?.[0]);
       if(t.picked?.[id])return;
-      t.picked={...t.picked,[id]:again?'再返工一次':'按现状结束'};
-      save();roleHost.refresh();return toast(again?'已安排再返工一次':'已按现状结束');
+      const label=again?'换个做法再试':'先放下';
+      t.picked={...t.picked,[id]:label};
+      if(j){record(j,'你答了：'+label);if(again)j.state='运行中'}
+      save();roleHost.refresh(`#role-blk-${id}`);return;
     }
     case 'batchPause':{
       // 整组暂停：逐件走各自的暂停，已结束或等你决定的不动。
