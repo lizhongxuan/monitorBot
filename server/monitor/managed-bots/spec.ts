@@ -362,11 +362,11 @@ file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_f
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
 - goal：要做什么，一两句，写成子 Bot 能直接照做的话。
+- userWords：用户的原话，逐字照抄最关键的几句，一个字不改（数组）。
 - context：对话里和这件事有关的背景（用户说过的要求、你答应过的做法）。
-- userWords：用户的原话，逐字摘几句最关键的（数组）。
 - deliverable：产物是什么、文件名、放在任务工作区哪里。
 - done：怎么算做完，和 acceptance.checks 一一对应。
-- limits：只在任务工作区里读写；写明这次不做什么。
+- limits：只在任务工作区里读写；写明这次不做什么。有并行任务时，写明对方负责什么，不要改它的东西。
 title：给主人看的短标题，不超过 16 个字，概括这件事，不要用“可以”“好的”这类回话。
 对话和需求里看不出要做什么、写不出 goal 和 done 时，不要编，也不要派活：只回 {"ask":"要问主人的一句话"}，这句话会在主会话里问主人。
 只回复一个 \`\`\`json 代码块，不要别的文字。`;
@@ -460,8 +460,11 @@ export function parseAnswer(text: string, sources?: readonly AnswerSource[]): { 
   return { problems: ["只能给 answer 或 owner 其中一个"] };
 }
 
-/** R9: the parts of a task brief, in the order the sub-Bot reads them. */
-export const BRIEF_PARTS = [["goal", "要做什么"], ["context", "对话里的背景"], ["userWords", "用户原话"], ["deliverable", "产物和位置"],
+/**
+ * R9: the parts of a task brief, in the order the sub-Bot reads them. P2: the user's own words come right after the
+ * goal; the goal stays the first line, because the task list and the sub-session show it as the task's one line.
+ */
+export const BRIEF_PARTS = [["goal", "要做什么"], ["userWords", "用户原话"], ["context", "对话里的背景"], ["deliverable", "产物和位置"],
   ["done", "怎么算做完"], ["limits", "限制"]] as const;
 /** R9: a structured brief as the text the sub-Bot gets and the owner reads in the sub-session. */
 export function briefText(raw: Record<string, unknown>): string {
@@ -723,8 +726,16 @@ export type Improvement = { kind: "rework"; message: string } | { kind: "config"
 export function improvePrompt(input: { spec: string; revision: number; attempt: number; evidence: { name: string; ok: boolean; detail?: string }[];
   bot: SubBotSpec; version: number; left: number; blocked?: string }) {
   return [`你是主 Bot moni。子 Bot「${input.bot.name}」（第 ${input.version} 版配置）完成的任务没有通过服务端的独立验收。`,
-    "先判断原因：只是这一次做漏了，就给返工指令；子 Bot 的做法本身会反复漏检（例如自检步骤没覆盖这项），就给新的工作说明，服务端会生成新版本配置，先用旧失败样本、正常样本试跑通过才启用，旧版本不受影响。",
-    "验收标准不能放宽，也不要让子 Bot 改验收。返工指令要逐条点名没通过的检查和验收证据里的具体原因，写清这次要改什么。",
+    // P3 (docs/moni提示词-终版.md §2): the rework letter. Adapted from KiroCrew goal-conductor (Apache-2.0), modified.
+    "先判断原因：只是这次漏了，就写 rework；做法本身会反复漏（例如自检步骤没覆盖这项），就写 config，服务端先用旧失败样本、正常样本试跑通过才启用。",
+    "rework 的 message 只写四行，用你自己的话，不要抄子 Bot 的原话：",
+    "没通过：<检查> 看到 <值>，要求 <期望>。",
+    "要这样改：<具体动作>。",
+    "不要做：放宽或绕过验收、改动已经通过的部分、扩大范围。",
+    "自检：<逐项对照哪几条检查>。",
+    "不道歉，也不评价。验收标准不能放宽，也不要让子 Bot 改验收。",
+    // left counts the reworks after this one, so 0 means this letter is the last chance (budget 2: left 1, then 0).
+    ...(input.left === 0 ? ["这是最后一次返工：message 末尾加一句“这是最后一次，再不过就换做法”。"] : []),
     // R10: the sub-Bot's own "做不下去" comes with the evidence; the main Bot weighs it, the bar stays.
     ...(input.blocked ? [`子 Bot 说它做不下去：${input.blocked}`, "它说的原因如果能在任务文件夹里解决（改产物、换做法），就给返工指令说清怎么做；确实要主人提供东西时，让它在汇报里用 question 问主人。"] : []),
     `剩余返工次数：${input.left}`,
