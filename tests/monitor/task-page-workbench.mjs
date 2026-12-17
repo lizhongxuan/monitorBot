@@ -1,0 +1,278 @@
+// 2026-12-17 任务页按工作项（任务 → 工作项 → 工作项详情）. Everything is REAL: the server, login, task rows and the
+// records the work items come from (plans, trial runs, recorded steps, acceptance, cards). Nothing is mocked in the browser.
+// - The task page scrolled to the bottom never shows the chat page under it (the user's bug: .mb-workspace's display
+//   beat the hidden attribute), and neither do 异常, 监控, 系统健康 or 我的设置.
+// - A task moni could not plan lists its six tries, each with the reason in plain words; the list row's middle line is
+//   one line (ellipsis, whole text in title): who and the item running now, or an ended task's last result.
+// - Clicking a work item (or Enter) opens its own layer at #tasks/t/<id>/w/<item>: the list is gone, the address
+//   survives a reload, back returns to the list at the same scroll with focus on the item.
+// - A task two sub-Bots worked on has three groups (moni, the sub-Bot whose trial failed, the one that ran it), steps per
+//   attempt with the same counts as the sub-session.
+// - A task waiting for you shows its card inside the item that asks you, once.
+// - 360 / 760 / 1024, light and dark: nothing overflows, no light block on the dark page; reduced motion stops the pulse.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { Pool } from "pg";
+import { createMonitorApp } from "../../server/main.ts";
+import { seedLocalFixture } from "../../server/monitor/seed.ts";
+import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
+import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
+import { PLAN_FAILED } from "../../server/monitor/managed-bots/runner.ts";
+
+process.env.NODE_ENV ||= "test";
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
+assert(isDisposableTestDatabaseUrl(databaseUrl) && /[_-]test$/i.test(new URL(databaseUrl).pathname),
+  "task page workbench needs a disposable *_test database");
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || "playwright");
+const shots = process.env.MONITOR_TASKPAGE_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const schema = "taskpage_" + randomUUID().replaceAll("-", "");
+const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+const database = new MonitorDatabase(pool);
+const scope = { organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", userId: "fixture-super-admin" };
+const keys = [scope.organizationId, scope.projectId, scope.userId];
+let browser, app;
+const run = (sql, args = []) => database.transaction(scope, tx => tx.query(sql, [...keys, ...args]));
+const step = (min, label, target) => ({ at: Date.now() - min * 60_000, label, ...(target ? { target } : {}) });
+
+try {
+  await pool.query("CREATE SCHEMA " + schema);
+  await applyMigrations(pool);
+  await seedLocalFixture(pool);
+  app = await createMonitorApp({ database, config: {
+    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
+    sessionSecret: randomUUID(), botApiRateLimit: 10, botApiRateWindowMs: 60000,
+  } });
+  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "chrome", headless: true });
+  const context = await browser.newContext({ viewport: { width: 1024, height: 760 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(12000);
+  await page.goto(url);
+  await page.locator("select").first().selectOption("fixture-super-admin");
+  await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
+  await page.getByLabel("给 moni 发消息").waitFor();
+  const csrf = (await (await page.request.get(url + "/api/monitor/session")).json()).csrfToken;
+  const accept = async message => (await (await page.request.post(url + "/api/monitor/tasks",
+    { headers: { "x-csrf-token": csrf }, data: { requestId: randomUUID(), message } })).json()).task;
+  const plan = (taskId, seq, status, extra = {}) => run(`INSERT INTO monitor_task_plans
+      (organization_id,project_id,user_id,id,task_id,task_revision,purpose,round,seq,send_id,status,output,error)
+    VALUES ($1,$2,$3,$4,$5,1,'assign',$9,$6,$7,$8,$10::jsonb,$11)`,
+    [randomUUID(), taskId, seq, "plan_" + randomUUID(), status, extra.round ?? 0, extra.output ? JSON.stringify(extra.output) : null, extra.error ?? null]);
+  const bot = async (name, capability, creator) => {
+    const id = randomUUID();
+    await run(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,creator_task_id)
+      VALUES ($1,$2,$3,$4,$5,$6,'改导出脚本','ACTIVE',60,$7)`, [id, capability, name, creator]);
+    await run(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,'{}'::jsonb,'h','ACTIVE')`, [id, randomUUID()]);
+    return id;
+  };
+
+  // 1. moni could not plan it: six refused tries, then FAILED with the plain line.
+  const gomoku = await accept("你帮我写个五子棋的游戏");
+  const problems = [["title 必填：给主人看的短标题，概括这件事"], ["回复里没有可解析的 JSON 对象"], ["回复里没有可解析的 JSON 对象"],
+    ["acceptance.checks[1]: text 需要 1 到 200 字"], ["subBot.folder 必须包含任务工作区"], ["title 必填"]];
+  for (const [i, p] of problems.entries()) await plan(gomoku.id, i + 1, "INVALID", { error: JSON.stringify(p) });
+  await run(`UPDATE monitor_tasks SET status='FAILED',title='写一个五子棋小游戏',summary=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+    [gomoku.id, "主 Bot " + PLAN_FAILED]);
+
+  // 2. Two sub-Bots: 导出助手's trial failed, moni redesigned and 代码助手 ran it twice (rework after a failed check).
+  const order = await accept("在订单导出 CSV 里加客户名称列，放在订单号后面，跑通导出测试");
+  const first = await bot("导出助手", "order-export", order.id);
+  const second = await bot("代码助手", "code-change", null);
+  await plan(order.id, 1, "DONE", { output: { value: { plan: { capability: "order-export", title: "订单导出加客户名称列",
+    brief: "要做什么：在订单导出里加客户名称列\n怎么算做完：导出测试通过", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: { name: "导出助手" } } } });
+  await run(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,send_id,status,finished_at,evidence)
+    VALUES ($1,$2,$3,$4,$5,1,'trial',$6,'FAILED',clock_timestamp(),$7::jsonb)`, [randomUUID(), first, "trial_" + randomUUID(),
+    JSON.stringify([{ name: "文件存在 sample.csv", ok: false, detail: "没找到" }])]);
+  await plan(order.id, 1, "DONE", { round: 1, output: { value: { plan: { capability: "code-change", title: "订单导出加客户名称列",
+    brief: "要做什么：改 src/export/orders.ts，订单号后面加客户名称列", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: null } } });
+  await run(`UPDATE monitor_tasks SET title='订单导出加客户名称列',status='RUNNING',owner_kind='sub',managed_bot_id=$5,attempt=1,native_run=$6::jsonb
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [order.id, second,
+    JSON.stringify({ since: 1, steps: [step(9, "读取文件", "src/export/orders.ts"), step(8, "写入文件", "src/export/orders.ts"), step(7, "运行命令", "npm test -- export")] })]);
+  await run(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+    VALUES ($1,$2,$3,$4,1,'[{"kind":"file_exists","path":"orders.csv"}]'::jsonb,2,'/tmp/x')`, [order.id]);
+  await run(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)
+    VALUES ($1,$2,$3,$4,$5,1,1,$6,1,'FAILED',$7::jsonb)`, [randomUUID(), order.id, second,
+    JSON.stringify([{ name: "CSV 表头含 客户名称（orders.csv）", ok: false, detail: "缺少列" }, { name: "文件存在 orders.csv", ok: true }])]);
+  const steps2 = [step(5, "读取文件", "src/export/orders.ts"), ...Array.from({ length: 8 }, (_, i) => step(4 - i * 0.3, "写入文件", `src/export/part-${i + 1}.ts`))];
+  await run(`UPDATE monitor_tasks SET attempt=2,native_run=$5::jsonb WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+    [order.id, JSON.stringify({ since: 2, steps: steps2 })]);
+
+  // 3. Waiting for you: a merge card moni put to you.
+  const merge = await accept("把导出改动合并到 main");
+  await run(`UPDATE monitor_tasks SET title='合并订单导出改动',status='RUNNING' WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [merge.id]);
+  await run(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,request)
+    VALUES ($1,$2,$3,$4,$5,1,'code.merge','d','t',clock_timestamp()+interval '1 hour',$6::jsonb)`, [randomUUID(), merge.id, JSON.stringify({ target: "合并 feat/export 到 main" })]);
+
+  const reader = page.locator(".task-reader");
+  const open = async (task, title) => {
+    await page.evaluate(id => { location.hash = "#tasks/t/" + id; }, task.id);
+    await reader.locator("h1").getByText(title, { exact: true }).waitFor();
+    await reader.locator(".work-group").first().waitFor();
+  };
+  // The chat workspace stays mounted under the task page; it must take no room and draw nothing.
+  const chatHidden = () => page.evaluate(() => {
+    const w = document.querySelector(".mb-workspace");
+    const scroller = document.scrollingElement;
+    return { display: w && w.getClientRects().length ? "drawn" : "none", rect: w ? w.getBoundingClientRect().height : 0,
+      overflow: scroller.scrollHeight - innerHeight };
+  });
+
+  // --- the bug: scroll the task page to the bottom and the chat page does not show ---
+  await open(gomoku, "写一个五子棋小游戏");
+  await page.mouse.move(600, 500);
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, 2000);
+  await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
+  let shown = await chatHidden();
+  assert.equal(shown.display, "none", "the chat workspace under the task page is not drawn");
+  assert.equal(shown.rect, 0);
+  assert.ok(shown.overflow <= 1, "the task page does not scroll the document: " + shown.overflow);
+  assert.equal(await page.locator(".mb-chat-head").isVisible(), false);
+  for (const name of ["异常", "监控", "系统健康"]) {
+    await page.locator(".work-header nav").getByRole("button", { name, exact: true }).click();
+    await page.waitForTimeout(0);
+    shown = await chatHidden();
+    assert.equal(shown.display, "none", name + " page draws no chat workspace");
+  }
+  await page.evaluate(() => { location.hash = "#settings/mine"; });
+  await page.waitForFunction(() => !!document.querySelector(".mine-main"));
+  assert.equal((await chatHidden()).display, "none", "我的设置 draws no chat workspace");
+
+  // --- the failed plan: six tries, each with why, the list row's line is the newest item ---
+  await open(gomoku, "写一个五子棋小游戏");
+  const moni = reader.getByLabel("moni 做的");
+  const titles = await moni.locator(".work-head strong").allInnerTexts();
+  assert.deepEqual(titles, ["接下这件事", ...[1, 2, 3, 4, 5, 6].map(n => `第 ${n} 次安排没排出`), "没做成，告诉你了"]);
+  const lines = await moni.locator(".work-item[data-status=failed] .work-line").allInnerTexts();
+  assert.deepEqual(lines.slice(0, 6), ["没给这件事起名", "回复不是能读的安排", "回复不是能读的安排", "验收标准写得不对", "子 Bot 的设置写得不对", "没给这件事起名"]);
+  assert.doesNotMatch(lines.join(" "), /JSON|capability|subBot/, "the owner reads plain words; the raw problems are folded");
+  // The list row's middle line: one line, 「执行者 · …」; an ended task says its last result (moni's report).
+  const middle = rowTitle => page.locator(".task-list-panel .task-row").filter({ hasText: rowTitle }).locator(".sub-meta");
+  const oneLine = async rowTitle => {
+    const m = await middle(rowTitle).evaluate(el => ({ h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el).lineHeight),
+      text: el.textContent, title: el.title, cut: el.scrollWidth > el.clientWidth, ws: getComputedStyle(el).whiteSpace, to: getComputedStyle(el).textOverflow }));
+    assert.ok(m.h <= m.lh * 1.5, `${rowTitle}: the middle line is one line (${m.h}px, line ${m.lh}px): ${m.text}`);
+    assert.equal(m.ws, "nowrap"); assert.equal(m.to, "ellipsis");
+    assert.equal(m.title, m.text, "the whole line is in its title");
+    return m;
+  };
+  assert.match((await oneLine("写一个五子棋小游戏")).text, /^moni · 主 Bot /);
+  assert.ok((await oneLine("写一个五子棋小游戏")).cut, "a long result is cut with an ellipsis, not wrapped");
+  // Keyboard: the third try opens its own layer (address, refresh), with 看原话; back returns to the list where it was.
+  const third = moni.getByRole("button", { name: /第 3 次安排没排出/ });
+  await third.focus();
+  await page.keyboard.press("Enter");
+  const layer = reader.locator(".work-page");
+  await layer.locator("h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
+  assert.equal(await reader.locator(".work-group").count(), 0, "the work list is not the main view while an item is open");
+  assert.match(await page.evaluate(() => location.hash), new RegExp(`^#tasks/t/${gomoku.id}/w/plan%3A[0-9a-f-]{36}$`));
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("work-title")), true, "focus moves to the item's heading");
+  await layer.getByText("谁").waitFor();
+  assert.match(await layer.locator(".work-facts").innerText(), /moni/);
+  await layer.locator("summary").getByText("看原话").click();
+  await layer.getByText("回复里没有可解析的 JSON 对象").waitFor();
+  await page.reload();
+  await reader.locator(".work-page h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
+  await reader.locator(".work-group").first().waitFor({ state: "detached" });
+  await page.goto(url + "/#tasks/t/" + gomoku.id);
+  await moni.locator(".work-head strong").first().waitFor();
+  await third.scrollIntoViewIfNeeded();
+  const before = await reader.locator(".task-detail").evaluate(el => el.scrollTop);
+  await third.click();
+  await layer.waitFor();
+  await layer.getByRole("button", { name: /返回「写一个五子棋小游戏」/ }).click();
+  await moni.waitFor();
+  assert.equal(await reader.locator(".task-detail").evaluate(el => el.scrollTop), before, "back keeps the list's scroll position");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes("第 3 次安排没排出")), true, "focus returns to the item");
+  assert.equal(await page.evaluate(() => location.hash), "#tasks/t/" + gomoku.id);
+
+  // --- two sub-Bots: three groups, attempts counted as the sub-session counts them ---
+  await open(order, "订单导出加客户名称列");
+  const groups = await reader.locator(".work-actor > span:not(.work-avatar)").allInnerTexts();
+  assert.deepEqual(groups, ["moni", "子 Bot · 导出助手", "子 Bot · 代码助手"]);
+  const moniOrder = await reader.getByLabel("moni 做的").locator(".work-head strong").allInnerTexts();
+  assert.deepEqual(moniOrder.slice(0, 2), ["接下这件事", "写好简报，交给「导出助手」（新建）"]);
+  assert.ok(moniOrder.includes("验收没过（1/2 项没过）"), moniOrder.join(" | "));
+  assert.ok(moniOrder.some(t => /交给「代码助手」/.test(t)), "the redesign names the second sub-Bot");
+  await reader.getByLabel("子 Bot · 导出助手 做的").getByText("试跑没通过").waitFor();
+  const coder = reader.getByLabel("子 Bot · 代码助手 做的");
+  // 3 + 9 steps: the group folds the older ones and says how many; the newest step of the running attempt is 进行中.
+  await coder.getByRole("button", { name: /前面还有 6 项 · 展开/ }).click();
+  assert.deepEqual(await coder.locator(".work-attempt").allInnerTexts(), ["第 1 次执行 · 3 步", "第 2 次执行 · 9 步"]);
+  assert.equal(await coder.locator(".work-item[data-kind=step]").count(), 12);
+  assert.equal(await coder.locator(".work-item").last().getAttribute("data-status"), "running");
+  assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 写入文件", "a running task names who runs which item now");
+  // A step's own layer: who, when, the tool; without the executor's record it says so instead of making it up.
+  await coder.locator(".work-item[data-kind=step]").last().locator("button").click();
+  await layer.locator(".work-facts").getByText("子 Bot · 代码助手").waitFor();
+  await layer.locator(".work-sec h3").getByText("调用的工具", { exact: true }).waitFor();
+  await layer.getByText("这一步没记下是哪次调用，参数和返回读不到。").waitFor();
+  assert.match(await page.evaluate(() => location.hash), /\/w\/step%3A1%3A2%3A9$/);
+  await layer.locator(".work-back").click();
+  await coder.waitFor();
+  // The same number on the sub-session: its 执行过程 shows the current attempt's steps.
+  const view = await (await page.request.get(url + "/api/monitor/tasks/" + order.id)).json();
+  assert.equal(view.stepCount, 9);
+  assert.equal(view.work.total, (await (await page.request.get(url + "/api/monitor/tasks/" + order.id + "/work")).json()).total);
+
+  // --- waiting for you: the card is inside the item that asks you, once ---
+  await open(merge, "合并订单导出改动");
+  const ask = reader.locator(".work-item[data-status=ask]");
+  assert.equal(await ask.count(), 1);
+  await ask.getByText("要你点头：合并代码").waitFor();
+  assert.equal(await reader.locator(".task-confirm").count(), 1, "one card on the screen");
+  assert.equal(await ask.locator(".task-confirm").count(), 1, "the card sits in the asking item");
+  // The head card: 目标 and 验收 open on click (not shown by default); 等你决定 jumps to the asking item.
+  const head = reader.locator(".task-card");
+  assert.equal(await head.locator(".task-info").count(), 0);
+  await head.getByRole("button", { name: "目标", exact: true }).click();
+  await head.locator(".task-info").getByText("把导出改动合并到 main").waitFor();
+  await head.getByRole("button", { name: "验收", exact: true }).click();
+  await head.locator(".task-info").getByText(/还没到验收/).waitFor();
+  await head.getByRole("button", { name: "等你决定", exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-status")), "ask", "等你决定 moves focus to the asking item");
+
+  // --- widths and schemes ---
+  for (const scheme of ["light", "dark"]) for (const width of [360, 760, 1024]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width, height: 860 });
+    for (const [task, title, name] of [[order, "订单导出加客户名称列", "two-subbots"], [gomoku, "写一个五子棋小游戏", "plan-failed"], [merge, "合并订单导出改动", "waiting"]]) {
+      await open(task, title);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${scheme}/${width}/${name}: nothing overflows`);
+      if (scheme === "dark") {
+        const bg = await reader.evaluate(el => getComputedStyle(el).backgroundColor);
+        const [r, g, b] = bg.match(/\d+/g).map(Number);
+        assert.ok(r + g + b < 200, `${width}/${name}: the task page is dark in dark mode (${bg})`);
+        const detailBg = await reader.locator(".work-state").first().evaluate(el => getComputedStyle(el).backgroundColor);
+        assert.ok(!/rgb\(2[3-5]\d, 2[3-5]\d, 2[3-5]\d\)/.test(detailBg), `${width}/${name}: no light block (${detailBg})`);
+      }
+      if (shots) await page.screenshot({ path: `${shots}/app-${name}-${width}-${scheme}.png` });
+    }
+    // The work-item layer, opened by its address.
+    await page.evaluate(([id, w]) => { location.hash = `#tasks/t/${id}/w/${encodeURIComponent(w)}`; }, [order.id, "step:1:2:9"]);
+    await reader.locator(".work-page h1.work-title").waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${scheme}/${width}/workitem: nothing overflows`);
+    if (scheme === "dark") {
+      const [r, g, b] = (await reader.evaluate(el => getComputedStyle(el).backgroundColor)).match(/\d+/g).map(Number);
+      assert.ok(r + g + b < 200, `${width}/workitem: dark in dark mode`);
+    }
+    if (shots) await page.screenshot({ path: `${shots}/workitem-detail-app-${width}-${scheme}.png` });
+  }
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1024, height: 860 });
+  await open(order, "订单导出加客户名称列");
+  const anim = await reader.locator(".work-state[data-status=running]").evaluate(el => getComputedStyle(el, "::before").animationName);
+  assert.equal(anim, "none", "reduced motion: the running dot does not pulse");
+  assert.deepEqual(errors, []);
+  console.log("PASS: task page never shows the chat page under it (and 异常/监控/系统健康/我的设置 neither), moni's six plan tries with plain reasons, two sub-Bots with attempts counted as the sub-session, card in the asking item, keyboard, 360/760/1024 light and dark, reduced motion");
+} finally {
+  await browser?.close();
+  await app?.close();
+  await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+  await database.close();
+}

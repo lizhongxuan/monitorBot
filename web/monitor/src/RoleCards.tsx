@@ -68,6 +68,28 @@ function ProxyCard({ p, name, exec, saved }: { p: ProxyAnswerView; name: string;
   </section>;
 }
 
+/** 2026-12-17 task page: 「不对」 on one of moni's answers, inside its work item (the same correction as ProxyCard). */
+export function ProxyFix({ id, question, name, exec, saved }: { id: string; question: string; name: string; exec: string; saved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const save = async () => {
+    if (busy || !text.trim()) return;
+    setBusy(true); setError("");
+    try { await roleApi.correct(id, text.trim()); setEditing(false); saved(); }
+    catch (e) { setError(problem(e)); }
+    finally { setBusy(false); }
+  };
+  if (!editing) return <div className="mb-options"><button className="text-link" onClick={() => setEditing(true)}>不对</button></div>;
+  return <div className="inline-action">
+    <label>你的答案<textarea value={text} maxLength={1000} placeholder={question} autoFocus onChange={e => setText(e.target.value)} /></label>
+    {error && <p className="mb-error" role="alert">{error}</p>}
+    <div className="mb-options"><button className="mb-primary" disabled={busy || !text.trim()} aria-busy={busy} onClick={() => void save()}>改答案</button>
+      <button disabled={busy} onClick={() => { setEditing(false); setError(""); }}>取消</button></div>
+    <small>改了以后，{exec}按你的答案重做这一步，{name} 原来的答案标为已作废。</small></div>;
+}
+
 /** D3 in a sub-session: moni's answers on this task. `count` reports how many, for the read-only note. */
 export function ProxyAnswers({ taskId, name, exec, revision, count }: { taskId: string; name: string; exec: string; revision: number; count?: (n: number) => void }) {
   const [items, setItems] = useState<ProxyAnswerView[]>([]);

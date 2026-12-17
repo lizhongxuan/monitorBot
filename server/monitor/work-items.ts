@@ -1,0 +1,319 @@
+// 2026-12-17 任务页按工作项（参考 Muse：任务 → 工作项 → 工作项详情）。
+// One read model, from records the server already keeps; nothing here is written and nothing is guessed:
+// - moni (the main Bot): taking the task, every planning try (and why one could not be used), naming it, the
+//   acceptance verdicts, rework decisions, answers it gave a sub-Bot, the cards it put to the owner, the owner's
+//   pause / resume / revise, and the result it reported.
+// - each sub-Bot: its trial run, every recorded step of every attempt (monitor_task_attempt_steps for an earlier
+//   attempt, native_run for the current one: the same steps the sub-session lists), its tool cards and its reports.
+// The task list's second line (TaskView.work.latest) and the task page both come from workFor, so they agree.
+import type { QueryResultRow } from "pg";
+import type { StoreTransaction } from "./store/types.ts";
+import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
+import type {
+  TaskStepView, TaskWorkView, WorkGroup, WorkItem, WorkLatest, WorkStatus,
+} from "../../web/monitor/src/task-contract.ts";
+import { stepView } from "./tasks.ts";
+
+/** How many steps of one attempt the task page lists (the newest); the rest are counted as hidden. */
+export const WORK_STEPS_MAX = 200;
+
+const cut = (s: string, n: number) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+const firstLine = (s: string | null | undefined) => (s ?? "").split("\n").map(l => l.trim()).find(Boolean) ?? "";
+const iso = (d: Date | string) => new Date(d).toISOString();
+
+/**
+ * A planning try the validator refused, in plain words (the owner never reads "capability" or "JSON"; the raw
+ * problems stay folded under 看原话). Matches the problem texts spec.ts writes.
+ */
+export function planProblemLine(problems: readonly string[]): string {
+  const kinds: [RegExp, string][] = [
+    [/JSON|json|解析|代码块/, "回复不是能读的安排"],
+    [/title|标题/, "没给这件事起名"],
+    [/brief/, "简报没写清要做什么、怎么算做完"],
+    [/acceptance|checks|检查|验收|脚本|test_report|file_contains|exit_code|猜|原文/, "验收标准写得不对"],
+    [/subBot|name 必填|duty|instructions|capabilit|model|tools|folder|limits|trial|moniTools|temporary|规格|子 Bot/, "子 Bot 的设置写得不对"],
+    [/执行端|连接|拒绝/, "执行端没回应"],
+  ];
+  const hit: string[] = [];
+  for (const p of problems) {
+    const k = kinds.find(([re]) => re.test(p))?.[1] ?? "回复不能用";
+    if (!hit.includes(k)) hit.push(k);
+  }
+  return hit.slice(0, 2).join("；") || "回复不能用";
+}
+
+const CARD_TOPIC: Record<string, string> = {
+  "scope.expand": "扩大权限", "alert.criteria.change": "改提醒条件", "alert.recipient.change": "改提醒发给谁",
+  "code.merge": "合并代码", "production.release": "上线发布", "bot.tools.widen": "给子 Bot 加工具",
+};
+const COMMAND_TITLE = { pause: "按你的话暂停", resume: "按你的话接着做" } as const;
+const COMMAND_STATE: Record<string, [string, WorkStatus]> = {
+  ACCEPTED: ["等执行端确认", "running"], APPLIED: ["已生效", "done"], REJECTED: ["没执行", "failed"],
+  UNKNOWN: ["没确认结果", "failed"], SUPERSEDED: ["被后来的修改取代", "done"],
+};
+
+type TaskRow = {
+  id: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
+  owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
+  watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string } | null;
+  pending: ChatAction | null; steps: unknown[] | null; step_count: number; ended_at: Date | null;
+};
+type StepsRow = { task_id: string; task_revision: number; attempt: number; managed_bot_id: string | null; steps: unknown[] | null; step_count: number; ended_at: Date };
+
+/**
+ * Work items of these tasks (the member's own; RLS and the owner columns both scope it). full=false (the task list)
+ * reads only each attempt's newest step, so the list stays light; the totals are the same either way.
+ */
+export async function workFor(tx: StoreTransaction, taskIds: readonly string[], mainName: string, full = true): Promise<Map<string, TaskWorkView>> {
+  const out = new Map<string, TaskWorkView>();
+  if (!taskIds.length) return out;
+  const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, [...taskIds]];
+  const own = "organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=ANY($4::uuid[])";
+  // The steps of one attempt: all of them (up to WORK_STEPS_MAX newest) on the task page, the last one in the list.
+  const stepsOf = (col: string) => full
+    ? `(SELECT jsonb_agg(s ORDER BY o) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${col})='array' THEN ${col} ELSE '[]'::jsonb END)
+         WITH ORDINALITY AS x(s,o) WHERE o > jsonb_array_length(CASE WHEN jsonb_typeof(${col})='array' THEN ${col} ELSE '[]'::jsonb END)-${WORK_STEPS_MAX})`
+    : `CASE WHEN jsonb_typeof(${col})='array' AND jsonb_array_length(${col})>0 THEN jsonb_build_array(${col}->-1) END`;
+  const count = (col: string) => `CASE WHEN jsonb_typeof(${col})='array' THEN jsonb_array_length(${col}) ELSE 0 END`;
+  const q = <T extends QueryResultRow>(sql: string) => tx.query<T>(sql, keys).then(r => r.rows);
+  // One after another: a transaction is one connection (pg warns on queued concurrent queries).
+  const tasks = await q<TaskRow>(`SELECT t.id,t.created_at,t.updated_at,t.status,t.summary,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,t.kind,t.workspace_path,
+        t.watch_state,t.native_run->'pending' AS pending,${stepsOf("t.native_run->'steps'")} AS steps,${count("t.native_run->'steps'")} AS step_count,
+        NULL::timestamptz AS ended_at
+      FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=ANY($4::uuid[])`);
+  const revisions = await q<{ task_id: string; revision: number; spec: string; created_at: Date }>(`SELECT task_id,revision,left(spec,2000) AS spec,created_at
+      FROM monitor_task_revisions WHERE ${own} ORDER BY revision`);
+  const plans = await q<{ task_id: string; id: string; task_revision: number; purpose: string; round: number; seq: number; status: string; output: { value?: Record<string, unknown> } | null;
+        error: string | null; created_at: Date; updated_at: Date }>(`SELECT task_id,id,task_revision,purpose,round,seq,status,
+        CASE WHEN status='DONE' THEN output END AS output,error,created_at,updated_at
+      FROM monitor_task_plans WHERE ${own} AND purpose IN ('assign','improve','title') ORDER BY created_at,seq`);
+  const attempts = await q<StepsRow>(`SELECT task_id,task_revision,attempt,managed_bot_id,${stepsOf("steps")} AS steps,${count("steps")} AS step_count,ended_at
+      FROM monitor_task_attempt_steps WHERE ${own} ORDER BY task_revision,attempt`);
+  const reports = await q<{ task_id: string; task_revision: number; attempt: number; status: string; source: string; why: string; why_clipped: number; summary: string; clipped: number; artifacts: Record<string, string>; created_at: Date }>(
+      `SELECT task_id,task_revision,attempt,status,source,why,why_clipped,summary,clipped,artifacts,created_at FROM monitor_task_reports WHERE ${own} AND source='block'`);
+  const checks = await q<{ task_id: string; task_revision: number; attempt: number; verdict: "PASSED" | "FAILED"; checks: { name: string; ok: boolean; detail?: string }[]; checked_at: Date }>(
+      `SELECT task_id,task_revision,attempt,verdict,checks,checked_at FROM monitor_task_acceptance_results WHERE ${own} ORDER BY checked_at`);
+  const answers = await q<{ task_id: string; id: string; question: string; answer: string; source_label: string; quote: string; status: string; corrected: string | null;
+        created_at: Date; voided_at: Date | null }>(`SELECT task_id,id,question,answer,source_label,quote,status,corrected,created_at,voided_at
+      FROM monitor_proxy_answers WHERE ${own} ORDER BY created_at,id`);
+  const cards = await q<{ task_id: string; id: string; task_revision: number; action: string; action_digest: string; state: string; decision: { behavior?: string; message?: string } | null;
+        request: { target?: string } | null; expires_at: Date; created_at: Date; decided_at: Date | null; consumed_at: Date | null; void_reason: string | null }>(
+      `SELECT task_id,id,task_revision,action,action_digest,state,decision,request,expires_at,created_at,decided_at,consumed_at,void_reason
+      FROM monitor_confirmations WHERE ${own} ORDER BY created_at`);
+  const commands = await q<{ task_id: string; id: string; kind: "pause" | "resume" | "revise"; status: string; requested_at: Date; acked_at: Date | null }>(
+      `SELECT task_id,id,kind,status,requested_at,acked_at FROM monitor_task_commands WHERE ${own} AND kind<>'revise' ORDER BY requested_at`);
+  const blocked = await q<{ task_id: string; id: string; status: string; tool: string | null; created_at: Date }>(`SELECT task_id,id,status,payload->>'tool' AS tool,created_at
+      FROM monitor_setting_asks WHERE ${own} AND kind='tool.blocked' ORDER BY created_at`);
+  const results = await q<{ task_id: string; to_status: string; at: Date }>(`SELECT task_id,to_status,max(at) AS at FROM monitor_task_events
+      WHERE ${own} AND to_status IN ('DONE','FAILED','CANCELLED') GROUP BY task_id,to_status`);
+
+  // Sub-Bot names (every bot any attempt or plan of these tasks used) and the trial runs of a sub-Bot created for them.
+  const bots = (await tx.query<{ id: string; name: string; capability: string; creator_task_id: string | null }>(
+    `SELECT id::text AS id,name,capability,creator_task_id::text AS creator_task_id FROM monitor_managed_bots
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND (creator_task_id=ANY($4::uuid[]) OR id::text IN (SELECT managed_bot_id FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
+          AND user_id=$3 AND id=ANY($4::uuid[]) AND managed_bot_id IS NOT NULL)
+        OR id::text IN (SELECT managed_bot_id FROM monitor_task_attempt_steps WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+          AND task_id=ANY($4::uuid[]) AND managed_bot_id IS NOT NULL)
+        OR capability IN (SELECT p.output->'value'->'plan'->>'capability' FROM monitor_task_plans p WHERE p.organization_id=$1 AND p.project_id=$2
+          AND p.user_id=$3 AND p.task_id=ANY($4::uuid[]) AND p.purpose='assign' AND p.status='DONE'))`, keys)).rows;
+  const trials = (await tx.query<{ managed_bot_id: string; creator: string; status: string; started_at: Date; finished_at: Date | null;
+      evidence: { name: string; ok: boolean; detail?: string }[] | null }>(`SELECT r.managed_bot_id::text AS managed_bot_id,b.creator_task_id::text AS creator,
+      r.status,r.started_at,r.finished_at,r.evidence FROM monitor_managed_bot_runs r JOIN monitor_managed_bots b ON b.id=r.managed_bot_id
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.kind='trial' AND b.creator_task_id=ANY($4::uuid[]) ORDER BY r.started_at`, keys)).rows;
+  const botName = (id: string | null) => bots.find(b => b.id === id)?.name ?? "子 Bot";
+  const byCap = (cap: unknown) => bots.find(b => b.capability === cap);
+  const of = <T extends { task_id: string }>(rows: T[], id: string) => rows.filter(r => r.task_id === id);
+
+  for (const t of tasks) {
+    const moni: WorkItem[] = [];
+    const subs = new Map<string, { group: WorkGroup }>();
+    const sub = (botId: string | null) => {
+      // A task the main Bot runs itself (a concurrent session) has its steps under moni.
+      if (!botId) return undefined;
+      let g = subs.get(botId);
+      if (!g) { g = { group: { actor: { kind: "sub", name: botName(botId), botId }, items: [], attempts: [] } }; subs.set(botId, g); }
+      return g.group;
+    };
+    const into = (botId: string | null) => sub(botId)?.items ?? moni;
+    const rev = of(revisions, t.id);
+    // 1. moni takes the task (and every new version of what you asked).
+    const first = rev.find(r => r.revision === 1);
+    moni.push({ id: "accept", kind: "accept", at: iso(t.created_at), title: "接下这件事", line: cut(firstLine(first?.spec) || "（没有原话）", 120), status: "done",
+      ...(first?.spec ? { detail: { text: first.spec } } : {}) });
+    for (const r of rev.filter(r => r.revision > 1)) moni.push({ id: "revision:" + r.revision, kind: "revise", at: iso(r.created_at),
+      title: `按你改的要求重做（第 ${r.revision} 版）`, line: cut(firstLine(r.spec), 120), status: "done", detail: { text: r.spec } });
+    // 2. Planning: each try is one item; a refused one says why in plain words, its raw problems folded.
+    for (const p of of(plans, t.id)) {
+      const value = p.output?.value ?? {};
+      const at = iso(p.updated_at);
+      const n = p.seq;
+      if (p.purpose === "title") {
+        if (p.status === "DONE" && typeof value === "string") moni.push({ id: "plan:" + p.id, kind: "title", at, title: "给这件事起名", line: cut(String(value), 80), status: "done" });
+        continue;
+      }
+      if (p.purpose === "improve") {
+        const v = value as { kind?: string; message?: string; reason?: string; instructions?: string };
+        if (p.status === "DONE") moni.push({ id: "plan:" + p.id, kind: "improve", at, status: "done",
+          title: v.kind === "config" ? `验收没过，给子 Bot 换了做法（第 ${p.round} 次返工）` : `验收没过，让子 Bot 返工（第 ${p.round} 次）`,
+          line: cut(firstLine(v.kind === "config" ? v.reason : v.message), 120), detail: { text: (v.kind === "config" ? v.instructions : v.message) ?? "" } });
+        else if (p.status === "SENDING" || p.status === "SENT") moni.push({ id: "plan:" + p.id, kind: "improve", at, status: "running",
+          title: `正在想怎么返工（第 ${p.round} 次）`, line: "看验收没过的地方，决定返工还是换做法" });
+        else moni.push(refused(p.id, at, `返工方案第 ${n} 次不能用`, p.error));
+        continue;
+      }
+      // assign
+      const round = p.round ? `重新设计第 ${p.round} 轮 · ` : "";
+      if (p.status === "SENDING" || p.status === "SENT") { moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "running",
+        title: `${round}正在安排怎么做（第 ${n} 次）`, line: "写简报、选子 Bot、定验收标准" }); continue; }
+      if (p.status !== "DONE") { moni.push(refused(p.id, at, `${round}第 ${n} 次安排没排出`, p.error)); continue; }
+      if (typeof value.ask === "string") { moni.push({ id: "plan:" + p.id, kind: "plan_ask", at, status: "done",
+        title: "信息不够，回主会话问你", line: cut(value.ask, 120), detail: { text: value.ask } }); continue; }
+      const plan = (value.plan ?? {}) as { brief?: string; title?: string; capability?: string; checks?: { kind?: string; path?: string; text?: string }[] };
+      const spec = value.spec as { name?: string } | null | undefined;
+      const who = spec?.name ?? byCap(plan.capability)?.name ?? "子 Bot";
+      moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "done", title: `写好简报，交给「${who}」${spec ? "（新建）" : ""}`,
+        line: cut(firstLine(plan.brief).replace(/^要做什么：/, "") || plan.title || "", 120),
+        detail: { ...(plan.brief ? { text: plan.brief } : {}),
+          ...(plan.checks?.length ? { raw: plan.checks.map(c => [c.kind, c.path, c.text].filter(Boolean).join(" · ")).slice(0, 16) } : {}) } });
+    }
+    // 3. The trial of a sub-Bot created for this task (its own first run, before the task reaches it).
+    for (const r of trials.filter(r => r.creator === t.id)) {
+      const ok = r.status === "PASSED", live = r.status === "SENDING" || r.status === "RUNNING";
+      into(r.managed_bot_id).push({ id: "trial:" + r.managed_bot_id + ":" + iso(r.started_at), kind: "trial", at: iso(r.finished_at ?? r.started_at),
+        status: live ? "running" : ok ? "done" : "failed", title: live ? "正在试跑" : ok ? "试跑通过" : "试跑没通过",
+        line: live ? "先做一个样例，过了才接这件事" : (r.evidence ?? []).filter(c => !c.ok).map(c => c.name).join("；") || `${(r.evidence ?? []).length} 项检查通过`,
+        ...(r.evidence?.length ? { detail: { checks: r.evidence } } : {}) });
+    }
+    // 4. Steps of every attempt: earlier ones as recorded when they ended, the current one live.
+    const runs: StepsRow[] = [...of(attempts, t.id),
+      ...(t.step_count ? [{ task_id: t.id, task_revision: t.revision, attempt: t.attempt, managed_bot_id: t.owner_kind === "sub" ? t.managed_bot_id : null,
+        steps: t.steps, step_count: t.step_count, ended_at: t.updated_at }] : [])];
+    const live = ["RUNNING", "PAUSING"].includes(t.status);
+    for (const a of runs) {
+      const steps = (a.steps ?? []).flatMap(s => stepView(s) ?? []);
+      const g = sub(a.managed_bot_id);
+      g?.attempts!.push({ attempt: a.attempt, steps: a.step_count, hidden: Math.max(0, a.step_count - steps.length) });
+      const current = a.task_revision === t.revision && a.attempt === t.attempt;
+      steps.forEach((s, i) => {
+        const index = a.step_count - steps.length + i + 1;
+        const last = current && live && i === steps.length - 1;
+        into(a.managed_bot_id).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, last ? "running" : s.result === "失败" ? "failed" : "done"));
+      });
+    }
+    // 5. What the sub-Bot said about an attempt (its word, not the verdict).
+    for (const r of of(reports, t.id)) {
+      if (r.status === "none") continue;
+      const botId = runs.find(a => a.task_revision === r.task_revision && a.attempt === r.attempt)?.managed_bot_id ?? (t.owner_kind === "sub" ? t.managed_bot_id : null);
+      const said = r.status === "done" ? "汇报：做完了" : r.status === "blocked" ? "汇报：做不下去" : "问了一个问题";
+      const files = Object.entries(r.artifacts ?? {}).map(([label, path]) => ({ label, path: String(path) }));
+      into(botId).push({ id: `report:${r.task_revision}:${r.attempt}`, kind: "report", at: iso(r.created_at), attempt: r.attempt,
+        status: r.status === "blocked" ? "failed" : "done", title: said, line: cut(r.status === "done" ? r.summary : r.why || r.summary, 120),
+        // The block keeps 300 / 500 characters; what was cut is said, and the whole text is in the sub-session.
+        detail: { text: [r.why && r.why + clippedNote(r.why_clipped), r.summary && r.summary + clippedNote(r.clipped)].filter(Boolean).join("\n\n"),
+          ...(files.length ? { files } : {}), selfReported: true } });
+    }
+    // 6. The server's verdict on each attempt, and a check running now.
+    for (const c of of(checks, t.id)) {
+      const failed = c.checks.filter(x => !x.ok);
+      moni.push({ id: `check:${c.task_revision}:${c.attempt}`, kind: "check", at: iso(c.checked_at), attempt: c.attempt,
+        status: c.verdict === "PASSED" ? "done" : "failed", title: c.verdict === "PASSED" ? `验收通过（${c.checks.length} 项）` : `验收没过（${failed.length}/${c.checks.length} 项没过）`,
+        line: c.verdict === "PASSED" ? "按验收标准逐项查了做出来的东西" : cut(failed.map(x => x.name).join("；"), 120), detail: { checks: c.checks } });
+    }
+    if (t.status === "CHECKING") moni.push({ id: "check:now", kind: "check", at: iso(t.updated_at), status: "running", title: "正在验收", line: "按验收标准查做出来的东西，不看子 Bot 自己怎么说" });
+    // 7. moni's answers for the sub-Bot.
+    for (const a of of(answers, t.id)) moni.push({ id: "answer:" + a.id, kind: "answer", at: iso(a.created_at), status: "done",
+      title: a.status === "VOID" ? "替你答的被你改了" : "替你答了子 Bot 的问题", line: cut(`问：${a.question} 答：${a.status === "VOID" && a.corrected ? a.corrected : a.answer}`, 120),
+      detail: { text: `子 Bot 问：${a.question}\n${mainName} 答：${a.answer}\n出处：${a.source_label}「${a.quote}」` + (a.status === "VOID" ? `\n你改成：${a.corrected ?? ""}` : ""),
+        ...(a.status === "ACTIVE" ? { proxyId: a.id } : {}) } });
+    // 8. Cards put to the owner. A tool permission is the sub-Bot's step; every other card is moni asking (D3: a sub-Bot never asks you itself).
+    const now = Date.now();
+    for (const c of of(cards, t.id)) {
+      const open = c.state === "PENDING" && c.expires_at.getTime() > now;
+      const pending = open && t.pending && t.pending.id === c.action_digest ? t.pending : null;
+      const state = open ? "open" : c.state === "REVOKED" ? "voided" : c.state === "EXPIRED" || (["PENDING", "APPROVED"].includes(c.state) && c.expires_at.getTime() <= now) ? "expired"
+        : c.state === "DENIED" || c.decision?.behavior === "deny" ? "rejected" : "approved";
+      const answered = { approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了", open: "等你决定" }[state];
+      const topic = CARD_TOPIC[c.action];
+      const ask = pending?.kind === "question" ? pending.title : pending?.kind === "permission" ? `要用 ${pending.tool}` : undefined;
+      const title = c.action === "tool.permission" ? (ask ?? "要用一个工具") + "，等你同意" : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
+      const reason = c.void_reason ?? (c.decision?.message ? "你答：" + c.decision.message : undefined);
+      const about = c.request?.target ?? (pending?.kind === "question" ? pending.plain ?? firstLine(pending.detail) : pending?.kind === "permission" ? pending.input : "");
+      const item: WorkItem = { id: "card:" + c.id, kind: "card", at: iso(open ? c.created_at : c.consumed_at ?? c.decided_at ?? c.created_at),
+        status: open ? "ask" : state === "rejected" ? "failed" : "done",
+        title: cut(title, 80), line: open ? cut(about, 120) || "在下面直接答" : answered + (reason ? " · " + cut(reason, 80) : ""),
+        detail: { card: { state, ...(reason ? { reason } : {}), ...(open ? { confirmationId: c.id } : {}) } } };
+      (c.action === "tool.permission" ? into(t.owner_kind === "sub" ? t.managed_bot_id : null) : moni).push(item);
+    }
+    for (const b of of(blocked, t.id)) into(t.owner_kind === "sub" ? t.managed_bot_id : null).push({ id: "blocked:" + b.id, kind: "card", at: iso(b.created_at),
+      status: b.status === "OPEN" ? "ask" : "done", title: `要用的工具「${b.tool ?? "?"}」被你关了`, line: b.status === "OPEN" ? "打开它，或让它换个做法" : "你已经答了" });
+    // 9. Your pause / resume (a revise is its own version above).
+    for (const c of of(commands, t.id)) {
+      const [state, status] = COMMAND_STATE[c.status] ?? ["没确认结果", "failed"];
+      moni.push({ id: "command:" + c.id, kind: "command", at: iso(c.acked_at ?? c.requested_at), status, title: COMMAND_TITLE[c.kind as "pause" | "resume"], line: state });
+    }
+    // 10. A monitor the server keeps re-checking (no Bot runs these).
+    const w = t.watch_state;
+    if (t.kind === "monitor" && w?.runs) moni.push({ id: "watch", kind: "check", at: w.lastRunAt ?? iso(t.updated_at), status: w.lastOk === false ? "failed" : "done",
+      title: `定时检查了 ${w.runs} 次`, line: cut(w.lastDetail ?? "", 120) || (w.lastOk === false ? "最近一次没过" : "最近一次通过") });
+    // 11. What moni told you at the end.
+    if (["DONE", "FAILED", "CANCELLED"].includes(t.status)) {
+      const at = of(results, t.id).find(r => r.to_status === t.status)?.at ?? t.updated_at;
+      moni.push({ id: "result", kind: "result", at: iso(at), status: t.status === "DONE" ? "done" : "failed",
+        title: t.status === "DONE" ? "把结果告诉你" : t.status === "CANCELLED" ? "这件已取消" : "没做成，告诉你了", line: cut(t.summary, 120),
+        detail: { text: t.summary, ...(t.workspace_path ? { files: [{ label: t.status === "DONE" ? "做好的文件在" : "工作文件夹", path: t.workspace_path }] } : {}) } });
+    }
+    const order = (a: WorkItem, b: WorkItem) => Date.parse(a.at) - Date.parse(b.at);
+    const groups: WorkGroup[] = [{ actor: { kind: "main", name: mainName, botId: null }, items: moni.sort(order) },
+      ...[...subs.values()].map(s => ({ ...s.group, items: s.group.items.sort(order) }))];
+    // A step past WORK_STEPS_MAX (or not read for the list) still counts: the same number the sub-session shows.
+    const hidden = groups.flatMap(g => g.attempts ?? []).reduce((n, a) => n + a.hidden, 0);
+    const total = groups.reduce((n, g) => n + g.items.length, 0) + hidden;
+    // The list row's middle line: the item running now (or waiting for you), else the newest item; on a tie
+    // (same millisecond) the one listed later, which is the later step of the record.
+    let newest: { g: WorkGroup; i: WorkItem } | undefined, active: typeof newest;
+    for (const g of groups) for (const i of g.items) {
+      if (!newest || Date.parse(i.at) >= Date.parse(newest.i.at)) newest = { g, i };
+      if ((i.status === "running" || i.status === "ask") && (!active || Date.parse(i.at) >= Date.parse(active.i.at))) active = { g, i };
+    }
+    newest = active ?? newest;
+    const latest: WorkLatest | undefined = newest && { actor: newest.g.actor.name, title: newest.i.title, line: newest.i.line, at: newest.i.at, status: newest.i.status };
+    out.set(t.id, { taskId: t.id, revision: t.revision, groups: groups.map(g => g.attempts?.length ? g : (({ attempts: _a, ...rest }) => rest)(g)),
+      total, ...(latest ? { latest } : {}) });
+  }
+  return out;
+}
+
+/**
+ * A step item ("step:<revision>:<attempt>:<n>") as stored: the sub-session thread and the hashed id of the upstream
+ * line it came from, so its tool input / output can be read on demand (the stored step keeps neither, by design).
+ * null: no such task for this member. undefined: not a step, or the record has no line id.
+ */
+export async function stepRecord(tx: StoreTransaction, taskId: string, workId: string): Promise<{ thread: string | null; line: string } | null | undefined> {
+  const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId];
+  const task = (await tx.query<{ thread_id: string | null; revision: number; attempt: number; steps: unknown }>(`SELECT thread_id,revision,attempt,native_run->'steps' AS steps
+      FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, keys)).rows[0];
+  if (!task) return null;
+  const m = /^step:(\d{1,6}):(\d{1,6}):(\d{1,6})$/.exec(workId);
+  if (!m) return undefined;
+  const [revision, attempt, n] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const steps = revision === task.revision && attempt === task.attempt ? task.steps
+    : (await tx.query<{ steps: unknown }>(`SELECT steps FROM monitor_task_attempt_steps WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND task_id=$4 AND task_revision=$5 AND attempt=$6`, [...keys, revision, attempt])).rows[0]?.steps;
+  const raw = Array.isArray(steps) ? steps[n - 1] as { id?: unknown } | undefined : undefined;
+  return typeof raw?.id === "string" && /^[a-f0-9]{32}$/.test(raw.id) ? { thread: task.thread_id, line: raw.id } : undefined;
+}
+
+const clippedNote = (n: number) => n > 0 ? `…（已截去 ${n} 字，原文见子会话）` : "";
+
+function refused(id: string, at: string, title: string, error: string | null): WorkItem {
+  let problems: string[] = [];
+  try { const p = JSON.parse(error ?? "[]"); problems = Array.isArray(p) ? p.map(String) : [String(p)]; } catch { problems = error ? [error] : []; }
+  return { id: "plan:" + id, kind: "plan", at, status: "failed", title, line: planProblemLine(problems), ...(problems.length ? { detail: { raw: problems } } : {}) };
+}
+
+function stepItem(s: TaskStepView, id: string, attempt: number, status: WorkStatus): WorkItem {
+  return { id, kind: "step", at: new Date(s.at).toISOString(), attempt, status, title: s.label,
+    line: cut(s.target || s.summary || (s.result ? "结果：" + s.result : ""), 120),
+    detail: { ...(s.summary ? { text: s.summary } : {}), ...(s.tool ? { tool: s.tool } : {}), ...(s.target ? { target: s.target } : {}) } };
+}

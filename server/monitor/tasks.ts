@@ -7,7 +7,9 @@ import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
   type TaskCommandBody, type TaskCommandView, type TaskConfirmationExplain, type TaskCounts, type TaskStatus, type TaskStepView, type TaskView,
+  type TaskWorkView,
 } from "../../web/monitor/src/task-contract.ts";
+import { workFor } from "./work-items.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
 // PA-01 store: tasks, sessions and the main Bot's name. Every query is scoped
@@ -282,7 +284,27 @@ export async function getTask(tx: StoreTransaction, id: string): Promise<TaskVie
   const meter = (await tx.query<{ used: number; budget: number; estimated: boolean }>(`SELECT thread_tokens AS used,token_budget AS budget,tokens_estimated AS estimated
     FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND thread_tokens IS NOT NULL ORDER BY at DESC LIMIT 1`, [...owner(tx), id])).rows[0];
   if (meter) view.tokens = { used: meter.used, budget: meter.budget, left: Math.max(0, meter.budget - meter.used), estimated: meter.estimated };
+  await withWork(tx, [view], await assistantName(tx));
   return view;
+}
+
+/**
+ * 2026-12-17: each task's work-item count and newest item (the list row's second line), from the same read as the
+ * task page (work-items.ts). shortcut: a planning try or a report that does not touch the task row reaches a
+ * change-set poll only with the next task change or the full reread (every sixth poll); the open task's page reads
+ * GET /tasks/:id/work itself.
+ */
+async function withWork(tx: StoreTransaction, views: TaskView[], mainName: string) {
+  const work = await workFor(tx, views.map(v => v.id), mainName, false);
+  for (const v of views) {
+    const w = work.get(v.id);
+    if (w) v.work = { total: w.total, ...(w.latest ? { latest: w.latest } : {}) };
+  }
+}
+
+/** GET /tasks/:id/work: the task's work items, grouped by who did them. */
+export async function taskWork(tx: StoreTransaction, id: string): Promise<TaskWorkView | undefined> {
+  return (await workFor(tx, [id], await assistantName(tx))).get(id);
 }
 
 // R4 integration (line B2 PA-15 -> tasks): a monitoring rule set up for a task
@@ -512,7 +534,9 @@ export async function taskChanges(tx: StoreTransaction, since?: string, options:
   // One transaction overflowing the cap (first===last) would re-return forever; fall back to the snapshot then.
   const cursor = capped && last !== first ? last! : snapshotXmin;
   const name = await assistantName(tx);
-  return { items: result.rows.map(r => taskView(r, name)), counts: await taskCounts(tx), cursor };
+  const items = result.rows.map(r => taskView(r, name));
+  await withWork(tx, items, name);
+  return { items, counts: await taskCounts(tx), cursor };
 }
 
 const TURN_TO_TASK: Record<string, TaskStatus> = {
