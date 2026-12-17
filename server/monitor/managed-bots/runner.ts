@@ -702,8 +702,23 @@ async function wait(deps: ManagedDeps, user: StoreScope, job: StoredJob, delayMs
  * wait (checked again every 10 minutes) and the owner is reminded once a day.
  * Returns true when the job was parked.
  */
-async function parkedOverBudget(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload): Promise<boolean> {
-  const budget = await deps.database.transaction(user, tx => taskBudgetLeft(tx));
+/**
+ * F1 (round 2): count the member's daily spend and reserve this plan row in ONE transaction under a per-member
+ * advisory lock. Two concurrent assigns of the same member serialize on the lock, so the second counts the first's
+ * reservation and sees no budget left — the daily cap can no longer be passed by both. Returns the budget as counted.
+ */
+export async function reserveTaskBudget(database: MonitorDatabase, user: StoreScope, taskId: string, revision: number, round: number, purpose: PlanPurpose):
+  Promise<{ used: number; limit: number; left: number }> {
+  return database.transaction(user, async tx => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task-budget", ...owner(tx)])]);
+    const b = await taskBudgetLeft(tx);
+    if (b.left > 0) await newPlan(tx, taskId, revision, purpose, round, 1, null);
+    return b;
+  });
+}
+
+async function parkedOverBudget(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: TaskJobPayload, round: number, purpose: PlanPurpose): Promise<boolean> {
+  const budget = await reserveTaskBudget(deps.database, user, p.taskId, p.revision, round, purpose);
   if (budget.left > 0) return false;
   const note = taskBudgetNote(budget);
   await wait(deps, user, job, 10 * 60_000, note, p);
@@ -884,7 +899,11 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { task, main } = ctx;
   if (!main) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "没有可用的主 Bot，无法安排子 Bot", "QUEUED")
     : wait(deps, user, job, 5_000, "等待主 Bot 连接", p);
-  if (await parkedOverBudget(deps, user, job, p)) return;
+  // 1. The main Bot plans this revision. Round n > 0 is a redesign after the sub-Bot of round n-1 failed its trial.
+  // F1: the round is known before the budget claim, so the claim can reserve this round's plan row atomically.
+  const round = await database.transaction(user, tx => tx.query<{ n: number }>(`SELECT coalesce(max(round),0)::int AS n FROM monitor_task_plans
+    WHERE task_id=$1 AND task_revision=$2 AND purpose='assign'`, [p.taskId, p.revision])).then(r => r.rows[0]!.n);
+  if (await parkedOverBudget(deps, user, job, p, round, "assign")) return;
   let workspace = task.workspace_path;
   if (!workspace) {
     workspace = await taskWorkspace(deps.root, task.id);
@@ -892,9 +911,6 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       AND user_id=$3 AND id=$4 AND workspace_path IS NULL`, [...owner(tx), p.taskId, workspace]));
   }
   const scopeNow = await authorizedScope(deps.root);
-  // 1. The main Bot plans this revision. Round n > 0 is a redesign after the sub-Bot of round n-1 failed its trial.
-  const round = await database.transaction(user, tx => tx.query<{ n: number }>(`SELECT coalesce(max(round),0)::int AS n FROM monitor_task_plans
-    WHERE task_id=$1 AND task_revision=$2 AND purpose='assign'`, [p.taskId, p.revision])).then(r => r.rows[0]!.n);
   let allowed: ModelChoice[] | undefined;
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
@@ -1691,7 +1707,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (!ctx) return finish(deps, scope, job, { stale: true });
   const { task, v, evidence, main } = ctx;
   if (!main) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "没有可用的主 Bot，无法安排返工", "QUEUED") : wait(deps, user, job, 5_000, "等待主 Bot 连接", p);
-  if (await parkedOverBudget(deps, user, job, p)) return;
+  if (await parkedOverBudget(deps, user, job, p, round, "improve")) return;
   const failedEvidence = evidence.filter(c => !c.ok);
   const planned = await drivePlan<{ kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string; version?: number }>(deps, user, {
     taskId: p.taskId, revision: p.revision, purpose: "improve", round, profile: main,

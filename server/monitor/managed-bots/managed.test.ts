@@ -21,7 +21,7 @@ import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
 import { checksDirOf } from "./acceptance.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
@@ -1286,6 +1286,31 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(view.summary).toContain("每日上限");
       expect(fake.messages.length).toBe(sent);
       expect(await q("SELECT 1 FROM monitor_reminders WHERE dedupe_key LIKE 'task-budget:%'")).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = saved;
+    }
+  });
+
+  it("F1 (round 2): two concurrent assigns of one member under a daily limit of 1 reserve at most one slot", async () => {
+    const saved = process.env.MONITOR_TASK_DAILY_LIMIT;
+    try {
+      const a = await accept("[F1a] 做事一");
+      const b = await accept("[F1b] 做事二");
+      // The shared test schema already spent some budget today; leave room for exactly one more.
+      const used = Number((await q<{ n: number }>(`SELECT
+        (SELECT count(*) FROM monitor_task_plans WHERE created_at >= date_trunc('day',clock_timestamp()))
+      + (SELECT count(*) FROM monitor_managed_bot_runs WHERE started_at >= date_trunc('day',clock_timestamp()))::int AS n`))[0]!.n);
+      process.env.MONITOR_TASK_DAILY_LIMIT = String(used + 1);
+      const plansBefore = (await q("SELECT 1 FROM monitor_task_plans WHERE purpose='assign' AND task_id IN ($1,$2)", [a.id, b.id])).length;
+      // Two workers claim the budget at the same instant, each for its own task's assign plan. The per-member lock
+      // serializes them, so only one is under the cap; the old code read the same "还剩 1" twice and spent 2.
+      const [ra, rb] = await Promise.all([
+        reserveTaskBudget(database, user, a.id, 1, 0, "assign"),
+        reserveTaskBudget(database, user, b.id, 1, 0, "assign"),
+      ]);
+      expect([ra, rb].filter(r => r.left > 0)).toHaveLength(1);
+      const plansAfter = (await q("SELECT 1 FROM monitor_task_plans WHERE purpose='assign' AND task_id IN ($1,$2)", [a.id, b.id])).length;
+      expect(plansAfter - plansBefore).toBe(1);
     } finally {
       if (saved === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = saved;
     }
