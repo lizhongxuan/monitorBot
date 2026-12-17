@@ -37,7 +37,10 @@
 | GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线；工单返回 `silencedUntil`。 |
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
 | GET | `/api/monitor/health` | 返回当前操作者可见的采集、可执行积压、未来定时任务、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。`metrics` 另含近 24 小时内更新的失败操作数 `failedOperations24h`、同期新建且未静默通知数 `notifications24h` 及其中已送达数 `deliveredNotifications24h`。 |
-| GET | `/api/monitor/notifications` | 查询通知及送达状态。`channel` 仅返回“站内通知”或“其他通道”。 |
+| GET | `/api/monitor/notifications` | 查询通知及送达状态。`channel` 仅返回“站内通知”或“其他通道”。`kind` 为通知类别：`RISK_ALERT`（风险告警）、`REVIEW_REMINDER`（人工复核提醒）、`RECOVERY`（恢复通知），由迁移 `076_notice_kind.sql` 落库，旧行按 summary 回填。 |
+| GET | `/api/monitor/pending` | 「等你决定」计数的唯一来源，返回 `PendingView`（见 `web/monitor/src/pending-contract.ts`）：`main`/`tasks`/`anomalies`/`monitors` 四分项，`total` 恒等于四项之和；`items[]` 每条 `{part,kind,id,title,taskId}`，`kind` 取 `task`/`ask`/`revoke`/`event`/`rule`/`collector`/`gap`/`plugin`/`source-off`。头部、进度面板、跳转按钮、任务页、异常页都读它。 |
+
+`/api/monitor/health` 另含 `latency[]`，即「发现与送达时延」表的数据源：每条 `{eventId,title,mode,happenedAt,receivedAt,triggeredAt,judgedAt,deliveredAt,shownAt,occurToFindMs,findToNotifyMs,missing[]}`。`occurToFindMs` 为发生 → 发现、`findToNotifyMs` 为发现 → 通知；缺时间戳的阶段为 `null`，`missing[]` 写明原因（如来源没给发生时间、已静默没有送达、送达失败、还没送达）。
 
 事件动作 `silence` 可附带整数 `silenceMinutes`（1–10080，默认 60）。响应包含静默截止时间 `silencedUntil`。截止时 Worker 恢复静默前的工单和事件状态；最新结论仍为 `RISK` 或 `UNKNOWN` 时，创建一条新的站内通知。恢复或其他人工动作会清除静默截止时间，旧到期任务随后无副作用。该功能使用本地站内通知适配器。
 
