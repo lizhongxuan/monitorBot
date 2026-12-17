@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BARE_REPLY, handoverSpec } from "./tasks.ts";
 import { delegationAnswer } from "../routes/monitor/chat.ts";
+import { mainInstruction } from "../routes/monitor/native-bots.ts";
 
 describe("R9: a hand-over carries the conversation, not just the last line", () => {
   it("tells a bare agreement from a request of its own", () => {
@@ -17,6 +18,11 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(many).not.toContain("第2句");
     expect(many).toContain("第3句");
     expect(many.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
+  });
+  it("the main Bot's prompt says how to talk to the owner (X27, G1/G9: no 子 Bot, 子会话 or task numbers)", () => {
+    const text = mainInstruction("monitorbot-x");
+    expect(text).toContain("不提子 Bot、助手名、子会话、任务编号");
+    expect(text).toContain("之后不报进度");
   });
   it("the main session's reply does not call the task 可以 while its brief is being written", () => {
     // Test cases G1/G9: what moni will do, never the task number, 子会话 or 子 Bot.
