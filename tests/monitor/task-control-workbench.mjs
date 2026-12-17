@@ -264,7 +264,9 @@ try {
 
   // Revise from the task page: the main session opens with the task named; a 409 is explained.
   await openTask("订单导出");
-  // Retest2 P2-1: the sub-Bot task's token use against its budget shows under 现在在哪一步, and an estimated figure is labelled 估算.
+  // Retest2 P2-1: the sub-Bot task's token use against its budget shows on the task (2026-12-17: under 更多 on the
+  // task's head card, which stays the work list's head), and an estimated figure is labelled 估算.
+  await detail.locator(".task-card").getByRole("button", { name: "更多", exact: true }).click();
   await detail.getByRole("heading", { name: "Token 用量" }).waitFor();
   const tokenText = await detail.locator(".task-tokens").innerText();
   assert.match(tokenText, /估算/);
@@ -289,12 +291,16 @@ try {
   assert.equal(await page.locator(".revise-choice").count(), 0);
 
   // Acceptance: only a passed check of the current revision is "已交付"; older results are archive only.
+  // 2026-12-17: 验收 opens from the task's head card (标题 · 目标 · 验收 · 等你决定).
+  const showAcceptance = () => detail.locator(".task-card").getByRole("button", { name: "验收", exact: true }).click();
   await openTask("周报整理");
+  await showAcceptance();
   await detail.getByText("已交付 · 验收通过").waitFor();
   assert.match(await detail.innerText(), /字段齐全[\s\S]*金额核对[\s\S]*12 条一致/);
   await detail.getByText("旧版本，仅归档", { exact: true }).first().click();
   assert.match(await detail.innerText(), /第 1 版 · 第 1 次 · 需求已更新：旧版缺客户名称列/);
   await openTask("依赖检查");
+  await showAcceptance();
   await detail.getByText("已完成，未验收").waitFor();
   assert.doesNotMatch(await detail.innerText(), /已交付/);
   assert.match(await detail.innerText(), /还没有验收证据/);

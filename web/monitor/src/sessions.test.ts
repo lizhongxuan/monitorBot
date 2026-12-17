@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, mergeTasks, recentRows, rowBot, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -265,5 +265,22 @@ describe("design round 11: the task list, the left list and the task page addres
     expect(hashTask(taskHash(id))).toBe(id);
     expect(hashTask("#tasks/ask")).toBeUndefined();
     expect(hashTask("#tasks/t/../x")).toBeUndefined();
+  });
+  it("#tasks/t/<id>/w/<item> opens one work item of that task", () => {
+    const id = "00000000-0000-4000-8000-000000000003";
+    const hash = taskHash(id, "step:1:2:5");
+    expect(hash).toBe(`#tasks/t/${id}/w/step%3A1%3A2%3A5`);
+    expect(hashTask(hash)).toBe(id);
+    expect(hashWork(hash)).toBe("step:1:2:5");
+    expect(hashWork(taskHash(id))).toBeUndefined();
+    expect(hashWork(`#tasks/t/${id}/w/%E0%A4%A`)).toBeUndefined();
+    expect(hashTask(`#tasks/t/${id}/w/a/b`)).toBeUndefined();
+  });
+  it("the list row's middle line: who and the item running now; an ended task says its last result", () => {
+    const latest = { actor: "代码助手", title: "写入文件", line: "src/export/orders.ts", at: "2026-12-17T10:52:00Z", status: "running" as const };
+    expect(rowLine(row("a", { status: "RUNNING", work: { total: 9, latest } }))).toBe("代码助手 · 写入文件");
+    expect(rowLine(row("a", { status: "FAILED", work: { total: 8, latest: { ...latest, actor: "moni", title: "没做成，告诉你了", line: "6 次都没排出能执行的安排", status: "failed" } } })))
+      .toBe("moni · 6 次都没排出能执行的安排");
+    expect(rowLine(row("a", { status: "RUNNING", exec: "正在安排子 Bot" }))).toBe("正在安排子 Bot · 还没开始");
   });
 });

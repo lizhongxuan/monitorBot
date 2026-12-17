@@ -70,8 +70,19 @@ export interface SubRow {
   /** D2 定法 8: the standing 细查记录 row and how many triages (sections) it holds. */
   triage?: true;
   sections?: number;
+  /** 2026-12-17: the task's work-item count and newest item (the list row's second line). */
+  work?: TaskView["work"];
   /** 2026-12-17: opened with the left 「+」; the main Bot answers here and the owner can type. */
   direct?: true;
+}
+
+/** 2026-12-17: a task row's second line: who did the newest work item and what it was; before any item, where it is. */
+export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps">): string {
+  // The server's latest is the item running now (or waiting for you), else the newest; an ended task says its result.
+  const w = row.work?.latest;
+  if (!w) return `${row.exec} · ${taskStepText(row)}`;
+  const ended = ["DONE", "FAILED", "CANCELLED"].includes(row.status ?? "");
+  return `${w.actor} · ${ended ? w.line || w.title : w.title}`;
 }
 
 /**
@@ -260,7 +271,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
       // Retest H P2: an ended task's leftover card is not 等你决定.
       ...((t.confirmation || t.toolBlocked) && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
-      ...(t.workspacePath ? { folder: t.workspacePath } : {}) });
+      ...(t.workspacePath ? { folder: t.workspacePath } : {}), ...(t.work ? { work: t.work } : {}) });
   }
   for (const c of legacy) {
     if (c.id === mainId || rows.has(c.id)) continue;
@@ -370,9 +381,16 @@ export function taskStepText(row: Pick<SubRow, "status" | "summary" | "steps">):
 }
 
 /** Design: an address for the task page. #tasks, #tasks/<group> (scrolls to it) or #tasks/t/<task id> (opens it). */
-export const taskHash = (taskId?: string) => "#tasks" + (taskId ? "/t/" + taskId : "");
+// 2026-12-17: #tasks/t/<task id>/w/<work item id> opens that work item's own detail layer.
+export const taskHash = (taskId?: string, workId?: string) =>
+  "#tasks" + (taskId ? "/t/" + taskId + (workId ? "/w/" + encodeURIComponent(workId) : "") : "");
+const TASK_HASH = /^#tasks\/t\/([0-9a-f-]{36})(?:\/w\/([^/]{1,240}))?$/i;
 export function hashTask(hash: string): string | undefined {
-  return /^#tasks\/t\/([0-9a-f-]{36})$/i.exec(hash)?.[1]?.toLowerCase();
+  return TASK_HASH.exec(hash)?.[1]?.toLowerCase();
+}
+export function hashWork(hash: string): string | undefined {
+  const w = TASK_HASH.exec(hash)?.[2];
+  try { return w ? decodeURIComponent(w) : undefined; } catch { return undefined; }
 }
 
 export const sayInMainPrefix = (title: string) => `关于子会话「${title}」：`;

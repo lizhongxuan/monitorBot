@@ -368,6 +368,8 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 `GET /tasks/:id/commands` 返回该任务最近 50 条命令（新到旧），可看到 `SUPERSEDED`、`UNKNOWN` 等结果。
 
+`GET /tasks/:id/work`（2026-12-17，任务页的工作项）返回 `TaskWorkView`：`{taskId,revision,total,latest?,groups:[{actor:{kind:'main'|'sub',name,botId},items:[WorkItem],attempts?:[{attempt,steps,hidden}]}]}`。`WorkItem` 是 `{id,kind,at,title,line,status:'done'|'running'|'failed'|'ask',attempt?,detail?}`，`detail` 可带 `text`、`checks`（服务端验收）、`files`、`raw`（原话，如没排出的安排的校验问题）、`card`（`state`、`reason`、仍开着时的 `confirmationId`）、`proxyId`（可「不对」）、`tool`/`target`、`selfReported`。moni 一组在前，子 Bot 按出场先后；每一项都来自服务端记录（任务行、版本、安排、试跑、每次执行的步骤 `monitor_task_attempt_steps` 加当前这次的 `native_run`、汇报、验收、代答、卡、命令），不由页面编。`attempts[].steps` 与子会话「执行过程 · N 步」同一个数；每次执行最多列最新 200 步，其余记在 `hidden`。`TaskView.work = {total,latest}` 是同一函数的结果，任务列表第二行显示 `latest.actor · latest.title`。
+
 ## 个人助理授权范围（PA-02b）
 
 执行迁移 `024_personal_grants.sql`。路径前缀、权限、RLS、CSRF 和"未知字段 400"同上一节。

@@ -409,6 +409,21 @@
 - [ ] **子会话行三项**　会话名、时间、所属 Bot（子 Bot 名；没安排上子 Bot 的和 moni 自己的会话写 moni），状态只剩圆点（`rowBot`，`sessions.test.ts`、`assistant-workbench`）。状态字留在行的 `data-state` 上给测试用，不显示。没勾：同上，真底座没跑。
 - **验证**（main workspace，测试库 `monitor_plus_test`@55433，用完 dropdb）：`npx tsc --noEmit` 通过；`npm test` 93 个文件、1040 项通过、4 跳过；`npm run build` 通过；`npm run e2e:workbench` 12 个脚本全过；`npm run e2e:smoke`（fixture server + worker 在 4296）通过；360/760/1024/1440 × 明暗截图在报告目录。
 
+### 17. 任务页按工作项重做 + 工作项详情自成一层 + 任务页滚到对话页（2026-12-17，分支 `feat/task-workitems`，从 release `9b1f445` 起）
+
+用户原话：「1.在任务页能鼠标下滑到对话页; 2.任务的定义不准确,你参考muse的设计(任务-工作项-工作项详情)……能看到主bot做了什么,子bot做了什么」。截图和设计稿 / 真应用对照图在 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/task-page-redesign-shots/`。
+
+- [x] **任务页滚到底露出对话页（根因）**　对话页在任务页底下一直挂着（保留草稿和滚动位置），用 `hidden` 藏；但 `.mb-workspace { display: grid }` 盖过了浏览器默认的 `[hidden] { display: none }`，于是整页变高、往下滚就看到主会话。修法：`styles.css` 全局 `[hidden] { display: none !important; }`，任何带 `hidden` 的元素都真的不画。异常、监控、系统健康、我的设置是条件渲染，原本就没有这个问题，回归里一并断言。e2e `task-page-workbench`（滚到底文档不多出高度、对话页不画；四个页同样断言）。
+- [x] **工作项读模型（服务端）**　`server/monitor/work-items.ts` + `GET /api/monitor/tasks/:id/work`；`TaskView.work = { total, latest }` 给列表第二行，和任务页同一个函数算（一件事一个数）。每一项都来自服务端记录：moni 的接活（任务行）、每次改要求（`monitor_task_revisions`）、每一次安排（`monitor_task_plans`，没排出的写白话原因，原文折在「看原话」）、起名、返工决定、验收（`monitor_task_acceptance_results`）、替你答（`monitor_proxy_answers`，可「不对」）、问你的卡（`monitor_confirmations`）、你的暂停 / 继续（`monitor_task_commands`）、定时检查、最后回报；子 Bot 的试跑（`monitor_managed_bot_runs` trial）、每一次执行的每一步、它的汇报（`monitor_task_reports`，标「子 Bot 自己说的」）、工具卡。`work-items.test.ts`（6 次没排出各自的原因、列表 / 单件 / 工作项三处同一个总数和最新一项、两次执行的步骤数和子会话一致、列表轻读和全读总数一致）。
+- [x] **迁移 078 `monitor_task_attempt_steps`**　以前 `native_run` 只装当前这一次的步骤，返工 / 继续 / 按回答接着做后前一次的步骤就没了。触发器在 attempt 或 revision 变的那一刻把上一次步骤存一行（同一事务、按成员 RLS）。只对合并之后发生的执行有效；更早的执行步骤没有留存，任务页如实只列有记录的。
+- [x] **三层：任务 → 工作项列表 → 工作项详情（2026-12-17 用户补）**　用户原话：「任务详情页没改成: 工作项列表 -> 工作项详情. 任务列表的项中, 中间那行应该是显示正在跑哪个工作项,而且只显示一行」。任务详情是一张任务头卡（标题 · 目标 · 验收 · 等你决定，目标和验收点开才显示，等你决定跳到问你的那一项）加按 moni / 各子 Bot 分组的工作项列表。点任一工作项（或回车）进它自己的「工作项详情」一层：谁、何时、做了什么、调用的工具（参数脱敏、返回、截断写明截了多少）、验收依据、相关文件、卡的结果，长内容折叠。地址 `#tasks/t/<任务>/w/<项>` 可直达、刷新不丢，返回保留列表滚动位置并聚焦原来那一项（等你决定的那一项不跳走，卡就地能答）。工具参数 / 返回按需从子会话线程读：`GET /api/monitor/tasks/:id/work/:item/io`，JSON 里像密钥 / 令牌的字段和明文里的都打码（`SECRET_FIELD` + `redactSecrets`），`IO_MAX` 截断并写明；读不到就如实说读不到，不编。`task-work-io.test.ts`。
+- [x] **列表中间行只一行**　「执行者 · 正在跑的工作项」，`white-space:nowrap` + 省略号截断，全文进 `title` 和读屏文本；已结束的任务写最后一项结果。`latest` 取正在跑 / 等你决定的项，没有再取最新一项，服务端 `work.latest` 和列表同一个规则（`work-items.ts`、`sessions.ts` `rowLine`）。
+- [x] **设计稿（唯一稿 `design/monitorbot-design.html` 的 `#tasks/all`）**　任务头卡 + 分组工作项列表 + 点进的工作项详情层（含工具参数 / 返回示例，含打码的 `NPM_TOKEN`）；示例：「订单导出加客户名称列」（moni + 代码助手 + 测试看护）、「写一个五子棋小游戏」（moni 6 次没排出）、「监控本机测试结果」（等你决定）。360 / 760 / 1024 × 明暗各一张，外加 `workitem-detail-*`，键盘进出、reduced-motion 停动效（脚本 `shoot-design.mjs`）。
+- [x] **真应用对齐设计稿**　`TaskPage.tsx` 重写；删掉旧的「现在在哪一步 / 谁在做 / 等你决定 / 改动和撤回」分节、五段进度条、执行者 / 交代人 / 编号 / 执行次数这些重复字段（`TaskFacts` 删除）。Token 用量、文件夹、需求版本、监控节奏收进任务头卡的「更多」。e2e `task-page-workbench`（真服务端真库，无浏览器 mock）进 `e2e:workbench`，断言详情层可进可退可直达、中间行单行截断；`ledger-workbench`、`task-control-workbench`、`token-detail-workbench` 按新页面改了断言。
+- [ ] **真 OpenMausBot 底座端到端**　没勾：这轮没起隔离的 OpenMausBot 和真模型，工作项的数据都是按服务端会写的样子直接写进真库（plans / runs / 步骤 / 验收 / 卡），属于模拟数据走真读路径。工具参数 / 返回在真底座才有真内容；本轮用例里的参数 / 返回是写进 `native_run.steps` 的样例。要在真底座上交代一件事，看 moni 的安排、子 Bot 的步骤、验收和回报是否按时出现在任务页，点进某一步能看到真工具调用。
+- **已知限制**　列表第二行跟着任务行的变化刷新；一次没有改动任务行的安排重试，要等下一次任务变化或每 6 轮一次的全量重读（≈30 秒）才到列表，打开的任务页自己每 5 秒读一次工作项。
+- **验证**（worktree `.worktrees/kiro-review-card`，测试库 `monitor_twi_test`@55433，用完 dropdb）：合入 release `b04e9bb` 后 `npx tsc --noEmit`、`npm test`、`npm run build`、`npm run e2e:workbench`、`npm run e2e:smoke` 全绿（见本节下方合并说明）。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。

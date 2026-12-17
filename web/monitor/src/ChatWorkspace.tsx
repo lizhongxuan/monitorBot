@@ -1081,7 +1081,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     if (!m || m.kind !== "live") return null;
     return <TaskConfirmCard model={m} exec={t.owner.kind === "main" ? name : t.owner.name} mainName={name} busy={!!cardBusy[t.id]}
       {...(cardError[t.id] ? { error: cardError[t.id] } : {})} answer={(allow, answer) => void answerCard(m, allow, answer)}
-      dismiss={() => dismissCard(m)} openTask={() => { toChat(); openTaskSession(t.id); }} />;
+      dismiss={() => dismissCard(m)} />;
   };
   // From the task page back to the chat page (pushState, so no hash link reopens the main session over it).
   function toChat() { if (page === "tasks") navigate("chat"); }

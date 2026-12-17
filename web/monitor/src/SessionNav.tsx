@@ -5,7 +5,7 @@ import { readDraft, saveDraft } from "./draft-storage";
 import { pendingPlace, type PendingItem, type PendingView } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, buildSubRows, doneHead, countTasks, goalBatches, groupRows, mergeTasks, recentRows, rowBot, rowMeta, shiftCounts, stepLine, taskRows, taskStage, taskStepText, NO_SESSIONS, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
+import { batchLabel, buildSubRows, doneHead, countTasks, goalBatches, groupRows, mergeTasks, recentRows, rowBot, rowLine, rowMeta, shiftCounts, stepLine, taskRows, taskStage, taskStepText, NO_SESSIONS, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -229,7 +229,7 @@ export function TaskGroups({ rows, pending, q, doneOpen, setDoneOpen, currentTas
       return <section className="sub-group" data-group="ask" aria-label={label}><h4>{label} <span className="count">{items.length}</span></h4>
         <div className="sub-rows">{items.map(i => <button key={i.part + i.kind + i.id} type="button" className="task-row decision-row" data-item={i.kind + ":" + i.id}
           onClick={() => openItem(i)}><span className="sub-dot" data-tone="amber" aria-hidden="true" />
-          <span className="sub-text"><strong>{i.title}</strong><span className="sub-meta">{pendingPlace(i)}</span></span></button>)}
+          <span className="sub-text"><strong>{i.title}</strong><span className="sub-meta task-now-line" title={pendingPlace(i)}>{pendingPlace(i)}</span></span></button>)}
           {!items.length && <small className="task-none">没有符合的</small>}</div></section>;
     }
     const shown = groups[key];
@@ -240,7 +240,7 @@ export function TaskGroups({ rows, pending, q, doneOpen, setDoneOpen, currentTas
       aria-current={r.id === currentTask ? "true" : undefined} title="打开这件任务的详情" onClick={() => openRow(r)}>
       <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
       <span className="sub-text"><span className="task-row-head"><strong>{r.title}</strong>{clock(r.updatedAt) && <time>{clock(r.updatedAt)}</time>}</span>
-        <span className="sub-meta">{r.exec} · {taskStepText(r)}</span></span>
+        <span className="sub-meta task-now-line" title={rowLine(r)}>{rowLine(r)}</span></span>
       {pills && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}</button>; })}</div>;
     if (key !== "done") return <section className="sub-group" data-group={key} aria-label={label}><h4>{head}</h4>{body}</section>;
     // Controlled open state: the native toggle event is async, so persist on click. 已完成 is folded by default.
@@ -349,24 +349,4 @@ export function StageTrack({ row }: { row: SubRow }) {
 export function StepList({ steps }: { steps: readonly TaskStepView[] }) {
   return <ol className="step-list">{steps.map((s, i) => <li key={s.at + ":" + i} data-failed={s.result === "失败" || undefined}>
     <time>{clock(new Date(s.at).toISOString())}</time><span>{stepLine(s)}</span></li>)}</ol>;
-}
-
-/** What used to be the sub-session's 任务详情 column, now one section of the task page (the right column is the task list). */
-export function TaskFacts({ row, mainName }: { row: SubRow; mainName: string }) {
-  const m = row.monitor;
-  const facts: [string, string][] = [
-    ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`] as [string, string],
-      ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "未通过"}` : "还没检查"] as [string, string],
-      ...(m.nextAt ? [["下次检查", clock(m.nextAt)] as [string, string]] : [])] : []),
-    ["执行者", row.exec], ["交代人", row.ownerKind === "legacy" ? "—" : mainName], ["编号", row.receipt ?? row.taskId?.slice(-8) ?? row.id.slice(-8)],
-    ["最近更新", clock(row.updatedAt) || "—"],
-    ...(row.folder ? [["文件夹", row.folder] as [string, string]] : []),
-    ...(row.attempt !== undefined ? [["执行次数", row.attempt ? "第 " + row.attempt + " 次" : "尚未开始"] as [string, string]] : []),
-    ...(row.revision !== undefined && row.revision > 1 ? [["需求版本", "第 " + row.revision + " 版"] as [string, string]] : []),
-  ];
-  return <div className="task-facts">
-    {m && !m.lastOk && m.lastDetail && <p className="rail-note" data-tone="red">{m.lastDetail}</p>}
-    {row.taskId && <StageTrack row={row} />}
-    <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-  </div>;
 }
