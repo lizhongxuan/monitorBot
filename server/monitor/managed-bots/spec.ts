@@ -4,6 +4,7 @@ import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import type { AuthorizedScope } from "./scope.ts";
 import { SUB_TOOLS } from "../tools/registry.ts";
 import { plainProblems } from "../../../web/monitor/src/ledger-contract.ts";
+import { needsName } from "../tasks.ts";
 
 // The MonitorBot tools a sub-Bot version may name in moniTools (its gateway entry serves only these, plus its own task's progress and ledger).
 export const MONI_SUB_TOOLS: readonly string[] = SUB_TOOLS;
@@ -397,6 +398,27 @@ export function answerPrompt(input: { spec: string; brief?: string; question: st
     "子 Bot 的问题：", input.question, ...(input.options.length ? ["它给的选项：", ...input.options.map(o => "- " + o)] : [])].join("\n");
 }
 
+/** 2026-12-17: what is wrong with a title moni wrote (1-24 characters, not a bare reply such as「可以」). */
+export function titleProblems(title: string): string[] {
+  if (!title || [...title].length > 24) return ["title 需为 1 到 24 个字"];
+  return needsName(title) ? ["title 要概括这件事要做什么，不要用「可以」「好的」这类回话"] : [];
+}
+
+/** 2026-12-17: moni names a task from what it is about (the requirement and the brief), when the plan gave no name. */
+export function titlePrompt(input: { spec: string; brief?: string }) {
+  return ["给下面这件任务起一个给主人看的短标题：不超过 16 个字，说清要做什么。",
+    "需求里附了主会话的对话时，先弄清用户最后那句话指什么（比如「可以」是在答应哪件事），按那件事起名。不要用「可以」「好的」这类回话，不要编号和引号。",
+    "只回复一个 ```json 代码块：{\"title\":\"……\"}", "",
+    ...(input.brief ? ["任务说明：", input.brief.slice(0, 2000), ""] : []), "需求：", input.spec.slice(0, 6000)].join("\n");
+}
+export function parseTitle(text: string): { ok: string } | { problems: Problems } {
+  const raw = extractJson(text);
+  if (!isObject(raw) || typeof raw.title !== "string") return { problems: ["回复里没有 {\"title\":\"…\"}" + jsonProblem(text)] };
+  const title = raw.title.replace(/[\0-\x1f]/g, "").replace(/^[「『"“]+|[」』"”]+$/g, "").trim();
+  const problems = titleProblems(title);
+  return problems.length ? { problems } : { ok: title };
+}
+
 /** Design round 11: moni's one plain line on a "子 Bot 说做不下去" card, for the owner who must pick 再返工 or 结束. */
 export function plainPrompt(input: { title: string; said: string; why: string }) {
   return ["子 Bot 说它做不下去了，验收也没通过。你的主人要在「再返工一次」和「按现状结束」里选一个。",
@@ -575,7 +597,7 @@ export function parsePlan(text: string): { plan: Plan } | { problems: Problems }
   if (raw.capability === undefined && typeof raw.ask === "string" && raw.ask.trim())
     return { ask: raw.ask.replace(/[\0-\x08\x0b-\x1f]/g, "").trim().slice(0, 400) };
   const title = typeof raw.title === "string" ? raw.title.replace(/[\0-\x1f]/g, "").trim() : "";
-  if (raw.title !== undefined && (!title || [...title].length > 24)) out.push("title 需为 1 到 24 个字");
+  if (raw.title !== undefined) out.push(...titleProblems(title));
   if (typeof raw.capability !== "string" || !CAPABILITY.test(raw.capability)) out.push("capability 必须是小写连字符标签");
   const acc = raw.acceptance;
   let checks: Check[] = [];

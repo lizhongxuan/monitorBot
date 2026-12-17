@@ -169,6 +169,9 @@ type Row = {
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
+  // 2026-12-17: a task's result names the task by its current title (moni may have named it since,「可以」→ its summary).
+  const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成)$/.exec(row.title) : null;
+  if (outcome) row = { ...row, title: `${row.taskTitle!.slice(0, 260)} · ${outcome[1]}` };
   return {
     // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".
     id: row.id, kind: row.kind, state: row.state,

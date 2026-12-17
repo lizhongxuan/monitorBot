@@ -35,6 +35,21 @@ export function visibleReminders(items: readonly ReminderView[], max = 5): { sho
 }
 
 /**
+ * 2026-12-17: a reminder is a message of the chat at the time it was made, not a stack pinned under the newest
+ * message. at[i] lists the reminders that go just before messages[i] (oldest first); after, those newer than every message.
+ */
+export function placeReminders<T extends { createdAt: string }>(messages: readonly { createdAt: string }[], reminders: readonly T[]): { at: T[][]; after: T[] } {
+  const at: T[][] = messages.map(() => []);
+  const after: T[] = [];
+  const time = (s: string) => { const t = Date.parse(s); return Number.isNaN(t) ? Infinity : t; };
+  for (const r of [...reminders].sort((a, b) => time(a.createdAt) - time(b.createdAt))) {
+    const i = messages.findIndex(m => time(m.createdAt) > time(r.createdAt));
+    if (i < 0) after.push(r); else at[i]!.push(r);
+  }
+  return { at, after };
+}
+
+/**
  * "Shown" means a person could see it: the page is visible and focused. A collapsed or
  * background window reports nothing, so the reminder stays GENERATED and is shown later.
  */

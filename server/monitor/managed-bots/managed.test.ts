@@ -15,13 +15,13 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs, enqueueJob } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
-import { TASK_JOB_KINDS } from "../tasks.ts";
+import { TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { managedMessage, PLANNER_SOUL, plannerOf, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
 import { checksDirOf } from "./acceptance.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
@@ -257,11 +257,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       trial: { prompt: "在 {workspace} 写 trial.csv，表头 订单号,客户名称", checks: [{ kind: "csv_header", path: "trial.csv", columns: ["订单号", "客户名称"] }] }, ...extra };
   }
   const plans = new Map<string, (text: string) => object>();
+  // 2026-12-17: what moni answers a naming try (task.title); a test may replace it.
+  const TITLE_ASK = "给下面这件任务起一个给主人看的短标题";
+  let titles: (first: string) => object = () => ({ title: "按内容起的名字" });
   const reply = (v: object) => "```json\n" + JSON.stringify(v) + "\n```";
   /** Each scenario is keyed by a tag in the task text. */
   // A correction in the same thread carries no tag: route it by the thread's first message.
+  // 2026-12-17: every plan names its task; a scenario that does not say a title gets one.
+  const titled = (v: object) => "capability" in v && !("title" in v) ? { title: "按内容起的名字", ...v } : v;
   fake.hooks.plan = (text, first) => {
-    for (const [tag, f] of plans) if (first.includes(tag)) return reply(f(text));
+    if (first.includes(TITLE_ASK)) return reply(titles(first));
+    for (const [tag, f] of plans) if (first.includes(tag)) return reply(titled(f(text)));
     return "不知道";
   };
   // A sub-Bot follows its soul: only a configuration that says 核对表头 checks the header it wrote.
@@ -706,9 +712,47 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(after!.summary).not.toMatch(/capability|acceptance|JSON|小写连字符/);
     expect(asked).toBe(6);
     expect(fake.messages.filter(m => m.bot === "planner" && m.text.startsWith("上一条回复不能使用"))).toHaveLength(4);
-    const threads = await q<{ seq: number; thread_id: string | null }>("SELECT seq,thread_id FROM monitor_task_plans WHERE task_id=$1 ORDER BY seq", [t.id]);
+    const threads = await q<{ seq: number; thread_id: string | null }>("SELECT seq,thread_id FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' ORDER BY seq", [t.id]);
     expect(threads.map(r => r.seq)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(threads[3]!.thread_id).not.toBe(threads[0]!.thread_id);
+  });
+
+  it("2026-12-17 (T-000001「可以」): a bare reply never names a task; when moni cannot name it the title is neutral, and the next main-session message names it from the content everywhere", async () => {
+    const titleOf = async (id: string) => (await q<{ task: string; chat: string; goal: string }>(`SELECT t.title AS task,c.title AS chat,g.title AS goal
+      FROM monitor_tasks t JOIN monitor_chats c ON c.task_id=t.id JOIN monitor_work_goals g ON g.id=t.id WHERE t.id=$1`, [id]))[0]!;
+    const before = titles;
+    try {
+      // The model gives nothing usable: no plan (the task stops) and no name.
+      titles = () => ({});
+      const t = await accept("可以");
+      expect(t.title).not.toBe("可以");
+      const [stopped] = await settle([t.id]);
+      expect(stopped).toMatchObject({ status: "FAILED" });
+      for (let i = 0; i < 40 && !(await q("SELECT 1 FROM audit_log WHERE action='task.title.fallback' AND object_id=$1", [t.id])).length; i++) await tick();
+      expect(await titleOf(t.id)).toEqual({ task: UNNAMED_TITLE, chat: UNNAMED_TITLE, goal: UNNAMED_TITLE });
+      // A message right away does not ask again; one after TITLE_RETRY_MS does (the last try is moved back instead of waiting).
+      expect(await database.transaction(user, tx => armTitles(tx))).toBe(0);
+      await q("UPDATE monitor_task_plans SET updated_at=updated_at-interval '11 minutes' WHERE task_id=$1 AND purpose='title'", [t.id]);
+      titles = first => first.includes("需求：\n可以") ? { title: "处理监控审批卡住" } : {};
+      expect(await database.transaction(user, tx => armTitles(tx))).toBe(1);
+      for (let i = 0; i < 40 && (await titleOf(t.id)).task === UNNAMED_TITLE; i++) await tick();
+      expect(await titleOf(t.id)).toEqual({ task: "处理监控审批卡住", chat: "处理监控审批卡住", goal: "处理监控审批卡住" });
+      expect((await task(t.id)).title).toBe("处理监控审批卡住");
+      // Named by moni: nothing is armed again.
+      await q("UPDATE monitor_task_plans SET updated_at=updated_at-interval '11 minutes' WHERE task_id=$1 AND purpose='title'", [t.id]);
+      expect(await database.transaction(user, tx => armTitles(tx))).toBe(0);
+    } finally { titles = before; }
+  });
+
+  it("2026-12-17: a plan without a title, or titled with a bare reply, goes back to the main Bot; the task never keeps the user's raw line", async () => {
+    let asked = 0;
+    plans.set("[无名]", () => ({ title: ++asked === 1 ? "好的" : "导出订单表", capability: "order-export", subBot: null,
+      acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
+    const t = await accept("[无名] 导出订单");
+    const [done] = await settle([t.id]);
+    expect(asked).toBe(2);
+    expect(done!.title).toBe("导出订单表");
+    expect(done!.title).not.toBe("[无名] 导出订单");
   });
 
   it("final review P1-1: a plan whose file_contains text is not in the requirement goes back to the main Bot", async () => {
@@ -1418,9 +1462,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       : { capability: "order-export", subBot: null, acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } });
     // Design round 11: moni writes the card's one plain line ([卡住到底]); for [卡住白话坏] it never gives a usable one.
     const PLAIN = "没有订单库的读权限，先给它开读权限，或者按现状结束。";
-    plans.set("[卡住到底]", text => text.includes("写一句给主人看的结论") ? { plain: PLAIN } : ({ capability: "order-export", subBot: null,
+    // The plain line's prompt names the task by its title, so the title keeps the tag the fake routes by.
+    plans.set("[卡住到底]", text => text.includes("写一句给主人看的结论") ? { plain: PLAIN } : ({ title: "[卡住到底] 导出订单", capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }], reworkBudget: 0 } }));
-    plans.set("[卡住白话坏]", text => text.includes("写一句给主人看的结论") || text.includes("上一条回复不能使用") ? { plain: "" } : ({ capability: "order-export", subBot: null,
+    plans.set("[卡住白话坏]", text => text.includes("写一句给主人看的结论") || text.includes("上一条回复不能使用") ? { plain: "" } : ({ title: "[卡住白话坏] 导出订单", capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }], reworkBudget: 0 } }));
     plans.set("[说卡住但做完了]", () => ({ capability: "order-export", subBot: null,
       acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }] } }));
