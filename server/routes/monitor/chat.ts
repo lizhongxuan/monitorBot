@@ -76,7 +76,8 @@ const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC
 
 // PA-18: chats from before the personal assistant (migration 027) are read-only.
 const LEGACY_READ_ONLY = "这是旧版的对话，只读。要继续，请回到主会话交代。";
-export const STUCK_TURN = "这条消息一直没能确认结果（发送中断或执行端没有回应）。如果还需要，请再发一次。";
+// K-group (G1): the owner's words, never 执行端.
+export const STUCK_TURN = "这条消息一直没等到回复（发送中断，或本机助手服务没回应）。如果还需要，请再发一次。";
 async function isLegacy(tx: StoreTransaction, id: string): Promise<boolean> {
   const result = await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 AND legacy_at IS NOT NULL`, [...owner(tx), id]);
   return !!result.rowCount;

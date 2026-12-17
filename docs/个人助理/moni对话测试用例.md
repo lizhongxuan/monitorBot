@@ -385,7 +385,7 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 
 ## 4. 当前实现已知偏差
 
-只记录，不改代码。路径都在 `/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/` 下（release 检出在 `.worktrees/work-ledger`）。X1–X22 按 `987b009` 记，在 `b254004` 上抽查了 X1–X7、X9、X13–X20，行号没变（X16 的 `native-bots.ts` 从第 100 行移到第 101 行，已改）。X23–X29 是第二版新加的，按 `b254004` 读代码得出。评审后按 `c5b964d` 抽查了 X1–X7、X9、X13–X20、X22–X26、X28、X29，改了 X22、X25、X26、X28 的行号，其余不变。
+只记录，不改代码。路径都在 `/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/` 下（release 检出在 `.worktrees/work-ledger`）。X1–X22 按 `987b009` 记，在 `b254004` 上抽查了 X1–X7、X9、X13–X20，行号没变（X16 的 `native-bots.ts` 从第 100 行移到第 101 行，已改）。X23–X29 是第二版新加的，按 `b254004` 读代码得出。评审后按 `c5b964d` 抽查了 X1–X7、X9、X13–X20、X22–X26、X28、X29，改了 X22、X25、X26、X28 的行号，其余不变。按 `c33427c` 的逐条复核见 4.1，以 4.1 为准。
 
 | # | 规则 | 代码现状 | 文件:行 | 相关用例 |
 |---|---|---|---|---|
@@ -418,6 +418,42 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 | X27 | 交办回复只说打算 | 主 Bot 指令只讲"用 task_dispatch 交给子 Bot"、说明怎么写，没有"回用户时一两句说打算、不提谁做、中途不出声、只在拿不定、要授权或做不到时找用户"这类话；提示词终版 P1 也没有 | `server/routes/monitor/native-bots.ts:109-112`；`docs/moni提示词-终版.md` P1 | D1、D8、D14、T1 |
 | X28 | 每步点开就有工具细节 | 子 Bot 任务的子会话页只显示消息、进度摘要和代答卡；一步一步的工具名、参数、返回只在"上游会话"弹窗里，入口藏在 ⋯ →「会话设置」。时间线上的每一步不能直接点开看工具（按读代码判断，没在真底座上点过）。「Bot 任务」页的时间线有"输入与输出"，但那是主 Bot 运行，不是交办任务 | `web/monitor/src/ChatWorkspace.tsx:1110-1111`、`:1307`；`web/monitor/src/UpstreamSessions.tsx:146`；`web/monitor/src/BotTasks.tsx:35-50` | U2、U3、U12、U13 |
 | X29 | 敏感信息遮住 | 上游会话里工具的参数和返回只截到 6000 字，没有遮 Key、token、密码 | `server/routes/monitor/upstream-sessions.ts:22`、`:66-72` | U4 |
+
+### 4.1 按 c33427c 复核（修复线第 0 轮，2026-12-17 夜）
+
+上表按旧基线写。修复线在 release `c33427c` 上逐条用 `git grep` 和读代码复核，结果如下。"已修"写提交号，"仍在"写新行号。第 1 轮修掉的写分支 `fix/dialog-round1` 上的提交号。
+
+| # | 状态 | 依据 / 新行号 |
+|---|---|---|
+| X1 | 已修（`de828d5`） | 交办回话只说打算，release 上找不到"改成交给子会话" |
+| X2 | 已修（`de828d5`） | 找不到"开了一个子会话""进度在左侧""再交给子 Bot"；回话由 `delegationAnswer`（`chat.ts:377`）生成 |
+| X3 | 已修（`de828d5`） | 找不到"已转为子会话" |
+| X4 | 已修（`de828d5`） | `taskCountAnswer`（`chat.ts:402`）不列编号，结尾"点右边任务列表里的一件，能看它每一步。" |
+| X5 | 已修（`02b9268`） | 原在 `native-run.ts:507`、`:667`、`:678`。现按引擎说办法（`startFailure`），不再提"上游会话" |
+| X6 | 已修（`02b9268`） | 原在 `chat.ts:454`。额度/429 和"忙"分开说，各有下一步 |
+| X7 | 仍在 | `server/monitor/managed-bots/runner.ts:1469` |
+| X8 | 已修（`f1ba841`） | 计划必须给 title，回话"可以"不当标题（`tasks.ts:660-672`） |
+| X9 | 仍在 | `server/routes/monitor/chat.ts:291-316`（回话在 `:313`） |
+| X10 | 仍在 | `server/routes/monitor/chat.ts:227-259`；`server/monitor/delegation.ts:115` |
+| X11 | 仍在 | `server/routes/monitor/chat.ts:493`（`LIMIT 6`）；`server/monitor/tasks.ts:679`（截 600 / 900 字） |
+| X12 | 仍在 | `web/monitor/src/task-control.ts:172`、`:184`；测试 `web/monitor/src/task-control.test.ts:238` |
+| X13 | 仍在 | `server/routes/monitor/chat-lookups.ts:231` |
+| X14 | 仍在 | `server/routes/monitor/chat-lookups.ts:167-169` |
+| X15 | 仍在 | `server/routes/monitor/chat.ts:264`、`:274` |
+| X16 | 仍在 | `server/routes/monitor/native-bots.ts:101` |
+| X17 | 仍在 | `server/routes/monitor/chat.ts:304` |
+| X18 | 仍在 | `web/monitor/src/sessions.ts:187-197`（"N 件没完成"挂在已完成组头） |
+| X19 | 已修（`02b9268`，输入框一侧） | 原来输入框 `maxLength=4000` 会把长粘贴静默截断再发出；现在不截断，超过 2 万字提示上限和办法。服务端 `chat.ts:188` 的"请输入有效消息。"只在绕过页面直接调接口时出现 |
+| X20 | 仍在 | `server/monitor/tasks.ts:704` |
+| X21 | 待查 | 要真底座复现那张没进计数的审批卡，本轮没做 |
+| X22 | 仍在 | `server/monitor/managed-bots/runner.ts:997`（按 capability 复用）、`:1001`（名字在第一次建时定）。第 1 轮真测又见到：叫「记事本网页」的子 Bot 接了五子棋任务 |
+| X23 | 仍在 | `server/monitor/proxy-answer.ts:78`（发出）；`server/monitor/notice-tier.ts:31`（分档）、`:67`（文案） |
+| X24 | 仍在（未接上） | `server/monitor/notice-tier.ts:30`、`:66`；`server/` 里仍没有发 `REWORK` 告知的调用 |
+| X25 | 仍在 | `web/monitor/src/ChatWorkspace.tsx:792`、`:805` |
+| X26 | 部分修（`40d2a93`、`de828d5`） | 暂停没回执已写"暂停中"（`task-control.ts:42`、`tasks.ts:804`）。仍在：`ChatWorkspace.tsx:669`（"已另开子会话「…」，… 在那边单独处理"）、`:699`（"会在同一个子会话里接着做"）、`task-control.ts:40`；任务详情里 `server/monitor/work-items.ts:51` 写"等执行端确认"。同类"执行端"还在 `task-control.ts:47`、`server/monitor/work-items.ts:35`、`server/routes/monitor/tasks.ts:49`、`:149`、`web/monitor/src/TaskPage.tsx:142`、`web/monitor/src/action-text.ts:96`、`server/monitor/tools/handlers.ts:108`、`:135`。主会话里的三处（`chat.ts:79`、`native-run.ts:421`、`:623`）第 1 轮已改（见第 1 轮提交） |
+| X27 | 已修（`0f5a073`） | `native-bots.ts:117-118` 已写"交办后用一两句说你打算怎么做……之后不报进度" |
+| X28 | 部分修（`37d74ff`、`3815450`、`959f576`） | 任务页按工作项分层，工作项详情里有谁、何时、工具参数和返回（`GET /tasks/:id/work`，迁移 078）。U2、U13 的逐条执行者和版本没逐条核对 |
+| X29 | 部分修（`37d74ff`） | 任务详情里工具参数和返回已打码（`server/routes/monitor/tasks.ts:28-36`）。"上游会话"弹窗仍只截 6000 字、不打码（`upstream-sessions.ts:22`、`:67`） |
 
 ## 5. 截图问题 → 用例
 
@@ -485,7 +521,7 @@ U4（遮敏感信息）在 Muse 数据里没找到对应的展示做法，是按
 6. 第 6 节标"已定"的，同一轮改那几份文件；W3 等用户定了再改，并把那一行标成"已定"。
 7. 新增规则时，同时补一条"不应该"写得出具体反例的用例。
 8. U 组、H1、G6 要的界面，设计稿里还没有。先改设计稿（W6、W7），用户看过再改代码、再测。U 组排在倒数第二轮测（见下面测试顺序第 8 轮）。
-9. 下面这些测试锁着旧行为，修对应偏差时会红，要一起改，别当成回归回退（按 `c5b964d`）：`server/monitor/managed-bots/managed.test.ts:827`（"开了一个子会话"，X2）、`:864`（"已转为子会话"，X3）、`:1748`（"替你答了"，X23）；`server/monitor/notice-tier.test.ts:24`（替你答了，X23）、`:28`（返工告知，X24）；`server/monitor/notice-reminders.test.ts:66-70`（替你答了 N 个问题，X23）；`server/monitor/tasks.test.ts:363`（"已受理任务"，X9）；`web/monitor/src/task-control.test.ts:236`（不认"可以"，X12）。
+9. 下面这些测试锁着旧行为，修对应偏差时会红，要一起改，别当成回归回退（按 `c33427c`；X2、X3 那两条已随 `de828d5` 删掉）：`server/monitor/managed-bots/managed.test.ts:1835`（"替你答了"，X23）；`server/monitor/notice-tier.test.ts:24`（替你答了，X23）、`:28`（返工告知，X24）；`server/monitor/notice-reminders.test.ts:66-70`（替你答了 N 个问题，X23）；`server/monitor/tasks.test.ts:396`（"已受理任务"，X9）；`web/monitor/src/task-control.test.ts:238`（不认"可以"，X12）。
 
 ### 测试顺序
 

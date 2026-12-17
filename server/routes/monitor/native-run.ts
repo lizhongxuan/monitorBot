@@ -418,7 +418,7 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
         // Retest E P1-9: the executor answered and refused the send (409/502): nothing was sent, the turn fails now
         // and the owner can send again. Only a lost connection (503) may have delivered it and is followed.
         const code=(e as {statusCode?:number}).statusCode;
-        if(out.failOnRefusal&&(code===409||code===502))throw Object.assign(new Error("执行端没有收下这条消息（线程忙、模型不可用或配置变了），可以再发一次。"),{refused:true});
+        if(out.failOnRefusal&&(code===409||code===502))throw Object.assign(new Error("本机助手服务没收下这条消息（上一句还没答完、模型用不了或设置刚改过），可以再发一次。"),{refused:true});
         throw e;
       });
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
@@ -643,7 +643,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
         run.handled=(run.handled??[]).filter(k=>k!==requestKey);
         if(!automatic){
           run.pending=action;
-          return {...partial,status:"WAITING_APPROVAL",answer:"刚才的回答执行端没有收下，请再决定一次。"};
+          return {...partial,status:"WAITING_APPROVAL",answer:"刚才的回答没送到，请再决定一次。"};
         }
       }
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};

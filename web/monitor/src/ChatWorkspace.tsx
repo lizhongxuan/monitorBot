@@ -551,7 +551,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         if (sentId && next.messages.findLast(m => m.role !== "NOTICE")?.references?.some(r => r.kind === "request")) refresh();
       }
     } catch (e) {
-      if (rev === sessionRevision.current) { revoke(e); setProblem(errorText(e)); }
+      // Test case K7: a send whose answer was lost (no connection, or timed out) may have arrived. The draft keeps its
+      // request ID, so sending it again is the same sentence, never a second task; say so instead of "check the API".
+      const unknown = !!sentId && (!(e instanceof MonitorApiError) || e.status === 408);
+      if (rev === sessionRevision.current) { revoke(e); setProblem(unknown ? "刚才那句不确定发没发出去。再点一次「发送」就行，不会发成两遍。" : errorText(e)); }
       if (sentId) void refreshAssistantStatus();
     } finally {
       if (rev === sessionRevision.current) setBusy("");
