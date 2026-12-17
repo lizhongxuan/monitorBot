@@ -16,6 +16,13 @@ function task(status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
 }
 const chat = (id: string, status: ChatSummary["status"] = "READY", updated = at(1)): ChatSummary => ({ id, title: "旧 " + id, status, updatedAt: updated });
 
+describe("F3 round 2: 等你决定 跨窗口计数轮询", () => {
+  it("计数轮询间隔不超过 5 秒（配 5 秒的任务列表轮询，满足 P12 的 5 秒内）", async () => {
+    const { PENDING_POLL_MS } = await import("./pending-contract");
+    expect(PENDING_POLL_MS).toBeLessThanOrEqual(5_000);
+  });
+});
+
 describe("计数分类", () => {
   it("运行、排队、待核对、待确认、暂停分开计数，暂停中按运行算", () => {
     const tasks = [task("RUNNING"), task("PAUSING"), task("QUEUED"), task("QUEUED"), task("UNKNOWN"),

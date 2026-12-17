@@ -383,6 +383,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
       expect(pr.commit).toMatch(/^[0-9a-f]{40}$/);
       const ran = JSON.parse(text(await sub("sandbox_exec", { argv: ["node", "-e", "console.log(1+1)"] })));
       expect(ran).toMatchObject({ exitCode: 0, stdout: "2" });
+      // F2 (round 2): an outside effect stays deduped for the whole attempt, even past the freshness window (a
+      // restart that re-dispatches the same attempt long after). Shrink the window to make the first call "stale",
+      // then the same sandbox_exec is not run a second time.
+      const savedDedupe = env.dedupeMs;
+      env.dedupeMs = 1;
+      try {
+        await new Promise(r => setTimeout(r, 10));
+        expect(text(await sub("sandbox_exec", { argv: ["node", "-e", "console.log(1+1)"] }))).toContain("这个任务已经做过");
+        expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tool_calls WHERE task_id=$1 AND tool='sandbox_exec' AND error_code='DUPLICATE'", [t.id]))
+          .toEqual([{ n: 1 }]);
+      } finally { if (savedDedupe === undefined) delete env.dedupeMs; else env.dedupeMs = savedDedupe; }
       // api_call: unknown endpoint refused; the owner registers one in the browser (never through a tool), then it works.
       expect(text(await sub("api_call", { endpoint: "status" }))).toContain("没有这个登记过的接口");
       const port = (http.address() as { port: number }).port;

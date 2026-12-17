@@ -51,6 +51,8 @@ export function pendingLabel(p: PendingSplit, botName = "moni"): string {
 /** Roles review P1-5: a card here was answered; every place that shows the number reads it again at once (no 15 s wait). */
 export const PENDING_CHANGED = "monitor:pending-changed";
 export const pendingChanged = () => { if (typeof window !== "undefined") window.dispatchEvent(new Event(PENDING_CHANGED)); };
+/** F3 (round 2): the cross-window 等你决定 count poll, matching the 5 s task-list poll so P12's "5 秒内" holds. */
+export const PENDING_POLL_MS = 5_000;
 /** moni's own open cards in the main session (D8-D10 asks, the revoke card), as the jump button finds them. */
 export const OPEN_ASK_CARDS = ".mine-card[data-ask]:not(.ended), .revoke-card[data-revoke]:not(.ended)";
 /** Every waiting card in the main session: the task cards and moni's own. */
