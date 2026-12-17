@@ -92,7 +92,7 @@ export function Desk({todo,events,mode,canChat,navigate,refresh,detail,problem}:
       <div className="desk-queue">
         {problem}
         {rows.map(row=><button key={row.id} aria-current={row===current&&(!narrow||selection)?"true":undefined} className="desk-item" onClick={()=>choose(row.id)}>
-          <i data-kind={row.kind}><Glyph name={row.kind==="审核"?"requests":row.kind==="权限"?"capabilities":row.kind==="风险"?"risk":"health"}/></i>
+          <i data-kind={row.kind}><Glyph name={row.kind==="审核"?"requests":row.kind==="权限"?"capabilities":row.kind==="风险"?"risk":row.kind==="判不了"?"tasks":"health"}/></i>
           <span title={row.title}><strong>{row.compactTitle ?? row.title}</strong><small>{row.detail}</small></span><time>{row.time}</time>
         </button>)}
         {!rows.length && !problem && <div className="desk-empty">{query||filter?"没有匹配项":mode==="todo"?"没有要处理的异常":"还没有异常"}

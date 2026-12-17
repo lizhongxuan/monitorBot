@@ -56,7 +56,11 @@ export function darkColor(c, kind) {
     L = l > 0.6 ? clamp(0.08 + (1 - l) * 0.9, 0.08, 0.3) : s > 0.35 ? clamp(l, 0.38, 0.6) : clamp(1 - l, 0.1, 0.85);
     if (l > 0.6) S = s * 0.55;
   }
-  const out = toRgb([h, clamp(S, 0, 1), L]);
+  // Design (dark palette: --page #0e121b, --surface #141926, --line #2d3447, --ink #e7eaf2): greys turn a dark
+  // navy, not a neutral grey, so the workbench and the design draft look the same in dark mode.
+  let H = h;
+  if (s < 0.15 && kind !== "shadow") { H = 224; S = kind === "surface" ? 0.3 : kind === "border" ? 0.22 : 0.2; }
+  const out = toRgb([H, clamp(S, 0, 1), L]);
   return a < 1 ? `rgba(${out.join(", ")}, ${Math.round(a * 1000) / 1000})` : "#" + out.map(hex).join("");
 }
 
