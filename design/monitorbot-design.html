@@ -1175,6 +1175,24 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .role-flash{animation:role-flash 1.2s ease-out}
 @media(max-width:760px){.role-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.revoke-card,.proxy-card{max-width:100%}}
 @media(prefers-reduced-motion:reduce){.role-flash{animation:none;outline:3px solid #8579f5}.chat-notice.quiet details>summary:before{transition:none}}
+/* 2026-12-17 夜间稿：模型出错的告知、打字答卡后的小标、做不下去的卡、任务详情顶部那句「现在」。颜色全走变量，暗色自动跟。 */
+.model-err .model-cmd{justify-self:start;padding:3px 8px;border-radius:6px;background:var(--soft);color:var(--ink);user-select:all}
+.model-err .row{margin-top:2px}
+:is(.chat-main,.reader,dialog) .model-err:not(.quiet){--mark:var(--amber)}
+.model-err details>summary{padding-block:4px;font-size:12.5px}
+.conn-bad{color:var(--red);font-weight:550}
+.bot-conn{padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.bot-conn h3{font-size:14px}
+.answered-tag{justify-self:end;margin:-10px 4px 0 0;font-size:12px;color:var(--muted);display:inline-flex;gap:4px;align-items:center}
+.answered-tag .link{font-size:12px;font-weight:500}
+.chat-main .answered-tag{margin-top:-6px}
+.task-now-top{margin:0;font-size:13.5px;color:var(--text);line-height:1.6}
+.task-now-top b{color:var(--ink);font-weight:600}
+.work-tool-name{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;font-size:13px}
+.work-tool-name code{color:var(--muted)}
+.work-tool-name [data-ok=false]{color:var(--red);font-weight:550}
+.work-tool-name [data-ok=true]{color:var(--green);font-weight:550}
+.work-void{text-decoration:line-through;color:var(--muted)}
 /* 暗色：跟随系统。先换样式变量，再把基础样式里写死的浅色面换成变量。 */
 @media(prefers-color-scheme:dark){
   :root{color-scheme:dark;--ink:#e7eaf2;--text:#c5cbd8;--muted:#949db0;--line:#2d3447;--soft:#1b2131;
@@ -1347,7 +1365,7 @@ function initial(){
   return {monitors,events,jobs:[history],gaps:[{id:'GAP-01',key:'audit',time:'09:12',ids:['REQ-004','REQ-005'],log:[['09:10','REQ-005 · 读取权限审计日志返回 403'],['09:12','REQ-004 · 同一范围与权限缺口，合并到本条']]}],
     stock:false,stale:true,offline:false,botDown:false,seq:2410,notes:[],savedText:'',failedBatches:2,totalBatches:250};
 }
-const storageKey='monitorbot:design:20261216:11';
+const storageKey='monitorbot:design:20261217:12';
 // 主 Bot 名称：默认 moni，用户可在“Bot 设置”改名，离线原型存 localStorage，全页统一由 mainName() 渲染。
 const MAIN_BOT_DEFAULT='moni',nameKey='monitorbot:design:mainBotName';
 // 侧栏的筛选、搜索、已完成分组展开状态存 localStorage，刷新和新标签页都保留。
@@ -1531,9 +1549,10 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   // 最终复查示例：验收通过但子 Bot 说没做成的，标题里单独算；Kiro 强度没设上时那一轮用默认强度并说明。
   if(!db.finalSeed){
     mainChat().messages.push(['bot','「写便签、导出合同清单 等 3 件」3 件都有结果：2 件完成，1 件没做成\n1. 写便签 · 已完成\n2. 导出合同清单 · 已完成：contracts-list.csv 已生成\n3. 合同合计 · 验收过了，但没做成：源文件 contracts.csv 不存在，没有算出合计，也没有写出 sum.txt'],
-      ['me','你现在用的是什么模型？'],['bot','（这次没设上思考强度，已用默认强度。）\n\n我现在用的是 claude-sonnet-5.5。']);
+      ['me','你现在用的是什么模型？'],['bot','我现在用的是 claude-sonnet-5.5。\n\n（这次换了个默认设置才回上。）']);
     db.finalSeed=true;
   }
+
   // 2026-12-17：用左栏「+」开的会话由主 Bot 自己接待，能直接聊，不是任务，也不进主会话。
   if(!db.moniChatSeed){
     db.chats.push({id:'C-moni-1',ref:'',bot:'B1',title:'周末带孩子去哪玩',time:'昨天 21:40',visited:Date.now()-20*3600000,done:true,
@@ -1543,6 +1562,11 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   db.batches??=[];
   for(const j of db.jobs)subFor(j);
   roleSeed();mineSeed();
+  // C3、K1：模型登录过期时，说清怎么办，带「重试」；重试后接着答原来那句。放在主会话最后，打开就能看到。
+  if(!db.modelErrSeed){
+    mainChat().messages.push(['me',MODEL_ERR_ASK],['bot','','modelErr',['kiro',MODEL_ERR_ANSWER,'10:58']]);
+    db.modelErrSeed=true;
+  }
   mainChat().bot='B1';mainChat().title='主会话';
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
   if(!db.chats.some(t=>t.id===db.currentChat))db.currentChat=MAIN_CHAT;
@@ -1776,7 +1800,7 @@ function parallelSave(){
   main.messages.push(['bot',`已另开子会话「${j.title}」，我在那边单独处理。你可以继续在这里和我说别的。`,'lookup',[j.id]]);
   refreshChat();toast('已另开子会话');
 }
-function botSettings(){
+function botSettings(focus=''){
   const b=db.bots.find(b=>!b.sub);
   // 模型和思考强度都来自服务真实返回：Kiro 的列表读自一次 Kiro 会话（model / effortLevel），读不到时只剩“默认模型”并说明原因。
   const providers={'OpenAI 兼容服务':['deepseek-flash','deepseek-v4-pro'],'Kiro':['默认模型','claude-sonnet-5.5','claude-haiku-5.5','claude-opus-5.5']};
@@ -1797,8 +1821,13 @@ function botSettings(){
     <div class="row tight">${btn('保存模型','botSave','primary compact')}${link('刷新模型','close')}</div>
     <small>保存后从 ${esc(b.name)} 的下一轮开始生效；它正在做事时不能换。只改模型，不改工具、指令和审批。</small>
     <small>默认启用已接入的全部工具，包括网页、文件、终端、技能和 MCP。实际可用范围取决于模型和本机环境，需审批的操作仍按次确认。</small>
+    <section class="stack tight bot-conn" id="botConn" tabindex="-1" aria-label="连接"><h3>连接</h3>
+      <p>DeepSeek · API Key <code>sk-****abcd</code> · ${mainChat().messages.some((r,i)=>r[2]==='modelErr'&&r[3][0]==='key'&&!mainChat().retried?.[i])?'<span class="conn-bad">上次用时被拒绝（Key 无效）</span>':'能用'}</p>
+      <div class="row tight">${btn('换一个 Key','close','compact')}${link('连接设置 ↗','close')}</div>
+      <small>Key 只填在这里，不要发在对话里。换好后回主会话点「重试」，${esc(b.name)} 接着答刚才那句。</small></section>
     <p>离线演示 · 本机助手服务连不上时，这里提示“模型没有改，服务启动后再试”。如需添加 API Key 或连接 Kiro，在实际项目点「连接设置」，再点「刷新模型」。</p>`,
     btn('完成','close'));
+  if(focus==='conn'){const el=$('#botConn');el.scrollIntoView({block:'nearest'});el.focus({preventScroll:true});el.classList.add('role-flash');setTimeout(()=>el.classList.remove('role-flash'),1300)}
   $('#botLevelNote').innerHTML=levelNote();
   $('#botEffort').onchange=()=>{$('#botLevelNote').innerHTML=levelNote()};
   $('#botEngine').onchange=()=>{const e=$('#botEngine').value;$('#botModel').replaceChildren(...providers[e].map(m=>new Option(m,m)));
@@ -2863,8 +2892,30 @@ function roleSubAskCard(){
 }
 {const _w=roleWaiting;roleWaiting=()=>[..._w(),...(db.rolesSeed&&jobFor('JOB-3')?.state==='等你决定'?['subask']:[])];
  const _b=roleBubble;roleBubble=(kind,refs)=>kind==='roleCard'&&refs[0]==='subask'?roleSubAskCard():_b(kind,refs);}
+// 模型出错（C3、K1、K2、K5）：一张短告知说清坏在哪、你做什么、做完会怎样，带「重试」。重试接着答原来那句，不用重打。
+// 不说「上游会话」，不让你去翻记录；原始报错折在「看原话」里。不算等你决定（不是要你在两样里选），不进计数。
+// 主会话里有一个 kiro 的例子；DeepSeek Key 失效、启动超时在「系统健康 · 故障演练」里能各出一张。
+const MODEL_ERR={
+  kiro:{title:'我现在用不了模型：kiro 的登录过期了',after:'刚才 kiro 的登录过期了，登录后重试回上了',body:'在终端运行下面这行登录一次，回来点「重试」，我接着查。',cmd:'kiro-cli login',raw:'kiro-cli: authentication required (refresh token expired)'},
+  key:{title:'DeepSeek 的 Key 用不了了',after:'刚才 DeepSeek 的 Key 用不了，换好后重试回上了',body:'去「Bot 设置 · 连接」换一个，回来点「重试」。',go:true,raw:'401 Unauthorized · Authentication Fails, Your api key: ****abcd is invalid'},
+  slow:{title:'模型启动太慢，这次没回上',after:'刚才模型启动太慢，重试回上了',body:'点「重试」再来一次。',raw:'本机助手服务等了 60 秒，kiro 还没有回应'}
+};
+const MODEL_ERR_ASK='帮我看看最近有什么 AI 大事件';
+const MODEL_ERR_ANSWER='最近有这几件：\n1. 一家大模型公司发了新一代模型，说长文档更稳、价格降了一半。（来源：官方博客）\n2. 欧盟 AI 法案又一批条款开始执行，通用模型要公开训练数据摘要。（来源：欧盟委员会官网）\n3. 一个开源编程助手一周涨了 2 万星，主打在本机跑。（来源：GitHub）\n要哪条细说，告诉我第几条。';
+function modelErrCard(t,refs,i){
+  const [kind,answer,time]=refs,x=MODEL_ERR[kind],done=t.retried?.[i];
+  if(!x)return '';
+  const head=`<small class="card-meta"><span class="card-dot" aria-hidden="true"></span>没能回你 · ${esc(time||'10:58')}</small><b class="card-title">${esc(x.title)}</b>`;
+  const card=done?`<article class="chat-notice quiet model-err" id="model-err-${i}" tabindex="-1" aria-label="没能回你，已重试"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>没能回你 · ${esc(time||'10:58')} · 已重试</small><b class="card-title">${esc(x.after)}</b></article>`
+    :`<article class="chat-notice ask model-err" id="model-err-${i}" tabindex="-1" aria-label="没能回你">${head}<div class="body">${esc(x.body)}</div>
+    ${x.cmd?`<code class="model-cmd">${esc(x.cmd)}</code>`:''}
+    <div class="row tight">${btn('重试',`modelRetry:${i}`,'primary compact')}${x.go?link('去「Bot 设置 · 连接」','modelConn'):''}</div>
+    ${fold('看原话',`<p class="said"><code>${esc(x.raw)}</code></p><small>这句话没丢：重试时接着答你刚才说的「${esc(MODEL_ERR_ASK)}」。</small>`)}</article>`;
+  return card+(done&&answer?`<div class="chat-bubble"><div class="bubble">${demoReply(answer)}</div></div>`:'');
+}
 function bubble(t,[who,text,kind,refs],i){
   if(ROLE_KINDS.has(kind))return roleBubble(kind,refs);
+  if(kind==='modelErr')return modelErrCard(t,refs,i);
   // 子 Bot 说做不下去（验收也没过）：只能二选一，没有文本框。子 Bot 原话照登，太长就写明截去多少。
   if(kind==='blocked'){
     // 正文只放一句白话结论；子 Bot 原话和验收结果折叠在「看原话」里。
@@ -3606,7 +3657,8 @@ function asksForMonitor(text){
   return /^(?:请|帮我|我想|我要|给我)*(?:持续检查|持续监控|监控模拟用户|新建监控|创建监控|设置监控|设置提醒)|^(?:请)?帮我监控/.test(text)||/连接|候选|制品|漏包|合并|发版|审批|报表|访问|权限提升|项目负责人|授予|高权限角色|库存|华东仓/.test(text)&&/(?:时|后|次|就|则|立即|及时|再|请|，|,)\s*(?:提醒|通知|告警)(?:我|我)?[。！!]*$/.test(text);
 }
 function demoAnswer(t,text,reply){
-  if(/AI.*新闻|新闻.*AI/i.test(text))return reply('实际使用时我会去公开网页查。离线交互稿无法联网获取实时新闻。');
+  // C1、C2：查资料走联网查，不被「事件」二字带去查异常。离线稿里给一份示例答案。
+  if(/AI.*(新闻|大事件)|新闻.*AI/i.test(text))return reply(MODEL_ERR_ANSWER);
   if(/保存.*(文件|到本机)/.test(text)){
     t.permission=true;
     chatMessages(t).push(['me',text]);
@@ -5200,6 +5252,8 @@ function drill(){
       <div class="actions">${btn(db.throttle?'解除限流并续跑':'模拟试跑限流','toggleThrottle')}${btn(db.badCredential?'复核并恢复凭证':'模拟凭证失效','toggleCredential')}</div></div>
     <div class="box stack"><div class="between"><b>Bot 研判</b>${pill(db.botDown?'暂不可用':'可用',db.botDown?'amber':'green')}</div>
       <p>模拟一个明确失败、一个回执未知和 12 个等待任务。连接恢复后分别处理。</p><div>${btn(db.botDown?'恢复 Bot 连接':'模拟 Bot 异常',db.botDown?'botUp':'botDown')}</div></div>
+    <div class="box stack"><b>模型出错</b><p>在主会话里看 ${esc(mainBot().name)} 怎么说：坏在哪、你做什么、点「重试」接着答。</p>
+      <div class="actions">${btn('模拟 DeepSeek Key 失效','modelDrill:key')}${btn('模拟模型启动超时','modelDrill:slow')}</div></div>
     ${historyList(db.notes)}`,btn('完成','close','primary'));
 }
 function simulate(action){
@@ -5258,6 +5312,20 @@ function action(value){
     case 'subClear':ui.q='';ui.filter='all';ui.batch='';saveUi();return showSide('.sub-search');
     case 'subBatch':ui.batch=id;ui.filter='all';ui.q='';saveUi();return showSide();
     case 'subBatchClear':ui.batch='';saveUi();return showSide();
+    case 'modelRetry':{
+      // 重试：同一句话再发一次，不用重打；告知收成一行，回答接在下面。
+      const t=mainChat();
+      if(t.retried?.[id])return;
+      t.retried={...t.retried,[id]:now()};
+      save();roleHost.refresh(`#model-err-${id}`);return;
+    }
+    case 'modelConn':return botSettings('conn');
+    case 'modelDrill':{
+      // 故障演练：在主会话里出一张模型出错的告知（DeepSeek Key 失效、启动超时）。
+      const t=mainChat();
+      t.messages.push(['me',MODEL_ERR_ASK],['bot','','modelErr',[id,MODEL_ERR_ANSWER,now()]]);
+      save();closeModal();showChat(t);return roleFocus(`#model-err-${t.messages.length-1}`);
+    }
     case 'blockedPick':{
       // 这张卡只在主会话里；任务详情里也能点，所以记在主会话上。
       const t=mainChat(),again=arg==='again';
