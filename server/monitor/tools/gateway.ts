@@ -225,6 +225,8 @@ export interface GatewayEnv {
   handlers?: Record<string, Handler>;
   /** Tests: the thread's token use instead of the executor's usage ledger. */
   usage?: ThreadUsage;
+  /** Tests (F2): shorten the write-dedup freshness window so a non-fresh prior call can be exercised. */
+  dedupeMs?: number;
 }
 const envs = new WeakMap<MonitorDatabase, GatewayEnv>();
 /** The gateway runtime for this database (set by the gateway route); an approved card runs its call with it. */
@@ -477,9 +479,12 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
           at>clock_timestamp()-make_interval(secs=>$6::double precision/1000) AS fresh FROM monitor_tool_calls
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND bot_id=$4 AND task_id IS NOT DISTINCT FROM $5::uuid
           AND risk IN ('write','confirm') AND outcome IN ('OK','STARTED','UNKNOWN','NEEDS_APPROVAL') ORDER BY at DESC,id DESC LIMIT 1`,
-        [...owner(tx), row.bot_id, task?.id ?? null, DEDUPE_MS])).rows[0];
-      if (last && last.fresh && last.dedupe_key === dedupe) {
-        const said = { OK: "同样的调用刚刚做过，没有再做一次，下面是第一次的结果：\n" + (last.result ?? ""),
+        [...owner(tx), row.bot_id, task?.id ?? null, env.dedupeMs ?? DEDUPE_MS])).rows[0];
+      // F2 (round 2): an outside effect (send, PR, exec, api) stays deduped for its whole attempt, not just the
+      // 10-minute window, so a restart that re-dispatches the same attempt long after never does it a second time.
+      // A new attempt (resume or rework) carries a different dedupe key, so it still re-runs on purpose.
+      if (last && (last.fresh || def.effect === "outside") && last.dedupe_key === dedupe) {
+        const said = { OK: "同样的调用这个任务已经做过，没有再做一次，下面是上次的结果：\n" + (last.result ?? ""),
           STARTED: "同样的调用正在执行，没有再做一次。等一会儿用查询类工具看结果。",
           UNKNOWN: "同样的调用上一次没能确认结果（服务中途停了），为了不重复执行没有再做。先用查询类工具核对现状，再决定要不要换个做法。",
           NEEDS_APPROVAL: "同样的调用已在等主人确认（同一张卡），不用再调。" }[last.outcome as "OK"] ?? "";
