@@ -205,7 +205,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   // Only MonitorBot's own answers are possible until it is connected again.
   const disconnected = actor.authMode==="local" && !origin && chat?.botId?.startsWith("native:") && !toolRequest;
   if (chosen && !disconnected) {
-    if (!origin || !enabled(config,actor)) reject(403,"暂未连接助手服务。");
+    // Test case K6: what is down and what to do.
+    if (!origin || !enabled(config,actor)) reject(403,"本机助手服务没开，我还说不了话。启动后刷新一下就好。");
     profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
     if (!profile) reject(403,"无权使用该助手。");
     if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"切换助手请新建对话。");
@@ -449,9 +450,11 @@ function resultFor(out: Pick<Outgoing, "message" | "thread">, result: BotSubmitR
       return { status: "SUBMIT_UNKNOWN", answer: "提交结果未知，已保留原消息。请先核实，勿重复发送。" };
     default:
       if (!out.message) return null;
+      // Test case K3 (X6): a quota or rate limit is said as such, never as "busy"; each case has a next step (G6).
       return {
-        status: "FAILED", answer: result.status === "rate_limited" || result.status === "busy" ?
-          "Bot 正忙，本次消息未受理。请稍后再试。" : "Bot 暂时无法处理消息，请核对配置。"
+        status: "FAILED", answer: result.status === "rate_limited" ? "模型额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。"
+          : result.status === "busy" ? "上一句还没答完，这句没收下。等它答完再说一次。"
+          : "模型服务这次没回上。再说一次试试；还不行，打开「Bot 设置」看看模型和连接。"
       };
   }
 }
@@ -544,7 +547,8 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     : await exchange(config, out);
   // Final review P0-1: a turn that ran at the default level because the chosen one could not be set says so.
   const state = (turn.status === "READY" || turn.status === "FAILED") && "run" in turn && turn.run?.fallback
-    ? { ...turn, answer: FALLBACK_NOTE + "\n\n" + (turn.answer ?? "") } : turn;
+    // Test case K8: one plain line at the end of the reply.
+    ? { ...turn, answer: (turn.answer ? turn.answer + "\n\n" : "") + FALLBACK_NOTE } : turn;
   // R7: the main session answers and looks things up. A permission card there (write a file, run a command)
   // means the message was hands-on work: stop that thread and run the work as a task in a sub-session.
   // Tool registry LC (review P0-A): a card for the main Bot's own gateway tool is not hands-on work; it never becomes a task.

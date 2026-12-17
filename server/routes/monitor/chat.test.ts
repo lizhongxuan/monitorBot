@@ -591,7 +591,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(count).toBe(2);
       await post("/messages",{...next,requestId:randomUUID()});
       children=[{parentId:"parent",status:"failed"}];
-      expect((await poll()).messages.at(-1)?.content).toContain("子任务执行失败");
+      // X5: a failed step says so with a next step, never 上游会话.
+      expect((await poll()).messages.at(-1)?.content).toMatch(/^这次没做完：中间有一步出错了。再说一次试试。/);
+      expect((await poll()).messages.at(-1)?.content).not.toContain("上游会话");
       children=[];
       const resume=(bot:string,auth=admin)=>isolated.inject({method:"GET",url:base+"/resume?bot="+bot,headers:auth});
       expect((await resume("approved")).json().chat.id).toBe(chat.id);

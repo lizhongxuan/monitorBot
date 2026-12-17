@@ -612,7 +612,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       }), "正在发送…", false, requestId);
       return;
     }
-    if (message.length > 4000) { setProblem("消息过长，请分段发送。"); return; }
+    // Test case K9 (X19): the server takes 20 000 characters; past that, say the limit and the way out. The box has no
+    // maxLength, so a long paste is never cut off without a word.
+    if (message.length > 20_000) { setProblem("这段太长了（超过 2 万字）。存成文件发给我，或者分两次说。"); return; }
     if (isMain && revising) { void submitRevise(message); return; }
     // Design round 11 (roleMatch): a choice typed in the main session answers its card. With one card waiting it is
     // answered and moni says which; with two or more, moni first asks which one (以免答错).
@@ -1293,7 +1295,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           </div>}
           <form onSubmit={(e) => { e.preventDefault(); send(); }}>
             <button type="button" ref={toolsButton} aria-haspopup="dialog" aria-label="对话工具" title="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
-            <textarea ref={field} aria-label={"给 " + name + " 发消息"} rows={1} maxLength={4000}
+            <textarea ref={field} aria-label={"给 " + name + " 发消息"} rows={1}
               placeholder={isMain && revising ? "写下要怎么改，例如：加一列客户名称" : isMain && liveCount > 0 && !tool?.goal && !tool?.attachment ? "输入消息，也可以直接打字回答等你决定的卡…" : tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : blocked ? "可先查告警、任务或监控…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : "交代一件事，或问我任何问题…"}
               value={text} onChange={(e) => setText(e.target.value)} readOnly={editingLocked}
               onCompositionStart={() => { composing.current = true; }}
