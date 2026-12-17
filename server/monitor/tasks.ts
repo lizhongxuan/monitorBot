@@ -348,6 +348,26 @@ export async function ensureMainSession(tx: StoreTransaction): Promise<string> {
   return id;
 }
 
+/** 2026-12-17 (left 「+」): a new empty sub session the main Bot answers in (task_id and legacy_at stay NULL). */
+export const NEW_SESSION_TITLE = "新会话";
+/**
+ * Creates it after the main session (so the start-up legacy marking never takes it) and never touches the main
+ * session's messages, pin or tasks. The id comes from the member and requestId, so a retried click is one session.
+ * Its Bot is bound on the first message, as for any chat.
+ */
+export async function createMainBotSession(tx: StoreTransaction, requestId: string): Promise<string> {
+  const keys = owner(tx);
+  await ensureMainSession(tx);
+  const hex = requestDigest(["session", ...keys, requestId]);
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  const made = await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,owner_bot)
+    VALUES ($1,$2,$3,$4,$5,'sub','main') ON CONFLICT (id) DO NOTHING`, [...keys, id, NEW_SESSION_TITLE]);
+  if (made.rowCount) await appendAudit(tx, { action: "session.sub.created", objectType: "chat", objectId: id, outcome: "SUCCEEDED" });
+  else if (!(await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 AND task_id IS NULL AND legacy_at IS NULL`, [...keys, id])).rowCount)
+    reject(409, "请求编号已用于不同内容。");
+  return id;
+}
+
 /**
  * PA-21: the goal one hand-over's tasks share (several items said in one
  * message). Idempotent by requestId, like the tasks it groups.
@@ -526,9 +546,11 @@ const TURN_TO_TASK: Record<string, TaskStatus> = {
 interface SessionRow {
   id: string; kind: "main" | "sub"; title: string; task_id: string | null; parent_chat_id: string | null;
   created_at: Date; activity: Date; receipt: string | null; task_status: TaskStatus | null; turn_status: string | null;
-  owner_kind: "main" | "sub" | null; managed_bot_id: string | null; bot_name: string | null;
+  owner_kind: "main" | "sub" | null; managed_bot_id: string | null; bot_name: string | null; direct: boolean;
 }
+// direct: opened by POST /sessions (owner_bot 'main', no task). Other task-less sub chats are old ones, shown read-only.
 const SESSION_SQL = `SELECT c.id,c.kind,c.title,c.task_id,c.parent_chat_id,c.created_at,
+    (c.kind='sub' AND c.task_id IS NULL AND c.legacy_at IS NULL AND c.owner_bot='main') AS direct,
     greatest(c.updated_at,coalesce(t.updated_at,c.updated_at)) AS activity,t.receipt,t.status AS task_status,
     t.owner_kind,t.managed_bot_id,
     coalesce((SELECT m.name FROM monitor_managed_bots m WHERE m.organization_id=c.organization_id AND m.project_id=c.project_id
@@ -549,10 +571,10 @@ function sessionView(row: SessionRow, mainName: string): SessionView {
   return {
     id: row.id, kind: row.kind, title: row.title,
     owner: sub ? { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" }
-      : { kind: "main", botId: null, name: row.kind === "main" || row.task_id ? mainName : row.bot_name ?? mainName },
+      : { kind: "main", botId: null, name: row.kind === "main" || row.task_id || row.direct ? mainName : row.bot_name ?? mainName },
     taskId: row.task_id, receipt: row.receipt, parentId: row.parent_chat_id,
     status: row.task_status ?? TURN_TO_TASK[row.turn_status ?? "READY"] ?? "UNKNOWN",
-    createdAt: row.created_at.toISOString(), updatedAt: row.activity.toISOString(),
+    createdAt: row.created_at.toISOString(), updatedAt: row.activity.toISOString(), direct: row.direct,
   };
 }
 

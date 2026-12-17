@@ -5,7 +5,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import type { AcceptTaskBody, AssistantProfile, TaskCommandBody } from "../../../web/monitor/src/task-contract.ts";
 import {
-  acceptTask, assistantName, commandTask, ensureMainSession, getSession, getTask, listCommands, listSessions, mainBotId,
+  acceptTask, assistantName, commandTask, createMainBotSession, ensureMainSession, getSession, getTask, listCommands, listSessions, mainBotId,
   renameAssistant, taskChanges, taskWork,
 } from "../../monitor/tasks.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
@@ -178,6 +178,11 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     routes.post("/api/monitor/sessions/main", {
       preValidation: strictKeys([]), schema: { body: { type: "object", additionalProperties: false, properties: {} } },
     }, async request => tx(request, async t => (await getSession(t, await ensureMainSession(t)))!));
+    // 2026-12-17 (left 「+」): a new sub session the main Bot answers in; the main session is not touched.
+    routes.post<{ Body: { requestId: string } }>("/api/monitor/sessions", {
+      preValidation: strictKeys(["requestId"]),
+      schema: { body: { type: "object", additionalProperties: false, required: ["requestId"], properties: { requestId } } },
+    }, async request => tx(request, async t => (await getSession(t, await createMainBotSession(t, request.body.requestId)))!));
     routes.get("/api/monitor/assistant", async (request): Promise<AssistantProfile> => tx(request, async t => ({ name: await assistantName(t) })));
     routes.patch<{ Body: AssistantProfile }>("/api/monitor/assistant", {
       preValidation: strictKeys(["name"]),

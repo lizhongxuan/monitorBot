@@ -5,7 +5,7 @@ import { readDraft, saveDraft } from "./draft-storage";
 import { pendingPlace, type PendingItem, type PendingView } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, buildSubRows, doneHead, countTasks, goalBatches, groupRows, mergeTasks, recentRows, rowLine, rowMeta, shiftCounts, stepLine, taskRows, taskStage, taskStepText, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
+import { batchLabel, buildSubRows, doneHead, countTasks, goalBatches, groupRows, mergeTasks, recentRows, rowBot, rowLine, rowMeta, shiftCounts, stepLine, taskRows, taskStage, taskStepText, NO_SESSIONS, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -173,15 +173,15 @@ export function useSideUi(scope: string) {
   return [ui, update] as const;
 }
 
-/** Design (subRow): a sub-session in the left column: who does it and when it last moved. */
-function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row: SubRow) => void }) {
-  const meta = rowMeta(row);
-  return <button className="mb-sub-row" data-row={row.id} aria-current={current ? "page" : undefined} title={row.title + " · " + meta.label}
-    aria-label={`${row.title} · ${row.exec} · ${meta.label}`} onClick={() => open(row)}>
+/** Design (subRow): a sub-session in the left column shows three things: its name, its time and the Bot it belongs to. */
+function Row({ row, current, open, mainName }: { row: SubRow; current: boolean; open: (row: SubRow) => void; mainName: string }) {
+  const meta = rowMeta(row), bot = rowBot(row, mainName), at = clock(row.updatedAt);
+  return <button className="mb-sub-row" data-row={row.id} data-state={meta.label} aria-current={current ? "page" : undefined} title={row.title}
+    aria-label={[row.title, bot, at].filter(Boolean).join(" · ")} onClick={() => open(row)}>
     <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
     <span className="sub-text">
-      <strong>{row.title}</strong>
-      <span className="sub-meta"><span>{row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</span></span>
+      <span className="sub-row-head"><strong>{row.title}</strong>{at && <time>{at}</time>}</span>
+      <span className="sub-meta"><span>{bot}</span></span>
     </span>
   </button>;
 }
@@ -267,9 +267,11 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, openI
   </section>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal, waiting = 0 }: {
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal, waiting = 0, onNew, creating = false }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
   currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; tools: () => void; settings: () => void; locked: boolean;
+  /** 2026-12-17: the 「+」 that opens a new session with the main Bot (only in the 子会话 list). */
+  onNew?: () => void; creating?: boolean;
   stopGoal?: (goalId: string) => Promise<string>;
   /** D1: the one 等你决定 number, on the main entry. */
   waiting?: number;
@@ -315,11 +317,16 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
         <button onClick={() => setUi({ goal: "" })}>看全部</button>
         {stopNote && <small role="status">{stopNote}</small>}
       </div>}
+      {/* 2026-12-17 design (botMenu): 「子会话」 and one 「+」 that opens a new session with the main Bot. */}
+      <div className="mb-line sub-head"><h3>子会话</h3>
+        {onNew && <button type="button" className="sub-search-toggle sub-new" disabled={locked || creating} aria-label={`新建 ${mainName} 会话`} title={`新建 ${mainName} 会话`}
+          onClick={onNew}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>}
+      </div>
       {/* Design (subGroups): one list, newest first, no groups and no filter; the task groups live in the right column. */}
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
-          : !shown.length ? <div className="sub-empty"><p>{NO_TASKS}</p><small>交给 {mainName} 的事会在这里出现，每件有自己的子会话。</small></div>
-          : <div className="sub-rows" aria-label="子会话">{shown.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>}
+          : !shown.length ? <div className="sub-empty"><p>{NO_SESSIONS}</p><small>交给 {mainName} 的事会在这里出现。{onNew && `点上面的 + 可以和 ${mainName} 另开一个会话。`}</small></div>
+          : <div className="sub-rows" aria-label="子会话">{shown.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} mainName={mainName} />)}</div>}
       </div>
     </div>
     <div className="mb-session-tools">

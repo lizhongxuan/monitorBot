@@ -22,7 +22,7 @@ import { NOTHING_TO_REVOKE, REVOKE_PROMPT } from "../../../web/monitor/src/revok
 import { openRevokeCard } from "../../monitor/revoke.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { armTitles } from "../../monitor/managed-bots/runner.ts";
-import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, handoverSpec, mainBotId, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, handoverSpec, mainBotId, NEW_SESSION_TITLE, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -327,8 +327,12 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,bot_id)
       VALUES ($1,$2,$3,$4,left($5,48),$6)`, [...owner(tx), id, message, botId]);
   } else {
-    await tx.query(`UPDATE monitor_chats SET bot_id=COALESCE(bot_id,$5),updated_at=clock_timestamp()
-      WHERE ${scoped} AND id=$4`, [...owner(tx), id, botId]);
+    // 2026-12-17 (left 「+」): a new session is named by its first message, as a first send without chatId is.
+    await tx.query(`UPDATE monitor_chats c SET bot_id=COALESCE(bot_id,$5),updated_at=clock_timestamp(),
+        title=CASE WHEN c.kind='sub' AND c.task_id IS NULL AND c.owner_bot='main' AND c.title=$6 AND NOT EXISTS (SELECT 1 FROM monitor_chat_turns t
+          WHERE t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id AND t.chat_id=c.id)
+          THEN left($7,48) ELSE c.title END
+      WHERE ${scoped} AND id=$4`, [...owner(tx), id, botId, NEW_SESSION_TITLE, message]);
   }
   if (!chat) await tx.query(`INSERT INTO monitor_chat_pins(organization_id,project_id,user_id,chat_id)
     VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[...owner(tx),id]);

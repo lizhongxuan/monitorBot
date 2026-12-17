@@ -419,6 +419,33 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
   await input.fill("");
+  // 2026-12-17 left 「+」: a new session with moni opens in the 子会话 list, can be talked in, and leaves the main session alone.
+  {
+    const mainState=async()=>(await pool.query(`SELECT (SELECT count(*)::int FROM monitor_chat_turns WHERE chat_id=$1) AS turns,
+      (SELECT count(*)::int FROM monitor_tasks) AS tasks,(SELECT chat_id FROM monitor_chat_pins WHERE ended_at IS NULL) AS pin`,[chatId])).rows;
+    const before=await mainState();
+    const plus=side.getByRole("button",{name:"新建 moni 会话"});
+    await plus.focus();
+    await page.keyboard.press("Enter");
+    const fresh=side.locator(".mb-sub-row[aria-current=page]");
+    await fresh.getByText("新会话").waitFor();
+    assert.equal(await fresh.locator(".sub-meta").innerText(),"moni");
+    await page.getByText("今天要我帮你做点什么？").waitFor();
+    assert.equal(await page.locator(".sub-readonly").count(),0);
+    const id=new URL(page.url()).hash.slice("#chat/".length);
+    assert.notEqual(id,chatId);
+    assert.deepEqual((await pool.query("SELECT kind,task_id,owner_bot,legacy_at FROM monitor_chats WHERE id=$1",[id])).rows,
+      [{kind:"sub",task_id:null,owner_bot:"main",legacy_at:null}]);
+    await page.waitForFunction(()=>document.activeElement?.matches(".mb-compose textarea"));
+    await input.fill("你是谁？");
+    await page.getByRole("button",{name:"发送",exact:true}).click();
+    await page.locator(".mb-reply").getByText(/我是 moni/).waitFor();
+    await side.locator(".mb-sub-row[aria-current=page]").getByText("你是谁？").waitFor();
+    assert.deepEqual(await mainState(),before);
+    await page.locator(".mb-main-entry").click();
+    await page.getByLabel("给 moni 发消息").waitFor();
+    assert.equal(new URL(page.url()).hash.startsWith("#chat/"+id),false);
+  }
   // Simulate a previous release's paused session. Only the local stub receives decisions.
   {
   const pausedId="00000000-0000-4000-8000-000000000002", now=new Date().toISOString();

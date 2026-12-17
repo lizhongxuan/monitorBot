@@ -66,6 +66,13 @@
 .mb-sub-row strong { display: block; font-size: 13px; font-weight: 500; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mb-sub-row[aria-current] strong { color: var(--violet); font-weight: 600; }
 .sub-text { min-width: 0; flex: 1; }
+/* 2026-12-17 design (botMenu): 「子会话」 with one 「+」; each row is name and time, then the Bot it belongs to. */
+.mb-session-nav .sub-head { padding: 0 2px 4px 9px; gap: 8px; }
+.mb-session-nav .sub-head h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0; }
+.mb-workspace .sub-new:disabled { opacity: .5; cursor: default; }
+.sub-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.sub-row-head strong { min-width: 0; }
+.sub-row-head time { flex: none; font-size: 12px; color: var(--muted); }
 .sub-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 1px; min-width: 0; }
 .sub-meta > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub-state { font-weight: 600; white-space: nowrap; color: var(--tone); }

@@ -151,6 +151,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const [upstream, setUpstream] = useState(false);
   const [parallelText, setParallelText] = useState("");
   const [listRevision, setListRevision] = useState(0);
+  const [creating, setCreating] = useState(false);
   // PA-03b task controls.
   const [flying, setFlying] = useState<Record<string, TaskCommandKind>>({});
   const [taskNote, setTaskNote] = useState<{ taskId: string; text: string; error?: boolean }>();
@@ -322,7 +323,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const setText = (value: string) => setTextFor(textKey, value);
   const active_ = reminder.selected || reminder.draft;
   const showReminder = isMain && active_;
-  const empty = isMain && !chat?.messages.length && !showReminder && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
+  // A 「+」 session starts on the same welcome as the main session.
+  const empty = (isMain || !!row?.direct) && !chat?.messages.length && !showReminder && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
   const paused = chat?.status === "WAITING_APPROVAL";
   const autoWaiting = chat?.status === "WORKING" || chat?.status === "SUBMITTING";
@@ -534,6 +536,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       if (main && !mainId) { setMainId(next.id); setMainResolved(true); }
       // A hand-over opens sub-sessions at once (UI P0-1); the first send may also have created the main Bot.
       if (sentId && main) { setListRevision(n => n + 1); void refreshAssistantStatus(); }
+      // A 「+」 session is named by its first message: reread the list so the row shows the new name.
+      else if (sentId) setListRevision(n => n + 1);
       if (rev !== sessionRevision.current) return;
       if (before && chat) {
         if (transcript.current) priorBottom.current = transcript.current.scrollHeight - transcript.current.scrollTop;
@@ -664,6 +668,26 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       setListRevision(n => n + 1);
     } catch (e) { revoke(e); setDrawerProblem(errorText(e)); }
     finally { setLoading(false); }
+  }
+
+  // 2026-12-17 (left 「+」): a new session with the main Bot. It only joins the 子会话 list; the main session's
+  // messages, tasks, counts and upstream thread are not touched. The request ID survives a lost answer, so a retry is one session.
+  async function newSession() {
+    if (creating || reminder.busy) return;
+    const key = scope + "new-session";
+    const requestId = readDraft(key) || "session-" + crypto.randomUUID();
+    saveDraft(key, requestId);
+    setCreating(true);
+    setProblem("");
+    try {
+      const s = await taskApi.createSession(requestId);
+      saveDraft(key);
+      setListRevision(n => n + 1);
+      await openSub({ id: s.id, chatId: s.id, taskId: null, receipt: null, title: s.title, exec: name, ownerKind: "main", status: s.status,
+        summary: "", updatedAt: s.updatedAt, readOnly: false, direct: true });
+      requestAnimationFrame(() => field.current?.focus());
+    } catch (e) { revoke(e); setProblem(errorText(e)); }
+    finally { setCreating(false); }
   }
 
   // ---- PA-03b: pause / resume / revise and confirmation cards ----------
@@ -1042,6 +1066,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   }
   const side = <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal} waiting={pending?.total ?? 0}
+    onNew={() => void newSession()} creating={creating}
     tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />;
   // Pause / resume / revise, on the task page's dock (the sub-session's old 任务详情 column is now the task list).
   const taskPanel = (t: TaskView) => <div className="task-panel">
@@ -1107,7 +1132,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             : <>
               <button className="back-main" onClick={() => void toMain()}><Icon name="left" />主会话</button>
               <span className="sub-heading" title={row?.title}>{row?.title ?? "子会话"}</span>
-              {meta && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}
+              {/* A 「+」 session is a chat with moni, not a task: it has no 已完成 / 运行中 state to show. */}
+              {meta && !row?.direct && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}
             </>}
         </span>
         <span className="mb-line">
@@ -1122,7 +1148,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           <span className="mb-bot"><Icon name="bot" /></span>
           <h2>今天要我帮你做点什么？</h2>
           <small>{name} · 你的个人助理</small>
-          {cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 件事在等你决定。
+          {isMain && cards.length > 0 && <p className="task-stale-note" role="status">{cards.length} 件事在等你决定。
             <button className="text-link" onClick={() => showList("ask")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
@@ -1131,7 +1157,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         {isMain && <SettingAskCards name={name} openTask={openTaskSession} />}</> : <div className="mb-stream">
           {/* D2 定法 8: the standing 核查助手 · 细查记录, one section per triage. */}
           {!isMain && row?.triage && <TriageLog openEvent={viewEvent} openSession={id => openChat(id)} />}
-          {!isMain && row && !row.triage && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
+          {!isMain && row && !row.triage && !row.direct && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
             <p className="sub-request">{b.line}</p>
             {/* R9: the whole brief the sub-Bot got (goal, context, the user's words, deliverable, done, limits). */}
             {b.full && <details className="sub-brief-full"><summary>{b.label}</summary><pre>{b.full}</pre></details>}</div>)(briefView(row))}
@@ -1307,6 +1333,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       : drawer === "会话" ? <div className="mb-session-dialog">{
         <SessionSide data={data} ui={ui} setUi={setUi} mainName={name} mainCurrent={isMain} currentId={isMain ? undefined : active}
           onMain={() => { close(); void toMain(); }} open={r => { close(); void openSub(r); }} locked={reminder.busy} stopGoal={stopGoal} waiting={pending?.total ?? 0}
+          onNew={() => { close(); void newSession(); }} creating={creating}
           tools={() => { close(); navigate("capabilities"); }} settings={() => open("Bot 设置")} />}</div>
       : drawer === "详情" ? <div className="mb-rail-dialog">{rail}</div>
       : drawer === "会话设置" ? <div className="mb-list">

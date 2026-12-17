@@ -145,8 +145,8 @@ try {
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
   const row = title => side.locator(".mb-sub-row").filter({ hasText: title });
-  // Design round 11: a left row names its state in its title and screen-reader name ("消息筛选 · 运行中").
-  const stateOf = async title => (await row(title).getAttribute("title")).split(" · ").at(-1);
+  // 2026-12-17: a left row shows only name, time and Bot; its state stays on the row as data-state (and the dot's tone).
+  const stateOf = async title => row(title).getAttribute("data-state");
   // Pause, resume, revise, acceptance and tokens live on the 任务 page's detail (#tasks/t/<id>).
   const detail = page.locator(".task-reader");
   const openTask = async title => {
@@ -258,7 +258,7 @@ try {
   await page.locator(".mb-notice").getByText(/T-000002「消息筛选」：已继续/).waitFor();
   assert.deepEqual(commands.at(-1), { id: uid(2), requestId: commands.at(-1).requestId, kind: "resume", expectedRevision: 1 });
   assert.equal(await field().inputValue(), "");
-  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].some(r => r.title === "消息筛选 · 排队"));
+  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].some(r => r.title === "消息筛选" && r.dataset.state === "排队"));
 
   // Revise from the task page: the main session opens with the task named; a 409 is explained.
   await openTask("订单导出");

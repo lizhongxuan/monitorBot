@@ -15,6 +15,8 @@ export const taskApi = {
     request<SessionList>(base + "/sessions" + (before ? "?before=" + encodeURIComponent(before) : ""), signal ? { signal } : {}),
   // Creates the single main session once; concurrent calls return the same one.
   ensureMain: () => request<SessionView>(base + "/sessions/main", { method: "POST", body: "{}" }),
+  // Left 「+」: a new sub session the main Bot answers in. A retry with the same requestId returns the same one.
+  createSession: (requestId: string) => request<SessionView>(base + "/sessions", { method: "POST", body: JSON.stringify({ requestId }) }),
   accept: (body: AcceptTaskBody) =>
     request<AcceptTaskResult>(base + "/tasks", { method: "POST", body: JSON.stringify(body), timeoutMs: 30_000 }),
   get: (taskId: string) => request<TaskView>(base + "/tasks/" + id(taskId)),

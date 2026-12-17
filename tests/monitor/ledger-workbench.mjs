@@ -158,7 +158,7 @@ try {
   assert.equal(stops.length, 1, "a double click sends one stop");
   assert.equal(stops[0].id, GOAL);
   assert.match(stops[0].requestId, /^goal-stop-/);
-  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].filter(r => r.title.endsWith(" · 已暂停")).length === 2, null, { timeout: 15000 });
+  await page.waitForFunction(() => [...document.querySelectorAll(".mb-sub-row")].filter(r => r.dataset.state === "已暂停").length === 2, null, { timeout: 15000 });
   if (shots) await page.screenshot({ path: shots + "/1440-batch.png" });
   await bar.getByRole("button", { name: "看全部" }).click();
   await bar.waitFor({ state: "detached" });

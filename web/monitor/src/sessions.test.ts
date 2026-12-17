@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -38,8 +38,8 @@ describe("子会话分组、排序与筛选", () => {
     const t2 = task("QUEUED", { sessionId: null });
     const rows = buildSubRows({
       tasks: [t1, t2], mainId: "main", mainName: "moni",
-      sessions: [{ id: "chat-a", kind: "sub", title: "旧标题", owner: t1.owner, taskId: t1.id, receipt: t1.receipt, parentId: "main", status: "QUEUED", createdAt: at(0), updatedAt: at(0) },
-        { id: "chat-m", kind: "sub", title: "另开的", owner: { kind: "main", botId: null, name: "moni" }, taskId: "t-m", receipt: "T-m", parentId: "main", status: "RUNNING", createdAt: at(0), updatedAt: at(9) }],
+      sessions: [{ id: "chat-a", kind: "sub", title: "旧标题", owner: t1.owner, taskId: t1.id, receipt: t1.receipt, parentId: "main", status: "QUEUED", createdAt: at(0), updatedAt: at(0), direct: false },
+        { id: "chat-m", kind: "sub", title: "另开的", owner: { kind: "main", botId: null, name: "moni" }, taskId: "t-m", receipt: "T-m", parentId: "main", status: "RUNNING", createdAt: at(0), updatedAt: at(9), direct: false }],
       legacy: [chat("main"), chat("chat-a"), chat("old", "WORKING")],
     });
     expect(rows.map(r => r.id).sort()).toEqual(["chat-a", "chat-m", "old", "task:" + t2.id].sort());
@@ -104,12 +104,27 @@ describe("子会话分组、排序与筛选", () => {
     expect(fromLegacy(null)).toBe("DONE");
     const session = (id: string, kind: "main" | "sub", taskId: string | null): SessionView => ({ id, kind, title: id,
       owner: { kind: "main", botId: null, name: "moni" }, taskId, receipt: null, parentId: kind === "sub" ? "m" : null,
-      status: "RUNNING", createdAt: at(0), updatedAt: at(1) });
+      status: "RUNNING", createdAt: at(0), updatedAt: at(1), direct: false });
     const queued = task("QUEUED", { sessionId: null }), running = task("RUNNING", { sessionId: "s-run" });
     const rows = buildSubRows({ tasks: [queued, running], sessions: [session("m", "main", null), session("s-run", "sub", running.id)],
       legacy: [chat("m"), chat("s-run")], mainId: "m", mainName: "moni" });
     // The main session never becomes a row; a session, its task and its /chats entry are one row.
     expect(rows.map(r => r.id).sort()).toEqual(["s-run", "task:" + queued.id]);
+  });
+  it("2026-12-17：左栏「+」开的会话能直接说话，归 moni；每行只写会话名、时间、所属 Bot", () => {
+    const view = (id: string, direct: boolean): SessionView => ({ id, kind: "sub", title: id, owner: { kind: "main", botId: null, name: "moni" },
+      taskId: null, receipt: null, parentId: null, status: "DONE", createdAt: at(0), updatedAt: at(1), direct });
+    const queued = task("FAILED", { owner: { kind: "main", botId: null, name: "moni" } }), bound = task("RUNNING");
+    const rows = buildSubRows({ tasks: [queued, bound], sessions: [view("own", true), view("old", false)], legacy: [], mainId: "m", mainName: "moni" });
+    const own = rows.find(r => r.id === "own")!, old = rows.find(r => r.id === "old")!;
+    expect(own).toMatchObject({ readOnly: false, direct: true, ownerKind: "main", exec: "moni" });
+    expect(old).toMatchObject({ readOnly: true, ownerKind: "legacy" });
+    expect(old.direct).toBeUndefined();
+    // 「没安排上子 Bot」 is a state, not a Bot: the row says the task is still moni's.
+    expect(rowBot(rows.find(r => r.taskId === queued.id)!, "moni")).toBe("moni");
+    expect(rowBot(rows.find(r => r.taskId === bound.id)!, "moni")).toBe("代码助手");
+    expect(rowBot(own, "小助")).toBe("小助");
+    expect(rowBot(old, "moni")).toBe("moni");
   });
   it("在主会话里说：追加到已有草稿", () => {
     expect(appendLine("", sayInMainPrefix("订单导出"))).toBe("关于子会话「订单导出」：");

@@ -640,6 +640,11 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .sub-head{padding:0 6px 8px;gap:8px}
 .sub-head h3{font-size:12px;font-weight:600;color:var(--muted);display:flex;gap:6px;align-items:center;margin:0}
 .sub-head .count.amber{color:var(--amber);background:var(--sand);font-weight:600}
+.bot-menu .sub-head{padding:0 2px 4px 9px;align-items:center}
+.bot-menu .sub-head .square{width:30px;height:30px;min-height:30px}
+.sub-row-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.sub-row-head strong{min-width:0}
+.sub-row-head time{flex:none;font-size:12px;color:var(--muted)}
 .sub-tools{display:grid;gap:6px;padding:0 2px 10px}
 .sub-tools input{min-height:32px;font-size:13px;padding:5px 9px}
 .sub-filters{display:flex;flex-wrap:wrap;gap:4px}
@@ -1529,6 +1534,12 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
       ['me','你现在用的是什么模型？'],['bot','（这次没设上思考强度，已用默认强度。）\n\n我现在用的是 claude-sonnet-5.5。']);
     db.finalSeed=true;
   }
+  // 2026-12-17：用左栏「+」开的会话由主 Bot 自己接待，能直接聊，不是任务，也不进主会话。
+  if(!db.moniChatSeed){
+    db.chats.push({id:'C-moni-1',ref:'',bot:'B1',title:'周末带孩子去哪玩',time:'昨天 21:40',visited:Date.now()-20*3600000,done:true,
+      messages:[['me','周末想带 5 岁的孩子出去玩半天，杭州附近有什么推荐？'],['bot','可以考虑这三处：\n1. 杭州动物园，半天刚好，孩子最爱看熊猫。\n2. 西溪湿地的亲子农场，能喂小羊。\n3. 浙江自然博物院，下雨也能去。\n要我按离你家近的顺序排一下吗？']]});
+    db.moniChatSeed=true;
+  }
   db.batches??=[];
   for(const j of db.jobs)subFor(j);
   roleSeed();mineSeed();
@@ -1609,7 +1620,12 @@ function subTime(t){
 }
 function subInfo(t){
   const status=subStatus(t),j=jobFor(t.ref);
-  return {t,status,group:subGroup(status),color:subColor(status),title:j?.title||threadTitle(t),exec:db.bots.find(b=>b.id===t.bot)?.sub?botLabel(t.bot):status==='失败'?'没安排上子 Bot':'正在安排子 Bot',time:subTime(t),order:j?.updatedAt||t.visited||0};
+  const sub=db.bots.find(b=>b.id===t.bot)?.sub;
+  // owner：左栏每行只写所属的 Bot。子 Bot 还没接手时这件事仍归主 Bot。
+  // exec：任务里「执行者」——没接上子 Bot 的失败任务写「没安排上子 Bot」，还在排的写「正在安排子 Bot」。
+  return {t,status,group:subGroup(status),color:subColor(status),title:j?.title||threadTitle(t),
+    exec:sub?botLabel(t.bot):status==='失败'?'没安排上子 Bot':j?'正在安排子 Bot':mainBot().name,
+    owner:sub?botLabel(t.bot):mainBot().name,time:subTime(t),order:j?.updatedAt||t.visited||0};
 }
 const currentBot=()=>db.bots.find(b=>b.id===conversation().bot);
 const botChats=()=>db.chats.filter(t=>t.bot===currentBot().id);
@@ -1675,16 +1691,22 @@ function assistantPicker(){
   </div>`);
 }
 function subRow(r){
-  return `<button class="item sub-row" data-do="sub:${r.t.id}" ${current(r.t===conversation())} title="${esc(r.title)} · ${esc(r.status)}" aria-label="${esc(r.title)} · ${esc(r.exec)} · ${esc(r.status)}">
+  // 2026-12-17 用户：每行只显示三样：会话名、时间、所属的 Bot。状态只留小圆点，不写字。
+  return `<button class="item sub-row" data-do="sub:${r.t.id}" ${current(r.t===conversation())} title="${esc(r.title)}" aria-label="${esc(r.title)} · ${esc(r.owner)}${r.time?' · '+esc(r.time):''}">
     <span class="sub-dot ${r.color}" aria-hidden="true"></span>
-    <span class="grow sub-text"><strong>${esc(r.title)}</strong><span class="sub-meta"><span class="truncate">${esc(r.exec)}${r.time?' · '+esc(r.time):''}</span></span></span></button>`;
+    <span class="grow sub-text"><span class="sub-row-head"><strong>${esc(r.title)}</strong>${r.time?`<time>${esc(r.time)}</time>`:''}</span><span class="sub-meta"><span class="truncate">${esc(r.owner)}</span></span></span></button>`;
 }
 // 左栏只是会话入口：子会话按最近更新排一列，不分组、不筛选。任务的分组只在右栏列一次。
 function subGroups(){
   const rows=subChats().map(subInfo).sort((a,b)=>b.order-a.order);
-  // 复核第 4 节第 8 条：这一栏用「任务」这个说法，空的时候也一样。
-  if(!rows.length)return `<div class="sub-empty">${icon('chat')}<p>还没有任务</p><small>交给 ${esc(mainBot().name)} 的事会在这里出现，每件有自己的子会话。</small></div>`;
+  if(!rows.length)return `<div class="sub-empty">${icon('chat')}<p>还没有子会话</p><small>交给 ${esc(mainBot().name)} 的事会在这里出现。点上面的 + 可以和 ${esc(mainBot().name)} 另开一个会话。</small></div>`;
   return `<div class="sub-rows" role="list" aria-label="子会话">${rows.map(subRow).join('')}</div>`;
+}
+// 2026-12-17 用户：左栏「+」新建一个由主 Bot 接待的会话。它只进子会话列表，主会话的消息、任务、计数和上游线程都不动。
+function newMoniChat(){
+  const t=newChat();
+  t.title='新会话';t.done=true;t.visited=Date.now();
+  showChat(t);
 }
 // 台账：一句话交代的几件事是一组（batch）。单件不算组，界面上不显示。
 const batchById=id=>id?db.batches.find(b=>b.id===id&&db.jobs.filter(j=>j.batch===id).length>=2):undefined;
@@ -1702,6 +1724,7 @@ function botMenu(){
   const t=conversation(),bot=mainBot(),many=subChats().length>5||ui.q||ui.filter!=='all';
   return `<div class="bot-menu"><div class="scroll">
     <button class="main-entry" data-do="main" ${current(isMain(t))} aria-label="主会话 · ${esc(bot.name)}${roleCounts().total?` · ${roleCounts().total} 件等你决定`:''}">${tile('bot','purple')}<span class="grow"><b class="truncate">${esc(bot.name)}</b></span>${roleCounts().total?`<span class="count amber entry-count" title="${roleCounts().total} 件等你决定" aria-hidden="true">${roleCounts().total}</span>`:''}</button>
+    <div class="between sub-head"><h3>子会话</h3>${square('新建 '+esc(bot.name)+' 会话','plus','newMoniChat')}</div>
     <div class="sub-groups">${subGroups()}</div>
     </div><div class="bot-tools">${btn('工具','chatTools','compact ghost','layers')}${btn('Bot 设置','botMenu:pick','compact ghost','settings')}</div></div>`;
 }
@@ -3383,7 +3406,7 @@ function botHeading(){
   const t=conversation(),side=square(wide()?db.foldBots?'展开侧栏':'收起侧栏':'查看会话','panel','sidebar');
   const info=isMain(t)?null:subInfo(t);
   const left=isMain(t)?''
-    :`${btn('主会话','main','compact ghost back-main','left')}<span class="sub-heading truncate" title="${esc(info.title)}">${esc(info.title)}</span>${pill(info.status,info.color)}`;
+    :`${btn('主会话','main','compact ghost back-main','left')}<span class="sub-heading truncate" title="${esc(info.title)}">${esc(info.title)}</span>${t.ref||db.bots.find(b=>b.id===t.bot)?.sub?pill(info.status,info.color):''}`;
   return `<div class="line grow">${side}${left}</div>
     <div class="actions">
       ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看详情':db.foldRail?'展开详情栏':'收起详情栏','panel','railToggle')}</span></div>`;
@@ -5222,6 +5245,7 @@ function action(value){
     case 'jobInfo':return jobFor(id)?showChat(subFor(jobFor(id))):toast('任务不存在');
     case 'jobLog':return showJob(id);
     case 'main':return showChat(mainChat());
+    case 'newMoniChat':return newMoniChat();
     case 'sub':{const t=db.chats.find(c=>c.id===id);return t?showChat(t):toast('子会话不存在')}
     case 'sidebar':
       if(!wide())return sessionsModal();
