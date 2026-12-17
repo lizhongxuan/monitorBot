@@ -63,6 +63,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     else if (payload.message === "长时间处理") res.writeHead(202).end(JSON.stringify({ thread, status: "working" }));
     else if (payload.message === "断线") res.destroy();
     else if (payload.message === "乱序响应") res.end(JSON.stringify({ thread: "wrong_thread", reply: "其他会话内容" }));
+    else if (payload.message === "额度用完") res.writeHead(429).end(JSON.stringify({ error: "limited" }));
     else res.end(JSON.stringify({ thread, reply: "回答 " + payload.message }));
   });
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
@@ -185,6 +186,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(JSON.stringify(ended)).not.toContain("执行端");
     expect(posts.length).toBe(initial + 1);
     expect((await send("新消息", lost.id)).statusCode).toBe(200);
+    // K3 (X6): a rate limit or used-up quota is said as such with a next step, never as "Bot 正忙".
+    const limited = (await send("额度用完")).json<ChatDetail>();
+    expect(limited.status).toBe("FAILED");
+    expect(limited.messages.at(-1)?.content).toBe("模型额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。");
     const normal = (await send("正常")).json<ChatDetail>();
     const mismatch = (await send("乱序响应", normal.id)).json();
     expect(mismatch.status).toBe("SUBMIT_UNKNOWN");

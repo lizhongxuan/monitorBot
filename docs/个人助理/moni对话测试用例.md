@@ -450,7 +450,7 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 | X23 | 仍在 | `server/monitor/proxy-answer.ts:78`（发出）；`server/monitor/notice-tier.ts:31`（分档）、`:67`（文案） |
 | X24 | 仍在（未接上） | `server/monitor/notice-tier.ts:30`、`:66`；`server/` 里仍没有发 `REWORK` 告知的调用 |
 | X25 | 仍在 | `web/monitor/src/ChatWorkspace.tsx:792`、`:805` |
-| X26 | 部分修（`40d2a93`、`de828d5`） | 暂停没回执已写"暂停中"（`task-control.ts:42`、`tasks.ts:804`）。仍在：`ChatWorkspace.tsx:669`（"已另开子会话「…」，… 在那边单独处理"）、`:699`（"会在同一个子会话里接着做"）、`task-control.ts:40`；任务详情里 `server/monitor/work-items.ts:51` 写"等执行端确认"。同类"执行端"还在 `task-control.ts:47`、`server/monitor/work-items.ts:35`、`server/routes/monitor/tasks.ts:49`、`:149`、`web/monitor/src/TaskPage.tsx:142`、`web/monitor/src/action-text.ts:96`、`server/monitor/tools/handlers.ts:108`、`:135`。主会话里的三处（`chat.ts:79`、`native-run.ts:421`、`:623`）第 1 轮已改（见第 1 轮提交） |
+| X26 | 部分修（`40d2a93`、`de828d5`） | 暂停没回执已写"暂停中"（`task-control.ts:42`、`tasks.ts:804`）。仍在：`ChatWorkspace.tsx:669`（"已另开子会话「…」，… 在那边单独处理"）、`:699`（"会在同一个子会话里接着做"）、`task-control.ts:40`；任务详情里 `server/monitor/work-items.ts:51` 写"等执行端确认"。同类"执行端"还在 `task-control.ts:47`、`server/monitor/work-items.ts:35`、`server/routes/monitor/tasks.ts:49`、`:149`、`web/monitor/src/TaskPage.tsx:142`、`web/monitor/src/action-text.ts:96`、`server/monitor/tools/handlers.ts:108`、`:135`。主会话里的三处（`chat.ts:79`、`native-run.ts:421`、`:623`）第 1 轮已改（`ce085bc`） |
 | X27 | 已修（`0f5a073`） | `native-bots.ts:117-118` 已写"交办后用一两句说你打算怎么做……之后不报进度" |
 | X28 | 部分修（`37d74ff`、`3815450`、`959f576`） | 任务页按工作项分层，工作项详情里有谁、何时、工具参数和返回（`GET /tasks/:id/work`，迁移 078）。U2、U13 的逐条执行者和版本没逐条核对 |
 | X29 | 部分修（`37d74ff`） | 任务详情里工具参数和返回已打码（`server/routes/monitor/tasks.ts:28-36`）。"上游会话"弹窗仍只截 6000 字、不打码（`upstream-sessions.ts:22`、`:67`） |
