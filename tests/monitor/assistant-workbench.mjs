@@ -185,11 +185,19 @@ try {
   const rail = page.locator(".mb-workspace > .mb-rail");
   await side.locator(".mb-sub-row").first().waitFor();
   await side.locator(".mb-main-entry .entry-count").getByText("4", { exact: true }).waitFor();
-  assert.equal(await side.locator(".sub-group, .sub-head").count(), 0);
+  assert.equal(await side.locator(".sub-group").count(), 0);
+  // 2026-12-17: the list head is 「子会话」 and one 「+」 (新建 moni 会话).
+  assert.equal(await side.locator(".sub-head h3").innerText(), "子会话");
+  await side.getByRole("button", { name: "新建 moni 会话" }).waitFor();
   assert.equal(await side.locator(".mb-sub-row").count(), 22);
   assert.deepEqual(await side.locator(".mb-sub-row strong").evaluateAll(els => els.slice(0, 2).map(e => e.textContent)), ["示例任务 22", "示例任务 21"]);
+  // Each row shows its name, its time and its Bot, and no state words.
+  const first = side.locator(".mb-sub-row").first();
+  assert.equal(await first.locator(".sub-meta").innerText(), "测试看护");
+  assert.match(await first.locator(".sub-row-head time").innerText(), /^(\d\d\/\d\d )?\d\d:\d\d$/);
+  assert.doesNotMatch(await side.locator(".mb-sub-row").allInnerTexts().then(t => t.join("\n")), /运行中|排队|等你决定|已暂停|失败|已完成|待核对|验收中|安排/);
   const long = side.locator(".mb-sub-row").filter({ hasText: "依赖升级检查" });
-  assert.match(await long.getAttribute("title"), new RegExp("^" + tasks()[3].title.replace(/[()（）]/g, ".") + " · "));
+  assert.equal(await long.getAttribute("title"), tasks()[3].title);
   assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
   await rail.locator(".sub-group").first().waitFor();
   const heads = async () => (await rail.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
@@ -308,7 +316,7 @@ try {
   await page.getByLabel("给 小助 发消息").waitFor();
   assert.equal((await side.locator(".mb-main-entry b").innerText()).trim(), "小助");
   await side.getByRole("button", { name: "主会话 · 小助" }).waitFor();
-  await side.locator(".mb-sub-row").filter({ hasText: "示例任务 6" }).getByText(/^小助 ·/).waitFor();
+  await side.locator(".mb-sub-row").filter({ hasText: "示例任务 6" }).locator(".sub-meta").getByText(/^小助$/).waitFor();
   await page.reload();
   await page.getByLabel("给 小助 发消息").waitFor();
   await ready();

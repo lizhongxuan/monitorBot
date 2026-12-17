@@ -272,6 +272,8 @@ export interface SessionView {
   status: TaskStatus;
   createdAt: string;
   updatedAt: string;
+  /** 2026-12-17: a sub session opened with the left 「+」 (POST /sessions). The owner talks to the main Bot in it directly; no task. */
+  direct: boolean;
 }
 // GET /sessions?before=<nextCursor> -> SessionList. main is the single main
 // session (null before it is first created). items are sub-sessions only.
@@ -284,6 +286,8 @@ export interface SessionList {
 // and send to the main session with POST /chats/messages {chatId: main.id}.
 // POST /sessions/main body {} -> SessionView. Creates the single main session
 // once (concurrent calls return the same one) and routes new alerts to it.
+// POST /sessions body {requestId} -> SessionView. A new empty sub session the main Bot answers in (left 「+」).
+// The same requestId returns the same session. The main session, its pin and its tasks are not touched.
 
 // GET /assistant -> AssistantProfile. PATCH /assistant {name} -> AssistantProfile.
 // The main Bot's local display name: default "moni", trimmed, 1-32 characters,

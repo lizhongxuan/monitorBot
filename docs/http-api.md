@@ -349,8 +349,9 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | GET `/tasks?since=<cursor>` | 只返回上次 `cursor` 之后变化的任务（最多 500 条）。可能重复，按 `id` 合并、保留较新的 `updatedAt`；不会漏掉晚提交的变更。`counts` 总是全量：`running` 含 PAUSING，`unknown` 为待核对。 |
 | GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。 |
 | POST `/tasks/:id/commands` | `{"requestId":"…","kind":"revise","expectedRevision":1,"message":"S1 加客户名称列"}`。`expectedRevision` 不是当前版本返回 409，同 requestId 重放返回原结果。返回 `{"task":TaskView,"command":TaskCommandView}`。见下方三种命令。 |
-| GET `/sessions?before=<id>` | `{"main":SessionView|null,"items":[SessionView],"nextCursor"?}`。`items` 只有子会话，每页 20 条，按最后活动倒序。`SessionView.id` 就是 `monitor_chats.id`，用 `GET /chats/:id` 打开。 |
+| GET `/sessions?before=<id>` | `{"main":SessionView|null,"items":[SessionView],"nextCursor"?}`。`items` 只有子会话，每页 20 条，按最后活动倒序。`SessionView.id` 就是 `monitor_chats.id`，用 `GET /chats/:id` 打开。`direct` 为 true 的是左栏「+」开的会话（可以直接说话）；没有任务、`direct` 为 false 的是旧对话，只读。 |
 | POST `/sessions/main` | 传 `{}`。创建唯一主会话（并发只成一个），之后的站内告警归入主会话。返回 `SessionView`。 |
+| POST `/sessions` | 左栏「+」。传 `{"requestId":"session-<uuid>"}`（8–200 位，只能有这一个字段，多余字段 400）。新建一个空子会话（`monitor_chats` 的 `kind='sub'`、`owner_bot='main'`，没有任务），由主 Bot 接待，返回 `SessionView`，其中 `direct:true`、`title:"新会话"`。同一成员同一 requestId 返回同一个会话，点两下也只有一个。没有主会话时先建主会话；主会话的消息、告警置顶、任务和上游线程都不动。之后用 `POST /chats/messages {chatId}` 在里面说话：第一条消息给会话起名（前 48 字），Bot 在第一条消息时绑定主 Bot，回话在这个会话自己的上游线程里，不在主会话拆交办、不生成主会话任务。别人的会话 `GET /chats/:id` 返回 404。 |
 | GET `/assistant`、PATCH `/assistant` | `{"name":"moni"}`。改名 trim 后 1–32 字，空或含控制字符返回 400，写审计 `assistant.rename`。只改本机显示名，不改 OpenMausBot 的 Bot 配置。主会话 `owner.name` 与任务 `owner.name` 读它。 |
 
 **命令**

@@ -21,7 +21,7 @@ import {
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
-import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
+import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -282,6 +282,39 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const audit = await database.transaction(user, tx => tx.query("SELECT count(*)::int AS n FROM audit_log WHERE action='assistant.rename'"));
     expect(audit.rows[0]!.n).toBe(2);
     await api("PATCH", "/assistant", { name: "moni" });
+  });
+
+  it("2026-12-17 left 「+」: a new session with the main Bot joins the sub list only; the main session is untouched", async () => {
+    const main = (await api("POST", "/sessions/main", {})).json<SessionView>().id;
+    const state = async () => (await database.transaction(user, tx => tx.query<{ turns: number; tasks: number; pin: string; updated: Date }>(
+      `SELECT (SELECT count(*)::int FROM monitor_chat_turns WHERE chat_id=$1) AS turns, (SELECT count(*)::int FROM monitor_tasks) AS tasks,
+        (SELECT chat_id FROM monitor_chat_pins WHERE ended_at IS NULL) AS pin, (SELECT updated_at FROM monitor_chats WHERE id=$1) AS updated`, [main]))).rows[0]!;
+    const before = await state();
+    const requestId = "plus-" + randomUUID();
+    // A double click or a retried request is one session.
+    const made = await Promise.all([1, 2].map(() => api("POST", "/sessions", { requestId })));
+    expect(made.map(r => r.statusCode)).toEqual([200, 200]);
+    const s = made[0]!.json<SessionView>();
+    expect(made[1]!.json<SessionView>().id).toBe(s.id);
+    expect(s).toMatchObject({ kind: "sub", title: "新会话", taskId: null, direct: true, owner: { kind: "main", name: "moni" } });
+    expect((await api("GET", "/sessions")).json<SessionList>().items.find(i => i.id === s.id)).toMatchObject({ direct: true });
+    expect((await api("POST", "/sessions", { requestId, botId: "dev" })).statusCode).toBe(400);
+    expect((await api("POST", "/sessions", {})).statusCode).toBe(400);
+    // Member isolation: another member neither sees nor reuses it.
+    const other = await login("fixture-admin");
+    expect((await api("GET", "/chats/" + s.id, undefined, other)).statusCode).toBe(404);
+    expect((await api("GET", "/sessions", undefined, other)).json<SessionList>().items.some(i => i.id === s.id)).toBe(false);
+    // Talking in it: answered there, named by the first message, no task and nothing in the main session.
+    const reply = (await api("POST", "/chats/messages", { requestId: "plus-msg-" + randomUUID(), chatId: s.id, message: "你是谁？" })).json<ChatDetail>();
+    expect(reply.id).toBe(s.id);
+    expect(reply.messages.at(-1)?.content).toMatch(/^我是 moni/);
+    const listed = (await api("GET", "/sessions")).json<SessionList>();
+    expect(listed.items.find(i => i.id === s.id)).toMatchObject({ title: "你是谁？", direct: true });
+    expect(listed.main?.id).toBe(main);
+    expect(await state()).toEqual(before);
+    // A later message keeps the name.
+    await api("POST", "/chats/messages", { requestId: "plus-msg-" + randomUUID(), chatId: s.id, message: "你是谁" });
+    expect((await api("GET", "/sessions")).json<SessionList>().items.find(i => i.id === s.id)?.title).toBe("你是谁？");
   });
 
   it("B1: task sendIds match OpenMausBot's ^[A-Za-z0-9_-]{16,80}$, are stable per revision and attempt, and map back", async () => {

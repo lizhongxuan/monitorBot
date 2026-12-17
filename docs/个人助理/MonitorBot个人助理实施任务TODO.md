@@ -401,6 +401,14 @@
 - [ ] **D1–D10 真 OpenMausBot 底座端到端**　没勾（D2 之前的"判不了派子 Bot 研判"（第 12 节边界 5）在真底座复测二跑过一次，那时 D2 的规则先判、每规则每天上限还没合入；D1–D10 本身都没在真底座跑）：本轮没起隔离的 OpenMausBot 和真 kiro（要主人的 Bot 凭据、会花额度），只跑了本地真库单测和工作台 e2e。
 - **验证**（worktree `.worktrees/kiro-review-card`；测试库 `fix1217_test`、smoke 库 `fix1217_smoke_test`@55433，用完 dropdb）：分支 `feat/d8-d10`（`d220005`，已合 release `e4b24db`）和 release（`f77bcac`）上各跑一遍，结果相同：`npx tsc --noEmit` 通过；`npm test` 93 个文件、1024 项通过、4 跳过；`npm run build` 通过（只有主包体积提示）；`npm run e2e:workbench` 11 个脚本、15 行 PASS；`npm run e2e:smoke`（fixture server + worker 在 4373）通过，`notification: DELIVERED`、判定 `RISK`、跨租户 0。
 
+### 16. 左栏「+」新建 moni 会话、子会话行只留三项（2026-12-17，release，报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/sidebar-new-session-2026-12-17/report.md`）
+
+用户原话：「左边侧边栏,要有个主bot的新建会话,加个"+"按钮就可以了,新建的主bot会话只会在子会话中,不要对主会话有任何影响. 子会话列表的项就显示三个内容:1.会话名,2.事件,3.所属的bot名.」（「事件」按截图读作时间。）
+
+- [ ] **左栏「+」**　设计稿 `botMenu` 先改；`POST /api/monitor/sessions {requestId}`（`createMainBotSession`，没加表、没加迁移：`monitor_chats` 的 `kind='sub'`、`owner_bot='main'`、无任务；id 由成员 + requestId 推出，点两下只一个）；`SessionView.direct`；左栏「子会话」头上的 + 能 Tab 到；首条消息给会话起名；会话里不拆交办、不出状态标签。主会话的消息、置顶、任务数、上游线程不变（`tasks.test.ts`、`reuse-goals-workbench` 真服务端各核一次）。没勾：只在本机 fixture 和替身上游测过，没在真 OpenMausBot + 真模型上跑（kiro-cli 本机可能已退出登录）。
+- [ ] **子会话行三项**　会话名、时间、所属 Bot（子 Bot 名；没安排上子 Bot 的和 moni 自己的会话写 moni），状态只剩圆点（`rowBot`，`sessions.test.ts`、`assistant-workbench`）。状态字留在行的 `data-state` 上给测试用，不显示。没勾：同上，真底座没跑。
+- **验证**（main workspace，测试库 `monitor_plus_test`@55433，用完 dropdb）：`npx tsc --noEmit` 通过；`npm test` 93 个文件、1040 项通过、4 跳过；`npm run build` 通过；`npm run e2e:workbench` 12 个脚本全过；`npm run e2e:smoke`（fixture server + worker 在 4296）通过；360/760/1024/1440 × 明暗截图在报告目录。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。

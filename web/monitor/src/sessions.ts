@@ -13,6 +13,8 @@ export function hashGroup(hash: string): SubGroup | undefined {
 }
 /** Rereview §4 #8: the empty list says 任务, as the design does. */
 export const NO_TASKS = "还没有任务";
+/** 2026-12-17: the left column also holds sessions opened with 「+」, so its empty line says 子会话. */
+export const NO_SESSIONS = "还没有子会话";
 /** Rereview P2-N6: with no task at all, the 等你决定 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */
 export function emptyRail(tasks: number, away: number): { askHead: boolean } | undefined {
   return tasks ? undefined : { askHead: away > 0 };
@@ -68,6 +70,16 @@ export interface SubRow {
   /** D2 定法 8: the standing 细查记录 row and how many triages (sections) it holds. */
   triage?: true;
   sections?: number;
+  /** 2026-12-17: opened with the left 「+」; the main Bot answers here and the owner can type. */
+  direct?: true;
+}
+
+/**
+ * 2026-12-17 (user: 子会话列表的项就显示三个内容: 会话名, 时间, 所属的 bot 名): the Bot a left-column row belongs to.
+ * A task no sub-Bot has taken yet is still the main Bot's, and an old chat's replies speak as the main Bot too.
+ */
+export function rowBot(row: Pick<SubRow, "ownerKind" | "exec">, mainName: string): string {
+  return row.ownerKind === "sub" ? row.exec : mainName;
 }
 
 /** D2 定法 8: the one standing sub-session all triages are shown in, and its row key. */
@@ -216,10 +228,12 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
   // without a task is a migrated old chat.
   for (const s of sessions) {
     if (s.kind !== "sub" || s.id === mainId) continue;
-    const legacy = !s.taskId;
+    // 2026-12-17: a session opened with the left 「+」 is the main Bot's own and can be talked in.
+    const direct = !s.taskId && s.direct === true;
+    const legacy = !s.taskId && !direct;
     rows.set(s.id, { id: s.id, chatId: s.id, taskId: s.taskId, receipt: s.receipt, title: s.title || (legacy ? "旧对话" : ""),
-      exec: legacy ? "旧对话" : exec(s.owner, s.status), ownerKind: legacy ? "legacy" : s.owner.kind, status: s.status, summary: "",
-      updatedAt: s.updatedAt, readOnly: true });
+      exec: legacy ? "旧对话" : direct ? mainName : exec(s.owner, s.status), ownerKind: legacy ? "legacy" : s.owner.kind, status: s.status, summary: "",
+      updatedAt: s.updatedAt, readOnly: !direct, ...(direct ? { direct } : {}) });
   }
   for (const t of tasks) {
     if (t.sessionId && t.sessionId === mainId) continue;
