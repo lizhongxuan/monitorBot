@@ -22,7 +22,7 @@ import { NOTHING_TO_REVOKE, REVOKE_PROMPT } from "../../../web/monitor/src/revok
 import { openRevokeCard } from "../../monitor/revoke.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { armTitles } from "../../monitor/managed-bots/runner.ts";
-import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, handoverSpec, mainBotId, NEW_SESSION_TITLE, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, HANDOVER_TURNS, handoverSpec, mainBotId, NEW_SESSION_TITLE, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -241,6 +241,10 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     let goal: string | undefined;
     const taskItems = handed.items.filter(i => i.kind !== "demand");
     const titles = distinctTitles(handed.items.map(i => i.title));
+    // X10 (test cases F1, S2): the items carried only their own words ("把它导出成 csv" lost what 它 was). The earlier
+    // turns go with each task the way a card hand-over carries them; the main Bot's plan writes the brief from them.
+    const history = chat ? await handoverHistory(tx, id) : [];
+    const name = history.length ? await assistantName(tx) : undefined;
     for (const [i, item] of handed.items.entries()) {
       // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
       const registered = item.kind === "demand"
@@ -248,7 +252,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
       // Review P1-3/P2-6: a goal only for two or more tasks, named after its items, not a cut of the message.
       if (taskItems.length > 1) goal ??= await createGoal(tx, { requestId: body.requestId, title: goalTitle(taskItems.map(t => taskTitle(t.title))), chatId: id });
-      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200), message: item.spec, title: titles[i]!,
+      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200),
+        message: history.length ? handoverSpec(item.spec, history, name) : item.spec, title: titles[i]!,
         sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
         executor, goal)).task);
       entries.push(tasks.at(-1)!);
@@ -482,6 +487,13 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
  * Returns false (the card is shown as before) when the chat is not the main
  * session, the turn moved on, or the message cannot be a task.
  */
+/** R9 / X10 / X11: the main-session turns before `turnId` (every turn when absent), oldest first, for a hand-over. */
+async function handoverHistory(tx: StoreTransaction, chatId: string, turnId?: string): Promise<HandoverTurn[]> {
+  return (await tx.query<HandoverTurn>(`SELECT message AS said,answer FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
+      AND message IS NOT NULL AND ($5::uuid IS NULL OR seq < (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND id=$5))
+    ORDER BY seq DESC LIMIT ${HANDOVER_TURNS}`, [...owner(tx), chatId, turnId ?? null])).rows.reverse();
+}
+
 async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: NativeRun, thread: string | null): Promise<boolean> {
   const { config, database } = deps;
   const origin = config.localTaskOrigin;
@@ -494,10 +506,7 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
   if (!turn?.message) return false;
   // R9: the turns before this one go with it, so "可以" carries what it agreed to (the main Bot writes the brief from them).
   const history = await database.transaction(storeScope(actor), async tx => ({
-    name: await assistantName(tx),
-    turns: (await tx.query<HandoverTurn>(`SELECT message AS said,answer FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
-      AND message IS NOT NULL AND seq < (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND id=$5) ORDER BY seq DESC LIMIT 6`,
-      [...owner(tx), out.id, out.turnId])).rows.reverse() }));
+    name: await assistantName(tx), turns: await handoverHistory(tx, out.id, out.turnId) }));
   const spec = handoverSpec(turn.message, history.turns, history.name);
   const { pending: _card, ...rest } = run;
   const stop = () => native(origin, "bots/" + out.profile!.id + "/interrupt", { threadId: thread });

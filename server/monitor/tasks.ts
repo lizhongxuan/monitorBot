@@ -676,10 +676,22 @@ const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").tr
 export function handoverSpec(said: string, history: readonly HandoverTurn[], name = DEFAULT_ASSISTANT_NAME): string {
   const now = said.trim();
   if (!history.length) return now;
-  const lines = history.slice(-6).flatMap(t => [`用户：${clipTurn(t.said, 600)}`, ...(t.answer ? [`${name}：${clipTurn(t.answer, 900)}`] : [])]);
+  // X11 (test cases E6, S5): six turns lost a proposal made eight or ten turns back. The newest turns go first until
+  // HANDOVER_CHARS is used (each side clipped to 600), at most HANDOVER_TURNS; so ten turns always fit.
+  const lines: string[] = [];
+  let used = 0;
+  for (const t of history.slice(-HANDOVER_TURNS).reverse()) {
+    const turn = [`用户：${clipTurn(t.said, 600)}`, ...(t.answer ? [`${name}：${clipTurn(t.answer, 600)}`] : [])];
+    const size = turn.reduce((n, l) => n + l.length + 1, 0);
+    if (lines.length && used + size > HANDOVER_CHARS) break;
+    lines.unshift(...turn);
+    used += size;
+  }
   return [`用户在主会话里最后说：「${now}」`, "",
     "之前的对话（从早到晚，用来弄清这句话要做什么）：", ...lines, `用户：${now}`].join("\n");
 }
+/** X11: how many earlier main-session turns a hand-over may carry, and how many characters of them. */
+export const HANDOVER_TURNS = 20, HANDOVER_CHARS = 12_400;
 
 /**
  * R8 (real base): items of one hand-over often share their first clause ("git init 一个仓库" four times).

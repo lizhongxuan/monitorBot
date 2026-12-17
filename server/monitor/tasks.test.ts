@@ -818,6 +818,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       message: "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ") });
     expect(many.statusCode).toBe(400);
     expect(many.body).toContain("一次最多交代 12 件事");
+    // X10 (F1): a hand-over the server splits itself carries the earlier turns, so "它" can be resolved.
+    await database.transaction(user, tx => tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`, [user.organizationId, user.projectId, user.userId, main, randomUUID(), randomUUID(),
+      "x".repeat(64), "订单表在 ~/work/orders.xlsx，先别动", "好，记下了：订单表在 ~/work/orders.xlsx。"]));
+    const it = randomUUID();
+    expect((await api("POST", "/chats/messages", { requestId: it, chatId: main, message: "交办：把它导出成 csv" })).statusCode).toBe(200);
+    const spec = (await database.transaction(user, tx => tx.query<{ spec: string }>(`SELECT r.spec FROM monitor_task_revisions r
+      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [it + ":t1"]))).rows[0]!.spec;
+    expect(spec).toContain("用户在主会话里最后说：「把它导出成 csv」");
+    expect(spec).toContain("订单表在 ~/work/orders.xlsx");
   });
 
   it("R6 P2-3: a task under acceptance can be paused; the result is dropped", async () => {

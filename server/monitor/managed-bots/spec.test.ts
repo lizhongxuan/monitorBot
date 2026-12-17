@@ -156,6 +156,10 @@ describe("sub-Bot spec (PA-05)", () => {
 
   it("tells the main Bot when to reuse, when to create and how to set each parameter", () => {
     for (const s of ["何时复用", "何时新建", "name", "duty", "instructions", "model", "tools", "folder", "limits", "trial", "acceptance"]) expect(MAIN_BOT_GUIDE).toContain(s);
+    // X22 (D4): a sub-Bot is reused for its capability, so it is named for that kind of work, never for one task.
+    expect(MAIN_BOT_GUIDE).toContain("name：按主能力起，说它干哪类活");
+    expect(MAIN_BOT_GUIDE).not.toContain("如“订单导出”");
+    expect(SUB_BOT_SPEC_SCHEMA.properties.name.description).toContain("按主能力起");
     const prompt = planPrompt({ spec: "导出订单", revision: 2, workspace: "/srv/moni/tasks/T-000001", existing: [], scope: ctx.scope, models });
     expect(prompt).toContain("第 2 版");
     // R6: one line per engine, plain model ids only (the effort variant stays optional).

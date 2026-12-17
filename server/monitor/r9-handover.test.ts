@@ -13,11 +13,20 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     const spec = handoverSpec("可以", [{ said: "你好", answer: "你好！" }, { said: "我想要一个 markdown 记事本", answer: "要我现在做吗？" }], "小莫");
     expect(spec).toBe(["用户在主会话里最后说：「可以」", "", "之前的对话（从早到晚，用来弄清这句话要做什么）：",
       "用户：你好", "小莫：你好！", "用户：我想要一个 markdown 记事本", "小莫：要我现在做吗？", "用户：可以"].join("\n"));
-    // At most six earlier turns, each clipped.
-    const many = handoverSpec("可以", Array.from({ length: 9 }, (_, i) => ({ said: `第${i}句` + "长".repeat(700), answer: null })));
-    expect(many).not.toContain("第2句");
-    expect(many).toContain("第3句");
-    expect(many.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
+    // X11 (E6, S5): a proposal ten turns back still goes along, even when every turn in between is long.
+    const long = (i: number) => ({ said: `第${i}句` + "长".repeat(700), answer: `答${i}` + "长".repeat(700) });
+    const proposal = { said: "订单导出要每天跑吗", answer: "我的提议：把导出改成每天一次。" };
+    const ten = handoverSpec("就这么办", [long(100), long(0), proposal, ...Array.from({ length: 9 }, (_, i) => long(i + 1))]);
+    expect(ten).toContain("我的提议：把导出改成每天一次。");
+    // The oldest turn past the character budget is left out.
+    expect(ten.includes("第100句")).toBe(false);
+    expect(ten.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
+    expect(ten.split("\n").find(l => l.startsWith("moni：答3"))!.length).toBeLessThanOrEqual(605);
+    // Short turns: at most HANDOVER_TURNS of them.
+    const many = handoverSpec("可以", Array.from({ length: 25 }, (_, i) => ({ said: `第${i}句`, answer: null })));
+    expect(many).not.toContain("第4句");
+    expect(many).toContain("第5句");
+    expect(many).toContain("第24句");
   });
   it("the main Bot's prompt says how to talk to the owner (X27, G1/G9: no 子 Bot, 子会话 or task numbers)", () => {
     const text = mainInstruction("monitorbot-x");
