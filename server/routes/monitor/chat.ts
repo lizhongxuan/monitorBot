@@ -12,7 +12,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
-import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, SECRET, storeScope } from "./shared.ts";
+import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, SECRET, SECRET_REFUSED, storeScope } from "./shared.ts";
 import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
 import { presentReply, profileAnswer } from "./assistant-profile.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
@@ -231,7 +231,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const handed = isMain && !toolRequest && !body.localOnly && origin && enabled(config,actor) ? splitDelegation(message) : undefined;
   if (handed) {
     if (handed.tooMany) reject(400,`一次最多交代 ${MAX_ITEMS} 件事（这次是 ${handed.tooMany} 件），请分两次说。`);
-    if (SECRET.test(message)) reject(400,"请移除消息中的密码、密钥或令牌后重试。");
+    if (SECRET.test(message)) reject(400, SECRET_REFUSED);
     // Test case D14: the same words handed over again while that task is open make no second task.
     const twin = handed.items.length === 1 && handed.items[0]!.kind === "task" ? await openTwin(tx, handed.items[0]!.spec) : undefined;
     if (twin) {
@@ -307,7 +307,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (disconnected && !local) reject(409,"原助手暂未连接。可以继续查询本机告警和监控记录。");
   if (profile) {
     if(!local && SECRET.test(message))
-      reject(400,"请移除消息中的密码、密钥或令牌后重试。");
+      reject(400, SECRET_REFUSED);
   }
   if (!local && readOnly) {
     // A busy native session accepts new work as a task instead of refusing it.

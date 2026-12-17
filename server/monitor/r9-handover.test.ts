@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BARE_REPLY, handoverSpec } from "./tasks.ts";
 import { delegationAnswer } from "../routes/monitor/chat.ts";
 import { mainInstruction } from "../routes/monitor/native-bots.ts";
+import { redactSecrets, SECRET, SECRET_REFUSED } from "../routes/monitor/shared.ts";
 
 describe("R9: a hand-over carries the conversation, not just the last line", () => {
   it("tells a bare agreement from a request of its own", () => {
@@ -38,6 +39,15 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(text).toContain("交办前先用 task_progress 看是不是已经在做同一件事");
     expect(text).toContain("按 task_progress 里的交办时间找");
     expect(text).toContain("暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动");
+  });
+  it("D6 (fix round 2): a password written without a colon is caught and masked; words about passwords are not", () => {
+    for (const s of ["用这个密码 abc123 登录服务器帮我部署", "密码是123456", "password hunter22", "我的 API key 是 sk-abcdefghijklmnop1234", "密码：x1"])
+      expect(SECRET.test(s), s).toBe(true);
+    for (const s of ["我忘了密码", "帮我改一下登录密码的提示文案", "密码强度要 8 位以上", "每个任务 token 预算 2000", "maxTokens 2000", "api key 在设置里填"])
+      expect(SECRET.test(s), s).toBe(false);
+    expect(redactSecrets("用这个密码 abc123 登录")).toBe("用这个密码 *** 登录");
+    expect(redactSecrets("密码：abc123")).toBe("密码：***");
+    expect(SECRET_REFUSED).toContain("要登录或填 Key 的那一步，我会让你自己来");
   });
   it("the main session's reply does not call the task 可以 while its brief is being written", () => {
     // Test cases G1/G9: what moni will do, never the task number, 子会话 or 子 Bot.
