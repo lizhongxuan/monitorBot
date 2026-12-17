@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REMINDER_STATE_LABEL, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import { placeReminders, REMINDER_STATE_LABEL, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import type { ReminderView } from "./reminder-contract";
 
 const item = (id: string, state: ReminderView["state"]): ReminderView => ({
@@ -8,6 +8,19 @@ const item = (id: string, state: ReminderView["state"]): ReminderView => ({
 });
 
 describe("PA-15 local reminder display rules", () => {
+  it("2026-12-17: a result card stays where it was in time; a newer message goes after it, never under it", () => {
+    const at = (iso: string) => ({ createdAt: iso });
+    const card = { ...item("r", "SHOWN"), createdAt: "2026-12-17T03:57:40.000Z" };
+    const before = [at("2026-12-17T03:57:31.000Z")];
+    // Newer than every message: after the conversation.
+    expect(placeReminders(before, [card])).toEqual({ at: [[]], after: [card] });
+    // The owner sends two messages: the card is now before them, in the time line, and no longer last.
+    const after = [...before, at("2026-12-17T10:48:08.000Z"), at("2026-12-17T10:48:19.000Z")];
+    expect(placeReminders(after, [card])).toEqual({ at: [[], [card], []], after: [] });
+    // Oldest first in one slot; a reminder older than every loaded message goes before the first.
+    const old = { ...item("o", "SHOWN"), createdAt: "2026-12-17T01:00:00.000Z" };
+    expect(placeReminders(after, [card, old])).toEqual({ at: [[old], [card], []], after: [] });
+  });
   it("labels the four states", () => {
     expect(REMINDER_STATE_LABEL).toEqual({ GENERATED: "已生成", SHOWN: "已展示", READ: "已读", UNKNOWN: "未知" });
   });

@@ -21,6 +21,7 @@ import { requestIntent, requestPrompt, revokeIntent } from "../../../web/monitor
 import { NOTHING_TO_REVOKE, REVOKE_PROMPT } from "../../../web/monitor/src/revoke-contract.ts";
 import { openRevokeCard } from "../../monitor/revoke.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
+import { armTitles } from "../../monitor/managed-bots/runner.ts";
 import { acceptTask, assistantName, BARE_REPLY, createGoal, distinctTitles, handoverSpec, mainBotId, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "../../monitor/delegation.ts";
@@ -181,6 +182,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   }
   const chat = body.chatId ? await head(tx, id) : undefined;
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
+  // 2026-12-17: a task still named by a placeholder or a bare reply (「可以」) gets another naming try from moni.
+  if (isMain && config.managedRoot && config.localTaskOrigin) await armTitles(tx);
   const message = body.message.trim();
   if (!message || message.includes("\0") || message.length > 20000) reject(400, "请输入有效消息。");
   const readOnly = !!body.localOnly || (!!chat && chat.status !== "READY" && chat.status !== "FAILED");

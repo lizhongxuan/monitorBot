@@ -25,12 +25,14 @@ export const TASK_IMPROVE = "task.improve";
 export const TASK_ANSWER = "task.answer";
 // Design round 11: moni writes the one plain line on a "子 Bot 说做不下去" card from the sub-Bot's words.
 export const TASK_PLAIN = "task.plain";
+// 2026-12-17: moni names a task from its content when the plan could not (the model was down) or the title is a bare reply.
+export const TASK_TITLE = "task.title";
 export const MANAGED_SWEEP = "managed.sweep";
 // Tool registry (bot_create, bot_configure): create and trial-run one sub-Bot version that no task is waiting for.
 export const MANAGED_CREATE = "managed.create";
 // R5 line U: a passed monitor re-runs its frozen command checks (no model call).
 export const TASK_WATCH = "task.watch";
-export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_PLAIN, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
+export const MANAGED_JOB_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_PLAIN, TASK_TITLE, MANAGED_SWEEP, TASK_WATCH, MANAGED_CREATE] as const;
 export const DEFAULT_WATCH_MINUTES = 10;
 export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAGED_JOB_KINDS] as const;
 // R5 line H: the task loop only sends, polls and stops. Acceptance checks and
@@ -38,7 +40,7 @@ export const TASK_JOB_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE, ...MANAG
 // a pause or a change never waits behind them.
 export const TASK_LOOP_KINDS = [TASK_DISPATCH, TASK_REFRESH, TASK_PAUSE] as const;
 // R6 P1-11: monitor re-runs have their own loop, so slow monitors never hold up a new task's planning or acceptance.
-export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_PLAIN, MANAGED_SWEEP, MANAGED_CREATE] as const;
+export const TASK_CHECK_LOOP_KINDS = [TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE, TASK_ANSWER, TASK_PLAIN, TASK_TITLE, MANAGED_SWEEP, MANAGED_CREATE] as const;
 export const TASK_WATCH_LOOP_KINDS = [TASK_WATCH] as const;
 // Pause and revise jobs are claimed before ordinary dispatches and polls (jobs.priority).
 export const TASK_COMMAND_PRIORITY = 10;
@@ -353,7 +355,9 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   if (!message || message.includes("\0") || message.length > 20_000) reject(400, "请输入有效的任务内容。");
   // R6 P2-16: a task's requirement goes to the main Bot, a sub-Bot and maybe a regression sample.
   if (SECRET.test(message)) reject(400, "请移除任务内容中的密码、密钥或令牌后重试。");
-  const title = body.title?.trim().slice(0, 48) || taskTitle(message);
+  // 2026-12-17 (T-000001「可以」): a bare reply never becomes a title; moni names the task from its content.
+  const draft = body.title?.trim().slice(0, 48) || taskTitle(message);
+  const title = BARE_REPLY.test(draft) ? PENDING_TITLE : draft;
   if (title.includes("\0")) reject(400, "任务标题无效。");
   let parent: { id: string; bot_id: string | null };
   if (body.sessionId) {
@@ -611,6 +615,10 @@ export function taskTitle(message: string): string {
 export const BARE_REPLY = /^(?:(?:那|嗯+|好|行|对|是)?[，,\s]*)?(?:可以|好的?|行|嗯+|对|是的?|没问题|ok|okay|yes|sure|开始吧?|去做吧?|做吧|就这样|就这么办|确定|同意|按你说的(?:办|做)?|照你说的(?:办|做)?)(?:[，,\s]*(?:开始吧?|做吧|去做吧?|弄吧|搞吧|来吧|吧|啊|呀))?[。.!！~～\s]*$/i;
 /** R9: the title a task has until the main Bot's plan names it (the main Bot writes the real one). */
 export const PENDING_TITLE = "正在整理任务说明";
+/** The title a task keeps when moni could not name it (the model was down): neutral, never the user's reply. */
+export const UNNAMED_TITLE = "还没起好名字的任务";
+/** A title moni still has to write: the placeholders, or a bare reply left from before R9 (T-000001「可以」). */
+export const needsName = (title: string) => title === PENDING_TITLE || title === UNNAMED_TITLE || BARE_REPLY.test(title.trim());
 /** R9: the earlier main-session turns that go with a hand-over, oldest first. */
 export interface HandoverTurn { said: string; answer: string | null }
 const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };

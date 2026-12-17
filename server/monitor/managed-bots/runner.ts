@@ -25,7 +25,7 @@ import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledg
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
   DEFAULT_WATCH_MINUTES, enqueueDispatch, enqueueWatch, mainBotId, MANAGED_CREATE, MANAGED_SWEEP, PENDING_TITLE, sendIdOf, TASK_ANSWER, TASK_ASSIGN, TASK_CHECK, TASK_IMPROVE,
-  TASK_JOB_MAX_ATTEMPTS, TASK_PLAIN, TASK_WATCH, type TaskJobPayload, type WatchState,
+  TASK_JOB_MAX_ATTEMPTS, TASK_PLAIN, TASK_TITLE, TASK_WATCH, needsName, UNNAMED_TITLE, type TaskJobPayload, type WatchState,
 } from "../tasks.ts";
 import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-contract.ts";
 import { nativeRefusal } from "../tool-prefs.ts";
@@ -38,7 +38,7 @@ import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspa
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
 import {
-  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, plainPrompt, planPrompt, soulOf, specHash, upstreamModel, validateSpec, within,
+  answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
@@ -588,7 +588,8 @@ async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {
 
 // R9: answer = the main Bot looking at a sub-Bot's question first (round = the attempt that asked).
 // plain (design round 11, migration 075): moni's one line on a "子 Bot 说做不下去" card (round = the card's rework count).
-type PlanPurpose = "assign" | "improve" | "answer" | "plain";
+// title (2026-12-17, migration 077): moni names a task from its content (round = the naming try).
+type PlanPurpose = "assign" | "improve" | "answer" | "plain" | "title";
 
 async function latestPlan(tx: StoreTransaction, taskId: string, revision: number, purpose: PlanPurpose, round: number) {
   return (await tx.query<PlanRow>(`SELECT * FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose=$3 AND round=$4
@@ -731,6 +732,8 @@ async function failTask(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: 
       AND id=$4 AND revision=$6 AND holder_seq=$7 AND status=$8`, [...owner(tx), p.taskId, summary.slice(0, 500), p.revision, p.holderSeq, from]);
     if (r.rowCount) await appendAudit(tx, { action: "task.managed.failed", objectType: "task", objectId: p.taskId, outcome: "FAILED",
       details: { revision: p.revision, reason: (detail ?? summary).slice(0, 300) } });
+    // 2026-12-17: a task that stopped before moni named it (the model was down) still gets a name from its content.
+    if (r.rowCount) await armTitle(tx, p.taskId);
   });
 }
 
@@ -740,6 +743,7 @@ export async function processManagedJob(deps: ManagedDeps, scope: StoreScope, jo
   if (job.kind === TASK_IMPROVE) return improve(deps, scope, job);
   if (job.kind === TASK_ANSWER) return answer(deps, scope, job);
   if (job.kind === TASK_PLAIN) return plainLine(deps, scope, job);
+  if (job.kind === TASK_TITLE) return nameTask(deps, scope, job);
   if (job.kind === MANAGED_SWEEP) return sweepJob(deps, scope, job);
   if (job.kind === TASK_WATCH) return watch(deps, scope, job);
   if (job.kind === MANAGED_CREATE) return createVersion(deps, scope, job);
@@ -898,8 +902,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
       if ("ask" in parsed) return { ok: parsed };
-      // R9: a task handed over with a bare "可以" has no title yet; the main Bot names it.
-      if (!parsed.plan.title && task.title === PENDING_TITLE) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
+      // R9 + 2026-12-17: the main Bot always names the task from its content; the first clause of the message is only a draft.
+      if (!parsed.plan.title) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
       // D2: 例外研判 goes to the triage capability only (the server checks it; the brief alone is not enough).
       if (task.kind === "triage.run" && triageProblems(parsed.plan, TRIAGE_CAPABILITY).length) return { problems: triageProblems(parsed.plan, TRIAGE_CAPABILITY) };
@@ -949,11 +953,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     return { ...rest, ...(kept.length ? { moniTools: kept } : {}) } as SubBotSpec;
   })(planned.value.spec) : planned.value.spec;
   // R9: the main Bot's short title replaces the placeholder (or the first clause of the message) everywhere the task is named.
-  if (plan.title && plan.title !== task.title) await database.transaction(user, async tx => {
-    await tx.query(`UPDATE monitor_tasks SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, plan.title]);
-    await tx.query(`UPDATE monitor_chats SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [...owner(tx), p.taskId, plan.title]);
-    await tx.query(`UPDATE monitor_work_goals SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, plan.title]);
-  });
+  if (plan.title && plan.title !== task.title) await database.transaction(user, tx => renameTask(tx, p.taskId, plan.title!));
   // R6 P0-2: the main Bot's check files go where no sandboxed run can write; R6 P1-7: the
   // folder's inputs as they are before the sub-Bot starts, for a later regression sample.
   const checkFiles = plan.files?.length ? await freezeCheckFiles(workspace, p.revision, plan.files) : {};
@@ -1560,6 +1560,98 @@ async function plainLine(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       await tx.query(`UPDATE monitor_tasks SET native_run=$5::jsonb WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
         [...owner(tx), p.taskId, JSON.stringify(run)]);
       await appendAudit(tx, { action: "task.plain.written", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED", details: { revision: p.revision } });
+    }
+    if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
+  });
+}
+
+// ----- task.title (2026-12-17): moni names a task from its content when the plan did not -----
+
+/** How long one naming try waits on moni; after that the task keeps its draft name (a neutral one for a bare reply). */
+export const TITLE_WAIT_MS = 5 * 60_000;
+/** A new naming try for an unnamed task waits this long after the last one (a model that was down may be back). */
+export const TITLE_RETRY_MS = 10 * 60_000;
+
+/** The one place a task is renamed: the task, its sub-session and its own one-item goal. */
+async function renameTask(tx: StoreTransaction, taskId: string, title: string) {
+  await tx.query(`UPDATE monitor_tasks SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId, title]);
+  await tx.query(`UPDATE monitor_chats SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [...owner(tx), taskId, title]);
+  await tx.query(`UPDATE monitor_work_goals SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId, title]);
+}
+
+/** Whether the task's current title is one moni wrote (in a plan or a naming try). */
+async function namedByMoni(tx: StoreTransaction, taskId: string): Promise<boolean> {
+  return (await tx.query<{ named: boolean }>(`SELECT EXISTS (SELECT 1 FROM monitor_task_plans pl JOIN monitor_tasks t ON t.id=pl.task_id
+      WHERE pl.task_id=$1 AND pl.status='DONE' AND ((pl.purpose='title' AND pl.output->>'value'=t.title)
+        OR (pl.purpose='assign' AND pl.output->'value'->'plan'->>'title'=t.title))) AS named`, [taskId])).rows[0]!.named;
+}
+
+/**
+ * Queue a naming try for a task moni has not named, unless one is open. retryMs: skip when the last try is
+ * more recent than that (a main-session message re-arms the unnamed ones; a stopped task arms at once).
+ */
+export async function armTitle(tx: StoreTransaction, taskId: string, retryMs = 0): Promise<boolean> {
+  const task = (await tx.query<{ revision: number }>(`SELECT revision FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+    [...owner(tx), taskId])).rows[0];
+  if (!task || await namedByMoni(tx, taskId)) return false;
+  const open = await tx.query(`SELECT 1 FROM jobs WHERE organization_id=$1 AND project_id=$2 AND kind=$3 AND aggregate_id=$4 AND status NOT IN ('DONE','FAILED') LIMIT 1`,
+    [tx.scope.organizationId, tx.scope.projectId, TASK_TITLE, taskId]);
+  if (open.rowCount) return true;
+  const last = (await tx.query<{ round: number | null; recent: boolean }>(`SELECT max(round) AS round,
+      coalesce(max(updated_at) > clock_timestamp()-make_interval(secs=>$2::double precision/1000),false) AS recent
+    FROM monitor_task_plans WHERE task_id=$1 AND purpose='title'`, [taskId, retryMs])).rows[0]!;
+  if (retryMs && last.recent) return false;
+  await enqueueManaged(tx, TASK_TITLE, { taskId, revision: task.revision, holderSeq: 0, attempt: 0, round: last.round === null ? 0 : last.round + 1 });
+  return true;
+}
+
+/** On a main-session message: a naming try for each of the member's recent tasks still named by a placeholder or a bare reply. */
+export async function armTitles(tx: StoreTransaction): Promise<number> {
+  const rows = (await tx.query<{ id: string; title: string }>(`SELECT id,title FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    ORDER BY created_at DESC LIMIT 50`, owner(tx))).rows;
+  let armed = 0;
+  for (const r of rows) if (needsName(r.title) && await armTitle(tx, r.id, TITLE_RETRY_MS)) armed++;
+  return armed;
+}
+
+async function nameTask(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
+  const { database, origin } = deps;
+  const p = payloadOf(job);
+  const user = { ...scope, userId: p.userId };
+  const round = p.round ?? 0;
+  const ctx = await database.transaction(user, async tx => {
+    const task = await loadTask(tx, p.taskId);
+    if (!task || await namedByMoni(tx, p.taskId)) return;
+    const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'
+      ORDER BY task_revision DESC,round DESC,seq DESC LIMIT 1`, [p.taskId])).rows[0];
+    const brief = plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined;
+    return { task, brief, main: await mainProfile(tx, origin) };
+  });
+  if (!ctx) return finish(deps, scope, job, { stale: true });
+  const keep = async (reason: string) => {
+    await database.transaction(user, async tx => {
+      // Never the user's bare reply: a neutral name until moni can write one (the next main-session message tries again).
+      const locked = await loadTask(tx, p.taskId, true);
+      if (locked && needsName(locked.title) && locked.title !== UNNAMED_TITLE) await renameTask(tx, p.taskId, UNNAMED_TITLE);
+      await appendAudit(tx, { action: "task.title.fallback", objectType: "task", objectId: p.taskId, outcome: "FAILED", details: { round, reason: reason.slice(0, 300) } });
+    });
+    return finish(deps, scope, job, { fallback: reason.slice(0, 300) });
+  };
+  if (!ctx.main) return keep("没有可用的主 Bot");
+  const planned = await drivePlan<string>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "title", round, profile: ctx.main,
+    first: async () => titlePrompt({ spec: ctx.task.spec, ...(ctx.brief ? { brief: ctx.brief } : {}) }), parse: async text => parseTitle(text) });
+  if (planned.state === "pending") {
+    const waited = await database.transaction(user, tx => tx.query<{ ms: number | null }>(`SELECT (extract(epoch from clock_timestamp()-min(created_at))*1000)::float8 AS ms
+      FROM monitor_task_plans WHERE task_id=$1 AND purpose='title' AND round=$2`, [p.taskId, round])).then(r => r.rows[0]?.ms ?? 0);
+    if ((waited ?? 0) > TITLE_WAIT_MS) return keep("主 Bot 没在 " + TITLE_WAIT_MS / 60_000 + " 分钟内起好名字");
+    return wait(deps, user, job, planned.offline ? 10_000 : 2_000);
+  }
+  if (planned.state === "failed") return keep(planned.reason);
+  await database.transaction(user, async tx => {
+    const locked = await loadTask(tx, p.taskId, true);
+    if (locked && !await namedByMoni(tx, p.taskId) && locked.title !== planned.value) {
+      await renameTask(tx, p.taskId, planned.value);
+      await appendAudit(tx, { action: "task.title.written", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED", details: { round } });
     }
     if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
   });

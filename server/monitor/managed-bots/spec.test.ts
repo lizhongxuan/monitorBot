@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, errorLine, judge, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, planPrompt, SUB_BOT_SPEC_SCHEMA, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
+import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, parseTitle, planPrompt, SUB_BOT_SPEC_SCHEMA, titlePrompt, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -106,6 +106,16 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(extractJson('```json\n{"a":1} x {"b":2}\n```')).toBeUndefined();
     // The retry message says where the JSON broke.
     expect(parsePlan('```json\n{"capability":"x","acceptance":{"checks":[]}]\n```')).toMatchObject({ problems: [expect.stringContaining("附近不是合法 JSON")] });
+  });
+
+  it("2026-12-17: a title moni writes is a short summary, never a bare reply or a placeholder", () => {
+    expect(parseTitle('```json\n{"title":"「处理监控审批卡住」"}\n```')).toEqual({ ok: "处理监控审批卡住" });
+    for (const bad of ["可以", "好的，开始吧", "正在整理任务说明", "", "x".repeat(25)])
+      expect(parseTitle(JSON.stringify({ title: bad }))).toHaveProperty("problems");
+    expect(parseTitle("不知道")).toHaveProperty("problems");
+    const acceptance = { checks: [{ kind: "file_exists", path: "a.txt" }] };
+    expect((parsePlan(JSON.stringify({ title: "可以", capability: "md-notes", acceptance })) as { problems: string[] }).problems.join()).toContain("回话");
+    expect(titlePrompt({ spec: "用户在主会话里最后说：「可以」", brief: "要做什么：看监控审批" })).toContain("要做什么：看监控审批");
   });
 
   it("R9: the brief is goal, context, the user's words, deliverable, done and limits; a plan may name the task or ask instead", () => {

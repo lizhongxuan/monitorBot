@@ -1,6 +1,6 @@
 import { requestIntent, requestPrompt } from "./request-intent";
 import { captureFrame, prepareAttachment } from "./composer-tools";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply } from "./MarkdownReply";
 import { readDraft, saveDraft, beginMessage, finishMessage } from "./draft-storage";
@@ -23,8 +23,8 @@ import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./ass
 import { taskApi } from "./task-api";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
 import { TaskConfirmCard, TaskControlBar } from "./TaskControls";
-import { LocalReminders } from "./LocalReminders";
-import { pendingApi } from "./local-reminders";
+import { LocalReminders, useLocalReminders } from "./LocalReminders";
+import { pendingApi, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
 import { OPEN_ASK_CARDS, PENDING_CHANGED, WAITING_CARDS, type PendingItem, type PendingView } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
@@ -199,6 +199,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   }, [visible, assistant.service, assistant.mainBot, assistant.canCreate]);
   const reminder = useReminders(simulator, visible, refresh, scope, false, events.map(e => e.id + ":" + e.status).join(","));
   const isMain = active === "main";
+  // 2026-12-17: one reminder state; each reminder is drawn where it falls in the chat's time line.
+  const notes = useLocalReminders(isMain, transcript);
 
   function revoke(e: unknown) {
     if (e instanceof MonitorApiError && [401, 403].includes(e.status)) {
@@ -1082,6 +1084,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     : t.type === "setting" ? void (location.hash = mineHash("settings", t.id.replace(/[^a-z0-9_-]/gi, "_")))
     : t.type === "plugin" ? void (location.hash = mineHash("sources", t.id))
     : t.type === "tool" ? void (location.hash = mineHash("tools", t.id)) : go("reviews");
+  const reminderLinks = { openTask: openTaskSession, openEvent: viewEvent, openGoal: showGoal, openTarget, openTriage };
+  const placed = isMain && chat ? placeReminders(chat.messages, notes.shown) : undefined;
 
   const tasksPage = page === "tasks" && <main className="main-area task-main" aria-label="任务">
     <TaskPage data={data} pending={pending} name={name} phone={phone} openItem={openItem} confirmCard={taskCard} controls={taskPanel} shown={setPageTaskId}
@@ -1122,7 +1126,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             <button className="text-link" onClick={() => showList("ask")}>查看</button></p>}
         </div>
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
-        {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} openTriage={openTriage} />}
+        {isMain && <LocalReminders state={notes} items={notes.shown} status {...reminderLinks} />}
         {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
         {isMain && <SettingAskCards name={name} openTask={openTaskSession} />}</> : <div className="mb-stream">
           {/* D2 定法 8: the standing 核查助手 · 细查记录, one section per triage. */}
@@ -1148,7 +1152,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             {...(/（主 Bot：(.+)）$/.exec(q.detail ?? "")?.[1] ? { why: /（主 Bot：(.+)）$/.exec(q.detail ?? "")![1]! } : {})}
             goMain={() => goConfirm(activeTask.id)} />)(liveCard(activeTask) && activeTask.confirmation?.action.kind === "question" ? activeTask.confirmation.action : undefined)}
           {chat?.nextCursor && <button disabled={locked} onClick={() => exchange(chatApi.history(chat.id, chat.nextCursor), "读取中…", true)}>加载更早消息</button>}
-          {chat?.messages.map((m, i, all) => m.role === "NOTICE" ?
+          {chat?.messages.map((m, i, all) => <Fragment key={m.id}>
+            {/* 2026-12-17: a reminder made before this message sits here, in time order, and scrolls with the chat. */}
+            {placed && <LocalReminders state={notes} items={placed.at[i]!} {...reminderLinks} />}
+            {m.role === "NOTICE" ?
             <article key={m.id} className="mb-chat-notice">
               <small>监控通知 · {date(m.createdAt)}</small>
               <div>{m.content}{refs(m.references, true)}</div>
@@ -1164,9 +1171,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               <button className="mb-more" aria-label="消息操作" onClick={() => {
                 setChosen(m.content); setCopied(false); open("消息操作");
               }}>⋯</button>
-            </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT"))}
-          {/* UI P2-6: new results come after the conversation, where the view opens (at the bottom). */}
-          {isMain && <LocalReminders openTask={openTaskSession} openEvent={viewEvent} openGoal={showGoal} openTarget={openTarget} openTriage={openTriage} />}
+            </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT")}</Fragment>)}
+          {/* Reminders newer than every message come after the conversation (UI P2-6), and only until a newer message arrives. */}
+          {isMain && <LocalReminders state={notes} items={placed?.after ?? notes.shown} status {...reminderLinks} />}
           {/* D2: a triage that stayed UNKNOWN: the event's own 要你看 card (counted in 等你决定 as 异常). */}
           {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
           {/* D8-D10: moni's own asks (raise a limit, install a plugin, add 飞书, a tool you turned off). */}
