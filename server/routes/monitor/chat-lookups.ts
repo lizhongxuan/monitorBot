@@ -3,7 +3,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 
 const kinds: Record<string, string> = {
   "request.trial": "监控需求试跑", "request.trial.inspect": "回查试跑结果",
-  "source.event.evaluate": "监控事件研判", "source.event.bot_submit": "提交 Bot 研判",
+  "source.event.evaluate": "监控异常研判", "source.event.bot_submit": "提交 Bot 研判",
   "source.event.inspect": "回查研判结果", "gap.recheck": "缺口复检",
   "collector.poll": "采集数据", "notification.deliver": "通知送达", "ticket.silence.expire": "静默到期",
 };
@@ -96,7 +96,7 @@ export async function taskPage(tx: StoreTransaction, before?: string, id?: strin
   const items = selected.rows.slice(0, 25).map(row => row.goal ? goalTask(row, row.goal) : ({
     id: row.id, title: [kinds[row.kind] ?? "项目任务", row.subject].filter(Boolean).join(" · "),
     status: row.status, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
-    summary: [states[row.status], verdicts[row.outcome ?? ""], row.refs.length ? `关联 ${row.refs.length} 条事件` : ""].filter(Boolean).join(" · "),
+    summary: [states[row.status], verdicts[row.outcome ?? ""], row.refs.length ? `关联 ${row.refs.length} 条异常` : ""].filter(Boolean).join(" · "),
     steps: row.steps.map(step => ({ ...step, title: kinds[step.title] ?? "执行步骤" })), references: row.refs,
   }));
   return { items, ...(lookup ? { total: selected.rows[0]?.total ?? 0 } : {}),
@@ -165,7 +165,8 @@ async function emptyEvents(tx: StoreTransaction, connection: boolean, user?: str
   const scope = [user, connection ? "连接记录" : ""].filter(Boolean).join(" · ");
   const status = state.active ? "没有匹配的告警。仅覆盖已接入的数据。"
     : state.registered ? "没有匹配的告警，相关数据源当前不可用。" : "尚未接入相关数据源，无法判断是否出现异常。";
-  return answer(`当前项目 · 事件记录 · ${scope ? scope + " · " : ""}共 0 条\n${status}`);
+  // Design wording: 「异常」, never 「事件」.
+  return answer(`当前项目 · 异常记录 · ${scope ? scope + " · " : ""}共 0 条\n${status}`);
 }
 
 // Keep simulated attempts separate from incidents. Only project a timestamp, outcome and origin.
@@ -239,7 +240,7 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
   }
   const id = code ?? ref?.id;
   if ((digit || index >= 0) && !id) return answer("请先查询列表，或提供要查看的记录编号。");
-  if (!id && /编号|[a-z]+-\d+/i.test(message) && !user && !issue) return answer("请提供完整的任务或事件编号。");
+  if (!id && /编号|[a-z]+-\d+/i.test(message) && !user && !issue) return answer("请提供完整的任务或异常编号。");
   if (!id && /上周|上月|昨天|本月|最近\s*\d|过去|小时内|分钟内/.test(message)) return answer("目前支持查询全部或今天的项目记录，暂不能按这个时间范围过滤。");
   if (records && !id && !issue && !wantsTask) {
     if (!canReadSamples) return answer("当前身份或环境不能查看模拟连接明细。可查询有权限查看的告警。");
@@ -334,6 +335,6 @@ export async function readProjectData(tx: StoreTransaction, message: string, pre
     return parts.join("\n");
   });
   const total = rows[0]!.total;
-  return answer(`当前项目 · 事件记录 · 共 ${total} 条${total > 5 ? "，显示最近 5 条" : ""}（北京时间）\n` + lines.join("\n"),
+  return answer(`当前项目 · 异常记录 · 共 ${total} 条${total > 5 ? "，显示最近 5 条" : ""}（北京时间）\n` + lines.join("\n"),
     rows.map(row => ({ kind: "event", id: row.id, title: row.title })));
 }

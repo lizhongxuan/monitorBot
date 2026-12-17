@@ -321,7 +321,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       ["查一下连接失败", "尚未接入"],
       ["不要监控，只查记录", "哪类记录"],
       ["查询 BUG-979979", "没有匹配"],
-      ["查询编号为 TASK-99 的长任务", "完整的任务或事件编号"],
+      ["查询编号为 TASK-99 的长任务", "完整的任务或异常编号"],
       ["只查昨天的告警", "暂不能"],
     ] as const) {
       const reply = (await send(message, question.id)).json<ChatDetail>().messages.at(-1);

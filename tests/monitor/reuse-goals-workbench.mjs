@@ -206,7 +206,7 @@ try {
   await click("对话工具");
   const tools = page.getByRole("dialog",{name:"对话工具"});
   // The main session offers a concurrent sub-session; file tools need a local Bot.
-  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["另开子会话","附加文件","做到完成","截屏说明"]);
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["另开子会话","附加文件","做到完成","Show and tell"]);
   assert(await tools.getByRole("button",{name:"附加文件"}).isDisabled());
   assert.equal(await input.inputValue(),"");
   assert.equal(calls.length,0);

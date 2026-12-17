@@ -319,7 +319,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
               ORDER BY created_at DESC LIMIT 100`, [actor.organizationId, actor.projectId, ticket.id]);
         notifications = notices.rows.map((row) => ({
           id: row.id, eventId: request.params.id,
-          title: safeExcerpt(row.summary) ?? "监控事件通知",
+          title: safeExcerpt(row.summary) ?? "监控异常通知",
           status: row.status === "SENDING" ? "PENDING" : row.status,
           createdAt: row.createdAt,
         }));

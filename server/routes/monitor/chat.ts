@@ -126,7 +126,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string): Promis
   const messages: ChatMessage[] = [];
   for (const row of turns) {
     if (row.message===null) {
-      messages.push({id:row.id,role:"NOTICE",content:row.answer ?? "监控事件",createdAt:row.createdAt,references:row.refs});
+      messages.push({id:row.id,role:"NOTICE",content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
       continue;
     }
     messages.push({ id: row.id, role: "USER", content: (row.run?.filename ? "附件 · "+row.run.filename+"\n" : row.run?.goal ? "做到完成 · " : "") + row.message, ...(row.run?.receipts?.length?{receipts:row.run.receipts}:{}), ...(row.run?.steps.length?{steps:row.run.steps}:{}), createdAt: row.createdAt });

@@ -30,7 +30,7 @@ import { OPEN_ASK_CARDS, PENDING_CHANGED, WAITING_CARDS, type PendingItem, type 
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
-import { mineHash } from "./my-settings-contract";
+import { mineHash, OPEN_BOT_SETTINGS } from "./my-settings-contract";
 import { SettingAskCards } from "./MySettings";
 import {
   commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, matchTyped, parseTaskCommand, taskControls, type CardModel, type SeenCard, type TypedHit,
@@ -356,6 +356,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     setLoading(false);
     dialog.current?.close();
   }
+  // Design (settings tabs): 「我的设置」 has a 「Bot 设置」 button; it opens this dialog on the chat page.
+  useEffect(() => {
+    const show = () => open("Bot 设置");
+    window.addEventListener(OPEN_BOT_SETTINGS, show);
+    return () => window.removeEventListener(OPEN_BOT_SETTINGS, show);
+  });
   function open(next: Drawer) {
     ++drawerRevision.current;
     setDrawer(next);
@@ -1088,8 +1094,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
             </>}
         </span>
         <span className="mb-line">
-          {upTarget && <button className="up-open" aria-label="上游会话" title="上游会话：Bot 实际跑的消息、工具和确认" aria-haspopup="dialog"
-            onClick={() => setUpstream(true)}><Icon name="trace" /></button>}
+          {/* Design (chat head): only ⋯ and the rail toggle; 上游会话 is inside ⋯ (会话设置). */}
           <button aria-label="会话设置" title="会话设置" aria-haspopup="dialog" onClick={() => open("会话设置")}><Icon name="more" /></button>
           <button className="rail-toggle" aria-label={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"} title={phone ? "查看详情" : foldRail ? "展开详情栏" : "收起详情栏"}
             aria-expanded={phone ? undefined : !foldRail} aria-haspopup={phone ? "dialog" : undefined} onClick={toggleRail}><Icon name="rail" /></button>
@@ -1274,7 +1279,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close();
       }}>
       {drawer !== "对话工具" && <div className="mb-line mb-dialog-head">
-        <h2>{drawer === "Bot 设置" ? "Bot 设置" : drawer === "会话设置" ? (isMain ? "主会话" : "子会话") : drawer}</h2>
+        <h2>{drawer === "Bot 设置" ? "主 Bot 设置" : drawer === "会话设置" ? (isMain ? "主会话" : "子会话") : drawer}</h2>
         <button aria-label="关闭" onClick={close}><Icon name="close" /></button>
       </div>}
       {drawer === "Bot 设置" ? <><BotSettings name={name} save={saveAssistantName} nativeBot={isMain ? chat?.nativeBot : undefined} subs={subs}
@@ -1316,7 +1321,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => { close(); fileInput.current?.click(); }}><Icon name="paperclip" />附加文件</button>
         <button disabled={!canUseTools || locked || !!blocked || !!tool?.attachment} aria-pressed={!!tool?.goal}
           onClick={() => { close(); updateTool({ goal: !tool?.goal }); }}><Icon name="target" />做到完成</button>
-        <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => void attach()}><Icon name="point" />截屏说明</button>
+        <button disabled={!canUseTools || locked || !!blocked || !!tool?.goal} onClick={() => void attach()}><Icon name="point" />Show and tell</button>
         {!canUseTools ? <small>附件和做到完成需要连接本机 Bot 后使用。</small>
           : blocked ? <small>当前任务结束后可使用工具。</small>
           : tool?.goal || tool?.attachment ? <small>做到完成仅支持文字目标。</small> : null}

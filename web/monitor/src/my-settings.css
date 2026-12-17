@@ -1,6 +1,11 @@
 /* D10「我的设置」 and the D8/D9 cards (design .mine-*). Colours are variables only, so dark mode follows. */
 .mine-page { flex: 1; overflow: auto; }
-.mine-wrap { max-width: 860px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 18px; }
+/* Design (minePage): a tab strip on top, the content left-aligned under it. */
+.mine-tabs .mine-bot { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 550; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.mine-tabs .mine-bot:hover { background: var(--wash); color: var(--accent); }
+.mine-tabs .mine-bot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mine-wrap { max-width: 880px; margin: 0; padding: 24px 24px 48px; display: grid; gap: 18px; }
+.mine-rows > .mine-note { padding: 12px 14px; }
 .mine-wrap h1 { margin: 0 0 4px; font-size: 22px; }
 .mine-wrap h1:focus, .mine-block h2:focus { outline: none; }
 .mine-wrap .intro p { margin: 4px 0; color: var(--muted); }

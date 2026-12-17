@@ -9,7 +9,7 @@ import { assistantApi } from "./assistant";
 import { useAssistantStatus } from "./assistant-status";
 import { Header, SectionTabs, Glyph, Mark, Dialog, locationView, paths, sections, isDesk, type View, type Destination } from "./Navigation";
 import { MySettings } from "./MySettings";
-import { mineHash } from "./my-settings-contract";
+import { mineHash, OPEN_BOT_SETTINGS } from "./my-settings-contract";
 import { ConnectionReviewPanel } from "./Reminder";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { ConfigurationVersionEditor } from "./ConfigurationVersionEditor";
@@ -133,6 +133,21 @@ function orderReviewItems(itemsToOrder: ReviewItem[], order: ReviewOrder): Revie
     || left.id.localeCompare(right.id));
 }
 
+// Design (library 触发条件): what makes it alert, in words: the rule's first RISK check (or its condition text).
+function configCondition(item: ReviewItem, kindLabel: string): string {
+  const d = currentReviewVersion(item)?.definition ?? {};
+  if (typeof d.condition === "string" && d.condition) return d.condition;
+  const checks = Array.isArray(d.checks) ? d.checks as Array<{ outcome?: string; reason?: string }> : [];
+  const risk = checks.find(c => c.outcome === "RISK")?.reason;
+  return risk ? risk.replace(/。$/, "") : kindLabel;
+}
+// Design (library 采集方式): how often the data is read, from the collector's cadence.
+function configCadence(item: ReviewItem | undefined): string {
+  const s = item && currentReviewVersion(item)?.cadenceSeconds;
+  if (!s) return "—";
+  return s % 3600 === 0 ? `每 ${s / 3600} 小时` : s % 60 === 0 ? `每 ${s / 60} 分钟` : `每 ${s} 秒`;
+}
+
 function formatDate(value?: string, includeSeconds = false): string {
   if (!value) return "时间未提供";
   const date = new Date(value);
@@ -151,9 +166,11 @@ function labelForStatus(status?: string): string {
   const labels: Record<string, string> = {
     RECEIVED: "已登记",
     TRIALING: "试跑中",
-    GAPS: "存在缺口",
+    // Design (monitor requests): a request held up by a missing permission or source is 「待补权限」.
+    GAPS: "待补权限",
     READY: "待配置",
-    OPEN: "待处理",
+    // Design wording: an open item is 「等你决定」 everywhere (异常 rows, AI 述求箱).
+    OPEN: "等你决定",
     RESOLVED: "已解决",
     ACKNOWLEDGED: "已确认",
     IN_PROGRESS: "跟进中",
@@ -193,9 +210,9 @@ function labelForStatus(status?: string): string {
 function toneForStatus(status?: string): string {
   if (status === "UNAVAILABLE" || status === "RISK" || status === "FAILED" || status === "REJECTED" || status === "error") return "danger";
   if (status === "AVAILABLE" || status === "healthy" || status === "PASS" || status === "APPROVED" || status === "ACTIVE" || status === "ENABLED" || status === "DELIVERED" || status === "DONE" || status === "FRESH") return "success";
-  if (status === "LIMITED" || status === "warning" || status === "STALE" || status === "EXPIRED" || status === "RATE_LIMITED") return "warning";
+  if (status === "GAPS" || status === "LIMITED" || status === "warning" || status === "STALE" || status === "EXPIRED" || status === "RATE_LIMITED") return "warning";
   if (status === "UNKNOWN" || status === "SUBMIT_UNKNOWN" || status === "WAITING_APPROVAL") return "warning";
-  if (status === "OPEN" || status === "PENDING" || status === "PENDING_REVIEW" || status === "DRAFT") return "accent";
+  if (status === "OPEN" || status === "PENDING" || status === "PENDING_REVIEW" || status === "DRAFT" || status === "TRIALING") return "accent";
   return "neutral";
 }
 
@@ -858,7 +875,7 @@ export function App() {
             <strong>{gap.title}</strong>
             <span>{gap.requestIds.length} 条</span>
             <div>{gap.reason}{gap.impact && <small>影响 · {gap.impact}</small>}{gap.recommendation && <small>建议 · {gap.recommendation}</small>}</div>
-            <StatusPill status={gap.status}>{gap.status==="OPEN"?"待处理":"已关闭"}</StatusPill>
+            <StatusPill status={gap.status}>{gap.status==="OPEN"?"等你决定":"已关闭"}</StatusPill>
             {canOperate && gap.status==="OPEN" && <div className="row-actions">
               <button className="button button-secondary" disabled={busyId !== null}
                 title={!canOperate ? "当前会话没有复检权限" : undefined}
@@ -882,14 +899,15 @@ export function App() {
     return (
       <Records items={visible} key={listKey+JSON.stringify(filters.current)}>{items=><div className="table-wrap">
         <table>
-          <thead><tr><th>能力</th><th>业务域 / 对象</th><th>数据范围</th><th>来源类型</th><th>接入方式</th><th>更新时效</th><th>状态</th></tr></thead>
+          {/* Design (catalog): 能力 / 标签 · 业务域 · 类型 · 范围 · 状态; 接入方式 and 更新时效 stay (PA-09 facts the draft has no column for). */}
+          <thead><tr><th>能力 / 标签</th><th>业务域</th><th>类型</th><th>范围</th><th>接入方式</th><th>更新时效</th><th>状态</th></tr></thead>
           <tbody>
             {items.map((item) => (
               <tr key={item.id}>
                 <td><strong>{item.name}</strong>{item.tags.length>0 && item.domain !== "monitorbot-synthetic" && <small>{item.tags.map(display).join(" · ")}</small>}{item.skillRef && <details><summary>技能详情{item.version ? " · v"+item.version : ""}</summary><code>{item.skillRef}</code></details>}</td>
                 <td data-label="业务">{display(item.domain)}<small>{display(item.objectType)}</small></td>
+                <td data-label="类型">{display(item.sourceType) || "—"}</td>
                 <td data-label="范围">{item.scope || "—"}</td>
-                <td data-label="来源">{display(item.sourceType) || "—"}</td>
                 <td data-label="接入"><SourceDeliveryCell delivery={item.delivery} /></td>
                 <td data-label="时效">{item.freshnessSeconds == null ? "未知" : item.freshnessSeconds % 60 === 0 ? item.freshnessSeconds/60 + " 分钟" : item.freshnessSeconds + " 秒"}</td>
                 <td><StatusPill status={item.status} /></td>
@@ -945,6 +963,7 @@ export function App() {
           )}
         </div>}
         <div className="review-grid">
+        <div className="config-head" aria-hidden="true"><span>监控 / 范围</span><span>触发条件</span><span>采集方式</span><span>状态</span><span>操作</span></div>
         {!reviewItems.some(matchesConfig) && <p>没有匹配的配置</p>}
         {reviewItems.filter(matchesConfig).map((item) => {
           const version = currentReviewVersion(item);
@@ -1025,9 +1044,12 @@ export function App() {
               });
           };
           return (
-            <details className="config-record" key={reviewKey} open={focusConfig===item.id}>
-              <summary><strong>{item.name}</strong><small>{kindLabel} · v{item.currentVersion}</small>
-                <StatusPill status={reviewStatus}/><span className="config-toggle"/></summary>
+            <details className="config-record" key={reviewKey} open={focusConfig===item.id} data-waiting={waiting || undefined}>
+              {/* Design (library): 监控 / 范围 · 触发条件 · 采集方式 · 状态 · 操作, one row per configuration. */}
+              <summary><span className="config-name"><strong>{item.name}</strong><small>{boundCapability?.scope || display(reviewObjectType(item))}</small></span>
+                <span className="config-condition" data-label="触发条件">{configCondition(item, kindLabel)}<small>v{item.currentVersion}{waiting ? " · 新版本" : ""}</small></span>
+                <span className="config-cadence" data-label="采集方式">{configCadence(item.kind === "collectors" ? item : association.peer)}</span>
+                <span className="config-state" data-label="状态"><StatusPill status={item.status === "ACTIVE" ? "ACTIVE" : reviewStatus}/></span><span className="config-toggle"/></summary>
             <article className={"review-card" + (isNextReview ? " review-card-next" : "")}>
               <div className="review-topline"><span className="eyebrow">{kindLabel}{waiting ? ` · 队列 ${waitingIndex + 1}` : ""}</span><StatusPill status={reviewStatus} /></div>
               <h3>{item.name}</h3>
@@ -1236,13 +1258,14 @@ export function App() {
             {item.reason && !item.title.includes(item.reason) && <small>{item.reason}</small>}
             {item.objectRef && !item.title.includes(item.objectRef) && !/^[a-f0-9-]{32,}$/i.test(item.objectRef) && <small>{item.objectRef}</small>}
           </div>
-          <span>{item.channel ?? "未记录"}</span>
-          <div>{formatDate(item.createdAt)}
+          {/* Design (notifications 通道): 「站内 · 我」, not the raw channel code (in-app). */}
+          <span>{!item.channel ? "未记录" : /^in[-_]app$/i.test(item.channel) ? (actor?.authMode === "local" ? "站内 · 我" : "站内") : item.channel === "feishu" ? "飞书" : item.channel}</span>
+          <div>{formatDate(item.createdAt).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(item.createdAt).slice(-5) : formatDate(item.createdAt)}
             {item.evidenceAt && formatDate(item.evidenceAt)!==formatDate(item.createdAt) && <small>证据时间 {formatDate(item.evidenceAt)}</small>}
           </div>
           <div><StatusPill status={item.status}>{deliveryLabel(item.status)}</StatusPill>
             {item.reminder && <small>本机提醒 · {REMINDER_STATE_LABEL[item.reminder.state]}{item.reminder.task?.receipt ? " · 原任务 " + item.reminder.task.receipt : ""}</small>}</div>
-          {item.detailsAvailable && <button className="text-button" onClick={()=>openEventDetails(item.eventId)}>查看证据</button>}
+          {item.detailsAvailable && <button className="text-button" onClick={()=>openEventDetails(item.eventId)}>查看工单</button>}
         </article>)}
       </div>}</Records>
     </section>;
@@ -1310,12 +1333,12 @@ export function App() {
         {["DONE","FAILED","SUBMIT_UNKNOWN"].includes(operation.status) &&
           <button className="text-button" onClick={()=>setOperation(null)}>收起</button>}
       </div>}
-      {listTools("需求","搜索名称、对象或编号",{RECEIVED:"已登记",TRIALING:"试跑中",GAPS:"存在缺口",READY:"待配置"})}
+      {listTools("需求","搜索名称、对象或编号",{RECEIVED:"已登记",TRIALING:"试跑中",GAPS:"待补权限",READY:"待配置"})}
       <section className="panel">{renderRequests(data.requests.state==="ready" ? {state:"ready",value:requestList.filter(r=>
         (!listStatus || r.status===listStatus) && listMatch(r.id,r.title,r.objectType,r.scope,r.description))} : data.requests)}</section>
     </>;
   } else if (view==="gaps") {
-    pageContent=<>{listTools("缺口","搜索缺口、来源或编号",{OPEN:"待处理",RESOLVED:"已关闭"})}
+    pageContent=<>{listTools("缺口","搜索缺口、来源或编号",{OPEN:"等你决定",RESOLVED:"已关闭"})}
       <section className="panel">{renderGapList(data.gaps)}</section></>;
   } else if (view === "capabilities") {
     pageActions = <>
@@ -1434,9 +1457,9 @@ export function App() {
       <Header view={chatOpen?"chat":tasksOpen?"tasks":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
         canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+      {/* Design (quickFind): things first (异常, 监控, 需求), then settings, then pages. */}
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
-        ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && (canChat || (id!=="chat" && id!=="todo" && id!=="tasks")) && (isAdmin||id!=="audit"))
-          .map(id=>({id,title:id==="chat"?"Bot 对话":id==="tasks"?"任务":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
+        ...eventRows,...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
         // 定法 21: 设置、巡检、飞书、钥匙 are found and open their block of 「我的设置」.
         ...(canChat ? [
           {id:"mine-settings",title:"我的设置 · 设置",kind:"设置",detail:"巡检间隔、多久查一次、安静时段、花钱上限",target:()=>{location.hash=mineHash("settings");}},
@@ -1444,7 +1467,8 @@ export function App() {
           {id:"mine-tools",title:"我的设置 · 工具",kind:"设置",detail:"不让 moni 用",target:()=>{location.hash=mineHash("tools");}},
           {id:"mine-prefs",title:"我的设置 · 偏好",kind:"设置",detail:"记下的偏好",target:()=>{location.hash=mineHash("prefs");}},
         ] : []),
-        ...eventRows,...configRows,...requestList.map(r=>({id:r.id,title:r.title,kind:"需求",detail:r.description,target:()=>{navigate("requests");setRequestSearch(r.id);}})),
+        ...(Object.keys(paths) as Destination[]).filter(id=>id!=="settings" && (canChat || (id!=="chat" && id!=="todo" && id!=="tasks")) && (isAdmin||id!=="audit"))
+          .map(id=>({id,title:id==="chat"?"Bot 对话":id==="tasks"?"任务":sections[id as View],kind:"页面",detail:"",target:()=>navigate(id)})),
       ]}/>}
       {!editor && toast}
       {!editor && !selectedEventId && !notice && incoming && !isDesk(destination) &&
@@ -1475,7 +1499,8 @@ export function App() {
         />
       </div>}
       {settingsOpen && <main className="main-area tab-page mine-main" aria-label="我的设置">
-        <MySettings name={assistantName} say={text=>{ setPrefill(text); navigate("chat"); }} toMain={()=>navigate("chat")} />
+        <MySettings name={assistantName} say={text=>{ setPrefill(text); navigate("chat"); }} toMain={()=>navigate("chat")}
+          botSettings={()=>{ navigate("chat"); window.dispatchEvent(new Event(OPEN_BOT_SETTINGS)); }} />
       </main>}
       {!chatOpen && !tasksOpen && !settingsOpen && <main className={"main-area "+(isDesk(view)?"desk-page":"tab-page")} key={view} aria-label={sections[view]}>
         <h1 className="sr-only">{sections[view]}</h1>
@@ -1763,7 +1788,7 @@ function EventDetailDrawer({
         {actionable && <button className="button button-primary" disabled={saving} onClick={()=>{
           if (awaiting) void record("recheck");
           else { setResult(""); setEditing(true); }
-        }}>{awaiting ? "运行复评" : "记录处置"}</button>}
+        }}>{!awaiting && <Glyph name="edit"/>}{awaiting ? "运行复评" : "记录处置"}</button>}
       </EvidenceSummary>
       <EvidenceDetails detail={detail} canInspectHistory={canInspectHistory}
         simulation={awaiting && canSimulate && <button className="button button-secondary" disabled={saving}
@@ -1809,12 +1834,17 @@ function EvidenceSummary({ detail, children }: { detail: EventDetail; children: 
   const sameDay = first && rows.every(row=>formatDate(row.at).slice(0,10)===formatDate(first.at).slice(0,10));
   const repeated = first?.attempt && rows.length>1 && rows.every(row=>row.text===first.text);
   const timingLabel = first?.attempt && (event.title.includes(first.attempt.user) ? first.attempt.result : first.text);
-  const hint = !connection || !activeEvent(event) ? "" : ticket?.recoveryReportedAt
+  // Design (advice): every open 异常 says what to do next beside 记录处置, not only connection ones.
+  const hint = !activeEvent(event) ? "" : connection ? (ticket?.recoveryReportedAt
     ? "复评将检查新连接，确认成功后才会关闭告警。"
-    : event.verdict==="UNKNOWN" ? "先检查采集是否完整，再判断风险。" : "排查连接异常，修复后请报告恢复。";
+    : event.verdict==="UNKNOWN" ? "先检查采集是否完整，再判断风险。" : "排查连接异常，修复后请报告恢复。")
+    : event.verdict==="UNKNOWN" ? "先恢复来源并补查样本。证据不足时保留工单，不能按正常关闭。"
+    : "核对原记录，按现有流程处置，确认条件不再命中后记录结果。";
+  // Design: today's times are just the clock (12:20); other days keep the date.
+  const when = (at:string) => formatDate(at).slice(0,10)===formatDate(new Date().toISOString()).slice(0,10) ? formatDate(at).slice(-5) : formatDate(at);
   return <>
     <div className="incident-meta">
-      <span>{latest ? "最近研判 " + formatDate(latest.createdAt) : "最近发现 " + formatDate(event.observedAt)}</span>
+      <span>{latest ? "最近研判 " + when(latest.createdAt) : "最近发现 " + when(event.observedAt)}</span>
       {notice && <span>站内通知 · {deliveryLabel(notice.status)}</span>}
       {silenced && <span>静默至 {formatDate(silenced)}</span>}
     </div>

@@ -86,6 +86,11 @@
     background: #181a25;
   }
   /* chat.css */
+  :root .mb-bot {
+    color: #f5f5f5;
+    background: linear-gradient(145deg,#2b2376,#4d3bd5);
+  }
+  /* chat.css */
   :root .mb-side {
     background: #13161e;
   }
@@ -522,6 +527,10 @@
   }
   /* sessions.css */
   :root .mb-dialog[data-view="另开子会话"] {
+    box-shadow: 0 16px 64px rgba(3, 5, 9, 0.133);
+  }
+  /* sessions.css */
+  :root .mb-dialog[data-view="Bot 设置"] {
     box-shadow: 0 16px 64px rgba(3, 5, 9, 0.133);
   }
   /* sessions.css */
@@ -1454,6 +1463,14 @@
     background: #13161e;
   }
   /* workbench.css */
+  :root .finder input {
+    border: 1px solid #25294c;
+  }
+  /* workbench.css */
+  :root .finder input:focus-visible {
+    outline: 3px solid #211f49;
+  }
+  /* workbench.css */
   :root .desk-item {
     border-bottom: 1px solid #272b37;
     background: #141414;
@@ -1476,6 +1493,11 @@
   :root .desk-item i[data-kind="已结束"] {
     background: #1a2d27;
     color: #8ceddc;
+  }
+  /* workbench.css */
+  :root .config-head {
+    color: #8f9aad;
+    background: #13161e;
   }
   /* workbench.css */
   :root .work-mark {

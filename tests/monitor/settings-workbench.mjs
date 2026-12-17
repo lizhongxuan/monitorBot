@@ -116,7 +116,7 @@ try {
   assert.match(await mine.locator("#mine-row-patrol_interval_seconds").innerText(), /每 5 分钟（默认）/);
   // 定法 21: search finds 飞书 and opens that block.
   await page.getByRole("button", { name: "搜索" }).click();
-  await page.getByPlaceholder(/搜索页面/).fill("飞书");
+  await page.getByPlaceholder(/搜索子会话、事项/).fill("飞书");
   await page.getByText("我的设置 · 数据来源和通知渠道").first().click();
   await page.waitForURL(/#settings\/mine\/sources$/);
   await mine.getByRole("heading", { name: "数据来源和通知渠道" }).waitFor();

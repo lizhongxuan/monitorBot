@@ -31,7 +31,10 @@ const lines = {
   computer:"M3 4h18v12H3zM12 16v4m-5 0h10",
   chat:"M21 11.5a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.3-4.8a9 9 0 1 1 16.7-4.7M8 10h8m-8 4h5",
   reviews:"M3 4h18v13H3zM12 17v4M8 21h8M6 11h3l2-4 3 7 2-3h2",
-  events:"M3 14l3-9h12l3 9v5H3zM3 14h6l1.5 2h3l1.5-2h6",
+  // Design (icon.risk): the 异常 page is a warning triangle, not an inbox.
+  events:"M10.3 4.5a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.5 2.5H3.8a1.7 1.7 0 0 1-1.5-2.5zM12 9v5m0 3v.2",
+  // Design (icon.settings): 设置 is two sliders.
+  sliders:"M3 7h4m4 0h10M3 17h10m4 0h4 M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
   overview:"M3 3h7v9H3zM14 3h7v5h-7zM3 16h7v5H3zM14 12h7v9h-7z",
   requests:"M5 3h10l4 4v14H5zM9 10h6m-6 4h6m-6 4h4",
   capabilities:"M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5",
@@ -39,6 +42,8 @@ const lines = {
   notifications:"M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 2 4 0",
   refresh:"M20 5v5h-5M4 19v-5h5M20 10a8 8 0 0 0-15-2m-1 6a8 8 0 0 0 15 2",
   plus:"M5 12h14M12 5v14",
+  right:"m9 5 7 7-7 7",
+  edit:"M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
   gear:"M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
 };
 export function Glyph({name}:{name:keyof typeof lines}) {
@@ -80,7 +85,7 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
       <button className="nav-search" aria-label="搜索" title="搜索 (⌘ K / Ctrl K)" onClick={search}><Glyph name="search"/><span>搜索</span><kbd>⌘ K</kbd></button>
       {/* 定法 21: the header 设置 button (narrow screens keep only the gear, aria-label 设置). */}
       {canChat && <button className="nav-search nav-settings" aria-label="设置" title="设置" aria-current={group==="settings" ? "page" : undefined}
-        onClick={()=>navigate("settings")}><Glyph name="gear"/><span>设置</span></button>}
+        onClick={()=>navigate("settings")}><Glyph name="sliders"/><span>设置</span></button>}
       {!local && <span className="account-name">{actor.displayName.replace(/^合成/,"")}</span>}
       <details ref={menu} onKeyDown={e=>{if(e.key==="Escape" && menu.current){ menu.current.open=false;menu.current.querySelector("summary")?.focus(); }}}>
         <summary aria-label={local?"这台电脑":"账号菜单"} className={local?"local-device":""}>

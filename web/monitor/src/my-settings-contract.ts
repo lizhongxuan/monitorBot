@@ -82,3 +82,5 @@ export interface MySettingsView {
 /** The page's anchor for a row: #settings/mine/<block>/<row> (定法 21). */
 export const SETTINGS_PATH = "settings/mine";
 export const mineHash = (block?: string, row?: string) => "#" + [SETTINGS_PATH, block, row].filter(Boolean).join("/");
+/** Window event: the chat page opens its 「Bot 设置」 dialog (sent by the settings page's 「Bot 设置」 button). */
+export const OPEN_BOT_SETTINGS = "mb-open-bot-settings";
