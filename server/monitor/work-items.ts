@@ -269,14 +269,39 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     // A step past WORK_STEPS_MAX (or not read for the list) still counts: the same number the sub-session shows.
     const hidden = groups.flatMap(g => g.attempts ?? []).reduce((n, a) => n + a.hidden, 0);
     const total = groups.reduce((n, g) => n + g.items.length, 0) + hidden;
-    // The newest item; on a tie (same millisecond) the one listed later, which is the later step of the record.
-    let newest: { g: WorkGroup; i: WorkItem } | undefined;
-    for (const g of groups) for (const i of g.items) if (!newest || Date.parse(i.at) >= Date.parse(newest.i.at)) newest = { g, i };
+    // The list row's middle line: the item running now (or waiting for you), else the newest item; on a tie
+    // (same millisecond) the one listed later, which is the later step of the record.
+    let newest: { g: WorkGroup; i: WorkItem } | undefined, active: typeof newest;
+    for (const g of groups) for (const i of g.items) {
+      if (!newest || Date.parse(i.at) >= Date.parse(newest.i.at)) newest = { g, i };
+      if ((i.status === "running" || i.status === "ask") && (!active || Date.parse(i.at) >= Date.parse(active.i.at))) active = { g, i };
+    }
+    newest = active ?? newest;
     const latest: WorkLatest | undefined = newest && { actor: newest.g.actor.name, title: newest.i.title, line: newest.i.line, at: newest.i.at, status: newest.i.status };
     out.set(t.id, { taskId: t.id, revision: t.revision, groups: groups.map(g => g.attempts?.length ? g : (({ attempts: _a, ...rest }) => rest)(g)),
       total, ...(latest ? { latest } : {}) });
   }
   return out;
+}
+
+/**
+ * A step item ("step:<revision>:<attempt>:<n>") as stored: the sub-session thread and the hashed id of the upstream
+ * line it came from, so its tool input / output can be read on demand (the stored step keeps neither, by design).
+ * null: no such task for this member. undefined: not a step, or the record has no line id.
+ */
+export async function stepRecord(tx: StoreTransaction, taskId: string, workId: string): Promise<{ thread: string | null; line: string } | null | undefined> {
+  const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId];
+  const task = (await tx.query<{ thread_id: string | null; revision: number; attempt: number; steps: unknown }>(`SELECT thread_id,revision,attempt,native_run->'steps' AS steps
+      FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, keys)).rows[0];
+  if (!task) return null;
+  const m = /^step:(\d{1,6}):(\d{1,6}):(\d{1,6})$/.exec(workId);
+  if (!m) return undefined;
+  const [revision, attempt, n] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const steps = revision === task.revision && attempt === task.attempt ? task.steps
+    : (await tx.query<{ steps: unknown }>(`SELECT steps FROM monitor_task_attempt_steps WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND task_id=$4 AND task_revision=$5 AND attempt=$6`, [...keys, revision, attempt])).rows[0]?.steps;
+  const raw = Array.isArray(steps) ? steps[n - 1] as { id?: unknown } | undefined : undefined;
+  return typeof raw?.id === "string" && /^[a-f0-9]{32}$/.test(raw.id) ? { thread: task.thread_id, line: raw.id } : undefined;
 }
 
 const clippedNote = (n: number) => n > 0 ? `…（已截去 ${n} 字，原文见子会话）` : "";

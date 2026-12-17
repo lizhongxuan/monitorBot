@@ -180,6 +180,10 @@ export interface WorkDetail {
   /** This item is the sub-Bot's word, not a verdict. */
   selfReported?: true;
 }
+/** A step's tool input or output, secrets masked; cut = characters left out here; clipped = the executor kept only part. */
+export interface WorkIoPart { text: string; cut: number; clipped?: true }
+/** GET /tasks/:id/work/:item/io -> WorkIoView: one step's tool call, read on demand from the sub-session's record. */
+export type WorkIoView = { available: true; tool?: string; input?: WorkIoPart; output?: WorkIoPart } | { available: false; reason: string };
 export interface WorkGroup {
   actor: { kind: "main" | "sub"; name: string; botId: string | null };
   items: WorkItem[];

@@ -2,10 +2,12 @@
 // records the work items come from (plans, trial runs, recorded steps, acceptance, cards). Nothing is mocked in the browser.
 // - The task page scrolled to the bottom never shows the chat page under it (the user's bug: .mb-workspace's display
 //   beat the hidden attribute), and neither do 异常, 监控, 系统健康 or 我的设置.
-// - A task moni could not plan lists its six tries, each with the reason in plain words, and the list row's second line
-//   is the newest item ("moni · 没做成，告诉你了").
+// - A task moni could not plan lists its six tries, each with the reason in plain words; the list row's middle line is
+//   one line (ellipsis, whole text in title): who and the item running now, or an ended task's last result.
+// - Clicking a work item (or Enter) opens its own layer at #tasks/t/<id>/w/<item>: the list is gone, the address
+//   survives a reload, back returns to the list at the same scroll with focus on the item.
 // - A task two sub-Bots worked on has three groups (moni, the sub-Bot whose trial failed, the one that ran it), steps per
-//   attempt with the same counts as the sub-session, and items open in place by keyboard.
+//   attempt with the same counts as the sub-session.
 // - A task waiting for you shows its card inside the item that asks you, once.
 // - 360 / 760 / 1024, light and dark: nothing overflows, no light block on the dark page; reduced motion stops the pulse.
 import assert from "node:assert/strict";
@@ -149,19 +151,45 @@ try {
   const lines = await moni.locator(".work-item[data-status=failed] .work-line").allInnerTexts();
   assert.deepEqual(lines.slice(0, 6), ["没给这件事起名", "回复不是能读的安排", "回复不是能读的安排", "验收标准写得不对", "子 Bot 的设置写得不对", "没给这件事起名"]);
   assert.doesNotMatch(lines.join(" "), /JSON|capability|subBot/, "the owner reads plain words; the raw problems are folded");
-  const row = page.locator(".task-list-panel .task-row").filter({ hasText: "写一个五子棋小游戏" });
-  await row.locator(".sub-meta").getByText("moni · 没做成，告诉你了").waitFor();
-  // Keyboard: the third try opens in place with 看原话, and closes again.
+  // The list row's middle line: one line, 「执行者 · …」; an ended task says its last result (moni's report).
+  const middle = rowTitle => page.locator(".task-list-panel .task-row").filter({ hasText: rowTitle }).locator(".sub-meta");
+  const oneLine = async rowTitle => {
+    const m = await middle(rowTitle).evaluate(el => ({ h: el.getBoundingClientRect().height, lh: parseFloat(getComputedStyle(el).lineHeight),
+      text: el.textContent, title: el.title, cut: el.scrollWidth > el.clientWidth, ws: getComputedStyle(el).whiteSpace, to: getComputedStyle(el).textOverflow }));
+    assert.ok(m.h <= m.lh * 1.5, `${rowTitle}: the middle line is one line (${m.h}px, line ${m.lh}px): ${m.text}`);
+    assert.equal(m.ws, "nowrap"); assert.equal(m.to, "ellipsis");
+    assert.equal(m.title, m.text, "the whole line is in its title");
+    return m;
+  };
+  assert.match((await oneLine("写一个五子棋小游戏")).text, /^moni · 主 Bot /);
+  assert.ok((await oneLine("写一个五子棋小游戏")).cut, "a long result is cut with an ellipsis, not wrapped");
+  // Keyboard: the third try opens its own layer (address, refresh), with 看原话; back returns to the list where it was.
   const third = moni.getByRole("button", { name: /第 3 次安排没排出/ });
   await third.focus();
   await page.keyboard.press("Enter");
-  assert.equal(await third.getAttribute("aria-expanded"), "true");
-  await moni.locator(".work-detail:not([hidden]) summary").getByText("看原话").click();
-  await moni.locator(".work-detail:not([hidden])").getByText("回复里没有可解析的 JSON 对象").waitFor();
-  await page.keyboard.press("Tab");
-  await third.focus();
-  await page.keyboard.press("Space");
-  assert.equal(await third.getAttribute("aria-expanded"), "false");
+  const layer = reader.locator(".work-page");
+  await layer.locator("h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
+  assert.equal(await reader.locator(".work-group").count(), 0, "the work list is not the main view while an item is open");
+  assert.match(await page.evaluate(() => location.hash), new RegExp(`^#tasks/t/${gomoku.id}/w/plan%3A[0-9a-f-]{36}$`));
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("work-title")), true, "focus moves to the item's heading");
+  await layer.getByText("谁").waitFor();
+  assert.match(await layer.locator(".work-facts").innerText(), /moni/);
+  await layer.locator("summary").getByText("看原话").click();
+  await layer.getByText("回复里没有可解析的 JSON 对象").waitFor();
+  await page.reload();
+  await reader.locator(".work-page h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
+  await reader.locator(".work-group").first().waitFor({ state: "detached" });
+  await page.goto(url + "/#tasks/t/" + gomoku.id);
+  await moni.locator(".work-head strong").first().waitFor();
+  await third.scrollIntoViewIfNeeded();
+  const before = await reader.locator(".task-detail").evaluate(el => el.scrollTop);
+  await third.click();
+  await layer.waitFor();
+  await layer.getByRole("button", { name: /返回「写一个五子棋小游戏」/ }).click();
+  await moni.waitFor();
+  assert.equal(await reader.locator(".task-detail").evaluate(el => el.scrollTop), before, "back keeps the list's scroll position");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes("第 3 次安排没排出")), true, "focus returns to the item");
+  assert.equal(await page.evaluate(() => location.hash), "#tasks/t/" + gomoku.id);
 
   // --- two sub-Bots: three groups, attempts counted as the sub-session counts them ---
   await open(order, "订单导出加客户名称列");
@@ -178,6 +206,15 @@ try {
   assert.deepEqual(await coder.locator(".work-attempt").allInnerTexts(), ["第 1 次执行 · 3 步", "第 2 次执行 · 9 步"]);
   assert.equal(await coder.locator(".work-item[data-kind=step]").count(), 12);
   assert.equal(await coder.locator(".work-item").last().getAttribute("data-status"), "running");
+  assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 写入文件", "a running task names who runs which item now");
+  // A step's own layer: who, when, the tool; without the executor's record it says so instead of making it up.
+  await coder.locator(".work-item[data-kind=step]").last().locator("button").click();
+  await layer.locator(".work-facts").getByText("子 Bot · 代码助手").waitFor();
+  await layer.locator(".work-sec h3").getByText("调用的工具", { exact: true }).waitFor();
+  await layer.getByText("这一步没记下是哪次调用，参数和返回读不到。").waitFor();
+  assert.match(await page.evaluate(() => location.hash), /\/w\/step%3A1%3A2%3A9$/);
+  await layer.locator(".work-back").click();
+  await coder.waitFor();
   // The same number on the sub-session: its 执行过程 shows the current attempt's steps.
   const view = await (await page.request.get(url + "/api/monitor/tasks/" + order.id)).json();
   assert.equal(view.stepCount, 9);
@@ -190,6 +227,15 @@ try {
   await ask.getByText("要你点头：合并代码").waitFor();
   assert.equal(await reader.locator(".task-confirm").count(), 1, "one card on the screen");
   assert.equal(await ask.locator(".task-confirm").count(), 1, "the card sits in the asking item");
+  // The head card: 目标 and 验收 open on click (not shown by default); 等你决定 jumps to the asking item.
+  const head = reader.locator(".task-card");
+  assert.equal(await head.locator(".task-info").count(), 0);
+  await head.getByRole("button", { name: "目标", exact: true }).click();
+  await head.locator(".task-info").getByText("把导出改动合并到 main").waitFor();
+  await head.getByRole("button", { name: "验收", exact: true }).click();
+  await head.locator(".task-info").getByText(/还没到验收/).waitFor();
+  await head.getByRole("button", { name: "等你决定", exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-status")), "ask", "等你决定 moves focus to the asking item");
 
   // --- widths and schemes ---
   for (const scheme of ["light", "dark"]) for (const width of [360, 760, 1024]) {
@@ -207,6 +253,15 @@ try {
       }
       if (shots) await page.screenshot({ path: `${shots}/app-${name}-${width}-${scheme}.png` });
     }
+    // The work-item layer, opened by its address.
+    await page.evaluate(([id, w]) => { location.hash = `#tasks/t/${id}/w/${encodeURIComponent(w)}`; }, [order.id, "step:1:2:9"]);
+    await reader.locator(".work-page h1.work-title").waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${scheme}/${width}/workitem: nothing overflows`);
+    if (scheme === "dark") {
+      const [r, g, b] = (await reader.evaluate(el => getComputedStyle(el).backgroundColor)).match(/\d+/g).map(Number);
+      assert.ok(r + g + b < 200, `${width}/workitem: dark in dark mode`);
+    }
+    if (shots) await page.screenshot({ path: `${shots}/workitem-detail-app-${width}-${scheme}.png` });
   }
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1024, height: 860 });

@@ -147,6 +147,8 @@ try {
   // It is reached from any of its tasks on the 任务 page.
   await rail.locator(".task-row").filter({ hasText: "订单导出加列" }).click();
   await page.locator(".task-reader h1").getByText("订单导出加列", { exact: true }).waitFor();
+  // 2026-12-17: which hand-over it belongs to is under 目标 on the task's head card.
+  await page.locator(".task-reader .task-card").getByRole("button", { name: "目标", exact: true }).click();
   await page.locator(".task-reader .task-goal").getByText(/这次交办 · 1\/3 完成 · 订单导出加列，顺便查依赖 · 在左侧看这组/).click();
   await bar.waitFor();
   assert.match(await bar.innerText(), /这次交办 · 1\/3 完成/);
@@ -179,8 +181,9 @@ try {
   await rail.locator(".task-row").filter({ hasText: "单独一件事" }).click();
   const group = page.locator(".task-reader").getByLabel("子 Bot · 导出助手 做的");
   await group.getByRole("button", { name: /汇报：做完了/ }).click();
-  const said = group.locator(".work-detail");
-  await said.waitFor();
+  // 2026-12-17: the item opens its own layer (who, when, what was said, files), not in place.
+  const said = page.locator(".task-reader .work-page");
+  await said.locator(".work-facts").getByText("子 Bot · 导出助手").waitFor();
   assert.match(await said.innerText(), /导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格[\s\S]*out\/orders\.csv[\s\S]*以验收为准/);
   if (shots) await page.screenshot({ path: shots + "/1440-report.png" });
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();

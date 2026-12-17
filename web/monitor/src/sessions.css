@@ -329,9 +329,10 @@
 .task-row-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .task-row-head strong { flex: 1; }
 .task-row-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.task-row .sub-meta { display: block; white-space: normal; line-height: 1.5; }
+/* 2026-12-17: the middle line is one line, 「执行者 · 正在跑的工作项」, cut with an ellipsis (the whole text is its title and is read out). */
+.task-row .sub-meta { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
+.task-row .sub-text { min-width: 0; }
 .task-row .pill { margin-left: 4px; }
-.decision-row .sub-meta { overflow-wrap: anywhere; }
 .task-none { display: block; padding: 4px 8px 8px; }
 .mb-dock { gap: 6px; flex-wrap: wrap; }
 .mb-workspace .mb-latest { min-height: 30px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--edge); background: white; color: var(--text); font-size: 13px; font-weight: 600; box-shadow: 0 1px 4px #243a6512; }
@@ -426,6 +427,39 @@
 .task-more .rail-facts, .task-more .work-archive { margin-top: 8px; }
 @media (max-width: 760px) { .work-detail { margin-left: 8px; } .work-item:not(:last-child)::after { display: none; } }
 @media (prefers-reduced-motion: reduce) { .work-state[data-status=running]::before { animation: none; } }
+/* 2026-12-17 (design taskDetail / workDetailHtml): the task's head card (标题 · 目标 · 验收 · 等你决定), each work item a row
+   that opens its own layer, and that layer (谁 / 何时 / 做了什么 / 工具参数和返回 / 验收依据 / 文件 / 卡的结果). */
+.task-card { display: grid; gap: 6px; border: 1px solid var(--edge); border-radius: 12px; padding: 12px 14px; }
+.task-headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.task-main .task-headline h1 { font-size: 18px; font-weight: 650; color: var(--ink); line-height: 1.4; outline: none; }
+.task-links { display: inline-flex; flex-wrap: wrap; align-items: baseline; font-size: 13.5px; }
+.task-links > * + *::before { content: "·"; content: "·" / ""; color: var(--muted); padding: 0 6px 0 2px; }
+.task-main .task-links .text-link { font-weight: 600; padding: 0 2px; min-height: 24px; }
+.task-main .task-links .task-ask-link { color: var(--t-amber); }
+.task-info { padding: 8px 10px; border-radius: 9px; background: var(--soft); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.task-info .task-accept-block { border: 0; margin: 0; padding: 0; }
+.task-card + .work { border-top: 0; padding-top: 16px; }
+.work-go { flex: none; color: var(--muted); padding-top: 3px; display: inline-flex; }
+.work-go svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.work-item[data-status=ask]:focus { outline: none; }
+.work-item.flash { animation: work-flash 1.2s ease-out; border-radius: 10px; }
+@keyframes work-flash { from { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 40%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
+.work-page { display: grid; gap: 10px; }
+.task-main .work-back { justify-self: start; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; padding: 2px 0; }
+.work-page .work-status { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.task-main .work-title { font-size: 18px; font-weight: 650; color: var(--ink); line-height: 1.4; outline: none; overflow-wrap: anywhere; }
+.task-main .work-gist { color: var(--text); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.work-facts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; font-size: 13px; }
+.work-facts div { display: flex; gap: 8px; align-items: baseline; }
+.work-facts dt { color: var(--muted); }
+.work-facts dd { margin: 0; color: var(--ink); }
+.work-sec { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--edge); font-size: 13px; }
+.task-main .work-sec h3 { font-size: 13px; font-weight: 650; color: var(--ink); }
+.work-io { display: grid; gap: 4px; }
+.work-io b { font-size: 12.5px; color: var(--muted); font-weight: 550; }
+.work-io pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--soft); color: var(--text); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.work-rest > summary { font-size: 12.5px; color: var(--violet); cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { .work-item.flash { animation: none; outline: 3px solid var(--accent); } }
 .task-back { align-self: flex-start; margin: 10px 12px 0; border: 0; background: transparent; color: var(--violet); font-weight: 600; cursor: pointer; padding: 4px 6px; }
 .task-main .task-confirm { box-shadow: none; }
 .task-main .task-confirm footer button, .task-main .task-confirm .mb-options button { border: 1px solid var(--edge); border-radius: 9px; padding: 6px 14px; background: white; color: var(--text); cursor: pointer; }

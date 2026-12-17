@@ -17,8 +17,44 @@ import type { GoalState, GoalStopBody } from "../../../web/monitor/src/ledger-co
 const person = (t: StoreTransaction) => t.query("SELECT set_config('app.actor','person',true)");
 import { alwaysConfirm, answerTaskConfirmation, confirmationAction } from "../../monitor/authorization.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
-import { enabled, prefix } from "./native-bots.ts";
-import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { enabled, native, prefix } from "./native-bots.ts";
+import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { activity, key, validId, type Line } from "./task-model.ts";
+import { stepRecord } from "../../monitor/work-items.ts";
+import type { WorkIoPart, WorkIoView } from "../../../web/monitor/src/task-contract.ts";
+
+/** How much of one step's tool input / output the work-item detail shows; the rest is said, and is in the sub-session. */
+export const IO_MAX = 4000;
+// A JSON field named like a secret ("token": "...", "api_key": "...") is masked too (redactSecrets covers 写法 like token=…).
+const SECRET_FIELD = /("[\w-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|密码|密钥|令牌)[\w-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
+const masked = (s: string) => redactSecrets(s.replace(SECRET_FIELD, '$1"***"'));
+/** One upstream line as the detail's tool call: secrets masked, cut at IO_MAX with the cut said. */
+export function ioView(line: Line): WorkIoView {
+  const a = activity(line)[0];
+  const part = (s: string | undefined, clipped = false): WorkIoPart | undefined => {
+    if (s === undefined) return undefined;
+    const t = masked(s);
+    return { text: t.slice(0, IO_MAX), cut: Math.max(0, t.length - IO_MAX), ...(clipped ? { clipped: true as const } : {}) };
+  };
+  const input = part(a?.input), output = part(a?.output, a?.clipped === true);
+  if (!a || (!input && !output)) return { available: false, reason: "这一步没有工具调用的参数和返回。" };
+  return { available: true, ...(a.tool ? { tool: a.tool } : {}), ...(input ? { input } : {}), ...(output ? { output } : {}) };
+}
+/** Find the step's line in the sub-session thread (newest first, at most 10 pages of 100). */
+async function stepIo(origin: string, thread: string, line: string): Promise<WorkIoView> {
+  let cursor = "";
+  for (let page = 0; page < 10; page++) {
+    let got: { messages: Line[]; hasMore?: boolean };
+    try { got = await native(origin, "threads/" + thread + "/messages?limit=100" + (cursor ? "&before=" + cursor : "")); }
+    catch { return { available: false, reason: "执行端暂时读不到，稍后再打开这一项。" }; }
+    const hit = got.messages.find(l => validId(l.id) && key(l.id) === line);
+    if (hit) return ioView(hit);
+    const first = got.messages.reduce<Line | undefined>((a, l) => !a || l.at < a.at ? l : a, undefined);
+    if (!got.hasMore || !validId(first?.id) || cursor === first.id) break;
+    cursor = first.id;
+  }
+  return { available: false, reason: "子会话记录里没找到这一步（可能在更早的对话里），参数和返回读不到。" };
+}
 
 type Deps = { config: AppConfig; database: MonitorDatabase };
 
@@ -102,6 +138,17 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     // 2026-12-17: the task's work items, grouped by who did them (moni, then each sub-Bot).
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/work", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => taskWork(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
+    // 2026-12-17: one step's tool call (input / output, secrets masked) for its work-item detail, read on demand.
+    routes.get<{ Params: { id: string; item: string } }>("/api/monitor/tasks/:id/work/:item/io", {
+      schema: { params: { type: "object", required: ["id", "item"], properties: { id: uuid, item: { type: "string", pattern: "^step:[0-9]{1,6}:[0-9]{1,6}:[0-9]{1,6}$" } } } },
+    }, async (request, reply): Promise<WorkIoView | unknown> => {
+      const actor = requestActor(request);
+      const rec = await tx(request, t => stepRecord(t, request.params.id, request.params.item));
+      if (rec === null) return reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见"));
+      if (!rec?.thread || !validId(rec.thread)) return { available: false, reason: "这一步没记下是哪次调用，参数和返回读不到。" };
+      if (!config.localTaskOrigin || !enabled(config, actor)) return { available: false, reason: "没连上执行端，参数和返回读不到。" };
+      return stepIo(config.localTaskOrigin, rec.thread, rec.line);
+    });
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {

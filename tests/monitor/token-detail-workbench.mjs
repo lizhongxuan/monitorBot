@@ -73,6 +73,9 @@ try {
   const open = async t => {
     await page.evaluate(id => { location.hash = "#tasks/t/" + id; }, t.id);
     await rail.locator("h1").getByText(t.title, { exact: true }).waitFor();
+    // 2026-12-17: token use sits under 更多 on the task's head card.
+    const more = rail.locator(".task-card").getByRole("button", { name: "更多", exact: true });
+    if (await more.getAttribute("aria-expanded") !== "true") await more.click();
   };
   const openWide = title => open([measured, estimate].find(t => t.title === title));
   await page.reload();
@@ -81,7 +84,7 @@ try {
   await page.locator(".mb-workspace > .mb-rail .task-row").filter({ hasText: measured.title }).click();
   await rail.locator("h1").getByText(measured.title, { exact: true }).waitFor();
 
-  // Wide: the measured task shows usage without 估算; the heading is a real heading.
+  // Wide (更多 opened by open()): the measured task shows usage without 估算; the heading is a real heading.
   await openWide(measured.title);
   await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
   const measuredText = await rail.locator(".task-tokens").innerText();

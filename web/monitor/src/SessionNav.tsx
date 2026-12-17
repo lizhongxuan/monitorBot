@@ -229,7 +229,7 @@ export function TaskGroups({ rows, pending, q, doneOpen, setDoneOpen, currentTas
       return <section className="sub-group" data-group="ask" aria-label={label}><h4>{label} <span className="count">{items.length}</span></h4>
         <div className="sub-rows">{items.map(i => <button key={i.part + i.kind + i.id} type="button" className="task-row decision-row" data-item={i.kind + ":" + i.id}
           onClick={() => openItem(i)}><span className="sub-dot" data-tone="amber" aria-hidden="true" />
-          <span className="sub-text"><strong>{i.title}</strong><span className="sub-meta">{pendingPlace(i)}</span></span></button>)}
+          <span className="sub-text"><strong>{i.title}</strong><span className="sub-meta task-now-line" title={pendingPlace(i)}>{pendingPlace(i)}</span></span></button>)}
           {!items.length && <small className="task-none">没有符合的</small>}</div></section>;
     }
     const shown = groups[key];
@@ -240,7 +240,7 @@ export function TaskGroups({ rows, pending, q, doneOpen, setDoneOpen, currentTas
       aria-current={r.id === currentTask ? "true" : undefined} title="打开这件任务的详情" onClick={() => openRow(r)}>
       <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
       <span className="sub-text"><span className="task-row-head"><strong>{r.title}</strong>{clock(r.updatedAt) && <time>{clock(r.updatedAt)}</time>}</span>
-        <span className="sub-meta">{rowLine(r)}</span></span>
+        <span className="sub-meta task-now-line" title={rowLine(r)}>{rowLine(r)}</span></span>
       {pills && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}</button>; })}</div>;
     if (key !== "done") return <section className="sub-group" data-group={key} aria-label={label}><h4>{head}</h4>{body}</section>;
     // Controlled open state: the native toggle event is async, so persist on click. 已完成 is folded by default.

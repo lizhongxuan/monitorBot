@@ -7,7 +7,7 @@ import { applyMigrations } from "./store/migrations.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import { acceptTask, ensureMainSession, getTask, taskChanges } from "./tasks.ts";
 import { isDisposableTestDatabaseUrl } from "./test-database.ts";
-import { planProblemLine, workFor } from "./work-items.ts";
+import { planProblemLine, stepRecord, workFor } from "./work-items.ts";
 import { PLAN_FAILED } from "./managed-bots/runner.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -113,5 +113,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     const light = (await tx(t => workFor(t, [id], "moni", false))).get(id)!;
     expect(light.total).toBe(work.total);
     expect(light.latest).toEqual(work.latest);
+    // The list row's middle line is what runs now (or waits for you), not just the newest record.
+    expect(work.latest).toMatchObject({ actor: "moni", title: "要你点头：合并代码", status: "ask" });
+    await run(`DELETE FROM monitor_confirmations WHERE task_id=$1`, [id]);
+    const after = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
+    expect(after.latest).toMatchObject({ actor: "导出助手", title: "写入文件", status: "running" });
+    expect((await tx(t => workFor(t, [id], "moni", false))).get(id)!.latest).toEqual(after.latest);
+  });
+
+  it("finds a step's stored line for its tool call, in the current or an earlier attempt", async () => {
+    const id = await task("读一下 orders.ts");
+    const line = (n: number) => String(n).repeat(32).slice(0, 32);
+    await run(`UPDATE monitor_tasks SET status='RUNNING',attempt=2,thread_id='thread-1',native_run=$2::jsonb WHERE id=$1`,
+      [id, JSON.stringify({ since: 1, steps: [{ ...step(4_000, "读取文件"), id: line(4) }, { ...step(5_000, "写入文件"), id: line(5) }] })]);
+    await run(`INSERT INTO monitor_task_attempt_steps (organization_id,project_id,user_id,task_id,task_revision,attempt,steps)
+      VALUES ($1,$2,$3,$4,1,1,$5::jsonb)`, [ORG, PROJECT, USER, id, JSON.stringify([{ ...step(1_000, "运行命令"), id: line(1) }])]);
+    expect(await tx(t => stepRecord(t, id, "step:1:2:2"))).toEqual({ thread: "thread-1", line: line(5) });
+    expect(await tx(t => stepRecord(t, id, "step:1:1:1"))).toEqual({ thread: "thread-1", line: line(1) });
+    expect(await tx(t => stepRecord(t, id, "step:1:2:9"))).toBeUndefined();
+    expect(await tx(t => stepRecord(t, id, "plan:x"))).toBeUndefined();
+    expect(await tx(t => stepRecord(t, randomUUID(), "step:1:2:2"))).toBeNull();
+    // The work view's step ids are the ones stepRecord reads.
+    const ids = (await tx(t => workFor(t, [id], "moni"))).get(id)!.groups.flatMap(g => g.items).filter(i => i.kind === "step").map(i => i.id);
+    expect(ids).toEqual(["step:1:1:1", "step:1:2:1", "step:1:2:2"]);
   });
 });
