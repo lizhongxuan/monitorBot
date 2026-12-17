@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { pendingAddsUp } from "../../web/monitor/src/pending-contract.ts";
+import { pendingAddsUp, pendingFromItems, pendingPlace } from "../../web/monitor/src/pending-contract.ts";
 import { listReminders } from "./local-reminders.ts";
-import { pendingDecisions, tellNotice } from "./notice-reminders.ts";
+import { pendingDecisions, pendingItems, tellNotice } from "./notice-reminders.ts";
 import { seedLocalFixture } from "./seed.ts";
 import { MonitorDatabase } from "./store/database.ts";
 import { applyMigrations } from "./store/migrations.ts";
@@ -78,5 +78,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D1 一行告知 and 
     const after = await database.transaction(scope, pendingDecisions);
     expect(after).toEqual({ ...before, monitors: before.monitors + 1, total: before.total + 1 });
     expect(pendingAddsUp(after)).toBe(true);
+    // Design (task list 等你决定): the rows behind the number; the new gap is one row, said as where it waits.
+    const items = await database.transaction(scope, pendingItems);
+    expect(pendingFromItems(items)).toEqual(after);
+    const gap = items.find(i => i.title === "缺订单来源");
+    expect(gap).toMatchObject({ part: "monitors", kind: "gap", taskId: null });
+    expect(pendingPlace(gap!)).toBe("缺的数据来源 · 在监控页「AI 述求箱」");
   });
 });

@@ -593,7 +593,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 以下路径统一加 `/api/monitor`，个人模式下读写都要本机浏览器 cookie，写入另带 `x-csrf-token`，未知字段 400。
 
 **等你决定（D1）**
-- GET `/pending` → `{main,tasks,anomalies,monitors,total}`，是「等你决定」数字的唯一来源：`main` 为 moni 自己发起、等本人回答的工具确认、设置请求和撤回卡；`tasks` 为其他等本人的任务；`anomalies` 为还没处理完、最新结论不是 PASS 的异常；`monitors` 为待审核的规则/采集器版本、未关闭的数据缺口和待装的插件。四项相加等于 `total`。
+- GET `/pending` → `{main,tasks,anomalies,monitors,total}`，是「等你决定」数字的唯一来源：`main` 为 moni 自己发起、等本人回答的工具确认、设置请求和撤回卡；`tasks` 为其他等本人的任务；`anomalies` 为还没处理完、最新结论不是 PASS 的异常；`monitors` 为待审核的规则/采集器版本、未关闭的数据缺口和待装的插件。四项相加等于 `total`。另带 `items`：每件一行 `{part,kind,id,title,taskId}`（`kind` 为 task / ask / revoke / event / rule / collector / gap / plugin / source-off），四个数就是按 `part` 数这些行得来的；工作台右栏和「任务」页的「等你决定」组逐件列出它们。
 
 **我的设置、插件与工具开关（D8–D10，迁移 073）**　只给本人在浏览器里用：进程内的工具请求（带 `x-monitor-internal`）一律 403；角色 operator/admin/reviewer。
 - GET `/my-settings` → `{settings,plugins,tools,resident,asks,quietNow,preferences}`：本人可改的设置（巡检间隔、安静时段、模型和任务每日上限、每条规则每天细查次数、每条监控多久查一次；对方推送的监控不用调）、插件、可开关的工具、常驻工具、设置卡和最近 50 条偏好。没有改过的设置取环境变量给的默认值。

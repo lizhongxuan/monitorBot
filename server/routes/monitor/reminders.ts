@@ -6,7 +6,8 @@ import type { ReminderLinkBody, ReminderShowFailedBody } from "../../../web/moni
 import {
   linkTaskMonitor, listReminders, markReminderRead, markReminderShowFailed, markReminderShown,
 } from "../../monitor/local-reminders.ts";
-import { pendingDecisions } from "../../monitor/notice-reminders.ts";
+import { pendingItems } from "../../monitor/notice-reminders.ts";
+import { pendingFromItems, type PendingView } from "../../../web/monitor/src/pending-contract.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import { denyRole, errorBody, requestActor, requireRoles, storeScope } from "./shared.ts";
 
@@ -22,11 +23,12 @@ export async function registerReminderRoutes(app: FastifyInstance, deps: { datab
     return deps.database.transaction(storeScope(actor), (tx) => listReminders(tx, request.query.limit ?? 50));
   });
 
-  // D1: the one source of the 等你决定 number and its four parts.
-  app.get("/api/monitor/pending", async (request, reply) => {
+  // D1: the one source of the 等你决定 number and its four parts, with the rows they are counted from.
+  app.get("/api/monitor/pending", async (request, reply): Promise<PendingView> => {
     reply.header("Cache-Control", "no-store");
     const actor = requestActor(request);
-    return deps.database.transaction(storeScope(actor), pendingDecisions);
+    const items = await deps.database.transaction(storeScope(actor), pendingItems);
+    return { ...pendingFromItems(items), items };
   });
 
   for (const [path, change] of [["shown", markReminderShown], ["read", markReminderRead]] as const) {

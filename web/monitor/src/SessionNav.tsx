@@ -2,10 +2,10 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNo
 import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
-import { pendingLabel, type PendingSplit } from "./pending-contract";
+import { pendingPlace, type PendingItem, type PendingView } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, botLoad, buildSubRows, doneHead, emptyRail, reportLine, countTasks, goalBatches, groupRows, mergeTasks, rowMeta, shiftCounts, stepLine, subBots, taskStage, hashGroup, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
+import { batchLabel, buildSubRows, doneHead, countTasks, goalBatches, groupRows, mergeTasks, recentRows, rowMeta, shiftCounts, stepLine, taskRows, taskStage, taskStepText, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -173,54 +173,112 @@ export function useSideUi(scope: string) {
   return [ui, update] as const;
 }
 
-/** P1-7: what waits elsewhere (the 等你决定 head's 「另 N 件在别处 ›」), from the one pending source. */
-export interface Elsewhere { pending?: PendingSplit; anomalies: () => void; monitors: () => void; main: () => void }
-
+/** Design (subRow): a sub-session in the left column: who does it and when it last moved. */
 function Row({ row, current, open }: { row: SubRow; current: boolean; open: (row: SubRow) => void }) {
   const meta = rowMeta(row);
-  return <button className="mb-sub-row" data-row={row.id} aria-current={current ? "page" : undefined} title={row.title} onClick={() => open(row)}>
+  return <button className="mb-sub-row" data-row={row.id} aria-current={current ? "page" : undefined} title={row.title + " · " + meta.label}
+    aria-label={`${row.title} · ${row.exec} · ${meta.label}`} onClick={() => open(row)}>
     <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
     <span className="sub-text">
       <strong>{row.title}</strong>
-      <span className="sub-meta"><span>{row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</span>
-        <span className="sub-state" data-tone={meta.tone}>{meta.label}</span></span>
+      <span className="sub-meta"><span>{row.exec}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</span></span>
     </span>
   </button>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal, elsewhere }: {
+const magnifier = <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />;
+const cross = <path d="M6 6l12 12M18 6L6 18" />;
+
+/** Design (railPanel / taskPage head): 「任务」 and a magnifier; the search box opens on it and Esc closes it. */
+export function TaskListHead({ q, setQ, heading }: { q: string; setQ: (q: string) => void; heading: ReactNode }) {
+  const [searching, setSearching] = useState(!!q);
+  const box = useRef<HTMLInputElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (searching) box.current?.focus(); }, [searching]);
+  const close = () => { setSearching(false); if (q) setQ(""); requestAnimationFrame(() => toggle.current?.focus()); };
+  return <>
+    <div className="mb-line rail-title task-head">{heading}
+      <button ref={toggle} type="button" className="icon-button task-search-toggle" aria-label={searching ? "收起搜索" : "搜索任务"} aria-expanded={searching}
+        onClick={() => searching ? close() : setSearching(true)}><svg aria-hidden="true" viewBox="0 0 24 24">{searching ? cross : magnifier}</svg></button>
+    </div>
+    {searching && <div className="task-search">
+      <input ref={box} type="search" placeholder="搜索任务、子 Bot 或状态（Esc 收起）" aria-label="搜索任务" value={q} maxLength={80}
+        onChange={e => setQ(e.target.value)}
+        onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} />
+    </div>}
+  </>;
+}
+
+/**
+ * Design (taskGroupsHtml): the task list, shared by the right column and the task page. 等你决定 lists every waiting
+ * thing (the one pending source, so its count is the one number); 进行中, 已暂停 and 已完成 (folded) list the tasks.
+ */
+export function TaskGroups({ rows, pending, q, doneOpen, setDoneOpen, currentTask, openRow, openItem, pills = false, loaded = true }: {
+  rows: readonly SubRow[]; pending?: PendingView | undefined; q: string; doneOpen: boolean; setDoneOpen: (open: boolean) => void;
+  currentTask?: string | undefined; openRow: (row: SubRow) => void; openItem: (item: PendingItem) => void; pills?: boolean; loaded?: boolean;
+}) {
+  const list = taskRows(rows);
+  const groups = groupRows([...list], q, "all");
+  const needle = q.trim().toLowerCase();
+  const items = (pending?.items ?? []).filter(i => !needle || (i.title + " " + pendingPlace(i)).toLowerCase().includes(needle));
+  if (!loaded) return <small role="status" className="sub-loading">正在读取任务…</small>;
+  const forced = !!needle || groups.done.some(r => r.id === currentTask);
+  const part = (key: SubGroup, label: string) => {
+    if (key === "ask") {
+      if (!pending?.total) return null;
+      return <section className="sub-group" data-group="ask" aria-label={label}><h4>{label} <span className="count">{items.length}</span></h4>
+        <div className="sub-rows">{items.map(i => <button key={i.part + i.kind + i.id} type="button" className="task-row decision-row" data-item={i.kind + ":" + i.id}
+          onClick={() => openItem(i)}><span className="sub-dot" data-tone="amber" aria-hidden="true" />
+          <span className="sub-text"><strong>{i.title}</strong><span className="sub-meta">{pendingPlace(i)}</span></span></button>)}
+          {!items.length && <small className="task-none">没有符合的</small>}</div></section>;
+    }
+    const shown = groups[key];
+    if (!shown.length) return null;
+    const finished = key === "done" ? doneHead(shown) : undefined;
+    const head = <>{label} <span className="count">{finished ? finished.done : shown.length}</span>{finished?.note && <small className="sub-group-note">{finished.note}</small>}</>;
+    const body = <div className="sub-rows">{shown.map(r => { const meta = rowMeta(r); return <button key={r.id} type="button" className="task-row" data-row={r.id}
+      aria-current={r.id === currentTask ? "true" : undefined} title="打开这件任务的详情" onClick={() => openRow(r)}>
+      <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
+      <span className="sub-text"><span className="task-row-head"><strong>{r.title}</strong>{clock(r.updatedAt) && <time>{clock(r.updatedAt)}</time>}</span>
+        <span className="sub-meta">{r.exec} · {taskStepText(r)}</span></span>
+      {pills && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}</button>; })}</div>;
+    if (key !== "done") return <section className="sub-group" data-group={key} aria-label={label}><h4>{head}</h4>{body}</section>;
+    // Controlled open state: the native toggle event is async, so persist on click. 已完成 is folded by default.
+    return <details className="sub-group" data-group={key} open={doneOpen || forced}>
+      <summary onClick={e => { e.preventDefault(); if (!forced) setDoneOpen(!doneOpen); }}>{head}</summary>{body}</details>;
+  };
+  const any = SUB_GROUPS.some(([k]) => k === "ask" ? !!pending?.total : groups[k].length > 0);
+  if (!any) return <div className="sub-empty"><p>{needle ? "没有符合条件的任务" : NO_TASKS}</p></div>;
+  return <>{SUB_GROUPS.map(([k, l]) => <Fragment key={k}>{part(k, l)}</Fragment>)}</>;
+}
+
+/** Design (railPanel): the right column is the task list, on the main session and on every sub-session. */
+export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, openItem }: {
+  data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; pending?: PendingView | undefined;
+  currentTask?: string | undefined; openRow: (row: SubRow) => void; openItem: (item: PendingItem) => void;
+}) {
+  return <section className="rail-group rail-tasks" aria-label="任务列表">
+    <TaskListHead q={ui.q} setQ={q => setUi({ q })} heading={<h3>任务</h3>} />
+    {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
+    <div className="task-groups rail-groups">
+      <TaskGroups rows={data.rows} pending={pending} q={ui.q} doneOpen={ui.doneOpen} setDoneOpen={doneOpen => setUi({ doneOpen })}
+        currentTask={currentTask} openRow={openRow} openItem={openItem} loaded={data.loaded} />
+    </div>
+  </section>;
+}
+
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal, waiting = 0 }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
   currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; tools: () => void; settings: () => void; locked: boolean;
-  stopGoal?: (goalId: string) => Promise<string>; elsewhere?: Elsewhere;
+  stopGoal?: (goalId: string) => Promise<string>;
+  /** D1: the one 等你决定 number, on the main entry. */
+  waiting?: number;
 }) {
   const { rows } = data;
-  // A goal no longer listed (or a single task) shows the whole list.
+  // PA-21: a 这次交办 link (from its result line) shows only that hand-over; a goal no longer listed shows the whole list.
   const batch = ui.goal ? goalBatches(rows).find(b => b.id === ui.goal) : undefined;
-  // Roles review P1-7 (design: no filter tabs): every group is shown; a status picked elsewhere scrolls to its group.
-  const groups = groupRows(rows, ui.q, "all", batch?.id ?? "");
-  const [searching, setSearching] = useState(!!ui.q);
-  const [otherOpen, setOtherOpen] = useState(false);
-  const searchBox = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (searching) searchBox.current?.focus(); }, [searching]);
+  const shown = recentRows(batch ? rows.filter(r => r.goal?.id === batch.id) : rows);
   const nav = useRef<HTMLDivElement>(null);
-  const [scrollTo, setScrollTo] = useState<SubGroup | undefined>(() => typeof location !== "undefined" ? hashGroup(location.hash) : undefined);
-  useEffect(() => {
-    const changed = () => { const g = hashGroup(location.hash); if (g) setScrollTo(g); };
-    window.addEventListener("hashchange", changed);
-    return () => window.removeEventListener("hashchange", changed);
-  }, []);
-  useEffect(() => { if (ui.filter !== "all") { setScrollTo(ui.filter); setUi({ filter: "all" }); } }, [ui.filter]);
-  useEffect(() => {
-    if (!scrollTo || !data.loaded) return;
-    if (scrollTo === "done" && !ui.doneOpen) setUi({ doneOpen: true });
-    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    requestAnimationFrame(() => nav.current?.querySelector<HTMLElement>(`[data-group="${scrollTo}"]`)?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" }));
-    setScrollTo(undefined);
-  }, [scrollTo, data.loaded]);
-  const p = elsewhere?.pending;
-  // The 等你决定 group's own count is the tasks part of the one number; the rest waits elsewhere.
-  const away = p ? p.total - p.tasks : 0;
-  const empty = emptyRail(rows.length, away);
   const [stopping, setStopping] = useState(false);
   const inFlight = useRef(false);
   const [stopNote, setStopNote] = useState("");
@@ -232,8 +290,6 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     setStopping(true);
     try { setStopNote(await stopGoal(id)); } finally { inFlight.current = false; setStopping(false); }
   }
-  const doneOpen = ui.doneOpen || !!ui.q.trim() || !!batch || groups.done.some(r => r.id === currentId);
-  const closeSearch = () => { setSearching(false); if (ui.q) setUi({ q: "" }); };
   // ↑ ↓ move between entries, like the design's sidebar.
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -243,47 +299,15 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     e.preventDefault();
     items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
   }
-  // P1-7: 「另 N 件在别处 ›」: opened, it lists 异常, 监控 and moni 要你定的, each a link, and how they add up.
-  const otherParts: [string, string, number, () => void][] = p && elsewhere ? ([["anomaly", "异常", p.anomalies, elsewhere.anomalies],
-    ["monitor", "监控", p.monitors, elsewhere.monitors], ["main", `${mainName} 要你定的`, p.main, elsewhere.main]] as [string, string, number, () => void][])
-    .filter(x => x[2] > 0) : [];
-  const other = away > 0 && <button type="button" className="text-link task-other-toggle" aria-expanded={otherOpen} aria-controls="sub-other"
-    onClick={() => setOtherOpen(o => !o)}>另 {away} 件在别处 ›</button>;
-  const otherPanel = otherOpen && away > 0 && p && <div id="sub-other" className="task-other" role="region" aria-label="在别处等你决定的">
-    {otherParts.map(([k, l, v, go]) => <span key={k} data-part={k}><button type="button" className="text-link" onClick={go}>{l} {v} 件</button></span>)}
-    <small>加上这里的任务 {p.tasks} 件，一共 {p.total} 件</small></div>;
-  const part = (key: SubGroup, label: string) => {
-    const list = groups[key];
-    if (!list.length && !(key === "ask" && away > 0)) return null;
-    // Final verify P2-4: 已完成 counts as 这次交办 does; what the sub-Bot said it could not do (and failures) are said apart.
-    const finished = key === "done" ? doneHead(list) : undefined;
-    const head = <>{label} <span className="count">{finished ? finished.done : list.length}</span>{finished?.note && <small className="sub-group-note">{finished.note}</small>}</>;
-    const body = <div className="sub-rows">{list.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>;
-    if (key === "ask") return <section className="sub-group" data-group={key} aria-label={label}><h4 className="mb-line">{head}{other}</h4>{otherPanel}{body}</section>;
-    if (key !== "done") return <section className="sub-group" data-group={key} aria-label={label}><h4>{head}</h4>{body}</section>;
-    // Controlled open state: the native toggle event is async, so persist on click. 已完成 is folded by default.
-    const forced = !!ui.q.trim() || !!batch;
-    return <details className="sub-group" data-group={key} open={doneOpen}>
-      <summary onClick={e => { e.preventDefault(); if (!forced) setUi({ doneOpen: !doneOpen }); }}>{head}</summary>{body}</details>;
-  };
+  // Design (botMenu): the main entry carries the one 等你决定 number.
+  const label = "主会话 · " + mainName + (waiting ? ` · ${waiting} 件等你决定` : "");
   return <div className="mb-session-nav" onKeyDown={keys} ref={nav}>
     <div className="mb-session-scroll">
-      <button className="mb-main-entry" disabled={locked} aria-current={mainCurrent ? "page" : undefined} aria-label={"主会话 · " + mainName} onClick={onMain}>
+      <button className="mb-main-entry" disabled={locked} aria-current={mainCurrent ? "page" : undefined} aria-label={label} onClick={onMain}>
         <span className="mb-bot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4" /></svg></span>
-        <span className="grow"><b>{mainName}</b><small>主会话</small></span>
+        <span className="grow"><b>{mainName}</b></span>
+        {waiting > 0 && <span className="count amber entry-count" title={waiting + " 件等你决定"} aria-hidden="true">{waiting}</span>}
       </button>
-      {/* P1-7 (design): the top is only 「任务 N」 and a magnifier; the search box opens on it and Esc closes it. */}
-      <div className="sub-head">
-        <h3>任务 <span className="count">{rows.length}</span></h3>
-        <button type="button" className="icon-button sub-search-toggle" aria-label={searching ? "收起搜索" : "搜索任务"} aria-expanded={searching}
-          onClick={() => searching ? closeSearch() : setSearching(true)}>
-          <svg aria-hidden="true" viewBox="0 0 24 24">{searching ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />}</svg></button>
-      </div>
-      {searching && <div className="sub-tools">
-        <input ref={searchBox} type="search" placeholder="搜索任务、子 Bot 或状态（Esc 收起）" aria-label="搜索任务" value={ui.q} maxLength={80}
-          onChange={e => setUi({ q: e.target.value })}
-          onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeSearch(); } }} />
-      </div>}
       {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
       {batch && <div className="batch-bar" role="group" aria-label={"这次交办：" + batch.title}>
         <span className="grow" title={batch.title}>{batchLabel(batch)}</span>
@@ -291,12 +315,11 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
         <button onClick={() => setUi({ goal: "" })}>看全部</button>
         {stopNote && <small role="status">{stopNote}</small>}
       </div>}
+      {/* Design (subGroups): one list, newest first, no groups and no filter; the task groups live in the right column. */}
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
-          : empty ? <>{empty.askHead && part("ask", "等你决定")}
-            <div className="sub-empty"><p>{NO_TASKS}</p><small>交给 {mainName} 的事需要单独执行时，会在这里出现。</small></div></>
-          : !groups.shown && !away ? <div className="sub-empty"><p>没有符合条件的任务</p><button className="text-link" onClick={() => { closeSearch(); setUi({ goal: "" }); }}>清除搜索</button></div>
-          : <>{SUB_GROUPS.map(([k, l]) => <Fragment key={k}>{part(k, l)}</Fragment>)}</>}
+          : !shown.length ? <div className="sub-empty"><p>{NO_TASKS}</p><small>交给 {mainName} 的事会在这里出现，每件有自己的子会话。</small></div>
+          : <div className="sub-rows" aria-label="子会话">{shown.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} />)}</div>}
       </div>
     </div>
     <div className="mb-session-tools">
@@ -304,53 +327,6 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       <button onClick={settings}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></svg>Bot 设置</button>
     </div>
   </div>;
-}
-
-export function MainRail({ data, mainName, filter, pickBot, settings, pickGoal, pending }: {
-  data: SessionData; mainName: string; filter: (f: SubFilter) => void; pickBot: (name: string) => void; settings: () => void;
-  pickGoal?: (goalId: string) => void;
-  /** D1: the one 等你决定 number and its split (GET /api/monitor/pending). */
-  pending?: PendingSplit;
-}) {
-  // PA-21: the latest three hand-overs of two or more things, unfinished first.
-  const batches = goalBatches(data.rows).slice(0, 3);
-  // Final verify P2-4: 已完成 is counted the same way as the left list's 已完成 head.
-  const finished = doneHead(data.rows.filter(r => rowMeta(r).group === "done"));
-  const n = (g: "ask" | "run" | "done") => g === "done" ? finished.done : data.rows.filter(r => rowMeta(r).group === g).length;
-  const c = data.counts;
-  const bots = subBots(data.rows);
-  const parts: [string, number][] = [["运行", c.running], ["排队", c.queued], ["待核对", c.unknown], ["等你决定", n("ask")], ["暂停", c.paused],
-    ...(c.checking ? [["验收中", c.checking] as [string, number]] : [])];
-  return <>
-    <section className="rail-group">
-      <div className="mb-line rail-title"><h3>进度</h3><small>{data.rows.length} 个子会话</small></div>
-      <div className="rail-stats">
-        {([["ask", "等你决定", "amber"], ["run", "进行中", "green"], ["done", "已完成", "gray"]] as const).map(([k, l, tone]) =>
-          <button key={k} className="stat" aria-label={`${l} ${n(k)} 个，在列表中查看`} onClick={() => filter(k)}>
-            <span className="mb-line"><span className="sub-dot" data-tone={tone} aria-hidden="true" /><b>{n(k)}</b></span><small>{l}</small>
-            {k === "done" && finished.note && <small className="stat-note">另 {finished.note.slice(3)}</small>}
-          </button>)}
-      </div>
-      {pickGoal && batches.length > 0 && <div className="rail-batches">
-        {batches.map(b => <button key={b.id} className="rail-batch" aria-label={`${batchLabel(b)}，${b.title}，在列表中查看`} onClick={() => pickGoal(b.id)}>
-          <b>{batchLabel(b)}</b><small>{b.title}</small>
-        </button>)}
-      </div>}
-      {pending && pending.total > 0 && <p className="rail-split" data-total={pending.total}>{pendingLabel(pending, mainName)}</p>}
-      <p className="rail-counts" aria-label="任务计数">{parts.map(([l, v]) => <span key={l}>{l} <b>{v}</b></span>)}</p>
-      <p className="rail-note">单独执行的事都有自己的子会话。点数字在左侧列表里筛出来。</p>
-    </section>
-    <section className="rail-group">
-      <div className="mb-line rail-title"><h3>子 Bot</h3><button className="text-link" onClick={settings}>Bot 设置</button></div>
-      <div className="rail-items">
-        {bots.map(b => <button key={b.name} className="rail-bot" onClick={() => pickBot(b.name)}>
-          <span className="grow"><strong>{b.name}</strong><small>{botLoad(b)} · 共 {b.total} 个子会话</small></span>
-          <span aria-hidden="true">›</span>
-        </button>)}
-        {!bots.length && <small>暂无子 Bot。{mainName} 需要时会自己创建。</small>}
-      </div>
-    </section>
-  </>;
 }
 
 /** R7: 已受理 → 安排执行者 → 执行中 → 验收 → 完成, with the current stage marked. */
@@ -368,10 +344,9 @@ export function StepList({ steps }: { steps: readonly TaskStepView[] }) {
     <time>{clock(new Date(s.at).toISOString())}</time><span>{stepLine(s)}</span></li>)}</ol>;
 }
 
-export function SubRail({ row, mainName, children }: { row: SubRow; mainName: string; children?: ReactNode }) {
-  const meta = rowMeta(row);
+/** What used to be the sub-session's 任务详情 column, now one section of the task page (the right column is the task list). */
+export function TaskFacts({ row, mainName }: { row: SubRow; mainName: string }) {
   const m = row.monitor;
-  const report = reportLine(row);
   const facts: [string, string][] = [
     ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`] as [string, string],
       ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "未通过"}` : "还没检查"] as [string, string],
@@ -382,25 +357,9 @@ export function SubRail({ row, mainName, children }: { row: SubRow; mainName: st
     ...(row.attempt !== undefined ? [["执行次数", row.attempt ? "第 " + row.attempt + " 次" : "尚未开始"] as [string, string]] : []),
     ...(row.revision !== undefined && row.revision > 1 ? [["需求版本", "第 " + row.revision + " 版"] as [string, string]] : []),
   ];
-  return <section className="rail-group">
-    <div className="mb-line rail-title"><h3>任务详情</h3><span className="pill" data-tone={meta.tone}>{meta.label}</span></div>
-    <b className="rail-task">{row.title}</b>
-    {row.summary && <p className="rail-note">{row.summary}</p>}
+  return <div className="task-facts">
     {m && !m.lastOk && m.lastDetail && <p className="rail-note" data-tone="red">{m.lastDetail}</p>}
-    {report && <div className="rail-report" data-tone={report.tone} aria-label="子 Bot 的汇报">
-      <p>{report.text}</p>
-      {!!row.report && Object.keys(row.report.artifacts).length > 0 && <ul aria-label="子 Bot 说的产物">
-        {Object.entries(row.report.artifacts).map(([k, v]) => <li key={k}>{k}：<code>{v}</code></li>)}</ul>}
-      <small>这是子 Bot 自己说的，完成与否以独立验收为准。</small>
-    </div>}
     {row.taskId && <StageTrack row={row} />}
     <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-    {!!row.steps?.length && <>
-      <h4 className="rail-sub">执行过程 · {row.stepCount ?? row.steps.length} 步</h4>
-      <StepList steps={row.steps.slice(-8)} />
-    </>}
-    {row.ownerKind === "legacy" && <p className="rail-note">这是旧版客户端的对话，现在只读保留。</p>}
-    {/* R9: no way back here; the header's "‹ 主会话" and the read-only bar's "在主会话里说" are the two ways out. */}
-    {children}
-  </section>;
+  </div>;
 }

@@ -67,18 +67,21 @@ try {
   const measured = await mkTask("导出本月订单给财务对账", 4500, false);
   const estimate = await mkTask("生成季度风险简报", 4096, true);
 
-  const side = page.locator(".mb-workspace > .mb-side");
-  const rail = page.locator(".mb-workspace > .mb-rail");
+  // Design round 11: a task's detail (with its token meter) is on the 任务 page; the chat's right column is the task list.
+  const rail = page.locator(".task-reader");
   const block = page.locator(".task-tokens");
-  const openWide = title => side.locator(".mb-sub-row").filter({ hasText: title }).first().click();
-  const openNarrow = async title => {
-    await page.getByRole("button", { name: "查看会话" }).click();
-    await page.getByRole("dialog", { name: "会话" }).locator(".mb-sub-row").filter({ hasText: title }).first().click();
+  const open = async t => {
+    await page.evaluate(id => { location.hash = "#tasks/t/" + id; }, t.id);
+    await rail.locator("h1").getByText(t.title, { exact: true }).waitFor();
   };
+  const openWide = title => open([measured, estimate].find(t => t.title === title));
   await page.reload();
   await page.getByLabel("给 moni 发消息").waitFor();
+  // The right column's row opens the same detail.
+  await page.locator(".mb-workspace > .mb-rail .task-row").filter({ hasText: measured.title }).click();
+  await rail.locator("h1").getByText(measured.title, { exact: true }).waitFor();
 
-  // 1024-and-up right rail: the measured task shows usage without 估算; the heading is a real heading.
+  // Wide: the measured task shows usage without 估算; the heading is a real heading.
   await openWide(measured.title);
   await rail.getByRole("heading", { name: "Token 用量" }).waitFor();
   const measuredText = await rail.locator(".task-tokens").innerText();
@@ -109,26 +112,20 @@ try {
   assert.match(darkBadge, /(rgba\([^)]*,\s*0?\.\d+\)|\/\s*0?\.\d+\s*\))/, "the 估算 badge tint is translucent in dark mode: " + darkBadge);
   await page.emulateMedia({ colorScheme: "light" });
 
-  // 760 and 360: the token block is in the read-only bar; the heading is reachable to a screen reader.
+  // 760 and 360: the task page shows one task with its token meter; the heading is reachable to a screen reader.
   for (const width of [760, 360]) {
     await page.setViewportSize({ width, height: 820 });
-    await page.getByRole("button", { name: "主会话", exact: true }).click().catch(() => undefined);
-    await openNarrow(estimate.title);
-    const narrowBlock = page.locator(".sub-readonly .task-tokens");
+    await page.evaluate(() => { location.hash = "#chat/main"; });
+    await page.getByLabel("给 moni 发消息").waitFor();
+    await open(estimate);
+    const narrowBlock = rail.locator(".task-tokens");
     await narrowBlock.getByRole("heading", { name: "Token 用量" }).waitFor();
     assert.match(await narrowBlock.innerText(), /估算[\s\S]*已用 4[,，]?096/, "width " + width + " shows the token meter");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no horizontal overflow at " + width);
   }
 
-  // P3: the report saw role=heading time out inside the phone 详情 dialog. It is a real heading there too (the
-  // dialog renders the same rail). Viewport is 360 from the loop above.
-  await page.getByRole("button", { name: "查看详情" }).click();
-  const detail = page.getByRole("dialog", { name: "详情" });
-  await detail.getByRole("heading", { name: "Token 用量" }).waitFor();
-  assert.match(await detail.locator(".task-tokens").innerText(), /估算[\s\S]*已用 4[,，]?096/, "the 详情 dialog shows the token meter");
-
   assert.equal(errors.length, 0, "no page errors: " + errors.join("; "));
-  console.log("PASS: real /tasks/:id token meter — measured and 估算, poll refresh, dark mode, 760/360 widths, 详情 dialog heading");
+  console.log("PASS: real /tasks/:id token meter — measured and 估算, poll refresh, dark mode, 760/360 widths on the 任务 page");
 } finally {
   if (browser) await browser.close();
   if (app) await app.close();

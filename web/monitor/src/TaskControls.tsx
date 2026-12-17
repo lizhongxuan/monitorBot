@@ -88,6 +88,31 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   // no free text (it would not reach anyone) and no 拒绝 (按现状结束 is that choice).
   const choiceOnly = question && isChoiceCard(a.id);
   const locked = busy || expired;
+  // Design round 11 (blocked card): one plain line in view, two choices and 查看子会话; the sub-Bot's own words,
+  // the failed check and the rules are folded under 看原话.
+  if (choiceOnly) {
+    const said = /^子 Bot 说：(.+)$/m.exec(a.detail ?? "")?.[1] ?? "";
+    const blocked = a.title === "子 Bot 说做不下去";
+    const first = (said.match(/^[^。！？!?]+[。！？!?]?/)?.[0] ?? said).trim();
+    const plain = blocked ? (first.length > 90 ? first.slice(0, 88) + "…" : first) || "子 Bot 没说原因，验收也没通过。"
+      : (a.detail ?? "").split("\n")[0] ?? "";
+    return <section className="task-confirm choice-only card-unified" data-confirm={task.id} data-mark="amber" aria-label="等你决定 · 停下了">
+      <small className="card-meta"><span className="card-dot" aria-hidden="true" />等你决定 · {clock(task.updatedAt)} · {task.title}</small>
+      <strong className="card-title">{blocked ? "这件做不下去，我停在这里了" : a.title}</strong>
+      {plain && <p className="card-said">{plain}</p>}
+      {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
+        : <div className="mb-options card-actions">{a.options.map((o, i) =>
+          <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} onClick={() => answer(true, o)}>{o}</button>)}
+          <button type="button" className="text-link" onClick={openTask}>查看子会话</button></div>}
+      {error && <p className="mb-error" role="alert">{error}</p>}
+      {expired && <footer><button onClick={dismiss}>知道了</button></footer>}
+      <details className="card-raw"><summary>看原话</summary>
+        <p className="task-confirm-detail">{a.detail}</p>
+        <small>{task.receipt} · {exec} · 有效期 {left} · 仅第 {c.revision} 版、仅一次</small>
+        <small className="task-choice-note">只能二选一。要换做法，在主会话里说「修改」。</small>
+      </details>
+    </section>;
+  }
   return <section className={"task-confirm" + (critical ? " critical" : "") + (choiceOnly ? " choice-only" : "")} data-confirm={task.id}
     aria-label={critical ? "要你在本机决定：" + critical : "需要你决定"}>
     <header className="mb-line">{shield}<strong>{critical ? "要你在本机决定 · " + critical : question && !choiceOnly ? "需要你补充信息" : "需要你决定"}</strong>

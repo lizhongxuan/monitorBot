@@ -305,3 +305,126 @@
 .revoke-item[aria-checked="true"] .revoke-dot { border-color: var(--accent); background: radial-gradient(var(--accent) 45%, transparent 50%); }
 .revoke-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (prefers-color-scheme: dark) { .task-confirm.revoke-card { background: transparent; border-color: var(--edge); } }
+
+/* Design round 11 (railPanel / botMenu / float-dock): the right column is the task list on every session; the left
+   column is moni and the sub-sessions in one list; 「回到最新」 and 「N 件等你决定」 share one row above the input. */
+.mb-workspace button.mb-main-entry .entry-count { flex: none; font-weight: 650; }
+.mb-workspace .task-search-toggle, .task-main .task-search-toggle { width: 30px; height: 30px; min-height: 30px; padding: 0; display: grid; place-items: center;
+  border-radius: 8px; background: transparent; color: var(--muted); border: 0; cursor: pointer; }
+.mb-workspace .task-search-toggle:hover, .task-main .task-search-toggle:hover { background: var(--soft); color: var(--text); }
+.task-search-toggle svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.task-head { margin-bottom: 8px; }
+.task-search { padding: 0 4px 10px; }
+.task-search input { width: 100%; min-height: 32px; font: inherit; font-size: 13px; padding: 5px 9px; border: 1px solid var(--edge) !important; border-radius: 8px; background: white !important; color: var(--ink); }
+.rail-tasks .sub-group h4 { padding-inline: 4px; }
+.mb-workspace button.task-row, .task-main button.task-row { width: 100%; display: flex; justify-content: flex-start; align-items: flex-start; gap: 9px;
+  padding: 9px 8px; border-radius: 10px; text-align: left; color: var(--text); background: transparent; border: 0; cursor: pointer; font: inherit; }
+.mb-workspace button.task-row:hover:enabled, .task-main button.task-row:hover { background: var(--soft); color: var(--text); }
+.mb-workspace button.task-row[aria-current], .task-main button.task-row[aria-current] { background: #ebeafd; }
+.task-row .sub-dot { margin-top: 7px; }
+.task-row strong { display: block; min-width: 0; font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-row-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.task-row-head strong { flex: 1; }
+.task-row-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.task-row .sub-meta { display: block; white-space: normal; line-height: 1.5; }
+.task-row .pill { margin-left: 4px; }
+.decision-row .sub-meta { overflow-wrap: anywhere; }
+.task-none { display: block; padding: 4px 8px 8px; }
+.mb-dock { gap: 6px; flex-wrap: wrap; }
+.mb-workspace .mb-latest { min-height: 30px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--edge); background: white; color: var(--text); font-size: 13px; font-weight: 600; box-shadow: 0 1px 4px #243a6512; }
+.mb-workspace .mb-jump { color: var(--violet); background: white; border-color: #cbc7ff; box-shadow: 0 1px 4px #243a6512; }
+.mb-workspace .mb-jump:hover:enabled { background: #f7f7ff; color: var(--violet); }
+
+/* Design (taskPage / taskDetail): the 任务 page, a list and one task's detail side by side. */
+.task-main {
+  --ink: #171e31; --text: #39445a; --muted: #657086; --soft: #f6f8fc; --violet: #4942bb; --accent: #5546dc; --edge: #e5e8ef; --subtle: #677286;
+  --t-amber: #955509; --t-amber-bg: #fff5e3; --t-green: #08775b; --t-green-bg: #e6f7f1;
+  --t-blue: #2561b5; --t-blue-bg: #ebf4ff; --t-red: #ba3440; --t-red-bg: #fff0f0; --t-gray: #56647b; --t-gray-bg: #eef1f6;
+  padding: clamp(14px,2.2vh,22px) clamp(14px,2vw,24px); background: #f5f7fb; color: #192238;
+  height: calc(100dvh - var(--bar-height,60px)); box-sizing: border-box; font: 14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+}
+.task-main :is(h1,h2,h3,p) { margin: 0; }
+.task-main small { font-size: 12px; color: var(--muted); }
+.task-page { display: grid; grid-template-columns: minmax(260px, 312px) minmax(0,1fr); gap: 14px; height: 100%; min-height: 0; }
+.task-list-panel, .task-reader { min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: 13px; background: white; overflow: hidden; }
+.task-list-panel .task-head { padding: 14px 12px 12px 16px; margin: 0; border-bottom: 1px solid var(--edge); }
+.task-list-panel .task-search { padding: 10px 12px 0; }
+.task-title { font-size: 15px; font-weight: 650; color: var(--ink); }
+.task-list-panel .task-groups { flex: 1; min-height: 0; overflow: auto; padding: 10px 8px; }
+.task-main .sub-group h4 .count, .task-main .sub-group summary .count { display: inline-grid; place-items: center; padding: 0 6px; min-width: 21px; border-radius: 6px; line-height: 20px; font-size: 12px; background: var(--soft); color: var(--muted); }
+.task-main .pill { display: inline-flex; gap: 6px; align-items: center; border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 600; line-height: 1.6; white-space: nowrap; color: var(--tone); background: var(--tone-bg); flex: none; }
+.task-main .pill:before { content: ""; width: 6px; height: 6px; background: currentColor; opacity: .88; border-radius: 50%; }
+.task-main .mb-line { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.task-main button { font: inherit; }
+.task-detail { flex: 1; min-height: 0; overflow: auto; padding: 22px clamp(16px,2.4vw,26px) 18px; }
+.task-intro { display: grid; gap: 8px; padding-bottom: 16px; }
+.task-main .task-meta { justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; }
+.task-meta code { font-size: 12px; color: var(--muted); }
+.task-updated { font-size: 12.5px; color: var(--muted); }
+.task-main .task-goal { justify-self: start; font-size: 13px; font-weight: 600; text-align: left; min-height: 28px; }
+.task-intro h1 { font-size: 22px; font-weight: 650; color: var(--ink); line-height: 1.4; letter-spacing: -.2px; outline: none; }
+.task-section { border-top: 1px solid var(--edge); padding: 16px 0; display: grid; gap: 8px; }
+.task-section h3 { font-size: 15px; font-weight: 650; color: var(--ink); }
+.task-section p { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-now { font-weight: 600; color: var(--ink) !important; }
+.task-muted { color: var(--muted) !important; }
+.task-section .task-accept { border-top: 0; padding-top: 0; }
+.task-section .task-accept > .mb-line h4 { display: none; }
+.task-section .task-accept > .mb-line { justify-content: flex-start; }
+.task-steps summary, .task-more summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text); min-height: 28px; display: flex; align-items: center; }
+.task-steps .step-list { margin-top: 6px; }
+.task-more { border-top: 1px solid var(--edge); padding-top: 12px; }
+.task-section .task-tokens { margin-top: 4px; }
+.task-commands { margin-top: 6px; }
+.task-dock { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--edge); padding: 12px clamp(16px,2.4vw,26px); background: white; }
+.task-dock > button.mb-primary { border: 0; border-radius: 10px; padding: 8px 16px; background: var(--accent); color: white; font-weight: 600; cursor: pointer; min-height: 38px; }
+.task-dock .task-panel { margin: 0; flex: 1 1 260px; }
+.task-dock .task-buttons button { flex: 0 1 auto; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 14px; background: white; color: var(--text); cursor: pointer; min-height: 38px; }
+.task-dock .task-buttons button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
+.task-dock .task-buttons button:disabled { color: var(--subtle); cursor: default; }
+.task-empty { margin: auto; color: var(--muted); padding: 40px 16px; }
+.task-back { align-self: flex-start; margin: 10px 12px 0; border: 0; background: transparent; color: var(--violet); font-weight: 600; cursor: pointer; padding: 4px 6px; }
+.task-main .task-confirm { box-shadow: none; }
+.task-main .task-confirm footer button, .task-main .task-confirm .mb-options button { border: 1px solid var(--edge); border-radius: 9px; padding: 6px 14px; background: white; color: var(--text); cursor: pointer; }
+.task-main .task-confirm footer button.mb-primary, .task-main .task-confirm .mb-options button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
+.task-main .task-confirm textarea { border: 1px solid var(--edge); padding: 10px; border-radius: 9px; resize: vertical; font: inherit; }
+.task-main .text-link { color: var(--accent); background: transparent; border: 0; cursor: pointer; padding: 0 4px; }
+.task-facts { display: grid; gap: 6px; }
+.task-main :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 760px) {
+  .task-main { padding: 10px; }
+  .task-page { grid-template-columns: minmax(0,1fr); }
+  .task-page:not(.picked) .task-reader { display: none; }
+  .task-page.picked .task-list-panel { display: none; }
+  .task-intro h1 { font-size: 19px; }
+}
+/* Dark mode: status pills and the stage track take a tint of their own tone, never a light block on a dark page. */
+@media (prefers-color-scheme: dark) {
+  :root :is(.mb-workspace, .task-main) .pill, :root .stage-track li[data-state] { background: color-mix(in srgb, var(--tone, var(--muted)) 18%, transparent); }
+  :root .stage-track li[data-state=done] { --tone: var(--t-green); }
+  :root .stage-track li[data-state=now] { --tone: var(--t-blue); }
+  :root .stage-track li[data-state=failed] { --tone: var(--t-red); }
+  :root .stage-track li[data-state=next] { background: var(--t-gray-bg); }
+}
+/* Design round 11: every output card in the conversation has one look. The same border, corners, padding and
+   surface; only a thin left stripe (and a small dot) tells the kind apart. */
+/* :not(#_) lifts these over the older per-card rules (and their dark copies) without !important. */
+:is(.mb-workspace, .task-main) :is(.task-confirm, .mb-chat-notice):not(#_) {
+  --mark: var(--violet); border: 1px solid var(--edge); border-left: 3px solid var(--mark); border-radius: 10px; padding: 12px 16px;
+  box-shadow: none; background: white; display: grid; gap: 6px; }
+:is(.mb-workspace, .task-main) .task-confirm.choice-only:not(#_) { --mark: var(--t-amber); }
+:is(.mb-workspace, .task-main) .task-confirm.critical:not(#_) { --mark: var(--t-red); }
+:is(.mb-workspace, .task-main) .task-confirm.ended:not(#_) { --mark: var(--muted); background: var(--soft); }
+:is(.mb-workspace, .task-main) .task-confirm .card-actions button.text-link:not(#_) { border: 0; padding-inline: 6px; background: transparent; color: var(--accent); }
+.card-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 450; flex-wrap: wrap; }
+.card-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); flex: none; }
+.card-title { font-size: 14px; font-weight: 620; color: var(--ink); line-height: 1.5; }
+.card-said { color: var(--text); }
+.card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+:is(.mb-workspace, .task-main) .card-actions .text-link { min-height: 30px; font-weight: 600; }
+.card-raw summary { cursor: pointer; font-size: 12.5px; color: var(--muted); min-height: 24px; display: flex; align-items: center; }
+.card-raw[open] { display: grid; gap: 4px; }
+.card-raw .task-confirm-detail { color: var(--text); font-size: 13px; }
+/* Design (chatRuns): one avatar and the Bot's name over a run of replies; the next replies line up under the first. */
+.mb-stream .mb-who { display: block; font-size: 14px; font-weight: 650; color: var(--ink); line-height: 1.5; margin-bottom: 4px; white-space: normal; }
+.mb-stream article.mb-cont { padding-left: 40px; margin-top: -10px; }

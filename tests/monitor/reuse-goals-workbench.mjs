@@ -276,7 +276,8 @@ try {
   const rail = page.locator(".mb-rail");
   const box = await rail.boundingBox();
   assert(box.x > 900 && box.height > 600, "detail rail should occupy the right column");
-  await rail.getByText("进度",{exact:true}).waitFor();
+  // Design round 11: the right column is the task list, the same on every session.
+  await rail.locator(".rail-tasks h3").getByText("任务",{exact:true}).waitFor();
   assert.equal(await rail.locator("[data-task]").count(),0);
   await activity();
   await search.fill("执行记录 25");
@@ -388,12 +389,11 @@ try {
   const legacy=await post("chats/messages",{message:"我要监控每次发版的时候检查所有用户故事是否都完成了,没有的话通知我有哪些没完成."});
   await page.reload();
   const side = page.locator(".mb-side");
-  // Roles review P1-7: the search box opens on the magnifier.
-  await side.getByRole("button",{name:"搜索任务"}).click();
-  await side.locator('input[aria-label="搜索任务"]').waitFor();
+  // Design round 11: the left column is one list of every sub-session, newest first (no groups, no search).
+  await side.locator(".mb-sub-row").first().waitFor();
   assert((await side.locator(".mb-sub-row").count()) >= 20);
-  await side.locator('input[aria-label="搜索任务"]').fill("我要监控每次发版");
-  await side.locator(".mb-sub-row").first().click();
+  assert.match(await side.locator(".mb-sub-row").first().innerText(),/我要监控每次发版/);
+  await side.locator(".mb-sub-row").filter({hasText:"我要监控每次发版"}).first().click();
   await page.locator(".mb-reply").getByText(/已记录到 AI 述求箱/).waitFor();
   assert.equal(await page.getByLabel("给 moni 发消息").count(),0);
   await page.locator(".sub-readonly").getByText(/只读/).waitFor();
@@ -405,7 +405,6 @@ try {
   await page.locator(".sub-readonly").getByRole("button",{name:"在主会话里说"}).click();
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.match(await input.inputValue(),/关于子会话「我要监控每次发版/);
-  await side.locator('input[aria-label="搜索任务"]').fill("");
   if (process.env.MONITOR_VISUAL_CHECK) {
     await page.setViewportSize({width:1536,height:840});
     await page.evaluate(()=>document.fonts.ready);
