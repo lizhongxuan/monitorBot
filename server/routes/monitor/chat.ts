@@ -78,6 +78,8 @@ const turnPriority = "ORDER BY (status NOT IN ('READY','FAILED')) DESC, seq DESC
 const LEGACY_READ_ONLY = "这是旧版的对话，只读。要继续，请回到主会话交代。";
 // K-group (G1): the owner's words, never 执行端.
 export const STUCK_TURN = "这条消息一直没等到回复（发送中断，或本机助手服务没回应）。如果还需要，请再发一次。";
+/** Test case K5: the model never answered a turn that did go out. */
+export const SLOW_TURN = "模型一直没回话，这次没回上，我已经停下了。再说一次试试；还不行，打开「Bot 设置」换个模型。";
 async function isLegacy(tx: StoreTransaction, id: string): Promise<boolean> {
   const result = await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 AND legacy_at IS NOT NULL`, [...owner(tx), id]);
   return !!result.rowCount;
@@ -756,6 +758,16 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
             [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
           if (ended.rowCount) return;
         }
+        // Test case K5 (fix round 1): the 15-minute backstop above never covered WORKING, so a turn the executor
+        // never ends (OpenMausBot does end a silent model after its own timeout; a hung engine may not) kept the
+        // spinner turning for good. A main-session turn still WORKING 15 minutes after the message ends FAILED with
+        // a plain line and a next step, and its upstream turn is stopped so the next message is not queued behind it.
+        if (chat.status === "WORKING" && chat.thread && chat.botId?.startsWith("native:")) {
+          const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
+            WHERE ${scoped} AND id=$4 AND status='WORKING' AND created_at < now()-make_interval(mins=>15)`,
+            [...owner(tx), chat.turnId, SLOW_TURN]);
+          if (ended.rowCount) return { stop: { bot: chat.botId.split("/").at(-1)!, thread: chat.thread } };
+        }
         // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
         if (!chat.thread || !(["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && chat.run))
           || await isLegacy(tx, chat.id)) return;
@@ -772,7 +784,10 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         await reserve(tx, config, "inspect:" + botId);
         return { id: chat.id, turnId: chat.turnId, version: chat.version, thread: chat.thread, botId };
       });
-      if (turn) await runTurn(deps, actor, turn);
+      if (turn && "stop" in turn) {
+        // Best effort: a stop that does not arrive leaves the upstream turn to end on its own; the owner's turn has ended.
+        if (config.localTaskOrigin) await native(config.localTaskOrigin, "bots/" + turn.stop.bot + "/interrupt", { threadId: turn.stop.thread }).catch(() => undefined);
+      } else if (turn) await runTurn(deps, actor, turn);
       return database.transaction(storeScope(actor), tx => detail(tx, request.params.id));
     });
   });
