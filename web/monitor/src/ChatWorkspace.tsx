@@ -26,7 +26,7 @@ import { TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import { LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
 import { ringPending, ringSeen } from "./ring";
-import { OPEN_ASK_CARDS, PENDING_CHANGED, WAITING_CARDS, type PendingItem, type PendingView } from "./pending-contract";
+import { OPEN_ASK_CARDS, PENDING_CHANGED, PENDING_POLL_MS, WAITING_CARDS, type PendingItem, type PendingView } from "./pending-contract";
 import type { ReminderView } from "./reminder-contract";
 import { RevokeCard, revokeApi } from "./RevokeCard";
 import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
@@ -268,7 +268,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       ringPending(pendingSeen.current, next.total); pendingSeen.current = next.total; setPending(next);
     }, () => undefined);
     load();
-    const timer = window.setInterval(load, 15_000);
+    // F3 (round 2): the 等你决定 count must match across windows within 5 s (test case P12). The task list already
+    // polls every 5 s and reloads this count when a task changes, but a card answered in another window that is not a
+    // task (an ask, the revoke card) only moved this standalone poll — at 15 s it lagged. Poll it at 5 s too.
+    const timer = window.setInterval(load, PENDING_POLL_MS);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [visible, waitingCount, pendingTick, pendingTasks]);
   // D1: the jump button shows only when no waiting card here is at least half in view.
