@@ -81,3 +81,22 @@ export interface WorkGoalEvents {
  */
 export const CHOICE_CARD_PREFIX = "moni-rework:";
 export const isChoiceCard = (id: string) => id.startsWith(CHOICE_CARD_PREFIX);
+
+/**
+ * Design round 11: the plain line on a "子 Bot 说做不下去" card when moni could not write one in time: the first
+ * sentence of the sub-Bot's words (at most 90 characters), or a fixed line when it said nothing.
+ */
+export function plainFallback(said: string): string {
+  const text = said.replace(/\s+/g, " ").trim();
+  const first = (text.match(/^[^。！？!?]+[。！？!?]?/)?.[0] ?? text).trim();
+  if (!first) return "子 Bot 没说原因，验收也没通过。";
+  return first.length > 90 ? first.slice(0, 88) + "…" : first;
+}
+/** moni's line is one short sentence: 4 to 80 characters on one line, no link and no code. */
+export function plainProblems(line: string): string[] {
+  const p: string[] = [];
+  if (line.length < 4 || line.length > 80) p.push("plain 要 4 到 80 个字");
+  if (/[\r\n]/.test(line)) p.push("plain 只能一行");
+  if (/https?:\/\/|`/.test(line)) p.push("plain 里不要链接或代码");
+  return p;
+}

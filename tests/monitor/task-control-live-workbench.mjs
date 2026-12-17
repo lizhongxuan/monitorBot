@@ -33,7 +33,14 @@ try {
   assert.doesNotMatch(owner.url(), /launch=/, "the launch token is removed from the address bar");
   assert.equal((await call(owner, "tasks")).confirmReady, true);
 
-  const tasks = (await call(owner, "tasks")).body.items;
+  // A fresh live server has no task yet: hand one over the way 「另开子会话」 does (a real task on the real executor).
+  const handOver = async message => {
+    const r = await call(owner, "tasks", { requestId: "live-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), message });
+    assert.equal(r.status < 300, true, JSON.stringify(r.body));
+    return r.body.task;
+  };
+  let tasks = (await call(owner, "tasks")).body.items;
+  if (!tasks.length) { await handOver("把下载文件夹里的旧安装包列出来"); tasks = (await call(owner, "tasks")).body.items; }
   const target = tasks.find(t => t.status === "DONE") ?? tasks[0];
   assert(target, "needs at least one task on the live server");
   // A card left open by an earlier run is declined first, so this run's card is the one on screen.
@@ -50,6 +57,8 @@ try {
   await owner.reload();
   const card = owner.locator('.task-confirm[data-confirm="' + target.id + '"]');
   await card.waitFor({ timeout: 20000 });
+  // Design round 11: what exactly is widened is under 看原话.
+  await card.locator(".card-raw > summary").click();
   assert.match(await card.innerText(), new RegExp("只读 \\S*" + folder + "，1 分钟"));
 
   // A second browser profile opened WITHOUT the start-up link: same UI, the answer is refused.
@@ -71,12 +80,15 @@ try {
   const grants = (await call(owner, "grants?taskId=" + target.id)).body.items;
   assert(grants.some(g => g.scope.path.endsWith(folder) && g.state !== "revoked"), JSON.stringify(grants));
 
-  const pause = process.env.MONITOR_LIVE_PAUSE;
+  // MONITOR_LIVE_PAUSE=new hands over a new task for this (it stays queued while the main Bot plans).
+  const pause = process.env.MONITOR_LIVE_PAUSE === "new" ? (await handOver("整理本周周报素材，列成三条")).id : process.env.MONITOR_LIVE_PAUSE;
   if (pause) {
     const t = (await call(owner, "tasks/" + pause)).body;
     // Design round 11: pause and resume are on the 任务 page's detail dock.
     const rail = owner.locator(".task-dock");
     await owner.goto(url + "/#tasks/t/" + t.id);
+    // The page shows that very task before its controls are used (a task not listed yet is never swapped for another).
+    await owner.locator(".task-reader h1").getByText(t.title, { exact: true }).waitFor({ timeout: 20000 });
     await rail.getByRole("button", { name: "暂停", exact: true }).click();
     await rail.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 60000 });
     await rail.getByRole("button", { name: "继续", exact: true }).click();

@@ -36,7 +36,9 @@ export interface ChatPage<T> { items: T[]; nextCursor?: string }
 // displayed operation to the upstream request without exposing the thread.
 export type ChatAction = { id: string; turnId: string } & (
   | { kind: "permission"; tool: string; input: string; canAllow: boolean }
-  | { kind: "question"; title: string; detail: string; options: string[] }
+  // plain (design round 11, "子 Bot 说做不下去" cards): the one line in view. plainBy: moni wrote it, or it is the
+  // first sentence of the sub-Bot's words (moni could not answer in time).
+  | { kind: "question"; title: string; detail: string; options: string[]; plain?: string; plainBy?: "moni" | "first-sentence" }
 );
 export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
 import type { AuthorizedScope } from "./scope.ts";
 import { SUB_TOOLS } from "../tools/registry.ts";
+import { plainProblems } from "../../../web/monitor/src/ledger-contract.ts";
 
 // The MonitorBot tools a sub-Bot version may name in moniTools (its gateway entry serves only these, plus its own task's progress and ledger).
 export const MONI_SUB_TOOLS: readonly string[] = SUB_TOOLS;
@@ -394,6 +395,20 @@ export function answerPrompt(input: { spec: string; brief?: string; question: st
   return [ANSWER_GUIDE, "", "任务说明（你写给子 Bot 的，帮你看懂任务，不是出处）：", input.brief || "（没有单独的说明，见下面的需求）", "",
     "出处：", ...sources.map(s => `[${s.kind} ${s.id}] ${s.label}：\n${s.text}`), "",
     "子 Bot 的问题：", input.question, ...(input.options.length ? ["它给的选项：", ...input.options.map(o => "- " + o)] : [])].join("\n");
+}
+
+/** Design round 11: moni's one plain line on a "子 Bot 说做不下去" card, for the owner who must pick 再返工 or 结束. */
+export function plainPrompt(input: { title: string; said: string; why: string }) {
+  return ["子 Bot 说它做不下去了，验收也没通过。你的主人要在「再返工一次」和「按现状结束」里选一个。",
+    "请用你自己的话写一句给主人看的结论：卡在哪、要主人做什么或能怎么办。只写一句，不超过 60 个字，不要链接和代码，不要复述「子 Bot 说」。",
+    "只回复一个 ```json 代码块：{\"plain\":\"……\"}", "", "任务：" + input.title, "子 Bot 的原话：" + input.said, "验收没通过：" + input.why].join("\n");
+}
+export function parsePlain(text: string): { ok: string } | { problems: Problems } {
+  const raw = extractJson(text);
+  if (!isObject(raw) || typeof raw.plain !== "string") return { problems: ["回复里没有 {\"plain\":\"…\"}" + jsonProblem(text)] };
+  const line = raw.plain.replace(/[\0-\x1f]/g, "").trim();
+  const problems = plainProblems(line);
+  return problems.length ? { problems } : { ok: line };
 }
 
 const squash = (s: string) => s.normalize("NFC").replace(/[\s"“”「」『』'‘’]/g, "");

@@ -428,3 +428,14 @@
 /* Design (chatRuns): one avatar and the Bot's name over a run of replies; the next replies line up under the first. */
 .mb-stream .mb-who { display: block; font-size: 14px; font-weight: 650; color: var(--ink); line-height: 1.5; margin-bottom: 4px; white-space: normal; }
 .mb-stream article.mb-cont { padding-left: 40px; margin-top: -10px; }
+/* Design round 11 (roleCard): 「自己写」 opens the answer box on the card; the exact call and validity sit under 看原话. */
+.card-meta .pill { margin-left: 4px; }
+.card-write { display: grid; gap: 6px; }
+.card-write textarea { width: 100%; box-sizing: border-box; }
+.card-write-actions { justify-content: flex-end; gap: 8px; }
+:is(.mb-workspace, .task-main) .card-write-actions button:not(.mb-primary) { border: 1px solid var(--edge); padding-inline: 14px; }
+.card-raw .task-confirm-facts { margin-top: 4px; font-size: 13px; }
+:is(.mb-workspace, .task-main) .task-confirm .card-actions button:not(.text-link):not(.mb-primary):not(.mb-danger) { border: 1px solid var(--edge); padding-inline: 14px; }
+.pick-actions { flex-direction: column; align-items: flex-start; }
+/* A long choice wraps inside the card instead of running out of it at 360 px. */
+:is(.mb-workspace, .task-main) .task-confirm .card-actions button { white-space: normal; text-align: left; max-width: 100%; height: auto; }

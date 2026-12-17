@@ -164,6 +164,34 @@ const answered: Partial<Record<NonNullable<TaskView["lastConfirmation"]>["state"
 const lastReason = (last: NonNullable<TaskView["lastConfirmation"]>, fallback: string) => last.reason ?? answered[last.state] ?? fallback;
 // An executor card is live only while the task waits on it; a server-side
 // request (扩权、合并、发布、告警) is live in any status (PA-02 contract).
+/**
+ * Design round 11 (roleMatch): the owner may answer a waiting card by typing in the main session. Only the card's own
+ * choices count, said as on the card or by their short form ("算失败" for "算失败，告诉我"; 同意 / 拒绝 on a tool card).
+ * A bare "可以" never counts (R9: it is how a hand-over is confirmed).
+ */
+export interface TypedChoice { allow: boolean; answer?: string; label: string }
+export interface TypedHit { key: string; title: string; choice: TypedChoice }
+const squeeze = (s: string) => s.normalize("NFKC").replace(/[\s，,。.！!～~？?、「」"'“”]/g, "");
+const ALLOW_WORDS = ["同意本次", "同意", "允许", "批准"], DENY_WORDS = ["拒绝", "不同意", "不允许"];
+function choicesOf(c: TaskConfirmation): { choice: TypedChoice; words: string[] }[] {
+  const a = c.action;
+  if (a.kind === "question") return a.options.map(o => ({ choice: { allow: true, answer: o, label: o },
+    words: [o, o.split(/[，,；;]/)[0]!].map(squeeze).filter(w => w.length >= 2) }));
+  return [...(a.canAllow ? [{ choice: { allow: true, label: "同意本次" }, words: ALLOW_WORDS }] : []), { choice: { allow: false, label: "拒绝" }, words: DENY_WORDS }];
+}
+export function matchTyped(text: string, cards: readonly { key: string; title: string; confirmation: TaskConfirmation }[]): TypedHit[] {
+  const s = squeeze(text);
+  if (!s || s.length > 40) return [];
+  const hits: TypedHit[] = [];
+  for (const card of cards) {
+    // The longest matching word wins, so "不同意" is never read as "同意".
+    const found = choicesOf(card.confirmation).flatMap(o => o.words.filter(w => s === w || (s.startsWith(w) && s.length <= w.length + 3)).map(w => ({ o, w })))
+      .sort((x, y) => y.w.length - x.w.length)[0];
+    if (found) hits.push({ key: card.key, title: card.title, choice: found.o.choice });
+  }
+  return hits;
+}
+
 export const liveCard = (t: TaskView | undefined): boolean => !!t?.confirmation && (t.status === "NEEDS_CONFIRM" || !!(t.confirmation.category && CRITICAL[t.confirmation.category]));
 
 // Live cards come from TaskView.confirmation. A card that was on screen and

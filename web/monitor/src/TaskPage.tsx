@@ -72,7 +72,10 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
   const groupOrder = ["ask", "run", "pause", "done"];
   const ordered = [...rows].sort((a, b) => groupOrder.indexOf(rowMeta(a).group) - groupOrder.indexOf(rowMeta(b).group));
   // Wide screens open the first unfinished task; on a phone the list comes first.
-  const row = rows.find(r => r.taskId === picked) ?? (phone ? undefined : ordered.find(r => rowMeta(r).group !== "done" && r.taskId) ?? ordered.find(r => r.taskId));
+  // A task named in the address that is not listed (yet) is never swapped for another one: its controls would act
+  // on the wrong task. Without a named task, wide screens open the first unfinished one.
+  const row = picked ? rows.find(r => r.taskId === picked)
+    : phone ? undefined : ordered.find(r => rowMeta(r).group !== "done" && r.taskId) ?? ordered.find(r => r.taskId);
   const task = row?.taskId ? data.tasks.find(t => t.id === row.taskId) : undefined;
   useEffect(() => { shown?.(task?.id); }, [task?.id]);
   const pick = (r: SubRow) => {
@@ -126,7 +129,8 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
           <button className="mb-primary" onClick={() => openSession(row)}>打开子会话</button>
           {task && controls(task)}
         </div>
-      </> : <p className="task-empty">{rows.length ? "选一个任务看详情" : "还没有任务"}</p>}
+      </> : <p className="task-empty" role="status">{picked ? (data.loaded ? "正在读取这件任务…（找不到时，它可能已不在你的列表里）" : "正在读取任务…")
+        : rows.length ? "选一个任务看详情" : "还没有任务"}</p>}
     </article>
   </div>;
 }

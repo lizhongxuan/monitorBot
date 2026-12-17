@@ -80,6 +80,11 @@ try {
     base(6, "依赖检查", "DONE", { summary: "已完成，待验收" }),
     base(7, "读取网页", "NEEDS_CONFIRM", { confirmation: { id: uid(107), revision: 1, expiresAt: iso(25e3),
       action: perm(7, "Fetch URL", '{"url":"https://example.com"}') } }),
+    // Design round 11: question cards are a title, their options and 「自己写」; a typed choice answers them too.
+    base(8, "测试看护", "NEEDS_CONFIRM", { confirmation: { id: uid(108), revision: 1, expiresAt: iso(30 * 60e3), category: "question",
+      action: { id: "act-8", turnId: "turn-8", kind: "question", title: "跳过的 2 个用例要算失败吗", detail: "本机测试里有 2 个用例一直被跳过。", options: ["算失败，告诉我", "不算，跳过就行"] } } }),
+    base(9, "日历同步", "NEEDS_CONFIRM", { confirmation: { id: uid(109), revision: 1, expiresAt: iso(30 * 60e3), category: "question",
+      action: { id: "act-9", turnId: "turn-9", kind: "question", title: "同步哪个日历", detail: "你有工作和个人两个日历。", options: ["只同步工作日历", "两个都同步"] } } }),
   ].map(t => [t.id, t]));
   const commands = [], answers = [], history = new Map();
   let pauseAt = 0, conflictOnce = false;
@@ -156,12 +161,36 @@ try {
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
   await merge.waitFor();
   assert.match(await merge.getAttribute("class"), /critical/);
-  assert.match(await merge.innerText(), /要你在本机决定 · 合并代码[\s\S]*T-000003 · 合并 feat\/export[\s\S]*动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
+  // Design round 11: one title line and the choices in view; action, target and validity under 看原话.
+  assert.match(await merge.innerText(), /要你在本机决定 · 合并代码[\s\S]*T-000003 · 合并 feat\/export/);
+  assert.doesNotMatch(await merge.innerText(), /有效期/);
+  await merge.locator(".card-raw > summary").click();
+  assert.match(await merge.locator(".card-raw").innerText(), /动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
   const plain = page.locator('.task-confirm[data-confirm="' + uid(4) + '"]');
   assert.doesNotMatch(await plain.getAttribute("class"), /critical/);
   const web = page.locator('.task-confirm[data-confirm="' + uid(7) + '"]');
-  assert.match(await web.innerText(), /目标\s*后端未提供/);
+  await web.locator(".card-raw > summary").click();
+  assert.match(await web.locator(".card-raw").innerText(), /目标\s*后端未提供/);
+  const skip = page.locator('.task-confirm[data-confirm="' + uid(8) + '"]');
+  const cal = page.locator('.task-confirm[data-confirm="' + uid(9) + '"]');
+  assert.match(await skip.innerText(), /等你决定[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
+  assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "自己写", "查看子会话", "不回答，让它自己定"]);
+  assert.equal(await skip.locator("textarea").count(), 0);
   if (shots) await page.screenshot({ path: shots + "/1440-main-confirm.png" });
+
+  // Typing a choice with several cards waiting: moni asks which card first; 「都不是」 sends it as an ordinary message.
+  await field().fill("同意");
+  await field().press("Enter");
+  const pick = page.locator(".pick-card");
+  await pick.getByText("你在回答哪一张？").waitFor();
+  assert.match(await pick.innerText(), /主会话里有 5 件等你决定[\s\S]*你说：「同意」/);
+  assert.deepEqual(await pick.locator("button").allInnerTexts(), ["回答「合并 feat/export」：同意本次", "回答「清理临时文件」：同意本次", "回答「读取网页」：同意本次", "都不是，当普通消息"]);
+  assert.equal(answers.length, 0, "nothing is answered before the owner says which");
+  const asMessage = page.waitForRequest(r => r.url().endsWith("/api/monitor/chats/messages") && r.method() === "POST" && r.postDataJSON().message === "同意");
+  await pick.getByRole("button", { name: "都不是，当普通消息" }).click();
+  await pick.waitFor({ state: "detached" });
+  await asMessage;
+  assert.equal(answers.length, 0);
 
   // Allow: answered once even on a double click; the card goes away.
   await merge.getByRole("button", { name: "同意本次" }).dblclick();
@@ -173,15 +202,30 @@ try {
   await plain.getByRole("button", { name: "拒绝" }).click();
   await page.locator(".mb-notice").getByText(/T-000004「清理临时文件」：已拒绝/).waitFor();
   assert.equal(answers.at(-1).behavior, "deny");
-  // Expiry: the card turns into "已过期" and cannot be answered.
+  // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
+  await cal.getByRole("button", { name: "自己写" }).click();
+  const box = cal.getByLabel("自己写回答");
+  await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "自己写回答");
+  await box.fill("只要工作日历里的会议");
+  await cal.getByRole("button", { name: "提交回答" }).click();
+  await cal.waitFor({ state: "detached" });
+  assert.deepEqual(answers.at(-1), { id: uid(9), cid: uid(109), behavior: "answer", message: "只要工作日历里的会议" });
+  // Expiry: the card turns into "已过期" and cannot be answered (its choices are gone).
   await web.getByText("已过期", { exact: true }).waitFor({ timeout: 30000 });
-  assert.equal(await web.getByRole("button", { name: "同意本次" }).isDisabled(), true);
-  assert.equal(await web.getByRole("button", { name: "拒绝" }).isDisabled(), true);
-  assert.equal(answers.length, 2);
+  assert.equal(await web.getByRole("button", { name: "同意本次" }).count(), 0);
+  assert.equal(await web.getByRole("button", { name: "拒绝" }).count(), 0);
+  assert.equal(answers.length, 3);
   assert.match(await web.innerText(), /过期的确认不能再用。任务仍在等待，可以在这里告诉 moni/);
   if (shots) await page.screenshot({ path: shots + "/1440-main-expired.png" });
   await web.getByRole("button", { name: "知道了" }).click();
   await web.waitFor({ state: "detached" });
+  // One card left: typing its choice answers it at once, and moni says which card it answered.
+  await field().fill("算失败");
+  await field().press("Enter");
+  await page.locator(".mb-notice").getByText("好的，已回答「跳过的 2 个用例要算失败吗」：算失败，告诉我。代码助手 会接着处理。").waitFor();
+  assert.deepEqual(answers.at(-1), { id: uid(8), cid: uid(108), behavior: "answer", message: "算失败，告诉我" });
+  assert.equal(await field().inputValue(), "");
+  await skip.waitFor({ state: "detached" });
 
   // Pause one task: "正在暂停…" until PAUSED; the other task keeps running.
   assert.equal(await stateOf("订单导出"), "运行中");
@@ -205,7 +249,8 @@ try {
   await toChat();
   await side.getByRole("button", { name: "主会话 · moni" }).click();
   await rail.locator(".sub-group[data-group=pause]").getByText("消息筛选").waitFor();
-  assert.match(await rail.locator(".sub-group[data-group=run] h4").innerText(), /进行中\s*3/);
+  // 订单导出, plus the four answered cards' tasks (合并, 清理, 测试看护, 日历同步) now running again; 消息筛选 is paused.
+  assert.match(await rail.locator(".sub-group[data-group=run] h4").innerText(), /进行中\s*5/);
 
   // Resume by natural language in the main session.
   await field().fill("继续 T-000002");
@@ -270,7 +315,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-task-controls.png" });
   assert.deepEqual(errors, []);
-  console.log("PASS: confirm allow/deny/expiry + ALWAYS_CONFIRM, pause one (other unchanged), resume by words, revise prefill + 409, acceptance, unconfirmed stop, 390");
+  console.log("PASS: confirm allow/deny/expiry + ALWAYS_CONFIRM, 看原话 + 自己写, typed answer (one card: answered and named; several: which one?), pause one (other unchanged), resume by words, revise prefill + 409, acceptance, unconfirmed stop, 390");
 } finally {
   await browser?.close();
   await app?.close();
