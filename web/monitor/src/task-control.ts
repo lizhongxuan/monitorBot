@@ -36,18 +36,19 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
   if (s === "CANCELLED") return { primary: { kind: "resume", enabled: false, label: "已取消" }, revise: { enabled: false, label: "修改" },
     note: "已取消，不能继续或修改；已有产物保留。要做就回主会话新交代一件事。" };
   if (s === "PAUSED")
-    return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续" }, revise,
+    return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续这件" }, revise,
       note: "已暂停，已有产物保留。继续会在同一个子会话里接着做。" };
   if (inFlight === "pause") return { primary: { kind: "pause", enabled: false, label: "正在暂停…" }, revise };
   if (s === "PAUSING") return { primary: { kind: "pause", enabled: false, label: "正在暂停…" }, revise,
     note: "已发出暂停，正在等执行端确认停下。" };
-  if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停" }, revise,
+  if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停这件" }, revise,
     note: last?.kind === "pause" && last.status === "UNKNOWN" || last?.kind === "revise" && last.status === "UNKNOWN"
       ? UNCONFIRMED_STOP + "。执行端没有回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
       : "执行状态待核对，核对前不能暂停或继续。" };
   // R6 P2-3: acceptance can be paused too; its result is then dropped and checked again after 继续.
   const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
-  return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停" }, revise,
+  // Design (taskDetail dock): 「暂停这件」 / 「继续这件」.
+  return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停这件" }, revise,
     ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : s === "DONE" || s === "FAILED" ? { note: "已结束。要改结果，点「修改」提新版本。" } : {}) };
 }
 

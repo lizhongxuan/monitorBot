@@ -13,7 +13,7 @@ const help = {
 };
 const titles: Record<string, string> = {
   "collector.poll": "定期采集", "request.trial": "需求试跑", "request.trial.inspect": "核对试跑",
-  "source.event.evaluate": "事件研判", "source.event.bot_submit": "提交研判", "source.event.inspect": "核对研判",
+  "source.event.evaluate": "异常研判", "source.event.bot_submit": "提交研判", "source.event.inspect": "核对研判",
   "gap.recheck": "缺口复检", "notification.deliver": "通知投递", "ticket.silence.expire": "静默到期",
 };
 type Category = keyof typeof help;

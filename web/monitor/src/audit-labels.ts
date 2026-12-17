@@ -30,7 +30,7 @@ export const AUDIT_ACTIONS: Record<string, string> = {
   "worker.startup.check": "启动核对", "goal.start": "开始目标", "goal.stop": "停止目标",
 };
 const AREA: Record<string, string> = {
-  task: "任务", managed_bot: "子 Bot", memory: "记忆", chat: "对话", notification: "通知", event: "事件", rule: "规则",
+  task: "任务", managed_bot: "子 Bot", memory: "记忆", chat: "对话", notification: "通知", event: "异常", rule: "规则",
   collector: "采集器", request: "需求", connection: "连接监控", reminder: "提醒", assistant: "主 Bot", bot: "主 Bot",
   grant: "授权", strategy: "监控策略", combination: "配置组合", source: "来源数据", gap: "缺口", operation: "操作",
   bot_api: "助手调用", worker: "后台服务", session: "会话", goal: "目标", capability: "能力", health: "系统健康",

@@ -142,7 +142,7 @@ try{
   await page.getByText("已查到示例内容",{exact:true}).first().waitFor();
   await composer.fill("现在有哪些未关闭的告警？");
   await composer.press("Enter");
-  await page.getByText(/事件记录 · 共 0 条/).first().waitFor();
+  await page.getByText(/异常记录 · 共 0 条/).first().waitFor();
   assert.doesNotMatch(await page.locator("body").innerText(),/演示角色|登录|超级管理|企业账号|提醒管理员/);
   assert.deepEqual(errors,[]);
   console.log("PASS: fresh personal PC, no login or roles, two bots, automatic web read, restart and pinned chat");

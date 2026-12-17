@@ -154,6 +154,9 @@
 .mb-session-dialog { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 12px; }
 .mb-dialog .mb-session-nav :is(button) { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
 .mb-dialog[data-view="另开子会话"] { inset: 0; margin: auto; height: fit-content; width: min(460px,94vw); border-radius: 18px; box-shadow: 0 16px 64px #14243a22; }
+/* Design (botSettings): 主 Bot 设置 is a centred dialog, not a side drawer. */
+.mb-dialog[data-view="Bot 设置"] { inset: 0; margin: auto; height: fit-content; max-height: min(88dvh, 820px); width: min(576px,94vw); border-radius: 18px; box-shadow: 0 16px 64px #14243a22; }
+.bot-settings button.text-link { border: 0; padding: 0; background: none; color: var(--accent); font-weight: 600; }
 .mb-parallel { display: grid; gap: 12px; padding: 14px 0 4px; }
 .mb-parallel label { display: grid; gap: 6px; font-weight: 550; }
 .mb-parallel textarea, .bot-settings input { font: inherit; border: 1px solid var(--edge); border-radius: 9px; padding: 9px 11px; resize: vertical; }
@@ -377,7 +380,13 @@
 .task-section .task-tokens { margin-top: 4px; }
 .task-commands { margin-top: 6px; }
 .task-dock { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--edge); padding: 12px clamp(16px,2.4vw,26px); background: white; }
-.task-dock > button.mb-primary { border: 0; border-radius: 10px; padding: 8px 16px; background: var(--accent); color: white; font-weight: 600; cursor: pointer; min-height: 38px; }
+.task-dock > button.mb-primary { border: 0; border-radius: 10px; padding: 8px 16px; background: var(--accent); color: white; font-weight: 600; cursor: pointer; min-height: 38px; display: inline-flex; align-items: center; gap: 7px; }
+/* Design (taskDetail): the running bar under 现在在哪一步 and the 档案与评价 link beside the sub-Bot's name. */
+.task-reader .job-progress { display: block; width: 100%; height: 4px; margin: 2px 0 10px; border: 0; border-radius: 4px; background: var(--edge); accent-color: var(--accent); appearance: none; overflow: hidden; }
+.task-reader .job-progress::-webkit-progress-bar { background: var(--edge); border-radius: 4px; }
+.task-reader .job-progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+.task-reader .job-progress::-moz-progress-bar { background: var(--accent); }
+.task-record { margin-left: 12px; font-weight: 600; }
 .task-dock .task-panel { margin: 0; flex: 1 1 260px; }
 .task-dock .task-buttons button { flex: 0 1 auto; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 14px; background: white; color: var(--text); cursor: pointer; min-height: 38px; }
 .task-dock .task-buttons button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
@@ -416,8 +425,9 @@
 :is(.mb-workspace, .task-main) .task-confirm.critical:not(#_) { --mark: var(--t-red); }
 :is(.mb-workspace, .task-main) .task-confirm.ended:not(#_) { --mark: var(--muted); background: var(--soft); }
 :is(.mb-workspace, .task-main) .task-confirm .card-actions button.text-link:not(#_) { border: 0; padding-inline: 6px; background: transparent; color: var(--accent); }
-.card-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 450; flex-wrap: wrap; }
-.card-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); flex: none; }
+/* Inline, not flex: a long meta line wraps as text and the dot stays at its start (it fell on its own line at 360). */
+.card-meta { display: block; font-size: 12px; color: var(--muted); font-weight: 450; line-height: 1.6; }
+.card-dot { display: inline-block; vertical-align: 1px; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--mark, var(--violet)); }
 .card-title { font-size: 14px; font-weight: 620; color: var(--ink); line-height: 1.5; }
 .card-said { color: var(--text); }
 .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }

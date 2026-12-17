@@ -54,10 +54,11 @@ export function HealthPage({ health, revision, canInspect, onOpen, receipts }: P
           <small>{metric(metrics,"successfulCollectorPollJobs24h")} / {metric(metrics,"collectorPollJobs24h")} 批</small></div>
         <div>最新数据<strong>{metric(metrics,"latestSourceEventAt")}</strong>
           <small>{metric(metrics,"staleDataSources")} 个来源超时</small></div>
-        <div>积压任务<strong>{metric(metrics,"queuedJobs")}</strong>
-          <small>{metric(metrics,"runningJobs")} 个执行中</small></div>
+        {/* Design (health 最近 24 小时): 积压的异常 and Bot 处理错误; the job queue stays, as this tile's second line. */}
+        <div>积压的异常<strong>{metric(metrics,"openTickets")}</strong>
+          <small>{metric(metrics,"queuedJobs")} 个任务排队 · {metric(metrics,"runningJobs")} 个执行中</small></div>
         {/* UI P1-6: failed tasks count too, not only monitoring operations. */}
-        <div>失败操作<strong>{failedTotal(metrics)}</strong>
+        <div>Bot 处理错误<strong>{failedTotal(metrics)}</strong>
           <small>其中任务 {metric(metrics,"failedTasks24h")} 项 · {metric(metrics,"unknownBotSubmissions")} 项提交待核对</small></div>
         <div>通知送达<strong>{metrics.notifications24h===0 ? "暂无通知" : metric(metrics,"deliveredNotifications24h")+" / "+metric(metrics,"notifications24h")}</strong>
           <small>不含已静默通知</small></div>

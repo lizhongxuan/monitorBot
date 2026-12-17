@@ -89,10 +89,10 @@ try {
     await owner.goto(url + "/#tasks/t/" + t.id);
     // The page shows that very task before its controls are used (a task not listed yet is never swapped for another).
     await owner.locator(".task-reader h1").getByText(t.title, { exact: true }).waitFor({ timeout: 20000 });
-    await rail.getByRole("button", { name: "暂停", exact: true }).click();
-    await rail.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 60000 });
-    await rail.getByRole("button", { name: "继续", exact: true }).click();
-    await rail.getByRole("button", { name: "暂停", exact: true }).waitFor({ timeout: 60000 });
+    await rail.getByRole("button", { name: "暂停这件", exact: true }).click();
+    await rail.getByRole("button", { name: "继续这件", exact: true }).waitFor({ timeout: 60000 });
+    await rail.getByRole("button", { name: "继续这件", exact: true }).click();
+    await rail.getByRole("button", { name: "暂停这件", exact: true }).waitFor({ timeout: 60000 });
   }
   assert.deepEqual(errors, []);
   console.log("PASS: live task routes, launch-link page confirms a scope.expand card, unlinked page and script refused" + (pause ? ", pause and resume" : ""));

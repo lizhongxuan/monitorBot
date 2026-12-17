@@ -65,7 +65,7 @@ try {
   await click("连续 3 次");
   await field.fill("不要监控，只查未关闭的告警");
   await field.press("Enter");
-  await page.getByText(/当前项目 · 事件记录/).first().waitFor();
+  await page.getByText(/当前项目 · 异常记录/).first().waitFor();
   await click("5 分钟内");
   await by("确认并试跑").waitFor();
   assert.equal((await pool.query("SELECT count(*) FROM rules")).rows[0].count, "0");

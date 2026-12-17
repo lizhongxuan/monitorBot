@@ -139,6 +139,8 @@ try {
     { id: "a".repeat(32), at: Date.now() - 90000, kind: "sent", text: "订单导出：导出格式（CSV 还是 JSON）必须先问我" },
     { id: "b".repeat(32), at: Date.now() - 80000, kind: "note", text: "本机助手服务自动重试了一次，已开始。第一次是因为没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）" },
     { id: "c".repeat(32), at: Date.now() - 70000, kind: "reply", text: "已安排订单导出。", final: true }] } }));
+  // Design: 上游会话 lives in the head's ⋯ (会话设置), not as its own icon.
+  await page.getByRole("button", { name: "会话设置", exact: true }).click();
   await page.getByRole("button", { name: "上游会话", exact: true }).click();
   const upDialog = page.getByRole("dialog", { name: "上游会话" });
   await upDialog.locator(".up-list button").first().waitFor();
@@ -238,7 +240,7 @@ try {
   await field().fill("主会话里的草稿");
   await side.locator(".mb-sub-row").filter({ hasText: "订单导出加客户名称列" }).click();
   await page.locator(".mb-chat-head .sub-heading").getByText("订单导出加客户名称列").waitFor();
-  await page.locator(".mb-stream").getByText(/事件记录/).first().waitFor();
+  await page.locator(".mb-stream").getByText(/异常记录/).first().waitFor();
   assert.equal(await page.locator(".mb-compose textarea").count(), 0);
   await page.locator(".sub-readonly").getByText("子会话只读。要补充或改方向，在主会话告诉 moni。").waitFor();
   // Design round 11: the sub-session's right column is the same task list, with this task marked.

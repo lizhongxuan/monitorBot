@@ -233,13 +233,13 @@ try {
   await rail.locator(".task-row").filter({ hasText: "消息筛选" }).click();
   await detail.locator("h1").getByText("消息筛选", { exact: true }).waitFor();
   const dock = page.locator(".task-dock");
-  await dock.getByRole("button", { name: "暂停", exact: true }).dblclick();
+  await dock.getByRole("button", { name: "暂停这件", exact: true }).dblclick();
   await dock.getByRole("button", { name: "正在暂停…" }).waitFor();
   assert.equal(commands.filter(c => c.kind === "pause").length, 1, "a double click sends one pause");
   await dock.getByText(/已发出暂停|等执行端确认/).first().waitFor();
   assert.equal(await stateOf("消息筛选"), "暂停中");
   if (shots) await page.screenshot({ path: shots + "/1440-task-pausing.png" });
-  await dock.getByRole("button", { name: "继续", exact: true }).waitFor({ timeout: 15000 });
+  await dock.getByRole("button", { name: "继续这件", exact: true }).waitFor({ timeout: 15000 });
   assert.equal(await stateOf("消息筛选"), "已暂停");
   assert.equal(await stateOf("订单导出"), "运行中");
   // The paused task leaves 进行中 for its own 已暂停 group, in the task page list and the chat's right column alike.
@@ -299,9 +299,9 @@ try {
 
   // An unconfirmed pause is shown as such, never as paused.
   await openTask("订单导出");
-  await page.locator(".task-dock").getByRole("button", { name: "暂停", exact: true }).click();
+  await page.locator(".task-dock").getByRole("button", { name: "暂停这件", exact: true }).click();
   await page.locator(".task-dock").getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
-  assert.equal(await page.locator(".task-dock").getByRole("button", { name: "继续", exact: true }).count(), 0);
+  assert.equal(await page.locator(".task-dock").getByRole("button", { name: "继续这件", exact: true }).count(), 0);
   assert.equal(await stateOf("订单导出"), "待核对");
 
   // 390 px: the task page shows the list first, then one task with its controls; cards fit the width.

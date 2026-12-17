@@ -17,7 +17,7 @@ export const groups = [
     botRateLimitEvents24h: "24 小时限流次数", botNextRetryAt: "下次限流重试",
   }],
   ["工单与通知", {
-    openTickets: "未关闭工单", openGaps: "待补齐需求", affectedRules: "有未关闭事件的规则",
+    openTickets: "未关闭工单", openGaps: "待补齐需求", affectedRules: "有未关闭异常的规则",
     pendingNotifications: "待发送", failedNotifications: "发送失败", unknownNotifications: "回执待核对", lastAuditAt: "最近操作记录",
   }],
 ] as const;

@@ -20,7 +20,8 @@
 .mb-workspace svg { flex: none; width: 18px; height: 18px; stroke: currentColor; stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.7; fill: none; }
 .mb-workspace :is(h1,h2,p) { margin: 0; }
 .mb-workspace small { font-size: 12px; color: var(--subtle); }
-.mb-bot { display: inline-grid; width: 30px; height: 30px; place-items: center; color: var(--accent); background: var(--wash); border-radius: 50%; flex: none; }
+/* Design (tile purple): the Bot's avatar is a filled purple tile with a white mark. */
+.mb-bot { display: inline-grid; width: 30px; height: 30px; place-items: center; color: white; background: linear-gradient(145deg,#8173fe,#4d3bd5); border-radius: 9px; flex: none; }
 .mb-side, .mb-chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mb-side { background: #f8f9fc; border-right: 1px solid var(--edge); padding: 18px 14px 12px; }
 .mb-line { display: flex; align-items: center; gap: 6px; justify-content: space-between; }

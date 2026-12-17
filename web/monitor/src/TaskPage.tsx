@@ -5,10 +5,16 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PendingItem, PendingView } from "./pending-contract";
 import { ProxyAnswers } from "./RoleCards";
 import { StepList, TaskFacts, TaskGroups, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, goalBatches, hashGroup, hashTask, reportLine, rowMeta, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { batchLabel, goalBatches, hashGroup, hashTask, reportLine, rowMeta, TASK_STAGES, taskHash, taskRows, taskStage, taskStepText, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskCommandView, TaskView } from "./task-contract";
 import { AcceptanceBlock, TokensBlock } from "./TaskControls";
+import { Glyph } from "./Navigation";
+import { SubBotRecord } from "./SubBotRecord";
+
+// Design (taskDetail 验收): a task that has not reached acceptance yet says so in one line.
+const BEFORE_CHECK = ["QUEUED", "RUNNING", "PAUSING", "PAUSED", "NEEDS_CONFIRM", "UNKNOWN"];
+export const beforeAcceptance = (t: TaskView) => t.acceptance === "NONE" && BEFORE_CHECK.includes(t.status) && t.revision <= 1 && !t.archived?.length;
 
 const commandText: Record<TaskCommandView["kind"], string> = { pause: "你暂停了这件", resume: "你让这件继续", revise: "你改了要求" };
 const commandState: Record<TaskCommandView["status"], string> = {
@@ -50,6 +56,7 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
 }) {
   const [q, setQ] = useState("");
   const [doneOpen, setDoneOpen] = useState(false);
+  const [recordOf, setRecordOf] = useState<{ id: string; name: string; duty: string }>();
   const [picked, setPicked] = useState<string | undefined>(() => hashTask(location.hash));
   const list = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLHeadingElement>(null);
@@ -110,25 +117,31 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
           </div>
           <Section title="目标"><p>{row.request || row.brief?.split("\n")[0]?.replace(/^要做什么：/, "") || row.title}</p></Section>
           <Section title="现在在哪一步">
+            {/* Design (taskDetail): a running task shows how far along it is, as a bar over the five stages. */}
+            {row.status === "RUNNING" && <progress className="job-progress" aria-label="进度" max={TASK_STAGES.length - 1} value={taskStage(row).at} />}
             <p className="task-now">{taskStepText(row)}</p>
             {!!row.steps?.length && <details className="task-steps"><summary>看全部 {row.stepCount ?? row.steps.length} 步</summary><StepList steps={row.steps} /></details>}
             {task && <TokensBlock task={task} />}
           </Section>
-          <Section title="谁在做"><p>{row.ownerKind === "sub" ? `${row.exec}（子 Bot）` : row.exec}</p>
+          <Section title="谁在做"><p>{row.ownerKind === "sub" ? `${row.exec}（子 Bot）` : row.exec}
+            {/* Design (taskDetail 谁在做): the sub-Bot's 档案与评价 opens from here too, not only from Bot 设置. */}
+            {task?.owner.kind === "sub" && task.owner.botId && <button type="button" className="text-link task-record"
+              onClick={() => setRecordOf({ id: task.owner.botId!, name: task.owner.name, duty: "" })}>档案与评价</button>}</p>
             {report && <div className="rail-report" data-tone={report.tone} aria-label="子 Bot 的汇报"><p>{report.text}</p>
               {!!row.report && Object.keys(row.report.artifacts).length > 0 && <ul aria-label="子 Bot 说的产物">
                 {Object.entries(row.report.artifacts).map(([k, v]) => <li key={k}>{k}：<code>{v}</code></li>)}</ul>}
               <small>这是子 Bot 自己说的，完成与否以独立验收为准。</small></div>}
           </Section>
-          <Section title="验收">{task ? <AcceptanceBlock task={task} /> : <p className="task-muted">还没到验收</p>}</Section>
+          <Section title="验收">{task && !beforeAcceptance(task) ? <AcceptanceBlock task={task} /> : <p className="task-muted">还没到验收</p>}</Section>
           <Section title="等你决定">{card || <p className="task-muted">没有要你决定的事。</p>}</Section>
           <Section title="改动和撤回">{task ? <Changes task={task} name={name} exec={row.exec} /> : <p className="task-muted">没有改动。</p>}</Section>
           <details className="task-more"><summary>更多信息</summary><TaskFacts row={row} mainName={name} /></details>
         </div>
         <div className="task-dock">
-          <button className="mb-primary" onClick={() => openSession(row)}>打开子会话</button>
+          <button className="mb-primary" onClick={() => openSession(row)}><Glyph name="chat" />打开子会话</button>
           {task && controls(task)}
         </div>
+        {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={() => { setRecordOf(undefined); openSession(row); }} />}
       </> : <p className="task-empty" role="status">{picked ? (data.loaded ? "正在读取这件任务…（找不到时，它可能已不在你的列表里）" : "正在读取任务…")
         : rows.length ? "选一个任务看详情" : "还没有任务"}</p>}
     </article>

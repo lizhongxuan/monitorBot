@@ -22,10 +22,10 @@ const card = (id = "c1", expiresAt = at(30), extra: Partial<TaskConfirmation> = 
 describe("按钮状态机", () => {
   it("每个状态的暂停、继续、修改与服务端规则一致", () => {
     const expected: Record<TaskStatus, [string, boolean, string]> = {
-      QUEUED: ["pause", true, "暂停"], RUNNING: ["pause", true, "暂停"], NEEDS_CONFIRM: ["pause", true, "暂停"],
-      PAUSING: ["pause", false, "正在暂停…"], PAUSED: ["resume", true, "继续"], UNKNOWN: ["pause", false, "暂停"],
+      QUEUED: ["pause", true, "暂停这件"], RUNNING: ["pause", true, "暂停这件"], NEEDS_CONFIRM: ["pause", true, "暂停这件"],
+      PAUSING: ["pause", false, "正在暂停…"], PAUSED: ["resume", true, "继续这件"], UNKNOWN: ["pause", false, "暂停这件"],
       // R6 P2-3: acceptance can be paused (the result is dropped).
-      CHECKING: ["pause", true, "暂停"], DONE: ["pause", false, "暂停"], FAILED: ["pause", false, "暂停"],
+      CHECKING: ["pause", true, "暂停这件"], DONE: ["pause", false, "暂停这件"], FAILED: ["pause", false, "暂停这件"],
       CANCELLED: ["resume", false, "已取消"],
     };
     for (const s of TASK_STATUSES) {

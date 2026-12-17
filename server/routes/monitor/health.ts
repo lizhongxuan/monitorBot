@@ -190,7 +190,7 @@ export function buildHealthResponse(
     severity: "warning", status: "RATE_LIMITED",
   });
   if (metrics.openGaps > 0) issues.push({
-    id: "open-gaps", title: "能力缺口待处理",
+    id: "open-gaps", title: "能力缺口等你决定",
     message: `${metrics.openGaps} 项数据/权限/能力缺口仍未关闭。`,
     severity: "warning", status: "OPEN",
   });

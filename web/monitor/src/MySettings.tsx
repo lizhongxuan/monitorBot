@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MonitorApiError, request } from "./api";
 import { MemorySettings } from "./MemorySettings";
+import { Glyph } from "./Navigation";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingAskView, SettingRowView, ToolRowView } from "./my-settings-contract";
 import { mineHash, SETTINGS_PATH } from "./my-settings-contract";
 import { pendingChanged } from "./pending-contract";
@@ -55,7 +56,13 @@ function useAnchor(ready: boolean) {
   }, [ready]);
 }
 
-export function MySettings({ name, say, toMain }: { name: string; say: (text: string) => void; toMain: () => void }) {
+// Design (minePage): the page's tab strip, 「我的设置」 on the left and 「Bot 设置」 on the right.
+function MineTabs({ botSettings }: { botSettings: (() => void) | undefined }) {
+  return <div className="tab-strip mine-tabs"><nav className="section-nav" aria-label="分类"><button aria-current="page">我的设置</button></nav>
+    {botSettings && <button type="button" className="mine-bot" onClick={botSettings}><Glyph name="sliders" />Bot 设置</button>}</div>;
+}
+
+export function MySettings({ name, say, toMain, botSettings }: { name: string; say: (text: string) => void; toMain: () => void; botSettings?: () => void }) {
   const [systemRing, setRing] = useState(systemRingOn);
   const [view, setView] = useState<MySettingsView>();
   const [error, setError] = useState("");
@@ -81,7 +88,7 @@ export function MySettings({ name, say, toMain }: { name: string; say: (text: st
   const change = (text: string) => <button type="button" className="compact ghost" onClick={() => say(text)}>改</button>;
   const waitBadge = (id: string | null) => id ? <span className="mine-wait">等你决定</span> : null;
 
-  if (!view) return <section className="panel mine-page" aria-label="设置"><div className="mine-wrap">
+  if (!view) return <section className="panel mine-page" aria-label="设置"><MineTabs botSettings={botSettings} /><div className="mine-wrap">
     <h1 tabIndex={-1}>我的设置</h1>{error ? <p className="mb-error" role="alert">{error}<button className="text-link" onClick={() => setTick(t => t + 1)}>重试</button></p>
       : <p role="status">正在读取…</p>}</div></section>;
 
@@ -90,7 +97,7 @@ export function MySettings({ name, say, toMain }: { name: string; say: (text: st
   const settingRow = (s: SettingRowView) => <div className="mine-row" id={"mine-row-" + rowId(s.key)} tabIndex={-1} key={s.key}>
     <div className="grow"><div className="mine-name"><span>{s.name}</span>{waitBadge(s.waiting)}</div>
       <b className="mine-value">{s.value}{s.isDefault && !s.pushed ? "（默认）" : ""}</b>
-      <small className="mine-meta">{s.pushed ? s.range : meta(s.last, name, `默认${s.defaultText}，${s.range}`)}</small></div>
+      <small className="mine-meta">{s.pushed ? s.range : meta(s.last, name, `默认${/^\d/.test(s.defaultText) ? " " : ""}${s.defaultText}，${s.range}`)}</small></div>
     <div className="mine-acts">{s.pushed ? null : <>{undo(s.last?.changeKey)}{change(SAY[s.key] ?? `${s.name.replace(/多久查一次$/, "")}每 `)}</>}</div>
   </div>;
 
@@ -149,20 +156,28 @@ export function MySettings({ name, say, toMain }: { name: string; say: (text: st
   </div>;
 
   const open = view.asks.filter(a => a.status === "OPEN");
-  return <section className="panel mine-page" aria-label="设置"><div className="mine-wrap stack">
+  // Design (mine 「响」是什么): what 响 means is a row of the 设置 list, right after 安静时段, with its own button.
+  const ringRow = <div className="mine-row" id="mine-row-ring" tabIndex={-1} key="ring">
+    <div className="grow"><div className="mine-name"><span>「响」是什么</span></div>
+      <b className="mine-value">标签页标题显示件数{systemRing ? "，并弹系统通知" : ""}</b>
+      <small className="mine-meta">你在别的窗口时，新来的事会让标签页标题显示件数：告警、等你决定的卡、一行告知都算。安静时段里只有告警和等你决定的卡响，一行告知不响
+        {systemRing ? "" : " · 系统通知要你点一次「也弹系统通知」：浏览器会问一次「允许显示通知吗」，你点允许才会弹"}</small></div>
+    <div className="mine-acts"><button type="button" className="compact" aria-pressed={systemRing} onClick={() => void setSystemRing(!systemRing).then(setRing)}>
+      {systemRing ? "不弹系统通知" : "也弹系统通知"}</button></div>
+  </div>;
+  const settingRows = view.settings.flatMap(s => s.key === "notice.quiet_hours" ? [settingRow(s), ringRow] : [settingRow(s)]);
+  if (!view.settings.some(s => s.key === "notice.quiet_hours")) settingRows.push(ringRow);
+  return <section className="panel mine-page" aria-label="设置"><MineTabs botSettings={botSettings} /><div className="mine-wrap stack">
     <div className="intro"><h1 tabIndex={-1}>我的设置</h1>
       <p>{name} 能替你改的东西都在这里：现在是什么、谁改的、你当时怎么说的。要改，直接跟 {name} 说一句；改错了点「撤回」。</p>
       {open.length > 0 && <p className="mine-here" data-count={open.length}>这一页有关的 {open.length} 件等你决定：{open.map(a => a.title).join("、")}。卡都在主会话，
         <button className="text-link" onClick={toMain}>去主会话</button>。</p>}
       {view.quietNow && <p className="mine-note">现在是安静时段：提醒照样当场出现，只是不响；告警和等你决定的卡照样弹。</p>}
-      {/* Roles review P1-8: what 响 means here: the tab title counts new things while you are elsewhere, and a system notice if you allow it. */}
-      <p className="mine-note mine-ring">「响」：你在别的窗口时，标签页标题会显示新来了几件{systemRing ? "，并弹系统通知" : ""}。安静时段里只有告警和等你决定的卡会响。
-        <button type="button" className="text-link" aria-pressed={systemRing} onClick={() => void setSystemRing(!systemRing).then(setRing)}>
-          {systemRing ? "不弹系统通知" : "也弹系统通知"}</button></p></div>
+      </div>
     {error && <p className="mb-error" role="alert">{error}</p>}
     {note && <p className="bot-saved" role="status">{note}</p>}
     <section className="mine-block" aria-labelledby="mine-h-settings"><h2 id="mine-h-settings" tabIndex={-1}>设置</h2>
-      <div className="mine-rows">{view.settings.map(settingRow)}</div></section>
+      <div className="mine-rows">{settingRows}</div></section>
     <section className="mine-block" aria-labelledby="mine-h-sources"><h2 id="mine-h-sources" tabIndex={-1}>数据来源和通知渠道</h2>
       <p className="mine-note">插件只是一份配置，不带代码。装插件、加通知渠道每次都要你点头。停用只能是你的意思，{name} 和子 Bot 自己停不了。</p>
       <div className="mine-rows">{view.plugins.length ? view.plugins.map(pluginRow) : <p className="mine-note">还没装插件。跟 {name} 说「帮我盯 GitHub 提交」或「告警也发我飞书」，或在下面贴一份插件配置。</p>}</div>

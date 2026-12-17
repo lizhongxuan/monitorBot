@@ -1,5 +1,5 @@
 import { Records } from "./Records";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { request } from "./api";
 import { Dialog, Glyph, SectionTabs, type Destination } from "./Navigation";
 import { auditLabel } from "./audit-labels";
@@ -12,15 +12,28 @@ export function Finder({items, close}: {items:Entry[];close:()=>void}) {
   const [query,setQuery] = useState("");
   const results = items.filter(r=>matches(r,query));
   const run = (r:Entry) => {close();r.target();};
-  return <Dialog title="工作台搜索" busy={false} close={close}>
-    <div className="finder">
-      <div className="mb-line"><Glyph name="search"/>
-        <input type="search" aria-label="搜索工作台" placeholder="搜索页面、事件、监控或需求" value={query}
-          onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing && results[0])run(results[0]);}}/>
-        <button className="drawer-close" aria-label="关闭搜索" onClick={close}>×</button>
-      </div>
-      <div>{results.map(r=><button key={r.id} onClick={()=>run(r)}><span>{r.title}</span><small>{r.kind}</small></button>)}
+  // The dialog focuses its first button (×) when it opens; the cursor belongs in the search box.
+  useEffect(()=>{ document.querySelector<HTMLInputElement>(".finder input")?.focus(); },[]);
+  // Design (quickFind): a titled dialog, one row per item (title, one line under it, ›), ↑ ↓ to move, Enter to open.
+  const move = (e:KeyboardEvent<HTMLElement>) => {
+    if (e.key!=="ArrowDown" && e.key!=="ArrowUp") return;
+    e.preventDefault();
+    const box=e.currentTarget.closest(".finder")!;
+    const rows=[...box.querySelectorAll<HTMLElement>(".finder-results button")];
+    const at=rows.indexOf(document.activeElement as HTMLElement);
+    const next=at+(e.key==="ArrowDown"?1:-1);
+    (next<0 ? box.querySelector<HTMLElement>("input") : rows[Math.min(rows.length-1,next)])?.focus();
+  };
+  return <Dialog title="查找事项与操作" busy={false} close={close}>
+    <div className="finder" onKeyDown={move}>
+      <header className="finder-head"><h2>查找事项与操作</h2>
+        <button className="drawer-close" aria-label="关闭搜索" onClick={close}>×</button></header>
+      <input type="search" aria-label="搜索工作台" placeholder="搜索子会话、事项、Bot 或操作" value={query}
+        onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter" && !e.nativeEvent.isComposing && results[0])run(results[0]);}}/>
+      <div className="finder-results">{results.map(r=><button key={r.id} onClick={()=>run(r)}>
+        <span><b>{r.title}</b><small>{r.detail || r.kind}</small></span><Glyph name="right"/></button>)}
       {!results.length && <p>没有匹配的记录</p>}</div>
+      <small className="finder-keys" aria-hidden="true">↑ ↓ 选择　Enter 打开　Esc 关闭</small>
     </div>
   </Dialog>;
 }
@@ -79,7 +92,7 @@ export function Desk({todo,events,mode,canChat,navigate,refresh,detail,problem}:
       <div className="desk-queue">
         {problem}
         {rows.map(row=><button key={row.id} aria-current={row===current&&(!narrow||selection)?"true":undefined} className="desk-item" onClick={()=>choose(row.id)}>
-          <i data-kind={row.kind}><Glyph name={row.kind==="审核"?"requests":row.kind==="权限"?"capabilities":row.kind==="风险"?"risk":"health"}/></i>
+          <i data-kind={row.kind}><Glyph name={row.kind==="审核"?"requests":row.kind==="权限"?"capabilities":row.kind==="风险"?"risk":row.kind==="判不了"?"tasks":"health"}/></i>
           <span title={row.title}><strong>{row.compactTitle ?? row.title}</strong><small>{row.detail}</small></span><time>{row.time}</time>
         </button>)}
         {!rows.length && !problem && <div className="desk-empty">{query||filter?"没有匹配项":mode==="todo"?"没有要处理的异常":"还没有异常"}

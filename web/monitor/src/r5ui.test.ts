@@ -143,7 +143,7 @@ describe("UI P2-7 状态一致", () => {
     expect(taskControls({ status: "DONE", monitor: { everyMinutes: 5, watching: true, runs: 1 } }, null).primary).toMatchObject({ kind: "pause", enabled: true, label: "暂停监控" });
     expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, paused: true, runs: 1 } }, null).primary).toMatchObject({ kind: "resume", label: "继续监控" });
     // R6 P2-10: paused before its first pass, it is re-done, not "继续监控".
-    expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, runs: 0 } }, null).primary).toMatchObject({ kind: "resume", label: "继续" });
+    expect(taskControls({ status: "PAUSED", monitor: { everyMinutes: 5, watching: false, runs: 0 } }, null).primary).toMatchObject({ kind: "resume", label: "继续这件" });
   });
 });
 
