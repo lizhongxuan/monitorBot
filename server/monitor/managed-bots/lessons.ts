@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { learningFlag } from "../../config.ts";
 import { tellNotice } from "../notice-reminders.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
@@ -30,15 +29,10 @@ const clip = (s: string, n: number) => { const c = [...s.trim()]; return c.lengt
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
-/**
- * 8.3 step 2 / P1-06: MONITOR_LEARNING=0 stops every lesson write, carry and retirement; acceptance and rework go on.
- * loadConfig checks the flag at start-up (config.ts learningFlag, only 0 or 1) and this reads it with the same rule.
- * shortcut: read from the environment per call instead of passing AppConfig.learning through every lesson caller
- * (runner, tools, revoke, task-runner); pass it down if the flag ever has to change without a restart.
- */
-export function learningEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return learningFlag(env);
-}
+// 8.3 step 2 / P1-06: MONITOR_LEARNING=0 stops every lesson write, carry and retirement; acceptance and rework go on.
+// loadConfig reads the flag once (config.ts learningFlag, only 0 or 1) into AppConfig.learning; every function below
+// that writes, carries or retires takes it as `learning` from its caller (task-runner, runner via ManagedDeps, the
+// tool gateway via GatewayEnv, the routed controls via ConcurrentMessages). Nothing here reads the environment.
 
 /** The rework note used when the main Bot gave no usable answer (runner.improve). */
 export const FALLBACK_NOTE = "请对照验收证据逐项修正。";
@@ -233,18 +227,13 @@ export function fitTemplates(rows: readonly LiveRow[], facts: RequirementFacts):
  * What a new task of the capability carries (P0-02, P1-01): the reviewed templates of its live lessons, filled from
  * this task's own requirement and checks, most repeated first. Free text and rows without a check item never go.
  */
-export async function lessonBrief(tx: StoreTransaction, capability: string, current: { spec: string; checks: readonly Check[] }): Promise<LessonBrief> {
-  if (!learningEnabled()) return NO_LESSONS(false);
+export async function lessonBrief(tx: StoreTransaction, capability: string, current: { spec: string; checks: readonly Check[] }, learning: boolean): Promise<LessonBrief> {
+  if (!learning) return NO_LESSONS(false);
   const items = TEMPLATES.map(t => t.item);
   const rows = (await tx.query<LiveRow>(`SELECT id,check_key,content_version,state_version FROM monitor_improvement_records WHERE ${scoped}
     AND capability=$4 AND check_key=ANY($5::text[]) AND origin='acceptance' AND invalidated_at IS NULL AND retired_at IS NULL
     ORDER BY hits DESC,last_hit_at DESC,id LIMIT 50`, [...owner(tx), capability, items])).rows;
   return fitTemplates(rows, requirementFacts(current.spec, current.checks));
-}
-
-/** The lines alone (tools and older callers). Without the task's requirement no template applies, so nothing is carried. */
-export async function carriedLessons(tx: StoreTransaction, capability: string, current: { spec: string; checks: readonly Check[] } = { spec: "", checks: [] }) {
-  return (await lessonBrief(tx, capability, current)).lines;
 }
 
 /** Before a brief is sent (5.4): true when a lesson in it was invalidated, retired or changed since it was assembled. */
@@ -327,7 +316,7 @@ async function recordHit(tx: StoreTransaction, h: Hit): Promise<LessonHit> {
   return { id: row.id, hits: row.hits, counted: true, invalidated: row.invalidated };
 }
 
-export interface ReworkMiss { capability: string; taskId: string; revision: number; attempt: number; operationId?: string }
+export interface ReworkMiss { capability: string; taskId: string; revision: number; attempt: number; operationId?: string; learning: boolean }
 
 /**
  * A rework of (task, revision, attempt) started: each failed item of that attempt's committed acceptance is one fact,
@@ -335,7 +324,7 @@ export interface ReworkMiss { capability: string; taskId: string; revision: numb
  * rework letter is not read: it belongs to this rework only (P0-02).
  */
 export async function recordReworkLesson(tx: StoreTransaction, m: ReworkMiss): Promise<LessonHit[]> {
-  if (!learningEnabled() || !CAPABILITY.test(m.capability)) return [];
+  if (!m.learning || !CAPABILITY.test(m.capability)) return [];
   const result = (await tx.query<{ id: string; checks: CheckResult[] }>(`SELECT id,checks FROM monitor_task_acceptance_results WHERE ${scoped}
     AND task_id=$4 AND task_revision=$5 AND attempt=$6 AND verdict='FAILED'`, [...owner(tx), m.taskId, m.revision, m.attempt])).rows[0];
   if (!result) return [];
@@ -356,8 +345,8 @@ export async function recordReworkLesson(tx: StoreTransaction, m: ReworkMiss): P
  * current revision is kept as a reference, never counted as a second failure.
  */
 export async function recordToolLesson(tx: StoreTransaction, input: { capability: string; lesson: string; taskId: string;
-  severity: "low" | "medium" | "high"; operationId: string }): Promise<LessonHit | undefined> {
-  if (!learningEnabled()) return;
+  severity: "low" | "medium" | "high"; operationId: string; learning: boolean }): Promise<LessonHit | undefined> {
+  if (!input.learning) return;
   const ref = (await tx.query<{ id: string; revision: number }>(`SELECT a.id,t.revision FROM monitor_tasks t LEFT JOIN monitor_task_acceptance_results a
       ON a.organization_id=t.organization_id AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.task_revision=t.revision
        AND a.verdict='FAILED'
@@ -400,8 +389,8 @@ export function retireCount(lesson: { checkKey: string | null; lastHitAt: Date; 
  * After a task of the capability passed or ended: lessons whose item did not fail in RETIRE_AFTER tasks in a row that
  * could check it are retired, told at once as one line (D1), and can be taken back with D5.
  */
-export async function retireLessons(tx: StoreTransaction, capability: string, bot?: { id: string; name: string }): Promise<number> {
-  if (!learningEnabled()) return 0;
+export async function retireLessons(tx: StoreTransaction, capability: string, learning: boolean, bot?: { id: string; name: string }): Promise<number> {
+  if (!learning) return 0;
   const live = (await tx.query<{ id: string; check_key: string; last_hit_at: Date }>(`SELECT id,check_key,last_hit_at FROM monitor_improvement_records
     WHERE ${scoped} AND capability=$4 AND check_key IS NOT NULL AND retired_at IS NULL AND invalidated_at IS NULL FOR UPDATE`, [...owner(tx), capability])).rows;
   if (!live.length) return 0;
@@ -433,11 +422,12 @@ export async function retireLessons(tx: StoreTransaction, capability: string, bo
 }
 
 /** D6: a task of a sub-Bot ended without passing (the owner ended it): it may be the 30th task without the miss. */
-export async function retireAfterEnd(tx: StoreTransaction, taskId: string): Promise<number> {
+export async function retireAfterEnd(tx: StoreTransaction, taskId: string, learning: boolean): Promise<number> {
+  if (!learning) return 0;
   const bot = (await tx.query<{ id: string; name: string; capability: string }>(`SELECT b.id::text AS id, b.name, b.capability FROM monitor_tasks t
     JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`,
     [...owner(tx), taskId])).rows[0];
-  return bot ? retireLessons(tx, bot.capability, { id: bot.id, name: bot.name }) : 0;
+  return bot ? retireLessons(tx, bot.capability, learning, { id: bot.id, name: bot.name }) : 0;
 }
 
 // ----- the sub-Bot page -----

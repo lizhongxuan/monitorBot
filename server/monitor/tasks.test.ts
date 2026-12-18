@@ -16,7 +16,11 @@ import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
 import { readChoice } from "../routes/monitor/turn-decision.ts";
-import { activeTargets, beginRouting, finishRouting, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+
+// The routed turn with learning on (AppConfig.learning as loadConfig sets it by default).
+type Route = Parameters<typeof routeTurn>;
+const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4]) => routeTurn(tx, actor, origin, id, choice, true);
 import { acceptTask, getTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,

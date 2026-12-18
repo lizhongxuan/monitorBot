@@ -31,7 +31,7 @@ import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledg
 // holder can only append to the archive of its own revision.
 
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger"> & Partial<Pick<AppConfig, "sessionSecret" | "toolGateway">>; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger" | "learning"> & Partial<Pick<AppConfig, "sessionSecret" | "toolGateway">>; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 // R5 line H: OpenMausBot's default per-Bot thread limit (PA-04), used when the config names none.
 export const DEFAULT_TASK_MAX_RUNNING = 16;
 const LOCAL_QUEUE_MS = 3_000;
@@ -161,7 +161,8 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
     if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
     return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}),
-      ...(deps.config.ledger ? { ledger: true } : {}), ...(deps.config.toolGateway ? { gateway: deps.config.toolGateway.url } : {}) }, scope, job);
+      ...(deps.config.ledger ? { ledger: true } : {}), ...(deps.config.toolGateway ? { gateway: deps.config.toolGateway.url } : {}),
+      learning: deps.config.learning !== false }, scope, job);
   }
   throw new Error("UNKNOWN_JOB_KIND");
 }
@@ -217,7 +218,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
     // 飞轮 P1-01: the brief and the list of lessons in it (no text); the send boundary checks the list is still current.
-    const built = task.managed_bot_id ? await managedBrief(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
+    const built = task.managed_bot_id ? await managedBrief(tx, p.taskId, p.revision, task.spec, task.receipt,
+      { ledger: !!config.ledger, learning: config.learning !== false }) : undefined;
     // Per-task authorization: a sub-Bot version with its own gateway gets this attempt's task key in every message of it.
     const server = (profile as Binding).managed?.server;
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
@@ -721,7 +723,7 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
       : cancelling ? ("已取消，产物已保留：" + cancel).slice(0, 500) : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
     if (!await writeBack(tx, key, { status, summary })) return;
     // D6: the owner's cancel ended it; it may be one more task of the capability without the miss.
-    if (status === "CANCELLED") await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, p.taskId);
+    if (status === "CANCELLED") await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, p.taskId, config.learning !== false);
     if (status === "QUEUED" && cancel) await tx.query(`UPDATE monitor_tasks SET cancel_reason=NULL WHERE organization_id=$1 AND project_id=$2
       AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId]);
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,

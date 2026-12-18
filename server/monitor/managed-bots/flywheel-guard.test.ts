@@ -10,15 +10,27 @@ import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { acceptTask, ensureMainSession } from "../tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
-import { recordLesson } from "../tools/handlers.ts";
+import { recordLesson as noteLesson } from "../tools/handlers.ts";
 import { openRevokeCard, recentChanges, revokeChange } from "../revoke.ts";
 import { checkName, verify } from "./acceptance.ts";
 import { selectionName, selectionProblem, type SelectionCheck } from "./selection.ts";
 import { selectionForTask } from "./selection-input.ts";
 import { improvePrompt, parseImprovement, type Check, type SubBotSpec } from "./spec.ts";
-import { capabilityRecord, ITEMS, lessonBrief, manifestStale, recordReworkLesson, requirementFacts, retireAfterEnd, retireCount, retireLessons,
-  TEMPLATES, type RetireRun } from "./lessons.ts";
-import { managedBrief, managedMessage } from "./runner.ts";
+import { capabilityRecord, ITEMS, lessonBrief as briefFor, manifestStale, recordReworkLesson as recordMiss, requirementFacts, retireAfterEnd as retireEnded,
+  retireCount, retireLessons as retireFor, TEMPLATES, type RetireRun } from "./lessons.ts";
+import { managedBrief as briefOf, managedMessage as messageOf } from "./runner.ts";
+
+// Learning on, as loadConfig sets AppConfig.learning by default; the MONITOR_LEARNING=0 case below passes false itself.
+const lessonBrief = (tx: StoreTransaction, capability: string, current: Parameters<typeof briefFor>[2]) => briefFor(tx, capability, current, true);
+const recordReworkLesson = (tx: StoreTransaction, m: Omit<Parameters<typeof recordMiss>[1], "learning">) => recordMiss(tx, { ...m, learning: true });
+const retireAfterEnd = (tx: StoreTransaction, taskId: string) => retireEnded(tx, taskId, true);
+const retireLessons = (tx: StoreTransaction, capability: string) => retireFor(tx, capability, true);
+const managedBrief = (tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string) =>
+  briefOf(tx, taskId, revision, spec, receipt, { learning: true });
+const managedMessage = (tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string) =>
+  messageOf(tx, taskId, revision, spec, receipt, { learning: true });
+const recordLesson = (tx: StoreTransaction, capability: string, lesson: string, taskId: string, severity: "low" | "medium" | "high", operationId: string) =>
+  noteLesson(tx, capability, lesson, taskId, severity, operationId, true);
 
 // 数据飞轮第四版 8.3 step 2 and review P0-02, P0-03, P1-01, P1-02. The experiments of tests/monitor/flywheel-review.mjs
 // (transfer, ownerInvalidation, A-B-A, clipping, retirement) as target assertions; their base (ccbb923) outcomes are in
@@ -307,19 +319,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: lessons ne
     expect(await tx(x => manifestStale(x, brief.manifest))).toBe(true);
   });
 
-  // 8.3 step 2: "禁用学习仍能验收和返工". The rework path itself (runner.improve) is covered by managed.test.ts run with
-  // MONITOR_LEARNING=0 (B handover); here: nothing is read or written, and the brief still goes out.
-  it("MONITOR_LEARNING=0 writes, carries and retires nothing, and the first message is still made", async () => {
+  // 8.3 step 2: "禁用学习仍能验收和返工". AppConfig.learning=false (MONITOR_LEARNING=0) reaches each function from its
+  // caller (no environment is read here); nothing is read or written, and the brief still goes out.
+  it("learning off (AppConfig.learning=false) writes, carries and retires nothing, and the first message is still made", async () => {
     const id = await bot("off-test");
     const t = await bound(id, "导出订单", [headerCheck]);
     await failed(t.id, [{ name: checkName(headerCheck), ok: false }]);
+    // Even with MONITOR_LEARNING=1 in the environment, the flag the caller passes decides.
     const saved = process.env.MONITOR_LEARNING;
-    process.env.MONITOR_LEARNING = "0";
+    process.env.MONITOR_LEARNING = "1";
     try {
-      expect(await rework("off-test", t.id)).toEqual([]);
-      expect(await tx(x => recordLesson(x, "off-test", "导出后核对表头", t.id, "medium", "tool-off"))).toBeUndefined();
-      expect(await tx(x => retireLessons(x, "off-test"))).toBe(0);
-      const brief = await tx(x => managedBrief(x, t.id, 1, "导出订单，表头为 订单号、金额。", t.receipt));
+      expect(await tx(x => recordMiss(x, { capability: "off-test", taskId: t.id, revision: 1, attempt: 1, operationId: "job-off", learning: false }))).toEqual([]);
+      expect(await tx(x => noteLesson(x, "off-test", "导出后核对表头", t.id, "medium", "tool-off", false))).toBeUndefined();
+      expect(await tx(x => retireFor(x, "off-test", false))).toBe(0);
+      expect(await tx(x => retireEnded(x, t.id, false))).toBe(0);
+      const brief = await tx(x => briefOf(x, t.id, 1, "导出订单，表头为 订单号、金额。", t.receipt, { learning: false }));
       expect(brief!.message).toContain("需求：\n导出订单");
       expect(brief!.manifest).toEqual({ version: 1, learning: false, carried: [], skipped: [] });
     } finally { if (saved === undefined) delete process.env.MONITOR_LEARNING; else process.env.MONITOR_LEARNING = saved; }

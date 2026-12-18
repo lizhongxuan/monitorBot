@@ -9,7 +9,7 @@ import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type Com
 import { recordSources } from "../provenance.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
-import { carriedLessons, invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
+import { invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
 import { buildHealthResponse } from "../../routes/monitor/health.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -127,7 +127,7 @@ async function revokeTaskKeysTx(tx: StoreTransaction, taskId: string, reason: st
 const taskCancel: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
   await tx.query("SELECT set_config('app.actor','moni',true)");
-  const { task: now, stopping } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300) });
+  const { task: now, stopping } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300), learning: ctx.env.learning });
   await revokeTaskKeysTx(tx, t.id, "cancelled");
   const live = (await listGrants(tx, t.id)).items.filter(g => g.state === "active");
   for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + clip(String(args.reason), 100));
@@ -169,7 +169,7 @@ const taskReject: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks x JOIN monitor_managed_bots b ON b.id::text=x.managed_bot_id
     WHERE x.organization_id=$1 AND x.project_id=$2 AND x.user_id=$3 AND x.id=$4`, [...owner(tx), t.id])).rows[0]?.capability;
   // 飞轮 P0-03: one fact per tool call, a candidate on the sub-Bot page (never carried into a brief by itself).
-  const lesson = cap ? await recordLesson(tx, cap, "上次被打回：" + failed.join("；"), t.id, "medium", requestId(ctx)) : undefined;
+  const lesson = cap ? await recordLesson(tx, cap, "上次被打回：" + failed.join("；"), t.id, "medium", requestId(ctx), ctx.env.learning) : undefined;
   return json({ task: line(task), command: c.status, round: done + 1, ...(lesson ? { lesson: lesson.id, hits: lesson.hits } : {}) });
 });
 
@@ -525,12 +525,9 @@ const monitorStatus: Handler = async ctx => inTx(ctx, async tx => {
  * brief by itself. undefined when learning is off (MONITOR_LEARNING=0).
  */
 export async function recordLesson(tx: StoreTransaction, capability: string, lesson: string, taskId: string, severity: "low" | "medium" | "high",
-  operationId: string = randomUUID()) {
-  return recordToolLesson(tx, { capability, lesson: clip(lesson, 500), taskId, severity, operationId });
+  operationId: string, learning: boolean) {
+  return recordToolLesson(tx, { capability, lesson: clip(lesson, 500), taskId, severity, operationId, learning });
 }
-
-/** The lessons a new task carries (lessons.ts carriedLessons; the brief itself uses lessonBrief with the task's requirement). */
-export const lessonsFor = carriedLessons;
 
 const CANDIDATE_NOTE = "已记进这类子 Bot 的改进档案（主人在子 Bot 页面能看到、能作废）。它是候选，不会自动带给以后的任务；" +
   "主人明确要以后都这样做时，用 user_profile_write 记成偏好。";
@@ -543,7 +540,7 @@ const improvementWrite: Handler = async (ctx, args) => inTx(ctx, async tx => {
   if (!args.capability || !args.lesson || !args.task) throw new ToolError("VALIDATION_ERROR", "写教训要 capability、lesson 和来源任务 task（没有来源不收）。");
   if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(String(args.capability))) throw new ToolError("VALIDATION_ERROR", "capability 是子 Bot 的主能力标签，如 csv-export。");
   const t = await findTask(tx, args.task);
-  const r = await recordLesson(tx, String(args.capability), String(args.lesson), t.id, (args.severity as "low") ?? "medium", requestId(ctx));
+  const r = await recordLesson(tx, String(args.capability), String(args.lesson), t.id, (args.severity as "low") ?? "medium", requestId(ctx), ctx.env.learning);
   if (!r) return json({ recorded: false, note: "学习已关闭（MONITOR_LEARNING=0），这条没有记下。" });
   return json({ record: r.id, hits: r.hits, ...(r.invalidated ? { invalidated: true } : {}), note: r.invalidated
     ? "这条主人或 moni 作废过：这次只记下又出现了一次，仍是作废，只有主人撤回作废才会放回。" : CANDIDATE_NOTE,
@@ -712,7 +709,7 @@ export async function disableBot(tx: StoreTransaction, botId: string, why: strin
  * Design 6.1: temporary sub-Bots whose time is up. Their unfinished tasks are cancelled (a running one is
  * stopped first), every grant of those tasks is revoked, then the Bot is disabled. Returns how many ended.
  */
-export async function expireTemporaryBots(tx: StoreTransaction, now: Date) {
+export async function expireTemporaryBots(tx: StoreTransaction, now: Date, learning: boolean) {
   const due = (await tx.query<{ id: string; name: string }>(`SELECT id,name FROM monitor_managed_bots WHERE organization_id=$1 AND project_id=$2
     AND user_id=$3 AND expires_at<=$4 AND status IN ('CREATING','TRIAL','ACTIVE') ORDER BY expires_at LIMIT 20 FOR UPDATE SKIP LOCKED`, [...owner(tx), now])).rows;
   for (const b of due) {
@@ -720,7 +717,7 @@ export async function expireTemporaryBots(tx: StoreTransaction, now: Date) {
       AND managed_bot_id=$4 AND status NOT IN ('DONE','FAILED','CANCELLED')`, [...owner(tx), b.id])).rows;
     let grants = 0;
     for (const t of tasks) {
-      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期" });
+      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期", learning });
       await revokeTaskKeysTx(tx, t.id, "bot_expired");
       for (const g of (await listGrants(tx, t.id)).items.filter(g => g.state === "active")) { await revokeGrant(tx, g.id, "临时子 Bot 到期"); grants++; }
     }

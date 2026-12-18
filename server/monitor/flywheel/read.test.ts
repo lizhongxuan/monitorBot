@@ -118,7 +118,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("flywheel reconcile: 
         VALUES ($1,$2,$3,$4,1,$5::jsonb,2,'/tmp/x')`, [...owner(t), c, JSON.stringify([check])]);
       await t.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
         VALUES ($1,$2,$3,$4,$5,1,1,'FAILED',$6::jsonb)`, [...owner(t), randomUUID(), c, JSON.stringify([{ name: checkName(check), ok: false, detail: "缺少列：金额" }])]);
-      await recordReworkLesson(t, { capability: "orders-r2b", taskId: c, revision: 1, attempt: 1, operationId: "job-c" });
+      await recordReworkLesson(t, { capability: "orders-r2b", taskId: c, revision: 1, attempt: 1, operationId: "job-c", learning: true });
       await recordSources(t, c, 1, [{ kind: "task_request", id: "rq-c", speaker: "user", role: "requirement", body: "导出订单，表头为 订单号、金额。" }]);
       await fixChildren(t, "client-split", [{ kind: "task", payload: ["x"] }, { kind: "task", payload: ["y"] }]);
       await recordSubmission(t, { taskId: c, revision: 1, attempt: 1, holderSeq: 1, sendId: "send-c", mode: "fresh", reason: "dispatch",

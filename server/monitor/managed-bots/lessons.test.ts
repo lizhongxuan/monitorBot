@@ -7,13 +7,19 @@ import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { acceptTask, ensureMainSession } from "../tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
-import { lessonsFor } from "../tools/handlers.ts";
 import { openRevokeCard, recentChanges, restoreRevocation, revokeChange } from "../revoke.ts";
 import { checkName, INPUTS_CHANGED } from "./acceptance.ts";
 import { selectionName } from "./selection.ts";
 import type { Check } from "./spec.ts";
-import { capabilityRecord, carriedLessons, checkItems, fitTemplates, invalidateLesson, ITEMS, lessonBrief, LESSONS_CHARS, recordReworkLesson,
-  requirementFacts, retireLessons, RETIRE_AFTER, scorecard, scorecardWords } from "./lessons.ts";
+import { capabilityRecord, checkItems, fitTemplates, invalidateLesson, ITEMS, lessonBrief as briefFor, LESSONS_CHARS, recordReworkLesson as recordMiss,
+  requirementFacts, retireLessons as retireFor, RETIRE_AFTER, scorecard, scorecardWords } from "./lessons.ts";
+
+// Learning on, as loadConfig sets AppConfig.learning by default (flywheel-guard.test.ts covers it off).
+const lessonBrief = (tx: StoreTransaction, capability: string, current: Parameters<typeof briefFor>[2]) => briefFor(tx, capability, current, true);
+const carriedLessons = async (tx: StoreTransaction, capability: string, current: Parameters<typeof briefFor>[2] = { spec: "", checks: [] }) =>
+  (await lessonBrief(tx, capability, current)).lines;
+const recordReworkLesson = (tx: StoreTransaction, m: Omit<Parameters<typeof recordMiss>[1], "learning">) => recordMiss(tx, { ...m, learning: true });
+const retireLessons = (tx: StoreTransaction, capability: string, bot?: { id: string; name: string }) => retireFor(tx, capability, true, bot);
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -142,7 +148,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     expect(await tx(t => carriedLessons(t, "lesson-export", csvTask))).toEqual(["交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。"]);
     // A task the template does not fit carries nothing; without a requirement, nothing either.
     expect(await tx(t => carriedLessons(t, "lesson-export", { spec: "写摘要", checks: [fileCheck] }))).toEqual([]);
-    expect(await tx(t => lessonsFor(t, "lesson-export"))).toEqual([]);
+    expect(await tx(t => carriedLessons(t, "lesson-export"))).toEqual([]);
     // An attempt that passed, or a different miss, is not this lesson.
     const t3 = await task("导出订单 3");
     await accepted(null, t3, 1, "FAILED", 0, 1, [{ name: checkName(fileCheck), ok: false }], [fileCheck]);
@@ -190,7 +196,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     await missHeader(null, t);
     const [made] = await rework("page-export", t);
     const { recordLesson } = await import("../tools/handlers.ts");
-    await tx(x => recordLesson(x, "page-export", "交付前跑一遍类型检查", t, "medium", "tool-call-1"));
+    await tx(x => recordLesson(x, "page-export", "交付前跑一遍类型检查", t, "medium", "tool-call-1", true));
     const record = await tx(x => capabilityRecord(x, "page-export"));
     // Newest first at equal hits.
     expect(record.lessons.map(l => [l.lesson, l.carried, l.carry])).toEqual([
@@ -248,10 +254,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     const { retireAfterEnd } = await import("./lessons.ts");
     // Ended before any acceptance: says nothing about the miss.
     const none = await ended("结束 没验收");
-    expect(await tx(t => retireAfterEnd(t, none))).toBe(0);
-    // Ended after a different miss: the 30th task without this one.
+    expect(await tx(t => retireAfterEnd(t, none, true))).toBe(0);
+    // Ended after a different miss: the 30th task without this one (with learning off it retires nothing).
     const other = await ended("结束 别的错", [{ name: checkName(headerCheck), ok: true }, { name: "文件存在 orders.csv", ok: false }]);
-    expect(await tx(t => retireAfterEnd(t, other))).toBe(1);
+    expect(await tx(t => retireAfterEnd(t, other, false))).toBe(0);
+    expect(await tx(t => retireAfterEnd(t, other, true))).toBe(1);
     expect(await tx(t => carriedLessons(t, "ended-export", csvTask))).toEqual([]);
   });
 
@@ -265,7 +272,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     await q("UPDATE monitor_tasks SET managed_bot_id=$2, status='CANCELLED' WHERE id=$1", [again, id]);
     await missHeader(id, again);
     const { retireAfterEnd } = await import("./lessons.ts");
-    expect(await tx(t => retireAfterEnd(t, again))).toBe(0);
+    expect(await tx(t => retireAfterEnd(t, again, true))).toBe(0);
     await accepted(id, await task("又犯 之后"), 1, "PASSED", 0);
     expect(await tx(t => retireLessons(t, "again-export"))).toBe(0);
     expect(await tx(t => carriedLessons(t, "again-export", csvTask))).toHaveLength(1);

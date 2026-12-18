@@ -216,7 +216,7 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
     preference:choice.action==="preference",refuseAll:!!row.reply_to || choice.action==="preference"} satisfies StartReply;
 }
 
-async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, row: Row, choice: Choice | undefined):Promise<Dispatch|void> {
+async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, row: Row, choice: Choice | undefined, learning: boolean):Promise<Dispatch|void> {
   const keys=owner(tx);
   const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text,action,id);
   if (!choice) return finish(row.routing.semantic ? "我没能核对这条消息，未执行操作。请重新发送。" : unclear);
@@ -294,7 +294,7 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       if (!row.routing.semantic || !row.message.includes(choice.evidence) || target.revision!==task.revision ||
           task.status!==target.status || row.reply_to) return finish(changed);
       if (choice.action==="cancel") {
-        const result=await cancelTask(tx,target.id,{requestId,reason:row.message});
+        const result=await cancelTask(tx,target.id,{requestId,reason:row.message,learning});
         return finish(name+(result.stopping ? "正在取消。" : "已取消。"),"cancel",target.id);
       }
       const result=await commandTask(tx,target.id,{requestId,kind:choice.action,expectedRevision:target.revision});
@@ -378,12 +378,13 @@ async function readPending(tx:StoreTransaction,id:string,lock=false){
 }
 
 // Serialize just the final mutation, never the upstream calls. A completed turn cannot apply twice.
-export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:string, id:string, choice:Choice|undefined) {
+// learning: AppConfig.learning (飞轮 P1-06), for a spoken cancel (it may retire the capability's lessons).
+export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:string, id:string, choice:Choice|undefined, learning:boolean) {
   const before=await readPending(tx,id);
   if (!before) return;
   await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`,[...owner(tx),before.chat_id]);
   const row=await readPending(tx,id,true);
-  if (row) return applyChoice(tx,actor,origin,row,choice);
+  if (row) return applyChoice(tx,actor,origin,row,choice,learning);
 }
 
 // A distinct, tool-restricted planning thread per message. Reopening a conversation only resumes inspection.
@@ -393,8 +394,9 @@ export class ConcurrentMessages {
   private database: MonitorDatabase;
   private origin: string;
   private revise: (actor:Actor,revision:Dispatch)=>Promise<void>;
-  constructor(database:MonitorDatabase, origin:string, revise:(actor:Actor,revision:Dispatch)=>Promise<void>){
-    this.database=database;this.origin=origin;this.revise=revise;
+  private learning: boolean;
+  constructor(database:MonitorDatabase, origin:string, revise:(actor:Actor,revision:Dispatch)=>Promise<void>, learning:boolean){
+    this.database=database;this.origin=origin;this.revise=revise;this.learning=learning;
   }
 
   start(actor:Actor,id:string) {
@@ -412,7 +414,7 @@ export class ConcurrentMessages {
   async close() { this.closing=true; await Promise.all(this.active.values()); }
 
   private async finish(actor:Actor,id:string,choice:Choice|undefined) {
-    const revision = await this.database.transaction(storeScope(actor),tx=>finishRouting(tx,actor,this.origin,id,choice));
+    const revision = await this.database.transaction(storeScope(actor),tx=>finishRouting(tx,actor,this.origin,id,choice,this.learning));
     if (revision) await this.revise(actor, revision);
   }
 

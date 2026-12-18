@@ -228,10 +228,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   let headers: Record<string, string>;
   // The app's config object: the tool registry test turns toolGateway on and off in place.
   let cfg!: AppConfig;
+  let savedDailyLimit: string | undefined;
   // PA-21 L2: the ledger is off for the PA-05 tests (as before) and on for the blocked-route test.
   let ledger = false;
   const deps = () => ({ database, config: { localTaskOrigin: origin, workspaceRoot: root, ledger, sessionSecret: cfg.sessionSecret,
-    ...(cfg.toolGateway ? { toolGateway: cfg.toolGateway } : {}) }, managed: { root } });
+    ...(cfg.toolGateway ? { toolGateway: cfg.toolGateway } : {}), ...(cfg.learning !== undefined ? { learning: cfg.learning } : {}) }, managed: { root } });
 
   const api = (method: "GET" | "POST", url: string, payload?: object) =>
     app.inject({ method, url: "/api/monitor" + url, headers, ...(payload ? { payload } : {}) });
@@ -314,9 +315,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     headers = { cookie: String(res.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": res.json().csrfToken as string };
     await database.transaction(user, tx => tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
       VALUES ($1,$2,$3,$4,'main',$5)`, [ORG, PROJECT, USER, origin, JSON.stringify({ id: "main", name: "moni", instanceId: "local", model: "demo", intensity: "" })]));
+    // The whole file runs well over the default 300 task runs a day; the cases about the limit set it themselves.
+    savedDailyLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
+    process.env.MONITOR_TASK_DAILY_LIMIT = "100000";
   }, 30_000);
 
   afterAll(async () => {
+    if (savedDailyLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedDailyLimit;
     if (app) await app.close();
     fake.server.close();
     await rm(root, { recursive: true, force: true });
@@ -447,7 +452,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(unk!.status).toBe("UNKNOWN");
     fake.bots.set(unk!.upstream_bot_id, { id: unk!.upstream_bot_id, name: "late", approvalMode: "ask", modelSelection: { instanceId: "opencode", model: "m1" } });
     // The sweep finishes the interrupted reclaim and removes the UNKNOWN one (delete upstream, then RECLAIMED).
-    await sweepManaged({ database, origin, root }, user);
+    await sweepManaged({ database, origin, root, learning: true }, user);
     expect(fake.bots.has(v!.upstream_bot_id)).toBe(false);
     expect(fake.bots.has(unk!.upstream_bot_id)).toBe(false);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2", [bot!.id, bot!.active_version]))[0]!.status).toBe("RECLAIMED");
@@ -677,7 +682,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   it("revokes expired temporary tools and reclaims idle, retired and rejected sub-Bots; rollback only to kept versions", async () => {
     const [v2] = await q<{ upstream_bot_id: string }>("SELECT upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]);
-    const d = { database, origin, root };
+    const d = { database, origin, root, learning: true };
     // Design P2-1: grantTemporaryTools is gone; a temporary grant an older install left behind is still revoked by the sweep.
     fake.bots.get(v2!.upstream_bot_id)!.toolScope!.allow = ["native:*", "native:shell"];
     await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET temporary_grant=jsonb_build_object('tools',jsonb_build_array('native:shell'),
@@ -1248,7 +1253,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const gone = await moni("bot_disable", { bot: botId, reason: "不再需要" });
     expect(gone.error, gone.text).toBe(false);
     expect((await status()).status).toBe("RECLAIMED");
-    await sweepManaged({ database, origin, root }, user);
+    await sweepManaged({ database, origin, root, learning: true }, user);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [botId])).map(r => r.status))
       .toEqual(["RECLAIMED", "RECLAIMED"]);
   });
@@ -1527,7 +1532,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   });
 
   it("answers a trial run's permission card inside the fixed folder with an audit, and nothing outside it", async () => {
-    const d = { database, origin, root };
+    const d = { database, origin, root, learning: true };
     const ws = join(root, ".moni-samples", randomUUID());
     await mkdir(ws, { recursive: true });
     const botId = randomUUID();
@@ -1806,6 +1811,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.sub = sub; fake.hooks.onBot = undefined; plans.delete("[换线程]"); }
   }, 90_000);
 
+  it("R2b follow-up: AppConfig.learning=false reaches the runner: the rework still happens, no lesson is written, the brief carries none", async () => {
+    const sub = fake.hooks.sub;
+    const seen = new Set<string>();
+    plans.set("[关学习]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "补上表头里的金额列" }
+      : { capability: "off-flow", subBot: spec("off-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[关学习]")) return sub(soul, text, ws);
+      const which = /\[关学习\] ([AB])/.exec(text)?.[1] ?? "";
+      const good = seen.has(which);
+      seen.add(which);
+      return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
+    };
+    const saved = cfg.learning;
+    cfg.learning = false;
+    try {
+      for (const which of ["A", "B"]) {
+        const t = await accept(`[关学习] ${which} 导出订单`);
+        expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      }
+      expect(await q("SELECT 1 FROM monitor_improvement_records WHERE capability='off-flow'")).toEqual([]);
+      expect(await q("SELECT 1 FROM monitor_lesson_hits WHERE capability='off-flow'")).toEqual([]);
+      const briefs = await q<{ learning: boolean; n: number }>(`SELECT (d.manifest->>'learning')::boolean AS learning,
+          jsonb_array_length(d.manifest->'carried')::int AS n FROM monitor_context_deliveries d JOIN monitor_tasks t ON t.id=d.task_id
+        JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE r.spec LIKE '%[关学习]%' AND d.carry='new'`);
+      expect(briefs.length).toBeGreaterThanOrEqual(2);
+      expect(briefs.every(b => b.learning === false && b.n === 0)).toBe(true);
+    } finally {
+      if (saved === undefined) delete cfg.learning; else cfg.learning = saved;
+      fake.hooks.sub = sub; plans.delete("[关学习]");
+    }
+  }, 90_000);
+
   it("PA-21 review P2-1: a reply read before a revise and written back after it leaves no report on any attempt (R10)", async () => {
     ledger = true;
     const sub = fake.hooks.sub;
@@ -1877,7 +1914,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await api("POST", `/tasks/${t.id}/confirmations/${asked!.confirmation!.id}`, { behavior: "answer", message: "CSV" })).statusCode).toBe(409);
       // The rule follows the bound version's engine: a kiro sub-Bot is never told to use an ask tool.
       await engine("kiro");
-      const kiroBrief = await database.transaction(user, tx => managedMessage(tx, t.id, 1, "需求", t.receipt, true));
+      const kiroBrief = await database.transaction(user, tx => managedMessage(tx, t.id, 1, "需求", t.receipt, { ledger: true, learning: true }));
       expect(kiroBrief).toContain("\"status\":\"question\"");
       expect(kiroBrief).not.toContain("提问工具");
       // R10: scratch files stay in the task folder, never /tmp.
@@ -2140,10 +2177,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     plans.set("[漏检严格]", text => text.includes("没有通过服务端的独立验收")
       ? { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明没有核对表头" }
       : { capability: "order-strict", subBot: spec("order-strict"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } });
-    // Like the case below: the file spends the default 300 task runs a day before it gets here (R2b added runs before it).
-    const savedLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
-    process.env.MONITOR_TASK_DAILY_LIMIT = "1000";
-    onTestFinished(() => { if (savedLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedLimit; });
     try {
       const s1 = await accept("[漏检严格] 导出订单，含客户名称列");
       const [after] = await settle([s1.id], 80);
@@ -2165,10 +2198,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
 
   // B2 scratch, wired: a real row-selection miss is never replayed; its made-up equivalent is, when the sub-Bot is next reconfigured.
   it.skipIf(process.env.FLYB_REPLAY_ALL === "1")("B2: a row-selection miss is reproduced by its made-up equivalent: a good reconfiguration passes it and serves, a bad one fails it", async () => {
-    // The whole file spends the default 300 runs a day before it gets here.
-    const savedLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
-    process.env.MONITOR_TASK_DAILY_LIMIT = "1000";
-    onTestFinished(() => { if (savedLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedLimit; });
+    // The file-wide daily limit (beforeAll) keeps this case clear of the default 300 runs a day.
     const sub = fake.hooks.sub;
     const input = ["输出 keep、review、ask 三个字段到 merged.json。", "逐组去重结果：merged.json", "客户|比较列|取值|并列序号|缺失范围",
       "A|更新时间|最新|大|单行", "B|更新时间|最新|大|单行", "行标|客户|序号|状态|下单时间|更新时间",

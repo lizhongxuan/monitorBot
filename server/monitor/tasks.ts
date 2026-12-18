@@ -848,7 +848,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
  * (task-runner pauseTask). No command works on a cancelled task afterwards. Done work is kept.
  * Returns whether the stop is still on its way (PAUSING).
  */
-export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string }) {
+export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string; learning: boolean }) {
   const keys = owner(tx);
   const t = (await tx.query<{ status: TaskStatus; revision: number; thread_id: string | null; native_run: unknown; kind: string; watch_state: { paused?: boolean } | null }>(
     `SELECT status,revision,thread_id,native_run,kind,watch_state FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
@@ -878,7 +878,7 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
         watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE watch_state||'{"paused":true}'::jsonb END
       WHERE ${scoped} AND id=$4`, [...keys, taskId, ("已取消：" + reason).slice(0, 500)]);
     // D6: a task the owner ended still counts towards retiring the capability's lessons when it was accepted without the miss.
-    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId);
+    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId, input.learning);
   }
   // Any card still open on it (an executor's, a grant request, a tool approval) can no longer be answered.
   await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='任务已取消' WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,

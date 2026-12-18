@@ -897,7 +897,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         if (failed.rowCount) await restoreLookup(tx,revision.turnId);
       });
     }
-  }) : undefined;
+  }, config.learning !== false) : undefined;
   const deps = { database, config, streams, ...(concurrent ? {routes:concurrent} : {}) };
   app.addHook("preClose", async () => streams.close());
   let timer: NodeJS.Timeout | undefined, active: Promise<void> | undefined;

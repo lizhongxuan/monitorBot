@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "./config.ts";
 
@@ -303,13 +306,18 @@ describe("PA-21 work ledger switch", () => {
 });
 
 describe("飞轮 P1-06 learning switch", () => {
-  it("is on by default, off with MONITOR_LEARNING=0, refuses anything but 0 or 1 at start-up, and the lessons read it the same way", async () => {
-    const { learningEnabled } = await import("./monitor/managed-bots/lessons.ts");
+  it("is on by default, off with MONITOR_LEARNING=0, and refuses anything but 0 or 1 at start-up", () => {
     expect(loadConfig(fixture())).toMatchObject({ learning: true });
     expect(loadConfig(fixture({ MONITOR_LEARNING: "1" }))).toMatchObject({ learning: true });
     expect(loadConfig(fixture({ MONITOR_LEARNING: " 0 " }))).toMatchObject({ learning: false });
     // "off" used to mean on (only "0" turned it off): a typo now stops the start instead of leaving learning on.
     for (const bad of ["off", "false", "2"]) expect(() => loadConfig(fixture({ MONITOR_LEARNING: bad }))).toThrow(/MONITOR_LEARNING/);
-    expect([learningEnabled({}), learningEnabled({ MONITOR_LEARNING: "0" }), learningEnabled({ MONITOR_LEARNING: "1" })]).toEqual([true, false, true]);
+  });
+
+  it("is read once, by loadConfig: no lesson code reads MONITOR_LEARNING from the environment", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    for (const file of ["monitor/managed-bots/lessons.ts", "monitor/managed-bots/runner.ts", "monitor/task-runner.ts", "monitor/tools/handlers.ts",
+      "monitor/tasks.ts", "routes/monitor/concurrent-messages.ts"])
+      expect(readFileSync(join(here, file), "utf8"), file).not.toMatch(/env\.MONITOR_LEARNING|env\[["']MONITOR_LEARNING|learningFlag\(|learningEnabled/);
   });
 });

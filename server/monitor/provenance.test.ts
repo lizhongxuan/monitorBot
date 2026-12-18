@@ -16,11 +16,15 @@ import { answerSources, correctProxyAnswer, recordProxyAnswer } from "./proxy-an
 import { parseAnswer, parsePlan, planPrompt, PROPOSAL_LABEL } from "./managed-bots/spec.ts";
 import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
 import { savePreference } from "./memory/preferences.ts";
-import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
+import { activeTargets, beginRouting, finishRouting as routeTurn } from "../routes/monitor/concurrent-messages.ts";
 import { planWork } from "../routes/monitor/assistant-actions.ts";
 import { readFacts } from "./flywheel/read.ts";
 import { reconcile } from "./flywheel/reconcile.ts";
 import { prefix } from "../routes/monitor/native-bots.ts";
+
+// The routed turn with learning on (AppConfig.learning as loadConfig sets it by default).
+type Route = Parameters<typeof routeTurn>;
+const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4]) => routeTurn(tx, actor, origin, id, choice, true);
 
 let n = 0;
 const piece = (body: string, extra: Partial<TaskSource> = {}): TaskSource => {
