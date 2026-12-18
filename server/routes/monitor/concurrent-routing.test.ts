@@ -274,7 +274,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const third = await say(odd);
     await decide(third, { action: "work", items: [{ kind: "task", quote: odd }] });
     expect((await turn(third)).answer).toMatch(/^已接下「.+」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂/);
-    for (const id of [...made.map(m => m.id), (await turn(third)).routing.taskId!]) await setStatus(id, "DONE");
+    // R3b N2 (probe Pa2): 去重 instead of 分组 is said too.
+    const pa2 = `帮我把下面的表按客户去重：按更新时间取最新，时间相同取序号小的，缺的单独核对。输出行标到 result.json。\n${table("H").join("\n")}`;
+    const fourth = await say(pa2);
+    await decide(fourth, { action: "work", items: [{ kind: "task", quote: pa2 }] });
+    expect((await turn(fourth)).answer).toMatch(/^已接下「.+」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂/);
+    for (const id of [...made.map(m => m.id), (await turn(third)).routing.taskId!, (await turn(fourth)).routing.taskId!]) await setStatus(id, "DONE");
   });
 
   it("item 4: a second hand-over of another table while busy is a new task; a named or explicit change still updates", async () => {

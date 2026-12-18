@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { verify } from "./acceptance.ts";
 import { selectionCheck, selectionClashes, selectionContract, selectionProblem } from "./selection.ts";
 import { validateChecks } from "./spec.ts";
-import { selectionForTask, selectionRuleWords, UNREAD_RULE } from "./selection-input.ts";
+import { looksLikeRowRule, selectionForTask, selectionRuleWords, UNREAD_RULE } from "./selection-input.ts";
 import { handoverSpec, revisedSpec } from "../tasks.ts";
 
 const source = [
@@ -71,6 +71,19 @@ describe("frozen row selection", () => {
     expect(selectionForTask(handoverSpec("帮我看看这个", [{ said: simpleTask, answer: null }]))).toBeUndefined();
     // A head and tail that do not quote the same words are not a hand-over of ours.
     expect(selectionForTask(wrapped.replace(/用户：按客户分组[^\n]*\n/, "用户：别的\n"))).toEqual({ unread: UNREAD_RULE });
+  });
+  // R3b N2 (probe Pa2): "按客户去重：按更新时间取最新" over a table got no row check and the receipt said nothing.
+  it("R3b N2: a table with 去重 / 只留一条 / 保留最新 / a newest-or-oldest pick it cannot read is named as unread", () => {
+    const table = "\n" + rows.join("\n");
+    for (const words of ["帮我把下面的表按客户去重：按更新时间取最新，时间相同取序号小的，缺的单独核对。输出行标到 result.json。",
+      "每个客户只留一条，看更新时间。", "下面这张表保留最新的记录就行", "按客户只保留一条最早下单的", "这张表取最晚更新的那行"])
+      expect(looksLikeRowRule(words + table), words).toBe(true);
+    // No table, or a table with no picking words, is not a row rule.
+    for (const [words, withTable] of [["帮我把下面的表按客户去重", false], ["下面这张表转成 CSV", true], ["按客户分组统计金额", true]] as const)
+      expect(looksLikeRowRule(words + (withTable ? table : "")), words).toBe(false);
+    expect(selectionForTask("帮我把下面的表按客户去重：按更新时间取最新" + table)).toEqual({ unread: UNREAD_RULE });
+    // A rule it reads is still a row check, not "unread".
+    expect(selectionForTask(simpleTask)).toHaveProperty("rows");
   });
   it("follows a re-pasted block and a closed edit in words; a change it cannot read is named, not a table error", () => {
     const repasted = revisedSpec(simpleTask, 2, request.replace("更新时间", "下单时间") + "\n" + rows.join("\n"));
