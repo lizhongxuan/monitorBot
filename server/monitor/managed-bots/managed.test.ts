@@ -2134,4 +2134,107 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(told).toContain("建议演示退款，能多展示一步审批。");
     expect(told).toContain(FOLLOW_LIMIT);
   });
+
+  // Review P1-5 / P1-7: the personal chat route end to end (semantic router, chat.ts's revise callback, runTurn).
+  it("liveliness v1 through the personal chat route: the main thread gets the facts (a quoted message too) once per change, and a reply written while the check changed says so", async () => {
+    const { finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { FOLLOW_LIMIT } = await import("../follow-links.ts");
+    const { internalHeaders } = await import("../auth.ts");
+    const { localActor } = await import("../personal.ts");
+    // The local member of a personal install (its own rows), on the same fake executor and main Bot.
+    const personal = await createMonitorApp({ database, webRoot: "/nonexistent", config: { ...cfg, localFixtureAuth: false, personal: "local" } });
+    const actor = localActor("local", "");
+    const me = { organizationId: actor.organizationId, projectId: actor.projectId, userId: actor.userId };
+    const saved = new Map(plans);
+    plans.clear();
+    plans.set("[lv1接线]", () => ({ action: "chat" }));
+    try {
+      // The router's background pass (followChats, every 750 ms) starts on listen; requests still go through inject.
+      await personal.listen({ port: 0, host: "127.0.0.1" });
+      const auth = internalHeaders(personal, actor);
+      const http = (url: string, payload: object) => personal.inject({ method: "POST", url: "/api/monitor" + url, headers: auth, payload });
+      // A binding belongs to one member: this member's main Bot is a copy of the fixture's under its own id.
+      fake.bots.set("lv1main", { ...fake.bots.get("main")!, id: "lv1main" });
+      const chat = await database.transaction(me, async tx => {
+        await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile) VALUES ($1,$2,$3,$4,'lv1main',$5)`,
+          [me.organizationId, me.projectId, me.userId, origin, JSON.stringify({ id: "lv1main", name: "moni", instanceId: "local", model: "demo", intensity: "" })]);
+        const id = await createMainBotSession(tx,randomUUID());
+        await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/lv1main"]);
+        return id;
+      });
+      // A hand-over with a written time in this chat, its result delivered, its check failing.
+      const check = await database.transaction(me, async tx => {
+        const said = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
+        const {routingId} = await beginRouting(tx,actor,{chat,bot:"lv1main",message:said,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+        await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
+          THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
+          ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
+        await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5}]});
+        const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
+        await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary='建议演示退款，能多展示一步审批。' WHERE id=$1",[link!.r]);
+        await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
+          'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
+        return link!.c;
+      });
+      const toMain = () => fake.messages.filter(m => m.bot === "lv1main").map(m => m.text);
+      const send = async (message: string, extra: object = {}, action = "chat") => {
+        await new Promise(r => setTimeout(r, 15));
+        const n = toMain().length;
+        const requestId = randomUUID();
+        const r = await http("/chats/messages", { requestId, chatId: chat, message, ...extra });
+        expect(r.statusCode, r.body).toBe(200);
+        // The router runs in the background: refresh until this very turn holds its saved reply.
+        let turn: { status: string; answer: string | null; action: string | null } | undefined;
+        // followChats moves a routed turn on every 750 ms (planner sent, planner read, main Bot read).
+        for (let i = 0; i < 200 && !(turn?.status === "READY" && turn.answer && turn.action === action); i++) {
+          await new Promise(r => setTimeout(r, 50));
+          await http(`/chats/${chat}/refresh`, {});
+          [turn] = (await database.transaction(me, tx => tx.query<{ status: string; answer: string | null; action: string | null }>(
+            "SELECT status,answer,routing->>'action' AS action FROM monitor_chat_turns WHERE request_id=$1", [requestId]))).rows;
+        }
+        expect(turn, message).toMatchObject({ status: "READY", action });
+        expect(toMain().length, message).toBe(n + (action === "chat" ? 1 : 0));
+        return { sent: toMain().at(-1)!, answer: turn!.answer! };
+      };
+      // P1-5: a quoted message still gets the facts on the main thread.
+      const quoted = await send("[lv1接线] 按这个写开场白", { replyTo: { author: "moni", text: "我建议演示退款。" } });
+      expect(quoted.sent).toContain("建议演示退款，能多展示一步审批。");
+      expect(quoted.sent).toContain(FOLLOW_LIMIT);
+      // The revise callback tells the thread only what changed: the same facts are not sent twice.
+      const again = await send("[lv1接线] 再写短一点");
+      expect(again.sent).not.toContain(FOLLOW_LIMIT);
+      // The check's result changes right after a baseline is kept: by the revise callback ([lv1翻转], the check passes)
+      // or by inspect() before the planner is asked ([lv1答], it fails again).
+      await pool.query(`CREATE FUNCTION ${schema}.lv1_flip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.message LIKE '%[lv1翻转]%' AND NEW.routing->'facts' ? 'carried' AND NOT coalesce(OLD.routing->'facts' ? 'carried', false) THEN
+            UPDATE monitor_tasks SET watch_state=watch_state||jsonb_build_object('runs',3,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','通过')
+              WHERE id='${check}';
+          ELSIF NEW.message LIKE '%[lv1答]%' AND NEW.routing->>'state'='sending' AND NEW.routing->'facts' ? 'baseline'
+              AND OLD.routing->>'state' IS DISTINCT FROM 'sending' THEN
+            UPDATE monitor_tasks SET watch_state=watch_state||jsonb_build_object('runs',4,'lastRunAt',clock_timestamp(),'lastOk',false,'lastDetail','退出码 1')
+              WHERE id='${check}';
+          END IF; RETURN NEW; END $$`);
+      await pool.query(`CREATE TRIGGER lv1_flip AFTER UPDATE ON ${schema}.monitor_chat_turns FOR EACH ROW EXECUTE FUNCTION ${schema}.lv1_flip()`);
+      try {
+        // runTurn, before the chat reply is saved: the reply notes the result that changed while it was written.
+        const flipped = await send("[lv1接线][lv1翻转] 开场白定稿");
+        expect(flipped.answer).toContain("刚有新结果");
+        expect(flipped.answer).toContain("已通过");
+        // inspect() kept the planner's baseline; complete() notes the change on the planner's own answer.
+        // The planner reads the earlier turns too: only this tag may answer now.
+        plans.clear();
+        plans.set("[lv1答]", () => ({ action: "answer", text: "可以照这个讲。" }));
+        const answered = await send("[lv1答] 开场白能用吗", {}, "answer");
+        expect(answered.answer).toContain("可以照这个讲。");
+        expect(answered.answer).toContain("没通过，以最新结果为准");
+      } finally {
+        await pool.query(`DROP TRIGGER lv1_flip ON ${schema}.monitor_chat_turns`);
+      }
+    } finally {
+      plans.clear();
+      for (const [k, v] of saved) plans.set(k, v);
+      fake.bots.delete("lv1main");
+      await personal.close();
+    }
+  }, 90_000);
 });

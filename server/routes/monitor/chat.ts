@@ -972,7 +972,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         if (prefs.length) message=withPreferences(message,prefs,false);
         // Liveliness v1 + memory line (reply-facts.ts): only a chat reply gets deliberate facts, only what changed for
         // this thread; the turn keeps each provider's digest and the baseline its reply is checked against.
-        if (revision.conversation) message=await database.transaction(scope,tx=>withReplyFacts(tx,
+        if (revision.withFacts) message=await database.transaction(scope,tx=>withReplyFacts(tx,
           {chatId:revision.id,turnId:revision.turnId,message:revision.message},message));
         if (revision.preference) message+="\n\n"+PREFERENCE_HINT;
       }

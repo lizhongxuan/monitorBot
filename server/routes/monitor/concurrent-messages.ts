@@ -199,6 +199,8 @@ interface StartReply {
   id:string;turnId:string;version:number;thread:string|null;botId:string;message:string;
   original?:string; publicLookup?:boolean; conversation?:boolean; order?:TimelineOrder; replaceRequest?:string;
   refuseAll?:boolean; preference?:boolean;
+  // Liveliness v1 (review P1-5): a chat reply gets the reply facts, a quoted message too (conversation excludes it).
+  withFacts?:boolean;
 }
 type QuestionReply={question:true;message?:never;id:string;turnId:string;taskId:string;confirmation:string;answer:string};
 type Dispatch=StartReply | QuestionReply | {watch:true;message?:never;taskId:string;bot:string};
@@ -290,7 +292,7 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
   await appendAudit(tx,actor,{action:"chat.routing.finished",objectType:"chat",objectId:row.chat_id,
     outcome:"SUCCEEDED",details:{turnId:row.id,action:choice.action}});
   return {id:row.chat_id,turnId:row.id,version:saved.rows[0]!.version,thread:chat.thread_id,botId,
-    message,conversation:!row.reply_to && choice.action==="chat",publicLookup:lookup,...(order ? {order} : {}),
+    message,conversation:!row.reply_to && choice.action==="chat",withFacts:choice.action==="chat",publicLookup:lookup,...(order ? {order} : {}),
     preference:choice.action==="preference",refuseAll:!!row.reply_to || choice.action==="preference"} satisfies StartReply;
 }
 
