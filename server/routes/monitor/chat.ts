@@ -165,7 +165,11 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         AND n.channel='in-app' AND n.status<>'SILENCED'
       UNION ALL
       SELECT v.result_id,NULL,NULL,
-        CASE WHEN v.result_status='DONE' THEN
+        -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after the pass is not told as done (verified-files-sql.ts).
+        CASE WHEN v.result_status='DONE' AND EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=v.organization_id
+            AND s.project_id=v.project_id AND s.user_id=v.user_id AND s.task_id=v.task_id AND s.revision=v.revision AND s.changed)
+          THEN '「'||v.result_title||'」的产物在验收后被改过，现在这份没核对过，没按完成交给你。要用哪份，在主会话的结果卡上选。'
+        WHEN v.result_status='DONE' THEN
           concat_ws(E'\\n', '「'||v.result_title||'」已完成。',
             CASE WHEN report.status='blocked' THEN '验收通过，但执行者报告了问题：'||report.why
                  WHEN report.status='done' THEN nullif(report.summary,'') END,

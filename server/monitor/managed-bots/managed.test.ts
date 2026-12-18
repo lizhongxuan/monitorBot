@@ -1434,6 +1434,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         .items.filter(r => r.task?.id === swapped.id || r.task?.id === kept.id);
       expect(card.find(r => r.task?.id === swapped.id)?.choice).toEqual({ revision: 1, options: ["用通过验收的那份", "用现在这份"] });
       expect(card.find(r => r.task?.id === kept.id)?.choice).toBeUndefined();
+      // Release 457baa7 merged (r20a S6): a result changed after its pass is never the chat's file message
+      // (「已完成，文件已生成」 with a download); it stays the card above. The unchanged one still is.
+      const deliveries = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; deliveryId?: string }[] }>().items;
+      expect(deliveries.find(r => r.task?.id === swapped.id)?.deliveryId).toBeUndefined();
+      expect(deliveries.find(r => r.task?.id === kept.id)?.deliveryId).toEqual(expect.any(String));
+      // The task's own conversation says the same: changed after the pass, not 已完成.
+      const said = async (id: string) => {
+        const [row] = await q<{ chat_id: string }>("SELECT chat_id FROM monitor_tasks WHERE id=$1", [id]);
+        return (await api("GET", "/chats/" + row!.chat_id)).json<{ messages: { content: string }[] }>().messages.map(m => m.content).join("\n");
+      };
+      expect(await said(swapped.id)).toContain("验收后被改过");
+      expect(await said(swapped.id)).not.toContain("已完成");
+      expect(await said(kept.id)).toContain("已完成");
       // Picked: recorded once, the task is done again, nothing waits; a second pick or a wrong revision is refused.
       expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 2, use: "passed" })).statusCode).toBe(409);
       expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "both" })).statusCode).toBe(400);
@@ -2518,5 +2531,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await ask(question)).toMatchObject([{status:"SUBMITTING",action:"chat"}]);
     expect(replies).toEqual([expect.stringContaining(answer)]);
     expect(replies[0]).toContain(next);
+  });
+
+  // Release 457baa7 merged (r20d S5): offered the short answer, the planner worked a two-item hand-over out in its reply
+  // ("我这边无法写文件，所以没有生成 result.json") and no task was made. A hand-over is never offered the short answer.
+  it("R3 merge: a hand-over is not offered the short answer; a plain question still is", async () => {
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    const chat = await database.transaction(user, async tx => {
+      const id = await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+      return id;
+    });
+    const offered = async (message: string) => {
+      const calls = fake.messages.length;
+      plans.set(message, () => ({ action: "ask", text: "要哪种格式？" }));
+      try {
+        const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",
+          message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+        const router = new ConcurrentMessages(database,origin,async () => undefined,true);
+        router.start(actor,routingId);
+        await router.close();
+        const sent = fake.messages.slice(calls).find(m => m.bot === "planner")!.text;
+        return sent.includes('"action":"answer","text":"给用户的完整回答"');
+      } finally { plans.delete(message); }
+    };
+    expect(await offered("帮我同时做两件事：1) 写 a.md，内容是 hello 2) 写 b.md，内容是 world")).toBe(false);
+    expect(await offered("交办：写 c.md，内容是 hi")).toBe(false);
+    expect(await offered("帮我写一个 notes.html 记事本")).toBe(false);
+    expect(await offered("HTTP 和 HTTPS 有什么区别？")).toBe(true);
+    expect(await offered("帮我同时想两个名字：1) 猫 2) 狗")).toBe(true);
   });
 });

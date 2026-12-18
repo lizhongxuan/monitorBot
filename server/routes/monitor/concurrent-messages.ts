@@ -6,6 +6,7 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { BARE_REPLY, personalChatSql, acceptTask, assistantName, cancelTask, commandTask, getTask, HAND_OVER_STARTER, taskTitle, revisedSpec } from "../../monitor/tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { openTwin, twinAnswer } from "./repeats.ts";
+import { splitDelegation } from "./demo/delegation.ts";
 import { taskBudgetLeft } from "../../monitor/model-budget.ts";
 import { readChoice, reviewLookup, type Choice } from "./turn-decision.ts";
 import type { TimelineOrder } from "./timeline.ts";
@@ -125,6 +126,9 @@ export async function beginRouting(tx: StoreTransaction, actor: Actor, input: {
 // quotes and linked tasks need the main thread's additional context.
 async function replyContext(tx:StoreTransaction, row:Row, targets:Target[]) {
   if (!row.routing.semantic || !row.routing.primary || row.routing.review || row.reply_to || targets.some(t=>t.linked)) return;
+  // R3 merge (r20d S5): a message that hands work over is not offered the short answer: given it, the planner worked a
+  // two-item hand-over out in its reply and made no task. splitDelegation is the scripted session's hand-over reader.
+  if (splitDelegation(row.message)) return;
   const preferences=(await preferencesFor(tx)).map(({topic,value})=>[redactSecrets(topic),redactSecrets(value)]);
   // Keep large preference sets on the main thread rather than copying them
   // into every routing request or applying only some of the user's settings.
