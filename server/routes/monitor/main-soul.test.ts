@@ -19,8 +19,21 @@ describe("P1 (docs/moni提示词-终版.md): the main Bot's soul", () => {
     // REPLY_HABITS_PROMPT already says "Answer first" and "say in one short line what you will deliver".
     expect(soul).not.toContain("先说结论");
     expect(soul).not.toContain("交办后用一两句说你打算怎么做");
+    // X16 (cases A4/A5/T7): the name gets no auto-appended "Bot"; moni introduces itself as the owner's personal assistant.
+    expect(instruction).not.toContain("补上 Bot");
+    expect(soul).toContain("个人助理");
+    expect(soul).toContain("名称后不加 Bot 或其他后缀");
     // The next version must find this one too.
     expect(shippedMainPrompt(soul)).toBe(true);
+  });
+
+  it("X16: a main soul shipped with the retired instruction (auto-appended Bot) is still recognised and upgraded", () => {
+    // The retired first sentence, kept verbatim as a regression guard; a soul starting with it must still upgrade.
+    const retired = "自我介绍时只说“我是”加你当前的助手名称，名称末尾若没有 Bot 则补上 Bot。不提平台、服务或所属产品。" +
+      "普通问题直接回答。需要执行或核实时，按任务选择已接入的工具、技能和应用。遵守审批要求，不外发本地文件、凭证或内部信息。" +
+      "查公开资料优先参考官方文档和软件包仓库，注明实际访问过的来源。区分已验证的结果和推测，无法完成时说明原因。";
+    expect(shippedMainPrompt(retired + "你有一组 MonitorBot 工具（MCP 服务 " + server + "）：…旧版尾部")).toBe(true);
+    expect(shippedMainPrompt("我自己写的主 Bot 说明")).toBe(false);
   });
 
   it.each([["an earlier shipped soul is replaced", OLD, true], ["a soul the owner wrote is kept", "我自己写的主 Bot 说明", false]] as const)(

@@ -60,11 +60,18 @@ try {
   await page.locator("select").first().selectOption("fixture-super-admin");
   await click("进入本地演示");
   await page.getByText("今天要我帮你做点什么？").waitFor();
-  // Round-4 gap: 0c82440 (「客户端不拦截」) removed the only way to create a reminder/monitor from chat — the typed
-  // entry (reminder.describe) is gone and the draft form can no longer be opened, so this whole connection-monitoring
-  // setup + review flow has no client path now. Documented as a round-4 gap; flagged as a likely reminder-creation
-  // regression. The flow below is kept for reference but not executed.
-  console.log("GAP(round4): connection reminder/monitor setup+review — no client path in 0c82440 (reminder draft removed)");
+  // Round-6 (G1): the client reminder-draft entry (reminder.describe/draft) was removed in 0c82440 ("客户端不拦截").
+  // Real-base verification (moni-fix-round6 report) confirms moni still builds a monitor from a typed request through
+  // the server turn-decision on both engines (task kind=monitor), so this is NOT a regression. Offline here there is no
+  // model and the draft UI is gone, so the page test asserts the client no longer intercepts: a typed reminder/monitor
+  // request is sent to the server as an ordinary message (bubble shown, input cleared), and no client draft form opens.
+  await field.fill("每 5 分钟检查一次本机服务，连不上就提醒我");
+  await field.press("Enter");
+  await page.getByText("每 5 分钟检查一次本机服务，连不上就提醒我").first().waitFor();
+  assert.equal(await field.inputValue(), "");
+  for (const chip of ["确认并试跑", "连续 3 次", "5 分钟内", "批准规则"]) assert.equal(await by(chip).count(), 0, "removed draft chip reappeared: " + chip);
+  assert.deepEqual(errors, []);
+  console.log("PASS(round6 G1): typed reminder/monitor not intercepted by the client — sent to the server (客户端不拦截); real-base monitor creation verified in the round-6 report");
   if (false) {
   // A read-only question must not consume an in-progress reminder or create any monitoring state.
   await field.fill("连接失败时提醒我");
