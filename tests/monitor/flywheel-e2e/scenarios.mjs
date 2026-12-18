@@ -512,11 +512,16 @@ export const scenarios = [
     const lesson = lessonsAfterA.find(l => l.origin === "acceptance" && l.check_key?.startsWith("v1:row_selection"));
     const [repair] = await ctx.sql(`SELECT output->'value'->>'message' AS m FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve' AND status='DONE'
       ORDER BY round LIMIT 1`, [a.task.id]);
+    const versionsAfterA = await versions();
     const b = await handover("LB", false);
     const versionsAfterB = await versions();
     const toB = await sent(b.task.id);
     const markers = ["LA1", "LA2", "LA3", "LA4", "LA5", "LA6", a.workspace, a.task.id].filter(Boolean);
-    const aFactsInB = markers.filter(m => toB.some(t => t.includes(m)));
+    // r17b: in personal mode B's requirement carries the earlier main-session turns (X10), A's table among them, as context
+    // for the owner's words. Case 1 is about what learning carries: the brief's lesson section only (runner.ts managedBrief).
+    const lessonPart = t => { const at = t.indexOf("交付前按这次的要求自检："); return at < 0 ? "" : t.slice(at, t.indexOf("\n\n需求：", at) >>> 0); };
+    const aFactsInB = markers.filter(m => toB.some(t => lessonPart(t).includes(m)));
+    const aFactsInBContext = markers.filter(m => toB.some(t => t.includes(m)));
     // The rework letter A got (the bounded repair plus A's own evidence) is A's alone.
     const letter = (await ctx.sql(`SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1 AND verdict='FAILED' ORDER BY attempt LIMIT 1`, [a.task.id]))[0]
       ?.checks.find(k => !k.ok)?.detail ?? null;
@@ -534,9 +539,11 @@ export const scenarios = [
       sameCapability: new Set([a, b, c, d].map(x => x.capability)).size === 1,
       lesson: lesson ? { id: lesson.id, capability: lesson.capability, checkKey: lesson.check_key, origin: lesson.origin } : null,
       freeTextLessons: lessonsAfterA.filter(l => !l.check_key).map(l => ({ id: l.id, origin: l.origin })),
-      case1: { aFactsInB, letter, letterInB, bCarried, bMessages: toB.length },
-      case2: { repair: repair?.m?.slice(0, 200) ?? null, versionsBefore: versionsBefore.length, versionsAfterB: versionsAfterB.length,
-        newVersions: versionsAfterB.filter(v => !versionsBefore.some(w => w.managed_bot_id === v.managed_bot_id && w.version === v.version)) },
+      case1: { aFactsInB, aFactsInBContext, lessonSections: toB.map(lessonPart).filter(Boolean).map(s => s.slice(0, 400)), letter, letterInB, bCarried, bMessages: toB.length },
+      // A's one correction is no new configuration: A may create its Bot (the first version), B adds none.
+      case2: { repair: repair?.m?.slice(0, 200) ?? null, versionsBefore: versionsBefore.length, versionsAfterA: versionsAfterA.length, versionsAfterB: versionsAfterB.length,
+        madeDuringA: versionsAfterA.filter(v => !versionsBefore.some(w => w.managed_bot_id === v.managed_bot_id && w.version === v.version)),
+        madeDuringB: versionsAfterB.filter(v => !versionsAfterA.some(w => w.managed_bot_id === v.managed_bot_id && w.version === v.version)) },
       case3: { voided: voided.status, invalidatedAt: afterC?.invalidated_at ?? null, stateVersion: afterC?.state_version ?? null,
         hits: lesson ? (await hitsOf(lesson.id)).map(h => ({ task: h.task_id, checkKey: h.check_key })) : [],
         cHit: lesson ? (await hitsOf(lesson.id)).some(h => h.task_id === c.task.id) : false,
