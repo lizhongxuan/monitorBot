@@ -374,6 +374,10 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 `GET /tasks/:id/commands` 返回该任务最近 50 条命令（新到旧），可看到 `SUPERSEDED`、`UNKNOWN` 等结果。
 
+`GET /tasks/:id/result-file?revision=<n>&path=<相对路径>`（飞轮 S1/S6，结果卡上的「打开」）返回这一版**最后一次通过验收时**判过的那个文件，读的是通过那一刻留下的副本（`<MONITOR_SANDBOX_DIR>/accepted/<任务>/r<版>a<尝试>/`），不是任务文件夹里现在的文件；副本的 sha256 和验收记下的不一致也不给。`revision`（≥1）和 `path`（1–300 字）都必填，不认识的查询参数 400。`path` 必须是那次验收判过、带摘要的文件；任务看不到（RLS 按本人）、这一版没通过过、路径不是判过的文件（含 `../`）、副本不在了，一律 404 `NOT_FOUND`。文本类（json、csv、tsv、txt、md）以 `inline` 打开，其余下载；响应总带 `X-Content-Type-Options: nosniff` 和 `Content-Security-Policy: default-src 'none'; sandbox`。
+
+结果提醒（`GET /reminders` 的 `items[]`）对单件任务的 RESULT 多一个 `files?: [{name, href}]`，`href` 就是上面这个地址。告知结果前服务端先比对判过的文件和任务文件夹（迁移 090 `monitor_delivery_snapshots` 记下每个文件验收时和告知时的 sha256，同一版只记第一次）：都一样，结果照常「已完成」；有一个变了，标题是「<任务> · 验收后被改过」，正文写哪个文件变了、没按完成交，「打开」给的仍是通过验收的那份，并记审计 `task.delivery.changed`（含副本目录）。合并汇报里改过的那件记为「N 件验收后被改过」，不算完成。
+
 `GET /tasks/:id/work`（2026-12-17，任务页的工作项）返回 `TaskWorkView`：`{taskId,revision,total,latest?,groups:[{actor:{kind:'main'|'sub',name,botId},items:[WorkItem],attempts?:[{attempt,steps,hidden}]}]}`。`WorkItem` 是 `{id,kind,at,title,line,status:'done'|'running'|'failed'|'ask',attempt?,detail?}`，`detail` 可带 `text`、`checks`（服务端验收）、`files`、`raw`（原话，如没排出的安排的校验问题）、`card`（`state`、`reason`、仍开着时的 `confirmationId`）、`proxyId`（可「不对」）、`tool`/`target`、`selfReported`。moni 一组在前，子 Bot 按出场先后；每一项都来自服务端记录（任务行、版本、安排、试跑、每次执行的步骤 `monitor_task_attempt_steps` 加当前这次的 `native_run`、汇报、验收、代答、卡、命令），不由页面编。`attempts[].steps` 与子会话「执行过程 · N 步」同一个数；每次执行最多列最新 200 步，其余记在 `hidden`。`TaskView.work = {total,latest}` 是同一函数的结果；`latest` 取正在跑 / 等你决定的那一项，否则最新一项，任务列表第二行只一行显示 `latest.actor · latest.title`（结束的任务显示末项结果），超长省略号。
 
 `GET /tasks/:id/work/:item/io`（2026-12-17，工作项详情里的工具调用）只对 `item` 形如 `step:<revision>:<attempt>:<n>` 的步骤有效，按需从子会话线程读那一步的工具参数和返回，返回 `WorkIoView`：有记录时 `{available:true,tool?,input?,output?}`，`input`/`output` 是 `{text,cut,clipped?}`（`cut` 为本次截去的字数，`clipped` 表示执行端本就只留了一部分）；参数里像密钥 / 令牌的 JSON 字段和明文都打码，`text` 最多 4000 字。读不到（没记下是哪次调用、没连执行端、线程里找不到）时 `{available:false,reason}`。任务不存在 404。

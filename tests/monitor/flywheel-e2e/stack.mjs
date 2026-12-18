@@ -112,7 +112,7 @@ export async function withStack(out, work, options = {}) {
     const ownerUrl = `postgres://flya_owner@127.0.0.1:${pgPort}/${db}`;
     const appPassword = randomBytes(18).toString("base64url");
     const appUrl = `postgres://monitor_app:${appPassword}@127.0.0.1:${pgPort}/${db}`;
-    ctx.db = { name: db, ownerUrl };
+    ctx.db = { name: db, ownerUrl, appUrl };
     const base = { PATH, LANG: "en_US.UTF-8", TZ: "Asia/Shanghai" };
     await run(process.execPath, ["--experimental-strip-types", "server/migrate.ts"], { cwd: ROOT, env: { ...base, HOME: tmp, DATABASE_URL: ownerUrl, NODE_ENV: "production" }, log: join(logs, "migrate.log") });
     await run(process.execPath, ["--experimental-strip-types", "server/db-app-role.ts"], { cwd: ROOT, env: { ...base, HOME: tmp, DATABASE_URL: ownerUrl, NODE_ENV: "production", MONITOR_APP_DB_PASSWORD: appPassword }, log: join(logs, "migrate.log") });
@@ -287,6 +287,19 @@ export async function withStack(out, work, options = {}) {
       await browser?.close().catch(() => undefined);
       await stop(procs.worker); await stop(procs.server); await stop(procs.omb);
       relay?.closeAllConnections?.(); relay?.close(); ctx.closeView?.();
+      // R2c: before the cluster stops, C's read-only reconciliation (db mode, as monitor_app) runs on this run's database:
+      // once as of now (what is known, nothing matured yet) and once as of 8 days later (every hand-over judged S/F/U/X).
+      if (ctx.db?.appUrl && pool) {
+        const members = await pool.query(`SELECT DISTINCT organization_id::text AS o, project_id::text AS p, user_id AS u FROM monitor_tasks`)
+          .then(r => r.rows).catch(() => []);
+        const later = new Date(Date.now() + 8 * 86_400_000).toISOString();
+        for (const [i, m] of members.entries()) for (const [suffix, asOf] of [["", null], ["-matured", later]]) {
+          const name = `reconcile${members.length > 1 ? "-" + (i + 1) : ""}${suffix}`;
+          await run(process.execPath, ["--experimental-strip-types", "tests/monitor/flywheel-reconcile.mjs", "db", join(out, name), ...(asOf ? [asOf] : [])],
+            { cwd: ROOT, env: { PATH, LANG: "en_US.UTF-8", FLYWHEEL_DATABASE_URL: ctx.db.appUrl, FLYWHEEL_MEMBER: `${m.o}/${m.p}/${m.u}` }, log: join(logs, "reconcile.log") })
+            .then(() => appendFile(pidFile, `reconciled ${name}\n`), e => appendFile(pidFile, `reconcile failed ${name}: ${String(e.message).slice(0, 300)}\n`));
+        }
+      }
       await pool?.end().catch(() => undefined);
       // 2026-12-18: the agent running this harness may not remove databases (Kiro Crew policy), so the run stops its
       // private cluster and keeps it, test database included, under <tmp>/pg; everything else in <tmp> is removed.

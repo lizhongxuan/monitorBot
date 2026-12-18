@@ -12,6 +12,8 @@ const only = (process.argv[3] ?? "").split(",").filter(Boolean);
 await mkdir(join(out, "shots"), { recursive: true });
 const log = (...a) => { const line = `[${new Date().toISOString()}] ${a.join(" ")}`; console.log(line); return appendFile(join(out, "run.log"), line + "\n"); };
 
+// R2c (design 7.5 case 4): FLYA_LEARNING=0 runs the whole stack with learning off.
+const options = process.env.FLYA_LEARNING === "0" ? { env: { MONITOR_LEARNING: "0" } } : {};
 await withStack(out, async ctx => {
   ctx.log = log;
   await log("stack up", ctx.url, "omb", ctx.omb.origin, "model", ctx.omb.model);
@@ -63,4 +65,4 @@ await withStack(out, async ctx => {
     completions: ctx.records.filter(r => r.completionId).length, errors: ctx.records.filter(r => r.error || (r.http && r.http !== 200)).length,
     models: [...new Set(ctx.records.map(r => r.returnedModel).filter(Boolean))] }, null, 2) + "\n");
   await writeFile(join(out, "page-errors.json"), JSON.stringify(ctx.pageErrors, null, 2) + "\n");
-});
+}, options);

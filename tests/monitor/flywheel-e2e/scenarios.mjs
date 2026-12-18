@@ -468,6 +468,101 @@ export const scenarios = [
           hiddenLines: freeze.hidden ?? 0, frozenReads: freeze.reads ?? 0, statusWhenRevised: seen } });
     } finally { ctx.freeze = undefined; }
   } },
+  { id: "L13", async run(ctx) {
+    // Design 7.5 cases 1-3 (round2-plan-review 97), on the real chain. A fails once (injected) and leaves a lesson; B is a
+    // new task of the same kind: none of A's row ids, folder or rework letter reach B, only the reviewed template filled
+    // from B's own requirement; A's one correction makes no new configuration. The owner then voids the lesson; C fails
+    // the same way again (the fact is recorded) and the lesson stays void; D does not carry it.
+    const done = ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"];
+    const handover = async (prefix, inject) => {
+      const rows = S1_TABLE.map(l => l.replace(/X(\d)/, prefix + "$1"));
+      const turn = await say(ctx, handText(POLICY, rows));
+      const [t] = await tasksAfter(ctx, turn);
+      const s = inject ? sabotage(ctx, t.id, WRONG.replaceAll("X", prefix), a => a === 1, async x => done.includes(x.status)) : null;
+      const end = await settle(ctx, t.id, { want: done });
+      await s?.stop();
+      const c = await chain(ctx, t.id);
+      const live = await fileSha(join(c.task.workspace_path, "result.json"));
+      const [cap] = await ctx.sql(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.id=$1`, [t.id]);
+      return { prefix, task: t, status: `${end.status}/${end.acceptance}`, rowSelection: c.rowSelection, capability: cap?.capability ?? null,
+        verdicts: c.results.map(r => `${r.rev}/${r.attempt}:${r.verdict}`), injections: s?.log ?? [], workspace: c.task.workspace_path,
+        diff: live ? compare(live.text, expectedRows(RULE, table(rows))) : ["no result.json"] };
+    };
+    // Every message MonitorBot sent the sub-Bot for a task, read straight from OpenMausBot.
+    const sent = async taskId => {
+      const threads = (await ctx.sql(`SELECT thread_id FROM monitor_managed_bot_runs WHERE task_id=$1 AND thread_id IS NOT NULL
+        UNION SELECT thread_id FROM monitor_tasks WHERE id=$1 AND thread_id IS NOT NULL`, [taskId])).map(r => r.thread_id);
+      const texts = [];
+      for (const th of threads) {
+        const r = await fetch(`${ctx.omb.origin}/api/threads/${th}/messages?limit=100`, { headers: { Origin: ctx.omb.origin } });
+        for (const l of r.ok ? (await r.json()).messages ?? [] : []) if (l.role === "user" && typeof l.text === "string") texts.push(l.text);
+      }
+      return texts;
+    };
+    const lessons = () => ctx.sql(`SELECT id,capability,check_key,origin,invalidated_at,retired_at,state_version FROM monitor_improvement_records ORDER BY created_at`);
+    const hitsOf = id => ctx.sql(`SELECT task_id,check_key,fact_key FROM monitor_lesson_hits WHERE record_id=$1 ORDER BY created_at`, [id]);
+    const carried = async taskId => (await ctx.sql(`SELECT attempt,submission_seq AS seq,carry,manifest FROM monitor_context_deliveries WHERE task_id=$1
+      ORDER BY revision,attempt,submission_seq`, [taskId])).map(d => ({ attempt: d.attempt, seq: d.seq, carry: d.carry, learning: d.manifest?.learning ?? null,
+      carried: (d.manifest?.carried ?? []).map(l => `${l.id}:${l.template}:${l.mode}`) }));
+    const versions = () => ctx.sql(`SELECT managed_bot_id,version,status FROM monitor_managed_bot_versions ORDER BY managed_bot_id,version`);
+
+    const versionsBefore = await versions();
+    const a = await handover("LA", true);
+    const lessonsAfterA = await lessons();
+    const lesson = lessonsAfterA.find(l => l.origin === "acceptance" && l.check_key?.startsWith("v1:row_selection"));
+    const [repair] = await ctx.sql(`SELECT output->'value'->>'message' AS m FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve' AND status='DONE'
+      ORDER BY round LIMIT 1`, [a.task.id]);
+    const b = await handover("LB", false);
+    const versionsAfterB = await versions();
+    const toB = await sent(b.task.id);
+    const markers = ["LA1", "LA2", "LA3", "LA4", "LA5", "LA6", a.workspace, a.task.id].filter(Boolean);
+    const aFactsInB = markers.filter(m => toB.some(t => t.includes(m)));
+    // The rework letter A got (the bounded repair plus A's own evidence) is A's alone.
+    const letter = (await ctx.sql(`SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1 AND verdict='FAILED' ORDER BY attempt LIMIT 1`, [a.task.id]))[0]
+      ?.checks.find(k => !k.ok)?.detail ?? null;
+    const letterInB = !!letter && toB.some(t => t.includes(letter));
+    const bCarried = await carried(b.task.id);
+
+    const voided = lesson ? await ctx.api(`improvement-records/${lesson.id}/invalidate`, {}) : { status: "no lesson" };
+    const c = await handover("LC", true);
+    const afterC = lesson ? (await lessons()).find(l => l.id === lesson.id) : null;
+    const d = await handover("LD", false);
+    const dCarried = await carried(d.task.id);
+    return {
+      tasks: [a, b, c, d].map(x => ({ prefix: x.prefix, receipt: x.task.receipt, status: x.status, capability: x.capability, rowSelection: x.rowSelection,
+        verdicts: x.verdicts, injected: x.injections.map(i => `${i.attempt}:${i.judgedInjected ?? i.missed}`), diff: x.diff })),
+      sameCapability: new Set([a, b, c, d].map(x => x.capability)).size === 1,
+      lesson: lesson ? { id: lesson.id, capability: lesson.capability, checkKey: lesson.check_key, origin: lesson.origin } : null,
+      freeTextLessons: lessonsAfterA.filter(l => !l.check_key).map(l => ({ id: l.id, origin: l.origin })),
+      case1: { aFactsInB, letter, letterInB, bCarried, bMessages: toB.length },
+      case2: { repair: repair?.m?.slice(0, 200) ?? null, versionsBefore: versionsBefore.length, versionsAfterB: versionsAfterB.length,
+        newVersions: versionsAfterB.filter(v => !versionsBefore.some(w => w.managed_bot_id === v.managed_bot_id && w.version === v.version)) },
+      case3: { voided: voided.status, invalidatedAt: afterC?.invalidated_at ?? null, stateVersion: afterC?.state_version ?? null,
+        hits: lesson ? (await hitsOf(lesson.id)).map(h => ({ task: h.task_id, checkKey: h.check_key })) : [],
+        cHit: lesson ? (await hitsOf(lesson.id)).some(h => h.task_id === c.task.id) : false,
+        dCarried, dCarriesVoided: !!lesson && dCarried.some(x => x.carried.some(k => k.startsWith(lesson.id))) },
+    };
+  } },
+  { id: "L4", async run(ctx) {
+    // Design 7.5 case 4: with learning off (run with FLYA_LEARNING=0), a wrong first draft is still caught, reworked and
+    // delivered right; nothing is learned and no brief carries anything.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "LE$1"));
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    const s = sabotage(ctx, t.id, WRONG.replaceAll("X", "LE"), a => a === 1, async x => ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"].includes(x.status));
+    const end = await settle(ctx, t.id, { want: ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"] });
+    await s.stop();
+    const shot = await resultShot(ctx, t.id, "L4-result", { wait: TOLD.includes(end.status) });
+    const c = await chain(ctx, t.id);
+    const live = await fileSha(join(c.task.workspace_path, "result.json"));
+    const expected = expectedRows(RULE, table(rows));
+    const [counts] = await ctx.sql(`SELECT (SELECT count(*)::int FROM monitor_improvement_records) AS lessons, (SELECT count(*)::int FROM monitor_lesson_hits) AS hits`);
+    const briefs = await ctx.sql(`SELECT attempt,carry,manifest->>'learning' AS learning,jsonb_array_length(coalesce(manifest->'carried','[]'::jsonb)) AS carried
+      FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [t.id]);
+    return row(c, { turnId: turn.id, injected: true, injections: s.log, learningOff: process.env.FLYA_LEARNING === "0", lessons: counts.lessons, hits: counts.hits,
+      briefs, expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"], sha_at_delivery: live?.sha256 ?? null,
+      mainMessage: shot.text.slice(0, 200), screenshot: shot.file });
+  } },
   { id: "S8", async run(ctx) {
     // The same hand-over sent twice while open, then once more after it is done, then "再做一份".
     const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "K$1"));
