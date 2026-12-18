@@ -1,0 +1,140 @@
+[
+  {
+    "scenario": "L13",
+    "tasks": [
+      {
+        "prefix": "LA",
+        "receipt": "T-000001",
+        "status": "NEEDS_CONFIRM/FAILED",
+        "capability": "row-selection",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:FAILED",
+          "1/2:FAILED"
+        ],
+        "injected": [
+          "1:true"
+        ],
+        "diff": [
+          "keep missing LA2",
+          "keep extra LA1"
+        ]
+      },
+      {
+        "prefix": "LB",
+        "receipt": "T-000002",
+        "status": "DONE/PASSED",
+        "capability": "row-selection",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:PASSED"
+        ],
+        "injected": [],
+        "diff": []
+      },
+      {
+        "prefix": "LC",
+        "receipt": "T-000003",
+        "status": "DONE/PASSED",
+        "capability": "row-selection",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:FAILED",
+          "1/2:PASSED"
+        ],
+        "injected": [
+          "1:true"
+        ],
+        "diff": []
+      },
+      {
+        "prefix": "LD",
+        "receipt": "T-000004",
+        "status": "DONE/PASSED",
+        "capability": "row-selection",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:PASSED"
+        ],
+        "injected": [],
+        "diff": []
+      }
+    ],
+    "sameCapability": true,
+    "lesson": {
+      "id": "48bfb1c6-3a0d-4f49-8ba9-1062fa08ea93",
+      "capability": "row-selection",
+      "checkKey": "v1:row_selection.keep",
+      "origin": "acceptance"
+    },
+    "freeTextLessons": [],
+    "case1": {
+      "aFactsInB": [],
+      "aFactsInBContext": [],
+      "aRowsInBRequirement": [],
+      "aNamedInB": true,
+      "lessonSections": [
+        "交付前按这次的要求自检：\n- 去重选行前，核对这次需求给的比较列「更新时间」和取值方向；交付前用两行该列先后相反的样例自检保留结果。"
+      ],
+      "letter": "从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。",
+      "letterInB": false,
+      "bCarried": [
+        {
+          "attempt": 1,
+          "seq": 1,
+          "carry": "new",
+          "learning": true,
+          "carried": [
+            "48bfb1c6-3a0d-4f49-8ba9-1062fa08ea93:dedup.selection_key:filled"
+          ]
+        }
+      ],
+      "bMessages": 1
+    },
+    "case2": {
+      "repair": "按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，只看各组指定列的缺失。将时间换算为同一时区，再按取值和并列方向重选。交付完整结果。规则：按「客户」分组，比较「更新时间」，取最新的一行；「更新时间」相同时取序号小的那行。只有「更新时间」为空的行算缺失，只把这一行放进 review；别的列为空不算缺失，照常比较。",
+      "versionsBefore": 0,
+      "versionsAfterA": 1,
+      "versionsAfterB": 1,
+      "madeDuringA": [
+        {
+          "managed_bot_id": "7f84878a-ca86-4042-97c8-30c78d92ac80",
+          "version": 1,
+          "status": "ACTIVE"
+        }
+      ],
+      "madeDuringB": []
+    },
+    "case3": {
+      "voided": 200,
+      "invalidatedAt": "2026-12-18T14:35:49.786Z",
+      "stateVersion": 2,
+      "hits": [
+        {
+          "task": "36997df4-529f-4eaf-b521-ef9fd0efd010",
+          "checkKey": "v1:row_selection.keep"
+        },
+        {
+          "task": "36997df4-529f-4eaf-b521-ef9fd0efd010",
+          "checkKey": "v1:row_selection.keep"
+        },
+        {
+          "task": "e3ee1e8b-69f9-48d5-a626-4cf84c109f17",
+          "checkKey": "v1:row_selection.keep"
+        }
+      ],
+      "cHit": true,
+      "dCarried": [
+        {
+          "attempt": 1,
+          "seq": 1,
+          "carry": "new",
+          "learning": true,
+          "carried": []
+        }
+      ],
+      "dCarriesVoided": false
+    },
+    "ms": 133689
+  }
+]

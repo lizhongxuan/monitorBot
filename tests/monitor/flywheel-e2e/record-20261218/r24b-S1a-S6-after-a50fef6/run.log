@@ -1,0 +1,13 @@
+[2026-12-18T14:34:07.077Z] stack up http://127.0.0.1:60892 omb http://127.0.0.1:60504 model deepseek-flash
+[2026-12-18T14:34:07.160Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T14:34:07.159Z"}
+[2026-12-18T14:34:07.219Z] main bot 200 {"state":"ok"}
+[2026-12-18T14:34:07.257Z] scenario S1a start
+[2026-12-18T14:34:07.603Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 568ab0d4-269e-4f38-b9a8-9aac87ba0c61 READY
+[2026-12-18T14:34:11.614Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T14:34:37.161Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:34:41.666Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T14:36:12.969Z] scenario S1a done
+[2026-12-18T14:36:12.970Z] scenario S6 start
+[2026-12-18T14:36:13.262Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 5abf3bc4-e38d-4f2d-b682-8dcb1921fe3f READY
+[2026-12-18T14:36:31.277Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T14:36:37.884Z] scenario S6 done
