@@ -478,4 +478,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
     // bot_create without managed Bots switched on says so instead of failing silently.
     expect(text(await moni("bot_create", { spec: {} }))).toContain("子 Bot 管理没有开启");
   });
+  it("keeps original outside receipts across intervening calls and does not replay ambiguous writes", async () => {
+    const saved = env.handlers, writes: string[] = [];
+    env.handlers = { ...HANDLERS, collector_generate: async (_, args) => {
+      writes.push(String(args.name));
+      if (args.name === "lost") throw new Error("lost receipt");
+      return { text: "receipt " + String(args.name) };
+    } };
+    try {
+      const run = (name: string) => moni("collector_generate", { name, definition: { a: 1 } });
+      await run("A");
+      await run("B");
+      expect(text(await run("A"))).toContain("receipt A");
+      await Promise.all([run("lost"), run("lost")]);
+      await run("lost");
+      expect(writes).toEqual(["A", "B", "lost"]);
+      const calls = await q<{ outcome: string }>(`SELECT outcome FROM monitor_tool_calls WHERE tool='collector_generate'
+        AND args->>'name' IN ('A','B','lost') ORDER BY at`);
+      expect(calls.map(r => r.outcome)).toEqual(["OK", "OK", "OK", "UNKNOWN", "DENIED", "DENIED"]);
+    } finally { if (saved) env.handlers = saved; else delete env.handlers; }
+  });
+
 });
