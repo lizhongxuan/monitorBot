@@ -2580,15 +2580,16 @@ function roleBotPage(name){
   const lessons=r.lessons[name]||[],[tasks,first,rework,last]=b.stats,ask=r.lessonAsk;
   const carryNote={template:'',over_count:' · 暂不带上（同类检查最多带 5 条）',free_text:' · 只记下，不带给新任务'};
   const row=(x,i)=>`<div class="lesson ${(x[3]||'free_text')!=='template'?'muted-row':''}"><div class="grow"><p>${esc(x[0])}</p><small>犯过 ${x[1]} 次 · ${esc(x[2])}${carryNote[x[3]||'free_text']}</small>
-    ${ask?.name===name&&ask.i===i?`<div class="inline-action"><p>删了以后，交给它做「${esc(b.cap)}」这类活时不再提醒这条。同类活的子 Bot 共用这一份，会一起删掉，删了不能恢复。</p>
-      <div class="row tight">${btn('确认删除',`roleLessonDo:${name}:${i}`,'primary compact')}${btn('取消','roleLessonNo:'+name,'compact')}</div></div>`:''}</div>
-    ${ask?.name===name&&ask.i===i?'':btn('删除',`roleLessonAsk:${name}:${i}`,'compact ghost')}</div>`;
+    ${ask?.name===name&&ask.i===i?`<div class="inline-action"><p>作废以后，交给它做「${esc(b.cap)}」这类活时不再带上这条。同类活的子 Bot 共用这一份，会一起作废。想放回来，在主会话说「撤回」。</p>
+      <div class="row tight">${btn('确认作废',`roleLessonDo:${name}:${i}`,'primary compact')}${btn('取消','roleLessonNo:'+name,'compact')}</div></div>`:''}</div>
+    ${ask?.name===name&&ask.i===i?'':btn('作废',`roleLessonAsk:${name}:${i}`,'compact ghost')}</div>`;
+  const voided=(r.voided?.[name]||[]).length;
   modal('子 Bot · '+name,`<div class="stack tight"><small>由 ${n} 管理 · 只读</small><p>${esc(b.role)}</p></div>
     <section class="stack tight"><h3>评价账 ·「${esc(b.cap)}」这类活</h3><div class="role-stats">${[['任务数',tasks+' 个'],['一次通过',first+' 个'],['返工次数',rework+' 次'],['最近失败',last||'没有']].map(([k,v])=>`<div><b>${esc(v)}</b><small>${k}</small></div>`).join('')}</div>
     <small>按这类活算：同类活的子 Bot 共用这些数，重建子 Bot 也不清零。任务还不到 20 个，这些数只给 ${n} 交活时参考，不用来自动挑子 Bot。</small></section>
     <section class="stack tight"><div class="between"><h3>改进档案 ·「${esc(b.cap)}」这类活</h3><small>审过的检查按新任务的要求带上，最多 5 条 · 共 ${lessons.length} 条</small></div>
     ${lessons.length?`<div>${lessons.map(row).join('')}</div>`:`<small>还没有。验收没通过、要返工时，${n} 会记一条。</small>`}
-    <small>犯得多的在前。换了子 Bot，档案还在。连续 30 个同类活没再犯，会自动去掉。</small></section>`,
+    <small>犯得多的在前。换了子 Bot，档案还在。连续 30 个同类活没再犯，会自动去掉。${voided?`另有 ${voided} 条已作废，在主会话说「撤回」可以放回来。`:''}</small></section>`,
     roleHost.botLinks(name)+btn('完成','close','primary'));
 }
 function roleWhy(id){
@@ -2659,7 +2660,8 @@ function roleAction(key,id,arg){
     case 'roleLessonDo':{
       const list=r.lessons[id];
       if(!list?.[+arg]||r.lessonAsk?.i!==+arg)return;
-      list.splice(+arg,1);r.lessonAsk=null;save();roleBotPage(id);return toast('已删除这条，以后交给它做事时不再带上');
+      // 作废, never a delete: the lesson leaves the list and is kept, so 「撤回」 in the main session can put it back.
+      ((r.voided??={})[id]??=[]).push(...list.splice(+arg,1));r.lessonAsk=null;save();roleBotPage(id);return toast('已作废这条，以后交给它做事时不再带上。');
     }
     case 'roleRepair':
       if(id==='redo'){if(r.repair!=='no')return;r.repair='';roleSetHold('risk-scale',false);roleMon('access').roleBroken=false;save();roleHost.refresh();return roleJump('repair')}
