@@ -122,6 +122,7 @@ export function stepView(raw: unknown): TaskStepView | undefined {
 
 interface TaskRow {
   main_query: boolean;
+  changed_after_pass: boolean;
   steps: unknown[] | null; step_count: number; workspace_path: string | null; approval: TaskConfirmationExplain | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
@@ -180,6 +181,8 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
   t.kind='triage.run' AS triage,
+  EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=t.organization_id AND s.project_id=t.project_id AND s.user_id=t.user_id
+    AND s.task_id=t.id AND s.revision=t.revision AND s.changed AND s.choice IS NULL) AND t.status='DONE' AS changed_after_pass,
   (SELECT jsonb_build_object('askId',a.id,'tool',a.payload->>'tool') FROM monitor_setting_asks a WHERE a.organization_id=t.organization_id
      AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.kind='tool.blocked' AND a.status='OPEN'
     ORDER BY a.created_at LIMIT 1) AS tool_blocked,
@@ -228,7 +231,7 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
 
 function taskView(row: TaskRow, mainName: string): TaskView {
   return {
-    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },

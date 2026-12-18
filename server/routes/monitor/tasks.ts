@@ -21,7 +21,7 @@ import { enabled, native, prefix } from "./native-bots.ts";
 import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
-import { resultFile } from "../../monitor/local-reminders.ts";
+import { chooseResult, resultFile, type ResultChoice } from "../../monitor/local-reminders.ts";
 import type { WorkIoPart, WorkIoView } from "../../../web/monitor/src/task-contract.ts";
 import { recordSources } from "../../monitor/provenance.ts";
 
@@ -178,6 +178,15 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
         .header("Content-Security-Policy", "default-src 'none'; sandbox")
         .header("Content-Disposition", `${file.inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`).send(file.bytes);
     });
+    // R3 P2-3: the owner's pick for a result whose file changed after the pass (moni's 要用哪份 card).
+    routes.post<{ Params: { id: string }; Body: { revision: number; use: ResultChoice } }>("/api/monitor/tasks/:id/result-choice", {
+      schema: { params, body: { type: "object", additionalProperties: false, required: ["revision", "use"], properties: {
+        revision: { type: "integer", minimum: 1 }, use: { enum: ["passed", "current"] } } } },
+    }, async request => tx(request, async t => {
+      await person(t);
+      await chooseResult(t, request.params.id, request.body.revision, request.body.use);
+      return { task: await getTask(t, request.params.id) };
+    }));
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {

@@ -137,6 +137,35 @@ async function passedFiles(tx: StoreTransaction, pairs: { taskId: string; revisi
   return out;
 }
 
+/** R3 P2-3: the owner's two picks for a result changed after its pass (091 monitor_delivery_snapshots.choice). */
+export const RESULT_CHOICES = { passed: "用通过验收的那份", current: "用现在这份" } as const;
+export type ResultChoice = keyof typeof RESULT_CHOICES;
+/** For each told revision whose file changed after the pass: the pick, or null while it waits on the owner. */
+async function resultChoices(tx: StoreTransaction, pairs: { taskId: string; revision: number }[]): Promise<Map<string, ResultChoice | null>> {
+  const out = new Map<string, ResultChoice | null>();
+  if (!pairs.length) return out;
+  const rows = (await tx.query<{ task_id: string; revision: number; choice: ResultChoice | null }>(`SELECT DISTINCT ON (task_id,revision) task_id,revision,choice
+    FROM monitor_delivery_snapshots WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND changed
+      AND (task_id,revision) IN (SELECT * FROM unnest($4::uuid[],$5::int[])) ORDER BY task_id,revision,choice NULLS LAST`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, pairs.map(p => p.taskId), pairs.map(p => p.revision)])).rows;
+  for (const r of rows) out.set(r.task_id + ":" + r.revision, r.choice);
+  return out;
+}
+/**
+ * R3 P2-3: the owner picks which result to use once its file changed after the pass. Either way the task is done
+ * again and leaves 等你决定; nothing in the folder is overwritten (the passed copy stays where 「打开」 reads it).
+ * Only the current revision of a done task, and only once.
+ */
+export async function chooseResult(tx: StoreTransaction, taskId: string, revision: number, use: ResultChoice): Promise<void> {
+  const r = await tx.query(`UPDATE monitor_delivery_snapshots s SET choice=$6,chosen_at=clock_timestamp()
+    FROM monitor_tasks t WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.task_id=$4 AND s.revision=$5
+      AND s.changed AND s.choice IS NULL AND t.organization_id=s.organization_id AND t.project_id=s.project_id AND t.user_id=s.user_id
+      AND t.id=s.task_id AND t.revision=s.revision AND t.status='DONE'`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision, use]);
+  if (!r.rowCount) throw Object.assign(new Error("这件没有要你选的结果，或已经选过了。"), { statusCode: 409 });
+  await appendAudit(tx, { action: "task.delivery.chosen", objectType: "task", objectId: taskId, outcome: "SUCCEEDED", details: { revision, use } });
+}
+
 const TEXT_TYPES: Record<string, string> = { json: "application/json", csv: "text/csv", txt: "text/plain", md: "text/plain", tsv: "text/tab-separated-values" };
 /**
  * Flywheel S1/S6: a result file as it passed, for the owner to open from the main session. It is read from the copy
@@ -296,10 +325,14 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
   // Flywheel S1: a done result links the files that passed; one changed after the pass links the kept copy too.
   const results = rows.filter(r => r.kind === "RESULT" && r.taskId && r.taskRevision);
   const files = await passedFiles(tx, results.map(r => ({ taskId: r.taskId!, revision: r.taskRevision! })));
+  const choices = await resultChoices(tx, results.filter(r => r.title.endsWith(" · " + CHANGED_SINCE)).map(r => ({ taskId: r.taskId!, revision: r.taskRevision! })));
   const withFiles = (v: ReminderView, r: Row): ReminderView => {
     const list = r.kind === "RESULT" && r.taskId && r.taskRevision && !/ · 未完成$/.test(r.title) ? files.get(r.taskId + ":" + r.taskRevision) : undefined;
-    return list?.length ? { ...v, files: list.map(name => ({ name,
-      href: `/api/monitor/tasks/${r.taskId}/result-file?revision=${r.taskRevision}&path=${encodeURIComponent(name)}` })) } : v;
+    const key = r.taskId + ":" + r.taskRevision, chosen = choices.get(key);
+    // R3 P2-3: a result changed after its pass asks which one to use (moni's 等你决定 card on that task), until picked.
+    const pick = choices.has(key) ? chosen ? { chosen: RESULT_CHOICES[chosen] } : { choice: { revision: r.taskRevision!, options: Object.values(RESULT_CHOICES) } } : {};
+    return { ...v, ...(list?.length ? { files: list.map(name => ({ name,
+      href: `/api/monitor/tasks/${r.taskId}/result-file?revision=${r.taskRevision}&path=${encodeURIComponent(name)}` })) } : {}), ...pick };
   };
   const byId = new Map(rows.map(r => [r.id, r]));
   const items = [...unknown, ...rows].map(r => byId.has(r.id) ? withFiles(view(r), r) : view(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);

@@ -1414,6 +1414,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(snaps).toHaveLength(2);
       expect(snap.get(kept.id)).toMatchObject({ revision: 1, attempt: 1, told: "task", changed: false, files: [{ path: "out.md", accepted: sha("OK 1"), delivered: sha("OK 1") }] });
       expect(snap.get(swapped.id)).toMatchObject({ told: "task", changed: true, files: [{ path: "out.md", accepted: sha("OK 2"), delivered: sha("OK but replaced") }] });
+      const { pendingItems } = await import("../notice-reminders.ts");
+      // R3 P2-3: the changed one waits on the owner. The list says why (not 已完成), its card counts once in 等你决定 under
+      // that task, and the card asks which one to use; the unchanged one does neither.
+      const view = task;
+      expect((await view(swapped.id)).changedAfterPass).toBe(true);
+      expect((await view(kept.id)).changedAfterPass).toBeUndefined();
+      const pending = async () => (await database.transaction(user, tx => pendingItems(tx))).filter(x => x.taskId === swapped.id || x.taskId === kept.id);
+      expect((await pending()).map(x => [x.part, x.taskId])).toEqual([["tasks", swapped.id]]);
+      const card = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; choice?: { revision: number; options: string[] } }[] }>()
+        .items.filter(r => r.task?.id === swapped.id || r.task?.id === kept.id);
+      expect(card.find(r => r.task?.id === swapped.id)?.choice).toEqual({ revision: 1, options: ["用通过验收的那份", "用现在这份"] });
+      expect(card.find(r => r.task?.id === kept.id)?.choice).toBeUndefined();
+      // Picked: recorded once, the task is done again, nothing waits; a second pick or a wrong revision is refused.
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 2, use: "passed" })).statusCode).toBe(409);
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "both" })).statusCode).toBe(400);
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "passed" })).statusCode).toBe(200);
+      expect((await api("POST", `/tasks/${swapped.id}/result-choice`, { revision: 1, use: "current" })).statusCode).toBe(409);
+      expect((await view(swapped.id)).changedAfterPass).toBeUndefined();
+      expect(await pending()).toEqual([]);
+      expect((await q<{ choice: string }>("SELECT choice FROM monitor_delivery_snapshots WHERE task_id=$1", [swapped.id])).map(r => r.choice)).toEqual(["passed"]);
+      expect((await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; choice?: unknown; chosen?: string }[] }>()
+        .items.find(r => r.task?.id === swapped.id)).toMatchObject({ chosen: "用通过验收的那份" });
     } finally {
       fake.hooks.sub = sub;
       if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;

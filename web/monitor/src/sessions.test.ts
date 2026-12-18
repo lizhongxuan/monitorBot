@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, matchRow, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -74,6 +74,15 @@ describe("子会话分组、排序与筛选", () => {
     const [row] = buildSubRows({ tasks: [waiting], sessions: [], legacy: [], mainId: null, mainName: "moni" });
     expect(rowMeta(row!)).toMatchObject({ label: "待回复", group: "ask" });
     expect(rowMeta(buildSubRows({ tasks: [task("CHECKING")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("验收中");
+  });
+  it("R3 P2-3：验收后被改过、还没选用哪份的任务，列表写「验收后被改过」，放在待回复里", () => {
+    const changed = task("DONE", { changedAfterPass: true });
+    const [row] = buildSubRows({ tasks: [changed], sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    expect(rowMeta(row!)).toMatchObject({ label: "验收后被改过", tone: "amber", group: "ask" });
+    expect(groupRows([row!], "", "all").ask).toHaveLength(1);
+    expect(matchRow(row!, "改过")).toBe(true);
+    // Picked (or never changed): 已完成 as before.
+    expect(rowMeta(buildSubRows({ tasks: [task("DONE")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("已完成");
   });
   it("主 Bot 改名后执行者同步", () => {
     const own = task("RUNNING", { owner: { kind: "main", botId: null, name: "moni" } });
