@@ -251,8 +251,12 @@ function readGatewayQuery(l:Entry):boolean {
   return !!own && entry(own)?.risk==="read";
 }
 
-/** A card for one of the tool gateways' tools, as each engine names it: mcp__moni1a2b3c4d__task_progress (API engines), @moni1a2b3c4d/task_progress (kiro). */
-const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__|\/)([a-z_]{1,40})$/;
+/**
+ * A tool of one of the gateways, as each engine names it: a permission card is mcp__moni1a2b3c4d__task_progress
+ * (API engines) or @moni1a2b3c4d/task_progress (kiro); an activity line (K4 real base, DeepSeek) joins the gateway
+ * server and the tool with ONE underscore, moni1a2b3c4d_task_progress, so the separator is one or two underscores.
+ */
+const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__?|\/)([a-z_]{1,40})$/;
 /**
  * The gateway tool this card is for, when it is this Bot's own gateway (the main Bot's, or a sub-Bot version's);
  * undefined otherwise. Review P1-e: moni_call carries every tool under one name, so its card is judged by the

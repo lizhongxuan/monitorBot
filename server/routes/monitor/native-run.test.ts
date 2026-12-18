@@ -181,9 +181,13 @@ describe("Kiro ACP integration",()=>{
   });
   it("K4: a read-only gateway lookup failing after the answer does not mark the chat turn unfinished",()=>{
     const final={id:"t",at:1,role:"bot",kind:"text",text:"工具连不上，只能先说这些。",turnTerminal:true};
-    const query=(ok:boolean)=>({id:"g",at:2,role:"bot",kind:"activity",tool:{name:"@moni1a2b3c4d/task_progress",input:"{}",ok}});
+    // Real base (DeepSeek): the activity names the gateway tool as <server>_<tool> with one underscore.
+    const query=(ok:boolean)=>({id:"g",at:2,role:"bot",kind:"activity",tool:{name:"moni4b6ce7a3_task_progress",input:"{}",ok}});
     // The Bot answered, then its task_progress lookup failed (gateway offline): the answer stands, the turn is not unfinished.
     expect(unfinishedAfter([final,query(false)] as never,final as never)).toBeUndefined();
+    // The kiro and API card forms are recognised too.
+    expect(unfinishedAfter([final,{...query(false),tool:{name:"@moni4b6ce7a3/task_progress",input:"{}",ok:false}}] as never,final as never)).toBeUndefined();
+    expect(unfinishedAfter([final,{...query(false),tool:{name:"mcp__moni4b6ce7a3__task_progress",input:"{}",ok:false}}] as never,final as never)).toBeUndefined();
     // A real operation failing after the answer is still unfinished.
     const write={id:"w",at:2,role:"bot",kind:"activity",tool:{name:"Write File",input:'{"path":"/work/a.txt"}',ok:false}};
     expect(unfinishedAfter([final,write] as never,final as never)).toContain("最后一步操作失败了");
@@ -192,8 +196,21 @@ describe("Kiro ACP integration",()=>{
     // A real op that succeeded, then a failed lookup: still fine.
     expect(unfinishedAfter([final,{...write,id:"w2",tool:{...write.tool,ok:true}},query(false)] as never,final as never)).toBeUndefined();
     // moni_call wrapping a write (task_dispatch) is a real operation, not a lookup: its failure is still unfinished.
-    const call={id:"c",at:2,role:"bot",kind:"activity",tool:{name:"@moni1a2b3c4d/moni_call",input:JSON.stringify({name:"task_dispatch",arguments:{}}),ok:false}};
+    const call={id:"c",at:2,role:"bot",kind:"activity",tool:{name:"moni4b6ce7a3_moni_call",input:JSON.stringify({name:"task_dispatch",arguments:{}}),ok:false}};
     expect(unfinishedAfter([final,call] as never,final as never)).toContain("最后一步操作失败了");
+  });
+  it("K4: the single-underscore activity form names the same gateway tool as the card forms",()=>{
+    // Real base (DeepSeek) names a gateway activity moni4b6ce7a3_task_progress; the step must read it as the tool itself.
+    expect(gatewayStepName("moni4b6ce7a3_task_progress",undefined)).toBe("task_progress");
+    expect(gatewayStepName("moni4b6ce7a3_moni_call",JSON.stringify({name:"asset_health"}))).toBe("asset_health");
+    // The card forms still resolve.
+    expect(gatewayStepName("@moni4b6ce7a3/task_progress",undefined)).toBe("task_progress");
+    expect(gatewayStepName("mcp__moni4b6ce7a3__task_progress",undefined)).toBe("task_progress");
+    // A single-underscore card for the main Bot's own gateway is its own tool; another server's is not.
+    const main={...profile,main:{server:"moni4b6ce7a3"}};
+    const card=(tool:string)=>({kind:"permission" as const,id:"x",turnId:"t",tool,input:"{}",canAllow:true});
+    expect(gatewayAction(card("moni4b6ce7a3_task_progress"),main as never)).toEqual({tool:"task_progress",always:true});
+    expect(gatewayAction(card("moni99999999_task_progress"),main as never)).toBeUndefined();
   });
   it.each([
     ["kiro",true,[...tools,"native:*"]],["kiro",true,[...tools]],["local",false,[]],
