@@ -2,7 +2,7 @@
 // Each run gets a fresh schema on a private test cluster, its tasks and the earlier hand-over turn, then takes the
 // steps ConcurrentMessages.inspect takes: the planning message, the model (system = PLANNER_SOUL, the planning
 // message as the user line, as the planner Bot gets it), the unread-file note nativeTurn adds, readChoice and
-// finishRouting; once more when the server asks for a recheck.
+// finishRouting; once more when the reply does not parse or the server asks for a recheck.
 //
 //   node --env-file=<main workspace>/.env --experimental-strip-types tests/monitor/flywheel-routing/route-probe.mts \
 //     postgres://<user>@127.0.0.1:<port>/<name>_test <out.json> [--base <rev>] [--times 3] [--only p1,t1]
@@ -38,7 +38,8 @@ let cm: Record<string, any>;
 if (BASE) {
   // The revision's routing, with the two helpers the probe calls exported.
   const source = execFileSync("git", ["show", BASE + ":server/routes/monitor/concurrent-messages.ts"], { cwd: root, encoding: "utf8" })
-    .replace("\nfunction prompt(", "\nexport function prompt(").replace("\nasync function readPending(", "\nexport async function readPending(");
+    .replace("\nfunction prompt(", "\nexport function prompt(").replace("\nasync function readPending(", "\nexport async function readPending(")
+    .replace("\nasync function reconsider(", "\nexport async function reconsider(");
   copy = join(dir, "concurrent-messages.probe-base.ts");
   await writeFile(copy, source);
   cm = await import(copy);
@@ -163,6 +164,8 @@ async function run(c: Case) {
       const choice = readChoice(raw);
       choices.push(choice ? choice.action : "unparsed");
       raws.push(reply.text.replace(/\s+/g, " ").slice(0, 200));
+      // As inspect does: a malformed proposal is asked once more, never executed.
+      if (!choice && i === 0) { await tx(async t => cm.reconsider(t, actor, await cm.readPending(t, turn, true))); continue; }
       await tx(t => cm.finishRouting(t, actor, origin, turn, choice, true));
       const state = await tx(async t => (await t.query("SELECT routing->>'state' AS s FROM monitor_chat_turns WHERE id=$1", [turn])).rows[0].s);
       if (state === "done") break;

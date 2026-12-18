@@ -155,7 +155,7 @@ async function originalTurn(tx: StoreTransaction, row: Row) {
 
 // A newer revision may have landed while the model was reading the old one. Reconsider
 // once against the latest requirements, without blocking any other message.
-async function reconsider(tx:StoreTransaction, actor:Actor, row:Row) {
+export async function reconsider(tx:StoreTransaction, actor:Actor, row:Row) {
   const keys=owner(tx);
   if (!row.routing.rechecked && await inspectionAvailable(tx)) {
     const candidates=(await activeTargets(tx,row.chat_id,row.routing.semantic)).map(snapshot);
