@@ -11,8 +11,7 @@ import type { StoreTransaction } from "../store/types.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { requestDigest } from "../../routes/monitor/shared.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, inspectInputs, INPUT_LIMIT, INPUTS_MANIFEST, MAX_SUITE_CASES,
-  recordCaseNotRun, rollbackTo, snapshotInputsChecked, suiteVerdict, widens, type Suite } from "./activation.ts";
-import { rollback } from "./runner.ts";
+  recordCaseNotRun, rollbackTo, snapshotInputsChecked, suiteVerdict, toolsDigest, widens, type Suite } from "./activation.ts";
 import { ITEMS } from "./lessons.ts";
 import { selectionName, type SelectionCheck } from "./selection.ts";
 import { selectionForTask } from "./selection-input.ts";
@@ -102,6 +101,12 @@ describe("飞轮 B: input snapshots say whether they are whole (P0-07)", () => {
     expect(widens(spec({ tools: { allow: ["native:read"], deny: ["mcp:browser:*"] } }), spec({ tools: { allow: ["native:read"], deny: [] } }))).toBe(true);
     expect(widens(base, spec({ moniTools: ["api_call"] }))).toBe(true);
     expect(widens(base, spec({ folder: "home" }))).toBe(true);
+    // Found by wiring it into driveVersion (B2): a stored spec without deny (or allow) is read as empty, never thrown on.
+    const bare = { tools: { allow: ["native:read"] }, folder: "workspace" } as unknown as SubBotSpec;
+    expect(widens(bare, bare)).toBe(false);
+    expect(widens(bare, spec({ tools: { allow: ["native:read"], deny: [] } }))).toBe(false);
+    expect(widens(spec({ tools: { allow: ["native:read"], deny: ["native:bash"] } }), bare)).toBe(true);
+    expect(toolsDigest(bare)).toBe(toolsDigest({ tools: { allow: ["native:read"], deny: [] }, folder: "workspace" }));
   });
 });
 
@@ -210,11 +215,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
     expect(await tx(t => rollbackTo(t, id, 1))).toEqual({ from: 3, to: 1, epoch: 3, expired: [] });
     expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "expired" });
     expect([await status(id, 1), await status(id, 2), await status(id, 3)]).toEqual(["ACTIVE", "REJECTED", "RETIRED"]);
-    // A candidate the old paths never expired (promote, the rollback route) is still refused by the epoch.
+    // A candidate no path expired (any code that moves active_version without activation.ts, such as today's promote and
+    // rollback) is still refused by the epoch, which the trigger counted up.
     await candidate(id, 4);
-    await q("UPDATE monitor_managed_bot_versions SET status='RETIRED',promoted_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=3", [id]);
-    await tx(t => rollback(t, id, 3));
-    await tx(t => rollback(t, id, 1));
+    await q("UPDATE monitor_managed_bots SET active_version=3 WHERE id=$1", [id]);
+    await q("UPDATE monitor_managed_bots SET active_version=1 WHERE id=$1", [id]);
     expect(await state(id)).toEqual({ active_version: 1, activation_epoch: "5" });
     await ready(id, 4);
     expect(await status(id, 4)).toBe("CANDIDATE");
@@ -336,10 +341,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
     expect(await state(id)).toEqual({ active_version: 1, activation_epoch: "1" });
     expect(await tx(t => activate(t, id, 2))).toEqual(held);
     expect(await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE object_id=$1 AND action='managed_bot.version.held'`, [id])).toEqual([{ n: 1 }]);
-    // Recorded as not run (under the send_id driveVersion would use): still 缺测, and no drive sends it.
-    await tx(t => recordCaseNotRun(t, id, 2, upstream, c, "历史样本默认不拿去二次执行"));
-    expect(await q("SELECT status FROM monitor_managed_bot_runs WHERE send_id=$1", [caseSendId(upstream, real)])).toEqual([{ status: "UNKNOWN" }]);
-    expect(await tx(t => suiteVerdict(t, id, 2))).toMatchObject({ state: "held", cases: expect.arrayContaining([{ key: real, outcome: "unknown", why: "历史样本默认不拿去二次执行" }]) });
+    // Recorded as not run, once, in the version's trial list: still 缺测 with its reason. It is no run row (nothing was sent,
+    // and the day's task budget counts run rows), and no run exists under the send_id driveVersion would use.
+    for (let i = 0; i < 2; i++) await tx(t => recordCaseNotRun(t, id, 2, c, "历史样本默认不拿去二次执行"));
+    expect((await q<{ trial: { key: string; verdict: string; why: string }[] }>("SELECT trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [id]))[0]!
+      .trial.filter(t => t.verdict === "NOT_RUN")).toEqual([expect.objectContaining({ key: real, why: "历史样本默认不拿去二次执行" })]);
+    expect(await q("SELECT 1 FROM monitor_managed_bot_runs WHERE send_id=$1", [caseSendId(upstream, real)])).toEqual([]);
+    expect(await tx(t => suiteVerdict(t, id, 2))).toMatchObject({ state: "held", cases: expect.arrayContaining([{ key: real, outcome: "not_run", why: "历史样本默认不拿去二次执行" }]) });
   });
 
   // B2 policy 1 (design 7.3 「无安全旧版时退到基础流程」): with nothing in service, a historical case that cannot run is a gap, not a stop.

@@ -224,8 +224,11 @@ export async function ensureEquivalents(tx: StoreTransaction, capability: string
 
 const filesDigest = (files: CheckFile[] | null | undefined) => files?.length
   ? requestDigest(files.map(f => [f.name, sha(f.content)]).sort()) : null;
+// A stored spec may lack deny or allow (written by an older path or by hand): read as empty, never throw.
+const list = (v: unknown) => Array.isArray(v) ? (v as string[]) : [];
 export const toolsDigest = (spec: Pick<SubBotSpec, "tools" | "folder" | "moniTools">) =>
-  requestDigest({ allow: [...spec.tools.allow].sort(), deny: [...spec.tools.deny].sort(), moniTools: [...(spec.moniTools ?? [])].sort(), folder: spec.folder });
+  requestDigest({ allow: [...list(spec.tools?.allow)].sort(), deny: [...list(spec.tools?.deny)].sort(), moniTools: [...list(spec.moniTools)].sort(),
+    folder: spec.folder ?? null });
 
 /** Deterministic per (version Bot, case) and within OpenMausBot's sendId format; the same formula driveVersion uses. */
 export const caseSendId = (upstreamBotId: string, key: string) => "trial_" + createHash("sha256").update(upstreamBotId + ":" + key).digest("hex").slice(0, 40);
@@ -298,14 +301,15 @@ export function caseRunnable(c: SuiteCase): { ok: true } | { ok: false; why: str
 }
 
 /**
- * A case that is not run (refused, or its inputs failed copyFrozenInputs) gets a run row of its own: UNKNOWN with the
- * reason, under the send_id driveVersion would use, so no later drive sends it and the verdict says 缺测, not 通过.
+ * A case that is not run (refused, or its inputs failed copyFrozenInputs) is written into the version's trial list as
+ * NOT_RUN with the reason, once per case, so the verdict says 缺测 and why, never 通过. It is not a run row: nothing was
+ * sent, so it takes nothing of the day's task budget (model-budget.taskBudgetLeft counts run rows).
  */
-export async function recordCaseNotRun(tx: StoreTransaction, botId: string, v: number, upstreamBotId: string, c: SuiteCase, why: string) {
-  await tx.query(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,sample_id,send_id,status,finished_at,evidence)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'UNKNOWN',clock_timestamp(),$10::jsonb) ON CONFLICT (send_id) DO NOTHING`,
-    [...owner(tx), randomUUID(), botId, v, c.layer === "trial" ? "trial" : "sample", c.sampleId, caseSendId(upstreamBotId, c.key),
-      JSON.stringify([{ name: "未执行", ok: false, detail: why.slice(0, 300) }])]);
+export async function recordCaseNotRun(tx: StoreTransaction, botId: string, v: number, c: SuiteCase, why: string) {
+  await tx.query(`UPDATE monitor_managed_bot_versions SET trial=trial||jsonb_build_array(jsonb_build_object('sample',$3::text,'sampleId',$4::text,
+      'key',$5::text,'verdict','NOT_RUN','why',$6::text))
+    WHERE managed_bot_id=$1 AND version=$2 AND NOT trial @> jsonb_build_array(jsonb_build_object('key',$5::text,'verdict','NOT_RUN'))`,
+    [botId, v, c.layer === "trial" ? "trial" : "sample", c.sampleId, c.key, why.slice(0, 300)]);
 }
 
 export type CaseOutcome = "passed" | "failed" | "not_run" | "unknown" | "pending";
@@ -338,6 +342,8 @@ export async function suiteVerdict(tx: StoreTransaction, botId: string, v: numbe
   if (requestDigest(row.suite) !== row.suite_digest) return { state: "held", reason: "试跑清单和冻结时的摘要不一致", cases: [], gaps: [], missing: [] };
   const runs = (await tx.query<{ kind: string; sample_id: string | null; status: string; evidence: { detail?: string }[] | null }>(
     `SELECT kind,sample_id,status,evidence FROM monitor_managed_bot_runs WHERE managed_bot_id=$1 AND version=$2 AND kind IN ('trial','sample')`, [botId, v])).rows;
+  const notRun = (await tx.query<{ trial: { key?: string; verdict?: string; why?: string }[] | null }>(`SELECT trial FROM monitor_managed_bot_versions
+    WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0]?.trial?.filter(t => t.verdict === "NOT_RUN") ?? [];
   const present = new Set((await tx.query<{ id: string }>(`SELECT id FROM monitor_managed_bot_samples WHERE id=ANY($1::uuid[])`,
     [row.suite.cases.filter(c => c.sampleId).map(c => c.sampleId)])).rows.map(r => r.id));
   const cases = row.suite.cases.map(c => {
@@ -346,6 +352,8 @@ export async function suiteVerdict(tx: StoreTransaction, botId: string, v: numbe
     if (run?.status === "FAILED") return { key: c.key, outcome: "failed" as const };
     if (run?.status === "UNKNOWN") return { key: c.key, outcome: "unknown" as const, why: run.evidence?.[0]?.detail ?? "结果不明" };
     if (run) return { key: c.key, outcome: "pending" as const };
+    const skipped = notRun.find(t => t.key === c.key);
+    if (skipped) return { key: c.key, outcome: "not_run" as const, why: skipped.why ?? "未执行" };
     const can = caseRunnable(c);
     if (!can.ok) return { key: c.key, outcome: "not_run" as const, why: can.why };
     if (c.sampleId && !present.has(c.sampleId)) return { key: c.key, outcome: "not_run" as const, why: "样本已不在" };
@@ -384,8 +392,8 @@ interface VersionLock { status: string; base_version: number | null; base_epoch:
 /** Pure: the candidate can do more than the version in service (tools, MonitorBot tools, folder). */
 export function widens(base: Pick<SubBotSpec, "tools" | "folder" | "moniTools">, next: Pick<SubBotSpec, "tools" | "folder" | "moniTools">): boolean {
   const all = (a: readonly string[], b: readonly string[]) => a.every(x => b.includes(x));
-  return !all(next.tools.allow, base.tools.allow) || !all(base.tools.deny, next.tools.deny) || !all(next.moniTools ?? [], base.moniTools ?? [])
-    || next.folder !== base.folder;
+  return !all(list(next.tools?.allow), list(base.tools?.allow)) || !all(list(base.tools?.deny), list(next.tools?.deny))
+    || !all(list(next.moniTools), list(base.moniTools)) || next.folder !== base.folder;
 }
 
 async function expireCandidates(tx: StoreTransaction, botId: string, keep: number | null, reason: string, only?: number): Promise<number[]> {
