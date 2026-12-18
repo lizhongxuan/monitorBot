@@ -10,6 +10,8 @@ const TOLD = ["DONE", "FAILED"];
 export async function say(ctx, text) {
   const t0 = new Date(Date.now() - 1000);
   const field = ctx.page.getByLabel(/给 .+ 发消息/);
+  // r19c: a scenario that ended on the task page left the main session's field hidden for the next one.
+  if (!await field.isVisible()) { await ctx.page.goto(ctx.url + "/#chat/main"); await field.waitFor({ timeout: 30_000 }); }
   await field.fill(text);
   // The send button, as a user clicks it (Enter right after a programmatic fill is not always taken).
   await ctx.page.getByRole("button", { name: "发送", exact: true }).click();
@@ -180,9 +182,11 @@ function sabotage(ctx, taskId, text, when, stopWhen) {
   } };
 }
 /** The task page's own 修改, then the change typed into the main session's composer and submitted, as the owner does it. */
+// The task page's own controls: release 0c82440 moved them from the bottom dock (.task-dock) under the headline (.task-actions).
+const taskControls = ctx => ctx.page.locator(".task-actions, .task-dock");
 async function reviseOnTaskPage(ctx, taskId, name, words = "改成按下单时间取最新") {
   await ctx.page.goto(ctx.url + "/#tasks/t/" + taskId);
-  await ctx.page.locator('.task-dock button[data-command="revise"]').click({ timeout: 30_000 });
+  await taskControls(ctx).locator('button[data-command="revise"]').click({ timeout: 30_000 });
   await ctx.page.locator(".revise-choice").waitFor({ timeout: 30_000 });
   await ctx.page.getByLabel(/给 .+ 发消息/).fill(words);
   const revisingShot = join(ctx.out, "shots", name + "-revising.png");
@@ -328,7 +332,7 @@ export const scenarios = [
     const [named] = await ctx.sql(`SELECT title FROM monitor_tasks WHERE id=$1`, [A.id]);
     // The task page's own control (the dock button), as the owner presses it; its words are read before and after the receipt.
     await ctx.page.goto(ctx.url + "/#tasks/t/" + A.id);
-    const dock = ctx.page.locator(".task-dock");
+    const dock = taskControls(ctx);
     await dock.getByRole("button", { name: "暂停这件", exact: true }).click({ timeout: 30_000 }).catch(e => ctx.log("pause button", e.message));
     const pausingShot = join(ctx.out, "shots", "S5-pausing.png");
     await ctx.page.screenshot({ path: pausingShot });
