@@ -131,21 +131,42 @@ const WRONG = JSON.stringify({ keep: ["X1", "X4", "X6"], review: ["X3"], ask: fa
 function sabotage(ctx, taskId, text, when, stopWhen) {
   const log = [], done = new Set();
   let on = true;
+  // r15a: with fewer plan checks the CHECKING window got shorter than a poll, and S3's injection never landed. Now the
+  // attempt's thread is frozen in MonitorBot's view (stack.mjs view proxy) once its send is recorded; when the run has
+  // finished upstream the file is replaced and the view released, so the check always reads the injected bytes and
+  // the sub-Bot, already done, never sees them.
   const loop = (async () => {
     while (on) {
       try {
-        const [t] = await ctx.sql(`SELECT status,attempt,revision,workspace_path FROM monitor_tasks WHERE id=$1`, [taskId]);
+        const [t] = await ctx.sql(`SELECT status,attempt,revision,workspace_path,thread_id,native_run->>'request' AS request,
+          (native_run->>'since')::bigint AS since FROM monitor_tasks WHERE id=$1`, [taskId]);
         if (await stopWhen(t)) break;
-        const key = t.revision + ":" + t.attempt;
-        if (t.status === "CHECKING" && t.workspace_path && !done.has(key) && when(t.attempt)) {
+        // One injection per send (the run's own request message), counted from the moment of that send.
+        const key = t.request;
+        if (t.status === "RUNNING" && t.workspace_path && t.thread_id && t.request && t.since && !done.has(key) && when(t.attempt)) {
+          // r16b: freezing from `since` also hid the send itself, and MonitorBot (rightly) said the dispatch was not
+          // found. The view is frozen right after the send's own line, so the send stays visible and the run does not.
+          const r = await fetch(`${ctx.omb.origin}/api/threads/${t.thread_id}/messages?limit=100`, { headers: { Origin: ctx.omb.origin } });
+          const sent = (r.ok ? (await r.json()).messages ?? [] : []).find(l => l.id === t.request);
+          if (!sent) { await new Promise(res => setTimeout(res, 100)); continue; }
           done.add(key);
-          const file = join(t.workspace_path, "result.json");
-          const before = await readFile(file).catch(() => null);
-          await writeFile(file, text);
-          log.push({ at: new Date().toISOString(), revision: t.revision, attempt: t.attempt, replaced: before ? sha(before) : null, injected: sha(text) });
+          const freeze = ctx.freeze = { thread: t.thread_id, at: sent.at };
+          try {
+            const finished = await until("attempt finished upstream", async () => {
+              const r = await fetch(`${ctx.omb.origin}/api/threads/${t.thread_id}/messages?limit=100`, { headers: { Origin: ctx.omb.origin } });
+              return (r.ok ? (await r.json()).messages ?? [] : []).find(l => l.role === "bot" && l.kind === "text" && l.turnTerminal && l.at > freeze.at);
+            }, { timeout: 10 * 60_000, every: 300 });
+            const [still] = await ctx.sql(`SELECT status FROM monitor_tasks WHERE id=$1`, [taskId]);
+            if (still.status !== "RUNNING") { log.push({ revision: t.revision, attempt: t.attempt, missed: still.status }); continue; }
+            const file = join(t.workspace_path, "result.json");
+            const before = await readFile(file).catch(() => null);
+            await writeFile(file, text);
+            log.push({ at: new Date().toISOString(), revision: t.revision, attempt: t.attempt, finishedUpstreamAt: new Date(finished.at).toISOString(),
+              replaced: before ? sha(before) : null, injected: sha(text) });
+          } finally { ctx.freeze = undefined; }
         }
       } catch { /* keep going */ }
-      await new Promise(r => setTimeout(r, 25));
+      await new Promise(r => setTimeout(r, 100));
     }
   })();
   return { log, stop: async () => {

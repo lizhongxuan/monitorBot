@@ -1,0 +1,5 @@
+omb 23231 /tmp/flya-ob8A30/omb-home
+server 23612 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+worker 23613 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+kept stopped cluster /tmp/flya-ob8A30/pg (database flya_e2e_test)
+stopped all 2026-12-18T08:39:39.322Z
