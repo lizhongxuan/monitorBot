@@ -17,8 +17,10 @@ import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.t
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
+  enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
+import { manifestStale } from "./managed-bots/lessons.ts";
+import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, type ThreadMode } from "./context-deliveries.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
 import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
@@ -214,12 +216,13 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     if (!profile) return { wait: "等待可用的执行助手" };
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
-    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
+    // 飞轮 P1-01: the brief and the list of lessons in it (no text); the send boundary checks the list is still current.
+    const built = task.managed_bot_id ? await managedBrief(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
     // Per-task authorization: a sub-Bot version with its own gateway gets this attempt's task key in every message of it.
     const server = (profile as Binding).managed?.server;
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
       revision: p.revision, attempt: p.attempt })) : "";
-    return { task, profile, brief, keyLine };
+    return { task, profile, brief: built?.message, manifest: built?.manifest, assembledAt: new Date(), keyLine };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -259,12 +262,13 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     });
     return;
   }
-  const { task, profile, brief, keyLine } = ctx;
+  const { task, profile, brief, manifest, assembledAt, keyLine } = ctx;
   let begun = false;
   let holderSeq = p.holderSeq;
-  let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | undefined;
+  let delivery: number | undefined;
+  let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | "BRIEF_STALE" | undefined;
   const stop = (reason: typeof abort): never => { abort = reason; throw new Error(reason); };
-  const submit = (thread: string | null, message: string) => nativeSubmit(origin!, {
+  const submit = (thread: string | null, message: string, mode: ThreadMode) => nativeSubmit(origin!, {
     profile, turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
     ...(task.lookup_order==="asc" || task.lookup_order==="desc" ? {order:task.lookup_order} : {}),
     task: { id: p.taskId, revision: p.revision },
@@ -277,6 +281,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
           [requestDigest(["task-slots", user.organizationId, user.projectId, user.userId])]);
         if (await runningSlots(tx, p.taskId) >= maxRunning) stop("TASK_LIMIT");
+        // 飞轮 P1-01 / design 5.4: a lesson in the brief was invalidated, retired or changed after it was assembled. The
+        // owner's 作废 must not ride along on a message that was already written: send nothing, assemble it again.
+        if (mode !== "same" && manifest && await manifestStale(tx, manifest)) stop("BRIEF_STALE");
         // The irreversible boundary: from here a restart only checks, never resends blindly.
         if (!await beginExternalSubmission(tx, { jobId: job.id, leaseToken: token })) stop("LEASE_LOST");
         const taken = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=$5,holder_seq=holder_seq+1,attempt=$6,
@@ -285,6 +292,10 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
           [user.organizationId, user.projectId, user.userId, p.taskId, job.id, p.attempt, p.revision, p.holderSeq]);
         if (!taken.rows[0]) stop("TASK_CHANGED");
         holderSeq = Number(taken.rows[0]!.holder_seq);
+        // 飞轮 P1-01: this submission and what it carries, with the slot (a submission that never got here carried nothing).
+        delivery = await recordSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, holderSeq, sendId: sendIdOf(p), mode,
+          reason: deliveryReason(p), ...(mode !== "same" && manifest ? { manifest } : {}), assembledAt,
+          runtime: { bot: profile.id, instanceId: profile.instanceId, model: profile.model, intensity: profile.intensity } });
       });
       begun = true;
       inFlight.add(job.id);
@@ -334,9 +345,10 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    state = await submit(p.continueThread ?? null, (p.continueThread ? same : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? resume : fresh) + keyLine);
+    const mode: ThreadMode = p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? "resume" : "fresh";
+    state = await submit(p.continueThread ?? null, (mode === "same" ? same : mode === "resume" ? resume : fresh) + keyLine, mode);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
-      state = await submit(null, resume + keyLine);
+      state = await submit(null, resume + keyLine, "resume");
   } finally {
     clearInterval(touching);
     inFlight.delete(job.id);
@@ -344,6 +356,15 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   if (!begun) {
     if (abort === "LEASE_LOST") return; // another worker owns this job now
     if (abort === "TASK_LIMIT") return queueLocally();
+    if (abort === "BRIEF_STALE") {
+      // The same job runs again at once and assembles the brief from the lessons as they are now.
+      await database.transaction(user, async tx => {
+        if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 500, error: { code: "TASK_BRIEF_STALE" } })) throw new Error("LEASE_LOST");
+        await appendAudit(tx, { action: "task.dispatch.brief_stale", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
+          details: { revision: p.revision, attempt: p.attempt, lessons: manifest?.carried.map(c => c.id) ?? [] } });
+      });
+      return;
+    }
     if (abort === "TASK_CHANGED") {
       await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
       return;
@@ -381,6 +402,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const held = { ...key, holderSeq };
   let lateSend: "interrupt" | undefined;
   await database.transaction(user, async tx => {
+    // 飞轮 P1-01: what the executor answered is a fact about the submission, whoever writes the task back.
+    if (delivery) await recordReceipt(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, seq: delivery }, state);
     // A reconciler may have taken over meanwhile: then this process must not write back.
     if (!await finishExternalSubmission(tx, { jobId: job.id, operationStatus: "DONE" })) return;
     if (abort === "TASK_CHANGED") return;
@@ -465,7 +488,8 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     await database.transaction(user, async tx => {
       if (hit) {
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 2_000 })) throw new Error("LEASE_LOST");
-        await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } });
+        if (await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } }))
+          await confirmSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, hit.id);
         return;
       }
       if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { resend: resends < MAX_UNSENT_RETRIES } })) throw new Error("LEASE_LOST");
@@ -542,6 +566,8 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     // relay: the question is kept (asked) for the owner's card in case the main Bot cannot answer it; no card is open yet.
     const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), ...(relay ? { asked: ask } : { pending: ask }) } : run;
     if (!await writeBack(tx, key, { status, summary, ...(lookupAnswer ? { lookupAnswer } : {}), ...(written ? { run: written } : {}) })) return;
+    // 飞轮 P1-01 / design 5.3: the executor resent this attempt at the default thinking level (same thread, same message).
+    if (run?.fallback && run.fallback !== task.native_run?.fallback) await recordFallback(tx, { ...attemptKey, holderSeq: p.holderSeq }, run);
     // Stored only with this successful write-back (R10), keyed by the attempt the polled sendId belongs to.
     // It is data for the board and the blocked route, never the verdict.
     if (report) await recordReport(tx, attemptKey, report);

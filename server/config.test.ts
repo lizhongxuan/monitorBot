@@ -301,3 +301,15 @@ describe("PA-21 work ledger switch", () => {
     for (const bad of ["off", "true", "2"]) expect(() => loadConfig(fixture({ MONITOR_LEDGER: bad }))).toThrow(/MONITOR_LEDGER/);
   });
 });
+
+describe("飞轮 P1-06 learning switch", () => {
+  it("is on by default, off with MONITOR_LEARNING=0, refuses anything but 0 or 1 at start-up, and the lessons read it the same way", async () => {
+    const { learningEnabled } = await import("./monitor/managed-bots/lessons.ts");
+    expect(loadConfig(fixture())).toMatchObject({ learning: true });
+    expect(loadConfig(fixture({ MONITOR_LEARNING: "1" }))).toMatchObject({ learning: true });
+    expect(loadConfig(fixture({ MONITOR_LEARNING: " 0 " }))).toMatchObject({ learning: false });
+    // "off" used to mean on (only "0" turned it off): a typo now stops the start instead of leaving learning on.
+    for (const bad of ["off", "false", "2"]) expect(() => loadConfig(fixture({ MONITOR_LEARNING: bad }))).toThrow(/MONITOR_LEARNING/);
+    expect([learningEnabled({}), learningEnabled({ MONITOR_LEARNING: "0" }), learningEnabled({ MONITOR_LEARNING: "1" })]).toEqual([true, false, true]);
+  });
+});

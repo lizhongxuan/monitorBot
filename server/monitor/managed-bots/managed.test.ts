@@ -68,6 +68,8 @@ function fakeUpstream() {
     failSubSends: 0,
     // PA-21 P2-1: runs before a sub-Bot thread's messages are returned (between a refresh's read and its write-back).
     onRead: undefined as undefined | ((t: Thread) => Promise<void>),
+    // 飞轮 P1-01: runs before a Bot is read (nativeSubmit reads it after the brief is assembled, before the send boundary).
+    onBot: undefined as undefined | ((botId: string) => Promise<void>),
     // R7: the main Bot answers a chat message with these lines instead of a plan (the thread then waits for input).
     mainChat: undefined as undefined | ((text: string, sent: Line) => Line[] | undefined),
     kiroUnoffered: false,
@@ -109,6 +111,7 @@ function fakeUpstream() {
     }
     let m = /^bots\/([\w-]+)$/.exec(path);
     if (m && req.method === "GET") {
+      if (hooks.onBot) await hooks.onBot(m[1]!);
       const b = bots.get(m[1]!);
       if (!b) return json({ error: "no such bot" }, 404);
       const tasks = [...threads.values()].filter(t => t.bot === b.id).map(t => ({ threadId: t.id, busy: t.state === "running" }));
@@ -1686,15 +1689,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       : { capability: "lesson-flow", subBot: spec("lesson-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
     fake.hooks.sub = (soul, text, ws) => {
       if (!text.includes("[档案]")) return sub(soul, text, ws);
-      const which = /\[档案\] ([ABC])/.exec(text)?.[1] ?? "";
+      const which = /\[档案\] ([ABCD])/.exec(text)?.[1] ?? "";
       if (which === "C" && !carried) carried = text;
-      const good = which === "C" || seen.has(which);
+      const good = which === "C" || which === "D" || seen.has(which);
       seen.add(which);
       return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
     };
     try {
+      const ab: string[] = [];
       for (const which of ["A", "B"]) {
         const t = await accept(`[档案] ${which} 导出订单`);
+        ab.push(t.id);
         expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
       }
       expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "没通过：CSV 表头和需求不一致", hits: 2 }]);
@@ -1702,14 +1707,46 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await settle([c.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
       expect(carried).toContain("交付前按这次的要求自检：\n- 交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。");
       expect(carried).not.toMatch(/补上表头里的金额列|已出现/);
+      // 飞轮 P1-01: each real submission says what it carried. A's first send had nothing to carry yet; every rework goes
+      // on in the same thread with only the change, so it may inherit the earlier brief but is never a new carry. B and C
+      // carried the csv.header template whole (clipped false), and the executor confirmed each send.
+      const sent = (taskId: string) => q<Record<string, unknown>>(`SELECT attempt,submission_seq AS seq,thread_mode AS mode,reason,carry,receipt_state AS receipt,
+          jsonb_array_length(coalesce(manifest->'carried','[]'::jsonb))::int AS n, manifest->'carried'->0->>'template' AS template,
+          manifest->'carried'->0->>'clipped' AS clipped FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [taskId]);
+      const row = (attempt: number, mode: string, reason: string, carry: string, n: number) =>
+        ({ attempt, seq: 1, mode, reason, carry, receipt: "accepted", n, template: n ? "csv.header" : null, clipped: n ? "false" : null });
+      expect(await sent(ab[0]!)).toEqual([row(1, "fresh", "dispatch", "new", 0), row(2, "same", "rework", "inherited", 0)]);
+      expect(await sent(ab[1]!)).toEqual([row(1, "fresh", "dispatch", "new", 1), row(2, "same", "rework", "inherited", 1)]);
+      expect(await sent(c.id)).toEqual([row(1, "fresh", "dispatch", "new", 1)]);
       const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='lesson-flow'");
       const record = (await api("GET", `/managed-bots/${bot!.id}/record`)).json<{ scorecard: object; total: number; lessons: { id: string; hits: number; carried: boolean }[] }>();
-      expect(record).toMatchObject({ total: 1, scorecard: { tasks: 3, firstPass: 1, reworks: 2 }, lessons: [{ hits: 2, carried: true }] });
-      expect((await api("POST", `/improvement-records/${record.lessons[0]!.id}/invalidate`, {})).statusCode).toBe(200);
-      expect((await api("POST", `/improvement-records/${record.lessons[0]!.id}/invalidate`, {})).statusCode).toBe(409);
+      expect(record).toMatchObject({ total: 1, scorecard: { tasks: 3, firstPass: 1, reworks: 2 }, lessons: [{ hits: 2, carried: true, carry: "template" }] });
+      // The owner's 作废 lands after D's brief was written and before it is sent: that brief is not sent; D's message is
+      // assembled again and goes without the lesson.
+      const lesson = record.lessons[0]!.id;
+      const d = await accept("[档案] D 导出订单");
+      let raced = false;
+      fake.hooks.onBot = async () => {
+        if (raced || !(await q("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='RUNNING' AND payload->>'taskId'=$1", [d.id])).length) return;
+        raced = true;
+        expect((await api("POST", `/improvement-records/${lesson}/invalidate`, {})).statusCode).toBe(200);
+      };
+      carried = "";
+      const dText: string[] = [];
+      const before = fake.hooks.sub;
+      fake.hooks.sub = (soul, text, ws, latest) => { if (text.includes("[档案] D")) dText.push(latest ?? ""); return before(soul, text, ws, latest); };
+      expect((await settle([d.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
+      fake.hooks.onBot = undefined;
+      fake.hooks.sub = before;
+      expect(raced).toBe(true);
+      expect(dText).toHaveLength(1);
+      expect(dText[0]).not.toContain("交付前按这次的要求自检");
+      expect(await q("SELECT 1 FROM audit_log WHERE action='task.dispatch.brief_stale' AND object_id=$1", [d.id])).toHaveLength(1);
+      expect(await sent(d.id)).toEqual([row(1, "fresh", "dispatch", "new", 0)]);
+      expect((await api("POST", `/improvement-records/${lesson}/invalidate`, {})).statusCode).toBe(409);
       expect((await api("GET", `/managed-bots/${bot!.id}/record`)).json()).toMatchObject({ total: 0, invalidated: 1, lessons: [] });
       expect((await api("GET", `/managed-bots/${randomUUID()}/record`)).statusCode).toBe(404);
-    } finally { fake.hooks.sub = sub; plans.delete("[档案]"); }
+    } finally { fake.hooks.sub = sub; fake.hooks.onBot = undefined; plans.delete("[档案]"); }
   }, 90_000);
 
   it("PA-21 review P2-1: a reply read before a revise and written back after it leaves no report on any attempt (R10)", async () => {

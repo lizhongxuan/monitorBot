@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { learningFlag } from "../../config.ts";
 import { tellNotice } from "../notice-reminders.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
@@ -31,10 +32,12 @@ const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 /**
  * 8.3 step 2 / P1-06: MONITOR_LEARNING=0 stops every lesson write, carry and retirement; acceptance and rework go on.
- * shortcut: read here because config.ts is shared this round; move it into loadConfig (with MONITOR_LEDGER's 0/1 check) in round 2.
+ * loadConfig checks the flag at start-up (config.ts learningFlag, only 0 or 1) and this reads it with the same rule.
+ * shortcut: read from the environment per call instead of passing AppConfig.learning through every lesson caller
+ * (runner, tools, revoke, task-runner); pass it down if the flag ever has to change without a restart.
  */
 export function learningEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.MONITOR_LEARNING?.trim() !== "0";
+  return learningFlag(env);
 }
 
 /** The rework note used when the main Bot gave no usable answer (runner.improve). */

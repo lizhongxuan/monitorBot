@@ -739,6 +739,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(second.threadId).toBe(r2.thread_id);
     expect(second.text).toContain("继续完成这项任务");
     expect(second.text).not.toContain("断点");
+    // 飞轮 P1-01: one row per real submission; a task without a managed brief carries no lessons, and the resume in the
+    // same thread is written as "same" (only the change goes).
+    expect((await database.transaction(user, tx => tx.query(`SELECT attempt,submission_seq AS seq,thread_mode AS mode,reason,carry,receipt_state AS receipt,
+        manifest IS NULL AS bare FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [s2.id]))).rows)
+      .toEqual([{ attempt: 1, seq: 1, mode: "fresh", reason: "dispatch", carry: "none", receipt: "accepted", bare: true },
+        { attempt: 2, seq: 1, mode: "same", reason: "resume", carry: "none", receipt: "accepted", bare: true }]);
     // The late completion seen by the holder retired by the pause is archived, never applied.
     expect(await database.transaction(user, tx => writeBack(tx, { taskId: s2.id, revision: 1, holderSeq: Number(r2.holder_seq) },
       { status: "DONE", summary: "暂停后迟到完成" }))).toBe(false);
