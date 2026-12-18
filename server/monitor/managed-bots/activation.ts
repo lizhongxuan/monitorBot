@@ -184,8 +184,9 @@ export const caseSendId = (upstreamBotId: string, key: string) => "trial_" + cre
  * Input folders are read outside any transaction. A second call returns the stored list.
  */
 export async function freezeSuite(database: MonitorDatabase, user: StoreScope, botId: string, v: number): Promise<{ suite: Suite } | { gone: string }> {
-  const read = await database.transaction(user, async tx => {
-    const row = (await tx.query<{ spec: SubBotSpec; spec_hash: string; base_version: number | null; base_epoch: string | null; suite: Suite | null }>(
+  type Row = { spec: SubBotSpec; spec_hash: string; base_version: number | null; base_epoch: string | null; suite: Suite | null };
+  const read = await database.transaction(user, async (tx): Promise<{ suite: Suite } | { gone: string } | { row: Row; samples: SampleRow[] }> => {
+    const row = (await tx.query<Row>(
       `SELECT spec,spec_hash,base_version,base_epoch,suite FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
     if (!row) return { gone: "配置版本不存在" };
     if (row.suite) return { suite: row.suite };
