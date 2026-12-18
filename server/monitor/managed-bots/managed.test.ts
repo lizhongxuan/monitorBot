@@ -27,6 +27,8 @@ import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
 import { savePreference } from "../memory/preferences.ts";
 import { childRequestId } from "../dispatch-keys.ts";
+import { readFacts } from "../flywheel/read.ts";
+import { reconcile } from "../flywheel/reconcile.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
 
 // P0-13: the tasks of one split hand-over, in item order (their keys come from the whole parent key).
@@ -1747,6 +1749,60 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await api("GET", `/managed-bots/${bot!.id}/record`)).json()).toMatchObject({ total: 0, invalidated: 1, lessons: [] });
       expect((await api("GET", `/managed-bots/${randomUUID()}/record`)).statusCode).toBe(404);
     } finally { fake.hooks.sub = sub; fake.hooks.onBot = undefined; plans.delete("[档案]"); }
+  }, 90_000);
+
+  it("R2b follow-up: a rework whose thread is gone goes to a new thread; only that send is a delivery, with the brief it really carried", async () => {
+    const sub = fake.hooks.sub;
+    const seen = new Set<string>();
+    plans.set("[换线程]", text => text.includes("没有通过服务端的独立验收") ? { kind: "rework", message: "补上表头里的金额列" }
+      : { capability: "thread-flow", subBot: spec("thread-flow"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] }] } });
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[换线程]")) return sub(soul, text, ws);
+      const which = /\[换线程\] ([AB])/.exec(text)?.[1] ?? "";
+      const good = seen.has(which);
+      seen.add(which);
+      return { files: { "orders.csv": header(good ? ["订单号", "金额"] : ["订单号"]) }, reply: "做好了。" };
+    };
+    try {
+      // A teaches the capability its CSV header lesson.
+      const a = await accept("[换线程] A 导出订单");
+      expect((await settle([a.id], 60))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      const [{ id: lesson }] = await q<{ id: string }>("SELECT id FROM monitor_improvement_records WHERE capability='thread-flow'") as [{ id: string }];
+      // B carries it, misses, and its rework is meant to go on in B's thread; that thread is gone when the rework is sent.
+      const b = await accept("[换线程] B 导出订单");
+      let gone = "";
+      fake.hooks.onBot = async () => {
+        if (gone || !(await q("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='RUNNING' AND payload->>'taskId'=$1 AND payload->>'attempt'='2'",
+          [b.id])).length) return;
+        gone = (await q<{ thread_id: string }>("SELECT thread_id FROM monitor_tasks WHERE id=$1", [b.id]))[0]!.thread_id;
+        fake.threads.delete(gone);
+      };
+      expect((await settle([b.id], 60))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      fake.hooks.onBot = undefined;
+      expect(gone).not.toBe("");
+      const [now] = await q<{ thread_id: string }>("SELECT thread_id FROM monitor_tasks WHERE id=$1", [b.id]);
+      expect(now!.thread_id).not.toBe(gone);
+      // The refused continuation sent nothing, so it has no row; the new thread's send is attempt 2's only row, a full brief.
+      const rows = await q<Record<string, unknown>>(`SELECT attempt,submission_seq AS seq,parent_seq AS parent,thread_mode AS mode,reason,carry,
+          receipt_state AS receipt,manifest->'carried'->0->>'id' AS lesson,manifest->'carried'->0->>'template' AS template FROM monitor_context_deliveries
+        WHERE task_id=$1 ORDER BY attempt,submission_seq`, [b.id]);
+      expect(rows).toEqual([
+        { attempt: 1, seq: 1, parent: null, mode: "fresh", reason: "dispatch", carry: "new", receipt: "accepted", lesson, template: "csv.header" },
+        { attempt: 2, seq: 1, parent: null, mode: "resume", reason: "rework", carry: "new", receipt: "accepted", lesson, template: "csv.header" }]);
+      // That manifest is the brief assembled for this send (after attempt 1 went out), and the new thread got it whole.
+      const [when] = await q<{ fresh: boolean }>(`SELECT (SELECT assembled_at FROM monitor_context_deliveries WHERE task_id=$1 AND attempt=2)
+        > (SELECT submitted_at FROM monitor_context_deliveries WHERE task_id=$1 AND attempt=1) AS fresh`, [b.id]);
+      expect(when!.fresh).toBe(true);
+      const resent = fake.messages.filter(m => m.thread === now!.thread_id).map(m => m.text);
+      expect(resent).toHaveLength(1);
+      expect(resent[0]).toContain("交付前按这次的要求自检：\n- 交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。");
+      // The reconciliation's 学习: B's first draft recurred; its delivery is attempt 1's; the refused continuation is nowhere.
+      const facts = await database.transaction(user, async t => { await t.query("SET LOCAL ROLE monitor_app"); return readFacts(t, new Date(Date.now() + 60_000)); });
+      expect(facts.deliveries.filter(d => d.taskId === b.id).map(d => `${d.attempt}:${d.seq}:${d.carry}`)).toEqual(["1:1:new", "2:1:new"]);
+      const item = reconcile(facts).learning.items.find(i => i.capability === "thread-flow");
+      expect(item).toMatchObject({ checkKey: "v1:csv_header", sourceTask: a.id, applicable: 1, recurred: 1,
+        delivered: { complete: 1, unclear: 0, notCarried: 0, unknown: 0 } });
+    } finally { fake.hooks.sub = sub; fake.hooks.onBot = undefined; plans.delete("[换线程]"); }
   }, 90_000);
 
   it("PA-21 review P2-1: a reply read before a revise and written back after it leaves no report on any attempt (R10)", async () => {

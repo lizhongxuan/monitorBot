@@ -65,8 +65,9 @@ function fakeOpenMausBot() {
   const held: ServerResponse[] = [];
   // reject: answer a send with 502 without keeping it; rejectAfterStore: keep it, then 502 (a reply lost after a timeout).
   // gate: a send lands only once the test opens it (no timing window, review P2-7).
+  // failThreads: refuse this many new threads (after the send boundary, before anything is sent).
   const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false, slowMs: 0,
-    gate: undefined as Promise<void> | undefined };
+    gate: undefined as Promise<void> | undefined, failThreads: 0 };
   let n = 0;
   const bot = { id: "dev", name: "开发助手", approvalMode: "ask", browser: true, browserProfile: "guest",
     modelSelection: { instanceId: "local", model: "demo" } };
@@ -89,6 +90,7 @@ function fakeOpenMausBot() {
       return json({ error: "sendId must be a client-generated id" }, 400);
     }
     if (req.method === "POST" && path === "bots/dev/tasks") {
+      if (opt.failThreads > 0) { opt.failThreads--; return json({ error: "cannot start a thread now" }, 500); }
       const existing = byTaskSend.get(input.sendId);
       const id = existing ?? "th" + (++n);
       if (!existing) { threads.set(id, { id, state: "idle", lines: [], sendIds: new Set() }); byTaskSend.set(input.sendId, id); }
@@ -598,6 +600,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(await task(t.id)).toMatchObject({ status: "RUNNING", attempt: 1 });
     expect(fake.opt.reject).toBe(0);
     expect(fake.sends.filter(s => s.sendId.startsWith(t.id)).map(s => s.sendId)).toEqual([sendIdOf({ taskId: t.id, revision: 1, attempt: 1 })]);
+    fake.finish((await row(t.id)).thread_id);
+    await tick();
+    expect((await task(t.id)).status).toBe("DONE");
+  });
+
+  it("R2b follow-up: a send that fails after the boundary is retried as one more submission; each answer lands on its own row", async () => {
+    const t = await accept("R2b 边界后失败重试");
+    fake.opt.failThreads = 1;
+    await tick(); // the boundary is crossed, the thread cannot be made: nothing sent, a retry is queued
+    expect(fake.opt.failThreads).toBe(0);
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(0);
+    for (let i = 0; i < 6 && (await task(t.id)).status !== "RUNNING"; i++) await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    const sent = fake.sends.filter(s => s.sendId.startsWith(t.id));
+    expect(sent.map(s => s.sendId)).toEqual([sendIdOf({ taskId: t.id, revision: 1, attempt: 1 })]);
+    const rows = (await database.transaction(user, tx => tx.query(`SELECT attempt,submission_seq AS seq,parent_seq AS parent,thread_mode AS mode,reason,
+        receipt_state AS receipt,message_ref IS NOT NULL AS ref FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [t.id]))).rows;
+    expect(rows).toEqual([
+      { attempt: 1, seq: 1, parent: null, mode: "fresh", reason: "dispatch", receipt: "not_sent", ref: false },
+      { attempt: 1, seq: 2, parent: 1, mode: "fresh", reason: "retry", receipt: "accepted", ref: true }]);
+    // Polling the running send adds no submission and moves no receipt.
+    await tick();
+    expect((await database.transaction(user, tx => tx.query("SELECT receipt_state FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY submission_seq",
+      [t.id]))).rows.map(r => r.receipt_state)).toEqual(["not_sent", "accepted"]);
     fake.finish((await row(t.id)).thread_id);
     await tick();
     expect((await task(t.id)).status).toBe("DONE");
