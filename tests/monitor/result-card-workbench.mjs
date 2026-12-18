@@ -52,6 +52,7 @@ try {
   const card = page.locator(".mb-reminder.is-result");
   await card.waitFor();
   assert.match(await card.innerText(), /处理监控审批卡住 · 未完成/);
+  assert.deepEqual(await card.getByRole("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))), ["复制消息", "引用消息"]);
   assert.doesNotMatch(await card.innerText(), /可以 · 未完成/);
 
   // What follows the card in the transcript, in DOM (= reading) order.

@@ -38,3 +38,15 @@ export const MarkdownReply = memo(function MarkdownReply({ content }: { content:
     <Markdown remarkPlugins={plugins} components={components}>{content}</Markdown>
   </div>;
 });
+
+// Keep inline text, including literal code and image descriptions, without interactive links or media.
+// The unmodified quote is still sent to the assistant.
+const previewComponents: Components = {
+  img: ({ alt }) => <>{alt || "图片"}</>,
+  br: () => <> </>,
+};
+export const QuotePreview = memo(function QuotePreview({ author, text }: { author: string; text: string }) {
+  if (author === "我") return <>{text}</>;
+  return <Markdown remarkPlugins={plugins} allowedElements={["br", "img"]} unwrapDisallowed
+    components={previewComponents}>{text}</Markdown>;
+});

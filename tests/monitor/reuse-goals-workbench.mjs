@@ -277,7 +277,7 @@ try {
   const box = await rail.boundingBox();
   assert(box.x > 900 && box.height > 600, "detail rail should occupy the right column");
   // Design round 11: the right column is the task list, the same on every session.
-  await rail.locator(".rail-tasks h3").getByText("任务",{exact:true}).waitFor();
+  await rail.getByRole("tab", { name: /^任务，运行中/ }).waitFor();
   assert.equal(await rail.locator("[data-task]").count(),0);
   await activity();
   await search.fill("执行记录 25");

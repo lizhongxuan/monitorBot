@@ -171,7 +171,7 @@
     background: #0e121b;
   }
   /* chat.css */
-  :root .mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) {
+  :root .mb-dialog[data-view="对话工具"] {
     box-shadow: 0 16px 64px rgba(3, 5, 9, 0.133);
   }
   /* chat.css */
@@ -195,6 +195,10 @@
   :root .mb-recovery :is(select, textarea) {
     color: #a5b0c6;
     background: #0e121b;
+  }
+  /* chat.css */
+  :root .mb-compose .reply-strip {
+    background: rgba(205, 211, 228, 0.051);
   }
   /* chat.css */
   :root .mb-dialog[data-view="对话工具"] {
@@ -357,15 +361,6 @@
   :root .incident-edit [role=alert] {
     color: #dd888f;
   }
-  /* local-reminders.css */
-  :root .mb-reminder {
-    border: 1px solid #282942;
-    background: #0e121b;
-  }
-  /* local-reminders.css */
-  :root .mb-reminder.is-stale {
-    border-left-color: var(--t-amber, #9c7a4a);
-  }
   /* markdown-reply.css */
   :root .mb-markdown blockquote {
     border-left: 3px solid #221f50;
@@ -386,6 +381,10 @@
   /* memory.css */
   :root .memory-ready {
     color: #88f7db !important;
+  }
+  /* my-settings.css */
+  :root #mine-panel-bot button.mb-primary {
+    color: #f3f4f7;
   }
   /* reminder-review.css */
   :root .mb-review-panel,
@@ -547,6 +546,10 @@
     background: #1a1d24;
   }
   /* sessions.css */
+  :root .bot-tabs button[role=tab][aria-selected=true] {
+    box-shadow: 0 1px 4px rgba(5, 9, 15, 0.149);
+  }
+  /* sessions.css */
   :root .bot-saved {
     color: #88f7db;
   }
@@ -650,10 +653,6 @@
     background: #0e121b;
   }
   /* sessions.css */
-  :root .task-dock > button.mb-primary {
-    color: #f3f4f7;
-  }
-  /* sessions.css */
   :root .task-dock .task-buttons button {
     background: #0e121b;
   }
@@ -677,7 +676,7 @@
     color: #f3f4f7;
   }
   /* sessions.css */
-  :root :is(.mb-workspace, .task-main) :is(.task-confirm, .mb-chat-notice):not(#_) {
+  :root :is(.mb-workspace, .task-main) .task-confirm:not(.review-list *, .access-card) {
     background: #0e121b;
   }
   /* styles.css */
@@ -1009,20 +1008,6 @@
   :root .review-opinion textarea:focus {
     outline: 2px solid rgba(73, 100, 141, 0.18);
     border-color: #394d69;
-  }
-  /* styles.css */
-  :root .skill-guidance-review {
-    border: 1px solid #2d343d;
-    color: #8f9bad;
-  }
-  /* styles.css */
-  :root .skill-guidance-review summary {
-    color: #97aece;
-  }
-  /* styles.css */
-  :root .skill-guidance-review pre {
-    background: #161a20;
-    color: #8f9cae;
   }
   /* styles.css */
   :root .rule-preview {
@@ -1368,10 +1353,6 @@
     background: #15171f;
   }
   /* upstream.css */
-  :root .up-entries details pre {
-    background: #0e121b;
-  }
-  /* upstream.css */
   :root .up-entries .up-sent {
     background: #0c0c28;
   }
@@ -1560,5 +1541,28 @@
   /* workbench.css */
   :root .mb-task-rows button[data-task]:hover {
     background: #131521;
+  }
+  /* workspace.css */
+  :root:root,
+  :root .mb-workspace,
+  :root .task-main {
+    --accent: #7f77dc;
+    --violet: #7c74d5;
+    --edge: #2d3039;
+    --muted: #8b95b1;
+    --soft: #17191f;
+    --wash: #101029;
+    --sidebar: #16181d;
+    --sheet: #0e121b;
+  }
+  /* workspace.css */
+  :root .mb-workspace .mb-compose form {
+    box-shadow: 0 3px 16px rgba(3, 4, 8, 0.035);
+  }
+}
+@media (prefers-color-scheme: dark) and (prefers-color-scheme:dark) {
+  /* chat.css */
+  :root .mb-compose .reply-strip {
+    background: rgba(14, 18, 27, 0.071);
   }
 }

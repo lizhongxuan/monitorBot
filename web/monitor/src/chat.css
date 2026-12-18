@@ -82,18 +82,18 @@
 .mb-dialog h2 { font-size: 16px; font-weight: 600; }
 .mb-dialog-head { background: white; padding: 12px 0; position: sticky; top: 0; z-index: 1; border-bottom: 1px solid var(--edge); }
 .mb-dialog-head > button { padding: 6px; min-width: 36px; color: var(--subtle); }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) {
+.mb-dialog[data-view="对话工具"] {
   inset: 0; margin: auto; height: fit-content; width: min(500px,94vw);
   max-height: 90dvh; border-radius: 18px; box-shadow: 0 16px 64px #14243a22;
 }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) { width: min(255px,92vw); padding: 0 10px 12px; }
+.mb-dialog[data-view="对话工具"] { width: min(255px,92vw); padding: 0 10px 12px; }
 .mb-dialog[data-view="对话工具"] {
   bottom: var(--tool-bottom,10vh); left: max(8px,var(--tool-left,12px)); top: auto; right: auto; margin: 0;
   border: 1px solid var(--edge); max-height: calc(100dvh - var(--tool-bottom,10vh) - 8px);
 }
 .mb-dialog[data-view="对话工具"]::backdrop { background: transparent; }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) .mb-dialog-head { padding: 5px 0 3px 10px; border: 0; }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) h2 { font-size: 12px; color: var(--subtle); }
+.mb-dialog[data-view="对话工具"] .mb-dialog-head { padding: 5px 0 3px 10px; border: 0; }
+.mb-dialog[data-view="对话工具"] h2 { font-size: 12px; color: var(--subtle); }
 .mb-dialog input[type=search] { border: 1px solid var(--edge); background: #fafbfe; width: 100%; padding: 9px 12px; border-radius: 9px; margin: 18px 0 10px; }
 .mb-tabs, .mb-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; color: #516075; }
 .mb-tabs button { font-weight: 500; }
@@ -102,9 +102,9 @@
 .mb-list button { justify-content: space-between; text-align: left; padding: 13px 9px; border-bottom: 1px solid #f1f3f8; }
 .mb-list small { flex: none; }
 .mb-list > small { padding: 12px 9px; }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) .mb-list { margin: 0; }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) .mb-list button { padding: 9px 10px; justify-content: start; gap: 10px; border: none; }
-.mb-dialog:is([data-view="消息操作"],[data-view="对话工具"]) .mb-list > small { padding: 4px 10px; }
+.mb-dialog[data-view="对话工具"] .mb-list { margin: 0; }
+.mb-dialog[data-view="对话工具"] .mb-list button { padding: 9px 10px; justify-content: start; gap: 10px; border: none; }
+.mb-dialog[data-view="对话工具"] .mb-list > small { padding: 4px 10px; }
 .mb-dialog > p { margin-top: 12px; }
 @media(max-width: 760px) {
   .mb-chat { flex: 1; }
@@ -129,10 +129,39 @@
 .mb-recovery :is(select, textarea) { font-size: 14px; color: #39445a; background: white; border: 1px solid var(--edge); border-radius: 8px; padding: 8px; }
 .mb-recovery textarea { min-height: 64px; resize: vertical; }
 .mb-recovery .button-group { flex-wrap: wrap; }
-.mb-stream button.mb-more { align-self: flex-start; color: var(--subtle); padding: 0; min-height: 28px; min-width: 24px; }
-.mb-stream .mb-reply .mb-more { margin-left: auto; }
+/* Leave room for the toolbar without moving the next message on hover. */
+.mb-stream article:has(> .message-tools) { position: relative; margin-bottom: 14px; }
+.mb-stream .mb-reminders article:has(> .message-tools) { margin-bottom: 24px; }
+.mb-stream .message-tools {
+  position: absolute; top: 100%; left: 0; display: flex; align-items: center; gap: 2px;
+  height: 27px; white-space: nowrap; color: var(--subtle); font-size: 12px;
+}
+.mb-reply > .message-tools { left: 40px; }
+.mb-mine > .message-tools { left: auto; right: 0; }
+.message-tools time { margin-right: 6px; font-variant-numeric: tabular-nums; }
+.mb-stream .message-tools button { min-height: 26px; width: 28px; padding: 0; border-radius: 7px; }
+.mb-stream .message-tools svg { width: 16px; height: 16px; }
 @media (hover:hover) {
-  .mb-stream article:not(:hover):not(:focus-within) .mb-more { opacity: 0; }
+  .mb-stream article:not(:hover):not(:focus-within) > .message-tools { opacity: 0; pointer-events: none; }
+}
+@media (hover:none) {
+  .mb-stream .message-tools button { min-height: 30px; width: 34px; }
+}
+.mb-compose form:has(.reply-strip) { flex-wrap: wrap; row-gap: 5px; }
+.mb-compose .reply-strip {
+  order: -1; flex: 0 0 100%; min-width: 0; box-sizing: border-box;
+  display: flex; align-items: center; gap: 8px; background: #0000000d; border-radius: 12px;
+  padding: 7px 8px 7px 12px; font-size: 13px; line-height: 1.5;
+}
+.mb-compose .reply-strip > div { flex: 1; min-width: 0; }
+.mb-compose .reply-strip :is(b,span), .mb-mine .sent-quote {
+  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mb-compose .reply-strip b { font-weight: 600; font-size: 12px; }
+.mb-compose .reply-strip button { width: 32px; min-height: 32px; padding: 0; flex: none; }
+.mb-mine .sent-quote { color: var(--subtle); font-size: 13px; margin-bottom: 4px; padding-left: 9px; border-left: 2px solid currentColor; }
+@media (prefers-color-scheme:dark) {
+  .mb-compose .reply-strip { background: #ffffff12; }
 }
 .mb-list > button > span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .mb-list > button, .mb-list > button > span, .mb-job { min-width: 0; overflow-wrap: anywhere; }
@@ -159,6 +188,8 @@
 .composer-choice span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .composer-choice img {width:66px;height:48px;object-fit:contain}
 .composer-choice button {flex:none}
+.mb-workspace .event-quote button {min-height:26px;padding:2px 4px}
+.mb-workspace .event-quote-link {display:block;text-align:left;padding:4px 0;min-height:0;font-size:12px;color:var(--violet);overflow-wrap:anywhere}
 
 .mb-stream .mb-chat-notice { display:grid; gap:5px; padding:12px 16px; border-left:3px solid var(--accent); background:var(--wash); border-radius:4px 10px 10px 4px; overflow-wrap:anywhere; }
 .mb-chat-notice small { color:var(--subtle); }

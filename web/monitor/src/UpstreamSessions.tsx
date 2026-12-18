@@ -1,3 +1,4 @@
+import { SourceDetails } from "./SourceDetails";
 import { useEffect, useRef, useState } from "react";
 import { MonitorApiError, request } from "./api";
 import { MarkdownReply } from "./MarkdownReply";
@@ -16,7 +17,7 @@ const ACTIVITY: Record<string, string> = { write: "写文件", edit: "改文件"
 const NAMES: Record<string, string> = { "Tool Load": "加载工具", web_search: "搜索网页", "Fetch URL": "打开网页", "Write File": "写文件", "Read File": "读文件", ask_user: "问你" };
 export const toolLabel = (e: Extract<UpstreamEntry, { kind: "tool" }>) => (e.activity && ACTIVITY[e.activity]) || NAMES[e.name] || e.name;
 export function cardLabel(e: Extract<UpstreamEntry, { kind: "card" }>): string {
-  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "等你决定" }[e.answer];
+  const answer = { allow: "已允许", deny: "已拒绝", dismissed: "已关闭", open: "待回复" }[e.answer];
   return `${e.permission ? "授权" : "确认"} · ${e.title} · ${answer}${e.by === "monitorbot" ? "（MonitorBot 回复）" : e.by === "person" ? "（在助手服务里回复）" : ""}`;
 }
 
@@ -24,17 +25,17 @@ function Entry({ e, bot }: { e: UpstreamEntry; bot: string }) {
   const at = <time>{time(e.at)}</time>;
   switch (e.kind) {
     case "sent": return <li className="up-sent">{at}<b>MonitorBot 发给 {bot}</b>
-      {e.text.length > 600 ? <details><summary>{e.text.slice(0, 160)}…</summary><pre>{e.text}</pre></details> : <pre>{e.text}</pre>}</li>;
+      {e.text.length > 600 ? <SourceDetails label={<>{e.text.slice(0, 160)}…</>}><pre>{e.text}</pre></SourceDetails> : <pre>{e.text}</pre>}</li>;
     case "reply": return <li className="up-reply" data-failed={e.failed || undefined}>{at}<b>{bot}{e.final ? " · 回复" : " · 过程"}{e.failed ? "（没成功）" : ""}</b>
       <div className="up-text"><MarkdownReply content={e.text} /></div></li>;
     case "tool": return <li className="up-tool" data-ok={e.ok === undefined ? undefined : String(e.ok)}>{at}
       <b>{toolLabel(e)}{e.ok === false ? " · 失败" : e.ok ? " · 成功" : ""}</b>
       {e.target && <code className="up-target">{e.target}</code>}
-      {(e.input !== undefined || e.output !== undefined) && <details><summary>{toolLabel(e) !== e.name ? e.name + " · " : ""}输入与输出</summary>
+      {(e.input !== undefined || e.output !== undefined) && <SourceDetails label={<>{toolLabel(e) !== e.name ? e.name + " · " : ""}输入与输出</>}>
         {e.input !== undefined && <><small>输入</small><pre>{e.input || "（空）"}</pre></>}
         {e.output !== undefined && <><small>输出</small><pre>{e.output || "（空）"}</pre></>}
         {e.clipped && <small>内容太长，只显示前一部分。</small>}
-      </details>}</li>;
+      </SourceDetails>}</li>;
     case "card": return <li className="up-card" data-answer={e.answer}>{at}<b>{cardLabel(e)}</b></li>;
     case "note": return <li className="up-note">{at}<span>{e.text}</span></li>;
   }

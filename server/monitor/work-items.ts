@@ -6,6 +6,7 @@
 // - each sub-Bot: its trial run, every recorded step of every attempt (monitor_task_attempt_steps for an earlier
 //   attempt, native_run for the current one: the same steps the sub-session lists), its tool cards and its reports.
 // The task list's second line (TaskView.work.latest) and the task page both come from workFor, so they agree.
+import { interruptedPlan } from "./plan-outcome.ts";
 import type { QueryResultRow } from "pg";
 import type { StoreTransaction } from "./store/types.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
@@ -27,6 +28,7 @@ const iso = (d: Date | string) => new Date(d).toISOString();
  */
 export function planProblemLine(problems: readonly string[]): string {
   const kinds: [RegExp, string][] = [
+    [/模型服务没有登录|登录已过期|登录过期了/, "模型登录已失效或尚未登录"],
     [/JSON|json|解析|代码块/, "回复不是能读的安排"],
     [/title|标题/, "没给这件事起名"],
     [/brief/, "简报没写清要做什么、怎么算做完"],
@@ -231,9 +233,14 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     for (const c of of(cards, t.id)) {
       const open = c.state === "PENDING" && c.expires_at.getTime() > now;
       const pending = open && t.pending && t.pending.id === c.action_digest ? t.pending : null;
+      if (open && c.action === "rework.extend") {
+        moni.push({ id: "card:" + c.id, kind: "card", at: iso(c.created_at), status: "failed",
+          title: "未完成", line: pending?.kind === "question" ? pending.plain || firstLine(pending.detail) || pending.title : "未通过验收" });
+        continue;
+      }
       const state = open ? "open" : c.state === "REVOKED" ? "voided" : c.state === "EXPIRED" || (["PENDING", "APPROVED"].includes(c.state) && c.expires_at.getTime() <= now) ? "expired"
         : c.state === "DENIED" || c.decision?.behavior === "deny" ? "rejected" : "approved";
-      const answered = { approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了", open: "等你决定" }[state];
+      const answered = { approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了", open: "待回复" }[state];
       const topic = CARD_TOPIC[c.action];
       const ask = pending?.kind === "question" ? pending.title : pending?.kind === "permission" ? `要用 ${pending.tool}` : undefined;
       const title = c.action === "tool.permission" ? (ask ?? "要用一个工具") + "，等你同意" : topic ? `要你点头：${topic}` : ask ? `问你：${ask}` : "问你一件事";
@@ -258,10 +265,14 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       title: `定时检查了 ${w.runs} 次`, line: cut(w.lastDetail ?? "", 120) || (w.lastOk === false ? "最近一次没过" : "最近一次通过") });
     // 11. What moni told you at the end.
     if (["DONE", "FAILED", "CANCELLED"].includes(t.status)) {
+      // Earlier versions used the retry limit for every failure, even if the model never started.
+      const stoppedPlan = t.status === "FAILED" && /^主 Bot 6 次都没排出能执行的安排/.test(t.summary)
+        ? of(plans, t.id).findLast(p => p.task_revision === t.revision && p.purpose === "assign") : undefined;
+      const summary = stoppedPlan?.status === "FAILED" ? interruptedPlan(stoppedPlan.error ?? "") : t.summary;
       const at = of(results, t.id).find(r => r.to_status === t.status)?.at ?? t.updated_at;
       moni.push({ id: "result", kind: "result", at: iso(at), status: t.status === "DONE" ? "done" : "failed",
-        title: t.status === "DONE" ? "把结果告诉你" : t.status === "CANCELLED" ? "这件已取消" : "没做成，告诉你了", line: cut(t.summary, 120),
-        detail: { text: t.summary, ...(t.workspace_path ? { files: [{ label: t.status === "DONE" ? "做好的文件在" : "工作文件夹", path: t.workspace_path }] } : {}) } });
+        title: t.status === "DONE" ? "把结果告诉你" : t.status === "CANCELLED" ? "这件已取消" : "没做成，告诉你了", line: cut(summary, 120),
+        detail: { text: summary, ...(t.workspace_path ? { files: [{ label: t.status === "DONE" ? "做好的文件在" : "工作文件夹", path: t.workspace_path }] } : {}) } });
     }
     const order = (a: WorkItem, b: WorkItem) => Date.parse(a.at) - Date.parse(b.at);
     const groups: WorkGroup[] = [{ actor: { kind: "main", name: mainName, botId: null }, items: moni.sort(order) },
@@ -276,7 +287,9 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       if (!newest || Date.parse(i.at) >= Date.parse(newest.i.at)) newest = { g, i };
       if ((i.status === "running" || i.status === "ask") && (!active || Date.parse(i.at) >= Date.parse(active.i.at))) active = { g, i };
     }
-    newest = active ?? newest;
+    // A title generated after a task ended (and stale running steps) must not replace its outcome.
+    const result = moni.find(i => i.kind === "result");
+    newest = result ? { g: groups[0]!, i: result } : active ?? newest;
     const latest: WorkLatest | undefined = newest && { actor: newest.g.actor.name, title: newest.i.title, line: newest.i.line, at: newest.i.at, status: newest.i.status };
     out.set(t.id, { taskId: t.id, revision: t.revision, groups: groups.map(g => g.attempts?.length ? g : (({ attempts: _a, ...rest }) => rest)(g)),
       total, ...(latest ? { latest } : {}) });

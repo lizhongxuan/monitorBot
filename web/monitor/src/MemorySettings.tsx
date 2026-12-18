@@ -22,7 +22,7 @@ export const itemLabel = (ref: string) => {
 // PA-08, inside Bot 设置: what moni remembers. Preferences can be added,
 // changed and deleted; decision habits show the current streak, every
 // delegation with its three bases, and can be forgotten.
-// 定法 23: preferences have one home, 「我的设置 · 偏好」 (mode "prefs"); the Bot 设置 dialog (mode "memory") keeps the
+// 定法 23: preferences have one home, 「设置 · 偏好」 (mode "prefs"); the Bot 设置 dialog (mode "memory") keeps the
 // decision habits and only links there.
 export function MemorySettings({ name, mode = "memory", openPrefs, revoke }: { name: string; mode?: "memory" | "prefs"; openPrefs?: () => void;
   revoke?: (key: string) => void }) {
@@ -130,7 +130,7 @@ export function MemorySettings({ name, mode = "memory", openPrefs, revoke }: { n
     <small>你明确说过的偏好，{name} 记一次就照做。同类事你连续 3 次做同样决定，第 4 次起 {name} 在已授权范围内照办，并留下依据。扩权、改告警标准或接收人、代码合并、生产发布始终逐次问你。</small>
     {error && <p className="mb-error" role="alert">{error}</p>}
     {/* 定法 23: one place to change preferences, so they are never changed twice. */}
-    <p className="mine-pref-link">偏好在「我的设置」里改。{openPrefs && <button className="text-link" onClick={openPrefs}>去「我的设置 · 偏好」</button>}</p>
+    <p className="mine-pref-link">偏好在「设置」里改。{openPrefs && <button className="text-link" onClick={openPrefs}>去「设置 · 偏好」</button>}</p>
 
     <div className="mb-line"><strong>习惯决定</strong><small>换项目、改条件、撤权或你改主意即重新累计</small></div>
     {!patterns ? (loadFailed ? <small>读不到习惯决定。</small> : <small>正在读取…</small>) : !patterns.length ? <small>还没有可沿用的决定。</small> : null}

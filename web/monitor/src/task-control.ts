@@ -1,6 +1,7 @@
 // Pure logic for the workbench task controls (PA-03b): which of pause,
 // resume and revise may be pressed, single-flight commands with a persisted
 // requestId, confirmation cards and the acceptance line.
+import { isChoiceCard, plainFallback } from "./ledger-contract";
 import { MonitorApiError } from "./api";
 import { readDraft, saveDraft } from "./draft-storage";
 import type {
@@ -194,7 +195,37 @@ export function matchTyped(text: string, cards: readonly { key: string; title: s
   return hits;
 }
 
-export const liveCard = (t: TaskView | undefined): boolean => !!t?.confirmation && (t.status === "NEEDS_CONFIRM" || !!(t.confirmation.category && CRITICAL[t.confirmation.category]));
+/** An unsuccessful attempt is a report. Only an explicit follow-up uses the existing versioned command. */
+export function stoppedReason(c?: TaskConfirmation): string | undefined {
+  const a = c?.action;
+  if (a?.kind !== "question" || !isChoiceCard(a.id)) return;
+  return a.plain || plainFallback((a.detail ?? "").replace(/^子 Bot 说：/, "").split("\n")[0] || a.title);
+}
+
+export function stoppedFollowUp(text: string, tasks: readonly TaskView[], latestMessage?: string) {
+  const waiting = tasks.filter(t => t.status === "NEEDS_CONFIRM" && stoppedReason(t.confirmation));
+  if (!waiting.length) return;
+  const line = text.trim().replace(/^(请帮我|请|帮我)/, "").replace(/[。！!]+$/, "");
+  const names = (t: TaskView) => [t.receipt, t.title, "「" + t.title + "」"];
+  const prefix = waiting.flatMap(names).filter(s => s && line.startsWith(s)).sort((a,b)=>b.length-a.length)[0];
+  const rest = line.slice(prefix?.length ?? 0).replace(/^[，,：:\s]+/, "");
+  const choice = /^(再试一次|再试试|重试|再返工一次|重新做一次)$/.test(rest) ? "再返工一次"
+    : /^(按现状结束|到此为止|不用再试了|先不做了|就到这里)$/.test(rest) ? "按现状结束" : undefined;
+  const revise = /^(改用|换成|改成|改为|修改为|换用).+/.test(rest) && !/[?？]/.test(rest);
+  if (!choice && !revise) return;
+  // A later conversation may now be about something else. Only use that task's name to reach back.
+  if (!prefix && latestMessage && waiting.every(t => Date.parse(t.updatedAt) < Date.parse(latestMessage))) return;
+  const targets = prefix ? waiting.filter(t => names(t).includes(prefix)) : waiting;
+  if (targets.length !== 1) return { error: "有几件事没完成。请在指令前加上任务名称或编号，例如「" + targets[0]!.title + "」" + rest + "。" };
+  const task = targets[0]!;
+  if (revise) return { task, message: rest };
+  const action = task.confirmation?.action;
+  if (!choice || action?.kind !== "question" || !action.options.includes(choice)) return { error: "这件任务已达到重试上限。可以告诉我新的做法。" };
+  return { task, choice };
+}
+
+export const liveCard = (t: TaskView | undefined): boolean => !!t?.confirmation &&
+  (t.confirmations ?? [t.confirmation]).some(c => !stoppedReason(c) && (t.status === "NEEDS_CONFIRM" || !!(c.category && CRITICAL[c.category])));
 
 // Live cards come from TaskView.confirmation. A card that was on screen and
 // then went away stays as an "ended" card with its reason until dismissed.
@@ -206,6 +237,7 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
     if (!liveCard(t)) continue;
     // Retest N9: list every open card for the task, not only the first; each is answerable on its own.
     for (const c of t.confirmations ?? (t.confirmation ? [t.confirmation] : [])) {
+      if (stoppedReason(c)) continue;
       const left = timeLeft(c.expiresAt, now);
       out.push({ kind: "live", task: t, confirmation: c, critical: (c.category && CRITICAL[c.category]) ?? null, expired: left.expired, left: left.text });
     }

@@ -1,0 +1,160 @@
+/* Common surfaces for the conversation, lists, readers and settings. */
+:root, .mb-workspace, .task-main {
+  --accent: #5146cf;
+  --violet: #5045c7;
+  --edge: #e6e8ef;
+  --muted: #656d82;
+  --subtle: var(--muted);
+  --soft: #f6f7fa;
+  --wash: #efeffd;
+  --sidebar: #f8f9fb;
+  --sheet: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.work-header nav button { font-size: 13px; font-weight: 550; }
+.work-header .work-mark, .mb-side .mb-main-entry .mb-bot { box-shadow: none; border-radius: 10px; }
+.main-area :is(.work-sheet,.desk-list,.desk-reader,.task-list-panel,.task-reader,.mine-page) {
+  box-shadow: none; border-radius: 12px; border-color: var(--edge);
+}
+.main-area :is(.section-nav button[aria-current], .desk-tabs button[aria-current]):after,
+.mb-workspace .rail-tabs button[aria-selected=true]:after { height: 2px; }
+.main-area :is(.grid-head, thead th) { background: var(--sidebar); font-size: 12px; font-weight: 550; }
+.main-area :is(.grid-row, .mine-row) { padding-block: 16px; border-color: var(--edge); box-shadow: none; }
+.main-area :is(.desk-item, .task-row) { border-radius: 9px; }
+.main-area .desk-item[aria-current], .task-main .task-groups button.task-row[aria-current],
+.mb-side .mb-sub-row[aria-current], .mb-rail button.task-row[aria-current] {
+  background: var(--wash); box-shadow: none; border-color: transparent;
+}
+.task-main .task-card {
+  background: transparent; border: 0; border-bottom: 1px solid var(--edge);
+  padding: 4px 0 18px; border-radius: 0; box-shadow: none;
+}
+.task-main .work-actor { margin-top: 8px; }
+.main-area :is(.task-headline h1, .desk-reader h1) { letter-spacing: -.02em; }
+.mb-workspace :is(.mb-side, .mb-rail) { background: var(--sidebar); }
+.mb-workspace .mb-rail { padding: 0 14px 14px; }
+.mb-rail .rail-title { height: 54px; margin-bottom: 6px; }
+.mb-rail .rail-tabs, .mb-rail .rail-tabs button { height: 100%; font-size: 13px; }
+.mb-rail .rail-tasks button.desk-item { align-items: start; padding: 12px 5px; gap: 9px; }
+.mb-rail .rail-tasks .desk-item i { background: transparent; width: 19px; height: 23px; }
+.mb-rail .rail-tasks .desk-item small { color: var(--muted); font-weight: 400; }
+.mb-rail .rail-tasks .desk-item small::before { display: none; }
+.mb-rail .rail-tasks .desk-item strong { font-weight: 550; font-size: 13px; line-height: 1.6; }
+.mb-rail .task-groups button.task-row { padding: 12px 6px; }
+.task-groups .task-row strong { font-weight: 550; }
+.mb-chat > header.mb-chat-head { height: 54px; flex: none; border-bottom: 1px solid var(--edge); padding: 0 14px; }
+.mb-chat .mb-chat-head > .grow { height: 100%; gap: 14px; }
+.mb-workspace .mb-compose form { background: var(--sheet); border-radius: 17px; box-shadow: 0 3px 16px #15193709; }
+.mb-workspace .mb-compose form:focus-within { box-shadow: 0 0 0 3px var(--wash); }
+.mb-workspace .mb-transcript { padding-inline: clamp(20px,3vw,42px); }
+.mb-stream { gap: 18px; }
+.mb-stream .history-load { justify-self: center; font-size: 12px; color: var(--muted); }
+.mb-stream .mb-mine { padding: 10px 15px; background: var(--wash); line-height: 1.65; border-radius: 16px 5px 16px 16px; }
+.mb-stream .mb-reply > .mb-bot { width: 26px; height: 26px; background: var(--wash); color: var(--violet); border-radius: 9px; }
+.mb-stream .mb-bot svg { width: 16px; height: 16px; }
+.mb-stream .mb-markdown { font-size: 15px; font-weight: 400; line-height: 1.78; }
+.mb-stream .mb-reply .mb-who { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.mb-stream article.mb-cont { margin-top: 0; padding-left: 36px; }
+.mb-reply > .message-tools { left: 36px; }
+.mb-chat .conversation-tabs button[aria-pressed] { background: none; border-radius: 0; }
+.mb-chat .conversation-tabs button:hover:enabled { background: transparent; color: var(--accent); }
+.mb-stream .mine-cards { margin: 0; }
+:is(.mb-stream, .task-main) .access-card {
+  display: grid; gap: 10px; margin: 0; padding: 15px 17px;
+  background: var(--sheet); border: 1px solid var(--edge); border-radius: 12px; box-shadow: none;
+}
+:is(.mb-stream, .task-main) .access-card header.mb-line { display: flex; flex-direction: column-reverse; align-items: start; gap: 8px; }
+:is(.mb-stream, .task-main) .access-card header strong { color: var(--ink); font-size: 16px; line-height: 1.5; }
+:is(.mb-stream, .task-main) .access-card .said { font-size: 14px; line-height: 1.65; }
+.access-card .mine-line { color: var(--muted); font-weight: 400; line-height: 1.65; }
+.review-list .task-confirms { margin: 0; gap: 0; }
+.review-list .task-confirm:last-child { margin-bottom: 0; }
+.review-empty { color: var(--muted); text-align: center; padding-top: 16vh; }
+.review-list:has(> :not(.review-empty)) .review-empty { display: none; }
+.review-list .task-confirm.ended, .review-list .task-confirm-detail { font-size: 13px; color: var(--muted); padding-block: 12px; }
+.review-list .task-confirm.critical .card-meta { color: var(--t-red); }
+.review-list .task-confirm header strong { color: var(--ink); font-size: 16px; }
+.review-list .task-confirm-detail + .task-confirm-detail { border-top: 1px solid var(--edge); }
+.mb-workspace .review-list .task-confirm button { box-shadow: none; }
+@media(max-width:760px){
+  .mb-chat > header.mb-chat-head { height: 48px; padding: 0 7px; }
+  .mb-chat .mb-chat-head > .grow { gap: 5px; }
+  .mb-workspace .mb-transcript { padding-inline: 14px; }
+  .mb-chat .conversation-tabs { gap: 10px; }
+  .mb-chat .conversation-tabs button { font-size: 12px; gap: 4px; }
+}
+.mb-chat .conversation-tabs{display:flex;align-items:center;gap:18px;height:100%;min-width:0}
+.mb-chat .conversation-tabs button{position:relative;display:inline-flex;align-items:center;gap:6px;padding:0 1px;min-height:38px;height:100%;font-size:13px;font-weight:550;color:var(--muted);white-space:nowrap}
+.mb-chat .conversation-tabs button[aria-pressed=true]{color:var(--ink);font-weight:650}
+.mb-chat .conversation-tabs button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;inset-inline:0;height:2px;background:var(--accent);border-radius:2px}
+.mb-chat .conversation-tabs .count{font-size:11px;line-height:18px;min-width:18px;padding:0 5px;color:var(--violet);background:var(--wash);border-radius:6px;text-align:center}
+.review-pane{flex:1;min-height:0;overflow:auto;padding-inline:clamp(16px,3vw,40px);overscroll-behavior:contain;scroll-padding:16px}
+.review-list{margin:auto;max-width:730px;padding-block:6px 24px}
+.review-list :is(.task-confirm,.mb-action){display:grid;border:0;border-bottom:1px solid var(--edge);box-shadow:none;background:none;border-radius:0;padding:24px 0;margin:0;gap:10px;color:var(--text)}
+.review-list .card-title{font-size:16px;font-weight:650;color:var(--ink)}
+.review-list .card-meta{font-size:12px;color:var(--muted);font-weight:500}
+.review-list .card-dot{display:none}
+.review-list :is(.task-confirm,.mb-action):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.activity-log{margin:4px 0 12px;min-width:0}
+.activity-log h4{display:flex;align-items:center;gap:12px;margin:0 0 8px;font-size:12px;color:var(--muted);font-weight:500}
+.activity-log h4:after{content:"";height:1px;background:var(--edge);flex:1}
+.mb-chat .activity-log .activity-line{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr) auto;column-gap:9px;align-items:start;padding:9px 0;color:var(--muted);font-size:13px;line-height:1.65;white-space:normal;overflow-wrap:anywhere}
+.activity-line>svg{width:16px;height:16px;margin-top:3px;color:var(--muted)}
+.activity-line[data-kind=alert]>svg{color:var(--t-red)}
+.activity-line[data-kind=restored]>svg{color:var(--t-green)}
+.activity-line>time{font-size:12px;font-variant-numeric:tabular-nums;line-height:22px;color:var(--muted)}
+.activity-line .message-tools{position:absolute;top:6px;bottom:auto;left:auto;right:0;background:var(--sheet);border-radius:6px}
+.activity-line:is(:hover,:focus-within)>time{visibility:hidden}
+@media(hover:none),(max-width:540px){.activity-line .message-tools{grid-column:2/-1;position:static;justify-self:start}.activity-line:is(:hover,:focus-within)>time{visibility:visible}}
+@media(max-width:540px) and (hover:hover){.activity-line .message-tools{margin-bottom:-20px;z-index:1}.activity-line:is(:hover,:focus-within) .message-tools{margin-bottom:0}}
+@media(max-width:540px){.mb-chat .conversation-tabs{gap:12px}.mb-chat .conversation-tabs button{font-size:12px;gap:4px}}
+
+.mb-stream .activity-log + .activity-log { margin-top: -30px; }
+.mb-stream .activity-log + .activity-log:has(h4) { margin-top: 0; }
+.mb-chat .activity-log .activity-line { border: 0; box-shadow: none; border-radius: 0; background: none; margin: 0; }
+.activity-line > div { min-width: 0; }
+.activity-line > div > a, .activity-line strong { color: var(--ink); font-weight: 550; text-decoration: none; }
+.activity-line a:hover, .activity-line a:focus-visible { color: var(--accent); text-decoration: underline; }
+.activity-line p { white-space: pre-wrap; margin: 3px 0 0; }
+.activity-line small { display: block; }
+.activity-line details summary { cursor: pointer; font-size: 12px; }
+.mb-reminder-failed, .mb-reminder-more { color: var(--muted); font-size: 13px; }
+.mb-chat .activity-line:hover .message-tools, .mb-chat .activity-line:focus-within .message-tools { opacity: 1; pointer-events: auto; }
+@media (hover:hover) {
+  .mb-chat .activity-line:not(:hover):not(:focus-within) .message-tools { opacity: 0; pointer-events: none; }
+}
+
+/* Same disclosure for original wording, tool data and failure details on every page. */
+details.source-details { min-width: 0; white-space: normal; }
+details.source-details > summary {
+  display: flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; min-height: 30px;
+  padding: 2px 0; cursor: pointer; list-style: none; border-radius: 4px; color: var(--muted);
+  font-size: 13px; line-height: 1.5; font-weight: 500;
+}
+.source-details > summary::-webkit-details-marker { display: none; }
+details.source-details > summary:is(:hover,:focus-visible), details.source-details[open] > summary { color: var(--violet); }
+details.source-details > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.source-details > summary svg { width: 14px; height: 14px; flex: none; transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) { .source-details > summary svg { transition: transform .15s; } }
+.source-details[open] > summary svg { transform: rotate(-90deg); }
+.source-details[open] > summary { margin-bottom: 4px; }
+.source-body {
+  min-width: 0; padding: 10px 12px; background: var(--soft); border-radius: 8px;
+  color: var(--text); overflow-wrap: anywhere; font-size: 13px; line-height: 1.65;
+}
+.source-body :is(code,pre) { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.source-body > :first-child { margin-top: 0; }
+.source-body > :last-child { margin-bottom: 0; }
+.source-body .source-body { padding: 0; }
+
+.task-now-top { margin: 0; color: var(--text); font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.task-now-top b { color: var(--ink); font-weight: 600; }
+.model-err { text-wrap: pretty; }
+.model-err .retry-word, .model-err .model-cmd { white-space: nowrap; }
+.model-err .model-cmd { padding: 2px 6px; border-radius: 5px; background: var(--soft); font-size: .9em; user-select: all; }
+.model-err .source-details { margin-top: 4px; }
+
+.mb-streaming .mb-markdown > :last-child:is(p,h1,h2,h3,h4,blockquote)::after {
+  content: ""; display: inline-block; width: 6px; height: 1em; margin-left: 3px;
+  vertical-align: -.12em; background: var(--violet); border-radius: 2px;
+}

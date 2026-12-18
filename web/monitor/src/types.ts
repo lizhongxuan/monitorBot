@@ -206,6 +206,8 @@ export interface RulePreviewResult {
 }
 
 export interface MonitorEvent {
+  viewed: boolean;
+  version: number;
   ticketStatus?:string|null;
   awaitingRecheck?:boolean;
   id: string;

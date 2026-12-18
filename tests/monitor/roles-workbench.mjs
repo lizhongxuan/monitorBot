@@ -99,14 +99,15 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
   const side = page.locator(".mb-workspace > .mb-side");
 
-  // D2: the UNKNOWN triage is one 等你决定 card with three ways out; the RISK one is not a card.
+  // D2: the UNKNOWN triage is one 待回复 card with three ways out; the RISK one is not a card.
+  await page.getByRole("button", {name:/^审核与提问/}).click();
   const card = page.locator(".triage-cards .task-confirm");
   await card.first().waitFor();
   // The welcome turns into the conversation once the main session loads (the card remounts): wait for exactly one.
   // (The wait itself is the check for exactly one; a count read right after can land in the remount and see none.)
   await page.waitForFunction(() => document.querySelectorAll(".triage-cards .task-confirm").length === 1);
   await card.first().waitFor();
-  assert.match(await card.innerText(), /这条判不了[\s\S]*等你决定[\s\S]*测试报告停在 09:10，找不到新的[\s\S]*你来定算不算风险/);
+  assert.match(await card.innerText(), /这条判不了[\s\S]*澄清[\s\S]*测试报告停在 09:10，找不到新的[\s\S]*你来定算不算风险/);
   // The welcome turns into the conversation once the main session loads, so wait for each button rather than count once.
   for (const name of ["算有风险，提醒我", "算正常", "去补查报告"]) await card.getByRole("button", { name, exact: true }).waitFor();
   await card.getByText("看细查经过").click();
@@ -152,6 +153,7 @@ try {
   // 360 / 760 / 1024, light and dark, with the card waiting again: nothing overflows; the cards follow the system colours.
   triage[1].ownerChoice = null;
   await page.reload();
+  await page.getByRole("button", {name:/^审核与提问/}).click();
   for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
     for (const width of [360, 760, 1024]) {

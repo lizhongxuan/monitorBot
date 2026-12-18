@@ -1,18 +1,36 @@
-/* D10「我的设置」 and the D8/D9 cards (design .mine-*). Colours are variables only, so dark mode follows. */
-.mine-page { flex: 1; overflow: auto; }
-/* Design (minePage): a tab strip on top, the content left-aligned under it. */
-.mine-tabs .mine-bot { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 550; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
-.mine-tabs .mine-bot:hover { background: var(--wash); color: var(--accent); }
-.mine-tabs .mine-bot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mine-wrap { max-width: 880px; margin: 0; padding: 24px 24px 48px; display: grid; gap: 18px; }
+/* D10「设置」 and the D8/D9 cards (design .mine-*). Colours are variables only, so dark mode follows. */
+.mine-main .mine-page { --mine-pad: clamp(16px, 2.5vw, 30px); display: flex; flex-direction: column; height: calc(100dvh - var(--bar-height) - var(--frame-top) - var(--frame-end)); min-height: 260px; overflow: hidden; margin: 0; padding: 0; }
+.mine-content { overflow: auto; min-height: 0; flex: 1; }
+.mine-tabs {
+  flex: none; display: flex; align-items: center;
+  padding: 0 var(--mine-pad); border-bottom: 1px solid var(--edge);
+}
+.mine-tabs [role=tablist] { display: flex; min-width: 0; gap: 26px; overflow-x: auto; }
+.mine-tabs [role=tab] {
+  position: relative; flex: none; min-height: 54px; padding: 0 2px; border: 0; background: transparent;
+  font: inherit; font-size: 14px; font-weight: 550; color: var(--muted); cursor: pointer;
+}
+.mine-tabs [role=tab]:is(:hover, [aria-selected=true]) { color: var(--accent); }
+.mine-tabs [aria-selected=true]::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 2px; border-radius: 2px; background: currentColor; }
+.mine-tabs [role=tab]:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 6px; }
+.mine-wrap { max-width: calc(880px + 2 * var(--mine-pad)); padding: 18px var(--mine-pad) 40px; display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 .mine-rows > .mine-note { padding: 12px 14px; }
-.mine-wrap h1 { margin: 0 0 4px; font-size: 22px; }
-.mine-wrap h1:focus, .mine-block h2:focus { outline: none; }
-.mine-wrap .intro p { margin: 4px 0; color: var(--muted); }
-.mine-block { display: grid; gap: 8px; }
-.mine-block h2 { margin: 0; font-size: 16px; }
+.mine-block { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+#mine-panel-bot { gap: 16px; }
+#mine-panel-bot .bot-settings { padding: 0; grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
+#mine-panel-bot :is(input, select, textarea, form, label, .bot-model, .bot-subs, .bot-subs span) { min-width: 0; max-width: 100%; }
+#mine-panel-bot .bot-settings > form, #mine-panel-bot .bot-model { width: min(100%, 480px); }
+#mine-panel-bot .bot-settings :is(input, select, textarea) { background: var(--panel); color: var(--ink); }
+#mine-panel-bot .bot-settings > .mb-line { padding-top: 14px; border-top: 1px solid var(--line); }
+#mine-panel-bot .mb-line { flex-wrap: wrap; }
+#mine-panel-bot button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
+#mine-panel-bot button:disabled { opacity: .55; cursor: default; }
 .mine-note { margin: 0; color: var(--muted); font-size: 13px; }
-.mine-here { font-size: 13px; }
+@media (max-width: 540px) {
+  .mine-tabs { padding: 0 12px; }
+  .mine-tabs [role=tablist] { gap: clamp(6px, 2.5vw, 13px); }
+  .mine-tabs [role=tab] { font-size: 13px; padding: 0; min-height: 46px; }
+}
 .mine-rows { display: grid; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .mine-row { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; padding: 12px 14px; border-top: 1px solid var(--line); }
 .mine-row:first-child { border-top: 0; }
@@ -31,7 +49,7 @@
 .mine-resident ul { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
 .mine-resident li { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; display: flex; gap: 6px; font-size: 13px; }
 .mine-resident small { color: var(--muted); }
-.mine-install summary, .mine-card details summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.mine-install summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .mine-install textarea, .mine-key input { width: 100%; box-sizing: border-box; font-family: inherit; }
 .mine-confirm p, .mine-card .said, .mine-line { margin: 0; font-size: 13.5px; }
 .mine-line b { margin-right: 4px; }

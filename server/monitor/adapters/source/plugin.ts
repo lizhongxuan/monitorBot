@@ -31,6 +31,16 @@ export function pluginRecord(m: Manifest, r: JsonRecord): JsonRecord {
     ...(happenedAt ? { happenedAt } : {}), payload: r };
 }
 
+// Reject only the bad record before jsonb would roll back a whole page.
+// In Unicode mode the surrogate range matches unpaired code units only.
+function storable(value: unknown, depth = 0): boolean {
+  if (depth > 100) return false;
+  if (typeof value === "string") return !/[\u0000\ud800-\udfff]/u.test(value);
+  if (typeof value === "number") return Number.isFinite(value);
+  if (!value || typeof value !== "object") return true;
+  return Object.entries(value).every(([k, v]) => storable(k) && storable(v, depth + 1));
+}
+
 export class PluginHttpSourceAdapter extends LocalSnapshotAdapter {
   private readonly plugin: PluginSourceOptions["plugin"];
   constructor(options: PluginSourceOptions) {
@@ -45,10 +55,10 @@ export class PluginHttpSourceAdapter extends LocalSnapshotAdapter {
     const records = read.sample.filter(r => {
       const id = at(r, m.provides.idField);
       if (m.adapter === "http_poll" && m.provides.mode !== "event" && m.provides.idField && Object.hasOwn(r, "transition")) return false;
-      return Object.keys(r).length > 0 && (!m.provides.idField || (typeof id === "string" && !!id.trim() && id.length <= 500)
+      return Object.keys(r).length > 0 && storable(r) && (!m.provides.idField || (typeof id === "string" && !!id.trim() && id.length <= 500)
         || (typeof id === "number" && Number.isSafeInteger(id)));
     }).map(r => pluginRecord(m, r));
-    this.incomplete = [read.incomplete, records.length < read.sample.length ? "记录为空、编号无效或使用了保留字段" : ""].filter(Boolean).join("，");
+    this.incomplete = [read.incomplete, records.length < read.sample.length ? "记录为空、格式或编号无效，或使用了保留字段" : ""].filter(Boolean).join("，");
     return { records, observedAt: new Date().toISOString(), freshnessSeconds: this.options.freshnessSeconds };
   }
 }

@@ -65,9 +65,9 @@ export function RevokeCard({ card, name, changed }: { card: RevokeCardView; name
   const restorable = card.status === "REVOKED" && card.revocation?.status === "REVOKED" ? card.revocation : null;
 
   return <section className={"task-confirm revoke-card" + (open ? "" : " ended") + (risky ? " critical" : "")} data-revoke={card.id}
-    aria-label={(open ? "等你决定 · " : "已答 · ") + (risky ? "撤回会改告警结果" : "撤回哪一次改动？")}>
+    aria-label={(open ? (risky ? "审核 · " : "澄清 · ") : "已答 · ") + (risky ? "撤回会改告警结果" : "撤回哪一次改动？")}>
     <header className="mb-line"><strong>{risky ? "撤回会改告警结果" : "撤回哪一次改动？"}</strong>
-      <small>{open ? "等你决定" : "已答"} · {hm(card.createdAt)} · 最近 {card.items.length} 次改动</small></header>
+      <small>{open ? (risky ? "审核" : "澄清") : "已答"} · {hm(card.createdAt)} · 最近 {card.items.length} 次改动</small></header>
     <div className="revoke-list" role="radiogroup" aria-label="选要撤回的改动" onKeyDown={keys}>
       {card.items.map((x, i) => <button key={x.key} ref={el => { rows.current[i] = el; }} type="button" role="radio" aria-checked={i === pick}
         tabIndex={i === pick ? 0 : -1} disabled={!open || busy} onClick={() => setPick(i)} className="revoke-item">

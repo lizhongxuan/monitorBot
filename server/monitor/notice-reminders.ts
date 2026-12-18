@@ -116,11 +116,11 @@ export async function tellNotice(tx: StoreTransaction, n: NoticeEvent, options: 
 }
 
 /**
- * The one source of the 等你决定 number. Every place that shows it (main header, jump button, progress
- * panel, 异常 page) reads this, so the parts always add up to the total.
+ * The shared count of outstanding approvals and questions. A stopped task is a report,
+ * even though rework instructions still use the versioned confirmation API.
  * - main: tool approvals moni asked for itself (monitor_tool_calls.approval_task_id) that wait on the owner;
  * - tasks: the owner's other tasks waiting on them (NEEDS_CONFIRM, or an open card on the task);
- * - anomalies: 异常 not handled yet (not RESOLVED, latest verdict not PASS), the same rule as the 异常 page;
+ * - anomalies: one per unanswered UNKNOWN triage card, independent of event view receipts;
  * - monitors: monitor drafts to review (rule / collector current version PENDING) plus open data-source gaps.
  */
 /** 定法 20: a draft version (alias) on the source of a plugin whose install ask is at stage 3b: that ask counts it. */
@@ -129,7 +129,7 @@ const OF_DRAFT_ASK = (v: string) => `EXISTS (SELECT 1 FROM monitor_setting_asks 
   WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.kind='plugin.install' AND a.status='OPEN' AND a.stage='draft'
     AND p.capability_id::text=${v}.definition->>'capabilityId')`;
 
-/** Design (taskGroupsHtml): every waiting thing as one row, with what it is; the four counts are made from these rows. */
+/** Design (taskListHtml): every waiting thing as one row, with what it is; the four counts are made from these rows. */
 export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]> {
   const owner = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   return (await tx.query<PendingItem>(
@@ -138,10 +138,10 @@ export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]>
                 AND c.user_id=t.user_id AND c.approval_task_id=t.id) AS own
          FROM monitor_tasks t
         WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.status NOT IN ('DONE','FAILED','CANCELLED')
-          AND (t.status='NEEDS_CONFIRM' OR EXISTS (SELECT 1 FROM monitor_confirmations c WHERE c.organization_id=t.organization_id
+          AND ((t.status='NEEDS_CONFIRM' AND COALESCE(t.native_run->'pending'->>'id','') NOT LIKE 'moni-rework:%') OR EXISTS (SELECT 1 FROM monitor_confirmations c WHERE c.organization_id=t.organization_id
                 AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.task_id=t.id AND c.task_revision=t.revision
-                AND c.state='PENDING' AND c.expires_at > clock_timestamp())))
-     SELECT part, kind, id, title, "taskId" FROM (
+                AND c.action<>'rework.extend' AND c.state='PENDING' AND c.expires_at > clock_timestamp())))
+     SELECT part, kind, id, title, "taskId", to_json(at) AS "updatedAt" FROM (
         SELECT 'main' AS part, 'task' AS kind, w.id::text AS id, w.title, w.id::text AS "taskId", w.updated_at AS at FROM waiting w WHERE w.own
         -- D8-D10: moni's own asks (raise a limit, add a channel, stop a plugin, a slower check).
         UNION ALL SELECT 'main', 'ask', a.id::text, a.title, a.task_id::text, a.created_at FROM monitor_setting_asks a
@@ -152,13 +152,12 @@ export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]>
           WHERE rc.organization_id=$1 AND rc.project_id=$2 AND rc.user_id=$3 AND rc.status='OPEN'
         UNION ALL SELECT 'tasks', 'task', w.id::text, w.title, w.id::text, w.updated_at FROM waiting w WHERE NOT w.own
         -- 定法 22: a task stopped on a tool that is off, unless its task already waits (it is the same thing).
-        UNION ALL SELECT 'tasks', 'ask', a.id::text, a.title, a.task_id::text, a.created_at FROM monitor_setting_asks a
+        UNION ALL SELECT CASE WHEN a.task_id IS NULL THEN 'main' ELSE 'tasks' END, 'ask', a.id::text, a.title, a.task_id::text, a.created_at FROM monitor_setting_asks a
           WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
             AND a.kind='tool.blocked' AND (a.task_id IS NULL OR a.task_id NOT IN (SELECT id FROM waiting))
-        UNION ALL SELECT 'anomalies', 'event', e.id::text, e.title, NULL, e.last_seen_at FROM monitor_events e
-          WHERE e.organization_id=$1 AND e.project_id=$2 AND e.status<>'RESOLVED'
-          AND COALESCE((SELECT v.outcome FROM verdicts v WHERE v.organization_id=e.organization_id AND v.project_id=e.project_id
-                AND v.event_id=e.id ORDER BY v.created_at DESC LIMIT 1), 'UNKNOWN')<>'PASS'
+        UNION ALL SELECT 'anomalies', 'triage', i.id::text, '这条判不了 · ' || i.object_ref, NULL, i.updated_at
+          FROM monitor_event_investigations i
+          WHERE i.organization_id=$1 AND i.project_id=$2 AND i.user_id=$3 AND i.verdict='UNKNOWN' AND i.owner_choice IS NULL
         UNION ALL SELECT 'monitors', 'rule', r.id::text, r.name, NULL, r.updated_at FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id
            AND v.rule_id=r.id AND v.version=r.current_version
           WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING' AND NOT ${OF_DRAFT_ASK("v")}

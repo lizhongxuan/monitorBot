@@ -1,3 +1,4 @@
+import { SourceDetails } from "./SourceDetails";
 import { Records } from "./Records";
 import { useEffect, useRef, useState } from "react";
 import { MonitorApiError } from "./api";
@@ -334,7 +335,7 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
         </>)}
       </>}
       <div className="mb-review-foot">
-        {draft.text && <details><summary>需求原话</summary><p>{draft.text}</p></details>}
+        {draft.text && <SourceDetails label="需求原话"><p>{draft.text}</p></SourceDetails>}
         <button disabled={busy} onClick={() => select()}>取消</button>
       </div>
     </>}
@@ -387,7 +388,7 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
       </> : next && <ReviewStep key={next} reasonKey={key + ":return:" + next}
           item={item} next={next} pending={pending} apply={apply} />}
       <div className="mb-review-foot">
-        <details><summary>审核详情</summary>
+        <SourceDetails label="审核详情">
           {previousFailure && <p>上一批验证失败 · {item.failure} · {item.verificationBatchId}</p>}
           {!item.recoveryNotification && <p>未开启恢复通知</p>}
           <p>规则 v{item.ruleVersion} · {reviewLabel(item.ruleStatus)} · {item.ruleId}</p>
@@ -400,7 +401,7 @@ function Decision({ state, openEvent, answer, review, scope, panel }: DecisionPr
           {!item.failure && samples}
           {!item.failure && item.verificationBatchId && <p>验证批次 · {item.verificationBatchId}{item.verifiedAt ? " · " + new Date(item.verifiedAt).toLocaleString("zh-CN") : ""}</p>}
           {!panel && review && <button onClick={review}>查看规则与采集器</button>}
-        </details>
+        </SourceDetails>
         {!confirm && <div>
           {(status === "已退回" || item.failure) && <button disabled={pending} onClick={() => apply(() => connectionApi.trial(item, "edit", item))}>重新试跑</button>}
           {!panel && <button disabled={pending} onClick={() => state.edit(item)}>修改监控</button>}

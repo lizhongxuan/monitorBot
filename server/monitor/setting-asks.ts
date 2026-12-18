@@ -8,7 +8,7 @@ import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit } from "./store/repositories.ts";
 import { changeSetting, SETTINGS, showSeconds, type SettingKey } from "./settings.ts";
 import { disablePlugin, enablePlugin, fieldsReadOnSource, getPlugin, manifestHash, pluginFacts, pluginMonitors, upgradeCategories, validateManifest, writeApproved, type Manifest } from "./plugins.ts";
-import { toolLabel, turnOn } from "./tool-prefs.ts";
+import { canSwitch, TOOL_LABELS, toolLabel, turnOn } from "./tool-prefs.ts";
 import type { SettingAskView } from "../../web/monitor/src/my-settings-contract.ts";
 
 export type AskKind = SettingAskView["kind"];
@@ -35,7 +35,7 @@ export async function openAsk(tx: StoreTransaction, input: { kind: AskKind; obje
     [...owner(tx), input.kind, input.objectKey])).rows[0];
   if (open) {
     // The same thing asked again keeps its card; the newest words and numbers replace the old ones (still one thing).
-    await tx.query(`UPDATE monitor_setting_asks SET payload=$5::jsonb, title=$6, source_words=coalesce($7, source_words) WHERE ${scoped} AND id=$4`,
+    await tx.query(`UPDATE monitor_setting_asks SET payload=CASE WHEN kind='tool.blocked' THEN payload || $5::jsonb ELSE $5::jsonb END, title=$6, source_words=coalesce($7, source_words) WHERE ${scoped} AND id=$4`,
       [...owner(tx), open.id, JSON.stringify(input.payload), input.title.slice(0, 120), input.words?.trim() ? input.words.trim().slice(0, 300) : null]);
     return open.id;
   }
@@ -87,6 +87,14 @@ function view(r: AskRow): SettingAskView {
       break;
     }
     case "tool.blocked":
+      if (!r.task_id) {
+        const tool = blockedTool(r);
+        said = `可以用来${TOOL_LABELS[tool]?.[1] ?? toolLabel(tool)}。`;
+        lines.push({head:"", text:"开启后，moni 和它派出的子 Bot 都能使用，直到你再次关闭。拒绝后工具保持关闭。"});
+        yes = "允许开启";
+        no = "保持关闭";
+        break;
+      }
       if (p.opened === true) {
         // Rereview P2-N7: opened on another task's card while this one was still stopping.
         said = `「${toolLabel(blockedTool(r))}」已经打开了。${p.task ? `「${p.task}」` : "这个任务"}停好后点「继续」，从停下的那一步接着做。`;
@@ -95,13 +103,13 @@ function view(r: AskRow): SettingAskView {
         yes = "继续";
         break;
       }
-      said = `${p.task ? `「${p.task}」` : "这个任务"}停在这一步：要用「${toolLabel(blockedTool(r))}」，这个工具你关了。要打开它，还是换个做法？`;
+      said = `${p.task ? `「${p.task}」` : "这个任务"}停在这一步：要用「${toolLabel(blockedTool(r))}」，工具已关闭。打开后，moni 和它派出的子 Bot 都能使用，相关暂停任务会继续。换个做法会保持关闭并重新安排这件事。`;
       facts = [["工具", `${toolLabel(blockedTool(r))}（${blockedTool(r)}）`], ["打开它", "重新打开这个工具，子 Bot 从停下的这一步重做。以后 moni 和它派的子 Bot 都能用"],
         ["换个做法", "工具还关着。把「不用这个工具」写进任务的新一版，重新安排做法"]];
       break;
   }
   return { id: r.id, kind: r.kind, objectKey: r.object_key, title: stageTitle(r), categories: r.categories, lines: lines.filter(l => l.text),
-    said, facts, words: r.source_words, stage: r.stage, reason: r.reason, status: r.status, yes, no,
+    ...(typeof p.turnId === "string" ? {turnId: p.turnId} : {}), said, facts, words: r.source_words, stage: r.stage, reason: r.reason, status: r.status, yes, no,
     needs: r.kind === "plugin.install" || r.kind === "channel.add" || r.kind === "plugin.upgrade" ? ((p.manifest as Manifest).needs ?? []) : [],
     manifest: p.manifest ?? null, gapId: r.gap_id, taskId: r.task_id, createdAt: r.created_at.toISOString(), resolvedAt: r.resolved_at?.toISOString() ?? null };
 }
@@ -120,8 +128,16 @@ async function lock(tx: StoreTransaction, id: string): Promise<AskRow> {
   if (r.status !== "OPEN") fail(409, "这张卡已经答过了。");
   return r;
 }
-const close = (tx: StoreTransaction, id: string, status: "APPROVED" | "DECLINED", stage: SettingAskView["stage"] = "done", reason: string | null = null) =>
-  tx.query(`UPDATE monitor_setting_asks SET status=$5, stage=$6, reason=$7, resolved_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(tx), id, status, stage, reason]);
+const close = async (tx: StoreTransaction, id: string, status: "APPROVED" | "DECLINED", stage: SettingAskView["stage"] = "done", reason: string | null = null) => {
+  const card = (await tx.query<{turn: string | null; task: string | null}>(`UPDATE monitor_setting_asks
+    SET status=$5, stage=$6, reason=$7, resolved_at=clock_timestamp() WHERE ${scoped} AND id=$4
+    RETURNING CASE WHEN kind='tool.blocked' THEN payload->>'turnId' END AS turn, task_id AS task`,
+    [...owner(tx), id, status, stage, reason])).rows[0];
+  // Chat history outlives the two-day list of recently resolved cards.
+  if (card?.turn && reason) await tx.query(`UPDATE monitor_chat_turns SET answer=$5
+    WHERE ${scoped} AND id=$4 AND status='READY' AND answer LIKE '已申请开启「%'`,
+    [...owner(tx), card.turn, card.task ? `已选择「${reason}」。` : reason]);
+};
 
 export interface AskOutcome { notice: string; ask: SettingAskView; trialNeeded?: string }
 
@@ -130,9 +146,23 @@ export interface AskOutcome { notice: string; ask: SettingAskView; trialNeeded?:
  * no: nothing changes, and moni says what that means (定法 20: which monitors cannot be built).
  */
 export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean): Promise<AskOutcome> {
+  // Keep the same lock order as a request or a switch change, even when two cards are answered concurrently.
+  await tx.query(`SELECT 1 FROM monitor_tool_prefs WHERE ${scoped} AND tool=(
+    SELECT payload->>'tool' FROM monitor_setting_asks WHERE ${scoped} AND id=$4 AND kind='tool.blocked' AND status='OPEN'
+  ) FOR UPDATE`, [...owner(tx), id]);
   const r = await lock(tx, id);
   const p = record(r.payload);
   let notice = "";
+  if (r.kind === "tool.blocked" && !r.task_id) {
+    const tool = blockedTool(r);
+    if (!canSwitch(tool) || r.object_key !== tool + ":main") fail(409, "工具权限已变化，请重新申请。");
+    notice = yes ? `已允许使用「${toolLabel(tool)}」。` : `「${toolLabel(tool)}」保持关闭。`;
+    await close(tx, id, yes ? "APPROVED" : "DECLINED", "done", notice);
+    if (yes && !(await turnOn(tx, tool, "owner")).changeId) fail(409, "工具状态已变化，请刷新。");
+    await appendAudit(tx, { action: yes ? "setting.ask.approved" : "setting.ask.declined", objectType: "setting_ask",
+      objectId: id, outcome: "SUCCEEDED", details: { kind: r.kind, tool } });
+    return { notice, ask: view((await reread(tx, id))!) };
+  }
   if (!yes) {
     if (r.kind === "tool.blocked") {
       // 换个做法 (定法 22): the tool stays off and "不用这个工具" is written into a new revision of the task, which is
@@ -158,7 +188,7 @@ export async function answerAsk(tx: StoreTransaction, id: string, yes: boolean):
         [tx.scope.organizationId, tx.scope.projectId, r.gap_id]);
       await close(tx, id, "DECLINED");
       notice = r.kind === "plugin.install" && r.stage === "draft" ? `先不建：${p.gapTitle ? `${p.gapTitle}的监控` : "监控"}没建。${(p.manifest as Manifest).name} 插件还装着，要建再跟我说。`
-        : r.kind === "plugin.install" ? `没装 ${(p.manifest as Manifest).name} 插件${p.gapTitle ? `，${p.gapTitle}建不了` : ""}。改主意了，在「我的设置」里装上。`
+        : r.kind === "plugin.install" ? `没装 ${(p.manifest as Manifest).name} 插件${p.gapTitle ? `，${p.gapTitle}建不了` : ""}。改主意了，在「设置」里装上。`
         : r.kind === "budget.raise" ? `先不改：${SETTINGS[p.key as SettingKey]?.name ?? ""}还是${p.fromText}。`
         : r.kind === "channel.add" ? "先不加：要告诉你的事只在 MonitorBot 里出现。"
         : r.kind === "plugin.disable" ? `先不停用：${p.name} 还在用。` : "没有改。";
@@ -342,7 +372,7 @@ export async function requestInstall(tx: StoreTransaction, raw: unknown, input: 
   const m = checked.manifest;
   const have = await getPlugin(tx, m.id);
   if (have && have.manifestHash === manifestHash(m) && have.status !== "DISABLED") return { kind: "unchanged", notice: `${m.name} 已经装上了（${have.status === "ACTIVE" ? "在用" : "试用中"}）。` };
-  if (have && have.manifestHash === manifestHash(m)) return { kind: "unchanged", notice: `${m.name} 停用了。重新启用要你在「我的设置」里点。` };
+  if (have && have.manifestHash === manifestHash(m)) return { kind: "unchanged", notice: `${m.name} 停用了。重新启用要你在「设置」里点。` };
   if (have) {
     // D4 replay (roles review P2-5): a change of the field list alone keeps every monitor's result when each field a rule
     // on this source reads is still provided (the records, ids and objects stay as they were): no alert.criteria.change.

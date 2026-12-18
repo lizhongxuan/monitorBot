@@ -19,7 +19,7 @@ import { enqueuePatrol, patrolBucket } from "./patrol.ts";
 import { modelBudgetLeft } from "./model-budget.ts";
 import { issueTaskKey, issueToken, gatewayEnv } from "./tools/gateway.ts";
 import { versionTools } from "./tools/handlers.ts";
-import { canSwitch } from "./tool-prefs.ts";
+import { canSwitch, requestedTool } from "./tool-prefs.ts";
 import type { MySettingsView, SettingAskView } from "../../web/monitor/src/my-settings-contract.ts";
 import type { RevokeCardView } from "../../web/monitor/src/revoke-contract.ts";
 
@@ -36,10 +36,10 @@ const FEISHU = {
 // A Feishu app (自建应用): the app id and secret are exchanged for a tenant_access_token; messages go to one open_id.
 const FEISHU_APP = {
   id: "feishuapp", name: "飞书", version: 1, kind: "channel", adapter: "http_poll", provides: { sends: ["告知档的提醒"], to: "你的飞书私聊" },
-  endpoints: [{ method: "POST", url: "https://open.feishu.example/open-apis/im/v1/messages", sender: "server-only",
+  endpoints: [{ method: "POST", url: "https://open.feishu.cn/open-apis/im/v1/messages", sender: "server-only",
     params: { receive_id_type: "open_id", receive_id: "ou_7d8a6e" } }],
   needs: ["FEISHU_APP_ID", "FEISHU_APP_SECRET"],
-  auth: { type: "feishu_tenant_token", url: "https://open.feishu.example/open-apis/auth/v3/tenant_access_token/internal", appId: "FEISHU_APP_ID", appSecret: "FEISHU_APP_SECRET" },
+  auth: { type: "feishu_tenant_token", url: "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", appId: "FEISHU_APP_ID", appSecret: "FEISHU_APP_SECRET" },
 };
 
 describe("D8-D10 rules without the database", () => {
@@ -301,6 +301,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(await tx(t => settingNumber(t, "task.daily_limit"))).toBe(300);
   });
 
+  it("opens a tool request only for explicit, switchable targets", () => {
+    for (const s of ["请把调外部网站的接口打开", "允许调用外部网站的接口", "开启 api_call"]) expect(requestedTool(s)).toBe("api_call");
+    for (const s of ["不要开启 api_call", "同意", "允许开启", "打开外部网站接口吗？", "打开 moni_find", "打开 api_call 并发消息"])
+      expect(requestedTool(s)).toBeUndefined();
+  });
+
   it("D10 定法 22: off for moni and its sub-Bots, not found, refused on the next call; moni cannot turn it on; only the owner can", async () => {
     expect(JSON.parse(text(await moni("tool_switch", { tool: "api_call", words: "别让它调外部网站" }))).status).toBe("off");
     expect((await moni("tool_switch", { tool: "moni_find", words: "关掉找工具" })).result!.isError).toBe(true);
@@ -311,6 +317,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(found.matches.map((m: { name: string }) => m.name)).not.toContain("gap_recheck");
     const r = await moni("gap_recheck", { gap: randomUUID() });
     expect(text(r)).toContain("主人关了");
+    expect(text(r)).not.toContain("我的设置");
+    const response = await moni("tool_switch", { tool: "gap_recheck", action: "request_access", words: "请重新开启复检" });
+    expect(JSON.parse(text(response)).status).toBe("needs_owner");
+    const matches = (await asks()).filter(a => a.objectKey === "gap_recheck:main");
+    expect(matches).toHaveLength(1);
+    const request = matches[0]!;
+    expect(request).toMatchObject({ status: "OPEN", taskId: null, yes: "允许开启", no: "保持关闭" });
+    expect((await api("POST", `/setting-asks/${request.id}/answer`, { yes: true }, { "x-monitor-internal": "x" })).statusCode).toBe(403);
+    expect((await api("POST", `/setting-asks/${request.id}/answer`, { yes: false })).statusCode).toBe(200);
+    expect((await api("POST", `/setting-asks/${request.id}/answer`, { yes: true })).statusCode).toBe(409);
+    expect((await page()).tools.find(t => t.name === "gap_recheck")?.off).toBe(true);
     // A sub-Bot with a valid task key is refused too, and its task's owner gets one card (打开它 / 换个做法).
     const bot = randomUUID(), up = "up-" + randomUUID();
     await q(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes,active_version)
@@ -561,7 +578,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     forgetChannelTokens();
     const now = Date.parse("2026-12-16T10:00:00Z");
     expect(await flushChannelSends(database, user, secret, fake, now)).toBe(1);
-    expect(calls.map(c => c.url)).toEqual([FEISHU_APP.auth.url, "https://open.feishu.example/open-apis/im/v1/messages?receive_id_type=open_id"]);
+    expect(calls.map(c => c.url)).toEqual([FEISHU_APP.auth.url, "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id"]);
     expect(calls[1]).toMatchObject({ auth: "Bearer t-1", body: { receive_id: "ou_7d8a6e", msg_type: "text", content: JSON.stringify({ text: "支付监控 · 单笔 8800 元" }) } });
     // Within its life the token is reused; Feishu calling it invalid takes a new one once and sends.
     await tx(t => queueChannelSend(t, { ref: "alert:fs2", tier: "alert", title: "第二条" }));
@@ -594,6 +611,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     }
     expect(accepted.size).toBe(1);
     expect(await q("SELECT outcome,attempts FROM monitor_channel_sends WHERE ref='alert:lost'")).toEqual([{ outcome: "SENT", attempts: 2 }]);
+    // No send happened if the token endpoint was throttled. A transient rejection is retryable.
+    forgetChannelTokens();
+    await tx(t => queueChannelSend(t, { ref: "alert:token", tier: "alert", title: "换令牌" }));
+    await flushChannelSends(database, user, secret, async () => ({ status: 429, text: async () => "" }));
+    expect.soft(await q("SELECT outcome,uncertain FROM monitor_channel_sends WHERE ref='alert:token'"))
+      .toEqual([{ outcome: "PENDING", uncertain: false }]);
+    await q("UPDATE monitor_channel_sends SET next_attempt_at=now() WHERE ref='alert:token'");
+    expect.soft(await flushChannelSends(database, user, secret, fake, now + 7500_000)).toBe(1);
+    // A matching path on a custom service is not proof of idempotency.
+    const changeHost = (host: string) => q("UPDATE monitor_plugins SET manifest=jsonb_set(manifest,'{endpoints,0,url}',to_jsonb($1::text)) WHERE id='feishuapp'",
+      ["https://" + host + "/open-apis/im/v1/messages"]);
+    await changeHost("mock.invalid");
+    await tx(t => queueChannelSend(t, { ref: "alert:proxy", tier: "alert", title: "第三方代理" }));
+    await flushChannelSends(database, user, secret, async (url, init) => {
+      if (url.includes("tenant_access_token")) return fake(url, init);
+      throw Error("lost receipt");
+    });
+    expect.soft(await q("SELECT outcome FROM monitor_channel_sends WHERE ref='alert:proxy'")).toEqual([{ outcome: "UNKNOWN" }]);
+    await changeHost("open.feishu.cn");
     // A wrong secret: no message is sent, the row says why (and is not retried into a flood).
     forgetChannelTokens();
     await tx(async t => {
@@ -748,6 +784,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const before = await cursor();
     expect(await poll([null, {}, { sha: "valid", message: "RISK" }])).toMatchObject({ status: "UNKNOWN", emitted: 1 });
     expect(await cursor()).toEqual(before);
+    // PostgreSQL jsonb rejects NUL even when nested. Its neighbour still has to be judged.
+    const dirty = await poll([{ sha: "bad", meta: { label: "a\u0000b" } }, { sha: "clean", message: "RISK" }]);
+    expect(dirty).toMatchObject({ status: "UNKNOWN", emitted: 1 });
+    expect(await cursor()).toEqual(before);
+    expect(await judge("clean")).toMatchObject({ results: [{ outcome: "RISK" }] });
     const { pluginRecord } = await import("./adapters/source/plugin.ts");
     expect(String(pluginRecord({ ...checked.manifest, id: "a".repeat(40) }, items[0]!).sourceEventId).length).toBeLessThanOrEqual(80);
     expect(await judge("valid")).toMatchObject({ results: [{ outcome: "RISK" }] });
@@ -782,6 +823,27 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     finally { unblock(); }
     expect(await late).toMatchObject({ emitted: 0 });
     expect(await evidence("issue")).toHaveLength(3);
+    // A superseded response must not poison the last successful poll's cursor or coverage.
+    const { collectorCoverage } = await import("./collector-coverage.ts");
+    expect.soft(await tx(t => collectorCoverage(t, String(c.id)))).toMatchObject({ current: "OK" });
+    const sourceHealth = async () => (await api("GET", "/health")).json().reliability.sources
+      .find((s: { name: string }) => s.name === "GitHub 提交 poll");
+    const completeAt = (await sourceHealth()).completeAt;
+    expect.soft((await sourceHealth()).error).toBeNull();
+    const offline = await pollCollector(database, worker, { ...job, id: randomUUID() }, {
+      secret: config().sessionSecret, pluginFetch: async () => ({ status: 503, text: async () => "" }),
+    });
+    expect(offline.status).toBe("UNKNOWN");
+    expect.soft(await sourceHealth()).toMatchObject({ completeAt, error: "SOURCE_NOT_READY" });
+    // Pagination flags may sit next to a nested records list.
+    await q("UPDATE monitor_plugins SET manifest=jsonb_set(manifest,'{provides,records}',to_jsonb('data.items'::text)) WHERE id='ghpoll'");
+    const nested = await pollCollector(database, worker, { ...job, id: randomUUID() }, {
+      secret: config().sessionSecret, pluginFetch: async () => ({ status: 200, text: async () =>
+        JSON.stringify({ data: { has_more: true, items: [{ sha: "nested", message: "RISK" }] } }) }),
+    });
+    expect.soft(nested).toMatchObject({ status: "UNKNOWN", emitted: 1 });
+    expect.soft((await sourceHealth()).completeAt).toBe(completeAt);
+    await q("UPDATE monitor_plugins SET manifest=manifest #- '{provides,records}' WHERE id='ghpoll'");
     // A deployed immutable poll row is the upgrade baseline, not a fresh opening.
     const legacy = pluginRecord(checked.manifest, { sha: "legacy" });
     const { insertSourceEvent } = await import("./store/repositories.ts");
@@ -796,6 +858,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(await versioned(1)).toMatchObject({ emitted: 0, status: "UNKNOWN" });
     expect(await versioned(2)).toMatchObject({ emitted: 0 });
     expect(await versioned(3)).toMatchObject({ emitted: 1 });
+    await q("UPDATE monitor_plugins SET manifest=jsonb_set(manifest #- '{provides,versionField}','{provides,mode}',to_jsonb('event'::text)) WHERE id='ghpoll'");
+    expect(await poll([{ sha: "evt", message: "OK" }])).toMatchObject({ status: "DONE", emitted: 1 });
+    const immutableAt = await cursor();
+    expect.soft(await poll([{ sha: "evt", message: "RISK" }, { sha: "evt2", message: "RISK" }])).toMatchObject({ status: "UNKNOWN", emitted: 1 });
+    expect.soft(await cursor()).toEqual(immutableAt);
     await q("UPDATE collectors SET status='RETIRED' WHERE id=$1", [String(c.id)]);
     await tx(t => disablePlugin(t, "ghpoll", "owner", null));
   });
@@ -892,11 +959,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const two = await made("查一下 npm 上 react 的最新版本");
     await moni("tool_switch", { tool: "data_query", words: "别让它查数据" });
     const before = await total();
+    const { requestToolAccess } = await import("./tool-prefs.ts");
+    const turn = randomUUID();
+    await tx(t => requestToolAccess(t, "data_query", turn));
+    const initial = (await asks()).find(a => a.turnId === turn)!;
+    expect(initial.taskId).toBeNull();
+    expect(await total()).toBe(before + 1);
     const [a1, a2] = [await tx(t => blockTask(t, one, "data_query")), await tx(t => blockTask(t, two, "data_query"))];
     expect(a1).not.toBe(a2);
+    // A new task changes what authorization would do. The old button cannot approve the changed scope.
+    expect((await api("POST", `/setting-asks/${initial.id}/answer`, { yes: true })).statusCode).toBe(409);
+    expect((await asks()).filter(a => a.turnId === turn && a.status === "OPEN").map(a => a.id)).toEqual([a1]);
+    await tx(t => requestToolAccess(t, "data_query", randomUUID()));
     expect(await total()).toBe(before + 2);
     const status = async (id: string) => (await q<{ status: string; revision: number; summary: string }>("SELECT status, revision, summary FROM monitor_tasks WHERE id=$1", [id]))[0]!;
-    expect(await status(one.id)).toMatchObject({ status: "PAUSING", summary: expect.stringContaining("做不下去") });
+    expect(await status(one.id)).toMatchObject({ status: "PAUSING", summary: expect.stringContaining("等待授权") });
     const viewed = (await api("GET", `/tasks/${one.id}`)).json<{ toolBlocked?: { askId: string; tool: string } }>();
     expect(viewed.toolBlocked).toEqual({ askId: a1, tool: "data_query" });
     // While the stop is on its way, 打开它 waits (nothing is turned on yet).

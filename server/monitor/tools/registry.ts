@@ -255,9 +255,10 @@ export const REGISTRY: readonly RegistryEntry[] = [
     inputSchema: obj({ action: { enum: ["list", "install", "disable"] }, manifest: { type: "object", description: "install: the plugin manifest (id, name, version, kind, adapter, provides, endpoints, needs)." },
       plugin: str(40, "disable: the plugin id."), words: str(300, "The owner's own words."), gap: uuid }, ["action"]) },
   { no: 0, name: "tool_switch", group: "manage", stage: 4, kind: "tool", roles: ["main"], risk: "write", effect: "db",
-    description: "Turn one tool off (不让 moni 用) when the owner asks: moni and every sub-Bot it sends lose it at once. Only the owner can turn a tool back on (give them the 「我的设置」 link). 关工具、不让用。",
-    keywords: ["别让它用", "不让用", "关掉工具", "禁用工具", "不许用", "tool off", "disable tool"],
-    inputSchema: obj({ tool: str(48), words: str(300, "The owner's own words.") }, ["tool", "words"]) },
+    description: "Turn one tool off (不让 moni 用) when the owner asks: moni and every sub-Bot it sends lose it at once. To request re-enabling a tool, pass action=request_access. This only shows the owner an approval card in chat. Never approve it yourself. 关工具、申请开启工具。",
+    keywords: ["重新开启", "开工具", "申请授权", "别让它用", "不让用", "关掉工具", "禁用工具", "不许用", "tool off", "disable tool"],
+    inputSchema: obj({ tool: str(48), words: str(300, "The owner's own words."),
+      action: { enum: ["off", "request_access"], description: "Default off. request_access asks the owner to review without granting access." } }, ["tool", "words"]) },
 
   // ----- the gateway's own tools (not in the 42) -----
   { no: 0, name: "task_pause", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "db", resident: true,

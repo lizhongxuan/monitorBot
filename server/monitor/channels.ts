@@ -199,7 +199,7 @@ const parse = (s: string): Record<string, unknown> => { try { const v = JSON.par
 
 /** Feishu: exchange the app id and secret for a tenant_access_token (cached per plugin, app and secret). */
 async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_token" }>, pluginId: string, keys: Record<string, string>, send: ChannelFetch, now: number):
-  Promise<{ token: string; cacheKey: string } | { error: string }> {
+  Promise<{ token: string; cacheKey: string } | { error: string; retry?: boolean }> {
   const appId = keys[auth.appId], appSecret = keys[auth.appSecret];
   if (!appId || !appSecret) return { error: `还没填钥匙：${[auth.appId, auth.appSecret].filter(k => !keys[k]).join("、")}` };
   const cacheKey = createHash("sha256").update(JSON.stringify([pluginId, auth.url, appId, appSecret])).digest("hex");
@@ -209,7 +209,10 @@ async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_tok
   try {
     res = await send(auth.url, { method: "POST", redirect: "error", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
-  } catch { return { error: "连不上飞书换取令牌" }; }
+  } catch { return { error: "连不上飞书换取令牌", retry: true }; }
+  // Only the token request was sent. No message could have been accepted yet.
+  if (res.status === 408 || res.status === 429 || res.status >= 500)
+    return { error: `飞书换取令牌暂时失败（${res.status}）`, retry: true };
   const body = parse(await res.text().catch(() => ""));
   if (res.status < 200 || res.status >= 300 || body.code !== 0 || typeof body.tenant_access_token !== "string" || !body.tenant_access_token)
     return { error: `飞书换取 tenant_access_token 失败：${res.status}${typeof body.code === "number" ? ` code ${body.code}` : ""}` };
@@ -235,7 +238,7 @@ async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string
     let bearer = keys[(m.needs ?? [])[0] ?? ""] ?? "", cacheKey = "";
     if (feishu) {
       const t = await feishuToken(feishu, pluginId, keys, send, now);
-      if ("error" in t) return { ok: false, detail: t.error, retry: t.error.startsWith("连不上") };
+      if ("error" in t) return { ok: false, detail: t.error, retry: !!t.retry };
       bearer = t.token; cacheKey = t.cacheKey;
     }
     // Obtaining a tenant token can take seconds. Check the exact lease and card again afterwards.
@@ -276,12 +279,13 @@ async function claimSend(tx: StoreTransaction, secret: string) {
     ORDER BY s.next_attempt_at,s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`, [...owner(tx)])).rows[0];
   if (!p) return;
   const urgent = p.tier === "alert" || p.tier === "decision";
-  const live = p.bound;
   // Only the Feishu IM endpoint has a dedupe contract. Keep a safety margin before key expiry.
   const endpoint = p.manifest?.endpoints?.find(e => e.method === "POST")?.url;
-  const keyed = p.manifest?.auth?.type === "feishu_tenant_token" && endpoint &&
-    new URL(endpoint).pathname === "/open-apis/im/v1/messages";
-  if (!live || (p.unresolved && !(keyed && urgent && p.in_window && p.attempts < 4))) {
+  const url = endpoint && URL.parse(endpoint);
+  const keyed = p.manifest?.auth?.type === "feishu_tenant_token" && !!url
+    && (url.origin === "https://open.feishu.cn" || url.origin === "https://open.larksuite.com")
+    && url.pathname === "/open-apis/im/v1/messages";
+  if (!p.bound || (p.unresolved && !(keyed && urgent && p.in_window && p.attempts < 4))) {
     await tx.query(`UPDATE monitor_channel_sends SET outcome=$5,detail=$6,claim_id=NULL WHERE ${scoped} AND id=$4`,
       [...owner(tx), p.id, p.unresolved ? "UNKNOWN" : "SKIPPED_STALE", p.unresolved ? "回执不明，请核对渠道记录" : "渠道已更改、归属不明或决定已失效，未发送"]);
     return null;

@@ -1,3 +1,4 @@
+import { SourceDetails } from "./SourceDetails";
 import type { VersionSummary } from "./types";
 import type { ReviewItem } from "./review-associations";
 import { runningCollector } from "./review-associations";
@@ -25,8 +26,7 @@ export function ReuseEvidence({ version, collectors, running, active }: {
       验证失败 · {verification.reason || "未能确认首批记录。"} {original ? "原规则 v" + running + " 仍在运行。" : ""}
     </p>}
     {verification?.status === "PASS" && compatible && <span>首批验证通过 · {verification.records} 条记录</span>}
-    <details>
-      <summary>审核详情</summary>
+    <SourceDetails label="审核详情">
       <p>数据能力 v{reuse.capabilityVersion}{reuse.freshnessSeconds ? "" : " · 未设置有效期"}</p>
       <p>采集器编号 · {reuse.collectorId}</p>
       {verification && <>
@@ -34,6 +34,6 @@ export function ReuseEvidence({ version, collectors, running, active }: {
         <p>验证批次 · {verification.batchId}</p>
         <p>验证时间 · {new Date(verification.at).toLocaleString("zh-CN")}</p>
       </>}
-    </details>
+    </SourceDetails>
   </section>;
 }

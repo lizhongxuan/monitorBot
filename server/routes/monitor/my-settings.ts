@@ -127,7 +127,7 @@ export async function registerMySettingsRoutes(app: FastifyInstance, { config, d
       const turnId = randomUUID(), requestId = "mine-revoke-" + turnId;
       await t.query(`INSERT INTO monitor_chat_turns (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`, [...owner(t), chatId, turnId, requestId, requestDigest(["mine-revoke", request.body.key, turnId]),
-        `撤回「${(mine?.what ?? "这条偏好").slice(0, 80)}」（在「我的设置」里点的）`, REVOKE_PROMPT]);
+        `撤回「${(mine?.what ?? "这条偏好").slice(0, 80)}」（在「设置」里点的）`, REVOKE_PROMPT]);
       const card = await openRevokeCard(t, { chatId, turnId, pin: request.body.key });
       if (!card) return reply.code(409).send(errorBody("GONE", "这一项已经不能撤回了。"));
       await t.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`, [...owner(t), chatId]);

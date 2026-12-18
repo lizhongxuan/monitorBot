@@ -188,7 +188,7 @@ export async function readCredentials(tx: StoreTransaction, secret: string, plug
   const opened = rows.map(r => [r.name, unseal(secret, r.sealed)] as const);
   // Roles review P2-2: a key that no longer opens (the server secret changed) is said as such, never read as "not filled".
   const broken = opened.filter(([, v]) => v === null).map(([n]) => n);
-  if (broken.length) fail(409, `钥匙解不开：${broken.join("、")}。这台电脑的服务端密钥换过了，请在「我的设置」里重填钥匙。`);
+  if (broken.length) fail(409, `钥匙解不开：${broken.join("、")}。这台电脑的服务端密钥换过了，请在「设置」里重填钥匙。`);
   return Object.fromEntries(opened as [string, string][]);
 }
 
@@ -279,8 +279,13 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   if (rows.length > pollLimit) gaps.push(`超过 ${pollLimit} 条上限`);
   const more = (o: unknown) => isObj(o) && (o.has_more || o.hasMore || o.next || o.next_cursor || o.nextCursor
     || o.next_page || o.nextPage || Number(o.total) > list.length);
-  if (res.status === 206 || /rel="?next"?/i.test(res.headers?.get("link") ?? "") || more(body) || more(pick(body, "pagination"))
-    || more(pick(body, "meta"))) gaps.push("来源还有未读页，漏读数量未知");
+  // Both {data:{items,has_more}} and {data:{items},pagination} occur in practice.
+  const containers = [body];
+  for (const field of (m.provides.records ?? "").split(".").slice(0, -1))
+    containers.push(pick(containers.at(-1), field));
+  if (res.status === 206 || /rel\s*=\s*"?next\b/i.test(res.headers?.get("link") ?? "")
+    || containers.some(o => more(o) || more(pick(o, "pagination")) || more(pick(o, "meta"))))
+    gaps.push("来源还有未读页，漏读数量未知");
   return { ok: true, count: list.length, reason: "", sample: rows.slice(0, pollLimit), incomplete: gaps.join("，") };
 }
 

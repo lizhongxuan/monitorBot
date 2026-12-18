@@ -1,9 +1,10 @@
+import { SourceDetails } from "./SourceDetails";
 // D2 + D3 (roles plan, design: roleProxyCard, roleUnknownCard, ROLE_TRIAGE). What moni did for the owner, shown where
 // the owner can check it and put it right:
 // - D3 in a sub-session: each answer moni gave the sub-Bot, with its source (the quoted words marked) and 「不对」, which
 //   opens the one place a read-only sub-session can be written in (定法 5); a question moni did not answer leaves a
 //   "moni 没有代答" note that points to the main session (定法 7).
-// - D2 in the main session: the 要你看 card of a triage that stayed UNKNOWN (the event's own card, counted in 等你决定),
+// - D2 in the main session: the 要你看 card of a triage that stayed UNKNOWN (the event's own card, counted in 澄清),
 //   and the standing 核查助手 · 细查记录 with one section per triage (定法 8).
 import { useCallback, useEffect, useState } from "react";
 import { MonitorApiError, request } from "./api";
@@ -129,12 +130,13 @@ function useTriage(visible: boolean) {
 }
 
 /** D2: the 要你看 card of every triage that stayed UNKNOWN and the owner has not decided yet. */
-export function TriageCards({ openEvent, openRecord, changed }: { openEvent: (id: string) => void; openRecord: () => void; changed?: () => void }) {
+export function TriageCards({ openEvent, openRecord, changed, count }: { count: (value: number) => void; openEvent: (id: string) => void; openRecord: () => void; changed?: () => void }) {
   const { items, reload } = useTriage(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<Record<string, string>>({});
   const [done, setDone] = useState<Record<string, string>>({});
   const open = items.filter(t => t.verdict === "UNKNOWN" && (!t.ownerChoice || done[t.id]));
+  useEffect(() => { count(items.filter(t => t.verdict === "UNKNOWN" && !t.ownerChoice && !done[t.id]).length); }, [items, done, count]);
   if (!open.length) return null;
   const decide = async (t: TriageRecordView, choice: "risk" | "pass") => {
     if (busy) return;
@@ -146,8 +148,8 @@ export function TriageCards({ openEvent, openRecord, changed }: { openEvent: (id
   return <div className="task-confirms triage-cards">{open.map(t => {
     const answered = done[t.id] ?? (t.ownerChoice === "risk" ? "算有风险，提醒我" : t.ownerChoice === "pass" ? "算正常" : "");
     return <section key={t.id} className={"task-confirm" + (answered ? " ended" : "")} {...(answered ? {} : { "data-confirm": t.id })} tabIndex={-1}
-      aria-label={(answered ? "已答" : "等你决定") + " · 这条判不了"}>
-      <header className="mb-line"><strong>这条判不了</strong><small>{answered ? "已答" : "等你决定"} · {hm(t.decidedAt ?? t.at)} · {t.objectRef || t.rule}</small></header>
+      aria-label={(answered ? "已答" : "澄清") + " · 这条判不了"}>
+      <header className="mb-line"><strong>这条判不了</strong><small>{answered ? "已答" : "澄清"} · {hm(t.decidedAt ?? t.at)} · {t.objectRef || t.rule}</small></header>
       <p>{t.reason || "细查后还是说不准算不算风险。"}你来定算不算风险。</p>
       {answered ? <p className="task-picked">已答「{answered}」</p>
         : <div className="mb-options">
@@ -155,9 +157,9 @@ export function TriageCards({ openEvent, openRecord, changed }: { openEvent: (id
           <button disabled={!!busy} onClick={() => void decide(t, "pass")}>算正常</button>
           {t.eventIds[0] && <button className="text-link" onClick={() => openEvent(t.eventIds[0]!)}>去补查报告</button>}
         </div>}
-      <details><summary>看细查经过</summary>
+      <SourceDetails label="看细查经过">
         <p>规则判不了：{t.reasons || "规则没有给出原因"}。{t.evidence.length ? `「核查助手」查到：${t.evidence.join("；")}` : ""}</p>
-        <button className="text-link" onClick={openRecord}>看细查记录</button></details>
+        <button className="text-link" onClick={openRecord}>看细查记录</button></SourceDetails>
       {error[t.id] && <p className="mb-error" role="alert">{error[t.id]}</p>}
     </section>;
   })}</div>;

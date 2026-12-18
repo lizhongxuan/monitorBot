@@ -12,13 +12,18 @@ export type ChatReference = {
   id: string;
   title: string;
 }
+export interface MessageQuote { author: string; text: string }
 export interface ChatMessage {
+  startIssue?: { detail: string; retryable: boolean };
+  replyTo?: MessageQuote;
   id: string;
   role: "USER" | "ASSISTANT" | "NOTICE";
+  noticeKind?: "RECOVERY" | "ALERT";
   content: string;
   createdAt: string;
   receipts?: string[];
   steps?: import('./bot-task').TaskActivity[];
+  quotedEvent?: {id:string;title:string};
   references?: ChatReference[];
 }
 export interface ChatSummary {
@@ -44,11 +49,11 @@ export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }
   | { behavior: "answer"; message: string }
 );
-export interface ChatDetail extends ChatSummary { acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
+export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; superseded?: boolean; liveTurn?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
 export interface ChatAttachment { name:string; mime:string; data:string }
-export interface SendChatBody { mode?:"goal"; attachment?:ChatAttachment; nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string }
+export interface SendChatBody { replyTo?: MessageQuote; eventId?:string; mode?:"goal"; attachment?:ChatAttachment; nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string }
 // POST /chats/goals -> ChatTask, /chats/goals/:id/refresh {} or /stop {version} -> ChatTask
 export interface StartGoalBody { requestId: string; goal: string; chatId?: string }
 export interface ChatGoal {

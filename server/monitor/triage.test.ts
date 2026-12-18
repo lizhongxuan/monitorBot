@@ -125,7 +125,10 @@ describe("D2 limits and verdict files", () => {
         cardinality(i.source_event_ids) AS events FROM monitor_event_investigations i
       JOIN monitor_tasks t ON t.id=i.task_id JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=1 WHERE i.rule_id=$1 ORDER BY i.object_ref`, [ruleId]);
     // Retest P2-V2 (release): the rule's three undecidable records fold into one triage (one task judges the pattern).
-    expect(triages.map(t => [t.object_ref, t.title, t.events])).toEqual([["build-x1", "细查：build-x1", 3]]);
+    // Simultaneously queued samples can be claimed in any order. The first one names the shared investigation.
+    expect(triages).toHaveLength(1);
+    expect(triages[0]!.object_ref).toMatch(/^build-x[123]$/);
+    expect(triages[0]).toMatchObject({title: "细查：" + triages[0]!.object_ref, events: 3});
     expect(triages[0]!.spec).toContain("规则为什么判不了");
     expect(triages[0]!.spec).toContain("同一规则 30 分钟内其它判不了的异常也并到这个研判");
     // Limit 2 a day: after the window, a second triage opens; a third is past the limit, told once, and goes to 异常.
@@ -154,7 +157,7 @@ describe("D2 limits and verdict files", () => {
     const fiveId = await openInvestigation(f.database, f.scope, { origin, job: { id: five.job }, sourceEventId: five.sourceEventId, objectRef: "build-x5",
       objectType: "build", ruleVersionIds: [ruleVersionId], reasons: ["passed 缺失"], limit: 10 });
     const folded = (await q<{ id: string; object_ref: string; task_id: string }>(`SELECT id, object_ref, task_id FROM monitor_event_investigations
-      WHERE rule_id=$1 AND object_ref='build-x1'`, [ruleId]))[0]!;
+      WHERE rule_id=$1 AND cardinality(source_event_ids)=3`, [ruleId]))[0]!;
     const fiveRow = (await q<{ id: string; object_ref: string; task_id: string }>("SELECT id, object_ref, task_id FROM monitor_event_investigations WHERE id=$1", [fiveId]))[0]!;
     const rows = [folded, fiveRow];
     const ws: string[] = [];
@@ -194,11 +197,11 @@ describe("D2 limits and verdict files", () => {
     } finally { for (const d of ws) await rm(d, { recursive: true, force: true }); }
   }, 60_000);
 
-  it("D1 不报: a sub-Bot's PASS is only recorded (no line, no sound, no channel), and the event leaves 等你决定 at once", async () => {
+  it("D1 不报: a sub-Bot's PASS is only recorded (no line, no sound, no channel), and no owner decision is created", async () => {
     // A channel is on, so anything told would be queued for it.
     await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
       VALUES ($1,$2,$3,'d2ch','channel','测试渠道',1,'{}'::jsonb,repeat('a',64),'ACTIVE','owner')`, [f.scope.organizationId, f.scope.projectId, f.scope.userId]);
-    // build-x3 went past the day's limit and sits in 异常 (等你决定). A new record of the same object comes in and is
+    // build-x3 went past the day's limit and sits in 异常. A new record of the same object comes in and is
     // triaged (the earlier one never was): its deferred model job is held for the triage, as the worker does.
     const [first] = await q<{ id: string }>("SELECT id FROM source_events WHERE source_id=$1 AND source_event_id='build-x3'", [capabilityId]);
     const again = randomUUID();
@@ -230,10 +233,10 @@ describe("D2 limits and verdict files", () => {
       expect(await q("SELECT 1 FROM audit_log WHERE action='event.investigation.false_alarm' AND details->>'investigation'=$1", [id])).toHaveLength(1);
       expect(await q("SELECT 1 FROM audit_log WHERE action='notice.silent' AND details->>'event'='TRIAGE_PASS' AND details->>'version'=$1", [id])).toHaveLength(1);
       expect((await f.database.transaction(f.scope, tx => listTriage(tx))).items.find(i => i.id === id)).toMatchObject({ verdict: "PASS" });
-      // Its card was in 等你决定 (an open 异常); it leaves with the same count, from the same source.
+      // The fallback notification alone never asked the owner to decide.
       const after = await f.database.transaction(f.scope, tx => pendingDecisions(tx));
-      expect(after.anomalies).toBe(before.anomalies - 1);
-      expect(after.total).toBe(before.total - 1);
+      expect(after.anomalies).toBe(before.anomalies);
+      expect(after.total).toBe(before.total);
     } finally { await rm(dir, { recursive: true, force: true }); }
   }, 60_000);
 

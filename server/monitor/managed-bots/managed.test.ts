@@ -1009,9 +1009,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(id, first.body).toBeTruthy();
       const view = async () => (await api("GET", "/chats/" + id)).json();
       for (let i = 0; i < 10 && (await view()).status !== "READY"; i++) await api("POST", "/chats/" + id + "/refresh", {});
-      expect((await view()).toolsUnavailable).toBeTruthy();
       const health = async () => (await api("GET", "/health")).json().reliability.gateway;
       expect(await health()).toMatchObject({ reason: "注册失败", recoveredAt: null });
+      const affected = (await view()).toolsUnavailable;
+      expect(affected).toBeTruthy();
+      // A late connection failure with no turn of its own must not erase the affected reply.
+      const { gatewayFailure } = await import("../tools/connection.ts");
+      await database.transaction(user, tx => gatewayFailure(tx, origin, "main", "凭据已更换"));
+      expect.soft((await view()).toolsUnavailable).toBe(affected);
+      expect(await health()).toMatchObject({ reason: "凭据已更换", recoveredAt: null });
       fake.hooks.failRegistration = false;
       await send(id);
       expect((await health()).recoveredAt).toBeNull();
@@ -1021,6 +1027,26 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(read.json().result.isError).toBeUndefined();
       expect((await health()).recoveredAt).toBeTruthy();
       expect((await view()).toolsUnavailable).toBeUndefined();
+      // Real Kiro can lose a tool inside a warm session without making an HTTP request.
+      const thread = fake.threads.get(fake.messages.at(-1)!.thread)!;
+      const input = thread.lines.findLast(m => m.role === "user")!;
+      const tool = "tool::" + gatewayServer("main") + "::task_progress";
+      thread.lines.splice(thread.lines.indexOf(input) + 1, 0, {
+        id: "losttool", at: input.at, role: "bot", kind: "activity", requestMessageId: input.id,
+        tool: { name: "Tool Call", ok: false, input: JSON.stringify({ tool_id: tool }),
+          output: JSON.stringify({ message: 'Tool "' + tool + '" was loaded earlier in this conversation, but it is no longer connected' }) },
+      });
+      const detached = (await api("POST", "/chats/" + id + "/refresh", {})).json();
+      expect(detached.status).toBe("READY");
+      expect(detached.toolsUnavailable).toBeTruthy();
+      expect((await health()).recoveredAt).toBeNull();
+      await send(id);
+      const renewed = fake.mcp.get(gatewayServer("main"))!.headers!.Authorization!;
+      expect(renewed).not.toBe(auth);
+      expect((await health()).recoveredAt).toBeNull();
+      await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: renewed },
+        payload: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "task_progress", arguments: {} } } });
+      expect((await health()).recoveredAt).toBeTruthy();
       expect(await q("SELECT count(*) FROM monitor_tasks")).toEqual(before);
     } finally { fake.hooks.failRegistration = false; delete cfg.toolGateway; forgetMainToolsCheck(); }
   });
@@ -1116,7 +1142,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await send("我的任务进度怎么样");
       expect(toMain().length).toBe(n + 1);
       expect(toMain().at(-1)).toContain("我的任务进度怎么样");
-    } finally { delete cfg.toolGateway; await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "收尾" }); }
+    } finally { delete cfg.toolGateway; await send("收尾"); }
   });
 
   it("tool registry: a sub-Bot version with moniTools gets its own bound gateway; its task's key works only while that attempt runs", async () => {
@@ -1553,7 +1579,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // No rework left: the owner gets "子 Bot 说做不下去" with its reason and the failed check.
       const end = await accept("[卡住到底] 导出订单");
       const [asked] = await settle([end.id]);
-      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", summary: "子 Bot 说做不下去，需要你决定" });
+      expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", summary: expect.stringContaining("没有订单库的读权限") });
+      const { pendingItems } = await import("../notice-reminders.ts");
+      expect((await database.transaction(user, pendingItems)).some(item => item.taskId === end.id)).toBe(false);
       expect(asked!.confirmation!.action).toMatchObject({ kind: "question", title: "子 Bot 说做不下去" });
       expect((asked!.confirmation!.action as { detail: string }).detail).toContain("没有订单库的读权限");
       expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [end.id])).toEqual([]);
@@ -1927,5 +1955,52 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(asked).toEqual(["[D3无源]"]);
       expect(await q("SELECT 1 FROM monitor_proxy_answers WHERE task_id=ANY($1::uuid[])", [[none.id, release.id]])).toEqual([]);
     } finally { fake.hooks.sub = sub; ledger = false; }
+  }, 90_000);
+
+  it("row_selection verifies the artifact, repairs only failed drafts, and stops at budget", async () => {
+    const sub = fake.hooks.sub;
+    const input = ["输出 keep、review、ask 三个字段到 result.json。", "逐组去重结果：result.json",
+      "客户|比较列|取值|并列序号|缺失范围", "甲|更新|最新|小|单行", "行标|客户|序号|状态|下单|更新",
+      "X1|甲|1|有效|缺|2026-01-01T00:00Z", "X2|甲|2|有效|2026-01-02T00:00Z|缺"].join("\n");
+    plans.set("[验收选行]", () => ({ capability: "row-select", subBot: spec("row-select"),
+      acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }));
+    const notes: string[] = [];
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (!text.includes("[验收选行]")) return sub(soul, text, ws, latest);
+      const repairing = latest?.includes("服务端独立验收没有通过");
+      if (repairing) notes.push(latest!);
+      const good = text.includes("初稿正确") || (repairing && !text.includes("始终错"));
+      return { files: { "result.json": JSON.stringify({ ask: false, keep: good ? ["X1"] : [], review: good ? ["X2"] : ["X1", "X2"] }) },
+        reply: "我已完成，验收通过。" };
+    };
+    try {
+      for (const [title, expected, status] of [
+        ["自动修正", ["FAILED", "PASSED"], "DONE"], ["初稿正确", ["PASSED"], "DONE"],
+        ["始终错", ["FAILED", "FAILED"], "NEEDS_CONFIRM"],
+      ] as const) {
+        const t = await accept("[验收选行]" + title + "\n" + input);
+        const [view] = await settle([t.id]);
+        expect(view?.status, view?.summary).toBe(status);
+        const rows = await q<{ verdict: string }>("SELECT verdict FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY attempt", [t.id]);
+        expect(rows.map(r => r.verdict)).toEqual(expected);
+        const rounds = await q<{ source: string }>("SELECT output->>'source' AS source FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [t.id]);
+        expect(rounds.map(r => r.source)).toEqual(expected.length === 1 ? [] : ["row_selection"]);
+      }
+      expect(notes).toHaveLength(2);
+      expect(notes.every(s => s.includes("误送核对"))).toBe(true);
+      plans.set("输出行标到 result.json", () => ({ capability: "row-select", subBot: null,
+        acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }] } }));
+      let brief = "";
+      fake.hooks.sub = (_soul, text) => {
+        brief = text;
+        return { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" };
+      };
+      const simple = await accept("按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
+        "行标\t客户\t序号\t更新时间\nA\t甲\t10\t2026-01-01T00:00Z\nB\t甲\t9\t2026-01-01T00:00Z");
+      const [verified] = await settle([simple.id]);
+      expect(verified?.status, verified?.summary).toBe("DONE");
+      expect(verified?.acceptanceEvidence?.checks.some(c => c.name === "逐组核对保留行和待核对行" && c.ok)).toBe(true);
+      expect(brief).toContain("keep 和 review");
+    } finally { fake.hooks.sub = sub; }
   }, 90_000);
 });

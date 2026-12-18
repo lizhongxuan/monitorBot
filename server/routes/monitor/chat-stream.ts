@@ -1,0 +1,117 @@
+import { PassThrough } from "node:stream";
+import { redactSecrets } from "./shared.ts";
+import { checkedAnswer } from "./native-run.ts";
+
+// Only the active answer is transient. Polling still owns settlement, approvals and history.
+type Frame = {
+  kind?: string; threadId?: string;
+  message?: { role?: string; id?: string; sendId?: string };
+  event?: { threadId?: string; botId?: string; type?: string; eventId?: string; turnId?: string;
+    itemId?: string; streamKind?: string; delta?: string; synthetic?: boolean };
+};
+
+async function frames(body: ReadableStream<Uint8Array>, consume: (frame: Frame) => void) {
+  const decoder = new TextDecoder();
+  let pending = "";
+  for await (const bytes of body) {
+    pending += decoder.decode(bytes, {stream:true});
+    const parts = pending.split(/\r?\n\r?\n/);
+    pending = parts.pop()!;
+    if (pending.length > 1_000_000) return;
+    for (const part of parts) {
+      const data = part.split(/\r?\n/).filter(line => line.startsWith("data:")).map(line => line.slice(5)).join("\n");
+      if (data) consume(JSON.parse(data));
+    }
+  }
+}
+
+// Never pass through the executor's global feed, including reasoning, tool arguments or other threads.
+export class ChatStreams {
+  private live = new Map<string, {
+    thread: string; listen: (expected: string) => PassThrough | undefined; stop: () => void;
+  }>();
+
+  async start(origin: string, thread: string, bot: string, turn: string) {
+    if (this.live.size >= 20 || this.live.has(turn)) return;
+    const controller = new AbortController();
+    const clients = new Set<PassThrough>();
+    let expected: string | undefined, request: string | undefined, providerTurn: string | undefined, item: string | undefined;
+    let text = "", preview = "", flush: NodeJS.Timeout | undefined;
+    const seen = new Set<string>();
+    const stop = () => {
+      if (controller.signal.aborted) return;
+      this.live.delete(turn);
+      clearTimeout(expire);
+      clearTimeout(flush);
+      controller.abort();
+      for (const client of clients) client.end();
+    };
+    const expire = setTimeout(stop, 5 * 60_000);
+    expire.unref();
+    const listen = (receipt: string) => {
+      // The SSE user frame may arrive after the POST receipt and the browser subscription.
+      if ((request && request !== receipt) || (expected && expected !== receipt) || clients.size >= 8) return;
+      expected = receipt;
+      const client = new PassThrough();
+      clients.add(client);
+      client.once("close", () => clients.delete(client));
+      client.write(preview || ": ready\n\n");
+      return client;
+    };
+    this.live.set(turn, {thread, listen, stop});
+    const publish = () => {
+      flush = undefined;
+      // Redact across chunk boundaries and hold back unfinished credential-like tokens.
+      const safe = redactSecrets(text.split(/<｜DSML｜|<think>|<openmaus-goal>/i)[0]!)
+        .replace(/(?:sk-|bearer\s+|(?:password|token|api[_ -]?key|密钥|令牌|密码)\s*[:：=]\s*)[\w.-]*$/i,"");
+      const frame = "data: " + JSON.stringify(checkedAnswer(safe, [])) + "\n\n";
+      if (frame === preview) return;
+      preview = frame;
+      for (const client of clients) {
+        if (client.writableLength > 512_000) client.end();
+        else client.write(frame);
+      }
+    };
+    const consume = (frame: Frame) => {
+      if (frame.kind === "message" && frame.threadId === thread && frame.message?.role === "user") {
+        if ((expected && expected !== frame.message.id) || frame.message.sendId !== turn || (request && frame.message.id !== request)) return stop();
+        request = frame.message.id;
+        return;
+      }
+      const e = frame.event;
+      if (!request || frame.kind !== "runtime" || !e || e.threadId !== thread || e.synthetic ||
+          (e.botId && e.botId !== bot)) return;
+      if (e.type === "turn.started") {
+        if (providerTurn && providerTurn !== e.turnId) return stop();
+        providerTurn = e.turnId;
+      }
+      if (e.type !== "content.delta" || e.streamKind !== "assistant_text" || typeof e.delta !== "string" ||
+          !e.delta || !e.eventId || seen.has(e.eventId) || (providerTurn && e.turnId && e.turnId !== providerTurn)) return;
+      providerTurn ??= e.turnId;
+      if (seen.size >= 50_000 || text.length + e.delta.length > 100_000) return stop();
+      seen.add(e.eventId);
+      if (item && e.itemId !== item) text = "";
+      item = e.itemId;
+      text += e.delta;
+      flush ??= setTimeout(publish, 50);
+    };
+    // Subscribe before POST, including on a new thread. A missing feed must not block sending.
+    const connect = setTimeout(stop, 1000);
+    try {
+      const response = await fetch(origin + "/api/events?screens=off", {
+        headers: {Origin: origin, Accept: "text/event-stream"}, signal: controller.signal, redirect: "error", credentials: "omit",
+      });
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) return stop();
+      void frames(response.body, consume).catch(() => {}).finally(stop);
+    } catch { stop(); } finally { clearTimeout(connect); }
+  }
+
+  // Called only after reading the current turn under the authenticated member's scope.
+  subscribe(turn: string, thread: string, request: string) {
+    const live = this.live.get(turn);
+    return live?.thread === thread ? live.listen(request) : undefined;
+  }
+
+  finish(turn: string) { this.live.get(turn)?.stop(); }
+  close() { for (const live of this.live.values()) live.stop(); }
+}

@@ -6,7 +6,7 @@ function sample(): EventDetail {
   const observedAt = "2026-12-14T10:49:00Z";
   const reason = "demo-user-02 在 5 分钟内连续 3 次连接失败";
   return {
-    event: { id: "event", title: "模拟连接 · " + reason, status: "OPEN", verdict: "RISK",
+    event: { id: "event", version: 1, viewed: false, title: "模拟连接 · " + reason, status: "OPEN", verdict: "RISK",
       observedAt, objectType: "connection_attempt", evidenceCount: 4, severity: "HIGH", ruleVersion: 1 },
     ticket: null, notifications: [], actions: [],
     verdicts: [{ status: "RISK", createdAt: observedAt, ruleVersion: 1, reason, evidenceIds: ["4", "2", "3"] }],

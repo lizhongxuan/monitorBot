@@ -496,6 +496,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
     const saved = env.handlers, writes: string[] = [];
     env.handlers = { ...HANDLERS, collector_generate: async (_, args) => {
       writes.push(String(args.name));
+      if (args.name === "timeout" || args.name === "unavailable")
+        throw Object.assign(Error("receipt lost"), { statusCode: args.name === "timeout" ? 408 : 503 });
       if (args.name === "lost") throw new Error("lost receipt");
       return { text: "receipt " + String(args.name) };
     } };
@@ -510,6 +512,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
       const calls = await q<{ outcome: string }>(`SELECT outcome FROM monitor_tool_calls WHERE tool='collector_generate'
         AND args->>'name' IN ('A','B','lost') ORDER BY at`);
       expect(calls.map(r => r.outcome)).toEqual(["OK", "OK", "OK", "UNKNOWN", "DENIED", "DENIED"]);
+      for (const name of ["timeout", "unavailable"]) {
+        await run(name);
+        expect.soft(text(await run(name))).toContain("没能确认");
+        expect.soft(writes.filter(w => w === name)).toHaveLength(1);
+      }
     } finally { if (saved) env.handlers = saved; else delete env.handlers; }
   });
 

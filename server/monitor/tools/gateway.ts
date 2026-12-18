@@ -10,7 +10,7 @@ import type { Actor, Role } from "../domain.ts";
 import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
 import { searchTools } from "./search.ts";
 import { closeInterruptedApprovals } from "./sweeps.ts";
-import { blockTask, isOff, offTools, toolLabel } from "../tool-prefs.ts";
+import { blockTask, isOff, offTools, requestToolAccess, toolLabel } from "../tool-prefs.ts";
 import { CARD_FACTS, clip, HANDLERS, ToolError, type CardFacts, type Handler, type HandlerContext, type TaskContext, type ToolResult } from "./handlers.ts";
 
 export type { ToolRole } from "./registry.ts";
@@ -257,8 +257,9 @@ function contextFor(db: MonitorDatabase, env: GatewayEnv, scope: StoreScope, row
       try { json = res.json(); } catch { json = undefined; }
       if (res.statusCode >= 400) {
         const e = (json as { error?: { code?: string; message?: string } } | undefined)?.error;
-        const Failure = res.statusCode < 500 && res.statusCode !== 408 ? RequestRejected : ToolError;
-        throw new Failure(res.statusCode === 403 ? "PERMISSION_DENIED" : e?.code ?? "FAILED", clip(e?.message ?? `请求失败（${res.statusCode}）`, 300));
+        if (res.statusCode >= 500 || res.statusCode === 408)
+          throw new ToolError("RECEIPT_UNKNOWN", `未收到确定回执（${res.statusCode}）`);
+        throw new RequestRejected(res.statusCode === 403 ? "PERMISSION_DENIED" : e?.code ?? "FAILED", clip(e?.message ?? `请求失败（${res.statusCode}）`, 300));
       }
       return json;
     } };
@@ -329,6 +330,7 @@ async function sweep(tx: StoreTransaction) {
 function errorOf(e: unknown, tool?: string): { code: string; text: string } {
   if (e instanceof ToolError) return { code: e.code, text: e.message };
   const status = (e as { statusCode?: number })?.statusCode;
+  if (status && (status === 408 || status >= 500)) return { code: "RECEIPT_UNKNOWN", text: `未收到确定回执（${status}）` };
   if (status) return { code: status === 409 ? "CONFLICT" : status === 404 ? "NOT_FOUND" : status === 403 ? "PERMISSION_DENIED" : "VALIDATION_ERROR", text: (e as Error).message };
   // Audit P2-4: an unexpected error is written to the server log (never the arguments) and has its own code in the ledger.
   const why = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
@@ -430,9 +432,10 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     // list is not changed). A sub-Bot's task stops on it and the owner gets one card: 打开它 / 换个做法.
     if (await isOff(tx, def.name)) {
       if (task) await blockTask(tx, task, def.name);
+      else if (row.role === "main") await requestToolAccess(tx, def.name);
       return { done: await deny("TOOL_OFF", task
         ? `这个工具你的主人关了（${toolLabel(def.name)}），不能用。停在这一步，在汇报里写明要用它做什么；主人会决定打开它还是换个做法。`
-        : `这个工具主人关了（${toolLabel(def.name)}）。你打不开它：告诉主人要用就在「我的设置」里打开，只有主人能开。`) };
+        : `这个工具主人关了（${toolLabel(def.name)}）。只有主人可以在审核卡上授权。说明用途，不要代答或重试。`) };
     }
     let clean: Record<string, unknown>;
     try { clean = checkArgs(def, row.role, a); } catch (e) {
@@ -445,7 +448,8 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     if (def.name === "bot_create" || def.name === "bot_configure") {
       const asked = def.name === "bot_create" ? (isObj(clean.spec) ? clean.spec.moniTools : undefined) : clean.moniTools;
       const off = Array.isArray(asked) ? (await offTools(tx)).map(p => p.tool).filter(t => (asked as unknown[]).includes(t)) : [];
-      if (off.length) return { done: await deny("TOOL_OFF", `这个工具你关了：${off.map(toolLabel).join("、")}。不能给子 Bot 加上；要用，只能主人在「我的设置」里打开。`) };
+      if (row.role === "main") for (const tool of off) await requestToolAccess(tx, tool);
+      if (off.length) return { done: await deny("TOOL_OFF", `这个工具你关了：${off.map(toolLabel).join("、")}。暂时不能给子 Bot 添加。只有主人可以在审核卡上授权。`) };
     }
     // budget_gate: per attempt and per member per day, before anything runs.
     // Audit P2-15: only calls that ran (or are running) count; refusals and moni_find do not. Run time is metered too.

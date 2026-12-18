@@ -204,6 +204,9 @@ export const monitorApi = {
   ),
   collectors: (options?: MonitorRequestOptions) => collection<ReviewedConfiguration>("/api/monitor/collectors", options),
   events: (options?: MonitorRequestOptions) => collection<MonitorEvent>("/api/monitor/events", options),
+  viewEvent: (id: string, version: number) => request<{ viewed: true }>("/api/monitor/events/" + encodeURIComponent(id) + "/view", {
+    method: "POST", body: JSON.stringify({ version }),
+  }),
   eventDetails: (id: string, options?: MonitorRequestOptions) => request<EventDetail>("/api/monitor/events/" + encodeURIComponent(id), options),
   notifications: (options?: MonitorRequestOptions) => collection<Notification>("/api/monitor/notifications", options),
   health: (options?: MonitorRequestOptions) => request<Health>("/api/monitor/health", options),
@@ -339,6 +342,7 @@ import type { ChatDecision, ChatDetail, ChatPage, ChatSummary, ChatTask, SendCha
 const chatPath = "/api/monitor/chats";
 const cursor = (before?: string) => before ? "?before=" + encodeURIComponent(before) : "";
 export const chatApi = {
+  stream: (id: string, turn: string) => new EventSource(chatPath + "/" + encodeURIComponent(id) + "/stream/" + encodeURIComponent(turn)),
   pin: (chatId?:string) => request<{chatId:string|null}>(chatPath+"/pin", {
     method:"POST",body:JSON.stringify({chatId}),
   }),
@@ -349,7 +353,12 @@ export const chatApi = {
     return request<{chat:ChatDetail|null}>(chatPath+"/resume?"+query);
   },
   list: (before?: string) => request<ChatPage<ChatSummary> & { pendingGoals?: number }>(chatPath + cursor(before)),
-  history: (id: string, before?: string) => request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + cursor(before)),
+  history: (id: string, before?: string, pendingRequestId?: string) => {
+    const query = new URLSearchParams();
+    if (before) query.set("before", before);
+    if (pendingRequestId) query.set("pendingRequestId", pendingRequestId);
+    return request<ChatDetail>(chatPath + "/" + encodeURIComponent(id) + (query.size ? "?" + query : ""));
+  },
   send: (body: SendChatBody) => request<ChatDetail>(chatPath + "/messages", {
     method: "POST", body: JSON.stringify(body), timeoutMs: 65_000,
   }),

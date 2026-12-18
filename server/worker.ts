@@ -2906,6 +2906,7 @@ async function saveCollectorPage(
           // stop the whole collector on every poll. The first stored version stays; the conflict is counted.
           if (!(error instanceof Error) || error.message !== "Source event id was reused with different content") throw error;
           conflicts += 1;
+          if (identity.generation) identity.partial = "同一来源事件编号对应不同内容";
           continue;
         }
         if (!inserted.inserted) continue;
@@ -2923,7 +2924,8 @@ async function saveCollectorPage(
         `UPDATE collector_poll_cursors
             SET cursor = $7, last_page_at = now(), last_source_observed_at = $8::timestamptz,
                 last_success_at = CASE WHEN $7::text IS NULL AND $9 THEN now() ELSE last_success_at END,
-                last_error_code = NULL, updated_at = now()
+                last_error_code = CASE WHEN NOT $9 THEN 'SOURCE_RECORD_INVALID'
+                  WHEN $7::text IS NULL THEN NULL ELSE last_error_code END, updated_at = now()
           WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
             AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
         [...values, page.nextCursor, page.observedAt, !adapter.incomplete && !identity.partial],
@@ -2937,22 +2939,6 @@ async function saveCollectorPage(
   }
   // The cursor kept moving under us for SOURCE_CURSOR_REREAD_MAX tries: another poll is live on this collector.
   throw new SourceAdapterError("SOURCE_NOT_READY", "Collector cursor changed under concurrent polling; retry next tick.");
-}
-
-async function recordCollectorPollError(
-  database: MonitorDatabase,
-  scope: StoreScope,
-  identity: CollectorCursorIdentity,
-  errorCode: string,
-): Promise<void> {
-  await database.transaction(scope, async (tx) => {
-    await tx.query(
-      `UPDATE collector_poll_cursors SET last_error_code = $7, updated_at = now()
-        WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
-          AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
-      [...collectorCursorValues(scope, identity), errorCode.slice(0, 80)],
-    );
-  });
 }
 
 export async function pollCollector(
@@ -3151,11 +3137,6 @@ export async function pollCollector(
       if (!(error instanceof SourceAdapterError)) throw error;
       sourceUnknownReason = `${error.code}: ${error.message}`;
       errorCode = error.code;
-      await recordCollectorPollError(database, scope, identity, error.code);
-    }
-    const gap = coverageGap;
-    if (gap) {
-      await database.transaction(scope, (tx) => closeCoverageGap(tx, gap.id, { succeeded: !sourceUnknownReason, emitted }));
     }
   }
 
@@ -3169,6 +3150,24 @@ export async function pollCollector(
       dedupeKey: `collector.poll:${collectorId}:${configuration.version}:${nextRunAt.toISOString()}`,
       payload: { scheduledFor: nextRunAt.toISOString() }, excludeJobId: job.id,
     });
+    // Fence the outcome as well as the rows. Coverage reads the latest collector.poll
+    // audit; an older request finishing last must not change it in either direction.
+    if (identity?.generation) {
+      const current = await tx.query(`SELECT 1 FROM capabilities WHERE organization_id=$1 AND project_id=$2 AND id=$3
+        AND version=$4 AND plugin_poll_generation=$5 FOR SHARE`,
+        [scope.organizationId, scope.projectId, identity.capabilityId, identity.capabilityVersion, identity.generation]);
+      if (!current.rowCount) return;
+    }
+    if (identity && errorCode) {
+      // Verification can fail on the very first GET, before a cursor exists.
+      await tx.query(`INSERT INTO collector_poll_cursors
+          (organization_id,project_id,collector_id,collector_version,capability_id,source_fingerprint,last_error_code)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)
+        ON CONFLICT (organization_id,project_id,collector_id,collector_version,capability_id,source_fingerprint)
+        DO UPDATE SET last_error_code=EXCLUDED.last_error_code,updated_at=clock_timestamp()`,
+        [...collectorCursorValues(scope, identity), errorCode]);
+    }
+    if (coverageGap && !sourceUnknownReason) await closeCoverageGap(tx, coverageGap.id, { succeeded: true, emitted });
     await appendAudit(tx, {
       action: "collector.poll",
       objectType: "collector",

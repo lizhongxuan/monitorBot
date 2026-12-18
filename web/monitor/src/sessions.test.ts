@@ -66,13 +66,13 @@ describe("子会话分组、排序与筛选", () => {
     expect(briefHead(bound, "moni")).toBe("moni 交代给 代码助手");
     expect(briefView(bound)).toEqual({ line: "写记事本", full: "要做什么：写记事本\n怎么算做完：notes.html 存在", label: "看完整任务说明" });
     expect(briefView(rows(task("QUEUED", { title: "导出", request: "导出订单" })))).toEqual({ line: "导出订单", label: "看交代时的原文" });
-    // The words the owner sees are 等你决定, never 待你确认 / 待确认.
-    expect(statusMeta.NEEDS_CONFIRM.label).toBe("等你决定");
+    // The words the owner sees are 待回复, never 待你确认 / 待确认.
+    expect(statusMeta.NEEDS_CONFIRM.label).toBe("待回复");
   });
-  it("R6z：验收中等着扩权卡的任务在列表里算等你决定", () => {
+  it("R6z：验收中等着扩权卡的任务在列表里算待回复", () => {
     const waiting = task("CHECKING", { confirmation: { id: "c1" } as NonNullable<TaskView["confirmation"]> });
     const [row] = buildSubRows({ tasks: [waiting], sessions: [], legacy: [], mainId: null, mainName: "moni" });
-    expect(rowMeta(row!)).toMatchObject({ label: "等你决定", group: "ask" });
+    expect(rowMeta(row!)).toMatchObject({ label: "待回复", group: "ask" });
     expect(rowMeta(buildSubRows({ tasks: [task("CHECKING")], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!).label).toBe("验收中");
   });
   it("主 Bot 改名后执行者同步", () => {
@@ -91,6 +91,20 @@ describe("子会话分组、排序与筛选", () => {
     expect(groupRows(rows, "排队", "all").shown).toBe(1);
     expect(groupRows(rows, "代码助手", "run").shown).toBe(3);
     expect(groupRows(rows, "不存在", "all").shown).toBe(0);
+  });
+  it("只列任务，待决定事项只更新所属任务，搜索保留更新时间顺序", () => {
+    const live = task("RUNNING", { updatedAt: at(3) });
+    const rows = buildSubRows({ tasks: [live, task("DONE", { updatedAt: at(9) }), task("PAUSED", { updatedAt: at(1) })],
+      sessions: [], legacy: [], mainId: null, mainName: "moni" });
+    const items = [
+      { part: "tasks", kind: "task", id: live.id, taskId: live.id, title: live.title, updatedAt: at(6) },
+      { part: "anomalies", kind: "event", id: "evt", taskId: null, title: "测试报告过期", updatedAt: at(7) },
+      { part: "main", kind: "revoke", id: "rv", taskId: null, title: "撤回哪一次", updatedAt: "" },
+      { part: "monitors", kind: "gap", id: "gap", taskId: null, title: "缺少来源", updatedAt: at(8) },
+    ] as const;
+    expect(taskRows(rows, items, "").map(e => e.updatedAt)).toEqual([at(9), at(6), at(1)]);
+    expect(taskRows(rows, items, "待回复").map(e => e.updatedAt)).toEqual([at(6)]);
+    expect(taskRows(rows, items, "代码助手")).toHaveLength(3);
   });
   it("20+ 子会话与子 Bot 汇总", () => {
     const many = Array.from({ length: 24 }, (_, i) => task(i % 3 ? "RUNNING" : "DONE", { owner: { kind: "sub", botId: "b" + (i % 2), name: i % 2 ? "测试看护" : "代码助手" } }));
@@ -172,6 +186,21 @@ describe("持久化与改名", () => {
     clearOutgoing(key, body.requestId);
     expect(readOutgoing(key)).toBeUndefined();
     expect(readDraft(key)).toBe("下一句");
+  });
+  it("同一主会话可有多个未回执的请求，乱序清理不丢草稿或其他消息", async () => {
+    const { saveOutgoing, readOutbox, clearOutgoing } = await import("./draft-storage");
+    const key = "scope:input:main";
+    const first = { message: "第一句", requestId: crypto.randomUUID() };
+    const second = { message: "第二句", requestId: crypto.randomUUID() };
+    saveDraft(key + ":outgoing", JSON.stringify(first));
+    saveOutgoing(key, second);
+    saveDraft(key, "下一句");
+    expect(readOutbox(key)).toEqual([first, second]);
+    clearOutgoing(key, second.requestId);
+    expect(readOutbox(key)).toEqual([first]);
+    clearOutgoing(key, first.requestId);
+    expect(readOutbox(key)).toEqual([]);
+    expect(readDraft(key)).toEqual("下一句");
   });
   it("旧版 sessionStorage 草稿升级后仍能读到", () => {
     vi.stubGlobal("sessionStorage", { getItem: (k: string) => k === "old" ? "旧草稿" : null, removeItem: () => undefined });
@@ -267,9 +296,9 @@ describe("D2 定法 8：细查只有一个常驻子会话", () => {
 describe("design round 11: the task list, the left list and the task page address", () => {
   const row = (id: string, extra: Partial<SubRow> = {}): SubRow => ({ id, chatId: id, taskId: null, receipt: null, title: id, exec: "代码助手",
     ownerKind: "sub", status: "RUNNING", summary: "", updatedAt: at(1), readOnly: true, ...extra });
-  it("the task list holds tasks and the standing 细查记录, never old chats; the left list is newest first", () => {
+  it("only tasks appear in task lists; the left list keeps the triage log and old chats", () => {
     const rows = [row("old", { ownerKind: "legacy", updatedAt: at(9) }), row("t1", { taskId: "x1", updatedAt: at(2) }), row("triage", { triage: true, updatedAt: at(5) })];
-    expect(taskRows(rows).map(r => r.id)).toEqual(["t1", "triage"]);
+    expect(taskRows(rows).map(r => r.id)).toEqual(["t1"]);
     expect(recentRows(rows).map(r => r.id)).toEqual(["old", "triage", "t1"]);
   });
   it("says where a task is now, as the design's taskStep", () => {

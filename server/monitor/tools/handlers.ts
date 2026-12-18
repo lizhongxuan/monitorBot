@@ -553,7 +553,7 @@ const profileWrite: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const { preference, created } = await savePreference(tx, { topic: String(args.topic), value: String(args.value), project: String(args.project ?? "") }, "chat");
   await appendAudit(tx, { action: "memory.preference.by_moni", objectType: "preference", objectId: preference.id, outcome: "SUCCEEDED",
     details: { source: clip(String(args.source), 300) } });
-  return json({ preference: { topic: preference.topic, value: preference.value }, created, note: "主人可在「我的设置 · 偏好」里改或删。" });
+  return json({ preference: { topic: preference.topic, value: preference.value }, created, note: "主人可在「设置 · 偏好」里改或删。" });
 });
 
 // ----- assets -----
@@ -909,7 +909,7 @@ const pluginManage: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const { requestInstall, requestDisable } = await import("../setting-asks.ts");
   const words = typeof args.words === "string" ? args.words : null;
   if (args.action === "list") return json({ items: (await listPlugins(tx)).map(p => ({ id: p.id, kind: p.kind, name: p.name, version: p.version, status: p.status,
-    ...(p.reason ? { reason: p.reason } : {}) })), note: "停用的插件只有主人能在「我的设置」里重新启用。" });
+    ...(p.reason ? { reason: p.reason } : {}) })), note: "停用的插件只有主人能在「设置」里重新启用。" });
   if (args.action === "install") {
     let gapTitle: string | null = null;
     if (typeof args.gap === "string") gapTitle = (await tx.query<{ title: string }>(`SELECT title FROM gaps WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
@@ -925,10 +925,17 @@ const pluginManage: Handler = async (ctx, args) => inTx(ctx, async tx => {
 });
 
 const toolSwitch: Handler = async (ctx, args) => inTx(ctx, async tx => {
-  const { turnOff } = await import("../tool-prefs.ts");
+  const { turnOff, requestToolAccess, canSwitch, toolLabel } = await import("../tool-prefs.ts");
   try {
+    if (args.action === "request_access") {
+      const tool = String(args.tool);
+      if (!canSwitch(tool)) throw new Error("没有这个工具开关。");
+      const waiting = await requestToolAccess(tx, tool);
+      return json(waiting ? { status: "needs_owner", tellOwner: `「${toolLabel(tool)}」需要你在对话里审核。` }
+        : { status: "already_on", tellOwner: `「${toolLabel(tool)}」已开启。` });
+    }
     const out = await turnOff(tx, String(args.tool), "moni", String(args.words));
-    return json({ status: out.changeId ? "off" : "already_off", tellOwner: `${out.what}。它派的子 Bot 也用不了。要打开，只能你在「我的设置」里点。` });
+    return json({ status: out.changeId ? "off" : "already_off", tellOwner: `${out.what}。它派的子 Bot 也用不了。要重新开启，可以直接在对话里申请并点审核卡确认。` });
   } catch (e) { throw new ToolError("VALIDATION_ERROR", (e as Error).message); }
 });
 

@@ -1,12 +1,12 @@
 // Roles review (2026-12-16) fixes that need no database: D3's two checks (P2-7), the task list's groups and old
-// addresses (P1-7), the ring (P1-8) and the jump button's cards (P1-5).
+// addresses (P1-7), the ring (P1-8) and the review count (P1-5).
 import { describe, expect, it } from "vitest";
 import { parseAnswer, TOUCHES_OWNER, type AnswerSource } from "./managed-bots/spec.ts";
 import { alwaysConfirmTopic } from "./proxy-answer.ts";
 import { coalesced, confirmLine, listenChannelWake } from "./channels.ts";
 import { emptyRail, groupRows, hashGroup, NO_TASKS, rowMeta, SUB_GROUPS, type SubRow } from "../../web/monitor/src/sessions.ts";
 import { ring, ringPending, ringSeen, ringTitle, toRing } from "../../web/monitor/src/ring.ts";
-import { OPEN_ASK_CARDS, WAITING_CARDS } from "../../web/monitor/src/pending-contract.ts";
+import { reviewCount } from "../../web/monitor/src/pending-contract.ts";
 import type { ReminderView } from "../../web/monitor/src/reminder-contract.ts";
 
 const sources: AnswerSource[] = [{ kind: "spec", id: "spec", label: "你交代任务时的原话", text: "导出订单表，列用中文名，发到我邮箱之前先给我看" }];
@@ -34,7 +34,7 @@ const row = (id: string, status: SubRow["status"]): SubRow => ({ id, chatId: id,
 
 describe("P1-7: the task list's groups (design TASK_GROUPS)", () => {
   it("four groups in the design's order; a paused task is in 已暂停, never in 进行中", () => {
-    expect(SUB_GROUPS.map(([, l]) => l)).toEqual(["等你决定", "进行中", "已暂停", "已完成"]);
+    expect(SUB_GROUPS.map(([, l]) => l)).toEqual(["待回复", "进行中", "已暂停", "已完成"]);
     const rows = [row("a", "NEEDS_CONFIRM"), row("b", "RUNNING"), row("c", "PAUSED"), row("d", "DONE")];
     const g = groupRows(rows, "", "all");
     expect([g.ask, g.run, g.pause, g.done].map(x => x.map(r => r.id))).toEqual([["a"], ["b"], ["c"], ["d"]]);
@@ -156,10 +156,11 @@ describe("P2-N6 + §4 #8: the empty task list", () => {
   });
 });
 
-describe("P1-5: the jump button finds moni's own cards as well as the task cards", () => {
-  it("selectors name the open setting and revoke cards", () => {
-    expect(OPEN_ASK_CARDS).toContain(".mine-card[data-ask]:not(.ended)");
-    expect(OPEN_ASK_CARDS).toContain(".revoke-card[data-revoke]:not(.ended)");
-    expect(WAITING_CARDS.startsWith(".task-confirms [data-confirm]")).toBe(true);
+describe("P1-5: review view counts only answerable questions", () => {
+  it("includes open settings, triage, tasks, native approvals and revocations once", () => {
+    const counts = {tasks:2, settings:1, triage:1, action:true, revocations:[{status:"OPEN"}, {status:"REVOKED"}, {status:"SUPERSEDED"}]};
+    expect(reviewCount(counts)).toBe(6);
+    expect(reviewCount({...counts, revocations:[{status:"DECLINED"}], action:false})).toBe(4);
+    expect(reviewCount({tasks:0, settings:0, triage:0, action:false, revocations:[]})).toBe(0);
   });
 });
