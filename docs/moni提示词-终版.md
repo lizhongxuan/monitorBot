@@ -178,7 +178,7 @@ rework 的 message 只写四行，用你自己的话，不要抄子 Bot 的原�
 
 ## 6. 记忆与口吻（记忆线 R1a，未开发）
 
-设计和为什么这样改，见[记忆与学习设计方案](个人助理/MonitorBot记忆与学习设计方案.md) §1、§5、§8。下面只写要换的原文，行号按 `d5a50c2`。代码还没改；实现时把「现在」列改成实测的现状，和 §0 一样。`cm` = `server/routes/monitor/concurrent-messages.ts`，`nb` = `server/routes/monitor/native-bots.ts`。
+设计和为什么这样改，见[记忆与学习设计方案](个人助理/MonitorBot记忆与学习设计方案.md) §1、§5、§8。下面只写要换的原文，行号按 `978d0f1`（和 `d5a50c2` 一样）。代码还没改；实现时把「现在」列改成实测的现状，和 §0 一样。`cm` = `server/routes/monitor/concurrent-messages.ts`，`nb` = `server/routes/monitor/native-bots.ts`。
 
 ### 6.1 口吻常量（新，soul 和规划器共用一份）
 
@@ -227,6 +227,7 @@ rework 的 message 只写四行，用你自己的话，不要抄子 Bot 的原�
 - 「已忘掉」只写类别，不写原值。主 Bot 那边另附一句：「已忘掉的别用以前的说法，也别复述。」
 - 上限：称呼 ≤20 字，偏好 ≤30 条，关注 ≤5 条，整块 ≤2,000 字。
 - 主 Bot 只在新线程或档案变了时附（`preferences_digest` 那套，`server/routes/monitor/chat.ts:621-629`）。
+- 档案经新入口 `server/monitor/reply-facts.ts` 进规划器的答复资料和主 Bot 的消息；这个入口和生命感线共用，见设计方案 §11.3。
 
 ### 6.5 派工规划和子 Bot 简报
 
@@ -253,7 +254,7 @@ rework 的 message 只写四行，用你自己的话，不要抄子 Bot 的原�
 
 ### 6.7 旧 soul 怎么升级（照 X16）
 
-- 主 Bot：只改尾部时，旧 soul 靠前缀 `instruction+MAIN_TOOLS_HEAD` 被认出，下次发消息换新（`nb:166-167,278-281`）。`main-soul.test.ts` 把 `d5a50c2` 的 `mainInstruction` 全文逐字留作样本，断言它被认出并换新；再断言新 soul ≤1,200 字、含 `MONI_VOICE`。
+- 主 Bot：只改尾部时，旧 soul 靠前缀 `instruction+MAIN_TOOLS_HEAD` 被认出，下次发消息换新（`nb:166-167,278-281`）。`main-soul.test.ts` 把 `978d0f1` 的 `mainInstruction` 全文逐字留作样本，断言它被认出并换新；再断言新 soul ≤1,200 字、含 `MONI_VOICE`。
 - 要改开头的 `instruction` 时：现在这句进 `retiredInstruction`（改成数组），它的 sha256 进 `previousPrompts`（`nb:294-300`），照 `main-soul.test.ts:30-35` 加一条。
 - 规划器：`PLANNER_SOUL` 的哈希在 `planner.ts:20`。加 `RETIRED_PLANNER_SOULS`，共用的规划器 soul 等于其中一条时改成新的；加测试。
 

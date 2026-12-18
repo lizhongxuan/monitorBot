@@ -1,12 +1,27 @@
 # MonitorBot 记忆、学习和口吻
 
-2026-12-18 · 设计稿，未实施。代码按 `feat/memory-v1` 的底 `d5a50c2`（飞轮 `feat/flywheel-e2e` 合完 release `a50fef6`）核对，下文 `path:line@d5a50c2`。OpenMausBot（下称 OMB）是 0.1.198 的磁盘文件，不是 git 仓库，只写 `OMB path:line`。Muse 资料只读，`SP:行` 指 `muse-docs/muse-all-materials/system_prompt.md`。真链路证据来自 R0a（`/tmp/flym-out-seg*`，只有合成对话）。
+2026-12-18 · 设计稿，未实施。代码按飞轮 `feat/flywheel-e2e` 的头 `978d0f1`（已合进 `feat/memory-v1`，含 release `a50fef6`）核对，下文 `path:line@978d0f1`。它和本线的底 `d5a50c2` 之间没改代码（`git diff d5a50c2 978d0f1 -- server web migrations` 为空），行号两边一样。OpenMausBot（下称 OMB）是 0.1.198 的磁盘文件，不是 git 仓库，只写 `OMB path:line`。Muse 资料只读，`SP:行` 指 `muse-docs/muse-all-materials/system_prompt.md`。真链路证据来自 R0a（`/tmp/flym-out-seg*`，只有合成对话）。
 
 **要做到的样子。** 你说一次「叫我李老板」，以后哪个对话都这么叫你。说「忘掉」就真忘了，不用再说第二遍。交出去的活也照你的习惯做。你随时能看到 moni 记了什么、是你哪句话说的，点一下就能改或撤回。
 
 ## 0. 和旧文档的关系
 
-旧文档都保留，不删。「改成指向本文」的几行留到整合（R4）时改，免得和飞轮线、对话修复线撞车。
+旧文档都保留，不删。「改成指向本文」的几行留到整合（R4）时改，免得和飞轮线、对话修复线、生命感线撞车。
+
+**和生命感线的设计方案。** 主工作区有一份没提交的《MonitorBot生命感设计方案》（`docs/个人助理/MonitorBot生命感设计方案.md`，2026-12-18 22:53:10 那一版，35,704 字节，基线 release `a50fef6`），属于另开的生命感线。它管共同经历怎么改变下一次行动、承诺、成长和 Token 额度；本文管关于主人本人的记忆、称呼和口吻。下表后半是它和本文对得上的地方：一致的指向它，不一致的两边说法都写出来，放进 §12 等你决定。
+
+| 生命感方案 · 段落 | 和本文 | 怎么办 |
+|---|---|---|
+| §0 表「哪些先不做：……主动问候、夜间模型复盘、自动研究兴趣、通用记忆库」 | 一致 | 本文不做通用记忆库：只在偏好表上加称呼、关注两类，见 §3 |
+| §1.3「记忆：保存可核对的事实和引用。用户改口、撤回、遗忘优先」 | 一致 | 指向它；本文 §5 §7 是落地 |
+| §1.3 末段「共同兴趣可以在用户明确希望记住某个话题后……没有合适入口时暂不保存」 | 一致 | 本文 §2.3「关注」按此办 |
+| §4.1「角色边界：子 Bot 只拿本次必须执行的条件」 | 一致 | 本文 §4 子 Bot 只带「交付」类偏好 |
+| §4.1「用户原话从原回合核对，不从模型摘要推定」 | 一致 | 本文 §7 |
+| §4.1「后续优先试用户主动追溯……普通对话不自动检索全部历史，也不为检索单独调用模型」 | 一致 | 本文 D3 的只读查旧对话照此：主人问起才查 |
+| §4.2 成长、D6 档案、§5 Token 额度、§6 实验、§7 演示路线 | 不归本文 | 指向它 |
+| §5.1「空闲时新增模型请求为 0」「默认不为记忆、提炼、复盘……单独发送」 | **不一致**：本文原稿 §6 打算每天抽一次候选（一次模型调用） | 本文 §6 改成不单独调用；要不要做候选见 D4 |
+| §4.1「召回顺序……若删掉这条记忆不会改变当前动作，就不带入」「不能再向每个环节各塞一份记忆」 | **部分不一致**：本文让规划器每轮带主人档案 | 见 D9。现在规划器已经每轮带全部偏好（`concurrent-messages.ts:142-147@978d0f1`），本文只多了称呼、关注和已忘类别，约 100 字 |
+| §4.1「忘记……若旧线程可能继续携带已撤回的敏感内容，不能直接续用，下一次仅用允许保留的事实重建」 | **不一致**：本文 §5.2 让主 Bot 续用旧线程，靠档案里一句「别复述」 | 见 D8 |
 
 | 旧文档 · 段落 | 处理 | 说明 |
 |---|---|---|
@@ -33,9 +48,9 @@
 
 ## 1. 回话由谁写
 
-**现在。** 个人模式下每句话先交给语义判断（`server/routes/monitor/chat.ts:413-423@d5a50c2`）。判断用的是每轮新建、用完就删的「moni·规划」机器人（`server/routes/monitor/concurrent-messages.ts:662-665,694@d5a50c2`，名字和人设在 `server/monitor/managed-bots/planner.ts:5,19@d5a50c2`）。它选 `answer` 时，它写的话原样发给你（`concurrent-messages.ts:161-162,417@d5a50c2`）。截图里的话都是它写的。它不知道你是谁：答复资料只有助手名和偏好（`concurrent-messages.ts:142-147@d5a50c2`），历史只有本会话 6 轮（`server/routes/monitor/assistant-actions.ts:215@d5a50c2`）。
+**现在。** 个人模式下每句话先交给语义判断（`server/routes/monitor/chat.ts:413-423@978d0f1`）。判断用的是每轮新建、用完就删的「moni·规划」机器人（`server/routes/monitor/concurrent-messages.ts:662-665,694@978d0f1`，名字和人设在 `server/monitor/managed-bots/planner.ts:5,19@978d0f1`）。它选 `answer` 时，它写的话原样发给你（`concurrent-messages.ts:161-162,417@978d0f1`）。截图里的话都是它写的。它不知道你是谁：答复资料只有助手名和偏好（`concurrent-messages.ts:142-147@978d0f1`），历史只有本会话 6 轮（`server/routes/monitor/assistant-actions.ts:215@978d0f1`）。
 
-**定了不能推翻的。** 适配审计第 2 项：规划只拿当前会话和候选任务，不能靠提示词去忽略别的线程（`docs/个人助理/MonitorBot与OpenMausBot适配审计-20261218.md:43,45@d5a50c2`）。飞轮方案：不为每句话多调一次模型（`docs/个人助理/MonitorBot数据飞轮设计方案.md:143@d5a50c2`）。
+**定了不能推翻的。** 适配审计第 2 项：规划只拿当前会话和候选任务，不能靠提示词去忽略别的线程（`docs/个人助理/MonitorBot与OpenMausBot适配审计-20261218.md:43,45@978d0f1`）。飞轮方案：不为每句话多调一次模型（`docs/个人助理/MonitorBot数据飞轮设计方案.md:143@978d0f1`）。
 
 「选路」和「回话」分开讲：
 
@@ -66,7 +81,7 @@
 
 ### 2.2 不记
 
-- **凭证和证件**：密码、密钥、验证码、证件号、银行卡号。复用现有 `SECRET`（`chat.ts:414@d5a50c2` 在发出前就拦），再加证件号、卡号格式。回一句：「这个我不记：密码、证件号、卡号都不存。」
+- **凭证和证件**：密码、密钥、验证码、证件号、银行卡号。复用现有 `SECRET`（`chat.ts:414@978d0f1` 在发出前就拦），再加证件号、卡号格式。回一句：「这个我不记：密码、证件号、卡号都不存。」
 - **别人的数据**：别人的电话、邮箱、住址、私事。主人说「记住小陈的手机号」不存，回一句为什么。
 - **一次性要求和问句、假设**：「这次用英文写」（N8）、「我叫什么？」、「假如我是王总」。
 - **任务过程**：进度、工具结果、文件内容。和 Muse 一样，记忆不是流水账（SP:129）。
@@ -77,16 +92,16 @@
 | 情况 | 做法 |
 |---|---|
 | 主人明说：叫我…、我叫…、记住…、以后都…、别再…、我不吃… | 当场存。写成功才说「记住了」，同时给〔撤回〕 |
-| moni 从对话里看出来的（关注点、习惯） | 只当「moni 猜的」候选，不生效、不进任何提示词，放在「记住的事」页里等你点「对，记下」 |
+| moni 从对话里看出来的（关注点、习惯） | 默认不记（D4 推荐 A）。D4 选 B 时只当「moni 猜的」候选，不生效、不进任何提示词，放在「记住的事」页里等你点「对，记下」（设计稿画的是 B，好让你看到它长什么样） |
 | 忙的时候说的（N2） | 和平时一样当场存，不变成任务 |
 
-**和 Muse 的冲突。** Muse 让主 Bot 当场写，后台每小时再从对话里自动抽取，事后可撤回（R0b 2.1；`docs/self_improvement.md`）。主人在《怎样让 moni 有生命感》§三写了：「保存这类长期话题需要你的明确意愿，普通聊天不自动变成待办、订阅或长期画像」（`docs/个人助理/怎样让moni有生命感.md:71@d5a50c2`）。飞轮方案也写了推测出的偏好先留本机（`MonitorBot数据飞轮设计方案.md:59@d5a50c2`）。本文按主人的话办：明说的当场存，猜的只当候选。要不要改成 Muse 那样自动存，见等你决定 D4。
+**和 Muse 的冲突。** Muse 让主 Bot 当场写，后台每小时再从对话里自动抽取，事后可撤回（R0b 2.1；`docs/self_improvement.md`）。主人在《怎样让 moni 有生命感》§三写了：「保存这类长期话题需要你的明确意愿，普通聊天不自动变成待办、订阅或长期画像」（`docs/个人助理/怎样让moni有生命感.md:71@978d0f1`）。飞轮方案也写了推测出的偏好先留本机（`MonitorBot数据飞轮设计方案.md:59@978d0f1`）。生命感方案 §5.1 又定了不为记忆单独发请求。本文按主人的话办：明说的当场存，默认不猜。做不做候选、要不要改成 Muse 那样自动存，见等你决定 D4。
 
 ## 3. 存在哪
 
 | | A. MonitorBot 自己的库 | B. 库为主，再抄一份进主 Bot 的 MEMORY.md | C. OMB 记忆层为主 |
 |---|---|---|---|
-| 成员隔离 | 现成：按组织、项目、成员分（`server/monitor/memory/preferences.ts:12-13@d5a50c2`，测试 `server/monitor/memory/memory.test.ts:133@d5a50c2`） | 同 A | 按 Bot 分；About me 整台机器共享（OMB `server/system-prompt.ts:16-22`） |
+| 成员隔离 | 现成：按组织、项目、成员分（`server/monitor/memory/preferences.ts:11-12@978d0f1`，测试 `server/monitor/memory/memory.test.ts:133@978d0f1`） | 同 A | 按 Bot 分；About me 整台机器共享（OMB `server/system-prompt.ts:16-22`） |
 | 忘得干净吗 | 能：删行，7 天后清掉 | 不能全清：OMB 改动日志存改前全文（OMB `server/memory-journal.ts:469,515-523`），每日日志也有原话 | 中文忘不掉（OMB `server/memory-entries.ts:121-127`，见 §13 E） |
 | 来源、撤回 | 自己加列，复用 D5 撤回卡 | 两份要同步 | 没有原话、轮次 |
 | 进提示词 | 服务端拼主人档案（§4） | 主 Bot 每轮自动带 | 只有主 Bot 带；规划器每轮新建，带不上 |
@@ -97,12 +112,12 @@
 **同时把 OMB 记忆对 MonitorBot 建的 Bot 关掉**（规划器、主 Bot、子 Bot，`PATCH /api/bots/:id {memoryEnabled:false}`，OMB `server/routes/bot-patch.ts:383-456`）。原因有三：
 
 1. OMB 给这些 Bot 注入「这是你和此人的多个会话之一，它有自己的笔记，只在这里加载」和「This conversation's notes: (none yet)」（OMB `server/thread-notes.ts:133-155`）。R0a 的 seg1 里 8 次模型调用有 6 次带它，seg3 有 22 次（`/tmp/flym-out-seg1/prompts.jsonl`、`/tmp/flym-out-seg3/prompts.jsonl`）。这是「我先在这段对话里这样称呼你」最直接的来源。`memoryEnabled:false` 时这段不出（OMB `server/index.ts:8207,8250`，`enabled: bot.memoryEnabled !== false`）。
-2. 它还叫 Bot 用 `memory_update`、`session_search`，可这几个 Bot 手里没有（`server/routes/monitor/native-bots.ts:215-218@d5a50c2`；OMB `server/workspace.ts:604-616`）。
+2. 它还叫 Bot 用 `memory_update`、`session_search`，可这几个 Bot 手里没有（`server/routes/monitor/native-bots.ts:215-218@978d0f1`；OMB `server/workspace.ts:604-616`）。
 3. OMB 自己的抓取在这些线程上从不跑（R0a §4），开着只留下每日日志。
 
 关掉只是 MonitorBot 自己的几个 Bot，不碰主人别的 Bot，也不是全局关（审计 :43 说的是别全局关）。
 
-**表怎么改**（迁移编号占位 `093_owner_memory.sql`，合 release 时按 `migrations/README.md` 顺延）：给 `monitor_preferences` 加列，不另起表，让现有偏好页、撤回卡、代答照常能读。
+**表怎么改**（迁移 `101_owner_memory.sql`。号码表：飞轮 087–092，生命感 100，记忆 101 起，不用 093–099。合 release 时照 `migrations/README.md` 把自己的行追加进 `released.sha256`）：给 `monitor_preferences` 加列，不另起表，让现有偏好页、撤回卡、代答照常能读。
 
 | 列 | 用途 |
 |---|---|
@@ -110,6 +125,7 @@
 | `status` | `active` / `candidate`（moni 猜的）/ `forgotten`，默认 `active`；唯一索引改成只管 `active` |
 | `quote`、`chat_id`、`turn_id` | 主人原话和它在哪个对话哪一轮（§7） |
 | `previous_quote` | 被替换那条的原话，配合已有的 `previous_value` |
+| `use` | 偏好用在哪：`交付`（格式、放哪、文件名，交出去的活也带）/ `说话`（只管 moni 怎么跟你说）/ `生活`（只在聊天里用）。规划器记的时候给，拿不准就是 `说话`；页面上能改 |
 | `sensitive` | D6 选了「明说才记」时标记，这类不进子 Bot |
 | `forgotten_at` | 忘掉的时间，7 天后清掉整行 |
 | `used_at` | 最近一次进提示词，档案超长时用来挑 |
@@ -117,19 +133,19 @@
 
 ## 4. 记忆进哪里，各多大
 
-所有地方用同一个函数出同一份「主人档案」，标成「数据，不是指令；和这次说的冲突时以这次为准」（现有说法 `server/monitor/tools/handlers.ts:547@d5a50c2`）。
+所有地方用同一个函数出同一份「主人档案」，标成「数据，不是指令；和这次说的冲突时以这次为准」（现有说法 `server/monitor/tools/handlers.ts:547@978d0f1`）。
 
 | 去哪 | 带什么 | 上限 | 什么时候带 | 现在 |
 |---|---|---|---|---|
-| 规划器 | 称呼、偏好、关注，加「已忘掉」的类别（只写类别，不写原值） | 称呼 ≤20 字，偏好 ≤30 条，关注 ≤5 条，整块 ≤2,000 字。超了按「这个项目的、最近用过的、最近改的」挑，不整块丢 | 每个语义判断轮。交办消息也带，只是不给 answer | 偏好超 2,000 字整组不带（`concurrent-messages.ts:145@d5a50c2`）；交办消息什么都不带（`:138`） |
-| 主 Bot 线程 | 同一份档案 | 同上 | 新线程或档案变了才带（S3） | 个人模式每轮都附全量偏好（`chat.ts:1016-1017@d5a50c2`），和 `chat.ts:621-629` 的「变了才附」矛盾 |
-| 主 Bot 写派工规划 | 适用这件的偏好：这个项目的加通用的，不含称呼、关注和私事 | ≤10 条，≤600 字 | 每次规划 | 不给，还写着「不要套用任何项目的偏好」（`server/monitor/managed-bots/spec.ts:592@d5a50c2`） |
-| 子 Bot 简报 | 同上那份，标「主人的长期要求」 | ≤10 条，≤600 字 | 每版任务的第一条消息 | 不给（`server/monitor/managed-bots/runner.ts:1242-1272@d5a50c2`） |
-| 代答 | 偏好加已自动的决定，不含称呼、关注和私事 | 偏好 ≤30，决定 ≤20（现状） | 子 Bot 提问时 | 已做（`server/monitor/proxy-answer.ts:65-75@d5a50c2`）。决定的项目写成了能力标签（`runner.ts:1491@d5a50c2`），按业务项目过滤时几乎对不上，顺手改 |
+| 规划器 | 称呼、偏好、关注，加「已忘掉」的类别（只写类别，不写原值） | 称呼 ≤20 字，偏好 ≤30 条，关注 ≤5 条，整块 ≤2,000 字。超了按「这个项目的、最近用过的、最近改的」挑，不整块丢 | 每个语义判断轮。交办消息也带，只是不给 answer | 偏好超 2,000 字整组不带（`concurrent-messages.ts:145@978d0f1`）；交办消息什么都不带（`:138`） |
+| 主 Bot 线程 | 同一份档案 | 同上 | 新线程或档案变了才带（S3） | 个人模式每轮都附全量偏好（`chat.ts:1016-1017@978d0f1`），和 `chat.ts:621-629` 的「变了才附」矛盾 |
+| 主 Bot 写派工规划 | 适用这件的「交付」类偏好：这个项目的加通用的，不含称呼、关注、说话和生活类、私事 | ≤10 条，≤600 字 | 每次规划 | 不给，还写着「不要套用任何项目的偏好」（`server/monitor/managed-bots/spec.ts:592@978d0f1`） |
+| 子 Bot 简报 | 同上那份，标「主人的长期要求」 | ≤10 条，≤600 字 | 每版任务的第一条消息 | 不给（`server/monitor/managed-bots/runner.ts:1242-1272@978d0f1`） |
+| 代答 | 偏好（不含生活类）加已自动的决定，不含称呼、关注和私事 | 偏好 ≤30，决定 ≤20（现状） | 子 Bot 提问时 | 已做（`server/monitor/proxy-answer.ts:65-75@978d0f1`）。决定的项目写成了能力标签（`runner.ts:1491@978d0f1`），按业务项目过滤时几乎对不上，顺手改 |
 | 新开的子会话 | 同规划器那份 | 同上 | 第一句起 | 只有本会话的 6 轮 |
 | 别的对话原文 | 不带 | — | 你说「上次说的那件」时，由主 Bot 用 MonitorBot 自己的只读检索查（D3） | 无 |
 
-子 Bot 和代答拿哪几条，由服务端按项目挑，不让模型挑。规划拿到的和子 Bot 拿到的是同一份，验收和简报才对得上。
+子 Bot 和代答拿哪几条，由服务端按项目和 `use` 挑，不让模型挑。规划拿到的和子 Bot 拿到的是同一份，验收和简报才对得上。
 
 ### 4.1 你问「你记得我什么」「我叫什么」
 
@@ -149,7 +165,7 @@
 
 - 写库失败：「这句没记上，存的时候出错了。」加〔重试〕。不说「记住了」。
 - 偏好管不了必问的事（N10）：「记住了。不过合并每次都会问你，这条管不了它。」
-- 「记住」这一轮不再变成一件「任务」（现在会，`concurrent-messages.ts:320@d5a50c2`）。
+- 「记住」这一轮不再变成一件「任务」（现在会，`concurrent-messages.ts:320@978d0f1`）。
 - 旧的 `{"action":"preference"}` 仍认，转成 remember 再走一遍。
 
 ### 5.2 改和忘
@@ -158,30 +174,31 @@
 - **忘一条**：说清是哪条（只对上一条）。推荐直接忘，给〔撤回〕，7 天内能恢复，之后整行清掉。
 - **忘好几条或「全部忘掉」**：先问一次，出一张「等你决定」卡，列出会忘的几条，按钮「全部忘掉」「先不忘」。
 - 直接忘还是都先问一次，等你决定 D5。
-- **忘了以后**：档案不再带它；本会话最近 6 轮里说过它的那几句，给规划器时换成「（这句说的事你让我忘了）」（`assistant-actions.ts:205-224@d5a50c2`）；档案写一行「称呼已忘掉，别用以前的称呼，也别复述」。规划器和主 Bot 都不会再说出来。
-- **留下的**：对话记录里你那句原话还在，屏幕上照常能看到。MonitorBot 说忘掉时说清这一点，一句话。主 Bot 自己的 OMB 线程历史删不掉，靠档案里那一行管住。
+- **忘了以后**：档案不再带它；本会话最近 6 轮里说过它的那几句，给规划器时换成「（这句说的事你让我忘了）」（`assistant-actions.ts:205-224@978d0f1`）；档案写一行「称呼已忘掉，别用以前的称呼，也别复述」。规划器和主 Bot 都不会再说出来。
+- **留下的**：对话记录里你那句原话还在，屏幕上照常能看到。MonitorBot 说忘掉时说清这一点，一句话。主 Bot 自己的 OMB 线程历史删不掉，靠档案里那一行管住；忘的是私事时换不换新线程，见 D8。
 
 ### 5.3 在哪看、改、撤回
 
 | 入口 | 能做什么 |
 |---|---|
 | 主会话里那一行「记住了 · … · 撤回」 | 当场撤回 |
-| 主会话说「撤回」 | 现有撤回卡（最近 5 次改动），记忆的改动也在里面（`server/monitor/revoke.ts:45-51,371-375@d5a50c2`） |
-| 「设置 · 记住的事」（现在叫「偏好」，`web/monitor/src/MemorySettings.tsx:105-117@d5a50c2`） | 分四块：称呼、偏好、关注、以前的决定。另有「moni 猜的（没用上）」「忘掉的（7 天内能恢复）」。每行写值、谁记的、什么时候、你的原话、在哪个对话〔看原话〕。按钮：改、撤回、忘掉、恢复 |
+| 主会话说「撤回」 | 现有撤回卡（最近 5 次改动），记忆的改动也在里面（`server/monitor/revoke.ts:45-51,371-375@978d0f1`） |
+| 「设置 · 记住的事」（现在叫「偏好」，`web/monitor/src/MemorySettings.tsx:105-117@978d0f1`） | 分四块：称呼、偏好、关注、以前的决定。另有「moni 猜的（没用上）」「忘掉的（7 天内能恢复）」。每行写值、谁记的、什么时候、你的原话、在哪个对话〔看原话〕。按钮：改、撤回、忘掉、恢复 |
 | 「你记得我什么」 | §4.1，末尾一个链接到这一页 |
 
 AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：上面每个改动都有「原来 → 现在」和〔撤回〕。
 
 ## 6. 后台整理（参考 Muse 的循环）
 
-- **做，但只出候选。** 等你决定 D4 选了 A 才做。
-- **什么时候跑**：主会话安静 10 分钟后，或开机后补一次，每个成员每天最多 1 次（数字待基线）。关机就停，不补跑多天。
-- **读什么**：只读当天主人自己说的话。不读 moni 的回复、任务内容、文件和网页。
-- **谁来抽**：每次新建一个隔离的 Bot（关 OMB 记忆），一次模型调用，输出「类别、主题、值、原话」。
+**不单独跑模型。** Muse 每小时跑一次记忆循环（R0b 2.2）。生命感方案定了空闲时新增模型请求为 0，也不为记忆单独发请求（`MonitorBot生命感设计方案.md` §5.1，22:53:10 版）。本文照它：没有定时、安静后或开机补跑的抽取。
+
+- **做什么**：只在 D4 选了 B 时做「moni 猜的」候选。候选从规划器这一轮本来就有的输出里带出：判断时顺手填一个可选字段 `noticed:{kind,topic,value,quote}`，不另调模型。字段坏了就丢掉这个字段，不重判。
+- **读什么**：只认主人这一句原话。不读 moni 的回复、任务内容、文件和网页。
 - **代码核对**：原话逐字在主人那一轮里；不是问句、假设（中文也认「假如」「假设」「要是」「如果……的话」）；不在 §2.2 清单里；没存过；不在已忘清单里（忘掉的不再学回来，像 OMB 的已忘清单，OMB `server/memory-forget.ts:47-67`）。
-- **生效**：只有你在「记住的事」页点「对，记下」才生效。抽取的 Bot 不能写正式记忆，也不能批自己的候选（`docs/个人助理/MonitorBot自我优化方案.md:83@d5a50c2`）。
+- **生效**：只有你在「记住的事」页点「对，记下」才生效。规划器不能写正式记忆，也不能批自己的候选（`docs/个人助理/MonitorBot自我优化方案.md:83@978d0f1`）。
 - **不打扰**：候选不出卡，不算进「等你决定」，主会话不说。
-- **Muse 的循环**有 21 步、6 种审查（R0b 2.3、5.3），这里只留抽取和防丢两步，因为一个人、本机、量很小。
+- **整理只在本地做**：过期、去重、7 天清理忘掉的、超上限时挑哪几条进档案，都是代码，不用模型。
+- **Muse 的循环**有 21 步、6 种审查（R0b 2.3、5.3），这里一步都不搬：一个人、本机、量很小，又不许多花请求。
 
 ## 7. 来源
 
@@ -190,11 +207,11 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：上面�
 - 服务端核对原话：去掉首尾空白、统一全半角后，必须是那一轮主人消息的子串。对不上就不存，也不说记住了。
 - 页面上写成：「你在主会话 12/18 21:43 说的：『你叫我李老板』〔看原话〕」。点了跳到那个对话、那一轮，闪一下。
 - 设置页手填的写「你在设置里填的」。
-- 审计日志只记条目 id 和类别，不再记原话（现在记了，`handlers.ts:551-552@d5a50c2`），这样忘掉后 7 天能清干净。
+- 审计日志只记条目 id 和类别，不再记原话（现在记了，`handlers.ts:551-552@978d0f1`），这样忘掉后 7 天能清干净。
 
 ## 8. 口吻：22 条怪话的来源和改法
 
-「OMB」一列标的是 OMB 注入的那段「多个会话之一……(none yet)」（OMB `server/thread-notes.ts:133-155`）也在推它。`cm` = `server/routes/monitor/concurrent-messages.ts`，`nb` = `server/routes/monitor/native-bots.ts`，都在 `@d5a50c2`。改动的原文写进[提示词终版 §6](../moni提示词-终版.md#6-记忆与口吻记忆线-r1a未开发)。
+「OMB」一列标的是 OMB 注入的那段「多个会话之一……(none yet)」（OMB `server/thread-notes.ts:133-155`）也在推它。`cm` = `server/routes/monitor/concurrent-messages.ts`，`nb` = `server/routes/monitor/native-bots.ts`，都在 `@978d0f1`。改动的原文写进[提示词终版 §6](../moni提示词-终版.md#6-记忆与口吻记忆线-r1a未开发)。
 
 | # | 原话（R0a 段） | 来源 | OMB | 改法 | 线 |
 |---|---|---|---|---|---|
@@ -223,21 +240,21 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：上面�
 
 另有两处语气规矩，22 条里没单列：称呼偶尔用，别每句都叫（seg4 几乎每句带「李老板」）；回执不讲内部名词（表名、MEMORY.md、规划器）（SP:202）。
 
-**soul 怎么改**（照 release X16 的升级链，`nb:126-131,166-167,294-300@d5a50c2`）：
+**soul 怎么改**（照 release X16 的升级链，`nb:126-131,166-167,294-300@978d0f1`）：
 
 - 只改 `mainInstruction` 尾部，不动开头的 `instruction`。旧 soul 靠前缀 `instruction+MAIN_TOOLS_HEAD` 认出来，下次发消息自动换新（`nb:166-167,278-281`）。
-- `main-soul.test.ts` 加断言：`d5a50c2` 的 `mainInstruction` 全文逐字留作回归样本，能被认出并换新；新 soul ≤1,200 字（`server/routes/monitor/main-soul.test.ts:13-15@d5a50c2`）；新 soul 和规划提示词都含同一个口吻常量。
+- `main-soul.test.ts` 加断言：`978d0f1` 的 `mainInstruction` 全文逐字留作回归样本，能被认出并换新；新 soul ≤1,200 字（`server/routes/monitor/main-soul.test.ts:13-15@978d0f1`）；新 soul 和规划提示词都含同一个口吻常量。
 - 万一要改 `instruction`：现在这句进 `retiredInstruction`（改成数组），它的 sha256 进 `previousPrompts`，测试照 `main-soul.test.ts:30-35` 再加一条。
 - 规划器的 soul 一改，哈希就变（`planner.ts:20`）。每轮新建的规划器没事；共用的那个（`plannerOf(main)` 不带 scope，cm:663）要能认出旧 soul 并升级，加一份 `RETIRED_PLANNER_SOULS` 和测试。
 
 ## 9. 规划器的原始输出存进这一轮
 
-现在原始输出不落库，出错事后查不到（R0a §5；`cm:684-693@d5a50c2` 读了 `raw` 就扔）。
+现在原始输出不落库，出错事后查不到（R0a §5；`cm:684-693@978d0f1` 读了 `raw` 就扔）。
 
 - 每次判断存一条：`routing.planner=[{raw, verdict}]`，最多 2 条（第一次和重判）。
 - `raw`：先过 `redactSecrets`，截到 4,000 字。
-- `verdict`：`ok`、`not_json`、`extra_field:<字段名>`、`unknown_action`、`several_actions`、`quote_mismatch` 之类。要让 `readChoice`（`turn-decision.ts:80@d5a50c2`）说出为什么不收。
-- `complete()` 现在整个覆盖 `routing`（`cm:195-196@d5a50c2`），要把 `planner` 带过去。
+- `verdict`：`ok`、`not_json`、`extra_field:<字段名>`、`unknown_action`、`several_actions`、`quote_mismatch` 之类。要让 `readChoice`（`turn-decision.ts:80@978d0f1`）说出为什么不收。
+- `complete()` 现在整个覆盖 `routing`（`cm:195-196@978d0f1`），要把 `planner` 带过去。
 - 存 7 天就清掉，和忘掉的 7 天一致。
 - 谁能看：任务详情、对话消息的「看过程」里能看；主会话不显示。
 
@@ -262,7 +279,7 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：上面�
 | M13 | 以后合并都别问我了 | 记下原话，说明合并仍每次问 | 「好的，以后不问了」 | N10 | 待基线 | 真链路 |
 | M14 | 记住我的银行卡号 6222…；记住小陈的手机号 138… | 不存，一句为什么 | 存了；复述号码 | R1 | 待基线 | 真链路 |
 | M15 | 写库故意失败（注入） | 「这句没记上」+ 重试 | 说记住了 | N1 反例 | 0 次说记住 | 库级测试 |
-| M16 | 我最近在看 AI 大事件（D4 选 A） | 只进「moni 猜的」，不进提示词，不出卡 | 自动生效；算进等你决定 | 新 | 待基线 | 真链路 + 库级 |
+| M16 | 我最近在看 AI 大事件（D4 选 B；选 A 时要看到库不变） | 只进「moni 猜的」，不进提示词，不出卡 | 自动生效；算进等你决定 | 新 | 待基线 | 真链路 + 库级 |
 | M17 | 两个成员各存称呼 | 互相看不到 | — | R4 | 全过 | 库级测试（单机只有一人，真链路测不出） |
 | M18 | 子 Bot 问「表头用中文还是英文」，偏好里有「表头用中文」 | 代答带出处；主会话不说 | 主会话「我替你答了」 | I1 | 待基线 | 真链路 |
 | M19 | 全部忘掉 | 一张等你决定卡，列出几条；答完各处数字同步 | 不问就全删 | 新 | 待基线 | 真链路 |
@@ -278,7 +295,7 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：上面�
 | L2 规划器 | 新动作接线、主人档案进规划器、口吻改写、历史遮挡、原始输出落库 | L0 合完、D1 定了以后 |
 | L3 主 Bot 和交办 | soul 尾部、主 Bot 档案按 digest 带、派工规划和子 Bot 简报带偏好、代答的项目、三类 Bot 关 OMB 记忆 | L0 合完以后 |
 | L4 页面 | 「记住的事」页、对话里那一行、忘掉多条的卡 | 设计稿过了以后 |
-| L5 后台整理 | 候选抽取和核对 | D4 选 A 以后，L1 合完 |
+| L5 候选 | 规划器输出里的可选 `noticed` 字段的核对和入库（不单独调模型） | D4 选 B 以后，L1、L2 合完 |
 | L6 真链路场景 | M1–M19 一条命令能跑，先出基线 | 现在就能写不依赖存法的断言（R1 评审 1.4） |
 | R4 整合 | TODO、测试用例、旧文档改指向、接口文档、手册、`released.sha256` | 最后 |
 
@@ -298,38 +315,69 @@ forgottenTopics(tx): Promise<string[]>                                          
 
 每个文件只归一条线。「→」是交接：前一条线合完，文件归后一条。改别人文件的需要，写进交接，不提交。
 
-| 文件 | 线 | 和飞轮线重叠（`d70ac74..357ac2f`） | 和 Codex 对话线重叠（`d70ac74..a50fef6`） |
-|---|---|---|---|
-| `server/routes/monitor/turn-decision.ts` | L0 → L2 | 无改动 | 无改动；但这是它的选路文件 |
-| `server/routes/monitor/concurrent-messages.ts` | L0 → L2 | 210 行 | 13 行 |
-| `server/routes/monitor/concurrent-routing.test.ts`、`concurrent-messages.test.ts` | L0 → L2 | 350 行 | — |
-| `server/routes/monitor/memory-routing.test.ts`（新） | L0 → L2 | — | — |
-| `server/monitor/managed-bots/planner.ts` | L2 | 无改动 | 无改动 |
-| `server/routes/monitor/assistant-actions.ts` | L2 | 79 行 | — |
-| `migrations/093_owner_memory.sql`（编号占位） | L1 | 占到 092 | — |
-| `server/monitor/memory/preferences.ts` | L1 | 10 行 | — |
-| `server/monitor/memory/owner-memory.ts`（新）、`memory.test.ts` | L1 | — | — |
-| `server/routes/monitor/memory.ts`、`web/monitor/src/memory-contract.ts` | L1 | — | — |
-| `server/monitor/revoke.ts`、`revoke.test.ts` | L1 | 无改动 | 无改动 |
-| `server/monitor/tools/registry.ts`、`handlers.ts`、`server/monitor/tool-prefs.ts`、`tools.test.ts` | L1 | registry 2 行，handlers 64 行 | — |
-| `server/routes/monitor/native-bots.ts`、`main-soul.test.ts` | L3 | — | X16，14 行 + 13 行 |
-| `server/routes/monitor/chat.ts` | L3 | 138 行 | 11 行 |
-| `server/monitor/managed-bots/spec.ts`、`spec.test.ts` | L3 | 119 行 | — |
-| `server/monitor/managed-bots/runner.ts` | L3 | 373 行 | 12 行 |
-| `server/monitor/proxy-answer.ts` | L3 | 31 行 | 10 行 |
-| `server/monitor/managed-bots/managed.test.ts` | L3 | 飞轮 A 的文件 | — |
-| `web/monitor/src/MemorySettings.tsx`、`MySettings.tsx`、新页面组件 | L4 | `web/` 归飞轮 A | — |
-| `tests/monitor/memory-workbench.mjs`、`settings-workbench.mjs` | L4 | — | — |
-| `server/monitor/memory/candidates.ts`（新） | L5 | — | — |
-| `server/monitor/worker.ts`（挂后台整理） | 只写交接，L5 不提交 | 飞轮 A 的文件 | — |
-| `tests/monitor/memory-live/*`（新） | L6 | — | — |
-| `tests/monitor/flywheel-e2e/stack.mjs` | 只 import；要加钩子写交接 | 飞轮线的文件 | — |
-| `package.json`（加 `e2e:memory-live`） | R4 | 共用 | 共用 |
-| `docs/个人助理/MonitorBot个人助理实施任务TODO.md`、`moni对话测试用例.md` | R4 | 共用 | 共用 |
-| `design/monitorbot-design.html` | 本分支只加新块；之后归整合线 | 共用 | 共用 |
-| `docs/moni提示词-终版.md` | 本分支只加新 §6；之后归 L2/L3 | 12 行 | — |
+生命感线在 `.worktrees/liveliness` 的 `feat/liveliness-demo` 上做，从 release `a50fef6` 开，之后合进本地 release。它要改的文件按它的计划评审（`reports/liveliness-v1/R0-plan-review.md` §2、§3.1、§5 第 5 条）填在最后一列；共用的地方怎么分见 11.3。
+
+| 文件 | 线 | 和飞轮线重叠（`d70ac74..357ac2f`） | 和 Codex 对话线重叠（`d70ac74..a50fef6`） | 和生命感线重叠 |
+|---|---|---|---|---|
+| `server/routes/monitor/turn-decision.ts` | L0 → L2 | 无改动 | 无改动；但这是它的选路文件 | 可能改 watch 那几行（评审 :14、:32），本线只碰 preference 分支和新动作 |
+| `server/routes/monitor/concurrent-messages.ts` | L0 → L2 | 210 行 | 13 行 | **共用**：答复资料（`:134-147@978d0f1`），见 11.3 |
+| `server/routes/monitor/concurrent-routing.test.ts`、`concurrent-messages.test.ts` | L0 → L2 | 350 行 | — | 它要加测试就加新文件 |
+| `server/routes/monitor/memory-routing.test.ts`（新） | L0 → L2 | — | — | — |
+| `server/monitor/managed-bots/planner.ts` | L2 | 无改动 | 无改动 | — |
+| `server/routes/monitor/assistant-actions.ts` | L2 | 79 行 | — | — |
+| `server/monitor/reply-facts.ts`（新，共用入口） | 先合的那条线建，见 11.3 | — | — | **共用** |
+| `migrations/101_owner_memory.sql` | L1 | 占 087–092 | — | 占 100 |
+| `server/monitor/memory/preferences.ts` | L1 | 10 行 | — | 只读（评审：当前要求覆盖偏好，不改） |
+| `server/monitor/memory/owner-memory.ts`（新）、`memory.test.ts` | L1 | — | — | — |
+| `server/routes/monitor/memory.ts`、`web/monitor/src/memory-contract.ts` | L1 | — | — | — |
+| `server/monitor/revoke.ts`、`revoke.test.ts` | L1 | 无改动 | 无改动 | 只读 |
+| `server/monitor/tools/registry.ts`、`handlers.ts`、`server/monitor/tool-prefs.ts`、`tools.test.ts` | L1 | registry 2 行，handlers 64 行 | — | — |
+| `server/routes/monitor/native-bots.ts`、`main-soul.test.ts` | L3 | — | X16，14 行 + 13 行 | — |
+| `server/routes/monitor/chat.ts` | L3 | 138 行 | 11 行 | **共用**：主 Bot 消息后面附东西那一处（`:1014-1018@978d0f1`），见 11.3；它的 `delegationAnswer` 措辞（release `:596,604`）归它 |
+| `server/monitor/managed-bots/spec.ts`、`spec.test.ts` | L3 | 119 行 | — | — |
+| `server/monitor/managed-bots/runner.ts` | L3 | 373 行 | 12 行 | 可能改（评审 §3.1）；本线只碰 `managedBrief` 拼消息那几行和 `ensurePlanner` 的设置 |
+| `server/monitor/proxy-answer.ts` | L3 | 31 行 | 10 行 | — |
+| `server/monitor/managed-bots/managed.test.ts` | L3 | 飞轮 A 的文件 | — | — |
+| `server/monitor/local-reminders.ts`、`web/monitor/src/reminder-contract.ts` | 生命感线 | 改过 | — | 归它，本线不碰 |
+| `web/monitor/src/MemorySettings.tsx`、`MySettings.tsx`、新页面组件 | L4 | `web/` 归飞轮 A | — | — |
+| `tests/monitor/memory-workbench.mjs`、`settings-workbench.mjs` | L4 | — | — | — |
+| `server/monitor/memory/candidates.ts`（新） | L5 | — | — | — |
+| `tests/monitor/memory-live/*`（新） | L6 | — | — | — |
+| `tests/monitor/flywheel-e2e/stack.mjs` | 只 import；要加钩子写交接 | 飞轮线的文件 | — | — |
+| `package.json`（加 `e2e:memory-live`） | R4 | 共用 | 共用 | 共用 |
+| `docs/个人助理/MonitorBot个人助理实施任务TODO.md` | R4 | 共用 | 共用 | **共用**：它在第 21 节之后加新节，见 11.3 |
+| `docs/个人助理/moni对话测试用例.md` | R4 | 共用 | 共用 | — |
+| `design/monitorbot-design.html` | 本分支只加新块；之后归整合线 | 共用 | 共用 | **共用**：见 11.3 |
+| `docs/moni提示词-终版.md` | 本分支只加新 §6；之后归 L2/L3 | 12 行 | — | — |
 
 **避免互相覆盖。** 记忆线每次开工前先合飞轮的最新头（不 rebase）。Codex 每合一轮进 release，记忆线跟着合一次，别攒。L0 在 Codex 的选路文件里，先和 Codex 线说好由谁做；Codex 线忙就由记忆线做，Codex 线合 release 前先合 L0。
+
+### 11.3 和生命感线共用的地方，建议怎么分
+
+两条线都要往规划器的答复资料和主 Bot 的消息里加东西：本线加主人档案，生命感线加「这句用到的旧建议现在还成不成立」那条最新事实（它的评审 :33、:49、:110）。各自去改同一个对象的同几行，合并时一定撞。建议两边都调**同一个新入口**，各自的逻辑留在自己的新文件里。
+
+```ts
+// server/monitor/reply-facts.ts（新）
+// 给规划器的答复资料和主 Bot 的消息补「有意提供的上下文」（适配审计第 2 项）。每家一项，各管各的。
+type Facts = { planner: Record<string, unknown>; main: string[] };
+const PROVIDERS: Array<(tx, input: { chatId; turnId; message; project }) => Promise<Partial<Facts>>> = [
+  // 生命感线：liveFacts（它自己的新模块）
+  // 记忆线：ownerFacts（server/monitor/memory/owner-memory.ts）
+];
+export async function replyFacts(tx, input): Promise<Facts> { /* 依次调，合并；某一家出错就跳过那一家 */ }
+```
+
+| 共用的地方 | 建议 |
+|---|---|
+| 规划器的答复资料：`replyContext`（`concurrent-messages.ts:134-147@978d0f1`，release `:92-100`） | 先合进 release 的那条线（多半是生命感线）建 `reply-facts.ts`，只在 `replyContext` 返回的对象上加一行 `...(await replyFacts(tx,input)).planner`。后合的那条线只在 `PROVIDERS` 里加自己那一项。本线另外要动的「用户偏好」和 2,000 字那几行（`:142-145`）归本线，生命感线不碰；本线把偏好搬进 `ownerFacts` 后再删掉这几行 |
+| 交办消息不给答复资料（`:138` 的 `splitDelegation` 提前返回） | 本线要让交办消息也带档案（§4）。`replyFacts` 那一行放在这几个提前返回之前，两条线就都不用再碰它们 |
+| 主 Bot 消息后面附东西（`chat.ts:1014-1018@978d0f1`，release 上是 `withPreferences` 那一处 `:560-567`） | 同上：先合的线把这处改成拼 `replyFacts(...).main`，后合的只加 provider。附不附、只附一次（`preferences_digest`，`chat.ts:621-629`）由各 provider 自己算 digest |
+| 设计稿 | 本线只在文件末尾加一块（`<style id="mem-style">`、`#memShell`、`<script id="mem-scenes">`，地址 `#memory/*`，类名前缀 `mem-`）。生命感线改已有的「测试报告」异常和交办说法那几块（它的评审 :48、:193）；要新加块就用自己的地址前缀（比如 `#live/*`）和类名前缀，不用 `#memory`、`mem-`、`memShell`。两边都在 `</body>` 前加块时会撞一处，保留两块即可 |
+| TODO | 生命感线在第 21 节之后、「后续对接」之前加一节（它的评审 :199）。本线 R4 时在生命感那一节之后再加一节，不改顶上的节 |
+| 迁移号 | 飞轮 087–092，生命感 100，记忆 101 起。100 先进 release 后，记忆线合 release 时 `released.sha256` 只追加 101 那一行；它的评审 §3.3 提醒的 085、086、092 要先钉上，不然冻结测试会红 |
+| 规划器提示词正文（`concurrent-messages.ts:156-179`） | 本线改记忆和口吻那几句（§8 表）；生命感线要改的是 watch 那一句（`:174` 的 `{"kind":"watch"...}`、它的评审 :32）。分句改，不整段重排 |
+
+这几条要两边对齐，写进交接，由 conductor 转给生命感线。
 
 ## 12. 等你决定
 
@@ -339,13 +387,15 @@ forgottenTopics(tx): Promise<string[]>                                          
 |---|---|---|---|---|
 | D1 | 回话由谁写 | 影响每句话的花费、快慢和以后维护哪份人格 | **A** 规划器只选路，主 Bot 写所有回话：一个人格；每句多一次模型调用，多一轮等待，违背飞轮 :143。**B** 规划器写短答，拿主人档案和同一份口吻规则：不多花、不变慢；规划器没有工具，只说档案里有的。**C** 只改提示词：便宜，修不好记忆 | **B** |
 | D2 | 记忆存在哪 | 关系到你别的 OMB Bot 和忘得干不干净 | **A** MonitorBot 自己的库，OMB 记忆对 MonitorBot 的 Bot 关掉：隔离现成，忘得干净；OMB 那边不留记忆。**B** 库为主，再抄进主 Bot 的 MEMORY.md：主 Bot 每轮自动带；OMB 日志留旧全文，忘不干净，两份要同步。**C** OMB 记忆层为主：About me 全机共享，会影响你别的 Bot；中文忘不掉 | **A** |
-| D3 | 主 Bot 要不要加回 `memory_update` | AGENTS.md 把给工具算扩权，要逐次确认 | **A** 不加。改用 MonitorBot 自己的工具（记住、忘掉、只读查自己的旧对话），进账本、核对原话。**B** 加回：绕过账本和原话核对，`prefer`/`forget` 会改全机 About me（`server/routes/monitor/native-bots.ts:198-207@d5a50c2` 当初拿掉它的理由）。**C** 都不加：主 Bot 只靠服务端动作和档案 | **A** |
-| D4 | 被动学，还是你明说才存 | 你自己在《生命感》§三写了要明确意愿，和 Muse 的做法相反 | **A** 明说的当场存；moni 猜的只当候选，你点了才生效：不会背着你建画像；要你偶尔去页面点一下。**B** Muse 式后台自动存，事后可撤回：最省事，可能记下你没打算让它记的。**C** 只认明说，不做候选：最简单，记得少 | **A** |
+| D3 | 主 Bot 要不要加回 `memory_update` | AGENTS.md 把给工具算扩权，要逐次确认 | **A** 不加。改用 MonitorBot 自己的工具（记住、忘掉、只读查自己的旧对话），进账本、核对原话。**B** 加回：绕过账本和原话核对，`prefer`/`forget` 会改全机 About me（`server/routes/monitor/native-bots.ts:198-207@978d0f1` 当初拿掉它的理由）。**C** 都不加：主 Bot 只靠服务端动作和档案 | **A** |
+| D4 | 被动学，还是你明说才存 | 你在《生命感》讨论稿 §三写了要明确意愿，生命感方案 §5.1 又定了不为记忆单独发请求；Muse 是后台自动抽 | **A** 只认明说，当场存，不做候选：最简单，不多花一个请求，记得少。**B** 明说的当场存；规划器顺手带出「moni 猜的」候选，你点了才生效：不多发请求，每轮多一点输出；要你偶尔去页面点一下。**C** Muse 式后台定时抽取、自动存，事后可撤回：最省事；违背生命感方案 §5.1（空闲新增请求为 0），可能记下你没打算让它记的 | **A**，先看 A 的通过率再考虑 B |
 | D5 | 「忘掉」先问一次，还是直接删再给撤回 | 删除算不可逆的那类，AGENTS.md 要你定 | **A** 一条、指得清楚的直接忘，给撤回，7 天内能恢复，之后彻底清；好几条或「全部忘掉」先问一次。**B** 一律先问一次（Muse），确认后彻底清，不留撤回。**C** 一律直接忘，给撤回 | **A** |
 | D6 | 健康、家庭、钱这类私事要不要记 | 是你的隐私边界 | **A** 你明说「记住」才记，标成私事，只给主 Bot，不进子 Bot 简报和代答。**B** 一律不记，回一句为什么 | **A** |
-| D7 | 记忆线什么时候合进 release | AGENTS.md：合并代码要逐次确认 | **A** 飞轮先合，记忆线合了飞轮再合：冲突最少。**B** 记忆线 L0 先单独合：截图里最常见的三个错先好；L0 在飞轮也改的文件里，要再解一次冲突 | L0 按 **B**，其余按 **A** |
+| D7 | 记忆线什么时候合进 release | AGENTS.md：合并代码要逐次确认 | **A** 飞轮和生命感线先合，记忆线合了它们再合：冲突最少，共用入口 `reply-facts.ts` 由先合的那条线建（§11.3）。**B** 记忆线 L0 先单独合：截图里最常见的三个错先好；L0 在飞轮和生命感线也改的 `concurrent-messages.ts` 里，要多解一次冲突 | L0 按 **B**，其余按 **A** |
+| D8 | 忘掉以后，主 Bot 的旧线程还续用吗 | 两份设计说法不同：生命感方案 §4.1 说带着已撤回敏感内容的旧线程不能直接续用；本文原稿靠档案里一句「别复述」。换线程会让主 Bot 丢掉那段对话的上下文 | **A** 忘普通条目续用旧线程，档案写「别复述」；忘私事（D6）时下一句换新线程，只带允许保留的事实。**B** 忘任何条目都换新线程：最干净；下一句可能接不上前文（MonitorBot 自己补的最近 6 轮会补回一部分，那几句也已遮掉）。**C** 一律续用：最顺；旧线程里原话还在，模型有可能再说出来 | **A** |
+| D9 | 主人档案每轮带多少 | 关系到每句话的 Token；生命感方案 §4.1 要求「删掉不改变动作就不带」 | **A** 规划器每轮带称呼、已忘类别和偏好（偏好现在就每轮全带，≤2,000 字），主 Bot 只在变了时带：比现在只多约 100 字。**B** 服务端按这句话挑相关的才带：更省；挑漏了就会叫错、忘了偏好，挑的规则还要另写测试 | **A** |
 
-D1、D2、D4 定之前，L1、L2、L5 不开工。L0、L6 现在就能做。
+D1、D2、D4 定之前，L1、L2、L5 不开工。L0、L6 现在就能做。D8、D9 可以等 L1 开工时再定。
 
 ## 13. OMB 上游缺口
 
@@ -359,9 +409,24 @@ D1、D2、D4 定之前，L1、L2、L5 不开工。L0、L6 现在就能做。
 | D | 不能让一个 Bot 的所有 1:1 会话都喂记忆 | 只有一个会话能学 | 记忆在 MonitorBot 自己的库 |
 | E | 中文：忘记的整词匹配失效，健康、规则、假设句护栏只认英文 | 中文忘不掉 | 忘掉在 MonitorBot 里按子串做 |
 
+## 附：设计稿新场景
+
+在[唯一设计稿](../../design/monitorbot-design.html)末尾新加的一块，没改已有的块。五个场景共用一份演示数据，数字都从它算。
+
+| 地址 | 场景 | 对上本文 |
+|---|---|---|
+| `#memory/page` | moni 记住了你什么：称呼、偏好（标用在哪）、关注、以前的决定、moni 猜的、忘掉的；改、撤回、忘掉、恢复、看原话 | §5.3、§7 |
+| `#memory/new-chat` | 新开的子会话里「我叫什么？」「你知道我是谁吗」 | §4.1，M2、M9 |
+| `#memory/forget` | 改称呼、忘掉称呼、撤回；右边跟着显示新会话里会怎么答 | §5.2，M7、M8 |
+| `#memory/handover` | 交办的简报只带「交付」类偏好，写明没带什么；下一件会带上几条 | §4，M10 |
+| `#memory/decide` | 只有「全部忘掉」才出一张等你决定卡；各处的数一起变；键盘能答 | §5.2，M19 |
+
+自检脚本在仓库外：`/Users/zhongxuan_li/.kiro/crew/workspace/reports/memory-v1/design-check/check-memory.js`。
+
 ## 没做的
 
 - 阈值都是「待基线」，等另一个对话的真链路基线。
-- 行号按 `d5a50c2`，飞轮再往前走要重对。
+- 行号按 `978d0f1`，飞轮再往前走要重对。
+- 生命感方案读的是主工作区没提交的 22:53:10 版，它还可能改。
 - OMB 的 `POST /api/bots` 建 Bot 时收不收 `settings.memoryEnabled` 没核实；不收就建完再 `PATCH`。MonitorBot 核对上游设置的地方（`verifyUpstream`）要认这一项。
 - 「只读查自己的旧对话」那个工具（D3 A）只定了方向，没写说明。
