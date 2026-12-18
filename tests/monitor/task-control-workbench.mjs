@@ -261,7 +261,12 @@ try {
 
   // Resume by natural language in the main session.
   await field().fill("继续 T-000002");
-  await field().press("Enter");
+  // The main composer unlocks once the session resolves (mainResolved); a send before then is ignored. Retry while the
+  // text is still in the box: once the command takes, spokenCommand clears it, so this sends exactly one resume.
+  for (let i = 0; i < 40 && (await field().inputValue()); i++) {
+    await field().press("Enter");
+    await page.waitForTimeout(250);
+  }
   await page.locator(".mb-notice").getByText(/T-000002「消息筛选」：已继续/).waitFor();
   assert.deepEqual(commands.at(-1), { id: uid(2), requestId: commands.at(-1).requestId, kind: "resume", expectedRevision: 1 });
   assert.equal(await field().inputValue(), "");
@@ -282,7 +287,11 @@ try {
   assert.equal(await field().getAttribute("placeholder"), "写下要怎么改，例如：加一列客户名称");
   await field().fill("加一列客户名称");
   conflictOnce = true;
-  await field().press("Enter");
+  // Retry until the composer has resolved and the revise reaches the server (which answers the first one with a 409).
+  for (let i = 0; i < 40 && !(await page.locator(".mb-compose [role=alert]").getByText(/任务刚有变化/).count()); i++) {
+    await field().press("Enter");
+    await page.waitForTimeout(250);
+  }
   await page.locator(".mb-compose [role=alert]").getByText(/任务刚有变化（可能在别处改过），已刷新到最新状态/).waitFor();
   await page.locator(".revise-choice").getByText(/基于第 2 版/).waitFor();
   assert.equal(await field().inputValue(), "加一列客户名称");
