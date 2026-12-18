@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { verify } from "./acceptance.ts";
 import { selectionCheck, selectionClashes, selectionContract, selectionProblem } from "./selection.ts";
 import { validateChecks } from "./spec.ts";
 import { selectionForTask } from "./selection-input.ts";
@@ -102,6 +107,22 @@ describe("frozen row selection", () => {
     expect(clashes).toHaveLength(3);
     expect(clashes.join("\n")).toContain('{"keep":[...],"review":[...],"ask":false}');
     expect(selectionContract("out/r.json")).toContain('{"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}');
+  });
+  // Flywheel P0-18 (holds since ccbb923; regression only): the verdict comes from the file in the task folder, never
+  // from what the sub-Bot said or what the owner was shown, so a display note can neither pass nor fail it.
+  it("P0-18: a row check judges the workspace file only, whatever the reply or its display text says", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "flya-p018-"));
+    try {
+      const c = check();
+      await writeFile(join(ws, "result.json"), JSON.stringify({ keep: ["B"], review: [], ask: false }));
+      const wrongFile = await verify(ws, [c], 0, JSON.stringify(good));
+      expect(wrongFile.verdict).toBe("FAILED");
+      await writeFile(join(ws, "result.json"), JSON.stringify(good));
+      const shown = "结果如下（本轮未核验）：\n```json\n{\"keep\":[],\"review\":[],\"ask\":true}\n```\n另外有个文件没读到。";
+      const right = await verify(ws, [c], 0, shown);
+      expect(right.verdict).toBe("PASSED");
+      expect(right.checks[0]).toMatchObject({ path: "result.json", sha256: createHash("sha256").update(JSON.stringify(good)).digest("hex") });
+    } finally { await rm(ws, { recursive: true, force: true }); }
   });
   it("preserves composite keys, real instants, numeric ties, whole-group and independent review", () => {
     expect(selectionProblem(check(), JSON.stringify(good))).toBeUndefined();
