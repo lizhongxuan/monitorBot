@@ -1187,9 +1187,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       try {
         const next = await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
-        if (next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat, next));
+        if (next.updatedAt !== chat.updatedAt || next.lookingUp !== chat.lookingUp || next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
-    }, paused ? 500 : isMain ? 12000 : 5000);
+    }, paused ? 500 : chat.lookingUp ? 1500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [visible, chat, autoWaiting, busy, paused, isMain, row?.status, outbound.length]);
   useEffect(() => {

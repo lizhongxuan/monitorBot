@@ -1342,6 +1342,36 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     }
   }, 60_000);
 
+  it("publishes parallel lookups under their own turns even when the second finishes first", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    const chat = await database.transaction(user, ensureMainSession);
+    const lookup = (message: string) => database.transaction(user, async tx => {
+      const { routingId } = await beginRouting(tx, actor, { message, chat, bot: "dev", targets: await activeTargets(tx, chat),
+        requestId: randomUUID(), digest: "a".repeat(64) });
+      await finishRouting(tx, actor, origin, routingId, { action: "new" });
+      const { rows: [turn] } = await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1", [routingId]);
+      expect(turn!.routing.action).toBe("lookup");
+      return { id: routingId, taskId: turn!.routing.taskId as string };
+    });
+    const first = await lookup("你帮我看看最近有什么AI大事件");
+    const second = await lookup("你帮我看看最近有什么小孩相关的新闻");
+    const history = async () => (await api("GET", "/chats/" + chat)).json<ChatDetail>();
+    const publish = (taskId: string, lookupAnswer: string, holderSeq = 0) => database.transaction(user, tx =>
+      writeBack(tx, { taskId, revision: 1, holderSeq }, { status: "DONE", summary: "查询完成", lookupAnswer }));
+    expect((await history()).lookingUp).toBe(true);
+    expect(await publish(second.taskId, "迟到的回执", 99)).toBe(false);
+    const answer = "儿童新闻".repeat(200);
+    expect(await publish(second.taskId, answer)).toBe(true);
+    expect((await history()).lookingUp).toBe(true);
+    expect(await publish(first.taskId, "AI 动态")).toBe(true);
+    const final = await history();
+    expect(final.lookingUp).toBeFalsy();
+    expect(final.messages.slice(-4).map(m => [m.id,m.content])).toEqual([
+      [first.id,"你帮我看看最近有什么AI大事件"], [first.id+"-reply","AI 动态"],
+      [second.id,"你帮我看看最近有什么小孩相关的新闻"], [second.id+"-reply",answer]
+    ]);
+  });
+
   it("keeps distinct work separate, deduplicates retries and rechecks only a later stale change", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     const chat = await database.transaction(user, ensureMainSession);

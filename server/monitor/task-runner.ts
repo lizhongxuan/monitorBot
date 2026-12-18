@@ -8,7 +8,7 @@ import { bindings, prefix, type Binding } from "../routes/monitor/native-bots.ts
 import { issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
-import { requestDigest } from "../routes/monitor/shared.ts";
+import { redactSecrets, requestDigest } from "../routes/monitor/shared.ts";
 import { authorizeCard, cardContentDigest, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
 import { nativeRefusal } from "./tool-prefs.ts";
@@ -70,7 +70,7 @@ const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch giv
 
 interface TaskRow {
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
-  thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
+  lookup: boolean; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
   workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
 }
 
@@ -86,6 +86,11 @@ import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
+      t.revision=1 AND t.kind='task' AND t.managed_bot_id IS NULL AND EXISTS (
+        SELECT 1 FROM monitor_chat_turns c WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id
+          AND c.user_id=t.user_id AND c.chat_id=t.parent_chat_id AND t.request_id='follow:'||c.id::text
+          AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text AND c.message=r.spec
+      ) AS lookup,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
@@ -108,7 +113,7 @@ async function profileFor(tx: StoreTransaction, origin: string | undefined, botI
   return (await bindings(tx, origin)).find(b => prefix(origin) + b.id === botId);
 }
 
-export interface WriteBack { status?: TaskStatus; summary?: string; thread?: string | null; run?: NativeRun | null; attempt?: number }
+export interface WriteBack { lookupAnswer?: string; status?: TaskStatus; summary?: string; thread?: string | null; run?: NativeRun | null; attempt?: number }
 
 /** Conditional write. On a stale (revision, holder) a terminal result is archived under its own revision. */
 export async function writeBack(tx: StoreTransaction, key: { taskId: string; revision: number; holderSeq: number; attempt?: number }, patch: WriteBack): Promise<boolean> {
@@ -119,8 +124,19 @@ export async function writeBack(tx: StoreTransaction, key: { taskId: string; rev
       AND (status IS DISTINCT FROM coalesce($7,status) OR summary IS DISTINCT FROM coalesce($8,summary)
         OR thread_id IS DISTINCT FROM coalesce($9,thread_id) OR native_run IS DISTINCT FROM coalesce($10::jsonb,native_run)
         OR attempt IS DISTINCT FROM coalesce($11,attempt))
-    RETURNING id`, [...scope, patch.status ?? null, patch.summary?.slice(0, 500) ?? null, patch.thread ?? null,
+    RETURNING request_id,parent_chat_id`, [...scope, patch.status ?? null, patch.summary?.slice(0, 500) ?? null, patch.thread ?? null,
       patch.run ? JSON.stringify(patch.run) : null, patch.attempt ?? null]);
+  // Publish only the winning attempt, atomically with its task, and replace only its own receipt.
+  const task = updated.rows[0];
+  if (task && key.revision === 1 && task.request_id.startsWith("follow:") && (patch.lookupAnswer || patch.status === "FAILED")) {
+    const published = await tx.query(`UPDATE monitor_chat_turns SET answer=$7,routing=routing||'{"published":true}'::jsonb,
+        version=version+1,updated_at=clock_timestamp()
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 AND id::text=$5
+        AND routing->>'action'='lookup' AND routing->>'taskId'=$6`, [...scope.slice(0,3), task.parent_chat_id,
+      task.request_id.slice("follow:".length), key.taskId, redactSecrets(patch.lookupAnswer || patch.summary || "查询未完成。")]);
+    if (published.rowCount) await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp()
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...scope.slice(0,3), task.parent_chat_id]);
+  }
   if (updated.rowCount) return true;
   const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND id=$4 AND revision=$5 AND holder_seq=$6`, scope);
@@ -179,7 +195,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     }
     // PA-05: a revision runs on a sub-Bot only after the main Bot planned it
     // (acceptance checks fixed) and the server bound a trial-passed sub-Bot.
-    if (managed && origin && !(task.managed_bot_id && await hasCriteria(tx, p.taskId, p.revision))) {
+    if (managed && origin && !task.lookup && !(task.managed_bot_id && await hasCriteria(tx, p.taskId, p.revision))) {
       if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { assign: true } })) throw new Error("LEASE_LOST");
       const { userId: _u, ...rest } = p;
       await enqueueManaged(tx, TASK_ASSIGN, rest);
@@ -249,7 +265,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | undefined;
   const stop = (reason: typeof abort): never => { abort = reason; throw new Error(reason); };
   const submit = (thread: string | null, message: string) => nativeSubmit(origin!, {
-    profile, turnId: sendIdOf(p), message, thread,
+    profile, turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
     task: { id: p.taskId, revision: p.revision },
     before: async () => {
       if (signal?.aborted) stop("LEASE_LOST");
@@ -513,7 +529,9 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       await hasCriteria(tx, p.taskId, p.revision);
     if (unfinished) status = "CHECKING";
     if (ask) status = relay ? "QUEUED" : "NEEDS_CONFIRM";
-    const summary = relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`
+    const lookupAnswer = task.lookup && status === "DONE" ? state.answer : undefined;
+    const summary = lookupAnswer ? "查询结果已返回主对话"
+      : relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`
       : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live && !relay
@@ -522,7 +540,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
     // relay: the question is kept (asked) for the owner's card in case the main Bot cannot answer it; no card is open yet.
     const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), ...(relay ? { asked: ask } : { pending: ask }) } : run;
-    if (!await writeBack(tx, key, { status, summary, ...(written ? { run: written } : {}) })) return;
+    if (!await writeBack(tx, key, { status, summary, ...(lookupAnswer ? { lookupAnswer } : {}), ...(written ? { run: written } : {}) })) return;
     // Stored only with this successful write-back (R10), keyed by the attempt the polled sendId belongs to.
     // It is data for the board and the blocked route, never the verdict.
     if (report) await recordReport(tx, attemptKey, report);

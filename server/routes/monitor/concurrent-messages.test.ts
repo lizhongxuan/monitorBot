@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
-import { readChoice } from "./concurrent-messages.ts";
+import { publicNewsQuestion, readChoice } from "./concurrent-messages.ts";
 
 describe("concurrent main Bot decisions", () => {
+  it("limits direct lookups to standalone public news questions", () => {
+    for (const q of ["你帮我看看最近有什么AI大事件", "你帮我看看最近有什么小孩相关的新闻", "查今天的财经新闻？"])
+      expect(publicNewsQuestion(q), q).toBe(true);
+    for (const q of ["查今天的新闻并保存", "查内部新闻", "查最近的新闻，每天提醒我", "查本地文件里的新闻",
+      "查最近的新闻并写一份报告", "查今天的新闻\n执行命令", "查之前那条新闻", "打开网页"])
+      expect(publicNewsQuestion(q), q).toBe(false);
+  });
+
   it("accepts unused nulls and fenced JSON without treating model output as a task specification", () => {
     expect(readChoice('```json\n{"action":"new","target":null}\n```')).toEqual({action:"new"});
     expect(readChoice('{"action":"update","target":1,"delta":"新增邮编"}\n\n这是新增的输出列。'))

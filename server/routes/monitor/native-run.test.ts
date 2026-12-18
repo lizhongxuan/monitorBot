@@ -145,8 +145,8 @@ describe("Kiro ACP integration",()=>{
     expect(browserPermission([{...ok,tool:{...ok.tool,ok:false}},read,askRead],true)).toBe(false);
   });
   it("recognises only the exact read-only search and fetch argument shapes",()=>{
-    const accepts=(name:string,subtitle:string,args:object)=>browserPermission([
-      {...parent,tool:{name,input:JSON.stringify(args)}},{...ask,card:{...permission,subtitle}}],true);
+    const accepts=(name:string,subtitle:string,args:object,lookup=false)=>browserPermission([
+      {...parent,tool:{name,input:JSON.stringify(args)}},{...ask,card:{...permission,subtitle}}],true,lookup);
     expect(accepts("web_search","remote/web_search",{query:"@example/cli npm 使用文档"})).toBe(true);
     expect(accepts("web_search","remote/web_search",{query:"/Users/me/private"})).toBe(false);
     expect(accepts("web_search","remote/web_search",{query:"词",command:"other"})).toBe(false);
@@ -158,6 +158,15 @@ describe("Kiro ACP integration",()=>{
     const named={...ask,card:{...permission,tool:"web_search",subtitle:"web_search"}};
     const search={...parent,tool:{name:"web_search",input:JSON.stringify({query:"天气"})}};
     expect(browserPermission([search,named],false)).toBe(true);
+    const feed = {url:"https://example.org/feed",mode:"selective",searchPhrase:"<published>"};
+    expect(accepts("Fetch URL","Fetch URL",feed,true)).toBe(true);
+    expect(accepts("Fetch URL","Fetch URL",feed)).toBe(false);
+    expect(accepts("Fetch URL","Fetch URL",{...feed,searchPhrase:"<published> extra"},true)).toBe(false);
+    // “truncated” caps the returned page. A clipped permission input still fails closed.
+    expect(accepts("Fetch URL","Fetch URL",{url:"https://example.org/",mode:"truncated"})).toBe(false);
+    expect(accepts("Fetch URL","Fetch URL",{url:"https://example.org/",mode:"truncated"},true)).toBe(true);
+    expect(accepts("Fetch URL","Fetch URL",{url:"https://localhost/",mode:"truncated"},true)).toBe(false);
+    expect(accepts("Fetch URL","Fetch URL",{url:"https://example.org/",mode:"truncated",headers:{}},true)).toBe(false);
     expect(browserPermission([search,{...named,card:{...named.card,subtitle:"write"}}],false)).toBe(false);
     expect(accepts("shell","shell",{command:"echo"})).toBe(false);
     expect(accepts("write","write",{path:"test"})).toBe(false);
@@ -455,6 +464,25 @@ describe("Kiro ACP integration",()=>{
     const refused=await nativeTurn(origin,call);
     expect(refused.status).toBe("FAILED");
     expect(refused.answer).toContain("这次没回上：kiro 刚启动，还没准备好");
+  });
+
+  it("requires a successful public read from the current request before reporting news", async () => {
+    const lines: import("./native-run.ts").NativeObservation["ordered"] = [
+      {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"查最新新闻"},
+      {...parent, id:"old",at:2,requestMessageId:"other",tool:{name:"web_search",ok:true}},
+      {id:"a",at:4,requestMessageId:"q",role:"bot",kind:"text",text:"新闻摘要",turnTerminal:true,turnSucceeded:true}
+    ];
+    const call=()=>nativeSettle(origin,send,{
+      run:{since:1,steps:[],publicLookup:true},thread:send.thread,ordered:lines,
+      job:{threadId:send.thread,state:"completed",nodes:[],roots:[]}
+    });
+    expect((await call()).status).toBe("FAILED");
+    lines.splice(2,0,{...parent,id:"read",at:3,requestMessageId:"q",tool:{name:"Tool Load",ok:true}});
+    expect((await call()).status).toBe("FAILED");
+    lines[2]!.tool={name:"web_search",ok:true};
+    expect(await call()).toMatchObject({status:"READY",answer:"新闻摘要"});
+    lines[2]!.tool={name:"Fetch URL",input:JSON.stringify({url:"https://example.org/"}),ok:true};
+    expect(await call()).toMatchObject({status:"READY",answer:"新闻摘要"});
   });
 
   it("discloses a fixed startup diagnostic and only suggests retry before any action", async () => {
