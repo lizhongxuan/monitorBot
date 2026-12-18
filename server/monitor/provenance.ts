@@ -173,8 +173,16 @@ export async function withHanded<T extends HandoverTurn>(tx: StoreTransaction, t
       AND s.speaker='user' AND s.role IN ('requirement','confirmation')
     GROUP BY s.source_id,t.id,t.receipt,t.title ORDER BY min(t.created_at),t.receipt`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, ids])).rows;
+  // R3b P3-8: a turn that paused, resumed or took back a task is about that task too, so it is named by it in one line.
+  const controls = (await tx.query<{ turn: string; receipt: string; title: string }>(`SELECT c.id::text AS turn,t.receipt,t.title
+      FROM monitor_chat_turns c JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id
+        AND t.user_id=c.user_id AND t.id::text=c.routing->>'taskId'
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id::text=ANY($4::text[])
+      AND c.routing->>'action' IN ('pause','resume','cancel')`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, ids])).rows;
   const by = new Map<string, { receipt: string; title: string }[]>();
-  for (const r of rows) by.set(r.turn, [...(by.get(r.turn) ?? []), { receipt: r.receipt, title: r.title }]);
+  for (const r of [...rows, ...controls]) if (!by.get(r.turn)?.some(h => h.receipt === r.receipt))
+    by.set(r.turn, [...(by.get(r.turn) ?? []), { receipt: r.receipt, title: r.title }]);
   return turns.map(t => t.id && by.has(t.id) ? { ...t, handed: by.get(t.id)! } : t);
 }
 

@@ -260,6 +260,42 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     for (const id of [aId, bId]) await setStatus(id, "DONE");
   });
 
+  // R3b P3-8: 「「A」先停一下」, 「我来办，你那边别管了」 went into later tasks' requirements word for word.
+  it("R3b P3-8: turns that paused or took back an earlier task go along as that task's one line, not as said", async () => {
+    const first = handOver("T");
+    const a = await say(first);
+    await decide(a, { action: "work", items: [{ kind: "task", quote: first }] });
+    const aId = (await turn(a)).routing.taskId!;
+    const { receipt, title } = await tx(async t => (await t.query<{ receipt: string; title: string }>("SELECT receipt,title FROM monitor_tasks WHERE id=$1", [aId])).rows[0]!);
+    const numberOf = (id: string) => number(id, aId);
+    const stop = await say(`「${title}」先停一下`);
+    const at = await numberOf(stop);
+    expect(at, JSON.stringify((await turn(stop)).routing.candidates?.length)).toBeGreaterThan(0);
+    await decide(stop, { action: "pause", target: at, evidence: "先停一下" });
+    expect((await turn(stop)).routing.action).toBe("pause");
+    const mine = await say(`「${title}」我来办，你那边别管了`);
+    await decide(mine, { action: "cancel", target: await numberOf(mine), evidence: "我来办，你那边别管了" });
+    expect((await turn(mine)).routing.action).toBe("cancel");
+    // A turn about no task still goes along as said (X10's neighbour).
+    const note = await say("结果放桌面就行");
+    await decide(note, { action: "answer", text: "好。" });
+    const second = handOver("U");
+    const b = await say(second);
+    await decide(b, { action: "work", items: [{ kind: "task", quote: second }] });
+    const bId = (await turn(b)).routing.taskId!;
+    const spec = await tx(async t => (await t.query<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1", [bId])).rows[0]!.spec);
+    expect(spec).not.toContain("先停一下");
+    expect(spec).not.toContain("别管了");
+    expect(spec).toContain(`${receipt}「${title}」已交办`);
+    expect(spec).toContain("用户：结果放桌面就行");
+    expect(spec).toContain("|U2|");
+    const context = await tx(async t => (await t.query<{ id: string }>(`SELECT source_id AS id FROM monitor_task_sources WHERE task_id=$1 AND role='context'`, [bId])).rows.map(r => r.id));
+    expect(context).not.toContain(stop);
+    expect(context).not.toContain(mine);
+    expect(context).toContain(note);
+    await setStatus(bId, "DONE");
+  });
+
   it("R3 P2-5: other list numbers are not the requirement either; a row rule it cannot read is said on the receipt", async () => {
     const policy = POLICY.replace(/^交办：/, "");
     const one = `一、${policy}\n${table("E").join("\n")}`, two = `第二件：${policy}\n${table("F").join("\n")}`;
