@@ -57,7 +57,7 @@ export function namedProjects(text: string, known: readonly string[]): string[] 
     const e = escape(p);
     if (/^[\x20-\x7e]+$/.test(p)) return new RegExp(`(?<![A-Za-z0-9_])${e}(?![A-Za-z0-9_])`, "i").test(text);
     if ([...p].length >= 3) return text.includes(p);
-    return new RegExp(`${e}\\s*项目|项目\\s*[「“"]?${e}(?![\\p{Script=Han}])|[「“"]${e}[」”"]`, "u").test(text);
+    return new RegExp(`${e}\\s*项目|项目\\s*[「“"]?${e}|[「“"]${e}[」”"]`, "u").test(text);
   });
 }
 
@@ -174,6 +174,8 @@ const CONDITION = /如果|假如|假设|要是|万一|除非|的话|只要|一�
 const HEDGE = /也许|(?<!尽)可能|或许|大概|要不要|是否|还是|或者|再说吧|看情况/;
 /** A later clause that takes the earlier words back (就不要了 / 算了). */
 const TAKEN_BACK = /算了|不用了|不要了|就不要|就不用|作罢|先不/;
+/** What comes before words someone else said, or an example (比如……「…」). */
+const REPORTED = /比如|例如|举个?例|(?:说|问|写着|写道|提到|回复|原话是)\s*[:：，,]?\s*[「“"『]$/;
 const YES_NO = /^(?:要|不要|需要|不需要|是|不是|否|对|不对|可以|不可以|行|不行|用|不用|留|不留|加|不加)$/;
 
 interface Hit { source: TaskSource; start: number; end: number; clause: string; sentence: string }
@@ -249,6 +251,8 @@ export function checkQuote(raw: string, sources: readonly TaskSource[], question
   const { before, after } = outside(hit);
   if (NEGATION.test(before) || NEGATION.test(after)) return { refused: "原话里这几个字前后有否定" };
   if (CONDITION.test(before) || CONDITION.test(after)) return { refused: "原话里这是有条件的" };
+  // 「比如用户说『附上客户明细』」: words the owner reports or gives as an example are not what they ask for.
+  if (REPORTED.test(before)) return { refused: "原话里这是转述或举例" };
   if (HEDGE.test(hit.clause)) return { refused: "原话里主人还没定" };
   if (/[？?]$|[吗呢][。！!]?$/.test(hit.sentence)) return { refused: "原话是个问句" };
   if (TAKEN_BACK.test(hit.sentence.slice(hit.sentence.indexOf(hit.clause) + hit.clause.length))) return { refused: "原话后面又收回了" };
