@@ -1,0 +1,167 @@
+// Flywheel R2e: the main session's concurrent routing on the real base (records r05b, r12c, r14b, r15c of
+// .worktrees/final-polish/tests/monitor/flywheel-e2e/record-20261218). The planner's choice is fixed here, as the
+// real model gave it; tests/monitor/flywheel-routing/route-probe.mts asks real DeepSeek for it instead.
+// Only exports that already existed at f4862b4 are used, so the same file shows the faults there.
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Actor } from "../../monitor/domain.ts";
+import { seedLocalFixture } from "../../monitor/seed.ts";
+import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
+import { MonitorDatabase } from "../../monitor/store/database.ts";
+import { applyMigrations } from "../../monitor/store/migrations.ts";
+import type { StoreTransaction } from "../../monitor/store/types.ts";
+import { acceptTask, ensureMainSession } from "../../monitor/tasks.ts";
+import { activeTargets, beginRouting, finishRouting } from "./concurrent-messages.ts";
+import { readChoice, type Choice } from "./turn-decision.ts";
+import { UNREAD_FILE } from "./native-run.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const user = { organizationId: ORG, projectId: PROJECT, userId: "fixture-super-admin" };
+const actor: Actor = { ...user, displayName: "测试", roles: ["super_admin"], authMode: "fixture", csrfToken: "" };
+const origin = "http://127.0.0.1:9";
+
+// The real base's hand-over (tests/monitor/flywheel-e2e/scenarios.mjs POLICY and S1_TABLE), one table per letter.
+const POLICY = "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json";
+const table = (x: string) => ["客户|行标|序号|下单时间|更新时间", `甲|${x}1|3|2026-12-02T11:00Z|2026-12-03T02:00Z`,
+  `甲|${x}2|9||2026-12-03T10:00+08:00`, `乙|${x}3|8|2026-12-01T10:00Z|`, `丙|${x}6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00`];
+const handOver = (x: string, policy = POLICY) => [policy, ...table(x)].join("\n");
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session routing on the local database", () => {
+  const schema = "flyr_route_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(user, work);
+  let chat = "";
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    chat = await tx(ensureMainSession);
+  }, 30_000);
+  afterAll(async () => {
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  // A task of the main session that a sub-Bot is working on (sent: a thread and a run).
+  const task = (title: string, message: string, status = "RUNNING") => tx(async t => {
+    const { task: made } = await acceptTask(t, { requestId: randomUUID(), message, sessionId: chat, title }, null);
+    await t.query("UPDATE monitor_tasks SET status=$2,thread_id=$3,native_run='{}'::jsonb WHERE id=$1", [made.id, status, "th-" + made.id]);
+    return made.id;
+  });
+  const setStatus = (id: string, status: string) => tx(t => t.query("UPDATE monitor_tasks SET status=$2 WHERE id=$1", [id, status]));
+  // While the main session is busy (not primary), as on the real base, so "answer" is offered.
+  const say = (message: string) => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message, requestId: randomUUID(),
+    digest: "a".repeat(64), semantic: true, primary: false, targets: await activeTargets(t, chat, true) })).routingId);
+  const decide = (id: string, choice: Choice | undefined) => tx(t => finishRouting(t, actor, origin, id, choice, true));
+  const turn = (id: string) => tx(async t => (await t.query<{ answer: string | null; routing: { state: string; action?: string; rechecked?: boolean;
+    taskId?: string; candidates?: { id: string }[] } }>("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
+  // The target number the planner saw for this task (the turn's saved candidates).
+  const number = async (turnId: string, taskId: string) => (await turn(turnId)).routing.candidates!.findIndex(c => c.id === taskId) + 1;
+  const row = (id: string) => tx(async t => (await t.query<{ status: string; revision: number; cancel_reason: string | null }>(
+    "SELECT status,revision,cancel_reason FROM monitor_tasks WHERE id=$1", [id])).rows[0]!);
+  const commands = (id: string) => tx(async t => (await t.query<{ kind: string; status: string }>(
+    "SELECT kind,status FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at", [id])).rows);
+
+  it("item 1: 「X」先停一下 pauses X; an answer that only says so is read again and never shown as done", async () => {
+    const a = await task("甲表选最新行", handOver("P")), b = await task("乙表选最新行", handOver("Q"));
+    const said = "「甲表选最新行」先停一下";
+    // r05b / r15c: the planner answered "收到，先停一下" and nothing was paused.
+    const lie = await say(said);
+    const claim: Choice = { action: "answer", text: "收到，「甲表选最新行」先暂停，暂不推进；等你说继续时再接着做。" };
+    await decide(lie, claim);
+    expect(await turn(lie)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
+    // Said the same once more: the owner hears it was not done, and nothing changed.
+    await decide(lie, claim);
+    const told = await turn(lie);
+    expect(told.routing.state).toBe("done");
+    expect(told.answer).toContain("没有执行");
+    expect(told.answer).not.toContain("先暂停");
+    expect((await row(a)).status).toBe("RUNNING");
+    // The pause the prompt asks for: the task really pauses (no receipt yet: 暂停中).
+    const pause = await say(said);
+    await decide(pause, { action: "pause", target: await number(pause, a), evidence: "先停一下" });
+    expect(await row(a)).toMatchObject({ status: "PAUSING" });
+    expect(await commands(a)).toEqual([{ kind: "pause", status: "ACCEPTED" }]);
+    expect((await turn(pause)).answer).toBe("「甲表选最新行」正在暂停。");
+    // S5: said again while it is pausing (the task page pressed first): said as it is, nothing sent twice.
+    const again = await say(said);
+    await decide(again, { action: "pause", target: await number(again, a), evidence: "先停一下" });
+    expect((await turn(again)).answer).toBe("「甲表选最新行」正在暂停，停下了告诉你。");
+    expect(await commands(a)).toHaveLength(1);
+    // A paraphrased evidence is read again, never executed and never "changed".
+    const loose = await say("「乙表选最新行」也先暂停一下吧");
+    await decide(loose, { action: "pause", target: await number(loose, b), evidence: "请暂停乙表" });
+    expect(await turn(loose)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
+    expect((await row(b)).status).toBe("RUNNING");
+    // Neighbour: talking about pausing is not a claim, the answer stays as written.
+    const talk = await say("如果我说先停一下，你会怎么做？");
+    await decide(talk, { action: "answer", text: "你说先停一下，我就会暂停你点名的那件任务，停下了告诉你。" });
+    expect((await turn(talk)).answer).toBe("你说先停一下，我就会暂停你点名的那件任务，停下了告诉你。");
+    for (const id of [a, b]) await setStatus(id, "DONE");
+  });
+
+  it("item 2: 「X」我来办，你那边别管了 cancels X with the owner's own words, also when it became paused meanwhile", async () => {
+    const a = await task("丙表选最新行", handOver("R"), "PAUSING"), b = await task("丁表选最新行", handOver("S"));
+    const said = "「丙表选最新行」我来办，你那边别管了";
+    const take = await say(said);
+    // r14b / r15c: the stop receipt lands between the snapshot and the decision.
+    await setStatus(a, "PAUSED");
+    await decide(take, { action: "cancel", target: await number(take, a), evidence: "我来办，你那边别管了" });
+    expect(await row(a)).toMatchObject({ status: "CANCELLED", cancel_reason: said });
+    expect((await turn(take)).answer).toBe("「丙表选最新行」已取消。");
+    // r14b: "由你来办，我这边不再安排处理" as a plain answer left the task as it was.
+    const lie = await say("「丁表选最新行」我来办，你那边别管了");
+    await decide(lie, { action: "answer", text: "好，「丁表选最新行」由你来办，我这边不再安排处理。" });
+    expect(await turn(lie)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
+    await decide(lie, { action: "cancel", target: await number(lie, b), evidence: "我来办，你那边别管了" });
+    // A running one stops first; the stop ends it as cancelled (task-runner), with the owner's words as the reason.
+    expect(await row(b)).toMatchObject({ status: "PAUSING", cancel_reason: "「丁表选最新行」我来办，你那边别管了" });
+    expect((await turn(lie)).answer).toBe("「丁表选最新行」正在取消。");
+    await setStatus(b, "DONE");
+  });
+
+  it("item 3: the unread-file note stays only when the owner asked about a file's content or the answer speaks of one", async () => {
+    // nativeTurn prefixes it because the planning prompt names task files; this turn is about nothing of the kind.
+    const busy = await say("你现在忙吗？");
+    await decide(busy, readChoice(UNREAD_FILE + '{"action":"answer","text":"在忙两件表格的事，做好告诉你。"}'));
+    expect((await turn(busy)).answer).toBe("在忙两件表格的事，做好告诉你。");
+    // Neighbours: a question about a file's content keeps it; an answer about one gets it; plain words stay plain.
+    const file = await say("result.json 第一行是什么？");
+    await decide(file, readChoice(UNREAD_FILE + '{"action":"answer","text":"我还没读这个文件。"}'));
+    expect((await turn(file)).answer).toBe(UNREAD_FILE + "我还没读这个文件。");
+    const spoke = await say("结果怎么样了？");
+    await decide(spoke, readChoice('{"action":"answer","text":"result.json 里面有 3 个行标。"}'));
+    expect((await turn(spoke)).answer).toBe(UNREAD_FILE + "result.json 里面有 3 个行标。");
+    const plain = await say("好的，谢谢");
+    await decide(plain, readChoice('{"action":"answer","text":"不客气。"}'));
+    expect((await turn(plain)).answer).toBe("不客气。");
+  });
+
+  it("item 4: a second hand-over of another table while busy is a new task; a named or explicit change still updates", async () => {
+    const a = await task("戊表选最新行", handOver("V"));
+    // r05b: the same rules over another table, routed as an update of the first.
+    const other = handOver("W");
+    const second = await say(other);
+    await decide(second, { action: "update", target: await number(second, a), delta: "按客户分组，按更新时间取最新" });
+    expect(await row(a)).toMatchObject({ revision: 1 });
+    const made = (await turn(second)).routing;
+    expect(made).toMatchObject({ state: "done", action: "work" });
+    const spec = await tx(async t => (await t.query<{ spec: string }>(`SELECT r.spec FROM monitor_tasks t JOIN monitor_task_revisions r
+      ON r.task_id=t.id AND r.revision=1 WHERE t.id=$1`, [made.taskId])).rows[0]?.spec);
+    expect(spec).toContain("|W2|");
+    // S4a: the whole request pasted again over the same table, opened as a change: an update.
+    const change = await say("改一下：" + handOver("V", POLICY.replace("更新时间", "下单时间")).replace(/^交办：/, ""));
+    await decide(change, { action: "update", target: await number(change, a), delta: "按下单时间取最新" });
+    expect(await row(a)).toMatchObject({ revision: 2 });
+    // A new table for a task the owner names is a change of that task.
+    const b = await task("己表选最新行", handOver("X"));
+    const named = await say("「己表选最新行」换成这张表：\n" + table("Y").join("\n"));
+    await decide(named, { action: "update", target: await number(named, b), delta: "换成这张表" });
+    expect(await row(b)).toMatchObject({ revision: 2 });
+    for (const id of [a, b, made.taskId!]) await setStatus(id, "DONE");
+  });
+});
