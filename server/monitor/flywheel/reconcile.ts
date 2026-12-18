@@ -48,6 +48,18 @@ export interface Facts {
   firstDrafts: LearningFacts["firstDrafts"];
   /** R2b · monitor_context_deliveries: one per real submission, with the lessons it carried (ids only). */
   deliveries: (LearningFacts["deliveries"][number] & { seq: number; reason: string })[];
+  /**
+   * R2c · monitor_delivery_snapshots: what a told result found (A, S6): each judged file's sha256 at the passed verdict and when
+   * the result was told (a single task's result, or a goal's merged one). The first one of a revision is what the owner got.
+   */
+  snapshots: { taskId: string; revision: number; attempt: number; told: "task" | "goal"; changed: boolean;
+    files: { path: string; accepted: string; delivered: string | null }[]; at: Date }[];
+}
+
+/** One item of a hand-over, from its key back to the turn and forward to what the owner got. */
+export interface TraceItem {
+  taskId: string; requestId: string; turn: string | null; link: Link; status: string; revision: number;
+  verdict: "PASSED" | "FAILED" | null; resultAt: Date | null; identity: "match" | "changed" | "unchecked";
 }
 
 export interface Gap { count: number; oldestWaitMs: number | null; items: { key: string; since: Date }[] }
@@ -56,7 +68,7 @@ export interface Reconciliation {
   asOf: Date;
   policy: Policy;
   outcome: Tally;
-  rows: (Row & { acceptedAt: Date; link: Link })[];
+  rows: (Row & { acceptedAt: Date; link: Link; trace: TraceItem[] })[];
   corrected: { key: string; was: Verdict; now: Verdict; mark: "已更正" }[];
   gates: GateReport;
   /** 受理回执 / 结果已生成 / 已展示 / 已读 / 办妥 are different facts; verification steps are counted apart. */
@@ -112,25 +124,38 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
   // E (P0-13): a split item's key resolves through monitor_dispatch_children to its turn's request (a routed split,
   // follow-v1, to "follow:<turn id>"); a card task's key is derived from its turn id, so it is recomputed per turn.
   const parentOf = new Map(input.children.map(c => [c.child, c]));
-  const cardTurns = new Set(turns.map(t => childRequestId(t.id, "card", 1)));
-  const link = (t: Facts["tasks"][number]): Link => {
+  // R2c: the turn itself, not only whether there is one, so every item names where it came from.
+  const turnByRequest = new Map(turns.map(t => [t.requestId, t.id]));
+  const cardTurns = new Map(turns.map(t => [childRequestId(t.id, "card", 1), t.id]));
+  const found = (turn: string | undefined, absent: Link = "missing") => turn ? { link: "linked" as const, turn } : { link: absent, turn: null };
+  const origin = (t: Facts["tasks"][number]): { link: Link; turn: string | null } => {
     const child = parentOf.get(t.requestId);
     if (child) {
       const routed = child.protocol === "follow-v1" ? /^follow:(.+)$/.exec(child.parent)?.[1] : undefined;
-      return (routed ? turnIds.has(routed) : turnRequests.has(child.parent)) ? "linked" : "missing";
+      return found(routed ? (turnIds.has(routed) ? routed : undefined) : turnByRequest.get(child.parent));
     }
-    if (t.requestId.startsWith("dispatch-v1#card#")) return cardTurns.has(t.requestId) ? "linked" : "missing";
+    if (t.requestId.startsWith("dispatch-v1#card#")) return found(cardTurns.get(t.requestId));
     // A derived key with no map row cannot be traced to any turn.
-    if (t.requestId.startsWith("dispatch-v1#")) return "missing";
+    if (t.requestId.startsWith("dispatch-v1#")) return found(undefined);
     const split = /^(.*):t\d+$/.exec(t.requestId);
-    if (split) return turnRequests.has(split[1]!) ? "linked" : "missing";
+    if (split) return found(turnByRequest.get(split[1]!));
     // turn:<id> (an old card key), follow:<id> (a routed task) and follow:<id>:<i> (a routed split before 088).
     const card = /^(?:turn|follow):([^:]+)(?::\d+)?$/.exec(t.requestId);
-    if (card) return turnIds.has(card[1]!) ? "linked" : "missing";
-    return turnRequests.has(t.requestId) ? "linked" : "unknown";
+    if (card) return found(turnIds.has(card[1]!) ? card[1] : undefined);
+    return found(turnByRequest.get(t.requestId), "unknown");
+  };
+  const link = (t: Facts["tasks"][number]): Link => origin(t).link;
+  // R2c: the delivery snapshot of a revision is the first told result's (A's S6 check); later ones do not rewrite it.
+  const snapshotOf = new Map<string, Facts["snapshots"][number]>();
+  for (const s of [...known(input.snapshots, s => s.at)].sort((a, b) => a.at.getTime() - b.at.getTime()))
+    if (!snapshotOf.has(`${s.taskId}:${s.revision}`)) snapshotOf.set(`${s.taskId}:${s.revision}`, s);
+  const identityOf = (taskId: string, revision: number): ItemEvidence["identity"] => {
+    const s = snapshotOf.get(`${taskId}:${revision}`);
+    if (!s) return "unchecked";
+    return s.changed || s.files.some(f => f.delivered !== f.accepted) ? "changed" : s.files.length ? "match" : "unchecked";
   };
 
-  interface Built { intake: Intake; tasks: Facts["tasks"]; evidence: ItemEvidence[]; gate: GateItem[]; link: Link }
+  interface Built { intake: Intake; tasks: Facts["tasks"]; evidence: ItemEvidence[]; gate: GateItem[]; link: Link; trace: TraceItem[] }
   const built: Built[] = [];
   let serverTasks = 0, monitorOnly = 0, acceptedNoTask = 0;
   const pipe = { notTriggered: 0, structureOnly: 0, blocked: 0, repaired: 0, resultRecorded: 0, shown: 0, read: 0 };
@@ -146,7 +171,7 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
     }
     const acceptedAt = new Date(Math.min(goal.createdAt.getTime(), ...items.map(t => t.createdAt.getTime())));
     const dueAt = new Date(acceptedAt.getTime() + policy.dueMs);
-    const evidence: ItemEvidence[] = [], gate: GateItem[] = [];
+    const evidence: ItemEvidence[] = [], gate: GateItem[] = [], trace: TraceItem[] = [];
     for (const t of items) {
       const evs = eventsOf.get(t.id) ?? [];
       const last = evs.at(-1);
@@ -173,12 +198,13 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
         systemFailure: mineV.some(v => v.verdict === "FAILED") || evs.some(e => e.to === "FAILED" || e.to === "UNKNOWN"),
         result: rowsNow.length > 0, deliveredAt,
         revisedAfterResult: corrected ? "correction" : reopened.length ? "unknown" : "none",
-        // shortcut: no delivery snapshot table yet (A's branch); identity stays unchecked.
-        identity: "unchecked",
+        identity: identityOf(t.id, revision),
         cancel: status === "CANCELLED" ? "unknown" : null,
         deliveredTruth: "unknown",
         selfReport: said === "done" || said === "blocked" || said === "question" ? said : null,
       });
+      trace.push({ taskId: t.id, requestId: t.requestId, ...origin(t), status, revision, verdict: lastV?.verdict ?? null, resultAt: deliveredAt,
+        identity: evidence.at(-1)!.identity });
       // The check / rework account of the current revision.
       const ended = new Set(evs.filter(e => e.revision === revision && e.from === "RUNNING" && ENDED_RUN.has(e.to)).map(e => e.attempt));
       const first = here[0];
@@ -202,7 +228,7 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
     }
     const links = items.map(link);
     built.push({ intake: { key: goal.id, acceptedAt, dueAt, items: evidence, takeover: null, repeatedAsks: 0, exclusion: null }, tasks: items, evidence, gate,
-      link: links.includes("missing") ? "missing" : links.every(l => l === "linked") ? "linked" : "unknown" });
+      link: links.includes("missing") ? "missing" : links.every(l => l === "linked") ? "linked" : "unknown", trace });
   }
 
   const { rows, tally: outcome } = tally(built.map(b => b.intake), asOf, policy);
@@ -249,7 +275,7 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
 
   return {
     asOf, policy, outcome,
-    rows: built.map(b => ({ ...rowOf.get(b.intake.key)!, acceptedAt: b.intake.acceptedAt, link: b.link })),
+    rows: built.map(b => ({ ...rowOf.get(b.intake.key)!, acceptedAt: b.intake.acceptedAt, link: b.link, trace: b.trace })),
     corrected: options.previous ? corrections(options.previous, rows) : [],
     gates: gateTally(built.flatMap(b => b.gate)),
     pipeline: { accepted: built.length, ...pipe, late: rows.filter(r => r.verdict === "F" && r.reasons.some(x => x.endsWith("逾期"))).length,
@@ -279,7 +305,7 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
 export const LIMITS = [
   "修订原因只认来源登记：交付后主人的话写明替代了哪一句（改正代答）记纠正（F）；主人别的改口分不清是纠正还是新增，和 moni 打回、没登记的一版一样记 U。",
   "本人接手（handled_by=owner）和重复打扰没有结构化记录：不能据此判 F，S 也没扣这两项。",
-  "交付快照（验收时和交付时的产物摘要）现有表看不到：S 的交付文件身份未核对，单列件数。",
+  "交付快照（090）只在告知结果时写：之前告知的结果、没有带摘要的验收（只查结构），S 的交付文件身份记未核对，单列件数。",
   "取消原因是自由文本：取消一律记 U；现有表没有可判 X 的依据。",
   "任务没有登记交付期限：统一按预登记值（受理后 1 天，再观察 7 天）。",
   "规划调用没有用量读数；监控调用表（035）不分成员，不进成员对账。",
@@ -379,6 +405,15 @@ export function renderReconciliation(r: Reconciliation): string {
       ...(r.rows.length > ROWS_SHOWN ? ["", `另有 ${r.rows.length - ROWS_SHOWN} 件见同名 .json 的 rows。`] : []),
     ] : ["没有交办。"]),
     "",
+    "## 追溯（请求键 → 回合 → 结果）",
+    "",
+    ...(r.rows.length ? [
+      "| 交办 | 任务 | 请求键 | 回合 | 状态 | 最后验收 | 结果告知 | 交付身份 |",
+      "|---|---|---|---|---|---|---|---|",
+      ...r.rows.slice(0, ROWS_SHOWN).flatMap(x => x.trace.map(t => `| ${x.key} | ${t.taskId} r${t.revision} | ${t.requestId.replaceAll("|", "/")} | ` +
+        `${t.turn ?? "—（" + t.link + "）"} | ${t.status} | ${t.verdict ?? "—"} | ${t.resultAt?.toISOString() ?? "—"} | ${IDENTITY[t.identity]} |`)),
+    ] : ["没有交办。"]),
+    "",
     "## 现有表看不到的",
     "",
     ...LIMITS.map(x => "- " + x),
@@ -387,5 +422,6 @@ export function renderReconciliation(r: Reconciliation): string {
   return lines.join("\n");
 }
 const ROWS_SHOWN = 300;
+const IDENTITY: Record<TraceItem["identity"], string> = { match: "与验收时相同", changed: "验收后被改过", unchecked: "未核对" };
 
 export { ratio };

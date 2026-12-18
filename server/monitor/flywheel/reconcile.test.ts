@@ -8,7 +8,7 @@ const at = (h: number) => new Date(T0.getTime() + h * 3_600_000);
 const LATER = at(24 * 10);
 const empty = (): Facts => ({ asOf: LATER, goals: [], tasks: [], events: [], revisions: [], criteria: [], verdicts: [], results: [], turns: [],
   reports: [], runs: [], estimates: [], versions: [], samples: [], checkRuns: [], denials: [], plans: 0,
-  sources: [], children: [], lessonHits: [], capabilities: [], firstDrafts: [], deliveries: [] });
+  sources: [], children: [], lessonHits: [], capabilities: [], firstDrafts: [], deliveries: [], snapshots: [] });
 const turn = (id: string, requestId: string, h = 0) => ({ id, requestId, status: "READY", createdAt: at(h), action: null, routedTask: null, routingState: null });
 
 /** A small builder: each call adds the rows the server would have written for that step. */
@@ -81,6 +81,39 @@ describe("R2b: E's split map and derived keys link a task back to its turn (C ha
       { parent: "follow:turn-f", child: "follow:turn-f:1", protocol: "follow-v1" });
     const r = reconcile(w.f);
     expect(Object.fromEntries(r.rows.map(x => [x.key, x.link]))).toEqual({ a: "linked", c: "linked", f: "linked", x: "missing", old: "linked" });
+  });
+});
+
+describe("R2c: the delivery snapshot checks what was told, and each item traces back to its turn", () => {
+  const snap = (taskId: string, h: number, delivered: string, told: "task" | "goal" = "task") =>
+    ({ taskId, revision: 1, attempt: 1, told, changed: delivered !== "aaa", files: [{ path: "result.json", accepted: "aaa", delivered }], at: at(h) });
+  it("the file told is the file that passed: S with nothing unchecked; changed after the pass: U; no snapshot: S, identity unchecked", () => {
+    const w = new World().passed("a").passed("b").passed("c");
+    w.f.snapshots = [snap("a", 3, "aaa"), snap("b", 3, "bbb"), snap("a", 30, "zzz", "goal")];
+    const r = reconcile(w.f);
+    const rowOf = (k: string) => r.rows.find(x => x.key === k)!;
+    expect(rowOf("a")).toMatchObject({ verdict: "S", reasons: [] });
+    expect(rowOf("b")).toMatchObject({ verdict: "U", reasons: ["b 验收后产物变了"] });
+    expect(rowOf("c")).toMatchObject({ verdict: "S", reasons: ["交付文件身份未核对"] });
+    expect(r.outcome.sIdentityUnchecked).toBe(1);
+    // A snapshot written after as-of is not known yet.
+    expect(reconcile({ ...w.f, asOf: at(2.5) }).rows.find(x => x.key === "b")?.reasons).not.toContain("b 验收后产物变了");
+  });
+  it("a card task, a split item and a routed split item each name their turn, status, verdict, result and identity", () => {
+    const card = childRequestId("turn-c", "card", 1);
+    const w = new World().goal("G", 0, "chat:R").passed("a", "G", "dispatch-v1#task#aaa").passed("c", "c", card).passed("f", "f", "follow:turn-f:1")
+      .passed("x", "x", "dispatch-v1#task#orphan");
+    w.f.turns.push(turn("turn-a", "client-request-a"), turn("turn-c", "client-c"), turn("turn-f", "client-f"));
+    w.f.children.push({ parent: "client-request-a", child: "dispatch-v1#task#aaa", protocol: "dispatch-v1" },
+      { parent: "follow:turn-f", child: "follow:turn-f:1", protocol: "follow-v1" });
+    w.f.snapshots = [snap("c", 3, "aaa")];
+    const r = reconcile(w.f);
+    const trace = Object.fromEntries(r.rows.flatMap(x => x.trace).map(t => [t.taskId, t]));
+    expect(trace.a).toMatchObject({ requestId: "dispatch-v1#task#aaa", turn: "turn-a", link: "linked", status: "DONE", verdict: "PASSED", resultAt: at(3), identity: "unchecked" });
+    expect(trace.c).toMatchObject({ requestId: card, turn: "turn-c", link: "linked", identity: "match" });
+    expect(trace.f).toMatchObject({ requestId: "follow:turn-f:1", turn: "turn-f", link: "linked" });
+    expect(trace.x).toMatchObject({ turn: null, link: "missing" });
+    expect(renderReconciliation(r)).toContain("turn-c");
   });
 });
 

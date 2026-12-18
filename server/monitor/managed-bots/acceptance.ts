@@ -79,14 +79,18 @@ export const acceptedDir = (taskId: string, revision: number, attempt: number) =
  * undefined: nothing to compare (no pass with digests). changed: files that are no longer those bytes; kept: the copy.
  */
 export async function deliveryCheck(workspace: string | null, taskId: string, revision: number, passed: { attempt: number; checks: CheckResult[] } | undefined)
-  : Promise<{ files: string[]; changed: string[]; kept: string } | undefined> {
+  : Promise<{ files: string[]; changed: string[]; kept: string; digests: { path: string; accepted: string; delivered: string | null }[] } | undefined> {
   if (!workspace || !passed) return;
   const judged = new Map<string, string>();
   for (const r of passed.checks) if (r.ok && r.path && r.sha256) judged.set(r.path, r.sha256);
   if (!judged.size) return;
-  const changed: string[] = [];
-  for (const [path, sum] of judged) if (await fileDigest(workspace, path) !== sum) changed.push(path);
-  return { files: [...judged.keys()].map(p => join(workspace, p)), changed, kept: acceptedDir(taskId, revision, passed.attempt) };
+  const changed: string[] = [], digests: { path: string; accepted: string; delivered: string | null }[] = [];
+  for (const [path, sum] of judged) {
+    const now = await fileDigest(workspace, path);
+    digests.push({ path, accepted: sum, delivered: now ?? null });
+    if (now !== sum) changed.push(path);
+  }
+  return { files: [...judged.keys()].map(p => join(workspace, p)), changed, kept: acceptedDir(taskId, revision, passed.attempt), digests };
 }
 /**
  * Flywheel S6: right after a PASSED verdict, copy each judged file to `dir` (outside every task folder) when it is

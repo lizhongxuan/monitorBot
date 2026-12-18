@@ -106,6 +106,7 @@ export const CHANGED_SINCE = "验收后被改过";
  * it is not told as done; the copy of what passed is named, and nothing in the folder is overwritten.
  */
 // links: the result card carries 「打开」 links to the kept copy (a single task); a merged goal result has none, so it names the folder.
+// links is true for a single task's result card (snapshot told 'task'); a goal's merged result has none ('goal', ledger/settle.ts).
 export async function deliveryOf(tx: StoreTransaction, task: { id: string; revision: number; workspace_path: string | null }, links = false)
   : Promise<{ changed: boolean; line: string } | undefined> {
   const passed = (await tx.query<{ attempt: number; checks: CheckResult[] }>(`SELECT attempt,checks FROM monitor_task_acceptance_results
@@ -113,6 +114,10 @@ export async function deliveryOf(tx: StoreTransaction, task: { id: string; revis
     ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, task.id, task.revision])).rows[0];
   const seen = await deliveryCheck(task.workspace_path, task.id, task.revision, passed);
   if (!seen) return;
+  // R2c (design 8.1 交付快照): what this telling found, for the reconciliation; the first one of a revision stays.
+  await tx.query(`INSERT INTO monitor_delivery_snapshots (organization_id,project_id,user_id,task_id,revision,attempt,told,files,changed,kept)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) ON CONFLICT DO NOTHING`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, task.id,
+    task.revision, passed!.attempt, links ? "task" : "goal", JSON.stringify(seen.digests), seen.changed.length > 0, seen.kept]);
   if (!seen.changed.length) return { changed: false, line: "产物在：" + (task.workspace_path ?? "") };
   await appendAudit(tx, { action: "task.delivery.changed", objectType: "task", objectId: task.id, outcome: "FAILED",
     details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed, kept: seen.kept } });

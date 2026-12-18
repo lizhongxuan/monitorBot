@@ -1405,6 +1405,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // A repeated scan tells nothing twice.
       await generateTaskResultReminders(database, worker);
       expect((await q("SELECT 1 FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]])).length).toBe(2);
+      // R2c (design 8.1 交付快照): what each told result found is kept for the reconciliation, once per revision and telling.
+      const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+      const snaps = await q<{ task_id: string; revision: number; attempt: number; told: string; changed: boolean; files: { path: string; accepted: string; delivered: string | null }[] }>(
+        "SELECT task_id,revision,attempt,told,changed,files FROM monitor_delivery_snapshots WHERE task_id=ANY($1)", [[kept.id, swapped.id]]);
+      const snap = new Map(snaps.map(s => [s.task_id, s]));
+      expect(snaps).toHaveLength(2);
+      expect(snap.get(kept.id)).toMatchObject({ revision: 1, attempt: 1, told: "task", changed: false, files: [{ path: "out.md", accepted: sha("OK 1"), delivered: sha("OK 1") }] });
+      expect(snap.get(swapped.id)).toMatchObject({ told: "task", changed: true, files: [{ path: "out.md", accepted: sha("OK 2"), delivered: sha("OK but replaced") }] });
     } finally {
       fake.hooks.sub = sub;
       if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;

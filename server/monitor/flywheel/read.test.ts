@@ -138,4 +138,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("flywheel reconcile: 
     const other = await read(OTHER);
     expect([other.lessonHits, other.capabilities, other.firstDrafts, other.sources, other.children, other.deliveries]).toEqual([[], [], [], [], [], []]);
   });
+
+  it("R2c: reads the delivery snapshot of a told result, and none of another member's", async () => {
+    await as(USER, t => t.query(`INSERT INTO monitor_delivery_snapshots (organization_id,project_id,user_id,task_id,revision,attempt,told,files,changed,kept)
+      VALUES ($1,$2,$3,$4,1,1,'task',$5::jsonb,false,'/tmp/kept')`, [...owner(t), a, JSON.stringify([{ path: "result.json", accepted: "aa", delivered: "aa" }])]));
+    const f = await read(USER);
+    expect(f.snapshots).toEqual([expect.objectContaining({ taskId: a, revision: 1, attempt: 1, told: "task", changed: false,
+      files: [{ path: "result.json", accepted: "aa", delivered: "aa" }] })]);
+    expect((await read(OTHER)).snapshots).toEqual([]);
+    // The copy kept at the pass is a path on this computer: the reader leaves it out.
+    expect(JSON.stringify(f.snapshots)).not.toContain("/tmp/kept");
+  });
 });
