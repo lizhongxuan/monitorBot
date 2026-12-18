@@ -128,6 +128,11 @@ describe("P0-01 原文命中只是第一关 (pure)", () => {
     expect(brief).toContain("用户原话：「重复的按更新时间去重」 「合并两张表」");
     expect(brief).toContain("moni 的理解（不是用户原话）：「加上来源列」");
     expect(plan({ context: "用户原话：「蓝色表头」" }, owned)).not.toContain("用户原话：「");
+    // R2b: moni's proposal the owner agreed to with 「可以」 still reads as moni's, not as 用户原话.
+    const agreed = [piece("周报加一列来源"), piece("我按更新时间去重，再标出来源", { speaker: "assistant", role: "proposal", confirmed: true })];
+    const withProposal = plan({ userWords: ["周报加一列来源", "我按更新时间去重"] }, agreed);
+    expect(withProposal).toContain("用户原话：「周报加一列来源」");
+    expect(withProposal).toContain("moni 的理解（不是用户原话）：「我按更新时间去重」");
   });
 });
 
@@ -252,14 +257,28 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     const t1 = await task("甲项目的报表用 CSV 格式");
     await tx(t => recordSources(t, t1.id, 1, [{ kind: "task_request", id: "req", speaker: "user", role: "requirement", body: "甲项目的报表用 CSV 格式" }]));
     const reply = JSON.stringify({ answer: "CSV", touches: null, source: { kind: "spec", id: "spec", quote: "报表用 CSV 格式" } });
-    expect(parseAnswer(reply, await tx(t => answerSources(t, "", { taskId: t1.id, revision: 1 })))).toMatchObject({ ok: { answer: "CSV" } });
+    expect(parseAnswer(reply, await tx(t => answerSources(t, { taskId: t1.id, revision: 1 })))).toMatchObject({ ok: { answer: "CSV" } });
     // What tools/handlers.ts command() does: commandTask with moni's words, nothing registered.
     await tx(t => commandTask(t, t1.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "打回重做：格式不对" }));
     const pieces = await tx(t => taskSources(t, t1.id, 2));
     expect(pieces.map(p => [p.revision, p.speaker])).toEqual([[1, "user"], [2, "unknown"]]);
-    const after = await tx(t => answerSources(t, "", { taskId: t1.id, revision: 2 }));
+    const after = await tx(t => answerSources(t, { taskId: t1.id, revision: 2 }));
     expect(parseAnswer(reply, after)).toEqual({ ok: { owner: "给不出能核对的出处，交给你答：后来有一版改动说不清是谁说的" } });
     expect(after.filter(s => s.kind === "preference").map(s => s.text)).toEqual(["报表：Excel"]);
+  });
+
+  it("R2b (E-handover 4.3): a revision task_reject or 换个做法 registers as context keeps the owner's words citable; its own words never are", async () => {
+    for (const [kind, speaker] of [["task_change", "assistant"], ["card_answer", "unknown"]] as const) {
+      const t1 = await task("报表用 CSV 格式");
+      await tx(t => recordSources(t, t1.id, 1, [{ kind: "task_request", id: "req", speaker: "user", role: "requirement", body: "报表用 CSV 格式" }]));
+      const change = "打回重做（第 1 次）：没有满足 表头。改进要求：表头改成中文";
+      const { command } = await tx(t => commandTask(t, t1.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: change }));
+      await tx(t => recordSources(t, t1.id, command.expectedRevision + 1, [{ kind, id: "x-" + kind, speaker, role: "context", body: change }]));
+      const after = await tx(t => answerSources(t, { taskId: t1.id, revision: 2 }));
+      const reply = (quote: string) => parseAnswer(JSON.stringify({ answer: "按原话", touches: null, source: { kind: "spec", id: "spec", quote } }), after);
+      expect(reply("报表用 CSV 格式")).toMatchObject({ ok: { quote: "报表用 CSV 格式" } });
+      expect(reply("表头改成中文")).toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
+    }
   });
 
   it("可以 + a settled proposal backs a proxy answer as 你同意过的 moni 提议; moni's other replies never do", async () => {
@@ -267,7 +286,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     await tx(t => recordSources(t, t1.id, 1, handoverPieces("now", "可以", [
       { id: "a", said: "两张表合并", answer: "也许用蓝色表头", version: 1, settled: true },
       { id: "b", said: "重复的怎么办", answer: "我按更新时间去重，再加来源列。", version: 3, settled: true }])));
-    const sources = await tx(t => answerSources(t, "", { taskId: t1.id, revision: 1 }));
+    const sources = await tx(t => answerSources(t, { taskId: t1.id, revision: 1 }));
     const say = (quote: string) => parseAnswer("```json\n" + JSON.stringify({ answer: "按更新时间", touches: null, source: { kind: "spec", id: "spec", quote } }) + "\n```", sources);
     expect(say("按更新时间去重")).toMatchObject({ ok: { source: { label: PROPOSAL_LABEL, id: "chat_turn:b" } } });
     expect(say("用蓝色表头")).toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
@@ -277,13 +296,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
   it("a corrected proxy answer replaces the words it quoted, so the same quote cannot answer again", async () => {
     const t1 = await task("加客户名称列，放在订单号后面");
     await tx(t => recordSources(t, t1.id, 1, [{ kind: "task_request", id: "req", speaker: "user", role: "requirement", body: "加客户名称列，放在订单号后面" }]));
-    const sources = await tx(t => answerSources(t, "", { taskId: t1.id, revision: 1 }));
+    const sources = await tx(t => answerSources(t, { taskId: t1.id, revision: 1 }));
     const parsed = parseAnswer(JSON.stringify({ answer: "放在订单号后面", touches: null, source: { kind: "spec", id: "spec", quote: "放在订单号后面" } }), sources);
     const proxied = "ok" in parsed && "source" in parsed.ok ? parsed.ok : undefined;
     expect(proxied).toBeDefined();
     const proxyId = await tx(t => recordProxyAnswer(t, { taskId: t1.id, revision: 1, attempt: 1, question: "放哪？", proxied: proxied!, title: t1.title }));
     const out = await tx(t => correctProxyAnswer(t, proxyId, { answer: "放在最后", requestId: randomUUID() }));
-    const after = await tx(t => answerSources(t, "", { taskId: t1.id, revision: out.task.revision }));
+    const after = await tx(t => answerSources(t, { taskId: t1.id, revision: out.task.revision }));
     const again = parseAnswer(JSON.stringify({ answer: "放在订单号后面", touches: null, source: { kind: "spec", id: "spec", quote: "放在订单号后面" } }), after);
     expect(again).toEqual({ ok: { owner: "给不出能核对的出处，交给你答：主人改过用这句答的答案" } });
     expect(parseAnswer(JSON.stringify({ answer: "放在最后", touches: null, source: { kind: "spec", id: "spec", quote: "放在最后" } }), after))
@@ -316,7 +335,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     expect(made).toBeDefined();
     const pieces = await tx(t => taskSources(t, made!.id, 1));
     expect(pieces.map(p => [p.speaker, p.role])).toEqual([["user", "requirement"], ["unknown", "quote"]]);
-    const sources = await tx(t => answerSources(t, "", { taskId: made!.id, revision: 1 }));
+    const sources = await tx(t => answerSources(t, { taskId: made!.id, revision: 1 }));
     expect(parseAnswer(JSON.stringify({ answer: "要", touches: null, source: { kind: "spec", id: "spec", quote: "周报附上客户明细" } }), sources))
       .toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
     // A follow-up that changes this task is the owner's words for its next revision.
@@ -355,7 +374,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
       expect(pieces.map(p => [p.speaker, p.role, p.body])).toEqual(expect.arrayContaining([["user", "context", "帮我整理两份客户表"],
         ["assistant", "context", "两份表分别要怎么处理？"], ["unknown", "quote", expect.stringContaining("退款表只留金额列")]]));
       expect(pieces.map(p => p.body)).not.toContain(other);
-      const sources = await tx(t => answerSources(t, "", { taskId: c.id, revision: 1 }));
+      const sources = await tx(t => answerSources(t, { taskId: c.id, revision: 1 }));
       const answer = (quote: string) => parseAnswer(JSON.stringify({ answer: "按客户", touches: null, source: { kind: "spec", id: "spec", quote } }), sources);
       expect(answer(own)).toMatchObject({ ok: { quote: own } });
       // Another item's words, moni's question and the quoted snapshot are not this task's owner's words.

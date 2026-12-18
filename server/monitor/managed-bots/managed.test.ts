@@ -1846,10 +1846,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [done] = await settle([row!.id]);
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", title: "Markdown 记事本", owner: { kind: "sub", name: "记事本" } });
       expect(done!.brief).toMatch(/^要做什么：写一个单文件 markdown 记事本网页 notes.html\n/);
-      // P0-01: runner.ts does not pass the task's registered words to parsePlan yet (E-handover wiring), so nothing the
-      // plan quotes can be checked and none of it is shown as 用户原话. With the wiring this is 「用户原话：「存到任务文件夹」」.
-      expect(done!.brief).toContain("moni 的理解（不是用户原话）：「存到任务文件夹」");
-      expect(done!.brief).not.toContain("用户原话：「");
+      // P0-01: runner.ts passes the task's registered words to parsePlan, so the owner's own clause is 用户原话 (the server's whole clause).
+      expect(done!.brief).toContain("用户原话：「存到任务文件夹」");
+      expect(done!.brief).not.toContain("moni 的理解（不是用户原话）：「存到任务文件夹」");
       expect((await q<{ title: string }>("SELECT title FROM monitor_chats WHERE task_id=$1", [row!.id]))[0]!.title).toBe("Markdown 记事本");
       // The sub-Bot got the brief and the checks the verifier runs, and never had to ask what "可以" means.
       expect(got[0]).toContain("说明：要做什么：写一个单文件 markdown 记事本网页 notes.html");

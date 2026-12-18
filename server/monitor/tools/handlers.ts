@@ -6,6 +6,7 @@ import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
+import { recordSources } from "../provenance.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
 import { carriedLessons, invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
@@ -161,6 +162,9 @@ const taskReject: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const change = `打回重做（第 ${done + 1} 次）：没有满足 ${failed.join("；")}。改进要求：${clip(String(args.instructions), 2000)}`;
   await tx.query("SELECT set_config('app.actor','moni',true)");
   const { task, command: c } = await commandTask(tx, t.id, { requestId: requestId(ctx), kind: "revise", expectedRevision: t.revision, message: change });
+  // P0-01 (E-handover 4.3): the new revision's words are moni's rework instruction. It cannot change the owner's standard,
+  // so it is context: it backs no proxy answer, and it does not stop the owner's earlier words from backing one.
+  await recordSources(tx, t.id, c.expectedRevision + 1, [{ kind: "task_change", id: requestId(ctx), speaker: "assistant", role: "context", body: change }]);
   // The lesson goes to the capability's record, so the next task of this kind starts with it.
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks x JOIN monitor_managed_bots b ON b.id::text=x.managed_bot_id
     WHERE x.organization_id=$1 AND x.project_id=$2 AND x.user_id=$3 AND x.id=$4`, [...owner(tx), t.id])).rows[0]?.capability;

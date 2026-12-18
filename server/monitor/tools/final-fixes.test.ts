@@ -278,6 +278,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const first = await moni("task_reject", { task: t.receipt.toLowerCase(), failed: long, instructions: "按要求改" });
     expect(first.result!.isError, text(first)).toBeUndefined();
     expect(JSON.parse(text(first)).round).toBe(1);
+    // P0-01 (E-handover 4.3): the revision task_reject made is moni's rework instruction, context only; the owner's words stay theirs.
+    expect(await q("SELECT revision,speaker,role,source_kind FROM monitor_task_sources WHERE task_id=$1 ORDER BY revision,seq", [t.id]))
+      .toEqual([{ revision: 1, speaker: "user", role: "requirement", source_kind: "task_request" }, { revision: 2, speaker: "assistant", role: "context", source_kind: "task_change" }]);
     // Still running the first rework: refused.
     expect(text(await moni("task_reject", { task: " " + t.receipt + " ", failed: ["还是不对"], instructions: "再改" }))).toContain("还没交付");
     await deliver();

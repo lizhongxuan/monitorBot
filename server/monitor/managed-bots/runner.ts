@@ -46,6 +46,7 @@ import {
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
+import { subjectProjectOf, taskSources } from "../provenance.ts";
 
 // PA-05 job handlers. task.assign: the main Bot plans the revision (capability,
 // sub-Bot spec, acceptance checks); the server reuses or creates the sub-Bot,
@@ -872,14 +873,17 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const scopeNow = await authorizedScope(deps.root);
   let allowed: ModelChoice[] | undefined;
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
+  // P0-01: the owner's registered words for this revision; only these may be quoted to the sub-Bot as 用户原话.
+  const quotes = await database.transaction(user, tx => taskSources(tx, p.taskId, p.revision));
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
+      quotes, subjectProject: subjectProjectOf(quotes),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
       (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : ""),
     parse: async text => {
-      const parsed = parsePlan(text);
+      const parsed = parsePlan(text, quotes);
       if ("problems" in parsed) return parsed;
       if ("ask" in parsed) return { ok: parsed };
       // R9 + 2026-12-17: the main Bot always names the task from its content; the first clause of the message is only a draft.
@@ -1482,7 +1486,9 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const proxied = await proxyCount(tx, p.taskId);
     const skip = topic ? `涉及${topic}，每次都要你自己定` : proxied >= MAX_PROXY ? `这个任务已经替你答了 ${proxied} 次，之后的都问你` : undefined;
     return { task: task!, asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
-      main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx, task!.spec) };
+      main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx,
+        // P0-01: the task's registered words for this revision, and the question with its options (checkQuote holds the answer to them).
+        { taskId: p.taskId, revision: p.revision, ...(asked.kind === "question" ? { asked: { title: asked.title, options: asked.options } } : {}) }) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
   const { task, asked, brief, main, skip, sources } = ctx;

@@ -503,7 +503,8 @@ export function attributeWords(words: unknown, quotes?: readonly TaskSource[]): 
   const userWords: string[] = [], unverified: string[] = [];
   for (const w of list) {
     const checked = quotes ? checkQuote(w, quotes) : undefined;
-    if (checked && "ok" in checked) { if (!userWords.includes(checked.ok.quote)) userWords.push(checked.ok.quote); }
+    // R2b: a proposal the owner agreed to with 「可以」 backs a proxy answer, but it is moni's wording, not 用户原话.
+    if (checked && "ok" in checked && checked.ok.source.speaker === "user") { if (!userWords.includes(checked.ok.quote)) userWords.push(checked.ok.quote); }
     else unverified.push(w);
   }
   return { userWords, unverified };

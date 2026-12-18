@@ -298,7 +298,11 @@ async function reviseTask(tx: StoreTransaction, taskId: string, askId: string, m
   const t = (await tx.query<{ revision: number; status: string }>(`SELECT revision, status FROM monitor_tasks WHERE ${scoped} AND id=$4`, [...owner(tx), taskId])).rows[0];
   if (!t || ["DONE", "FAILED", "CANCELLED"].includes(t.status)) return;
   const { commandTask } = await import("./tasks.ts");
-  await commandTask(tx, taskId, { requestId: `tool-other:${askId}`, kind: "revise", expectedRevision: t.revision, message });
+  const { command } = await commandTask(tx, taskId, { requestId: `tool-other:${askId}`, kind: "revise", expectedRevision: t.revision, message });
+  // P0-01 (E-handover 4.3): the change is the server's template for the card the owner pressed, not the owner's words:
+  // context only, so the owner's earlier words still back a proxy answer (without it the revision is unattributed).
+  const { recordSources } = await import("./provenance.ts");
+  await recordSources(tx, taskId, command.expectedRevision + 1, [{ kind: "card_answer", id: askId, speaker: "unknown", role: "context", body: message }]);
 }
 
 async function reread(tx: StoreTransaction, id: string): Promise<AskRow | undefined> {

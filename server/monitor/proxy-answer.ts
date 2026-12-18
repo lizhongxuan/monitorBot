@@ -52,35 +52,18 @@ export function alwaysConfirmTopic(question: string, options: readonly string[] 
 export interface AnswerFor { taskId: string; revision: number; asked?: { title: string; options: readonly string[] } }
 
 /**
- * shortcut: runner.ts calls answerSources(tx, task.spec) without naming the task; until it passes `task` (E-handover
- * wiring), the task is the one whose current requirement is exactly this text and which waits for this answer. Two
- * such tasks: neither is used (no spec source, the owner answers).
- */
-async function waitingTask(tx: StoreTransaction, spec: string): Promise<AnswerFor | undefined> {
-  const rows = (await tx.query<{ id: string; revision: number; asked: { title?: unknown; options?: unknown } | null }>(`SELECT t.id,t.revision,
-      t.native_run->'asked' AS asked FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
-    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND r.spec=$4 AND t.native_run ? 'asked' LIMIT 2`, [...owner(tx), spec])).rows;
-  const [row] = rows;
-  if (rows.length !== 1 || !row) return;
-  const title = typeof row.asked?.title === "string" ? row.asked.title : "";
-  const options = Array.isArray(row.asked?.options) ? row.asked.options.filter((o): o is string => typeof o === "string") : [];
-  return { taskId: row.id, revision: row.revision, ...(title ? { asked: { title, options } } : {}) };
-}
-
-/**
  * The three places moni may answer from, as the prompt lists them. P0-01 (design 4.3): the requirement source is the
  * owner's own registered words for this task (provenance.ts), never the requirement text, which mixes in moni's
  * replies and was cut at 4000 characters. A task without registered words (made before this, or by an entry that does
  * not register them) gets no requirement source: moni cannot answer from it. Preferences and decisions are those of
  * the business project the owner named for the task, and with none named only the general ones (no project's).
  */
-export async function answerSources(tx: StoreTransaction, spec: string, task?: AnswerFor): Promise<AnswerSource[]> {
+export async function answerSources(tx: StoreTransaction, target: AnswerFor): Promise<AnswerSource[]> {
   const out: AnswerSource[] = [];
-  const target = task ?? await waitingTask(tx, spec);
-  const pieces = target ? await taskSources(tx, target.taskId, target.revision) : [];
+  const pieces = await taskSources(tx, target.taskId, target.revision);
   const project = subjectProjectOf(pieces);
   if (citable(pieces).length) out.push({ kind: "spec", id: "spec", label: "你交代任务时的原话", text: renderSources(pieces, 4000).text, pieces,
-    ...(target?.asked ? { asked: target.asked } : {}) });
+    ...(target.asked ? { asked: target.asked } : {}) });
   for (const p of (await preferencesFor(tx, project)).slice(0, 30))
     out.push({ kind: "preference", id: p.id, label: `偏好「${cut(p.topic, 60)}」`, text: `${p.topic}：${p.value}` });
   // Only what decisions.ts already decides on the owner's behalf ('auto': three same answers, never ALWAYS_CONFIRM),

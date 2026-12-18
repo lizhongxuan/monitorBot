@@ -55,12 +55,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 throug
   const ask = (taskId: string, title: string, options: string[] = []) =>
     q(`UPDATE monitor_tasks SET native_run=coalesce(native_run,'{}'::jsonb)||jsonb_build_object('asked',$2::jsonb) WHERE id=$1`,
       [taskId, JSON.stringify({ kind: "question", id: "ask-" + randomUUID(), title, detail: "", options })]);
-  /** What runner.ts does with moni's reply: answerSources(tx, task.spec), then parseAnswer(reply, sources). */
+  /** What runner.ts answer() does with moni's reply: answerSources(tx, { task, revision, asked }), then parseAnswer(reply, sources). */
   async function proxy(taskId: string, quote: string, answer = "按原话做") {
     return tx(async t => {
-      const [{ spec }] = (await t.query<{ spec: string }>(`SELECT r.spec FROM monitor_tasks k JOIN monitor_task_revisions r ON r.task_id=k.id AND r.revision=k.revision
-        WHERE k.id=$1`, [taskId])).rows as [{ spec: string }];
-      const sources = await answerSources(t, spec);
+      const [{ revision, asked }] = (await t.query<{ revision: number; asked: { kind: string; title: string; options: string[] } | null }>(`SELECT revision,
+        native_run->'asked' AS asked FROM monitor_tasks WHERE id=$1`, [taskId])).rows as [{ revision: number; asked: { kind: string; title: string; options: string[] } | null }];
+      const sources = await answerSources(t, { taskId, revision, ...(asked?.kind === "question" ? { asked: { title: asked.title, options: asked.options } } : {}) });
       const parsed = parseAnswer("```json\n" + JSON.stringify({ answer, touches: null, source: { kind: "spec", id: "spec", quote } }) + "\n```", sources);
       return { sources, ok: "ok" in parsed ? parsed.ok as { answer?: string; owner?: string; source?: { label: string }; quote?: string } : undefined };
     });

@@ -983,6 +983,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect((await api("POST", `/setting-asks/${a2}/answer`, { yes: false })).statusCode).toBe(200);
     expect(await status(two.id)).toMatchObject({ status: "QUEUED", revision: 2 });
     expect(await q("SELECT 1 FROM monitor_task_revisions WHERE task_id=$1 AND revision=2 AND spec LIKE '%不要用「查数据」%'", [two.id])).toHaveLength(1);
+    // P0-01 (E-handover 4.3): revision 2's words are the server's template for the card, context only, so the owner's own
+    // words of revision 1 still back a proxy answer (no "nobody can attribute this revision" marker).
+    expect(await q("SELECT revision,speaker,role,source_kind FROM monitor_task_sources WHERE task_id=$1 ORDER BY revision,seq", [two.id]))
+      .toEqual([{ revision: 1, speaker: "user", role: "requirement", source_kind: "task_request" }, { revision: 2, speaker: "unknown", role: "context", source_kind: "card_answer" }]);
+    const { taskSources, UNATTRIBUTED_CHANGE } = await import("./provenance.ts");
+    expect((await tx(t => taskSources(t, two.id, 2))).map(p => p.body)).not.toContain(UNATTRIBUTED_CHANGE);
     expect((await page()).tools.find(t => t.name === "data_query")!.off).toBe(true);
     // 打开它 on the first: on again, and the stopped task goes on from that step (its thread continues).
     expect((await api("POST", `/setting-asks/${a1}/answer`, { yes: true })).statusCode).toBe(200);
