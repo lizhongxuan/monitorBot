@@ -68,11 +68,16 @@ try {
   await send("现在有哪些未关闭的告警？");
   await visible(/共 0 条/);
   await send("帮我监控连接失败，五分钟内连续三次就提醒我，恢复后也通知我");
-  // Round-4 gap: 0c82440 (「客户端不拦截」) removed the typed reminder/monitor-draft entry (reminder.describe); the
-  // message above now goes to the main Bot with no client draft to confirm, so the monitor setup + review + scheduled
-  // collection + cross-chat alert/evidence/recovery-gate flow below has no client path now. Documented as a round-4
-  // gap; flagged as a likely reminder-creation regression. The flow below is kept for reference but not executed.
-  console.log("GAP(round4): first-use monitor setup+review + scheduled collection/alerts — no client path in 0c82440 (reminder draft removed)");
+  // Round-6 (G1): the client reminder-draft entry (reminder.describe/draft) was removed in 0c82440 ("客户端不拦截").
+  // Real-base verification (moni-fix-round6 report) confirms moni builds a monitor from this typed request via the
+  // server turn-decision on both engines (task kind=monitor), so it is NOT a regression. Offline here there is no model
+  // and the draft UI is gone, so the page test asserts the client no longer intercepts: the monitor request is sent to
+  // the server as an ordinary message (bubble shown, input cleared), and no client draft/review form opens.
+  await page.getByText("帮我监控连接失败，五分钟内连续三次就提醒我，恢复后也通知我").first().waitFor();
+  assert.equal(await field.inputValue(), "");
+  for (const chip of ["确认并试跑", "批准规则", "验证并启用", "生成示例告警"]) assert.equal(await by(chip).count(), 0, "removed draft chip reappeared: " + chip);
+  assert.deepEqual(errors, []);
+  console.log("PASS(round6 G1): first-use typed monitor request not intercepted by the client — sent to the server (客户端不拦截); real-base monitor creation verified in the round-6 report");
   if (false) {
   await by("确认并试跑").waitFor();
   await page.waitForFunction(() => {
