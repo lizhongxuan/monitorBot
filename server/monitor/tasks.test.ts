@@ -879,9 +879,39 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const again = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 CSV。" });
     expect(again.json<ChatDetail>().messages.at(-1)!.content).toMatch(/^「.+」已经在做了，做好告诉你。$/);
     expect(await count()).toBe(before);
+    // Flywheel S8 (real base r12b, r15b): once that task is done, the same words again made a second task (design D14:
+    // the result is delivered once). Now moni says it is done and how to ask for another; 「这个再做一份」 makes exactly
+    // one new task with the same requirement (its latest version) and the same owner's words.
+    const twin = (await database.transaction(user, tx => tx.query<{ id: string; title: string; spec: string }>(`SELECT t.id,t.title,r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision WHERE r.spec LIKE '%把订单表导出成 csv%' ORDER BY t.created_at LIMIT 1`))).rows[0]!;
+    // Finished now, so it is the newest finished task of this session (the update trigger stamps updated_at).
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED' WHERE id=$1`, [twin.id]));
+    const repeat = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 csv" });
+    expect(repeat.json<ChatDetail>().messages.at(-1)!.content).toBe(`「${twin.title}」已经做好了，结果在上面。要重新做一份，就说「再做一份」。`);
+    expect(await count()).toBe(before);
+    const more = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "这个再做一份" });
+    expect(more.statusCode, more.body).toBe(200);
+    expect(await count()).toBe(before + 1);
+    const redo = (await database.transaction(user, tx => tx.query<{ id: string; title: string; spec: string; request_id: string }>(`SELECT t.id,t.title,r.spec,t.request_id
+      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=1 ORDER BY t.created_at DESC LIMIT 1`))).rows[0]!;
+    // 「这个」 is the newest finished task of this session (all were finished together; the newest made is the 订单表 one).
+    expect(redo.spec).toBe(twin.spec);
+    expect(redo.title).toBe(`${twin.title}（再做一份）`);
+    expect(redo.request_id).toMatch(/^dispatch-v1#task#/);
+    expect(more.json<ChatDetail>().messages.at(-1)!.content).toBe(`好，「${twin.title}」再做一份，做好告诉你。原来那份不动。`);
+    // The owner's words of the original go with the copy, and 「这个再做一份」 is recorded as context.
+    const said = (await database.transaction(user, tx => tx.query<{ speaker: string; role: string; body: string }>(`SELECT speaker,role,body FROM monitor_task_sources
+      WHERE task_id=$1 ORDER BY seq`, [redo.id]))).rows;
+    expect(said.some(s => s.speaker === "user" && s.role === "requirement" && s.body === "把订单表导出成 csv")).toBe(true);
+    expect(said.at(-1)).toMatchObject({ speaker: "user", role: "context", body: "这个再做一份" });
+    // Said again while the copy is open: it is already being done, nothing new.
+    const twice = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "这个再做一份" });
+    expect(twice.json<ChatDetail>().messages.at(-1)!.content).toBe(`「${redo.title}」已经在做了，做好告诉你。`);
+    expect(await count()).toBe(before + 1);
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET status='CANCELLED' WHERE status NOT IN ('DONE','FAILED','CANCELLED')`));
     // Words that point back (它) mean something new each time: never a repeat.
     await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把它导出成 csv" });
-    expect(await count()).toBe(before + 1);
+    expect(await count()).toBe(before + 2);
     // A line with a password in the history is left out of later briefs, so the next hand-over is not refused.
     await database.transaction(user, tx => tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
@@ -889,7 +919,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       "x".repeat(64), "密码：abc123 记一下", "这句里有密码"]));
     const after = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：写一个 hello.txt" });
     expect(after.statusCode, after.body).toBe(200);
-    expect(await count()).toBe(before + 2);
+    expect(await count()).toBe(before + 3);
   });
 
   it("R6 P2-3: a task under acceptance can be paused; the result is dropped", async () => {

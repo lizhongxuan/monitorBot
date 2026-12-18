@@ -37,7 +37,7 @@ import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.t
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
-import { handoverPieces, knownProjects, projectOf, recordSources } from "../../monitor/provenance.ts";
+import { handoverPieces, knownProjects, projectOf, recordSources, taskSources } from "../../monitor/provenance.ts";
 import { childRequestId, fixChildren } from "../../monitor/dispatch-keys.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -334,6 +334,35 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       ...(reply ? {reply} : {}), ...(chat && (chat.status==="WORKING" || chat.status==="SUBMITTING") && !chat.superseded && !chat.run?.goal && !chat.run?.attachment
         ? {original:chat.turnId} : {})});
   };
+  // Flywheel S8 (real base r12b, r15b): 「这个再做一份」 went to the main Bot, which sometimes made a task and sometimes
+  // stopped at a card the server could not check. It is the owner's explicit ask, so it is done here: one new task with
+  // the last result's latest requirement and the same owner's words; said again while that copy is open, nothing new.
+  const redo = scripted && isMain && !reply && !citation && !toolRequest && !body.localOnly && origin && enabled(config,actor)
+    && REDO.test(message.trim()) ? await redoTarget(tx, id) : undefined;
+  if (redo) {
+    const turnId = randomUUID();
+    let answer = redo.open ? twinAnswer(redo.open) : "";
+    let receipt: string | undefined;
+    if (!redo.open) {
+      const title = `${redo.done.title}（再做一份）`;
+      const [key] = await fixChildren(tx, body.requestId, [{ kind: "task", payload: [title, redo.done.spec, null] }]);
+      const accepted = await acceptTask(tx, { requestId: key!, message: redo.done.spec, title, sessionId: id }, await mainBot(tx, config, actor));
+      if (!accepted.replayed) {
+        const pieces = (await taskSources(tx, redo.done.id, redo.done.revision)).filter(s => s.seq > 0).map(s => ({ kind: s.kind, id: s.id,
+          version: s.version, speaker: s.speaker, role: s.role, body: s.body, supersedes: s.supersedes, ...(s.confirms ? { confirms: s.confirms } : {}) }));
+        await recordSources(tx, accepted.task.id, 1, [...pieces, { kind: "chat_turn", id: turnId, speaker: "user", role: "context", body: message }]);
+      }
+      receipt = accepted.task.receipt;
+      answer = `好，「${redo.done.title}」再做一份，做好告诉你。原来那份不动。`;
+    }
+    await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`, [...owner(tx), id, turnId, body.requestId, digest, message, answer]);
+    await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
+    if (receipt) await appendAudit(tx, actor, { action: "chat.task.redo", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
+      details: { from: redo.done.id, task: receipt } });
+    return id;
+  }
   if (handed) {
     if (handed.tooMany) reject(400,`一次最多交代 ${MAX_ITEMS} 件事（这次是 ${handed.tooMany} 件），请分两次说。`);
     if (SECRET.test(message)) reject(400, SECRET_REFUSED);
@@ -343,8 +372,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       await tx.query(`INSERT INTO monitor_chat_turns
           (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-        [...owner(tx), id, randomUUID(), body.requestId, digest, message, twin.status === "PAUSED"
-          ? `「${twin.title}」之前交给我了，现在暂停着。说「继续」就接着做，已有的不用重做。` : `「${twin.title}」已经在做了，做好告诉你。`]);
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message, twinAnswer(twin)]);
       await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
       return id;
     }
@@ -629,9 +657,12 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
 /** What the owner's words were, without spaces and punctuation, so 「帮我做个五子棋。」 and 「帮我做个五子棋」 match. */
 const sameWords = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
 const POINTS_BACK = /它|他们|它们|这个|那个|这张|那张|这份|那份|这些|那些|上面|刚才|前面|之前|同样|一样的/;
+const OPEN_STATUSES = ["QUEUED", "RUNNING", "CHECKING", "NEEDS_CONFIRM", "PAUSING", "PAUSED", "UNKNOWN"];
 /**
- * Test case D14: an open task (not finished, failed or cancelled) whose first requirement is these same words.
+ * Test case D14: an open task (not finished, failed or cancelled) whose first requirement is these same words, or
+ * (flywheel S8, design D14 "结果只交付一次") one done in the last 24 hours. An open one wins over a done one.
  * shortcut: exact words only; a reworded repeat goes to the main Bot, whose prompt checks task_progress first.
+ * shortcut: done ones count for 24 hours, so the same words on another day (a daily ask) are new; widen if owners repeat later.
  */
 async function openTwin(tx: StoreTransaction, said: string): Promise<{ title: string; status: string } | undefined> {
   // Real base: 「把它导出成 csv 文件」 said again about another table matched the first one. Words that point back at
@@ -643,9 +674,34 @@ async function openTwin(tx: StoreTransaction, said: string): Promise<{ title: st
       JOIN monitor_task_revisions r ON r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id
         AND r.task_id=t.id AND r.revision=1
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.kind='task'
-      AND t.status IN ('QUEUED','RUNNING','CHECKING','NEEDS_CONFIRM','PAUSING','PAUSED','UNKNOWN')
-    ORDER BY t.created_at DESC LIMIT 50`, owner(tx))).rows;
+      AND (t.status = ANY($4) OR (t.status='DONE' AND t.updated_at > clock_timestamp() - interval '24 hours'))
+    ORDER BY (t.status='DONE'), t.created_at DESC LIMIT 50`, [...owner(tx), OPEN_STATUSES])).rows;
   return rows.find(r => sameWords(/^用户在主会话里最后说：「([\s\S]*?)」\n/.exec(r.spec)?.[1] ?? r.spec) === want);
+}
+const twinAnswer = (twin: { title: string; status: string }) => twin.status === "PAUSED"
+  ? `「${twin.title}」之前交给我了，现在暂停着。说「继续」就接着做，已有的不用重做。`
+  : twin.status === "DONE" ? `「${twin.title}」已经做好了，结果在上面。要重新做一份，就说「再做一份」。`
+  : `「${twin.title}」已经在做了，做好告诉你。`;
+
+/** Flywheel S8 (design D14 "用户明确要求再做一份时允许新建"): the owner asks, in so many words, for the last result again. */
+const REDO = /^(?:这个|这件|这份|那个|那件|那份|刚才那个|上面那个|刚才的|上面的)?(?:再做|重做|重新做|再来)(?:一份|一遍|一次|一个)?[。！!.]?$/u;
+/**
+ * The newest task of this session that is done, its latest requirement, and the open task (if any) that already has
+ * that same requirement. shortcut: 「这个」 is the newest done task; a request naming another one goes to the main Bot.
+ */
+async function redoTarget(tx: StoreTransaction, chatId: string) {
+  const done = (await tx.query<{ id: string; title: string; revision: number; spec: string }>(`SELECT t.id,t.title,t.revision,r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id
+        AND r.task_id=t.id AND r.revision=t.revision
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.kind='task' AND t.parent_chat_id=$4 AND t.status='DONE'
+    ORDER BY t.updated_at DESC, t.created_at DESC LIMIT 1`, [...owner(tx), chatId])).rows[0];
+  if (!done) return;
+  const open = (await tx.query<{ title: string; status: string }>(`SELECT t.title,t.status FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id
+        AND r.task_id=t.id AND r.revision=t.revision
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.kind='task' AND t.status = ANY($4) AND r.spec=$5
+    ORDER BY t.created_at DESC LIMIT 1`, [...owner(tx), OPEN_STATUSES, done.spec])).rows[0];
+  return { done, open };
 }
 
 /** R9 / X10 / X11: the main-session turns before `turnId` (every turn when absent), oldest first, for a hand-over. */
