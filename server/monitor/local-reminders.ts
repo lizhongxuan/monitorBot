@@ -105,17 +105,19 @@ export const CHANGED_SINCE = "验收后被改过";
  * task folder. Unchanged: the result names the files, so the owner can open them from the main session. Changed:
  * it is not told as done; the copy of what passed is named, and nothing in the folder is overwritten.
  */
-export async function deliveryOf(tx: StoreTransaction, task: { id: string; revision: number; workspace_path: string | null })
+// links: the result card carries 「打开」 links to the kept copy (a single task); a merged goal result has none, so it names the folder.
+export async function deliveryOf(tx: StoreTransaction, task: { id: string; revision: number; workspace_path: string | null }, links = false)
   : Promise<{ changed: boolean; line: string } | undefined> {
   const passed = (await tx.query<{ attempt: number; checks: CheckResult[] }>(`SELECT attempt,checks FROM monitor_task_acceptance_results
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='PASSED'
     ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, task.id, task.revision])).rows[0];
   const seen = await deliveryCheck(task.workspace_path, task.id, task.revision, passed);
   if (!seen) return;
-  if (!seen.changed.length) return { changed: false, line: "产物：" + seen.files.join("、") };
+  if (!seen.changed.length) return { changed: false, line: "产物在：" + (task.workspace_path ?? "") };
   await appendAudit(tx, { action: "task.delivery.changed", objectType: "task", objectId: task.id, outcome: "FAILED",
-    details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed } });
-  return { changed: true, line: `${seen.changed.join("、")} 在验收后被改过，现在这份没核对过，没按完成交给你。通过验收的那份留着：${seen.kept}。要用哪份跟我说一声。` };
+    details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed, kept: seen.kept } });
+  return { changed: true, line: `${seen.changed.join("、")} 在验收后被改过，现在这份没核对过，没按完成交给你。` +
+    (links ? "下面「打开」的是通过验收的那份。" : `通过验收的那份留着：${seen.kept}。`) + "要用哪份跟我说一声。" };
 }
 
 /** The files a revision's last PASSED verdict judged (workspace-relative), for the result's 「打开」 links. */
@@ -194,7 +196,7 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
           // Read the files only for a reminder that is not written yet (a page of rows can repeat).
           if ((await tx.query(`SELECT 1 FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND dedupe_key=$4`,
             [...owner, key])).rowCount) continue;
-          const delivered = task.status === "DONE" ? await deliveryOf(tx, task) : undefined;
+          const delivered = task.status === "DONE" ? await deliveryOf(tx, task, true) : undefined;
           // PA-21 review P1-2: a pass the sub-Bot itself called blocked says so.
           const said = task.status === "DONE" && task.blocked ? `验收通过，但子 Bot 说没做成：${task.blocked}` : task.summary;
           const result = await tx.query(

@@ -1336,11 +1336,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const rows = await q<{ task_id: string; title: string; body: string }>("SELECT task_id,title,body FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]]);
       const by = new Map(rows.map(r => [r.task_id, r]));
       expect(by.get(kept.id)!.title).toMatch(/ · 已完成$/);
-      expect(by.get(kept.id)!.body).toContain("产物：" + join(root, kept.id, "out.md"));
+      expect(by.get(kept.id)!.body).toContain("产物在：" + join(root, kept.id));
       expect(by.get(swapped.id)!.title).toMatch(/ · 验收后被改过$/);
-      expect(by.get(swapped.id)!.body).toMatch(/out\.md 在验收后被改过.*通过验收的那份留着：/);
-      const copy = by.get(swapped.id)!.body.match(/留着：(\S+?)。/)![1]!;
-      expect(readFileSync(join(copy, "out.md"), "utf8")).toBe("OK 2");
+      expect(by.get(swapped.id)!.body).toMatch(/out\.md 在验收后被改过.*下面「打开」的是通过验收的那份/);
+      const [changed] = await q<{ details: { kept: string } }>("SELECT details FROM audit_log WHERE action='task.delivery.changed' AND object_id=$1", [swapped.id]);
+      expect(readFileSync(join(changed!.details.kept, "out.md"), "utf8")).toBe("OK 2");
       expect(readFileSync(join(root, swapped.id, "out.md"), "utf8")).toBe("OK but replaced");
       expect((await q("SELECT 1 FROM audit_log WHERE action='task.delivery.changed' AND object_id=$1", [swapped.id])).length).toBe(1);
       // The main session's card opens the file as it passed, for both: the kept copy, never the folder's current one.
