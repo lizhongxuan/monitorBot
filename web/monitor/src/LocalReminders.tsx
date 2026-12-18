@@ -1,13 +1,13 @@
+import { SourceDetails } from "./SourceDetails";
 // Line B2 (PA-15): local reminders in the main session, styled like the design's
 // "监控通知 · 标题 · 摘要" lines. The text is shown as plain text and nothing here sends it on.
 // 2026-12-17: each reminder sits in the chat at the time it was made (placeReminders), so it scrolls with the
 // conversation and never comes back under the newest message. useLocalReminders keeps one state for all of them.
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { ReminderView } from "./reminder-contract";
-import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, REMINDER_STATE_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
+import type { ReminderKind, ReminderView } from "./reminder-contract";
+import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import { TRIAGE_REASON } from "./RoleCards";
 import { ring, ringSeen, toRing } from "./ring";
-import "./local-reminders.css";
 
 const POLL_MS = 15_000;
 /** D2: the server starts a triaged verdict's reason with this (investigations.ts), and the alert's body carries the reason. */
@@ -31,6 +31,7 @@ function time(value: string) {
 }
 
 export interface ReminderLinks {
+  messageTools?: (content: string, at: string) => ReactNode;
   openTask: (taskId: string) => void; openEvent: (eventId: string) => void; openGoal?: (goalId: string) => void;
   /** D1: a NOTICE line about a rule, collector, chat or sub-Bot opens it here. */
   openTarget?: (target: NonNullable<ReminderView["target"]>) => void;
@@ -109,55 +110,57 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
   return { shown, more, failed, readProblem, read, displayFailed };
 }
 
+// A single compact row for both in-app notifications and local reminders.
+export function ActivityLine({kind, at, state, children, className, tools}: {
+  kind: ReminderKind; at: string; state?: ReminderView["state"]; children: ReactNode; className: string; tools: ReactNode;
+}) {
+  const tone = kind === "ALERT" ? "alert" : kind === "RECOVERY" ? "restored" : "info";
+  return <article className={"activity-line " + className} data-kind={tone} data-reminder={state ? "" : undefined} data-state={state}>
+    <svg viewBox="0 0 24 24" role="img" aria-label={REMINDER_KIND_LABEL[kind]}>
+      {tone === "alert" ? <path d="M10.3 4.5a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.5 2.5H3.8a1.7 1.7 0 0 1-1.5-2.5zM12 9v5m0 3v.2"/> :
+        <><circle cx="12" cy="12" r="9"/><path d={tone === "restored" ? "m8 12 3 3 5-6" : "M12 7v5l3 2"}/></>}
+    </svg>
+    <div>{children}{state === "UNKNOWN" && <small>送达未确认，正在核对原记录</small>}</div>
+    <time dateTime={at} title={new Date(at).toLocaleString("zh-CN")}>{time(at)}</time>
+    {tools}
+  </article>;
+}
+
 /** Some of the reminders, where they fall in the chat. status: the list's own lines (read failures, 还有 N 条), shown once. */
-export function LocalReminders({ state, items, status = false, openTask, openEvent, openGoal, openTarget, openTriage }: ReminderLinks & {
+export function LocalReminders({ state, items, messageTools, status = false, openTask, openEvent, openGoal, openTarget, openTriage }: ReminderLinks & {
   state: LocalReminderState; items: readonly ReminderView[]; status?: boolean;
 }) {
   const { read } = state;
+  // The title opens the source. No separate row of actions under a notification.
+  function title(item: ReminderView) {
+    const target = item.target;
+    const eventId = item.eventId ?? (target?.type === "event" ? target.id : undefined);
+    const taskId = item.task?.id ?? (target?.type === "task" ? target.id : undefined);
+    const open = item.goal && openGoal ? () => openGoal(item.goal!.id)
+      : eventId ? () => openEvent(eventId) : taskId ? () => openTask(taskId)
+      : target && openTarget ? () => openTarget(target) : undefined;
+    const href = eventId ? "#desk/events/" + eventId : taskId ? "#tasks/t/" + taskId : item.goal ? "#tasks/all" : "#chat/main";
+    return <strong>{open ? <a href={href} title={target ? NOTICE_TARGET_LINK[target.type] : item.goal ? "查看这组任务" : "查看详情"}
+      onClick={e => { e.preventDefault(); void read(item); open(); }}>{item.title}</a> : item.title}</strong>;
+  }
+  const tools = (item: ReminderView) => messageTools?.([item.title, item.body].filter(Boolean).join("\n"), item.createdAt);
   const lines = status && (state.failed || state.readProblem || state.more > 0);
   if (!items.length && !lines) return null;
-  return <section className="mb-reminders" aria-label="本机提醒">
+  return <section className="mb-reminders activity-log" aria-label="本机提醒">
+    {items.length > 0 && <h4>动态</h4>}
     {status && state.failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
     {status && state.readProblem && <p className="mb-reminder-failed" role="alert">{state.readProblem}</p>}
     <DisplayGuard onFail={state.displayFailed} version={items.map((item) => item.id + item.state).join(",")}>
-      {items.map((item) => item.goal ? <article key={item.id} data-reminder className="mb-chat-notice mb-goal-result" data-state={item.state}>
-        {/* PA-21: several things handed over together report once, as a notice in the main session. */}
-        <small>这次交办的结果 · {time(item.createdAt)}</small>
-        <strong>{item.title}</strong>
-        {item.body && <p>{item.body}</p>}
-        <footer>
-          {openGoal && <button className="text-link" onClick={() => { void read(item); openGoal(item.goal!.id); }}>在左侧看这组</button>}
-          {item.state === "UNKNOWN" ? <span className="mb-reminder-note">送达未确认，正在核对原记录</span>
-            : <button className="text-link" onClick={() => void read(item)}>标为已读</button>}
-        </footer>
-      </article> : item.kind === "NOTICE" && item.target ? <article key={item.id} data-reminder className="mb-reminder mb-notice-line" data-state={item.state}>
-        {/* D1 一行告知: one plain line, details folded, the link to what it is about always shown. */}
-        <p className="mb-notice-text"><span className="mb-reminder-kind">{REMINDER_KIND_LABEL.NOTICE}</span><strong>{item.title}</strong>
-          <small>{time(item.createdAt)}</small></p>
-        {(item.body || item.quiet) && <details><summary>看详情</summary>{item.body && <p>{item.body}</p>}
-          {/* 定法 18: in quiet hours it is still told at once, only without sound, and not sent to 飞书 (never sent later). */}
-          {item.quiet && <p>这是安静时段里来的：照样当场告诉你，只是不响，也不发到通知渠道。事后不补发。</p>}</details>}
-        <footer>
-          {item.target.type === "event" ? <button onClick={() => { void read(item); openEvent(item.target!.id); }}>{NOTICE_TARGET_LINK.event}</button>
-            : item.target.type === "task" ? <button onClick={() => { void read(item); openTask(item.target!.id); }}>{NOTICE_TARGET_LINK.task}</button>
-            : openTarget && <button onClick={() => { void read(item); openTarget(item.target!); }}>{NOTICE_TARGET_LINK[item.target.type]}</button>}
-          <button onClick={() => void read(item)}>标为已读</button>
-        </footer>
-      </article> : <article key={item.id} data-reminder className={"mb-reminder is-" + item.kind.toLowerCase()} data-state={item.state}>
-        <header>
-          <span className="mb-reminder-kind">{REMINDER_KIND_LABEL[item.kind]}</span>
-          <strong>{item.title}</strong>
-          <small>{time(item.createdAt)} · {REMINDER_STATE_LABEL[item.state]}</small>
-        </header>
-        {item.body && <p>{item.body}</p>}
-        <footer>
-          {item.task && <button onClick={() => { void read(item); openTask(item.task!.id); }}>原任务 {item.task.receipt ?? ""}</button>}
-          {item.eventId && <button onClick={() => { void read(item); openEvent(item.eventId!); }}>查看证据</button>}
-          {openTriage && triaged(item) && <button onClick={() => { void read(item); openTriage(); }}>看细查记录</button>}
-          {item.state === "UNKNOWN" ? <span className="mb-reminder-note">送达未确认，正在核对原记录</span>
-            : <button onClick={() => void read(item)}>标为已读</button>}
-        </footer>
-      </article>)}
+      {items.map(item => <ActivityLine key={item.id} kind={item.kind} at={item.createdAt} state={item.state} tools={tools(item)}
+        className={"mb-reminder is-" + item.kind.toLowerCase() + (item.goal ? " mb-goal-result" : "")}>
+        {item.goal && <small>这次交办的结果</small>}
+        {title(item)}
+        {item.kind === "NOTICE" && item.target && (item.body || item.quiet)
+          ? <SourceDetails label="看详情">{item.body && <p>{item.body}</p>}
+            {item.quiet && <p>安静时段内仅在这里显示，未响铃或外发。</p>}</SourceDetails>
+          : item.body && item.body !== item.title && <p>{item.body}</p>}
+        {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
+      </ActivityLine>)}
       {status && state.more > 0 && <p className="mb-reminder-more">还有 {state.more} 条未读提醒，可在“运行概览 · 通知回执”查看。</p>}
     </DisplayGuard>
   </section>;

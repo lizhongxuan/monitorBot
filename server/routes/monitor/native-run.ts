@@ -11,6 +11,7 @@ import { callable, entry } from "../../monitor/tools/registry.ts";
 import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
+  startIssue?: { detail: string; retryHint?: string };
   pending?:ChatAction;
   // R9: a sub-Bot's question the main Bot is looking at first (task.answer); it becomes pending only if the owner must answer.
   asked?:ChatAction;
@@ -29,6 +30,7 @@ type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:st
   tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
 };tool?:{input?:string}};
 export type Call = {
+  beforeSend?:(thread:string)=>Promise<void>;
   claim?:(run:NativeRun,id:string)=>Promise<void>;
   // Task dispatch only: before runs after the Bot check and before the first
   // upstream write; onThread persists a new thread before the message is sent.
@@ -424,6 +426,7 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
     const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
     if(!stamp(now))refuse(502,"无法定位本轮执行");
     run={since:now,steps:[],...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
+    await out.beforeSend?.(thread);
     sent=true;
     const reply=await native<{threadId?:string;queued?:boolean;message?:Line}>(origin,base+"/messages",{threadId:thread,text,sendId:turnId,...(run.goal?{mode:"goal"}:{})})
       .catch((e:unknown)=>{
@@ -513,13 +516,16 @@ export const fallbackSend=(turnId:string)=>turnId.slice(0,72)+"-default";
 /** What the executor said when a turn could not start: its "error: …" activities, in order. */
 export const startErrors=(lines:readonly Entry[])=>lines.flatMap(l=>l.role==="bot"&&l.kind==="activity"&&typeof l.tool?.name==="string"&&
   l.tool.name.startsWith("error: ")?[l.tool.name.slice(7)]:[]);
+const QUOTA_FAILED=/quota|rate.?limit|\b429\b|\b402\b|insufficient|balance|credit/i;
+const AUTH_FAILED=/auth|log.?in|sign.?in|unauthori[sz]ed|credential|api.?key|forbidden|\b40[13]\b/i;
+const START_TIMEOUT=/time.?out|timed out|took too long/i;
 /** Final review P1-2: why a turn could not start, in plain words (the executor writes English). */
 export function plainStartError(message:string):string {
   if(LEVEL_UNSET.test(message))return "没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）";
-  if(/quota|rate.?limit|\b429\b|insufficient|balance|credit/i.test(message))return "模型额度用完了，或者请求太频繁";
-  if(/auth|log.?in|sign.?in|unauthori[sz]ed|credential|api.?key|forbidden|\b40[13]\b/i.test(message))return "模型服务没有登录，或者登录已过期";
+  if(QUOTA_FAILED.test(message))return "模型额度用完了，或者请求太频繁";
+  if(AUTH_FAILED.test(message))return "模型服务没有登录，或者登录已过期";
   if(/model\b.{0,80}\b(?:not (?:available|found|supported)|unknown|unavailable)|unknown model|requireAvailableModel/i.test(message))return "选的模型现在用不了";
-  if(/time.?out|timed out|took too long/i.test(message))return "模型服务启动超时";
+  if(START_TIMEOUT.test(message))return "模型服务启动超时";
   if(/ENOENT|not installed|command not found|spawn/i.test(message))return "找不到模型服务的程序，可能没有安装";
   const own=clean(message,80);
   return own?"本机助手服务报错（"+own+"）":"本机助手服务报错";
@@ -527,21 +533,20 @@ export function plainStartError(message:string):string {
 /**
  * Test cases C3, K1-K5, T3 (X5): what the owner reads when a turn could not start: what broke, for the engine in use
  * (kiro: log in; DeepSeek or another key-based service: change the key), and the one thing to do next. Never 上游会话.
- * shortcut: there is no 重试 button yet (not in the design draft), so the next step is "再说一次"; say 「重试」 once it is drawn.
  */
 export function startFailure(message:string,p:Pick<BotProfile,"instanceId"|"model">):string {
   const kiro=isKiro(p.instanceId);
   // shortcut: DeepSeek is named from its instance or model id; another key-based service is "模型服务".
   const of=kiro?"kiro 的":/deepseek/i.test(p.instanceId+" "+p.model)?"DeepSeek 的":"模型服务的";
   if(LEVEL_UNSET.test(message))return "这次没回上：kiro 刚启动，还没准备好。再说一次试试；还不行，在「Bot 设置」里把思考强度选成「默认」。";
-  if(/quota|rate.?limit|\b429\b|\b402\b|insufficient|balance|credit/i.test(message))
+  if(QUOTA_FAILED.test(message))
     return of+"额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。";
-  if(/auth|log.?in|sign.?in|unauthori[sz]ed|credential|api.?key|forbidden|\b40[13]\b/i.test(message))return kiro
+  if(AUTH_FAILED.test(message))return kiro
     ? "我现在用不了模型：kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次，我接着做。"
     : of+" Key 用不了了（没填、填错或已失效）。打开「Bot 设置」，点「连接设置」换一个，再把这句说一次。";
   if(/model\b.{0,80}\b(?:not (?:available|found|supported)|unknown|unavailable)|unknown model|requireAvailableModel/i.test(message))
     return "选的模型现在用不了。在「Bot 设置」里换一个模型，再说一次。";
-  if(/time.?out|timed out|took too long/i.test(message))return "模型启动太慢，这次没回上。再说一次试试。";
+  if(START_TIMEOUT.test(message))return "模型启动太慢，这次没回上。再说一次试试。";
   if(/ENOENT|not installed|command not found|spawn/i.test(message))return kiro
     ? "找不到 kiro-cli，可能没装好。装好并登录后再说一次。" : "找不到模型服务的程序，可能没装好。装好后再说一次。";
   return "这次没回上："+plainStartError(message)+"。再说一次试试；还不行，打开「Bot 设置」看看模型和连接。";
@@ -572,6 +577,18 @@ async function levelFallback(origin:string,p:BotProfile,thread:string,run:Native
   }
 }
 
+// A warm Kiro session can drop the gateway before a request reaches HTTP.
+// Trust only an executor activity for this Bot's exact tool, never reply text.
+function lostProgressToolAt(lines: Entry[], server?: string) {
+  if (!server) return;
+  const id = "tool::" + server + "::task_progress";
+  const call = lines.findLast(l => {
+    if (l.role !== "bot" || l.kind !== "activity" || l.tool?.name !== "Tool Call") return false;
+    try { return JSON.parse(l.tool.input ?? "")?.tool_id === id; } catch { return false; }
+  });
+  if (call?.tool?.ok === false && call.tool.output?.includes("no longer connected")) return call.at;
+}
+
 export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordered}:NativeObservation) {
   const {profile:p,turnId}=out;
   const path="threads/"+thread;
@@ -599,7 +616,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   const last=lines.at(-1);
   const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);
   // PA-21 L2: the final reply exactly as the Bot wrote it (answer is checkedAnswer's edited copy), for the report block.
-  const partial={thread,run,...(typeof final?.text==="string"?{raw:final.text}:{})};
+  const partial={thread,run,...(typeof final?.text==="string"?{raw:final.text}:{}),
+    gatewayLostAt: lostProgressToolAt(lines, (p as Binding).main?.server)};
   if(job.state==="needs-input"){
     const open=upToOpenCard(lines).at(-1), card=open?.card;
     const action=open?.id===upToOpenCard(ordered).at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
@@ -697,7 +715,24 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines):"";
   // P1-2: a turn that never started says why, in plain words, where the owner reads it.
   if(started.length && final?.turnSucceeded!==true && !answer){
-    return {...partial,status:"FAILED",answer:startFailure(started.at(-1)!,p)};
+    const failure=started.at(-1)!;
+    // Only resubmit plain turns that never got past startup. No tools, approvals, goals or attachments.
+    const safeToRetry=!job.hidden && !childFailed && !job.nodes.some(n=>n.parentId) && !run.filename && !run.attachment &&
+      !run.goal && !run.handled?.length && !run.receipts?.length && !run.pending && !run.asked &&
+      lines.every(l=>l.role==="user" || (l.kind==="activity" && l.tool?.name?.startsWith("error: ")));
+    const kiro=isKiro(p.instanceId);
+    const service=kiro?"Kiro":/deepseek/i.test(p.instanceId+" "+p.model)?"DeepSeek":"模型服务";
+    // Provider errors may contain a credential. The disclosure receives only fixed descriptions and known codes.
+    const code=failure.match(/\b(?:401|402|403|429)\b/)?.[0];
+    const reason=plainStartError(failure);
+    const detail=service+" · "+(code?"HTTP "+code+" · ":"")+
+      (reason.startsWith("本机助手服务报错")?"无法启动模型":reason);
+    const retryHint = !safeToRetry || LEVEL_UNSET.test(failure) || QUOTA_FAILED.test(failure) ? undefined
+      : AUTH_FAILED.test(failure) ? kiro ? "Kiro 登录已过期。请在终端运行 kiro-cli login，登录后回复「重试」。"
+        : service+" 的 API Key 无法使用。请在连接设置里更新，再回复「重试」。"
+      : START_TIMEOUT.test(failure) ? "模型启动超时。回复「重试」，我会接着查。" : undefined;
+    run.startIssue=retryHint ? {detail,retryHint} : {detail};
+    return {...partial,status:"FAILED",answer:startFailure(failure,p)};
   }
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
   const undone=unfinishedAfter(lines,final);

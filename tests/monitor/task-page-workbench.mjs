@@ -172,10 +172,28 @@ try {
   assert.equal(await reader.locator(".work-group").count(), 0, "the work list is not the main view while an item is open");
   assert.match(await page.evaluate(() => location.hash), new RegExp(`^#tasks/t/${gomoku.id}/w/plan%3A[0-9a-f-]{36}$`));
   assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("work-title")), true, "focus moves to the item's heading");
-  await layer.getByText("谁").waitFor();
-  assert.match(await layer.locator(".work-facts").innerText(), /moni/);
-  await layer.locator("summary").getByText("看原话").click();
-  await layer.getByText("回复里没有可解析的 JSON 对象").waitFor();
+  const checkHeading = async status => {
+    const title = layer.locator("h1.work-title");
+    const mark = title.locator(`.work-state[data-status="${status}"]`);
+    await mark.waitFor();
+    assert.equal(await layer.locator(".work-status, .work-facts time").count(), 0);
+    assert.equal(await layer.getByText(/^(谁|何时|失败|进行中|完成)$/).count(), 0);
+    const icon = await mark.boundingBox(), label = await title.locator("span:last-child").boundingBox();
+    assert.ok(icon.x + icon.width <= label.x && Math.abs(icon.y - label.y) < 5, "status icon on the first title line");
+  };
+  await checkHeading("failed");
+  assert.equal(await layer.locator(".work-title").innerText(), "第 3 次安排没排出");
+  if (shots) await page.screenshot({ path: shots + "/plan-item.png" });
+  const disclosure = layer.locator("details.work-raw.source-details");
+  const toggle = disclosure.locator(":scope > summary");
+  assert.equal(await toggle.innerText(), "看原话");
+  assert.equal(await toggle.locator("svg").count(), 1);
+  await toggle.press("Enter");
+  const raw = disclosure.locator(".source-body");
+  await raw.getByText("回复里没有可解析的 JSON 对象").waitFor();
+  assert.ok(await raw.evaluate(el => getComputedStyle(el).borderRadius === "8px" && el.scrollWidth <= el.clientWidth));
+  await toggle.press("Space");
+  await raw.waitFor({state:"hidden"});
   await page.reload();
   await reader.locator(".work-page h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
   await reader.locator(".work-group").first().waitFor({ state: "detached" });
@@ -193,8 +211,16 @@ try {
 
   // --- two sub-Bots: three groups, attempts counted as the sub-session counts them ---
   await open(order, "订单导出加客户名称列");
-  const groups = await reader.locator(".work-actor > span:not(.work-avatar)").allInnerTexts();
+  const groups = await reader.locator(".work-actor span:not(.work-avatar)").allInnerTexts();
   assert.deepEqual(groups, ["moni", "子 Bot · 导出助手", "子 Bot · 代码助手"]);
+  assert.equal(await reader.locator(".task-card .task-meta, .task-card code, .task-card time").count(), 0);
+  assert.equal(await reader.getByRole("button", { name: "打开子会话" }).count(), 0);
+  const list = page.locator(".task-list-panel");
+  assert.equal(await list.locator(".sub-group").count(), 0);
+  const times = await list.locator(".task-row").evaluateAll(rows => rows.map(r => Date.parse(r.querySelector("time").dateTime)));
+  assert.ok(times.length >= 3 && times.every(Number.isFinite));
+  assert.deepEqual(times, [...times].sort((a, b) => b - a));
+  assert.equal(await list.locator(".task-row").filter({ hasText: "合并订单导出改动" }).count(), 1);
   const moniOrder = await reader.getByLabel("moni 做的").locator(".work-head strong").allInnerTexts();
   assert.deepEqual(moniOrder.slice(0, 2), ["接下这件事", "写好简报，交给「导出助手」（新建）"]);
   assert.ok(moniOrder.includes("验收没过（1/2 项没过）"), moniOrder.join(" | "));
@@ -207,9 +233,10 @@ try {
   assert.equal(await coder.locator(".work-item[data-kind=step]").count(), 12);
   assert.equal(await coder.locator(".work-item").last().getAttribute("data-status"), "running");
   assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 写入文件", "a running task names who runs which item now");
-  // A step's own layer: who, when, the tool; without the executor's record it says so instead of making it up.
+  // A step's own layer retains the attempt and tool; without the executor's record it says so instead of making it up.
   await coder.locator(".work-item[data-kind=step]").last().locator("button").click();
-  await layer.locator(".work-facts").getByText("子 Bot · 代码助手").waitFor();
+  await checkHeading("running");
+  await layer.locator(".work-facts").getByText("第 2 次").waitFor();
   await layer.locator(".work-sec h3").getByText("调用的工具", { exact: true }).waitFor();
   await layer.getByText("这一步没记下是哪次调用，参数和返回读不到。").waitFor();
   assert.match(await page.evaluate(() => location.hash), /\/w\/step%3A1%3A2%3A9$/);
@@ -220,6 +247,12 @@ try {
   assert.equal(view.stepCount, 9);
   assert.equal(view.work.total, (await (await page.request.get(url + "/api/monitor/tasks/" + order.id + "/work")).json()).total);
 
+  await coder.locator(".work-session").press("Enter");
+  await page.locator(".sub-readonly").waitFor();
+  await page.locator(".sub-heading").filter({ hasText: "订单导出加客户名称列" }).waitFor();
+  await page.goBack();
+  await reader.locator(".task-card h1").getByText("订单导出加客户名称列").waitFor();
+
   // --- waiting for you: the card is inside the item that asks you, once ---
   await open(merge, "合并订单导出改动");
   const ask = reader.locator(".work-item[data-status=ask]");
@@ -227,15 +260,15 @@ try {
   await ask.getByText("要你点头：合并代码").waitFor();
   assert.equal(await reader.locator(".task-confirm").count(), 1, "one card on the screen");
   assert.equal(await ask.locator(".task-confirm").count(), 1, "the card sits in the asking item");
-  // The head card: 目标 and 验收 open on click (not shown by default); 等你决定 jumps to the asking item.
+  // The head card: 目标 and 验收 open on click (not shown by default); 待回复 jumps to the asking item.
   const head = reader.locator(".task-card");
   assert.equal(await head.locator(".task-info").count(), 0);
   await head.getByRole("button", { name: "目标", exact: true }).click();
   await head.locator(".task-info").getByText("把导出改动合并到 main").waitFor();
   await head.getByRole("button", { name: "验收", exact: true }).click();
   await head.locator(".task-info").getByText(/还没到验收/).waitFor();
-  await head.getByRole("button", { name: "等你决定", exact: true }).click();
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-status")), "ask", "等你决定 moves focus to the asking item");
+  await head.getByRole("button", { name: "待回复", exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-status")), "ask", "待回复 moves focus to the asking item");
 
   // --- widths and schemes ---
   for (const scheme of ["light", "dark"]) for (const width of [360, 760, 1024]) {
@@ -255,7 +288,7 @@ try {
     }
     // The work-item layer, opened by its address.
     await page.evaluate(([id, w]) => { location.hash = `#tasks/t/${id}/w/${encodeURIComponent(w)}`; }, [order.id, "step:1:2:9"]);
-    await reader.locator(".work-page h1.work-title").waitFor();
+    await checkHeading("running");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${scheme}/${width}/workitem: nothing overflows`);
     if (scheme === "dark") {
       const [r, g, b] = (await reader.evaluate(el => getComputedStyle(el).backgroundColor)).match(/\d+/g).map(Number);

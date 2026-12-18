@@ -147,10 +147,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .review-opinion textarea { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid #dce2e9; border-radius: 5px; color: #526176; background: #fff; resize: vertical; font: inherit; font-size: 13px; line-height: 1.5; }
 .review-opinion textarea:focus { outline: 2px solid rgba(44, 107, 201, .18); border-color: #7fa7de; }
 .review-opinion .form-error { display: block; margin-top: 5px; }
-.skill-guidance-review { margin: 9px 0; padding: 8px 10px; border: 1px solid #e0e6ee; border-radius: 7px; color: #65748a; font-size: 12px; }
-.skill-guidance-review summary { cursor: pointer; color: #496b99; font-weight: 650; }
-.skill-guidance-review p { overflow-wrap: anywhere; }
-.skill-guidance-review pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border-radius: 5px; background: #f5f7fa; color: #566477; font: inherit; line-height: 1.5; }
+.skill-guidance-review pre { max-height: 220px; overflow: auto; }
 .rule-preview { margin: 10px 0; padding: 9px; border: 1px solid #e0e8f2; border-radius: 7px; background: #f8fbff; }
 .rule-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
 .rule-preview-header p { margin: 0; color: #657289; font-size: 12px; line-height: 1.5; }

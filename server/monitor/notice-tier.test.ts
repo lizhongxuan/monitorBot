@@ -35,7 +35,7 @@ describe("D1 告知分档", () => {
   });
 });
 
-describe("D1 等你决定计数", () => {
+describe("D1 待回复计数", () => {
   it("the total is the sum of the four parts; bad parts count as 0", () => {
     const p = pendingSplit({ main: 1, tasks: 4, anomalies: 8, monitors: 3 });
     expect(p.total).toBe(16);
@@ -43,10 +43,10 @@ describe("D1 等你决定计数", () => {
     expect(pendingSplit({ main: -1, tasks: Number.NaN, anomalies: 1.5, monitors: 2 })).toEqual({ main: 0, tasks: 0, anomalies: 0, monitors: 2, total: 2 });
     expect(pendingAddsUp({ main: 1, tasks: 1, anomalies: 1, monitors: 1, total: 5 })).toBe(false);
   });
-  it("labels the split in the design's order, with 等你决定 as the only wording", () => {
+  it("labels the split in the design's order, with 待回复 as the only wording", () => {
     const label = pendingLabel(pendingSplit({ main: 1, tasks: 4, anomalies: 8, monitors: 3 }));
-    expect(label).toBe("一共 16 件等你决定：任务 4 + 异常 8 + 监控 3 + moni 要你定的 1");
-    expect(pendingLabel(pendingSplit({ main: 1, tasks: 0, anomalies: 0, monitors: 0 }), "小助")).toBe("一共 1 件等你决定：任务 0 + 异常 0 + 监控 0 + 小助 要你定的 1");
+    expect(label).toBe("一共 16 件待回复：任务 4 + 异常 8 + 监控 3 + moni 要你定的 1");
+    expect(pendingLabel(pendingSplit({ main: 1, tasks: 0, anomalies: 0, monitors: 0 }), "小助")).toBe("一共 1 件待回复：任务 0 + 异常 0 + 监控 0 + 小助 要你定的 1");
     expect(label).not.toMatch(/待你确认|待确认/);
   });
 });

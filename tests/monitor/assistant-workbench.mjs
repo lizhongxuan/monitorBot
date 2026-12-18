@@ -24,7 +24,8 @@ const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=
 const database = new MonitorDatabase(pool);
 let browser, app;
 
-const at = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+const fixtureTime = Date.now();
+const at = minutes => new Date(fixtureTime - minutes * 60000).toISOString();
 let legacyId = null;
 const statuses = ["RUNNING", "QUEUED", "NEEDS_CONFIRM", "PAUSED", "UNKNOWN", "DONE", "FAILED", "CHECKING"];
 const bots = ["代码助手", "测试看护"];
@@ -83,10 +84,9 @@ try {
       return route.fulfill({ json: { items, counts: counts(items), cursor: "1" } });
     });
     await page.route(/\/api\/monitor\/sessions(\?.*)?$/, route => route.fulfill({ json: { main: null, items: [] } }));
-    // The one 等你决定 source, with the rows it is counted from (here: the mocked tasks waiting on you, and one 异常).
+    // The one 待回复 source, with the rows it is counted from (here: only the mocked tasks waiting on you).
     await page.route(/\/api\/monitor\/pending$/, route => {
-      const items = [...tasks().filter(t => t.status === "NEEDS_CONFIRM").map(t => ({ part: "tasks", kind: "task", id: t.id, title: t.title, taskId: t.id })),
-        { part: "anomalies", kind: "event", id: "00000000-0000-4000-8000-000000000901", title: "候选版本遗漏修复", taskId: null }];
+      const items = tasks().filter(t => t.status === "NEEDS_CONFIRM").map(t => ({ part: "tasks", kind: "task", id: t.id, title: t.title, taskId: t.id, updatedAt: t.updatedAt }));
       const n = p => items.filter(i => i.part === p).length;
       return route.fulfill({ json: { main: n("main"), tasks: n("tasks"), anomalies: n("anomalies"), monitors: n("monitors"), total: items.length, items } });
     });
@@ -104,12 +104,22 @@ try {
   const ready = () => page.waitForFunction(() => document.querySelector(".mb-stream .mb-reply") && !/读取对话/.test(document.querySelector(".mb-stream")?.textContent ?? ""));
   await page.goto(url);
   await page.locator("select").first().selectOption("fixture-super-admin");
+  let releaseMain;
+  const mainReady = new Promise(resolve => { releaseMain = resolve; });
+  await page.route("**/api/monitor/sessions/main", async route => {
+    await mainReady;
+    await route.continue();
+  }, { times: 1 });
   await click("进入本地演示");
   await page.getByLabel("给 moni 发消息").waitFor();
+  await field().fill("你是谁");
+  assert.equal(await page.locator(".mb-compose button[type=submit]").isDisabled(), true);
+  releaseMain();
 
   // Personal-assistant home, no guide, no assistant picker or direct chat.
   // The composer appears before the main transcript finishes loading; wait for the welcome.
   await page.getByText("今天要我帮你做点什么？").waitFor();
+  await expectValue("你是谁");
   const body = await page.locator("body").innerText();
   assert.match(body, /今天要我帮你做点什么？/);
   assert.match(body, /moni · 你的个人助理/);
@@ -122,12 +132,72 @@ try {
   await page.keyboard.press("Escape");
   await page.locator("body").click({ position: { x: 700, y: 400 } });
 
-  // The first message creates the main session; the reply is the personal-assistant introduction.
+  // Even the first send must use the resolved main session.
+  const firstSend = page.waitForResponse(res => res.url().endsWith("/chats/messages") && res.request().method() === "POST");
   await field().fill("你是谁");
   await field().press("Enter");
   await page.locator(".mb-reply").getByText(/^我是 moni，你的个人助理。你交代的事我会安排好、跟到底/).waitFor();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].nativeBot, undefined);
+
+  // The clipboard stays inside this test page. Quoting and cancelling keep the typed draft.
+  const firstChat = await (await firstSend).json();
+  assert.equal(sent[0].chatId, firstChat.id);
+  const intro = page.locator(".mb-stream .mb-reply").first();
+  await page.mouse.move(1, 1);
+  assert.equal(await intro.locator(".message-tools").evaluate(el => getComputedStyle(el).opacity), "0");
+  await intro.hover();
+  assert.match(await intro.locator(".message-tools time").innerText(), /\d\d:\d\d/);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copied = text; } } }));
+  await intro.getByLabel("复制消息").click();
+  assert.equal(await page.evaluate(() => window.copied), firstChat.messages.at(-1).content);
+  await field().fill("再具体点");
+  await intro.hover();
+  await intro.getByLabel("引用消息").click();
+  const strip = page.locator(".mb-compose form .reply-strip");
+  assert.match(await strip.innerText(), /正在回复 moni/);
+  assert.equal(await field().inputValue(), "再具体点");
+  await page.waitForFunction(() => document.activeElement === document.querySelector(".mb-compose textarea"));
+  for (const width of [931, 390]) {
+    await page.setViewportSize({width,height:758});
+    await intro.hover();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert(await strip.evaluate(el => el.scrollWidth <= el.clientWidth && el.offsetHeight < 75));
+    if (shots) await page.screenshot({ path: shots + "/" + width + "-reply.png" });
+  }
+  await page.setViewportSize({width:1440,height:900});
+  await click("取消引用");
+  assert.equal(await strip.count(), 0);
+  assert.equal(await field().inputValue(), "再具体点");
+  const mine = page.locator(".mb-mine").first();
+  await mine.hover();
+  await mine.getByLabel("引用消息").click();
+  assert.match(await strip.innerText(), /正在回复\s*我/);
+  await intro.hover();
+  await intro.getByLabel("引用消息").click();
+  await page.reload();
+  await ready();
+  await expectValue("再具体点");
+  assert.match(await strip.innerText(), /正在回复 moni/);
+  await page.route("**/api/monitor/chats/messages", route => route.fulfill({status:503, body:""}), {times:1});
+  await field().press("Enter");
+  await page.locator(".mb-compose [role=alert]").waitFor();
+  await expectValue("");
+  assert.match(await strip.innerText(), /正在回复 moni/);
+  const retryId = sent.at(-1).requestId;
+  // Simulate the assistant response here. chat.test.ts exercises the real routes and thread adapter.
+  await page.route("**/api/monitor/chats/messages", route => {
+    const { message, replyTo } = route.request().postDataJSON();
+    return route.fulfill({json:{...firstChat,messages:[...firstChat.messages,
+      {id:randomUUID(),role:"USER",content:message,replyTo,createdAt:new Date().toISOString()}]}});
+  }, {times:1});
+  await page.getByRole("button", { name: "重试原消息" }).click();
+  await page.locator(".mb-mine .sent-quote").waitFor();
+  assert.equal(sent.at(-1).requestId, retryId);
+  assert.equal(sent.at(-1).message, "再具体点");
+  assert.deepEqual(sent.at(-1).replyTo, {author:"moni",text:firstChat.messages.at(-1).content});
+  assert.equal(await strip.count(),0);
+  await expectValue("");
 
   // Final verify P2-1/P2-2/P2-3: 上游会话 is the design draft's centred dialog; every row is titled by the task,
   // starts at the same left edge, and says the model as Bot 设置 does.
@@ -179,12 +249,12 @@ try {
   await page.reload();
   await page.locator(".mb-reply").getByText(/^我是 moni/).first().waitFor();
 
-  // 20+ sub-sessions. Design round 11: the left column is moni (with the one 等你决定 number) and every sub-session
-  // in one list, newest first; the right column is the task list (等你决定 / 进行中 / 已暂停 / 已完成) with a magnifier.
+  // 20+ sub-sessions. Design round 11: the left column is moni (with the one 待回复 number) and every sub-session
+  // in one list, newest first; the right column is the same recent task list as the task page.
   const side = page.locator(".mb-workspace > .mb-side");
   const rail = page.locator(".mb-workspace > .mb-rail");
   await side.locator(".mb-sub-row").first().waitFor();
-  await side.locator(".mb-main-entry .entry-count").getByText("4", { exact: true }).waitFor();
+  await side.locator(".mb-main-entry .entry-count").getByText("3", { exact: true }).waitFor();
   assert.equal(await side.locator(".sub-group").count(), 0);
   // 2026-12-17: the list head is 「子会话」 and one 「+」 (新建 moni 会话).
   assert.equal(await side.locator(".sub-head h3").innerText(), "子会话");
@@ -195,35 +265,56 @@ try {
   const first = side.locator(".mb-sub-row").first();
   assert.equal(await first.locator(".sub-meta").innerText(), "测试看护");
   assert.match(await first.locator(".sub-row-head time").innerText(), /^(\d\d\/\d\d )?\d\d:\d\d$/);
-  assert.doesNotMatch(await side.locator(".mb-sub-row").allInnerTexts().then(t => t.join("\n")), /运行中|排队|等你决定|已暂停|失败|已完成|待核对|验收中|安排/);
+  assert.doesNotMatch(await side.locator(".mb-sub-row").allInnerTexts().then(t => t.join("\n")), /运行中|排队|待回复|已暂停|失败|已完成|待核对|验收中|安排/);
   const long = side.locator(".mb-sub-row").filter({ hasText: "依赖升级检查" });
   assert.equal(await long.getAttribute("title"), tasks()[3].title);
   assert(await long.locator("strong").evaluate(el => el.scrollWidth > el.clientWidth), "long titles are truncated");
-  await rail.locator(".sub-group").first().waitFor();
-  const heads = async () => (await rail.locator(".sub-group > h4, .sub-group > summary").allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim());
-  // 等你决定 is the one number (3 tasks + 1 异常 = 4); a paused task is not 进行中; 已完成 says its failures apart.
-  assert.deepEqual(await heads(), ["等你决定 4", "进行中 11", "已暂停 3", "已完成 3 · 2 件没完成"]);
-  assert.deepEqual(await rail.locator(".decision-row .sub-meta").allInnerTexts(), ["任务", "任务", "任务", "异常 · 在「异常」页"]);
-  assert.equal(await rail.locator("details.sub-group").evaluate(el => el.open), false);
+  const readList = panel => panel.locator(".task-row").evaluateAll(rows => rows.map(row => ({
+    title: row.querySelector("strong").textContent, status: row.querySelector(".pill").textContent,
+    line: row.querySelector(".sub-meta").textContent, time: row.querySelector("time").textContent,
+    at: Date.parse(row.querySelector("time").dateTime),
+  })));
+  await rail.locator(".task-row").first().waitFor();
+  const mainList = await readList(rail);
+  assert.equal(await rail.locator(".sub-group, details").count(), 0);
+  assert.equal(await side.getByRole("button", { name: "工具", exact: true }).count(), 0);
+  await side.getByRole("button", { name: "Bot 设置", exact: true }).waitFor();
+  assert.equal(mainList.length, 22);
+  const taskTab = rail.getByRole("tab", { name: "任务，运行中 3" });
+  assert.equal(await taskTab.getAttribute("aria-selected"), "true");
+  await taskTab.press("ArrowRight");
+  const alerts = rail.getByRole("tab", { name: /^异常，未查看/ });
+  assert.equal(await alerts.getAttribute("aria-selected"), "true");
+  assert.equal(await rail.locator(".task-row, input[type=checkbox]").count(), 0);
+  await alerts.press("ArrowLeft");
+  assert.deepEqual(await readList(rail), mainList);
+  assert.equal(mainList.filter(r => r.status === "待回复").length, 3);
+  assert.equal(mainList.filter(r => r.status === "已暂停").length, 3);
+  assert.equal(mainList.filter(r => r.status === "已完成").length, 3);
+  assert.equal(mainList.filter(r => r.status === "没做成").length, 2);
+  assert.ok(!mainList.some(r => r.title === "候选版本遗漏修复"));
+  assert.ok(mainList.every((r, i) => Number.isFinite(r.at) && r.time && (!i || r.at <= mainList[i - 1].at)));
   // The magnifier opens the search box with the cursor in it; Esc closes it and clears the words.
   assert.equal(await rail.locator('input[aria-label="搜索任务"]').count(), 0);
   await rail.getByRole("button", { name: "搜索任务" }).click();
   assert.equal(await rail.locator('input[aria-label="搜索任务"]').evaluate(el => el === document.activeElement), true);
   await rail.locator('input[aria-label="搜索任务"]').fill("代码助手");
-  assert.equal(await rail.locator(".task-row:not(.decision-row):visible").count(), 8);
+  assert.equal(await rail.locator(".task-row:visible").count(), 11);
   await rail.locator('input[aria-label="搜索任务"]').press("Escape");
   assert.equal(await rail.locator('input[aria-label="搜索任务"]').count(), 0);
   await page.waitForFunction(() => document.activeElement?.matches(".mb-rail .task-search-toggle"), null, { timeout: 2000 });
   await rail.getByRole("button", { name: "搜索任务" }).click();
-  await rail.locator('input[aria-label="搜索任务"]').fill("没有这个");
-  // As the design: 等你决定 keeps its head (the number still waits) and says nothing matched; no task row is left.
-  await rail.locator(".sub-group[data-group=ask]").getByText("没有符合的").waitFor();
+  await rail.locator('input[aria-label="搜索任务"]').fill("候选版本遗漏修复");
+  await rail.getByText("没有符合条件的任务").waitFor();
+  assert.equal(await taskTab.locator(".count").innerText(), "3");
   assert.equal(await rail.locator(".task-row").count(), 0);
   await rail.locator('input[aria-label="搜索任务"]').press("Escape");
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
-  // An old #tasks/<filter> address opens the 任务 page at that group (已完成 unfolds); a task row opens its detail there.
+  // An old #tasks/<filter> address still reaches the first matching row; a task row opens its detail there.
   await page.evaluate(() => { location.hash = "#tasks/done"; });
-  await page.waitForFunction(() => document.querySelector(".task-list-panel details.sub-group[data-group=done]")?.hasAttribute("open"));
+  await page.locator(".task-list-panel .task-row[data-group=done]").first().waitFor();
+  assert.equal(await page.locator(".task-list-panel .sub-group").count(), 0);
+  assert.deepEqual(await readList(page.locator(".task-list-panel")), mainList);
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
   await rail.locator('.task-row[data-row="task:00000000-0000-4000-8000-000000000002"]').click();
   await page.locator(".task-reader h1").getByText("示例任务 2").waitFor();
@@ -234,15 +325,15 @@ try {
   assert.equal(await page.locator(".task-dock").count(), 0);
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
 
-  // Keyboard: arrows move through the list, focus is visible; 已完成 stays open after a reload once opened.
+  // Keyboard: arrows move through the list, focus is visible; completed tasks stay visible after reload.
   await side.getByRole("button", { name: "主会话 · moni" }).focus();
   await page.keyboard.press("ArrowDown");
   assert(await page.evaluate(() => document.activeElement?.classList.contains("mb-sub-row")));
   assert.notEqual(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), "none");
-  await rail.locator("details.sub-group > summary").click();
   await page.reload();
-  await rail.locator("details.sub-group").waitFor();
-  assert.equal(await rail.locator("details.sub-group").evaluate(el => el.open), true);
+  await rail.locator(".task-row").first().waitFor();
+  await rail.locator(".task-row[data-group=done]").first().waitFor();
+  assert.deepEqual(await readList(rail), mainList);
 
   // A sub-Bot's sub-session is read-only; "在主会话里说" returns with a prefilled draft.
   await field().fill("主会话里的草稿");
@@ -252,7 +343,11 @@ try {
   assert.equal(await page.locator(".mb-compose textarea").count(), 0);
   await page.locator(".sub-readonly").getByText("子会话只读。要补充或改方向，在主会话告诉 moni。").waitFor();
   // Design round 11: the sub-session's right column is the same task list, with this task marked.
+  await alerts.click();
+  await rail.getByRole("tabpanel", { name: "未查看的异常" }).waitFor();
+  await taskTab.click();
   await rail.locator(".rail-tasks .task-row[aria-current]").filter({ hasText: "订单导出加客户名称列" }).waitFor();
+  assert.deepEqual(await readList(rail), mainList);
   // R9: one way back (the header's ‹ 主会话) and one way to say something (the read-only bar); the rail has neither.
   assert.equal(await rail.getByRole("button", { name: /回主会话|在主会话里说/ }).count(), 0);
   assert.equal(await page.getByRole("button", { name: /回主会话|在主会话里说|主会话$/ }).count(), 2);
@@ -303,7 +398,12 @@ try {
   // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
   await side.getByRole("button", { name: "Bot 设置" }).click();
   const settings = page.getByRole("dialog", { name: "Bot 设置" });
-  assert.match(await settings.innerText(), /主 Bot[\s\S]*子 Bot[\s\S]*只读/);
+  await settings.getByRole("tab", {name:"主 Bot", selected:true}).waitFor();
+  await settings.getByRole("tab", {name:"子 Bot"}).click();
+  const subPanel = settings.getByRole("tabpanel", {name:"子 Bot"});
+  await subPanel.getByText("代码助手", {exact:true}).waitFor();
+  assert.match(await subPanel.innerText(), /只读/);
+  await settings.getByRole("tab", {name:"主 Bot"}).click();
   assert.doesNotMatch(await settings.innerText(), /新建助手|切换|绑定并使用|编辑/);
   await settings.getByLabel("主 Bot 名称").fill("代码助手");
   await settings.getByRole("button", { name: "保存名字" }).click();
@@ -321,15 +421,182 @@ try {
   await page.getByLabel("给 小助 发消息").waitFor();
   await ready();
 
+  // The event stream can end before history settles. Keep the preview and the next draft until then.
+  const liveTurn = randomUUID();
+  const liveMessage = {id:liveTurn,role:"USER",content:"讲个故事",createdAt:new Date().toISOString()};
+  const working = {...firstChat, nativeBot:"moni", status:"WORKING", liveTurn, messages:[liveMessage]};
+  const historyUrl = "**/api/monitor/chats/" + firstChat.id;
+  const another = {...liveMessage,id:randomUUID(),content:"另外整理五月订单"};
+  let pending = working, settled = false;
+  await page.route(historyUrl, route => route.fulfill({json:settled ? {...firstChat, messages:[
+    liveMessage, {id:liveTurn+"-reply",role:"ASSISTANT",content:"小船靠岸了。",createdAt:liveMessage.createdAt},
+    another, {id:another.id+"-reply",role:"ASSISTANT",content:"已单独接下五月订单。",createdAt:another.createdAt},
+  ]} : pending}));
+  await page.route(historyUrl+"/stream/"+liveTurn, route => route.fulfill({
+    contentType:"text/event-stream",body:'data: "小船"\n\ndata: "小船靠岸"\n\n',
+  }));
+  await page.route("**/api/monitor/chats/messages",route=>route.fulfill({json:working}),{times:1});
+  await field().fill(liveMessage.content);
+  await field().press("Enter");
+  const preview = page.locator(".mb-streaming");
+  await preview.getByText("小船靠岸",{exact:true}).waitFor();
+  assert.equal(await preview.locator(".message-tools").count(),0);
+  assert.equal(await field().getAttribute("placeholder"),"输入消息…");
+  assert.equal(await page.locator(".mb-compose button[type=submit]").innerText(),"发送");
+  await page.route("**/api/monitor/chats/messages", route => {
+    assert.equal(route.request().postDataJSON().localOnly,undefined);
+    pending = {...working, routing:[another.id], messages:[liveMessage,another]};
+    return route.fulfill({json:pending});
+  },{times:1});
+  await field().fill(another.content);
+  await field().press("Enter");
+  const checking = page.getByText(/正在核对进行中的任务/);
+  await checking.waitFor();
+  const history = await page.locator(".mb-transcript").innerText();
+  assert.ok(history.indexOf("小船靠岸") >= 0 && history.indexOf("小船靠岸") < history.indexOf(another.content));
+  await field().fill("下一句");
+  settled = true;
+  await checking.waitFor({state:"hidden"});
+  await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
+  await page.getByText("小船靠岸了。",{exact:true}).waitFor();
+  assert.equal(await preview.count(),0);
+  assert.equal(await page.locator(".mb-reply").filter({hasText:"小船"}).count(),1);
+  assert.equal(await field().inputValue(),"下一句");
+  await page.unroute(historyUrl);
+
+  // Hold the first HTTP response itself. A second send must reach the server before it is released.
+  const firstNews = {...liveMessage, id:randomUUID(), content:"看看最近有什么 AI 新闻"};
+  const secondNews = {...liveMessage, id:randomUUID(), content:"再看看最近有什么小孩相关的新闻"};
+  const slowChat = {...working, liveTurn:firstNews.id, messages:[firstNews]};
+  let releaseFirst, delayedId, received;
+  const held = new Promise(resolve => { releaseFirst = resolve; });
+  await page.route(historyUrl, route => route.fulfill({json:received ?? slowChat}));
+  await page.route(historyUrl+"/stream/"+firstNews.id, route => route.fulfill({
+    contentType:"text/event-stream",body:'data: "正在整理新闻"\\n\\n'
+  }));
+  await page.route("**/api/monitor/chats/messages", async route => {
+    const body = route.request().postDataJSON();
+    assert.equal(body.localOnly,undefined);
+    if (body.message === firstNews.content) {
+      delayedId=body.requestId;
+      await held;
+      return route.fulfill({json:{...slowChat,acceptedRequestId:delayedId}});
+    }
+    assert.equal(body.message,secondNews.content);
+    assert.notEqual(body.requestId,delayedId);
+    received={...slowChat, messages:[firstNews,secondNews], routing:[secondNews.id],
+      acceptedRequestId:body.requestId, acceptedRequestIds:[delayedId,body.requestId]};
+    return route.fulfill({json:received});
+  },{times:2});
+  await field().fill(firstNews.content);
+  await field().press("Enter");
+  await page.locator(".mb-receipt").filter({hasText:"发送中"}).waitFor();
+  await field().fill(secondNews.content);
+  assert.equal(await field().isEditable(),true);
+  assert.equal(await page.locator(".mb-compose button[type=submit]").isEnabled(),true);
+  await page.locator(".mb-compose button[type=submit]").click();
+  await checking.waitFor({timeout:4000});
+  assert.equal(await field().evaluate(el => el === document.activeElement),true);
+  assert.equal(await page.locator(".mb-mine").filter({hasText:firstNews.content}).count(),1);
+  assert.equal(await page.locator(".mb-mine").filter({hasText:secondNews.content}).count(),1);
+  await field().fill("留着的第三句");
+  const delayedDone=page.waitForResponse(r=>r.url().endsWith("/chats/messages") && r.request().postDataJSON().requestId===delayedId);
+  releaseFirst();
+  await delayedDone;
+  await page.locator(".mb-receipt").waitFor({state:"hidden"});
+  assert.equal(await field().inputValue(),"留着的第三句");
+  assert.equal(await page.locator(".mb-compose [role=alert]").count(),0);
+  await checking.waitFor();
+  // A failed send cannot stop the previous stream or block another send.
+  await page.route("**/api/monitor/chats/messages",route=>route.fulfill({status:503,body:""}),{times:1});
+  await field().press("Enter");
+  await page.getByRole("button",{name:"重试原消息"}).waitFor();
+  const later = {...liveMessage,id:randomUUID(),content:"继续发第四句"};
+  await page.route("**/api/monitor/chats/messages",route=>{
+    assert.equal(route.request().postDataJSON().localOnly,undefined);
+    received={...firstChat,messages:[firstNews,secondNews,later],acceptedRequestId:route.request().postDataJSON().requestId};
+    return route.fulfill({json:received});
+  },{times:1});
+  await field().fill(later.content);
+  await field().press("Enter");
+  await checking.waitFor({state:"hidden",timeout:4000});
+  await page.getByText(later.content,{exact:true}).waitFor();
+  await page.getByRole("button",{name:"不再重试"}).click();
+  await page.unroute(historyUrl);
+
+  // Startup troubleshooting is optional. A quoted retry sends just the original, through the normal message route.
+  const failedId = randomUUID(), createdAt = new Date().toISOString();
+  const question = "看看今天的模型更新";
+  const explanation = "Kiro 登录已过期。请在终端运行 kiro-cli login，登录后回复「重试」。";
+  await page.route("**/api/monitor/chats/messages", route => route.fulfill({json: {...firstChat, status: "FAILED", messages: [
+    {id:failedId, role:"USER", content:question, createdAt},
+    {id:failedId+"-reply", role:"ASSISTANT", content:explanation, createdAt,
+      startIssue:{detail:"Kiro · HTTP 401 · 登录已过期", retryable:true}}
+  ]}}), {times:1});
+  await field().fill(question);
+  await field().press("Enter");
+  const failure = page.locator(".mb-reply").filter({has:page.locator(".model-err")});
+  await failure.locator(".model-cmd").waitFor();
+  await failure.locator("summary").press("Enter");
+  await failure.getByText(/HTTP 401/).waitFor();
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { window.copied = text; } } }));
+  await failure.hover();
+  await failure.getByLabel("复制消息").click();
+  assert.equal(await page.evaluate(() => window.copied), explanation);
+  if (shots) await page.screenshot({path:shots+"/error-details.png"});
+  await failure.getByLabel("引用消息").click();
+  assert.doesNotMatch(await strip.innerText(), /401|错误详情/);
+  await page.route("**/api/monitor/chats/messages", route => route.fulfill({json:firstChat}), {times:1});
+  await field().fill("重试");
+  await field().press("Enter");
+  await failure.waitFor({state:"detached"});
+  assert.equal(sent.at(-1).message, question);
+  assert.equal(sent.at(-1).replyTo, undefined);
+  assert.notEqual(sent.at(-1).requestId, sent.at(-2).requestId);
+  await expectValue("");
+  assert.equal(await strip.count(), 0);
+
+  // A model that already explained the outage needs just one actionable link.
+  const interrupted = /\/api\/monitor\/chats\/[a-f0-9-]{36}(\?|$)/;
+  await page.route(interrupted, async route => {
+    const response = await route.fetch();
+    const view = await response.json();
+    const answer = view.messages.findLast(m => m.role === "ASSISTANT");
+    answer.content = "现在查不到（工具没连上），点任务列表里那一件看每一步。";
+    view.toolsUnavailable = answer.id;
+    return route.fulfill({ response, json: view });
+  });
+  await page.reload();
+  await ready();
+  const unavailable = page.locator(".mb-reply").filter({ hasText: "工具没连上" });
+  await unavailable.getByRole("button", { name: "打开任务列表" }).waitFor();
+  assert.equal(((await unavailable.innerText()).match(/查不到/g) ?? []).length, 1);
+  await page.unroute(interrupted);
+
   // Full quit and relaunch: drafts and the pending request ID survive (storage state only).
   await field().fill("现在有哪些未关闭的告警？");
   let lost = 0;
   await page.route("**/api/monitor/chats/messages", async route => {
-    if (lost++ === 0) { await route.fetch(); return route.fulfill({ status: 503, body: "" }); }
+    if (lost++ === 0) return route.fulfill({ status: 503, body: "" });
     return route.continue();
   });
+  await page.evaluate(() => {
+    window.startedSend = 0;
+    document.addEventListener("keydown", e => { if (e.key === "Enter") window.startedSend = performance.now(); }, { once: true, capture: true });
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".mb-mine .mb-receipt")?.textContent.includes("发送中")) {
+        window.echoMs = performance.now() - window.startedSend;
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   await field().press("Enter");
+  await field().fill("下一句草稿");
   await page.locator(".mb-compose [role=alert]").waitFor();
+  const ms = await page.evaluate(() => window.echoMs);
+  console.log("optimistic echo ms", ms);
+  assert(ms >= 0 && ms < 100);
   const state = await context.storageState();
   await context.close();
   context = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: state });
@@ -337,15 +604,39 @@ try {
   await page.goto(url + "/#chat/main");
   await page.getByLabel("给 小助 发消息").waitFor();
   await ready();
-  assert.equal(await field().inputValue(), "现在有哪些未关闭的告警？");
-  await field().press("Enter");
-  // The first attempt was committed before its reply was lost; wait for the retry's reply.
-  await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "", null, { timeout: 20000 });
+  assert.equal(await field().inputValue(), "下一句草稿");
+  const retry = page.getByRole("button", { name: "重试原消息" });
+  await retry.click();
+  await page.locator(".mb-mine .mb-receipt").filter({ hasText: /发送中|未收到回执/ }).waitFor({ state: "hidden" });
   const retries = sent.filter(s => s.message === "现在有哪些未关闭的告警？");
   assert.equal(retries.length, 2);
   assert.equal(retries[0].requestId, retries[1].requestId);
   assert.equal(await page.locator(".mb-mine").filter({ hasText: "现在有哪些未关闭的告警？" }).count(), 1);
-  assert.equal(await field().inputValue(), "");
+  assert.equal(await field().inputValue(), "下一句草稿");
+  // A lost reply after commit is reconciled from history without sending again.
+  await page.route("**/api/monitor/chats/messages", async route => {
+    const receipt = await route.fetch();
+    assert.equal(receipt.ok(), true, "expected accepted message, status " + receipt.status());
+    const committed = await receipt.json();
+    assert.equal(committed.acceptedRequestId, route.request().postDataJSON().requestId);
+    // Another window can finish a later turn before the sender reopens this page.
+    const other = await page.request.post(url + "/api/monitor/chats/messages", {
+      headers: { "x-csrf-token": (await (await page.request.get(url + "/api/monitor/session")).json()).csrfToken },
+      data: { chatId: committed.id, requestId: randomUUID(), message: "你是谁" },
+    });
+    assert.equal(other.ok(), true);
+    assert.notEqual((await other.json()).acceptedRequestId, committed.acceptedRequestId);
+    return route.fulfill({ status: 503, body: "" });
+  }, { times: 1 });
+  await field().fill("你是谁？");
+  await field().press("Enter");
+  await page.locator(".mb-compose [role=alert]").waitFor();
+  await page.reload();
+  await ready();
+  await page.locator(".mb-mine").filter({ hasText: "你是谁？" }).first().waitFor();
+  await page.getByRole("button", { name: "重试原消息" }).waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".mb-mine").filter({ hasText: "你是谁？" }).count(), 1);
+  await field().fill("");
 
   // Old links: #chat/<id> opens that chat as a read-only sub-session, #chat/main the main session.
   await page.goto(url + "/#chat/" + legacyId);
@@ -367,11 +658,16 @@ try {
   await page.locator(".mb-stream .mb-reply").first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-sub.png" });
-  await click("主会话");
+  const subReply = page.locator(".mb-stream .mb-reply").first();
+  await subReply.hover();
+  await subReply.getByLabel("引用消息").click();
   await page.getByLabel("给 小助 发消息").waitFor();
   assert.equal(await field().inputValue(), "窄屏草稿");
+  await page.locator(".reply-strip").getByText(/正在回复\s*代码助手/).waitFor();
+  await click("取消引用");
+  await expectValue("窄屏草稿");
   await click("查看详情");
-  await page.getByRole("dialog", { name: "详情" }).locator(".rail-tasks h3").getByText("任务", { exact: true }).waitFor();
+  await page.getByRole("dialog", { name: "详情" }).getByRole("tab", { name: /^任务，运行中/ }).waitFor();
   await page.keyboard.press("Escape");
   if (shots) {
     await page.setViewportSize({ width: 1440, height: 900 });

@@ -6,6 +6,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import { frozenChecksDir, runSandboxed, sandboxDir, type SandboxRun } from "../sandbox.ts";
 import type { Check } from "./spec.ts";
 import { safeRelative, within } from "./spec.ts";
+import { selectionName, selectionProblem } from "./selection.ts";
 
 // PA-05 independent verifier. It reads the task's workspace on this machine
 // and never the sub-Bot's own report. P0-3: test and exit-code checks run the
@@ -34,6 +35,7 @@ const CLOCK_SLACK_MS = 2_000;
 
 export function checkName(c: Check): string {
   switch (c.kind) {
+    case "row_selection": return selectionName;
     case "file_exists": return `文件存在 ${c.path}`;
     case "csv_header": return `CSV 表头含 ${c.columns.join("、")}（${c.path}）`;
     case "file_contains": return `${c.path} 含“${c.text}”`;
@@ -367,6 +369,10 @@ async function one(workspace: string, c: Check, since: number, reply: string | u
   if ("error" in file) return { name, ok: false, detail: file.error };
   const fail = (detail: string) => ({ name, ok: false, detail });
   switch (c.kind) {
+    case "row_selection": {
+      const problem = selectionProblem(c, file.text);
+      return problem ? fail(problem) : { name, ok: true };
+    }
     case "file_exists": return { name, ok: true };
     case "csv_header": {
       const header = csvHeader(file.text);

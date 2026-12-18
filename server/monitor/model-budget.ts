@@ -121,12 +121,14 @@ export async function taskBudgetLeft(tx: StoreTransaction, given?: number): Prom
   const used = Number((await tx.query<{ n: number }>(`SELECT
       (SELECT count(*) FROM monitor_task_plans WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
          AND created_at >= date_trunc('day', clock_timestamp()))::int
+    + (SELECT coalesce(sum(CASE WHEN routing->>'rechecked'='true' THEN 2 ELSE 1 END),0) FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+         AND routing IS NOT NULL AND created_at >= date_trunc('day', clock_timestamp()))::int
     + (SELECT count(*) FROM monitor_managed_bot_runs WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
          AND started_at >= date_trunc('day', clock_timestamp()))::int AS n`, keys)).rows[0]?.n ?? 0);
   return { used, limit, left: Math.max(0, limit - used) };
 }
 export const taskBudgetNote = (b: { used: number; limit: number }) =>
-  `今天主 Bot 和子 Bot 已调用 ${b.used} 次，到了每日上限 ${b.limit}（「我的设置」里的「一天最多开任务」），明天自动继续`;
+  `今天主 Bot 和子 Bot 已调用 ${b.used} 次，到了每日上限 ${b.limit}（「设置」里的「一天最多开任务」），明天自动继续`;
 
 /** Over the daily limit: audited once per day; the event is left to a person by rule (UNKNOWN 待确认). */
 export async function reportModelBudgetExceeded(tx: StoreTransaction, budget: { used: number; limit: number }, sourceEventId: string): Promise<void> {

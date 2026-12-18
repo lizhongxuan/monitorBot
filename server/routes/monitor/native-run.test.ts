@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -478,6 +478,22 @@ describe("Kiro ACP integration",()=>{
     const refused=await nativeTurn(origin,call);
     expect(refused.status).toBe("FAILED");
     expect(refused.answer).toContain("这次没回上：kiro 刚启动，还没准备好");
+  });
+
+  it("discloses a fixed startup diagnostic and only suggests retry before any action", async () => {
+    const lines: import('./native-run.ts').NativeObservation['ordered'] = [
+      {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"查询公开资料"},
+      {...parent, id:"e",at:3,tool:{name:"error: 401 Unauthorized refresh_token=private-value",ok:false}}
+    ];
+    const call=()=>nativeSettle(origin,send,{
+      run:{since:1,steps:[]},thread:send.thread,ordered:lines,
+      job:{threadId:send.thread,state:"failed",nodes:[],roots:[]}
+    });
+    const failed=await call();
+    expect(failed.run?.startIssue).toMatchObject({detail:expect.stringContaining("HTTP 401"),retryHint:expect.stringContaining("kiro-cli login")});
+    expect(JSON.stringify(failed.run?.startIssue)).not.toContain("private-value");
+    lines.splice(1,0,{...parent,at:2,tool:{name:"write_file",ok:true}});
+    expect((await call()).run?.startIssue?.retryHint).toBeUndefined();
   });
 
   it("test cases C3, K1-K5, T3 (X5): a turn that could not start names the engine's own fix and a next step, never 上游会话",()=>{

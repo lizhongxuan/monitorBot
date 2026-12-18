@@ -25,7 +25,7 @@
 .up-entries time { color: var(--subtle); font-size: 12px; }
 .up-entries b { font-weight: 600; font-size: 13px; }
 .up-entries pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.6; max-height: 320px; overflow: auto; }
-.up-entries details pre { font: 12px/1.6 ui-monospace, monospace; background: #fff; border-radius: 8px; padding: 8px 10px; margin: 4px 0 8px; }
+.up-entries .source-body pre { font: 13px/1.65 ui-monospace, monospace; margin: 4px 0; }
 .up-entries summary { cursor: pointer; color: var(--accent); width: fit-content; font-size: 13px; }
 .up-entries .up-sent { background: #f3f3ff; }
 .up-entries .up-reply { background: #fff; border: 1px solid var(--edge); }

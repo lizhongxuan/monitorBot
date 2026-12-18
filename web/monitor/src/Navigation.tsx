@@ -3,7 +3,7 @@ import type { Actor } from "./types";
 
 export const sections = {
   reviews: "监控列表", requests: "监控需求", gaps: "AI 述求箱", capabilities: "能力目录",
-  todo: "没处理的", events: "全部异常", health: "运行概览", notifications: "通知回执", audit: "操作记录",
+  todo: "异常", events: "异常", health: "运行概览", notifications: "通知回执", audit: "操作记录",
   overview: "运行总览",
 };
 export type View = keyof typeof sections;
@@ -71,11 +71,16 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
   },[]);
   const group = view==="chat" ? "chat" : view==="tasks" ? "tasks" : view==="settings" ? "settings" : isDesk(view) ? "events" : isHealth(view) ? "health" : "reviews";
   return <header className="work-header">
-    <div className="product"><Mark /><strong>MonitorBot</strong>{actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}</div>
+    <div className="product">
+      {canChat
+        ? <button type="button" aria-label="MonitorBot，返回对话" onClick={() => navigate("chat")}><Mark /></button>
+        : <span role="img" aria-label="MonitorBot"><Mark /></span>}
+      {actor.authMode==="fixture" && <small title="本地模拟数据">演示</small>}
+    </div>
     <nav aria-label="主导航">
       {(["chat","tasks","events","reviews","health"] as const).map(id => (id === "chat" || id === "tasks") && !canChat ? null :
         <button key={id} aria-current={group===id ? "page":undefined} aria-description={id==="health" && healthAlert ? "有异常" : undefined}
-          onClick={()=>navigate(id==="events" && canChat ? "todo" : id)}>
+          onClick={()=>navigate(id)}>
           <Glyph name={id==="reviews"?"capabilities":id} />{{chat:"Bot 对话",tasks:"任务",reviews:"监控",events:"异常",health:"系统健康"}[id]}
           {/* The name stays "系统健康"; the dot is announced through the description. */}
           {id==="health" && healthAlert && <span className="nav-signal" aria-hidden="true" />}
@@ -101,13 +106,12 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
     </div>
   </header>;
 }
-export function SectionTabs({view,navigate,canChat,canAudit,count=0}:Nav & {canChat:boolean;canAudit:boolean;count?:number}) {
-  const order: View[] = isDesk(view) ? (canChat ? ["todo","events"] : ["events"])
-    : isHealth(view) ? [...(view==="overview" ? ["overview" as const] : []),"health","notifications",...(canAudit?["audit" as const]:[])]
+export function SectionTabs({view,navigate,canAudit,count=0}:Nav & {canAudit:boolean;count?:number}) {
+  const order: View[] = isHealth(view) ? [...(view==="overview" ? ["overview" as const] : []),"health","notifications",...(canAudit?["audit" as const]:[])]
     : ["reviews","requests","gaps","capabilities"];
   return <nav className="section-nav" aria-label="分类">
     {order.map(id=><button key={id} aria-current={id===view?"page":undefined} onClick={()=>navigate(id)}>
-      {sections[id]}{(id==="todo" || id==="gaps") && count>0 && <small aria-label={count + " 条"}>{count}</small>}
+      {sections[id]}{id==="gaps" && count>0 && <small aria-label={count + " 条"}>{count}</small>}
     </button>)}
   </nav>;
 }

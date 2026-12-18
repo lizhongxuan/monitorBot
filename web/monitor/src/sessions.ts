@@ -1,13 +1,15 @@
 // Pure session-list logic for the personal-assistant workbench: one main
 // session plus every other conversation as a sub-session (design 1.2).
+import { stoppedReason } from "./task-control";
+import type { PendingItem } from "./pending-contract";
 import type { ChatSummary } from "./chat-contract";
 import type { SessionView, TaskCounts, TaskMonitorView, TaskStatus, TaskStepView, TaskView } from "./task-contract";
 import type { TaskGoalRef, TaskReportView } from "./ledger-contract";
 
-// Roles review P1-7 (design TASK_GROUPS): a paused task leaves 进行中 for its own 已暂停 group.
+// Status categories for legacy links and counts. The task list itself is ordered by update time.
 export type SubGroup = "ask" | "run" | "pause" | "done";
-export const SUB_GROUPS: readonly [SubGroup, string][] = [["ask", "等你决定"], ["run", "进行中"], ["pause", "已暂停"], ["done", "已完成"]];
-/** P1-7: an old #tasks/<filter> address (the filter tabs are gone) opens the list at that group. */
+export const SUB_GROUPS: readonly [SubGroup, string][] = [["ask", "待回复"], ["run", "进行中"], ["pause", "已暂停"], ["done", "已完成"]];
+/** P1-7: an old #tasks/<filter> address (the filter tabs are gone) scrolls to the first matching row. */
 export function hashGroup(hash: string): SubGroup | undefined {
   return /^#tasks\/(ask|run|pause|done)$/.exec(hash)?.[1] as SubGroup | undefined;
 }
@@ -15,7 +17,7 @@ export function hashGroup(hash: string): SubGroup | undefined {
 export const NO_TASKS = "还没有任务";
 /** 2026-12-17: the left column also holds sessions opened with 「+」, so its empty line says 子会话. */
 export const NO_SESSIONS = "还没有子会话";
-/** Rereview P2-N6: with no task at all, the 等你决定 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */
+/** Rereview P2-N6: with no task at all, the 待回复 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */
 export function emptyRail(tasks: number, away: number): { askHead: boolean } | undefined {
   return tasks ? undefined : { askHead: away > 0 };
 }
@@ -23,14 +25,14 @@ export type Tone = "amber" | "green" | "blue" | "gray" | "red";
 export type SubFilter = "all" | SubGroup;
 
 export const statusMeta: Record<TaskStatus, { label: string; tone: Tone; group: SubGroup; rank: number }> = {
-  NEEDS_CONFIRM: { label: "等你决定", tone: "amber", group: "ask", rank: 0 },
+  NEEDS_CONFIRM: { label: "待回复", tone: "amber", group: "ask", rank: 0 },
   UNKNOWN: { label: "待核对", tone: "amber", group: "run", rank: 1 },
   RUNNING: { label: "运行中", tone: "green", group: "run", rank: 2 },
   PAUSING: { label: "暂停中", tone: "green", group: "run", rank: 3 },
   CHECKING: { label: "验收中", tone: "blue", group: "run", rank: 4 },
   QUEUED: { label: "排队", tone: "blue", group: "run", rank: 5 },
   PAUSED: { label: "已暂停", tone: "gray", group: "pause", rank: 6 },
-  FAILED: { label: "失败", tone: "red", group: "done", rank: 7 },
+  FAILED: { label: "没做成", tone: "red", group: "done", rank: 7 },
   DONE: { label: "已完成", tone: "gray", group: "done", rank: 8 },
   CANCELLED: { label: "已取消", tone: "gray", group: "done", rank: 9 },
 };
@@ -46,6 +48,7 @@ export interface SubRow {
   exec: string;
   ownerKind: "main" | "sub" | "legacy";
   status: TaskStatus;
+  stopped?: boolean;
   summary: string;
   updatedAt: string;
   attempt?: number;
@@ -128,6 +131,7 @@ export function taskStage(row: Pick<SubRow, "status" | "summary" | "stepCount">)
   if (s === "CHECKING") return { at: 3, failed: false };
   if (s === "QUEUED") return { at: row.stepCount || /安排|规划|设计|创建|试跑|子 Bot|派发/.test(row.summary) ? 1 : 0, failed: false };
   // Retest H P2: a cancelled task stopped where it was; it never shows as still 执行中.
+  if (s === "FAILED" && /验收未通过|验收没过|验收失败/.test(row.summary)) return { at: 3, failed: true };
   if (s === "FAILED" || s === "CANCELLED") return { at: row.stepCount ? 2 : 1, failed: true };
   return { at: 2, failed: false };
 }
@@ -201,11 +205,12 @@ export function doneHead(rows: readonly Pick<SubRow, "status" | "report" | "moni
  * The label, tone and group a row shows. A monitor that keeps watching is
  * "监控中" under 进行中 (it is not finished); a paused one says so.
  */
-export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report" | "triage">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
+export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Partial<Pick<SubRow, "report" | "triage" | "stopped">>): { label: string; tone: Tone; group: SubGroup; rank: number } {
   // D2 定法 8: the standing 细查记录 never drops into the folded 已完成 group; between triages it says so.
   if (row.triage && statusMeta[row.status].group === "done") return { label: "常驻 · 没在查", tone: "gray", group: "run", rank: 5.8 };
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
   // 进行中, so nothing in the list told the owner a card was waiting.
+  if (row.stopped) return { label: "未完成", tone: "red", group: "pause", rank: 6 };
   if (row.asks) return statusMeta.NEEDS_CONFIRM;
   // Final verify P2-4: passed, but the sub-Bot said it could not do it. Counted apart, as goalBatches and the rail do.
   if (saidNotDone(row)) return { label: "子 Bot 说没做成", tone: "red", group: "done", rank: 7.5 };
@@ -260,15 +265,16 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
         readOnly: true, triage: true, sections: n });
       continue;
     }
+    const stop = t.status === "NEEDS_CONFIRM" && stoppedReason(t.confirmation);
     const key = t.sessionId ?? "task:" + t.id;
     const old = rows.get(key) ?? [...rows.values()].find(r => r.taskId === t.id);
     if (old && old.id !== key) rows.delete(old.id);
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
-      exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: t.summary,
+      exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: stop || t.summary, ...(stop ? { stopped:true } : {}),
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
       readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
-      // Retest H P2: an ended task's leftover card is not 等你决定.
+      // Retest H P2: an ended task's leftover card is not 待回复.
       ...((t.confirmation || t.toolBlocked) && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),
       ...(t.steps?.length ? { steps: t.steps, stepCount: t.stepCount ?? t.steps.length } : {}),
       ...(t.workspacePath ? { folder: t.workspacePath } : {}), ...(t.work ? { work: t.work } : {}) });
@@ -284,7 +290,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
 
 export function matchRow(row: SubRow, query: string) {
   const needle = query.trim().toLowerCase();
-  return !needle || [row.title, row.exec, rowMeta(row).label, row.receipt ?? "", row.summary]
+  return !needle || [row.title, row.exec, rowMeta(row).label, row.status === "FAILED" ? "失败" : "", row.receipt ?? "", row.summary]
     .join(" ").toLowerCase().includes(needle);
 }
 
@@ -365,12 +371,19 @@ export function subBots(rows: SubRow[]) {
 export const botLoad = (b: { live: number; paused?: number }) =>
   b.live ? b.live + " 个进行中" : b.paused ? b.paused + " 个已暂停" : "空闲";
 
-/** Design (taskRows): the task list is the tasks (and the standing 细查记录), never the old chats. */
-export const taskRows = (rows: readonly SubRow[]) => rows.filter(r => r.taskId || r.triage);
-
 /** Design (subGroups): the left column is every sub-session, newest first, in one list. */
-export const recentRows = (rows: readonly SubRow[]) => [...rows].sort((a, b) =>
+export const recentRows = <T extends { id: string; updatedAt: string }>(rows: readonly T[]) => [...rows].sort((a, b) =>
   (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || a.id.localeCompare(b.id));
+
+/** Decisions can update a task's status, never add rows. The standing triage log is a session. */
+export function taskRows(rows: readonly SubRow[], items: readonly PendingItem[] = [], query = "") {
+  const waiting = new Map(items.filter(i => i.part === "tasks" && i.taskId).map(i => [i.taskId, i]));
+  const tasks = rows.filter(r => r.taskId && !r.triage).map(r => {
+    const pending = waiting.get(r.taskId);
+    return pending ? { ...r, asks: true, updatedAt: later(r.updatedAt, pending.updatedAt) } : r;
+  });
+  return recentRows(tasks.filter(r => matchRow(r, query)));
+}
 
 /** Design (taskStep): the line under a task's title: where it is now. */
 export function taskStepText(row: Pick<SubRow, "status" | "summary" | "steps">): string {

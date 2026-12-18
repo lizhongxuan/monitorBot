@@ -15,7 +15,8 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
-import { mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { activeTargets, beginRouting, finishRouting, readChoice } from "../routes/monitor/concurrent-messages.ts";
+import { acceptTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
@@ -75,6 +76,7 @@ function fakeOpenMausBot() {
     const input = body ? JSON.parse(body) : {};
     const json = (v: unknown, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(v)); };
     const thread = (id: string) => threads.get(id);
+    if (req.method === "GET" && path === "events") return json({}, 404); // No streaming feed on this executor.
     if (req.method === "GET" && path === "bots/dev" && url.searchParams.get("messages") === "0") {
       const tasks = [...threads.values()].filter(t => !opt.unavailable.has(t.id)).map(t => ({ threadId: t.id, busy: t.state === "running" }));
       return json({ bot: { ...bot, busy: tasks.some(t => t.busy), tasks } });
@@ -393,6 +395,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const requestId = randomUUID();
     const busy = await api("POST", "/chats/messages", { requestId, chatId: main, message: "顺便把消息筛选也做了" });
     expect(busy.statusCode).toBe(200);
+    expect(busy.json().acceptedRequestIds).toEqual(expect.arrayContaining([started.json().acceptedRequestId, requestId]));
     expect(busy.json().messages.at(-1).content).toMatch(/^已受理任务 T-\d{6}/);
     expect((await api("POST", "/chats/messages", { requestId, chatId: main, message: "顺便把消息筛选也做了" })).json().id).toBe(main);
     expect(fake.sends.length).toBe(sends);
@@ -1338,6 +1341,48 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       taskMaxRunning = 1000;
     }
   }, 60_000);
+
+  it("keeps distinct work separate, deduplicates retries and rechecks only a later stale change", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    const chat = await database.transaction(user, ensureMainSession);
+    const original = await database.transaction(user, async tx => (await acceptTask(tx,
+      {requestId:randomUUID(), sessionId:chat, message:"按客户汇总订单"},null)).task);
+    const begin = (message:string) => database.transaction(user, async tx => {
+      const targets = await activeTargets(tx, chat);
+      const target = targets.findIndex(t=>t.id===original.id)+1;
+      expect(target).toBeGreaterThan(0);
+      const {routingId:id} = await beginRouting(tx,actor,{message,chat,bot:"dev",targets,requestId:randomUUID(),digest:"a".repeat(64)});
+      return {id,target};
+    });
+    const decide = (id:string, choice:object) => database.transaction(user,
+      tx=>finishRouting(tx,actor,origin,id,readChoice(JSON.stringify(choice))));
+    const state = async (id:string) => (await pool.query("SELECT routing FROM monitor_chat_turns WHERE id=$1",[id])).rows[0].routing;
+    const older = await begin("不要退款金额");
+    const first = await begin("加上退款金额");
+    const next = await begin("再加上下单时间");
+    const another = await begin("做一个围棋教学助手");
+    const update = {action:"update",target:first.target,delta:"加退款金额"};
+    await Promise.all([decide(first.id,update),decide(first.id,update),decide(another.id,{action:"new"})]);
+    await decide(older.id,{...update,target:older.target,delta:"不要退款金额"});
+    expect(await state(older.id)).toMatchObject({state:"done",action:"ask"});
+    expect((await task(original.id)).revision).toBe(2);
+    const other = (await state(another.id)).taskId;
+    expect(other).not.toBe(original.id);
+    await decide(next.id,{action:"update",target:next.target,delta:"加下单时间"});
+    const retry = await state(next.id);
+    expect(retry).toMatchObject({state:"start",rechecked:true});
+    const target = retry.candidates.findIndex((t:{id:string})=>t.id===original.id)+1;
+    await decide(next.id,{action:"update",target,delta:"加下单时间"});
+    expect(await task(original.id)).toMatchObject({revision:3,request:expect.stringMatching(/汇总订单.*退款金额.*下单时间/s)});
+    const repeated = await begin("再加上下单时间");
+    await decide(repeated.id,{...update,target:repeated.target});
+    expect(await state(repeated.id)).toMatchObject({action:"same"});
+    const ambiguous = await begin("改一下");
+    await decide(ambiguous.id,{...update,target:999});
+    expect(await state(ambiguous.id)).toMatchObject({action:"ask"});
+    expect((await task(original.id)).revision).toBe(3);
+    expect((await task(other)).revision).toBe(1);
+  });
 });
 
 describe("B5: task titles made from the request", () => {

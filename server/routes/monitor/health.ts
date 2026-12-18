@@ -365,6 +365,32 @@ async function latencyRows(tx: StoreTransaction): Promise<LatencyRow[]> {
   return result.rows.map(latencyRow);
 }
 
+async function reliability(tx: StoreTransaction, origin?: string) {
+  const { organizationId, projectId, userId } = tx.scope;
+  const owner = [organizationId, projectId, userId];
+  const gateway = (await tx.query<{ failedAt: string; reason: string; recoveredAt: string | null }>(
+    `SELECT b.gateway_failed_at AS "failedAt", b.gateway_failure AS reason, b.gateway_recovered_at AS "recoveredAt"
+      FROM monitor_native_bots b JOIN monitor_assistant_profiles a ON a.organization_id=b.organization_id AND a.project_id=b.project_id
+        AND a.user_id=b.user_id AND a.main_bot_id=b.bot_id
+      WHERE b.organization_id=$1 AND b.project_id=$2 AND b.user_id=$3 AND b.origin=$4 AND b.gateway_failed_at IS NOT NULL`,
+    [...owner, origin ?? null])).rows[0];
+  const sends = (await tx.query(`SELECT ref,plugin_id AS channel,outcome,attempts,created_at AS "createdAt",sent_at AS "acceptedAt",
+      CASE WHEN activated_at IS NOT NULL THEN detail ELSE '历史记录，未核对归属' END AS reason
+    FROM monitor_channel_sends WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+    ORDER BY (outcome IN ('UNKNOWN','FAILED')) DESC,created_at DESC LIMIT 20`, owner)).rows;
+  const actions = (await tx.query(`SELECT c.tool,c.at,c.task_revision AS revision,c.attempt,t.receipt
+    FROM monitor_tool_calls c LEFT JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id
+      AND t.user_id=c.user_id AND t.id=c.task_id
+    WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.outcome='UNKNOWN' AND c.risk IN ('write','confirm')
+    ORDER BY c.at DESC LIMIT 20`, owner)).rows;
+  const sources = (await tx.query(`SELECT c.name,p.last_success_at AS "completeAt",p.last_source_observed_at AS "observedAt",
+      p.last_error_code AS error FROM collector_poll_cursors p JOIN collectors c ON c.organization_id=p.organization_id
+        AND c.project_id=p.project_id AND p.collector_id=c.id AND p.collector_version=c.running_version
+    WHERE p.organization_id=$1 AND p.project_id=$2 AND c.status='ACTIVE'
+    ORDER BY (p.last_error_code IS NOT NULL) DESC,p.updated_at DESC LIMIT 20`, owner.slice(0, 2))).rows;
+  return { gateway, sends, actions, sources };
+}
+
 export async function registerHealthRoutes(app: FastifyInstance, deps: { database: MonitorDatabase; config?: AppConfig }): Promise<void> {
   app.get<{ Querystring: { category?: RecoveryCategory; offset?: number } }>("/api/monitor/health/issues", {
     schema: {
@@ -418,9 +444,9 @@ export async function registerHealthRoutes(app: FastifyInstance, deps: { databas
       const failed = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2
         AND user_id=$3 AND status='FAILED' AND updated_at >= now() - interval '24 hours'`,
         [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId]);
-      return { summary, recentAudit, failedTasks24h: failed.rows[0]?.n ?? 0, latency: await latencyRows(tx) };
+      return { summary, recentAudit, reliability: await reliability(tx, deps.config?.localTaskOrigin), failedTasks24h: failed.rows[0]?.n ?? 0, latency: await latencyRows(tx) };
     }), deps.config ? executorStatus(deps.config) : Promise.resolve(undefined)]);
     return { ...buildHealthResponse(data.summary, data.recentAudit, { failedTasks24h: data.failedTasks24h, ...(assistant ? { assistant } : {}) }),
-      latency: data.latency };
+      reliability: data.reliability, latency: data.latency };
   });
 }

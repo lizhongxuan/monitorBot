@@ -1,11 +1,12 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { DeskItem, matchesEntry, type Entry } from "./WorkViews";
 import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
-import { pendingPlace, type PendingItem, type PendingView } from "./pending-contract";
+import type { PendingView } from "./pending-contract";
 import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, buildSubRows, doneHead, countTasks, goalBatches, groupRows, mergeTasks, recentRows, rowBot, rowLine, rowMeta, shiftCounts, stepLine, taskRows, taskStage, taskStepText, NO_SESSIONS, NO_TASKS, SUB_GROUPS, TASK_STAGES, type SubFilter, type SubGroup, type SubRow } from "./sessions";
+import { batchLabel, buildSubRows, countTasks, goalBatches, mergeTasks, matchRow, recentRows, rowBot, rowLine, rowMeta, shiftCounts, statusMeta, stepLine, taskRows, taskStage, taskStepText, NO_SESSIONS, NO_TASKS, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -28,6 +29,7 @@ export interface SessionData {
   tasks: TaskView[];
   counts: TaskCounts;
   main: SessionView | null;
+  mainNativeBot: string | undefined;
   loaded: boolean;
   warning: string;
   reload: () => void;
@@ -138,7 +140,9 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [visible, tick, revision]);
 
-  const rows = buildSubRows({ tasks, sessions: sessions.items, legacy, mainId: mainId ?? sessions.main?.id ?? null, mainName });
+  const currentMainId = mainId ?? sessions.main?.id ?? null;
+  const mainNativeBot = legacy.find(c => c.id === currentMainId)?.nativeBot;
+  const rows = buildSubRows({ tasks, sessions: sessions.items, legacy, mainId: currentMainId, mainName });
   const apply = (task: TaskView) => {
     const before = tasksRef.current.find(t => t.id === task.id);
     if (before && (Date.parse(before.updatedAt) || 0) > (Date.parse(task.updatedAt) || 0)) return;
@@ -146,23 +150,23 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
     setTasks(tasksRef.current);
     setCounts(c => c && shiftCounts(c, before, task));
   };
-  return { rows, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, loaded, warning, reload: () => setTick(n => n + 1),
+  return { rows, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, mainNativeBot, loaded, warning, reload: () => setTick(n => n + 1),
     apply, poke: () => pokeRef.current() };
 }
 
 // goal: PA-21, only this hand-over's sub-sessions ("" = all).
-export interface SideUi { q: string; filter: SubFilter; doneOpen: boolean; goal: string }
+export interface SideUi { alerts?: boolean; q: string; filter: SubFilter; goal: string }
 export function useSideUi(scope: string) {
   const key = scope + "side";
   const [ui, setUi] = useState<SideUi>(() => {
     try {
       const saved = JSON.parse(readDraft(key)) as Partial<SideUi>;
-      return { q: typeof saved.q === "string" ? saved.q.slice(0, 80) : "",
+      return { alerts: saved.alerts === true, q: typeof saved.q === "string" ? saved.q.slice(0, 80) : "",
         // P1-7: filter is only "which group to scroll to" now; a reload starts at the top.
-        filter: "all", doneOpen: saved.doneOpen === true,
+        filter: "all",
         // Review P2-4: "only this hand-over" is for this visit; a reload opens the whole list.
         goal: "" };
-    } catch { return { q: "", filter: "all", doneOpen: false, goal: "" }; }
+    } catch { return { q: "", filter: "all", goal: "" }; }
   });
   const update = (change: Partial<SideUi>) => setUi(current => {
     const next = { ...current, ...change };
@@ -189,8 +193,9 @@ function Row({ row, current, open, mainName }: { row: SubRow; current: boolean; 
 const magnifier = <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" />;
 const cross = <path d="M6 6l12 12M18 6L6 18" />;
 
-/** Design (railPanel / taskPage head): 「任务」 and a magnifier; the search box opens on it and Esc closes it. */
-export function TaskListHead({ q, setQ, heading }: { q: string; setQ: (q: string) => void; heading: ReactNode }) {
+/** The magnifier searches the active list. Esc clears the search and returns focus. */
+export function TaskListHead({ q, setQ, heading, alerts = false }: { alerts?: boolean; q: string; setQ: (q: string) => void; heading: ReactNode }) {
+  const label = alerts ? "搜索异常" : "搜索任务";
   const [searching, setSearching] = useState(!!q);
   const box = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -198,82 +203,90 @@ export function TaskListHead({ q, setQ, heading }: { q: string; setQ: (q: string
   const close = () => { setSearching(false); if (q) setQ(""); requestAnimationFrame(() => toggle.current?.focus()); };
   return <>
     <div className="mb-line rail-title task-head">{heading}
-      <button ref={toggle} type="button" className="icon-button task-search-toggle" aria-label={searching ? "收起搜索" : "搜索任务"} aria-expanded={searching}
+      <button ref={toggle} type="button" className="icon-button task-search-toggle" aria-label={searching ? "收起搜索" : label} aria-expanded={searching}
         onClick={() => searching ? close() : setSearching(true)}><svg aria-hidden="true" viewBox="0 0 24 24">{searching ? cross : magnifier}</svg></button>
     </div>
     {searching && <div className="task-search">
-      <input ref={box} type="search" placeholder="搜索任务、子 Bot 或状态（Esc 收起）" aria-label="搜索任务" value={q} maxLength={80}
+      <input ref={box} type="search" placeholder={alerts ? "搜索未查看的异常（Esc 收起）" : "搜索任务、子 Bot 或状态（Esc 收起）"} aria-label={label} value={q} maxLength={80}
         onChange={e => setQ(e.target.value)}
         onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }} />
     </div>}
   </>;
 }
 
-/**
- * Design (taskGroupsHtml): the task list, shared by the right column and the task page. 等你决定 lists every waiting
- * thing (the one pending source, so its count is the one number); 进行中, 已暂停 and 已完成 (folded) list the tasks.
- */
-export function TaskGroups({ rows, pending, q, doneOpen, setDoneOpen, currentTask, openRow, openItem, pills = false, loaded = true }: {
-  rows: readonly SubRow[]; pending?: PendingView | undefined; q: string; doneOpen: boolean; setDoneOpen: (open: boolean) => void;
-  currentTask?: string | undefined; openRow: (row: SubRow) => void; openItem: (item: PendingItem) => void; pills?: boolean; loaded?: boolean;
+/** One list for the task page and the main and sub-session rails. */
+export function TaskList({ rows, q, currentTask, openRow, loaded }: {
+  rows: readonly SubRow[]; q: string; loaded: boolean;
+  currentTask?: string | undefined; openRow: (row: SubRow) => void;
 }) {
-  const list = taskRows(rows);
-  const groups = groupRows([...list], q, "all");
-  const needle = q.trim().toLowerCase();
-  const items = (pending?.items ?? []).filter(i => !needle || (i.title + " " + pendingPlace(i)).toLowerCase().includes(needle));
   if (!loaded) return <small role="status" className="sub-loading">正在读取任务…</small>;
-  const forced = !!needle || groups.done.some(r => r.id === currentTask);
-  const part = (key: SubGroup, label: string) => {
-    if (key === "ask") {
-      if (!pending?.total) return null;
-      return <section className="sub-group" data-group="ask" aria-label={label}><h4>{label} <span className="count">{items.length}</span></h4>
-        <div className="sub-rows">{items.map(i => <button key={i.part + i.kind + i.id} type="button" className="task-row decision-row" data-item={i.kind + ":" + i.id}
-          onClick={() => openItem(i)}><span className="sub-dot" data-tone="amber" aria-hidden="true" />
-          <span className="sub-text"><strong>{i.title}</strong><span className="sub-meta task-now-line" title={pendingPlace(i)}>{pendingPlace(i)}</span></span></button>)}
-          {!items.length && <small className="task-none">没有符合的</small>}</div></section>;
-    }
-    const shown = groups[key];
-    if (!shown.length) return null;
-    const finished = key === "done" ? doneHead(shown) : undefined;
-    const head = <>{label} <span className="count">{finished ? finished.done : shown.length}</span>{finished?.note && <small className="sub-group-note">{finished.note}</small>}</>;
-    const body = <div className="sub-rows">{shown.map(r => { const meta = rowMeta(r); return <button key={r.id} type="button" className="task-row" data-row={r.id}
-      aria-current={r.id === currentTask ? "true" : undefined} title="打开这件任务的详情" onClick={() => openRow(r)}>
-      <span className="sub-dot" data-tone={meta.tone} aria-hidden="true" />
-      <span className="sub-text"><span className="task-row-head"><strong>{r.title}</strong>{clock(r.updatedAt) && <time>{clock(r.updatedAt)}</time>}</span>
-        <span className="sub-meta task-now-line" title={rowLine(r)}>{rowLine(r)}</span></span>
-      {pills && <span className="pill" data-tone={meta.tone}>{meta.label}</span>}</button>; })}</div>;
-    if (key !== "done") return <section className="sub-group" data-group={key} aria-label={label}><h4>{head}</h4>{body}</section>;
-    // Controlled open state: the native toggle event is async, so persist on click. 已完成 is folded by default.
-    return <details className="sub-group" data-group={key} open={doneOpen || forced}>
-      <summary onClick={e => { e.preventDefault(); if (!forced) setDoneOpen(!doneOpen); }}>{head}</summary>{body}</details>;
-  };
-  const any = SUB_GROUPS.some(([k]) => k === "ask" ? !!pending?.total : groups[k].length > 0);
-  if (!any) return <div className="sub-empty"><p>{needle ? "没有符合条件的任务" : NO_TASKS}</p></div>;
-  return <>{SUB_GROUPS.map(([k, l]) => <Fragment key={k}>{part(k, l)}</Fragment>)}</>;
+  if (!rows.length) return <div className="sub-empty"><p>{q.trim() ? "没有符合条件的任务" : NO_TASKS}</p></div>;
+  return rows.map(row => {
+    const meta = rowMeta(row), line = rowLine(row), time = clock(row.updatedAt);
+    return <button key={row.id} type="button" className="task-row" data-group={meta.group} data-row={row.id}
+      aria-current={row.id === currentTask ? "true" : undefined} title={row.title} onClick={() => openRow(row)}>
+      <span className="sub-text"><span className="task-row-head"><strong>{row.title}</strong>
+        <time dateTime={time ? row.updatedAt : undefined} title="更新时间">{time || "时间未知"}</time></span>
+        <span className="task-row-head"><span className="sub-meta task-now-line" title={line}>{line}</span>
+          <span className="pill" data-tone={meta.tone}>{meta.label}</span></span></span>
+    </button>;
+  });
 }
 
-/** Design (railPanel): the right column is the task list, on the main session and on every sub-session. */
-export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, openItem }: {
+/** Counts come from the unfiltered rows, including while searching. */
+export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unread, eventProblem, openEvent }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; pending?: PendingView | undefined;
-  currentTask?: string | undefined; openRow: (row: SubRow) => void; openItem: (item: PendingItem) => void;
+  currentTask?: string | undefined; openRow: (row: SubRow) => void;
+  unread: readonly Entry[]; eventProblem: ReactNode; openEvent: (id: string) => void;
 }) {
-  return <section className="rail-group rail-tasks" aria-label="任务列表">
-    <TaskListHead q={ui.q} setQ={q => setUi({ q })} heading={<h3>任务</h3>} />
-    {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
-    <div className="task-groups rail-groups">
-      <TaskGroups rows={data.rows} pending={pending} q={ui.q} doneOpen={ui.doneOpen} setDoneOpen={doneOpen => setUi({ doneOpen })}
-        currentTask={currentTask} openRow={openRow} openItem={openItem} loaded={data.loaded} />
+  const panel = useId();
+  const tasks = taskRows(data.rows, pending?.items);
+  const running = data.loaded && !data.warning ? tasks.filter(r => rowMeta(r).label === statusMeta.RUNNING.label).length : null;
+  const alerts = !!ui.alerts;
+  const entries = alerts ? unread.filter(r => matchesEntry(r, ui.q)) : [];
+  function tab(isAlerts: boolean, title: string, hint: string, count: number | null) {
+    const selected = alerts === isAlerts;
+    const description = hint + " " + (count ?? "未知");
+    return <button type="button" role="tab" aria-selected={selected} aria-controls={panel} tabIndex={selected ? 0 : -1}
+      title={description} aria-label={title + "，" + description}
+      onClick={() => { if (!selected) setUi({ alerts: isAlerts, q: "" }); }}>
+      {title}<span className="count">{count ?? "—"}</span>
+    </button>;
+  }
+  function moveTab(e: KeyboardEvent<HTMLDivElement>) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const buttons = e.currentTarget.querySelectorAll("button");
+    const next = buttons[e.key === "Home" ? 0 : e.key === "End" ? 1 : alerts ? 0 : 1];
+    next?.focus();
+    next?.click();
+  }
+  const heading = <div className="rail-tabs" role="tablist" aria-label="任务与异常" onKeyDown={moveTab}>
+    {tab(false, "任务", "运行中", running)}
+    {tab(true, "异常", "未查看", eventProblem ? null : unread.length)}
+  </div>;
+  return <section className="rail-group rail-tasks">
+    <TaskListHead q={ui.q} setQ={q => setUi({ q })} heading={heading} alerts={alerts} />
+    <div id={panel} role="tabpanel" aria-label={alerts ? "未查看的异常" : "任务列表"} className="task-groups rail-groups">
+      {alerts ? eventProblem || (entries.length
+        ? entries.map(row => <DeskItem key={row.id} row={row} open={openEvent} rail />)
+        : <div className="sub-empty"><p>{ui.q.trim() ? "没有符合条件的异常" : "没有未查看的异常"}</p></div>)
+        : <>
+          {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
+          <TaskList rows={tasks.filter(r => matchRow(r, ui.q))} q={ui.q}
+            currentTask={currentTask} openRow={openRow} loaded={data.loaded} />
+        </>}
     </div>
   </section>;
 }
 
-export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, tools, settings, locked, stopGoal, waiting = 0, onNew, creating = false }: {
+export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, currentId, open, settings, locked, stopGoal, waiting = 0, onNew, creating = false }: {
   data: SessionData; ui: SideUi; setUi: (change: Partial<SideUi>) => void; mainName: string; mainCurrent: boolean;
-  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; tools: () => void; settings: () => void; locked: boolean;
+  currentId: string | undefined; onMain: () => void; open: (row: SubRow) => void; settings: () => void; locked: boolean;
   /** 2026-12-17: the 「+」 that opens a new session with the main Bot (only in the 子会话 list). */
   onNew?: () => void; creating?: boolean;
   stopGoal?: (goalId: string) => Promise<string>;
-  /** D1: the one 等你决定 number, on the main entry. */
+  /** D1: the one 待回复 number, on the main entry. */
   waiting?: number;
 }) {
   const { rows } = data;
@@ -301,14 +314,14 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
     e.preventDefault();
     items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
   }
-  // Design (botMenu): the main entry carries the one 等你决定 number.
-  const label = "主会话 · " + mainName + (waiting ? ` · ${waiting} 件等你决定` : "");
+  // Design (botMenu): the main entry carries the one 待回复 number.
+  const label = "主会话 · " + mainName + (waiting ? ` · ${waiting} 件待回复` : "");
   return <div className="mb-session-nav" onKeyDown={keys} ref={nav}>
     <div className="mb-session-scroll">
       <button className="mb-main-entry" disabled={locked} aria-current={mainCurrent ? "page" : undefined} aria-label={label} onClick={onMain}>
         <span className="mb-bot"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4" /></svg></span>
         <span className="grow"><b>{mainName}</b></span>
-        {waiting > 0 && <span className="count amber entry-count" title={waiting + " 件等你决定"} aria-hidden="true">{waiting}</span>}
+        {waiting > 0 && <span className="count amber entry-count" title={waiting + " 件待回复"} aria-hidden="true">{waiting}</span>}
       </button>
       {data.warning && <small className="sub-warning" role="status">{data.warning}<button onClick={data.reload}>重试</button></small>}
       {batch && <div className="batch-bar" role="group" aria-label={"这次交办：" + batch.title}>
@@ -322,7 +335,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
         {onNew && <button type="button" className="sub-search-toggle sub-new" disabled={locked || creating} aria-label={`新建 ${mainName} 会话`} title={`新建 ${mainName} 会话`}
           onClick={onNew}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>}
       </div>
-      {/* Design (subGroups): one list, newest first, no groups and no filter; the task groups live in the right column. */}
+      {/* Design (subGroups): one list, newest first, no groups and no filter. */}
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
           : !shown.length ? <div className="sub-empty"><p>{NO_SESSIONS}</p><small>交给 {mainName} 的事会在这里出现。{onNew && `点上面的 + 可以和 ${mainName} 另开一个会话。`}</small></div>
@@ -330,7 +343,6 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       </div>
     </div>
     <div className="mb-session-tools">
-      <button onClick={tools}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" /></svg>工具</button>
       <button onClick={settings}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></svg>Bot 设置</button>
     </div>
   </div>;
@@ -339,8 +351,9 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
 /** R7: 已受理 → 安排执行者 → 执行中 → 验收 → 完成, with the current stage marked. */
 export function StageTrack({ row }: { row: SubRow }) {
   const { at, failed } = taskStage(row);
-  return <ol className="stage-track" aria-label={`进度：${TASK_STAGES[at]}${failed ? "，没有完成" : ""}`}>
-    {TASK_STAGES.map((s, i) => <li key={s} data-state={i < at || (i === at && s === "完成") ? "done" : i === at ? (failed ? "failed" : "now") : "next"}
+  const stages = TASK_STAGES.map(s => s === "执行中" && row.status !== "RUNNING" ? "执行" : s);
+  return <ol className="stage-track" aria-label={`进度：${stages[at]}${failed ? "，没有完成" : ""}`}>
+    {stages.map((s, i) => <li key={s} data-state={i < at || (i === at && s === "完成") ? "done" : i === at ? (failed ? "failed" : "now") : "next"}
       aria-current={i === at ? "step" : undefined}>{s}</li>)}
   </ol>;
 }

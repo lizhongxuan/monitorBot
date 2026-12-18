@@ -1,21 +1,20 @@
+import { SourceDetails } from "./SourceDetails";
 // Design (taskPage / taskDetail / workDetailHtml, 2026-12-17 按 Muse 重做): the 任务 page, three layers.
-// 1. Left, the task list (the same groups as the chat page's right column, from the same rows and the same pending
-//    source). Each row: title, time, status, and one line 「执行者 · 正在跑的工作项」 (an ended task: its last result).
-// 2. Right, one task: a head card (标题 · 目标 · 验收 · 等你决定; 目标 and 验收 open on click), then its work items
+// 1. Left, tasks by update time. Each row shows the title, time, current work and status.
+// 2. Right, one task: a head card (标题 · 目标 · 验收 · 待回复; 目标 and 验收 open on click), then its work items
 //    grouped by who did them (moni first, then each sub-Bot), one line of title, one line of gist, a status and a time.
 //    The card waiting for you sits under the item that asks you, answerable there.
-// 3. Clicking an item opens its own layer (#tasks/t/<task>/w/<item>): who, when, what was done, the tool with its
+// 3. Clicking an item opens its own layer (#tasks/t/<task>/w/<item>): what was done, the tool with its
 //    masked input and output (read on demand), the acceptance evidence, files and how a card was answered. Back
-//    returns to the list where it was scrolled. At the bottom 打开子会话 and the task's controls.
+//    returns to the list where it was scrolled. The sub-Bot heading opens the task’s session.
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { PendingItem, PendingView } from "./pending-contract";
+import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
-import { TaskGroups, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, goalBatches, hashGroup, hashTask, hashWork, rowMeta, taskHash, taskRows, type SubRow } from "./sessions";
+import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
+import { batchLabel, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
 import { AcceptanceBlock, TokensBlock } from "./TaskControls";
-import { Glyph } from "./Navigation";
 import { SubBotRecord } from "./SubBotRecord";
 
 const ENDED = ["DONE", "FAILED", "CANCELLED"];
@@ -27,11 +26,10 @@ const POLL_MS = 5000;
 export const WORK_SHOWN = 6;
 /** A work item's text past this many characters is folded, and the fold says how much is left. */
 export const WORK_CUT = 600;
-const STATUS_TEXT: Record<WorkStatus, string> = { done: "完成", running: "进行中", failed: "失败", ask: "等你决定" };
-const CARD_TEXT = { open: "等你决定", approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了" } as const;
+const STATUS_TEXT: Record<WorkStatus, string> = { done: "完成", running: "进行中", failed: "失败", ask: "待回复" };
+const CARD_TEXT = { open: "待回复", approved: "你同意了", rejected: "你没同意", expired: "过期没答", voided: "作废了" } as const;
 const chevron = (d: string) => <svg viewBox="0 0 24 24" aria-hidden="true" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2"
   strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
-const when = (at: string) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString("zh-CN", { hour12: false }); };
 
 /** The task's work items from GET /tasks/:id/work, read again when the task moves and every 5 s until it ends. */
 function useWork(task: TaskView | undefined) {
@@ -72,8 +70,8 @@ function Item({ item, card, taskId, open }: { item: WorkItem; card: ReactNode; t
       <span className="work-go">{chevron("m9 5 7 7-7 7")}</span></button></li>;
 }
 
-function Group({ group, task, cardFor, open, record }: {
-  group: WorkGroup; task: TaskView; cardFor: (item: WorkItem) => ReactNode; open: (id: string) => void; record: (botId: string, name: string) => void;
+function Group({ group, task, cardFor, open, record, openSession }: {
+  group: WorkGroup; task: TaskView; cardFor: (item: WorkItem) => ReactNode; open: (id: string) => void; record: (botId: string, name: string) => void; openSession: () => void;
 }) {
   const [all, setAll] = useState(false);
   useEffect(() => setAll(false), [task.id]);
@@ -87,10 +85,12 @@ function Group({ group, task, cardFor, open, record }: {
   const label = (sub ? "子 Bot · " : "") + group.actor.name;
   const count = group.items.length + serverHidden;
   let shownAttempt: number | undefined;
-  return <section className="work-group" aria-label={label + " 做的"}>
-    <h3 className="work-actor"><span className={"work-avatar" + (sub ? " sub" : "")} aria-hidden="true">
+  const actor = <><span className={"work-avatar" + (sub ? " sub" : "")} aria-hidden="true">
         <svg viewBox="0 0 24 24"><path d="M10 4Q11 11 18 12Q11 13 10 21Q9 13 2 12Q9 11 10 4ZM19 2v6m-3-3h6M18 16v4m-2-2h4" /></svg></span>
-      <span>{label}</span><small>{count} 项</small>
+      <span>{label}</span></>;
+  return <section className="work-group" aria-label={label + " 做的"}>
+    <h3 className="work-actor">{sub ? <button type="button" className="text-link work-session" onClick={openSession} title="查看这件任务的子会话">{actor}</button> : actor}
+      <small>{count} 项</small>
       {sub && group.actor.botId && <button type="button" className="text-link work-record" onClick={() => record(group.actor.botId!, group.actor.name)}>档案与评价</button>}</h3>
     {fold > 0 && <button type="button" className="text-link work-more" onClick={() => setAll(true)}>前面还有 {fold} 项 · 展开</button>}
     {serverHidden > 0 && (all || !fold) && <small className="work-note">更早的 {serverHidden} 步没列在这里，完整记录在子会话。</small>}
@@ -114,8 +114,8 @@ function cardHome(work: TaskWorkView, task: TaskView) {
 }
 
 /** Layer 2: the task's work, moni and each sub-Bot. */
-function Work({ task, work, error, card, open, record }: {
-  task: TaskView; work: TaskWorkView | undefined; error: boolean; card: ReactNode; open: (id: string) => void; record: (botId: string, name: string) => void;
+function Work({ task, work, error, card, open, record, openSession }: {
+  task: TaskView; work: TaskWorkView | undefined; error: boolean; card: ReactNode; open: (id: string) => void; record: (botId: string, name: string) => void; openSession: () => void;
 }) {
   // Not read yet (or unreadable): the waiting card is still answerable here.
   if (!work) return <div className="work"><p className="work-loading" role="status">{error ? "工作项暂时读不到，稍后自动重试。" : "正在读取这件任务做了什么…"}</p>
@@ -123,7 +123,7 @@ function Work({ task, work, error, card, open, record }: {
   const home = cardHome(work, task);
   return <div className="work" aria-label="这件任务做了什么">
     {card && !home && <div className="work-card" id={askId(task.id)} tabIndex={-1}>{card}</div>}
-    {work.groups.map(g => <Group key={g.actor.kind + (g.actor.botId ?? "")} group={g} task={task} open={open} record={record}
+    {work.groups.map(g => <Group key={g.actor.kind + (g.actor.botId ?? "")} group={g} task={task} open={open} record={record} openSession={openSession}
       cardFor={i => i === home ? card : null} />)}
   </div>;
 }
@@ -176,13 +176,14 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
   const tool = d.tool || d.target || item.kind === "step";
   return <div className="work-page" data-work={item.id}>
     {backButton}
-    <div className="work-status"><Mark status={item.status} /><span>{STATUS_TEXT[item.status]}</span></div>
-    <h1 className="work-title" tabIndex={-1} ref={heading}>{item.title}</h1>
+    <h1 className="work-title" tabIndex={-1} ref={heading} aria-label={item.title + "，" + STATUS_TEXT[item.status]}>
+      <Mark status={item.status} /><span>{item.title}</span>
+    </h1>
     {item.line && <p className="work-gist">{item.line}</p>}
-    <dl className="work-facts"><div><dt>谁</dt><dd>{(sub ? "子 Bot · " : "") + group.actor.name}</dd></div>
-      <div><dt>何时</dt><dd><time dateTime={item.at}>{when(item.at)}</time></dd></div>
-      {item.attempt !== undefined && <div><dt>第几次执行</dt><dd>第 {item.attempt} 次</dd></div>}</dl>
-    {item.status === "ask" && card && <Sec title="等你决定">{card}</Sec>}
+    {item.attempt !== undefined && <dl className="work-facts">
+      <div><dt>第几次执行</dt><dd>第 {item.attempt} 次</dd></div>
+    </dl>}
+    {item.status === "ask" && card && <Sec title="待回复">{card}</Sec>}
     {d.text && <Sec title="做了什么"><Long text={d.text} /></Sec>}
     {tool && <Sec title="调用的工具">
       {(d.tool || d.target) && <p>{d.tool && <code>{d.tool}</code>}{d.target && <>{d.tool && " · "}<code>{d.target}</code></>}</p>}
@@ -191,7 +192,7 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
       <span>{c.ok ? "通过" : "没过"}</span> · {c.name}{c.detail && <small> · {c.detail}</small>}</li>)}</ul></Sec>}
     {!!d.files?.length && <Sec title="相关文件"><dl className="work-files">{d.files.map(f => <div key={f.label + f.path}><dt>{f.label}</dt><dd><code>{f.path}</code></dd></div>)}</dl></Sec>}
     {d.card && d.card.state !== "open" && <Sec title="卡的结果"><p>{CARD_TEXT[d.card.state]}{d.card.reason && " · " + d.card.reason}</p></Sec>}
-    {!!d.raw?.length && <details className="work-raw"><summary>看原话</summary><ul>{d.raw.map((r, i) => <li key={i}><code>{r}</code></li>)}</ul></details>}
+    {!!d.raw?.length && <SourceDetails className="work-raw" label="看原话"><ul>{d.raw.map((r, i) => <li key={i}><code>{r}</code></li>)}</ul></SourceDetails>}
     {d.selfReported && <small>这是子 Bot 自己说的，做没做好以验收为准。</small>}
     {d.proxyId && <ProxyFix id={d.proxyId} question={item.line} name={name} exec={exec} saved={reload} />}
   </div>;
@@ -203,6 +204,7 @@ function moreFacts(task: TaskView, row: SubRow): [string, ReactNode][] {
   return [
     ...(m ? [["监控", `每 ${m.everyMinutes} 分钟检查一次`], ["最近检查", m.lastRunAt ? `${clock(m.lastRunAt)} · ${m.lastOk ? "通过" : "没过"}` : "还没检查"],
       ...(m.nextAt ? [["下次检查", clock(m.nextAt)]] : [])] as [string, string][] : []),
+    ...(row.receipt ? [["编号", <code key="receipt">{row.receipt}</code>]] as [string, ReactNode][] : []),
     ...(row.folder ? [["文件夹", <code key="f">{row.folder}</code>]] as [string, ReactNode][] : []),
     ...(task.revision > 1 ? [["需求版本", `第 ${task.revision} 版`]] as [string, string][] : []),
   ];
@@ -210,20 +212,19 @@ function moreFacts(task: TaskView, row: SubRow): [string, ReactNode][] {
 
 type Info = "goal" | "accept" | "more";
 
-export function TaskPage({ data, pending, name, openSession, openItem, confirmCard, controls, phone, shown, openGoal }: {
+export function TaskPage({ data, pending, name, openSession, confirmCard, controls, phone, shown, openGoal }: {
   data: SessionData; pending?: PendingView | undefined; name: string; phone: boolean;
   /** PA-21: show only this hand-over in the chat's left list (with 全部暂停). */
   openGoal?: (goalId: string) => void;
   /** Which task is open here (the workspace then reads its last command, as for an open sub-session). */
   shown?: (taskId: string | undefined) => void;
-  openSession: (row: SubRow) => void; openItem: (item: PendingItem) => void;
+  openSession: (row: SubRow) => void;
   /** The task's own waiting card, answerable here (the same card as in the main session). */
   confirmCard: (task: TaskView) => ReactNode;
   /** Pause / resume / revise for this task, as the sub-session had them. */
   controls: (task: TaskView) => ReactNode;
 }) {
   const [q, setQ] = useState("");
-  const [doneOpen, setDoneOpen] = useState(false);
   const [recordOf, setRecordOf] = useState<{ id: string; name: string; duty: string }>();
   const [picked, setPicked] = useState<string | undefined>(() => hashTask(location.hash));
   const [workId, setWorkId] = useState<string | undefined>(() => hashWork(location.hash));
@@ -233,14 +234,13 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
   const detail = useRef<HTMLHeadingElement>(null);
   // Where the work list was scrolled when an item was opened, and which item: back restores both.
   const left = useRef<{ top: number; item: string } | undefined>(undefined);
-  // An old #tasks/<group> address scrolls to that group once; #tasks/t/<id>[/w/<item>] opens that task (and item).
+  // An old #tasks/<group> address scrolls to the first matching row; #tasks/t/<id>[/w/<item>] opens that task (and item).
   useEffect(() => {
     const read = () => {
       const t = hashTask(location.hash);
       if (t) { setPicked(t); setWorkId(hashWork(location.hash)); }
       const g = hashGroup(location.hash);
       if (g) {
-        if (g === "done") setDoneOpen(true);
         requestAnimationFrame(() => list.current?.querySelector(`[data-group="${g}"]`)?.scrollIntoView({ block: "start" }));
       }
     };
@@ -248,14 +248,20 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
   }, [data.loaded]);
-  const rows = taskRows(data.rows);
-  const groupOrder = ["ask", "run", "pause", "done"];
-  const ordered = [...rows].sort((a, b) => groupOrder.indexOf(rowMeta(a).group) - groupOrder.indexOf(rowMeta(b).group));
-  // A task named in the address that is not listed (yet) is never swapped for another one: its controls would act
-  // on the wrong task. Without a named task, wide screens open the first unfinished one; on a phone the list comes first.
-  const row = picked ? rows.find(r => r.taskId === picked)
-    : phone ? undefined : ordered.find(r => rowMeta(r).group !== "done" && r.taskId) ?? ordered.find(r => r.taskId);
+  const rows = taskRows(data.rows, pending?.items);
+  const entries = rows.filter(r => matchRow(r, q));
+  // A deep link must never fall through to a different task while it loads.
+  const row = picked ? rows.find(r => r.taskId === picked) : phone ? undefined : entries[0];
   const task = row?.taskId ? data.tasks.find(t => t.id === row.taskId) : undefined;
+  // Keep the task being read stable when another task moves to the top on a poll.
+  useEffect(() => {
+    if (!picked && row?.taskId && data.loaded && !q) setPicked(row.taskId);
+  }, [picked, row?.taskId, data.loaded, q]);
+  useLayoutEffect(() => {
+    if (picked && row && !phone && !hashGroup(location.hash)) {
+      list.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+    }
+  }, [picked, row?.id, phone]);
   const { work, error, reload } = useWork(task);
   useEffect(() => { shown?.(task?.id); }, [task?.id]);
   useEffect(() => setInfo(undefined), [task?.id]);
@@ -274,6 +280,11 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
     history.replaceState(null, "", taskHash(r.taskId));
     requestAnimationFrame(() => detail.current?.focus({ preventScroll: phone ? false : true }));
   };
+  const showSession = () => {
+    if (!row) return;
+    if (row.taskId && !hashTask(location.hash)) history.replaceState(null, "", taskHash(row.taskId));
+    openSession(row);
+  };
   const openWork = (id: string) => {
     if (!task) return;
     left.current = { top: reader.current?.scrollTop ?? 0, item: id };
@@ -283,7 +294,6 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
   };
   const backToWork = () => { setWorkId(undefined); if (task) history.replaceState(null, "", taskHash(task.id)); };
   const back = () => { setPicked(undefined); setWorkId(undefined); history.replaceState(null, "", taskHash()); };
-  const meta = row && rowMeta(row);
   const batch = row?.goal ? goalBatches(data.rows).find(b => b.id === row.goal?.id) : undefined;
   const aim = row && (row.request || row.brief?.split("\n")[0]?.replace(/^要做什么：/, "") || "");
   const card = task ? confirmCard(task) : null;
@@ -304,22 +314,21 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
     <aside className="task-list-panel" aria-label="任务列表">
       <TaskListHead q={q} setQ={setQ} heading={<h2 className="task-title">任务</h2>} />
       <div className="task-groups" ref={list}>
-        <TaskGroups rows={data.rows} pending={pending} q={q} doneOpen={doneOpen} setDoneOpen={setDoneOpen} currentTask={row?.id}
-          openRow={pick} openItem={openItem} pills loaded={data.loaded} />
+        <TaskList rows={entries} q={q} currentTask={row?.id} openRow={pick} loaded={data.loaded} />
       </div>
     </aside>
     <article className="task-reader" aria-label="任务详情">
       {phone && row && !(workId && task) && <button className="task-back" onClick={back}>‹ 返回列表</button>}
-      {row && meta ? <>
+      {row ? <>
         <div className="task-detail" ref={reader}>
           {task && workId ? <WorkDetail task={task} work={work} error={error} itemId={workId} card={card} name={name} back={backToWork} reload={reload} /> : <>
           <div className="task-card">
-            <div className="mb-line task-meta"><span className="pill" data-tone={meta.tone}>{meta.label}</span>{row.receipt && <code>{row.receipt}</code>}
-              <span className="task-updated">最近更新 {clock(row.updatedAt) || "—"}</span></div>
             <div className="task-headline"><h1 tabIndex={-1} ref={detail}>{row.title}</h1>
               <span className="task-links">{infoLink("goal", "目标")}{task && infoLink("accept", "验收")}
                 {task && (facts.length > 0 || task.tokens) && infoLink("more", "更多")}
-                {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>等你决定</button>}</span></div>
+                {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>待回复</button>}</span></div>
+            <p className="task-now-top"><b>{row.stopped || row.status === "FAILED" ? "没做成" : asking ? "在等你"
+              : row.status === "DONE" ? "结果" : row.status === "PAUSED" ? "停在" : "现在"}：</b>{rowLine(row)}</p>
             {info && <div className="task-info" id="task-info" role="region" aria-label={{ goal: "目标", accept: "验收", more: "更多" }[info]}>
               {info === "goal" && <>{aim || "（没写目标）"}
                 {/* PA-21: one of several things handed over together; the left list then shows only that hand-over. */}
@@ -329,15 +338,12 @@ export function TaskPage({ data, pending, name, openSession, openItem, confirmCa
                 {facts.length > 0 && <dl className="rail-facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}</>}
             </div>}
           </div>
-          {task ? <Work task={task} work={work} error={error} card={card} open={openWork} record={(id, n) => setRecordOf({ id, name: n, duty: "" })} />
+          {task ? <Work task={task} work={work} error={error} card={card} open={openWork} openSession={showSession} record={(id, n) => setRecordOf({ id, name: n, duty: "" })} />
             : <div className="work"><p className="work-loading" role="status">正在读取这件任务…</p></div>}
           </>}
         </div>
-        <div className="task-dock">
-          <button className="mb-primary" onClick={() => openSession(row)}><Glyph name="chat" />打开子会话</button>
-          {task && controls(task)}
-        </div>
-        {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={() => { setRecordOf(undefined); openSession(row); }} />}
+        {task && <div className="task-dock">{controls(task)}</div>}
+        {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={() => { setRecordOf(undefined); showSession(); }} />}
       </> : <p className="task-empty" role="status">{picked ? (data.loaded ? "正在读取这件任务…（找不到时，它可能已不在你的列表里）" : "正在读取任务…")
         : rows.length ? "选一个任务看详情" : "还没有任务"}</p>}
     </article>

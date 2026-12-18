@@ -22,20 +22,17 @@ export const CHANNEL_WAKE = "monitor_channel_wake";
 /** Queue one told thing for every active channel of the member. Returns how many rows were written. */
 export async function queueChannelSend(tx: StoreTransaction, input: { ref: string; tier: ChannelTier; title: string; body?: string; quiet?: boolean;
   /** Only channels that were on when the thing was told get it (a channel added or started later gets no catch-up). */
-  toldAt?: Date }): Promise<number> {
-  const channels = (await tx.query<{ id: string }>(`SELECT id FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'
-    AND ($4::timestamptz IS NULL OR date_trunc('milliseconds', active_since) <= $4)`, [...owner(tx), input.toldAt ?? null])).rows;
-  // (toldAt comes back through JavaScript, so in milliseconds: the channel's time is compared at the same precision.)
-  let n = 0;
-  for (const c of channels) {
-    const skipped = (input.tier === "notice" || input.tier === "result") && input.quiet;
-    const r = await tx.query(`INSERT INTO monitor_channel_sends (organization_id,project_id,user_id,id,plugin_id,ref,tier,title,body,outcome,detail)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (organization_id,project_id,user_id,plugin_id,ref) DO NOTHING`,
-      [...owner(tx), randomUUID(), c.id, input.ref.slice(0, 200), input.tier, input.title.slice(0, 300) || "MonitorBot 提醒", (input.body ?? "").slice(0, 2000),
-        skipped ? "SKIPPED_QUIET" : "PENDING", skipped ? "安静时段里的一行告知不发到渠道，事后也不补发" : null]);
-    n += r.rowCount ?? 0;
-  }
-  return n;
+  toldAt?: Date | string }): Promise<number> {
+  const skipped = (input.tier === "notice" || input.tier === "result") && input.quiet;
+  const r = await tx.query(`INSERT INTO monitor_channel_sends
+      (organization_id,project_id,user_id,id,plugin_id,ref,tier,title,body,outcome,detail,activated_at,target_hash)
+    SELECT $1,$2,$3,gen_random_uuid(),id,$4,$5,$6,$7,$8,$9,active_since,manifest_hash
+    FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'
+      AND ($10::timestamptz IS NULL OR active_since <= $10)
+    ON CONFLICT (organization_id,project_id,user_id,plugin_id,ref) DO NOTHING`,
+    [...owner(tx), input.ref.slice(0, 200), input.tier, input.title.slice(0, 300) || "MonitorBot 提醒", (input.body ?? "").slice(0, 2000),
+      skipped ? "SKIPPED_QUIET" : "PENDING", skipped ? "安静时段里的一行告知不发到渠道，事后也不补发" : null, input.toldAt ?? null]);
+  return r.rowCount ?? 0;
 }
 
 // Roles review P0-2: what reaches a channel. Every place that tells the owner something writes one of these rows;
@@ -44,12 +41,7 @@ export async function queueChannelSend(tx: StoreTransaction, input: { ref: strin
 //   RESULT / RECOVERY / STALE are results; any other NOTICE is a one-line notice (its own quiet mark is kept);
 // - 等你决定的卡: a task's confirmation, moni's own ask, a missing data source, a monitor draft to review.
 // A thing told before the channel was on (active_since) is not sent: no catch-up.
-const RELAY_WINDOW = "interval '1 day'";
-const NOT_SENT = (ref: string) => `NOT EXISTS (SELECT 1 FROM monitor_channel_sends s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3
-  AND s.ref=${ref} AND s.plugin_id IN (SELECT id FROM monitor_plugins p WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3
-    AND p.kind='channel' AND p.status='ACTIVE'))`;
-
-interface Told { ref: string; tier: ChannelTier; title: string; body: string; at: Date; quiet: boolean | null }
+interface Told { ref: string; tier: ChannelTier; title: string; body: string; at: Date; exact_time: string; quiet: boolean | null }
 
 // Rereview P2-N1: what a confirmation card is about, in the server-side request's own words (critical cards).
 const REQUEST_LINE: Record<string, string> = { "scope.expand": "扩大权限", "alert.criteria.change": "改告警标准", "alert.recipient.change": "改告警接收人",
@@ -74,18 +66,14 @@ export function confirmLine(c: Record<string, unknown>): string {
   return line + "\n打开 MonitorBot 在任务卡上决定。";
 }
 
-/** Copy what was told to this member since its channels were on into the outbox. Returns how many rows were written. */
-export async function relayToChannels(tx: StoreTransaction): Promise<number> {
-  const since = (await tx.query<{ at: Date | null }>(`SELECT min(active_since) AS at FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'`,
-    [...owner(tx)])).rows[0]?.at;
-  if (!since) return 0;
-  const args = [...owner(tx), since];
-  const window = `greatest($4::timestamptz, clock_timestamp() - ${RELAY_WINDOW})`;
-  const told = (await tx.query<Told>(`
+// Reuse the live decision predicates at dispatch, including expiry, answer and current draft version.
+const toldRows = (window: string) => `
     SELECT 'reminder:' || r.id AS ref, CASE WHEN r.kind='ALERT' THEN 'alert' WHEN r.notice_event IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') THEN 'decision'
         WHEN r.kind='NOTICE' THEN 'notice' ELSE 'result' END AS tier, r.title, r.body, r.created_at AS at, CASE WHEN r.kind='NOTICE' THEN r.quiet END AS quiet
       FROM monitor_reminders r WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.created_at >= ${window}
-        AND ${NOT_SENT("'reminder:' || r.id")}
+        AND (r.kind='ALERT' OR (r.notice_event IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') AND r.read_at IS NULL)
+          OR (coalesce(r.notice_event,'') NOT IN ('TRIAGE_UNKNOWN','TRIAGE_LIMIT') AND r.created_at >= now()-interval '1 day'))
+
     UNION ALL
     SELECT 'confirm:' || c.id, 'decision', left('等你决定：' || coalesce(t.title, '一个任务'), 300),
         jsonb_build_object('code', c.action, 'request', c.request, 'pending', t.native_run->'pending', 'explain', t.native_run->'approval')::text,
@@ -93,26 +81,36 @@ export async function relayToChannels(tx: StoreTransaction): Promise<number> {
       FROM monitor_confirmations c LEFT JOIN monitor_tasks t ON t.organization_id=c.organization_id AND t.project_id=c.project_id
         AND t.user_id=c.user_id AND t.id=c.task_id
       WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.state='PENDING' AND c.expires_at > clock_timestamp()
-        AND c.created_at >= ${window} AND ${NOT_SENT("'confirm:' || c.id")}
+        AND c.created_at >= ${window}
     UNION ALL
     SELECT 'ask:' || a.id, 'decision', left('等你决定：' || a.title, 300), '', a.created_at, NULL
       FROM monitor_setting_asks a WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.status='OPEN'
-        AND a.created_at >= ${window} AND ${NOT_SENT("'ask:' || a.id")}
+        AND a.created_at >= ${window}
     UNION ALL
     SELECT 'gap:' || g.id, 'decision', left('等你决定：' || g.title, 300), left(g.reason, 2000), g.created_at, NULL
-      FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN' AND g.created_at >= ${window} AND ${NOT_SENT("'gap:' || g.id")}
+      FROM gaps g WHERE g.organization_id=$1 AND g.project_id=$2 AND g.status='OPEN' AND g.created_at >= ${window}
     UNION ALL
     SELECT 'draft:rule:' || v.id, 'decision', left('等你决定：监控草稿等你审 · ' || r.name, 300), '', v.created_at, NULL
       FROM rules r JOIN rule_versions v ON v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.rule_id=r.id AND v.version=r.current_version
       WHERE r.organization_id=$1 AND r.project_id=$2 AND r.status<>'RETIRED' AND v.review_status='PENDING' AND v.created_at >= ${window}
-        AND ${NOT_SENT("'draft:rule:' || v.id")}
+
     UNION ALL
     SELECT 'draft:collector:' || v.id, 'decision', left('等你决定：采集草稿等你审 · ' || k.name, 300), '', v.created_at, NULL
       FROM collectors k JOIN collector_versions v ON v.organization_id=k.organization_id AND v.project_id=k.project_id AND v.collector_id=k.id
         AND v.version=k.current_version
       WHERE k.organization_id=$1 AND k.project_id=$2 AND k.status<>'RETIRED' AND v.review_status='PENDING' AND v.created_at >= ${window}
-        AND ${NOT_SENT("'draft:collector:' || v.id")}
-    ORDER BY at LIMIT 200`, args)).rows;
+
+`;
+
+/** Find missing pairs before LIMIT. Keep PostgreSQL timestamp precision across the queue boundary. */
+export async function relayToChannels(tx: StoreTransaction): Promise<number> {
+  const active = `SELECT id,active_since FROM monitor_plugins WHERE ${scoped} AND kind='channel' AND status='ACTIVE'`;
+  const told = (await tx.query<Told>(`WITH channels AS (${active})
+    SELECT t.*, t.at::text AS exact_time FROM (${toldRows("(SELECT min(active_since) FROM channels)")}) t
+    WHERE EXISTS (SELECT 1 FROM channels p WHERE p.active_since<=t.at AND NOT EXISTS (
+      SELECT 1 FROM monitor_channel_sends s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3
+        AND s.plugin_id=p.id AND s.ref=t.ref))
+    ORDER BY at LIMIT 200`, [...owner(tx)])).rows;
   if (!told.length) return 0;
   const hours = await settingValue(tx, "notice.quiet_hours");
   let n = 0;
@@ -120,7 +118,7 @@ export async function relayToChannels(tx: StoreTransaction): Promise<number> {
     // 定法 18: quiet is judged at the moment it was told (a NOTICE keeps the mark it was shown with).
     const quiet = t.quiet ?? inQuietHours(hours, new Date(t.at));
     const body = t.ref.startsWith("confirm:") ? confirmLine(parse(t.body)) : t.body;
-    n += await queueChannelSend(tx, { ref: t.ref, tier: t.tier, title: t.title || "MonitorBot 提醒", body, quiet, toldAt: new Date(t.at) });
+    n += await queueChannelSend(tx, { ref: t.ref, tier: t.tier, title: t.title || "MonitorBot 提醒", body: t.tier === "alert" ? "原告警时间 " + new Date(t.at).toISOString() + "\n" + body : body, quiet, toldAt: t.exact_time });
   }
   return n;
 }
@@ -184,8 +182,8 @@ export function listenChannelWake(pool: { connect(): Promise<WakeClient> }, wake
   return { stop: () => { stopped = true; client?.release(); client = undefined; } };
 }
 
-export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
-// A claimed row is locked while it is sent, so one send may take at most this long.
+export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal; redirect?: "error" }) => Promise<{ status: number; text(): Promise<string> }>;
+// Each request has a deadline well inside the dispatch lease.
 const SEND_TIMEOUT_MS = 10_000;
 
 type ChannelManifest = { endpoints?: { method: string; url?: string; params?: Record<string, string | number> }[]; needs?: string[]; auth?: ChannelAuth };
@@ -201,7 +199,7 @@ const parse = (s: string): Record<string, unknown> => { try { const v = JSON.par
 
 /** Feishu: exchange the app id and secret for a tenant_access_token (cached per plugin, app and secret). */
 async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_token" }>, pluginId: string, keys: Record<string, string>, send: ChannelFetch, now: number):
-  Promise<{ token: string; cacheKey: string } | { error: string }> {
+  Promise<{ token: string; cacheKey: string } | { error: string; retry?: boolean }> {
   const appId = keys[auth.appId], appSecret = keys[auth.appSecret];
   if (!appId || !appSecret) return { error: `还没填钥匙：${[auth.appId, auth.appSecret].filter(k => !keys[k]).join("、")}` };
   const cacheKey = createHash("sha256").update(JSON.stringify([pluginId, auth.url, appId, appSecret])).digest("hex");
@@ -209,19 +207,22 @@ async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_tok
   if (hit && hit.until > now) return { token: hit.token, cacheKey };
   let res: { status: number; text(): Promise<string> };
   try {
-    res = await send(auth.url, { method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+    res = await send(auth.url, { method: "POST", redirect: "error", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
-  } catch (e) { return { error: "连不上飞书换取令牌：" + String((e as Error).message).slice(0, 120) }; }
+  } catch { return { error: "连不上飞书换取令牌", retry: true }; }
+  // Only the token request was sent. No message could have been accepted yet.
+  if (res.status === 408 || res.status === 429 || res.status >= 500)
+    return { error: `飞书换取令牌暂时失败（${res.status}）`, retry: true };
   const body = parse(await res.text().catch(() => ""));
   if (res.status < 200 || res.status >= 300 || body.code !== 0 || typeof body.tenant_access_token !== "string" || !body.tenant_access_token)
-    return { error: `飞书换取 tenant_access_token 失败：${res.status}${typeof body.code === "number" ? ` code ${body.code}` : ""}${typeof body.msg === "string" ? ` ${body.msg.slice(0, 80)}` : ""}` };
+    return { error: `飞书换取 tenant_access_token 失败：${res.status}${typeof body.code === "number" ? ` code ${body.code}` : ""}` };
   const expire = typeof body.expire === "number" && body.expire > 0 ? body.expire : 7200;
   tokens.set(cacheKey, { token: body.tenant_access_token, until: now + Math.max(0, expire * 1000 - TOKEN_EARLY_MS) });
   return { token: body.tenant_access_token, cacheKey };
 }
 
 /** One message out of a channel: its bearer (the first key, or Feishu's tenant token) and Feishu's own reply code. */
-async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string, string>, text: string, send: ChannelFetch, now: number): Promise<{ ok: boolean; detail: string }> {
+async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string, string>, text: string, send: ChannelFetch, now: number, id: string, valid: () => Promise<boolean>): Promise<Receipt> {
   const ep = m.endpoints?.find(e => e.method === "POST");
   if (!ep?.url) return { ok: false, detail: "这个渠道没有发送接口" };
   const url = new URL(ep.url);
@@ -231,57 +232,105 @@ async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
   const feishu = m.auth?.type === "feishu_tenant_token" ? m.auth : undefined;
   // Feishu's im/v1/messages takes content as a JSON string and the receiver in the body; a webhook-style channel takes the object.
-  const payload = feishu ? { ...(receiveId !== undefined ? { receive_id: String(receiveId) } : {}), msg_type: "text", content: JSON.stringify({ text }) }
+  const payload = feishu ? { uuid: id, ...(receiveId !== undefined ? { receive_id: String(receiveId) } : {}), msg_type: "text", content: JSON.stringify({ text }) }
     : { msg_type: "text", content: { text } };
   for (let round = 0; round < 2; round++) {
     let bearer = keys[(m.needs ?? [])[0] ?? ""] ?? "", cacheKey = "";
     if (feishu) {
       const t = await feishuToken(feishu, pluginId, keys, send, now);
-      if ("error" in t) return { ok: false, detail: t.error };
+      if ("error" in t) return { ok: false, detail: t.error, retry: !!t.retry };
       bearer = t.token; cacheKey = t.cacheKey;
     }
+    // Obtaining a tenant token can take seconds. Check the exact lease and card again afterwards.
+    if (!await valid()) return { ok: false, stale: true, detail: "渠道或决定已变更，未发送" };
     let res: { status: number; text(): Promise<string> };
     try {
-      res = await send(url.href, { method: "POST", headers: { "content-type": "application/json; charset=utf-8", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+      res = await send(url.href, { method: "POST", redirect: "error", headers: { "content-type": "application/json; charset=utf-8", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
         body: JSON.stringify(payload), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
-    } catch (e) { return { ok: false, detail: "连不上渠道：" + String((e as Error).message).slice(0, 120) }; }
+    } catch { return { ok: false, uncertain: true, detail: "发送中断，渠道是否受理待核对" }; }
+    if (res.status === 429) return { ok: false, retry: true, detail: "渠道限流，未受理" };
+    if (res.status >= 500 || res.status === 408) return { ok: false, uncertain: true, detail: "渠道回执不明 " + res.status };
     if (!feishu) return res.status >= 200 && res.status < 300 ? { ok: true, detail: "" } : { ok: false, detail: `渠道返回 ${res.status}` };
     // Feishu answers 200 with code != 0 on errors; an invalid or expired token is taken again once.
     const body = parse(await res.text().catch(() => ""));
     if (res.status >= 200 && res.status < 300 && body.code === 0) return { ok: true, detail: "" };
+    if (typeof body.code !== "number" && res.status < 300) return { ok: false, uncertain: true, detail: "飞书回执不完整" };
     if (round === 0 && typeof body.code === "number" && FEISHU_TOKEN_INVALID.has(body.code)) { tokens.delete(cacheKey); continue; }
-    return { ok: false, detail: `飞书返回 ${res.status}${typeof body.code === "number" ? ` code ${body.code}` : ""}${typeof body.msg === "string" ? ` ${body.msg.slice(0, 80)}` : ""}` };
+    return { ok: false, detail: `飞书返回 ${res.status}${typeof body.code === "number" ? ` code ${body.code}` : ""}` };
   }
   return { ok: false, detail: "飞书令牌两次都无效" };
 }
 
-/**
- * Send what is pending. A failure is recorded once and not retried into a flood. Roles review P2-1: each row is claimed
- * (FOR UPDATE SKIP LOCKED) and stays locked until its outcome is written, so several workers, or a wake and a sweep at
- * once, never send one row twice; a send that crashed rolls back to PENDING and goes out on the next pass.
- */
+interface Receipt { ok: boolean; detail: string; retry?: boolean; uncertain?: boolean; stale?: boolean }
+interface Dispatch {
+  id: string; plugin_id: string; title: string; body: string; manifest: ChannelManifest; tier: ChannelTier;
+  ref: string; attempts: number; bound: boolean; unresolved: boolean; in_window: boolean;
+}
+
+// No network calls while holding row locks. A dead sender may already have delivered the message.
+async function claimSend(tx: StoreTransaction, secret: string) {
+  const p = (await tx.query<Dispatch>(`SELECT s.*,p.manifest,
+    (p.kind='channel' AND p.status='ACTIVE' AND s.activated_at=p.active_since AND s.target_hash=p.manifest_hash) AS bound,
+    (s.outcome='SENDING' OR s.uncertain) AS unresolved,
+    (s.first_attempt_at>now()-interval '4 minutes') AS in_window
+    FROM monitor_channel_sends s LEFT JOIN monitor_plugins p ON p.organization_id=s.organization_id AND p.project_id=s.project_id
+      AND p.user_id=s.user_id AND p.id=s.plugin_id
+    WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.outcome IN ('PENDING','SENDING') AND s.next_attempt_at<=now()
+    ORDER BY s.next_attempt_at,s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`, [...owner(tx)])).rows[0];
+  if (!p) return;
+  const urgent = p.tier === "alert" || p.tier === "decision";
+  // Only the Feishu IM endpoint has a dedupe contract. Keep a safety margin before key expiry.
+  const endpoint = p.manifest?.endpoints?.find(e => e.method === "POST")?.url;
+  const url = endpoint && URL.parse(endpoint);
+  const keyed = p.manifest?.auth?.type === "feishu_tenant_token" && !!url
+    && (url.origin === "https://open.feishu.cn" || url.origin === "https://open.larksuite.com")
+    && url.pathname === "/open-apis/im/v1/messages";
+  if (!p.bound || (p.unresolved && !(keyed && urgent && p.in_window && p.attempts < 4))) {
+    await tx.query(`UPDATE monitor_channel_sends SET outcome=$5,detail=$6,claim_id=NULL WHERE ${scoped} AND id=$4`,
+      [...owner(tx), p.id, p.unresolved ? "UNKNOWN" : "SKIPPED_STALE", p.unresolved ? "回执不明，请核对渠道记录" : "渠道已更改、归属不明或决定已失效，未发送"]);
+    return null;
+  }
+  const claim = randomUUID();
+  const keys = await readCredentials(tx, secret, p.plugin_id).catch(() => null);
+  await tx.query(`UPDATE monitor_channel_sends SET outcome='SENDING',claim_id=$5,attempts=attempts+1,
+    first_attempt_at=coalesce(first_attempt_at,now()),last_attempt_at=now(),next_attempt_at=now()+interval '1 minute'
+    WHERE ${scoped} AND id=$4`, [...owner(tx), p.id, claim]);
+  return { p, claim, keys, urgent, keyed };
+}
+
 export async function flushChannelSends(database: MonitorDatabase, scope: StoreScope, secret: string, send: ChannelFetch = fetch as unknown as ChannelFetch,
   now = Date.now(), limit = 20): Promise<number> {
   let sent = 0;
   for (let i = 0; i < limit; i++) {
-    const outcome = await database.transaction(scope, async tx => {
-      const p = (await tx.query<{ id: string; plugin_id: string; title: string; body: string; manifest: ChannelManifest }>(
-        `SELECT s.id, s.plugin_id, s.title, s.body, p.manifest FROM monitor_channel_sends s JOIN monitor_plugins p
-           ON p.organization_id=s.organization_id AND p.project_id=s.project_id AND p.user_id=s.user_id AND p.id=s.plugin_id
-          WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.outcome='PENDING' AND p.status='ACTIVE'
-          ORDER BY s.created_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`, [...owner(tx)])).rows[0];
-      if (!p) return undefined;
-      const keys = await readCredentials(tx, secret, p.plugin_id).catch((e: Error) => e);
-      const r = keys instanceof Error ? { ok: false, detail: keys.message }
-        : await sendOne(p.manifest, p.plugin_id, keys, p.body ? `${p.title}\n${p.body}` : p.title, send, now);
-      const done: "SENT" | "FAILED" = r.ok ? "SENT" : "FAILED";
-      await tx.query(`UPDATE monitor_channel_sends SET outcome=$5, detail=$6, sent_at=clock_timestamp() WHERE ${scoped} AND id=$4`,
-        [...owner(tx), p.id, done, r.detail.slice(0, 300) || null]);
-      if (done === "FAILED") await appendAudit(tx, { action: "channel.send.failed", objectType: "plugin", objectId: p.plugin_id, outcome: "FAILED", details: { detail: r.detail } });
-      return done;
+    const job = await database.transaction(scope, tx => claimSend(tx, secret));
+    if (job === undefined) break;
+    if (!job) continue;
+    const { p, claim, keys, urgent, keyed } = job;
+    const valid = () => database.transaction(scope, async tx => {
+      const current = await tx.query(`SELECT 1 FROM monitor_channel_sends s JOIN monitor_plugins c
+          ON c.organization_id=s.organization_id AND c.project_id=s.project_id AND c.user_id=s.user_id AND c.id=s.plugin_id
+        WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.id=$4 AND s.claim_id=$5 AND s.outcome='SENDING'
+          AND c.status='ACTIVE' AND c.active_since=s.activated_at AND c.manifest_hash=s.target_hash AND s.next_attempt_at>now()`,
+        [...owner(tx), p.id, claim]);
+      if (!current.rowCount) return false;
+      return p.tier !== "decision" || !!(await tx.query(`SELECT 1 FROM (${toldRows("'-infinity'::timestamptz")}) t
+        WHERE t.ref=$4 AND tier='decision'`, [...owner(tx), p.ref])).rowCount;
     });
-    if (!outcome) break;
-    if (outcome === "SENT") sent++;
+    const r: Receipt = keys ? await sendOne(p.manifest, p.plugin_id, keys, p.body ? p.title + "\n" + p.body : p.title, send, now, p.id, valid)
+      : { ok: false, detail: "无法读取渠道凭据" };
+    const unknown = p.unresolved || r.uncertain;
+    const retry = !r.stale && urgent && p.attempts < 3 && (unknown ? keyed : r.retry);
+    const outcome = r.ok ? "SENT" : retry ? "PENDING" : unknown ? "UNKNOWN" : r.stale ? "SKIPPED_STALE" : "FAILED";
+    await database.transaction(scope, async tx => {
+      const updated = await tx.query(`UPDATE monitor_channel_sends SET outcome=$6,detail=$7,claim_id=NULL,uncertain=$9,
+        sent_at=CASE WHEN $6='SENT' THEN clock_timestamp() END,next_attempt_at=now()+$8*interval '1 second'
+        WHERE ${scoped} AND id=$4 AND claim_id=$5 AND outcome='SENDING'`,
+        [...owner(tx), p.id, claim, outcome, r.ok ? null : ((unknown ? "待核对 · " : "") + r.detail).slice(0, 300), 5 * 3 ** p.attempts, !r.ok && !!unknown]);
+      if (!updated.rowCount) return;
+      if (r.ok) sent++;
+      else await appendAudit(tx, { action: "channel.send.failed", objectType: "plugin", objectId: p.plugin_id,
+        outcome: "FAILED", details: { sendId: p.id, outcome, attempt: p.attempts + 1, detail: r.detail } });
+    });
   }
   return sent;
 }

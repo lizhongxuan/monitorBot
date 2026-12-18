@@ -1,3 +1,4 @@
+import { gatewayFailure, verifyGatewayRead } from "./connection.ts";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { MonitorDatabase } from "../store/database.ts";
@@ -9,7 +10,7 @@ import type { Actor, Role } from "../domain.ts";
 import { entry, listed, REGISTRY, residentTools, type RegistryEntry, type ToolRole } from "./registry.ts";
 import { searchTools } from "./search.ts";
 import { closeInterruptedApprovals } from "./sweeps.ts";
-import { blockTask, isOff, offTools, toolLabel } from "../tool-prefs.ts";
+import { blockTask, isOff, offTools, requestToolAccess, toolLabel } from "../tool-prefs.ts";
 import { CARD_FACTS, clip, HANDLERS, ToolError, type CardFacts, type Handler, type HandlerContext, type TaskContext, type ToolResult } from "./handlers.ts";
 
 export type { ToolRole } from "./registry.ts";
@@ -241,6 +242,8 @@ function actorOf(scope: StoreScope, roles: string[] | null): Actor {
   return { ...scope, displayName: "moni（工具）", roles: (roles ?? []).filter((r): r is Role => (valid as string[]).includes(r)), authMode, csrfToken: "" };
 }
 
+class RequestRejected extends ToolError {}
+
 function contextFor(db: MonitorDatabase, env: GatewayEnv, scope: StoreScope, row: TokenRow, callId: string, task: TaskContext | undefined,
   tx?: StoreTransaction): HandlerContext {
   const actor = actorOf(scope, row.roles);
@@ -254,7 +257,9 @@ function contextFor(db: MonitorDatabase, env: GatewayEnv, scope: StoreScope, row
       try { json = res.json(); } catch { json = undefined; }
       if (res.statusCode >= 400) {
         const e = (json as { error?: { code?: string; message?: string } } | undefined)?.error;
-        throw new ToolError(res.statusCode === 403 ? "PERMISSION_DENIED" : e?.code ?? "FAILED", clip(e?.message ?? `请求失败（${res.statusCode}）`, 300));
+        if (res.statusCode >= 500 || res.statusCode === 408)
+          throw new ToolError("RECEIPT_UNKNOWN", `未收到确定回执（${res.statusCode}）`);
+        throw new RequestRejected(res.statusCode === 403 ? "PERMISSION_DENIED" : e?.code ?? "FAILED", clip(e?.message ?? `请求失败（${res.statusCode}）`, 300));
       }
       return json;
     } };
@@ -325,6 +330,7 @@ async function sweep(tx: StoreTransaction) {
 function errorOf(e: unknown, tool?: string): { code: string; text: string } {
   if (e instanceof ToolError) return { code: e.code, text: e.message };
   const status = (e as { statusCode?: number })?.statusCode;
+  if (status && (status === 408 || status >= 500)) return { code: "RECEIPT_UNKNOWN", text: `未收到确定回执（${status}）` };
   if (status) return { code: status === 409 ? "CONFLICT" : status === 404 ? "NOT_FOUND" : status === 403 ? "PERMISSION_DENIED" : "VALIDATION_ERROR", text: (e as Error).message };
   // Audit P2-4: an unexpected error is written to the server log (never the arguments) and has its own code in the ledger.
   const why = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
@@ -379,12 +385,15 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
           def?.risk ?? null, def?.effect ?? null, sha(JSON.stringify(canonical(raw))), o.dedupe ?? null, RUNNER,
           o.storeResult === false ? null : text, o.confirmation ?? null, o.approvalTask ?? null,
           meter ? Math.min(meter.used, 2_000_000_000) : null, meter?.budget ?? null, meter?.estimated ?? false]);
+      if (row.role === "main" && tool === "task_progress" && o.outcome === "OK" && !o.result.isError)
+        await verifyGatewayRead(tx, row.id);
       return { ...o, outcome: o.outcome === "STARTED" ? "OK" : o.outcome, callId, result: { ...o.result, text } };
     };
     const deny = (code: string, text: string) => record({ outcome: "DENIED", code, result: { text, isError: true } });
     if (row.revoked_at) {
       // Audit P1-3: an older token of this Bot still in use means its executor entry and the database disagree;
       // the next send then registers the live one again instead of trusting it.
+      if (row.revoke_reason === "replaced" && row.role === "main") await gatewayFailure(tx, row.origin, row.bot_id, "凭据已更换");
       if (row.revoke_reason === "replaced") await tx.query(`UPDATE monitor_tool_tokens SET registered_at=NULL WHERE organization_id=$1 AND project_id=$2
         AND user_id=$3 AND origin=$4 AND bot_id=$5 AND task_id IS NULL AND revoked_at IS NULL`, [...owner(tx), row.origin, row.bot_id]);
       return { done: await deny("TOKEN_REVOKED", "这个工具连接已收回，不能再用。") };
@@ -423,9 +432,10 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     // list is not changed). A sub-Bot's task stops on it and the owner gets one card: 打开它 / 换个做法.
     if (await isOff(tx, def.name)) {
       if (task) await blockTask(tx, task, def.name);
+      else if (row.role === "main") await requestToolAccess(tx, def.name);
       return { done: await deny("TOOL_OFF", task
         ? `这个工具你的主人关了（${toolLabel(def.name)}），不能用。停在这一步，在汇报里写明要用它做什么；主人会决定打开它还是换个做法。`
-        : `这个工具主人关了（${toolLabel(def.name)}）。你打不开它：告诉主人要用就在「我的设置」里打开，只有主人能开。`) };
+        : `这个工具主人关了（${toolLabel(def.name)}）。只有主人可以在审核卡上授权。说明用途，不要代答或重试。`) };
     }
     let clean: Record<string, unknown>;
     try { clean = checkArgs(def, row.role, a); } catch (e) {
@@ -438,7 +448,8 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
     if (def.name === "bot_create" || def.name === "bot_configure") {
       const asked = def.name === "bot_create" ? (isObj(clean.spec) ? clean.spec.moniTools : undefined) : clean.moniTools;
       const off = Array.isArray(asked) ? (await offTools(tx)).map(p => p.tool).filter(t => (asked as unknown[]).includes(t)) : [];
-      if (off.length) return { done: await deny("TOOL_OFF", `这个工具你关了：${off.map(toolLabel).join("、")}。不能给子 Bot 加上；要用，只能主人在「我的设置」里打开。`) };
+      if (row.role === "main") for (const tool of off) await requestToolAccess(tx, tool);
+      if (off.length) return { done: await deny("TOOL_OFF", `这个工具你关了：${off.map(toolLabel).join("、")}。暂时不能给子 Bot 添加。只有主人可以在审核卡上授权。`) };
     }
     // budget_gate: per attempt and per member per day, before anything runs.
     // Audit P2-15: only calls that ran (or are running) count; refusals and moni_find do not. Run time is metered too.
@@ -473,20 +484,34 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
 
     let dedupe: string | undefined;
     if (def.risk !== "read") {
-      dedupe = sha(JSON.stringify([row.bot_id, task?.id ?? null, task?.revision ?? null, task?.attempt ?? null, def.name, canonical(clean)]));
-      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [sha(JSON.stringify(["tool-caller", ...owner(tx), row.bot_id, task?.id ?? null]))]);
-      const last = (await tx.query<{ dedupe_key: string | null; outcome: string; result: string | null; fresh: boolean }>(`SELECT dedupe_key,outcome,result,
-          at>clock_timestamp()-make_interval(secs=>$6::double precision/1000) AS fresh FROM monitor_tool_calls
-        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND bot_id=$4 AND task_id IS NOT DISTINCT FROM $5::uuid
-          AND risk IN ('write','confirm') AND outcome IN ('OK','STARTED','UNKNOWN','NEEDS_APPROVAL') ORDER BY at DESC,id DESC LIMIT 1`,
-        [...owner(tx), row.bot_id, task?.id ?? null, env.dedupeMs ?? DEDUPE_MS])).rows[0];
-      // F2 (round 2): an outside effect (send, PR, exec, api) stays deduped for its whole attempt, not just the
-      // 10-minute window, so a restart that re-dispatches the same attempt long after never does it a second time.
-      // A new attempt (resume or rework) carries a different dedupe key, so it still re-runs on purpose.
-      if (last && (last.fresh || def.effect === "outside") && last.dedupe_key === dedupe) {
+      // A state command may be repeated after its inverse. Creation and external effects
+      // instead refer to the original receipt, even if another tool ran in between.
+      const once = def.effect === "outside" || ["task_dispatch", "grant_issue", "improvement_record_write"].includes(def.name);
+      const caller = task?.id ?? row.bot_id;
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [sha(JSON.stringify(["tool-caller", ...owner(tx), caller]))]);
+      const request = once && !task ? (await tx.query<{ request_id: string }>(`SELECT t.request_id FROM monitor_chat_turns t
+        JOIN monitor_chats c ON c.id=t.chat_id AND c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
+        WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND c.bot_id=$4
+          AND t.status IN ('SUBMITTING','WORKING','WAITING_APPROVAL','SUBMIT_UNKNOWN') ORDER BY t.created_at DESC LIMIT 1`,
+        [...owner(tx), "native:" + row.origin + "/bots/" + row.bot_id])).rows[0]?.request_id : undefined;
+      dedupe = sha(JSON.stringify([row.bot_id, task?.id ?? request ?? null, task?.revision ?? null, task?.attempt ?? null, def.name, canonical(clean)]));
+      const argsHash = sha(JSON.stringify(canonical(clean)));
+      const prior = (await tx.query<{ dedupe_key: string; outcome: string; result: string | null; fresh: boolean }>(
+        `SELECT dedupe_key,outcome,result,at>clock_timestamp()-make_interval(secs=>$6::double precision/1000) AS fresh
+          FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+          AND task_id IS NOT DISTINCT FROM $5::uuid AND (bot_id=$4 OR $5 IS NOT NULL)
+          AND risk IN ('write','confirm') AND outcome IN ('OK','STARTED','UNKNOWN','NEEDS_APPROVAL')
+          AND error_code IS DISTINCT FROM 'DUPLICATE'
+          AND (NOT $7 OR dedupe_key=$8 OR (tool=$9 AND args_sha256=$10 AND outcome IN ('STARTED','NEEDS_APPROVAL','UNKNOWN')))
+          ORDER BY ($7 AND outcome <> 'OK') DESC,at DESC,id DESC LIMIT 1`,
+        [...owner(tx), row.bot_id, task?.id ?? null, env.dedupeMs ?? DEDUPE_MS, once, dedupe, def.name, argsHash])).rows[0];
+      const unresolved = once && prior && prior.outcome !== "OK";
+      const replay = prior?.dedupe_key === dedupe && (prior.fresh || (once && (task || request)));
+      if (prior && (unresolved || replay)) {
+        const last = prior;
         const said = { OK: "同样的调用这个任务已经做过，没有再做一次，下面是上次的结果：\n" + (last.result ?? ""),
           STARTED: "同样的调用正在执行，没有再做一次。等一会儿用查询类工具看结果。",
-          UNKNOWN: "同样的调用上一次没能确认结果（服务中途停了），为了不重复执行没有再做。先用查询类工具核对现状，再决定要不要换个做法。",
+          UNKNOWN: "同样的调用上一次没能确认结果，为了不重复执行没有再做。先用查询类工具核对现状，再决定要不要换个做法。",
           NEEDS_APPROVAL: "同样的调用已在等主人确认（同一张卡），不用再调。" }[last.outcome as "OK"] ?? "";
         return { done: await record({ outcome: last.outcome === "OK" ? "OK" : "DENIED", code: "DUPLICATE", dedupe,
           result: { text: said, ...(last.outcome === "OK" ? {} : { isError: true as const }) } }) };
@@ -566,7 +591,11 @@ async function runOutside(db: MonitorDatabase, env: GatewayEnv, scope: StoreScop
     out = { outcome: "OK", result: { ...result, text: cut(result.text) }, callId: p.callId };
   } catch (e) {
     const { code, text } = errorOf(e, p.def.name);
-    out = { outcome: "FAILED", code, result: { text: clip(text, 300), isError: true }, callId: p.callId };
+    const rejected = ["VALIDATION_ERROR", "PERMISSION_DENIED", "NOT_FOUND", "CONFLICT", "DEPENDENCY_UNAVAILABLE",
+      "EVIDENCE_REQUIRED", "PRECONDITION_FAILED"].includes(code) || e instanceof RequestRejected;
+    const unknown = p.def.risk !== "read" && !rejected;
+    out = { outcome: unknown ? "UNKNOWN" : "FAILED", code,
+      result: { text: unknown ? "无法确认操作是否已生效。请先核对结果，不要重复执行。" : clip(text, 300), isError: true }, callId: p.callId };
   }
   await db.transaction(scope, tx => tx.query(`UPDATE monitor_tool_calls SET outcome=$5,error_code=$6,result=$7,result_bytes=$8,
       ms=(extract(epoch from clock_timestamp()-at)*1000)::int,finished_at=clock_timestamp()
@@ -637,7 +666,7 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
   const out = await runOutside(db, env ?? { secret: "" }, scope, { callId: prep.call.id, def: prep.def, args: prep.call.args, row: prep.row, started: Date.now() },
     env?.handlers ?? HANDLERS);
   await db.transaction(scope, tx => tx.query(`UPDATE monitor_tasks SET status=$5,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
-    [...owner(tx), taskId, out.outcome === "OK" ? "DONE" : "FAILED", clip(out.outcome === "OK" ? "已按你的确认执行：" + prep.what : `没有做成（${prep.what}）：${out.result.text}`, 500)]));
+    [...owner(tx), taskId, out.outcome === "OK" ? "DONE" : "FAILED", clip(out.outcome === "OK" ? "已按你的确认执行：" + prep.what : out.outcome === "UNKNOWN" ? "执行结果待核对：" + prep.what : `没有做成（${prep.what}）：${out.result.text}`, 500)]));
   return true;
 }
 
@@ -649,10 +678,14 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
 async function noteReplaced(db: MonitorDatabase, token: string) {
   const scope = tokenScope(token);
   if (!scope) return;
-  await db.transaction(scope, tx => tx.query(`UPDATE monitor_tool_tokens l SET registered_at=NULL FROM monitor_tool_tokens o
+  await db.transaction(scope, async tx => {
+    const changed = await tx.query<{ origin: string; bot_id: string }>(`UPDATE monitor_tool_tokens l SET registered_at=NULL FROM monitor_tool_tokens o
     WHERE o.organization_id=$1 AND o.project_id=$2 AND o.user_id=$3 AND o.token_sha256=$4 AND o.kind='bot' AND o.revoke_reason='replaced'
       AND l.organization_id=o.organization_id AND l.project_id=o.project_id AND l.user_id=o.user_id AND l.origin=o.origin AND l.bot_id=o.bot_id
-      AND l.task_id IS NULL AND l.revoked_at IS NULL AND l.registered_at IS NOT NULL`, [...[scope.organizationId, scope.projectId, scope.userId], sha(token)]));
+      AND l.task_id IS NULL AND l.revoked_at IS NULL AND l.registered_at IS NOT NULL AND l.role='main' RETURNING l.origin,l.bot_id`,
+      [...owner(tx), sha(token)]);
+    for (const r of changed.rows) await gatewayFailure(tx, r.origin, r.bot_id, "凭据已更换");
+  });
 }
 
 /**

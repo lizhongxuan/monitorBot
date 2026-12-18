@@ -33,12 +33,13 @@
 | POST | `/api/monitor/collectors/:id/versions/:version/reviews` | 管理员审核采集器版本。 |
 | POST | `/api/monitor/collectors/:id/actions` | 启用、暂停或回退。 |
 | POST | `/api/monitor/sources/:id/events` | 管理员/操作员会话或来源专属 Bearer 凭证接收事件；按请求 ID 和来源事件 ID 幂等去重，成功后持久化评估任务。 |
-| GET | `/api/monitor/events` | 查询事件及可见告警，时间窗静默时包含 `silencedUntil`。管理员、操作员和审核员可见最近工单的 `ticketStatus`，无工单或无权查看时为 `null`。 |
-| GET | `/api/monitor/events/:id` | 查看工单、结论、证据、通知和时间线；工单返回 `silencedUntil`。 |
+| GET | `/api/monitor/events` | 查询最近 200 条事件及可见告警，含当前成员的查看状态 `viewed` 和事件版本 `version`。时间窗静默时包含 `silencedUntil`。管理员、操作员和审核员可见最近工单的 `ticketStatus`，无工单或无权查看时为 `null`。 |
+| GET | `/api/monitor/events/:id` | 返回事件（含 `viewed` 和 `version`）、工单、结论、证据、通知和时间线。GET 不记录查看。 |
+| POST | `/api/monitor/events/:id/view` | 主动打开详情后提交 `{"version":1}`（使用详情返回的版本），返回 `{"viewed":true}`。版本不匹配或事件不可见返回 409。按当前成员幂等记录已看到的触发次数，再次触发后恢复未查看。不会修改告警、工单或恢复判断。 |
 | POST | `/api/monitor/events/:id/actions` | 记录复核、处置、静默、恢复和原因。 |
 | GET | `/api/monitor/health` | 返回当前操作者可见的采集、可执行积压、未来定时任务、Bot、处理和送达健康；按已启用数据源的 `refresh_seconds` 与最近来源事件时间汇总新鲜、过期、未知数量。`metrics` 另含近 24 小时内更新的失败操作数 `failedOperations24h`、同期新建且未静默通知数 `notifications24h` 及其中已送达数 `deliveredNotifications24h`。 |
 | GET | `/api/monitor/notifications` | 查询通知及送达状态。`channel` 仅返回“站内通知”或“其他通道”。`kind` 为通知类别：`RISK_ALERT`（风险告警）、`REVIEW_REMINDER`（人工复核提醒）、`RECOVERY`（恢复通知），由迁移 `076_notice_kind.sql` 落库，旧行按 summary 回填。 |
-| GET | `/api/monitor/pending` | 「等你决定」计数的唯一来源，返回 `PendingView`（见 `web/monitor/src/pending-contract.ts`）：`main`/`tasks`/`anomalies`/`monitors` 四分项，`total` 恒等于四项之和；`items[]` 每条 `{part,kind,id,title,taskId}`，`kind` 取 `task`/`ask`/`revoke`/`event`/`rule`/`collector`/`gap`/`plugin`/`source-off`。头部、进度面板、跳转按钮、任务页、异常页都读它。 |
+| GET | `/api/monitor/pending` | 待回复计数的唯一来源，返回 `PendingView`（见 `web/monitor/src/pending-contract.ts`）：`main`/`tasks`/`anomalies`/`monitors` 四分项，`total` 恒等于四项之和；`items[]` 每条 `{part,kind,id,title,taskId,updatedAt}`，`kind` 取 `task`/`ask`/`revoke`/`event`/`rule`/`collector`/`gap`/`plugin`/`source-off`。头部、进度面板、跳转按钮、任务页、异常页都读它。 |
 
 `/api/monitor/health` 另含 `latency[]`，即「发现与送达时延」表的数据源：每条 `{eventId,title,mode,happenedAt,receivedAt,triggeredAt,judgedAt,deliveredAt,shownAt,occurToFindMs,findToNotifyMs,missing[]}`。`occurToFindMs` 为发生 → 发现、`findToNotifyMs` 为发现 → 通知；缺时间戳的阶段为 `null`，`missing[]` 写明原因（如来源没给发生时间、已静默没有送达、送达失败、还没送达）。
 
@@ -204,7 +205,8 @@ OIDC 首期只映射一个配置组织/项目：subject 白名单成员映射为
 | GET `/chats/upstream/:id` | 读取一个上游线程的记录，`before` 翻页（游标失效 400），不可见 404，执行端读不到 502。 |
 | POST `/chats/pin` | 按项目和当前用户保存唯一置顶。传 `{"chatId":"<本人会话 UUID>"}` 更换，`{}` 确保首次默认选最近一条。已有主会话时告警固定归主会话：改到其他会话返回 409，`{}` 把置顶放回主会话。返回 `{"chatId":"<UUID>"}`，没有历史时为 `{"chatId":null}`。其他人的会话返回 404。 |
 | GET `/chats`、`/chats/:id` | 前者每页 10 条，`pinned` 的本人会话排首位，其余按更新时间倒序，`nativeBot` 表示绑定的原生助手，有待授权或提交未知的目标任务时带 `pendingGoals` 数量，后者返回消息及授权引用。用 `before=<nextCursor>` 查旧记录。 |
-| POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
+| GET `/chats/:id/stream/:turn` | 普通本机模型对话处于 `WORKING` 且返回 `liveTurn` 时，以其值作 `:turn` 订阅 SSE。每条 `data` 是 JSON 字符串，包含截至当前的正文预览，直接替换上一帧。仅本人当前轮次可订阅。无可用流返回 204，会话不可见返回 404。断流继续读取历史，禁止因此重发消息。审核、失败和最终答复以会话记录为准。 |
+| POST `/chats/messages` | `{"requestId":"demo-20261214-01","message":"只查未关闭的告警"}`。主会话可附 `eventId` 引用当前项目的异常，不能与附件或目标模式合用。用户消息返回 `quotedEvent: {id,title}` 供回看。续问另传 `chatId`，每条新消息换 requestId，同一次重试沿用。返回如 `{"id":"…","status":"READY","messages":[{"role":"ASSISTANT","content":"…","references":[]}]}`。|
 | POST `/chats/:id/refresh` | 传 `{}`。只回查原线程。等待授权时去底座审批，提交未知时禁止重发。 |
 | GET `/chats/bot-tasks` | 只读列表，按更新时间倒序。`items` 包含运行、线程、长目标和计划。接入缺失或部分读取失败时有 `warning`。 |
 | GET `/chats/bot-tasks/:id` | 取列表中的完整 ID。可选 `node` 取自本次详情的 `nodes[].id`，默认读取主节点。用 `before` 读取同一节点的更早记录。无权或不存在返回 404，游标失效或跨节点返回 400，详情上游不可用返回 502。 |
@@ -241,6 +243,10 @@ POST /api/monitor/chats/<chatId>/refresh
 
 告警查询和监控需求登记仍由本地业务接口处理。
 
+**模型启动失败**　助手消息可含 `startIssue`。其中 `detail` 只给出固定诊断和已知状态码。`retryable` 表示最近一轮普通消息未执行，可由用户明确回复“重试”。重发仍要经过正常的权限检查。
+
+**回复消息**　`POST /api/monitor/chats/messages` 可带 `"replyTo":{"author":"moni","text":"按下单时间还是更新时间排序？"}`，`message` 只传本轮输入，例如“按更新时间”。作者最多 128 字，引用快照最多 4000 字。历史中的用户消息原样返回 `replyTo`。引用来自客户端，只作为对话背景，不解析为指令或授权。引用与 `eventId`、附件和目标模式互斥。开启托管的本机主会话在回复期间也能引用消息。其他会话忙时返回 409，保留草稿后可再发。
+
 **对话登记监控需求**　`POST /api/monitor/chats/messages` 发送 `{"requestId":"demand-0001","message":"帮我添加一个监控需求：支付接口 5 分钟内失败 3 次就提醒我"}`。最终答复带 `"references":[{"kind":"request","id":"…","title":"支付接口 5 分钟内失败 3 次就提醒我"}]`，可用该 ID 读取 `GET /api/monitor/requests/:id`。只发“添加监控需求”时先返回追问，续答带原 `chatId` 和新 `requestId`。同一次重试沿用原编号及内容。
 
 登记沿用项目的管理员和操作员权限。服务端只解析用户输入，由本地事务写入对话、需求、原话和审计，不发给模型。只读查询、等待其他回复时不登记。未指定范围时不匹配全量能力，未给出日期时 `timeWindow` 为空对象。可在消息里写“对象：候选版本；范围：本周发版；2026-12-14 08:00 至 2026-12-15 08:00”，时间按北京时间处理。登记在同一事务核对来源和所需草稿，缺少数据时回复增加 `{"kind":"gap","id":"<UUID>","title":"AI 述求"}`，无需先提交试跑作业。发版故事检查默认对象为“用户故事”，范围为“当前项目每次发版关联的用户故事”，演示来源须声明字符串 `releaseId`、`storyId` 和布尔 `completed`。匹配后复用或生成草稿，保留审核启用流程。
@@ -275,7 +281,7 @@ POST /api/monitor/chats/<chatId>/refresh
 - `GET /chats/tasks?kind=goal` 可加 `chatId`、`before`，以及 `status=active`、`ended` 或 `attention`。最后一项仅取仍需授权或核实提交的目标。详情 `GET /chats/tasks/:id` 可返回原线程和回答，列表省略二者。数据按组织、项目及本人隔离。`configVersion` 为 Bot 绑定和核验指令摘要，底座未提供实际模型版本。
 - `POST /chats/goals/:id/refresh` 传 `{}`，仅在有原线程且未得到最终结果时回查，配置不一致返回 409。`POST /chats/goals/:id/stop` 传 `{"version":2}`，使用详情中的 `goal.version`。状态已变返回 409。停止后 `status=STOPPED`，原线程仍可能完成，结果保留在 `goal.upstreamStatus` 和 `goal.answer`。两者返回更新后的任务详情，不重新投递。审批需进入 OpenMausBot 原应用。
 
-`POST /api/monitor/chats/messages` 可指定 `"localOnly":true`。等待底座返回、授权或核实提交时，工作台仅允许查询授权项目记录。未识别为本地查询时返回 409，不再向模型发送。查询后的会话状态仍指向原未完成回合，`refresh` 只回查该回合。序号追问沿用最近列表的 ID，最多回看 25 轮，详情再次校验权限。
+`POST /api/monitor/chats/messages` 可指定 `"localOnly":true`。显式使用这个参数时仅查询授权项目记录。主会话不会因上一轮还在回复而自动附加这个参数。未识别为本地查询时返回 409，不再向模型发送。查询后的会话状态仍指向原未完成回合，`refresh` 只回查该回合。序号追问沿用最近列表的 ID，最多回看 25 轮，详情再次校验权限。
 
 仅在兼容环境中，对话与健康明细允许 admin、operator、reviewer 及超级管理员。viewer 沿用原授权事件与证据入口。对应类型见 [chat-contract.ts](../web/monitor/src/chat-contract.ts)。
 
@@ -362,7 +368,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 **执行与恢复**　受理后由 Worker 的任务循环（`task.dispatch`、`task.refresh`、`task.pause`）处理，与监控作业分两个循环，慢执行端不拖采集和通知。上游幂等键 `sendId=<taskId>:<revision>:<attempt>`。发送前先落“提交中”，进程中断后任务进 `UNKNOWN`，先按 sendId 查原线程：找到就继续跟踪，找不到才用同一 sendId 补发一次。作业每 10 秒续租，续租失败不写回。执行端超出线程上限时回 `queued:true`，任务显示 `QUEUED`（摘要“执行端排队中”）直到开始。完成后 `status=DONE`、`acceptance=NONE`，独立验收另行写入。
 
-**对话忙时受理**　主会话里上一条消息还在执行时，再发执行类消息不再返回 409，而是受理为任务，回复“已受理任务 T-…”。`localOnly:true` 仍只做本地查询。`POST /chats/messages` 不再接受 `nativeBot`（400），主 Bot 记录在 `monitor_assistant_profiles.main_bot_id`：没有记录时取当前第一个绑定并写入一次（并发只写一次），之后不随绑定顺序变化；记录的助手解绑后不自动换成别的助手。任务子会话只读（403）。
+**对话忙时受理**　托管模式下，主会话的普通文字消息可在上一轮回复期间独立提交。本机会话响应的 `acceptedRequestIds` 列出本页已收到的请求编号，用于核对乱序到达的回执。`routing` 是正在核对的用户消息 ID 列表，`liveTurn` 仍指向原流式回复。轮询 `GET /chats/:id` 取得各自的答复，重连不重复提交。主 Bot 对照本人的进行中任务判断，重复要求保持原版本，修改沿用任务 ID，独立工作新建任务。若用户补充的是尚未立项的普通回复，合并原话和补充后只建一项，`superseded` 表示旧回复已由任务接替。审核、附件、目标模式和任务执行资源限制仍按原流程处理。`localOnly:true` 仍只做本地查询。`POST /chats/messages` 不再接受 `nativeBot`（400），主 Bot 记录在 `monitor_assistant_profiles.main_bot_id`：没有记录时取当前第一个绑定并写入一次（并发只写一次），之后不随绑定顺序变化；记录的助手解绑后不自动换成别的助手。任务子会话只读（403）。
 
 **回应任务的确认卡片**　任务 `NEEDS_CONFIRM` 时 `TaskView.confirmation` 给出 `{id,revision,expiresAt,action}`（`action` 同对话里的 `ChatAction`）。主会话里回应：`POST /tasks/:id/confirmations/:confirmationId`，`{"behavior":"allow"}`、`{"behavior":"deny"}` 或 `{"behavior":"answer","message":"…"}`。确认绑定任务版本、线程与本次发送、卡片摘要，30 分钟过期，只能用一次；换版本、过期、重放、卡片已变或行为不匹配都返回 409，不会提交给执行端。成功返回更新后的 `TaskView`。
 
@@ -415,7 +421,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - **D2 规则先判，例外细查**（迁移 072、074）　规则判 RISK 直接告警、PASS 不处理，只有 UNKNOWN 交给细查子 Bot（专长 triage，任务种类 `triage.run`）。每条规则每天最多细查次数取「我的设置」`triage.per_rule_day`（默认值为 `MONITOR_TRIAGE_PER_RULE_DAY`，默认 5，0–20），用完当天只告知一次（`TRIAGE_LIMIT`），之后判不了的直接进「异常」；同一组关联的异常（004 的关联键，还没处理完）只细查一次，已有 RISK/PASS 结论直接沿用。子 Bot 在 `verdict.json` 写 `RISK|PASS|UNKNOWN`、`reason`、`evidence[]`，结论写进它的任务报告：RISK 告警、PASS 只记账、UNKNOWN 当场告知（`TRIAGE_UNKNOWN`）并出「这条判不了」卡（就是这条异常的卡，算在等你决定的「异常」里）。`GET /api/monitor/triage` → `{title:'核查助手 · 细查记录',items:[{id,taskId,sessionId,rule,objectRef,reasons,status,verdict,reason,evidence,ownerChoice,eventIds,at,decidedAt}]}`；`POST /api/monitor/triage/:id/decide` `{choice:'risk'|'pass'}` 写主人的结论（`model_id='owner'`，risk 当场提醒）；结论不是 UNKNOWN 或已定过时 409，事件还没写好时 409。`TaskView.triage` 为 true 的任务在子会话列表里合成一行「核查助手 · 细查记录」。
 - `TaskView.acceptanceEvidence?`：`{revision, verdict:'PASSED'|'FAILED', checks:[{name,ok,detail?}], checkedAt}`，只给当前修订的最新一次验收；新修订在验收前没有这个字段。
 - `TaskView.archived?`：`[{revision, attempt, reason:'superseded'|'late_receipt'|'paused', summary?, at}]`，来自各修订的 `monitor_task_revisions.archived`，按时间先后。旧的迟到回执若没有尝试号记为 0。
-- 状态：子 Bot 报告完成后任务进 `CHECKING`，服务端检查工作区产物后进 `DONE`（`acceptance:PASSED`）；未通过时 `acceptance:FAILED`，在返工预算内回到 `QUEUED` 由主 Bot 安排返工，超出预算进 `NEEDS_CONFIRM`，卡片是 `question`，选项 `再返工一次` / `按现状结束`，用 `POST /tasks/:id/confirmations/:cid` 回答（`{behavior:"answer",message:"再返工一次"}` 或 `{behavior:"deny"}`），一次有效。
+- 状态：子 Bot 报告完成后任务进 `CHECKING`，服务端检查工作区产物后进 `DONE`（`acceptance:PASSED`）；未通过时 `acceptance:FAILED`，在返工预算内回到 `QUEUED` 由主 Bot 安排返工，超出预算进 `NEEDS_CONFIRM`。此时 `rework.extend` 在界面上只显示未完成的原因，不显示选择卡。用户在主会话明确要求重试或结束后，客户端将指令映射到 `question` 已提供的选项，调用 `POST /tasks/:id/confirmations/:cid` 回答（`{behavior:"answer",message:"再返工一次"}` 或 `{behavior:"deny"}`），一次有效。
 - 任务派发的上游 sendId 为 `<taskId>_r<修订>_a<尝试>`（OpenMausBot 只收 `^[A-Za-z0-9_-]{16,80}$`）。
 
 ## 本机确认、沙箱与服务端验收（R4 线 D）
@@ -600,8 +606,8 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 
 以下路径统一加 `/api/monitor`，个人模式下读写都要本机浏览器 cookie，写入另带 `x-csrf-token`，未知字段 400。
 
-**等你决定（D1）**
-- GET `/pending` → `{main,tasks,anomalies,monitors,total}`，是「等你决定」数字的唯一来源：`main` 为 moni 自己发起、等本人回答的工具确认、设置请求和撤回卡；`tasks` 为其他等本人的任务；`anomalies` 为还没处理完、最新结论不是 PASS 的异常；`monitors` 为待审核的规则/采集器版本、未关闭的数据缺口和待装的插件。四项相加等于 `total`。另带 `items`：每件一行 `{part,kind,id,title,taskId}`（`kind` 为 task / ask / revoke / event / rule / collector / gap / plugin / source-off），四个数就是按 `part` 数这些行得来的；工作台右栏和「任务」页的「等你决定」组逐件列出它们。
+**待回复计数（D1）**
+- GET `/pending` → `{main,tasks,anomalies,monitors,total}`，是待回复数量的唯一来源：`main` 为 moni 自己发起、等本人回答的工具确认、设置请求和撤回卡；`tasks` 为需要本人审核或澄清的其他任务，排除仅有 `rework.extend` 的未完成任务；`anomalies` 为细查后仍待本人判断的 UNKNOWN 问题，普通异常及查看状态不影响计数；`monitors` 为待审核的规则/采集器版本、未关闭的数据缺口和待装的插件。四项相加等于 `total`。另带 `items`：每件一行 `{part,kind,id,title,taskId,updatedAt}`（`kind` 为 task / ask / revoke / triage / rule / collector / gap / plugin / source-off），四个数就是按 `part` 数这些行得来的；工作台右栏的「任务」标签和任务页只列任务，按 `updatedAt` 倒序排列。属于任务的决定更新对应任务行的状态和时间，其他事项只参与全局计数。时间取原记录的更新时间，细查问题取调查更新时间，设置请求和撤回卡取创建时间。
 
 **我的设置、插件与工具开关（D8–D10，迁移 073）**　只给本人在浏览器里用：进程内的工具请求（带 `x-monitor-internal`）一律 403；角色 operator/admin/reviewer。
 - GET `/my-settings` → `{settings,plugins,tools,resident,asks,quietNow,preferences}`：本人可改的设置（巡检间隔、安静时段、模型和任务每日上限、每条规则每天细查次数、每条监控多久查一次；对方推送的监控不用调）、插件、可开关的工具、常驻工具、设置卡和最近 50 条偏好。没有改过的设置取环境变量给的默认值。
@@ -609,7 +615,8 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 - POST `/plugins {manifest}` 从页面装插件，同样开安装卡，不直接写入；清单不合格 400 `INVALID_MANIFEST`。
 - POST `/plugins/:id/credentials {keys}`（最多 5 个）保存密钥（用服务端密钥加密）后试读一次；POST `/plugins/:id/trial` 再试读一次。两者返回 `{ok,status,read,reason}`。
 - POST `/plugins/:id/disable {confirm?}`：有监控在读这个来源且没带 `confirm:true` 时 409 `NEEDS_CONFIRM` 并列出 `monitors`；没有这个插件 404。POST `/plugins/:id/enable`：通知渠道再启用要开卡（返回 `{card,notice}`），数据来源直接试读。
-- POST `/tools/:name/switch {off}`：`off:true` 关掉一个工具，moni 和它派出的子 Bot 立即失去它；`off:false` 重新打开只能由本人在这里操作。
+- POST `/tools/:name/switch {off}`：`off:true` 关掉一个工具，moni 和它派出的子 Bot 立即失去它；`off:false` 由本人重新打开。本人也可以在主会话审核卡上授权。
+- 主会话的明确开启请求和 `tool_switch` 的 `action: "request_access"` 都只申请授权。`GET /setting-asks` 返回的 `tool.blocked` 可含 `turnId`，指向原消息。相同工具的重复请求复用待审记录。`taskId` 为空时同意仅开启该工具，拒绝保持关闭。有任务时按卡上说明继续或重新安排做法。已处理或被替换的卡再次提交返回 409。
 - POST `/my-settings/revoke {key}`：在主会话打开撤回卡并选中这一项，返回 `{chatId,cardId}`；这一项已改过或已撤回时 409 `GONE`。
 
 **交给子 Bot 的一组任务（PA-21 工作台账）**　`MONITOR_LEDGER` 不为 `0`（默认开）时注册，角色同任务接口。

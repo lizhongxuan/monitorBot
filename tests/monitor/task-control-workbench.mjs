@@ -158,11 +158,12 @@ try {
   const field = () => page.locator(".mb-compose textarea");
 
   // Confirmation cards in the main session: action, target, validity; ALWAYS_CONFIRM is loud.
+  await page.getByRole("button", {name:/^审核与提问/}).click();
   const merge = page.locator('.task-confirm[data-confirm="' + uid(3) + '"]');
   await merge.waitFor();
   assert.match(await merge.getAttribute("class"), /critical/);
   // Design round 11: one title line and the choices in view; action, target and validity under 看原话.
-  assert.match(await merge.innerText(), /要你在本机决定 · 合并代码[\s\S]*T-000003 · 合并 feat\/export/);
+  assert.match(await merge.innerText(), /审核 · 合并代码[\s\S]*T-000003 · 合并 feat\/export/);
   assert.doesNotMatch(await merge.innerText(), /有效期/);
   await merge.locator(".card-raw > summary").click();
   assert.match(await merge.locator(".card-raw").innerText(), /动作[\s\S]*git merge feat\/export[\s\S]*目标\s*feat\/export → release[\s\S]*有效期\s*还剩 (29|30) 分钟/);
@@ -173,7 +174,7 @@ try {
   assert.match(await web.locator(".card-raw").innerText(), /目标\s*后端未提供/);
   const skip = page.locator('.task-confirm[data-confirm="' + uid(8) + '"]');
   const cal = page.locator('.task-confirm[data-confirm="' + uid(9) + '"]');
-  assert.match(await skip.innerText(), /等你决定[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
+  assert.match(await skip.innerText(), /澄清[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
   assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "自己写", "查看子会话", "不回答，让它自己定"]);
   assert.equal(await skip.locator("textarea").count(), 0);
   if (shots) await page.screenshot({ path: shots + "/1440-main-confirm.png" });
@@ -182,8 +183,8 @@ try {
   await field().fill("同意");
   await field().press("Enter");
   const pick = page.locator(".pick-card");
-  await pick.getByText("你在回答哪一张？").waitFor();
-  assert.match(await pick.innerText(), /主会话里有 5 件等你决定[\s\S]*你说：「同意」/);
+  await pick.getByText("你想回复哪一项？").waitFor();
+  assert.match(await pick.innerText(), /主会话里有 5 件待回复[\s\S]*你说：「同意」/);
   assert.deepEqual(await pick.locator("button").allInnerTexts(), ["回答「合并 feat/export」：同意本次", "回答「清理临时文件」：同意本次", "回答「读取网页」：同意本次", "都不是，当普通消息"]);
   assert.equal(answers.length, 0, "nothing is answered before the owner says which");
   const asMessage = page.waitForRequest(r => r.url().endsWith("/api/monitor/chats/messages") && r.method() === "POST" && r.postDataJSON().message === "同意");
@@ -192,6 +193,7 @@ try {
   await asMessage;
   assert.equal(answers.length, 0);
 
+  await page.getByRole("button", {name:/^审核与提问/}).click();
   // Allow: answered once even on a double click; the card turns into 「你答了：…」 in place (X25/H1), not a moni line.
   await merge.getByRole("button", { name: "同意本次" }).dblclick();
   await merge.getByText("你答了：同意本次").waitFor();
@@ -248,15 +250,15 @@ try {
   await dock.getByRole("button", { name: "继续这件", exact: true }).waitFor({ timeout: 15000 });
   assert.equal(await stateOf("消息筛选"), "已暂停");
   assert.equal(await stateOf("订单导出"), "运行中");
-  // The paused task leaves 进行中 for its own 已暂停 group, in the task page list and the chat's right column alike.
-  await page.locator(".task-list-panel .sub-group[data-group=pause]").getByText("消息筛选").waitFor();
+  // The flat task list shows the changed status on the same row.
+  await page.locator(".task-list-panel .task-row").filter({ hasText: "消息筛选" }).getByText("已暂停", { exact: true }).waitFor();
 
-  // Counters follow: back in the main session the right column's groups show it.
+  // Back in the main session the same task shows the same status.
   await toChat();
   await side.getByRole("button", { name: "主会话 · moni" }).click();
-  await rail.locator(".sub-group[data-group=pause]").getByText("消息筛选").waitFor();
+  await rail.locator(".task-row").filter({ hasText: "消息筛选" }).getByText("已暂停", { exact: true }).waitFor();
   // 订单导出, plus the four answered cards' tasks (合并, 清理, 测试看护, 日历同步) now running again; 消息筛选 is paused.
-  assert.match(await rail.locator(".sub-group[data-group=run] h4").innerText(), /进行中\s*5/);
+  assert.equal(await rail.locator(".task-row[data-group=run]").count(), 5);
 
   // Resume by natural language in the main session.
   await field().fill("继续 T-000002");
@@ -295,7 +297,7 @@ try {
   assert.equal(await page.locator(".revise-choice").count(), 0);
 
   // Acceptance: only a passed check of the current revision is "已交付"; older results are archive only.
-  // 2026-12-17: 验收 opens from the task's head card (标题 · 目标 · 验收 · 等你决定).
+  // 2026-12-17: 验收 opens from the task's head card (标题 · 目标 · 验收 · 待回复).
   const showAcceptance = () => detail.locator(".task-card").getByRole("button", { name: "验收", exact: true }).click();
   await openTask("周报整理");
   await showAcceptance();

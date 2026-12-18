@@ -134,7 +134,8 @@ try {
   if (shots) await page.screenshot({ path: shots + "/1440-main.png" });
 
   // The notice opens its hand-over in the left list and marks itself read.
-  await notice.getByRole("button", { name: "在左侧看这组" }).click();
+  assert.deepEqual(await notice.getByRole("button").evaluateAll(nodes => nodes.map(n => n.getAttribute("aria-label"))), ["复制消息", "引用消息"]);
+  await notice.getByRole("link").click();
   const bar = side.locator(".batch-bar");
   await bar.getByText(/1\/2 完成 · 1 件没完成/).waitFor();
   assert.equal(await side.locator(".mb-sub-row").count(), 2);
@@ -163,27 +164,31 @@ try {
   await bar.getByRole("button", { name: "看全部" }).click();
   await bar.waitFor({ state: "detached" });
 
-  // Review P0-2 + design round 11: the "子 Bot 说做不下去" card is a two-way choice (no text box, no 拒绝) with one plain
-  // line in view; the sub-Bot's words, the cut and the rules are under 看原话.
-  const choice = page.locator('.task-confirm.choice-only[data-confirm="' + uid(7) + '"]');
-  await choice.waitFor();
-  assert.match(await choice.innerText(), /等你决定 · [\s\S]*同步日历[\s\S]*这件做不下去，我停在这里了[\s\S]*没有日历权限/);
-  await choice.locator(".card-raw > summary").click();
-  assert.match(await choice.locator(".card-raw").innerText(), /子 Bot 说：没有日历权限…（已截去 12 字，原文见子会话）[\s\S]*只能二选一/);
-  assert.equal(await choice.locator("textarea").count(), 0);
-  assert.equal(await choice.getByRole("button", { name: "拒绝" }).count(), 0);
-  if (shots) await page.screenshot({ path: shots + "/1440-choice.png" });
-  await choice.getByRole("button", { name: "再返工一次" }).click();
-  await choice.waitFor({ state: "detached" });
+  // A blocked task reports the reason in plain text. The follow-up is spoken in the main session.
+  const report = page.locator('[data-stopped="' + uid(7) + '"]');
+  await report.waitFor();
+  assert.match(await report.innerText(), /同步日历」没完成。没有日历权限/);
+  assert.equal(await report.locator("button:not(.message-tools button),details,textarea,[data-confirm]").count(),0);
+  assert.equal(await page.locator(".mb-stream").getByText(/等你决定/).count(),0);
+  if (shots) await page.screenshot({ path: shots + "/1440-stopped.png" });
+  const input=page.locator(".mb-compose textarea").last();
+  await report.hover();
+  await report.getByLabel("引用消息").click();
+  await page.locator(".reply-strip").getByText(/同步日历/).waitFor();
+  await input.fill("再试一次");
+  await input.press("Enter");
+  await report.waitFor({state:"detached"});
+  await page.locator(".reply-strip").waitFor({state:"detached"});
   assert.deepEqual(answers, [{ behavior: "answer", message: "再返工一次" }]);
 
   // P1-5 (2026-12-17: as a work item): the task's detail shows what the sub-Bot said under its own group, with the cut and its files.
   await rail.locator(".task-row").filter({ hasText: "单独一件事" }).click();
   const group = page.locator(".task-reader").getByLabel("子 Bot · 导出助手 做的");
   await group.getByRole("button", { name: /汇报：做完了/ }).click();
-  // 2026-12-17: the item opens its own layer (who, when, what was said, files), not in place.
+  // 2026-12-17: the item opens its own layer with the report and files.
   const said = page.locator(".task-reader .work-page");
-  await said.locator(".work-facts").getByText("子 Bot · 导出助手").waitFor();
+  await said.locator(".work-title").getByText(/汇报：做完了/).waitFor();
+  assert.equal(await said.getByText(/^(谁|何时)$/).count(), 0);
   assert.match(await said.innerText(), /导出 12 行，见 out\.csv…（已截去 30 字，原文见子会话）[\s\S]*表格[\s\S]*out\/orders\.csv[\s\S]*以验收为准/);
   if (shots) await page.screenshot({ path: shots + "/1440-report.png" });
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
@@ -194,7 +199,7 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   assert.deepEqual(errors, []);
-  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, choice-only rework card, sub-Bot report in the rail, 390");
+  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, plain failure report and typed retry, sub-Bot report in the rail, 390");
 } finally {
   await browser?.close();
   await app?.close();

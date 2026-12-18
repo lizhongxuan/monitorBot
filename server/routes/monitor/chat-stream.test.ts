@@ -1,0 +1,61 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatStreams } from "./chat-stream.ts";
+
+const origin = "http://127.0.0.1:28799";
+const user = {kind:"message", threadId:"thread", message:{role:"user", id:"receipt", sendId:"send"}};
+const delta = (id: string, delta: string, overrides = {}) => ({
+  kind:"runtime", event:{type:"content.delta", threadId:"thread", turnId:"provider", eventId:id,
+    itemId:"item", streamKind:"assistant_text", delta, ...overrides},
+});
+const streams = new ChatStreams();
+async function start() {
+  let enqueue!: (chunk: Uint8Array) => void;
+  const body = new ReadableStream<Uint8Array>({start(controller) { enqueue = x => controller.enqueue(x); }});
+  vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(body,{headers:{"content-type":"text/event-stream"}}));
+  await streams.start(origin, "thread", "bot", "send");
+  return (...frames: object[]) => {
+    const buf = Buffer.from(frames.map(f => "id: 1\r\ndata: " + JSON.stringify(f) + "\r\n\r\n").join(""));
+    // Split both CRLFs and Chinese characters across network reads.
+    for(let i=0;i<buf.length;i+=7) enqueue(buf.subarray(i,i+7));
+  };
+}
+afterEach(() => {streams.close();vi.restoreAllMocks();});
+describe("active reply feed", () => {
+  it("accepts an early subscription, filters the executor feed, and resumes from one safe snapshot", async () => {
+    const emit = await start();
+    expect(streams.subscribe("send","other","receipt")).toBeUndefined();
+    const client=streams.subscribe("send","thread","receipt")!;
+    let body="";
+    client.on("data", chunk => body+=chunk.toString());
+    emit(delta("0","before"), user, delta("1","你好"), delta("1","duplicate"),
+      delta("2","private",{streamKind:"reasoning"}),delta("3","other",{threadId:"another"}),
+      delta("4","wrong turn",{turnId:"another"}),delta("5","wrong bot",{botId:"another"}),
+      delta("6","世界"));
+    await vi.waitFor(()=>expect(body).toContain('data: "你好世界"'));
+    expect(body).not.toMatch(/before|private|duplicate|other|wrong/);
+    emit(delta("7","。token=private"),delta("8","-value<｜DSML｜internal"));
+    await vi.waitFor(()=>expect(body).toContain("token=***"));
+    expect(body).not.toMatch(/private|value|internal/);
+    expect(streams.subscribe("send","thread","wrong")).toBeUndefined();
+    const next=streams.subscribe("send","thread","receipt")!;
+    expect(next.read().toString()).toBe('data: "你好世界。token=***"\n\n');
+    emit({...user,message:{...user.message,sendId:"another"}},delta("9","next user"));
+    await vi.waitFor(()=>expect(client.writableEnded).toBe(true));
+    expect(streams.subscribe("send","thread","receipt")).toBeUndefined();
+    expect(body).not.toContain("next user");
+  });
+
+  it("fails closed on a mismatched receipt even if the browser subscribed first",async()=>{
+    const emit=await start();
+    const client=streams.subscribe("send","thread","wrong")!;
+    emit(user,delta("1","wrong receipt"));
+    await vi.waitFor(()=>expect(client.writableEnded).toBe(true));
+    expect(client.read().toString()).toBe(": ready\n\n");
+  });
+
+  it("does not fail the chat when an older executor lacks the feed",async()=>{
+    vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("offline"));
+    await streams.start(origin,"thread","bot","send");
+    expect(streams.subscribe("send","thread","receipt")).toBeUndefined();
+  });
+});

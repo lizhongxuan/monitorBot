@@ -37,7 +37,7 @@ function isRecord(value: unknown): value is JsonRecord {
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value)!;
   if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value)!;
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;

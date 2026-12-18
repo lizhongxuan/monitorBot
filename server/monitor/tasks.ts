@@ -298,6 +298,7 @@ async function withWork(tx: StoreTransaction, views: TaskView[], mainName: strin
   const work = await workFor(tx, views.map(v => v.id), mainName, false);
   for (const v of views) {
     const w = work.get(v.id);
+    if (w?.latest?.line && v.status === "FAILED" && /^主 Bot 6 次都没排出能执行的安排/.test(v.summary)) v.summary = w.latest.line;
     if (w) v.work = { total: w.total, ...(w.latest ? { latest: w.latest } : {}) };
   }
 }

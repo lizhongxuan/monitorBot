@@ -6,7 +6,7 @@
 // sealed here, never shown to a page or a Bot. A source plugin is tried once before it is ACTIVE.
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
-import type { MonitorDatabase } from "./store/database.ts";
+import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
 import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
@@ -23,7 +23,7 @@ export type ChannelAuth = { type: "bearer" } | { type: "feishu_tenant_token"; ur
 export interface Manifest {
   id: string; name: string; version: number; kind: PluginKind; adapter: Adapter; auth?: ChannelAuth;
   provides: { objects?: string[]; fields?: string[]; freshnessSeconds?: number; access?: string; minIntervalSeconds?: number;
-    records?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
+    records?: string; mode?: "event" | "snapshot"; versionField?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
   endpoints: Endpoint[];
   needs: string[];
 }
@@ -64,18 +64,23 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
     if (!["http_poll", "webhook", "local"].includes(raw.adapter as string)) throw new Error("adapter 只能选已有的做法：http_poll、webhook、local。");
     if (!isObj(raw.provides)) throw new Error("provides 要写清来源能给什么。");
     const p = raw.provides;
-    only(p, ["objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "idField", "timeField", "sends", "to"], "provides ");
+    only(p, ["objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "mode", "versionField", "idField", "timeField", "sends", "to"], "provides ");
     const text = (v: unknown, at: string, max = 200) => {
       if (v === undefined) return undefined;
       if (typeof v !== "string" || v.length > max || /[\0\r\n]/.test(v)) throw new Error(`${at}要是一行字（${max} 字以内）。`);
       return v;
     };
+    if (p.mode !== undefined && p.mode !== "event" && p.mode !== "snapshot") throw new Error("记录类型只能选 event 或 snapshot。");
+    if ((p.mode === "snapshot" || p.versionField !== undefined) && (!p.idField || p.mode === "event" || raw.adapter !== "http_poll"))
+      throw new Error("可变对象须声明轮询和对象编号。");
     const provides: Manifest["provides"] = {
       ...(p.objects !== undefined ? { objects: strList(p.objects, "provides.objects ", /^[a-z][a-z0-9_]{0,59}$/, 10) } : {}),
       ...(p.fields !== undefined ? { fields: strList(p.fields, "provides.fields ", FIELD, 60) } : {}),
       ...(p.freshnessSeconds !== undefined ? { freshnessSeconds: posInt(p.freshnessSeconds, "provides.freshnessSeconds ", 1, 86_400)! } : {}),
       ...(p.minIntervalSeconds !== undefined ? { minIntervalSeconds: posInt(p.minIntervalSeconds, "provides.minIntervalSeconds ", 10, 86_400)! } : {}),
       ...(p.access !== undefined ? { access: text(p.access, "provides.access ", 40)! } : {}),
+      ...(p.mode !== undefined ? { mode: p.mode } : {}),
+      ...(p.versionField !== undefined ? { versionField: text(p.versionField, "provides.versionField ", 80)! } : {}),
       ...(p.records !== undefined ? { records: text(p.records, "provides.records ", 80)! } : {}),
       ...(p.idField !== undefined ? { idField: text(p.idField, "provides.idField ", 80)! } : {}),
       ...(p.timeField !== undefined ? { timeField: text(p.timeField, "provides.timeField ", 80)! } : {}),
@@ -136,6 +141,7 @@ export function upgradeCategories(from: Manifest, to: Manifest): string[] {
   const set = (xs: unknown[] | undefined) => JSON.stringify([...(xs ?? []).map(x => JSON.stringify(x))].sort());
   if (set(from.endpoints) !== set(to.endpoints) || set(from.needs) !== set(to.needs) || JSON.stringify(from.auth ?? null) !== JSON.stringify(to.auth ?? null)) out.push(to.kind === "channel" ? "notify.recipients.change" : "access.widen");
   if (set(from.provides.fields) !== set(to.provides.fields) || set(from.provides.objects) !== set(to.provides.objects)
+    || from.provides.mode !== to.provides.mode || from.provides.versionField !== to.provides.versionField
     || from.provides.records !== to.provides.records || from.provides.idField !== to.provides.idField) out.push("alert.criteria.change");
   return out.length ? out : ["access.widen"];
 }
@@ -182,7 +188,7 @@ export async function readCredentials(tx: StoreTransaction, secret: string, plug
   const opened = rows.map(r => [r.name, unseal(secret, r.sealed)] as const);
   // Roles review P2-2: a key that no longer opens (the server secret changed) is said as such, never read as "not filled".
   const broken = opened.filter(([, v]) => v === null).map(([n]) => n);
-  if (broken.length) fail(409, `钥匙解不开：${broken.join("、")}。这台电脑的服务端密钥换过了，请在「我的设置」里重填钥匙。`);
+  if (broken.length) fail(409, `钥匙解不开：${broken.join("、")}。这台电脑的服务端密钥换过了，请在「设置」里重填钥匙。`);
   return Object.fromEntries(opened as [string, string][]);
 }
 
@@ -230,14 +236,14 @@ export async function writeApproved(tx: StoreTransaction, m: Manifest, by: Chang
   return (await getPlugin(tx, m.id))!;
 }
 
-export interface TrialResult { ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
+export interface TrialResult { incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
 export type PluginFetch = (url: string, init: { method: "GET"; headers: Record<string, string>; redirect: "error"; signal: AbortSignal }) =>
-  Promise<{ status: number; text(): Promise<string> }>;
+  Promise<{ status: number; headers?: { get(name: string): string | null }; text(): Promise<string> }>;
 
 const pick = (v: unknown, path: string | undefined): unknown => !path ? v : path.split(".").reduce<unknown>((o, k) => isObj(o) ? o[k] : undefined, v);
 
 /** One GET of a source plugin's first endpoint (the trial read, and each poll). Nothing is written. */
-export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch): Promise<TrialResult> {
+export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch, pollLimit?: number): Promise<TrialResult> {
   const ep = m.endpoints.find(e => e.method === "GET");
   // D9 webhook (roles review P2-5): a source that only pushes has nothing to read; its trial is that it is set up to
   // receive (its key is filled). A webhook source that also lists a GET endpoint is read once like any other.
@@ -251,7 +257,7 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   const url = new URL(ep.url);
   for (const [k, v] of Object.entries(ep.params ?? {})) url.searchParams.set(k, String(v));
   const token = keys[m.needs[0] ?? ""];
-  let res: { status: number; text(): Promise<string> };
+  let res: { status: number; headers?: { get(name: string): string | null }; text(): Promise<string> };
   try {
     res = await f(url.href, { method: "GET", headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
       signal: AbortSignal.timeout(10_000) });
@@ -259,10 +265,28 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
   if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
   let body: unknown;
-  try { body = JSON.parse((await res.text()).slice(0, 2_000_000)); } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
+  try {
+    const raw = await res.text();
+    if (raw.length > 2_000_000) return { ok: false, count: 0, reason: "响应过大，未能查全。", sample: [] };
+    body = JSON.parse(raw);
+  } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
   const list = pick(body, m.provides.records);
   if (!Array.isArray(list)) return { ok: false, count: 0, reason: `${m.name} 返回的数据里没有记录列表${m.provides.records ? `（${m.provides.records}）` : ""}。`, sample: [] };
-  return { ok: true, count: list.length, reason: "", sample: list.filter(isObj).slice(0, 100) };
+  if (!pollLimit) return { ok: true, count: list.length, reason: "", sample: list.filter(isObj).slice(0, 100) };
+  const rows = list.filter(isObj);
+  const gaps: string[] = [];
+  if (rows.length !== list.length) gaps.push(`跳过 ${list.length - rows.length} 条非对象记录`);
+  if (rows.length > pollLimit) gaps.push(`超过 ${pollLimit} 条上限`);
+  const more = (o: unknown) => isObj(o) && (o.has_more || o.hasMore || o.next || o.next_cursor || o.nextCursor
+    || o.next_page || o.nextPage || Number(o.total) > list.length);
+  // Both {data:{items,has_more}} and {data:{items},pagination} occur in practice.
+  const containers = [body];
+  for (const field of (m.provides.records ?? "").split(".").slice(0, -1))
+    containers.push(pick(containers.at(-1), field));
+  if (res.status === 206 || /rel\s*=\s*"?next\b/i.test(res.headers?.get("link") ?? "")
+    || containers.some(o => more(o) || more(pick(o, "pagination")) || more(pick(o, "meta"))))
+    gaps.push("来源还有未读页，漏读数量未知");
+  return { ok: true, count: list.length, reason: "", sample: rows.slice(0, pollLimit), incomplete: gaps.join("，") };
 }
 
 /**
@@ -398,12 +422,19 @@ export async function enablePlugin(tx: StoreTransaction, id: string, trial: Tria
  * Roles review P0-1: the worker's poll of plugin://<id>. A plugin is the member's own row (RLS), so it is read in the
  * scope of the member who installed it, never in the worker's.
  */
-export async function memberPluginSource(database: MonitorDatabase, projectScope: StoreScope, secret: string, sourceRef: string) {
-  for (const scope of await memberScopes(database, projectScope)) {
-    const found = await database.transaction(scope, tx => pluginSource(tx, secret, sourceRef));
-    if (found) return found;
-  }
-  return null;
+export async function memberPluginSource(database: MonitorDatabase, projectScope: StoreScope, secret: string, sourceRef: string, capabilityId: string) {
+  const members = await memberScopes(database, projectScope);
+  return database.transaction(projectScope, async tx => {
+    const owners: string[] = [];
+    for (const { userId } of members) {
+      const match = await asMember(tx, userId, t => t.query(`SELECT 1 FROM monitor_plugins WHERE ${scoped}
+        AND kind='source' AND status='ACTIVE' AND capability_id=$4 AND 'plugin://' || id=$5 FOR SHARE`,
+        [...owner(t), capabilityId, sourceRef]));
+      if (match.rowCount) owners.push(userId);
+    }
+    if (owners.length !== 1) throw new Error("无法唯一确定采集来源的所属成员，已停止读取。");
+    return asMember(tx, owners[0]!, t => pluginSource(t, secret, sourceRef));
+  });
 }
 
 /** A source plugin's poll: its manifest and keys for the http_poll adapter (worker side, read only). */

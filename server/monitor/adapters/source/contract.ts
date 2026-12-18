@@ -59,7 +59,10 @@ export interface SourcePage {
   observedAt: string | null;
 }
 
+export const SOURCE_MAX_RECORDS = 1_000;
+
 export interface SourceAdapter {
+  readonly incomplete?: string;
   verify(input: SourceVerificationInput): Promise<SourceVerification>;
   readPage(input: SourcePageInput): Promise<SourcePage>;
   readObject?(input: SourceObjectReadInput): Promise<SourceObjectReadResult>;

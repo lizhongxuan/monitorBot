@@ -96,6 +96,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-14 rule events, t
     expect(stored.rows).toEqual([expect.objectContaining({ version: 1 })]);
   });
 
+  it("marks only the viewed occurrence for this member and never alters the risk or recovery state", async () => {
+    const result = await ingest("build-views", { passed:false });
+    const eventId = (result.results as Array<{eventId:string}>)[0]!.eventId;
+    const url = "/api/monitor/events/" + eventId;
+    const login = async (identityId:string) => {
+      const r=await app.inject({method:"POST",url:"/api/monitor/fixture-login",payload:{identityId}});
+      return {cookie:String(r.headers["set-cookie"]).split(";")[0]!, "x-csrf-token":r.json().csrfToken as string};
+    };
+    const viewer=await login("fixture-viewer"), outside=await login("fixture-other-org");
+    const before=await detail(eventId);
+    const mark=(auth:typeof headers,version:number)=>app.inject({method:"POST",url:url+"/view",headers:auth,payload:{version}});
+    const version=before.event.version;
+    expect(before.event.viewed).toBe(false);
+    expect((await mark(outside,version)).statusCode).toBe(409);
+    expect((await mark(headers,version)).statusCode).toBe(200);
+    expect((await mark(headers,version)).statusCode).toBe(200);
+    expect(await detail(eventId)).toEqual({...before,event:{...before.event,viewed:true}});
+    expect((await app.inject({url,headers:viewer})).json().event.viewed).toBe(false);
+    expect((await mark(viewer,version)).statusCode).toBe(200);
+    expect((await app.inject({url,headers:viewer})).json().event.viewed).toBe(true);
+    const again=await ingest("build-views",{passed:false});
+    expect((again.results as Array<{eventId:string}>)[0]!.eventId).toBe(eventId);
+    expect((await mark(headers,version)).statusCode).toBe(409);
+    expect((await detail(eventId)).event).toMatchObject({viewed:false,verdict:"RISK"});
+  });
+
   it("verify: missing data, business failure and recovered are told apart", async () => {
     await ingest("build-nodata", { note: "runner lost" });
     await ingest("build-fail", { passed: false });

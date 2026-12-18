@@ -35,6 +35,10 @@ interface EventActionBody {
   silenceMinutes?: number;
 }
 
+const viewed = `EXISTS (SELECT 1 FROM monitor_event_views r WHERE r.organization_id=event_row.organization_id
+  AND r.project_id=event_row.project_id AND r.user_id=$4 AND r.event_id=event_row.id
+  AND r.occurrence_count>=event_row.occurrence_count) AS viewed`;
+
 function exposeVerdict(value: unknown): "PASS" | "RISK" | "UNKNOWN" {
   return value === "PASS" || value === "RISK" ? value : "UNKNOWN";
 }
@@ -227,7 +231,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
       const result = await tx.query<Record<string, unknown>>(
         `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
-                event_row.status, event_row.last_seen_at AS "observedAt",
+                event_row.status, event_row.version, event_row.last_seen_at AS "observedAt", ${viewed},
                 rule_version.version AS "ruleVersion", CASE WHEN $3::boolean THEN ticket.status END AS "ticketStatus", ticket.silenced_until AS "silencedUntil",
                 ($3::boolean AND ticket.recovery_reported_at IS NOT NULL AND ticket.status NOT IN ('RESOLVED','CLOSED')) AS "awaitingRecheck",
                 COUNT(DISTINCT evidence_row.id)::int AS "evidenceCount"
@@ -249,7 +253,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2
           GROUP BY event_row.id, rule_version.version, verdict.outcome, ticket.status, ticket.silenced_until, ticket.recovery_reported_at
           ORDER BY event_row.last_seen_at DESC, event_row.id DESC LIMIT 200`,
-        [actor.organizationId, actor.projectId, requireRoles(actor,"admin","operator","reviewer")],
+        [actor.organizationId, actor.projectId, requireRoles(actor,"admin","operator","reviewer"), actor.userId],
       );
       return result.rows.map((row) => ({ ...row, verdict: exposeVerdict(row.verdict) }));
     });
@@ -266,9 +270,9 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
       const found = await tx.query<Record<string, unknown>>(
         `SELECT event_row.id, event_row.title, event_row.object_type AS "objectType",
                 event_row.severity, COALESCE(verdict.outcome, 'UNKNOWN') AS verdict,
-                event_row.status, event_row.last_seen_at AS "observedAt",
+                event_row.status, event_row.version, event_row.last_seen_at AS "observedAt", ${viewed},
                 ticket.silenced_until AS "silencedUntil",
-                rule_version.version AS "ruleVersion", event_row.version
+                rule_version.version AS "ruleVersion"
            FROM monitor_events event_row
            JOIN rule_versions rule_version ON rule_version.organization_id = event_row.organization_id
              AND rule_version.project_id = event_row.project_id AND rule_version.id = event_row.rule_version_id
@@ -280,7 +284,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
              ORDER BY t.created_at DESC LIMIT 1
            ) ticket ON true
           WHERE event_row.organization_id = $1 AND event_row.project_id = $2 AND event_row.id = $3`,
-        [actor.organizationId, actor.projectId, request.params.id],
+        [actor.organizationId, actor.projectId, request.params.id, actor.userId],
       );
       const event = found.rows[0];
       if (!event) return null;
@@ -348,6 +352,27 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
     });
     if (!data) return reply.code(404).send(errorBody("NOT_FOUND", "异常不存在或不可见", request.id));
     return data;
+  });
+
+  // A stale open must not acknowledge a more recent occurrence of the same alert.
+  app.post<{ Params: { id: string }; Body: { version: number } }>("/api/monitor/events/:id/view", {
+    schema: {
+      params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+      body: { type: "object", additionalProperties: false, required: ["version"], properties: { version: { type: "integer", minimum: 1 } } },
+    },
+  }, async (request, reply) => {
+    const actor = requestActor(request);
+    const result = await deps.database.transaction(storeScope(actor), tx => tx.query(
+      `INSERT INTO monitor_event_views (organization_id, project_id, user_id, event_id, occurrence_count)
+       SELECT organization_id, project_id, $3, id, occurrence_count FROM monitor_events
+       WHERE organization_id=$1 AND project_id=$2 AND id=$4 AND version=$5
+       ON CONFLICT (organization_id, project_id, user_id, event_id) DO UPDATE
+       SET occurrence_count=GREATEST(monitor_event_views.occurrence_count, EXCLUDED.occurrence_count),
+           viewed_at=CASE WHEN monitor_event_views.occurrence_count < EXCLUDED.occurrence_count THEN clock_timestamp() ELSE monitor_event_views.viewed_at END`,
+      [actor.organizationId, actor.projectId, actor.userId, request.params.id, request.body.version],
+    ));
+    if (!result.rowCount) return reply.code(409).send(errorBody("EVENT_CHANGED", "异常已更新或不可见，请刷新详情。", request.id));
+    return { viewed: true };
   });
 
   app.post<{ Params: { id: string }; Body: EventActionBody }>("/api/monitor/events/:id/actions", {

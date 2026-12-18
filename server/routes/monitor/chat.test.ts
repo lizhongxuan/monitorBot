@@ -140,6 +140,46 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(JSON.stringify((await get("/" + id)).json())).not.toContain("thread_");
   });
 
+  it("displays old login failures without a dead link or a replay action", async () => {
+    const id = (await send("这一轮的聊天测试")).json().id;
+    await database.transaction(scope, tx => tx.query(
+      "UPDATE monitor_chat_turns SET status='FAILED',answer=$2,native_run=$3 WHERE chat_id=$1",
+      [id,"这一轮没能开始：模型服务没有登录，或者登录已过期。详细记录可以点「上游会话」查看。",JSON.stringify({since:1,steps:[]})]));
+    const message = (await get("/"+id)).json().messages.at(-1);
+    expect(message.content).not.toMatch(/上游会话|重试/);
+    expect(message.startIssue).toMatchObject({detail:expect.stringContaining("登录"),retryable:false});
+  });
+
+  it("only offers startup retry on the latest plain turn, keeping the diagnosis separate from the answer", async () => {
+    const id = (await send("看看今天的模型更新")).json().id;
+    const detail = "Kiro · HTTP 401";
+    const retryHint = "Kiro 登录已过期。请在终端运行 kiro-cli login，登录后回复「重试」。";
+    await database.transaction(scope, tx => tx.query(
+      "UPDATE monitor_chat_turns SET status='FAILED',answer='请重新登录。',native_run=$2 WHERE chat_id=$1",
+      [id, JSON.stringify({since:1,steps:[],startIssue:{detail,retryHint}})]));
+    const latest = async () => (await get("/"+id)).json().messages;
+    expect((await latest()).at(-1)).toMatchObject({content:retryHint,startIssue:{detail,retryable:true}});
+    await send("聊点别的",id);
+    const previous = (await latest()).find((m: {startIssue?:object})=>m.startIssue);
+    expect(previous).toMatchObject({content:"请重新登录。",startIssue:{detail,retryable:false}});
+  });
+
+  it("keeps the quoted message separate from the answer and sends both to the same thread", async () => {
+    const id = (await send("帮我想两种方案")).json().id;
+    const replyTo = {author:"moni",text:"方案一按时间，方案二按来源"};
+    const payload = {chatId:id, requestId:randomUUID(), message:"用第二种", replyTo};
+    const post = (body: object) => app.inject({method:"POST",url:base+"/messages",headers,payload:body});
+    const sent = await post(payload);
+    expect(sent.statusCode).toBe(200);
+    const messages = (await get("/"+id)).json().messages;
+    expect(messages.at(-2)).toMatchObject({role:"USER",content:payload.message,replyTo});
+    expect(messages.at(-1).content).toContain(payload.message);
+    expect(messages.at(-1).content).toContain(replyTo.text);
+    expect((await post({...payload,requestId:randomUUID(),eventId:randomUUID()})).statusCode).toBe(400);
+    expect((await post({...payload,requestId:randomUUID(),replyTo:{...replyTo,text:" "}})).statusCode).toBe(400);
+    expect((await post({...payload,requestId:randomUUID(),replyTo:{...replyTo,text:"字".repeat(4001)}})).statusCode).toBe(400);
+  });
+
   it("reconciles working and needs_approval by inspecting the original thread only", async () => {
     const initial = posts.length;
     const started = (await send("长时间处理")).json<ChatDetail>();
@@ -166,6 +206,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect((await refresh(started.id)).json()).toEqual(done);
     expect(inspections).toBe(2);
     expect(posts.length).toBe(initial + 1);
+  });
+
+  it("resumes the original thread from persisted turns without a browser or a second submission", async () => {
+    const { followChats } = await import("./chat.ts");
+    const before = posts.length;
+    const original = (await send("长时间处理")).json<ChatDetail>();
+    expect(original.status).toBe("WORKING");
+    await followChats({ database, config });
+    const reopened = (await get("/" + original.id)).json<ChatDetail>();
+    expect(reopened.status).toBe("READY");
+    expect(reopened.messages.filter(m => m.role === "ASSISTANT")).toHaveLength(1);
+    expect(posts).toHaveLength(before + 1);
   });
 
   it("never retries unknown POSTs, or accepts a reply for another thread", async () => {
@@ -549,7 +601,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const parent={role:"bot",kind:"activity",id:"tool",at:54,requestMessageId:"u1",tool:{name:"Fetch URL",input:'{"url":"https://example.org/"}'}};
       const card={role:"bot",kind:"options",id:"ask",at:55,requestMessageId:"u1",parentId:"tool",
         card:{requestType:"permission",requestId:"only-live",subtitle:"Fetch URL",tool:"tool"}};
+      const upstreamAt = performance.now();
       lines.push(parent,card);
+      const { followChats } = await import("./chat.ts");
+      await followChats({ database, config: { ...config, localTaskOrigin: origin, nativeBotIds: ["approved"] } });
+      const atRest = await database.transaction(adminScope, t => t.query("SELECT native_run->'pending' AS pending FROM monitor_chat_turns WHERE chat_id=$1", [chat.id]));
+      expect(atRest.rows[0]?.pending).toMatchObject({ kind: "permission" });
+      console.log("simulated upstream ready to persisted card, ms", performance.now() - upstreamAt);
       const pending=(await poll()).pending!;
       expect(pending).toMatchObject({kind:"permission",tool:"Fetch URL",canAllow:true});
       expect(JSON.stringify(pending)).not.toContain("only-live");

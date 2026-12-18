@@ -1,5 +1,5 @@
 // PA-08 browser check on the real server and database: preferences are added,
-// changed and deleted in 我的设置 · 偏好 (定法 23) and survive a server restart; a habit shows
+// changed and deleted in 设置 · 偏好 (定法 23) and survive a server restart; a habit shows
 // its streak, a delegation shows its three bases, per-use actions say they are
 // always confirmed, and forgetting removes the habit.
 import assert from "node:assert/strict";
@@ -65,7 +65,7 @@ try {
   const mergeFourth = await database.transaction(owner, tx => delegationFor(tx, auto, { action: { kind: "code.merge" }, pattern: merge, itemRef: "PR-4" }));
   assert.equal(mergeFourth.delegate, false);
 
-  // 定法 23: preferences have one home, 「我的设置 · 偏好」; Bot 设置 keeps the decision habits and links there.
+  // 定法 23: preferences have one home, 「设置 · 偏好」; Bot 设置 keeps the decision habits and links there.
   const openSettings = async () => {
     await page.evaluate(() => { location.hash = "#chat/main"; });
     await page.getByLabel("给 moni 发消息").waitFor();
@@ -78,9 +78,9 @@ try {
   };
   const openPrefs = async () => {
     const memory = (await openSettings()).getByLabel("记忆与偏好");
-    await memory.getByText("偏好在「我的设置」里改。").waitFor();
+    await memory.getByText("偏好在「设置」里改。").waitFor();
     assert.equal(await memory.getByLabel("偏好列表").count(), 0, "Bot 设置 no longer edits preferences");
-    await memory.getByRole("button", { name: "去「我的设置 · 偏好」" }).click();
+    await memory.getByRole("button", { name: "去「设置 · 偏好」" }).click();
     const prefs = page.locator(".mine-prefs");
     await prefs.waitFor();
     return prefs;
@@ -153,7 +153,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-bot-settings-memory.png" });
   assert.deepEqual(errors, []);
-  console.log("PASS: preference add/change/delete in 我的设置 across a server restart, habits in words with streak, delegation and three bases, merges always confirmed, forget");
+  console.log("PASS: preference add/change/delete in 设置 across a server restart, habits in words with streak, delegation and three bases, merges always confirmed, forget");
 } finally {
   await browser?.close();
   await app?.close();

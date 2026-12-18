@@ -1,3 +1,4 @@
+import type { SendChatBody } from "./chat-contract";
 import type { Actor } from "./types";
 
 // Drafts and pending request IDs live in localStorage so a full quit and
@@ -28,6 +29,7 @@ export function saveDraft(key: string, value = "") {
 
 export function clearDrafts(actor: Actor) {
   const prefix = draftKey(actor);
+  for (const key of transient.keys()) if (key.startsWith(prefix)) transient.delete(key);
   for (const storage of ["localStorage", "sessionStorage"] as const) {
     try {
       const store = globalThis[storage];
@@ -59,4 +61,41 @@ export function finishMessage(key: string, requestId: string, text: string) {
     saveDraft(key);
   }
   return true;
+}
+
+// An outbound request has a separate lifetime from the next editable draft.
+// Keep file bytes in the open page only, never in persistent browser storage.
+const transient = new Map<string, Map<string, SendChatBody>>();
+
+export function readOutbox(key: string): SendChatBody[] {
+  const items = new Map<string, SendChatBody>();
+  try {
+    const saved = JSON.parse(readDraft(key + ":outgoing") || "[]");
+    // Earlier versions stored just one request.
+    for (const body of Array.isArray(saved) ? saved : [saved]) {
+      if (typeof body?.message === "string" && typeof body.requestId === "string" && !body.attachment)
+        items.set(body.requestId, body);
+    }
+  } catch { /* Ignore malformed drafts. */ }
+  for (const [id, body] of transient.get(key) ?? []) items.set(id, body);
+  return [...items.values()];
+}
+
+export function readOutgoing(key: string) {
+  return readOutbox(key)[0];
+}
+
+export function saveOutgoing(key: string, body: SendChatBody) {
+  const items = transient.get(key) ?? new Map<string, SendChatBody>();
+  items.set(body.requestId, body);
+  transient.set(key, items);
+  if (!body.attachment) saveDraft(key + ":outgoing", JSON.stringify(readOutbox(key).filter(b => !b.attachment)));
+}
+
+export function clearOutgoing(key: string, requestId: string) {
+  const items = transient.get(key);
+  items?.delete(requestId);
+  if (!items?.size) transient.delete(key);
+  const pending = readOutbox(key).filter(b => b.requestId !== requestId && !b.attachment);
+  saveDraft(key + ":outgoing", pending.length ? JSON.stringify(pending) : "");
 }

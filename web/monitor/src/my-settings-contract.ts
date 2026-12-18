@@ -5,6 +5,7 @@ export type SettingBy = "owner" | "moni" | "agreed";
 
 /** A moni ask that waits on the owner (等你决定): one thing from start to end (定法 20). */
 export interface SettingAskView {
+  turnId?: string;
   id: string;
   kind: "budget.raise" | "plugin.install" | "plugin.upgrade" | "channel.add" | "channel.enable" | "plugin.disable" | "cadence.change" | "tool.blocked";
   objectKey: string;
@@ -82,5 +83,3 @@ export interface MySettingsView {
 /** The page's anchor for a row: #settings/mine/<block>/<row> (定法 21). */
 export const SETTINGS_PATH = "settings/mine";
 export const mineHash = (block?: string, row?: string) => "#" + [SETTINGS_PATH, block, row].filter(Boolean).join("/");
-/** Window event: the chat page opens its 「Bot 设置」 dialog (sent by the settings page's 「Bot 设置」 button). */
-export const OPEN_BOT_SETTINGS = "mb-open-bot-settings";

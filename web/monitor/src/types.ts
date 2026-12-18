@@ -206,6 +206,8 @@ export interface RulePreviewResult {
 }
 
 export interface MonitorEvent {
+  viewed: boolean;
+  version: number;
   ticketStatus?:string|null;
   awaitingRecheck?:boolean;
   id: string;
@@ -282,6 +284,12 @@ export interface LatencyRow {
 }
 
 export interface Health {
+  reliability?: {
+    gateway?: { failedAt: string; reason: string; recoveredAt: string | null };
+    sends: { ref: string; channel: string; outcome: string; reason: string | null; attempts: number; createdAt: string; acceptedAt: string | null }[];
+    actions: { tool: string; at: string; receipt: string | null; revision: number | null; attempt: number | null }[];
+    sources: { name: string; completeAt: string | null; observedAt: string | null; error: string | null }[];
+  };
   latency?: LatencyRow[];
   status: string;
   metrics: Record<string, HealthMetric | string | number | null>;

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { MarkdownReply } from "./MarkdownReply";
+import { MarkdownReply, QuotePreview } from "./MarkdownReply";
 
 const render = (content: string) => renderToStaticMarkup(<MarkdownReply content={content} />);
 
@@ -32,4 +32,11 @@ it("keeps HTML and images inert and opens only explicit web links", () => {
   expect(html).toContain("示意图");
   expect(html.match(/<a /g)).toHaveLength(1);
   expect(html).toContain('rel="noopener noreferrer">文档</a>');
+});
+
+it("renders a single plain-text quote without Markdown markers, clickable links or remote media", () => {
+  const text = "## 能做什么\n\n- **查资料**：查看[说明](https://example.org)\n- `a*b` 和 ![图](https://example.org/img)";
+  const preview = renderToStaticMarkup(<QuotePreview author="moni" text={text} />);
+  expect(preview.replace(/\s+/g, " ").trim()).toBe("能做什么 查资料：查看说明 a*b 和 图");
+  expect(renderToStaticMarkup(<QuotePreview author="我" text="**原文**" />)).toBe("**原文**");
 });

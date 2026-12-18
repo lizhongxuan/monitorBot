@@ -50,6 +50,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
   });
 
+  it("keeps a stopped plan's actual cause even when a title arrives later", async () => {
+    const id = await task("记录一次启动失败");
+    await plan(id, 1, "FAILED", {error:"这一轮没能开始：模型服务没有登录，或者登录已过期。"});
+    await run("UPDATE monitor_tasks SET status='FAILED',summary=$2 WHERE id=$1",[id,"主 Bot " + PLAN_FAILED]);
+    await run(`INSERT INTO monitor_task_plans (organization_id,project_id,user_id,id,task_id,task_revision,purpose,round,seq,send_id,status,output)
+      VALUES ($1,$2,$3,$4,$5,1,'title',0,1,$6,'DONE','{"value":"启动问题"}')`,
+      [ORG, PROJECT, USER, randomUUID(), id, "plan_" + randomUUID()]);
+    const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
+    expect(work.latest?.line).toContain("登录");
+    expect(work.latest?.line).not.toContain("6 次");
+    expect(work.groups[0]?.items.find(i => i.kind === "plan")?.line).toContain("登录");
+    expect((await tx(t => getTask(t, id)))?.summary).toBe(work.latest?.line);
+  });
+
   it("a task moni could not plan shows each of the six tries and why, and the list row's line is the last item", async () => {
     const id = await task("你帮我写个五子棋的游戏");
     const problems = [["title 必填：给主人看的短标题，概括这件事"], ["回复里没有可解析的 JSON 对象"], ["brief 最多 4000 字"],

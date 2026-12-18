@@ -86,7 +86,7 @@ try {
       assert(await rail.isVisible());
     } else {
       await click("查看详情");
-      await page.getByRole("dialog",{name:"详情"}).locator(".rail-tasks h3").getByText("任务",{exact:true}).waitFor();
+      await page.getByRole("dialog",{name:"详情"}).getByRole("tab", { name: /^任务，运行中/ }).waitFor();
       await page.keyboard.press("Escape");
     }
     if (width >= 1160) {
@@ -98,7 +98,7 @@ try {
     const side = width >= 1160 ? page.locator(".mb-workspace > .mb-side") : page.getByRole("dialog",{name:"会话"});
     await side.getByRole("button",{name:"主会话 · moni"}).waitFor();
     assert.equal((await side.boundingBox()).x,0);
-    assert.equal(await side.getByRole("button",{name:/^(新对话|历史对话|查看任务记录|长任务|使用指南|置顶.*)$/}).count(),0);
+    assert.equal(await side.getByRole("button",{name:/^(新对话|历史对话|查看任务记录|长任务|使用指南|工具|置顶.*)$/}).count(),0);
     if (process.env.MONITOR_VISUAL_CHECK && [1112,375].includes(width))
       await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/"+width+"-sessions.png"});
     if (width < 1160) await page.keyboard.press("Escape");
@@ -136,10 +136,21 @@ try {
   await invalid("capabilities",{name:" ",sourceType:"api"});
   for(const width of [1320,1112,768,713,375,320]) {
     await page.setViewportSize({width,height:720});
-    for(const tab of ["Bot 对话","监控","监控需求","AI 述求箱","能力目录","系统健康","通知回执","操作记录","异常","全部异常"]) {
+    for(const tab of ["Bot 对话","监控","监控需求","AI 述求箱","能力目录","系统健康","通知回执","操作记录","异常"]) {
       await visit(tab);
       assert.equal(await page.locator('nav[aria-label="主导航"] [aria-current]').count(),1);
-      assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="Bot 对话"?0:1);
+      assert.equal(await page.locator(".section-nav [aria-current]").count(),tab==="Bot 对话" || tab==="异常"?0:1);
+      if(tab==="异常"){
+        const only = page.getByRole("checkbox",{name:"只看未查看"});
+        assert(!await only.isChecked());
+        await only.check();
+        await settled();
+        assert.equal(new URL(page.url()).hash,"#desk/todo");
+        await only.uncheck();
+        await settled();
+        assert.equal(new URL(page.url()).hash,"#desk/events");
+        assert.equal(await page.locator(".desk-list .section-nav").count(),0);
+      }
       if (tab==="Bot 对话") {
         await checkSidebars(width);
         assert(!/待处理|持续监控/.test(await page.locator(".mb-chat > header").innerText()));
@@ -150,6 +161,15 @@ try {
       }
       assert.equal(await page.locator(".page-heading").count(),0);
       if(tab==="能力目录"){
+        const skill = page.locator("details.source-details").filter({hasText:"技能详情"}).first();
+        const summary = skill.locator(":scope > summary");
+        await summary.press("Enter");
+        const body = skill.locator(":scope > .source-body");
+        await body.waitFor();
+        assert.ok(await body.evaluate(el => el.scrollWidth <= el.clientWidth && getComputedStyle(el).borderRadius === "8px"));
+        await fits(width);
+        await summary.press("Space");
+        await body.waitFor({state:"hidden"});
         await click("筛选条件");
         await fits(width);
         await click("收起筛选");
@@ -157,9 +177,9 @@ try {
     }
   }
   await page.goBack();
-  await page.getByRole("main",{name:"没处理的"}).waitFor();
+  await page.locator(".desk-list input[type=checkbox]:checked").waitFor();
   await page.reload();
-  await page.getByRole("main",{name:"没处理的"}).waitFor();
+  await page.locator(".desk-list input[type=checkbox]:checked").waitFor();
   await visit("监控");
   await page.route("**/api/monitor/session",route=>route.fulfill({status:503,body:""}),{times:1});
   await visit("刷新数据");
@@ -187,9 +207,16 @@ try {
   });
   await click("发送");
   await page.locator(".mb-compose [role=alert]").waitFor();
-  assert.equal(await field.inputValue(),description);
-  await click("发送");
+  // The unacknowledged turn owns the original text. A new draft must survive its retry.
+  const pendingTurn = page.locator(".mb-mine[role=status]");
+  assert.ok((await pendingTurn.innerText()).includes(description));
+  assert.equal(await field.inputValue(),"");
+  await field.fill("下一条草稿");
+  await click("重试原消息");
   await by("查看需求 · 发版检查").waitFor();
+  assert.equal(await pendingTurn.count(),0);
+  assert.equal(await field.inputValue(),"下一条草稿");
+  await field.fill("");
   if(process.env.MONITOR_VISUAL_CHECK) await page.screenshot({path:process.env.MONITOR_VISUAL_CHECK+"/request-chat.png"});
   await click("查看需求 · 发版检查");
   await page.getByRole("heading",{name:"发版检查"}).waitFor();

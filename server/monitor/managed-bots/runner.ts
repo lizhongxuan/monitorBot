@@ -1,3 +1,4 @@
+import { interruptedPlan } from "../plan-outcome.ts";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -34,6 +35,8 @@ import {
   checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
+import { selectionName, selectionRepair } from "./selection.ts";
+import { selectionForTask } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
@@ -568,7 +571,7 @@ async function mainProfile(tx: StoreTransaction, origin: string) {
 export { PLANNER_SOUL, plannerOf };
 
 /** Create the planning Bot, or bring its model, scope and prompt back to plannerOf(main) (narrowing only). One read when it is fine. */
-async function ensurePlanner(origin: string, p: Binding) {
+export async function ensurePlanner(origin: string, p: Binding) {
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
@@ -626,7 +629,7 @@ const correction = (problems: string[]) => `上一条回复不能使用：${prob
  */
 async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId: string; revision: number; purpose: PlanPurpose; round: number;
   profile: Binding; first: () => Promise<string>; parse: (text: string) => Promise<{ ok: T } | { problems: string[] }> })
-  : Promise<{ state: "pending"; offline?: true; offlineMs?: number } | { state: "done"; value: T } | { state: "failed"; reason: string }> {
+  : Promise<{ state: "pending"; offline?: true; offlineMs?: number } | { state: "done"; value: T } | { state: "failed"; reason: string; exhausted?: boolean }> {
   const { database, origin } = deps;
   let plan = await database.transaction(user, async tx => {
     const found = await latestPlan(tx, input.taskId, input.revision, input.purpose, input.round);
@@ -636,7 +639,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   });
   if (!plan) return { state: "pending" };
   if (plan.status === "DONE") return { state: "done", value: plan.output!.value as T };
-  if (plan.status === "FAILED" || (plan.status === "INVALID" && plan.seq >= MAX_PLAN_SEQ)) return { state: "failed", reason: plan.error ?? "主 Bot 未给出可用的安排" };
+  if (plan.status === "FAILED" || (plan.status === "INVALID" && plan.seq >= MAX_PLAN_SEQ)) return { state: "failed", exhausted: plan.status === "INVALID", reason: plan.error ?? "主 Bot 未给出可用的安排" };
   if (plan.status === "INVALID") {
     const prev = plan;
     plan = await database.transaction(user, async tx => {
@@ -688,7 +691,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   if ("problems" in parsed) {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='INVALID',error=$2,updated_at=clock_timestamp() WHERE id=$1`,
       [p.id, JSON.stringify(parsed.problems.slice(0, 12))]));
-    return p.seq >= MAX_PLAN_SEQ ? { state: "failed", reason: "主 Bot 的回复都不可用：" + parsed.problems.slice(0, 3).join("；") } : { state: "pending" };
+    return p.seq >= MAX_PLAN_SEQ ? { state: "failed", exhausted: true, reason: "主 Bot 的回复都不可用：" + parsed.problems.slice(0, 3).join("；") } : { state: "pending" };
   }
   await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='DONE',output=$2::jsonb,updated_at=clock_timestamp() WHERE id=$1`,
     [p.id, JSON.stringify({ value: parsed.ok })]));
@@ -942,6 +945,15 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         const guessed = guessedTexts(parsed.plan.checks, task.spec + "\n" + await inputText(deps.root, task.spec, workspace!), parsed.plan.files);
         if (guessed.length) return { problems: guessed };
       }
+      // Append after all command checks. The immutable revision, never the planner, supplies the input.
+      if (task.kind !== "monitor" && task.kind !== "triage.run") {
+        const selection = selectionForTask(task.spec);
+        if (selection && "error" in selection) return { ok: { ask: selection.error } };
+        if (selection) {
+          if (parsed.plan.checks.length >= 16) return { problems: ["逐组去重需要预留一项服务端验收，其他检查最多 15 项"] };
+          parsed.plan.checks.push(selection);
+        }
+      }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
         WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')`, [parsed.plan.capability])).then(r => r.rows[0]);
       if (live) return { ok: { plan: parsed.plan, spec: null } };
@@ -955,7 +967,10 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p)
     : (planned.offlineMs ?? 0) > STALL_LIMIT_MS ? failTask(deps, user, job, p, STALLED, "QUEUED") : wait(deps, user, job, 10_000, OFFLINE_WAIT, p);
   if (planned.state === "failed") {
-    if (!planned.reason.startsWith(PLANNER_REFUSED)) return failTask(deps, user, job, p, "主 Bot " + PLAN_FAILED, "QUEUED", planned.reason);
+    if (!planned.reason.startsWith(PLANNER_REFUSED)) {
+      const summary = planned.exhausted ? "主 Bot " + PLAN_FAILED : interruptedPlan(planned.reason);
+      return failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
+    }
     const summary = planned.reason + "。这不是说法的问题：在「Bot 设置」里给主 Bot 换个模型，或检查本机助手服务，然后点「修改」重来。";
     await failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
     // Audit P2-10: the owner hears about it in the main session's reminders, once per task revision.
@@ -1156,7 +1171,9 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
   if (!c) return;
   const planned = plan && "plan" in plan.output.value ? plan.output.value.plan : undefined;
   // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
-  const brief = planned?.brief ? planned.brief + (planned.checks.length ? `\n服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : "") : undefined;
+  const rows = planned?.checks.find(c => c.kind === "row_selection");
+  const brief = [planned?.brief, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
+    (planned?.brief || rows) && planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
   // Tool registry (improvement_record_write): the capability's live lessons go with every new task of that kind.
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
@@ -1421,7 +1438,7 @@ async function askOwner(tx: StoreTransaction, root: string, task: TaskRow, where
     options: exhausted ? [REWORK_END] : [REWORK_AGAIN, REWORK_END] };
   const run = { ...(task.native_run ?? { since: Date.now(), steps: [] }), pending: action };
   const moved = await tx.query(`UPDATE monitor_tasks SET status='NEEDS_CONFIRM',acceptance='FAILED',native_run=$7::jsonb,summary=$8 WHERE ${where}`,
-    [...key, JSON.stringify(run), blocked !== undefined ? "子 Bot 说做不下去，需要你决定" : `返工 ${rework} 次仍未通过验收，需要你决定`]);
+    [...key, JSON.stringify(run), blocked !== undefined ? plainFallback(blocked) : `返工 ${rework} 次仍未通过验收`]);
   if (!moved.rowCount) return;
   if (blocked !== undefined) await enqueueManaged(tx, TASK_PLAIN, { taskId: task.id, revision: task.revision, holderSeq: Number(task.holder_seq),
     attempt: task.attempt, round: rework, cardId: id, since: Date.now() });
@@ -1701,6 +1718,11 @@ async function nameTask(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
 
 // ----- task.improve: the main Bot corrects a miss -----
 
+const evidenceText = (failed: CheckResult[]) => failed.map(c => `${c.name}：${c.detail ?? "失败"}`).join("；");
+export function reworkNote(message: string, failed: CheckResult[]): string {
+  return `${message}\n\n验收证据：${evidenceText(failed)}`;
+}
+
 async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const { database, origin } = deps;
   const p = payloadOf(job);
@@ -1721,6 +1743,13 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (!main) return job.attempts >= MAX_WAIT ? failTask(deps, user, job, p, "没有可用的主 Bot，无法安排返工", "QUEUED") : wait(deps, user, job, 5_000, "等待主 Bot 连接", p);
   if (await parkedOverBudget(deps, user, job, p, round, "improve")) return;
   const failedEvidence = evidence.filter(c => !c.ok);
+  // A row discrepancy has a bounded local repair. Keep the reserved round, lease,
+  // same bot, original checks and audit path. Never rewrite a sent or completed plan.
+  if (!p.note && failedEvidence.length === 1 && failedEvidence[0]!.name === selectionName) {
+    await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='DONE',output=$4::jsonb,updated_at=clock_timestamp()
+      WHERE task_id=$1 AND task_revision=$2 AND purpose='improve' AND round=$3 AND seq=1 AND status='SENDING' AND native_run IS NULL`,
+    [p.taskId, p.revision, round, JSON.stringify({ value: { kind: "rework", message: selectionRepair }, source: "row_selection" })]));
+  }
   const planned = await drivePlan<{ kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string; version?: number }>(deps, user, {
     taskId: p.taskId, revision: p.revision, purpose: "improve", round, profile: main,
     first: async () => improvePrompt({ spec: task.spec, revision: p.revision, attempt: task.attempt, evidence: failedEvidence, bot: v.spec, version: v.version, left: Math.max(0, ctx.left),
@@ -1734,7 +1763,6 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       return "problems" in checked ? checked : { ok: r.improvement };
     } });
   if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
-  const evidenceText = failedEvidence.map(c => `${c.name}：${c.detail ?? "失败"}`).join("；");
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
   const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
   // D6: the rework starts, so the miss goes to the capability's record (moni's note is the lesson; counted once per round).
@@ -1744,7 +1772,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       note: fix.kind === "rework" ? fix.message : fix.reason, failed: failedEvidence });
   });
   if (fix.kind === "rework") return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `第 ${round} 次返工，交给子 Bot`, {
-    attempt: task.attempt + 1, reason: "rework", note: `${fix.message}\n\n验收证据：${evidenceText}`,
+    attempt: task.attempt + 1, reason: "rework", note: reworkNote(fix.message, failedEvidence),
     ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
   // A new configuration version on its own upstream Bot; the old version keeps serving.
   const next = await database.transaction(user, async tx => {
@@ -1782,7 +1810,7 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     });
   }
   return bind(deps, user, job, p, task.managed_bot_id!, next, `按新配置重做，交给子 Bot`, {
-    attempt: task.attempt + 1, reason: "rework", note: `子 Bot 已更新到 v${next}。上次验收证据：${evidenceText}` });
+    attempt: task.attempt + 1, reason: "rework", note: `子 Bot 已更新到 v${next}。上次验收证据：${evidenceText(failedEvidence)}` });
 }
 
 // ----- reclaim -----

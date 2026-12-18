@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { request } from "./api";
 import { validateAssistantName } from "./assistant";
 import { createMainBot } from "./assistant-status";
@@ -6,6 +6,7 @@ import { engineName, levelName, modelName } from "./model-labels";
 import type { BotDirectory, BotProfile, MainModelBody } from "./native-contract";
 import { botLoad } from "./sessions";
 import { SubBotRecord } from "./SubBotRecord";
+import { MemorySettings } from "./MemorySettings";
 import { ToolEndpoints } from "./ToolEndpoints";
 import "./upstream.css";
 
@@ -48,10 +49,15 @@ export function subModelLine(m: ManagedBot["model"], engines: BotDirectory["engi
 // Main Bot: name (a local display preference), model and thinking level.
 // Sub-Bots are created and managed by the main Bot; the member sees them, and
 // what they run on, read-only. UI P0-2: without a main Bot, the owner creates one here.
-export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
+const botTabs = [["main", "主 Bot"], ["sub", "子 Bot"]] as const;
+
+export function BotSettings({ name, save, nativeBot, subs, pickBot, openPrefs }: {
+  openPrefs: () => void;
   name: string; save: (name: string) => Promise<void>; nativeBot: string | undefined;
   subs: { name: string; live: number; paused?: number; total: number }[]; pickBot: (name: string) => void;
 }) {
+  const prefix = useId();
+  const [active, setActive] = useState<typeof botTabs[number][0]>("main");
   const [draft, setDraft] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -128,71 +134,87 @@ export function BotSettings({ name, save, nativeBot, subs, pickBot }: {
   const reload = () => { setRefresh(true); setRevision(n => n + 1); };
   const subModels = new Map((managed ?? []).map(b => [b.name, b.model]));
   const subBots = new Map((managed ?? []).map(b => [b.name, b]));
-  return <section className="bot-settings">
-    <strong>主 Bot</strong>
-    <form onSubmit={e => { e.preventDefault(); void submit(); }}>
-      <label>主 Bot 名称<input name="assistantName" maxLength={32} value={draft} placeholder="moni" disabled={busy}
-        onChange={e => { setDraft(e.target.value); setSaved(false); }} /></label>
-      <small>默认叫 moni，改名后首页、自我介绍、任务记录和通知都会用新名字。</small>
-      {error && <p className="mb-error" role="alert">{error}</p>}
-      {saved && <p role="status" className="bot-saved">已保存</p>}
-      <button className="mb-primary" disabled={busy || draft.trim() === name}>{busy ? "保存中…" : "保存名字"}</button>
-    </form>
-    {unreachable ? <p className="mb-offline" role="status">本机助手服务连不上，暂时读不到模型，也不能换模型。服务启动后再打开这里。</p>
-      : directory?.settings && !directory.items.length ? <div className="bot-connect">
-        <p>还没有主 Bot。选一个模型，{name} 就能回答和安排事情。</p>
-        {options.length ? <>
-          <label>模型<select value={choice || options[0]!.key} disabled={creating} onChange={e => setChoice(e.target.value)}>
-            {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
-          <button className="mb-primary" disabled={creating} onClick={() => void create()}>{creating ? "正在创建…" : "创建主 Bot"}</button>
-          {createError && <p className="mb-error" role="alert">{createError}</p>}
-        </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
-      </div>
-      : profile && model ? <div className="bot-model">
-        <label>模型服务<select name="botEngine" value={model.instanceId} disabled={modelState.busy}
-          onChange={e => pick({ instanceId: e.target.value, model: "", intensity: "" })}>
-          {!engine && <option value={profile.instanceId}>{profile.instanceId}（现在连不上）</option>}
-          {engines.map(e => <option key={e.id} value={e.id}>{engineName(e.name)}</option>)}</select></label>
-        <label>模型<select name="botModel" value={model.model} disabled={modelState.busy || !draftEngine}
-          onChange={e => pick({ ...model, model: e.target.value })}>
-          {!draftModel && <option value={model.model}>{modelName(model.model)}</option>}
-          {draftEngine?.models.map(m => <option key={m.id} value={m.id}>{modelName(m.id, m.label)}</option>)}</select></label>
-        <label>思考强度<select name="botEffort" value={model.intensity} disabled={modelState.busy || !draftModel?.levels.length}
-          onChange={e => pick({ ...model, intensity: e.target.value })}>
-          <option value="">默认</option>
-          {draftModel?.levels.map(l => <option key={l} value={l}>{levelName(l)}</option>)}</select></label>
-        {draftEngine?.note && <small role="status">{draftEngine.note}</small>}
-        {draftModel && !draftModel.levels.length && model.model !== "agent-default" && <small>这个模型没有可选的思考强度，按默认运行。</small>}
-        {/* A known executor race (kiro driver + kiro-cli 3.11, fresh process), handled for good by native-run levelFallback. */}
-        {model.instanceId === "kiro" && model.intensity && <small>Kiro 刚启动时可能设不上思考强度。这时那一轮会改用默认强度重发一次，并在对话里告诉你；之后的轮次仍按你选的强度。</small>}
-        <div className="mb-line">
-          <button className="mb-primary" disabled={!changed || modelState.busy || !draftModel} onClick={() => void saveModel()}>{modelState.busy ? "保存中…" : "保存模型"}</button>
-          <button className="text-link" disabled={refresh} onClick={reload}>{refresh ? "正在刷新…" : "刷新模型"}</button>
-        </div>
-        <small>保存后从 {name} 的下一轮开始生效；{name} 正在做事时不能换。</small>
-        {modelState.error && <p className="mb-error" role="alert">{modelState.error}</p>}
-        {modelState.saved && <p role="status" className="bot-saved">已保存，下一轮生效</p>}
-      </div>
-      : <dl className="rail-facts">
-        <div><dt>模型服务</dt><dd>{directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
-        <div><dt>模型</dt><dd>{directory?.items.length ? "—" : "默认模型"}</dd></div>
-      </dl>}
-    <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
-    <div className="mb-line"><strong>子 Bot</strong><small>由 {name} 管理 · 只读</small></div>
-    <small>{name} 按任务把事交给子 Bot，并替它选模型和思考强度。每个任务一个子会话，在左侧「子会话」里查看。</small>
-    <div className="bot-subs">
-      {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small>
-        {managed ? <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>
-          : managedFailed && <small className="bot-sub-model">模型暂时读不到</small>}
-        {/* D6 + D7: the sub-Bot page, as the draft's 档案与评价 link. */}
-        {subBots.get(s.name) && <button className="text-link bot-sub-record" onClick={() => setRecordOf(subBots.get(s.name))}>档案与评价</button>}</span>
-        <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
-      {!subs.length && <small>暂无子 Bot。</small>}
+  return <>
+    <div className="bot-tabs" role="tablist" aria-label="Bot 分类">
+      {botTabs.map(([key, label]) => <button type="button" key={key} role="tab" id={prefix + key}
+        aria-selected={active === key} aria-controls={prefix + key + "-panel"} tabIndex={active === key ? 0 : -1}
+        onClick={() => setActive(key)} onKeyDown={event => {
+          if (!["Home", "End", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === "Home" ? "main" : event.key === "End" ? "sub" : key === "main" ? "sub" : "main";
+          setActive(next);
+          document.getElementById(prefix + next)?.focus();
+        }}>{label}</button>)}
     </div>
-    {/* Mounted only while open, so the settings dialog never holds a second (hidden) 关闭 button. */}
-    {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={pickBot} />}
-    {/* Tool final audit boundary 4: api_call endpoints are registered here by the owner, never by a Bot. */}
-    <ToolEndpoints />
-    {directory?.settings && <small><a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a> 可管理模型的 API Key 和本地工具。</small>}
-  </section>;
+    <section className="bot-settings" role="tabpanel" id={prefix + "main-panel"} aria-labelledby={prefix + "main"}
+      tabIndex={0} hidden={active !== "main"}>
+      <form onSubmit={e => { e.preventDefault(); void submit(); }}>
+        <label>主 Bot 名称<input name="assistantName" maxLength={32} value={draft} placeholder="moni" disabled={busy}
+          onChange={e => { setDraft(e.target.value); setSaved(false); }} /></label>
+        <small>默认叫 moni，改名后首页、自我介绍、任务记录和通知都会用新名字。</small>
+        {error && <p className="mb-error" role="alert">{error}</p>}
+        {saved && <p role="status" className="bot-saved">已保存</p>}
+        <button className="mb-primary" disabled={busy || draft.trim() === name}>{busy ? "保存中…" : "保存名字"}</button>
+      </form>
+      {unreachable ? <p className="mb-offline" role="status">本机助手服务连不上，暂时读不到模型，也不能换模型。服务启动后再打开这里。</p>
+        : directory?.settings && !directory.items.length ? <div className="bot-connect">
+          <p>还没有主 Bot。选一个模型，{name} 就能回答和安排事情。</p>
+          {options.length ? <>
+            <label>模型<select value={choice || options[0]!.key} disabled={creating} onChange={e => setChoice(e.target.value)}>
+              {options.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
+            <button className="mb-primary" disabled={creating} onClick={() => void create()}>{creating ? "正在创建…" : "创建主 Bot"}</button>
+            {createError && <p className="mb-error" role="alert">{createError}</p>}
+          </> : <small>本机助手服务还没有可用的模型。先在下面的连接设置里添加模型的 API Key。</small>}
+        </div>
+        : profile && model ? <div className="bot-model">
+          <label>模型服务<select name="botEngine" value={model.instanceId} disabled={modelState.busy}
+            onChange={e => pick({ instanceId: e.target.value, model: "", intensity: "" })}>
+            {!engine && <option value={profile.instanceId}>{profile.instanceId}（现在连不上）</option>}
+            {engines.map(e => <option key={e.id} value={e.id}>{engineName(e.name)}</option>)}</select></label>
+          <label>模型<select name="botModel" value={model.model} disabled={modelState.busy || !draftEngine}
+            onChange={e => pick({ ...model, model: e.target.value })}>
+            {!draftModel && <option value={model.model}>{modelName(model.model)}</option>}
+            {draftEngine?.models.map(m => <option key={m.id} value={m.id}>{modelName(m.id, m.label)}</option>)}</select></label>
+          <label>思考强度<select name="botEffort" value={model.intensity} disabled={modelState.busy || !draftModel?.levels.length}
+            onChange={e => pick({ ...model, intensity: e.target.value })}>
+            <option value="">默认</option>
+            {draftModel?.levels.map(l => <option key={l} value={l}>{levelName(l)}</option>)}</select></label>
+          {draftEngine?.note && <small role="status">{draftEngine.note}</small>}
+          {draftModel && !draftModel.levels.length && model.model !== "agent-default" && <small>这个模型没有可选的思考强度，按默认运行。</small>}
+          {/* A known executor race (kiro driver + kiro-cli 3.11, fresh process), handled for good by native-run levelFallback. */}
+          {model.instanceId === "kiro" && model.intensity && <small>Kiro 刚启动时可能设不上思考强度。这时那一轮会改用默认强度重发一次，并在对话里告诉你；之后的轮次仍按你选的强度。</small>}
+          <div className="mb-line">
+            <button className="mb-primary" disabled={!changed || modelState.busy || !draftModel} onClick={() => void saveModel()}>{modelState.busy ? "保存中…" : "保存模型"}</button>
+            <button className="text-link" disabled={refresh} onClick={reload}>{refresh ? "正在刷新…" : "刷新模型"}</button>
+          </div>
+          <small>保存后从 {name} 的下一轮开始生效；{name} 正在做事时不能换。</small>
+          {modelState.error && <p className="mb-error" role="alert">{modelState.error}</p>}
+          {modelState.saved && <p role="status" className="bot-saved">已保存，下一轮生效</p>}
+        </div>
+        : <dl className="rail-facts">
+          <div><dt>模型服务</dt><dd>{directory?.items.length ? "未识别主 Bot" : "本机默认服务"}</dd></div>
+          <div><dt>模型</dt><dd>{directory?.items.length ? "—" : "默认模型"}</dd></div>
+        </dl>}
+      <small>你只和主 Bot 对话，需要时它会自己创建和管理子 Bot。</small>
+      {directory?.settings && <small><a href={directory.settings} target="_blank" rel="noreferrer">连接设置 ↗</a> 可管理模型的 API Key 和本地工具。</small>}
+      <MemorySettings name={name} openPrefs={openPrefs} />
+    </section>
+    <section className="bot-settings" role="tabpanel" id={prefix + "sub-panel"} aria-labelledby={prefix + "sub"}
+      tabIndex={0} hidden={active !== "sub"}>
+      <small>由 {name} 按任务分派并选择模型和思考强度。子 Bot 信息只读，可查看会话和档案。</small>
+      <div className="bot-subs">
+        {subs.map(s => <div className="mb-line" key={s.name}><span><b>{s.name}</b><small>{botLoad(s)}</small>
+          {managed ? <small className="bot-sub-model">{subModelLine(subModels.get(s.name), directory?.engines)}</small>
+            : managedFailed && <small className="bot-sub-model">模型暂时读不到</small>}
+          {/* D6 + D7: the sub-Bot page, as the draft's 档案与评价 link. */}
+          {subBots.get(s.name) && <button className="text-link bot-sub-record" onClick={() => setRecordOf(subBots.get(s.name))}>档案与评价</button>}</span>
+          <button className="text-link" onClick={() => pickBot(s.name)}>{s.total} 个子会话</button></div>)}
+        {!subs.length && <small>暂无子 Bot。</small>}
+      </div>
+      {/* Mounted only while open, so the settings dialog never holds a second (hidden) 关闭 button. */}
+      {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={pickBot} />}
+      {/* Tool final audit boundary 4: api_call endpoints are registered here by the owner, never by a Bot. */}
+      <ToolEndpoints />
+    </section>
+  </>;
 }

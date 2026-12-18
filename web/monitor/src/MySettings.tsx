@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { SourceDetails } from "./SourceDetails";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { MonitorApiError, request } from "./api";
 import { MemorySettings } from "./MemorySettings";
-import { Glyph } from "./Navigation";
 import type { ChangeMeta, MySettingsView, PluginRowView, SettingAskView, SettingRowView, ToolRowView } from "./my-settings-contract";
 import { mineHash, SETTINGS_PATH } from "./my-settings-contract";
 import { pendingChanged } from "./pending-contract";
 import { setSystemRing, systemRingOn } from "./ring";
 import "./my-settings.css";
 
-// D10「我的设置」 (design minePage) and the D8/D9 cards in the main session (design mineCard). Every row: the value,
+// D10「设置」 (design minePage) and the D8/D9 cards in the main session (design mineCard). Every row: the value,
 // who changed it (你 / moni / 你同意的), when, the owner's words; 撤回 opens the one D5 revoke card with that row
 // pinned (定法 14). 改 goes back to the main session with a sentence to finish: flexibility comes from talking.
 
@@ -35,34 +35,85 @@ const when = (iso: string) => {
 const rowId = (key: string) => key.replace(/[^a-z0-9_-]/gi, "_");
 const byText = (m: ChangeMeta, name: string) => m.by === "moni" ? `${name} 改的` : m.by === "agreed" ? "你同意的" : "你改的";
 
-/** 「我的设置」 meta line: who, when, the owner's words; or that it was taken back. */
+/** 「设置」 meta line: who, when, the owner's words; or that it was taken back. */
 function meta(m: ChangeMeta | null, name: string, tail: string) {
   if (!m) return `没改过 · ${tail}`;
   if (m.revoked && !m.changeKey) return `你撤回了（${when(m.at)}）· 原来是「${m.what}」 · ${tail}`;
   return `${byText(m, name)} · ${when(m.at)}${m.words ? ` · 你的原话「${m.words}」` : ""} · ${tail}`;
 }
 
-/** The anchor in the address: #settings/mine/<block>/<row>, kept on refresh (定法 21). */
-function useAnchor(ready: boolean) {
+const sections = [
+  ["settings", "通用"], ["sources", "数据来源和通知渠道"], ["tools", "工具"], ["prefs", "偏好"], ["bot", "Bot 设置"],
+] as const;
+type Section = typeof sections[number][0];
+
+function useMineTabs(ready: boolean) {
+  const [hash, setHash] = useState(() => location.hash);
+  const [, block, row] = hash.slice(1 + SETTINGS_PATH.length).split("/");
+  const active = sections.find(([id]) => id === block)?.[0] ?? "settings";
   useEffect(() => {
-    if (!ready) return;
-    const [, block, row] = location.hash.slice(1 + SETTINGS_PATH.length).split("/");
-    const el = document.getElementById(row ? "mine-row-" + row : block ? "mine-h-" + block : "");
-    if (!el) { (document.querySelector(".mine-page h1") as HTMLElement | null)?.focus(); return; }
+    const changed = () => setHash(location.hash);
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  const panelReady = ready || active === "bot";
+  useEffect(() => {
+    if (!panelReady) return;
+    const panel = document.getElementById("mine-panel-" + active);
+    const content = panel?.closest(".mine-content");
+    if (content) content.scrollTop = 0;
+    // Both the prototype's tool-api_call and the application's api_call identify the same row.
+    const key = active === "tools" ? row?.replace(/^tool-/, "") : row;
+    const el = key && document.getElementById("mine-row-" + rowId(key));
+    if (!el || !panel?.contains(el)) {
+      document.getElementById("mine-h-" + active)?.focus({preventScroll:true});
+      return;
+    }
+    const more = el.closest("details");
+    if (more) more.open = true;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
     el.focus({ preventScroll: true });
-    if (row) { el.classList.add("role-flash"); window.setTimeout(() => el.classList.remove("role-flash"), 1300); }
-  }, [ready]);
+    el.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+    el.classList.add("role-flash");
+    const timer = window.setTimeout(() => el.classList.remove("role-flash"), 1300);
+    return () => { window.clearTimeout(timer); el.classList.remove("role-flash"); };
+  }, [panelReady, active, row]);
+  const select = (id: Section) => {
+    if (id === active && !row) return;
+    // Switching a local panel needs no workspace-wide refresh. Back and search still use hashchange.
+    history.pushState(null, "", mineHash(id));
+    setHash(location.hash);
+  };
+  const panel = (id: Section) => ({
+    role:"tabpanel", id:"mine-panel-" + id, "aria-labelledby":"mine-h-" + id, tabIndex:0, hidden:active !== id,
+  });
+  return { active, select, panel };
 }
 
-// Design (minePage): the page's tab strip, 「我的设置」 on the left and 「Bot 设置」 on the right.
-function MineTabs({ botSettings }: { botSettings: (() => void) | undefined }) {
-  return <div className="tab-strip mine-tabs"><nav className="section-nav" aria-label="分类"><button aria-current="page">我的设置</button></nav>
-    {botSettings && <button type="button" className="mine-bot" onClick={botSettings}><Glyph name="sliders" />Bot 设置</button>}</div>;
+function MineTabs({ active, select }: Pick<ReturnType<typeof useMineTabs>, "active" | "select">) {
+  return <header className="mine-tabs">
+    <h1 className="sr-only">设置</h1>
+    <div role="tablist" aria-label="设置分类">
+      {sections.map(([id, label], index) => <button key={id} type="button" role="tab" id={"mine-h-" + id}
+        aria-controls={"mine-panel-" + id} aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+        onClick={() => select(id)} onKeyDown={e => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+          e.preventDefault();
+          const next = e.key === "Home" ? 0 : e.key === "End" ? sections.length - 1 :
+            (index + (e.key === "ArrowRight" ? 1 : -1) + sections.length) % sections.length;
+          select(sections[next]![0]);
+        }}>{label}</button>)}
+    </div>
+  </header>;
 }
 
-export function MySettings({ name, say, toMain, botSettings }: { name: string; say: (text: string) => void; toMain: () => void; botSettings?: () => void }) {
+export function MySettings({ name, say, toMain, botSettings, onBotActive }: {
+  name: string;
+  say: (text: string) => void;
+  toMain: () => void;
+  botSettings: ReactNode;
+  onBotActive: (active: boolean) => void;
+}) {
   const [systemRing, setRing] = useState(systemRingOn);
   const [view, setView] = useState<MySettingsView>();
   const [error, setError] = useState("");
@@ -77,7 +128,15 @@ export function MySettings({ name, say, toMain, botSettings }: { name: string; s
     mineApi.get(c.signal).then(v => { setView(v); setError(""); }, e => { if (!c.signal.aborted) setError(problem(e)); });
     return () => c.abort();
   }, [tick]);
-  useAnchor(!!view);
+  const { active, select, panel } = useMineTabs(!!view);
+  // Defer the Bot directory request until first use, then keep unsaved edits across tab switches.
+  const [openedBot, setOpenedBot] = useState(false);
+  useEffect(() => {
+    if (active !== "bot") return;
+    setOpenedBot(true);
+    onBotActive(true);
+    return () => onBotActive(false);
+  }, [active, onBotActive]);
   const run = async (id: string, work: () => Promise<unknown>, done?: (r: unknown) => void) => {
     if (busy) return;
     setBusy(id); setError(""); setNote("");
@@ -86,11 +145,7 @@ export function MySettings({ name, say, toMain, botSettings }: { name: string; s
   const undo = (key: string | null | undefined) => key ? <button type="button" className="compact" disabled={!!busy}
     onClick={() => void run(key, () => mineApi.revoke(key), () => toMain())}>撤回</button> : null;
   const change = (text: string) => <button type="button" className="compact ghost" onClick={() => say(text)}>改</button>;
-  const waitBadge = (id: string | null) => id ? <span className="mine-wait">等你决定</span> : null;
-
-  if (!view) return <section className="panel mine-page" aria-label="设置"><MineTabs botSettings={botSettings} /><div className="mine-wrap">
-    <h1 tabIndex={-1}>我的设置</h1>{error ? <p className="mb-error" role="alert">{error}<button className="text-link" onClick={() => setTick(t => t + 1)}>重试</button></p>
-      : <p role="status">正在读取…</p>}</div></section>;
+  const waitBadge = (id: string | null) => id ? <span className="mine-wait">待审核</span> : null;
 
   const SAY: Record<string, string> = { "patrol.interval_seconds": "巡检改成每 ", "notice.quiet_hours": "安静时段改成 ", "model.daily_limit": "模型每天最多 ",
     "task.daily_limit": "一天最多开 ", "triage.per_rule_day": "每条规则每天细查 " };
@@ -155,30 +210,30 @@ export function MySettings({ name, say, toMain, botSettings }: { name: string; s
     </div>
   </div>;
 
-  const open = view.asks.filter(a => a.status === "OPEN");
   // Design (mine 「响」是什么): what 响 means is a row of the 设置 list, right after 安静时段, with its own button.
   const ringRow = <div className="mine-row" id="mine-row-ring" tabIndex={-1} key="ring">
     <div className="grow"><div className="mine-name"><span>「响」是什么</span></div>
       <b className="mine-value">标签页标题显示件数{systemRing ? "，并弹系统通知" : ""}</b>
-      <small className="mine-meta">你在别的窗口时，新来的事会让标签页标题显示件数：告警、等你决定的卡、一行告知都算。安静时段里只有告警和等你决定的卡响，一行告知不响
+      <small className="mine-meta">你在别的窗口时，新来的事会让标签页标题显示件数：告警、审核和澄清问题、一行告知都算。安静时段里只有告警、审核和澄清问题响，一行告知不响
         {systemRing ? "" : " · 系统通知要你点一次「也弹系统通知」：浏览器会问一次「允许显示通知吗」，你点允许才会弹"}</small></div>
     <div className="mine-acts"><button type="button" className="compact" aria-pressed={systemRing} onClick={() => void setSystemRing(!systemRing).then(setRing)}>
       {systemRing ? "不弹系统通知" : "也弹系统通知"}</button></div>
   </div>;
-  const settingRows = view.settings.flatMap(s => s.key === "notice.quiet_hours" ? [settingRow(s), ringRow] : [settingRow(s)]);
-  if (!view.settings.some(s => s.key === "notice.quiet_hours")) settingRows.push(ringRow);
-  return <section className="panel mine-page" aria-label="设置"><MineTabs botSettings={botSettings} /><div className="mine-wrap stack">
-    <div className="intro"><h1 tabIndex={-1}>我的设置</h1>
-      <p>{name} 能替你改的东西都在这里：现在是什么、谁改的、你当时怎么说的。要改，直接跟 {name} 说一句；改错了点「撤回」。</p>
-      {open.length > 0 && <p className="mine-here" data-count={open.length}>这一页有关的 {open.length} 件等你决定：{open.map(a => a.title).join("、")}。卡都在主会话，
-        <button className="text-link" onClick={toMain}>去主会话</button>。</p>}
-      {view.quietNow && <p className="mine-note">现在是安静时段：提醒照样当场出现，只是不响；告警和等你决定的卡照样弹。</p>}
-      </div>
-    {error && <p className="mb-error" role="alert">{error}</p>}
-    {note && <p className="bot-saved" role="status">{note}</p>}
-    <section className="mine-block" aria-labelledby="mine-h-settings"><h2 id="mine-h-settings" tabIndex={-1}>设置</h2>
+  const settingRows = (view?.settings ?? []).flatMap(s => s.key === "notice.quiet_hours" ? [settingRow(s), ringRow] : [settingRow(s)]);
+  if (view && !view.settings.some(s => s.key === "notice.quiet_hours")) settingRows.push(ringRow);
+  return <section className="panel mine-page" aria-label="设置">
+    <MineTabs active={active} select={select} />
+    <div className="mine-content"><div className="mine-wrap">
+    {!view && active !== "bot" && (error
+      ? <p className="mb-error" role="alert">{error}<button className="text-link" onClick={() => setTick(t => t + 1)}>重试</button></p>
+      : <p role="status">正在读取…</p>)}
+    {view && <>
+    {active === "settings" && view.quietNow && <p className="mine-note">现在是安静时段，告警、审核和澄清问题仍会提醒。</p>}
+    {active !== "bot" && error && <p className="mb-error" role="alert">{error}</p>}
+    {active !== "bot" && note && <p className="bot-saved" role="status">{note}</p>}
+    <section className="mine-block" {...panel("settings")}>
       <div className="mine-rows">{settingRows}</div></section>
-    <section className="mine-block" aria-labelledby="mine-h-sources"><h2 id="mine-h-sources" tabIndex={-1}>数据来源和通知渠道</h2>
+    <section className="mine-block" {...panel("sources")}>
       <p className="mine-note">插件只是一份配置，不带代码。装插件、加通知渠道每次都要你点头。停用只能是你的意思，{name} 和子 Bot 自己停不了。</p>
       <div className="mine-rows">{view.plugins.length ? view.plugins.map(pluginRow) : <p className="mine-note">还没装插件。跟 {name} 说「帮我盯 GitHub 提交」或「告警也发我飞书」，或在下面贴一份插件配置。</p>}</div>
       <details className="mine-install"><summary>贴一份插件配置（manifest）来装</summary>
@@ -191,37 +246,53 @@ export function MySettings({ name, say, toMain, botSettings }: { name: string; s
           placeholder='{"id":"github","name":"GitHub","version":1,"kind":"source","adapter":"http_poll",…}' /></label>
           <button className="mb-primary compact" disabled={!!busy || !manifest.trim()}>出装插件卡</button>
           <small>只认规定的字段，不跑任何代码。装不装由你在卡上决定。</small></form></details></section>
-    <section className="mine-block" aria-labelledby="mine-h-tools"><h2 id="mine-h-tools" tabIndex={-1}>工具</h2>
-      <p className="mine-note">只有一种开关：不让 {name} 用。关了以后 {name} 找不到它，它派的子 Bot 也用不了；正在跑的任务用到它会停下来问你。打开只能你在这里点。</p>
+    <section className="mine-block" {...panel("tools")}>
+      <p className="mine-note">只有一种开关：不让 {name} 用。关了以后 {name} 找不到它，它派的子 Bot 也用不了；正在跑的任务用到它会停下来问你。重新开启需要你亲自点审核卡或这里的开关。</p>
       <div className="mine-rows">{view.tools.filter(t => t.main || t.off).map(toolRow)}</div>
       {view.tools.some(t => !t.main && !t.off) && <details className="mine-install mine-more"><summary>其他工具（{view.tools.filter(t => !t.main && !t.off).length} 个）</summary>
         <div className="mine-rows">{view.tools.filter(t => !t.main && !t.off).map(toolRow)}</div></details>}
       <div className="mine-resident"><p className="mine-note">下面这几个 {name} 天天用，不能关：</p>
         <ul>{view.resident.map(r => <li key={r.name}><span>{r.label}</span><small>常用，不能关</small></li>)}</ul></div></section>
-    <section className="mine-block" aria-labelledby="mine-h-prefs" id="mine-row-prefs"><h2 id="mine-h-prefs" tabIndex={-1}>偏好</h2>
+    <section className="mine-block" {...panel("prefs")}>
       <MemorySettings name={name} mode="prefs" revoke={key => void run(key, () => mineApi.revoke(key), () => toMain())} /></section>
-  </div></section>;
+    </>}
+    <section className="mine-block" {...panel("bot")}>
+      {(active === "bot" || openedBot) && botSettings}
+    </section>
+  </div></div></section>;
 }
 
-/** D8-D10 cards in the main session: one per thing (定法 20), the verb of this change on the button (定法 16). */
-export function SettingAskCards({ name, openTask }: { name: string; openTask: (taskId: string) => void }) {
+// The conversation and the review list share one snapshot, including while a card is being answered.
+export function useSettingAsks(enabled: boolean, lastMessage?: string) {
   const [items, setItems] = useState<SettingAskView[]>([]);
+  const revision = useRef(0);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const current = ++revision.current;
+    try {
+      const result = await mineApi.asks(signal);
+      if (!signal?.aborted && current === revision.current) setItems(result.items);
+    } catch { /* keep the most recent snapshot */ }
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    const c = new AbortController();
+    void load(c.signal);
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(c.signal); }, 15_000);
+    return () => { c.abort(); window.clearInterval(timer); };
+  }, [enabled, lastMessage, load]);
+  return {items, load};
+}
+
+export function SettingAskCards({ name, openTask, items, load }: ReturnType<typeof useSettingAsks> & { name: string; openTask: (taskId: string) => void }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<Record<string, string>>({});
   const [told, setTold] = useState<Record<string, string>>({});
   const [keys, setKeys] = useState<Record<string, string>>({});
   const focus = useRef<string>("");
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try { setItems((await mineApi.asks(signal)).items); } catch { /* the cards keep what they showed */ }
-  }, []);
-  useEffect(() => {
-    const c = new AbortController();
-    void load(c.signal);
-    const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(c.signal); }, 15_000);
-    return () => { c.abort(); window.clearInterval(timer); };
-  }, [load]);
   useEffect(() => { if (focus.current) { (document.querySelector(`[data-ask="${focus.current}"]`) as HTMLElement | null)?.focus(); focus.current = ""; } }, [items]);
-  if (!items.length) return null;
+  // Keep a short receipt in place after a click, without replaying historical forms on every visit.
+  const visible = items.filter(a => a.status === "OPEN" || told[a.id]);
+  if (!visible.length) return null;
   const act = async (a: SettingAskView, work: () => Promise<{ notice?: string } | unknown>) => {
     if (busy) return;
     setBusy(a.id); setError(e => ({ ...e, [a.id]: "" }));
@@ -230,22 +301,23 @@ export function SettingAskCards({ name, openTask }: { name: string; openTask: (t
     catch (e) { setError(x => ({ ...x, [a.id]: problem(e) })); }
     finally { setBusy(""); focus.current = a.id; void load(); pendingChanged(); }
   };
-  return <div className="task-confirms mine-cards">{items.map(a => {
+  return <div className="task-confirms mine-cards">{visible.map(a => {
     const open = a.status === "OPEN", keying = open && (a.stage === "key" || a.stage === "fail");
     // Roles review P2-11: the stage title (定法 20: 等你填钥匙 / 试读失败：原因 / 草稿等你审) is the server's, the same everywhere.
     const head = a.title;
-    return <section key={a.id} data-ask={a.id} tabIndex={-1} className={"task-confirm mine-card" + (open ? "" : " ended") + (a.categories.includes("alert.criteria.change") ? " critical" : "")}
-      aria-label={(open ? "等你决定 · " : "已答 · ") + head}>
-      <header className="mb-line"><strong>{head}</strong><small>{open ? "等你决定" : "已答"} · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>
+    if (!open) return <p key={a.id} className="task-confirm ended" tabIndex={-1} data-ask={a.id} role="status"><strong>{head}</strong><span>{told[a.id]}</span></p>;
+    return <section key={a.id} data-ask={a.id} tabIndex={-1} className={"task-confirm mine-card" + (a.kind === "tool.blocked" ? " access-card" : "") + (a.categories.includes("alert.criteria.change") ? " critical" : "")}
+      aria-label={"审核 · " + head}>
+      <header className="mb-line"><strong>{head}</strong><small>审核 · {new Date(a.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}</small></header>
       {a.said && <p className="said">{a.said.replaceAll("moni", name)}</p>}
-      {a.lines.map((l, i) => <p key={i} className="mine-line"><b>{l.head}</b>{l.text}</p>)}
+      {a.lines.map((l, i) => <p key={i} className="mine-line">{l.head && <b>{l.head}</b>}{l.text.replaceAll("moni", name)}</p>)}
       {a.stage === "fail" && a.reason && <div className="notice mine-fail" role="alert">{a.reason}插件留在试用（TRIAL），这件还在等你。</div>}
       {/* 定法 20 stage 3b: still this one thing; the card to answer is the monitor draft's own review card. */}
-      {open && a.stage === "draft" && <p className="mine-line">插件装好了。监控草稿审过，这件就完成。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
+      {a.stage === "draft" && <p className="mine-line">插件装好了。监控草稿审过，这件就完成。<a className="text-link" href="#monitors/rules">去审监控草稿</a></p>}
       {/* 定法 20 (roles review P1-4): 先不装 / 先不建 ends this one thing at any stage. */}
-      {open && (keying || a.stage === "draft") && <div className="mb-options">
+      {(keying || a.stage === "draft") && <div className="mb-options">
         <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button></div>}
-      {open && a.stage === "ask" && <div className="mb-options">
+      {a.stage === "ask" && <div className="mb-options">
         <button className="mb-primary compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, true))}>{a.yes}</button>
         <button className="compact" disabled={!!busy} onClick={() => void act(a, () => mineApi.answer(a.id, false))}>{a.no}</button>
         {a.taskId && <button className="text-link" onClick={() => openTask(a.taskId!)}>看子会话</button>}</div>}
@@ -258,11 +330,10 @@ export function SettingAskCards({ name, openTask }: { name: string; openTask: (t
         onChange={e => setKeys(k => ({ ...k, [a.id + n]: e.target.value }))} /></label>)}
         <button className="mb-primary compact" disabled={!!busy}>{a.stage === "fail" ? "换这把钥匙再试" : "保存并试读一次"}</button>
         <small>试读只读一次，不建监控、不发提醒。读到了才算装好（ACTIVE）。钥匙只存在这台电脑，{name} 看不到原文。</small></form>}
-      {!open && <p className="task-picked" role="status">{told[a.id] || (a.status === "DECLINED" ? `${a.no}` : a.reason ? `已选「${a.reason}」` : "已同意，已生效")}</p>}
-      {open && told[a.id] && <p className="task-picked" role="status">{told[a.id]}</p>}
-      {a.facts.length > 0 && <details><summary>看详情</summary><dl className="mine-facts">{a.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v.replaceAll("moni", name)}</dd></div>)}</dl>
-        {a.manifest != null && <details><summary>看原始 manifest</summary><pre className="mine-manifest" tabIndex={0} aria-label="原始 manifest">{JSON.stringify(a.manifest, null, 2)}</pre></details>}
-        <p><a className="text-link" href={mineHash("sources")}>在我的设置里看</a></p></details>}
+      {told[a.id] && <p className="task-picked" role="status">{told[a.id]}</p>}
+      {a.facts.length > 0 && <SourceDetails label="看详情"><dl className="mine-facts">{a.facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v.replaceAll("moni", name)}</dd></div>)}</dl>
+        {a.manifest != null && <SourceDetails label="看原始 manifest"><pre className="mine-manifest" tabIndex={0} aria-label="原始 manifest">{JSON.stringify(a.manifest, null, 2)}</pre></SourceDetails>}
+        {a.kind !== "tool.blocked" && <p><a className="text-link" href={mineHash("sources")}>在设置里看</a></p>}</SourceDetails>}
       {error[a.id] && <p className="mb-error" role="alert">{error[a.id]}</p>}
     </section>;
   })}</div>;

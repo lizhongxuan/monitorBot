@@ -1,8 +1,8 @@
 // D10 工具开关 (roles plan, 定法 22, red lines 15, 16): the one switch, 不让 moni 用, per member. Off means off for moni
 // and every sub-Bot it sends: moni_find no longer finds it and the gateway refuses it on the very next call (a task's
 // frozen tool list is not changed; the switch is checked on every call). Turning a tool off narrows: anyone may do it,
-// moni too on the owner's words. Turning it on widens: only the owner, on the page or on the card of a task that
-// stopped on it. moni's resident tools, moni_find / moni_call and the gates (cards, permission gateway, ledger, budget)
+// moni too on the owner's words. Turning it on widens: only the owner, on the page or on a chat approval card.
+// moni's resident tools, moni_find / moni_call and the gates (cards, permission gateway, ledger, budget)
 // have no switch, so the main Bot's tool list stays the same every turn.
 import { readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -75,6 +75,9 @@ export async function turnOn(tx: StoreTransaction, tool: string, by: ChangedBy =
   const r = await tx.query(`DELETE FROM monitor_tool_prefs WHERE ${scoped} AND tool=$4`, [...owner(tx), tool]);
   const what = `「${label(tool)}」：重新让 moni 用`;
   if (!r.rowCount) return { what, changeId: null };
+  // A later switch-off must never resurrect an earlier approval.
+  await tx.query(`UPDATE monitor_setting_asks SET status='SUPERSEDED', stage='done', reason='已开启', resolved_at=clock_timestamp()
+    WHERE ${scoped} AND status='OPEN' AND kind='tool.blocked' AND task_id IS NULL AND object_key=$4`, [...owner(tx), tool + ":main"]);
   const changeId = await recordChange(tx, { objectType: "tool", objectKey: tool, what, before: { off: true }, after: { off: false }, by, categories: ["access.widen"] });
   await appendAudit(tx, { action: "tool.pref.on", objectType: "tool", objectId: tool, outcome: "SUCCEEDED", details: { by, changeId } });
   const { tellNotice } = await import("./notice-reminders.ts");
@@ -83,6 +86,34 @@ export async function turnOn(tx: StoreTransaction, tool: string, by: ChangedBy =
 }
 
 export const toolLabel = label;
+const toolQuestion = (tool: string) => tool === "api_call" ? "允许调用外部网站的接口？" : `允许使用「${label(tool)}」？`;
+
+// Only a complete, explicit request may open a card. No text, including a reply, grants access.
+export function requestedTool(message: string): string | undefined {
+  const words = message.replace(/[\s「」“”]/g, "").replace(/[。！!]+$/, "").replace(/^(?:请)?(?:帮我|给我)?/, "");
+  const target = /^(?:打开|开启|启用|允许)(.+)$/.exec(words)?.[1] ?? /^(?:把|将)?(.+?)(?:打开|开启|启用)$/.exec(words)?.[1];
+  if (!target) return;
+  if (/^(?:调(?:用)?)?外部网站的?接口$/.test(target) && canSwitch("api_call")) return "api_call";
+  return switchable().find(t => t.name === target || label(t.name) === target)?.name;
+}
+
+export async function requestToolAccess(tx: StoreTransaction, tool: string, turnId?: string): Promise<boolean> {
+  if (!canSwitch(tool)) return false;
+  // Serialize requests on the actual switch. Reuse a task's outstanding decision if one already exists.
+  if (!(await tx.query(`SELECT 1 FROM monitor_tool_prefs WHERE ${scoped} AND tool=$4 FOR UPDATE`, [...owner(tx), tool])).rowCount) return false;
+  const existing = (await tx.query<{ id: string }>(`SELECT id FROM monitor_setting_asks WHERE ${scoped}
+    AND kind='tool.blocked' AND status='OPEN' AND payload->>'tool'=$4
+    ORDER BY task_id IS NULL DESC, created_at LIMIT 1 FOR UPDATE`, [...owner(tx), tool])).rows[0];
+  if (existing) {
+    if (turnId) await tx.query(`UPDATE monitor_setting_asks SET payload=payload || jsonb_build_object('turnId',$5::text)
+      WHERE ${scoped} AND id=$4`, [...owner(tx), existing.id, turnId]);
+  } else {
+    const { openAsk } = await import("./setting-asks.ts");
+    await openAsk(tx, { kind: "tool.blocked", objectKey: tool + ":main", categories: ["access.widen"],
+      title: toolQuestion(tool), payload: { tool, turnId } });
+  }
+  return true;
+}
 
 /**
  * 定法 22 (roles review P1-1, P2-4): a running task hit a tool the owner turned off. That step fails and the task stops
@@ -91,8 +122,13 @@ export const toolLabel = label;
  */
 export async function blockTask(tx: StoreTransaction, task: { id: string; receipt?: string | null }, tool: string): Promise<string> {
   const { openAsk } = await import("./setting-asks.ts");
+  // A task adds a new consequence (resuming work). Retire any simpler request so a stale click cannot resume it.
+  const prior = (await tx.query<{turnId: string | null}>(`UPDATE monitor_setting_asks
+    SET status='SUPERSEDED', stage='done', reason='任务需要此权限', resolved_at=clock_timestamp()
+    WHERE ${scoped} AND kind='tool.blocked' AND status='OPEN' AND object_key=$4 RETURNING payload->>'turnId' AS "turnId"`,
+    [...owner(tx), tool + ":main"])).rows[0];
   const askId = await openAsk(tx, { kind: "tool.blocked", objectKey: `${tool}:${task.id}`, categories: ["access.widen"], taskId: task.id,
-    title: `做不下去：要用的工具被你关了（${label(tool)}）`, payload: { task: task.receipt ?? null, tool } });
+    title: toolQuestion(tool), payload: { task: task.receipt ?? null, tool, turnId: prior?.turnId ?? undefined } });
   const t = (await tx.query<{ revision: number; status: string }>(`SELECT revision, status FROM monitor_tasks WHERE ${scoped} AND id=$4`,
     [...owner(tx), task.id])).rows[0];
   if (t && ["QUEUED", "RUNNING", "NEEDS_CONFIRM", "CHECKING"].includes(t.status)) {
@@ -107,7 +143,7 @@ export async function blockTask(tx: StoreTransaction, task: { id: string; receip
       await tx.query("ROLLBACK TO SAVEPOINT tool_blocked");
     }
     await tx.query(`UPDATE monitor_tasks SET summary=$5 WHERE ${scoped} AND id=$4`, [...owner(tx), task.id,
-      `做不下去：要用的「${label(tool)}」你关了。等你决定：打开它，或换个做法`]);
+      `「${label(tool)}」已关闭，任务暂停，等待授权。`]);
   }
   return askId;
 }
@@ -220,6 +256,7 @@ export async function nativeRefusal(tx: StoreTransaction, card: { tool: string; 
   const { permissionAction } = await import("./authorization.ts");
   if (permissionAction(card.tool, card.input).kind !== "file.write" || !await isOff(tx, NATIVE_WRITE)) return;
   if (task) await blockTask(tx, task, NATIVE_WRITE);
+  else await requestToolAccess(tx, NATIVE_WRITE);
   await appendAudit(tx, { action: "tool.pref.refused", objectType: "tool", objectId: NATIVE_WRITE, outcome: "DENIED",
     details: { engineTool: card.tool.slice(0, 80), ...(task ? { taskId: task.id } : {}) } });
   return `这个工具你关了（${label(NATIVE_WRITE)}）`;

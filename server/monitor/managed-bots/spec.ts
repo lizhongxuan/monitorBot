@@ -14,6 +14,8 @@ export const MONI_SUB_TOOLS: readonly string[] = SUB_TOOLS;
 // The main Bot only ever proposes; the server validates and creates.
 
 export type Check =
+  // Server only. CHECK_KINDS intentionally excludes row_selection.
+  | import("./selection.ts").SelectionCheck
   | { kind: "file_exists"; path: string }
   | { kind: "csv_header"; path: string; columns: string[] }
   | { kind: "file_contains"; path: string; text: string }
@@ -419,10 +421,10 @@ export function parseTitle(text: string): { ok: string } | { problems: Problems 
   return problems.length ? { problems } : { ok: title };
 }
 
-/** Design round 11: moni's one plain line on a "子 Bot 说做不下去" card, for the owner who must pick 再返工 or 结束. */
+/** Explain why the task stopped, without prompting for a decision. */
 export function plainPrompt(input: { title: string; said: string; why: string }) {
-  return ["子 Bot 说它做不下去了，验收也没通过。你的主人要在「再返工一次」和「按现状结束」里选一个。",
-    "请用你自己的话写一句给主人看的结论：卡在哪、要主人做什么或能怎么办。只写一句，不超过 60 个字，不要链接和代码，不要复述「子 Bot 说」。",
+  return ["任务没完成，验收也没通过。用一句话说清未完成的具体原因，不要求用户做选择。",
+    "请用你自己的话写一句给主人看的结论：只说明缺了什么、哪一步没做完，不引导用户点按钮。只写一句，不超过 60 个字，不要链接和代码，不要复述「子 Bot 说」。",
     "只回复一个 ```json 代码块：{\"plain\":\"……\"}", "", "任务：" + input.title, "子 Bot 的原话：" + input.said, "验收没通过：" + input.why].join("\n");
 }
 export function parsePlain(text: string): { ok: string } | { problems: Problems } {

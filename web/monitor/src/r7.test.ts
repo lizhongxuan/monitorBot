@@ -175,6 +175,7 @@ describe("R7 子会话看得到在做什么", () => {
     expect(taskStage({ status: "RUNNING", summary: "" })).toEqual({ at: 2, failed: false });
     expect(taskStage({ status: "CHECKING", summary: "" }).at).toBe(3);
     expect(taskStage({ status: "DONE", summary: "" }).at).toBe(4);
+    expect(taskStage({ status: "FAILED", summary: "按你的决定结束，验收未通过", stepCount: 6 })).toEqual({ at: 3, failed: true });
     expect(taskStage({ status: "FAILED", summary: "", stepCount: 3 })).toEqual({ at: 2, failed: true });
     expect(taskStage({ status: "CANCELLED", summary: "已取消：不做了", stepCount: 2 })).toEqual({ at: 2, failed: true }); // retest H P2
     const step = { at: 1, label: "写入文件", target: "gomoku.html", result: "成功" };

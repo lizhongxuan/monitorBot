@@ -1,3 +1,4 @@
+import { SourceDetails } from "./SourceDetails";
 import { useEffect, useRef, useState } from "react";
 import { MonitorApiError, request } from "./api";
 import type { BotTask, BotTaskLog, BotTaskPage, ChatAnchor, TaskActivity, TaskNode } from "./bot-task";
@@ -29,7 +30,7 @@ const live = (state:string) => ["已派发","执行中","等你决定","等待�
 const tone = (state:string) => state.includes("失败") ? "error" : ["已完成","已回复"].includes(state) ? "done" :
   ["等你决定","进度停滞","受阻","已达上限"].includes(state) ? "attention" : live(state) ? "live" : "neutral";
 function Status({state}:{state:string}) {
-  return <span className="task-state" data-tone={tone(state)}>{state}</span>;
+  return <span className="task-state" data-tone={tone(state)}>{state === "等你决定" ? "待回复" : state}</span>;
 }
 
 function Timeline({entries}:{entries:TaskActivity[]}) {
@@ -40,11 +41,10 @@ function Timeline({entries}:{entries:TaskActivity[]}) {
     {e.tool && (e.tool!==describeTool(e.tool) || e.label!=="调用工具") && <code>{e.tool}</code>}
     {e.target && <p className="task-target">{e.target}</p>}
     {e.summary && e.summary!==e.target && <p>{e.summary}</p>}
-    {(e.input!==undefined || e.output!==undefined) && <details className="task-io">
-      <summary>{e.input!==undefined && e.output!==undefined?"输入与输出":e.input!==undefined?"输入参数":"工具输出"}</summary>
+    {(e.input!==undefined || e.output!==undefined) && <SourceDetails className="task-io" label={e.input!==undefined && e.output!==undefined?"输入与输出":e.input!==undefined?"输入参数":"工具输出"}>
       {e.input!==undefined && <><b>输入</b><pre>{e.input||"（空）"}</pre></>}
       {e.output!==undefined && <><b>输出</b><pre>{e.output||"（空）"}</pre></>}
-    </details>}
+    </SourceDetails>}
     {e.clipped && <small>已截断输出，仅显示已记录的部分。</small>}
   </li>)}</ol>;
 }
@@ -134,7 +134,7 @@ function TaskDetail({task,go}:{task:BotTask;go:(origin:ChatAnchor)=>void}) {
     </div>
     <h3>{current.title}</h3>
     <div className="task-verdict" data-tone={tone(current.state)}>
-      <b>{current.state==="等你决定"?"等你决定":live(current.state)?"当前进度":current.kind==="线程"?"线程状态":"执行结论"}</b>
+      <b>{current.state==="等你决定"?"待回复":live(current.state)?"当前进度":current.kind==="线程"?"线程状态":"执行结论"}</b>
       <p>{current.summary}</p>
       {current.kind==="计划" && <small>{current.nextRunAt!==undefined?"下次执行 "+time(current.nextRunAt):"未安排下次执行"}</small>}
       {origin && <button onClick={()=>go(origin)}>回到原对话</button>}

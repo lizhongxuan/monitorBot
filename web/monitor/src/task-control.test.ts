@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MonitorApiError } from "./api";
 import { shiftCounts, countTasks } from "./sessions";
 import {
-  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, bareAffirm, confirmBody, confirmCards, createCommandRunner, matchTyped, parseTaskCommand,
+  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, bareAffirm, confirmBody, confirmCards, createCommandRunner, matchTyped, parseTaskCommand, stoppedFollowUp, stoppedReason,
   taskControls, timeLeft, type SeenCard,
 } from "./task-control";
 import { plainFallback, plainProblems } from "./ledger-contract";
@@ -266,5 +266,31 @@ describe("design round 11: typed answers and the plain line", () => {
     expect(plainProblems("短")).toHaveLength(1);
     expect(plainProblems("第一行\n第二行很长很长")).toHaveLength(1);
     expect(plainProblems("看 https://x.example 这里")).toHaveLength(1);
+  });
+});
+
+describe("unfinished task conversations", () => {
+  const stopped = (title: string, options = ["再返工一次","按现状结束"]) => task("NEEDS_CONFIRM", { title,
+    confirmation: card("stopped", at(30), { action: { id: "moni-rework:" + title, kind: "question", turnId: "u1",
+      title: "子 Bot 说做不下去", detail: "子 Bot 说：没有日历权限。", options } }) });
+  it("reports the reason once, outside approval and clarification cards", () => {
+    const t = stopped("同步日历");
+    expect(stoppedReason(t.confirmation)).toBe("没有日历权限。");
+    expect(confirmCards([t], new Map(), Date.parse(at(1)))).toEqual([]);
+    expect(stoppedFollowUp("再试一次", [t])).toEqual({task:t, choice:"再返工一次"});
+    expect(stoppedFollowUp("不用再试了", [t])).toEqual({task:t, choice:"按现状结束"});
+    expect(stoppedFollowUp("改成每十分钟提醒", [t], "2030-01-01T00:00:00Z")).toBeUndefined();
+    expect(stoppedFollowUp("同步日历，再试一次", [t], "2030-01-01T00:00:00Z")).toMatchObject({task:t, choice:"再返工一次"});
+    const permission = card("approval");
+    expect(confirmCards([{...t, confirmations:[t.confirmation!,permission]}], new Map(), Date.parse(at(1)))).toMatchObject([{confirmation:permission}]);
+    expect(stoppedFollowUp("改用下载文件夹里的日历.ics", [t])).toEqual({task:t, message:"改用下载文件夹里的日历.ics"});
+    for (const phrase of ["同意","再试一次吗？","不需要重试","帮我查一下日历"]) expect(stoppedFollowUp(phrase,[t])).toBeUndefined();
+    expect(stoppedFollowUp("重试", [stopped("同步日历", ["按现状结束"])] )?.error).toContain("上限");
+  });
+  it("requires a target when ambiguous and never treats a permission as a retry", () => {
+    const t = stopped("同步日历"), other = stopped("导出订单");
+    expect(stoppedFollowUp("再试一次", [t,other])?.error).toContain("名称");
+    expect(stoppedFollowUp("「同步日历」再试一次", [t,other])).toEqual({task:t, choice:"再返工一次"});
+    expect(stoppedFollowUp("重试", [task("NEEDS_CONFIRM", { confirmation:card() })])).toBeUndefined();
   });
 });
