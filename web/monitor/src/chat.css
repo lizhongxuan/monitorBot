@@ -142,7 +142,7 @@
 .mb-stream .message-tools button { min-height: 26px; width: 28px; padding: 0; border-radius: 7px; }
 .mb-stream .message-tools svg { width: 16px; height: 16px; }
 @media (hover:hover) {
-  .mb-stream article:not(.file-message):not(:hover):not(:focus-within) > .message-tools { opacity: 0; pointer-events: none; }
+  .mb-stream article:not(:hover):not(:has(:focus-visible)) > .message-tools { opacity: 0; pointer-events: none; }
 }
 @media (hover:none) {
   .mb-stream .message-tools button { min-height: 30px; width: 34px; }
@@ -229,8 +229,17 @@
 .chat-file { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: min(100%, 248px); padding: 5px 11px 5px 6px; border: 1px solid var(--edge); border-radius: 10px; color: var(--ink); font-size: 13.5px; line-height: 20px; font-weight: 550; }
 .chat-file b { flex: none; border-radius: 6px; background: var(--wash); color: var(--accent); min-width: 30px; padding: 0 4px; text-align: center; font-size: 10px; line-height: 26px; }
 .chat-file span { min-width: 0; overflow-wrap: anywhere; }
-.mb-stream article.file-message:has(> .message-tools) { flex-direction: column; align-items: flex-start; gap: 2px; margin-bottom: 0; }
+.mb-stream article.file-message:has(> .message-tools) { width: fit-content; max-width: 100%; flex-direction: column; align-items: flex-start; gap: 2px; margin-bottom: 0; }
 .mb-stream .file-message > .message-tools { position: static; height: auto; }
 .file-message [role=alert] { color: var(--muted); font-size: 12px; }
 .mb-stream .message-tools button.file-action { display: inline-flex; align-items: center; gap: 3px; width: auto; min-height: 26px; padding: 0 5px; border-radius: 7px; color: var(--accent); font-size: 12px; font-weight: 550; text-decoration: none; }
 .mb-stream .message-tools .file-action:hover { background: var(--wash); }
+
+.mb-questions { display:grid; gap:16px; min-width:0; }
+.mb-questions fieldset { min-width:0; margin:0; padding:0; border:0; }
+.mb-questions legend { padding:0; margin-bottom:8px; font-weight:600; overflow-wrap:anywhere; }
+.mb-questions .mb-options button { height:auto; padding:7px 12px; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.mb-questions .mb-options button[aria-pressed=true] { color:var(--accent); border-color:currentColor; background:color-mix(in srgb,currentColor 8%,transparent); }
+.mb-questions small { display:block; color:var(--subtle); }
+.mb-questions textarea { display:block; width:100%; margin-top:8px; }
+.mb-questions > button { justify-self:start; }

@@ -1,4 +1,7 @@
+import {stopRequest} from "./stop-request.ts";
+import {questionSet,answerSet} from "../../../web/monitor/src/question-set.ts";
 import { timelineFormat, orderTimeline, type TimelineOrder } from "./timeline.ts";
+import { appendItem, publicItem } from "./chat-text.ts";
 import { requestDigest } from "./shared.ts";
 import type { ChatAction, ChatDecision, ChatAttachment } from "../../../web/monitor/src/chat-contract.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
@@ -6,12 +9,19 @@ import type { TaskActivity } from "../../../web/monitor/src/bot-task.ts";
 import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.ts";
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
-import { native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
+import { NativeHttpError,native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
 import { isKiro, requireListed } from "./kiro-models.ts";
 import { callable, entry } from "../../monitor/tools/registry.ts";
 import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
+  sendId?:string;
+  queueId?:string;
+  providerTurn?:string;
+  plannerId?:string;
+  uncertain?:boolean;
+  // Public text preceding the terminal message. Keep the terminal answer alone for tools and history prompts.
+  progress?: string;
   // Older saved replies contain MonitorBot's per-link annotations.
   linksAsWritten?: boolean;
   startIssue?: { detail: string; retryHint?: string };
@@ -34,11 +44,12 @@ export interface NativeRun {
   newsOrder?:TimelineOrder } // Older in-flight lookups.
 export const THREAD_BUSY="该会话仍在处理上一条消息，请稍后再试。";
 type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:string;coordinatorBotId:string;startedAt:number};parentId?:string;card?:Omit<Parameters<typeof permitted>[0],"tool"> & {
-  tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
+  questionRequest?:unknown; tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
 };tool?:{input?:string}};
 export type Call = {
-  // A routing prompt contains tool descriptions and past turns. Only the
-  // current user's words can make this a question about a file's contents.
+  keepProgress?: boolean;
+  // Routing and chat prompts may include past turns and tool descriptions.
+  // Use just the current user turn for the unverified file warning.
   userMessage?:string;
   beforeSend?:(thread:string)=>Promise<void>;
   claim?:(run:NativeRun,id:string)=>Promise<void>;
@@ -59,8 +70,6 @@ export type Call = {
   conversation?:boolean;
   order?:TimelineOrder;
   replaceRequest?:string;
-  // Retest E P1-9: a chat turn fails at once when the executor refuses the send (a task resends instead, B2).
-  failOnRefusal?:boolean;
   decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
 
 export function publicQuery(q:unknown) {
@@ -135,21 +144,13 @@ export function upToOpenCard<T extends {kind?:string;role?:string;requestMessage
   return all.slice(at+1).every(l=>l.role==="bot" && l.kind==="activity" && (l.requestMessageId===all[at]!.requestMessageId || notice(l))) ? all.slice(0,at+1) : all;
 }
 
-/** R9: OpenMausBot's structured question card (questionRequest v1) with exactly one question, or undefined. */
-function oneQuestion(card:object):{options:{label?:unknown}[]}|undefined {
-  const c=card as {requestType?:unknown;questionRequest?:{version?:unknown;questions?:unknown}};
-  const qs=c.questionRequest?.questions;
-  if(c.requestType!=="question"||c.questionRequest?.version!==1||!Array.isArray(qs)||qs.length!==1)return;
-  const q=qs[0] as {options?:unknown};
-  return {options:Array.isArray(q?.options)?q.options as {label?:unknown}[]:[]};
-}
-
 export function currentAction(all:Entry[],turnId:string,thread:string,profile:BotProfile):ChatAction|undefined {
   const lines=upToOpenCard(all);
   const last=lines.at(-1), card=last?.card;
+  const questions=card?.requestType==="question" ? questionSet(card.questionRequest) : undefined;
   if(!last || last.kind!=="options" || last.role!=="bot" || !card ||
       typeof card.requestId!=="string" || !card.requestId || card.answered || card.expired ||
-      card.stopped || card.dismissed || Object.keys(card).some(k=>(k.endsWith("Request")&&!(k==="questionRequest"&&oneQuestion(card)))||k==="lendingLift"))return;
+      card.stopped || card.dismissed || Object.keys(card).some(k=>(k.endsWith("Request")&&!(k==="questionRequest"&&questions))||k==="lendingLift"))return;
   const parent=lines.find(l=>l.id===last.parentId);
   const activity=parent?.role==="bot" && parent.kind==="activity" && parent.requestMessageId===last.requestMessageId
     ? parent.tool : undefined;
@@ -158,12 +159,14 @@ export function currentAction(all:Entry[],turnId:string,thread:string,profile:Bo
   const text=(x:unknown)=>typeof x==="string" && !x.includes("\0") && x.length<=16384 ? x.trim() : "";
   if(card.requestType==="question"){
     const title=text(card.title), detail=text(card.subtitle);
-    if(!title && !detail)return;
+    if(questions && (questions.length>1 || questions[0]!.multiSelect || !questions[0]!.custom || questions[0]!.optional))
+      return {kind:"question",id,turnId,title:`请补充 ${questions.length} 项信息`,detail:"",options:[],questions};
+    if(!title && !detail && !questions)return;
     // R9 (real base, DeepSeek ask_user): a structured one-question card keeps its choices in questionRequest; it is answered in words.
-    const asked=oneQuestion(card);
+    const asked=questions?.[0];
     const listed=Array.isArray(card.options) ? card.options.map(text).filter(Boolean) : [];
     const options=(listed.length ? listed : asked ? asked.options.map(o=>text(o?.label)).filter(Boolean) : []).slice(0,12);
-    return {kind:"question",id,turnId,title:title||detail,detail:title?detail:"",options};
+    return {kind:"question",id,turnId,title:title||detail||asked!.question,detail:title?detail:"",options};
   }
   // Tool registry LC (real base, DeepSeek): a gateway card names its tool itself, and its parent is often the previous,
   // already finished call (two gateway tools in a row), so it is read from the card alone. nativeSettle allows it only
@@ -330,7 +333,8 @@ export function matchesAction(action:ChatAction|undefined,decision:ChatDecision)
   if(!action || decision.actionId!==action.id)return false;
   if(decision.behavior==="deny")return true;
   if(decision.behavior==="allow")return action.kind==="permission" && action.canAllow;
-  return decision.behavior==="answer" && action.kind==="question" && !!decision.message?.trim() && !decision.message.includes("\0");
+  return decision.behavior==="answer" && action.kind==="question" && !!decision.message?.trim() && !decision.message.includes("\0") &&
+    (action.questions ? !!answerSet(action.questions,decision.message) : decision.message.length<=4000);
 }
 
 function opensPage(name?:string) {
@@ -377,6 +381,14 @@ export function unreadFileNote(text:string,lines:Entry[],userMessage?:string):st
 export function savedAnswer(text:string, run?:NativeRun | null) {
   if (!run || run.linksAsWritten || !text.includes("（本轮未核验）")) return text;
   return text.replace(/(https?:\/\/[^\s<>。，“”！？、【】（）\]`]+)（本轮未核验）/gi, "$1");
+}
+
+export function chatTranscript(answer: string, run?: NativeRun | null) {
+  if (!run || run.goal || run.filename || run.startIssue) return answer;
+  // Older turns kept only the short public progress summaries.
+  const progress = run.progress ?? run.steps.reduce((prior, step) =>
+    step.label === "回复进度" && !step.tool && step.summary ? appendItem(prior, publicItem(step.summary).trim()) : prior, "");
+  return appendItem(progress, answer);
 }
 
 export function checkedAnswer(text:string,lines:Entry[]) {
@@ -455,6 +467,12 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
       const {messages}=await native<{messages:Entry[]}>(origin,"threads/"+thread+"/messages?limit=100");
       if(!canReplaceLookup(messages,out.replaceRequest,p.instanceId==="kiro"))
         refuse(409,"原对话已有新进展，未中断当前工作。");
+      // A thread-wide restart would interrupt any successor admitted between this read and POST.
+      if(bot.tasks.find(t=>t.threadId===thread)?.busy){
+        const sendId=messages.findLast(m=>m.role==="user")?.sendId;
+        if(!sendId)refuse(409,"无法核对原查询，未中断当前工作。");
+        await stopRequest(origin,p.id,thread,{sendId,request:out.replaceRequest});
+      }
     } else if(thread&&bot.tasks.find(t=>t.threadId===thread)?.busy)return {status:"FAILED",answer:THREAD_BUSY,thread};
     await out.before?.();
     if(!thread){
@@ -471,29 +489,27 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
       : message;
     const {now}=await native<{now:number}>(origin,"threads/"+thread+"/job");
     if(!stamp(now))refuse(502,"无法定位本轮执行");
-    run={since:now,steps:[],...(order?{order}:{}),...(out.conversation?{conversation:true}:{}),...(out.publicLookup?{publicLookup:true}:{}),...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
+    run={sendId:turnId,since:now,steps:[],...(order?{order}:{}),...(out.conversation?{conversation:true}:{}),...(out.publicLookup?{publicLookup:true}:{}),...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
     await out.beforeSend?.(thread);
     sent=true;
-    const reply=await native<{threadId?:string;queued?:boolean;message?:Line}>(origin,base+"/messages",{threadId:thread,text:order ? text+timelineFormat(order,now) : text,sendId:turnId,...(out.replaceRequest?{followUp:"restart"}:{}),...(run.goal?{mode:"goal"}:{})})
-      .catch((e:unknown)=>{
-        // Retest E P1-9: the executor answered and refused the send (409/502): nothing was sent, the turn fails now
-        // and the owner can send again. Only a lost connection (503) may have delivered it and is followed.
-        const code=(e as {statusCode?:number}).statusCode;
-        if(out.failOnRefusal&&(code===409||code===502))throw Object.assign(new Error("本机助手服务没收下这条消息（上一句还没答完、模型用不了或设置刚改过），可以再发一次。"),{refused:true});
-        throw e;
-      });
+    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:order ? text+timelineFormat(order,now) : text,sendId:turnId,...(out.replaceRequest?{followUp:"queue"}:{}),...(run.goal?{mode:"goal"}:{})});
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
-    if(reply.queued===true)run.queued=true;
+    if(reply.queued===true){
+      run.queued=true;
+      if(reply.threadId===thread && validId(reply.queueId)) run.queueId=reply.queueId;
+    }
     if(reply.threadId!==thread && !(run.queued && reply.threadId===undefined))refuse(502,"无法核对原线程");
     if(validId(reply.message?.id))run.request=reply.message.id;
     return {status:"WORKING",thread,answer:null,run};
   } catch(e) {
-    if((e as {refused?:boolean}).refused)return {status:"FAILED",thread,answer:(e as Error).message};
+    if(sent && e instanceof NativeHttpError && e.rejected)
+      return {status:"FAILED",thread,answer:e.message,refused:true as const,upstreamStatus:e.upstreamStatus};
+    if(sent && run)run.uncertain=true;
     if(sent&&thread&&run)return {status:"WORKING",thread,run,answer:null};
     if(e instanceof Error && "statusCode" in e && e.statusCode===409)
       return {status:"FAILED",thread:out.thread,answer:e.message};
     // UI P1-4: nothing reached the executor. Callers wait for it instead of failing.
-    if(e instanceof Error && "statusCode" in e && e.statusCode===503)
+    if(e instanceof Error && "statusCode" in e && e.statusCode===503 && (!(e instanceof NativeHttpError)||e.upstreamStatus===503))
       return {status:"FAILED",thread:out.thread,answer:OFFLINE_ANSWER,offline:true as const};
     return {status:"FAILED",thread:out.thread,answer:"无法连接助手或配置已变化，请检查 Bot 设置后重试。"};
   }
@@ -612,14 +628,19 @@ async function levelFallback(origin:string,p:BotProfile,thread:string,run:Native
     const sendId=fallbackSend(turnId);
     next={...run,since:now,steps:[],fallback:sendId};
     delete next.request;
-    const reply=await native<{threadId?:string;message?:Line}>(origin,"bots/"+p.id+"/messages",{threadId:thread,text,sendId});
+    delete next.providerTurn;
+    delete next.queueId;
+    delete next.queued;
+    const reply=await native<{threadId?:string;message?:Line;queued?:boolean;queueId?:string}>(origin,"bots/"+p.id+"/messages",{threadId:thread,text,sendId,answer:"never"});
+    if(reply.queued)next.queued=true;
+    if(reply.threadId===thread && validId(reply.queueId))next.queueId=reply.queueId;
     if(validId(reply.message?.id))next.request=reply.message.id;
     return {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next};
   } catch(e) {
-    // A lost connection or timeout during the send (native() says 503) may still have delivered it: it is then
-    // followed by its own sendId, never read as a failure. A refusal the executor answered (409/502), or anything
-    // before the send, sent nothing, and the turn fails as it is.
-    return next && (e as {statusCode?:number}).statusCode===503 ? {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next} : undefined;
+    // Even a malformed success response can follow a committed send.
+    if (!next || (e instanceof NativeHttpError && e.rejected))return;
+    next.uncertain=true;
+    return {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next};
   }
 }
 
@@ -648,9 +669,13 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     }
   }
   const input=ordered.find(l=>l.role==="user" && l.sendId===(run.fallback??turnId));
-  // Restart is accepted before the stopped attempt has released this same thread.
-  if(!input && run.queued && run.publicLookup && Date.now()-run.since<45000)
-    return {status:"WORKING",thread,answer:null,run,gatewayLostAt:undefined};
+  // A queue receipt precedes the user line. A count is only evidence to wait, never to adopt a message.
+  if(!input && (run.queued || run.uncertain)){
+    const age=Date.now()-run.since;
+    const waiting=run.queued && (job.conversation?.queued || job.state==="queued");
+    if((run.queued && age<45000) || ((waiting || (run.uncertain && job.conversation?.queued)) && age<30*60_000))
+      return {status:"WORKING",thread,answer:null,run,gatewayLostAt:undefined};
+  }
   // The executor's own one automatic retry of a failed turn start (e.g. Kiro
   // answering a model switch before it lists that model's thinking levels) is
   // part of this turn: a user line it wrote itself, chained to this request.
@@ -660,17 +685,37 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     ordered.some(l=>l.role==="user"&&l.id!==input.id&&!retries.has(l.id)&&l.at>=run.since))
     return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
   run.request=input.id;
+  if(!run.queued || ordered.some(l=>l.role==="bot" && l.requestMessageId===input.id)){
+    delete run.queued;
+    delete run.queueId;
+  }
+  delete run.uncertain;
+  const provider=ordered.findLast(l=>l.requestMessageId===input.id && l.turnId)?.turnId;
+  if(provider)run.providerTurn=provider;
   run.linksAsWritten=true;
   const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id||retries.has(l.id)||retries.has(l.requestMessageId??""));
   run.steps=sourceSteps(lines);
   const last=lines.at(-1);
   const final=lines.findLast(l=>l.role==="bot"&&l.kind==="text"&&l.turnTerminal);
+  if (out.keepProgress) {
+    let progress = "";
+    for (const line of lines) {
+      if (line === final) break;
+      if (line.role !== "bot" || line.kind !== "text" || line.turnTerminal || line.turnSucceeded !== undefined ||
+          !line.text || line.requestMessageId !== input.id) continue;
+      progress = appendItem(progress, publicItem(line.text).trim());
+      if (progress.length > 100_000) { progress = progress.slice(0, 100_000) + "…"; break; }
+    }
+    run.progress = progress;
+  }
   // PA-21 L2: the final reply exactly as the Bot wrote it (answer is checkedAnswer's edited copy), for the report block.
   const partial={thread,run,...(typeof final?.text==="string"?{raw:final.text}:{}),
     gatewayLostAt: lostProgressToolAt(lines, (p as Binding).main?.server)};
   if(job.state==="needs-input"){
     const open=upToOpenCard(lines).at(-1), card=open?.card;
     const action=open?.id===upToOpenCard(ordered).at(-1)?.id ? currentAction(lines,turnId,thread,p) : undefined;
+    if(!action && card?.requestType==="question" && card.questionRequest)
+      return {...partial,status:"WAITING_APPROVAL",answer:"无法读取这组问题，请在原助手中核对。未提交任何回答。"};
     if(!action || !card || job.hidden || ordered.filter(l=>l.card?.requestId===card.requestId).length!==1)
       return {...partial,status:"WAITING_APPROVAL",answer:"暂时无法核对待处理操作，未授予任何新权限。"};
     const requestKey=requestDigest([thread,turnId,card.requestId]);
@@ -705,15 +750,14 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       return {...partial,status:"WAITING_APPROVAL",answer:action.kind==="permission"?approvalMessage(p.name):"请补充信息。"};
     }
     const behavior=decision?.behavior??(broken?"deny":"allow");
-    const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:decision.message.trim()}:{}),
+    const body={requestId:card.requestId,behavior,...(decision?.behavior==="answer"?{message:action.kind==="question" && action.questions ? answerSet(action.questions,decision.message) : decision.message.trim()}:{}),
       ...(gateway?.always && behavior==="allow"?{always:true}:{})};
     run.handled=[...run.handled??[],requestKey];
     await out.claim?.(run,action.id);
     const expected={allow:"allowed-once",deny:"rejected",answer:"answered"}[behavior];
     let refused=false;
     const reply=await native<{ok?:boolean;outcome?:string}>(origin,path+"/respond",body).catch((e:unknown)=>{
-      const code=(e as {statusCode?:number}).statusCode;
-      refused=code===409||code===502;
+      refused=e instanceof NativeHttpError && e.rejected;
       return null;
     });
     if(!reply?.ok || reply.outcome!==expected){

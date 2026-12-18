@@ -8,11 +8,11 @@ const delta = (id: string, delta: string, overrides = {}) => ({
     itemId:"item", streamKind:"assistant_text", delta, ...overrides},
 });
 const streams = new ChatStreams();
-async function start() {
+async function start(thread="thread") {
   let enqueue!: (chunk: Uint8Array) => void;
   const body = new ReadableStream<Uint8Array>({start(controller) { enqueue = x => controller.enqueue(x); }});
   vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response(body,{headers:{"content-type":"text/event-stream"}}));
-  await streams.start(origin, "thread", "bot", "send");
+  await streams.start(origin, thread, "bot", "send");
   return (...frames: object[]) => {
     const buf = Buffer.from(frames.map(f => "id: 1\r\ndata: " + JSON.stringify(f) + "\r\n\r\n").join(""));
     // Split both CRLFs and Chinese characters across network reads.
@@ -45,6 +45,21 @@ describe("active reply feed", () => {
     expect(body).not.toContain("next user");
   });
 
+  it("keeps each public text item before and after tools, including on reconnect",async()=>{
+    const emit=await start();
+    const client=streams.subscribe("send","thread","receipt")!;
+    let body="";
+    client.on("data", chunk=>body+=chunk.toString());
+    emit(user,delta("1","我先找一下这个文件。<think>hidden"),
+      delta("2","private",{itemId:"tool",streamKind:"tool_input"}));
+    await vi.waitFor(()=>expect(body).toContain('data: "我先找一下这个文件。"'));
+    emit(delta("3","找到了",{itemId:"after"}),delta("4","。",{itemId:"after"}));
+    const expected='data: "我先找一下这个文件。\\n\\n找到了。"\n\n';
+    await vi.waitFor(()=>expect(body).toContain(expected));
+    expect(body).not.toMatch(/private|hidden/);
+    expect(streams.subscribe("send","thread","receipt")!.read().toString()).toBe(expected);
+  });
+
   it("streams a source link across chunks without adding labels",async()=>{
     const emit=await start();
     const client=streams.subscribe("send","thread","receipt")!;
@@ -63,6 +78,18 @@ describe("active reply feed", () => {
     emit(user,delta("1","wrong receipt"));
     await vi.waitFor(()=>expect(client.writableEnded).toBe(true));
     expect(client.read().toString()).toBe(": ready\n\n");
+  });
+
+  it("binds a worker subscription before its user event, never broadcasting unrelated turns",async()=>{
+    const emit=await start("");
+    const client=streams.subscribe("send","thread","receipt")!;
+    let body="";
+    client.on("data", chunk=>body+=chunk.toString());
+    emit({...user,threadId:"other"},delta("1","unconfirmed"),user,delta("2","confirmed"),
+      delta("3","other",{threadId:"other"}));
+    await vi.waitFor(()=>expect(body).toContain('data: "confirmed"'));
+    expect(body).not.toMatch(/unconfirmed|other/);
+    expect(streams.subscribe("send","other","receipt")).toBeUndefined();
   });
 
   it("does not fail the chat when an older executor lacks the feed",async()=>{

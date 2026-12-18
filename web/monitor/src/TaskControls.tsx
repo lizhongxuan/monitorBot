@@ -1,6 +1,6 @@
 import { SourceDetails } from "./SourceDetails";
 import { useRef, useState } from "react";
-import { ActionSummary, displayArgs } from "./ChatActionCard";
+import { Questions, ActionSummary, displayArgs } from "./ChatActionCard";
 import { describeAction, rawArgs } from "./action-text";
 import { clock } from "./SessionNav";
 import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
@@ -115,7 +115,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
       : <div className="mb-options card-actions">
-        {question ? <>
+        {question ? a.questions ? <Questions key={a.id} questions={a.questions} locked={locked} submit={value=>answer(true,value)}/> : <>
           {a.options.map((o, i) => <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} data-option={o} onClick={() => answer(true, o)}>{o}</button>)}
           {/* The free answer stays: 「自己写」 opens the box on the card. */}
           <button type="button" disabled={locked} aria-expanded={writing} data-answer="write" className={a.options.length ? undefined : "mb-primary"}

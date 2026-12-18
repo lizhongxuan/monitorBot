@@ -18,6 +18,7 @@ import type { StoredJob } from "../../monitor/store/types.ts";
 import { releaseScope } from "../../monitor/request-analysis.ts";
 import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob, reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
+import { acceptTask } from "../../monitor/tasks.ts";
 import { SLOW_TURN } from "./chat.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -340,6 +341,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(posts.length).toBe(initial);
   });
 
+  it("binds a queued lookup to its own message, then replaces it only with that task's result",async()=>{
+    const message="查询演示数据";
+    const chat=(await send(message)).json<ChatDetail>();
+    const id=chat.messages.find(m=>m.role==="USER")!.id;
+    const taskId=await database.transaction(scope,async tx=>{
+      const {task}=await acceptTask(tx,{message,requestId:"follow:"+id,sessionId:chat.id},null);
+      await tx.query(`UPDATE monitor_chat_turns SET routing=$2,answer='等待中' WHERE id=$1`,
+        [id,{state:"done",action:"lookup",taskId:task.id}]);
+      return task.id;
+    });
+    const read=async()=> (await get("/"+chat.id)).json<ChatDetail>();
+    expect((await read()).streams).toEqual([{id,queued:true}]);
+    expect((await read()).messages.map(m=>m.content)).not.toContain("等待中");
+    await database.transaction(scope,tx=>tx.query(`UPDATE monitor_tasks SET status='RUNNING',thread_id='thread',
+      native_run=$2 WHERE id=$1`,[taskId,{request:"receipt",sendId:"send",since:1,steps:[]}]));
+    expect((await read()).streams).toEqual([{id,queued:false}]);
+    expect((await get("/"+chat.id+"/stream/"+id,await login("fixture-operator"))).statusCode).toBe(404);
+    await database.transaction(scope,async tx=>{
+      await tx.query("UPDATE monitor_tasks SET status='DONE' WHERE id=$1",[taskId]);
+      await tx.query("UPDATE monitor_chat_turns SET answer='结果已核对' WHERE id=$1",[id]);
+    });
+    const done=await read();
+    expect(done.streams).toBeUndefined();
+    expect(done.messages.at(-1)?.content).toBe("结果已核对");
+  });
+
   it("keeps requests about concepts on the Bot and resolves lookups without using that thread", async () => {
     const chat = (await send("什么是告警？")).json<ChatDetail>();
     expect(chat.messages.at(-1)?.content).toBe("回答 什么是告警？");
@@ -592,13 +619,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
         return Response.json({threadId,message:input});
       }
       if(path==="threads/abc/respond"){
-        if(respondFails){ respondFails=false; return new Response("busy",{status:502}); }
+        if(respondFails){ respondFails=false; return new Response("busy",{status:409}); }
         const body=JSON.parse(String(init?.body));
         decisions.push(body);
         return Response.json({ok:true,outcome:body.behavior==="allow"?"allowed-once":body.behavior==="deny"?"rejected":"answered"});
       }
       if(path==="threads/abc/messages?limit=100")return Response.json({messages:lines});
-      if(path==="bots/approved/interrupt"){interrupts.push(JSON.parse(String(init?.body)));return Response.json({ok:true});}
+      if(path.startsWith("bots/approved/requests/")){
+        if(!init?.body)return Response.json({messageId:"u"+count,phase:"working",activeTurnId:"slow",activeLeafId:"leaf",executionId:"exec"});
+        interrupts.push(JSON.parse(String(init.body)));return Response.json({ok:true,outcome:"stopped"});
+      }
       throw Error("Unexpected endpoint "+path);
     });
     const post=(url:string,payload:object,auth=admin)=>isolated.inject({method:"POST",url:base+url,headers:auth,payload});
@@ -642,7 +672,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(count).toBe(1);
       const poll=async()=> (await post("/"+chat.id+"/refresh",{})).json<ChatDetail>();
       expect((await poll()).messages[0]?.steps).toHaveLength(3);
-      expect((await poll()).status).toBe("WORKING");
+      lines.splice(1,0,{role:"bot",kind:"text",id:"lead",at:51,requestMessageId:"u1",text:"我先查一下。"});
+      expect(await poll()).toMatchObject({status:"WORKING",liveProgress:"我先查一下。"});
       state="needs-input";
       expect((await poll()).status).toBe("WAITING_APPROVAL");
       const parent={role:"bot",kind:"activity",id:"tool",at:54,requestMessageId:"u1",tool:{name:"Fetch URL",input:'{"url":"https://example.org/"}'}};
@@ -695,7 +726,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       lines.splice(-3);
       state="completed";
       expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
-      expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/");
+      expect((await poll()).messages.at(-1)?.content).toBe("我先查一下。\n\n答复1 https://example.org/ https://example.net/");
       const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
       expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(400);
       expect((await post("/messages",next)).json().status).toBe("WORKING");
@@ -722,14 +753,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const slow=await poll();
       expect(slow.status).toBe("FAILED");
       expect(slow.messages.at(-1)?.content).toBe(SLOW_TURN);
-      expect(interrupts).toEqual([{threadId:"abc"}]);
+      expect(interrupts).toEqual([{threadId:"abc",messageId:"u"+count,expectedTurnId:"slow",expectedActiveLeafId:"leaf",expectedExecutionId:"exec"}]);
       state="completed";
       const resume=(bot:string,auth=admin)=>isolated.inject({method:"GET",url:base+"/resume?bot="+bot,headers:auth});
       expect((await resume("approved")).json().chat.id).toBe(chat.id);
       expect((await resume("approved",headers)).statusCode).toBe(403);
       expect((await resume("not-bound")).statusCode).toBe(403);
       const goal={...next,requestId:randomUUID(),mode:"goal"};
-      expect((await post("/messages",goal)).json().status).toBe("WORKING");
+      expect((await post("/messages",goal)).json()).toMatchObject({status:"WORKING",streams:[{id:expect.any(String),queued:false}]});
       expect((await poll()).status).toBe("WORKING");
       Object.assign((lines.at(-1) as {goalRun:object}).goalRun,{status:"completed"});
       state="running";
@@ -739,7 +770,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const attachment={name:"test.txt",mime:"text/plain",data:"bW9jaw=="};
       expect((await post("/messages",{...goal,requestId:randomUUID(),attachment})).statusCode).toBe(400);
       const file={...next,requestId:randomUUID(),attachment};
-      expect((await post("/messages",file)).json().status).toBe("WORKING");
+      expect((await post("/messages",file)).json()).toMatchObject({status:"WORKING",streams:[{id:expect.any(String),queued:false}]});
       expect(lines.at(-4)).toMatchObject({text:expect.stringContaining('<attached-file path="test-upload.txt" name="test.txt" />')});
       expect((await poll()).status).toBe("READY");
       profile.tasks.unshift({threadId:"def"});

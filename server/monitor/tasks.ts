@@ -11,6 +11,7 @@ import {
   type TaskWorkView,
 } from "../../web/monitor/src/task-contract.ts";
 import { workFor } from "./work-items.ts";
+import { revisionBase, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import type { TaskGoalRef, TaskReportView } from "../../web/monitor/src/ledger-contract.ts";
 
 // PA-01 store: tasks, sessions and the main Bot's name. Every query is scoped
@@ -420,9 +421,9 @@ interface MainQueryReceipt {
   updatedAt: Date;
 }
 
-export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null, goalId?: string, inline?: MainQueryReceipt): Promise<{ task: TaskView; replayed: boolean }> {
+export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null, goalId?: string, inline?: MainQueryReceipt, inputs:TaskInput[]=[]): Promise<{ task: TaskView; replayed: boolean }> {
   const keys = owner(tx);
-  const digest = requestDigest(body);
+  const digest = requestDigest(inputs.length ? {body,inputs} : body);
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task", ...keys, body.requestId])]);
   const old = await tx.query<{ id: string; request_digest: string }>(
     `SELECT id,request_digest FROM monitor_tasks WHERE ${scoped} AND request_id=$4`, [...keys, body.requestId]);
@@ -470,9 +471,9 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
     [...keys, id, body.requestId, digest, title, botId, null, parent.id, dependsOn, inline?.summary ?? (botId ? "已受理，排队中" : "已受理，等待连接助手"),
       monitor ? "monitor" : body.kind === "triage.run" ? "triage.run" : "task", monitor ? every : null, goal,
       inline?.status ?? "QUEUED", inline ? 1 : 0, inline?.run ?? null, inline?.createdAt ?? null, inline?.updatedAt ?? null]);
-  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,created_at,reply_chat_id)
-    VALUES ($1,$2,$3,$4,1,$5,$6,coalesce($7::timestamptz,clock_timestamp()),$8)`,
-    [...keys, id, message, body.requestId, inline?.createdAt ?? null, parent.sub && !inline ? parent.id : null]);
+  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,created_at,reply_chat_id,file_inputs)
+    VALUES ($1,$2,$3,$4,1,$5,$6,coalesce($7::timestamptz,clock_timestamp()),$8,$9)`,
+    [...keys, id, message, body.requestId, inline?.createdAt ?? null, parent.sub && !inline ? parent.id : null,JSON.stringify(inputs)]);
   if (!inline) await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
   await appendAudit(tx, { action: "task.accepted", objectType: "task", objectId: id, outcome: "SUCCEEDED",
     details: { requestId: body.requestId, parentSessionId: parent.id, dependsOn: dependsOn.length } });
@@ -770,11 +771,11 @@ export const ANSWER_ROOM = 5 * 4_700;
  * so nothing needs stopping; the next attempt continues its thread with the
  * question and answer only (reason "answer"), on criteria planned for the new revision.
  */
-export interface CommandOptions { sourceChat?: string; answer?: { note: string } }
+export interface CommandOptions { sourceChat?: string; answer?: { note: string }; baseFile?:DeliveredFile }
 
 export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody, options: CommandOptions = {}) {
   const keys = owner(tx);
-  const digest = requestDigest({ taskId, ...body });
+  const digest = requestDigest({ taskId, ...body, ...(options.baseFile ? {baseFile:options.baseFile} : {}) });
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task-command", ...keys, body.requestId])]);
   const old = await tx.query<CommandRow & { request_digest: string }>(
     `SELECT * FROM monitor_task_commands WHERE ${scoped} AND request_id=$4`, [...keys, body.requestId]);
@@ -809,9 +810,15 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       WHERE ${scoped} AND task_id=$4 AND revision=$5`, [...keys, taskId, task.revision, task.status, task.thread_id, task.attempt]);
     // B4: a change is usually a delta ("加客户名称列"). The new revision keeps
     // the full requirement so a fresh thread or a new planner still sees it.
-    const previous = (await tx.query<{ spec: string; reply_chat_id: string | null }>(
-      `SELECT spec,reply_chat_id FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
-      [...keys, taskId, task.revision])).rows[0]!;
+    const base=options.baseFile;
+    if (base && (base.taskId!==taskId || base.current!==task.revision || !["DONE","FAILED"].includes(task.status)))
+      reject(409,"原任务已变化，请核对要修改的版本。");
+    const previous = (await tx.query<{ spec: string; reply_chat_id: string | null; workspace_id:string|null;file_inputs:TaskInput[] }>(
+      `SELECT spec,reply_chat_id,workspace_id,file_inputs FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
+      [...keys, taskId, base?.revision ?? task.revision])).rows[0]!;
+    const inputs=base || task.status==="DONE" ? await revisionBase(tx,taskId,base?.revision ?? task.revision,base) : [];
+    if (base && !inputs.length) reject(409,"原文件无法核对，未修改任务。");
+    const fork=inputs.length>0;
     // Only the authenticated turn supplies a new destination. Internal retries and
     // clarification revisions inherit it, even if the worker changes.
     let replyChat = previous.reply_chat_id;
@@ -821,9 +828,10 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       if (!source) reject(403, "无法在这个会话中更新任务。");
       replyChat = source.kind === "sub" ? options.sourceChat : null;
     }
-    await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,reply_chat_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [...keys, taskId, revision,
-        revisedSpec(previous.spec, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId, replyChat]);
+    await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,reply_chat_id,workspace_id,file_inputs)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...keys, taskId, revision,
+        revisedSpec(previous.spec, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId, replyChat,
+        fork ? randomUUID() : previous.workspace_id, JSON.stringify(fork ? inputs : previous.file_inputs)]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
     // An unfinished pause or an earlier revise still stopping the old run is
@@ -831,7 +839,13 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
     await tx.query(`UPDATE monitor_task_commands SET status='SUPERSEDED',acked_at=clock_timestamp()
       WHERE ${scoped} AND task_id=$4 AND status='ACCEPTED'`, [...keys, taskId]);
     const live = !options.answer && dispatched && ["RUNNING", "NEEDS_CONFIRM", "PAUSING", "UNKNOWN", "QUEUED"].includes(task.status);
-    if (options.answer) {
+    if (fork) {
+      // Never resume a thread whose working directory contains an earlier delivery.
+      await set(`revision=$6,acceptance='NONE',status='QUEUED',workspace_path=NULL,thread_id=NULL,native_run=NULL,
+        summary='原文件已保留，等待修改副本'`,[revision]);
+      await enqueueDispatch(tx,{taskId,revision,holderSeq,attempt:task.attempt+1,
+        ...(options.answer ? {reason:"answer" as const,note:options.answer.note} : {})},0,TASK_COMMAND_PRIORITY);
+    } else if (options.answer) {
       await set(`revision=$6,acceptance='NONE',status='QUEUED',native_run=native_run-'pending',summary='已按你的回答更新要求，接着做'`, [revision]);
       await enqueueDispatch(tx, { taskId, revision, holderSeq, attempt: task.attempt + 1, reason: "answer", note: options.answer.note,
         ...(task.thread_id ? { continueThread: task.thread_id } : {}) }, 0, TASK_COMMAND_PRIORITY);

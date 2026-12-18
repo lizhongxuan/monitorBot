@@ -20,6 +20,7 @@ import { alwaysConfirm, ANSWERED_ALREADY, answeredAlready, answerTaskConfirmatio
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, native, prefix } from "./native-bots.ts";
 import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { workSources } from "../../../web/monitor/src/work-sources.ts";
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
 import type { WorkIoPart, WorkIoView } from "../../../web/monitor/src/task-contract.ts";
@@ -42,14 +43,29 @@ export function ioView(line: Line): WorkIoView {
   return { available: true, ...(a.tool ? { tool: a.tool } : {}), ...(input ? { input } : {}), ...(output ? { output } : {}) };
 }
 /** Find the step's line in the sub-session thread (newest first, at most 10 pages of 100). */
-async function stepIo(origin: string, thread: string, line: string): Promise<WorkIoView> {
+export async function stepIo(origin: string, thread: string, line: string): Promise<WorkIoView> {
   let cursor = "";
   for (let page = 0; page < 10; page++) {
     let got: { messages: Line[]; hasMore?: boolean };
     try { got = await native(origin, "threads/" + thread + "/messages?limit=100" + (cursor ? "&before=" + cursor : "")); }
     catch { return { available: false, reason: "执行端暂时读不到，稍后再打开这一项。" }; }
     const hit = got.messages.find(l => validId(l.id) && key(l.id) === line);
-    if (hit) return ioView(hit);
+    if (hit) {
+      const preview=ioView(hit);
+      if(!preview.available || preview.tool!=="web_search")return preview;
+      // Only fetch a detail for the exact message found in the authorized thread.
+      let text=hit.tool?.output;
+      if(hit.tool?.clipped){
+        const detail=await native<{output?:unknown}>(origin,"threads/"+thread+"/messages/"+hit.id+"/tool").catch(()=>null);
+        if(typeof detail?.output==="string" && (!text || detail.output.startsWith(text)))text=detail.output;
+      }
+      if(!text)return preview;
+      // The saved output can itself end mid-field. Parse before limiting snippets. Never send full raw tool data.
+      const sources=workSources("web_search",{text:masked(text.slice(0,65536)),cut:0,clipped:true})
+        .filter(s=>s.href.length<=4096).slice(0,40)
+        .map(s=>({...s,title:s.title.slice(0,500),snippet:s.snippet.slice(0,1200)}));
+      return sources.length ? {...preview,sources} : preview;
+    }
     const first = got.messages.reduce<Line | undefined>((a, l) => !a || l.at < a.at ? l : a, undefined);
     if (!got.hasMore || !validId(first?.id) || cursor === first.id) break;
     cursor = first.id;
@@ -164,7 +180,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {
       schema: { params: { type: "object", required: ["id", "confirmationId"], properties: { id: uuid, confirmationId: uuid } },
         body: { type: "object", additionalProperties: false, required: ["behavior"], properties: {
-          behavior: { enum: ["allow", "deny", "answer"] }, message: { type: "string", minLength: 1, maxLength: 4000 },
+          behavior: { enum: ["allow", "deny", "answer"] }, message: { type: "string", minLength: 1, maxLength: 32000 },
         } } },
     }, async request => {
       const actor = requestActor(request);
