@@ -33,6 +33,7 @@
 - [x] **P0-19 适用机会单独记**　每次规划记 `selection`；个人模式两处漏装选行检查（「交办：」开头 r17b，「1) 」开头 r19f）就是靠它查出来的，修后全部 `row_selection`。
 - [x] **P0-20 复验全部必交项**　S2 返工后三项全过才交付，S6 验收后变了不交付，S9a、S9b 旧版回执不结算新版。
 - **验证**　R2b 交接记录（`/Users/zhongxuan_li/.kiro/crew/workspace/reports/flywheel-v4/R2b-handover.md`）：`da53101` 上 tsc、npm test（1,314 项：1,310 过、0 败、4 跳过）、build、e2e:smoke 通过；e2e:workbench 13 个里 6 个红，6 个在 release `31e42a0` 上同一行同一原因红。文档同步时在 `da53101` 另跑：设计方案第 8.4 节的模块测试 13 个文件 208 项全过，第三轮重算差异 0，`db` 模式对空成员写出报告、超级用户被拒。
+- **R2c 验证**　`feat/flywheel-e2e` 的 `6aac8b1`（合了整合、文档、路由三条线和 release `0c82440`）：tsc 过；npm test 113 个文件、1,344 项通过、4 项跳过、0 失败；build 过；e2e:smoke 过；e2e:workbench 13 个里 8 个过，5 个红（personal:119、connection:66、reuse-goals:312、first-use:71、ledger:180），在 release `0c82440` 上同一行同一原因红。交接：`/Users/zhongxuan_li/.kiro/crew/workspace/reports/flywheel-v4/R2c-handover.md`。
 
 ### 2026-12-18 首条交办、口头命令与监控需求
 
