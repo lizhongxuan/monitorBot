@@ -1482,6 +1482,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await q<{ choice: string }>("SELECT choice FROM monitor_delivery_snapshots WHERE task_id=$1", [swapped.id])).map(r => r.choice)).toEqual(["passed"]);
       expect((await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; choice?: unknown; chosen?: string }[] }>()
         .items.find(r => r.task?.id === swapped.id)).toMatchObject({ chosen: "用通过验收的那份" });
+      // R3b N3: picked, the task's conversation says which one, and no longer asks; 「打开」 still gives the passed copy.
+      expect(await said(swapped.id)).toContain("你选了用通过验收的那份");
+      expect(await said(swapped.id)).not.toContain("要用哪份");
+      expect((await api("GET", `/tasks/${swapped.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 2");
+      // The other pick: 「打开」 gives the folder's file as it is now, and the conversation says so.
+      const third = await accept("[交付] 写 out.md，内容 OK，第3份");
+      expect((await settle([third.id])).map(v => v.status)).toEqual(["DONE"]);
+      await writeFile(join(root, third.id, "out.md"), "OK 3, edited by hand");
+      await generateTaskResultReminders(database, worker);
+      expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 3");
+      expect((await api("POST", `/tasks/${third.id}/result-choice`, { revision: 1, use: "current" })).statusCode).toBe(200);
+      expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 3, edited by hand");
+      expect(await said(third.id)).toContain("你选了用现在这份");
+      // Only the judged files: another path in the folder is not served by a pick.
+      await writeFile(join(root, third.id, "other.md"), "not judged");
+      expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=other.md`)).statusCode).toBe(404);
       // r20e S6: read before the result is told (no snapshot yet), the chat compares the files itself: the changed one is
       // not 已完成 in either conversation, the unchanged one is.
       await q("DELETE FROM monitor_delivery_snapshots WHERE task_id=ANY($1::uuid[])", [[swapped.id, kept.id]]);

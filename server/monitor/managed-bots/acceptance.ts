@@ -124,6 +124,12 @@ export async function fileDigest(workspace: string, path: string): Promise<strin
   return "sha256" in file ? file.sha256 : undefined;
 }
 
+/** R3b N3: a workspace file's bytes as they are now, on the same terms as fileDigest. */
+export async function workspaceFile(workspace: string, path: string): Promise<Buffer | undefined> {
+  const file = await readInside(workspace, path, 0);
+  return "bytes" in file ? file.bytes : undefined;
+}
+
 /** The first CSV record (RFC 4180 quoting, CRLF or LF, optional BOM). */
 export function csvHeader(text: string): string[] {
   const s = text.replace(/^\uFEFF/, "");

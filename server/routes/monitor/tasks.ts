@@ -193,7 +193,8 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       if (!config.localTaskOrigin || !enabled(config, actor)) return { available: false, reason: "没连上执行端，参数和返回读不到。" };
       return stepIo(config.localTaskOrigin, rec.thread, rec.line);
     });
-    // Flywheel S1/S6: the result card's 「打开」: the file exactly as it passed (the kept copy), never the folder's current one.
+    // Flywheel S1/S6: the result card's 「打开」: the file exactly as it passed (the kept copy), never the folder's current one,
+    // unless (R3b N3) the owner picked 用现在这份 for a result changed after its pass.
     routes.get<{ Params: { id: string }; Querystring: { revision: number; path: string } }>("/api/monitor/tasks/:id/result-file", {
       schema: { params, querystring: { type: "object", additionalProperties: false, required: ["revision", "path"], properties: {
         revision: { type: "integer", minimum: 1 }, path: { type: "string", minLength: 1, maxLength: 300 } } } },

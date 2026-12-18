@@ -8,7 +8,7 @@ import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "..
 import type { ReceiptLookup } from "./notification-receipt.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import { appendAudit } from "./store/repositories.ts";
-import { acceptedDir, deliveryCheck, readKept, type CheckResult } from "./managed-bots/acceptance.ts";
+import { acceptedDir, deliveryCheck, readKept, workspaceFile, type CheckResult } from "./managed-bots/acceptance.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 
 const RESULT_STATUSES = ["DONE", "FAILED"] as const;
@@ -180,8 +180,14 @@ export async function resultFile(tx: StoreTransaction, taskId: string, revision:
     ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision])).rows[0];
   const judged = passed?.checks.find(c => c.ok && c.path === path && c.sha256);
   if (!passed || !judged) return;
-  const bytes = await readKept(acceptedDir(taskId, revision, passed.attempt), path);
-  if (!bytes || createHash("sha256").update(bytes).digest("hex") !== judged.sha256) return;
+  // R3b N3: the owner picked 用现在这份 for a result changed after its pass: 「打开」 gives the folder's file as it is now
+  // (a judged path only, read inside the task folder, no links out, 5 MB at most).
+  const current = (await tx.query<{ workspace_path: string }>(`SELECT c.workspace_path FROM monitor_delivery_snapshots s
+    JOIN monitor_task_acceptance_criteria c ON c.task_id=s.task_id AND c.task_revision=s.revision
+    WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.task_id=$4 AND s.revision=$5 AND s.changed AND s.choice='current'
+    LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision])).rows[0];
+  const bytes = current ? await workspaceFile(current.workspace_path, path) : await readKept(acceptedDir(taskId, revision, passed.attempt), path);
+  if (!bytes || (!current && createHash("sha256").update(bytes).digest("hex") !== judged.sha256)) return;
   const ext = path.split(".").at(-1)?.toLowerCase() ?? "";
   const type = TEXT_TYPES[ext];
   return { bytes, type: type ? type + "; charset=utf-8" : "application/octet-stream", name: path.split("/").at(-1)!, inline: !!type };
@@ -343,6 +349,8 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
     const key = r.taskId + ":" + r.taskRevision, chosen = choices.get(key);
     // R3 P2-3: a result changed after its pass asks which one to use (moni's 等你决定 card on that task), until picked.
     const pick = choices.has(key) ? chosen ? { chosen: RESULT_CHOICES[chosen] } : { choice: { revision: r.taskRevision!, options: Object.values(RESULT_CHOICES) } } : {};
+    // R3b N3: after 用现在这份, 「打开」 gives the folder's file (resultFile), so the card says so.
+    if (chosen === "current") v = { ...v, body: v.body.replace("下面「打开」的是通过验收的那份。", "下面「打开」的是现在这份。") };
     return { ...v, ...(list?.length ? { files: list.map(name => ({ name,
       href: `/api/monitor/tasks/${r.taskId}/result-file?revision=${r.taskRevision}&path=${encodeURIComponent(name)}` })) } : {}), ...pick };
   };

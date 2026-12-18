@@ -1,6 +1,7 @@
 import {stopRequest} from "./stop-request.ts";
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
-import { CHANGED_RESULT, fileMessage, type FileCheck } from "../../monitor/task-files.ts";
+import { CHANGED_PICKED, CHANGED_RESULT, fileMessage, type FileCheck } from "../../monitor/task-files.ts";
+import { RESULT_CHOICES } from "../../monitor/local-reminders.ts";
 import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acceptance.ts";
 import { quotedFile, viewDelivery } from "./quoted-file.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
@@ -186,7 +187,10 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       UNION ALL
       SELECT v.result_id,NULL,NULL,
         -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after the pass is not told as done (verified-files-sql.ts).
-        CASE WHEN v.result_status='DONE' AND told.changed THEN '「'||v.result_title||'」${CHANGED_RESULT}'
+        -- R3b N3: once picked, it says which one (the result card is answered).
+        CASE WHEN v.result_status='DONE' AND told.changed AND told.choice IS NOT NULL THEN '「'||v.result_title||'」${CHANGED_PICKED}'||
+          CASE told.choice WHEN 'current' THEN '${RESULT_CHOICES.current}' ELSE '${RESULT_CHOICES.passed}' END||'。'
+        WHEN v.result_status='DONE' AND told.changed THEN '「'||v.result_title||'」${CHANGED_RESULT}'
         WHEN v.result_status='DONE' THEN
           concat_ws(E'\\n', '「'||v.result_title||'」已完成。',
             CASE WHEN report.status='blocked' THEN '验收通过，但执行者报告了问题：'||report.why
@@ -207,7 +211,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         AND report.user_id=v.user_id AND report.task_id=v.task_id AND report.task_revision=v.revision AND report.attempt=v.result_attempt
       LEFT JOIN LATERAL (${verifiedFiles}) files ON true
       -- told.changed: NULL before the result is told (no delivery snapshot yet), else whether a judged file had changed.
-      LEFT JOIN LATERAL (SELECT bool_or(s.changed) AS changed FROM monitor_delivery_snapshots s WHERE s.organization_id=v.organization_id
+      LEFT JOIN LATERAL (SELECT bool_or(s.changed) AS changed, max(s.choice) FILTER (WHERE s.changed) AS choice
+        FROM monitor_delivery_snapshots s WHERE s.organization_id=v.organization_id
         AND s.project_id=v.project_id AND s.user_id=v.user_id AND s.task_id=v.task_id AND s.revision=v.revision) told ON true
       WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id IS NOT NULL
         AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND (files.checks IS NOT NULL OR told.changed)))
