@@ -82,7 +82,9 @@ export interface SubRow {
 }
 
 /** 2026-12-17: a task row's second line: who did the newest work item and what it was; before any item, where it is. */
-export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps">): string {
+export function rowLine(row: Pick<SubRow, "work" | "exec" | "status" | "summary" | "steps"> & Partial<Pick<SubRow, "changedAfterPass">>): string {
+  // R3b P3-4 (design 07d49a1): a pass whose file changed since is not 独立验收通过 any more; moni asks which one to use.
+  if (row.changedAfterPass) return `${row.work?.latest?.actor ?? row.exec} · 验收后被改过，问你用哪份`;
   // The server's latest is the item running now (or waiting for you), else the newest; an ended task says its result.
   const w = row.work?.latest;
   if (!w) return `${row.exec} · ${taskStepText(row)}`;
@@ -227,9 +229,10 @@ export function rowMeta(row: Pick<SubRow, "status" | "monitor" | "asks"> & Parti
   // R6z (real base): without a sandbox a check waits in CHECKING for one 扩权 card; the row said "验收中" under
   // 进行中, so nothing in the list told the owner a card was waiting.
   if (row.stopped) return { label: "未完成", tone: "red", group: "pause", rank: 6 };
-  if (row.asks) return statusMeta.NEEDS_CONFIRM;
   // R3 P2-3 (r19b S6): passed, then its file changed; it waits on the owner's pick (用哪份), so it is not 已完成.
+  // R3b P3-4: said before the generic 待回复 its waiting card brings (design 07d49a1).
   if (row.changedAfterPass) return { label: "验收后被改过", tone: "amber", group: "ask", rank: 0.5 };
+  if (row.asks) return statusMeta.NEEDS_CONFIRM;
   // Final verify P2-4: passed, but the sub-Bot said it could not do it. Counted apart, as goalBatches and the rail do.
   if (saidNotDone(row)) return { label: "子 Bot 说没做成", tone: "red", group: "done", rank: 7.5 };
   const m = row.monitor;
