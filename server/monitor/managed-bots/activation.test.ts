@@ -282,12 +282,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
     expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "expired" });
   });
 
-  it("a version made before 086 (no base) is never switched in, and cannot be frozen", async () => {
+  it("a version made before 087 (no base) is never switched in, and cannot be frozen", async () => {
     const { id } = await makeBot();
     await pool.query(`ALTER TABLE ${schema}.monitor_managed_bot_versions DISABLE TRIGGER monitor_managed_bot_version_base`);
     try { await candidate(id, 2); } finally { await pool.query(`ALTER TABLE ${schema}.monitor_managed_bot_versions ENABLE TRIGGER monitor_managed_bot_version_base`); }
-    expect(await freezeSuite(database, user, id, 2)).toEqual({ gone: "这个版本在 086 之前创建，没有启用依据" });
-    expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "expired", reason: expect.stringContaining("086 之前") });
+    expect(await freezeSuite(database, user, id, 2)).toEqual({ gone: "这个版本在 087 之前创建，没有启用依据" });
+    expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "expired", reason: expect.stringContaining("087 之前") });
   });
 
   // Experiment "sameChecksDifferentCases": on the base v4 passed with its older case failing.

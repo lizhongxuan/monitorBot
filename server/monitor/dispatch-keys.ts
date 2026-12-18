@@ -28,7 +28,7 @@ export interface SplitItem { kind: "task" | "monitor" | "demand"; payload: unkno
  * A routed follow-up split into several items (assistant-actions.ts planWork) keeps the keys task-runner.ts and
  * local-reminders.ts know: parent `follow:<turn id>` (43 characters), item i (from 0) `follow:<turn id>:<i>`. Both are
  * fixed-length, so P0-13's cut-off cannot happen; the split is still written to monitor_dispatch_children (migration
- * 088 allows the protocol) so the reconciliation and the proxy answer can trace each item back to its turn.
+ * 089 allows the protocol) so the reconciliation and the proxy answer can trace each item back to its turn.
  */
 export const FOLLOW_PROTOCOL = "follow-v1";
 export type ChildProtocol = typeof DISPATCH_PROTOCOL | typeof FOLLOW_PROTOCOL;

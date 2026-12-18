@@ -156,7 +156,7 @@ describe("R2b: the configuration each attempt really ran comes from the delivery
     f.deliveries = [sent(1, 1, "dispatch"), sent(1, 2, "level_fallback"), sent(2, 1, "rework")];
     const u = reconcile(f).usage.tasks;
     expect(u.unknown.fallback).toBe(1);
-    // Attempt 3 has no delivery row (made before 088) and is the current one: its native_run flag (false) is read as before.
+    // Attempt 3 has no delivery row (made before 089) and is the current one: its native_run flag (false) is read as before.
     expect(u.configUnknown).toBe(0);
   });
 });
@@ -180,7 +180,7 @@ describe("R2b: 学习 (design 3.3): does the same check item fail again the firs
     managed("D", 7); sent("D", 7, "new", "accepted", ["L"]);                                            // no acceptance yet: 缺测
     managed("E", 8); draft("E", 9, { [KEEP]: true }); sent("E", 8, "new", "accepted", ["L"]);          // cannot check CSV: L went where it does not apply
     managed("F", 10); draft("F", 11, { [CSV]: true }); sent("F", 10, "new", "accepted", []);            // applies, clean, L not carried
-    managed("G", 12); draft("G", 13, { [CSV]: true });                                                  // applies, no delivery row (before 088)
+    managed("G", 12); draft("G", 13, { [CSV]: true });                                                  // applies, no delivery row (before 089)
     managed("other", 3, "invoices"); draft("other", 4, { [CSV]: false });                                // another capability
     return w;
   };

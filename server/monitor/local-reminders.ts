@@ -138,7 +138,7 @@ async function passedFiles(tx: StoreTransaction, pairs: { taskId: string; revisi
   return out;
 }
 
-/** R3 P2-3: the owner's two picks for a result changed after its pass (091 monitor_delivery_snapshots.choice). */
+/** R3 P2-3: the owner's two picks for a result changed after its pass (092 monitor_delivery_snapshots.choice). */
 export const RESULT_CHOICES = { passed: "用通过验收的那份", current: "用现在这份" } as const;
 export type ResultChoice = keyof typeof RESULT_CHOICES;
 /** For each told revision whose file changed after the pass: the pick, or null while it waits on the owner. */

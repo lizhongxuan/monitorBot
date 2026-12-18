@@ -139,7 +139,7 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
     if (t.requestId.startsWith("dispatch-v1#")) return found(undefined);
     const split = /^(.*):t\d+$/.exec(t.requestId);
     if (split) return found(turnByRequest.get(split[1]!));
-    // turn:<id> (an old card key), follow:<id> (a routed task) and follow:<id>:<i> (a routed split before 088).
+    // turn:<id> (an old card key), follow:<id> (a routed task) and follow:<id>:<i> (a routed split before 089).
     const card = /^(?:turn|follow):([^:]+)(?::\d+)?$/.exec(t.requestId);
     if (card) return found(turnIds.has(card[1]!) ? card[1] : undefined);
     return found(turnByRequest.get(t.requestId), "unknown");
@@ -267,7 +267,7 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
     const key = r.taskId ? `${r.taskId}:${r.revision}:${r.attempt}` : `${r.kind}:${i}`;
     const sent = r.taskId ? sentOf.get(key) : undefined;
     return { key, thread: r.thread, at: r.at, input: r.input, output: r.output,
-      // Without delivery rows (attempts before 088) only the current attempt keeps native_run.fallback.
+      // Without delivery rows (attempts before 089) only the current attempt keeps native_run.fallback.
       fallback: sent ? sent.some(d => d.reason === "level_fallback")
         : r.taskId && currentOf.get(r.taskId) === `${r.revision}:${r.attempt}` ? fallbackOf.get(r.taskId) ?? null : null };
   };
@@ -305,11 +305,11 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
 export const LIMITS = [
   "修订原因只认来源登记：交付后主人的话写明替代了哪一句（改正代答）记纠正（F）；主人别的改口分不清是纠正还是新增，和 moni 打回、没登记的一版一样记 U。",
   "本人接手（handled_by=owner）和重复打扰没有结构化记录：不能据此判 F，S 也没扣这两项。",
-  "交付快照（090）只在告知结果时写：之前告知的结果、没有带摘要的验收（只查结构），S 的交付文件身份记未核对，单列件数。",
+  "交付快照（091）只在告知结果时写：之前告知的结果、没有带摘要的验收（只查结构），S 的交付文件身份记未核对，单列件数。",
   "取消原因是自由文本：取消一律记 U；现有表没有可判 X 的依据。",
   "任务没有登记交付期限：统一按预登记值（受理后 1 天，再观察 7 天）。",
   "规划调用没有用量读数；监控调用表（035）不分成员，不进成员对账。",
-  "有送达记录（088）的尝试按记录判思考强度回退；更早没有记录的尝试只有当前那次保留回退标记，其余配置记「未知」。",
+  "有送达记录（089）的尝试按记录判思考强度回退；更早没有记录的尝试只有当前那次保留回退标记，其余配置记「未知」。",
   "学习只看服务端验收记下的检查项（monitor_lesson_hits）；moni 自己写的教训不进分母。",
   "学习没有「截断」一列：简报里的教训整行放得下才发，放不下就不发（算「没带上」），所以不会有截断送达。",
   "结果已读不等于业务采纳；客户端没送到服务端的请求现有表看不到。",

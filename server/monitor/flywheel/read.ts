@@ -60,7 +60,7 @@ export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts
       FROM monitor_confirmations WHERE ${W} AND state = 'DENIED' AND decided_at IS NOT NULL AND decided_at <= $4`),
     await rows<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_task_plans WHERE ${W} AND status <> 'SENDING' AND created_at <= $4`),
   ];
-  // R2b: the tables round 1 added (E 087, B 086, 088). Words are not read: who said it, what it replaces, ids only.
+  // R2b: the tables round 1 added (E 088, B 087, 089). Words are not read: who said it, what it replaces, ids only.
   const [sources, children, lessonHits, capabilities, drafts, deliveries] = [
     await rows<Facts["sources"][number]>(`SELECT task_id::text AS "taskId", revision, speaker, role, supersedes
       FROM monitor_task_sources WHERE ${W} AND created_at <= $4 ORDER BY task_id, revision, seq`),
@@ -82,7 +82,7 @@ export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts
           FROM jsonb_array_elements(coalesce(manifest->'carried', '[]'::jsonb)) AS l), '[]'::jsonb) AS lessons
       FROM monitor_context_deliveries WHERE ${W} AND submitted_at <= $4 ORDER BY task_id, revision, attempt, submission_seq`),
   ];
-  // R2c (090): what each told result found; the kept copy's path on this computer is not read.
+  // R2c (091): what each told result found; the kept copy's path on this computer is not read.
   const snapshots = await rows<Facts["snapshots"][number]>(`SELECT task_id::text AS "taskId", revision, attempt, told, changed, files, checked_at AS at
     FROM monitor_delivery_snapshots WHERE ${W} AND checked_at <= $4 ORDER BY checked_at, task_id, revision, told`);
   const firstDrafts = drafts.map(d => ({ taskId: d.taskId, revision: d.revision, attempt: d.attempt, at: d.at,

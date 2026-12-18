@@ -151,7 +151,7 @@ export async function pendingItems(tx: StoreTransaction): Promise<PendingItem[]>
         UNION ALL SELECT 'main', 'revoke', rc.id::text, '撤回哪一次改动', NULL, rc.created_at FROM monitor_revoke_cards rc
           WHERE rc.organization_id=$1 AND rc.project_id=$2 AND rc.user_id=$3 AND rc.status='OPEN'
         UNION ALL SELECT 'tasks', 'task', w.id::text, w.title, w.id::text, w.updated_at FROM waiting w WHERE NOT w.own
-        -- R3 P2-3 (091): a done task whose file changed after the pass waits on the owner's pick (用哪份), once, as that task.
+        -- R3 P2-3 (092): a done task whose file changed after the pass waits on the owner's pick (用哪份), once, as that task.
         UNION ALL SELECT 'tasks', 'task', t.id::text, t.title, t.id::text, t.updated_at FROM monitor_tasks t
           WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.status='DONE'
             AND EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=t.organization_id AND s.project_id=t.project_id

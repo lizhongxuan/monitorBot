@@ -1,4 +1,4 @@
-// 飞轮 P1-01: what each real submission carried (context-deliveries.ts, migration 088). The task-runner wiring is
+// 飞轮 P1-01: what each real submission carried (context-deliveries.ts, migration 089). The task-runner wiring is
 // covered end to end in managed.test.ts (D6/D7) and tasks.test.ts (pause/resume); these are the rules themselves.
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";

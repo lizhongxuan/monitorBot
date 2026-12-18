@@ -14,7 +14,7 @@ import type { Check, CheckFile, SubBotSpec } from "./spec.ts";
 
 // 数据飞轮第四版 §7.5 and review P0-06, P0-07: a candidate sub-Bot version is tried on a list frozen when it is first
 // driven, and is switched in only inside one short transaction that checks it was made against the version and epoch
-// still in service. Every change of the active version counts the epoch up (migration 086 trigger), rollbacks included,
+// still in service. Every change of the active version counts the epoch up (migration 087 trigger), rollbacks included,
 // so a late sibling or a candidate from before a rollback can never come back into service.
 //
 // Not wired yet (round 2, see reports/flywheel-v4/B-handover.md): runner.driveVersion freezes with freezeSuite, runs
@@ -91,7 +91,7 @@ export async function snapshotInputsChecked(from: string, to: string): Promise<I
   return inspectInputs(to);
 }
 
-/** Read a snapshot against its listing. A snapshot without one (made before 086) cannot be shown complete. */
+/** Read a snapshot against its listing. A snapshot without one (made before 087) cannot be shown complete. */
 export async function inspectInputs(dir: string | null): Promise<InputCheck> {
   if (!dir) return { state: "none" };
   let listing: Listing;
@@ -246,7 +246,7 @@ export async function freezeSuite(database: MonitorDatabase, user: StoreScope, b
       `SELECT spec,spec_hash,base_version,base_epoch,suite FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
     if (!row) return { gone: "配置版本不存在" };
     if (row.suite) return { suite: row.suite };
-    if (row.base_epoch === null) return { gone: "这个版本在 086 之前创建，没有启用依据" };
+    if (row.base_epoch === null) return { gone: "这个版本在 087 之前创建，没有启用依据" };
     if (!row.spec?.trial || !row.spec.tools) return { gone: "这个版本的配置缺试跑或工具范围" };
     const capability = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1`, [botId])).rows[0]?.capability;
     if (!capability) return { gone: "子 Bot 不存在" };
@@ -424,7 +424,7 @@ export async function activate(tx: StoreTransaction, botId: string, v: number, o
   const expire = async (reason: string): Promise<Activation> => { await expireCandidates(tx, botId, null, reason, v); return { state: "expired", reason }; };
   if (!["TRIAL", "ACTIVE", "CREATING"].includes(bot.status)) return expire("子 Bot 已停用或回收");
   if (cand.status !== "CANDIDATE") return { state: "failed", reason: `这个版本现在是 ${cand.status}，不能启用` };
-  if (cand.base_epoch === null) return expire("这个版本在 086 之前创建，没有启用依据：重新生成一版");
+  if (cand.base_epoch === null) return expire("这个版本在 087 之前创建，没有启用依据：重新生成一版");
   if (Number(cand.base_epoch) !== Number(bot.activation_epoch) || cand.base_version !== bot.active_version)
     return expire(`它生成之后子 Bot 已换过版本（现在是 ${bot.active_version ? "v" + bot.active_version : "没有在用的版本"}）`);
   const verdict = await suiteVerdict(tx, botId, v);

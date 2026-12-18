@@ -8,13 +8,13 @@ import { selectionRuleField } from "./selection-input.ts";
 import type { Check } from "./spec.ts";
 
 // D6 改进档案 (roles plan), redone for 数据飞轮第四版 §5.4 and 8.3 step 2. Lessons belong to a capability, not to one
-// sub-Bot, so a sub-Bot built again still has them. They live in monitor_improvement_records (063, 071, 086) and are
+// sub-Bot, so a sub-Bot built again still has them. They live in monitor_improvement_records (063, 071, 087) and are
 // never deleted: the owner or moni marks one invalid (作废), and one whose item did not fail again in 30 tasks of its
 // capability that could check it is retired.
 // - P0-02: a rework letter is only for its own task, revision and round (runner.reworkNote). It is never stored as a
 //   lesson. What a failed acceptance leaves is its failed check items, read from the committed acceptance result.
 // - What a later task carries is a reviewed check template (TEMPLATES, each with a passing and a failing example),
-//   filled from that task's own requirement. Free text (moni's notes, rows from before 086) is shown, never carried.
+//   filled from that task's own requirement. Free text (moni's notes, rows from before 087) is shown, never carried.
 // - P0-03: every write (the server after a failed acceptance, moni's tools) goes through recordHit: a fact is inserted
 //   first under a unique key; only an inserted fact counts, in the same transaction; no write clears 作废.
 // - P1-02: the clean-task count for retiring is per check item (retireCount).
@@ -358,7 +358,7 @@ export async function recordToolLesson(tx: StoreTransaction, input: { capability
     contentDigest: sha(input.lesson.replace(/\s+/g, "").toLowerCase()), record: { origin: "tool", lesson: input.lesson, severity: input.severity }, by: "moni" });
 }
 
-/** Rows from before 086 kept their set-of-checks digest; nothing new computes it. tests/monitor/flywheel-review.mjs still imports it. */
+/** Rows from before 087 kept their set-of-checks digest; nothing new computes it. tests/monitor/flywheel-review.mjs still imports it. */
 export function patternDigest(failed: readonly { name: string }[]): string {
   const names = [...new Set(failed.map(c => c.name.replace(/\s+/g, "").toLowerCase()))].sort();
   return createHash("sha256").update(JSON.stringify(names)).digest("hex");

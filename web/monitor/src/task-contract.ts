@@ -70,7 +70,7 @@ export interface TriageRecordView {
 export interface TaskView {
   /** Public query executed in the main stream, without a second dispatch. */
   mainQuery?: boolean;
-  /** R3 P2-3: a file changed after the pass was told; the owner has not picked which one to use (091). */
+  /** R3 P2-3: a file changed after the pass was told; the owner has not picked which one to use (092). */
   changedAfterPass?: true;
   id: string;
   /** D2: a triage task; the sub-session list shows all of them as one standing row (定法 8). */
