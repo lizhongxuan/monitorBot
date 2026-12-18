@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, checkedAnswer, savedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, checkedAnswer, savedAnswer, currentAction, findSend, FIND_SEND_PAGES, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -355,6 +355,28 @@ describe("Kiro ACP integration",()=>{
     expect(asked).toEqual(["write_file"]);
     expect(answered).toEqual([{requestId:"w",behavior:"deny"}]);
     expect(result.run?.receipts).toEqual(["这个工具你关了（写代码和文件），已自动拒绝 · write_file"]);
+  });
+
+  // Flywheel P0-08 (reproduced by the code review): the send was on page 11, only 10 pages were read, and it was
+  // reported missing, so the caller sent it again. Missing is only what a read to the thread's start proves.
+  it("flywheel P0-08: a send past the page limit is unknown, never missing; only a full read proves missing",async()=>{
+    let total=11, at=-1;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async url=>{
+      const u=new URL(String(url));
+      expect(u.pathname).toBe("/api/threads/thread/messages");
+      const page=u.searchParams.get("before")?Number(u.searchParams.get("before")!.slice(1)):0;
+      // One line per page, newest page first; the send is on page `at` (0-based).
+      const line={id:"p"+(page+1),at:1000-page,role:"user",kind:"text",...(page===at?{sendId:"the-send"}:{})};
+      return Response.json({messages:[line],hasMore:page+1<total});
+    });
+    at=10;
+    expect(await findSend(origin,"thread","the-send")).toBe("unknown");
+    at=3;
+    expect(await findSend(origin,"thread","the-send")).toMatchObject({id:"p4",sendId:"the-send"});
+    at=-1;total=4;
+    expect(await findSend(origin,"thread","the-send")).toBe("missing");
+    total=FIND_SEND_PAGES+5;
+    expect(await findSend(origin,"thread","the-send")).toBe("unknown");
   });
 
   it("leaves a terminal request pending for the owner without responding",async()=>{

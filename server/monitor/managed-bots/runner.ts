@@ -202,7 +202,9 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       if (ex.thread_id) {
         // A send whose result was never recorded: look for it before sending again.
         const hit = await findSend(origin, ex.thread_id, ex.send_id);
-        if (hit) { await save({ run: { since: hit.at, steps: [], request: hit.id } }); return { state: "pending" }; }
+        if (typeof hit === "object") { await save({ run: { since: hit.at, steps: [], request: hit.id } }); return { state: "pending" }; }
+        // Flywheel P0-08: not proven missing, so not sent again; the exchange ends as a failure it can be retried from.
+        if (hit === "unknown") return failure(1, "没能核对这次发出的消息是否已到（记录太长，没翻到），没有重发");
       }
       const res = await nativeSubmit(origin, { profile, turnId: ex.send_id, message, thread: ex.thread_id, task: null,
         onThread: async thread => { if (!await save({ thread })) throw new Error("EXCHANGE_CHANGED"); } });

@@ -448,9 +448,19 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       return;
     }
     // Check the original send first. Only a send that never arrived is resent, with the same sendId.
-    const hit = task.thread_id ? await findSend(origin!, task.thread_id, sendId) : undefined;
+    const found = task.thread_id ? await findSend(origin!, task.thread_id, sendId) : "missing";
+    const hit = typeof found === "object" ? found : undefined;
     const resends = p.resend ?? 0;
     await database.transaction(user, async tx => {
+      // Flywheel P0-08: a search that could not reach the start of the thread proves nothing; the task stays UNKNOWN
+      // and nothing is sent again (a resend could repeat an outside effect). The owner can 继续 or 修改 it.
+      if (found === "unknown") {
+        if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { unknown: true } })) throw new Error("LEASE_LOST");
+        await writeBack(tx, key, { summary: "没核对清这次派发到没到（执行记录太长，没翻到），先不重发。要继续就点「继续」或回主会话说一声" });
+        await appendAudit(tx, { action: "task.dispatch.unknown", objectType: "task", objectId: p.taskId, outcome: "FAILED",
+          details: { revision: p.revision, attempt: task.attempt } });
+        return;
+      }
       if (hit) {
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 2_000 })) throw new Error("LEASE_LOST");
         await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } });

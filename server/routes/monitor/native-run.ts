@@ -445,17 +445,25 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
   }
 }
 
-// Find the user's own message by sendId without inferring anything else.
-export async function findSend(origin:string,thread:string,sendId:string):Promise<Line|undefined> {
+/**
+ * Find the user's own message by sendId without inferring anything else.
+ * Flywheel P0-08 (reproduced): a send on page 11 was read as "never arrived" and sent again. Only a thread read to
+ * its first message proves a send is missing; a search that stops early (page limit, an unreadable cursor) is
+ * "unknown", and an unknown send is never resent.
+ */
+export const FIND_SEND_PAGES=10;
+export async function findSend(origin:string,thread:string,sendId:string):Promise<Line|"missing"|"unknown"> {
   let cursor="";
-  for(let page=0;page<10;page++){
+  for(let page=0;page<FIND_SEND_PAGES;page++){
     const {messages,hasMore}=await native<{messages:Entry[];hasMore?:boolean}>(origin,"threads/"+thread+"/messages?limit=100"+(cursor?"&before="+cursor:""));
     const hit=messages.find(l=>l.role==="user"&&l.sendId===sendId&&validId(l.id)&&stamp(l.at));
-    if(hit||!hasMore)return hit;
+    if(hit)return hit;
+    if(!hasMore)return "missing";
     const first=messages.reduce<Entry|undefined>((a,l)=>!a||l.at<a.at?l:a,undefined);
-    if(!validId(first?.id)||cursor===first.id)return;
+    if(!validId(first?.id)||cursor===first.id)return "unknown";
     cursor=first.id;
   }
+  return "unknown";
 }
 
 export interface NativeObservation { run:NativeRun; thread:string; job:Job; ordered:Entry[] }
