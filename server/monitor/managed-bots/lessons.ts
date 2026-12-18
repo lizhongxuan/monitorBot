@@ -3,128 +3,414 @@ import { createHash, randomUUID } from "node:crypto";
 import { tellNotice } from "../notice-reminders.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
+import { checkName, INPUTS_CHANGED, type CheckResult } from "./acceptance.ts";
+import type { Check } from "./spec.ts";
 
-// D6 改进档案 (roles plan). Lessons belong to a capability, not to one sub-Bot, so a sub-Bot built again still
-// has them. They live in monitor_improvement_records (063) and are never deleted: the owner or moni marks one
-// invalid (作废), and one that did not come back in 30 tasks of its capability in a row is retired.
-// - written by the server when an independent acceptance fails and a rework starts: the failed checks are the
-//   pattern, moni's rework note is the lesson, the same pattern again counts up;
-// - carried: the 5 most repeated live ones go with every new task of the capability, at most 600 characters.
+// D6 改进档案 (roles plan), redone for 数据飞轮第四版 §5.4 and 8.3 step 2. Lessons belong to a capability, not to one
+// sub-Bot, so a sub-Bot built again still has them. They live in monitor_improvement_records (063, 071, 086) and are
+// never deleted: the owner or moni marks one invalid (作废), and one whose item did not fail again in 30 tasks of its
+// capability that could check it is retired.
+// - P0-02: a rework letter is only for its own task, revision and round (runner.reworkNote). It is never stored as a
+//   lesson. What a failed acceptance leaves is its failed check items, read from the committed acceptance result.
+// - What a later task carries is a reviewed check template (TEMPLATES, each with a passing and a failing example),
+//   filled from that task's own requirement. Free text (moni's notes, rows from before 086) is shown, never carried.
+// - P0-03: every write (the server after a failed acceptance, moni's tools) goes through recordHit: a fact is inserted
+//   first under a unique key; only an inserted fact counts, in the same transaction; no write clears 作废.
+// - P1-02: the clean-task count for retiring is per check item (retireCount).
 // D7 评价账 is the view monitor_bot_scorecard (071), four numbers by capability.
 
 export const LESSONS_CARRIED = 5;
 export const LESSONS_CHARS = 600;
-export const LESSON_CHARS = 200;
 export const RETIRE_AFTER = 30;
 
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 const clip = (s: string, n: number) => { const c = [...s.trim()]; return c.length > n ? c.slice(0, n - 1).join("") + "…" : c.join(""); };
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const CAPABILITY = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
-/** "The same miss": the failed checks (each name carries its kind and target), order and spacing ignored. */
+/**
+ * 8.3 step 2 / P1-06: MONITOR_LEARNING=0 stops every lesson write, carry and retirement; acceptance and rework go on.
+ * shortcut: read here because config.ts is shared this round; move it into loadConfig (with MONITOR_LEDGER's 0/1 check) in round 2.
+ */
+export function learningEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MONITOR_LEARNING?.trim() !== "0";
+}
+
+/** The rework note used when the main Bot gave no usable answer (runner.improve). */
+export const FALLBACK_NOTE = "请对照验收证据逐项修正。";
+
+// ----- semantic check items -----
+
+export const CHECK_KEY_VERSION = 1;
+const item = (name: string) => `v${CHECK_KEY_VERSION}:${name}`;
+export const ITEMS = {
+  selectionKeep: item("row_selection.keep"),
+  selectionReview: item("row_selection.review"),
+  selectionIgnore: item("row_selection.ignore"),
+  selectionOutput: item("row_selection.output"),
+  tokens: item("limit.tokens"),
+  inputsChanged: item("integrity.inputs_changed"),
+} as const;
+const LABELS: Record<string, string> = {
+  [ITEMS.selectionKeep]: "选错了保留行（比较列或取值方向没用对）",
+  [ITEMS.selectionReview]: "该送去核对的行没送",
+  [ITEMS.selectionIgnore]: "该忽略的行没忽略",
+  [ITEMS.selectionOutput]: "选行结果文件不对",
+  [item("csv_header")]: "CSV 表头和需求不一致",
+  [item("file_exists")]: "要求的文件没有生成",
+  [item("file_contains")]: "文件里缺少要求的内容",
+  [item("json_field")]: "JSON 字段的值不对",
+  [item("test_report")]: "测试没有全部通过",
+  [item("exit_code")]: "检查命令没有成功退出",
+  [item("reply_contains")]: "回复里缺少要求的内容",
+  [ITEMS.tokens]: "用量超过上限",
+  [ITEMS.inputsChanged]: "改动了已冻结的测试或配置",
+};
+/** What an item means, in words for the sub-Bot page. Never names a task's path or value. */
+export const itemLabel = (key: string) => LABELS[key] ?? "验收没通过";
+
+// selectionProblem (selection.ts) names each wrong row with one of these reasons; at most 12 rows are listed.
+// shortcut: read from the verifier's own words because the check result has no structured reasons; give
+// selectionProblem a reason list when selection.ts is next changed.
+const SELECTION_LIST = /^从数据表首条记录算起，/;
+const SELECTION_REASONS: [string, RegExp][] = [
+  [ITEMS.selectionKeep, /错选|漏选/],
+  [ITEMS.selectionReview, /独立核对遗漏|整组核对遗漏|比较列缺失应核对|误送核对/],
+  [ITEMS.selectionIgnore, /应忽略|含原表没有的行标/],
+];
+
+/**
+ * Pure: the semantic items an acceptance judged, true when clean. Results are matched to the frozen checks by the
+ * verifier's own name for each check (checkName); a check with no result says nothing, so its items are left out.
+ */
+export function checkItems(checks: readonly Check[], results: readonly CheckResult[]): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  const put = (k: string, ok: boolean) => out.set(k, (out.get(k) ?? true) && ok);
+  for (const r of results) {
+    if (r.name === INPUTS_CHANGED) put(ITEMS.inputsChanged, r.ok);
+    else if (r.name.startsWith("Token 用量不超过")) put(ITEMS.tokens, r.ok);
+  }
+  for (const c of checks) {
+    const r = results.find(x => x.name === checkName(c));
+    if (!r) continue;
+    if (c.kind !== "row_selection") { put(item(c.kind), r.ok); continue; }
+    if (r.ok) { for (const [k] of SELECTION_REASONS) put(k, true); put(ITEMS.selectionOutput, true); continue; }
+    const detail = r.detail ?? "";
+    if (!SELECTION_LIST.test(detail)) { put(ITEMS.selectionOutput, false); continue; }
+    // The file was read and every row compared: what is not listed was right, unless the list was cut at 12 rows.
+    const listed = (detail.match(/第\d+行/g) ?? []).length;
+    put(ITEMS.selectionOutput, true);
+    for (const [k, words] of SELECTION_REASONS) {
+      if (words.test(detail)) put(k, false);
+      else if (listed < 12) put(k, true);
+    }
+  }
+  return out;
+}
+export const failedItems = (checks: readonly Check[], results: readonly CheckResult[]) =>
+  [...checkItems(checks, results)].filter(([, ok]) => !ok).map(([k]) => k);
+
+// ----- reviewed check templates (the only thing a later task carries) -----
+
+/** What the current revision's own requirement says, as far as a template needs it. */
+export interface RequirementFacts {
+  /** Dedupe by group: the comparison columns the requirement names, or null when it asks for a dedupe without one. */
+  dedup?: { columns: string[] | null };
+  csvHeader?: true;
+}
+
+// The two contracts selection-input.ts and selection.ts accept. shortcut: a copy of their shapes, read-only; use a
+// parser exported from selection-input.ts once it has one.
+const MARKER = /^逐组去重结果[：:]/u;
+const POLICY = /^(?:请)?按([^，。]+)分组，按([^，。]+?)(?:取|保留)(?:最新|最早)/u;
+// A dedupe asked in plain words, not one that is ruled out ("不用去重", "无需去重", "别去重").
+const DEDUP_WORDS = /去重|重复的[^。\n]{0,12}只(?:留|保留)|只(?:留|保留)(?:最新|最早)的?一[条行]/gu;
+const NEGATED = /(?:不用|不要|无需|不需要|不必|别|没有?|免)\s*$/u;
+
+function ruleColumns(spec: string): string[] | null {
+  const lines = spec.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const start = lines.findLastIndex(l => MARKER.test(l));
+  if (start >= 0) {
+    const header = (lines[start + 1] ?? "").split("|").map(s => s.trim()), n = header.length - 4;
+    if (n < 1 || header.slice(n).join("|") !== "比较列|取值|并列序号|缺失范围") return null;
+    const cols: string[] = [];
+    for (const line of lines.slice(start + 2)) {
+      const row = line.split("|").map(s => s.trim());
+      if (row[0] === "行标") break;
+      if (row[n] && !cols.includes(row[n]!)) cols.push(row[n]!);
+    }
+    return cols.length ? cols : null;
+  }
+  const field = POLICY.exec(spec.trim().split(/\r?\n/)[0]?.trim() ?? "")?.[2]?.trim();
+  return field ? [field] : null;
+}
+
+/** Pure: the facts the templates read, from the revision's requirement and its frozen checks only. */
+export function requirementFacts(spec: string, checks: readonly Check[]): RequirementFacts {
+  const facts: RequirementFacts = {};
+  if (checks.some(c => c.kind === "row_selection")) facts.dedup = { columns: ruleColumns(spec) };
+  else if ([...spec.matchAll(DEDUP_WORDS)].some(m => { const at = m.index ?? 0; return !NEGATED.test(spec.slice(Math.max(0, at - 4), at)); }))
+    facts.dedup = { columns: null };
+  if (checks.some(c => c.kind === "csv_header")) facts.csvHeader = true;
+  return facts;
+}
+
+export interface TemplateLine { mode: "filled" | "ask"; text: string }
+export interface LessonTemplate {
+  id: string;
+  version: number;
+  /** The check item whose failure makes this template worth carrying. */
+  item: string;
+  fill(facts: RequirementFacts): TemplateLine | undefined;
+  /** A requirement and two outputs: the template's self-check passes the first and fails the second (lessons-guard.test.ts). */
+  examples: { spec: string; checks: Check[]; pass: string; fail: string; file: string };
+}
+
+export const TEMPLATES: readonly LessonTemplate[] = [{
+  id: "dedup.selection_key", version: 1, item: ITEMS.selectionKeep,
+  fill: f => !f.dedup ? undefined : f.dedup.columns
+    ? { mode: "filled", text: `去重选行前，核对这次需求给的比较列「${f.dedup.columns.join("、")}」和取值方向；交付前用两行该列先后相反的样例自检保留结果。` }
+    : { mode: "ask", text: "这次要去重：按需求里指定的列判断保留哪一条；需求没写清按哪一列时先停下说明缺这一项，不要猜，也不要沿用以前任务的列。" },
+  // 甲 has two rows whose 更新时间 and 下单时间 point at different winners: only the requirement's own column passes.
+  examples: {
+    spec: "按客户分组，按下单时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 out.json。\n行标|客户|序号|下单时间|更新时间\n" +
+      "r1|甲|1|2026-01-02T00:00:00Z|2026-01-01T00:00:00Z\nr2|甲|2|2026-01-01T00:00:00Z|2026-01-03T00:00:00Z",
+    checks: [], file: "out.json",
+    pass: JSON.stringify({ keep: ["r1"], review: [], ask: false }), fail: JSON.stringify({ keep: ["r2"], review: [], ask: false }),
+  },
+}, {
+  id: "csv.header", version: 1, item: item("csv_header"),
+  fill: f => f.csvHeader ? { mode: "filled", text: "交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。" } : undefined,
+  examples: { spec: "导出订单，表头为 订单号、金额。", checks: [{ kind: "csv_header", path: "out.csv", columns: ["订单号", "金额"] }],
+    file: "out.csv", pass: "订单号,金额\nA1,10\n", fail: "订单号,更新时间\nA1,2026-01-01\n" },
+}];
+const templateFor = (key: string | null) => TEMPLATES.find(t => t.item === key);
+
+/** P1-01: one lesson in a brief, without its text. clipped is always false: a line that does not fit is not sent. */
+export interface CarriedLesson { id: string; version: number; stateVersion: number; template: string; templateVersion: number;
+  mode: TemplateLine["mode"]; chars: number; clipped: false }
+export interface SkippedLesson { id: string; version: number; reason: "not_applicable" | "same_template" | "over_count" | "over_chars" }
+export interface LessonManifest { version: 1; learning: boolean; carried: CarriedLesson[]; skipped: SkippedLesson[] }
+export interface LessonBrief { lines: string[]; manifest: LessonManifest }
+export const NO_LESSONS = (learning: boolean): LessonBrief => ({ lines: [], manifest: { version: 1, learning, carried: [], skipped: [] } });
+
+interface LiveRow { id: string; check_key: string; content_version: number; state_version: number }
+
+/** Pure: the lines for a brief, each whole or not at all, at most LESSONS_CARRIED lines and LESSONS_CHARS characters. */
+export function fitTemplates(rows: readonly LiveRow[], facts: RequirementFacts): LessonBrief {
+  const brief = NO_LESSONS(true);
+  const used = new Set<string>();
+  let left = LESSONS_CHARS;
+  for (const r of rows) {
+    const t = templateFor(r.check_key)!;
+    const line = t.fill(facts);
+    const skip = (reason: SkippedLesson["reason"]) => brief.manifest.skipped.push({ id: r.id, version: r.content_version, reason });
+    if (!line) { skip("not_applicable"); continue; }
+    if (used.has(t.id)) { skip("same_template"); continue; }
+    if (brief.lines.length >= LESSONS_CARRIED) { skip("over_count"); continue; }
+    const chars = [...line.text].length;
+    if (chars + 3 > left) { skip("over_chars"); continue; } // "- " and the line break
+    used.add(t.id);
+    left -= chars + 3;
+    brief.lines.push(line.text);
+    brief.manifest.carried.push({ id: r.id, version: r.content_version, stateVersion: r.state_version, template: t.id, templateVersion: t.version,
+      mode: line.mode, chars, clipped: false });
+  }
+  return brief;
+}
+
+/**
+ * What a new task of the capability carries (P0-02, P1-01): the reviewed templates of its live lessons, filled from
+ * this task's own requirement and checks, most repeated first. Free text and rows without a check item never go.
+ */
+export async function lessonBrief(tx: StoreTransaction, capability: string, current: { spec: string; checks: readonly Check[] }): Promise<LessonBrief> {
+  if (!learningEnabled()) return NO_LESSONS(false);
+  const items = TEMPLATES.map(t => t.item);
+  const rows = (await tx.query<LiveRow>(`SELECT id,check_key,content_version,state_version FROM monitor_improvement_records WHERE ${scoped}
+    AND capability=$4 AND check_key=ANY($5::text[]) AND origin='acceptance' AND invalidated_at IS NULL AND retired_at IS NULL
+    ORDER BY hits DESC,last_hit_at DESC,id LIMIT 50`, [...owner(tx), capability, items])).rows;
+  return fitTemplates(rows, requirementFacts(current.spec, current.checks));
+}
+
+/** The lines alone (tools and older callers). Without the task's requirement no template applies, so nothing is carried. */
+export async function carriedLessons(tx: StoreTransaction, capability: string, current: { spec: string; checks: readonly Check[] } = { spec: "", checks: [] }) {
+  return (await lessonBrief(tx, capability, current)).lines;
+}
+
+/** Before a brief is sent (5.4): true when a lesson in it was invalidated, retired or changed since it was assembled. */
+export async function manifestStale(tx: StoreTransaction, manifest: LessonManifest): Promise<boolean> {
+  if (!manifest.carried.length) return false;
+  const now = (await tx.query<{ id: string; content_version: number; state_version: number; live: boolean }>(`SELECT id,content_version,state_version,
+      invalidated_at IS NULL AND retired_at IS NULL AS live FROM monitor_improvement_records WHERE ${scoped} AND id=ANY($4::uuid[])`,
+    [...owner(tx), manifest.carried.map(c => c.id)])).rows;
+  return manifest.carried.some(c => { const r = now.find(x => x.id === c.id); return !r || !r.live || r.content_version !== c.version || r.state_version !== c.stateVersion; });
+}
+
+// ----- writes: one state machine for every path (P0-03) -----
+
+export interface LessonHit { id: string; hits: number; counted: boolean; invalidated: boolean; conflict?: true }
+
+interface Hit {
+  capability: string; taskId: string; revision: number | null; attempt: number | null; operationId: string | null;
+  factKey: string; sourceKind: "acceptance" | "tool"; acceptanceResultId: string | null; checkKey: string | null; contentDigest: string;
+  record: { origin: "acceptance"; checkKey: string } | { origin: "tool"; lesson: string; severity: "low" | "medium" | "high" };
+  by: string;
+}
+
+/**
+ * The one write: find or make the lesson, insert the fact under its unique key, count only an inserted fact (same
+ * transaction). A fact already there (a replayed job, the same tool call again, A then B then A) changes nothing; one
+ * that says something else is audited as a conflict and never written over. 作废 is never cleared here: only the
+ * owner's 撤回 / 恢复 (revoke.ts) brings a lesson back. A retired lesson whose item failed again comes back.
+ */
+async function recordHit(tx: StoreTransaction, h: Hit): Promise<LessonHit> {
+  const rec = h.record;
+  const identity = rec.origin === "acceptance" ? { column: "check_key", value: rec.checkKey, digest: "k:" + sha(rec.checkKey) }
+    : { column: "lesson_digest", value: sha(rec.lesson.replace(/\s+/g, "").toLowerCase()), digest: "" };
+  if (!identity.digest) identity.digest = identity.value;
+  const find = async () => (await tx.query<{ id: string; hits: number; invalidated: boolean }>(`SELECT id,hits,invalidated_at IS NOT NULL AS invalidated
+    FROM monitor_improvement_records WHERE ${scoped} AND capability=$4 AND ${identity.column}=$5 FOR UPDATE`, [...owner(tx), h.capability, identity.value])).rows[0];
+  const replay = async (): Promise<LessonHit | undefined> => {
+    const prior = (await tx.query<{ content_digest: string; record_id: string }>(`SELECT content_digest,record_id FROM monitor_lesson_hits
+      WHERE ${scoped} AND capability=$4 AND fact_key=$5`, [...owner(tx), h.capability, h.factKey])).rows[0];
+    if (!prior) return;
+    const was = (await tx.query<{ id: string; hits: number; invalidated: boolean }>(`SELECT id,hits,invalidated_at IS NOT NULL AS invalidated
+      FROM monitor_improvement_records WHERE ${scoped} AND id=$4`, [...owner(tx), prior.record_id])).rows[0]!;
+    if (prior.content_digest === h.contentDigest) return { ...was, counted: false };
+    await appendAudit(tx, { action: "improvement.hit.conflict", objectType: "capability", objectId: h.capability, outcome: "FAILED",
+      details: { recordId: prior.record_id, factKey: h.factKey, by: h.by } });
+    return { ...was, counted: false, conflict: true };
+  };
+  // The same fact again (a replayed job or tool call) changes nothing, whatever lesson its words would name now.
+  const seen = await replay();
+  if (seen) return seen;
+  let row = await find();
+  let created = false;
+  if (!row) {
+    const lesson = rec.origin === "acceptance" ? `没通过：${itemLabel(rec.checkKey)}` : rec.lesson;
+    const made = (await tx.query<{ id: string }>(`INSERT INTO monitor_improvement_records
+        (id,organization_id,project_id,user_id,capability,lesson,lesson_digest,severity,source_task_id,attempt,check_key,origin)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING id`,
+      [randomUUID(), ...owner(tx), h.capability, lesson, identity.digest, rec.origin === "tool" ? rec.severity : "medium", h.taskId, h.attempt,
+        rec.origin === "acceptance" ? rec.checkKey : null, rec.origin])).rows[0];
+    if (made) { created = true; row = { id: made.id, hits: 1, invalidated: false }; } else row = await find();
+    if (!row) throw new Error("LESSON_IDENTITY_TAKEN");
+  }
+  const fact = (await tx.query<{ id: string }>(`INSERT INTO monitor_lesson_hits (id,organization_id,project_id,user_id,record_id,capability,fact_key,
+      source_kind,acceptance_result_id,check_key,task_id,task_revision,attempt,operation_id,content_digest)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    ON CONFLICT (organization_id,project_id,user_id,capability,fact_key) DO NOTHING RETURNING id`,
+    [randomUUID(), ...owner(tx), row.id, h.capability, h.factKey, h.sourceKind, h.acceptanceResultId, h.checkKey, h.taskId, h.revision, h.attempt,
+      h.operationId ? clip(h.operationId, 200) : null, h.contentDigest])).rows[0];
+  if (!fact) {
+    // Another writer committed this fact meanwhile. A lesson made here for it has no fact of its own: never keep it.
+    if (created) await tx.query(`DELETE FROM monitor_improvement_records WHERE ${scoped} AND id=$4`, [...owner(tx), row.id]);
+    return (await replay())!;
+  }
+  if (!created) {
+    row = (await tx.query<{ id: string; hits: number; invalidated: boolean }>(`UPDATE monitor_improvement_records SET hits=hits+1,
+        last_hit_at=clock_timestamp(),source_task_id=$5,attempt=coalesce($6,attempt),retired_at=NULL,updated_at=clock_timestamp()
+      WHERE ${scoped} AND id=$4 RETURNING id,hits,invalidated_at IS NOT NULL AS invalidated`, [...owner(tx), row.id, h.taskId, h.attempt])).rows[0]!;
+  }
+  await appendAudit(tx, { action: "improvement.recorded", objectType: "capability", objectId: h.capability, outcome: "SUCCEEDED",
+    details: { recordId: row.id, hits: row.hits, taskId: h.taskId, attempt: h.attempt, fact: h.factKey, by: h.by } });
+  return { id: row.id, hits: row.hits, counted: true, invalidated: row.invalidated };
+}
+
+export interface ReworkMiss { capability: string; taskId: string; revision: number; attempt: number; operationId?: string }
+
+/**
+ * A rework of (task, revision, attempt) started: each failed item of that attempt's committed acceptance is one fact,
+ * whichever job or round reports it (several config rounds on one acceptance stay one failure). The main Bot's
+ * rework letter is not read: it belongs to this rework only (P0-02).
+ */
+export async function recordReworkLesson(tx: StoreTransaction, m: ReworkMiss): Promise<LessonHit[]> {
+  if (!learningEnabled() || !CAPABILITY.test(m.capability)) return [];
+  const result = (await tx.query<{ id: string; checks: CheckResult[] }>(`SELECT id,checks FROM monitor_task_acceptance_results WHERE ${scoped}
+    AND task_id=$4 AND task_revision=$5 AND attempt=$6 AND verdict='FAILED'`, [...owner(tx), m.taskId, m.revision, m.attempt])).rows[0];
+  if (!result) return [];
+  const criteria = (await tx.query<{ checks: Check[] }>(`SELECT checks FROM monitor_task_acceptance_criteria WHERE ${scoped} AND task_id=$4 AND task_revision=$5`,
+    [...owner(tx), m.taskId, m.revision])).rows[0];
+  const out: LessonHit[] = [];
+  for (const key of failedItems(criteria?.checks ?? [], result.checks).sort())
+    out.push(await recordHit(tx, { capability: m.capability, taskId: m.taskId, revision: m.revision, attempt: m.attempt, operationId: m.operationId ?? null,
+      factKey: `acc:${result.id}:${key}`, sourceKind: "acceptance", acceptanceResultId: result.id, checkKey: key, contentDigest: sha(`${result.id}\n${key}`),
+      record: { origin: "acceptance", checkKey: key }, by: "server" }));
+  return out;
+}
+
+/**
+ * moni's tool (improvement_record_write, task_reject): a free-text note on a real task. One tool call is one fact;
+ * the same text again is the same lesson. It is shown on the sub-Bot page and never carried by itself (an open
+ * suggestion is a candidate, 4.3), and writing it again never clears 作废. The task's latest failed acceptance on its
+ * current revision is kept as a reference, never counted as a second failure.
+ */
+export async function recordToolLesson(tx: StoreTransaction, input: { capability: string; lesson: string; taskId: string;
+  severity: "low" | "medium" | "high"; operationId: string }): Promise<LessonHit | undefined> {
+  if (!learningEnabled()) return;
+  const ref = (await tx.query<{ id: string; revision: number }>(`SELECT a.id,t.revision FROM monitor_tasks t LEFT JOIN monitor_task_acceptance_results a
+      ON a.organization_id=t.organization_id AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.task_revision=t.revision
+       AND a.verdict='FAILED'
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 ORDER BY a.attempt DESC NULLS LAST LIMIT 1`,
+    [...owner(tx), input.taskId])).rows[0];
+  return recordHit(tx, { capability: input.capability, taskId: input.taskId, revision: ref?.revision ?? null, attempt: null, operationId: input.operationId,
+    factKey: `tool:${input.operationId}`, sourceKind: "tool", acceptanceResultId: ref?.id ?? null, checkKey: null,
+    contentDigest: sha(input.lesson.replace(/\s+/g, "").toLowerCase()), record: { origin: "tool", lesson: input.lesson, severity: input.severity }, by: "moni" });
+}
+
+/** Rows from before 086 kept their set-of-checks digest; nothing new computes it. tests/monitor/flywheel-review.mjs still imports it. */
 export function patternDigest(failed: readonly { name: string }[]): string {
   const names = [...new Set(failed.map(c => c.name.replace(/\s+/g, "").toLowerCase()))].sort();
   return createHash("sha256").update(JSON.stringify(names)).digest("hex");
 }
 
-/** The lesson line: moni's rework note when it gave one, else what failed. At most 200 characters. */
-export function lessonText(note: string | undefined, failed: readonly { name: string; detail?: string }[]): string {
-  const said = (note ?? "").replace(/\s+/g, " ").trim();
-  const text = said && said !== FALLBACK_NOTE ? said : `没通过：${failed.map(c => c.name).join("；") || "验收检查"}`;
-  return clip(text.length >= 4 ? text : `没通过：${text}`, LESSON_CHARS);
-}
-/** The rework note used when the main Bot gave no usable answer (runner.improve): not a lesson in itself. */
-export const FALLBACK_NOTE = "请对照验收证据逐项修正。";
+// ----- retirement (P1-02) -----
 
-export interface ReworkMiss { capability: string; taskId: string; attempt: number; revision: number; round: number;
-  note: string | undefined; failed: readonly { name: string; detail?: string }[] }
+export interface RetireRun { taskId: string; taskStatus: string; status: "PASSED" | "FAILED"; finishedAt: Date; items: ReadonlyMap<string, boolean> }
 
 /**
- * A rework started: the miss counts once per rework round (a retried job does not count it again). A lesson the
- * owner marked invalid stays invalid (it still counts); a retired one comes back, since the miss came back.
+ * Pure (D6, P1-02): the clean tasks in a row for one item. Only a run that could check the item counts; each task at
+ * most once; the item failing again (on its own or with others, recorded as a hit or not) starts from zero and that
+ * task never counts; a lesson without a check item never counts up. A passed run counts, and so does a task that
+ * ended without passing once an acceptance ran on it without this item failing; a task still running waits.
  */
-export async function recordReworkLesson(tx: StoreTransaction, m: ReworkMiss): Promise<{ id: string; hits: number; counted: boolean } | undefined> {
-  if (!m.failed.length || !/^[a-z0-9][a-z0-9-]{1,39}$/.test(m.capability)) return;
-  const pattern = patternDigest(m.failed);
-  const hitKey = `${m.taskId}:r${m.revision}:${m.round}`;
-  const lesson = lessonText(m.note, m.failed);
-  const prior = (await tx.query<{ hit_key: string | null }>(`SELECT hit_key FROM monitor_improvement_records WHERE ${scoped} AND capability=$4
-    AND pattern_digest=$5 FOR UPDATE`, [...owner(tx), m.capability, pattern])).rows[0];
-  if (prior?.hit_key === hitKey) return;
-  const row = (await tx.query<{ id: string; hits: number }>(`INSERT INTO monitor_improvement_records
-      (id,organization_id,project_id,user_id,capability,lesson,lesson_digest,severity,source_task_id,pattern_digest,attempt,hit_key)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,'medium',$8,$9,$10,$11)
-    ON CONFLICT (organization_id,project_id,user_id,capability,pattern_digest) WHERE pattern_digest IS NOT NULL DO UPDATE SET
-      hits=monitor_improvement_records.hits+1, lesson=EXCLUDED.lesson, source_task_id=EXCLUDED.source_task_id, attempt=EXCLUDED.attempt,
-      hit_key=EXCLUDED.hit_key, last_hit_at=clock_timestamp(), retired_at=NULL, updated_at=clock_timestamp()
-    RETURNING id,hits`,
-    [randomUUID(), ...owner(tx), m.capability, lesson, "p:" + pattern, m.taskId, pattern, m.attempt, hitKey])).rows[0]!;
-  await appendAudit(tx, { action: "improvement.recorded", objectType: "capability", objectId: m.capability, outcome: "SUCCEEDED",
-    details: { recordId: row.id, hits: row.hits, taskId: m.taskId, attempt: m.attempt, by: "server" } });
-  return { ...row, counted: true };
-}
-
-/** The lessons a new task of the capability carries: the 5 most repeated live ones, 600 characters in all. */
-export async function carriedLessons(tx: StoreTransaction, capability: string): Promise<string[]> {
-  const rows = (await tx.query<{ lesson: string; hits: number }>(`SELECT lesson,hits FROM monitor_improvement_records WHERE ${scoped}
-    AND capability=$4 AND invalidated_at IS NULL AND retired_at IS NULL ORDER BY hits DESC,last_hit_at DESC,id LIMIT ${LESSONS_CARRIED}`,
-    [...owner(tx), capability])).rows;
-  return fitLessons(rows);
-}
-
-/** Pure: lines for the brief, cut so that all of them together stay within LESSONS_CHARS. */
-export function fitLessons(rows: readonly { lesson: string; hits: number }[]): string[] {
-  const out: string[] = [];
-  let left = LESSONS_CHARS;
-  for (const r of rows.slice(0, LESSONS_CARRIED)) {
-    const line = r.hits > 1 ? `${r.lesson}（已出现 ${r.hits} 次）` : r.lesson;
-    const size = [...line].length + 3; // "- " and the line break
-    if (size > left) { if (left > 20) out.push(clip(line, left - 3)); break; }
-    out.push(line);
-    left -= size;
+export function retireCount(lesson: { checkKey: string | null; lastHitAt: Date; sourceTaskIds?: Iterable<string> }, runs: readonly RetireRun[]): number {
+  if (!lesson.checkKey) return 0;
+  const tainted = new Set(lesson.sourceTaskIds ?? []), counted = new Set<string>();
+  for (const r of [...runs].sort((a, b) => a.finishedAt.getTime() - b.finishedAt.getTime())) {
+    const ok = r.items.get(lesson.checkKey);
+    if (ok === false) { tainted.add(r.taskId); if (r.finishedAt > lesson.lastHitAt) counted.clear(); continue; }
+    if (ok === undefined || r.finishedAt <= lesson.lastHitAt || tainted.has(r.taskId)) continue;
+    if (r.status === "PASSED" || ["DONE", "FAILED", "CANCELLED"].includes(r.taskStatus)) counted.add(r.taskId);
   }
-  return out;
-}
-
-/** Pure (D6): the tasks that count towards retiring one lesson, from the capability's acceptance runs. */
-export function retireCount(lesson: { pattern: string; lastHitAt: Date; sourceTaskId: string | null },
-  runs: readonly { taskId: string; taskStatus: string; status: "PASSED" | "FAILED"; finishedAt: Date; failed: readonly { name: string }[] }[]): number {
-  const seen = new Map<string, boolean>();
-  for (const r of runs) {
-    if (r.finishedAt <= lesson.lastHitAt || r.taskId === lesson.sourceTaskId) continue;
-    // The same miss again (even on a task the owner then ended, so no rework counted it): this task never counts.
-    if (r.status === "FAILED" && r.failed.length && patternDigest(r.failed) === lesson.pattern) { seen.set(r.taskId, false); continue; }
-    if (seen.get(r.taskId) === false) continue;
-    // A passed task counts; so does a task that ended without passing (ended by the owner, or out of rework) once an
-    // independent acceptance ran on it without this miss. A task still running waits: a later attempt could still make it.
-    if (r.status === "PASSED" || ["DONE", "FAILED", "CANCELLED"].includes(r.taskStatus)) seen.set(r.taskId, true);
-  }
-  return [...seen.values()].filter(Boolean).length;
+  return counted.size;
 }
 
 /**
- * After a task of the capability passed or ended: lessons whose miss did not come back in RETIRE_AFTER tasks of the
- * capability in a row are retired, told at once as one line (D1), and can be taken back with D5.
- * The count (D6 "连续 30 个同专长任务没再犯"): every task of the capability that had an independent acceptance after
- * the lesson's last hit and did not make the miss, however it ended (passed, ended by the owner, out of rework), other
- * than the task that made the lesson. A task with no acceptance at all says nothing about the miss and does not count.
+ * After a task of the capability passed or ended: lessons whose item did not fail in RETIRE_AFTER tasks in a row that
+ * could check it are retired, told at once as one line (D1), and can be taken back with D5.
  */
 export async function retireLessons(tx: StoreTransaction, capability: string, bot?: { id: string; name: string }): Promise<number> {
-  // A lesson moni wrote itself has no pattern (""): no run matches it, so only the count decides.
-  const live = (await tx.query<{ id: string; pattern_digest: string | null; last_hit_at: Date; source_task_id: string | null }>(`SELECT id, pattern_digest,
-      last_hit_at, source_task_id FROM monitor_improvement_records WHERE ${scoped} AND capability=$4 AND retired_at IS NULL AND invalidated_at IS NULL
-      FOR UPDATE`, [...owner(tx), capability])).rows;
+  if (!learningEnabled()) return 0;
+  const live = (await tx.query<{ id: string; check_key: string; last_hit_at: Date }>(`SELECT id,check_key,last_hit_at FROM monitor_improvement_records
+    WHERE ${scoped} AND capability=$4 AND check_key IS NOT NULL AND retired_at IS NULL AND invalidated_at IS NULL FOR UPDATE`, [...owner(tx), capability])).rows;
   if (!live.length) return 0;
+  const sources = (await tx.query<{ record_id: string; task_id: string }>(`SELECT DISTINCT record_id,task_id FROM monitor_lesson_hits
+    WHERE ${scoped} AND record_id=ANY($4::uuid[])`, [...owner(tx), live.map(l => l.id)])).rows;
   const since = new Date(Math.min(...live.map(l => l.last_hit_at.getTime())));
-  const runs = (await tx.query<{ task_id: string; task_status: string; status: "PASSED" | "FAILED"; finished_at: Date; evidence: unknown }>(
-    `SELECT r.task_id, t.status AS task_status, r.status, r.finished_at, r.evidence FROM monitor_managed_bot_runs r
+  const runs = (await tx.query<{ task_id: string; task_status: string; status: "PASSED" | "FAILED"; finished_at: Date; evidence: unknown; checks: Check[] | null }>(
+    `SELECT r.task_id, t.status AS task_status, r.status, r.finished_at, r.evidence, c.checks FROM monitor_managed_bot_runs r
        JOIN monitor_managed_bots b ON b.id=r.managed_bot_id
        JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id AND t.user_id=r.user_id AND t.id=r.task_id
+       LEFT JOIN monitor_task_acceptance_criteria c ON c.organization_id=r.organization_id AND c.project_id=r.project_id AND c.user_id=r.user_id
+        AND c.task_id=r.task_id AND c.task_revision=r.task_revision
       WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND b.capability=$4 AND r.kind='task' AND r.status IN ('PASSED','FAILED')
-        AND r.finished_at > $5 ORDER BY r.finished_at`, [...owner(tx), capability, since])).rows
+        AND r.finished_at >= $5 ORDER BY r.finished_at`, [...owner(tx), capability, since])).rows
     .map(r => ({ taskId: r.task_id, taskStatus: r.task_status, status: r.status, finishedAt: r.finished_at,
-      failed: (Array.isArray(r.evidence) ? r.evidence as { name?: unknown; ok?: unknown }[] : []).filter(c => c && c.ok === false && typeof c.name === "string") as { name: string }[] }));
-  const due = live.filter(l => retireCount({ pattern: l.pattern_digest ?? "", lastHitAt: l.last_hit_at, sourceTaskId: l.source_task_id }, runs) >= RETIRE_AFTER).map(l => l.id);
+      items: checkItems(r.checks ?? [], Array.isArray(r.evidence) ? (r.evidence as CheckResult[]).filter(c => c && typeof c.name === "string") : []) }));
+  const due = live.filter(l => retireCount({ checkKey: l.check_key, lastHitAt: l.last_hit_at,
+    sourceTaskIds: sources.filter(s => s.record_id === l.id).map(s => s.task_id) }, runs) >= RETIRE_AFTER).map(l => l.id);
   if (!due.length) return 0;
   const retired = (await tx.query<{ id: string; lesson: string }>(`UPDATE monitor_improvement_records SET retired_at=clock_timestamp(), updated_at=clock_timestamp()
     WHERE ${scoped} AND id=ANY($4::uuid[]) AND retired_at IS NULL RETURNING id, lesson`, [...owner(tx), due])).rows;
@@ -145,7 +431,11 @@ export async function retireAfterEnd(tx: StoreTransaction, taskId: string): Prom
   return bot ? retireLessons(tx, bot.capability, { id: bot.id, name: bot.name }) : 0;
 }
 
-export interface LessonView { id: string; lesson: string; hits: number; carried: boolean; source: string | null; lastHitAt: string }
+// ----- the sub-Bot page -----
+
+/** carried: it goes with new tasks whose requirement it fits (a reviewed template, among the first 5 such). */
+export interface LessonView { id: string; lesson: string; hits: number; carried: boolean; carry: "template" | "over_count" | "free_text";
+  source: string | null; lastHitAt: string }
 export interface Scorecard { tasks: number; firstPass: number; reworks: number; lastFailedAt: string | null }
 export interface CapabilityRecord { capability: string; scorecard: Scorecard; lessons: LessonView[]; total: number; invalidated: number; retired: number }
 
@@ -162,21 +452,26 @@ export async function scorecard(tx: StoreTransaction, capability: string): Promi
   return { tasks: r?.tasks ?? 0, firstPass: r?.first_pass ?? 0, reworks: r?.reworks ?? 0, lastFailedAt: r?.last_failed_at?.toISOString() ?? null };
 }
 
-/** The sub-Bot page: the capability's scorecard and every live lesson, the first 5 marked as carried. */
+/** The sub-Bot page: the capability's scorecard and every live lesson, the ones a new task can carry marked. */
 export async function capabilityRecord(tx: StoreTransaction, capability: string): Promise<CapabilityRecord> {
   const rows = (await tx.query<{ id: string; lesson: string; hits: number; receipt: string | null; title: string | null; last_hit_at: Date;
-    invalidated: boolean; retired: boolean }>(
-    `SELECT m.id, m.lesson, m.hits, t.receipt AS receipt, t.title, m.last_hit_at, m.invalidated_at IS NOT NULL AS invalidated, m.retired_at IS NOT NULL AS retired
+    invalidated: boolean; retired: boolean; check_key: string | null; origin: string }>(
+    `SELECT m.id, m.lesson, m.hits, t.receipt AS receipt, t.title, m.last_hit_at, m.invalidated_at IS NOT NULL AS invalidated, m.retired_at IS NOT NULL AS retired,
+        m.check_key, m.origin
        FROM monitor_improvement_records m LEFT JOIN monitor_tasks t ON t.organization_id=m.organization_id AND t.project_id=m.project_id
         AND t.user_id=m.user_id AND t.id=m.source_task_id
       WHERE m.organization_id=$1 AND m.project_id=$2 AND m.user_id=$3 AND m.capability=$4
       ORDER BY m.hits DESC, m.last_hit_at DESC, m.id LIMIT 500`, [...owner(tx), capability])).rows;
   const live = rows.filter(r => !r.invalidated && !r.retired);
+  let eligible = 0;
   return {
     capability, scorecard: await scorecard(tx, capability), total: live.length,
     invalidated: rows.filter(r => r.invalidated).length, retired: rows.filter(r => r.retired && !r.invalidated).length,
-    lessons: live.map((r, i) => ({ id: r.id, lesson: r.lesson, hits: r.hits, carried: i < LESSONS_CARRIED,
-      source: r.title ? `「${clip(r.title, 40)}」` : r.receipt, lastHitAt: r.last_hit_at.toISOString() })),
+    lessons: live.map(r => {
+      const carry = r.origin === "acceptance" && templateFor(r.check_key) ? (eligible++ < LESSONS_CARRIED ? "template" : "over_count") : "free_text";
+      return { id: r.id, lesson: r.lesson, hits: r.hits, carried: carry === "template", carry,
+        source: r.title ? `「${clip(r.title, 40)}」` : r.receipt, lastHitAt: r.last_hit_at.toISOString() };
+    }),
   };
 }
 
