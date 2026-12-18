@@ -1375,8 +1375,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     fake.hooks.sub = (soul, text, ws) => {
       if (!text.includes("[换旧]")) return sub(soul, text, ws);
       if (!text.includes("第 2 版")) return { files: { "a.md": "A,right" }, reply: "写了 a.md" };
-      writeFileSync(join(ws, "a.md"), "A,wrong");
-      utimesSync(join(ws, "a.md"), old, old);
+      writeFileSync(join(ws!, "a.md"), "A,wrong");
+      utimesSync(join(ws!, "a.md"), old, old);
       return { files: { "b.md": "B" }, reply: "只补了 b.md" };
     };
     plans.set("[换旧]", text => {
