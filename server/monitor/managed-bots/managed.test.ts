@@ -1485,6 +1485,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         .items.find(r => r.task?.id === swapped.id)).toMatchObject({ chosen: "用通过验收的那份" });
       // R3b N3: picked, the task's conversation says which one, and no longer asks; 「打开」 still gives the passed copy.
       expect(await said(swapped.id)).toContain("你选了用通过验收的那份");
+      // R3b N3 (r23e S6): the card itself stops asking once picked.
+      expect((await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; body: string }[] }>().items.find(r => r.task?.id === swapped.id)?.body).not.toContain("要用哪份");
       expect(await said(swapped.id)).not.toContain("要用哪份");
       expect((await api("GET", `/tasks/${swapped.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 2");
       // The other pick: 「打开」 gives the folder's file as it is now, and the conversation says so.
@@ -1496,6 +1498,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await api("POST", `/tasks/${third.id}/result-choice`, { revision: 1, use: "current" })).statusCode).toBe(200);
       expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=out.md`)).body).toBe("OK 3, edited by hand");
       expect(await said(third.id)).toContain("你选了用现在这份");
+      const thirdCard = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; body: string }[] }>().items.find(r => r.task?.id === third.id)?.body;
+      expect(thirdCard).toContain("下面「打开」的是现在这份。");
+      expect(thirdCard).not.toContain("要用哪份");
       // Only the judged files: another path in the folder is not served by a pick.
       await writeFile(join(root, third.id, "other.md"), "not judged");
       expect((await api("GET", `/tasks/${third.id}/result-file?revision=1&path=other.md`)).statusCode).toBe(404);

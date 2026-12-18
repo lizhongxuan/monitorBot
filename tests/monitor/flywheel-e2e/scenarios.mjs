@@ -423,9 +423,24 @@ export const scenarios = [
     // R3 P2-3: the card asks which one to use, and the task waits on that pick (counted once under it) until made.
     const choiceButtons = await card.getByRole("button").allTextContents().then(b => b.filter(x => /用通过验收的那份|用现在这份/.test(x))).catch(() => []);
     const [snapshot] = await ctx.sql(`SELECT changed,choice FROM monitor_delivery_snapshots WHERE task_id=$1 ORDER BY revision DESC LIMIT 1`, [t.id]);
+    // R3b N3: the owner presses 用现在这份; then 「打开」 gives the folder's file, and the card and the conversation say which one was picked.
+    const pressed = await card.getByRole("button", { name: "用现在这份", exact: true }).click({ timeout: 15_000 }).then(() => true, e => (ctx.log("pick", e.message), false));
+    const picked = pressed ? await until("pick recorded", async () => (await ctx.sql(`SELECT choice FROM monitor_delivery_snapshots
+      WHERE task_id=$1 AND choice IS NOT NULL LIMIT 1`, [t.id]))[0]?.choice, { timeout: 30_000 }).catch(() => null) : null;
+    const reopened = href && picked ? await ctx.page.evaluate(async h => { const r = await fetch(h); return { status: r.status, text: await r.text() }; }, href) : null;
+    await ctx.page.reload();
+    const cardAfter = ctx.page.locator(`.mb-reminder.is-result:has(a[href="#tasks/t/${t.id}"])`).last();
+    await cardAfter.waitFor({ timeout: 30_000 }).catch(() => undefined);
+    const saysPicked = await ctx.page.getByText("你选了用现在这份").first().waitFor({ timeout: 30_000 }).then(() => true, () => false);
+    const pickedShot = join(ctx.out, "shots", "S6-picked.png");
+    await ctx.page.screenshot({ path: pickedShot });
+    const afterPick = { pressed, picked, conversationSaysPicked: saysPicked,
+      cardText: (await cardAfter.innerText().catch(() => "")).slice(0, 300),
+      buttonsLeft: await cardAfter.getByRole("button").allTextContents().then(b => b.filter(x => /用通过验收的那份|用现在这份/.test(x))).catch(() => []),
+      opened: reopened && { status: reopened.status, sha256: reopened.status === 200 ? sha(Buffer.from(reopened.text)) : null }, screenshot: pickedShot };
     // R3 P3-3 (R3 review): the chain is read again after the reminder exists (it was read before and listed none).
     return row(await chain(ctx, t.id), { turnId: turn.id, injected: true, swappedAt, reminderAt: rem.created_at, reminder: { id: rem.id, title: rem.title, body: rem.body.slice(0, 300) },
-      choiceButtons, snapshot,
+      choiceButtons, snapshot, afterPick,
       sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
       openLink: href, opened: opened && { status: opened.status, type: opened.type },
       keptCopySha: copy?.sha256 ?? null, keptCopyDiff: copy ? compare(copy.text, expectedRows(RULE, table(rows))) : null, screenshot: shot.file });

@@ -123,7 +123,7 @@ export async function deliveryOf(tx: StoreTransaction, task: { id: string; revis
   await appendAudit(tx, { action: "task.delivery.changed", objectType: "task", objectId: task.id, outcome: "FAILED",
     details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed, kept: seen.kept } });
   return { changed: true, line: `${seen.changed.join("、")} 在验收后被改过，现在这份没核对过，没按完成交给你。` +
-    (links ? "下面「打开」的是通过验收的那份。" : `通过验收的那份留着：${seen.kept}。`) + "要用哪份跟我说一声。" };
+    (links ? "下面「打开」的是通过验收的那份。" : `通过验收的那份留着：${seen.kept}。`) + RESULT_ASK };
 }
 
 /** The files a revision's last PASSED verdict judged (workspace-relative), for the result's 「打开」 links. */
@@ -138,6 +138,8 @@ async function passedFiles(tx: StoreTransaction, pairs: { taskId: string; revisi
   return out;
 }
 
+/** The card's ask on a result changed after its pass, dropped once the owner picks. */
+const RESULT_ASK = "要用哪份跟我说一声。";
 /** R3 P2-3: the owner's two picks for a result changed after its pass (092 monitor_delivery_snapshots.choice). */
 export const RESULT_CHOICES = { passed: "用通过验收的那份", current: "用现在这份" } as const;
 export type ResultChoice = keyof typeof RESULT_CHOICES;
@@ -349,7 +351,8 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
     const key = r.taskId + ":" + r.taskRevision, chosen = choices.get(key);
     // R3 P2-3: a result changed after its pass asks which one to use (moni's 等你决定 card on that task), until picked.
     const pick = choices.has(key) ? chosen ? { chosen: RESULT_CHOICES[chosen] } : { choice: { revision: r.taskRevision!, options: Object.values(RESULT_CHOICES) } } : {};
-    // R3b N3: after 用现在这份, 「打开」 gives the folder's file (resultFile), so the card says so.
+    // R3b N3: once picked the card stops asking (r23e S6); after 用现在这份, 「打开」 gives the folder's file (resultFile), so the card says so.
+    if (chosen) v = { ...v, body: v.body.replace(RESULT_ASK, "") };
     if (chosen === "current") v = { ...v, body: v.body.replace("下面「打开」的是通过验收的那份。", "下面「打开」的是现在这份。") };
     return { ...v, ...(list?.length ? { files: list.map(name => ({ name,
       href: `/api/monitor/tasks/${r.taskId}/result-file?revision=${r.taskRevision}&path=${encodeURIComponent(name)}` })) } : {}), ...pick };
