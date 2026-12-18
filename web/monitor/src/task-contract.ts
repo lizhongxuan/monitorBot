@@ -68,6 +68,8 @@ export interface TriageRecordView {
 }
 
 export interface TaskView {
+  /** Public query executed in the main stream, without a second dispatch. */
+  mainQuery?: boolean;
   id: string;
   /** D2: a triage task; the sub-session list shows all of them as one standing row (定法 8). */
   triage?: true;

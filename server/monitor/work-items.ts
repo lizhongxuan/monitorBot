@@ -55,6 +55,7 @@ const COMMAND_STATE: Record<string, [string, WorkStatus]> = {
 };
 
 type TaskRow = {
+  main_query: boolean; query_result: string | null;
   id: string; created_at: Date; updated_at: Date; status: string; summary: string; revision: number; attempt: number;
   owner_kind: "main" | "sub"; managed_bot_id: string | null; kind: string; workspace_path: string | null;
   watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string } | null;
@@ -81,6 +82,10 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
   // One after another: a transaction is one connection (pg warns on queued concurrent queries).
   const tasks = await q<TaskRow>(`SELECT t.id,t.created_at,t.updated_at,t.status,t.summary,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,t.kind,t.workspace_path,
         t.watch_state,t.native_run->'pending' AS pending,${stepsOf("t.native_run->'steps'")} AS steps,${count("t.native_run->'steps'")} AS step_count,
+        t.native_run->>'mainTurn' IS NOT NULL AS main_query,
+        ${full ? `(SELECT c.answer FROM monitor_chat_turns c WHERE c.organization_id=t.organization_id
+          AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.chat_id=t.parent_chat_id
+          AND c.id=(t.native_run->>'mainTurn')::uuid)` : "NULL"} AS query_result,
         NULL::timestamptz AS ended_at
       FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=ANY($4::uuid[])`);
   const revisions = await q<{ task_id: string; revision: number; spec: string; created_at: Date }>(`SELECT task_id,revision,left(spec,2000) AS spec,created_at
@@ -269,10 +274,11 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       const stoppedPlan = t.status === "FAILED" && /^主 Bot 6 次都没排出能执行的安排/.test(t.summary)
         ? of(plans, t.id).findLast(p => p.task_revision === t.revision && p.purpose === "assign") : undefined;
       const summary = stoppedPlan?.status === "FAILED" ? interruptedPlan(stoppedPlan.error ?? "") : t.summary;
-      const at = of(results, t.id).find(r => r.to_status === t.status)?.at ?? t.updated_at;
+      // A recovered query's task event records the import time, not when the user received the answer.
+      const at = t.main_query ? t.updated_at : of(results, t.id).find(r => r.to_status === t.status)?.at ?? t.updated_at;
       moni.push({ id: "result", kind: "result", at: iso(at), status: t.status === "DONE" ? "done" : "failed",
         title: t.status === "DONE" ? "把结果告诉你" : t.status === "CANCELLED" ? "这件已取消" : "没做成，告诉你了", line: cut(summary, 120),
-        detail: { text: summary, ...(t.workspace_path ? { files: [{ label: t.status === "DONE" ? "做好的文件在" : "工作文件夹", path: t.workspace_path }] } : {}) } });
+        detail: { text: t.query_result || summary, ...(t.workspace_path ? { files: [{ label: t.status === "DONE" ? "做好的文件在" : "工作文件夹", path: t.workspace_path }] } : {}) } });
     }
     const order = (a: WorkItem, b: WorkItem) => Date.parse(a.at) - Date.parse(b.at);
     const groups: WorkGroup[] = [{ actor: { kind: "main", name: mainName, botId: null }, items: moni.sort(order) },

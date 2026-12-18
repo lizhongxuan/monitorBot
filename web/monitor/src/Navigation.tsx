@@ -53,8 +53,8 @@ export function Mark() {
   return <span className="work-mark"><Glyph name="health" /></span>;
 }
 type Nav = { view: Destination; navigate: (id:Destination)=>void };
-export function Header({ actor, view, navigate, logout, canChat, role, busy, search, healthAlert = false }: Nav & {
-  actor: Actor; logout:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void; healthAlert?:boolean;
+export function Header({ actor, view, navigate, logout, pair, canChat, role, busy, search, healthAlert = false }: Nav & {
+  actor: Actor; logout:()=>void; pair:()=>void; canChat:boolean; role:string; busy:boolean; search:()=>void; healthAlert?:boolean;
 }) {
   const local=actor.authMode==="local";
   const menu = useRef<HTMLDetailsElement>(null);
@@ -99,6 +99,11 @@ export function Header({ actor, view, navigate, logout, canChat, role, busy, sea
         <div className="account-sheet">
           {local ? <><strong>这台电脑</strong><span>对话和监控记录保存在本机</span></>
             : <><strong>{actor.displayName}</strong><span>{role}</span></>}
+          {local && <button type="button" onClick={()=>{
+            menu.current!.open=false;
+            menu.current!.querySelector("summary")?.focus();
+            pair();
+          }}>授权新浏览器</button>}
           <button onClick={()=>{menu.current!.open=false; navigate("overview");}}>运行总览</button>
           {!local && <button type="button" disabled={busy} onClick={logout}>退出</button>}
         </div>

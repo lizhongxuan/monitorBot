@@ -68,7 +68,7 @@ const FRESH_PLAN_SEQ = 4;
 const MAX_PLAN_SEQ = 6;
 export const PLANNER_REFUSED = "规划助手没能建起来（执行端拒绝：";
 const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…）" : s + "）";
-export const PLAN_FAILED = `${MAX_PLAN_SEQ} 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。`;
+export const PLAN_FAILED = `${MAX_PLAN_SEQ} 次都没排出能执行的安排，这件事还没开始做。可以回主对话补充要求后重试。`;
 const MAX_WAIT = 720; // ~1 hour of 5 s waits
 // R6z (real base, PA-20): 4 made 22 hand-overs plan in six waves (the last started 23 s after the first, after
 // the first had finished), so they never ran together. OpenMausBot runs 16 threads per Bot; 12 keeps 4 of the
@@ -162,7 +162,7 @@ type Outcome = { state: "pending"; offline?: true } | { state: "done"; text: str
 export const OFFLINE_WAIT = "本机助手服务暂时连不上，恢复后自动继续";
 // R6 P2-2: waiting (offline executor, a trial that never ends) is bounded; past it the task ends with a plain line.
 export const STALL_LIMIT_MS = 24 * 3_600_000;
-export const STALLED = "超过 24 小时没有进展（本机助手服务可能一直连不上），已停止等待。可以点「修改」或回主会话重新交代。";
+export const STALLED = "超过 24 小时没有进展（本机助手服务可能一直连不上），已停止等待。可以回主对话重新交代。";
 
 
 type Authorize = (action: Extract<ChatAction, { kind: "permission" }>) => Promise<boolean>;
@@ -970,7 +970,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       const summary = planned.exhausted ? "主 Bot " + PLAN_FAILED : interruptedPlan(planned.reason);
       return failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
     }
-    const summary = planned.reason + "。这不是说法的问题：在「Bot 设置」里给主 Bot 换个模型，或检查本机助手服务，然后点「修改」重来。";
+    const summary = planned.reason + "。这不是说法的问题：在「Bot 设置」里给主 Bot 换个模型，或检查本机助手服务，然后回主对话重试。";
     await failTask(deps, user, job, p, summary, "QUEUED", planned.reason);
     // Audit P2-10: the owner hears about it in the main session's reminders, once per task revision.
     await database.transaction(user, tx => tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)

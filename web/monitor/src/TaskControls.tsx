@@ -19,13 +19,11 @@ export function TaskControlBar({ task, flying, last, run, revise, compact }: {
   run: (kind: "pause" | "resume") => void; revise: () => void;
 }) {
   const c = taskControls(task, flying, last);
-  // UI P2-7: a finished task has nothing to pause; only "修改" stays.
-  const ended = (task.status === "DONE" || task.status === "FAILED") && !task.monitor?.watching;
   return <div className={"task-controls" + (compact ? " compact" : "")} role="group" aria-label="任务操作">
     <div className="mb-line task-buttons">
-      {!ended && <button className={c.primary.kind === "resume" ? "mb-primary" : ""} disabled={!c.primary.enabled} aria-busy={!!flying || task.status === "PAUSING"}
+      <button className={c.primary.kind === "resume" ? "mb-primary" : ""} disabled={!c.primary.enabled} aria-busy={!!flying || task.status === "PAUSING"}
         data-command={c.primary.kind} onClick={() => run(c.primary.kind)}>
-        {(flying === c.primary.kind || task.status === "PAUSING") && <span className="spin" aria-hidden="true" />}{c.primary.label}</button>}
+        {(flying === c.primary.kind || task.status === "PAUSING") && <span className="spin" aria-hidden="true" />}{c.primary.label}</button>
       <button disabled={!c.revise.enabled} data-command="revise" title="回主会话写下要怎么改" onClick={revise}>{c.revise.label}</button>
     </div>
     {c.note && <p className="task-note" data-tone={task.status === "UNKNOWN" ? "amber" : undefined} role="status">{c.note}</p>}

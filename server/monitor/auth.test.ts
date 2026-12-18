@@ -3,7 +3,7 @@ import fastify from "fastify";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AppConfig } from "../config.ts";
 import { fixtureIdentityFor, hasRole, installAuthentication, issueLaunchToken, localLaunchToken } from "./auth.ts";
@@ -284,6 +284,52 @@ describe("personal mode: only this computer's browser can confirm (P0-1)", () =>
     } finally {
       await app.close();
     }
+  });
+
+  it("pairs a second browser once, independently of launch links, with expiry and a shared attempt limit", async () => {
+    const app=await personalApp();
+    try {
+      const url="/api/monitor/session/pairing";
+      const csrf=(await app.inject({method:"GET",url:"/api/monitor/session",headers:browser})).json().csrfToken as string;
+      const headers={...browser,"x-csrf-token":csrf};
+      const claim=(payload:Record<string,string>,h:Record<string,string>=headers)=>
+        app.inject({method:"POST",url:"/api/monitor/session/claim",headers:h,payload});
+      expect((await app.inject({method:"POST",url,headers})).statusCode).toBe(403);
+      const owner=await claim({token:localLaunchToken(app)!});
+      const trusted={...headers,cookie:String(owner.headers["set-cookie"]).split(";")[0]!};
+      const create=async()=>{
+        const response=await app.inject({method:"POST",url,headers:trusted});
+        expect(response.headers["cache-control"]).toBe("no-store");
+        expect(response.json().code).toMatch(/^\d{8}$/);
+        return response.json() as {code:string;id:string;expiresAt:number};
+      };
+      const status=(id:string,method:"GET"|"DELETE"="GET")=>app.inject({method,url:url+"/"+id,headers:trusted});
+      const redeem=(code:string)=>claim({code});
+      const launch=issueLaunchToken(app)!;
+      const old=await create(), current=await create();
+      expect((await status(old.id)).json()).toEqual({status:"expired"});
+      expect((await status(old.id,"DELETE")).json().status).toBe("expired");
+      expect((await status(current.id)).json()).toEqual({status:"pending"});
+      expect((await claim({code:current.code},{...headers,"sec-fetch-site":"cross-site"})).statusCode).toBe(403);
+      expect((await claim({code:current.code},browser)).statusCode).toBe(403);
+      const both=await Promise.all([redeem(current.code),redeem(current.code)]);
+      expect(both.map(r=>r.statusCode).sort()).toEqual([200,403]);
+      const cookie=String(both.find(r=>r.statusCode===200)!.headers["set-cookie"]);
+      expect(cookie).toContain("HttpOnly");
+      expect((await app.inject({method:"GET",url:"/api/monitor/tasks",headers:{...browser,cookie:cookie.split(";")[0]!}})).statusCode).toBe(200);
+      expect((await status(current.id)).json().status).toBe("paired");
+      expect((await claim({token:launch})).statusCode).toBe(200);
+      const cancelled=await create();
+      await status(cancelled.id,"DELETE");
+      expect((await redeem(cancelled.code)).statusCode).toBe(403);
+      const locked=await create();
+      for(let i=0;i<5;i++) expect((await redeem(locked.code==="00000000"?"11111111":"00000000")).statusCode).toBe(403);
+      expect((await redeem(locked.code)).statusCode).toBe(403);
+      const expired=await create();
+      const clock=vi.spyOn(Date,"now").mockReturnValue(expired.expiresAt);
+      try { expect((await redeem(expired.code)).statusCode).toBe(403); }
+      finally { clock.mockRestore(); }
+    } finally { await app.close(); }
   });
 
   // R5 line S (P1-3, P2-6): every write in personal mode needs the browser cookie, not only confirmations.

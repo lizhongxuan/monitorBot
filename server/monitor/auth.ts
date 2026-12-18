@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -226,7 +226,8 @@ export const LAUNCH_LINK_REQUEST="monitorbot:launch-link-request";
 export const LAUNCH_LINK_REPLY="monitorbot:launch-link";
 const SOURCE_PUSH=/^\/api\/monitor\/sources\/[0-9a-fA-F-]{36}\/events$/;
 const TOOL_GATEWAY="/api/monitor/tools/mcp";
-interface LocalSecrets { launch: string|undefined; browser: string }
+interface Pairing { id:string; code:string; expiresAt:number; remaining:number }
+interface LocalSecrets { launch: string|undefined; browser: string; pairing?:Pairing; pairedId?:string }
 const localSecrets=new WeakMap<FastifyInstance,LocalSecrets>();
 
 const sameSecret=(a: unknown, b: string|undefined)=>{
@@ -254,11 +255,50 @@ export function localBrowserConfirmed(app: FastifyInstance, request: FastifyRequ
   return !!s && sameSecret(request.cookies?.[LOCAL_COOKIE],s.browser);
 }
 
+// Pairing has its own short-lived challenge. Never reuse or rotate the launcher's token.
+// Only the browser that requested a code receives its digits, and only on creation.
+export function issuePairing(app:FastifyInstance) {
+  const s=localSecrets.get(app)!;
+  const id=randomBytes(16).toString("hex");
+  const code=String(randomInt(100_000_000)).padStart(8,"0");
+  const expiresAt=Date.now()+120_000;
+  s.pairing={id,code,expiresAt,remaining:5};
+  return {id,code,expiresAt};
+}
+
+export function pairingStatus(app:FastifyInstance,id:string,cancel=false) {
+  const s=localSecrets.get(app)!;
+  if (s.pairedId===id) return "paired";
+  if (s.pairing?.id!==id) return "expired";
+  if (!cancel && Date.now()<s.pairing.expiresAt) return "pending";
+  delete s.pairing;
+  return "expired";
+}
+
+export function claimPairing(app:FastifyInstance,request:FastifyRequest,reply:FastifyReply,code:string) {
+  const s=localSecrets.get(app);
+  if (!s?.pairing || request.headers["sec-fetch-site"]!=="same-origin") return false;
+  const challenge=s.pairing;
+  if (pairingStatus(app,challenge.id)!=="pending") return false;
+  if (!sameSecret(code,challenge.code)) {
+    if (--challenge.remaining===0) delete s.pairing;
+    return false;
+  }
+  // Consume synchronously, before the cookie is returned even for overlapping requests.
+  delete s.pairing;
+  s.pairedId=challenge.id;
+  return confirmBrowser(reply,s);
+}
+
 /** Exchange the launch token for the HttpOnly browser cookie, once. Same-origin POST only. */
 export function claimLocalBrowser(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply, token: unknown): boolean {
   const s=localSecrets.get(app);
   if(!s || request.headers["sec-fetch-site"]!=="same-origin" || !sameSecret(token,s.launch))return false;
   s.launch=undefined; // spent: a copy in the browser history, a log or another process no longer works
+  return confirmBrowser(reply,s);
+}
+
+function confirmBrowser(reply:FastifyReply,s:LocalSecrets) {
   // R6 P1-12: kept 30 days, so a bookmark still confirms after the browser or the computer restarts.
   reply.setCookie(LOCAL_COOKIE,s.browser,{httpOnly:true,sameSite:"strict",secure:false,path:"/api/monitor",maxAge:30*86_400});
   return true;

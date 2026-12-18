@@ -1,3 +1,4 @@
+import { PairingDialog, PairingPage } from "./BrowserPairing";
 import { SourceDetails } from "./SourceDetails";
 import { Records } from "./Records";
 import { REMINDER_STATE_LABEL } from "./local-reminders";
@@ -390,7 +391,7 @@ export function App() {
   const [citation,setCitation]=useState<Pick<MonitorEvent,"id"|"title">>();
   const [prefill,setPrefill]=useState<string>();
   const [assistantName,setAssistantName]=useState(assistantApi.cached);
-  const [overlay,setOverlay]=useState<"search">();
+  const [overlay,setOverlay]=useState<"search"|"pair">();
   const [showFilters,setShowFilters]=useState(false);
   const [reviewQuery,setReviewQuery]=useState("");
   const [statusFilter,setStatusFilter]=useState("");
@@ -1448,18 +1449,16 @@ export function App() {
     setRequestSearch("");setListStatus("");
   };
 
-  if (data.session.state==="ready" && data.session.value.confirmReady===false) return (
-    <div className="work-shell"><main className="view-only-page">
-      <p className="view-only-banner" role="status">这个页面还没确认是本机浏览器，看不到任何记录。请再运行一次 npm run desktop:start，它会打开新的本机链接。</p>
-    </main></div>);
+  if (data.session.state==="ready" && data.session.value.confirmReady===false) return <PairingPage />;
 
   return (
     <div className="work-shell">
       <Header view={chatOpen?"chat":tasksOpen?"tasks":settingsOpen?"settings":view} actor={actor} role={actor.authMode==="local"?"":roleLabel({actor})} navigate={navigate}
         healthAlert={assistantStatus.service==="offline" || (data.health.state==="ready" && data.health.value.status==="error")}
-        canChat={canChat} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
+        canChat={canChat} pair={()=>setOverlay("pair")} search={()=>setOverlay("search")} busy={busyId!==null || leaving} logout={()=>void logout()}/>
       {/* Design (quickFind): things first (异常, 监控, 需求), then settings, then pages. */}
       {/* Design order: open 异常 → 子会话 → 监控 → 需求 → closed 异常 → Bot → 主会话 / 子会话 / Bot 设置 → 设置 → pages. */}
+      {overlay==="pair" && <PairingDialog close={()=>setOverlay(undefined)}/>}
       {overlay==="search" && <Finder close={()=>setOverlay(undefined)} items={[
         ...eventRows.filter((_,i)=>activeEvent(eventList[i]!)),
         ...(canChat ? found.sessions.map(s=>({id:"session:"+s.id,title:s.title,kind:"子会话",detail:`子会话 · ${s.exec} · ${s.status}`,

@@ -16,6 +16,9 @@ import type { AppConfig } from "../config.ts";
 import {
   actorFromRequest,
   claimLocalBrowser,
+  claimPairing,
+  issuePairing,
+  pairingStatus,
   clearOidcLoginTransaction,
   localBrowserConfirmed,
   clearSession,
@@ -117,9 +120,22 @@ export async function registerAuthRoutes(app: FastifyInstance, config: AppConfig
         confirmReady:localBrowserConfirmed(app,request)} : {})};
   });
   if(config.personal){
+    // All pairing management routes require the existing confirmed-browser cookie.
+    app.post("/api/monitor/session/pairing",async()=>issuePairing(app));
+    const pairingParams={params:{type:"object",required:["id"],properties:{id:{type:"string",pattern:"^[a-f0-9]{32}$"}}}};
+    app.get<{Params:{id:string}}>("/api/monitor/session/pairing/:id",{schema:pairingParams},
+      async request=>({status:pairingStatus(app,request.params.id)}));
+    app.delete<{Params:{id:string}}>("/api/monitor/session/pairing/:id",{schema:pairingParams},
+      async request=>({status:pairingStatus(app,request.params.id,true)}));
     // P0-1: the start-up link's launch token becomes an HttpOnly cookie that confirmations require.
-    app.post<{Body:{token:string}}>("/api/monitor/session/claim",{schema:{body:{type:"object",additionalProperties:false,
-      required:["token"],properties:{token:{type:"string",minLength:1,maxLength:200}}}}},async(request,reply)=>{
+    app.post<{Body:{token?:string;code?:string}}>("/api/monitor/session/claim",{schema:{body:{type:"object",additionalProperties:false,
+      minProperties:1,maxProperties:1,properties:{token:{type:"string",minLength:1,maxLength:200},
+      code:{type:"string",pattern:"^[0-9]{8}$"}}}}},async(request,reply)=>{
+      if (request.body.code!==undefined) {
+        if (!claimPairing(app,request,reply,request.body.code))
+          return reply.code(403).send({error:{code:"PAIRING_REJECTED",message:"配对码有误或已失效。请核对，或在已授权的浏览器中重新生成。"}});
+        return {confirmReady:true};
+      }
       if(!claimLocalBrowser(app,request,reply,request.body.token))
         return reply.code(403).send({error:{code:"LAUNCH_TOKEN_REJECTED",message:"本机链接无效或已过期，请用最近一次启动时给出的链接打开。"}});
       return {confirmReady:true};
