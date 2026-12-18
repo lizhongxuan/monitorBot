@@ -88,8 +88,6 @@
 
 /* Transcript and composer */
 .mb-welcome > small { font-size: 13px; }
-.sub-brief { border: 1px solid var(--edge); border-radius: 11px; padding: 14px 18px; background: white; font-size: 14px; }
-.sub-brief p { margin-top: 4px; white-space: pre-wrap; }
 .sub-readonly { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: var(--soft); border: 1px solid #dce0ea; border-radius: 19px; }
 .sub-readonly p { font-size: 13px; color: var(--text); line-height: 1.6; margin: 0; }
 .mb-workspace .sub-readonly .mb-primary { flex: none; border-radius: 10px; }
@@ -104,13 +102,6 @@
 .mb-await { background: #fff8ec; color: #8a5a0b; }
 .mb-offline span, .mb-await span:not(.sub-dot) { flex: 1; }
 .mb-workspace .mb-offline button, .mb-workspace .mb-await button { min-height: 28px; padding: 2px 6px; }
-.sub-brief .sub-request { white-space: pre-wrap; overflow-wrap: anywhere; }
-/* R9: the whole task brief, folded; theme colours only (dark mode follows). */
-.sub-brief-full { margin-top: 6px; }
-.sub-brief-full summary { cursor: pointer; color: var(--muted); font-size: 12px; min-height: 24px; display: flex; align-items: center; }
-.sub-brief-full summary:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
-.sub-brief-full pre { margin: 6px 0 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px;
-  line-height: 1.6; border: 1px solid var(--edge); border-radius: 8px; max-height: 50vh; overflow: auto; }
 .task-picked { display: block; margin-top: 4px; }
 .bot-connect { display: grid; gap: 8px; margin: 10px 0; }
 .bot-connect select { font: inherit; padding: 6px 8px; border: 1px solid var(--edge); border-radius: 8px; margin-top: 4px; width: 100%; }
@@ -156,15 +147,11 @@
 .mb-dialog[data-view="会话"][open] { display: flex; }
 .mb-session-dialog { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 12px; }
 .mb-dialog .mb-session-nav :is(button) { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
-.mb-dialog[data-view="另开子会话"] { inset: 0; margin: auto; height: fit-content; width: min(460px,94vw); border-radius: 18px; box-shadow: 0 16px 64px #14243a22; }
 /* Design (botSettings): 主 Bot 设置 is a centred dialog, not a side drawer. */
 .mb-dialog[data-view="Bot 设置"] { inset: 0; margin: auto; height: fit-content; max-height: min(88dvh, 820px); width: min(576px,94vw); border-radius: 18px; box-shadow: 0 16px 64px #14243a22; }
 .bot-settings button.text-link { border: 0; padding: 0; background: none; color: var(--accent); font-weight: 600; }
-.mb-parallel { display: grid; gap: 12px; padding: 14px 0 4px; }
-.mb-parallel label { display: grid; gap: 6px; font-weight: 550; }
-.mb-parallel textarea, .bot-settings input { font: inherit; border: 1px solid var(--edge); border-radius: 9px; padding: 9px 11px; resize: vertical; }
-.mb-parallel-actions { justify-content: flex-end; }
-.mb-dialog .mb-parallel-actions button, .bot-settings button { border-radius: 9px; padding: 7px 14px; border: 1px solid var(--edge); background: white; cursor: pointer; font: inherit; }
+.bot-settings input { font: inherit; border: 1px solid var(--edge); border-radius: 9px; padding: 9px 11px; resize: vertical; }
+.bot-settings button { border-radius: 9px; padding: 7px 14px; border: 1px solid var(--edge); background: white; cursor: pointer; font: inherit; }
 .mb-dialog button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
 .mb-dialog button.mb-primary:disabled { background: #f0f2f7; color: var(--subtle); }
 .mb-dialog-note { color: var(--subtle); font-size: 13px; padding: 12px 9px 4px; }
@@ -282,23 +269,11 @@
 .rail-report small { color: var(--muted); }
 .rail-report ul { margin: 0; padding-left: 1.2em; }
 
-/* R7: where a task is and what its executor did, in the sub-session and its rail. */
+/* Standing triage log. */
 .sub-progress { display: grid; gap: 8px; border: 1px solid var(--edge); border-radius: 11px; padding: 12px 16px; background: white; font-size: 13.5px; }
 .sub-progress h4 { margin: 4px 0 0; font-size: 13px; color: var(--ink); }
 .sub-progress .mb-progress { margin: 0; }
 .sub-progress > small { color: var(--muted); }
-.stage-track { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; padding: 0; list-style: none; font-size: 12px; }
-.stage-track li { padding: 2px 8px; border-radius: 999px; background: var(--t-gray-bg); color: var(--muted); }
-.stage-track li[data-state=done] { background: var(--t-green-bg); color: var(--t-green); }
-.stage-track li[data-state=now] { background: var(--t-blue-bg); color: var(--t-blue); font-weight: 600; }
-.stage-track li[data-state=failed] { background: var(--t-red-bg); color: var(--t-red); font-weight: 600; }
-.step-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; }
-.step-list li { display: grid; grid-template-columns: minmax(3.2em, auto) 1fr; gap: 8px; color: var(--text); }
-.step-list li span { overflow-wrap: anywhere; }
-.step-list li[data-failed] span { color: var(--t-red); }
-.step-list time { color: var(--muted); font-variant-numeric: tabular-nums; }
-.sub-folder { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
-.sub-folder code { display: block; margin-top: 2px; user-select: all; color: var(--text); }
 .rail-facts dd { overflow-wrap: anywhere; }
 /* D1: 等你决定 — one number in the header, the split in the rail, and a jump button with its own row above the input. */
 .mb-workspace .head-pending { margin-left: 6px; padding: 0 8px; }
@@ -400,13 +375,15 @@
 .work-list { list-style: none; margin: 0; padding: 0; }
 .work-item { position: relative; }
 .work-item:not(:last-child)::after { content: ""; position: absolute; left: 19px; top: 34px; bottom: -4px; border-left: 1px dashed var(--edge); }
-.task-main .work-head { display: flex; align-items: flex-start; gap: 10px; width: 100%; text-align: left; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; }
+/* Keep the time column and the second line in place even on non-interactive rows. */
+.task-main .work-head { display: grid; grid-template-columns: 22px minmax(0, 1fr) max-content 14px; align-items: start; column-gap: 10px; width: 100%; text-align: left; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: inherit; }
 .task-main button.work-head { cursor: pointer; }
 .task-main button.work-head:hover { background: var(--soft); }
-.work-text-col { display: grid; gap: 1px; flex: 1; min-width: 0; }
-.work-head strong { font-size: 13.5px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
-.work-line { font-size: 12.5px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.work-head time { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.work-text-col { display: grid; grid-template-rows: 22px 19px; gap: 1px; min-width: 0; }
+.work-head strong, .work-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.work-head strong { font-size: 13.5px; font-weight: 600; color: var(--ink); line-height: 22px; }
+.work-line { font-size: 12.5px; color: var(--muted); line-height: 19px; }
+.work-head time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 22px; white-space: nowrap; }
 .work-state { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--t-green); color: var(--t-green); background: color-mix(in srgb, var(--t-green) 14%, transparent); }
 .work-state svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .work-state[data-status=failed] { border-color: var(--t-red); color: var(--t-red); background: color-mix(in srgb, var(--t-red) 14%, transparent); }
@@ -447,12 +424,21 @@
 .task-info { padding: 8px 10px; border-radius: 9px; background: var(--soft); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .task-info .task-accept-block { border: 0; margin: 0; padding: 0; }
 .task-card + .work { border-top: 0; padding-top: 16px; }
-.work-go { flex: none; color: var(--muted); padding-top: 3px; display: inline-flex; }
+.work-go { color: var(--muted); padding-top: 4px; display: inline-flex; }
 .work-go svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .work-item[data-status=ask]:focus { outline: none; }
 .work-item.flash { animation: work-flash 1.2s ease-out; border-radius: 10px; }
 @keyframes work-flash { from { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 40%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
 .work-page { display: grid; gap: 10px; }
+.work-call .source-body { display: grid; gap: 10px; }
+.work-sources { list-style: none; padding: 0; margin: 0; }
+.work-sources li { display: grid; gap: 4px; padding: 10px 0; overflow-wrap: anywhere; line-height: 1.6; }
+.work-sources li + li { border-top: 1px solid var(--edge); }
+.work-sources a { color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; }
+.work-sources a:hover, .work-sources a:focus-visible { text-decoration: underline; }
+.work-sources small, .work-clip { color: var(--muted); font-size: 12px; }
+.work-sources p { margin: 0; color: var(--text); }
+.work-page > *, .work-sec > *, .work-io { min-width: 0; overflow-wrap: anywhere; }
 .task-main .work-back { justify-self: start; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; padding: 2px 0; }
 .task-main .work-title { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 18px; font-weight: 650; color: var(--ink); line-height: 1.4; outline: none; overflow-wrap: anywhere; }
 .work-title .work-state { margin-top: 2px; }
@@ -482,13 +468,9 @@
   .task-page.picked .task-list-panel { display: none; }
   .task-intro h1 { font-size: 19px; }
 }
-/* Dark mode: status pills and the stage track take a tint of their own tone, never a light block on a dark page. */
+/* Dark mode: status pills take a tint of their own tone, never a light block on a dark page. */
 @media (prefers-color-scheme: dark) {
-  :root :is(.mb-workspace, .task-main) .pill, :root .stage-track li[data-state] { background: color-mix(in srgb, var(--tone, var(--muted)) 18%, transparent); }
-  :root .stage-track li[data-state=done] { --tone: var(--t-green); }
-  :root .stage-track li[data-state=now] { --tone: var(--t-blue); }
-  :root .stage-track li[data-state=failed] { --tone: var(--t-red); }
-  :root .stage-track li[data-state=next] { background: var(--t-gray-bg); }
+  :root :is(.mb-workspace, .task-main) .pill { background: color-mix(in srgb, var(--tone, var(--muted)) 18%, transparent); }
 }
 /* Task detail and child session cards. The conversation and review list have their own layouts. */
 :is(.mb-workspace, .task-main) .task-confirm:not(.review-list *, .access-card) {

@@ -1,3 +1,4 @@
+import { taskInstruction } from "./task-handoff.ts";
 // 2026-12-17 任务页按工作项（参考 Muse：任务 → 工作项 → 工作项详情）。
 // One read model, from records the server already keeps; nothing here is written and nothing is guessed:
 // - moni (the main Bot): taking the task, every planning try (and why one could not be used), naming it, the
@@ -29,6 +30,10 @@ const iso = (d: Date | string) => new Date(d).toISOString();
 export function planProblemLine(problems: readonly string[]): string {
   const kinds: [RegExp, string][] = [
     [/模型服务没有登录|登录已过期|登录过期了/, "模型登录已失效或尚未登录"],
+    [/subBot\.folder 必须包含任务工作区/, "子 Bot 的工作目录没有包含任务文件夹"],
+    [/subBot\.capabilities 的第一个必须等于 capability/, "子 Bot 的首要能力与任务要求不一致"],
+    [/brief 最多 4000 字/, "任务简报超过了 4000 字"],
+    [/不能只有 file_exists/, "只检查了文件是否存在，还需要检查内容或运行结果"],
     [/JSON|json|解析|代码块/, "回复不是能读的安排"],
     [/title|标题/, "没给这件事起名"],
     [/brief/, "简报没写清要做什么、怎么算做完"],
@@ -38,7 +43,15 @@ export function planProblemLine(problems: readonly string[]): string {
   ];
   const hit: string[] = [];
   for (const p of problems) {
-    const k = kinds.find(([re]) => re.test(p))?.[1] ?? "回复不能用";
+    // Older records contain the validator's message, with zero-based check indexes.
+    const check = /^acceptance\.checks\[(\d+)\]:\s*(.*)$/s.exec(p);
+    const problem = check?.[2] ?? "";
+    const position = check ? `第 ${Number(check[1]) + 1} 项验收条件` : "";
+    const literal = /^(?:file_contains 的 text|这项检查在找)「(.{1,60})」(?:，它)?在需求和输入文件里都没有原样出现/s.exec(problem);
+    const k = literal ? `${position}要求逐字匹配「${cut(literal[1]!, 60)}」，但需求和输入文件中没有这段原文`
+      : problem.startsWith("text 需要 1 到 200 字") ? `${position}要匹配的文字必须为 1 到 200 字`
+      : problem.includes("脚本有语法错误") ? `${position}的脚本有语法错误，无法运行`
+      : kinds.find(([re]) => re.test(p))?.[1] ?? "回复不能用";
     if (!hit.includes(k)) hit.push(k);
   }
   return hit.slice(0, 2).join("；") || "回复不能用";
@@ -143,7 +156,7 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       return g.group;
     };
     const into = (botId: string | null) => sub(botId)?.items ?? moni;
-    const rev = of(revisions, t.id);
+    const rev = of(revisions, t.id).map(r => ({ ...r, spec: taskInstruction(r.spec) }));
     // 1. moni takes the task (and every new version of what you asked).
     const first = rev.find(r => r.revision === 1);
     moni.push({ id: "accept", kind: "accept", at: iso(t.created_at), title: "接下这件事", line: cut(firstLine(first?.spec) || "（没有原话）", 120), status: "done",
@@ -151,7 +164,8 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
     for (const r of rev.filter(r => r.revision > 1)) moni.push({ id: "revision:" + r.revision, kind: "revise", at: iso(r.created_at),
       title: `按你改的要求重做（第 ${r.revision} 版）`, line: cut(firstLine(r.spec), 120), status: "done", detail: { text: r.spec } });
     // 2. Planning: each try is one item; a refused one says why in plain words, its raw problems folded.
-    for (const p of of(plans, t.id)) {
+    const taskPlans = of(plans, t.id);
+    for (const p of taskPlans) {
       const value = p.output?.value ?? {};
       const at = iso(p.updated_at);
       const n = p.seq;
@@ -173,7 +187,23 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
       const round = p.round ? `重新设计第 ${p.round} 轮 · ` : "";
       if (p.status === "SENDING" || p.status === "SENT") { moni.push({ id: "plan:" + p.id, kind: "plan", at, status: "running",
         title: `${round}正在安排怎么做（第 ${n} 次）`, line: "写简报、选子 Bot、定验收标准" }); continue; }
-      if (p.status !== "DONE") { moni.push(refused(p.id, at, `${round}第 ${n} 次安排没排出`, p.error)); continue; }
+      if (p.status !== "DONE") {
+        const reason = p.status === "INVALID" ? "方案未通过检查" : "规划未完成";
+        const item = refused(p.id, at, `${round}第 ${n} 次${reason}`, p.error);
+        // Only a valid replacement plan in the same revision and round resolves this attempt.
+        const fixed = taskPlans.find(x => x.purpose === "assign" && x.task_revision === p.task_revision &&
+          x.round === p.round && x.seq > n && x.status === "DONE" && x.output?.value?.plan);
+        if (fixed) {
+          item.title += "（已修正）";
+          const nextRound = taskPlans.find(x => x.purpose === "assign" && x.task_revision === p.task_revision && x.round > p.round);
+          const result = checks.findLast(c => c.task_id === t.id && c.task_revision === p.task_revision &&
+            c.checked_at >= fixed.updated_at && (!nextRound || c.checked_at < nextRound.created_at));
+          item.detail = { ...item.detail, text: `第 ${fixed.seq} 次方案通过了检查。`,
+            ...(result?.checks.length ? { checks: result.checks } : {}) };
+        }
+        moni.push(item);
+        continue;
+      }
       if (typeof value.ask === "string") { moni.push({ id: "plan:" + p.id, kind: "plan_ask", at, status: "done",
         title: "信息不够，回主会话问你", line: cut(value.ask, 120), detail: { text: value.ask } }); continue; }
       const plan = (value.plan ?? {}) as { brief?: string; title?: string; capability?: string; checks?: { kind?: string; path?: string; text?: string }[] };
@@ -198,14 +228,16 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
         steps: t.steps, step_count: t.step_count, ended_at: t.updated_at }] : [])];
     const live = ["RUNNING", "PAUSING"].includes(t.status);
     for (const a of runs) {
-      const steps = (a.steps ?? []).flatMap(s => stepView(s) ?? []);
+      const steps = a.steps ?? [];
       const g = sub(a.managed_bot_id);
       g?.attempts!.push({ attempt: a.attempt, steps: a.step_count, hidden: Math.max(0, a.step_count - steps.length) });
       const current = a.task_revision === t.revision && a.attempt === t.attempt;
-      steps.forEach((s, i) => {
+      steps.forEach((raw, i) => {
+        const s = stepView(raw);
+        if (!s) return;
         const index = a.step_count - steps.length + i + 1;
         const last = current && live && i === steps.length - 1;
-        into(a.managed_bot_id).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, last ? "running" : s.result === "失败" ? "failed" : "done"));
+        into(a.managed_bot_id).push(stepItem(s, `step:${a.task_revision}:${a.attempt}:${index}`, a.attempt, !!stepLineId(raw), last ? "running" : s.result === "失败" ? "failed" : "done"));
       });
     }
     // 5. What the sub-Bot said about an attempt (its word, not the verdict).
@@ -310,8 +342,16 @@ export async function workFor(tx: StoreTransaction, taskIds: readonly string[], 
  */
 export async function stepRecord(tx: StoreTransaction, taskId: string, workId: string): Promise<{ thread: string | null; line: string } | null | undefined> {
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId];
-  const task = (await tx.query<{ thread_id: string | null; revision: number; attempt: number; steps: unknown }>(`SELECT thread_id,revision,attempt,native_run->'steps' AS steps
-      FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, keys)).rows[0];
+  const task = (await tx.query<{ thread_id: string | null; revision: number; attempt: number; steps: unknown }>(`
+      SELECT CASE WHEN t.native_run->>'mainTurn' IS NOT NULL THEN h.thread_id ELSE t.thread_id END AS thread_id,
+             t.revision,t.attempt,t.native_run->'steps' AS steps
+      FROM monitor_tasks t
+      -- A lookup executes on its originating chat turn. Never fall back to an unrelated task's thread.
+      LEFT JOIN monitor_chat_turns c ON c.organization_id=t.organization_id AND c.project_id=t.project_id
+        AND c.user_id=t.user_id AND c.chat_id=t.parent_chat_id AND c.id=(t.native_run->>'mainTurn')::uuid
+      LEFT JOIN monitor_chats h ON h.organization_id=c.organization_id AND h.project_id=c.project_id
+        AND h.user_id=c.user_id AND h.id=c.chat_id
+      WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`, keys)).rows[0];
   if (!task) return null;
   const m = /^step:(\d{1,6}):(\d{1,6}):(\d{1,6})$/.exec(workId);
   if (!m) return undefined;
@@ -319,8 +359,13 @@ export async function stepRecord(tx: StoreTransaction, taskId: string, workId: s
   const steps = revision === task.revision && attempt === task.attempt ? task.steps
     : (await tx.query<{ steps: unknown }>(`SELECT steps FROM monitor_task_attempt_steps WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
         AND task_id=$4 AND task_revision=$5 AND attempt=$6`, [...keys, revision, attempt])).rows[0]?.steps;
-  const raw = Array.isArray(steps) ? steps[n - 1] as { id?: unknown } | undefined : undefined;
-  return typeof raw?.id === "string" && /^[a-f0-9]{32}$/.test(raw.id) ? { thread: task.thread_id, line: raw.id } : undefined;
+  const line = Array.isArray(steps) && stepLineId(steps[n - 1]);
+  return line ? { thread: task.thread_id, line } : undefined;
+}
+
+function stepLineId(raw: unknown) {
+  const id = (raw as { id?: unknown } | null)?.id;
+  return typeof id === "string" && /^[a-f0-9]{32}$/.test(id) ? id : undefined;
 }
 
 const clippedNote = (n: number) => n > 0 ? `…（已截去 ${n} 字，原文见子会话）` : "";
@@ -331,8 +376,9 @@ function refused(id: string, at: string, title: string, error: string | null): W
   return { id: "plan:" + id, kind: "plan", at, status: "failed", title, line: planProblemLine(problems), ...(problems.length ? { detail: { raw: problems } } : {}) };
 }
 
-function stepItem(s: TaskStepView, id: string, attempt: number, status: WorkStatus): WorkItem {
+function stepItem(s: TaskStepView, id: string, attempt: number, recorded: boolean, status: WorkStatus): WorkItem {
   return { id, kind: "step", at: new Date(s.at).toISOString(), attempt, status, title: s.label,
     line: cut(s.target || s.summary || (s.result ? "结果：" + s.result : ""), 120),
-    detail: { ...(s.summary ? { text: s.summary } : {}), ...(s.tool ? { tool: s.tool } : {}), ...(s.target ? { target: s.target } : {}) } };
+    detail: { ...(recorded && (s.tool || s.target || s.result) ? { hasCall: true as const } : {}),
+      ...(s.result ? { outcome: s.result } : {}), ...(s.summary ? { text: s.summary } : {}), ...(s.tool ? { tool: s.tool } : {}), ...(s.target ? { target: s.target } : {}) } };
 }

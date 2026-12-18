@@ -92,6 +92,11 @@ export interface TaskView {
   summary: string;
   // R5 line U: what the owner asked for in the current revision (first 1000 characters).
   request: string;
+  // Preserve the opening message when later revisions append instructions.
+  originalRequest?: string;
+  originalBrief?: string;
+  // This revision already has a chronological chat receipt.
+  resultSessionId?: string;
   // R9: the task brief the main Bot wrote for the sub-Bot (goal, context, the user's words, deliverable, done, limits).
   brief?: string;
   createdAt: string;
@@ -154,7 +159,7 @@ export interface WorkItem {
   id: string;
   kind: WorkKind;
   at: string;
-  /** One line: what was done ("第 3 次安排没排出"). */
+  /** One line: what was done ("第 3 次方案未通过检查"). */
   title: string;
   /** One line under it: the gist ("没给这件事起标题"). */
   line: string;
@@ -176,6 +181,9 @@ export interface WorkDetail {
   card?: { state: "open" | "approved" | "rejected" | "expired" | "voided"; reason?: string; confirmationId?: string };
   /** moni's answer for the sub-Bot: the 不对 action takes this id. */
   proxyId?: string;
+  /** Only a recorded tool activity can be looked up. Its native line ID stays server-side. */
+  hasCall?: true;
+  outcome?: string;
   /** A step's tool and target, as the task log has them. */
   tool?: string;
   target?: string;

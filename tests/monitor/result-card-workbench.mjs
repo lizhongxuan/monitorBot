@@ -5,6 +5,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { mkdtemp, realpath, readFile, writeFile, rm, symlink, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { acceptTask, handoverSpec, ensureMainSession, createMainBotSession } from "../../server/monitor/tasks.ts";
+import { deliveryFile } from "../../server/monitor/task-files.ts";
+import { generateTaskResultReminders } from "../../server/monitor/local-reminders.ts";
 import { createRequire } from "node:module";
 import { Pool } from "pg";
 import { createMonitorApp } from "../../server/main.ts";
@@ -22,6 +28,7 @@ if (shots) mkdirSync(shots, { recursive: true });
 const schema = "card_" + randomUUID().replaceAll("-", "");
 const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
 const database = new MonitorDatabase(pool);
+const workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), "delivery-test-")));
 let browser, app;
 
 try {
@@ -29,7 +36,7 @@ try {
   await applyMigrations(pool);
   await seedLocalFixture(pool);
   app = await createMonitorApp({ database, config: {
-    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true,
+    nodeEnv: "test", host: "127.0.0.1", port: 0, databaseUrl, localFixtureAuth: true, workspaceRoot,
     sessionSecret: randomUUID(), botApiRateLimit: 10, botApiRateWindowMs: 60000,
   } });
   const url = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -63,6 +70,8 @@ try {
   });
   for (const [n, text] of [[1, "你能帮我做什么?"], [2, "你都记得什么"]]) {
     await field.fill(text);
+    // Reminders can load before the main conversation has an ID.
+    await page.locator('.mb-compose button[type="submit"]:enabled').waitFor();
     await field.press("Enter");
     await page.locator(".mb-mine").filter({ hasText: text }).waitFor();
     await page.waitForFunction(n => document.querySelectorAll(".mb-transcript .mb-reply").length >= n, n, { timeout: 15000 });
@@ -84,6 +93,98 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (shots) await page.screenshot({ path: `${shots}/${width}-card.png` });
   }
+  // An actual file result survives opening, downloading, reading its reminder and switching chats.
+  await page.unrouteAll();
+  await page.setViewportSize({ width: 1055, height: 955 });
+  await page.goto(url + "/#chat/main");
+  await page.reload();
+  await field.waitFor();
+  const scope = { organizationId: "00000000-0000-4000-8000-000000000001", projectId: "00000000-0000-4000-8000-000000000101", userId: "fixture-super-admin" };
+  const worker = { ...scope, userId: "worker" };
+  const parent = await database.transaction(scope, ensureMainSession);
+  const other = await database.transaction(scope, tx => createMainBotSession(tx, randomUUID()));
+  const spec = handoverSpec("生成随机数据表", [{said:"另一件事", answer:"不相关的对话内容"}]);
+  const child = randomUUID();
+  const task = (await database.transaction(scope, tx => acceptTask(tx, {requestId:randomUUID(),title:"生成随机数据表",message:spec,sessionId:parent}, null))).task;
+  const folder = join(workspaceRoot, task.id);
+  mkdirSync(folder, {recursive:true});
+  const name = "随机数据.csv", csv = "id,city\r\n1,杭州\r\n2,上海\r\n";
+  const file = join(folder, name);
+  await writeFile(file, csv);
+  await generateTaskResultReminders(database, worker);
+  await database.transaction(scope, async tx => {
+    const keys = [scope.organizationId, scope.projectId, scope.userId, task.id];
+    const brief = "要做什么：写一个随机数据表\n产物和位置：随机数据.csv\n怎么算做完：首行有 id、city 两列";
+    await tx.query(`INSERT INTO monitor_task_plans (organization_id,project_id,user_id,task_id,task_revision,id,purpose,send_id,status,output)
+      VALUES ($1,$2,$3,$4,1,$5,'assign',$6,'DONE',$7)`, [...keys,randomUUID(),randomUUID(),JSON.stringify({value:{plan:{brief}}})]);
+    await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+      VALUES ($1,$2,$3,$5,'生成随机数据表','sub',$4,'test',$6)`, [...keys,child,parent]);
+    await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+      VALUES ($1,$2,$3,$4,1,$5::jsonb,1,$6)`, [...keys, JSON.stringify([{kind:"file_exists",path:name},{kind:"csv_header",path:name,columns:["id","city"]}]), folder]);
+    await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,1,'PASSED','[]')`, [...keys,randomUUID()]);
+    await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,chat_id=$2,owner_kind='sub' WHERE id=$1`, [task.id,child]);
+  });
+  await generateTaskResultReminders(database, worker);
+  const attachment = page.locator("article.file-message").filter({hasText:name});
+  await attachment.waitFor({ timeout: 18_000 });
+  assert.equal(await attachment.count(), 1);
+  const description = page.locator(".mb-reply").filter({hasText:/CSV 文件已做好.*id、city/});
+  assert.equal(await description.count(), 1);
+  assert.equal(await description.locator(".chat-file").count(), 0);
+  assert.equal(await description.getByRole("button", {name:"复制消息"}).count(), 1);
+  assert.equal(await attachment.locator("details, [aria-label='复制消息']").count(), 0);
+  const fileLabel = attachment.locator(".chat-file");
+  assert.ok((await fileLabel.boundingBox()).height <= 42);
+  assert.ok((await fileLabel.boundingBox()).width < 248);
+  assert.equal(await attachment.locator("time + button.file-action").count(), 1);
+  await attachment.getByRole("button", { name:"引用消息" }).click();
+  assert.ok((await page.locator(".reply-strip").innerText()).includes("文件：" + name));
+  await page.locator(".reply-strip button").click();
+  assert.equal(await page.locator(".mb-reminder.is-result").filter({hasText:"生成随机数据表"}).count(), 0);
+  const resultId = await attachment.evaluate(el => el.closest("[data-delivery]").dataset.delivery);
+  const lookup = tx => deliveryFile(tx, resultId, 0);
+  assert.equal((await database.transaction(scope, lookup)).path, name);
+  assert.equal(await database.transaction({ ...scope, userId: "another-member" }, lookup), undefined);
+  const home = page.url();
+  await fileLabel.click();
+  assert.equal(page.url(), home);
+  const downloaded = page.waitForEvent("download");
+  await attachment.getByRole("button", { name:"下载" }).click();
+  const download = await downloaded;
+  assert.equal(download.suggestedFilename(), name);
+  assert.equal(await readFile(await download.path(),"utf8"), csv);
+  assert.equal(page.url(), home);
+  await page.goto(url+"/#chat/"+child);
+  const handoff = page.locator(".mb-mine .handoff");
+  await handoff.waitFor();
+  assert.match(await handoff.innerText(), /写一个随机数据表/);
+  assert.doesNotMatch(await page.locator("#chat-feed").textContent(), /另一件事|不相关的对话内容|之前的对话/);
+  await handoff.locator("summary").click();
+  assert.match(await handoff.innerText(), /首行有 id、city 两列/);
+  await handoff.getByRole("button", {name:"主会话"}).click();
+  await attachment.waitFor();
+  console.log("PASS: scoped handoff, expandable acceptance and link to original conversation");
+  await page.goto(url+"/#chat/"+other);
+  await attachment.waitFor({state:"detached"});
+  await page.goto(home);
+  await attachment.waitFor();
+  await page.reload();
+  await attachment.waitFor();
+  assert.equal(await attachment.count(), 1);
+  await page.setViewportSize({ width:360,height:800 });
+  await attachment.getByRole("button", {name:"下载"}).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+  await writeFile(file, "changed after acceptance");
+  const fileUrl = "/api/monitor/deliveries/" + resultId + "/files/0";
+  assert.equal(await page.evaluate(async path => (await fetch(path)).status, fileUrl), 404);
+  await unlink(file);
+  await symlink(join(workspaceRoot, "private.txt"), file);
+  await writeFile(join(workspaceRoot, "private.txt"), "private");
+  await attachment.getByRole("button", { name:"下载" }).click();
+  await attachment.getByRole("alert").waitFor();
+  assert.equal(page.url(), home);
+  console.log("PASS: persisted CSV, original bytes, no redirect, isolated members, blocked replacement and symlink");
   assert.deepEqual(errors, []);
   console.log("PASS: result card stays in the time line after two messages, never pinned under the newest message, renamed task title, 1440/760/360");
 } finally {
@@ -91,4 +192,5 @@ try {
   await app?.close();
   await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
   await database.close();
+  await rm(workspaceRoot, {recursive:true, force:true});
 }

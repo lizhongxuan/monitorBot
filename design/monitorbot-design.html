@@ -541,13 +541,6 @@ dialog .table td,dialog .table th{padding:10px 8px}
 .task-browser .item .tile,.task-browser .item .pill{flex:none}
 .chat-main .transcript:focus-visible{outline-offset:-3px}
 body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
-.job-return{margin:0 auto 8px;max-width:790px}
-.job-return:empty{display:none}
-.job-return>button{display:flex;width:100%;justify-content:start;text-align:left;background:#f7f7fd;border:1px solid #e7e6f8;border-radius:11px;padding:9px 13px;gap:10px;font-size:13px}
-.job-return>button:hover{background:var(--lavender)}
-.job-return svg{width:16px;color:var(--violet)}
-.job-return .pill{flex:none}
-.job-return .truncate{line-height:1.65}
 .task-count-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#e09026}
 .history-load{justify-self:center;font-size:13px}
 .chat-main .write .btn.primary:disabled{opacity:1;color:#fdfdff;background:#a6a4d5;box-shadow:none;border-color:transparent}
@@ -577,7 +570,6 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
   .chat-frame .chat-main .write-area{padding-top:6px}
   .task-browser .item{padding:10px 6px}
   .task-browser .item .pill{font-size:11px;padding:3px 5px}
-  .job-return>button{padding:6px 9px;gap:6px}
   .chat-main .chat-bubble .row{opacity:1}
   .attention-card .case-name{display:block}
   .attention-card .event-top .code{letter-spacing:0;font-size:11px}
@@ -617,8 +609,6 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
   .chat-frame .chat-main .write-area{padding-block:3px}
   .chat-main .write-area .write{padding:5px 8px}
   .chat-main .write textarea{height:34px;min-height:34px}
-  .chat-main .job-return{margin-bottom:2px}
-  .chat-main .job-return>button{padding-block:3px}
   .chat-main .transcript{padding-top:10px}
 }
 /* 对话优先：常用动作常驻，详细配置和历史留在当前消息内。 */
@@ -665,11 +655,6 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .sub-empty p{color:var(--text);font-weight:600}
 .chat-heading .back-main{color:var(--violet);padding-inline:6px}
 .chat-heading .sub-heading{font-weight:600;color:var(--ink);font-size:14px;max-width:min(380px,36vw);margin:0 4px}
-.sub-brief small{color:var(--muted)}
-.sub-brief p{margin-top:4px}
-.write.sub-readonly{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;background:var(--soft)}
-.write.sub-readonly p{font-size:13px;color:var(--text);line-height:1.6}
-.write.sub-readonly .btn{flex:none}
 .rail-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:4px 0 10px}
 .rail-stats .stat{display:grid;justify-items:start;gap:2px;padding:10px;border:1px solid var(--line);border-radius:10px;background:white;text-align:left}
 .rail-stats .stat:hover{border-color:#d4d0f7;background:#fbfaff}
@@ -697,7 +682,7 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .rail-sub{font-size:12px;color:var(--muted);margin:14px 0 6px}
 .rail-actions{margin-top:14px}
 .bot-nav-modal .bot-menu{display:flex;flex-direction:column}
-@media(max-width:760px){.write.sub-readonly{flex-direction:column;align-items:stretch}.chat-heading .sub-heading{max-width:38vw}}
+@media(max-width:760px){.chat-heading .sub-heading{max-width:38vw}}
 .chat-heading .entry{padding:6px 10px;border-radius:9px;min-height:36px;font-size:13px;color:var(--text);font-weight:500;gap:6px;white-space:nowrap}
 .chat-heading .entry:hover{background:var(--soft)}
 .chat-heading .entry .count{background:var(--lavender);color:var(--violet);border-radius:8px;font-size:12px}
@@ -707,7 +692,7 @@ body:has(.storage-alert:not(:empty)) #shell{height:calc(100dvh - 50px)}
 .blank-chat .chat-heading{position:sticky;top:0;background:white;z-index:2}
 .blank-chat .is-empty{margin-top:auto}
 .blank-chat .write-area{margin-bottom:auto;padding-top:0;padding-bottom:clamp(32px,12vh,138px)}
-.chat-frame .chat-main .write,.chat-frame .chat-main .transcript>div,.chat-main .job-return{max-width:730px}
+.chat-frame .chat-main .write,.chat-frame .chat-main .transcript>div{max-width:730px}
 .chat-frame .chat-main .write{padding:9px 10px;box-shadow:0 3px 13px #20224608;border:1px solid #dce0ea;border-radius:19px}
 .chat-frame .blank-chat .write{box-shadow:0 4px 24px #2d34600d,0 1px 3px #2d346008;padding:12px}
 .chat-frame .write:focus-within{border-color:#a59ee9;box-shadow:0 0 0 3px #f5f4ff}
@@ -905,7 +890,6 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
   .inline-action{border-color:var(--line);background:var(--surface)}
   .attention-card .action-row{background:var(--surface)}
   .rail-title .count{background:var(--soft)}
-  .job-return>button{background:var(--soft);border-color:var(--line)}
   .bot-switch:hover{background:var(--lavender)}
   .bot-nav .bot-menu .start-thread{background:var(--surface)}
   .bot-menu .main-entry{background:var(--surface)}
@@ -1120,14 +1104,15 @@ dialog[open]:has(.assistant-picker){inset:0 0 0 auto;margin:0;width:min(470px,10
 .work-list{list-style:none;padding:0;margin:0}
 .work-item{position:relative}
 .work-item:not(:last-child):after{content:"";position:absolute;left:19px;top:34px;bottom:-4px;border-left:1px dashed var(--line)}
-.work-head{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;padding:8px 8px;border-radius:10px;font:inherit;color:inherit;background:none;border:0}
+.work-head{display:grid;grid-template-columns:22px minmax(0,1fr) max-content 14px;align-items:start;column-gap:10px;width:100%;text-align:left;padding:8px 8px;border-radius:10px;font:inherit;color:inherit;background:none;border:0}
 button.work-head{cursor:pointer}
 button.work-head:hover{background:var(--soft)}
 button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1px}
-.work-head .grow{display:grid;gap:1px;min-width:0}
-.work-head strong{font-size:13.5px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
-.work-line{font-size:12.5px;color:var(--muted);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
-.work-head time{flex:none;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;padding-top:2px}
+.work-head .grow{display:grid;grid-template-rows:22px 19px;gap:1px;min-width:0}
+.work-head strong,.work-head .work-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.work-head strong{line-height:22px;font-size:13.5px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.work-line{font-size:12.5px;color:var(--muted);line-height:19px}
+.work-head time{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;line-height:22px;white-space:nowrap}
 .work-state{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;margin-top:1px;border-radius:50%;border:1.5px solid var(--green);color:var(--green);background:var(--surface,transparent)}
 .work-state svg{width:13px;height:13px;stroke-width:2.4}
 .work-state[data-status=failed]{border-color:var(--red);color:var(--red);background:var(--rose)}
@@ -1162,11 +1147,31 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .task-ask-link{color:var(--amber)}
 .task-info{padding:8px 10px;border-radius:9px;background:var(--soft);font-size:13.5px;line-height:1.6}
 .task-card+.work{margin-top:16px;padding-top:0;border-top:0}
-.work-go{flex:none;color:var(--muted);padding-top:3px}
+.work-go{display:inline-flex;color:var(--muted);padding-top:4px}
 .work-go svg{width:14px;height:14px}
 .work-item[data-status=ask]:focus{outline:none}
 /* 第三层：一个工作项的详情。 */
+.handoff { display:grid; gap:6px; white-space:normal; overflow-wrap:anywhere; }
+.handoff .handoff-source, .handoff p, .handoff summary { color:var(--muted); font-size:13px; line-height:1.65; }
+.handoff .handoff-source { font-weight:600; }
+.handoff p { margin:0; white-space:pre-wrap; }
+.handoff summary { cursor:pointer; width:fit-content; }
+.handoff details[open] p { margin-top:6px; }
+.chat-file { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: min(100%, 248px); padding: 5px 11px 5px 6px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); font-size: 13.5px; line-height: 20px; font-weight: 550; }
+.chat-file b { flex: none; border-radius: 6px; background: var(--soft); color: var(--violet); min-width: 30px; padding: 0 4px; text-align: center; font-size: 10px; line-height: 26px; }
+.chat-file span { min-width: 0; overflow-wrap: anywhere; }
+.chat-main .file-message > .msg-tools { opacity: 1; pointer-events: auto; }
+.chat-main .msg-tools .file-action { display: inline-flex; align-items: center; gap: 3px; width: auto; min-height: 26px; padding: 0 5px; border-radius: 7px; color: var(--violet); font-size: 12px; font-weight: 550; text-decoration: none; }
+.chat-main .msg-tools .file-action:hover { background: var(--soft); }
 .work-page{display:grid;gap:10px}
+.work-sources { list-style: none; padding: 0; margin: 0; }
+.work-sources li { display: grid; gap: 4px; padding: 10px 0; overflow-wrap: anywhere; line-height: 1.6; }
+.work-sources li + li { border-top: 1px solid var(--line); }
+.work-sources a { color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; }
+.work-sources a:hover, .work-sources a:focus-visible { text-decoration: underline; }
+.work-sources small, .work-clip { color: var(--muted); font-size: 12px; }
+.work-sources p { margin: 0; color: var(--text); }
+.work-page > *, .work-sec > *, .work-io { min-width: 0; overflow-wrap: anywhere; }
 .work-back{justify-self:start;display:inline-flex;align-items:center;gap:4px;font-size:13px}
 .work-back svg{width:14px;height:14px}
 .work-title{display:flex;align-items:flex-start;gap:8px;font-size:18px;line-height:1.4;margin:0;overflow-wrap:anywhere}
@@ -1240,7 +1245,7 @@ details.source-details>summary:is(:hover,:focus-visible),details.source-details[
   .btn:hover:not(:disabled),.square:hover,.ghost:hover,.chip:hover,.bot-menu .item:hover:not([aria-current]),.bot-switch:hover,.table tbody tr:hover{background:var(--soft);border-color:var(--line)}
   .ghost{background:transparent;border-color:transparent}
   .item[aria-current],.bot-menu .main-entry[aria-current],.bot-menu .sub-row[aria-current],.rail .rail-items .item[aria-current],
-  .batch-bar,.job-return>button,.chat-notice,.suggestion,.inline-action,.incident-next,.assistant-picker .picker-item[aria-current]{background:var(--lavender);border-color:var(--pick-line)}
+  .batch-bar,.chat-notice,.suggestion,.inline-action,.incident-next,.assistant-picker .picker-item[aria-current]{background:var(--lavender);border-color:var(--pick-line)}
   .chat-notice{background:var(--proxy-bg)}
   .proxy-card{background:var(--proxy-bg);border-color:var(--proxy-line)}
   .proxy-card.pass,.void-card{background:var(--soft)}
@@ -1394,6 +1399,7 @@ const $=s=>document.querySelector(s);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
   copy:'M9 9h11v12H9zM15 6V3H4v12h2',
+  download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   reply:'M10 6 4 12l6 6M4 12h10a6 6 0 0 1 6 6',
   attach:'m20 11-8.5 8.5a6 6 0 1 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.8-2.8l8.5-8.5',
   goal:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
@@ -1713,6 +1719,11 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     db.batchSeed=true;
   }
   // 最终复查示例：验收通过但子 Bot 说没做成的，标题里单独算；Kiro 强度没设上时那一轮用默认强度并说明。
+  if(!db.fileDeliverySeed){
+    mainChat().messages.push(['me','帮我生成一份随机数据 CSV。',null,null,'09:45'],
+      ['bot','CSV 文件已做好，包含 id、name、age、city、score 这 5 列。','delivery',null,'09:46']);
+    db.fileDeliverySeed=true;
+  }
   if(!db.finalSeed){
     mainChat().messages.push(['bot','「写便签、导出合同清单 等 3 件」3 件都有结果：2 件完成，1 件没做成\n1. 写便签 · 已完成\n2. 导出合同清单 · 已完成：contracts-list.csv 已生成\n3. 合同合计 · 验收过了，但没做成：源文件 contracts.csv 不存在，没有算出合计，也没有写出 sum.txt'],
       ['me','你现在用的是什么模型？'],['bot','我现在用的是 claude-sonnet-5.5。\n\n（这次换了个默认设置才回上。）']);
@@ -1721,13 +1732,9 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   }
 
   // 2026-12-17：用左栏「+」开的会话由主 Bot 自己接待，能直接聊，不是任务，也不进主会话。
-  if(!db.moniChatSeed){
-    db.chats.push({id:'C-moni-1',ref:'',bot:'B1',title:'周末带孩子去哪玩',time:'昨天 21:40',visited:Date.now()-20*3600000,done:true,
-      messages:[['me','周末想带 5 岁的孩子出去玩半天，杭州附近有什么推荐？'],['bot','可以考虑这三处：\n1. 杭州动物园，半天刚好，孩子最爱看熊猫。\n2. 西溪湿地的亲子农场，能喂小羊。\n3. 浙江自然博物院，下雨也能去。\n要我按离你家近的顺序排一下吗？']]});
-    db.moniChatSeed=true;
-  }
+  for(const t of db.chats)if(t.bot==='B1'&&!isMain(t)&&!t.ref&&t.done&&!t.from)t.direct=true;
   db.batches??=[];
-  for(const j of db.jobs)if(!j.mainQuery)subFor(j);
+  for(const j of db.jobs)if(db.bots.find(b=>b.id===j.bot)?.sub)subFor(j);
   roleSeed();mineSeed();
   // H1：打字答卡。用户打「Markdown」，卡原地变成「你答了：Markdown」，气泡下挂小标，moni 不另发话。放在后面，打开就能看到。
   if(!db.fmtSeed){
@@ -1751,7 +1758,7 @@ const conversation=()=>db.chats.find(t=>t.id===db.currentChat);
 const mainChat=()=>db.chats.find(t=>t.id===MAIN_CHAT);
 const isMain=t=>t?.id===MAIN_CHAT;
 const mainBot=()=>db.bots.find(b=>!b.sub);
-const subChats=()=>db.chats.filter(t=>!isMain(t)&&!t.archived);
+const subChats=()=>db.chats.filter(t=>!isMain(t)&&!t.archived&&(t.direct||db.bots.find(b=>b.id===t.bot)?.sub));
 const wide=()=>matchMedia('(min-width:1160px)').matches;
 // 离线示例：贴近个人助理日常的子任务。agent 任务状态是静态的，不进入监控回放计时。
 function seedAgentTasks(){
@@ -1760,7 +1767,7 @@ function seedAgentTasks(){
   return [
     task('JOB-2','B3','运行中','订单导出加客户名称列','在订单导出 CSV 里加“客户名称”列，放在订单号后面，跑通导出测试。',
       [['10:31','收到任务'],['10:33','找到导出脚本 src/export/orders.ts'],['10:40','已加列，正在跑导出测试 2/3']],
-      [['bot','收到。先找订单导出的代码。'],['bot','导出逻辑在 `src/export/orders.ts`，客户名称按 customer_id 从客户表取。'],['bot','已加列，正在跑导出测试（2/3）。']],{ago:2,progress:2}),
+      [['bot','收到。先找订单导出的代码。'],['bot','导出逻辑在 `src/export/orders.ts`，客户名称按 customer_id 从客户表取。'],['bot','已加列，正在跑导出测试（2/3）。']],{ago:2,progress:2,delivery:'src/export/orders.ts',criteria:'导出时客户名称紧跟订单号，现有导出测试通过。'}),
     task('JOB-3','B6','等你决定','消息筛选：只留需要我回复的','把今天的群消息和私信筛一遍，只留需要我回复或拍板的。',
       [['10:12','读取今天的消息 126 条'],['10:20','筛出 9 条需要你回复'],['10:21','有 3 条消息需要澄清']],
       [['bot','今天共 126 条消息，筛出 9 条需要你回复。'],['bot','有 3 条“耗费录入提醒”拿不准：要算作需要你处理的吗？']],{ago:6,ask:'3 条“耗费录入提醒”要不要算作需要你处理？'}),
@@ -1779,19 +1786,23 @@ function seedAgentTasks(){
     task('JOB-11','B1','失败','写一个五子棋小游戏','你帮我写个五子棋的游戏',
       [['19:15','6 次都没排出能执行的安排，这件事还没开始做']],[],{ago:30}),
     task('JOB-Q','B1','已完成','查询儿童阅读活动','查一下本周的儿童阅读活动，按时间排序。',
-      [['15:31','搜索公开活动信息'],['15:33','查询结果已返回主对话']],[],{mainQuery:true,ago:35}),
+      [['15:31','搜索公开活动信息'],['15:33','查询结果已发回原会话']],[],{mainQuery:true,ago:35}),
     task('JOB-8','B6','已完成','本周周报素材整理','把本周完成的事和风险整理成周报素材。',
-      [['09:05','汇总本周会话和任务'],['09:12','已整理 5 条完成项、2 条风险']],
-      [['bot','已整理 5 条完成项、2 条风险，放在主会话里了。']],{ago:120})
+      [['09:05','汇总本周会话和任务'],['09:12','已整理 5 条完成项、2 条风险'],['09:14','收到修改要求'],['09:16','已核对周报素材.md 的顺序和内容']],
+      [['bot','已整理 5 条完成项、2 条风险。',null,null,'09:12'],
+       ['me','把两条风险放到最前面，保存成 Markdown。',null,null,'09:14'],
+       ['bot','已把两条风险移到开头，5 条完成项保留在后面。`周报素材.md` 已保存并通过检查。',null,null,'09:16']],{ago:120})
   ];
 }
 // 主对话直接执行的查询无需另建子会话。
 function subFor(j){
+  if(!db.bots.find(b=>b.id===j.bot)?.sub)return mainChat();
   let t=db.chats.find(c=>c.ref===j.id&&!isMain(c));
   if(!t){
     t={id:`S-${j.id}`,ref:j.id,bot:j.bot,title:j.title,brief:j.goal||j.config?.condition||'',time:j.log?.[0]?.[0]||now(),messages:j.seedMessages||[]};
     db.chats.push(t);
   }
+  if(j.goal&&t.messages[0]?.[0]!=='me')t.messages.unshift(['me',j.goal,null,null,t.time]);
   delete j.seedMessages;
   return t;
 }
@@ -1848,7 +1859,7 @@ function showChat(t){
 function talk(ref,live=false){
   if(incident(ref))return navigate('desk','events',ref);
   const job=jobFor(ref);
-  if(job){job.seen=true;return showChat(subFor(job))}
+  if(job){job.seen=true;return navigate('tasks','all',job.id)}
   const active=conversation(),bot=mainBot().id;
   const found=active.ref===ref&&!active.work&&active.bot===bot?active:db.chats.find(t=>t.ref===ref&&!t.work&&t.bot===bot&&!t.from&&!t.archived);
   const t=found||newChat(ref,bot);
@@ -1922,19 +1933,19 @@ function subRow(r){
 // 左栏只是会话入口：子会话按最近更新排一列，不分组、不筛选。右栏显示与任务页相同的任务列表。
 function subGroups(){
   const rows=subChats().map(subInfo).sort((a,b)=>b.order-a.order);
-  if(!rows.length)return `<div class="sub-empty">${icon('chat')}<p>还没有子会话</p><small>交给 ${esc(mainBot().name)} 的事会在这里出现。点上面的 + 可以和 ${esc(mainBot().name)} 另开一个会话。</small></div>`;
+  if(!rows.length)return `<div class="sub-empty">${icon('chat')}<p>还没有子会话</p><small>点上面的 + 可以和 ${esc(mainBot().name)} 另开一个会话。</small></div>`;
   return `<div class="sub-rows" role="list" aria-label="子会话">${rows.map(subRow).join('')}</div>`;
 }
 // 2026-12-17 用户：左栏「+」新建一个由主 Bot 接待的会话。它只进子会话列表，主会话的消息、任务、计数和上游线程都不动。
 function newMoniChat(){
   const t=newChat();
-  t.title='新会话';t.done=true;t.visited=Date.now();
+  t.title='新会话';t.direct=true;t.done=true;t.visited=Date.now();
   showChat(t);
 }
 // 台账：一句话交代的几件事是一组（batch）。单件不算组，界面上不显示。
 const batchById=id=>id?db.batches.find(b=>b.id===id&&db.jobs.filter(j=>j.batch===id).length>=2):undefined;
 function batchCount(id){
-  const jobs=db.jobs.filter(j=>j.batch===id),s=j=>subStatus(subFor(j));
+  const jobs=db.jobs.filter(j=>j.batch===id),s=j=>subStatus({ref:j.id});
   // 验收通过但子 Bot 自己说没做成（saidBlocked）的单独计数，不算完成。
   return {total:jobs.length,done:jobs.filter(j=>s(j)==='已完成'&&!j.saidBlocked).length,said:jobs.filter(j=>s(j)==='已完成'&&j.saidBlocked).length,failed:jobs.filter(j=>s(j)==='失败').length,
     live:jobs.filter(j=>['运行中','排队','等你决定'].includes(s(j))).length};
@@ -1971,35 +1982,13 @@ function showSide(focus='.sub-row'){
   if(db.foldBots){db.foldBots=false;save()}
   render();$(`.bot-nav ${focus}`)?.focus({preventScroll:true});
 }
-function sayInMain(id){
-  const t=db.chats.find(c=>c.id===id),main=mainChat();
-  if(!t)return;
-  main.input=[main.input,`关于子会话「${subInfo(t).title}」：`].filter(Boolean).join('\n');
-  showChat(main);
-  const input=$('#message');
-  if(input){input.focus();input.setSelectionRange(input.value.length,input.value.length);updateSend()}
-}
-function parallel(){
-  const draft=mainChat().input?.trim()||'';
-  modal('另开子会话',`<p>让 ${esc(mainBot().name)} 单独开一个子会话做这件事，主会话里你们可以继续聊别的。</p>
-    <label>要做的事<textarea id="parallelTask" maxlength="200" rows="3" placeholder="例如：把今天的消息里需要我回复的筛出来">${esc(draft)}</textarea></label>
-    <small>子会话出现在左侧「子会话」列表。做完或需要你拍板时，${esc(mainBot().name)} 会回主会话告诉你。</small>`,
-    btn('取消','close')+btn('开始','parallelSave','primary'));
-  $('#parallelTask').focus();
-}
-function parallelSave(input){
-  const text=input||$('#parallelTask').value.trim();
-  if(!text)return fail('请写下要做的事。');
+function parallelSave(text){
   const main=mainChat(),time=now(),bot=mainBot();
   const j={id:`JOB-${db.jobs.length+1}`,agent:true,state:'运行中',bot:bot.id,title:text.slice(0,40),goal:text,config:{condition:text},results:[],seen:true,origin:MAIN_CHAT,
-    updatedAt:Date.now(),progress:1,log:[[time,'从主会话另开子会话'],[time,'开始处理']],
-    seedMessages:[['bot','好的，我在这个子会话里单独做这件事。做完回主会话告诉你。']]};
-  db.jobs.unshift(j);subFor(j);
-  if(main.input?.trim()===text)main.input='';
-  if(input)main.messages.push(['me',input]);
-  main.messages.push(['bot',`我会单独做「${j.title}」，完成后告诉你。`,'lookup',[j.id]]);
-  if(input)return refreshChat(true);
-  refreshChat();toast('已另开子会话');
+    updatedAt:Date.now(),progress:1,log:[[time,'开始处理']]};
+  db.jobs.unshift(j);
+  main.messages.push(['me',text],['bot',`我会单独做「${j.title}」，完成后告诉你。`,'lookup',[j.id]]);
+  refreshChat(true);
 }
 function botSettings(focus=''){
   const b=db.bots.find(b=>!b.sub);
@@ -2057,7 +2046,7 @@ function finishBotEdit(message){
 }
 function threadMenu(){
   const t=conversation();
-  modal(isMain(t)?'主会话':'子会话',`${isMain(t)?`<p>${esc(mainBot().name)} 和你只用这一个会话长期对话。发完就能继续输入和发送。补充要求会合到原任务，新任务会单独进行。</p>`:`<p>${esc(subInfo(t).title)} · ${esc(botLabel(t.bot))} · ${subStatus(t)}</p>`}
+  modal(isMain(t)?'主会话':'子会话',`${`<p>${esc(isMain(t)?mainBot().name:t.title)} · 消息与草稿保存在当前会话。补充要求时，${esc(mainBot().name)} 会接着这里的任务处理。</p>`}
     <div class="tool-grid">${btn('上游会话','upstream','','trace')}${btn('活动与用量','activity','','health')}${btn('导出会话','thread:export','','doc')}${btn('搜索会话内容','history:0','','search')}
     ${btn('Bot 设置','botMenu:pick','','settings')}</div>`,btn('完成','close','primary'));
 }
@@ -2116,7 +2105,7 @@ function chatTools(){
   returnFocus=trigger;
   dialog.className='plus-menu';
   dialog.innerHTML=`<span hidden id="modalTitle">对话工具</span>
-    ${isMain(conversation())?btn('另开子会话','parallel','','plus'):''}${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('Show and tell','showFrame','','point')}`;
+    ${btn('附加文件','attach','','attach')}${btn('做到完成','goalMode','','goal')}${btn('Show and tell','showFrame','','point')}`;
   dialog.showModal();
   dialog.style.left=Math.max(4,Math.min(box.left,innerWidth-dialog.offsetWidth-6))+'px';
   dialog.style.top=Math.max(4,box.top-dialog.offsetHeight-6)+'px';
@@ -2214,10 +2203,6 @@ const roleHost={
     j.state='运行中';j.answer=label;delete j.ask;record(j,'你答：'+label);
     subFor(j).messages.push(['me',label],['bot','收到：'+label+'。我接着筛。']);return true;
   },
-  readonlyNote(t){
-    const j=jobFor(t.ref);
-    if(j?.choices&&j.state==='等你决定')return `这是 ${esc(botLabel(t.bot))} 的子会话。这里只能回答它问你的事，其他的回主会话告诉 ${esc(mainBot().name)}。`;
-    return t.messages.some(row=>row[2]==='proxy')?`这是 ${esc(botLabel(t.bot))} 的子会话。这里只能改 ${esc(mainBot().name)} 替你答的话，其他的回主会话告诉 ${esc(mainBot().name)}。`:''},
   seedJobs(){
     if(!db.bots.some(b=>b.id==='B5'))db.bots.push({id:'B5',sub:true,name:'核查助手',model:'默认模型',role:ROLE_BOTS['核查助手'].role});
     db.jobs.push({id:'JOB-9',agent:true,bot:'B5',state:'运行中',title:ROLE_TRIAGE.title,goal:ROLE_TRIAGE.goal,config:{condition:ROLE_TRIAGE.goal},results:[],seen:true,origin:MAIN_CHAT,
@@ -2396,14 +2381,18 @@ function showReviews(open){
   const back=$('.back-latest');
   if(back)back.hidden=open||feed.scrollHeight-feed.scrollTop-feed.clientHeight<100;
 }
+function reviewIds(){
+  const t=conversation();
+  return roleWaitingOrdered().filter(id=>isMain(t)||(t.ref&&roleHost.cardJob(id)===t.ref));
+}
 function conversationTabs(){
-  const count=roleWaitingOrdered().length;
-  return `<div class="conversation-tabs" role="group" aria-label="主会话视图">
+  const count=reviewIds().length;
+  return `<div class="conversation-tabs" role="group" aria-label="${isMain(conversation())?'主会话视图':'子会话视图'}">
     <button data-do="switchFeed:chat" aria-pressed="true">对话</button>
     <button data-do="switchFeed:reviews" aria-pressed="false" aria-controls="chat-reviews">审核与提问${count?`<span class="count">${count}</span>`:''}</button></div>`;
 }
 function reviews(){
-  const ids=roleWaitingOrdered();
+  const ids=reviewIds();
   return `<div class="scroll review-pane" id="chat-reviews" tabindex="0" aria-label="审核与提问" hidden><div class="review-list">
     ${ids.map(id=>roleBubble('roleCard',[id])).join('')||empty('暂时没有需要回复的事项')}</div></div>`;
 }
@@ -2543,9 +2532,6 @@ function roleRevokeCard(id){
 }
 function roleProxyCard(id){
   const n=esc(roleName()),r=db.roles;
-  if(id==='pass')return `<section class="box stack tight proxy-card pass" aria-label="${n} 没有代答"><div class="between"><strong>${n} 没有代答</strong><small>10:46</small></div>
-    <p>测试看护问：有 2 个用例在这台电脑上一直被跳过，要算失败告诉你吗？</p>
-    <small>你交代的原话、你的偏好和以前的决定里都找不到答案，已在主会话问你。</small>${r.ask?`<p class="picked">你答了：${esc(r.ask)}</p>`:link('去主会话回答','roleJump:ask')}</section>`;
   const p=ROLE_PROXY[id],s=r.proxy[id]||{};
   if(!p)return '';
   return `<section class="box stack tight proxy-card" aria-label="${n} 代答"><div class="between"><strong>${n} 代答</strong><small>${esc(p.time)} · 这个任务代答了 ${Object.keys(ROLE_PROXY).indexOf(id)+1} 次，最多 3 次</small></div>
@@ -2814,11 +2800,9 @@ document.addEventListener('keydown',ev=>{
 });
 // ===== 职责示例共用段结束 =====
 // ===== 任务页（从交互原型并入，按本稿样式重画）：任务列表 + 任务详情 =====
-// 列表就是左侧的子会话里的任务（每个任务一个子会话），状态、筛选和「等你决定」的数都和左侧、主会话同一个来源。
-// 任务详情按执行者展示工作项，点子 Bot 打开这件任务的子会话。
-// 常驻细查记录留在子会话；任务列表只收可打开任务详情的记录。
-const taskRows=()=>subChats().filter(t=>jobFor(t.ref)&&t.ref!==roleHost.job.triage)
-  .concat(db.jobs.filter(j=>j.mainQuery).map(j=>({ref:j.id,bot:j.bot,title:j.title}))).map(subInfo)
+// 任务列表独立于会话列表。主 Bot 自己执行任务不会创建子会话。
+const taskRows=()=>db.jobs.filter(j=>j.id!==roleHost.job.triage)
+  .map(j=>subInfo({ref:j.id,bot:j.bot,title:j.title}))
   .sort((a,b)=>(b.time||'').localeCompare(a.time||'')||b.order-a.order);
 // 这个任务在主会话里还没处理的卡（算在主会话 N 里，不重复算进子会话 M）。
 function taskMainCards(jobId){
@@ -2864,9 +2848,10 @@ function taskChanges(j){
 const W=(who,time,status,title,line,more={})=>({who,time,status,title,line,...more});
 const WORK_SEED={
   'JOB-Q':[
-    W('moni','15:31','done','接下这件事','查一下本周的儿童阅读活动，按时间排序。'),
-    W('moni','15:32','done','搜索网页','本周儿童阅读活动'),
-    W('moni','15:33','done','把结果告诉你','查询结果已返回主对话',{result:true,text:'本周有两场活动可选（示例）。\n\n- **周六 10:00**　图书馆亲子绘本共读\n- **周日 14:00**　社区书屋故事会'})
+    W('moni','15:31','done','接下这件事','查一下本周的儿童阅读活动，按时间排序。',{text:'查一下本周的儿童阅读活动，按时间排序。'}),
+    W('moni','15:31','done','收到请求',''),
+    W('moni','15:32','done','搜索网页','本周儿童阅读活动',{tool:'web_search',ok:true,sources:[{title:'图书馆亲子绘本共读',url:'https://example.org/library',snippet:'周六 10:00 开始，面向亲子家庭。'},{title:'社区书屋故事会',url:'https://example.org/books',snippet:'周日 14:00 开始。'}]}),
+    W('moni','15:33','done','把结果告诉你','查询结果已发回原会话',{result:true,text:'本周有两场活动可选（示例）。\n\n- **周六 10:00**　图书馆亲子绘本共读\n- **周日 14:00**　社区书屋故事会'})
   ],
   'JOB-2':[
     W('moni','10:30','done','收到你的请求',ROLE_CODE_ASK,{text:'你在主会话 10:30 说：\n「'+ROLE_CODE_ASK+'」'}),
@@ -2911,12 +2896,12 @@ const WORK_SEED={
   ],
   'JOB-11':[
     W('moni','19:14','done','接下这件事','你帮我写个五子棋的游戏',{text:'你帮我写个五子棋的游戏'}),
-    W('moni','19:14','failed','第 1 次安排没排出','没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事']}),
-    W('moni','19:14','failed','第 2 次安排没排出','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
-    W('moni','19:14','failed','第 3 次安排没排出','验收标准写得不对',{raw:['acceptance.checks[1]: text 需要 1 到 200 字']}),
-    W('moni','19:15','failed','第 4 次安排没排出','换了个新对话重来，还是没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事'],text:'前 3 次在同一个对话里改不过来，第 4 次换了个新对话重来。'}),
-    W('moni','19:15','failed','第 5 次安排没排出','子 Bot 的设置写得不对',{raw:['subBot.folder 必须包含任务工作区 ~/MonitorBot/workspace/JOB-11']}),
-    W('moni','19:15','failed','第 6 次安排没排出','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
+    W('moni','19:14','failed','第 1 次方案未通过检查','没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事']}),
+    W('moni','19:14','failed','第 2 次方案未通过检查','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
+    W('moni','19:14','failed','第 3 次方案未通过检查','第 2 项验收条件要匹配的文字必须为 1 到 200 字',{raw:['acceptance.checks[1]: text 需要 1 到 200 字']}),
+    W('moni','19:15','failed','第 4 次方案未通过检查','换了个新对话重来，还是没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事'],text:'前 3 次在同一个对话里改不过来，第 4 次换了个新对话重来。'}),
+    W('moni','19:15','failed','第 5 次方案未通过检查','子 Bot 的工作目录没有包含任务文件夹',{raw:['subBot.folder 必须包含任务工作区 ~/MonitorBot/workspace/JOB-11']}),
+    W('moni','19:15','failed','第 6 次方案未通过检查','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
     W('moni','19:15','failed','没做成，告诉你了','6 次都没排出能执行的安排，这件事还没开始做',{result:true,text:'主 Bot 6 次都没排出能执行的安排，这件事还没开始做。可以回主对话补充要求后重试。',files:[['工作文件夹','~/MonitorBot/workspace/JOB-11']]})
   ]
 };
@@ -2995,14 +2980,18 @@ function taskNow(j){
   for(const g of taskWork(j))for(const x of g.items)if(['running','ask'].includes(x.status)&&(!now||x.time>=now.time))now={...x,name:g.name};
   return now||taskLatest(j);
 }
+function hasWorkDetail(x){
+  return x.status!=='ask'&&!!(x.text||x.tool||x.checks?.length||x.files?.length||x.answered||x.raw?.length||x.act);
+}
 function workItemHtml(j,g,x,k){
   // 工作项列表的一行：一行标题、一行说明、状态、时间。点一项进「工作项详情」这一层（不就地展开）。
   // 等你决定的那一项不跳走：卡就放在这一行下面，就地能答。
   const key=`${g.who}.${k}`,[label,glyph]=WORK_MARK[x.status];
   const head=`<span class="work-state" data-status="${x.status}" aria-hidden="true">${glyph?icon(glyph):''}</span>
-    <span class="grow"><strong>${esc(x.title)}</strong>${x.line?`<span class="work-line">${esc(x.line)}</span>`:''}</span>
+    <span class="grow"><strong title="${esc(x.title)}">${esc(x.title)}</strong>${x.line?`<span class="work-line" title="${esc(x.line)}">${esc(x.line)}</span>`:''}</span>
     <time>${esc(x.time)}</time><span class="sr-only">，${label}</span>`;
   if(x.status==='ask')return `<li class="work-item" data-status="ask" data-work="${key}" id="work-ask-${j.id}" tabindex="-1"><div class="work-head">${head}</div>${x.card?`<div class="work-detail">${x.card}</div>`:''}</li>`;
+  if(!hasWorkDetail(x))return `<li class="work-item" data-status="${x.status}" data-work="${key}"><div class="work-head">${head}</div></li>`;
   return `<li class="work-item" data-status="${x.status}" data-work="${key}"><button type="button" class="work-head" data-do="roleWorkOpen:${key}">${head}<span class="sr-only">，看详情</span><span class="work-go" aria-hidden="true">${icon('right')}</span></button></li>`;
 }
 // 工作项详情：做了什么、调用的工具（参数已打码、返回）、验收依据、相关文件、卡的结果。长内容折叠，截断写明截了多少。
@@ -3023,17 +3012,17 @@ function workIo(label,v){
 }
 function workDetailHtml(j,r,groups,key){
   const [who,k]=key.split('.'),g=groups.find(g=>g.who===who),x=g?.items[+k];
-  if(!x||x.status==='ask')return '';
+  if(!x||!hasWorkDetail(x))return '';
   const [label,glyph]=WORK_MARK[x.status];
   const sec=(h,body)=>body?`<section class="work-sec"><h3>${h}</h3>${body}</section>`:'';
   return `<div class="work-page">
-    <button type="button" class="link work-back" data-do="roleWorkBack">${icon('left')}返回「${esc(r.title)}」</button>
+    <button type="button" class="link work-back" data-do="roleWorkBack">${icon('left')}返回</button>
     <h1 tabindex="-1" class="work-title" aria-label="${esc(x.title)}，${label}">
       <span class="work-state" data-status="${x.status}" aria-hidden="true">${glyph?icon(glyph):''}</span><span>${esc(x.title)}</span>
     </h1>
-    ${x.line?`<p class="work-gist">${esc(x.line)}</p>`:''}
-    ${j.mainQuery&&x.result&&x.text?sec('查询结果',demoReply(x.text)):sec('做了什么',x.text?workLong(x.text):'')}
-    ${sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
+    ${x.line&&!(x.text||"").trim().startsWith(x.line.replace(/…$/,""))?`<p class="work-gist">${esc(x.line)}</p>`:''}
+    ${j.mainQuery&&x.result&&x.text?sec('查询结果',demoReply(x.text)):x.text?workLong(x.text):''}
+    ${x.sources?sec('搜索结果',`<ul class="work-sources">${x.sources.map(v=>`<li><small>${esc(new URL(v.url).hostname)}</small><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a><p>${esc(v.snippet)}</p></li>`).join('')}</ul>`)+sourceDetails('调用记录',`<code>web_search</code>${workIo('参数',{text:JSON.stringify({query:x.line},null,2)})}${workIo('返回',{text:JSON.stringify({results:x.sources},null,2)})}`):sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
     ${sec('验收依据',x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}${c.note?`（${esc(c.note)}）`:''}</li>`).join('')}</ul>`:'')}
     ${sec('相关文件',x.files?.length?`<dl class="work-files">${x.files.map(([l,p])=>`<div><dt>${esc(l)}</dt><dd><code>${esc(p)}</code></dd></div>`).join('')}</dl>`:'')}
     ${sec('卡的结果',x.answered?`<p>${esc(x.answered)}</p>`:'')}
@@ -3087,7 +3076,7 @@ function workBack(){
 }
 function taskRowHtml(r,rail){
   const open=(rail?'roleTaskOpen:':'pick:')+r.t.ref;
-  const active=rail?r.t===conversation():r.t.ref===selected;
+  const active=rail?r.t.ref===conversation().ref:r.t.ref===selected;
   const line=taskStep(r,jobFor(r.t.ref)),time=r.time?.replace(/^(\d{2}:\d{2}):\d{2}$/, '$1')||'时间未知';
   return `<button class="item task-row" data-group="${r.group}" data-do="${esc(open)}" ${current(active)}>
     <span class="grow">
@@ -3183,7 +3172,15 @@ function bubble(t,row,i){
   const tools=`<div class="msg-tools">${log?'':time}${tool('复制消息','copy','messageCopy')}${tool('引用消息','reply','messageQuote')}${mine?tool('重新编辑','edit','reuse'):''}</div>`;
   if(log)return `<div class="activity-line" data-msg="${i}" data-kind="${state}">${icon(state==='alert'?'risk':state==='restored'?'done':'clock')}${html}${time}${tools}</div>`;
   const end=html.lastIndexOf('</');
-  return html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
+  const message=html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
+  if(row[2]!=='delivery')return message;
+  const csv='id,name,age,city,score\n1,Lin,29,Shanghai,86\n2,Li,31,Hangzhou,92\n';
+  return message+`<article class="chat-bubble file-message" data-msg="file-${i}">
+    <div class="chat-file"><b aria-hidden="true">CSV</b><span>random.csv</span></div>
+    <div class="msg-tools">${time}
+      <a class="file-action" href="data:text/csv;charset=utf-8,${encodeURIComponent(csv)}" download="random.csv">${icon('download')}下载</a>
+      <button type="button" title="引用消息" aria-label="引用消息" data-do="messageQuote:${i}:file">${icon('reply')}</button>
+    </div></article>`;
 }
 // 引用只预览正文，发送时仍带上原始片段。
 function quotePreview({author,text}){
@@ -3215,6 +3212,16 @@ function messageBody(t,[who,text,kind,refs],i){
   const quote=kind==='eventQuote'&&incident(refs[0]);
   const links=quote?`<div class="row tight">${link('引用异常 · '+quote.title,'roleAnomaly:'+quote.id)}</div>`:kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('看任务 · '+jobFor(id).title,'roleTaskOpen:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看 AI 述求','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
   const mine=who==='me',file=t.attachments?.[i],reply=kind==='replyTo'&&refs;
+  const job=i===0&&mine&&!isMain(t)&&jobFor(t.ref);
+  if(job&&t.brief){
+    const origin=job.origin||MAIN_CHAT;
+    return `<div class="chat-bubble out"><div class="bubble mine"><div class="handoff">
+      <div class="handoff-source">来自 ${link(origin===MAIN_CHAT?'主会话':'原会话','resumeChat:'+origin)} · ${esc(mainName())} 交办</div>
+      <div>${esc(t.brief)}</div>
+      ${job.delivery?`<p>交付 · ${esc(job.delivery)}</p>`:''}
+      ${job.criteria?`<details><summary>交办详情</summary><p>验收 · ${esc(job.criteria)}</p></details>`:''}
+    </div></div></div>`;
+  }
   const tag=mine&&kind==='answered'?`<span class="answered-tag">答了「${esc(roleCardTitle(refs[0]))}」</span>`:'';
   const snippet=reply?`<span class="sent-quote">${esc(reply.author)} · ${quotePreview(reply)}</span>`:'';
   return `<div class="chat-bubble ${mine?'out':''}"><div class="bubble ${mine?'mine':''}">${snippet}${mine||!text?esc(text):demoReply(text)}${file?`<br>${link(file.name,`preview:${file.id}`)}`:''}${links}</div>${tag}
@@ -3761,9 +3768,7 @@ function contextLine(t){
 }
 function botHeading(){
   const t=conversation(),side=square(wide()?db.foldBots?'展开侧栏':'收起侧栏':'查看会话','panel','sidebar');
-  const info=isMain(t)?null:subInfo(t);
-  const left=isMain(t)?conversationTabs()
-    :`${btn('主会话','main','compact ghost back-main','left')}<span class="sub-heading truncate" title="${esc(info.title)}">${esc(info.title)}</span>${t.ref||db.bots.find(b=>b.id===t.bot)?.sub?pill(info.status,info.color):''}`;
+  const left=conversationTabs();
   return `<div class="line grow">${side}${left}</div>
     <div class="actions">
       ${square('会话设置','more','threadMenu')}<span class="rail-toggle">${square(mobile()?'查看详情':db.foldRail?'展开详情栏':'收起详情栏','panel','railToggle')}</span></div>`;
@@ -3864,20 +3869,6 @@ function showJob(id){
     <section><h3>执行过程 · ${steps.length} 步</h3><ol class="log">${steps.join('')}</ol></section>`,
     btn('关闭','close'),false,back?()=>showDrawer(drawerFilter,drawerQuery):null);
 }
-function taskReturn(t){
-  const linked=db.jobs.filter(j=>j.origin===t.id);
-  const asks=j=>j.agent?j.state==='等你决定':!j.done&&j.wait,live=j=>j.agent?j.state==='运行中':!j.done;
-  const j=linked.find(asks)||linked.find(live)||linked.find(j=>!j.agent&&!j.seen);
-  if(!j)return '';
-  return `<button data-do="jobInfo:${j.id}">${icon('clock')}<span class="grow truncate">${esc(j.title)}${j.agent?'':` · ${j.results.length}/3`}</span>${badge(jobStatus(j))}${icon('right')}</button>`;
-}
-function agentCard(j){
-  const note={运行中:'正在处理…',排队:'已排队，执行者空闲后开始。',等你决定:'有一处需要你拍板。',已暂停:'已暂停，进度已保存。',已完成:'已完成。',失败:'没能完成，原因见上方。'}[j.state];
-  return `<div class="decision"><p class="prompt-line">${esc(note)}</p>
-    ${j.state==='运行中'?`<progress aria-label="进度" class="job-progress" max="3" value="${j.progress||1}"></progress>`:''}
-    ${j.ask?`<p>${esc(j.ask)}</p>`:''}
-    ${j.ask&&j.choices&&j.state==='等你决定'?`<div class="row tight">${link('在主会话里答','roleJump:subask')}</div>`:''}</div>`;
-}
 function welcome(){
   return `<div class="welcome"><h2>今天要我帮你做点什么？</h2><small>${esc(currentBot().name)} · 你的个人助理 · 离线演示，仅使用示例回答和本地记录</small></div>`;
 }
@@ -3897,7 +3888,7 @@ function chatCard(t){
     return `<div class="row tight">${choices.map(x=>btn(x,`answer:${x}`,'compact')).join('')}${!t.work.type?btn('查看支持的示例','examples','compact'):''}${t.work.type==='stock'?btn('登记能力','register'):''}${link('取消','abandon','secondary')}</div>`;
   }
   const m=monitor(t.ref),e=incident(t.ref),j=jobFor(t.ref),g=gapById(t.ref);
-  if(j?.agent)return agentCard(j);
+  if(j?.agent)return '';
   if(j)return `<div id="jobCard" class="stack tight job-card" aria-live="polite">${jobCard(j)}</div>`;
   if(m||g||e){
     const part=m&&m.active&&(!m.draft||t.live)?liveCard(m):m?monitorDetail(m,true):g?gapDetail(g):eventDetail(e,true);
@@ -3952,8 +3943,7 @@ function chatPage(){
   for(const row of messages)if(!row[4]){row[4]=stamp;changed=true}
   if(changed)save();
   const blank=!messages.length&&!t.work&&!t.ref&&!t.from;
-  const readonly=!isMain(t)&&!!currentBot().sub;
-  const placeholder=t.replyTo?'输入回复…':t.work?'补充或修改提醒条件…':e?'询问原因或下一步…':j?'询问任务进度或结果…':blank?'交代一件事，或问我任何问题…':'输入消息…';
+  const placeholder=t.replyTo?'输入回复…':t.work?'补充或修改提醒条件…':e?'询问原因或下一步…':blank?'交代一件事，或问我任何问题…':'输入消息…';
   const card=chatCard(t);
   const latest=messages.at(-1);
   const summaryShown=t.work?.summary&&latest?.[2]==='summary';
@@ -3962,7 +3952,6 @@ function chatPage(){
     <section class="panel column chat-main ${blank?'blank-chat':''}" aria-label="${esc(currentBot().name)}">
     <div class="between chat-heading">${botHeading()}</div>
     <div class="scroll transcript ${blank?'is-empty':''}" tabindex="0" aria-label="对话消息"><div class="stack">
-      ${!isMain(t)&&t.brief?`<div class="box sub-brief"><small>${esc(mainBot().name)} 交代给 ${esc(botLabel(t.bot))}${t.time?' · '+esc(t.time):''}</small><p>${esc(t.brief)}</p></div>`:''}
       ${(t.links||[]).map(id=>link(`查看协作对话 · ${id}`,`resumeChat:${id}`)).join('')}
       ${start?link(`加载更早消息 · 还有 ${start} 条`,'earlier','history-load'):''}
       ${chatRuns(t,messages,start,end,card)}
@@ -3971,13 +3960,13 @@ function chatPage(){
         ${t.outgoing.unknown?btn('重试原消息','retryOriginal','compact'):''}</div>`:''}
       <!-- 每条消息独立核对回执。改写草稿后清除上次拒绝发送的提示，送达情况未知的消息保留重试入口。 -->
     </div></div>
-    ${isMain(t)?reviews():''}
-    <div class="write-area"><button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="job-return">${isMain(t)?'':taskReturn(t)}</div>${readonly?`<div class="write sub-readonly" role="note"><p>${roleHost.readonlyNote(t)||`这是 ${esc(currentBot().name)} 的子会话，只读。要补充或改方向，回主会话告诉 ${esc(mainBot().name)}。`}</p>${btn('在主会话里说','sayInMain:'+t.id,'primary compact','chat')}</div>`:`<div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
+    ${reviews()}
+    <div class="write-area"><button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
       <div class="composer-line">${square('对话工具与附件','plus','chatTools')}
-        <textarea rows="1" id="message" aria-label="给 ${esc(currentBot().name)} 发消息" maxlength="600" placeholder="${placeholder}">${esc(t.input||'')}</textarea>
+        <textarea rows="1" id="message" aria-label="给 ${esc(mainBot().name)} 发消息" maxlength="600" placeholder="${placeholder}">${esc(t.input||'')}</textarea>
         <button class="btn primary send-message" title="${db.botDown?'暂存':'发送 · Enter（Shift + Enter 换行）'}" data-do="send">${db.botDown?'暂存':'发送'}</button>
       </div>
-    </div>`}${blank?starters():''}</div></section>
+    </div>${blank?starters():''}</div></section>
     <aside class="panel scroll rail" aria-label="任务与异常">${railPanel()}</aside></div>`;
 }
 function refreshChat(focus=false){
@@ -4182,7 +4171,7 @@ function sendMessage(value){
     const tasks=text.includes('任务');
     if(!tasks)return reply('在「任务」页搜索“待回复”可查需要你回答的任务。异常在「异常」页，监控草稿和缺的数据来源在「监控」页。');
     const rows=taskRows(),n=k=>rows.filter(r=>r.group===k).length;
-    return reply(`现在有 ${n('run')} 个进行中、${n('ask')} 个待回复、${n('done')} 个已完成。每个任务一个子会话，在左侧「子会话」里查看。`,
+    return reply(`现在有 ${n('run')} 个进行中、${n('ask')} 个待回复、${n('done')} 个已完成。可以在任务列表查看。`,
       rows.filter(r=>r.group==='ask').map(r=>jobFor(r.t.ref)?.id).filter(Boolean).slice(0,3));
   }
   if(/^(发起|开始|新建)(长任务|任务|回放|历史回放)$/.test(text))return reply('任务仅供查看，已有任务会自动显示在任务栏。');
@@ -5331,7 +5320,6 @@ function tickJobs(){
   save();
   if($('#taskDrawer'))refreshDrawer();
   if(view!=='chat')return;
-  $('.job-return').innerHTML=taskReturn(conversation());
   document.querySelectorAll('[data-attention]').forEach(el=>{
     const bot=db.bots.find(b=>b.id===el.dataset.attention);
     if(bot)el.innerHTML=botAttention(bot);
@@ -5619,9 +5607,6 @@ function action(value){
       for(const j of jobs){j.state='已暂停';record(j,'按你的要求整组暂停，进度已保存')}
       save();render();return toast(jobs.length?`已暂停这组的 ${jobs.length} 件`:'这组没有可暂停的');
     }
-    case 'sayInMain':return sayInMain(id);
-    case 'parallel':closeModal();return parallel();
-    case 'parallelSave':return parallelSave();
     case 'talk':{
       talk(id);
       const details=$('#jobCard details');
@@ -5680,15 +5665,14 @@ function action(value){
     case 'cite':conversation().attachment=id;return refreshChat(true);
     case 'detach':delete conversation().attachment;return refreshChat(true);
     case 'messageQuote':{
-      const t=conversation(),row=chatMessages(t)[Number(id)],text=messageText(Number(id));
+      const t=conversation(),row=chatMessages(t)[Number(id)],text=arg==='file'?'文件：random.csv':messageText(Number(id));
       if(!text)return;
-      const dest=!isMain(t)&&currentBot().sub?mainChat():t;
+      const dest=t;
       const chars=Array.from(text);
       dest.replyTo={author:row[0]==='me'?'我':currentBot().name,text:chars.length>4000?chars.slice(0,3999).join('')+'…':text};
       if(row[2]==='notice'&&row[3]?.[0]==='G-0')dest.replyTo.calendar=true;
       if(row[2]==='modelErr')dest.replyTo.modelError=Number(id);
       delete dest.eventRef;
-      if(dest!==t){save();return showChat(dest)}
       const y=$('.transcript').scrollTop;refreshChat(true);$('.transcript').scrollTop=y;return;
     }
     case 'dropReply':{

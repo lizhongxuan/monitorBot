@@ -119,6 +119,20 @@ export function briefView(row: Pick<SubRow, "brief" | "request" | "title">): { l
   return { line: line || row.title, ...(full ? { full } : {}), label: row.brief ? "看完整任务说明" : "看交代时的原文" };
 }
 
+/** A later change must not rewrite the initial handoff above the conversation. */
+export function handoffView(task: TaskView, files: readonly string[] = []) {
+  const brief = task.revision > 1 ? task.originalBrief : task.brief;
+  const content = brief?.trim() || task.originalRequest || task.request || task.title;
+  const [first, ...rest] = content.split("\n");
+  const goal = brief ? first!.replace(/^要做什么：/, "") : first!;
+  const delivery = brief && rest.find(line => line.startsWith("产物和位置："));
+  const fullOutput = delivery?.slice("产物和位置：".length);
+  // When the receipt names the artifact, leave the longer specification in the disclosure.
+  const output = files.length && files.every(file => fullOutput?.includes(file)) ? files.join("、") : fullOutput;
+  const details = rest.filter(line => (line !== delivery || output !== fullOutput) && line.trim() && line.trim() !== goal);
+  return { content, goal, output: output === goal ? undefined : output, details };
+}
+
 /** R7: the stages a task goes through, as the sub-session shows them. */
 export const TASK_STAGES = ["已受理", "安排执行者", "执行中", "验收", "完成"] as const;
 /**
@@ -230,8 +244,12 @@ export const fromLegacy = (status: ChatSummary["status"] | null | undefined): Ta
 
 const later = (a: string, b: string) => (Date.parse(a) || 0) >= (Date.parse(b) || 0) ? a : b;
 
-// Merge the three sources. One task has one session; a task row wins over its
-// session row for status because tasks carry the executor's receipts.
+// Task receipts can enrich a worker transcript, but cannot create a conversation.
+export function conversationRows(rows: readonly SubRow[]) {
+  return rows.filter(r => r.triage || (!!r.chatId && (!r.taskId || r.ownerKind === "sub")));
+}
+
+// Merge by session or task id. The task carries the executor's latest receipts.
 export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
   tasks: TaskView[]; sessions: SessionView[]; legacy: ChatSummary[]; mainId: string | null; mainName: string;
 }): SubRow[] {
@@ -239,9 +257,6 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
   // R9 (live 4170: "moni 交代给 moni"): a task is the main Bot's until a sub-Bot is bound; that is arranging, not doing.
   const exec = (owner: { kind: "main" | "sub"; name: string }, status?: TaskStatus) => owner.kind === "sub" ? owner.name
     : status === "QUEUED" ? ARRANGING : status === "FAILED" ? NOT_ARRANGED : mainName;
-  // Every sub-session is read-only (TODO PA-03; the server answers 403 for a
-  // task's sub-session): changes are said in the main session. A sub session
-  // without a task is a migrated old chat.
   for (const s of sessions) {
     if (s.kind !== "sub" || s.id === mainId) continue;
     // 2026-12-17: a session opened with the left 「+」 is the main Bot's own and can be talked in.
@@ -249,7 +264,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     const legacy = !s.taskId && !direct;
     rows.set(s.id, { id: s.id, chatId: s.id, taskId: s.taskId, receipt: s.receipt, title: s.title || (legacy ? "旧对话" : ""),
       exec: legacy ? "旧对话" : direct ? mainName : exec(s.owner, s.status), ownerKind: legacy ? "legacy" : s.owner.kind, status: s.status, summary: "",
-      updatedAt: s.updatedAt, readOnly: !direct, ...(direct ? { direct } : {}) });
+      updatedAt: s.updatedAt, readOnly: !direct && !(s.taskId && s.owner.kind === "sub"), ...(direct ? { direct } : {}) });
   }
   for (const t of tasks) {
     if (t.sessionId && t.sessionId === mainId) continue;
@@ -272,7 +287,7 @@ export function buildSubRows({ tasks, sessions, legacy, mainId, mainName }: {
     rows.set(key, { id: key, chatId: t.sessionId ?? old?.chatId ?? null, taskId: t.id, receipt: t.receipt, title: t.title,
       exec: exec(t.owner, t.status), ownerKind: t.owner.kind, status: t.status, summary: stop || t.summary, ...(stop ? { stopped:true } : {}),
       updatedAt: old ? later(t.updatedAt, old.updatedAt) : t.updatedAt, attempt: t.attempt, revision: t.revision,
-      readOnly: true, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
+      readOnly: t.owner.kind !== "sub" || !t.sessionId, ...(t.request ? { request: t.request } : {}), ...(t.brief ? { brief: t.brief } : {}), ...(t.monitor ? { monitor: t.monitor } : {}),
       ...(t.goal && t.goal.total >= 2 ? { goal: t.goal } : {}), ...(t.report ? { report: t.report } : {}),
       // Retest H P2: an ended task's leftover card is not 待回复.
       ...((t.confirmation || t.toolBlocked) && !["NEEDS_CONFIRM", "DONE", "FAILED", "CANCELLED"].includes(t.status) ? { asks: true } : {}),

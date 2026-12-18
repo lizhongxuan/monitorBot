@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COUNT_KEYS } from "../../../server/monitor/tasks.ts";
 import { assistantApi, validateAssistantName } from "./assistant";
 import { beginMessage, finishMessage, readDraft, saveDraft } from "./draft-storage";
-import { appendLine, batchLabel, briefHead, briefView, buildSubRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
+import { appendLine, batchLabel, briefHead, briefView, handoffView, buildSubRows, conversationRows, countTasks, doneHead, fromLegacy, goalBatches, groupRows, hashTask, hashWork, mergeTasks, recentRows, rowBot, rowLine, rowMeta, sayInMainPrefix, statusMeta, subBots, taskHash, taskRows, taskStepText, type SubRow } from "./sessions";
 import type { ChatSummary } from "./chat-contract";
 import { TASK_STATUSES, type SessionView, type TaskStatus, type TaskView } from "./task-contract";
 
@@ -17,6 +17,17 @@ function task(status: TaskStatus, extra: Partial<TaskView> = {}): TaskView {
 const chat = (id: string, status: ChatSummary["status"] = "READY", updated = at(1)): ChatSummary => ({ id, title: "旧 " + id, status, updatedAt: updated });
 
 describe("F3 round 2: 等你决定 跨窗口计数轮询", () => {
+  it("主 Bot 的查询和旧任务不占用会话列表，手动会话和已分派的子 Bot 记录仍可打开", () => {
+    const owner = { kind: "main", botId: null, name: "moni" } as const;
+    const worker = task("RUNNING");
+    const tasks = [worker, task("DONE", { owner, sessionId: null }), task("QUEUED", { owner, sessionId: "old" })];
+    const manual: SessionView = { id: "manual", title: "新会话", kind: "sub", owner, direct: true, taskId: null,
+      receipt: null, parentId: "main", status: "DONE", updatedAt: worker.updatedAt, createdAt: worker.createdAt };
+    const rows = buildSubRows({ tasks, sessions: [manual], legacy: [], mainId: "main", mainName: "moni" });
+    expect(conversationRows(rows).map(r => r.id).sort()).toEqual(["manual", worker.sessionId].sort());
+    expect(taskRows(rows).map(r => r.taskId).sort()).toEqual(tasks.map(t => t.id).sort());
+  });
+
   it("计数轮询间隔不超过 5 秒（配 5 秒的任务列表轮询，满足 P12 的 5 秒内）", async () => {
     const { PENDING_POLL_MS } = await import("./pending-contract");
     expect(PENDING_POLL_MS).toBeLessThanOrEqual(5_000);
@@ -51,10 +62,18 @@ describe("子会话分组、排序与筛选", () => {
     });
     expect(rows.map(r => r.id).sort()).toEqual(["chat-a", "chat-m", "old", "task:" + t2.id].sort());
     const a = rows.find(r => r.id === "chat-a")!;
-    expect(a).toMatchObject({ status: "RUNNING", title: t1.title, readOnly: true, exec: "代码助手" });
+    expect(a).toMatchObject({ status: "RUNNING", title: t1.title, readOnly: false, exec: "代码助手" });
     expect(rows.find(r => r.id === "chat-m")).toMatchObject({ readOnly: true, exec: "moni", ownerKind: "main" });
     expect(rows.find(r => r.id === "old")).toMatchObject({ readOnly: true, ownerKind: "legacy", status: "RUNNING" });
     expect(rows.find(r => r.id === "task:" + t2.id)?.chatId).toBeNull();
+  });
+  it("the first handoff stays with the original assignment after a revision", () => {
+    const first = "要做什么：写随机数据\n产物和位置：random.csv\n怎么算做完：共 10 行";
+    const view = handoffView(task("DONE", { revision: 2, originalBrief: first, brief: "要做什么：加一列", request: "加一列" }));
+    expect(view).toEqual({ goal: "写随机数据", output: "random.csv", details: ["怎么算做完：共 10 行"], content: first });
+    expect(handoffView(task("DONE", { brief: first.replace("random.csv", "工作区内的 random.csv，UTF-8") }), ["random.csv"]))
+      .toMatchObject({ output: "random.csv", details: ["产物和位置：工作区内的 random.csv，UTF-8", "怎么算做完：共 10 行"] });
+    expect(handoffView(task("DONE", { revision: 2, originalRequest: "第一版", brief: "第二版" })).goal).toBe("第一版");
   });
   it("R9：子 Bot 绑定前不写「moni 交代给 moni」，执行者是正在安排子 Bot；说明一行在外、全文可展开", () => {
     const rows = (t: TaskView) => buildSubRows({ tasks: [t], sessions: [], legacy: [], mainId: null, mainName: "moni" })[0]!;
