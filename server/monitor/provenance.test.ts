@@ -17,6 +17,8 @@ import { parseAnswer, parsePlan, planPrompt, PROPOSAL_LABEL } from "./managed-bo
 import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
 import { savePreference } from "./memory/preferences.ts";
 import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
+import { planWork } from "../routes/monitor/assistant-actions.ts";
+import { prefix } from "../routes/monitor/native-bots.ts";
 
 let n = 0;
 const piece = (body: string, extra: Partial<TaskSource> = {}): TaskSource => {
@@ -321,8 +323,54 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     const targets = await tx(t => activeTargets(t, chat));
     const target = targets.findIndex(x => x.id === made!.id) + 1;
     const next = await tx(t => beginRouting(t, actor, { chat, bot: "dev", message: "月报再加一列来源", requestId: randomUUID(), digest: "e".repeat(64), targets }));
-    await tx(t => finishRouting(t, actor, "http://127.0.0.1:9", next.routingId, { action: "update", target, delta: "加来源列" }));
+    // release 31e42a0: the delta must be the owner's own words ("A model cannot invent the amendment").
+    await tx(t => finishRouting(t, actor, "http://127.0.0.1:9", next.routingId, { action: "update", target, delta: "再加一列来源" }));
     expect((await tx(t => taskSources(t, made!.id, 2))).map(p => [p.revision, p.speaker, p.body]))
       .toEqual([[1, "user", "单独再做一份月报"], [1, "unknown", expect.stringContaining("周报附上客户明细")], [2, "user", "月报再加一列来源"]]);
+  });
+
+  it("R2b: a routed message split into items keeps follow:<turn>:<i> keys, fixes them in monitor_dispatch_children, and each item's own words back a proxy answer", async () => {
+    const chat = await tx(t => ensureMainSession(t));
+    const origin = "http://127.0.0.1:9";
+    const begin = (message: string, reply?: { author: string; text: string }) => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message,
+      semantic: true, primary: true, targets: await activeTargets(t, chat, true), requestId: randomUUID(), digest: "f".repeat(64), ...(reply ? { reply } : {}) })).routingId);
+    const asked = await begin("帮我整理两份客户表");
+    await tx(t => finishRouting(t, actor, origin, asked, { action: "ask", text: "两份表分别要怎么处理？" }));
+    const a = "把一月的订单表按客户去重", b = "把二月的退款表导出成 CSV";
+    const said = a + "，再" + b;
+    const turn = await begin(said, { author: "moni", text: "退款表只留金额列" });
+    const items = () => [{ kind: "task" as const, quote: a }, { kind: "task" as const, quote: b }];
+    await tx(t => finishRouting(t, actor, origin, turn, { action: "work", items: items() }));
+    const children = (await tx(t => t.query<{ ordinal: number; item_kind: string; child_request_id: string; protocol: string; id: string }>(`SELECT d.ordinal,
+        d.item_kind,d.child_request_id,d.protocol,t.id FROM monitor_dispatch_children d JOIN monitor_tasks t ON t.request_id=d.child_request_id
+      WHERE d.parent_request_id=$1 ORDER BY d.ordinal`, ["follow:" + turn]))).rows;
+    // Two tasks, two keys that never collide, in the order the owner said them; the prefix the lookup code knows stays.
+    expect(children.map(c => [c.ordinal, c.item_kind, c.child_request_id, c.protocol]))
+      .toEqual([[1, "task", "follow:" + turn + ":0", "follow-v1"], [2, "task", "follow:" + turn + ":1", "follow-v1"]]);
+    for (const [i, c] of children.entries()) {
+      const own = i === 0 ? a : b, other = i === 0 ? b : a;
+      const pieces = await tx(t => taskSources(t, c.id, 1));
+      // This suite shares one main chat, so earlier tests' turns are context too; only this item's words are the requirement.
+      expect(pieces.filter(p => p.role === "requirement").map(p => [p.speaker, p.body])).toEqual([["user", own]]);
+      expect(pieces.map(p => [p.speaker, p.role, p.body])).toEqual(expect.arrayContaining([["user", "context", "帮我整理两份客户表"],
+        ["assistant", "context", "两份表分别要怎么处理？"], ["unknown", "quote", expect.stringContaining("退款表只留金额列")]]));
+      expect(pieces.map(p => p.body)).not.toContain(other);
+      const sources = await tx(t => answerSources(t, "", { taskId: c.id, revision: 1 }));
+      const answer = (quote: string) => parseAnswer(JSON.stringify({ answer: "按客户", touches: null, source: { kind: "spec", id: "spec", quote } }), sources);
+      expect(answer(own)).toMatchObject({ ok: { quote: own } });
+      // Another item's words, moni's question and the quoted snapshot are not this task's owner's words.
+      for (const not of [other, "两份表分别要怎么处理", "退款表只留金额列"]) expect(answer(not)).toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
+    }
+    // A retry of the same turn (the transaction ran again) gets the same two tasks and records nothing twice.
+    // The row as finishRouting reads it back (jsonb puts "text" before "author").
+    const row = { id: turn, chat_id: chat, message: said, reply_to: { text: "退款表只留金额列", author: "moni" } };
+    const count = async () => (await tx(t => t.query("SELECT 1 FROM monitor_task_sources WHERE task_id=ANY($1::uuid[])", [children.map(c => c.id)]))).rowCount;
+    const before = await count();
+    const again = await tx(t => planWork(t, actor, row, items(), prefix(origin) + "dev"));
+    expect(again?.ids).toEqual(children.map(c => c.id));
+    expect(await count()).toBe(before);
+    // The same turn split into other items is refused instead of pointing a key at another item.
+    await expect(tx(t => planWork(t, actor, row, [{ kind: "task", quote: a }, { kind: "task", quote: "导出成 CSV" }], prefix(origin) + "dev")))
+      .rejects.toMatchObject({ statusCode: 409 });
   });
 });

@@ -25,14 +25,25 @@ export function childRequestId(parentRequestId: string, itemKind: ChildKind, ord
 export interface SplitItem { kind: "task" | "monitor" | "demand"; payload: unknown }
 
 /**
+ * A routed follow-up split into several items (assistant-actions.ts planWork) keeps the keys task-runner.ts and
+ * local-reminders.ts know: parent `follow:<turn id>` (43 characters), item i (from 0) `follow:<turn id>:<i>`. Both are
+ * fixed-length, so P0-13's cut-off cannot happen; the split is still written to monitor_dispatch_children (migration
+ * 088 allows the protocol) so the reconciliation and the proxy answer can trace each item back to its turn.
+ */
+export const FOLLOW_PROTOCOL = "follow-v1";
+export type ChildProtocol = typeof DISPATCH_PROTOCOL | typeof FOLLOW_PROTOCOL;
+export const followChildKey = (parentRequestId: string, ordinal: number) => `${parentRequestId}:${ordinal - 1}`;
+
+/**
  * The child keys of one split, in item order. The first split of a parent fixes them (kind, ordinal -> key, with the
  * item's content digest); a retry of the same parent gets the same keys back, and the same parent with another
  * content at any position is refused (409) instead of being pointed at another item's task.
  */
-export async function fixChildren(tx: StoreTransaction, parentRequestId: string, items: readonly SplitItem[]): Promise<string[]> {
+export async function fixChildren(tx: StoreTransaction, parentRequestId: string, items: readonly SplitItem[],
+  protocol: ChildProtocol = DISPATCH_PROTOCOL): Promise<string[]> {
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["dispatch-children", ...keys, parentRequestId])]);
-  const want = items.map((item, i) => ({ kind: item.kind, ordinal: i + 1, digest: requestDigest([DISPATCH_PROTOCOL, item.kind, item.payload]) }));
+  const want = items.map((item, i) => ({ kind: item.kind, ordinal: i + 1, digest: requestDigest([protocol, item.kind, item.payload]) }));
   const fixed = (await tx.query<{ item_kind: string; ordinal: number; child_request_id: string; payload_digest: string }>(`SELECT item_kind,ordinal,
       child_request_id,payload_digest FROM monitor_dispatch_children WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND parent_request_id=$4
     ORDER BY ordinal`, [...keys, parentRequestId])).rows;
@@ -43,9 +54,9 @@ export async function fixChildren(tx: StoreTransaction, parentRequestId: string,
   }
   const out: string[] = [];
   for (const w of want) {
-    const child = childRequestId(parentRequestId, w.kind, w.ordinal);
+    const child = protocol === FOLLOW_PROTOCOL ? followChildKey(parentRequestId, w.ordinal) : childRequestId(parentRequestId, w.kind, w.ordinal);
     await tx.query(`INSERT INTO monitor_dispatch_children (organization_id,project_id,user_id,parent_request_id,item_kind,ordinal,child_request_id,
-        payload_digest,protocol) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [...keys, parentRequestId, w.kind, w.ordinal, child, w.digest, DISPATCH_PROTOCOL]);
+        payload_digest,protocol) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [...keys, parentRequestId, w.kind, w.ordinal, child, w.digest, protocol]);
     out.push(child);
   }
   return out;
