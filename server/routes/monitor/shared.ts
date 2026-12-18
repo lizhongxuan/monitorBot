@@ -34,11 +34,17 @@ export function requestDigest(value: unknown): string {
 }
 
 /** A password, key or token written into a message (never sent to a model or stored in a sample). */
-export const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=])/i;
+// Fix round 2 (D6 on the real base): 「用这个密码 abc123 登录」 has no colon, so it went to the model. A password word
+// followed by a value of its own (4+ letters, digits or symbols, after 是/为 or a colon or not) counts too; 「忘了密码」
+// or 「密码的提示文案」 has no value and does not.
+export const SECRET = /(?:sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=]|(?:密码|口令|密钥|令牌|password|passwd|api[_ -]?key)\s*(?:是|为)?\s*[A-Za-z0-9!@#$%^&*._+-]{4,})/i;
+/** D6 / R1: why a message with a password or key was not taken, and the way on (a login is left to the owner). */
+export const SECRET_REFUSED = "这句里有密码或密钥，我没收下，也没记下来。去掉它再说一次就行；要登录或填 Key 的那一步，我会让你自己来（Key 在「Bot 设置」的「连接设置」里填）。";
 /** R6 P2-16: the same text with every such value masked. */
 export function redactSecrets(text: string): string {
   return text.replace(/sk-[a-z0-9_-]{16,}/gi, "sk-***").replace(/(bearer\s+)\S+/gi, "$1***")
-    .replace(/((?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=]\s*)[^\s，。；,;]+/gi, "$1***");
+    .replace(/((?:密码|密钥|令牌|token|api[_ -]?key)\s*[:：=]\s*)[^\s，。；,;]+/gi, "$1***")
+    .replace(/((?:密码|口令|密钥|令牌|password|passwd|api[_ -]?key)\s*(?:是|为)?\s*)(?![:：=*])[A-Za-z0-9!@#$%^&*._+-]{4,}/gi, "$1***");
 }
 
 export async function idempotent(

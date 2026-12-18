@@ -869,7 +869,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const requestId = randomUUID();
     const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我开发一个五子棋小游戏" });
     expect(sent.statusCode, sent.body).toBe(200);
-    expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toBe("好，我来做「开发一个五子棋小游戏」，做好告诉你。");
+    expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toBe("好，我来开发一个五子棋小游戏，做好告诉你。");
     expect(fake.messages.slice(before).some(m => m.bot === "main" && m.text.includes("五子棋"))).toBe(false);
     const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]);
     expect(row).toMatchObject({ parent_chat_id: main, status: "QUEUED" });
