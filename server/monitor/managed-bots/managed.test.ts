@@ -2081,4 +2081,55 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(replies).toEqual([expect.stringContaining(answer)]);
     expect(replies[0]).toContain(next);
   });
+
+  // Liveliness v1 (R2-prep §2.4): the planner input itself, as the planner Bot receives it. Imports stay inside the
+  // test so this file's import lines are untouched (they belong to the flywheel line).
+  it("liveliness v1: the planner's watch sentence builds a watch from a hand-over plus 「有变化告诉我，每 N 分钟」, and its facts come only while a linked check fails", async () => {
+    const { finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { FOLLOW_LIMIT } = await import("../follow-links.ts");
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    const chat = await database.transaction(user, async tx => {
+      const id = await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+      return id;
+    });
+    const promptOf = async (message: string) => {
+      plans.set(message, () => ({ action: "answer", text: "好。" }));
+      const from = fake.messages.length;
+      const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,
+        targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+      for (let i=0; i<3; i++) { const router = new ConcurrentMessages(database,origin,async()=>{}); router.start(actor,routingId); await router.close(); }
+      plans.delete(message);
+      return fake.messages.slice(from).find(m => m.bot === "planner")!.text;
+    };
+    // The one sentence about watch (memory line §11.3: this line owns it): the item format, then when to build it at once.
+    const plain = await promptOf("lv1 快照：今天天气怎么样");
+    const sentence = plain.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
+    expect(sentence).toContain('{"kind":"watch","quote":"原文","minutes":整数}');
+    expect(sentence).toContain("有变化告诉我，每 N 分钟");
+    expect(sentence).toContain("检查什么取对话里已经说过的测试或命令");
+    expect(sentence).toContain("截止不用问");
+    expect(sentence).toContain("都能从对话确定就直接建，不反问");
+    expect(sentence).toContain("对话里找不到任何可跑的检查时，才只问检查什么");
+    expect(sentence).toContain("间隔不明先问");
+    // No link: not a byte of facts.
+    expect(plain).not.toContain("有效依据");
+    // A hand-over with a written time, its result delivered, then the check fails: the planner gets the fact.
+    const said = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
+    await database.transaction(user, async tx => {
+      const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message:said,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+      await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
+        THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
+        ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
+      await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5}]});
+      const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
+      await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary='建议演示退款，能多展示一步审批。' WHERE id=$1",[link!.r]);
+      await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
+        'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
+    });
+    const told = await promptOf("lv1 快照：帮我写一下十点的开场白。");
+    expect(told).toContain('"有效依据":[{');
+    expect(told).toContain("建议演示退款，能多展示一步审批。");
+    expect(told).toContain(FOLLOW_LIMIT);
+  });
 });
