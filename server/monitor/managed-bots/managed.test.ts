@@ -21,7 +21,7 @@ import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, sweepManaged, verifyFrozen } from "./runner.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen } from "./runner.ts";
 import { checksDirOf } from "./acceptance.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
@@ -1696,6 +1696,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(kiroBrief).not.toContain("提问工具");
       // R10: scratch files stay in the task folder, never /tmp.
       expect(kiroBrief).toContain("放在 .scratch/ 子目录），不要写到 /tmp");
+      // P4: the sub-Bot's own rules come right after the report rule (the sub-Bot's soul, whose hash verify checks, is unchanged).
+      expect(kiroBrief).toContain("```" + SUB_BOT_RULES);
+      for (const s of ["前提不成立就停下来报告，不要顺手去修", "sign in / password / payment", "合并、发布、扩权、改告警：不做，遇到了就停下说明"]) expect(kiroBrief).toContain(s);
       expect(seen[0]).toContain("有提问工具就用它问");
     } finally { fake.hooks.sub = sub; ledger = false; await engine("opencode"); }
   }, 60_000);

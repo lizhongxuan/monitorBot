@@ -6,7 +6,7 @@
 
 **范围。** 任务内核（受理、回执、验收、确认）保持不动。只用 OpenMausBot 已有的两项能力：自定义 MCP 服务和 `ask_user` 问题卡，两项都是配置，不改上游代码。
 
-**开发现状（按 release d4a94d9 核对）。** 本文大部分是还没做的设计，各节标了「未开发」或「部分做」。已经做了的是：MonitorBot 工具网关（MCP 服务，`server/routes/monitor/tool-mcp.ts` + `server/monitor/tools/`）、五类动作每次确认（`server/monitor/authorization.ts`）、“等你决定”计数（`web/monitor/src/pending-contract.ts`）、告知分档与去重（`server/monitor/notice-tier.ts`）、moni 凭出处代答子 Bot（迁移 072 `monitor_proxy_answers`）。
+**开发现状（按 release c33427c 核对）。** 本文大部分是还没做的设计，各节标了「未开发」或「部分做」。已经做了的是：MonitorBot 工具网关（MCP 服务，`server/routes/monitor/tool-mcp.ts` + `server/monitor/tools/`）、五类动作每次确认（`server/monitor/authorization.ts`）、“等你决定”计数（`web/monitor/src/pending-contract.ts`）、告知分档与去重（`server/monitor/notice-tier.ts`）、moni 凭出处代答子 Bot（迁移 072 `monitor_proxy_answers`）、任务页三层（任务 → 工作项 → 工作项详情，迁移 078，见 `docs/MonitorBot用户使用手册.md`）。
 
 ## 1. 设计原则
 
@@ -44,7 +44,7 @@ flowchart LR
 
 ## 3.1 统一时间线
 
-（未开发：没有 outbox、时间线表和 `batch_card`。现在主对话只把对话轮和监控通知按时间合在一起显示（`server/routes/monitor/chat.ts` 第 100–125 行）；任务进度在左侧「子会话」，任务结果走提醒（`server/monitor/notice-tier.ts` 的 `TASK_RESULT → RESULT`）。偏好已按“数据，不是指令”附给 moni（`chat.ts` 第 342–350 行），“上次之后的新事件”还没附。）
+（部分做：没有 outbox、时间线表和 `batch_card`。任务结果仍走提醒（`server/monitor/notice-tier.ts` 的 `TASK_RESULT → RESULT`），但结果卡已按时间排进主对话，发新消息后留在原来的位置，不再钉在最底下（f1ba841、`e2e/result-card-workbench`）；任务进度在任务列表和任务页。偏好已按“数据，不是指令”附给 moni（`chat.ts` 第 356、426 行 `withPreferences`），“上次之后的新事件”还没附。）
 
 **条目类型。**
 
@@ -86,7 +86,7 @@ sequenceDiagram
 
 ## 3.2 文案系统
 
-（未开发：没有 `web/monitor/src/copy/zh-CN.ts`，也没有黑名单测试。界面文案分散在各组件和 `action-text.ts`、`audit-labels.ts` 里。）
+（未开发：没有 `web/monitor/src/copy/zh-CN.ts`，也没有黑名单测试。界面文案分散在各组件和 `action-text.ts`、`audit-labels.ts` 里。已逐处改掉的：暂停没回执写“暂停中，停下了告诉你”，不再出现“执行端”；交办回话不出子会话、T 编号和子 Bot（de828d5、40d2a93）。）
 
 - **文案目录。** 所有用户可见的系统文案都放在 `web/monitor/src/copy/zh-CN.ts`，每条有编码，例如 `task.queued`、`task.pause_unconfirmed`。
 - **未知状态。** 必须有对应的文案，并且不能显示成“正常”或 0。
@@ -97,9 +97,9 @@ sequenceDiagram
 
 ## 3.3 讲话规则
 
-（部分做：主 Bot 的 soul 已和用户自建助手分开，主 Bot 用 `mainInstruction(server)`，用户 Bot 用 `instruction`（`server/routes/monitor/native-bots.ts` 第 101、109 行）；旧版 soul 的哈希表 `previousPrompts`（第 246 行）在发消息时自动换成新版；判断“发布过的”用的是哈希或开头相同（第 119、231 行），开头被改过的 soul 不覆盖。未开发：P1 还没写进 soul；“有新版讲话规则”的提示和对比采用没有做；`mainInstruction` 是在 `instruction` 后面追加的，改 `instruction` 会同时影响两者。）
+（部分做：主 Bot 的 soul 已和用户自建助手分开，主 Bot 用 `mainInstruction(server)`，用户 Bot 用 `instruction`（`server/routes/monitor/native-bots.ts` 第 101、111 行）；旧版 soul 的哈希表 `previousPrompts`（第 257 行）在发消息时自动换成新版；判断“发布过的”用的是哈希或开头相同（第 130、242 行），开头被改过的 soul 不覆盖。P1 已全部写进 `mainInstruction`（feat/moni-prompts，2026-12-18 合入 release，整个 soul 1,198 字符），见提示词文档 §0。未开发：“有新版讲话规则”的提示和对比采用没有做；`mainInstruction` 是在 `instruction` 后面追加的，改 `instruction` 会同时影响两者。）
 
-**内容。** 以 `/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/docs/moni提示词-终版.md` 的 P1 为准（P1 草稿 435 个字符，未部署）。P1 只写底座 `REPLY_HABITS_PROMPT` 和代码都没管的规则，并写明“以下优先”。**不开** `replyStyle: "conversational"`：它会追加“结尾追问一句”，和 P1 冲突；拆气泡也只对 OpenMausBot 自己的前端有效。
+**内容。** 以 `/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/docs/moni提示词-终版.md` 的 P1 为准（已写进 soul，整个 soul 1,198 个字符）。P1 只写底座 `REPLY_HABITS_PROMPT` 和代码都没管的规则，并写明“以下优先”。**不开** `replyStyle: "conversational"`：它会追加“结尾追问一句”，和 P1 冲突；拆气泡也只对 OpenMausBot 自己的前端有效。
 
 **下发方式。**
 
@@ -115,7 +115,7 @@ flowchart TD
 
 ## 3.4 意图：结构化动作 + moni 工具
 
-（部分做：L0、L1、L2 三条路径都有，但形状和下文不同。L0 认“动词 + 回执编号或任务标题”，如“只暂停 T-000002”“继续「订单导出」”（`web/monitor/src/task-control.ts` 第 252–260 行），批内别名 S1 未开发。L1 本机快答有“你记得什么”“交给你几件”“你是谁”（`server/routes/monitor/chat.ts` 第 270–276 行）。L2 的 MCP 工具已做，工具名和下表不同，原话核对未开发，见下表。）
+（部分做：L0、L1、L2 三条路径都有，但形状和下文不同。L0 认“动词 + 回执编号或任务标题”，如“只暂停 T-000002”“继续「订单导出」”（`web/monitor/src/task-control.ts` 第 282–284 行 `parseTaskCommand`），批内别名 S1 未开发。L1 本机快答有“你记得什么”“交给你几件”“你是谁”（`server/routes/monitor/chat.ts` 第 270–276 行）。L2 的 MCP 工具已做，工具名和下表不同，原话核对未开发，见下表。）
 
 **三条路径，没有 JSON 解析。**
 
@@ -137,7 +137,7 @@ flowchart TD
 
 **原话核对（防注入）。**（未开发：写类工具的 `words`/`source` 参数现在只记进操作记录，服务端不和用户消息比对；五类确认卡照常生效。）写类工具的 `quote` 必须是主会话里最近一条用户消息的连续片段，规范化（NFKC、去空白）后逐字比对，长度至少 2 个字。网页、文件、执行端输出里的文字不会出现在用户消息里，所以借它们发起的调用一律拒绝。原话核对只能证明“用户说过这句”，不能代替确认。扩权、改告警标准或接收人、合并、发布这五类，仍然每次都要确认卡。核对失败时，moni 不能自己换一句再试，必须用问题卡问用户。
 
-**目标解析。**（部分做：真实编号和任务标题已能解析，同名时要求用编号（`task-control.ts` 第 249 行）；别名 S1 未开发。）别名（S1、S2）在同一批内唯一，也可以用真实编号（T-000042）。解析不到或匹配到多个时，工具返回错误，moni 用问题卡追问一次。
+**目标解析。**（部分做：真实编号和任务标题已能解析，同名时要求用编号（`task-control.ts` 第 279 行）；别名 S1 未开发。）别名（S1、S2）在同一批内唯一，也可以用真实编号（T-000042）。解析不到或匹配到多个时，工具返回错误，moni 用问题卡追问一次。
 
 **模型不可用时。**（部分做：现有提示是 `native-bots.ts` 第 23、25 行的 `MAIN_BOT_OFFLINE`、`MAIN_BOT_NO_MODEL`，措辞和下面不同。）能用 L0 的动作照常执行。自然语言回复为：“我现在连不上模型，控制类操作可以直接点按钮，其他的等我恢复后你再说一次。”不承诺“稍后处理”。
 
@@ -156,7 +156,7 @@ flowchart LR
   W --> OK["工具返回成功 → moni 回复“记住了”"]
 ```
 
-（部分做：从聊天记偏好已走工具 `user_profile_write`，忙时说的偏好不会变成任务（`chat.ts` 第 293–303 行）；「我的设置 · 偏好」能改、删、撤回（迁移 067 加了 `previous_value`）。未开发：原话核对、浏览器凭证核对、下面三个新字段，设置页也不显示原话。）
+（部分做：从聊天记偏好已走工具 `user_profile_write`，忙时说的偏好不会变成任务（`chat.ts` 第 293–304 行）；「我的设置 · 偏好」能改、删、撤回（迁移 067 加了 `previous_value`）。未开发：原话核对、浏览器凭证核对、下面三个新字段，设置页也不显示原话。）
 
 - 新字段：`quote`、`source_turn_id`、`supersedes_id`。
 - 偏好不能扩大逐次确认的五类动作。“以后都自动合并”这类偏好只会被记下，不会生效，并且当面说明原因。
@@ -164,7 +164,7 @@ flowchart LR
 
 ## 3.6 注意力
 
-（部分做：“等你决定”计数已做，读取时计算，分四类：任务、异常、监控、moni 要你定的（`web/monitor/src/pending-contract.ts`）；任务列表有 `status=attention` 筛选（`chat.ts` 第 643 行）。未开发：`needs_you` / `new_result` / `fine` 三档和每条的 `ask` 文案。）
+（部分做：“等你决定”计数已做，读取时计算，分四类：任务、异常、监控、moni 要你定的（`web/monitor/src/pending-contract.ts`）；任务列表有 `status=attention` 筛选（`chat.ts` 第 654 行）；moni 问你补充的事也是一张“等你决定”卡，算进计数，打字或在卡上回答都行，同一张卡答第二次会说“这张已经答过了”（40d2a93）；计数每 5 秒刷新（`PENDING_POLL_MS`，4421e36）。未开发：`needs_you` / `new_result` / `fine` 三档和每条的 `ask` 文案。）
 
 读取时由状态计算，不存库：
 
@@ -178,7 +178,7 @@ flowchart LR
 
 ## 3.7 问题卡：用 OpenMausBot 原生 `ask_user`
 
-（部分做：主对话能显示底座的 `ask_user` 问题卡，单题结构化卡也能取出选项（`server/routes/monitor/native-run.ts` 第 120–150 行）。未开发：回传选项 ID；现在回答是文字（`chat-contract.ts` 的 `ChatDecision` 只有 `behavior:"answer"` 加 `message`）；“2–3 个选项、推荐项第一”只在 P1 草稿里，没进提示词。）
+（部分做：主对话能显示底座的 `ask_user` 问题卡，单题结构化卡也能取出选项（`server/routes/monitor/native-run.ts` 第 120–150 行）。未开发：回传选项 ID；现在回答是文字（`chat-contract.ts` 的 `ChatDecision` 只有 `behavior:"answer"` 加 `message`）；“2–3 个选项、推荐项第一”只在 P1 草稿里，没进提示词。moni 自己要你补充时用的是“等你决定”卡，不是 `ask_user`，见 §3.6。）
 
 - moni 要你拍板时调用 `ask_user`，2–3 个选项，选项写成用户的口吻、标出代价，同时永远可以打字回答。
 - monitorBot 已经能渲染 `question` 动作（`web/monitor/src/chat-contract.ts` 第 39 行），这里复用。
@@ -259,7 +259,7 @@ flowchart TD
 
 ## 3.9 中途插话
 
-（未开发：代码里没有 steer。主对话忙时，新消息仍转成任务；偏好句例外，原地回复请主人稍后再说一次（`server/routes/monitor/chat.ts` 第 289–313 行）。）
+（未开发：代码里没有 steer。主对话忙时，新消息仍转成任务；偏好句例外，原地回复请主人稍后再说一次（`server/routes/monitor/chat.ts` 第 293–304 行）。）
 
 现在主对话忙时，新消息会转成任务（PA-01）。OpenMausBot 支持把用户中途发的话塞进正在跑的那一轮（`docs/runtime-contract.md` 第 122 行，`steer`）。
 
@@ -300,7 +300,7 @@ flowchart TD
 | 有上限 | 用 `reworkBudget`（默认 2 次）。最后一次时写明“再不过就换做法”；用完次数，就换子 Bot、拆小或交给用户，不拿同样的话重复派 |
 | 不靠模型记账 | 返工次数、卡住次数、版本状态都由数据库计数，不让模型维护账本 |
 
-**改动点：** 只改 `server/monitor/managed-bots/spec.ts` 里 `improvePrompt` 的说明句（换成 P3），以及 `planPrompt` 的尾部（追加 P2）。JSON 输出格式和证据附件都不动。（未开发：P2、P3 都还没改进去，见提示词文档 §0。已做的部分：服务端独立验收 `acceptance.ts`、`reworkBudget` 默认 2、配置新版本先试跑再启用、`improvePrompt` 里“验收标准不能放宽”。）
+**改动点：** 只改 `server/monitor/managed-bots/spec.ts` 里 `improvePrompt` 的说明句（换成 P3），以及 `planPrompt` 的尾部（追加 P2）。JSON 输出格式和证据附件都不动。（已做（feat/moni-prompts）：P3 换进了 `improvePrompt`，P2 写进了 `MAIN_BOT_GUIDE` 的 brief 说明，没有另起尾段；P4 放在每件任务的第一条消息里，不在子 Bot soul，见提示词文档 §0。原有的：服务端独立验收 `acceptance.ts`、`reworkBudget` 默认 2、配置新版本先试跑再启用、`improvePrompt` 里“验收标准不能放宽”。）
 
 ## 3.9.2 提示词
 
@@ -346,7 +346,7 @@ flowchart TD
 
 ## 5. 失败与恢复（提前解决）
 
-（部分做：依赖 outbox、时间线、原话核对、别名的几行都未开发；已有的是：用户改过 soul 不覆盖（§3.3）、`requestId` 幂等、网关按服务端算的 `dedupe_key` 挡重复调用（`gateway.ts` 第 486 行）、MCP 注册失败只记操作记录、下次发消息重试（`main-tools.ts` 第 111–115 行）。）
+（部分做：依赖 outbox、时间线、原话核对、别名的几行都未开发；已有的是：用户改过 soul 不覆盖（§3.3）、`requestId` 幂等、网关按服务端算的 `dedupe_key` 挡重复调用，对外动作（发送、PR、执行、调接口）在同一次尝试里永久去重，重启后重派也不会做第二次（`gateway.ts`，166a6c9）、每日任务预算的检查和扣减是原子的，两件并发不会都放行（812c576）、MCP 注册失败只记操作记录、下次发消息重试（`main-tools.ts` 第 111–115 行）。）
 
 | 场景 | 结果 |
 | --- | --- |
@@ -375,11 +375,11 @@ flowchart TD
 | 8 | 上报闸门 | 100 次无变化巡检发 0 条；断流 1 次，只发 1 条且原地更新 |
 | 9 | 评测与指标 | CI 的 L0、L1、L2 门槛全部达到；本机指标页能显示 6 项指标 |
 
-**各步现状（release d4a94d9）：**
+**各步现状（release c33427c）：**
 - 第 0 步：部分做。① 主 Bot 挂 MCP 服务并调用工具已在真底座跑过（`monitorbot-tool-realbase-verify-2026-12-16.md` 第 41–59 行，主 Bot 调 `bot_create`、`task_dispatch`、`moni_call`）；② `ask_user` 单题卡在真底座 DeepSeek 上出现过并已能读取（`native-run.ts` 第 144 行注释）；③ 插话 steer、④ 完整系统提示长度、⑤ P1 与底座回复习惯冲突，都没有测。
 - 第 1 步：未开发。
 - 第 2 步：未开发。
-- 第 3 步：部分做，见 §3.3。
+- 第 3 步：部分做，见 §3.3（说话规则已进 soul 一部分）。
 - 第 4 步：部分做。MCP 工具已做（工具名见 §3.4）；原话核对和 100 条注入样本未开发。
 - 第 5 步：部分做。偏好从聊天走 `user_profile_write`；原话和防伪造请求未开发。
 - 第 6 步：部分做。“等你决定”计数已做；三档注意力、回传选项 ID 未开发。

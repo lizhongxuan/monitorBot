@@ -74,7 +74,8 @@ export const REGISTRY: readonly RegistryEntry[] = [
     // Tool final audit P2-17: giving a sub-Bot more MonitorBot tools (data_query, test_run, ...) is a widening: owner's card.
     confirm: { when: "widen", action: "bot.tools.widen" } },
   { no: 4, name: "task_dispatch", group: "manage", stage: 2, kind: "tool", roles: ["main"], risk: "write", effect: "db",
-    description: "Hand one piece of work over as a task (its own sub-session); the server plans it and picks or builds the sub-Bot. 派活、交代任务。",
+    description: "Hand one piece of work over as a task (its own sub-session); the server plans it and picks or builds the sub-Bot. " +
+      "Each piece needs a done condition that can be checked; summing up and deciding the next step are your own work, never a task. 派活、交代任务。",
     keywords: ["派活", "交代", "安排任务", "安排人", "新建任务", "帮我做", "派给子 bot", "dispatch", "delegate", "监控任务"],
     inputSchema: obj({ message: str(20_000, "The self-contained requirement."), title: str(48), kind: { enum: ["task", "monitor"] },
       everyMinutes: { type: "integer", minimum: 1, maximum: 1440 } }, ["message"]) },
@@ -212,7 +213,9 @@ export const REGISTRY: readonly RegistryEntry[] = [
     keywords: ["偏好", "习惯", "我喜欢", "档案", "记得什么", "profile", "preference"],
     inputSchema: obj({ project: str(200) }) },
   { no: 36, name: "user_profile_write", group: "memory", stage: 4, kind: "tool", roles: ["main"], risk: "write", effect: "db",
-    description: "Save one preference the owner stated in this conversation (topic, value, the words it came from); saving a topic again replaces it. 写用户档案、记住偏好。",
+    // P7 (docs/moni提示词-终版.md §2): only lasting words, quoted exactly. Adapted from OpenMausBot memory-capture.ts (Apache-2.0), modified.
+    description: "Save one preference the owner stated in this conversation (topic, value, the words it came from); saving a topic again replaces it. " +
+      "Only what they said should last (\"以后都\", \"一直\", \"我喜欢\", \"别再\"); source copies their words from this message exactly; a one-off request is not saved. 写用户档案、记住偏好。",
     keywords: ["记住", "以后都", "保存偏好", "记住偏好", "remember", "save preference"],
     inputSchema: obj({ topic: str(100), value: str(500), project: str(200), source: str(300, "The owner's own words this comes from.") }, ["topic", "value", "source"]) },
   { no: 37, name: "asset_search", group: "memory", stage: 4, kind: "tool", roles: ["main", "sub"], risk: "read", effect: "none",
@@ -258,11 +261,13 @@ export const REGISTRY: readonly RegistryEntry[] = [
 
   // ----- the gateway's own tools (not in the 42) -----
   { no: 0, name: "task_pause", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "db", resident: true,
-    description: "Pause one running or queued task when the owner asked to stop or wait. task_resume undoes it. 暂停任务。",
+    description: "Pause one running or queued task when the owner asked to stop or wait. task_resume undoes it. " +
+      "task is the receipt (T-000001) or the task id; if it matches none, say so and never guess. 暂停任务。",
     keywords: ["暂停", "等一下", "先停", "pause", "hold"],
     inputSchema: obj({ task: taskArg }, ["task"]) },
   { no: 0, name: "task_resume", group: "manage", stage: 1, kind: "tool", roles: ["main"], risk: "write", effect: "db", resident: true,
-    description: "Resume one paused task when the owner asked to go on. 继续任务。",
+    description: "Resume one paused task when the owner asked to go on. " +
+      "task is the receipt (T-000001) or the task id; if it matches none, say so and never guess. 继续任务。",
     keywords: ["继续", "恢复任务", "接着做", "resume", "continue"],
     inputSchema: obj({ task: taskArg }, ["task"]) },
   { no: 0, name: "monitor_status", group: "monitor", stage: 1, kind: "tool", roles: ["main"], risk: "read", effect: "none", resident: true,

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { csvHeader, errorLine, judge, nodeTestSummary, reportFrom, verify } from "./acceptance.ts";
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
-import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, parseTitle, planPrompt, SUB_BOT_SPEC_SCHEMA, titlePrompt, validateChecks, validateCommand, validateSpec, type Check } from "./spec.ts";
+import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, improvePrompt, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, parseTitle, planPrompt, SUB_BOT_SPEC_SCHEMA, titlePrompt, validateChecks, validateCommand, validateSpec, type Check, type SubBotSpec } from "./spec.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -118,11 +118,14 @@ describe("sub-Bot spec (PA-05)", () => {
     expect(titlePrompt({ spec: "用户在主会话里最后说：「可以」", brief: "要做什么：看监控审批" })).toContain("要做什么：看监控审批");
   });
 
-  it("R9: the brief is goal, context, the user's words, deliverable, done and limits; a plan may name the task or ask instead", () => {
+  it("R9 + P2: the brief is goal, the user's words, context, deliverable, done and limits; a plan may name the task or ask instead", () => {
     const acceptance = { checks: [{ kind: "file_contains", path: "notes.html", text: "textarea" }] };
     const brief = { goal: "写记事本 notes.html", context: "用户想离线记笔记", userWords: ["存到任务文件夹", " "], deliverable: "notes.html", done: "notes.html 存在", limits: "不联网" };
     expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }))).toMatchObject({ plan: { title: "Markdown 记事本",
-      brief: "要做什么：写记事本 notes.html\n对话里的背景：用户想离线记笔记\n用户原话：「存到任务文件夹」\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
+      brief: "要做什么：写记事本 notes.html\n用户原话：「存到任务文件夹」\n对话里的背景：用户想离线记笔记\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
+    // P2: the words are copied as they are, and a task running alongside is named with what it owns.
+    expect(MAIN_BOT_GUIDE).toContain("逐字照抄最关键的几句，一个字不改");
+    expect(MAIN_BOT_GUIDE).toContain("有并行任务时，写明对方负责什么，不要改它的东西");
     // A brief without what to do or when it is done goes back to the main Bot, which may ask the owner instead.
     expect((parsePlan(JSON.stringify({ capability: "md-notes", brief: { goal: "x" }, acceptance })) as { problems: string[] }).problems.join()).toContain("done");
     expect(parsePlan('```json\n{"ask":"你说的可以是指哪件事？"}\n```')).toEqual({ ask: "你说的可以是指哪件事？" });
@@ -130,6 +133,18 @@ describe("sub-Bot spec (PA-05)", () => {
     // The old string brief is still read.
     expect(parsePlan(JSON.stringify({ capability: "md-notes", brief: "照做", acceptance }))).toMatchObject({ plan: { brief: "照做" } });
     expect(MAIN_BOT_GUIDE).toContain("userWords");
+  });
+
+  it("P3: the rework letter has four lines, no apology, the bar stays; only the last rework says it is the last", () => {
+    const input = { spec: "导出订单，含客户名称列", revision: 1, attempt: 1, bot: { name: "订单导出", instructions: "按需求导出订单" } as SubBotSpec, version: 1,
+      evidence: [{ name: "表头 orders.csv", ok: false, detail: "缺少列：客户名称" }] };
+    const first = improvePrompt({ ...input, left: 1 });
+    for (const s of ["没通过：<检查> 看到 <值>，要求 <期望>。", "要这样改：<具体动作>。", "不要做：放宽或绕过验收、改动已经通过的部分、扩大范围。",
+      "自检：<逐项对照哪几条检查>。", "不要抄子 Bot 的原话", "不道歉，也不评价", "验收标准不能放宽", "缺少列：客户名称"]) expect(first).toContain(s);
+    // The JSON reply format stays as it was.
+    expect(first).toContain('{"kind":"rework","message":"返工指令"}');
+    expect(first).not.toContain("这是最后一次");
+    expect(improvePrompt({ ...input, left: 0 })).toContain("message 末尾加一句“这是最后一次，再不过就换做法”");
   });
 
   it("R9: the main Bot answers a sub-Bot's question or passes it to the owner, never both", () => {
