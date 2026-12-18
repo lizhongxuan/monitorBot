@@ -316,5 +316,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     const sources = await tx(t => answerSources(t, "", { taskId: made!.id, revision: 1 }));
     expect(parseAnswer(JSON.stringify({ answer: "要", touches: null, source: { kind: "spec", id: "spec", quote: "周报附上客户明细" } }), sources))
       .toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
+    // A follow-up that changes this task is the owner's words for its next revision.
+    const targets = await tx(t => activeTargets(t, chat));
+    const target = targets.findIndex(x => x.id === made!.id) + 1;
+    const next = await tx(t => beginRouting(t, actor, { chat, bot: "dev", message: "月报再加一列来源", requestId: randomUUID(), digest: "e".repeat(64), targets }));
+    await tx(t => finishRouting(t, actor, "http://127.0.0.1:9", next.routingId, { action: "update", target, delta: "加来源列" }));
+    expect((await tx(t => taskSources(t, made!.id, 2))).map(p => [p.revision, p.speaker, p.body]))
+      .toEqual([[1, "user", "单独再做一份月报"], [1, "unknown", expect.stringContaining("周报附上客户明细")], [2, "user", "月报再加一列来源"]]);
   });
 });

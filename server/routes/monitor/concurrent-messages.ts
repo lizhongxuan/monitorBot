@@ -179,7 +179,8 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       AND task_id=$4 AND status='ACCEPTED' AND kind='revise'`,[...keys,target.id])).rowCount) return finish("正在暂停"+name+"，没有重新启动。要修改这件事并继续吗？");
     const result=await commandTask(tx,target.id,{requestId,kind:"revise",expectedRevision:target.revision,message:row.message});
     // P0-01: the change is the owner's own message (this turn); a quoted snapshot is not.
-    if (result.task.revision>target.revision) await recordSources(tx,target.id,result.task.revision,
+    // A replayed command returns the first one, so its revision is still expectedRevision + 1 (a replayed piece is a no-op).
+    await recordSources(tx,target.id,result.command.expectedRevision+1,
       [{kind:"chat_turn",id:row.id,speaker:"user",role:"requirement",body:row.message}]);
     return finish("已更新"+name+"的要求。"+(result.command.status==="ACCEPTED"?"正在停止旧版本，随后按新要求继续。":"我会按新要求继续。"),"update",target.id);
   }
