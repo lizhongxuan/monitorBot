@@ -1825,29 +1825,17 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   });
   const driven = await driveVersion(deps, user, task.managed_bot_id!, next, p.taskId);
   if (driven === "pending") return wait(deps, user, job, 2_000, `新配置 v${next} 正在用样本试跑`, p);
-  if (driven !== "passed" && driven.held) {
-    // B2: the new configuration could not be tried on the old misses (缺测) and is not used; this round still reworks on v.
-    return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `新配置 v${next} 缺测没启用，按 v${v.version} 返工`, {
+  if (driven !== "passed") {
+    // B2: a candidate that could not be tried on the old misses (缺测) is held; one that failed them is rejected. Either
+    // way v stays active and (flywheel R2c, real base r14b: two rejected candidates used up both rounds and the task never
+    // ran again) this round reworks at once on v, so no rework is spent with nothing run. Design 7.5 step 2.
+    // A version that never got created is unreadable, so the sweep removes whatever upstream has.
+    if (!driven.held) await database.transaction(user, tx => tx.query(`UPDATE monitor_managed_bot_versions SET status='UNKNOWN',reason=coalesce(reason,$3)
+      WHERE managed_bot_id=$1 AND version=$2 AND status='CREATING'`, [task.managed_bot_id, next, driven.failed.slice(0, 500)]));
+    return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!,
+      driven.held ? `新配置 v${next} 缺测没启用，按 v${v.version} 返工` : `新配置 v${next} 未通过样本，已保留 v${v.version}，按 v${v.version} 返工`, {
       attempt: task.attempt + 1, reason: "rework", note: reworkNote(FALLBACK_NOTE, failedEvidence),
       ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
-  }
-  if (driven !== "passed") {
-    // The regression is rejected; v stays active. The round is spent: try again within budget, else ask.
-    return database.transaction(user, async tx => {
-      if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
-      // A version that never got created is unreadable, so the sweep removes whatever upstream has.
-      await tx.query(`UPDATE monitor_managed_bot_versions SET status='UNKNOWN',reason=coalesce(reason,$3) WHERE managed_bot_id=$1 AND version=$2 AND status='CREATING'`,
-        [task.managed_bot_id, next, driven.failed.slice(0, 500)]);
-      const locked = await loadTask(tx, p.taskId, true);
-      if (!current(locked, p, "QUEUED")) return;
-      const where = `organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$5 AND holder_seq=$6 AND status='QUEUED'`;
-      const key = [...owner(tx), p.taskId, p.revision, p.holderSeq];
-      if (ctx.left > 0) {
-        const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=NULL,holder_seq=holder_seq+1,summary=$7 WHERE ${where} RETURNING holder_seq`,
-          [...key, `新配置 v${next} 未通过样本，已保留 v${v.version}，重新安排返工`]);
-        await enqueueManaged(tx, TASK_IMPROVE, { taskId: p.taskId, revision: p.revision, holderSeq: Number(moved.rows[0]!.holder_seq), attempt: task.attempt, round: round + 1 });
-      } else await askOwner(tx, deps.root, task, where, key, round, `新配置 v${next} 未通过样本：${driven.failed}`);
-    });
   }
   return bind(deps, user, job, p, task.managed_bot_id!, next, `按新配置重做，交给子 Bot`, {
     attempt: task.attempt + 1, reason: "rework", note: `子 Bot 已更新到 v${next}。上次验收证据：${evidenceText(failedEvidence)}` });

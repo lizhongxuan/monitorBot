@@ -525,7 +525,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(runs.map(r => r.rework)).toEqual([0, 1]);
   }
 
-  it("rejects a regressed configuration while the old version keeps serving, then asks the owner when rework runs out", async () => {
+  it("rejects a regressed configuration while the old version keeps serving, reworks on it at once, then asks the owner when rework runs out", async () => {
     // S5 needs a summary v2 does not write. The main Bot first proposes a config that drops the header check (a regression).
     let round = 0;
     plans.set("[退化]", text => {
@@ -535,11 +535,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return round === 1 ? { kind: "config", instructions: "按需求导出订单，写摘要。", reason: "加上摘要" }
         : { kind: "rework", message: "补一份摘要 summary.md" };
     });
+    // Here the sub-Bot writes the summary only when told to in so many words.
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      const out = sub(soul, text, ws, latest);
+      if (text.includes("[退化]") && !(latest ?? text).includes("补一份摘要")) delete (out.files as Record<string, string> | undefined)?.["summary.md"];
+      return out;
+    };
     const v2Before = (await q<{ upstream_bot_id: string; spec_hash: string }>("SELECT upstream_bot_id,spec_hash FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [exportBot]))[0]!;
     const soulBefore = fake.bots.get(v2Before.upstream_bot_id)!.soul;
     const s5 = await accept("[退化] S5 导出订单并附摘要");
     const [asked] = await settle([s5.id], 60);
     expect(asked).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED" });
+    // Flywheel R2c (real base r14b; design 7.5 step 2): a rejected candidate does not spend the round with nothing run.
+    // The same round reworks at once on the version in use (attempt 2), so the owner is asked only after a real rework.
+    expect(asked!.attempt).toBe(2);
+    expect((await q<{ n: number }>("SELECT count(DISTINCT round)::int AS n FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'", [s5.id]))[0]!.n).toBe(1);
+    expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE task_id=$1 AND kind='task' AND version=2", [s5.id]))[0]!.n).toBe(2);
     expect(asked!.confirmation?.action).toMatchObject({ kind: "question", options: ["再返工一次", "按现状结束"] });
     const versions = await q<{ version: number; status: string; reason: string }>("SELECT version,status,reason FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [exportBot]);
     expect(versions.map(v => [v.version, v.status])).toEqual([[1, "RETIRED"], [2, "ACTIVE"], [3, "REJECTED"]]);
@@ -559,6 +571,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // Checks were never lowered: the same two checks passed.
     expect(passed!.acceptanceEvidence!.checks.map(c => c.ok)).toEqual([true, true]);
     expect(fake.messages.filter(m => m.text.includes("补一份摘要"))).toHaveLength(1);
+    fake.hooks.sub = sub;
   });
 
   it("ends a revision FAILED when the owner declines more rework", async () => {
