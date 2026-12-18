@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { selectionCheck, selectionProblem } from "./selection.ts";
 import { validateChecks } from "./spec.ts";
 import { selectionForTask } from "./selection-input.ts";
+import { handoverSpec, revisedSpec } from "../tasks.ts";
 
 const source = [
   "逐组去重结果：result.json",
@@ -34,7 +35,7 @@ describe("frozen row selection", () => {
       "01\tA\t2026-01-01T12:01Z\t9\t东\t", "1\tC\t\t1\t东\t2026-01-01T13:00Z"].join("\n");
     const task = request + "\n" + paste;
     const value = selectionForTask(task);
-    if (!value || "error" in value) throw new Error("expected a row selection");
+    if (!value || !("rows" in value)) throw new Error("expected a row selection");
     expect(value.path).toBe("out.json");
     expect(selectionProblem(value, JSON.stringify({ keep: ["A"], review: ["C"], ask: false }))).toBeUndefined();
     expect(selectionForTask(request)).toHaveProperty("error");
@@ -42,6 +43,50 @@ describe("frozen row selection", () => {
     expect(selectionForTask(task.replace("客户、订单", "客户、批次"))).toHaveProperty("error");
     expect(selectionForTask(task.replace("更新时间取最新", "更新时间取最新，但东区相反"))).toBeUndefined();
     expect(selectionForTask(source)).toEqual(check(source));
+  });
+  // Flywheel S1/S4 (real base): earlier turns and later changes wrap the owner's table; the check must follow the
+  // owner's current rule, or say it could not read it, never call the whole table "对不上".
+  const request = "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。";
+  const rows = ["客户|行标|序号|下单时间|更新时间", "甲|X1|2|2026-12-10T09:00+08:00|2026-12-12T09:00+08:00",
+    "甲|X2|1|2026-12-11T09:00+08:00|2026-12-11T09:00+08:00", "乙|X3|3|2026-12-09T09:00+08:00|"];
+  const simpleTask = request + "\n" + rows.join("\n");
+  const verdict = (spec: string, answer: object) => {
+    const v = selectionForTask(spec);
+    if (!v || !("rows" in v)) throw new Error("expected a row selection, got " + JSON.stringify(v));
+    return selectionProblem(v, JSON.stringify({ ...answer, ask: false }));
+  };
+  it("reads the owner's own last line of a hand-over that carried earlier turns", () => {
+    const history = [{ said: "你好", answer: "你好，有什么要办的？" }, { said: "按下单时间取最新那种你会吗", answer: "会的。" }];
+    const wrapped = handoverSpec(simpleTask, history);
+    expect(wrapped.split("\n")[0]).toMatch(/^用户在主会话里最后说/);
+    expect(verdict(wrapped, { keep: ["X1"], review: ["X3"] })).toBeUndefined();
+    expect(verdict(wrapped, { keep: ["X2"], review: ["X3"] })).toContain("错选");
+    // An earlier turn's table is context, never the rule: the owner's current line has none.
+    expect(selectionForTask(handoverSpec("帮我看看这个", [{ said: simpleTask, answer: null }]))).toBeUndefined();
+    // A head and tail that do not quote the same words are not a hand-over of ours.
+    expect(selectionForTask(wrapped.replace(/用户：按客户分组[^\n]*\n/, "用户：别的\n"))).toBeUndefined();
+  });
+  it("follows a re-pasted block and a closed edit in words; a change it cannot read is named, not a table error", () => {
+    const repasted = revisedSpec(simpleTask, 2, request.replace("更新时间", "下单时间") + "\n" + rows.join("\n"));
+    expect(verdict(repasted, { keep: ["X2", "X3"], review: [] })).toBeUndefined();
+    for (const words of ["改成按下单时间取最新", "不对，改成按下单时间取最新。", "按下单时间取最新"]) {
+      const v = revisedSpec(simpleTask, 2, words);
+      expect(verdict(v, { keep: ["X2", "X3"], review: [] }), words).toBeUndefined();
+      // The old answer (right for version 1) is now wrong: same header, same file name, different rows (P0-04).
+      expect(verdict(v, { keep: ["X1"], review: ["X3"] }), words).toBeTruthy();
+    }
+    expect(verdict(revisedSpec(simpleTask, 2, "取最早"), { keep: ["X2"], review: ["X3"] })).toBeUndefined();
+    expect(selectionForTask(revisedSpec(simpleTask, 2, "时间相同时取序号最大，缺失整组核对"))).toHaveProperty("rows");
+    expect(verdict(revisedSpec(revisedSpec(simpleTask, 2, "改成按下单时间取最新"), 3, "改回按更新时间取最新"), { keep: ["X1"], review: ["X3"] })).toBeUndefined();
+    // Not a rule edit: the check is not kept on the old rule, and the reason is recorded.
+    for (const words of ["不对，我要 Excel", "改成按下单时间取最新，再加一列来源", "排序看下单那列"])
+      expect(selectionForTask(revisedSpec(simpleTask, 2, words)), words).toHaveProperty("unread");
+    // A column the table does not have is a question, not a guess.
+    expect(selectionForTask(revisedSpec(simpleTask, 2, "改成按签收时间取最新"))).toHaveProperty("error");
+    // A plain task and its changes stay plain.
+    expect(selectionForTask(revisedSpec("把这两份表合并", 2, "改成按下单时间取最新"))).toBeUndefined();
+    // Versions out of order are not guessed at.
+    expect(selectionForTask(simpleTask + "\n\n【第 3 版修改，与上文冲突时以此为准】\n取最早")).toHaveProperty("unread");
   });
   it("preserves composite keys, real instants, numeric ties, whole-group and independent review", () => {
     expect(selectionProblem(check(), JSON.stringify(good))).toBeUndefined();

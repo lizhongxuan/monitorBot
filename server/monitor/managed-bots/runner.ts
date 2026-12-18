@@ -147,10 +147,26 @@ export async function hasCriteria(tx: StoreTransaction, taskId: string, revision
   return !!(await tx.query(`SELECT 1 FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`, [taskId, revision])).rowCount;
 }
 
+/**
+ * Flywheel S1 (real base, DeepSeek): a sub-Bot planned onto a plain chat engine (openai-compat) has no file tools in
+ * its folder (it said "没有挂载任何文件读写工具"), so every trial failed and the task ended "子 Bot 试跑未通过".
+ * Sub-Bots work in a folder, so only engines that act there are offered. Same rows as the executor's CHAT_ROW.
+ */
+export const CHAT_ONLY_ENGINES = new Set(["openai-compat", "grok", "minimax", "mistral", "cerebras", "groq", "greenference", "modelgo", "meta"]);
+export function workEngines<T extends { id: string }>(list: T[], kindOf: (id: string) => string | undefined): T[] {
+  const able = list.filter(e => !CHAT_ONLY_ENGINES.has(kindOf(e.id) ?? ""));
+  // shortcut: with only chat engines connected the list is kept, and the trial says why it failed; a clearer
+  // "connect an agent" card can come when a member really runs that way.
+  return able.length ? able : list;
+}
+
 async function models(origin: string): Promise<ModelChoice[]> {
   // A first plan after start may wait for Kiro's model list (kiro-models.ts) rather than offer only its default.
   const list = await engines(origin, { waitKiroMs: 20_000 });
-  return list.flatMap(e => e.models.flatMap(m => [{ instanceId: e.id, model: m.id }, ...m.levels.map(l => ({ instanceId: e.id, model: m.id, intensity: l }))]));
+  const kinds = new Map<string, string | undefined>();
+  for (const e of list) kinds.set(e.id, await driverKindOf(origin, e.id));
+  return workEngines(list, id => kinds.get(id))
+    .flatMap(e => e.models.flatMap(m => [{ instanceId: e.id, model: m.id }, ...m.levels.map(l => ({ instanceId: e.id, model: m.id, intensity: l }))]));
 }
 
 // ----- one request/response exchange with a Bot (plans, trials, samples) -----
@@ -886,7 +902,9 @@ export async function enqueueManaged(tx: StoreTransaction, kind: string, input: 
 // ----- task.assign -----
 
 // R9: { ask } when the main Bot could not tell what to do; nothing is sent to a sub-Bot then.
-type Assigned = { plan: Plan; spec: SubBotSpec | null } | { ask: string };
+/** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */
+export type SelectionOutcome = "row_selection" | "none" | { unread: string };
+type Assigned = { plan: Plan; spec: SubBotSpec | null; selection?: SelectionOutcome } | { ask: string; selection?: "ask" };
 
 /** R9: the task's line when the main Bot asks the owner instead of sending a task it cannot describe. */
 export const ASKED_IN_MAIN = "等你补充";
@@ -945,23 +963,27 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         if (guessed.length) return { problems: guessed };
       }
       // Append after all command checks. The immutable revision, never the planner, supplies the input.
+      // Flywheel P0-19: every hand-over records whether its row check was installed, could not be read, or did not apply.
+      let selected: SelectionOutcome = "none";
       if (task.kind !== "monitor" && task.kind !== "triage.run") {
         const selection = selectionForTask(task.spec);
-        if (selection && "error" in selection) return { ok: { ask: selection.error } };
-        if (selection) {
+        if (selection && "error" in selection) return { ok: { ask: selection.error, selection: "ask" as const } };
+        if (selection && "unread" in selection) selected = { unread: selection.unread };
+        else if (selection) {
           if (parsed.plan.checks.length >= 16) return { problems: ["逐组去重需要预留一项服务端验收，其他检查最多 15 项"] };
           parsed.plan.checks.push(selection);
+          selected = "row_selection";
         }
       }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
         WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')`, [parsed.plan.capability])).then(r => r.rows[0]);
-      if (live) return { ok: { plan: parsed.plan, spec: null } };
+      if (live) return { ok: { plan: parsed.plan, spec: null, selection: selected } };
       if (!parsed.plan.subBot) return { problems: [`还没有主能力为 ${parsed.plan.capability} 的子 Bot，subBot 必须给出完整规格`] };
       const checked = validateSpec(parsed.plan.subBot, { scope: scopeNow, models: await allowedModels() });
       if ("problems" in checked) return checked;
       if (checked.spec.capabilities[0] !== parsed.plan.capability) return { problems: ["subBot.capabilities 的第一个必须等于 capability"] };
       if (!within(checked.spec.folder, workspace!)) return { problems: ["subBot.folder 必须包含任务工作区 " + workspace] };
-      return { ok: { plan: parsed.plan, spec: checked.spec } };
+      return { ok: { plan: parsed.plan, spec: checked.spec, selection: selected } };
     } });
   if (planned.state === "pending") return !planned.offline ? wait(deps, user, job, 2_000, "主 Bot 正在安排怎么做", p)
     : (planned.offlineMs ?? 0) > STALL_LIMIT_MS ? failTask(deps, user, job, p, STALLED, "QUEUED") : wait(deps, user, job, 10_000, OFFLINE_WAIT, p);
