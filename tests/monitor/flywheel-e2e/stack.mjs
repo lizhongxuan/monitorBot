@@ -5,7 +5,7 @@
 // talks to a loopback relay with a one-time token, and the relay adds the key on the way out.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, rm, appendFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, appendFile, writeFile, readdir } from "node:fs/promises";
 import { createWriteStream, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -241,14 +241,13 @@ export async function withStack(out, work, options = {}) {
       await stop(procs.worker); await stop(procs.server); await stop(procs.omb);
       relay?.closeAllConnections?.(); relay?.close();
       await pool?.end().catch(() => undefined);
-      if (ctx.db) {
-        // dropdb: the database we made goes first, then the private cluster itself.
-        const admin = new Pool({ connectionString: `postgres://flya_owner@127.0.0.1:${ctx.pg.port}/postgres`, max: 1 });
-        await admin.query(`DROP DATABASE IF EXISTS ${ctx.db.name} WITH (FORCE)`).then(() => appendFile(pidFile, `dropped ${ctx.db.name}\n`)).catch(e => appendFile(pidFile, `drop failed ${e.message}\n`));
-        await admin.end().catch(() => undefined);
-      }
+      // 2026-12-18: the agent running this harness may not remove databases (Kiro Crew policy), so the run stops its
+      // private cluster and keeps it, test database included, under <tmp>/pg; everything else in <tmp> is removed.
+      // The owner deletes the kept cluster folder (it holds only this run's test data).
       if (ctx.pg) await run(join(PG_BIN, "pg_ctl"), ["-D", ctx.pg.dir, "-m", "fast", "-w", "stop"], { env: { PATH }, log: join(logs, "pg-setup.log") }).catch(() => undefined);
-      await rm(tmp, { recursive: true, force: true });
+      for (const name of await readdir(tmp).catch(() => [])) if (name !== "pg") await rm(join(tmp, name), { recursive: true, force: true });
+      if (ctx.pg) await appendFile(pidFile, `kept stopped cluster ${ctx.pg.dir}${ctx.db ? " (database " + ctx.db.name + ")" : ""}\n`);
+      else await rm(tmp, { recursive: true, force: true });
       await appendFile(pidFile, `stopped all ${new Date().toISOString()}\n`).catch(() => undefined);
     }
   }
