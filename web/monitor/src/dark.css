@@ -72,6 +72,19 @@
   :root .task-io pre {
     background: #141721;
   }
+  /* browser-pairing.css */
+  :root .pair-page .browser-pair {
+    box-shadow: 0 12px 42px rgba(6, 8, 15, 0.039);
+  }
+  /* browser-pairing.css */
+  :root .browser-pair .pair-submit {
+    background: #5145d6;
+    color: #f3f4f7;
+  }
+  /* browser-pairing.css */
+  :root .browser-pair .pair-submit:hover:not(:disabled) {
+    background: #4338b6;
+  }
   /* chat.css */
   :root .mb-workspace {
     --accent: #8479e6;
@@ -649,15 +662,11 @@
     background: #0e121b;
   }
   /* sessions.css */
-  :root .task-dock {
+  :root .task-actions .task-buttons button {
     background: #0e121b;
   }
   /* sessions.css */
-  :root .task-dock .task-buttons button {
-    background: #0e121b;
-  }
-  /* sessions.css */
-  :root .task-dock .task-buttons button.mb-primary {
+  :root .task-actions .task-buttons button.mb-primary {
     color: #f3f4f7;
   }
   /* sessions.css */

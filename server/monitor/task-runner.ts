@@ -46,7 +46,7 @@ export async function runningSlots(tx: StoreTransaction, except: string): Promis
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, except, TASK_DISPATCH];
   return (await tx.query<{ n: number }>(`SELECT
       (SELECT count(*) FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id::text<>$4
-         AND (status IN ('RUNNING','PAUSING') OR (status='QUEUED' AND native_run->>'queued'='true')))::int
+         AND native_run->>'mainTurn' IS NULL AND (status IN ('RUNNING','PAUSING') OR (status='QUEUED' AND native_run->>'queued'='true')))::int
     + (SELECT count(*) FROM jobs WHERE organization_id=$1 AND project_id=$2 AND kind=$5 AND status='SUBMITTING'
          AND payload->>'userId'=$3 AND payload->>'taskId'<>$4)::int AS n`, keys)).rows[0]!.n;
 }

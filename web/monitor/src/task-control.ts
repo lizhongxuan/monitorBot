@@ -51,7 +51,7 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
   const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
   // Design (taskDetail dock): 「暂停这件」 / 「继续这件」.
   return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停这件" }, revise,
-    ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : s === "DONE" || s === "FAILED" ? { note: "已结束。要改结果，点「修改」提新版本。" } : {}) };
+    ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : {}) };
 }
 
 // ---- Commands -----------------------------------------------------------

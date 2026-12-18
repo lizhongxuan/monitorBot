@@ -1,3 +1,4 @@
+import { backfillMainQueries, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
 import { activeTargets, beginRouting, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
 import { ChatStreams } from "./chat-stream.ts";
@@ -751,6 +752,7 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
           AND native_run IS NOT DISTINCT FROM $8::jsonb)`, [...owner(tx), out.turnId, version, state.status, state.answer, "run" in state ? JSON.stringify(state.run) : null]);
     if (!updated.rowCount) return;
     if (out.replaceRequest && state.status==="FAILED") await restoreLookup(tx,out.turnId);
+    await syncMainQuery(tx,out.turnId);
     if (config.toolGateway && config.localTaskOrigin && out.profile && "gatewayLostAt" in state
       && state.gatewayLostAt && (state.status === "READY" || state.status === "FAILED")) {
       // Invalidate only this session's registration. The next user turn remounts
@@ -795,7 +797,7 @@ async function inspectChat(deps: Deps, actor: Actor, id: string) {
       const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
         WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-make_interval(mins=>$6)`,
         [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
-      if (ended.rowCount) return;
+      if (ended.rowCount) { await syncMainQuery(tx,chat.turnId); return; }
     }
     // Test case K5 (fix round 1): the 15-minute backstop above never covered WORKING, so a turn the executor
     // never ends (OpenMausBot does end a silent model after its own timeout; a hung engine may not) kept the
@@ -805,7 +807,10 @@ async function inspectChat(deps: Deps, actor: Actor, id: string) {
       const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
         WHERE ${scoped} AND id=$4 AND status='WORKING' AND created_at < now()-make_interval(mins=>15)`,
         [...owner(tx), chat.turnId, SLOW_TURN]);
-      if (ended.rowCount) return { stop: { bot: chat.botId.split("/").at(-1)!, thread: chat.thread } };
+      if (ended.rowCount) {
+        await syncMainQuery(tx,chat.turnId);
+        return { stop: { bot: chat.botId.split("/").at(-1)!, thread: chat.thread } };
+      }
     }
     // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
     if (!chat.thread || !(["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && chat.run))
@@ -902,7 +907,10 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
         answer='未能确认查询是否已更新，请重试。',updated_at=clock_timestamp(),version=version+1
         WHERE ${scoped} AND id=$4 AND version=$5 AND status='SUBMITTING'`,
         [...owner(tx),revision.turnId,revision.version]);
-        if (failed.rowCount) await restoreLookup(tx,revision.turnId);
+        if (failed.rowCount) {
+          await restoreLookup(tx,revision.turnId);
+          await syncMainQuery(tx,revision.turnId);
+        }
       });
     }
   }, config.learning !== false) : undefined;
@@ -911,6 +919,10 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
   let timer: NodeJS.Timeout | undefined, active: Promise<void> | undefined;
   app.addHook("onListen", async () => {
     if (!config.personal && !config.localFixtureAuth) return;
+    if (config.personal === "local") {
+      await database.transaction(storeScope(localActor(config.personal, "")), backfillMainQueries)
+        .catch(() => app.log.warn("未能补齐主会话查询记录，下次启动时重试"));
+    }
     const tick = () => {
       if (active) return;
       active = followChats(deps).catch(() => app.log.warn("无法续查本机对话，将重试")).finally(() => { active = undefined; });

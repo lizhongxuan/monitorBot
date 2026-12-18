@@ -1196,7 +1196,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal} waiting={pending?.total ?? 0}
     onNew={() => void newSession()} creating={creating}
     settings={() => open("Bot 设置")} />;
-  // Pause / resume / revise, on the task page's dock (the sub-session's old 任务详情 column is now the task list).
+  // Pause / resume / revise, in the active task's header (the sub-session's old 任务详情 column is now the task list).
   const taskPanel = (t: TaskView) => <div className="task-panel">
     <TaskControlBar task={t} flying={flying[t.id] ?? null} last={lastCommand[t.id]} compact
       run={kind => void command(t, kind)} revise={() => { toChat(); startRevise(t); }} />

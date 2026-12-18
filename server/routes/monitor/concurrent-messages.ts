@@ -1,3 +1,4 @@
+import { syncMainQuery } from "../../monitor/main-queries.ts";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
@@ -84,12 +85,13 @@ export interface Row {
   expired: boolean; lost: boolean;
 }
 
-export async function activeTargets(tx: StoreTransaction, chat: string, all=false) {
+export async function activeTargets(tx: StoreTransaction, chat: string, all=false, includeMain=false) {
   return (await tx.query<Target>(`SELECT t.id,t.revision,t.title,t.receipt,t.status,t.summary,CASE WHEN length(r.spec)>1600 THEN left(r.spec,500)||'…（中间省略）…'||right(r.spec,1100) ELSE r.spec END AS spec
     FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.parent_chat_id=$4 AND (t.kind='task' OR $5)
+      AND ($6 OR t.native_run->>'mainTurn' IS NULL)
       AND (t.status IN ('RUNNING','CHECKING','QUEUED','NEEDS_CONFIRM','PAUSING') OR ($5 AND t.status='PAUSED'))
-    ORDER BY t.updated_at DESC,t.id LIMIT 32`,[...owner(tx),chat,all])).rows;
+    ORDER BY t.updated_at DESC,t.id LIMIT 32`,[...owner(tx),chat,all,includeMain])).rows;
 }
 
 async function inspectionAvailable(tx:StoreTransaction) {
@@ -249,6 +251,7 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
   const saved=await tx.query<{version:number}>(`UPDATE monitor_chat_turns SET status='SUBMITTING',routing=$6,
       version=version+1,updated_at=clock_timestamp() WHERE ${scoped} AND chat_id=$4 AND id=$5 RETURNING version`,
     [...keys,row.id,{state:"done",inspections:row.routing.inspections,action:lookup?"search":choice.action}]);
+  if (lookup) await syncMainQuery(tx,row.id);
   await appendAudit(tx,actor,{action:"chat.routing.finished",objectType:"chat",objectId:row.chat_id,
     outcome:"SUCCEEDED",details:{turnId:row.id,action:choice.action}});
   return {id:row.chat_id,turnId:row.id,version:saved.rows[0]!.version,thread:chat.thread_id,botId,
@@ -264,7 +267,7 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     if (choice.action==="chat" || choice.action==="retry" || choice.action==="preference" ||
         (choice.action==="lookup" && row.routing.primary)) return startReply(tx,actor,origin,row,choice);
     if (choice.action==="list") {
-      const tasks=await activeTargets(tx,row.chat_id,true);
+      const tasks=await activeTargets(tx,row.chat_id,true,true);
       return finish(tasks.length ? tasks.map(t=>"「"+t.title+"」"+t.summary).join("\n") : "当前没有进行中或暂停的任务。","list");
     }
     if (choice.action==="access" && !row.reply_to) {

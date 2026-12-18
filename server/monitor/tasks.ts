@@ -121,6 +121,7 @@ export function stepView(raw: unknown): TaskStepView | undefined {
 }
 
 interface TaskRow {
+  main_query: boolean;
   steps: unknown[] | null; step_count: number; workspace_path: string | null; approval: TaskConfirmationExplain | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
@@ -175,7 +176,7 @@ function archivedView(rows: TaskRow["archived"]): TaskArchiveEntry[] {
     revision: e.revision, attempt: Number.isInteger(e.attempt) ? e.attempt! : 0, reason: e.kind as TaskArchiveEntry["reason"],
     ...(e.summary || e.status ? { summary: (e.summary || e.status)!.slice(0, 500) } : {}), at: new Date(e.at).toISOString() }));
 }
-const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
+const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.attempt,t.owner_kind,t.managed_bot_id,
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
   t.kind='triage.run' AS triage,
@@ -227,7 +228,7 @@ const TASK_COLUMNS = `t.id,t.receipt,t.title,t.status,t.acceptance,t.revision,t.
 
 function taskView(row: TaskRow, mainName: string): TaskView {
   return {
-    id: row.id, ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
@@ -384,7 +385,16 @@ export async function createGoal(tx: StoreTransaction, input: { requestId: strin
     [...keys, requestId])).rows[0]!.id;
 }
 
-export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null, goalId?: string): Promise<{ task: TaskView; replayed: boolean }> {
+// An in-thread lookup already has an executor. Record its receipt without a sub-session or dispatch job.
+interface MainQueryReceipt {
+  run: { mainTurn: string; steps: unknown[] };
+  status: "RUNNING" | "DONE" | "FAILED";
+  summary: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mainBot: string | null, goalId?: string, inline?: MainQueryReceipt): Promise<{ task: TaskView; replayed: boolean }> {
   const keys = owner(tx);
   const digest = requestDigest(body);
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [requestDigest(["task", ...keys, body.requestId])]);
@@ -423,22 +433,24 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   const every = body.everyMinutes ?? DEFAULT_WATCH_MINUTES;
   if (monitor && !(Number.isInteger(every) && every >= 1 && every <= 1440)) reject(400, "监控间隔需在 1 到 1440 分钟之间。");
   const id = randomUUID();
-  const chatId = randomUUID();
+  const chatId = inline ? null : randomUUID();
   // PA-21: a task accepted on its own is a one-item goal with the task's id.
   const goal = goalId ?? id;
   if (!goalId) await tx.query(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title)
     VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, id, parent.id, "task:" + id, title]);
   // The sub-session's FK to the task is deferred, so both rows land together.
-  await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+  if (chatId) await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
     VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent.id]);
   await tx.query(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id,
-      chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes,goal_id)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14,$15)`,
-    [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, botId ? "已受理，排队中" : "已受理，等待连接助手",
-      monitor ? "monitor" : body.kind === "triage.run" ? "triage.run" : "task", monitor ? every : null, goal]);
-  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
-    VALUES ($1,$2,$3,$4,1,$5,$6)`, [...keys, id, message, body.requestId]);
-  await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
+      chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes,goal_id,status,attempt,native_run,created_at,updated_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14,$15,$16,$17,$18::jsonb,
+      coalesce($19::timestamptz,clock_timestamp()),coalesce($20::timestamptz,clock_timestamp()))`,
+    [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, inline?.summary ?? (botId ? "已受理，排队中" : "已受理，等待连接助手"),
+      monitor ? "monitor" : body.kind === "triage.run" ? "triage.run" : "task", monitor ? every : null, goal,
+      inline?.status ?? "QUEUED", inline ? 1 : 0, inline?.run ?? null, inline?.createdAt ?? null, inline?.updatedAt ?? null]);
+  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,created_at)
+    VALUES ($1,$2,$3,$4,1,$5,$6,coalesce($7::timestamptz,clock_timestamp()))`, [...keys, id, message, body.requestId, inline?.createdAt ?? null]);
+  if (!inline) await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
   await appendAudit(tx, { action: "task.accepted", objectType: "task", objectId: id, outcome: "SUCCEEDED",
     details: { requestId: body.requestId, parentSessionId: parent.id, dependsOn: dependsOn.length } });
   return { task: (await getTask(tx, id))!, replayed: false };
@@ -774,6 +786,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
         AND j.project_id=t.project_id AND j.kind=$5 AND j.status='SUBMITTING' AND j.payload->>'taskId'=t.id::text)) AS sending
     FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4 FOR UPDATE OF t`, [...keys, taskId, TASK_DISPATCH])).rows[0];
   if (!task) reject(404, "任务不存在或不可见。");
+  if ((task.native_run as { mainTurn?: string } | null)?.mainTurn) reject(409, "请在主对话里补充查询要求。");
   if (task.status === "CANCELLED") reject(409, "任务已取消，不能再暂停、继续或修改；要做就新交代一件事。");
   if (task.revision !== body.expectedRevision) reject(409, "任务已有更新，请核对最新版本后再操作。");
   const holderSeq = Number(task.holder_seq) + 1;
@@ -869,6 +882,7 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
   const t = (await tx.query<{ status: TaskStatus; revision: number; thread_id: string | null; native_run: unknown; kind: string; watch_state: { paused?: boolean } | null }>(
     `SELECT status,revision,thread_id,native_run,kind,watch_state FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
   if (!t) reject(404, "任务不存在或不可见。");
+  if ((t.native_run as { mainTurn?: string } | null)?.mainTurn) reject(409, "请在主对话里补充查询要求。");
   if (t.status === "CANCELLED") return { task: (await getTask(tx, taskId))!, stopping: false, grantsRevoked: 0 };
   if (t.status === "DONE" && !(t.kind === "monitor")) reject(409, "已完成的任务不能取消；要改结果就新交代一件事。");
   const reason = input.reason.trim().slice(0, 300) || "主人取消";
