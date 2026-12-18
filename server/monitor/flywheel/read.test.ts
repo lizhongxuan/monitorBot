@@ -10,6 +10,7 @@ import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { readFacts } from "./read.ts";
 import { reconcile } from "./reconcile.ts";
 import { checkName } from "../managed-bots/acceptance.ts";
+import type { Check } from "../managed-bots/spec.ts";
 import { recordReworkLesson } from "../managed-bots/lessons.ts";
 import { recordSources } from "../provenance.ts";
 import { fixChildren } from "../dispatch-keys.ts";
@@ -106,7 +107,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("flywheel reconcile: 
   });
 
   it("R2b: reads E's source rows and split map, B's lesson hits with each first draft's items, and the delivery record; never another member's", async () => {
-    const check = { kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] } as const;
+    const check: Check = { kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] };
     const bot = randomUUID();
     const c = await as(USER, async t => (await acceptTask(t, { requestId: "rq-c", message: "导出订单，表头为 订单号、金额。" }, null)).task.id);
     await as(USER, async t => {
