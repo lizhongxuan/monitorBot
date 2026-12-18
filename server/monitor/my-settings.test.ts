@@ -726,6 +726,36 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(await cursor()).toEqual(before);
     const { pluginRecord } = await import("./adapters/source/plugin.ts");
     expect(String(pluginRecord({ ...checked.manifest, id: "a".repeat(40) }, items[0]!).sourceEventId).length).toBeLessThanOrEqual(80);
+    const { evaluateRuleDefinition } = await import("./rule-evaluator.ts");
+    const counts = [], alerts = [];
+    for (const message of ["OPEN", "OPEN", "FIXED", "OPEN"]) {
+      const result = await poll([{ sha: "issue", message }]);
+      counts.push(result.emitted);
+      const rows = await evidence("issue");
+      const verdict = evaluateRuleDefinition({ checks: [{ id: "reopen", allOf: [
+        { field: "transition.hasPrevious", operator: "equals", value: true },
+        { field: "transition.previous.message", operator: "equals", value: "FIXED" },
+        { field: "message", operator: "equals", value: "OPEN" },
+      ], outcome: "RISK", reason: "缺陷重新打开" }], defaultOutcome: "PASS" }, rows.at(-1)!.payload);
+      alerts.push(verdict.outcome);
+    }
+    expect(counts).toEqual([1, 0, 1, 1]);
+    expect(alerts).toEqual(["PASS", "PASS", "PASS", "RISK"]);
+    expect(await evidence("issue")).toHaveLength(3);
+    let unblock!: () => void, entered!: () => void;
+    const pending = new Promise<void>(r => { unblock = r; });
+    const started = new Promise<void>(r => { entered = r; });
+    const late = pollCollector(database, worker, { ...job, id: randomUUID() }, {
+      secret: config().sessionSecret, pluginFetch: async () => {
+        entered(); await pending;
+        return { status: 200, text: async () => JSON.stringify([{ sha: "issue", message: "FIXED" }]) };
+      },
+    });
+    await started;
+    try { expect(await poll([{ sha: "issue", message: "OPEN" }])).toMatchObject({ emitted: 0 }); }
+    finally { unblock(); }
+    expect(await late).toMatchObject({ emitted: 0 });
+    expect(await evidence("issue")).toHaveLength(3);
     await q("UPDATE collectors SET status='RETIRED' WHERE id=$1", [String(c.id)]);
     await tx(t => disablePlugin(t, "ghpoll", "owner", null));
   });

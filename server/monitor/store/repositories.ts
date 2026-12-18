@@ -20,6 +20,7 @@ function isUuid(value: string): boolean {
 }
 
 export interface InsertSourceEventInput {
+  snapshotSequence?: number;
   id?: string;
   sourceId: string;
   capabilityVersion?: number | null;
@@ -228,8 +229,8 @@ export async function insertSourceEvent(
   const result = await tx.query<InsertSourceEventResult>(
     `INSERT INTO source_events
        (id, organization_id, project_id, source_id, source_event_id, event_key,
-        object_ref, happened_at, payload, capability_version, collector_version_id, running_rule_version_ids)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, ARRAY(
+        object_ref, happened_at, payload, capability_version, collector_version_id, snapshot_sequence, running_rule_version_ids)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, ARRAY(
        SELECT rv.id FROM rules r JOIN rule_versions rv
          ON rv.organization_id = r.organization_id AND rv.project_id = r.project_id
         AND rv.rule_id = r.id AND rv.version = r.running_version
@@ -244,7 +245,7 @@ export async function insertSourceEvent(
      ON CONFLICT (organization_id, project_id, source_id, source_event_id) DO NOTHING
      RETURNING id, source_id AS "sourceId", source_event_id AS "sourceEventId", payload`,
     [id, tx.scope.organizationId, tx.scope.projectId, input.sourceId, input.sourceEventId,
-      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload), capabilityVersion, input.collectorVersionId ?? null],
+      input.eventKey, input.objectRef ?? "", input.happenedAt ?? null, JSON.stringify(input.payload), capabilityVersion, input.collectorVersionId ?? null, input.snapshotSequence ?? null],
   );
   const row = result.rows[0];
   if (row) return { ...row, inserted: true };

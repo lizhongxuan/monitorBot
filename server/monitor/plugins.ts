@@ -23,7 +23,7 @@ export type ChannelAuth = { type: "bearer" } | { type: "feishu_tenant_token"; ur
 export interface Manifest {
   id: string; name: string; version: number; kind: PluginKind; adapter: Adapter; auth?: ChannelAuth;
   provides: { objects?: string[]; fields?: string[]; freshnessSeconds?: number; access?: string; minIntervalSeconds?: number;
-    records?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
+    records?: string; mode?: "event" | "snapshot"; versionField?: string; idField?: string; timeField?: string; sends?: string[]; to?: string };
   endpoints: Endpoint[];
   needs: string[];
 }
@@ -64,18 +64,23 @@ export function validateManifest(raw: unknown): { ok: true; manifest: Manifest }
     if (!["http_poll", "webhook", "local"].includes(raw.adapter as string)) throw new Error("adapter 只能选已有的做法：http_poll、webhook、local。");
     if (!isObj(raw.provides)) throw new Error("provides 要写清来源能给什么。");
     const p = raw.provides;
-    only(p, ["objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "idField", "timeField", "sends", "to"], "provides ");
+    only(p, ["objects", "fields", "freshnessSeconds", "access", "minIntervalSeconds", "records", "mode", "versionField", "idField", "timeField", "sends", "to"], "provides ");
     const text = (v: unknown, at: string, max = 200) => {
       if (v === undefined) return undefined;
       if (typeof v !== "string" || v.length > max || /[\0\r\n]/.test(v)) throw new Error(`${at}要是一行字（${max} 字以内）。`);
       return v;
     };
+    if (p.mode !== undefined && p.mode !== "event" && p.mode !== "snapshot") throw new Error("记录类型只能选 event 或 snapshot。");
+    if ((p.mode === "snapshot" || p.versionField !== undefined) && (!p.idField || p.mode === "event" || raw.adapter !== "http_poll"))
+      throw new Error("可变对象须声明轮询和对象编号。");
     const provides: Manifest["provides"] = {
       ...(p.objects !== undefined ? { objects: strList(p.objects, "provides.objects ", /^[a-z][a-z0-9_]{0,59}$/, 10) } : {}),
       ...(p.fields !== undefined ? { fields: strList(p.fields, "provides.fields ", FIELD, 60) } : {}),
       ...(p.freshnessSeconds !== undefined ? { freshnessSeconds: posInt(p.freshnessSeconds, "provides.freshnessSeconds ", 1, 86_400)! } : {}),
       ...(p.minIntervalSeconds !== undefined ? { minIntervalSeconds: posInt(p.minIntervalSeconds, "provides.minIntervalSeconds ", 10, 86_400)! } : {}),
       ...(p.access !== undefined ? { access: text(p.access, "provides.access ", 40)! } : {}),
+      ...(p.mode !== undefined ? { mode: p.mode } : {}),
+      ...(p.versionField !== undefined ? { versionField: text(p.versionField, "provides.versionField ", 80)! } : {}),
       ...(p.records !== undefined ? { records: text(p.records, "provides.records ", 80)! } : {}),
       ...(p.idField !== undefined ? { idField: text(p.idField, "provides.idField ", 80)! } : {}),
       ...(p.timeField !== undefined ? { timeField: text(p.timeField, "provides.timeField ", 80)! } : {}),
@@ -136,6 +141,7 @@ export function upgradeCategories(from: Manifest, to: Manifest): string[] {
   const set = (xs: unknown[] | undefined) => JSON.stringify([...(xs ?? []).map(x => JSON.stringify(x))].sort());
   if (set(from.endpoints) !== set(to.endpoints) || set(from.needs) !== set(to.needs) || JSON.stringify(from.auth ?? null) !== JSON.stringify(to.auth ?? null)) out.push(to.kind === "channel" ? "notify.recipients.change" : "access.widen");
   if (set(from.provides.fields) !== set(to.provides.fields) || set(from.provides.objects) !== set(to.provides.objects)
+    || from.provides.mode !== to.provides.mode || from.provides.versionField !== to.provides.versionField
     || from.provides.records !== to.provides.records || from.provides.idField !== to.provides.idField) out.push("alert.criteria.change");
   return out.length ? out : ["access.widen"];
 }

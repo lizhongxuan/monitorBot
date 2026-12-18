@@ -12,6 +12,7 @@ import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openm
 import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
 import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory.ts";
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
+import { nextSnapshot } from "./monitor/adapters/source/plugin.ts";
 import { SOURCE_MAX_RECORDS, SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition, type RuleOperator } from "./monitor/rule-evaluator.ts";
 // line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
@@ -2751,6 +2752,9 @@ interface CollectorPollConfiguration {
 
 interface CollectorCursorIdentity extends CollectorPollConfiguration {
   sourceFingerprint: string;
+  generation?: string;
+  snapshot?: { versionField?: string };
+  partial?: string;
 }
 
 function stableSourceJson(value: unknown): string {
@@ -2868,10 +2872,10 @@ async function saveCollectorPage(
             AND version_row.review_status = 'APPROVED' AND capability.status = 'ACTIVE'
             AND capability.source_ref = $6 AND capability.source_type = $7
             AND capability.object_type = $8 AND capability.scope = $9::jsonb
-            AND capability.version = $10
+            AND capability.version = $10 AND ($11::bigint IS NULL OR capability.plugin_poll_generation=$11)
           FOR SHARE OF collector, version_row, capability`,
         [...values.slice(0, 5), identity.sourceRef, identity.sourceType,
-          identity.capabilityObjectType, JSON.stringify(identity.capabilityScope), identity.capabilityVersion],
+          identity.capabilityObjectType, JSON.stringify(identity.capabilityScope), identity.capabilityVersion, identity.generation ?? null],
       );
       if (stillActive.rowCount !== 1) throw new SourceAdapterError("SOURCE_NOT_READY", "Collector configuration changed while polling.");
 
@@ -2880,18 +2884,22 @@ async function saveCollectorPage(
       for (const event of records) {
         const sourceEventDate = normalizeSourceTimestamp(event.happenedAt);
         // Source identity survives a collector cutover. Keep the first runtime snapshot on replay.
-        const eventKey = `poll:${identity.capabilityId}:${event.sourceEventId}`;
+        const snapshot = identity.snapshot ? await nextSnapshot(tx, identity.capabilityId, event, identity.snapshot.versionField) : undefined;
+        if (snapshot === "invalid") { identity.partial = "来源版本缺失、倒退或同版本内容不一致"; continue; }
+        if (snapshot === null) continue;
+        const sourceEventId = snapshot?.sourceEventId ?? event.sourceEventId;
+        const eventKey = `poll:${identity.capabilityId}:${sourceEventId}`;
         let inserted: Awaited<ReturnType<typeof insertSourceEvent>>;
         try {
           inserted = await insertSourceEvent(tx, {
-          sourceId: identity.capabilityId,
-          capabilityVersion: identity.capabilityVersion,
-          collectorVersionId: identity.collectorVersionId,
-          sourceEventId: event.sourceEventId,
-          eventKey,
-          objectRef: event.objectRef ?? "",
-          ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
-          payload: sourceEventPayload(event, objectType),
+            sourceId: identity.capabilityId,
+            capabilityVersion: identity.capabilityVersion,
+            collectorVersionId: identity.collectorVersionId,
+            sourceEventId, eventKey,
+            objectRef: event.objectRef ?? "",
+            ...(sourceEventDate ? { happenedAt: sourceEventDate } : {}),
+            payload: sourceEventPayload(event, objectType),
+            ...snapshot,
           });
         } catch (error) {
           // R8: a real source that sends an id again with other content (a re-run reusing its run id) must not
@@ -2918,7 +2926,7 @@ async function saveCollectorPage(
                 last_error_code = NULL, updated_at = now()
           WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
             AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
-        [...values, page.nextCursor, page.observedAt, !adapter.incomplete],
+        [...values, page.nextCursor, page.observedAt, !adapter.incomplete && !identity.partial],
       );
       // Design 10.4: a collector that collected was used now (14/30-day aging in tools/sweeps.ts).
       await tx.query(`UPDATE collectors SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
@@ -3065,6 +3073,19 @@ export async function pollCollector(
           ? await memberPluginSource(database, scope, options.secret, configuration.sourceRef, configuration.capabilityId).then((plugin) =>
             plugin ? { plugin: { ...plugin, ...(options.pluginFetch ? { fetch: options.pluginFetch } : {}) } } : {}) : {}),
       };
+      const manifest = sourceAdapterOptions.plugin?.manifest;
+      if (manifest) {
+        const fence = await database.transaction(scope, tx => tx.query<{ generation: string }>(
+          `UPDATE capabilities SET plugin_poll_generation=plugin_poll_generation+1
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3 RETURNING plugin_poll_generation AS generation`,
+          [scope.organizationId, scope.projectId, configuration.capabilityId]));
+        if (!fence.rows[0]) throw new SourceAdapterError("SOURCE_NOT_READY", "采集来源已变更");
+        identity.generation = fence.rows[0].generation;
+        const { idField, mode, versionField } = manifest.provides;
+        if (manifest.adapter === "http_poll" && idField && mode !== "event") {
+          identity.snapshot = versionField ? { versionField } : {};
+        }
+      }
       const registeredAdapter = createRegisteredSourceAdapter(sourceAdapterOptions);
       adapter = isSimulatedUserSourceRef(configuration.sourceRef)
         ? registeredAdapter
@@ -3114,7 +3135,8 @@ export async function pollCollector(
         pages += 1;
         lastObservedAt = result.observedAt;
         if (result.cursor === null) {
-          if (adapter.incomplete) throw new SourceAdapterError("SOURCE_RECORD_INVALID", "未查全：" + adapter.incomplete);
+          const partial = adapter.incomplete || identity.partial;
+          if (partial) throw new SourceAdapterError("SOURCE_RECORD_INVALID", "未查全：" + partial);
           break;
         }
         if (seenCursors.has(result.cursor)) {
