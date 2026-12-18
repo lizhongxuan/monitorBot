@@ -13,7 +13,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import type { PendingView } from "./pending-contract";
 import { ProxyFix } from "./RoleCards";
 import { TaskList, TaskListHead, clock, type SessionData } from "./SessionNav";
-import { batchLabel, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
+import { batchLabel, followLine, goalBatches, hashGroup, hashTask, hashWork, matchRow, rowLine, taskHash, taskRows, type SubRow } from "./sessions";
 import { taskApi } from "./task-api";
 import type { TaskView, TaskWorkView, WorkGroup, WorkIoPart, WorkIoView, WorkItem, WorkStatus } from "./task-contract";
 import { AcceptanceBlock, TokensBlock } from "./TaskControls";
@@ -361,6 +361,7 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
                 {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>待回复</button>}</span></div>
             <p className="task-now-top"><b>{row.stopped || row.status === "FAILED" ? "没做成" : asking ? "在等你"
               : row.status === "DONE" ? "结果" : row.status === "PAUSED" ? "停在" : "现在"}：</b>{rowLine(row)}</p>
+            {task?.follow && <p className="task-follow">{followLine(task.follow)}</p>}
             {task && !task.mainQuery && task.status !== "CANCELLED" && (task.monitor?.watching || !["DONE", "FAILED"].includes(task.status)) &&
               <div className="task-actions">{controls(task)}</div>}
             {info && <div className="task-info" id="task-info" role="region" aria-label={{ goal: "目标", accept: "验收", more: "更多" }[info]}>

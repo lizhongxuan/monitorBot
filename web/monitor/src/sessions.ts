@@ -15,6 +15,14 @@ export function hashGroup(hash: string): SubGroup | undefined {
 }
 /** Rereview §4 #8: the empty list says 任务, as the design does. */
 export const NO_TASKS = "还没有任务";
+
+/** Liveliness v1: the task page's one line about the follow-up this task is part of (TaskView.follow). */
+export function followLine(f: NonNullable<TaskView["follow"]>): string {
+  if (f.ended === "deadline") return "已结束：到了你说的时间，不再跟进";
+  if (f.ended === "stopped") return "已结束：检查停了，不再跟进";
+  if (f.ended === "changed") return "已结束：你改了要求，原来的跟进不再算数";
+  return f.role === "check" ? `跟进中：到${f.untilLabel} 为止，过了就不再检查` : `跟进中：这件的结果依赖同一次交办的检查，到${f.untilLabel} 为止`;
+}
 /** 2026-12-17: the left column also holds sessions opened with 「+」, so its empty line says 子会话. */
 export const NO_SESSIONS = "还没有子会话";
 /** Rereview P2-N6: with no task at all, the 待回复 head (and its 「另 N 件在别处 ›」) still shows when things wait elsewhere. */

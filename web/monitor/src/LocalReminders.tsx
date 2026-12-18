@@ -129,12 +129,13 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
 }
 
 // A single compact row for both in-app notifications and local reminders.
-export function ActivityLine({kind, at, state, children, className, tools}: {
-  kind: ReminderKind; at: string; state?: ReminderView["state"]; children: ReactNode; className: string; tools: ReactNode;
+export function ActivityLine({kind, at, state, children, className, tools, problem = false}: {
+  kind: ReminderKind; at: string; state?: ReminderView["state"]; children: ReactNode; className: string; tools: ReactNode; problem?: boolean;
 }) {
-  const tone = kind === "ALERT" ? "alert" : kind === "RECOVERY" ? "restored" : "info";
+  // Liveliness v1 (decision 1): a local check's failure looks like an alert and is called 异常.
+  const tone = kind === "ALERT" || problem ? "alert" : kind === "RECOVERY" ? "restored" : "info";
   return <article className={"activity-line " + className} data-kind={tone} data-reminder={state ? "" : undefined} data-state={state}>
-    <svg viewBox="0 0 24 24" role="img" aria-label={REMINDER_KIND_LABEL[kind]}>
+    <svg viewBox="0 0 24 24" role="img" aria-label={problem ? "异常" : REMINDER_KIND_LABEL[kind]}>
       {tone === "alert" ? <path d="M10.3 4.5a2 2 0 0 1 3.4 0l8 14a1.7 1.7 0 0 1-1.5 2.5H3.8a1.7 1.7 0 0 1-1.5-2.5zM12 9v5m0 3v.2"/> :
         <><circle cx="12" cy="12" r="9"/><path d={tone === "restored" ? "m8 12 3 3 5-6" : "M12 7v5l3 2"}/></>}
     </svg>
@@ -169,14 +170,18 @@ export function LocalReminders({ state, items, messageTools, status = false, ope
     {status && state.failed && <p className="mb-reminder-failed" role="status">提醒暂时读取失败，稍后自动重试。</p>}
     {status && state.readProblem && <p className="mb-reminder-failed" role="alert">{state.readProblem}</p>}
     <DisplayGuard onFail={state.displayFailed} version={items.map((item) => item.id + item.state).join(",")}>
-      {items.map(item => <ActivityLine key={item.id} kind={item.kind} at={item.createdAt} state={item.state} tools={tools(item)}
-        className={"mb-reminder is-" + item.kind.toLowerCase() + (item.goal ? " mb-goal-result" : "")}>
+      {items.map(item => <ActivityLine key={item.id} kind={item.kind} at={item.createdAt} state={item.state} tools={tools(item)} problem={!!item.problem}
+        className={"mb-reminder is-" + item.kind.toLowerCase() + (item.goal ? " mb-goal-result" : "") + (item.problem ? " is-problem" : "")}>
         {item.goal && <small>这次交办的结果</small>}
+        {item.problem && <small className="mb-problem">异常</small>}
         {title(item)}
         {item.kind === "NOTICE" && item.target && (item.body || item.quiet)
           ? <SourceDetails label="看详情">{item.body && <p>{item.body}</p>}
             {item.quiet && <p>安静时段内仅在这里显示，未响铃或外发。</p>}</SourceDetails>
           : item.body && item.body !== item.title && <p>{item.body}</p>}
+        {/* Liveliness v1: this member's own line, computed when read; the title and body above are everyone's. */}
+        {item.impact && <p className="mb-impact">{item.impact}</p>}
+        {item.problem && item.task && <a href={"#tasks/t/" + item.task.id} onClick={e=>{e.preventDefault();void read(item);openTask(item.task!.id);}}>查看任务</a>}
         {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
       </ActivityLine>)}
       {status && state.more > 0 && <p className="mb-reminder-more">还有 {state.more} 条未读提醒，可在“运行概览 · 通知回执”查看。</p>}
