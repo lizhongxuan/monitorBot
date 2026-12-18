@@ -6,7 +6,7 @@ import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import { BARE_REPLY, personalChatSql, acceptTask, assistantName, cancelTask, commandTask, getTask, HAND_OVER_STARTER, taskTitle, revisedSpec } from "../../monitor/tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
-import { openTwin, twinAnswer } from "./repeats.ts";
+import { NEW_COPY, openTwin, twinAnswer } from "./repeats.ts";
 import { splitDelegation } from "./demo/delegation.ts";
 import { looksLikeRowRule } from "../../monitor/managed-bots/selection-input.ts";
 import { tableLines } from "../../monitor/task-handoff.ts";
@@ -129,6 +129,10 @@ export async function beginRouting(tx: StoreTransaction, actor: Actor, input: {
   return {routingId:id, id:input.chat};
 }
 
+/** R3b P3-3, probe Pa2: a table pasted in the message that the owner wants written to a .json file. */
+const writesTable=(message:string)=>tableLines(message).length > 1 && /\S\.json\b/i.test(message) &&
+  /(?:写|输出|存|保存|导出|生成|放)(?:到|进|成|为)?/u.test(message);
+
 // The model decides whether the supplied context is enough to answer. A file
 // card already has a verified label. Its contents never enter this context.
 async function replyContext(tx:StoreTransaction, row:Row, targets:Target[]) {
@@ -137,8 +141,7 @@ async function replyContext(tx:StoreTransaction, row:Row, targets:Target[]) {
   // two-item hand-over out in its reply and made no task. splitDelegation is the scripted session's hand-over reader.
   if (splitDelegation(row.message)) return;
   // R3b P3-3 (probes Pa1-Pa3): nor a row rule over a pasted table, nor a pasted table to be written to a .json file.
-  if (looksLikeRowRule(row.message) || (tableLines(row.message).length > 1 && /\S\.json\b/i.test(row.message) &&
-    /(?:写|输出|存|保存|导出|生成|放)(?:到|进|成|为)?/u.test(row.message))) return;
+  if (looksLikeRowRule(row.message) || writesTable(row.message)) return;
   const preferences=(await preferencesFor(tx)).map(({topic,value})=>[redactSecrets(topic),redactSecrets(value)]);
   // Keep large preference sets on the main thread rather than copying them
   // into every routing request or applying only some of the user's settings.
@@ -330,6 +333,15 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   const keys=owner(tx);
   const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text,action,id);
   if (!choice) return finish(row.routing.semantic ? "我没能核对这条消息，未执行操作。请重新发送。" : unclear);
+  // Probe Pa2 (r24d): a pasted table to be written to a file, answered in chat, had the main Bot do it itself and stop
+  // at a card the server could not check. It is the one task the message asks for.
+  if (row.routing.semantic && !row.reply_to && choice.action==="chat" && writesTable(row.message))
+    choice={action:"work",items:[{kind:"task",quote:row.message}]};
+  // Probe Pb (r24d, r24f): 再做一份 is another result, never an edit of the done one (manual: 原来那份不动). Without a
+  // quoted card the words, not the file, say what to do (the same name was a coincidence there); a quoted card is the input.
+  if (choice.action==="work" && NEW_COPY.test(row.message))
+    choice={...choice,items:choice.items.map(i=>i.kind!=="edit" ? i : row.reply_to?.file
+      ? {kind:"task",quote:i.quote,inputs:[i.source]} : {kind:"task",quote:i.quote})};
   // The decision was made outside the transaction. An unseen or revised
   // candidate could already cover this request, including a new query.
   if (row.routing.semantic && ["work","lookup","file","inspect","preference"].includes(choice.action)) {
