@@ -210,6 +210,17 @@ function outside(hit: Hit): { before: string; after: string } {
   const [ca, cb] = span(text, hit.start, hit.end, CLAUSE_END);
   return { before: text.slice(ca, hit.start), after: text.slice(hit.end, cb) };
 }
+const NEGATION_WORDS = /不要|不用|不需要|不必|无需|别再|别|勿|禁止|不得|不许|不准|不能|不再|没有|不/g;
+function clausesOf(text: string): { start: number; text: string }[] {
+  const norm = text.normalize("NFC");
+  const out: { start: number; text: string }[] = [];
+  let start = 0;
+  for (let i = 0; i <= norm.length; i++) if (i === norm.length || CLAUSE_END.test(norm[i]!)) {
+    if (i > start) out.push({ start, text: norm.slice(start, i) });
+    start = i + 1;
+  }
+  return out;
+}
 const bigrams = (s: string) => { const t = squash(s); const out = new Set<string>(); for (let i = 0; i + 1 < t.length; i++) out.add(t.slice(i, i + 2)); return out; };
 const REPLACE = /改成|改为|改用|换成|换为|换用|不用|不要|别|取消|去掉|删掉|只要|只留|只用|只允许/;
 
@@ -242,11 +253,15 @@ export function checkQuote(raw: string, sources: readonly TaskSource[], question
   if (/[？?]$|[吗呢][。！!]?$/.test(hit.sentence)) return { refused: "原话是个问句" };
   if (TAKEN_BACK.test(hit.sentence.slice(hit.sentence.indexOf(hit.clause) + hit.clause.length))) return { refused: "原话后面又收回了" };
   // A later piece of the owner that negates these words, or changes the same thing, replaces them.
-  // Pieces are registered in the order they were said (recordSources), so (revision, seq) is time order.
+  // Pieces are registered in the order they were said (recordSources), so (revision, seq, offset) is time order.
   const after_ = (s: TaskSource) => s.revision > hit.source.revision || (s.revision === hit.source.revision && s.seq > hit.source.seq);
-  const later = sources.filter(s => s.speaker === "user" && !s.superseded && (s.role === "requirement" || s.role === "context") && after_(s));
-  for (const s of later) {
-    if (hitsIn(s, quote).some(h => { const o = outside(h); return NEGATION.test(o.before) || NEGATION.test(o.after); })) return { refused: "主人后来改了这条" };
+  const own = sources.filter(s => s.speaker === "user" && !s.superseded && (s.role === "requirement" || s.role === "context"));
+  // A clause said after it that is these words with a 不要 in them takes them back, also far down the same message.
+  for (const s of own) for (const c of clausesOf(s.body)) {
+    if (!(after_(s) || (s === hit.source && c.start >= hit.end)) || !NEGATION.test(c.text)) continue;
+    if (squash(c.text.replace(NEGATION_WORDS, "")).includes(quote)) return { refused: "主人后来改了这条" };
+  }
+  for (const s of own.filter(after_)) {
     if (REPLACE.test(s.body) && !hitsIn(s, quote).length) {
       const mine = bigrams(hit.clause);
       if ([...bigrams(s.body)].some(b => mine.has(b))) return { refused: "主人后来改过同一件事" };

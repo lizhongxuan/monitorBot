@@ -26,7 +26,12 @@ import { checksDirOf } from "./acceptance.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
 import { savePreference } from "../memory/preferences.ts";
+import { childRequestId } from "../dispatch-keys.ts";
 import type { AcceptTaskResult, TaskView } from "../../../web/monitor/src/task-contract.ts";
+
+// P0-13: the tasks of one split hand-over, in item order (their keys come from the whole parent key).
+const SPLIT_TASKS = `SELECT t.* FROM monitor_tasks t JOIN monitor_dispatch_children c ON c.organization_id=t.organization_id
+  AND c.project_id=t.project_id AND c.user_id=t.user_id AND c.child_request_id=t.request_id WHERE c.parent_request_id=$2 AND t.parent_chat_id=$1 ORDER BY c.ordinal`;
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -819,9 +824,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(reply.content).not.toMatch(/T-\d|子会话/);
       // No chat message went to the main Bot: the hand-over was split locally.
       expect(fake.messages.some(m => m.bot === "main" && m.text.includes("帮我同时做两件事"))).toBe(false);
-      const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(
-        "SELECT id,kind,watch_every_minutes,chat_id,parent_chat_id FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2 ORDER BY receipt",
-        [main, requestId + ":t%"]);
+      const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(SPLIT_TASKS, [main, requestId]);
       expect(rows.map(r => [r.kind, r.watch_every_minutes])).toEqual([["task", null], ["monitor", 5]]);
       expect(new Set(rows.map(r => r.chat_id)).size).toBe(2);
       // PA-21: both items share the one goal of this hand-over, named after the message's request.
@@ -872,13 +875,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(sent.statusCode, sent.body).toBe(200);
     expect(sent.json<{ messages: { content: string }[] }>().messages.at(-1)!.content).toBe("好，我来开发一个五子棋小游戏，做好告诉你。");
     expect(fake.messages.slice(before).some(m => m.bot === "main" && m.text.includes("五子棋"))).toBe(false);
-    const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]);
+    const key = childRequestId(requestId, "task", 1);
+    const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [key]);
     expect(row).toMatchObject({ parent_chat_id: main, status: "QUEUED" });
     expect(row!.chat_id).not.toBe(main);
     // The sub-session shows the attempt's newest 30 steps and how many there were.
     const steps = Array.from({ length: 35 }, (_, i) => ({ id: "s" + i, at: 1000 + i, label: "第" + (i + 1) + "步", target: "gomoku.html", input: "不外传" }));
-    await q("UPDATE monitor_tasks SET native_run=$2::jsonb WHERE request_id=$1", [requestId + ":t1", JSON.stringify({ since: 1, steps })]);
-    const [{ id }] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id=$1", [requestId + ":t1"]) as [{ id: string }];
+    await q("UPDATE monitor_tasks SET native_run=$2::jsonb WHERE request_id=$1", [key, JSON.stringify({ since: 1, steps })]);
+    const [{ id }] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id=$1", [key]) as [{ id: string }];
     const view = await task(id);
     expect(view.stepCount).toBe(35);
     expect(view.steps!.map(s => s.label)).toEqual(Array.from({ length: 30 }, (_, i) => "第" + (i + 6) + "步"));
@@ -911,11 +915,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(fake.log).toContain("POST bots/main/interrupt");
       // The card was never answered (no allow went upstream), and the task exists once.
       expect(fake.log.filter(l => l.endsWith("/respond"))).toHaveLength(0);
-      const tasks = await q<{ parent_chat_id: string }>("SELECT parent_chat_id FROM monitor_tasks WHERE request_id LIKE 'turn:%'");
+      const tasks = await q<{ parent_chat_id: string }>("SELECT parent_chat_id FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%'");
       expect(tasks).toEqual([{ parent_chat_id: main }]);
       // Polling again changes nothing.
       expect((await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status).toBe("READY");
-      expect(await q("SELECT 1 FROM monitor_tasks WHERE request_id LIKE 'turn:%'")).toHaveLength(1);
+      expect(await q("SELECT 1 FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%'")).toHaveLength(1);
     } finally { fake.hooks.mainChat = undefined; }
   });
 
@@ -1477,7 +1481,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const reply = sent.json<{ messages: { role: string; content: string }[] }>().messages.at(-1)!.content;
     expect(reply).toMatch(/^好，2 件同时做：/);
     expect(reply).toMatch(/2\. 「监控支付接口 5 分钟内失败 3 次时提醒我」 · 已登记监控需求/);
-    const tasks = await q<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE parent_chat_id=$1 AND request_id LIKE $2", [main, requestId + ":%"]);
+    const tasks = await q<{ kind: string }>(SPLIT_TASKS, [main, requestId]);
     expect(tasks.map(t => t.kind)).toEqual(["task"]);
     const requests = await q<{ source: string; title: string }>(
       "SELECT source, title FROM monitor_requests WHERE description=$1", ["请监控支付接口 5 分钟内失败 3 次时提醒我"]);
@@ -1801,7 +1805,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await say("我想要一个用 textarea 写的 markdown 记事本小工具 [R9笔记]，存到任务文件夹");
       const after = await say("可以");
       expect(after.messages.at(-1)!.content).toBe("好，我先把要做的事理清楚，做好告诉你。");
-      const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
+      const [row] = await q<{ id: string; title: string }>("SELECT id,title FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%' ORDER BY created_at DESC LIMIT 1");
       expect(row!.title).toBe("正在整理任务说明");
       // While planning, no executor is named: the UI says 正在安排子 Bot (owner is still the main Bot).
       expect((await task(row!.id)).owner.kind).toBe("main");
@@ -1811,7 +1815,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [done] = await settle([row!.id]);
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", title: "Markdown 记事本", owner: { kind: "sub", name: "记事本" } });
       expect(done!.brief).toMatch(/^要做什么：写一个单文件 markdown 记事本网页 notes.html\n/);
-      expect(done!.brief).toContain("用户原话：「存到任务文件夹」");
+      // P0-01: runner.ts does not pass the task's registered words to parsePlan yet (E-handover wiring), so nothing the
+      // plan quotes can be checked and none of it is shown as 用户原话. With the wiring this is 「用户原话：「存到任务文件夹」」.
+      expect(done!.brief).toContain("moni 的理解（不是用户原话）：「存到任务文件夹」");
+      expect(done!.brief).not.toContain("用户原话：「");
       expect((await q<{ title: string }>("SELECT title FROM monitor_chats WHERE task_id=$1", [row!.id]))[0]!.title).toBe("Markdown 记事本");
       // The sub-Bot got the brief and the checks the verifier runs, and never had to ask what "可以" means.
       expect(got[0]).toContain("说明：要做什么：写一个单文件 markdown 记事本网页 notes.html");
@@ -1820,7 +1827,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // Nothing to go on: the main Bot asks the owner in the main session; no sub-Bot gets an empty task.
       await say("今天天气不错 [R9空]");
       await say("可以");
-      const [empty] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'turn:%' ORDER BY created_at DESC LIMIT 1");
+      const [empty] = await q<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%' ORDER BY created_at DESC LIMIT 1");
       const [asked] = await settle([empty!.id]);
       // Concurrency round 1 (P1/P9, G5): moni's question is a 等你决定 card on the task (it was FAILED + a reminder,
       // not counted, and a typed answer reached nothing).
