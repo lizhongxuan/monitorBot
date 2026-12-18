@@ -754,7 +754,7 @@ export function improvePrompt(input: { spec: string; revision: number; attempt: 
  * chance or remaining rounds, a grant, a home-folder path. shortcut: words and paths only; a task's own field names and
  * values cannot be told apart from a general method here, so improvePrompt asks for them to stay out.
  */
-const TASK_ONLY = /最后一次|剩余返工|再不过就|已(?:经)?授权|主人(?:已经?)?同意|(?:\/(?:Users|home)\/[^\s/"'，。]+|~\/)/u;
+const TASK_ONLY = /这是最后一次|最后一次(?:机会|返工)|剩余返工|再不过就|已(?:经)?授权|主人已(?:经)?同意|(?:\/(?:Users|home)\/[^\s/"'，。]+|~\/)/u;
 
 export function parseImprovement(text: string): { improvement: Improvement } | { problems: Problems } {
   const raw = extractJson(text);

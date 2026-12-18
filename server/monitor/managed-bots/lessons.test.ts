@@ -56,7 +56,12 @@ describe("D6 lessons: pure parts", () => {
       .toEqual({ dedup: { columns: ["更新时间"] } });
     expect(requirementFacts("把两份表合起来，重复的客户只留一条", [fileCheck])).toEqual({ dedup: { columns: null } });
     expect(requirementFacts("合并两张表，去重", [])).toEqual({ dedup: { columns: null } });
-    for (const s of ["合并两张表，不用去重", "合并，无需去重，保留全部", "两张表直接拼起来"]) expect(requirementFacts(s, [fileCheck])).toEqual({});
+    expect(requirementFacts("每个客户保留最新一条", [fileCheck])).toEqual({ dedup: { columns: null } });
+    for (const s of ["合并两张表，不用去重", "合并，无需去重，保留全部", "两张表直接拼起来", "合并后不去重", "别去重，全部保留"])
+      expect(requirementFacts(s, [fileCheck]), s).toEqual({});
+    // A ruled-out dedupe and a later one, or the other way round: the later one counts.
+    expect(requirementFacts("先不用去重。\n\n【第 2 版修改，与上文冲突时以此为准】\n按客户去重", [fileCheck])).toEqual({ dedup: { columns: null } });
+    expect(requirementFacts("按客户去重。\n\n【第 2 版修改，与上文冲突时以此为准】\n不用去重了", [fileCheck])).toEqual({});
     expect(requirementFacts("导出订单", [headerCheck])).toEqual({ csvHeader: true });
   });
   it("a line goes whole or not at all: at most 5 lines and 600 characters, one per template, never cut", () => {

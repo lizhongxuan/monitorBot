@@ -125,8 +125,10 @@ export interface RequirementFacts {
 const MARKER = /^逐组去重结果[：:]/u;
 const POLICY = /^(?:请)?按([^，。]+)分组，按([^，。]+?)(?:取|保留)(?:最新|最早)/u;
 // A dedupe asked in plain words, not one that is ruled out ("不用去重", "无需去重", "别去重").
-const DEDUP_WORDS = /去重|重复的[^。\n]{0,12}只(?:留|保留)|只(?:留|保留)(?:最新|最早)的?一[条行]/gu;
-const NEGATED = /(?:不用|不要|无需|不需要|不必|别|没有?|免)\s*$/u;
+// shortcut: a word list, only deciding whether the "ask when the column is missing" line goes in (it never fills a value);
+// replace it with the requirement's semantic keys once tasks.ts records them (design 4.3, 5.1).
+const DEDUP_WORDS = /去重|重复的[^。\n]{0,12}只(?:留|保留)|(?:只|仅)?(?:留|保留)(?:最新|最早)的?一[条行]/gu;
+const NEGATED = /(?:不用|不要|无需|不需要|不必|别|没有?|免|不)\s*$/u;
 
 function ruleColumns(spec: string): string[] | null {
   const lines = spec.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -150,8 +152,12 @@ function ruleColumns(spec: string): string[] | null {
 export function requirementFacts(spec: string, checks: readonly Check[]): RequirementFacts {
   const facts: RequirementFacts = {};
   if (checks.some(c => c.kind === "row_selection")) facts.dedup = { columns: ruleColumns(spec) };
-  else if ([...spec.matchAll(DEDUP_WORDS)].some(m => { const at = m.index ?? 0; return !NEGATED.test(spec.slice(Math.max(0, at - 4), at)); }))
-    facts.dedup = { columns: null };
+  else {
+    // The requirement runs from early to late (handoverSpec, revisedSpec): the last mention decides.
+    const last = [...spec.matchAll(DEDUP_WORDS)].at(-1);
+    const at = last?.index ?? 0;
+    if (last && !NEGATED.test(spec.slice(Math.max(0, at - 4), at))) facts.dedup = { columns: null };
+  }
   if (checks.some(c => c.kind === "csv_header")) facts.csvHeader = true;
   return facts;
 }
