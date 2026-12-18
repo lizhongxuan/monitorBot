@@ -1,10 +1,19 @@
+import { taskInstruction } from "./task-handoff.ts";
 import { describe, expect, it } from "vitest";
-import { BARE_REPLY, handoverSpec } from "./tasks.ts";
+import { BARE_REPLY, handoverSpec, revisedSpec } from "./tasks.ts";
 import { delegationAnswer } from "../routes/monitor/chat.ts";
 import { mainInstruction } from "../routes/monitor/native-bots.ts";
 import { redactSecrets, SECRET, SECRET_REFUSED } from "../routes/monitor/shared.ts";
 
 describe("R9: a hand-over carries the conversation, not just the last line", () => {
+  it("separates legacy planning context from the request and later edits", () => {
+    const words = "引用「示例」\n写入表格";
+    const full = handoverSpec(words, [{ said: "别的任务", answer: "无关背景".repeat(300) }]);
+    expect(taskInstruction(full)).toBe(words);
+    expect(taskInstruction(full.slice(0, 400))).toBe(words);
+    expect(taskInstruction(revisedSpec(full, 2, "另加一列"))).toBe(revisedSpec(words, 2, "另加一列"));
+    expect(taskInstruction("普通需求\n第二行")).toBe("普通需求\n第二行");
+  });
   it("tells a bare agreement from a request of its own", () => {
     for (const s of ["可以", "好的", "好", "行", "嗯", "OK", "可以，开始吧", "那就这么办", "好的。", "按你说的办"]) expect(BARE_REPLY.test(s), s).toBe(true);
     for (const s of ["可以帮我写个记事本吗", "好的，改成 JSON", "帮我开发一个五子棋小游戏"]) expect(BARE_REPLY.test(s), s).toBe(false);

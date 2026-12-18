@@ -205,8 +205,8 @@ try {
   assert.equal(await input.evaluate(el => getComputedStyle(el).outlineStyle),"none");
   await click("对话工具");
   const tools = page.getByRole("dialog",{name:"对话工具"});
-  // The main session offers a concurrent sub-session; file tools need a local Bot.
-  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["另开子会话","附加文件","做到完成","Show and tell"]);
+  // Manual sessions start from the sidebar. File tools need a local Bot.
+  assert.deepEqual(await tools.locator(".mb-list button").allTextContents(),["附加文件","做到完成","Show and tell"]);
   assert(await tools.getByRole("button",{name:"附加文件"}).isDisabled());
   assert.equal(await input.inputValue(),"");
   assert.equal(calls.length,0);
@@ -305,12 +305,13 @@ try {
   await dialog.getByText("已返回结果").waitFor();
   await page.keyboard.press("Escape");
   assert(!/待处理|持续监控|发起长任务|目标任务/.test(await page.locator(".mb-workspace").innerText()));
-  // 0c82440: the client no longer intercepts typed text. "查看全部任务" goes to the main Bot like any message (the task
-  // list is reached from the side rail / 任务 page). The old typed list-shortcut has no client path now (round-4 gap).
+  // Spoken requests are sent to the Bot, never interpreted as session navigation by the composer.
+  const spoken = page.waitForRequest(r => r.url().endsWith("/api/monitor/chats/messages") && r.method() === "POST");
   await input.fill("查看全部任务");
   await input.press("Enter");
   assert.equal(await input.inputValue(),"");
-  await page.locator(".mb-mine").filter({ hasText: "查看全部任务" }).waitFor();
+  assert.equal((await spoken).postDataJSON().message, "查看全部任务");
+  await page.locator("#chat-feed .mb-mine").getByText("查看全部任务").waitFor();
   assert.equal((await app.inject({method:"POST",url:"/api/monitor/chats/goals",headers,
     payload:{requestId:randomUUID(),goal:"禁止提交"}})).statusCode,404);
   const path = "/api/monitor/chats/bot-tasks";
@@ -433,15 +434,22 @@ try {
     assert.equal(await fresh.locator(".sub-meta").innerText(),"moni");
     await page.getByText("今天要我帮你做点什么？").waitFor();
     assert.equal(await page.locator(".sub-readonly").count(),0);
+    await page.waitForFunction(()=>document.activeElement?.matches(".mb-compose textarea"));
+    const tabs=page.getByRole("group",{name:"子会话视图"});
+    await tabs.getByRole("button",{name:"审核与提问"}).click();
+    await page.locator("#chat-reviews").getByText("暂时没有需要回复的事项").waitFor();
+    await tabs.getByRole("button",{name:"对话",exact:true}).click();
     const id=new URL(page.url()).hash.slice("#chat/".length);
     assert.notEqual(id,chatId);
     assert.deepEqual((await pool.query("SELECT kind,task_id,owner_bot,legacy_at FROM monitor_chats WHERE id=$1",[id])).rows,
       [{kind:"sub",task_id:null,owner_bot:"main",legacy_at:null}]);
-    await page.waitForFunction(()=>document.activeElement?.matches(".mb-compose textarea"));
     await input.fill("你是谁？");
     await page.getByRole("button",{name:"发送",exact:true}).click();
     await page.locator(".mb-reply").getByText(/我是 moni/).waitFor();
     await side.locator(".mb-sub-row[aria-current=page]").getByText("你是谁？").waitFor();
+    await page.locator("#chat-feed .mb-mine").getByText("你是谁？").waitFor();
+    assert.equal(await page.locator("#chat-feed .sub-progress, #chat-feed .sub-brief").count(),0);
+    assert.equal(await side.locator(".mb-sub-row[aria-current=page]").count(),1);
     assert.deepEqual(await mainState(),before);
     await page.locator(".mb-main-entry").click();
     await page.getByLabel("给 moni 发消息").waitFor();
@@ -462,15 +470,15 @@ try {
   await page.route("**/api/monitor/sessions",route=>route.fulfill({json:{main:{id:pausedId,kind:"main",title:"主会话",
     owner:{kind:"main",botId:null,name:"moni"},taskId:null,receipt:null,parentId:null,status:"NEEDS_CONFIRM",createdAt:now,updatedAt:now},items:[]}}));
   const path="**/api/monitor/chats/"+pausedId;
-  // 31e42a0 delivers the pending action on the chat detail itself (GET), no longer via a separate POST /refresh.
-  const chatJson=()=>{
+  // Native turns are refreshed by the server. The browser polls history.
+  let initial=true;
+  await page.route(path,route=>{
+    if(initial){initial=false;return route.fulfill({json:pendingChat})}
     const pending=responses[decisions.length];
-    if(pending)return {...pendingChat,pending};
-    return {...pendingChat,status:"READY",messages:[...pendingChat.messages,
-      {id:"q-reply",role:"ASSISTANT",content:"查询完成，未保存文件。",createdAt:now}]};
-  };
-  await page.route(path,route=>route.fulfill({json:chatJson()}));
-  await page.route(path+"/refresh",route=>route.fulfill({json:chatJson()}));
+    if(pending)return route.fulfill({json:{...pendingChat,pending}});
+    return route.fulfill({json:{...pendingChat,status:"READY",messages:[...pendingChat.messages,
+      {id:"q-reply",role:"ASSISTANT",content:"查询完成，未保存文件。",createdAt:now}]}});
+  });
   await page.route(path+"/respond",route=>{
     decisions.push(route.request().postDataJSON());
     return route.fulfill({json:{...pendingChat,status:"WORKING"}});

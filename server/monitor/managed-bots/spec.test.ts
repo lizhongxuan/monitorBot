@@ -123,9 +123,10 @@ describe("sub-Bot spec (PA-05)", () => {
     const brief = { goal: "写记事本 notes.html", context: "用户想离线记笔记", userWords: ["存到任务文件夹", " "], deliverable: "notes.html", done: "notes.html 存在", limits: "不联网" };
     expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }))).toMatchObject({ plan: { title: "Markdown 记事本",
       brief: "要做什么：写记事本 notes.html\n用户原话：「存到任务文件夹」\n对话里的背景：用户想离线记笔记\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
-    // P2: the words are copied as they are, and a task running alongside is named with what it owns.
+    // P2: the words are copied as they are, and a worker gets its own boundaries without unrelated tasks.
     expect(MAIN_BOT_GUIDE).toContain("逐字照抄最关键的几句，一个字不改");
-    expect(MAIN_BOT_GUIDE).toContain("有并行任务时，写明对方负责什么，不要改它的东西");
+    expect(MAIN_BOT_GUIDE).toContain("有并行任务时，只写清本任务可改的范围");
+    expect(MAIN_BOT_GUIDE).toContain("不要转发对话记录、无关话题或其他任务");
     // A brief without what to do or when it is done goes back to the main Bot, which may ask the owner instead.
     expect((parsePlan(JSON.stringify({ capability: "md-notes", brief: { goal: "x" }, acceptance })) as { problems: string[] }).problems.join()).toContain("done");
     expect(parsePlan('```json\n{"ask":"你说的可以是指哪件事？"}\n```')).toEqual({ ask: "你说的可以是指哪件事？" });

@@ -14,6 +14,8 @@ export type ChatReference = {
 }
 export interface MessageQuote { author: string; text: string }
 export interface ChatMessage {
+  /** Names in delivery order. The message id and index address the server-verified file. */
+  files?: string[];
   startIssue?: { detail: string; retryable: boolean };
   replyTo?: MessageQuote;
   id: string;

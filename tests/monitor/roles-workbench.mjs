@@ -135,7 +135,8 @@ try {
   assert.match(await proxy.innerText(), /moni 代答[\s\S]*这个任务代答了 1 次，最多 3 次[\s\S]*代码助手问：客户名称这一列放在订单号后面，还是放在最后？[\s\S]*答：放在订单号后面。/);
   await proxy.getByRole("button", { name: /出处：你交代任务时的原话「放在订单号后面」/ }).click();
   assert.equal(await proxy.locator(".proxy-quote mark").innerText(), "放在订单号后面");
-  await page.locator(".sub-readonly").getByText("这里只能改 moni 替你答的话，其他的回主会话说。").waitFor();
+  await page.getByRole("group", { name: "子会话视图" }).waitFor();
+  await page.locator(".mb-compose textarea").waitFor();
   if (shots) await page.screenshot({ path: shots + "/1440-proxy.png" });
   await proxy.getByRole("button", { name: "不对" }).click();
   await proxy.getByLabel("你的答案").fill("放在最后");

@@ -1,3 +1,4 @@
+import { deliveryFile, readDelivery } from "../../monitor/task-files.ts";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
@@ -53,7 +54,7 @@ async function stepIo(origin: string, thread: string, line: string): Promise<Wor
     if (!got.hasMore || !validId(first?.id) || cursor === first.id) break;
     cursor = first.id;
   }
-  return { available: false, reason: "子会话记录里没找到这一步（可能在更早的对话里），参数和返回读不到。" };
+  return { available: false, reason: "原会话中未找到这次调用的记录。" };
 }
 
 type Deps = { config: AppConfig; database: MonitorDatabase };
@@ -95,6 +96,15 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
     routes.get<{ Querystring: { since?: string } }>("/api/monitor/tasks", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { since: { type: "string", pattern: "^[0-9]{1,20}$" } } } },
     }, async request => tx(request, t => taskChanges(t, request.query.since, { ledger: !!config.ledger })));
+    routes.get<{ Params: { id: string; index: string } }>("/api/monitor/deliveries/:id/files/:index", {
+      schema: { params: { type: "object", required: ["id", "index"], properties: { id: uuid, index: { type: "string", pattern: "^[0-9]{1,4}$" } } } },
+    }, async (request, reply) => {
+      const file = await tx(request, t => deliveryFile(t, request.params.id, Number(request.params.index)));
+      const content = file && config.workspaceRoot && await readDelivery(config.workspaceRoot, file).catch(() => undefined);
+      if (!content) return reply.code(404).send(errorBody("NOT_FOUND", "此版本文件已更改、移走或不可用。"));
+      return reply.header("Content-Disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(content.name).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16)))
+        .header("X-Content-Type-Options", "nosniff").type("application/octet-stream").send(content.bytes);
+    });
     // PA-21: pause every item of a goal; each item goes through its own pause command.
     if (config.ledger) {
       routes.post<{ Params: { id: string }; Body: GoalStopBody }>("/api/monitor/work-goals/:id/stop", {
@@ -145,7 +155,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       const actor = requestActor(request);
       const rec = await tx(request, t => stepRecord(t, request.params.id, request.params.item));
       if (rec === null) return reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见"));
-      if (!rec?.thread || !validId(rec.thread)) return { available: false, reason: "这一步没记下是哪次调用，参数和返回读不到。" };
+      if (!rec?.thread || !validId(rec.thread)) return { available: false, reason: "没有保存这次调用的详细记录。" };
       if (!config.localTaskOrigin || !enabled(config, actor)) return { available: false, reason: "没连上执行端，参数和返回读不到。" };
       return stepIo(config.localTaskOrigin, rec.thread, rec.line);
     });

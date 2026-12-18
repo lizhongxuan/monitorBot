@@ -1,3 +1,5 @@
+import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
+import { fileMessage, type FileCheck } from "../../monitor/task-files.ts";
 import { backfillMainQueries, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
 import { activeTargets, beginRouting, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
@@ -30,7 +32,7 @@ import { openRevokeCard } from "../../monitor/revoke.ts";
 import { lookupReferences, readProjectData, taskPage } from "./chat-lookups.ts";
 import { armTitles } from "../../monitor/managed-bots/runner.ts";
 import { respondTask } from "../../monitor/task-runner.ts";
-import { acceptTask, ensureMainSession, assistantName, BARE_REPLY, createGoal, distinctTitles, HANDOVER_TURNS, handoverSpec, mainBotId, NEW_SESSION_TITLE, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
+import { acceptTask, personalChatSql, ensureMainSession, assistantName, BARE_REPLY, createGoal, distinctTitles, HANDOVER_TURNS, handoverSpec, mainBotId, NEW_SESSION_TITLE, PENDING_TITLE, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
 import { demandText, MAX_ITEMS, splitDelegation } from "./demo/delegation.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -137,18 +139,19 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     if (found.rowCount) chat.acceptedRequestId = pendingRequestId;
   }
   const result = await tx.query<{
-    requestId: string | null; noticeKind: "RECOVERY" | "ALERT";
+    delivery: {title:string;checks:FileCheck[];summary:string|null} | null;
+    requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT";
     replyTo: ChatMessage["replyTo"] | null;
     quotedEvent: {id:string;title:string}|null; run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
   }>(`WITH activity AS NOT MATERIALIZED (
-      SELECT id,request_id,message,CASE WHEN superseded_by IS NULL THEN answer ELSE NULL END AS answer,refs,created_at,updated_at,native_run,quoted_event_id,reply_to,NULL::text AS notice_kind FROM monitor_chat_turns
+      SELECT id,request_id,message,CASE WHEN superseded_by IS NULL THEN answer ELSE NULL END AS answer,refs,created_at,updated_at,native_run,quoted_event_id,reply_to,NULL::text AS notice_kind,NULL::jsonb AS delivery FROM monitor_chat_turns
        WHERE ${scoped} AND chat_id=$4
       UNION ALL
       SELECT n.id,NULL,NULL,concat_ws(' · ',coalesce(nullif(n.summary->>'summary',''),e.title),
         CASE WHEN position(n.summary->>'reason' in coalesce(n.summary->>'summary',e.title))=0 THEN nullif(n.summary->>'reason','') END),
         jsonb_build_array(jsonb_build_object('kind','event','id',e.id,'title',e.title)),
         n.created_at,n.updated_at,NULL,NULL,NULL,
-        CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END
+        CASE WHEN n.summary->>'notificationKind'='RECOVERY' THEN 'RECOVERY' ELSE 'ALERT' END,NULL
       FROM monitor_chat_pins p
       JOIN notifications n ON n.organization_id=p.organization_id AND n.project_id=p.project_id
         AND n.created_at>=p.pinned_at AND (p.ended_at IS NULL OR n.created_at<p.ended_at)
@@ -156,8 +159,27 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       JOIN monitor_events e ON e.id=t.event_id AND e.project_id=p.project_id AND e.organization_id=p.organization_id
       WHERE p.organization_id=$1 AND p.project_id=$2 AND p.user_id=$3 AND p.chat_id=$4
         AND n.channel='in-app' AND n.status<>'SILENCED'
+      UNION ALL
+      SELECT v.result_id,NULL,NULL,
+        CASE WHEN v.result_status='DONE' THEN
+          concat_ws(E'\\n', '「'||v.result_title||'」已完成。',
+            CASE WHEN report.status='blocked' THEN '验收通过，但执行者报告了问题：'||report.why
+                 WHEN report.status='done' THEN nullif(report.summary,'') END,
+            nullif(v.result_summary,''))
+        ELSE '「'||v.result_title||'」未完成。'||coalesce(nullif(v.result_summary,''),report.why,'') END,
+        '[]'::jsonb,v.result_at,v.result_at,NULL,NULL,NULL,'RESULT',
+        CASE WHEN files.checks IS NOT NULL THEN jsonb_build_object('title',v.result_title,'checks',files.checks,
+          'summary',CASE WHEN report.status='done' THEN report.summary END) END
+      FROM monitor_task_revisions v
+      JOIN monitor_tasks task ON task.organization_id=v.organization_id AND task.project_id=v.project_id
+        AND task.user_id=v.user_id AND task.id=v.task_id
+      LEFT JOIN monitor_task_reports report ON report.organization_id=v.organization_id AND report.project_id=v.project_id
+        AND report.user_id=v.user_id AND report.task_id=v.task_id AND report.task_revision=v.revision AND report.attempt=v.result_attempt
+      LEFT JOIN LATERAL (${verifiedFiles}) files ON true
+      WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id IS NOT NULL
+        AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND files.checks IS NOT NULL))
     )
-    SELECT request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt",
+    SELECT request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",delivery,reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt",
       (SELECT jsonb_build_object('id',e.id,'title',e.title) FROM monitor_events e
         WHERE e.organization_id=$1 AND e.project_id=$2 AND e.id=activity.quoted_event_id) AS "quotedEvent"
     FROM activity WHERE $5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM activity WHERE id=$5)
@@ -169,6 +191,12 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         SELECT id FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$5)`, [...owner(tx), chat.botId, id])).rows[0]?.id : undefined;
   const messages: ChatMessage[] = [];
   for (const row of turns) {
+    if (row.noticeKind === "RESULT") {
+      const d = row.delivery;
+      const message = d && fileMessage(d.title, d.checks, d.summary);
+      messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,...(message || {content:row.answer!})});
+      continue;
+    }
     if (row.message===null) {
       messages.push({id:row.id,role:"NOTICE",noticeKind:row.noticeKind,content:row.answer ?? "监控异常",createdAt:row.createdAt,references:row.refs});
       continue;
@@ -220,6 +248,15 @@ async function reserve(tx: StoreTransaction, config: AppConfig, botId: string) {
   if (!attempt.reserved) reject(429, `发得太快了：每 ${Math.round(config.botApiRateWindowMs / 60_000) || 1} 分钟最多 ${config.botApiRateLimit} 条，请在 ${Math.ceil(attempt.retryAfterMs / 1000)} 秒后重试。`);
 }
 
+async function nameConversation(tx: StoreTransaction, id: string, botId: string | null, message: string) {
+  // 2026-12-17 (left 「+」): a new session is named by its first message, as a first send without chatId is.
+  await tx.query(`UPDATE monitor_chats c SET bot_id=COALESCE(bot_id,$5),updated_at=clock_timestamp(),
+      title=CASE WHEN c.kind='sub' AND c.task_id IS NULL AND c.owner_bot='main' AND c.title=$6 AND NOT EXISTS (SELECT 1 FROM monitor_chat_turns t
+        WHERE t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id AND t.chat_id=c.id)
+        THEN left($7,48) ELSE c.title END
+    WHERE ${scoped} AND id=$4`, [...owner(tx), id, botId, NEW_SESSION_TITLE, message]);
+}
+
 async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, body: SendChatBody, mainState?: MainBotState): Promise<string | Outgoing | {routingId:string; id:string}> {
   const digest = requestDigest(body);
   // Protect first-send retries even when the first response (and thus the chat ID) was lost.
@@ -235,14 +272,15 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const scripted=(config.localFixtureAuth && actor.authMode==="fixture") || config.personal==="previous-demo";
   if (!body.chatId && !scripted && config.personal==="local") body={...body,chatId:await ensureMainSession(tx)};
   const id = body.chatId ?? randomUUID();
-  let isMain = false;
+  let isMain = false, personal = false, taskChat = false;
   if (body.chatId) {
-    const locked = await tx.query<{ task_id: string | null; legacy: boolean; kind: string | null }>(
-      `SELECT task_id,legacy_at IS NOT NULL AS legacy,kind FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
-    // A task's sub-session is read-only: changes go through the main session.
-    if (locked.rows[0]?.task_id) reject(403, "子会话只读，请回到主会话交代或修改。");
+    const locked = await tx.query<{ task_id: string | null; legacy: boolean; kind: string | null; personal: boolean }>(
+      `SELECT task_id,legacy_at IS NOT NULL AS legacy,kind,${personalChatSql} AS personal FROM monitor_chats h WHERE ${scoped} AND id=$4 FOR UPDATE`, [...owner(tx), id]);
+    taskChat = !!locked.rows[0]?.task_id;
+    if (taskChat && !locked.rows[0]?.personal) reject(403, LEGACY_READ_ONLY);
     if (locked.rows[0]?.legacy) reject(403, LEGACY_READ_ONLY);
     isMain = locked.rows[0]?.kind === "main";
+    personal = locked.rows[0]?.personal === true;
   }
   const chat = body.chatId ? await head(tx, id) : undefined;
   if (body.chatId && !chat) reject(404, "对话不存在或不可见。");
@@ -256,7 +294,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (reply) {
     if (body.eventId || toolRequest || !reply.author.trim() || !reply.text.trim() || (reply.author + reply.text).includes("\0"))
       reject(400, "请单独引用一条有效消息。");
-    if (readOnly && (!isMain || body.localOnly || !config.localTaskOrigin || !config.managedRoot)) reject(409, "当前会话正忙，请稍后再回复。");
+    if (readOnly && (!personal || body.localOnly || !config.localTaskOrigin || !config.managedRoot)) reject(409, "当前会话正忙，请稍后再回复。");
     if (SECRET.test(reply.author + " " + reply.text)) reject(400, "引用中可能有密码、密钥或令牌，请取消引用后重试。");
   }
   if (body.eventId && (toolRequest || !isMain)) reject(400,"请在主会话中单独引用异常。");
@@ -274,7 +312,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const origin=config.localTaskOrigin;
   // Users only talk to the main Bot: the server picks it (the member's first
   // native binding). A chat keeps the Bot it was first bound to.
-  const main=!chat?.botId && origin && enabled(config,actor) ? await mainBotId(tx,origin) : undefined;
+  const main=(taskChat || !chat?.botId) && origin && enabled(config,actor) ? await mainBotId(tx,origin) : undefined;
+  if (taskChat && chat?.botId && chat.botId !== (main && origin && prefix(origin)+main))
+    reject(409, "当前会话绑定的主 Bot 不可用，请检查连接。");
   const chosen=chat?.botId?.startsWith("native:")?chat.botId.split("/").at(-1):main;
   let profile:BotProfile|undefined;
   // The saved chat stays bound to its original Bot even if the local runtime is removed.
@@ -287,11 +327,11 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     if (!profile) reject(403,"无权使用该助手。");
     if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"这段对话使用的助手已变更。请在「Bot 设置」核对后重试。");
   }
-  if (isMain && !scripted && !body.localOnly && !toolRequest && !citation && profile && origin && chat) {
+  if (personal && !scripted && !body.localOnly && !toolRequest && !citation && profile && origin && chat) {
     if (SECRET.test(message)) reject(400,SECRET_REFUSED);
     const botId=prefix(origin)+profile.id;
     await reserve(tx,config,botId);
-    await tx.query(`UPDATE monitor_chats SET bot_id=COALESCE(bot_id,$5) WHERE ${scoped} AND id=$4`,[...owner(tx),id,botId]);
+    await nameConversation(tx, id, botId, message);
     const original=(chat.status==="WORKING" || chat.status==="SUBMITTING") && !chat.superseded && !chat.run?.goal && !chat.run?.attachment
       ? chat.turnId : !readOnly && chat.routing.length ? (await tx.query<{id:string}>(
         `SELECT id FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND routing->>'primary'='true'
@@ -457,12 +497,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,bot_id)
       VALUES ($1,$2,$3,$4,left($5,48),$6)`, [...owner(tx), id, message, botId]);
   } else {
-    // 2026-12-17 (left 「+」): a new session is named by its first message, as a first send without chatId is.
-    await tx.query(`UPDATE monitor_chats c SET bot_id=COALESCE(bot_id,$5),updated_at=clock_timestamp(),
-        title=CASE WHEN c.kind='sub' AND c.task_id IS NULL AND c.owner_bot='main' AND c.title=$6 AND NOT EXISTS (SELECT 1 FROM monitor_chat_turns t
-          WHERE t.organization_id=c.organization_id AND t.project_id=c.project_id AND t.user_id=c.user_id AND t.chat_id=c.id)
-          THEN left($7,48) ELSE c.title END
-      WHERE ${scoped} AND id=$4`, [...owner(tx), id, botId, NEW_SESSION_TITLE, message]);
+    await nameConversation(tx, id, botId, message);
   }
   if (!chat) await tx.query(`INSERT INTO monitor_chat_pins(organization_id,project_id,user_id,chat_id)
     VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[...owner(tx),id]);
@@ -958,7 +993,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
           `WITH recent AS NOT MATERIALIZED (
              SELECT id,title,updated_at,bot_id,
                EXISTS(SELECT 1 FROM monitor_chat_pins p WHERE p.chat_id=c.id AND p.ended_at IS NULL) AS pinned
-             FROM monitor_chats c WHERE ${scoped}
+             FROM monitor_chats c WHERE ${scoped} AND c.task_id IS NULL
            )
            SELECT id,title,updated_at AS "updatedAt",pinned,
               CASE WHEN bot_id LIKE 'native:%' THEN split_part(bot_id,'/',-1) END AS "nativeBot",

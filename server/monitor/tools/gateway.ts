@@ -615,16 +615,14 @@ async function runOutside(db: MonitorDatabase, env: GatewayEnv, scope: StoreScop
 async function approvalTask(tx: StoreTransaction, def: RegistryEntry, target: string, facts: CardFacts) {
   const keys = owner(tx);
   const parent = await ensureMainSession(tx);
-  const id = randomUUID(), chatId = randomUUID();
+  const id = randomUUID();
   const title = clip(`等你决定：${facts.what}`, 48);
   await tx.query(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [...keys, id, parent, "task:" + id, title]);
-  await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
-    VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent]);
   // The card's plain words live on the task (native_run.approval); the confirmation itself stays bound to the exact call.
   const r = await tx.query<{ receipt: string }>(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,status,
       chat_id,parent_chat_id,summary,goal_id,native_run) VALUES ($1,$2,$3,$4,$5,$6,$7,'NEEDS_CONFIRM',$8,$9,$10,$4,$11::jsonb) RETURNING receipt`,
-    [...keys, id, "tool-approval:" + id, sha(target), title, chatId, parent, clip("等你在卡片上确认，确认后由服务端执行一次：" + facts.what, 500),
+    [...keys, id, "tool-approval:" + id, sha(target), title, null, parent, clip("等你在卡片上确认，确认后由服务端执行一次：" + facts.what, 500),
       JSON.stringify({ approval: facts })]);
   await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id) VALUES ($1,$2,$3,$4,1,$5,$6)`,
     [...keys, id, `moni 想${facts.what}，这一步要你确认。\n为什么：${facts.why}\n影响：${facts.impact}\n怎么回滚：${facts.rollback}`, "tool-approval:" + id]);
