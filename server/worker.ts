@@ -3061,7 +3061,7 @@ export async function pollCollector(
         // D9: a source plugin is read with its manifest and the owner's key (only the server holds it).
         // Roles review P0-1: read in the installing member's scope (the worker's own scope sees no plugin).
         ...(options.secret && configuration.sourceRef.startsWith("plugin://")
-          ? await memberPluginSource(database, scope, options.secret, configuration.sourceRef).then((plugin) =>
+          ? await memberPluginSource(database, scope, options.secret, configuration.sourceRef, configuration.capabilityId).then((plugin) =>
             plugin ? { plugin: { ...plugin, ...(options.pluginFetch ? { fetch: options.pluginFetch } : {}) } } : {}) : {}),
       };
       const registeredAdapter = createRegisteredSourceAdapter(sourceAdapterOptions);

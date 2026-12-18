@@ -6,7 +6,7 @@
 // sealed here, never shown to a page or a Bot. A source plugin is tried once before it is ACTIVE.
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
-import type { MonitorDatabase } from "./store/database.ts";
+import { asMember, type MonitorDatabase } from "./store/database.ts";
 import { appendAudit, upsertCapability } from "./store/repositories.ts";
 import { memberScopes } from "./member-scope.ts";
 import { recordChange, type ChangedBy } from "./settings.ts";
@@ -398,12 +398,19 @@ export async function enablePlugin(tx: StoreTransaction, id: string, trial: Tria
  * Roles review P0-1: the worker's poll of plugin://<id>. A plugin is the member's own row (RLS), so it is read in the
  * scope of the member who installed it, never in the worker's.
  */
-export async function memberPluginSource(database: MonitorDatabase, projectScope: StoreScope, secret: string, sourceRef: string) {
-  for (const scope of await memberScopes(database, projectScope)) {
-    const found = await database.transaction(scope, tx => pluginSource(tx, secret, sourceRef));
-    if (found) return found;
-  }
-  return null;
+export async function memberPluginSource(database: MonitorDatabase, projectScope: StoreScope, secret: string, sourceRef: string, capabilityId: string) {
+  const members = await memberScopes(database, projectScope);
+  return database.transaction(projectScope, async tx => {
+    const owners: string[] = [];
+    for (const { userId } of members) {
+      const match = await asMember(tx, userId, t => t.query(`SELECT 1 FROM monitor_plugins WHERE ${scoped}
+        AND kind='source' AND status='ACTIVE' AND capability_id=$4 AND 'plugin://' || id=$5 FOR SHARE`,
+        [...owner(t), capabilityId, sourceRef]));
+      if (match.rowCount) owners.push(userId);
+    }
+    if (owners.length !== 1) throw new Error("无法唯一确定采集来源的所属成员，已停止读取。");
+    return asMember(tx, owners[0]!, t => pluginSource(t, secret, sourceRef));
+  });
 }
 
 /** A source plugin's poll: its manifest and keys for the http_poll adapter (worker side, read only). */

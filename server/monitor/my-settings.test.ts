@@ -633,11 +633,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const { memberPluginSource, pluginSource, saveCredentials, writeApproved } = await import("./plugins.ts");
     const checked = validateManifest({ ...GITHUB, id: "ghworker" });
     if (!checked.ok) throw new Error(checked.reason);
-    await own(async t => { await writeApproved(t, checked.manifest, "owner"); await t.query("UPDATE monitor_plugins SET status='ACTIVE' WHERE id='ghworker'");
-      await saveCredentials(t, config().sessionSecret, "ghworker", { GITHUB_TOKEN: "ghp_worker" }); });
+    const members = await memberScopes(database, worker);
+    expect(members.length).toBeGreaterThan(1);
+    const pairs = [];
+    for (const m of [members[0]!, members.at(-1)!]) {
+      const id = randomUUID();
+      await database.transaction(m, async t => {
+        await writeApproved(t, checked.manifest, "owner");
+        await t.query("UPDATE monitor_plugins SET status='ACTIVE',capability_id=$1 WHERE user_id=$2 AND id='ghworker'", [id, m.userId]);
+        await saveCredentials(t, config().sessionSecret, "ghworker", { GITHUB_TOKEN: "key_" + m.userId });
+      });
+      pairs.push({ m, id });
+    }
     expect(await database.transaction(worker, t => pluginSource(t, config().sessionSecret, "plugin://ghworker"))).toBeNull();
-    expect(await memberPluginSource(database, worker, config().sessionSecret, "plugin://ghworker")).toMatchObject({ keys: { GITHUB_TOKEN: "ghp_worker" } });
-    await own(t => t.query("DELETE FROM monitor_plugins WHERE id='ghworker'"));
+    for (const { m, id } of pairs.reverse()) {
+      expect(await memberPluginSource(database, worker, config().sessionSecret, "plugin://ghworker", id))
+        .toMatchObject({ keys: { GITHUB_TOKEN: "key_" + m.userId } });
+    }
+    await expect(memberPluginSource(database, worker, config().sessionSecret, "plugin://ghworker", randomUUID())).rejects.toThrow();
+    for (const { m } of pairs) await database.transaction(m, t => t.query("DELETE FROM monitor_plugins WHERE id='ghworker' AND user_id=$1", [m.userId]));
     // A line the worker tells (巡检自动修好) is quiet for the member in quiet hours, and reaches the member's channel.
     const nowHm = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
     const later = new Date(Date.now() + 2 * 3600_000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
