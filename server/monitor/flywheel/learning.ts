@@ -4,8 +4,8 @@
 // committed acceptance judged that item is one applicable new task; it recurred when that first draft failed the item
 // again (a later fix still counts as recurring). What the task's first attempt was sent (R2b · monitor_context_deliveries)
 // is reported beside it, never mixed in: complete, unclear (only inherited, or no answer from the executor), not
-// carried, clipped, or unknown (no delivery row). Tasks with no acceptance yet are 缺测; a task the lesson was sent to
-// that cannot check its item is 用错范围.
+// carried, or unknown (no delivery row). Tasks with no acceptance yet are 缺测; a task the lesson was sent to that
+// cannot check its item is 用错范围.
 import { ratio, type Ratio } from "./outcome.ts";
 
 export interface LearningFacts {
@@ -14,10 +14,15 @@ export interface LearningFacts {
   lessonHits: { recordId: string; capability: string; checkKey: string; taskId: string; at: Date }[];
   capabilities: { taskId: string; capability: string }[];
   firstDrafts: { taskId: string; revision: number; attempt: number; at: Date; items: Record<string, boolean> }[];
-  deliveries: { taskId: string; revision: number; attempt: number; carry: string; receipt: string; at: Date; lessons: { id: string; clipped: boolean }[] }[];
+  deliveries: { taskId: string; revision: number; attempt: number; carry: string; receipt: string; at: Date; lessons: { id: string }[] }[];
 }
 
-export interface Delivered { complete: number; unclear: number; notCarried: number; clipped: number; unknown: number }
+/**
+ * No 截断 column: lessons.ts fitTemplates sends a lesson line whole or not at all (its manifest's clipped is the literal
+ * false), so a clipped delivery cannot exist. A line that does not fit is left out (manifest.skipped) and counts here as
+ * 没带上. Design 3.3's 截断 is printed as that fact under the report (LIMITS).
+ */
+export interface Delivered { complete: number; unclear: number; notCarried: number; unknown: number }
 export interface LearningItem {
   capability: string; checkKey: string; learnedAt: Date; sourceTask: string;
   applicable: number; recurred: number; rate: Ratio;
@@ -47,7 +52,7 @@ export function learningTally(f: LearningFacts): LearningReport {
   const items: LearningItem[] = [];
   for (const l of lessons.values()) {
     const learned = l.first.at.getTime();
-    const delivered: Delivered = { complete: 0, unclear: 0, notCarried: 0, clipped: 0, unknown: 0 };
+    const delivered: Delivered = { complete: 0, unclear: 0, notCarried: 0, unknown: 0 };
     let applicable = 0, recurred = 0, untested = 0, outOfScope = 0, excluded = 0;
     for (const t of tasks) {
       if (capOf.get(t.id) !== l.capability) continue;
@@ -62,7 +67,6 @@ export function learningTally(f: LearningFacts): LearningReport {
       applicable++;
       if (draft.items[l.checkKey] === false) recurred++;
       if (!sent.length) delivered.unknown++;
-      else if (carrying.some(d => d.lessons.some(x => l.recordIds.has(x.id) && x.clipped))) delivered.clipped++;
       else if (carrying.some(d => d.carry === "new" && CONFIRMED.has(d.receipt))) delivered.complete++;
       else if (carrying.length) delivered.unclear++;
       else delivered.notCarried++;

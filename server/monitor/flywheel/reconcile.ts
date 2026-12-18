@@ -285,6 +285,7 @@ export const LIMITS = [
   "规划调用没有用量读数；监控调用表（035）不分成员，不进成员对账。",
   "有送达记录（088）的尝试按记录判思考强度回退；更早没有记录的尝试只有当前那次保留回退标记，其余配置记「未知」。",
   "学习只看服务端验收记下的检查项（monitor_lesson_hits）；moni 自己写的教训不进分母。",
+  "学习没有「截断」一列：简报里的教训整行放得下才发，放不下就不发（算「没带上」），所以不会有截断送达。",
   "结果已读不等于业务采纳；客户端没送到服务端的请求现有表看不到。",
 ];
 
@@ -362,10 +363,10 @@ export function renderReconciliation(r: Reconciliation): string {
     `首次适用时再犯：${r.learning.total.rate.text}（同一检查项学到以后，每件能查这一项的新任务看它第一次验收；后来修好仍算再犯）。`,
     "",
     ...(r.learning.items.length ? [
-      "| 能力 | 检查项 | 学到于 | 能查这一项的新任务 | 首次再犯 | 完整送达 | 继承或送达不明 | 没带上 | 截断 | 无送达记录 | 缺测 | 用错范围 | 原任务排除 |",
-      "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+      "| 能力 | 检查项 | 学到于 | 能查这一项的新任务 | 首次再犯 | 完整送达 | 继承或送达不明 | 没带上 | 无送达记录 | 缺测 | 用错范围 | 原任务排除 |",
+      "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
       ...r.learning.items.map(i => `| ${i.capability} | ${i.checkKey} | ${i.learnedAt.toISOString()} | ${i.applicable} | ${i.rate.text} | ${i.delivered.complete} | ` +
-        `${i.delivered.unclear} | ${i.delivered.notCarried} | ${i.delivered.clipped} | ${i.delivered.unknown} | ${i.untested} | ${i.outOfScope} | ${i.excluded} |`),
+        `${i.delivered.unclear} | ${i.delivered.notCarried} | ${i.delivered.unknown} | ${i.untested} | ${i.outOfScope} | ${i.excluded} |`),
     ] : ["还没有学到的检查项。"]),
     "",
     "## 逐件",

@@ -135,7 +135,7 @@ describe("R2b: 学习 (design 3.3): does the same check item fail again the firs
     const managed = (id: string, h: number, cap = "orders") => { w.passed(id, id, "rq-" + id, h); w.f.capabilities.push({ taskId: id, capability: cap }); };
     const draft = (taskId: string, h: number, items: Record<string, boolean>, attempt = 1) => w.f.firstDrafts.push({ taskId, revision: 1, attempt, at: at(h), items });
     const sent = (taskId: string, h: number, carry: string, receipt: string, lessons: string[]) =>
-      w.f.deliveries.push({ taskId, revision: 1, attempt: 1, seq: 1, reason: "dispatch", carry, receipt, at: at(h), lessons: lessons.map(id => ({ id, clipped: false })) });
+      w.f.deliveries.push({ taskId, revision: 1, attempt: 1, seq: 1, reason: "dispatch", carry, receipt, at: at(h), lessons: lessons.map(id => ({ id })) });
     // Task old (before the lesson) and A (its source): A's first draft got the CSV header wrong, a lesson L is learned at hour 2.
     managed("old", 0); draft("old", 0.5, { [CSV]: false });
     managed("A", 1); draft("A", 2, { [CSV]: false });
@@ -154,7 +154,9 @@ describe("R2b: 学习 (design 3.3): does the same check item fail again the firs
   it("counts the first applicable draft of each new task, with delivery, missing tests, scope and the excluded source apart", () => {
     const l = reconcile(world().f).learning;
     expect(l.items).toEqual([expect.objectContaining({ capability: "orders", checkKey: CSV, learnedAt: at(2), applicable: 4, recurred: 1,
-      delivered: { complete: 1, unclear: 1, notCarried: 1, clipped: 0, unknown: 1 }, untested: 1, outOfScope: 1, excluded: 1 })]);
+      delivered: { complete: 1, unclear: 1, notCarried: 1, unknown: 1 }, untested: 1, outOfScope: 1, excluded: 1 })]);
+    // No 截断 count: a lesson line is sent whole or not at all (lessons.ts fitTemplates), so it could never be non-zero.
+    expect(Object.keys(l.items[0]!.delivered)).not.toContain("clipped");
     expect(l.items[0]!.rate.text).toBe("1/4（25%）");
     expect(l.total).toMatchObject({ applicable: 4, recurred: 1 });
   });

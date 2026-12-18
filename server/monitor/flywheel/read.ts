@@ -78,7 +78,7 @@ export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts
       WHERE ${member("r.")} AND r.checked_at <= $4 ORDER BY r.task_id, r.checked_at, r.task_revision, r.attempt`),
     await rows<Facts["deliveries"][number]>(`SELECT task_id::text AS "taskId", revision, attempt, submission_seq AS seq, reason, carry,
         receipt_state AS receipt, submitted_at AS at,
-        coalesce((SELECT jsonb_agg(jsonb_build_object('id', l->>'id', 'clipped', coalesce((l->>'clipped')::boolean, false)))
+        coalesce((SELECT jsonb_agg(jsonb_build_object('id', l->>'id'))
           FROM jsonb_array_elements(coalesce(manifest->'carried', '[]'::jsonb)) AS l), '[]'::jsonb) AS lessons
       FROM monitor_context_deliveries WHERE ${W} AND submitted_at <= $4 ORDER BY task_id, revision, attempt, submission_seq`),
   ];

@@ -134,7 +134,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("flywheel reconcile: 
     expect(f.sources).toEqual([{ taskId: c, revision: 1, speaker: "user", role: "requirement", supersedes: [] }]);
     expect(f.children.map(x => [x.parent, x.protocol])).toEqual([["client-split", "dispatch-v1"], ["client-split", "dispatch-v1"]]);
     expect(f.deliveries).toEqual([expect.objectContaining({ taskId: c, revision: 1, attempt: 1, seq: 1, reason: "dispatch", carry: "new", receipt: "submitted",
-      lessons: [{ id: "00000000-0000-4000-8000-0000000000aa", clipped: false }] })]);
+      lessons: [{ id: "00000000-0000-4000-8000-0000000000aa" }] })]);
     const other = await read(OTHER);
     expect([other.lessonHits, other.capabilities, other.firstDrafts, other.sources, other.children, other.deliveries]).toEqual([[], [], [], [], [], []]);
   });
