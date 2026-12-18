@@ -38,15 +38,31 @@ const at = (s: string) => new Date(s + "+08:00");
 
 describe("explicitUntil: only one time the owner wrote counts", () => {
   const thu = at("2026-12-17T16:20:00");
+  // The follow-up sentence itself names the time.
   it.each([
     ["明早十点演示", "2026-12-18T10:00:00"], ["明天上午九点半开会", "2026-12-18T09:30:00"], ["今晚八点前", "2026-12-17T20:00:00"],
     ["后天下午3点", "2026-12-19T15:00:00"], ["明天10点15分", "2026-12-18T10:15:00"],
-  ])("%s", (text, want) => expect(explicitUntil(text, thu)?.at.toISOString()).toBe(at(want).toISOString()));
+  ])("%s", (text, want) => expect(explicitUntil(text, text, thu)?.at.toISOString()).toBe(at(want).toISOString()));
   it.each([["开场前有变化告诉我"], ["明天演示，有变化告诉我"], ["明早十点演示，明天下午三点再演练"], ["明天三点"], ["今天十点"]])(
-    "%s: no deadline", text => expect(explicitUntil(text, thu)).toBeUndefined());
+    "%s: no deadline", text => expect(explicitUntil(text, text, thu)).toBeUndefined());
   it("review P2-10: 明早 said between 0 and 5 o'clock may mean this morning, so it promises nothing", () => {
-    expect(explicitUntil("明早十点演示", at("2026-12-18T01:30:00"))).toBeUndefined();
-    expect(explicitUntil("明早十点演示", at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at("2026-12-19T10:00:00").toISOString());
+    expect(explicitUntil("明早十点演示", "明早十点演示", at("2026-12-18T01:30:00"))).toBeUndefined();
+    expect(explicitUntil("明早十点演示", "明早十点演示", at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at("2026-12-19T10:00:00").toISOString());
+  });
+  it("review P1-4: a time outside the follow-up sentence counts only when that sentence says 前/之前/为止 of an event", () => {
+    const until = (message: string, quote: string) => explicitUntil(message, quote, thu)?.at.toISOString();
+    // The demo: 「开场前」 points at the one event time of the message.
+    expect(until(SAID, WATCH)).toBe(at("2026-12-18T10:00:00").toISOString());
+    expect(until("帮我挑条流程。明早十点前有变化告诉我，每 5 分钟看一次。", "明早十点前有变化告诉我，每 5 分钟看一次。")).toBe(at("2026-12-18T10:00:00").toISOString());
+    expect(until("明天上午十点开会，帮我写提纲。到开会为止，每 5 分钟跑一下 npm test", "到开会为止，每 5 分钟跑一下 npm test")).toBe(at("2026-12-18T10:00:00").toISOString());
+    // Another item's own due time never stops the watch.
+    expect(until("写周报明天下午三点前给我，另外每 5 分钟跑一下 npm test", "另外每 5 分钟跑一下 npm test")).toBeUndefined();
+    expect(until("明天下午三点前写好周报，之前有变化告诉我，每 5 分钟跑 npm test", "之前有变化告诉我，每 5 分钟跑 npm test")).toBeUndefined();
+    // 前端、之前那条、目前 are not a boundary.
+    expect(until("明早十点演示，帮我挑条流程。前端测试每 5 分钟跑一次", "前端测试每 5 分钟跑一次")).toBeUndefined();
+    expect(until("明早十点演示，帮我挑条流程。用之前那条测试每 5 分钟跑一次", "用之前那条测试每 5 分钟跑一次")).toBeUndefined();
+    expect(until("明早十点演示，帮我挑条流程。目前有变化就告诉我，每 5 分钟看一次", "目前有变化就告诉我，每 5 分钟看一次")).toBeUndefined();
+    expect(until(SAID, "不在这条消息里")).toBeUndefined();
   });
   it("words a deadline from when it was said", () => {
     expect(untilLabel(at("2026-12-18T10:00:00"), thu)).toBe("明天 10:00");
@@ -147,6 +163,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(pair.answer.endsWith(plain())).toBe(true);
     const alone = await say("明早十点前每 5 分钟跑一次退款测试", { action: "work", items: [{ kind: "watch", quote: "明早十点前每 5 分钟跑一次退款测试", minutes: 5 }] });
     expect(alone.answer.endsWith(plain())).toBe(true);
+    // Review P1-4: the weekly report's own due time is not the watch's deadline.
+    const report = await handOver("写周报明天下午三点前给我，另外每 5 分钟跑一下 npm test",
+      [{ kind: "task", quote: "写周报明天下午三点前给我，" }, { kind: "watch", quote: "另外每 5 分钟跑一下 npm test", minutes: 5 }]);
+    expect(report.answer.endsWith(plain())).toBe(true);
+    expect(report.answer).not.toContain("15:00");
     // Only asking now (7.2 #7): an answer, no task, no link.
     await say("现在退款能跑吗", { action: "answer", text: "要我跑一次测试看看吗？" });
     expect(await q("SELECT 1 FROM monitor_follow_links WHERE chat_id=$1", [chat])).toEqual([]);

@@ -50,15 +50,32 @@ export function untilLabel(at: Date, said: Date): string {
 const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
 const TIME = /(今天|今晚|明天|明早|明晚|后天)(早上|上午|中午|下午|晚上)?(\d{1,2}|十[一二]?|[一二两三四五六七八九])(?:点|时)(半|(\d{1,2})分)?/g;
 
+// 「开场前」「演示之前」「到开会为止」 in the follow-up sentence; not 前端、之前那条、目前、提前.
+// shortcut: a word list, not a parser; a miss gives no deadline (the watch keeps running as before), widen it on a real miss.
+const BEFORE_EVENT = /(?<![目当以提眼])(?:之前|前|为止)(?=[有每都就一随如要若，,。；;！!\s]|$)/;
+const DUE = /^(?:之前|前|为止)/;
+
 /**
- * The one time the owner wrote in the message, as a deadline. Only an explicit day and hour count ("明早十点",
- * "明天下午三点半"); "开场前" or "明天演示" give none. Two times, an hour that could be morning or afternoon
- * ("明天三点"), "明早" said between 0 and 5 o'clock (it may mean this morning), or a time already past: none.
+ * The deadline of the watch quoted by `quote` (review P1-4). Only a time the owner wrote counts, with an explicit
+ * day and hour ("明早十点", "明天下午三点半"):
+ * - the one time inside the follow-up sentence itself ("明早十点前有变化告诉我");
+ * - or, when that sentence says 前/之前/为止 of an event ("开场前有变化告诉我"), the one time of the rest of the
+ *   message, unless that time is itself followed by 前/之前/为止: then it is another item's own due time
+ *   ("写周报明天下午三点前给我"), never the watch's.
+ * Two times, an hour that could be morning or afternoon ("明天三点"), "明早" said between 0 and 5 o'clock (it may
+ * mean this morning), or a time already past: none.
  */
-export function explicitUntil(message: string, said: Date): { quote: string; at: Date } | undefined {
-  const hits = [...message.matchAll(TIME)];
-  if (hits.length !== 1) return;
-  const [quote, day, part, h, half, minutes] = hits[0]!;
+export function explicitUntil(message: string, quote: string, said: Date): { quote: string; at: Date } | undefined {
+  const start = message.indexOf(quote);
+  if (!quote || start < 0) return;
+  const hits = [...message.matchAll(TIME)].map(m => ({ m, from: m.index!, to: m.index! + m[0].length }));
+  const inside = hits.filter(h => h.from >= start && h.to <= start + quote.length);
+  if (inside.length) return inside.length === 1 ? timeOf(inside[0]!.m, said) : undefined;
+  if (!BEFORE_EVENT.test(quote) || hits.length !== 1 || DUE.test(message.slice(hits[0]!.to))) return;
+  return timeOf(hits[0]!.m, said);
+}
+
+function timeOf([quote, day, part, h, half, minutes]: RegExpMatchArray, said: Date): { quote: string; at: Date } | undefined {
   let hour = /^\d+$/.test(h!) ? Number(h) : CN[h!]!;
   const min = half === "半" ? 30 : minutes ? Number(minutes) : 0;
   if (hour > 23 || min > 59) return;
@@ -77,11 +94,11 @@ export function explicitUntil(message: string, said: Date): { quote: string; at:
 
 // ----- a hand-over makes the link -----
 
-type Item = { kind: string; minutes?: number };
+type Item = { kind: string; quote: string; minutes?: number };
 
 /**
  * planWork, after it accepted every item of one routed hand-over: when the items are exactly one task and one watch
- * and the message names one time, the task's result depends on the watch until then. Returns the watch item's reply
+ * and explicitUntil finds the watch's deadline, the task's result depends on the watch until then. Returns the watch item's reply
  * line with the deadline, or nothing (the hand-over is unchanged). The link is written under its own savepoint: if it
  * cannot be saved, only the link is lost (one audit line), never the hand-over. A replay reads the saved link back.
  */
@@ -97,7 +114,7 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
   try {
     const said = (await tx.query<{ at: Date }>(`SELECT created_at AS at FROM monitor_chat_turns
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND chat_id=$5`, [...keys, input.turnId, input.chatId])).rows[0]?.at;
-    const until = said && explicitUntil(input.message, said);
+    const until = said && explicitUntil(input.message, input.items[wi]!.quote, said);
     if (!said || !until) { await tx.query("RELEASE SAVEPOINT follow_link"); return; }
     const rows = (await tx.query<{ id: string; kind: string; revision: number; title: string; minutes: number | null }>(
       `SELECT id,kind,revision,title,watch_every_minutes AS minutes FROM monitor_tasks
