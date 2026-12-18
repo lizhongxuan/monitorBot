@@ -72,6 +72,7 @@ function build({ terms, header, lines }: Simple): SelectionCheck | { error: stri
 // policy are read; every clause of the change must be one of them (a filler like "不对" aside), or the change is
 // not read at all: a half-read change would make the server enforce a rule the owner just took back.
 const FILLER = /^(?:不对|错了|我说错了|说错了|改一下|改下|更正|另外|还有|然后)$/u;
+const LEAD_IN = /^\s*(?:(?:不对|错了|我说错了|更正|改一下|改下|重新来|新的要求|按这个(?:改|来)?)\s*[，,：:。\s]\s*)+/u;
 const EDITS: [RegExp, (t: Terms, m: RegExpExecArray) => void][] = [
   [/^(?:改成|改为|换成|改回|还是|改)?\s*按([^，。；\s改换按][^，。；\s]*?)(?:取|保留)(最新|最早)(?:的)?(?:一行|一条|那条|那行)?$/u, (t, m) => { t.field = m[1]!; t.direction = m[2]!; }],
   [/^(?:改成|改为|换成)?(?:取|保留)(最新|最早)(?:的)?(?:一行|一条|那条|那行)?$/u, (t, m) => { t.direction = m[1]!; }],
@@ -99,16 +100,17 @@ function edit(terms: Terms, change: string): Terms | undefined {
 export function selectionForTask(spec: string): Selection | undefined {
   const parts = revisions(spec);
   if (!parts) return { unread: "需求的修改记录顺序对不上" };
-  const one = (text: string) => {
+  const one = (text: string, change = false) => {
     const direct = selectionCheck(text);
     if (direct) return { check: direct };
-    const s = simple(text);
+    // A re-pasted request in the main session usually opens with a few words ("改一下：", "不对，按这个来：").
+    const s = simple(change ? text.replace(LEAD_IN, "") : text);
     return s && "error" in s ? { check: s } : s ? { simple: s, check: build(s) } : undefined;
   };
   let now = one(currentRequest(parts.base));
   let read = !!now;
   for (const [i, change] of parts.changes.entries()) {
-    const whole = one(change);
+    const whole = one(change, true);
     if (whole) { now = whole; read = true; continue; }
     if (!read) continue;
     const terms = now?.simple ? edit(now.simple.terms, change) : undefined;

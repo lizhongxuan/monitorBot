@@ -21,6 +21,7 @@ import { enabled, native, prefix } from "./native-bots.ts";
 import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeScope } from "./shared.ts";
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
+import { resultFile } from "../../monitor/local-reminders.ts";
 import type { WorkIoPart, WorkIoView } from "../../../web/monitor/src/task-contract.ts";
 
 /** How much of one step's tool input / output the work-item detail shows; the rest is said, and is in the sub-session. */
@@ -148,6 +149,17 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       if (!rec?.thread || !validId(rec.thread)) return { available: false, reason: "这一步没记下是哪次调用，参数和返回读不到。" };
       if (!config.localTaskOrigin || !enabled(config, actor)) return { available: false, reason: "没连上执行端，参数和返回读不到。" };
       return stepIo(config.localTaskOrigin, rec.thread, rec.line);
+    });
+    // Flywheel S1/S6: the result card's 「打开」: the file exactly as it passed (the kept copy), never the folder's current one.
+    routes.get<{ Params: { id: string }; Querystring: { revision: number; path: string } }>("/api/monitor/tasks/:id/result-file", {
+      schema: { params, querystring: { type: "object", additionalProperties: false, required: ["revision", "path"], properties: {
+        revision: { type: "integer", minimum: 1 }, path: { type: "string", minLength: 1, maxLength: 300 } } } },
+    }, async (request, reply) => {
+      const file = await tx(request, t => resultFile(t, request.params.id, request.query.revision, request.query.path));
+      if (!file) return reply.code(404).send(errorBody("NOT_FOUND", "这份结果找不到了：任务不可见，或通过验收的那份已经不在了"));
+      return reply.header("Content-Type", file.type).header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("Content-Disposition", `${file.inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`).send(file.bytes);
     });
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));

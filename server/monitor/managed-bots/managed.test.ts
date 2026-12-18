@@ -1336,6 +1336,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(readFileSync(join(copy, "out.md"), "utf8")).toBe("OK 2");
       expect(readFileSync(join(root, swapped.id, "out.md"), "utf8")).toBe("OK but replaced");
       expect((await q("SELECT 1 FROM audit_log WHERE action='task.delivery.changed' AND object_id=$1", [swapped.id])).length).toBe(1);
+      // The main session's card opens the file as it passed, for both: the kept copy, never the folder's current one.
+      const listed = (await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; files?: { name: string; href: string }[] }[] }>().items;
+      for (const [id, want] of [[kept.id, "OK 1"], [swapped.id, "OK 2"]] as const) {
+        const f = listed.find(r => r.task?.id === id)?.files;
+        expect(f?.map(x => x.name)).toEqual(["out.md"]);
+        const opened = await api("GET", f![0]!.href.slice("/api/monitor".length));
+        expect(opened.statusCode).toBe(200);
+        expect(opened.body).toBe(want);
+        expect(opened.headers["x-content-type-options"]).toBe("nosniff");
+      }
+      expect((await api("GET", `/tasks/${kept.id}/result-file?revision=1&path=..%2F..%2Fetc%2Fpasswd`)).statusCode).toBe(404);
+      expect((await api("GET", `/tasks/${kept.id}/result-file?revision=1&path=other.md`)).statusCode).toBe(404);
       // A repeated scan tells nothing twice.
       await generateTaskResultReminders(database, worker);
       expect((await q("SELECT 1 FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]])).length).toBe(2);

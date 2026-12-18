@@ -159,6 +159,9 @@ export function LocalReminders({ state, items, messageTools, status = false, ope
           ? <SourceDetails label="看详情">{item.body && <p>{item.body}</p>}
             {item.quiet && <p>安静时段内仅在这里显示，未响铃或外发。</p>}</SourceDetails>
           : item.body && item.body !== item.title && <p>{item.body}</p>}
+        {/* Flywheel S1/S6: open the result exactly as it passed (a new tab; the server sends the kept copy). */}
+        {item.files?.map(f => <a key={f.href} className="mb-result-file" href={f.href} target="_blank" rel="noopener"
+          onClick={() => void read(item)}>打开 {f.name}</a>)}
         {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
       </ActivityLine>)}
       {status && state.more > 0 && <p className="mb-reminder-more">还有 {state.more} 条未读提醒，可在“运行概览 · 通知回执”查看。</p>}

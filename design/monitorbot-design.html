@@ -1715,8 +1715,9 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   // 最终复查示例：验收通过但子 Bot 说没做成的，标题里单独算；Kiro 强度没设上时那一轮用默认强度并说明。
   if(!db.finalSeed){
     mainChat().messages.push(['bot','「写便签、导出合同清单 等 3 件」3 件都有结果：2 件完成，1 件没做成\n1. 写便签 · 已完成\n2. 导出合同清单 · 已完成：contracts-list.csv 已生成\n3. 合同合计 · 验收过了，但没做成：源文件 contracts.csv 不存在，没有算出合计，也没有写出 sum.txt'],
-      ['me','你现在用的是什么模型？'],['bot','我现在用的是 claude-sonnet-5.5。\n\n（这次换了个默认设置才回上。）']);
-    mainChat().messages.slice(-4).forEach((row,i)=>row[4]=['09:40','09:52','10:00','10:00'][i]);
+      ['me','你现在用的是什么模型？'],['bot','我现在用的是 claude-sonnet-5.5。\n\n（这次换了个默认设置才回上。）'],
+      ['bot','合表：按更新时间取最新 · 已完成\n独立验收通过（2 项检查）。','notice',['T-RES',['result.json']]]);
+    mainChat().messages.slice(-5).forEach((row,i)=>row[4]=['09:40','09:52','10:00','10:00','10:06'][i]);
     db.finalSeed=true;
   }
 
@@ -3222,7 +3223,9 @@ function messageBody(t,[who,text,kind,refs],i){
   // 一组交办的合并结果：第一行是结论，下面逐件一行。用通知样式，不是 Bot 的回复气泡。
   if(kind==='notice'){
     const result=refs?.[0]==='G-0'?'周报素材已整理好，共 5 条完成项、2 条风险。明天的日历没能同步到待办。我没有日历访问权限，下载文件夹里也没找到导出的 .ics 文件。':text;
-    return `<div class="chat-bubble"><div class="bubble">${esc(result)}</div></div>`;
+    // 飞轮 S1：单件结果带上通过验收的产物，在主会话里一点就能打开。
+    const files=refs?.[1]?.length?`<div class="row tight">${refs[1].map(f=>link('打开 '+f,'result:'+f)).join('')}</div>`:'';
+    return `<div class="chat-bubble"><div class="bubble">${esc(result)}${files}</div></div>`;
   }
   const quote=kind==='eventQuote'&&incident(refs[0]);
   const links=quote?`<div class="row tight">${link('引用异常 · '+quote.title,'roleAnomaly:'+quote.id)}</div>`:kind==='lookup'&&refs?.length?`<div class="row tight">${refs.map(id=>jobFor(id)?link('看任务 · '+jobFor(id).title,'roleTaskOpen:'+id):incident(id)?link(id+' · 看这条异常','talk:'+id):gapById(id)?link('查看 AI 述求','talk:'+id):monitor(id)?link('查看需求','talk:'+id):'').join('')}</div>`:'';
@@ -5689,6 +5692,8 @@ function action(value){
     }
     case 'attach':closeModal();return $('#localFile').click();
     case 'preview':return previewFile(id);
+    // 飞轮 S1/S6：结果卡上的「打开」打开通过验收的那份，不是文件夹里之后可能被改过的那份。
+    case 'result':return modal(id,`<pre class="attachment">{"keep":["X2","X4","X6"],"review":["X3"],"ask":false}</pre><p>这是通过验收的那份。验收后文件夹里的文件要是又被改了，结果会写「验收后被改过」，不按完成交给你，这一份照样能打开。</p>`,btn('关闭','close'));
     case 'cite':conversation().attachment=id;return refreshChat(true);
     case 'detach':delete conversation().attachment;return refreshChat(true);
     case 'messageQuote':{

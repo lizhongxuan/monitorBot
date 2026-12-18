@@ -107,6 +107,12 @@ export async function keepAccepted(workspace: string, results: CheckResult[], di
   return changed;
 }
 
+/** The bytes of a kept copy (acceptedDir), only a regular file inside that folder. */
+export async function readKept(dir: string, path: string): Promise<Buffer | undefined> {
+  const file = await readInside(dir, path, 0);
+  return "bytes" in file ? file.bytes : undefined;
+}
+
 /** The sha256 of a workspace file as it is now (undefined: missing, outside, a link out of it, or too large). */
 export async function fileDigest(workspace: string, path: string): Promise<string | undefined> {
   const file = await readInside(workspace, path, 0);

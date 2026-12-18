@@ -69,6 +69,10 @@ describe("frozen row selection", () => {
   it("follows a re-pasted block and a closed edit in words; a change it cannot read is named, not a table error", () => {
     const repasted = revisedSpec(simpleTask, 2, request.replace("更新时间", "下单时间") + "\n" + rows.join("\n"));
     expect(verdict(repasted, { keep: ["X2", "X3"], review: [] })).toBeUndefined();
+    for (const lead of ["改一下：", "不对，按这个来：", "更正 "])
+      expect(verdict(revisedSpec(simpleTask, 2, lead + request.replace("更新时间", "下单时间") + "\n" + rows.join("\n")), { keep: ["X2", "X3"], review: [] }), lead).toBeUndefined();
+    // A lead-in is only stripped from a change, never from the first request (where 交办： is the main session's own marker).
+    expect(selectionForTask("改一下：" + simpleTask)).toBeUndefined();
     for (const words of ["改成按下单时间取最新", "不对，改成按下单时间取最新。", "按下单时间取最新"]) {
       const v = revisedSpec(simpleTask, 2, words);
       expect(verdict(v, { keep: ["X2", "X3"], review: [] }), words).toBeUndefined();

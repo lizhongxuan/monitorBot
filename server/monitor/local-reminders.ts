@@ -2,12 +2,12 @@
 // A reminder is generated once per member (unique dedupe key), shown when an open window
 // displays it and read when the member opens it. Its text is source or task data: it is
 // stored and displayed as text, never sent to a Bot and never turned into a task.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "../../web/monitor/src/reminder-contract.ts";
 import type { ReceiptLookup } from "./notification-receipt.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import { appendAudit } from "./store/repositories.ts";
-import { deliveryCheck, type CheckResult } from "./managed-bots/acceptance.ts";
+import { acceptedDir, deliveryCheck, readKept, type CheckResult } from "./managed-bots/acceptance.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 
 const RESULT_STATUSES = ["DONE", "FAILED"] as const;
@@ -116,6 +116,38 @@ export async function deliveryOf(tx: StoreTransaction, task: { id: string; revis
   await appendAudit(tx, { action: "task.delivery.changed", objectType: "task", objectId: task.id, outcome: "FAILED",
     details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed } });
   return { changed: true, line: `${seen.changed.join("、")} 在验收后被改过，现在这份没核对过，没按完成交给你。通过验收的那份留着：${seen.kept}。要用哪份跟我说一声。` };
+}
+
+/** The files a revision's last PASSED verdict judged (workspace-relative), for the result's 「打开」 links. */
+async function passedFiles(tx: StoreTransaction, pairs: { taskId: string; revision: number }[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!pairs.length) return out;
+  const rows = (await tx.query<{ task_id: string; task_revision: number; checks: CheckResult[] }>(`SELECT DISTINCT ON (task_id,task_revision) task_id,task_revision,checks
+    FROM monitor_task_acceptance_results WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND verdict='PASSED'
+      AND (task_id,task_revision) IN (SELECT * FROM unnest($4::uuid[],$5::int[])) ORDER BY task_id,task_revision,attempt DESC`,
+  [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, pairs.map(p => p.taskId), pairs.map(p => p.revision)])).rows;
+  for (const r of rows) out.set(r.task_id + ":" + r.task_revision, [...new Set(r.checks.filter(c => c.ok && c.path && c.sha256).map(c => c.path!))]);
+  return out;
+}
+
+const TEXT_TYPES: Record<string, string> = { json: "application/json", csv: "text/csv", txt: "text/plain", md: "text/plain", tsv: "text/tab-separated-values" };
+/**
+ * Flywheel S1/S6: a result file as it passed, for the owner to open from the main session. It is read from the copy
+ * kept at the pass (never the task folder, which may have changed since) and served only when it still has the bytes
+ * the verdict judged. Text files open in the browser; anything else downloads.
+ */
+export async function resultFile(tx: StoreTransaction, taskId: string, revision: number, path: string)
+  : Promise<{ bytes: Buffer; type: string; name: string; inline: boolean } | undefined> {
+  const passed = (await tx.query<{ attempt: number; checks: CheckResult[] }>(`SELECT attempt,checks FROM monitor_task_acceptance_results
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='PASSED'
+    ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId, revision])).rows[0];
+  const judged = passed?.checks.find(c => c.ok && c.path === path && c.sha256);
+  if (!passed || !judged) return;
+  const bytes = await readKept(acceptedDir(taskId, revision, passed.attempt), path);
+  if (!bytes || createHash("sha256").update(bytes).digest("hex") !== judged.sha256) return;
+  const ext = path.split(".").at(-1)?.toLowerCase() ?? "";
+  const type = TEXT_TYPES[ext];
+  return { bytes, type: type ? type + "; charset=utf-8" : "application/octet-stream", name: path.split("/").at(-1)!, inline: !!type };
 }
 
 /**
@@ -249,7 +281,16 @@ export async function listReminders(tx: StoreTransaction, limit = 50): Promise<R
   const { inQuietHours, settingValue } = await import("./settings.ts");
   const hours = await settingValue(tx, "notice.quiet_hours");
   for (const r of rows) if (r.kind !== "ALERT" && r.kind !== "NOTICE" && inQuietHours(hours, new Date(r.createdAt))) r.quiet = true;
-  const items = [...unknown, ...rows].map(view).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
+  // Flywheel S1: a done result links the files that passed; one changed after the pass links the kept copy too.
+  const results = rows.filter(r => r.kind === "RESULT" && r.taskId && r.taskRevision);
+  const files = await passedFiles(tx, results.map(r => ({ taskId: r.taskId!, revision: r.taskRevision! })));
+  const withFiles = (v: ReminderView, r: Row): ReminderView => {
+    const list = r.kind === "RESULT" && r.taskId && r.taskRevision && !/ · 未完成$/.test(r.title) ? files.get(r.taskId + ":" + r.taskRevision) : undefined;
+    return list?.length ? { ...v, files: list.map(name => ({ name,
+      href: `/api/monitor/tasks/${r.taskId}/result-file?revision=${r.taskRevision}&path=${encodeURIComponent(name)}` })) } : v;
+  };
+  const byId = new Map(rows.map(r => [r.id, r]));
+  const items = [...unknown, ...rows].map(r => byId.has(r.id) ? withFiles(view(r), r) : view(r)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(0, limit);
   const unread = Number((await tx.query<{ n: number }>(
     "SELECT count(*)::int AS n FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND state<>'READ'", owner,
   )).rows[0]!.n) + unknown.length;
