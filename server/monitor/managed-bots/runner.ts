@@ -10,7 +10,7 @@ import { taskBudgetLeft, taskBudgetNote } from "../model-budget.ts";
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts";
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
-import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
+import { bindings, driverKindOf, engines, gatewayServer, memoryOff, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
 import { versionTools } from "../tools/handlers.ts";
 import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
@@ -580,11 +580,14 @@ export async function ensurePlanner(origin: string, p: Binding) {
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
   const settings = { name: p.name, soul: PLANNER_SOUL, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
   try {
+    // Memory line L3: memoryEnabled is not a create setting (OpenMausBot answers 400); it is PATCHed off once made.
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode !== 409) throw e;
     await verifyUpstream(origin, p, null, "check");
+    return;
   }
+  await memoryOff(origin, p.id);
 }
 
 async function existingBots(tx: StoreTransaction): Promise<ExistingBot[]> {

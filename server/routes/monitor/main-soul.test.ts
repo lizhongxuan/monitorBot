@@ -54,6 +54,8 @@ describe("P1 (docs/moni提示词-终版.md): the main Bot's soul", () => {
       const p: Binding = { id: "main", name: "moni", instanceId: "kiro", model: "agent-default", intensity: "", main: { server } };
       await verify(origin, p, null, "send");
       expect(bot.soul).toBe(replaced ? mainInstruction(server) : soul);
-      expect(patches.length).toBe(replaced ? 1 : 0);
+      expect(patches.filter(x => "soul" in x).length).toBe(replaced ? 1 : 0);
+      // Memory line L3: OpenMausBot's memory goes off in a PATCH of its own, whoever wrote the soul (the Bot is MonitorBot's).
+      expect(patches.filter(x => "memoryEnabled" in x)).toEqual([{ memoryEnabled: false }]);
     });
 });

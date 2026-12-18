@@ -111,7 +111,7 @@ export async function engines(origin:string,{waitKiroMs=0,refreshKiro=false}={})
 export interface Upstream {
   mainThreadId?:string;
   id:string; name:string; approvalMode:string; soul?:string; computer?:string; browser?:boolean; browserProfile?:string;
-  busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]}; cwd?:string|null;
+  busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]}; cwd?:string|null; memoryEnabled?:boolean;
   modelSelection:{instanceId:string;model:string;effort?:string;variant?:string};
   tasks:{threadId:string;busy?:boolean;modelSelection?:Upstream["modelSelection"]}[];
 }
@@ -249,6 +249,16 @@ export async function bindings(tx:StoreTransaction,origin:string) {
 }
 
 export const prefix=(origin:string)=>"native:"+origin+"/bots/";
+/**
+ * Memory line L3 (design §3, D2 A): the Bots MonitorBot makes (planner, main Bot, sub-Bot) run with OpenMausBot's own
+ * memory off; MonitorBot keeps what it remembers in its own database. Creating a Bot cannot carry it (OpenMausBot's
+ * create settings are strict: a 400), so it is its own PATCH, never merged with the soul or tool scope. A Bot with a
+ * turn running refuses it (409): that never fails a send, and the next verify tries again.
+ */
+export async function memoryOff(origin:string,id:string):Promise<"off"|"busy"> {
+  try { await native(origin,"bots/"+id,{memoryEnabled:false},"PATCH"); return "off"; }
+  catch(e){ if((e as {statusCode?:number}).statusCode===409)return "busy"; throw e; }
+}
 export async function verify(origin:string,p:Binding,thread?:string|null,mode:"edit"|"send"|"check"="edit",synced=false):Promise<Upstream> {
   if(!validId(p.id))refuse(403,"助手不可用");
   const {bot}=await native<{bot:Upstream}>(origin,"bots/"+p.id+"?messages=0");
@@ -256,6 +266,8 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
   const current=p.managed?managedBot(bot,p.managed):p.main?mainBot(bot,p.main,mode==="send"):projectBot(bot,old);
   if(!current||current.id!==p.id||current.instanceId!==p.instanceId||
     current.model!==p.model||current.intensity!==p.intensity)refuse(409,"助手权限或模型已变更，请在 Bot 设置中核对。");
+  // Memory line L3: only Bots MonitorBot made; the owner's own Bots keep theirs.
+  if((p.managed||p.main)&&bot.memoryEnabled!==false&&await memoryOff(origin,p.id)==="off")bot.memoryEnabled=false;
   if(thread){
     const task=bot.tasks.find(t=>t.threadId===thread);
     if(!task||!validId(thread))refuse(403,"原对话不属于该助手。");
