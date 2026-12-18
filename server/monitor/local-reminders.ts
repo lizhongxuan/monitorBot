@@ -7,6 +7,7 @@ import type { ReminderKind, ReminderList, ReminderState, ReminderView } from "..
 import type { ReceiptLookup } from "./notification-receipt.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import { appendAudit } from "./store/repositories.ts";
+import { deliveryCheck, type CheckResult } from "./managed-bots/acceptance.ts";
 import type { StoreScope, StoreTransaction } from "./store/types.ts";
 
 const RESULT_STATUSES = ["DONE", "FAILED"] as const;
@@ -97,6 +98,26 @@ export class LocalReminderAdapter {
   };
 }
 
+/** Flywheel S6: the result line when the folder no longer holds what passed (the passed copy is kept elsewhere). */
+export const CHANGED_SINCE = "验收后被改过";
+/**
+ * Flywheel S6 / S1: just before a DONE result is told, the files its PASSED verdict judged are compared with the
+ * task folder. Unchanged: the result names the files, so the owner can open them from the main session. Changed:
+ * it is not told as done; the copy of what passed is named, and nothing in the folder is overwritten.
+ */
+export async function deliveryOf(tx: StoreTransaction, task: { id: string; revision: number; workspace_path: string | null })
+  : Promise<{ changed: boolean; line: string } | undefined> {
+  const passed = (await tx.query<{ attempt: number; checks: CheckResult[] }>(`SELECT attempt,checks FROM monitor_task_acceptance_results
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='PASSED'
+    ORDER BY attempt DESC LIMIT 1`, [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, task.id, task.revision])).rows[0];
+  const seen = await deliveryCheck(task.workspace_path, task.id, task.revision, passed);
+  if (!seen) return;
+  if (!seen.changed.length) return { changed: false, line: "产物：" + seen.files.join("、") };
+  await appendAudit(tx, { action: "task.delivery.changed", objectType: "task", objectId: task.id, outcome: "FAILED",
+    details: { revision: task.revision, attempt: passed!.attempt, changed: seen.changed } });
+  return { changed: true, line: `${seen.changed.join("、")} 在验收后被改过，现在这份没核对过，没按完成交给你。通过验收的那份留着：${seen.kept}。要用哪份跟我说一声。` };
+}
+
 /**
  * Read only on monitor_tasks: one RESULT reminder when a member's task revision ends
  * DONE or FAILED. The first scan only sets the cursor, so old history is not replayed.
@@ -119,8 +140,8 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
       let next = now;
       let inserted = 0;
       if (saved !== undefined) {
-        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string; blocked?: string | null }>(
-          `SELECT id, revision, status, title, summary, change_xid::text AS xid${blockedColumn} FROM monitor_tasks
+        const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string; blocked?: string | null; workspace_path: string | null }>(
+          `SELECT id, revision, status, title, summary, change_xid::text AS xid, workspace_path${blockedColumn} FROM monitor_tasks
             WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)${single}
             ORDER BY change_xid, id LIMIT ${SCAN_LIMIT}`, [...owner, saved, [...RESULT_STATUSES]],
         )).rows;
@@ -131,20 +152,26 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
         if (rows.length === SCAN_LIMIT && next === saved) {
           const last = rows.at(-1)!;
           rows.push(...(await tx.query<typeof last>(
-            `SELECT id, revision, status, title, summary, change_xid::text AS xid${blockedColumn} FROM monitor_tasks
+            `SELECT id, revision, status, title, summary, change_xid::text AS xid, workspace_path${blockedColumn} FROM monitor_tasks
               WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid = $4::xid8 AND id > $5::uuid AND status = ANY($6)${single}
               ORDER BY id LIMIT 20000`, [...owner, saved, last.id, [...RESULT_STATUSES]])).rows);
           next = (BigInt(saved) + 1n).toString();
         }
         for (const task of rows) {
+          const key = `task:${task.id}:r${task.revision}:${task.status}`;
+          // Read the files only for a reminder that is not written yet (a page of rows can repeat).
+          if ((await tx.query(`SELECT 1 FROM monitor_reminders WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND dedupe_key=$4`,
+            [...owner, key])).rowCount) continue;
+          const delivered = task.status === "DONE" ? await deliveryOf(tx, task) : undefined;
+          // PA-21 review P1-2: a pass the sub-Bot itself called blocked says so.
+          const said = task.status === "DONE" && task.blocked ? `验收通过，但子 Bot 说没做成：${task.blocked}` : task.summary;
           const result = await tx.query(
             `INSERT INTO monitor_reminders (id, organization_id, project_id, user_id, kind, dedupe_key, task_id, task_revision, title, body)
              VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9)
              ON CONFLICT (organization_id, project_id, user_id, dedupe_key) DO NOTHING`,
-            [randomUUID(), ...owner, `task:${task.id}:r${task.revision}:${task.status}`, task.id, task.revision,
-              `${text(task.title, 260) || "任务"} · ${task.status === "DONE" ? "已完成" : "未完成"}`,
-              // PA-21 review P1-2: a pass the sub-Bot itself called blocked says so.
-              task.status === "DONE" && task.blocked ? text(`验收通过，但子 Bot 说没做成：${task.blocked}`, 2000) : text(task.summary, 2000)],
+            [randomUUID(), ...owner, key, task.id, task.revision,
+              `${text(task.title, 260) || "任务"} · ${task.status !== "DONE" ? "未完成" : delivered?.changed ? CHANGED_SINCE : "已完成"}`,
+              text(delivered ? (delivered.changed ? delivered.line : `${said}\n${delivered.line}`) : said, 2000)],
           );
           inserted += result.rowCount ?? 0;
         }
@@ -170,7 +197,7 @@ type Row = {
 const iso = (value: Date | null) => value ? value.toISOString() : null;
 function view(row: Row): ReminderView {
   // 2026-12-17: a task's result names the task by its current title (moni may have named it since,「可以」→ its summary).
-  const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成)$/.exec(row.title) : null;
+  const outcome = row.kind === "RESULT" && row.taskTitle ? / · (已完成|未完成|验收后被改过)$/.exec(row.title) : null;
   if (outcome) row = { ...row, title: `${row.taskTitle!.slice(0, 260)} · ${outcome[1]}` };
   return {
     // Tool final audit P2-10: a result of an older revision (the task was sent back since) says so instead of "已完成".

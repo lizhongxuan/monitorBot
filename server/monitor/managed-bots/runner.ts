@@ -32,7 +32,7 @@ import type { ChatAction, ChatDecision } from "../../../web/monitor/src/chat-con
 import { nativeRefusal } from "../tool-prefs.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import {
-  checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, UNISOLATED, verificationInputs, verify as verifyArtifacts,
+  acceptedDir, CHANGED_AFTER_CHECK, checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, keepAccepted, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
 import { selectionName, selectionRepair } from "./selection.ts";
@@ -361,6 +361,21 @@ async function samplesFor(tx: StoreTransaction, botId: string, spec: SubBotSpec)
 // skip dependency folders; anything bigger is left out (and the run may fail).
 const INPUT_LIMIT = { files: 2_000, bytes: 50 * 1024 * 1024 };
 export const inputsDir = (taskId: string, revision: number) => join(sandboxDir(), "inputs", taskId, `r${revision}`);
+/**
+ * Flywheel P0-04: per check of earlier revisions, the files (sha256) it passed on in that revision's PASSED verdict.
+ * A verdict lists its checks in the criteria's order (a token-cap line can only follow them).
+ */
+export function carriedFiles(rows: { checks: Check[]; results: CheckResult[] | null }[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const { checks, results } of rows) for (const [i, c] of checks.entries()) {
+    const r = results?.[i];
+    if (!r?.ok || !r.sha256 || r.name !== checkName(c)) continue;
+    const key = checkKey(c);
+    if (!out.has(key)) out.set(key, new Set());
+    out.get(key)!.add(r.sha256);
+  }
+  return out;
+}
 /** Copy regular files (no links, no dependency folders) from one folder into another, within INPUT_LIMIT. Returns the file count. */
 export async function copyTreeInto(from: string, to: string): Promise<number> {
   let files = 0, bytes = 0;
@@ -1282,11 +1297,13 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const criteria = (await tx.query<CriteriaRow & { rework_budget: number; rework_granted: number }>(
       `SELECT * FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision])).rows[0];
     const v = task!.managed_bot_id && task!.managed_version ? await version(tx, task!.managed_bot_id, task!.managed_version) : undefined;
-    // R6 P1-6: checks an earlier revision already had keep accepting its (kept) files.
-    const earlier = await tx.query<{ checks: Check[] }>(`SELECT checks FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision<$2`,
-      [p.taskId, p.revision]);
-    return criteria && { task: task!, criteria, version: v, carried: new Set(earlier.rows.flatMap(r => r.checks.map(checkKey))),
-      inputs: existsSync(inputsDir(p.taskId, p.revision)) };
+    // R6 P1-6: checks an earlier revision already had keep accepting its (kept) files. Flywheel P0-04: only the very
+    // file (sha256) that check passed on in that revision's PASSED verdict; a failed attempt never vouches for a file.
+    const earlier = await tx.query<{ checks: Check[]; results: CheckResult[] | null }>(`SELECT c.checks,
+        (SELECT r.checks FROM monitor_task_acceptance_results r WHERE r.task_id=c.task_id AND r.task_revision=c.task_revision
+          AND r.verdict='PASSED' ORDER BY r.attempt DESC LIMIT 1) AS results
+      FROM monitor_task_acceptance_criteria c WHERE c.task_id=$1 AND c.task_revision<$2`, [p.taskId, p.revision]);
+    return criteria && { task: task!, criteria, version: v, carried: carriedFiles(earlier.rows), inputs: existsSync(inputsDir(p.taskId, p.revision)) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
   const { task, criteria } = ctx;
@@ -1296,8 +1313,16 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (gate !== "ok") return failTask(deps, user, job, p, gate.denied, "CHECKING");
   }
   // Artifacts must be newer than this revision: an older revision's output never passes.
-  const { verdict, inputs } = await verifyFrozen(criteria, task.revision_at.getTime(), { carried: c => ctx.carried.has(checkKey(c)),
+  const { verdict, inputs } = await verifyFrozen(criteria, task.revision_at.getTime(), { carried: (c, sum) => !!ctx.carried.get(checkKey(c))?.has(sum),
     ...(deps.signal ? { signal: deps.signal } : {}) });
+  // Flywheel S6: what passed is copied out of the task folder at once; a file changed since it was judged fails here.
+  if (verdict.verdict === "PASSED") {
+    const changed = await keepAccepted(criteria.workspace_path, verdict.checks, acceptedDir(p.taskId, p.revision, task.attempt));
+    if (changed.length) {
+      verdict.verdict = "FAILED";
+      verdict.checks.push({ name: CHANGED_AFTER_CHECK, ok: false, detail: `验收读过之后又变了：${changed.join("、")}`.slice(0, 280) });
+    }
+  }
   const tokens = await threadTokens(origin, task.thread_id);
   const cap = ctx.version?.spec.limits.maxTokensPerTask;
   // The usage cap is part of acceptance only when it is exceeded; usage itself is always recorded.

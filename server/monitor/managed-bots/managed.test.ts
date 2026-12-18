@@ -2,7 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Pool } from "pg";
@@ -21,8 +21,9 @@ import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen } from "./runner.ts";
-import { checksDirOf } from "./acceptance.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines } from "./runner.ts";
+import { checksDirOf, keepAccepted } from "./acceptance.ts";
+import { generateTaskResultReminders } from "../local-reminders.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
 import { markProbed, useKiroProbe } from "../../routes/monitor/kiro-models.ts";
 import { savePreference } from "../memory/preferences.ts";
@@ -1280,6 +1281,91 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [after] = await settle([t.id], 60);
       expect(after).toMatchObject({ revision: 2, status: "DONE", acceptance: "PASSED" });
     } finally { fake.hooks.sub = sub; }
+  });
+
+  // Flywheel P0-04 (reproduced by the code review): an old file with the right header but wrong values passed the new
+  // revision because the same check key had passed before. Only the very bytes that passed may be reused.
+  it("flywheel P0-04: an older file counts for an earlier revision's check only while it is the file that passed", async () => {
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws) => !text.includes("[换旧]") ? sub(soul, text, ws)
+      : text.includes("第 2 版") ? { files: { "b.md": "B" }, reply: "只补了 b.md" } : { files: { "a.md": "A,right" }, reply: "写了 a.md" };
+    plans.set("[换旧]", text => {
+      const checks = [{ kind: "file_contains", path: "a.md", text: "A" }, ...(text.includes("第 2 版") ? [{ kind: "file_contains", path: "b.md", text: "B" }] : [])];
+      return { capability: "swap-old", subBot: spec("swap-old"), acceptance: { checks } };
+    });
+    try {
+      const t = await accept("[换旧] 写 a.md，内容是 A；以后可能要 b.md，内容是 B");
+      expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      const [first] = await q<{ checks: { path?: string; sha256?: string }[] }>("SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1", [t.id]);
+      expect(first!.checks[0]).toMatchObject({ path: "a.md", sha256: createHash("sha256").update("A,right").digest("hex") });
+      // Injected: the file is swapped for an older one that still contains "A" (mtime well before revision 2).
+      const file = join(root, t.id, "a.md"), old = new Date(Date.now() - 3_600_000);
+      await writeFile(file, "A,wrong");
+      await utimes(file, old, old);
+      const revised = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一个 b.md" });
+      expect(revised.statusCode, revised.body).toBe(200);
+      await settle([t.id], 30, v => v.revision === 2 && v.acceptance === "FAILED");
+      const [second] = await q<{ verdict: string; checks: { ok: boolean; detail?: string }[] }>(
+        "SELECT verdict,checks FROM monitor_task_acceptance_results WHERE task_id=$1 AND task_revision=2 ORDER BY attempt LIMIT 1", [t.id]);
+      expect(second).toMatchObject({ verdict: "FAILED", checks: [{ ok: false, detail: "产物早于本版本需求，是旧结果" }, { ok: true }] });
+    } finally { fake.hooks.sub = sub; }
+  });
+
+  // Flywheel S6: what passed is copied out at once; a file changed after the pass is not told as done.
+  it("flywheel S6: a result names the file that passed, and a file changed after the pass is not delivered as done", async () => {
+    await generateTaskResultReminders(database, worker);
+    const saved = process.env.MONITOR_SANDBOX_DIR;
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox-s6");
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws) => !text.includes("[交付]") ? sub(soul, text, ws) : { files: { "out.md": "OK " + (/第(\d)份/.exec(text)?.[1] ?? "") }, reply: "写好了" };
+    plans.set("[交付]", () => ({ capability: "deliver-copy", subBot: spec("deliver-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.md", text: "OK" }] } }));
+    try {
+      const kept = await accept("[交付] 写 out.md，内容 OK，第1份");
+      const swapped = await accept("[交付] 写 out.md，内容 OK，第2份");
+      expect((await settle([kept.id, swapped.id])).map(v => v.status)).toEqual(["DONE", "DONE"]);
+      // Injected: after the pass and before the result is told, the second folder's file is replaced.
+      await writeFile(join(root, swapped.id, "out.md"), "OK but replaced");
+      await generateTaskResultReminders(database, worker);
+      const rows = await q<{ task_id: string; title: string; body: string }>("SELECT task_id,title,body FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]]);
+      const by = new Map(rows.map(r => [r.task_id, r]));
+      expect(by.get(kept.id)!.title).toMatch(/ · 已完成$/);
+      expect(by.get(kept.id)!.body).toContain("产物：" + join(root, kept.id, "out.md"));
+      expect(by.get(swapped.id)!.title).toMatch(/ · 验收后被改过$/);
+      expect(by.get(swapped.id)!.body).toMatch(/out\.md 在验收后被改过.*通过验收的那份留着：/);
+      const copy = by.get(swapped.id)!.body.match(/留着：(\S+?)。/)![1]!;
+      expect(readFileSync(join(copy, "out.md"), "utf8")).toBe("OK 2");
+      expect(readFileSync(join(root, swapped.id, "out.md"), "utf8")).toBe("OK but replaced");
+      expect((await q("SELECT 1 FROM audit_log WHERE action='task.delivery.changed' AND object_id=$1", [swapped.id])).length).toBe(1);
+      // A repeated scan tells nothing twice.
+      await generateTaskResultReminders(database, worker);
+      expect((await q("SELECT 1 FROM monitor_reminders WHERE kind='RESULT' AND task_id=ANY($1)", [[kept.id, swapped.id]])).length).toBe(2);
+    } finally {
+      fake.hooks.sub = sub;
+      if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;
+    }
+  });
+
+  it("flywheel S6: right after a pass, a file that changed since it was judged is caught and nothing is copied", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "flya-keep-"));
+    const dir = join(ws, "..", "flya-kept-" + randomUUID());
+    try {
+      await writeFile(join(ws, "r.json"), "same");
+      const sum = createHash("sha256").update("same").digest("hex");
+      expect(await keepAccepted(ws, [{ name: "c", ok: true, path: "r.json", sha256: sum }], dir)).toEqual([]);
+      expect(readFileSync(join(dir, "r.json"), "utf8")).toBe("same");
+      await writeFile(join(ws, "r.json"), "changed");
+      expect(await keepAccepted(ws, [{ name: "c", ok: true, path: "r.json", sha256: sum }], dir + "-2")).toEqual(["r.json"]);
+      expect(existsSync(join(dir + "-2", "r.json"))).toBe(false);
+      // A failed check vouches for nothing.
+      expect(await keepAccepted(ws, [{ name: "c", ok: false, path: "r.json", sha256: sum }], dir + "-3")).toEqual([]);
+    } finally { await rm(ws, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("flywheel S1: sub-Bots are planned only on engines that work in a folder, unless nothing else is connected", () => {
+    const kinds: Record<string, string> = { ds: "openai-compat", oc: "opencodeGo", kiro: "kiroAgent", grok: "grok" };
+    expect(workEngines([{ id: "ds" }, { id: "oc" }, { id: "kiro" }, { id: "grok" }], id => kinds[id]).map(e => e.id)).toEqual(["oc", "kiro"]);
+    expect(workEngines([{ id: "ds" }], id => kinds[id]).map(e => e.id)).toEqual(["ds"]);
+    expect(workEngines([{ id: "new" }], () => undefined).map(e => e.id)).toEqual(["new"]);
   });
 
   it("R6 P1-7: a miss sample runs with the task folder's inputs from before the sub-Bot started", async () => {

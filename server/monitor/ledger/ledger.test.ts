@@ -208,6 +208,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect((await goalReminders(goal)).map(r => r.dedupe_key)).toEqual([`goal:${goal}:report:1`, `goal:${goal}:report:2`]);
   });
 
+  // Flywheel P0-05 (reproduced): an item revised and finished between two sweeps was never reported again.
+  it("an item revised and finished between two sweeps still reports a new round; the same set again reports nothing", async () => {
+    const { goal, ids } = await handOver(2);
+    for (const id of ids) await setStatus(id, "DONE");
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toHaveLength(1);
+    const t = (await tx(x => taskChanges(x))).items.find(x => x.id === ids[1])!;
+    await tx(x => commandTask(x, t.id, { requestId: randomUUID(), kind: "revise", expectedRevision: t.revision, message: "改一下" }));
+    await setStatus(ids[1]!, "DONE");
+    await settleDueGoals(database, project, later());
+    await settleDueGoals(database, project, later());
+    expect((await goalReminders(goal)).map(r => r.dedupe_key)).toEqual([`goal:${goal}:report:1`, `goal:${goal}:report:2`]);
+    expect(await goalRow(goal)).toEqual({ state: "REPORTED", round: 2, reported_round: 2 });
+    // A sweep that sees it running again, then done at the same revision with the same outcome: nothing new to tell.
+    await setStatus(ids[1]!, "RUNNING");
+    await settleDueGoals(database, project, later());
+    await setStatus(ids[1]!, "DONE");
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toHaveLength(2);
+    // A different outcome at the same revision (failed, then reworked to done) is a new round.
+    await setStatus(ids[0]!, "FAILED");
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toHaveLength(3);
+    // A goal reported before migration 085 takes its current set as the baseline, with no extra reminder.
+    await tx(x => x.query("UPDATE monitor_work_goals SET reported_items=NULL WHERE id=$1", [goal]));
+    await setStatus(ids[0]!, "DONE");
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toHaveLength(3);
+    await settleDueGoals(database, project, later());
+    expect(await goalReminders(goal)).toHaveLength(3);
+  });
+
   it("settling twice or from two workers at once makes one reminder; a crash leaves the wake for the next sweep", async () => {
     const { goal, ids } = await handOver(2);
     for (const id of ids) await setStatus(id, "DONE");

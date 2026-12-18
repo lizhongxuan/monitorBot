@@ -11,7 +11,8 @@ import { appendAudit } from "../store/repositories.ts";
 /** At most this many goals per sweep; the rest stay due for the next one. */
 export const SETTLE_BATCH = 100;
 
-interface GoalRow { id: string; title: string; round: number; reported_round: number; state: "OPEN" | "REPORTED" | "STOPPED" }
+interface GoalRow { id: string; title: string; round: number; reported_round: number; state: "OPEN" | "REPORTED" | "STOPPED";
+  reported_items: (readonly [string, number, string])[] | null }
 // blocked: what the sub-Bot said when it reported blocked on the current attempt (review P1-2).
 interface ItemRow { id: string; receipt: string; title: string; status: string; acceptance: string; kind: string; revision: number; summary: string;
   blocked?: string | null }
@@ -60,7 +61,7 @@ export function goalReminder(goal: Pick<GoalRow, "title">, items: readonly ItemR
  */
 export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<"reported" | "reopened" | "resumed" | "open" | "unchanged" | "missing"> {
   const keys = [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, goalId];
-  const goal = (await tx.query<GoalRow>(`SELECT id,title,round,reported_round,state FROM monitor_work_goals
+  const goal = (await tx.query<GoalRow>(`SELECT id,title,round,reported_round,state,reported_items FROM monitor_work_goals
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 FOR NO KEY UPDATE`, keys)).rows[0];
   if (!goal) return "missing";
   const items = (await tx.query<ItemRow>(`SELECT t.id,t.receipt,t.title,t.status,t.acceptance,t.kind,t.revision,t.summary,
@@ -78,7 +79,18 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
     }
     return "open";
   }
-  if (goal.state === "REPORTED" && goal.reported_round >= goal.round) return "unchanged";
+  // Flywheel P0-05: a round is identified by what each item is now (task, revision, status), not by whether a sweep
+  // happened to see one of them unfinished. A change finished between two sweeps is still a new round; the same set
+  // seen again is not. A goal reported before this column existed takes the current set as its baseline, quietly.
+  const now = items.map(t => [t.id, t.revision, t.status] as const).sort((a, b) => a[0].localeCompare(b[0]));
+  const same = JSON.stringify(goal.reported_items) === JSON.stringify(now);
+  const record = () => tx.query(`UPDATE monitor_work_goals SET reported_items=$5::jsonb WHERE organization_id=$1 AND project_id=$2
+    AND user_id=$3 AND id=$4`, [...keys, JSON.stringify(now)]);
+  // The same set again (a repeated sweep, or a pause and resume that ended where it was): nothing new to tell.
+  if (same) { if (goal.state !== "REPORTED") await set("state='REPORTED',reported_round=round"); return "unchanged"; }
+  if (goal.state === "REPORTED" && goal.reported_items === null) { await record(); return "unchanged"; }
+  if (goal.state === "REPORTED") goal.round = (await tx.query<{ round: number }>(`UPDATE monitor_work_goals SET round=round+1
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING round`, keys)).rows[0]!.round;
   if (items.length >= 2) {
     // Items already told one by one (the ledger was off when they finished) are not told again.
     const told = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_reminders r JOIN monitor_tasks t
@@ -93,6 +105,7 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
     }
   }
   await set("state='REPORTED',reported_round=round");
+  await record();
   return "reported";
 }
 
