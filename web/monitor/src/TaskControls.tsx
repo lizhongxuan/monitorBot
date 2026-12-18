@@ -80,9 +80,9 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const [writing, setWriting] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   if (model.kind === "ended") return <section className={"task-confirm ended" + (model.critical ? " critical" : "")} data-confirm={model.taskId} aria-label={"确认" + model.label}>
-    <header className="mb-line">{shield}<strong>{model.critical ? "要你在本机决定 · " + model.critical : "等你决定"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
+    <header className="mb-line">{shield}<strong>{model.critical ? "要你在本机决定 · " + model.critical : model.label.startsWith("你答了") ? "已回答" : "等你决定"}</strong><span className="pill" data-tone="gray">{model.label}</span></header>
     <small className="task-confirm-of">{model.receipt} · {model.title}</small>
-    <p>{model.reason}</p>
+    {model.reason && <p>{model.reason}</p>}
     <footer>{openTask && <button onClick={openTask}>打开子会话</button>}<button onClick={dismiss}>知道了</button></footer>
   </section>;
   const { task, confirmation: c, critical, expired, left } = model;

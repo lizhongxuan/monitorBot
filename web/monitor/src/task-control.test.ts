@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MonitorApiError } from "./api";
 import { shiftCounts, countTasks } from "./sessions";
 import {
-  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, confirmBody, confirmCards, createCommandRunner, matchTyped, parseTaskCommand,
+  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, bareAffirm, confirmBody, confirmCards, createCommandRunner, matchTyped, parseTaskCommand,
   taskControls, timeLeft, type SeenCard,
 } from "./task-control";
 import { plainFallback, plainProblems } from "./ledger-contract";
@@ -181,6 +181,13 @@ describe("确认卡片", () => {
     expect(o).toMatchObject({ kind: "ended", label: "已失效" });
     expect(o!.kind === "ended" && o!.reason).toContain("后端未提供");
   });
+  it("H1 (X25) 刚答完的卡原地显示「你答了：…」，不另写原因", () => {
+    const answered = (t: TaskView, label: string): [string, SeenCard] =>
+      [t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: 1, confirmation: card("a1"), answered: label }];
+    const done = task("RUNNING", { lastConfirmation: { state: "approved", at: at(9) } });
+    const [o] = confirmCards([done], new Map([answered(done, "Excel")]), now);
+    expect(o).toMatchObject({ kind: "ended", label: "你答了：Excel", reason: "" });
+  });
   it("同意、拒绝和回答的请求体", () => {
     expect(confirmBody(card(), true)).toEqual({ behavior: "allow" });
     expect(confirmBody(card(), false)).toEqual({ behavior: "deny" });
@@ -246,6 +253,10 @@ describe("design round 11: typed answers and the plain line", () => {
   it("one word matching two cards gives both (moni then asks which one)", () => {
     const hits = matchTyped("同意", [card("A", tool()), card("B", tool()), card("C", q(["再返工一次", "按现状结束"]))]);
     expect(hits.map(h => h.key)).toEqual(["A", "B"]);
+  });
+  it("H3 (X12): bareAffirm spots a bare 可以/好/行, not a named choice or a sentence", () => {
+    for (const s of ["可以", "好", "好的", "行", "嗯", "对", "是", "ok", "可以的"]) expect(bareAffirm(s), s).toBe(true);
+    for (const s of ["同意", "拒绝", "CSV", "算失败", "可以帮我写个记事本吗", "好的，改成 JSON"]) expect(bareAffirm(s), s).toBe(false);
   });
   it("the plain line falls back to the sub-Bot's first sentence, and moni's line is one short line", () => {
     expect(plainFallback("没有日历权限。系统设置里也找不到入口")).toBe("没有日历权限。");

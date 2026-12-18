@@ -151,7 +151,9 @@ export function timeLeft(expiresAt: string, now: number) {
   return { expired: false, text: left + "（" + at + " 前有效）" };
 }
 
-export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation }
+// `answered` is set in this tab the moment the owner answers the card (H1): the card then shows 「你答了：…」 in place,
+// so it is still visible after it scrolls off, without any moni message.
+export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation; answered?: string }
 export type CardModel =
   | { kind: "live"; task: TaskView; confirmation: TaskConfirmation; critical: string | null; expired: boolean; left: string }
   | { kind: "ended"; taskId: string; title: string; receipt: string; label: string; reason: string; critical: string | null; unseen?: true };
@@ -180,6 +182,14 @@ function choicesOf(c: TaskConfirmation): { choice: TypedChoice; words: string[] 
   if (a.kind === "question") return a.options.map(o => ({ choice: { allow: true, answer: o, label: o },
     words: [o, o.split(/[，,；;]/)[0]!].map(squeeze).filter(w => w.length >= 2) }));
   return [...(a.canAllow ? [{ choice: { allow: true, label: "同意本次" }, words: ALLOW_WORDS }] : []), { choice: { allow: false, label: "拒绝" }, words: DENY_WORDS }];
+}
+/**
+ * H3 (X12): a bare "可以 / 好 / 行 / 对 / 是" is NOT a card answer (matchTyped drops it, R9: it confirms a hand-over).
+ * When a card is open, such a word is ambiguous, so moni asks instead of turning it into a task. True for a bare
+ * affirmative; false for anything that names a choice ("同意"、"拒绝"、"CSV") or any longer sentence.
+ */
+export function bareAffirm(text: string): boolean {
+  return /^(?:可以|好|好的|行|嗯+|对|是|是的|ok|okay|yes|yeah|sure|没问题|可以的|行的)$/i.test(squeeze(text));
 }
 export function matchTyped(text: string, cards: readonly { key: string; title: string; confirmation: TaskConfirmation }[]): TypedHit[] {
   const s = squeeze(text);
@@ -216,7 +226,9 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
     const t = byId.get(s.taskId);
     if (liveCard(t)) continue; // still live, or replaced by a newer live card
     const last = t?.lastConfirmation;
-    if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
+    // H1 (X25): the owner just answered it here — show 「你答了：…」 in place, no reason, no moni line.
+    if (s.answered) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "你答了：" + s.answered, "");
+    else if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
     else if (t && t.revision > s.revision) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已作废", `需求已更新为第 ${t.revision} 版，旧确认不能再用。`);
     else if (Date.parse(s.confirmation.expiresAt) <= now) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已过期", "过期的确认不能再用。");
     else ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已失效", "这张确认已不能使用，原因" + NOT_PROVIDED + "。");

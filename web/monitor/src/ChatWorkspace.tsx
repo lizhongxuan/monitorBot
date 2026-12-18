@@ -33,7 +33,7 @@ import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
 import { mineHash, OPEN_BOT_SETTINGS } from "./my-settings-contract";
 import { SettingAskCards } from "./MySettings";
 import {
-  commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, matchTyped, parseTaskCommand, taskControls, type CardModel, type SeenCard, type TypedHit,
+  bareAffirm, commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, matchTyped, parseTaskCommand, taskControls, type CardModel, type SeenCard, type TypedHit,
 } from "./task-control";
 
 const paths = {
@@ -631,6 +631,14 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         else setPicking({ text: message, hits, total: waitingHere });
         return;
       }
+      // H3 (X12): a bare "可以" with a card open is ambiguous — ask which/whether, never turn it into a task. The card
+      // stays open. With no card open, "可以" falls through to the server, where it confirms a hand-over (R9).
+      if (liveCards.length && bareAffirm(message)) {
+        setProblem(liveCards.length === 1
+          ? `要回答「${liveCards[0]!.confirmation.action.kind === "question" ? liveCards[0]!.confirmation.action.title : liveCards[0]!.task.title}」这张卡吗？点卡上的按钮，或把选项打全（比如「同意」「拒绝」，或卡上的某个选项）。`
+          : `有 ${liveCards.length} 张卡在等你决定，点你要答的那张的按钮，或把那个选项打全。`);
+        return;
+      }
     }
     if (isMain) {
       const parsed = parseTaskCommand(message, data.rows);
@@ -794,9 +802,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     setPicking(undefined);
     const m = liveCards.find(x => x.task.id === hit.key);
     if (!m) { setProblem("这张卡已经答过或过期了。"); return; }
-    await answerCard(m, hit.choice.allow, hit.choice.answer, `好的，已回答「${hit.title}」：${hit.choice.label}。`);
+    await answerCard(m, hit.choice.allow, hit.choice.answer, hit.choice.label);
   }
-  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string, typed?: string) {
+  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string, label?: string) {
     const c = m.confirmation, t = m.task;
     // One answer per card: a second click while the first is in flight is dropped.
     if (answering.current.has(c.id) || m.expired) return;
@@ -805,10 +813,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     setCardError(x => { const copy = { ...x }; delete copy[t.id]; return copy; });
     try {
       const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
-      setSeen(prev => { const copy = new Map(prev); copy.delete(t.id); return copy; });
+      // H1 (X25): the card turns into 「你答了：…」 in place; moni says nothing and names no executor. The count drops
+      // because the task is no longer NEEDS_CONFIRM; the answered chip stays until dismissed, so it is visible after scroll.
+      const chose = label ?? (c.action.kind === "question" ? (answer ?? "") : allow ? "同意本次" : "拒绝");
+      setSeen(prev => { const copy = new Map(prev); const s = copy.get(t.id); if (s) copy.set(t.id, { ...s, answered: chose }); return copy; });
       data.apply(next);
-      setNotice({ text: typed ? `${typed}${t.owner.name} 会接着处理。` : `${t.receipt}「${t.title}」：${!allow ? "已拒绝" : c.action.kind === "question" ? "已提交回答" : "已同意本次"}，${t.owner.name} 会接着处理。`,
-        row: t.sessionId ?? "task:" + t.id });
     } catch (e) {
       revoke(e);
       const conflict = e instanceof MonitorApiError && e.status === 409;
