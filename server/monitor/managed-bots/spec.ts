@@ -361,7 +361,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 验收条件（acceptance.checks）由你按需求写，服务端独立检查工作区产物，不看子 Bot 的自述；路径相对任务工作区。可用检查：
 file_exists{path}、csv_header{path,columns}、file_contains{path,text}、json_field{path,field,equals}、test_report{command,minPassed}、exit_code{command,expected}。command 是参数数组（不经 shell，第一个只能是 npm、npx、pnpm、yarn、node、python3、pytest、go、cargo、make 等），服务端在任务工作区根目录的沙箱里自己运行它（brief 让子 Bot 把项目放进子目录时，命令要指过去，如 ["npx","vitest","run","--root","calc"] 或 ["node","--test","calc/"]）：test_report 读 vitest/jest 的 JSON 报告或 node --test 的 pass/fail 汇总，要直接调用运行器（如 ["npx","vitest","run"]、["node","--test"]），服务端让它把报告写进只有自己读的文件；exit_code 看它的退出码。
 测试和配置文件在第一次验收时冻结，之后改动直接判不通过。要独立核对产物，可在 acceptance.files 里写检查脚本 [{"name":"check.mjs","content":"..."}]（最多 4 个），命令用 {checks}/check.mjs 引用，子 Bot 改不了它。
-至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只写需求或输入文件里原样出现的文字，不要猜（没读到输入就用检查脚本核对结果本身）。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
+至少要有一项检查产物内容或运行结果，不能只有 file_exists。file_contains 只查交付的产物里本来就该有的文字（需求要写进产物的值、标题、列名），这段文字要在需求或输入文件里原样出现，不要猜（没读到输入就用检查脚本核对结果本身）。不要让子 Bot 把需求、原表或主人的原话抄进别的文件（如 input.csv、核对说明.md），也不要检查这种抄写：它证明不了结果对不对，抄的格式稍有不同还会扣下正确的结果。任何检查都不能把"不存在""没算出"这类没做成的说法当通过条件：做不了时由子 Bot 在汇报里说。
 需求说"先问我"而还没有回答时，不猜选项：只检查各个选项共有的部分；回答会作为新一版需求再规划。
 任务说明（brief）：子 Bot 只看得到你写的说明，看不到主会话。需求里附了主会话的对话时，先弄清用户最后那句话指什么，再写说明：
 - goal：要做什么，一两句，写成子 Bot 能直接照做的话。
@@ -662,6 +662,7 @@ export function parsePlan(text: string, quotes?: readonly TaskSource[]): { plan:
   else {
     checks = validateChecks(acc.checks, "acceptance.checks", out, false);
     files = validateCheckFiles(acc.files, checks, out);
+    if (!out.length && quotes) out.push(...copiedRequest(checks, quotes));
     if (!out.length) out.push(...scriptProblems(checks, files));
     if (acc.reworkBudget !== undefined) {
       if (!Number.isInteger(acc.reworkBudget) || (acc.reworkBudget as number) < 0 || (acc.reworkBudget as number) > 5) out.push("acceptance.reworkBudget 需在 0 到 5 之间");
@@ -677,6 +678,30 @@ export function parsePlan(text: string, quotes?: readonly TaskSource[]): { plan:
   if (out.length) return { problems: out };
   return { plan: { capability: raw.capability as string, subBot: raw.subBot ?? null, ...(brief ? { brief } : {}), ...(title ? { title } : {}), checks,
     reworkBudget: budget, ...(files.length ? { files } : {}) } };
+}
+
+// A side file for a copy of the request (input.csv, 核对说明.md), as the main Bot named them on the real base.
+// shortcut: fixed name list; widen it when the real base shows another name.
+const COPY_FILE = /^(?:input|inputs|source|raw|original|request|需求|原表|原始|原文|原话|输入|核对说明|对照)/i;
+/**
+ * Flywheel R2e (real base r10, r11, r12c; selection.ts covers row-selection tasks): the main Bot had the sub-Bot
+ * copy the owner's table and words into a side file and checked the copy. That proves nothing about the result, and
+ * two such checks on one input.csv (a pasted "|" line and the header as CSV columns) could not both pass, so a right
+ * result was withheld. A check goes back to the main Bot when its file is one the owner never named and it looks for
+ * 6 or more characters of the owner's words: on a copy-like file name, or a pasted table line (with | or a tab).
+ */
+export function copiedRequest(checks: readonly Check[], quotes: readonly TaskSource[]): Problems {
+  const said = quotes.filter(q => q.speaker === "user").map(q => q.body).join("\n");
+  if (!said) return [];
+  return checks.flatMap((c, i) => {
+    if (c.kind !== "file_contains" && c.kind !== "csv_header") return [];
+    const name = c.path.split("/").at(-1)!;
+    if (said.includes(name) || said.includes(name.replace(/\.[^.]+$/, ""))) return [];
+    const copy = c.kind === "file_contains"
+      ? c.text.trim().length >= 6 && said.includes(c.text.trim()) && (COPY_FILE.test(name) || /[|\t]/.test(c.text))
+      : COPY_FILE.test(name) && c.columns.length > 1 && [c.columns.join("|"), c.columns.join("\t")].some(h => said.includes(h));
+    return copy ? [`acceptance.checks[${i}]: 这条只看子 Bot 有没有把主人的原话或原表抄进 ${c.path}，证明不了结果对不对，请删掉，也别在 brief 里要求抄（要查内容就查交付的产物）`] : [];
+  });
 }
 
 /**

@@ -6,6 +6,7 @@ import { csvHeader, errorLine, judge, nodeTestSummary, reportFrom, verify } from
 import { sandboxAvailable } from "../sandbox.ts";
 import { sourceListing } from "./scope.ts";
 import { ALWAYS_DENY, answerPrompt, extractJson, guessedTexts, improvePrompt, MAIN_BOT_GUIDE, NO_SOURCE, parseAnswer, parseImprovement, parsePlan, parseTitle, planPrompt, SUB_BOT_SPEC_SCHEMA, titlePrompt, validateChecks, validateCommand, validateSpec, type Check, type SubBotSpec } from "./spec.ts";
+import type { TaskSource } from "../provenance.ts";
 
 const models = [{ instanceId: "opencode", model: "m1" }, { instanceId: "opencode", model: "m1", intensity: "effort:high" }];
 
@@ -321,6 +322,45 @@ describe("R10 (real base T-000002): a check script that cannot compile never get
     expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["python3", "-c", "import sys; sys.exit(0)"] }] }))).toMatchObject({ plan: {} });
     // Compiling never runs it: a script that would throw at once still compiles.
     expect(parsePlan(plan({ checks: [{ kind: "exit_code", command: ["node", "-e", "throw new Error('ran')"] }] }))).toMatchObject({ plan: {} });
+  });
+});
+
+describe("R2e (real base r10, r11, r12c): checks that only look for a copy of the owner's words go back to the main Bot", () => {
+  const said = (body: string): TaskSource => ({ revision: 1, seq: 1, kind: "chat_turn", id: "t1", version: "1", speaker: "user", role: "requirement", body,
+    requirementKey: "k1", subjectProject: "", supersedes: [], confirms: null, key: "chat_turn:t1", confirmed: false, superseded: false });
+  const plan = (checks: object[]) => "```json\n" + JSON.stringify({ capability: "table-pick", subBot: null, acceptance: { checks } }) + "\n```";
+  const problems = (checks: object[], words: string) => {
+    const p = parsePlan(plan(checks), [said(words)]);
+    return "problems" in p ? p.problems : [];
+  };
+  const table = "交办：按客户分组，按更新时间取最新。输出行标到 result.json\n客户|行标|序号|下单时间|更新时间\n甲|H2|9||2026-12-03T10:00+08:00\n丙|H6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00";
+  const result = { kind: "file_exists", path: "result.json" };
+
+  it("refuses a pasted table line, the pasted header as CSV columns and the owner's change words checked in a side file", () => {
+    // r12c: the two input.csv checks that no single file could pass, both with a correct result.json.
+    expect(problems([result, { kind: "file_contains", path: "input.csv", text: "丙|H6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00" }], table))
+      .toEqual([expect.stringMatching(/^acceptance\.checks\[1\]: 这条只看子 Bot 有没有把主人的原话或原表抄进 input\.csv/)]);
+    expect(problems([result, { kind: "csv_header", path: "input.csv", columns: ["客户", "行标", "序号", "下单时间", "更新时间"] }], table)).toHaveLength(1);
+    // r10: the change words copied into a notes file.
+    expect(problems([result, { kind: "file_contains", path: "核对说明.md", text: "改成按下单时间取最新" }], "不对，改成按下单时间取最新")).toHaveLength(1);
+    // A pasted line with | is a copy whatever the side file is called.
+    expect(problems([result, { kind: "file_contains", path: "notes.md", text: "甲|H2|9||2026-12-03T10:00+08:00" }], table)).toHaveLength(1);
+  });
+
+  it("keeps content checks on the deliverable, on a file the owner named, short values and text found only in inputs", () => {
+    const fine = (checks: object[], words: string) => expect(parsePlan(plan(checks), [said(words)])).toMatchObject({ plan: {} });
+    fine([{ kind: "file_contains", path: "hello.txt", text: "hello world" }], "写 hello.txt，内容是 hello world");
+    fine([{ kind: "file_contains", path: "README.md", text: "本项目用于订单去重" }], "在 README 里写上：本项目用于订单去重");
+    fine([result, { kind: "file_contains", path: "result.json", text: "H6" }], table);
+    fine([{ kind: "file_contains", path: "out.csv", text: "上海浦东新区分店" }], "把上海浦东新区分店的订单导出成表");
+    fine([{ kind: "csv_header", path: "orders.csv", columns: ["客户", "行标", "序号", "下单时间", "更新时间"] }], table);
+    // Without the registered words (older tasks) nothing is judged here.
+    expect(parsePlan(plan([result, { kind: "file_contains", path: "input.csv", text: "丙|H6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00" }]))).toMatchObject({ plan: {} });
+  });
+
+  it("the planning guide asks for checks on the deliverable and no copying of the request", () => {
+    expect(MAIN_BOT_GUIDE).toContain("不要让子 Bot 把需求、原表或主人的原话抄进别的文件");
+    expect(MAIN_BOT_GUIDE).toContain("file_contains 只查交付的产物里本来就该有的文字");
   });
 });
 
