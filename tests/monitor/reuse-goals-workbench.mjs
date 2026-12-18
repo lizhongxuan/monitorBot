@@ -461,13 +461,15 @@ try {
   await page.route("**/api/monitor/sessions",route=>route.fulfill({json:{main:{id:pausedId,kind:"main",title:"主会话",
     owner:{kind:"main",botId:null,name:"moni"},taskId:null,receipt:null,parentId:null,status:"NEEDS_CONFIRM",createdAt:now,updatedAt:now},items:[]}}));
   const path="**/api/monitor/chats/"+pausedId;
-  await page.route(path,route=>route.fulfill({json:pendingChat}));
-  await page.route(path+"/refresh",route=>{
+  // 31e42a0 delivers the pending action on the chat detail itself (GET), no longer via a separate POST /refresh.
+  const chatJson=()=>{
     const pending=responses[decisions.length];
-    if(pending)return route.fulfill({json:{...pendingChat,pending}});
-    return route.fulfill({json:{...pendingChat,status:"READY",messages:[...pendingChat.messages,
-      {id:"q-reply",role:"ASSISTANT",content:"查询完成，未保存文件。",createdAt:now}]}});
-  });
+    if(pending)return {...pendingChat,pending};
+    return {...pendingChat,status:"READY",messages:[...pendingChat.messages,
+      {id:"q-reply",role:"ASSISTANT",content:"查询完成，未保存文件。",createdAt:now}]};
+  };
+  await page.route(path,route=>route.fulfill({json:chatJson()}));
+  await page.route(path+"/refresh",route=>route.fulfill({json:chatJson()}));
   await page.route(path+"/respond",route=>{
     decisions.push(route.request().postDataJSON());
     return route.fulfill({json:{...pendingChat,status:"WORKING"}});
