@@ -11,7 +11,8 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { acceptTask, ensureMainSession } from "../../monitor/tasks.ts";
+import { acceptTask, commandTask, ensureMainSession } from "../../monitor/tasks.ts";
+import { issueTaskKey } from "../../monitor/tools/gateway.ts";
 import { activeTargets, beginRouting, finishRouting } from "./concurrent-messages.ts";
 import { readChoice, type Choice } from "./turn-decision.ts";
 import { UNREAD_FILE } from "./native-run.ts";
@@ -122,6 +123,47 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect(await row(b)).toMatchObject({ status: "PAUSING", cancel_reason: "「丁表选最新行」我来办，你那边别管了" });
     expect((await turn(lie)).answer).toBe("「丁表选最新行」正在取消。");
     await setStatus(b, "DONE");
+  });
+
+  it("hand-over item 3: a spoken pause or cancel and the task page's pause take back the task's tool key, as moni's task_pause and task_cancel do; a cancel also its live grants", async () => {
+    // A sub-Bot's key for the task's current attempt, and a live action grant for it.
+    const key = (id: string) => tx(t => issueTaskKey(t, "k".repeat(32), { origin, botId: "sub-" + id.slice(0, 8), server: "moni0000000k", taskId: id, revision: 1, attempt: 1 }));
+    const keys = (id: string) => tx(async t => (await t.query<{ reason: string | null }>(
+      "SELECT revoke_reason AS reason FROM monitor_tool_tokens WHERE task_id=$1 AND kind='task'", [id])).rows.map(r => r.reason));
+    const grant = (id: string) => tx(async t => {
+      const confirmation = randomUUID(), grantId = randomUUID();
+      await t.query(`INSERT INTO monitor_confirmations (organization_id,project_id,user_id,id,task_id,task_revision,action,action_digest,target_digest,expires_at,state)
+        VALUES ($1,$2,$3,$4,$5,1,'scope.expand','a','b',now()+interval '1 hour','CONSUMED')`, [ORG, PROJECT, user.userId, confirmation, id]);
+      await t.query(`INSERT INTO monitor_grants (organization_id,project_id,user_id,id,task_id,task_revision,executor,kind,scope,source_confirmation_id,expires_at)
+        VALUES ($1,$2,$3,$4,$5,1,monitor_task_executor(NULL,NULL,NULL),'action','{"action":"test"}',$6,now()+interval '1 hour')`,
+        [ORG, PROJECT, user.userId, grantId, id, confirmation]);
+      return grantId;
+    });
+    const grantReason = (id: string) => tx(async t => (await t.query<{ reason: string | null }>(
+      "SELECT revoke_reason AS reason FROM monitor_grants WHERE id=$1", [id])).rows[0]!.reason);
+    // Said: 「X」先停一下.
+    const a = await task("庚表选最新行", handOver("A"));
+    await key(a);
+    const pause = await say("「庚表选最新行」先停一下");
+    await decide(pause, { action: "pause", target: await number(pause, a), evidence: "先停一下" });
+    expect(await row(a)).toMatchObject({ status: "PAUSING" });
+    expect(await keys(a)).toEqual(["paused"]);
+    // The task page's 暂停 (POST /tasks/:id/commands runs commandTask as it is).
+    const b = await task("辛表选最新行", handOver("B"));
+    await key(b);
+    await tx(t => commandTask(t, b, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 }));
+    expect(await keys(b)).toEqual(["paused"]);
+    // Said: 「X」我来办 on a running task: it stops first, and its key and live grant go at once, as task_cancel.
+    const c = await task("壬表选最新行", handOver("C"));
+    await key(c);
+    const g = await grant(c);
+    const said = "「壬表选最新行」我来办，你那边别管了";
+    const take = await say(said);
+    await decide(take, { action: "cancel", target: await number(take, c), evidence: "我来办，你那边别管了" });
+    expect(await row(c)).toMatchObject({ status: "PAUSING", cancel_reason: said });
+    expect(await keys(c)).toEqual(["cancelled"]);
+    expect(await grantReason(g)).toBe("任务已取消：" + said);
+    for (const id of [a, b, c]) await setStatus(id, "DONE");
   });
 
   it("item 3: the unread-file note stays only when the owner asked about a file's content or the answer speaks of one", async () => {

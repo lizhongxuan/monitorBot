@@ -5,7 +5,7 @@ import { folderDigest, gitRefusal, reviewSnapshot, safeGit, SECRET_FILE, SECRET_
 import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
-import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
+import { cancelTask, commandTask, getTask, MANAGED_CREATE, revokeTaskKeys, taskChanges, type CommandOptions } from "../tasks.ts";
 import { recordSources } from "../provenance.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
@@ -115,26 +115,18 @@ const ledgerQuery: Handler = async (ctx, args) => inTx(ctx, async tx => {
 
 const taskPauseResume = (kind: "pause" | "resume"): Handler => async (ctx, args) => {
   const { task, command: c } = await command(ctx, args.task, kind);
-  if (kind === "pause") await inTx(ctx, tx => revokeTaskKeysTx(tx, task.id, "paused"));
   return json({ task: line(task), command: c.status });
 };
-
-async function revokeTaskKeysTx(tx: StoreTransaction, taskId: string, reason: string) {
-  await tx.query(`UPDATE monitor_tool_tokens SET revoked_at=clock_timestamp(),revoke_reason=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-    AND task_id=$4 AND kind='task' AND revoked_at IS NULL`, [...owner(tx), taskId, reason]);
-}
 
 const taskCancel: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
   await tx.query("SELECT set_config('app.actor','moni',true)");
-  const { task: now, stopping } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300), learning: ctx.env.learning });
-  await revokeTaskKeysTx(tx, t.id, "cancelled");
-  const live = (await listGrants(tx, t.id)).items.filter(g => g.state === "active");
-  for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + clip(String(args.reason), 100));
+  // Flywheel R2e item 3: cancelTask takes back the key and the live grants, as a spoken cancel does.
+  const { task: now, stopping, grantsRevoked } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300), learning: ctx.env.learning });
   // What the cancel gives back of today's budget: the tool calls this task can no longer make.
   const used = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_tool_calls WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND task_id=$4`, [...owner(tx), t.id])).rows[0]!.n;
-  return json({ task: line(now), cancelled: true, final: !stopping, grantsRevoked: live.length, toolCallsUsed: used,
+  return json({ task: line(now), cancelled: true, final: !stopping, grantsRevoked, toolCallsUsed: used,
     note: stopping ? "正在停下执行端，停下后就是「已取消」；它的工具和授权已收回，不能再继续或修改。做过的产物和账本都保留。"
       : "已取消（不能再继续或修改）；它的工具和授权已收回，做过的产物和账本都保留。" });
 });
@@ -717,9 +709,10 @@ export async function expireTemporaryBots(tx: StoreTransaction, now: Date, learn
       AND managed_bot_id=$4 AND status NOT IN ('DONE','FAILED','CANCELLED')`, [...owner(tx), b.id])).rows;
     let grants = 0;
     for (const t of tasks) {
-      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期", learning });
-      await revokeTaskKeysTx(tx, t.id, "bot_expired");
+      // Before cancelTask, which would take them back as an owner's cancel.
+      await revokeTaskKeys(tx, t.id, "bot_expired");
       for (const g of (await listGrants(tx, t.id)).items.filter(g => g.state === "active")) { await revokeGrant(tx, g.id, "临时子 Bot 到期"); grants++; }
+      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期", learning });
     }
     await disableBot(tx, b.id, "临时子 Bot 到期", "bot_expired", { by: "ttl", tasksCancelled: tasks.length, grantsRevoked: grants });
     await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,title,body)

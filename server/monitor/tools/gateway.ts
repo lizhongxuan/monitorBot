@@ -121,12 +121,8 @@ export async function revokeTokens(tx: StoreTransaction, which: TokenOwner, reas
   return r.rowCount ?? 0;
 }
 
-/** Revoke every key of one task (cancel, pause): its next call is refused. */
-export async function revokeTaskKeys(tx: StoreTransaction, taskId: string, reason: string) {
-  const r = await tx.query(`UPDATE monitor_tool_tokens SET revoked_at=clock_timestamp(),revoke_reason=$5
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND kind='task' AND revoked_at IS NULL`, [...owner(tx), taskId, reason.slice(0, 80)]);
-  return r.rowCount ?? 0;
-}
+// Flywheel R2e item 3: commandTask (pause) and cancelTask revoke with it, so it lives beside them.
+export { revokeTaskKeys } from "../tasks.ts";
 
 /** Revoke every token of these Bots (a disabled sub-Bot's versions), keys included. */
 export async function revokeBotTokens(tx: StoreTransaction, botIds: string[], reason: string) {

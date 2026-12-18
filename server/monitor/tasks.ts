@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
-import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
+import { CONFIRMATION_CATEGORY, cardTarget, listGrants, revokeGrant } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
@@ -741,6 +741,13 @@ export const ANSWER_ROOM = 5 * 4_700;
  */
 export interface CommandOptions { answer?: { note: string } }
 
+/** Revoke every key of one task (cancel, pause): its next call is refused. */
+export async function revokeTaskKeys(tx: StoreTransaction, taskId: string, reason: string) {
+  const r = await tx.query(`UPDATE monitor_tool_tokens SET revoked_at=clock_timestamp(),revoke_reason=$5
+    WHERE ${scoped} AND task_id=$4 AND kind='task' AND revoked_at IS NULL`, [...owner(tx), taskId, reason.slice(0, 80)]);
+  return r.rowCount ?? 0;
+}
+
 export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody, options: CommandOptions = {}) {
   const keys = owner(tx);
   const digest = requestDigest({ taskId, ...body });
@@ -825,6 +832,10 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       await set(`status='PAUSING',summary='暂停中，停下了告诉你'`, []);
       await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision: task.revision, holderSeq, attempt: task.attempt, commandId, then: "pause" });
     } else reject(409, "当前状态不能暂停。");
+    // Flywheel R2e item 3: every pause (the task page, a spoken one, moni's task_pause, a cancel's stop) takes back the
+    // task's tool key; 继续 dispatches a new attempt with a new key. A watching monitor's pause above keeps it: its
+    // 继续 re-runs the same attempt, and the gateway refuses the key while the task is not running anyway.
+    await revokeTaskKeys(tx, taskId, "paused");
   } else {
     if (task.status !== "PAUSED") reject(409, "只有已暂停的任务可以继续。");
     const attempt = task.attempt + 1;
@@ -853,10 +864,13 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
   const t = (await tx.query<{ status: TaskStatus; revision: number; thread_id: string | null; native_run: unknown; kind: string; watch_state: { paused?: boolean } | null }>(
     `SELECT status,revision,thread_id,native_run,kind,watch_state FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
   if (!t) reject(404, "任务不存在或不可见。");
-  if (t.status === "CANCELLED") return { task: (await getTask(tx, taskId))!, stopping: false };
+  if (t.status === "CANCELLED") return { task: (await getTask(tx, taskId))!, stopping: false, grantsRevoked: 0 };
   if (t.status === "DONE" && !(t.kind === "monitor")) reject(409, "已完成的任务不能取消；要改结果就新交代一件事。");
   const reason = input.reason.trim().slice(0, 300) || "主人取消";
   await tx.query(`UPDATE monitor_tasks SET cancel_reason=$5 WHERE ${scoped} AND id=$4`, [...keys, taskId, reason]);
+  // Flywheel R2e item 3: however it is cancelled (said, moni's task_cancel, a temporary Bot's end), its tool key goes
+  // now, before the stop below (which would revoke it as only "paused"), and its live grants at the end.
+  await revokeTaskKeys(tx, taskId, "cancelled");
   // A task that may be running anywhere is stopped the way a pause stops it (that also covers a send in flight);
   // a card waiting for the owner that was never sent (a tool approval) has nothing to stop.
   const held = t.status === "NEEDS_CONFIRM" && !t.thread_id;
@@ -885,7 +899,9 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
     [...keys, taskId]);
   await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='CANCELLED',finished_at=clock_timestamp()
     WHERE ${scoped} AND approval_task_id=$4 AND outcome='NEEDS_APPROVAL'`, [...keys, taskId]);
+  const live = (await listGrants(tx, taskId)).items.filter(g => g.state === "active");
+  for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + reason);
   await appendAudit(tx, { action: "task.cancelled", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
     details: { previousStatus: t.status, stopping, reason } });
-  return { task: (await getTask(tx, taskId))!, stopping };
+  return { task: (await getTask(tx, taskId))!, stopping, grantsRevoked: live.length };
 }
