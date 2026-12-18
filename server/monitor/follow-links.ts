@@ -305,8 +305,11 @@ export const WATCH_ENDED = "演示时间已过，不再检查";
  */
 export async function endWatchIfDue(tx: StoreTransaction, taskId: string): Promise<boolean> {
   const keys = owner(tx);
-  const links = (await tx.query<{ due: boolean }>(`SELECT until_at<=clock_timestamp() AS due FROM monitor_follow_links
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND check_task_id=$4`, [...keys, taskId])).rows;
+  // A link whose check the owner changed since no longer governs it: the new requirement keeps watching.
+  const links = (await tx.query<{ due: boolean }>(`SELECT l.until_at<=clock_timestamp() AS due FROM monitor_follow_links l
+    JOIN monitor_tasks c ON c.organization_id=l.organization_id AND c.project_id=l.project_id AND c.user_id=l.user_id AND c.id=l.check_task_id
+    WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3 AND l.check_task_id=$4 AND NOT ${ownerRevised("c", "check_revision")}`,
+  [...keys, taskId])).rows;
   if (!links.length || links.some(l => !l.due)) return false;
   const ended = await tx.query(`UPDATE monitor_tasks SET summary=$5,
       watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||jsonb_build_object('ended','deadline','nextAt',NULL)

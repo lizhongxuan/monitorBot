@@ -16,7 +16,7 @@ import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
-import { explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED } from "./follow-links.ts";
+import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -258,6 +258,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     // The owner's own change of the check lifts the end with the old deadline.
     await tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "改成每 10 分钟" }));
     expect((await q<{ ended: string | null }>("SELECT watch_state->>'ended' AS ended FROM monitor_tasks WHERE id=$1", [watch!.id]))[0]!.ended).toBeNull();
+    // ...and the new revision is no longer governed by the old deadline when it passes and is scheduled again.
+    expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(false);
   });
 
   it("review P1-6 / 变了才附: the main thread is told a failure once and its recovery once; the planner gets the fact while it fails", async () => {
