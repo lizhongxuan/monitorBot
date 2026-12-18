@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requestIntent, revokeIntent } from "./request-intent";
+import { requestIntent, revokeIntent } from "../../../server/routes/monitor/demo/request-intent.ts";
 
 describe("D5 revokeIntent", () => {
   it("a whole sentence 不对 / 改回去 / 撤回 asks for the revoke card", () => {

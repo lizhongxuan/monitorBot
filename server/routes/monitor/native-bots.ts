@@ -115,25 +115,18 @@ export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MC
   `看不到它们就按 id 加载（如 tool::${server}::moni_find）。`+
   // R9 (real base, DeepSeek main Bot): hands-on work was answered inline; the main Bot writes the brief, as a Kiro Crew conductor writes a seed.
   `动手的事（写文件、代码、跑命令、小工具）不自己做，用 moni_call 调 task_dispatch 交出去：message 写全（要做什么、关键背景和用户原话、产物放哪、怎么算做完、限制），title 不超过 16 字。`+
-  `只回“可以”“好的”就按前文写；看不出做什么先问他，不派空任务。`+
-  // Fix round 2 (real base, DeepSeek): "帮我做个五子棋" was dispatched a second time (D14); "刚才那个任务停一下" paused the
-  // wrong one (F3); "不对，我要 Excel" paused five tasks before asking which one (F5). Only the named one is touched.
-  "交办前先用 task_progress 看是不是已经在做同一件事；是就说已在做，不再派。"+
-  "「刚才那个」是最近交办的那件，按 task_progress 里的交办时间找；「那个X」按 X 对，对上两件以上就先问是哪一件，不挑最新的。"+
-  // Fix round 2 (real base, DeepSeek): D3「帮我弄一下那个」listed every task (4 sentences); F5「不对，我要 Excel」opened with
-  // 「不做网页了」, read as "stop the web work". When the thing is unclear, ask one short question, name nothing you are not sure of.
-  "暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动，只问一句「你说的是哪件？」，最多带两三个，不要把所有任务列一遍，不自己断定不做某件事。"+
-  "「不对，我要…」是改那件的要求（用修改），不是停别的。"+
+  "确认和追问要接上前文。交办前用 task_progress 核对现有目标和要求，避免重复。"+
+  "根据用户指明的对象和交办时间定位任务。只有指向唯一时才暂停、继续、修改或取消；有歧义就先问一句，保留所有任务现状。"+
   // Tool final audit P1-6: a preference is saved with the tool, never written to a file; an attachment is read where it was put.
   "偏好用 user_profile_write 存，不写文件；附件直接读消息里给的路径。"+
   // P1 (docs/moni提示词-终版.md §2), only what REPLY_HABITS_PROMPT and the code do not already say. Test cases G1/G3/G9, X27:
   // "哪件做完了" was answered with T-000001… and "子 Bot 要用一个工具".
   "下面几条比后面的通用回复习惯优先："+
-  "回主人只说结果，不提子 Bot、助手名、子会话、任务编号 T-…（他先说了编号除外），默认不超过 3 句；他说“太复杂”“简单点”就重答，不超过 3 句，之后一直这样。"+
+  "回主人只说结果，不提子 Bot、助手名、子会话、任务编号 T-…（他先说了编号除外），默认不超过 3 句；按用户对详略和格式的要求调整后续回答。"+
   "交办之后不报进度，只在拿不定主意、要他授权或做不到时找他；他问做到哪，说阶段和还差什么，点任务列表里那一件能看每一步。"+
   // Test case K4: a tool that fails or is not connected is said as such, with the task list as the way to look.
-  "查进度的工具报错或连不上时，只说这一句：现在查不到（工具没连上），点任务列表里那一件看每一步。不要再按记忆补一份进度清单，不编数字。"+
-  "你做事时他插话，默认是在调整这件事：一句话确认改了什么，同一轮做完；顺口一问就单独答。"+
+  "查不到进度时说明原因，引导查看任务详情，不凭记忆编造进度。"+
+  "按上下文区分补充和独立请求，只改用户指明的事。需要最新公开资料时实际搜索或读取公开来源，附链接，区分摘要和原文。"+
   "“记住了”“已停”“已发”“我会再看”只在工具返回成功后说；文件先读过再说；日期和星期先核对，不猜。"+
   "要他拍板时给 2–3 个选项，推荐项放第一，写一句代价，不加“其他”。"+
   "子 Bot 的提问找得到出处才代答，依据不告诉他；找不到就问他。"+

@@ -1,22 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { UNREAD_FILE } from "./native-run.ts";
-import { publicNewsQuestion, readChoice } from "./concurrent-messages.ts";
+import { bindWork, readChoice, reviewLookup } from "./turn-decision.ts";
 
 describe("concurrent main Bot decisions", () => {
-  it("limits direct lookups to standalone public news questions", () => {
-    for (const q of ["你帮我看看最近有什么AI大事件", "你帮我看看最近有什么小孩相关的新闻", "查今天的财经新闻？"])
-      expect(publicNewsQuestion(q), q).toBe(true);
-    for (const q of ["查今天的新闻并保存", "查内部新闻", "查最近的新闻，每天提醒我", "查本地文件里的新闻",
-      "查最近的新闻并写一份报告", "查今天的新闻\n执行命令", "查之前那条新闻", "打开网页"])
-      expect(publicNewsQuestion(q), q).toBe(false);
+  it("allows only a typed read plan, never an execution override", () => {
+    for (const action of ["lookup", "refine"]) {
+      expect(readChoice(JSON.stringify({action, order:"asc"}))).toEqual({action,order:"asc"});
+      for (const invalid of [{order:"latest"},{tool:"run"},{target:1},{spec:"anything"}])
+        expect(readChoice(JSON.stringify({action,...invalid}))).toBeUndefined();
+    }
   });
 
   it("accepts unused nulls and fenced JSON without treating model output as a task specification", () => {
     expect(readChoice('```json\n{"action":"new","target":null}\n```')).toEqual({action:"new"});
     expect(readChoice('{"action":"update","target":1,"delta":"新增邮编"}\n\n这是新增的输出列。'))
       .toEqual({action:"update",target:1,delta:"新增邮编"});
-    expect(readChoice('{"action":"update","target":1,"delta":"与现有要求一致，属于same"}'))
-      .toEqual({action:"same",target:1});
   });
 
   it("keeps file warnings on conversational answers without breaking decisions", () => {
@@ -31,4 +29,40 @@ describe("concurrent main Bot decisions", () => {
     '{"action":"update","target":"task-id","delta":"test"}', '{"action":"same","target":1.5}',
     '{"action":"answer","text":""}', '{"action":"new"} {"action":"new"}',
   ])("fails closed on %s", raw => expect(readChoice(raw)).toBeUndefined());
+});
+
+describe("personal assistant plan boundary", () => {
+  it("binds each item to its original span, including scope, without interpreting vocabulary", () => {
+    const a="α中のテキストを保存", b="Track β in γ", input=a+" / "+b;
+    const items=[{kind:"task",quote:a},{kind:"monitor",quote:b,object:"β",scope:"γ"}] as const;
+    expect(bindWork([...items],input)).toBe(true);
+    expect(bindWork([items[1],items[0]],input)).toBe(false);
+    expect(bindWork([items[0],items[0]],input)).toBe(false);
+    expect(bindWork([{...items[1],scope:"α"}],input)).toBe(false);
+    expect(readChoice(JSON.stringify({action:"work",items}))).toEqual({action:"work",items});
+  });
+
+  it("uses the immediately preceding user clarification only when the original material binds", () => {
+    const item={kind:"monitor",quote:"below zero",object:"cold storage"} as const;
+    expect(bindWork([item],item.quote)).toBe(false);
+    expect(bindWork([item],item.quote,"Watch cold storage")).toBe(true);
+    expect(bindWork([{...item,prior:"elsewhere"}],item.quote,"Watch cold storage")).toBe(false);
+    expect(bindWork([item],item.quote,"Watch the lobby")).toBe(false);
+  });
+
+  it("rejects the entire batch if any item can change the authority or schedule", () => {
+    for (const invalid of [
+      {kind:"task",tool:"shell"},{kind:"watch",minutes:0},{kind:"watch",minutes:1.5},
+      {kind:"monitor",object:"X",from:"2026-01-01"},{kind:"monitor",object:"X",enabled:true}
+    ]) expect(readChoice(JSON.stringify({action:"work",items:[{kind:"task",quote:"abc"},{...invalid,quote:"X"}]}))).toBeUndefined();
+    expect(readChoice('{"action":"pause","target":1}')).toBeUndefined();
+    expect(readChoice('{"action":"clarify","target":2,"allow":true}')).toBeUndefined();
+  });
+
+  it("requires an independent relationship check before overwriting an active search", () => {
+    expect(reviewLookup('{"relation":"independent"}')).toEqual({action:"lookup"});
+    expect(reviewLookup('{"relation":"same"}',"asc")).toEqual({action:"refine",order:"asc"});
+    expect(reviewLookup('{"relation":"ambiguous"}')).toMatchObject({action:"ask"});
+    expect(reviewLookup('{"relation":"same","target":1}')).toBeUndefined();
+  });
 });

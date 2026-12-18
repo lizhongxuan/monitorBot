@@ -883,6 +883,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(view.stepCount).toBe(35);
     expect(view.steps!.map(s => s.label)).toEqual(Array.from({ length: 30 }, (_, i) => "第" + (i + 6) + "步"));
     expect(view.steps![0]).toEqual({ at: 1005, label: "第6步", target: "gomoku.html" });
+    // This suite shares a main chat. Leave no live candidate for the next idle-chat scenario.
+    expect((await api("POST", `/tasks/${id}/commands`, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 })).statusCode).toBe(200);
   });
 
   it("R7: a permission card the main Bot raises in the main session is never shown; the thread stops and the message runs as a task", async () => {
@@ -915,7 +917,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(tasks).toEqual([{ parent_chat_id: main }]);
       // Polling again changes nothing.
       expect((await api("POST", `/chats/${main}/refresh`, {})).json<{ status: string }>().status).toBe("READY");
-      expect(await q("SELECT 1 FROM monitor_tasks WHERE request_id LIKE 'turn:%'")).toHaveLength(1);
+      const created = await q<{id:string}>("SELECT id FROM monitor_tasks WHERE request_id LIKE 'turn:%'");
+      expect(created).toHaveLength(1);
+      expect((await api("POST", `/tasks/${created[0]!.id}/commands`, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 })).statusCode).toBe(200);
     } finally { fake.hooks.mainChat = undefined; }
   });
 

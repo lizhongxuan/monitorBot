@@ -2420,15 +2420,6 @@ function roleFmtCard(){
     ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('Markdown','roleFmt:Markdown','primary compact')}${btn('Word','roleFmt:Word','compact')}</div>`}
     ${sourceDetails('看原话','<p class="said">周报素材要输出成 .md 还是 .docx？</p>')}`);
 }
-function roleMatch(text){
-  const s=text.replace(/[\s，,。.！!～~]/g,''),hits=[];
-  for(const id of roleWaitingOrdered()){
-    const c=ROLE_CHOICES[id];
-    const o=c?.opts.find(([,,al])=>al.some(a=>s===a||s.startsWith(a)&&s.length<=a.length+3));
-    if(o)hits.push([id,o[0],o[1]]);
-  }
-  return hits;
-}
 function roleAnswer(id,value){roleAction(ROLE_CHOICES[id].act,value)}
 function rolePickCard(id){
   const c=db.roles.cards[id];
@@ -2621,19 +2612,8 @@ function roleIsUndo(text){
 function roleRevokeAsk(t,text){
   if(!db.rolesSeed||t!==roleHost.main())return false;
   if(roleIsUndo(text)){t.messages.push(['me',text]);roleNewRevoke('');return true}
-  const hits=roleMatch(text),open=roleWaitingOrdered();
-  if(!hits.length)return false;
-  t.messages.push(['me',text]);
-  // 用例 1.1 / H1、H2：看对上了几张卡，不看一共开着几张。只对上 1 张就答它；对上 2 张以上才问「你在回答哪一张？」。
-  if(hits.length===1){
-    // H1：只有一张卡对得上，就答这张。卡原地变成「你答了：…」，你那条气泡下挂一个小标；moni 不另发话。
-    const [id,value]=hits[0];
-    t.messages.at(-1).push('answered',[id],now());
-    roleAnswer(id,value);return true;
-  }
-  const r=db.roles,id='pk'+(++r.seq);
-  r.cards[id]={text,hits,total:open.length,time:roleTime()};
-  t.messages.push(['bot','','roleCard',[id]]);save();roleHost.refresh(`#role-${id} .btn`);return true;
+  // 离线设计稿没有语义模型，输入文字不能代替用户点击审核选项。
+  return false;
 }
 function roleNewRevoke(key){
   const r=db.roles,keys=roleKeys(),main=roleHost.main();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { workRequest } from "./delegation.ts";
+import { workRequest } from "../routes/monitor/demo/delegation.ts";
 
 describe("workRequest (retest P2-N1)", () => {
   it("dispatches a build request even when it mentions MonitorBot words", () => {
@@ -27,6 +27,8 @@ describe("workRequest (retest P2-N1)", () => {
   it("still keeps questions and word-only asks with the main Bot", () => {
     for (const message of [
       "五子棋的规则是什么？",
+      "上周他们做了个网站，今天想听听你的看法",
+      "团队说「生成一个文件」只是例子",
       "帮我写一段喝水提醒的文案",
       "能不能介绍一下告警大屏怎么设计",
     ]) expect(workRequest(message), message).toBe(false);

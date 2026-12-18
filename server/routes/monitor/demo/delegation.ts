@@ -1,9 +1,5 @@
-// R5 line U (P0-1): one message in the main session that hands over several
-// things ("帮我同时做三件事：1) …；2) …；3) 监控…") becomes one task per item,
-// each in its own sub-session. Deterministic and local: no model call decides
-// whether a message is work. Questions, examples and plain chat are never split.
-
-import { requestIntent } from "../../web/monitor/src/request-intent.ts";
+// Scripted offline demo only. Personal conversations use the main Bot.
+import { requestIntent } from "./request-intent.ts";
 
 /**
  * task: a sub-Bot does it. monitor: a sub-Bot sets up a local check (test,
@@ -72,13 +68,16 @@ export function workRequest(message: string): boolean {
   // Retest P1-E / P2-N1: a message about MonitorBot's own moni, sub- or main Bot stays with the main Bot.
   if (MANAGE_SELF.test(body)) return false;
   // The verb must come before the thing it makes ("帮我开发一个五子棋小游戏"), within one clause.
-  const verb = DO_VERB.exec(body);
-  const clause = verb ? body.slice(verb.index).split(/[。；;！!\n]/)[0]! : "";
+  // This shortcut only handles direct imperatives. Mentioning an action inside
+  // background material is not a delegation. Leave it in the main conversation.
+  const command = body.replace(/^(?:请|麻烦)?\s*(?:帮我|帮忙|给我)?\s*/, "");
+  if (DO_VERB.exec(command)?.index !== 0) return false;
+  const clause = command.split(/[。；;！!\n]/)[0]!;
   // A genuine deliverable to build is a task even if it names a MonitorBot concept ("写一个数据源对比的脚本").
-  if (verb && BUILD_ARTIFACT.test(clause)) return true;
+  if (BUILD_ARTIFACT.test(clause)) return true;
   // A plain management request ("配置一下数据源", "把规则阈值改成 5") builds nothing: the main Bot handles it.
   if (MANAGE_CONCEPT.test(body)) return false;
-  return !!verb && ARTIFACT.test(clause);
+  return ARTIFACT.test(clause);
 }
 
 // What makes a monitor item a local check the server can re-run.

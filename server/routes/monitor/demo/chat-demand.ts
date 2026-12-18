@@ -1,15 +1,19 @@
-import { requestIntent, requestPrompt } from "../../../web/monitor/src/request-intent.ts";
-import type { ChatReference } from "../../../web/monitor/src/chat-contract.ts";
-import type { Actor } from "../../monitor/domain.ts";
-import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { prepareRequest, releaseScope, releaseStoryIntent } from "../../monitor/request-analysis.ts";
-import { registerDemand } from "./requests.ts";
-import { requireRoles } from "./shared.ts";
+import { requestIntent, requestPrompt } from "./request-intent.ts";
+import type { ChatReference } from "../../../../web/monitor/src/chat-contract.ts";
+import type { Actor } from "../../../monitor/domain.ts";
+import type { StoreTransaction } from "../../../monitor/store/types.ts";
+import { prepareRequest, releaseScope } from "../../../monitor/request-analysis.ts";
+import { registerDemand } from "../requests.ts";
+import { requireRoles } from "../shared.ts";
 
 /**
  * R7 (user run): a monitor request without a source said only "能力目录中没有…匹配的已启用数据源", so the owner
  * could not tell what to connect. Names the source the request needs, from its own words.
  */
+function releaseStoryIntent(text:string) {
+  return /发版|版本发布|发布版本/.test(text) && /用户故事/.test(text) && /完成/.test(text);
+}
+
 export function missingSourceLine(text: string): string {
   const repo = /(?:github\.com\/)?\b([A-Za-z0-9][\w.-]{0,38}\/[\w.-]{1,100})\b/.exec(text)?.[1];
   const branch = /([\w./-]{1,60})\s*分支/.exec(text)?.[1] ?? /\bbranch\s+([\w./-]{1,60})/i.exec(text)?.[1];

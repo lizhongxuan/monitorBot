@@ -70,7 +70,7 @@ const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch giv
 
 interface TaskRow {
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
-  lookup: boolean; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
+  lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
   workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
 }
 
@@ -86,14 +86,14 @@ import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
-      t.revision=1 AND t.kind='task' AND t.managed_bot_id IS NULL AND EXISTS (
-        SELECT 1 FROM monitor_chat_turns c WHERE c.organization_id=t.organization_id AND c.project_id=t.project_id
-          AND c.user_id=t.user_id AND c.chat_id=t.parent_chat_id AND t.request_id='follow:'||c.id::text
-          AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text AND c.message=r.spec
-      ) AS lookup,
+      c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
+     LEFT JOIN monitor_chat_turns c ON t.revision=1 AND t.kind='task' AND t.managed_bot_id IS NULL
+       AND c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
+       AND c.chat_id=t.parent_chat_id AND t.request_id='follow:'||c.id::text
+       AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text AND c.message=r.spec
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0];
 }
@@ -266,6 +266,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const stop = (reason: typeof abort): never => { abort = reason; throw new Error(reason); };
   const submit = (thread: string | null, message: string) => nativeSubmit(origin!, {
     profile, turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
+    ...(task.lookup_order==="asc" || task.lookup_order==="desc" ? {order:task.lookup_order} : {}),
     task: { id: p.taskId, revision: p.revision },
     before: async () => {
       if (signal?.aborted) stop("LEASE_LOST");
