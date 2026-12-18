@@ -10,7 +10,7 @@
 //     One read-only member transaction (SELECT only; a role that skips row-level security is refused), then the
 //     report. Exit code 0 means the report was written, not that the numbers are good.
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import pg from "pg";
 import { MonitorDatabase } from "../../server/monitor/store/database.ts";
 import { readFacts } from "../../server/monitor/flywheel/read.ts";
@@ -32,7 +32,9 @@ if (mode === "round3") {
   // nearest folder that exists.
   const real = p => { const tail = []; for (; !existsSync(p); p = dirname(p)) tail.unshift(basename(p)); return join(realpathSync(p), ...tail); };
   const dir = realpathSync(resolve(dirArg)), out = real(resolve(outArg));
-  if (!relative(dir, out).startsWith("..")) throw new Error("refusing to write inside the archive directory");
+  // R3b P3-9: outside means the path climbs out (".." then a separator), not a name that starts with "..".
+  const rel = relative(dir, out);
+  if (!(rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel))) throw new Error("refusing to write inside the archive directory");
   const { archive, summary, rows, sums: before } = loadArchive(dir);
   if (before.some(s => !s.ok)) throw new Error("SHA256SUMS does not match before reading: " + before.filter(s => !s.ok).map(s => s.file).join(", "));
   const r = recompute(archive);
