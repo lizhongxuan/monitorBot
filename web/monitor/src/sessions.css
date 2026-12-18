@@ -376,11 +376,11 @@
 .task-intro h1 { font-size: 22px; font-weight: 650; color: var(--ink); line-height: 1.4; letter-spacing: -.2px; outline: none; }
 .task-more summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text); min-height: 28px; display: flex; align-items: center; }
 .task-more { border-top: 1px solid var(--edge); padding-top: 12px; }
-.task-dock { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-top: 1px solid var(--edge); padding: 12px clamp(16px,2.4vw,26px); background: white; }
-.task-dock .task-panel { margin: 0; flex: 1 1 260px; }
-.task-dock .task-buttons button { flex: 0 1 auto; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 14px; background: white; color: var(--text); cursor: pointer; min-height: 38px; }
-.task-dock .task-buttons button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
-.task-dock .task-buttons button:disabled { color: var(--subtle); cursor: default; }
+.task-actions { margin-top: 10px; }
+.task-actions .task-panel { margin: 0; flex: 1 1 260px; }
+.task-actions .task-buttons button { flex: 0 1 auto; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 14px; background: white; color: var(--text); cursor: pointer; min-height: 38px; }
+.task-actions .task-buttons button.mb-primary { background: var(--accent); color: white; border-color: transparent; }
+.task-actions .task-buttons button:disabled { color: var(--subtle); cursor: default; }
 .task-empty { margin: auto; color: var(--muted); padding: 40px 16px; }
 /* 2026-12-17 (design taskWork): the task's work items, grouped by who did them; a dashed line ties a group's items. */
 .task-aim { color: var(--text); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }

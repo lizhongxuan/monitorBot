@@ -8,7 +8,7 @@ import { chatApi, MonitorApiError } from "./api";
 import type { Entry } from "./WorkViews";
 import type { MonitorEvent } from "./types";
 import type { ChatAttachment, ChatDetail, ChatReference, ChatTask, MessageQuote, SendChatBody } from "./chat-contract";
-import { isReminder, reminderExample, reminderTitle } from "./chat-intent";
+import { reminderExample, reminderTitle } from "./chat-intent";
 import { Reminder, useReminders } from "./Reminder";
 import "./chat.css";
 import "./sessions.css";
@@ -33,7 +33,7 @@ import { REVOKE_PROMPT, type RevokeCardView } from "./revoke-contract";
 import { mineHash } from "./my-settings-contract";
 import { MySettings, SettingAskCards, useSettingAsks } from "./MySettings";
 import {
-  bareAffirm, commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, matchTyped, parseTaskCommand, stoppedFollowUp, stoppedReason, taskControls, type CardModel, type SeenCard, type TypedHit,
+  commandKey, confirmBody, confirmCards, createCommandRunner, liveCard, stoppedReason, type CardModel, type SeenCard,
 } from "./task-control";
 
 const paths = {
@@ -186,9 +186,6 @@ function MessageTools({ content, at, onReply, onEdit, disabled, onError }: {
     {onEdit && <button type="button" title="重新编辑" aria-label="重新编辑" disabled={disabled} onClick={onEdit}><Icon name="edit" /></button>}
   </div>;
 }
-
-// "查看全部任务" / "我的任务" / "进度" — shows the task list instead of sending a message (kept client-side after 31e42a0).
-const taskQuery = /^(?:请|帮我|请帮我)?(?:查看|查一下|查询|查|列出|有哪些|我的|看看)?(?:全部|所有|我的)?(?:长任务|目标任务|任务|进度)(?:有哪些|列表|进度|详情)?[？?。！!]*$/;
 
 export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, clearCitation, prefill, clearPrefill, assistantName: name, saveAssistantName, target, clearTarget,
   visible, page = "chat", sayFromSettings, simulator, events, unread, eventProblem, refresh, openEvent, openRequest, openGap, navigate, publishFinder }: Props) {
@@ -761,22 +758,14 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     if (chat) postMessage({ chatId: chat.id, message, requestId: beginMessage(inputKey, message, !!blocked),
       ...(blocked ? { localOnly: true } : {}) });
   }
-  function send(raw = text, asMessage = false) {
+  function send(raw = text) {
     const message = raw.trim();
     if (!message || locked || readOnly) return;
     if (!isMain && !chat) { setProblem("这个子会话还没开始，稍后再试。"); return; }
     if (reply && raw === text) {
       if (tool?.attachment || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再回复。"); return; }
       if (blocked && !isMain) { setProblem("这条引用还没发出，草稿已保留。等这段对话回复后再试。"); return; }
-      const { author, text: excerpt, confirmationId } = reply;
-      // A reply to a stopped task's report that names its choice answers the card (kept client-side after 31e42a0).
-      if (isMain && confirmationId) {
-        const target = data.tasks.find(t => t.confirmation?.id === confirmationId);
-        const follow = target && stoppedFollowUp(message, [target]);
-        if (follow && "error" in follow) { setProblem(follow.error); return; }
-        if (follow && "message" in follow && follow.task) { void spokenCommand(follow.task, "revise", follow.message); return; }
-        if (follow && "choice" in follow && follow.task) { void followStopped(follow.task, follow.choice); return; }
-      }
+      const { author, text: excerpt } = reply;
       const requestId = beginMessage(inputKey, message, false);
       const chatId = chat?.id ?? mainId;
       postMessage({ ...(chatId ? {chatId} : {}), message, replyTo: {author, text: excerpt}, requestId });
@@ -802,46 +791,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     // maxLength, so a long paste is never cut off without a word.
     if (message.length > 20_000) { setProblem("这段太长了（超过 2 万字）。存成文件发给我，或者分两次说。"); return; }
     if (isMain && revising) { void submitRevise(message); return; }
-    // Typed card answers and the ambiguity prompt. turn-decision (31e42a0) moved task interpretation to the server but
-    // dropped these client steps; a typed choice to an open card, and the 「你想回复哪一项？」 picker, are decided here.
-    if (isMain && !asMessage && liveCards.length) {
-      const hits = matchTyped(message, liveCards.map(m => ({ key: m.task.id, title: m.confirmation.action.kind === "question" ? m.confirmation.action.title : m.task.title,
-        confirmation: m.confirmation })));
-      if (hits.length) {
-        if (raw === text) setText("");
-        const waitingHere = waitingCount;
-        if (waitingHere === 1 || (hits.length === 1 && hits[0]!.choice.answer !== undefined)) void answerTyped(hits[0]!);
-        else {
-          setPicking({ text: message, hits, total: waitingHere });
-          setReviewOpen(true);
-          requestAnimationFrame(() => reviewPane.current?.scrollTo(0, 0));
-        }
-        return;
-      }
-      // H3 (X12): a bare "可以" with a card open is ambiguous — ask which/whether, never turn it into a task.
-      if (bareAffirm(message)) {
-        setProblem(liveCards.length === 1
-          ? `要回答「${liveCards[0]!.confirmation.action.kind === "question" ? liveCards[0]!.confirmation.action.title : liveCards[0]!.task.title}」这张卡吗？点卡上的按钮，或把选项打全（比如「同意」「拒绝」，或卡上的某个选项）。`
-          : `有 ${liveCards.length} 张卡在等你决定，点你要答的那张的按钮，或把那个选项打全。`);
-        return;
-      }
-    }
-    // A typed task command names a known task (暂停/继续/修改); the main Bot answers anything else.
-    if (isMain && !asMessage) {
-      const parsed = parseTaskCommand(message, data.rows);
-      if (parsed && "error" in parsed) { setProblem(parsed.error); return; }
-      const target = parsed && taskOf(parsed.taskId);
-      if (parsed && target) { void spokenCommand(target, parsed.kind, parsed.message); return; }
-      // Asking to see tasks opens the task list rather than sending a message.
-      if (taskQuery.test(message)) { if (raw === text) setText(""); showList(); return; }
-    }
-    // A typed reminder opens a draft in place (simulator only, where reminders are offered). turn-decision (31e42a0)
-    // moved task interpretation to the server but dropped this client step; the local reminder flow needs it back.
-    if (isMain && !asMessage && !blocked && simulator && isReminder(message, Boolean(reminder.draft))) {
-      reminder.describe(message);
-      if (raw === text) setText("");
-      return;
-    }
     sendText(message);
   }
 
@@ -948,50 +897,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     }
     setProblem(out.text);
   }
-  // Answer a stopped task's open card with a typed follow-up choice (再返工一次 / 按现状结束), kept client-side after 31e42a0.
-  async function followStopped(task: TaskView, choice: string) {
-    const c = task.confirmation;
-    if (!c || answering.current.has(c.id)) return;
-    answering.current.add(c.id);
-    setBusy("正在更新任务…");
-    setProblem("");
-    try {
-      const next = await taskApi.confirm(task.id, c.id, confirmBody(c, true, choice));
-      data.apply(next);
-      if (reply?.confirmationId === c.id) saveReply(inputKey, null);
-      setText("");
-      setNotice({ text: "「" + task.title + "」" + (choice === "按现状结束" ? "已结束。" : "已重新排队。") });
-    } catch (e) {
-      revoke(e);
-      if (e instanceof MonitorApiError && e.status === 409) {
-        const latest = await taskApi.get(task.id).catch(() => undefined);
-        if (latest) data.apply(latest);
-      }
-      setProblem(errorText(e));
-    } finally {
-      answering.current.delete(c.id);
-      setBusy("");
-    }
-  }
-  // A typed task command in the main session (暂停/继续/修改 a known task), kept client-side after 31e42a0.
-  async function spokenCommand(task: TaskView, kind: TaskCommandKind, message?: string) {
-    const label = `${task.receipt}「${task.title}」`;
-    if (kind !== "revise") {
-      const c = taskControls(task, flying[task.id] ?? null, lastCommand[task.id]);
-      if (c.primary.kind !== kind || !c.primary.enabled) {
-        setProblem(`${label}现在是「${statusMeta[task.status].label}」，不能${kind === "pause" ? "暂停" : "继续"}。${c.note ?? ""}`);
-        return;
-      }
-    }
-    const sent = text;
-    const out = await command(task, kind, message);
-    if (!out || out.ok === false && out.skipped) return;
-    if (out.ok) {
-      if (reply?.confirmationId && reply.confirmationId === task.confirmation?.id) saveReply(inputKey, null);
-      if ((texts[textKey] ?? sent) === sent) setText("");
-      setNotice({ text: label + "：" + doneText(kind, out.task) });
-    } else setProblem(label + "：" + out.text);
-  }
   function openTaskSession(taskId: string) {
     const r = data.rows.find(x => x.taskId === taskId);
     if (r) void openSub(r); else if (data.tasks.find(t => t.id === taskId)?.triage) openTriage(); else showList();
@@ -1011,14 +916,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     });
   }
   // Typed answers waiting for 「你想回复哪一项？」 (two or more cards matched or waiting).
-  const [picking, setPicking] = useState<{ text: string; hits: TypedHit[]; total: number }>();
-  async function answerTyped(hit: TypedHit) {
-    setPicking(undefined);
-    const m = liveCards.find(x => x.task.id === hit.key);
-    if (!m) { setProblem("这张卡已经答过或过期了。"); return; }
-    await answerCard(m, hit.choice.allow, hit.choice.answer, hit.choice.label);
-  }
-  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string, label?: string) {
+  async function answerCard(m: Extract<CardModel, { kind: "live" }>, allow: boolean, answer?: string) {
     const c = m.confirmation, t = m.task;
     // One answer per card: a second click while the first is in flight is dropped.
     if (answering.current.has(c.id) || m.expired) return;
@@ -1029,7 +927,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
       // H1 (X25): the card turns into 「你答了：…」 in place; moni says nothing and names no executor. The count drops
       // because the task is no longer NEEDS_CONFIRM; the answered chip stays until dismissed, so it is visible after scroll.
-      const chose = label ?? (c.action.kind === "question" ? (answer ?? "") : allow ? "同意本次" : "拒绝");
+      const chose = c.action.kind === "question" ? (answer ?? "") : allow ? "同意本次" : "拒绝";
       setSeen(prev => { const copy = new Map(prev); const s = copy.get(t.id); if (s) copy.set(t.id, { ...s, answered: chose }); return copy; });
       data.apply(next);
     } catch (e) {
@@ -1301,7 +1199,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     onMain={() => void toMain()} open={r => void openSub(r)} locked={reminder.busy} stopGoal={stopGoal} waiting={pending?.total ?? 0}
     onNew={() => void newSession()} creating={creating}
     settings={() => open("Bot 设置")} />;
-  // Pause / resume / revise, on the task page's dock (the sub-session's old 任务详情 column is now the task list).
+  // Pause / resume / revise, in the active task's header (the sub-session's old 任务详情 column is now the task list).
   const taskPanel = (t: TaskView) => <div className="task-panel">
     <TaskControlBar task={t} flying={flying[t.id] ?? null} last={lastCommand[t.id]} compact
       run={kind => void command(t, kind)} revise={() => { toChat(); startRevise(t); }} />
@@ -1528,16 +1426,6 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       </div>
       {isMain && <div className="review-pane" id="chat-reviews" hidden={!reviewing} ref={reviewPane} tabIndex={0} aria-label="审核与提问">
         <div className="review-list">
-          {/* A typed choice when two or more cards wait: moni asks which one first. */}
-          {isMain && picking && <section className="task-confirm card-unified pick-card" aria-label="你想回复哪一项？">
-            <small className="card-meta"><span className="card-dot" aria-hidden="true" />{name} · 主会话里有 {picking.total} 件待回复</small>
-            <strong className="card-title">你想回复哪一项？</strong>
-            <p className="card-said">你说：「{picking.text}」</p>
-            <div className="mb-options card-actions pick-actions">
-              {picking.hits.map((h, i) => <button key={h.key} className={i ? undefined : "mb-primary"} onClick={() => void answerTyped(h)}>回答「{h.title}」：{h.choice.label}</button>)}
-              <button onClick={() => { const t = picking.text; setPicking(undefined); send(t, true); }}>都不是，当普通消息</button>
-            </div>
-          </section>}
           {reviewing && pendingAction}
           {revokeCards.map(c => <RevokeCard key={c.id} card={c} name={name} changed={() => setRevokeTick(t => t + 1)} />)}
           {/* Only unresolved triage questions need clarification. */}

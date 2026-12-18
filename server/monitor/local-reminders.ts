@@ -104,7 +104,7 @@ export class LocalReminderAdapter {
 export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope, options: { ledger?: boolean } = {}): Promise<number> {
   // PA-21: with the ledger on, a task handed over with others is reported in its goal's one merged reminder (ledger/settle.ts).
   // Direct lookup replies are already delivered on the originating turn. Other tasks and later revisions still notify.
-  const undelivered = ` AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
+  const undelivered = ` AND native_run->>'mainTurn' IS NULL AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
     SELECT 1 FROM monitor_chat_turns c WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3
       AND c.chat_id=monitor_tasks.parent_chat_id AND c.routing->>'taskId'=monitor_tasks.id::text
       AND c.routing->>'action'='lookup' AND c.routing->>'published'='true'))`;

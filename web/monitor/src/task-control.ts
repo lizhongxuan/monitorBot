@@ -51,7 +51,7 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
   const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
   // Design (taskDetail dock): 「暂停这件」 / 「继续这件」.
   return { primary: { kind: "pause", enabled: idle && pausable, label: "暂停这件" }, revise,
-    ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : s === "DONE" || s === "FAILED" ? { note: "已结束。要改结果，点「修改」提新版本。" } : {}) };
+    ...(s === "CHECKING" ? { note: "正在验收。暂停后这次验收作废，继续时重新验收。" } : {}) };
 }
 
 // ---- Commands -----------------------------------------------------------
@@ -169,70 +169,11 @@ const answered: Partial<Record<NonNullable<TaskView["lastConfirmation"]>["state"
 const lastReason = (last: NonNullable<TaskView["lastConfirmation"]>, fallback: string) => last.reason ?? answered[last.state] ?? fallback;
 // An executor card is live only while the task waits on it; a server-side
 // request (扩权、合并、发布、告警) is live in any status (PA-02 contract).
-/**
- * The owner may answer a waiting card by typing in the main session. Only the card's own choices count, said as on
- * the card or by their short form ("算失败" for "算失败，告诉我"; 同意 / 拒绝 on a tool card). A bare "可以" never counts
- * (R9: it is how a hand-over is confirmed). Kept client-side after the 31e42a0 turn-decision refactor moved task
- * interpretation to the server: typed card answers and the 「你想回复哪一项？」 picker are still decided here.
- */
-export interface TypedChoice { allow: boolean; answer?: string; label: string }
-export interface TypedHit { key: string; title: string; choice: TypedChoice }
-const squeeze = (s: string) => s.normalize("NFKC").replace(/[\s，,。.！!～~？?、「」"'“”]/g, "");
-const ALLOW_WORDS = ["同意本次", "同意", "允许", "批准"], DENY_WORDS = ["拒绝", "不同意", "不允许"];
-function choicesOf(c: TaskConfirmation): { choice: TypedChoice; words: string[] }[] {
-  const a = c.action;
-  if (a.kind === "question") return a.options.map(o => ({ choice: { allow: true, answer: o, label: o },
-    words: [o, o.split(/[，,；;]/)[0]!].map(squeeze).filter(w => w.length >= 2) }));
-  return [...(a.canAllow ? [{ choice: { allow: true, label: "同意本次" }, words: ALLOW_WORDS }] : []), { choice: { allow: false, label: "拒绝" }, words: DENY_WORDS }];
-}
-/**
- * H3 (X12): a bare "可以 / 好 / 行 / 对 / 是" is NOT a card answer (matchTyped drops it, R9: it confirms a hand-over).
- * When a card is open, such a word is ambiguous, so moni asks instead of turning it into a task. True for a bare
- * affirmative; false for anything that names a choice ("同意"、"拒绝"、"CSV") or any longer sentence.
- */
-export function bareAffirm(text: string): boolean {
-  return /^(?:可以|好|好的|行|嗯+|对|是|是的|ok|okay|yes|yeah|sure|没问题|可以的|行的)$/i.test(squeeze(text));
-}
-export function matchTyped(text: string, cards: readonly { key: string; title: string; confirmation: TaskConfirmation }[]): TypedHit[] {
-  const s = squeeze(text);
-  if (!s || s.length > 40) return [];
-  const hits: TypedHit[] = [];
-  for (const card of cards) {
-    // The longest matching word wins, so "不同意" is never read as "同意".
-    const found = choicesOf(card.confirmation).flatMap(o => o.words.filter(w => s === w || (s.startsWith(w) && s.length <= w.length + 3)).map(w => ({ o, w })))
-      .sort((x, y) => y.w.length - x.w.length)[0];
-    if (found) hits.push({ key: card.key, title: card.title, choice: found.o.choice });
-  }
-  return hits;
-}
 /** An unsuccessful attempt is a report. Only an explicit follow-up uses the existing versioned command. */
 export function stoppedReason(c?: TaskConfirmation): string | undefined {
   const a = c?.action;
   if (a?.kind !== "question" || !isChoiceCard(a.id)) return;
   return a.plain || plainFallback((a.detail ?? "").replace(/^子 Bot 说：/, "").split("\n")[0] || a.title);
-}
-
-// A typed follow-up to a stopped task's report (再试一次 / 按现状结束 / 改用…). Kept client-side after 31e42a0.
-export function stoppedFollowUp(text: string, tasks: readonly TaskView[], latestMessage?: string) {
-  const waiting = tasks.filter(t => t.status === "NEEDS_CONFIRM" && stoppedReason(t.confirmation));
-  if (!waiting.length) return;
-  const line = text.trim().replace(/^(请帮我|请|帮我)/, "").replace(/[。！!]+$/, "");
-  const names = (t: TaskView) => [t.receipt, t.title, "「" + t.title + "」"];
-  const prefix = waiting.flatMap(names).filter(s => s && line.startsWith(s)).sort((a,b)=>b.length-a.length)[0];
-  const rest = line.slice(prefix?.length ?? 0).replace(/^[，,：:\s]+/, "");
-  const choice = /^(再试一次|再试试|重试|再返工一次|重新做一次)$/.test(rest) ? "再返工一次"
-    : /^(按现状结束|到此为止|不用再试了|先不做了|就到这里)$/.test(rest) ? "按现状结束" : undefined;
-  const revise = /^(改用|换成|改成|改为|修改为|换用).+/.test(rest) && !/[?？]/.test(rest);
-  if (!choice && !revise) return;
-  // A later conversation may now be about something else. Only use that task's name to reach back.
-  if (!prefix && latestMessage && waiting.every(t => Date.parse(t.updatedAt) < Date.parse(latestMessage))) return;
-  const targets = prefix ? waiting.filter(t => names(t).includes(prefix)) : waiting;
-  if (targets.length !== 1) return { error: "有几件事没完成。请在指令前加上任务名称或编号，例如「" + targets[0]!.title + "」" + rest + "。" };
-  const task = targets[0]!;
-  if (revise) return { task, message: rest };
-  const action = task.confirmation?.action;
-  if (!choice || action?.kind !== "question" || !action.options.includes(choice)) return { error: "这件任务已达到重试上限。可以告诉我新的做法。" };
-  return { task, choice };
 }
 
 export const liveCard = (t: TaskView | undefined): boolean => !!t?.confirmation &&
@@ -308,45 +249,3 @@ export function acceptanceView(t: Pick<TaskView, "status" | "acceptance" | "revi
 export const archiveReason: Record<NonNullable<TaskView["archived"]>[number]["reason"], string> = {
   superseded: "需求已更新", late_receipt: "迟到的结果", paused: "暂停前的结果",
 };
-
-// ---- Natural language in the main session -------------------------------
-// Kept client-side after the 31e42a0 turn-decision refactor moved task interpretation to the server: a typed task
-// command in the main session (暂停/继续/修改 a known task by name or receipt) is still read here.
-
-export interface CommandTarget { taskId: string | null; receipt: string | null; title: string }
-export type ParsedCommand = { taskId: string; kind: TaskCommandKind; message?: string } | { error: string };
-
-const strip = (s: string) => s.trim().replace(/^[「“"]|[」”"]$/g, "").trim();
-function resolve(name: string, rows: CommandTarget[]): string | { error: string } | null {
-  const n = strip(name).toLowerCase();
-  const tasks = rows.filter(r => r.taskId);
-  const byReceipt = tasks.find(r => r.receipt?.toLowerCase() === n);
-  if (byReceipt) return byReceipt.taskId!;
-  const byTitle = tasks.filter(r => r.title.trim().toLowerCase() === n);
-  if (byTitle.length > 1) return { error: `有 ${byTitle.length} 个同名任务，请用编号，例如“只暂停 ${byTitle[0]!.receipt}”。` };
-  return byTitle[0]?.taskId ?? null;
-}
-// "只暂停 T-000002" / "继续「订单导出」" / "给 T-000001 加客户名称列".
-// Returns null when the text is not about a known task: the main Bot answers it.
-export function parseTaskCommand(text: string, rows: CommandTarget[]): ParsedCommand | null {
-  const clean = text.trim().replace(/[。！!\s]+$/, "");
-  const stop = clean.match(/^(?:请|帮我|请帮我)?(?:只)?(暂停|继续|恢复)\s*(.+)$/);
-  if (stop) {
-    const id = resolve(stop[2]!, rows);
-    if (!id) return null;
-    return typeof id === "string" ? { taskId: id, kind: stop[1] === "暂停" ? "pause" : "resume" } : id;
-  }
-  const give = clean.match(/^(?:请|帮我|请帮我)?(?:只)?给\s*(.+)$/);
-  if (!give) return null;
-  const rest = give[1]!;
-  // The longest receipt or title the sentence starts with names the task.
-  let best: { id: string; len: number } | undefined;
-  for (const r of rows) {
-    if (!r.taskId) continue;
-    for (const name of [r.receipt, "「" + r.title + "」", r.title]) {
-      if (name && rest.toLowerCase().startsWith(name.toLowerCase()) && rest.slice(name.length).trim() && (!best || name.length > best.len))
-        best = { id: r.taskId, len: name.length };
-    }
-  }
-  return best ? { taskId: best.id, kind: "revise", message: clean } : null;
-}

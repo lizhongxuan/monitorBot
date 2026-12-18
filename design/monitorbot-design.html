@@ -1727,7 +1727,7 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     db.moniChatSeed=true;
   }
   db.batches??=[];
-  for(const j of db.jobs)subFor(j);
+  for(const j of db.jobs)if(!j.mainQuery)subFor(j);
   roleSeed();mineSeed();
   // H1：打字答卡。用户打「Markdown」，卡原地变成「你答了：Markdown」，气泡下挂小标，moni 不另发话。放在后面，打开就能看到。
   if(!db.fmtSeed){
@@ -1778,12 +1778,14 @@ function seedAgentTasks(){
     // 主 Bot 6 次都没排出能执行的安排：没有子 Bot 接手，工作项里能看到 moni 每一次做了什么、为什么不行。
     task('JOB-11','B1','失败','写一个五子棋小游戏','你帮我写个五子棋的游戏',
       [['19:15','6 次都没排出能执行的安排，这件事还没开始做']],[],{ago:30}),
+    task('JOB-Q','B1','已完成','查询儿童阅读活动','查一下本周的儿童阅读活动，按时间排序。',
+      [['15:31','搜索公开活动信息'],['15:33','查询结果已返回主对话']],[],{mainQuery:true,ago:35}),
     task('JOB-8','B6','已完成','本周周报素材整理','把本周完成的事和风险整理成周报素材。',
       [['09:05','汇总本周会话和任务'],['09:12','已整理 5 条完成项、2 条风险']],
       [['bot','已整理 5 条完成项、2 条风险，放在主会话里了。']],{ago:120})
   ];
 }
-// 任务与子会话一一对应：每个任务都有且只有一个子会话。
+// 主对话直接执行的查询无需另建子会话。
 function subFor(j){
   let t=db.chats.find(c=>c.ref===j.id&&!isMain(c));
   if(!t){
@@ -2815,7 +2817,8 @@ document.addEventListener('keydown',ev=>{
 // 列表就是左侧的子会话里的任务（每个任务一个子会话），状态、筛选和「等你决定」的数都和左侧、主会话同一个来源。
 // 任务详情按执行者展示工作项，点子 Bot 打开这件任务的子会话。
 // 常驻细查记录留在子会话；任务列表只收可打开任务详情的记录。
-const taskRows=()=>subChats().filter(t=>jobFor(t.ref)&&t.ref!==roleHost.job.triage).map(subInfo)
+const taskRows=()=>subChats().filter(t=>jobFor(t.ref)&&t.ref!==roleHost.job.triage)
+  .concat(db.jobs.filter(j=>j.mainQuery).map(j=>({ref:j.id,bot:j.bot,title:j.title}))).map(subInfo)
   .sort((a,b)=>(b.time||'').localeCompare(a.time||'')||b.order-a.order);
 // 这个任务在主会话里还没处理的卡（算在主会话 N 里，不重复算进子会话 M）。
 function taskMainCards(jobId){
@@ -2860,6 +2863,11 @@ function taskChanges(j){
 // 示例数据照服务端 GET /tasks/:id/work 会给的样子写；没写的任务从执行步骤推出来。真应用里每一项都来自服务端记录，不由页面编。
 const W=(who,time,status,title,line,more={})=>({who,time,status,title,line,...more});
 const WORK_SEED={
+  'JOB-Q':[
+    W('moni','15:31','done','接下这件事','查一下本周的儿童阅读活动，按时间排序。'),
+    W('moni','15:32','done','搜索网页','本周儿童阅读活动'),
+    W('moni','15:33','done','把结果告诉你','查询结果已返回主对话',{result:true,text:'本周有两场活动可选（示例）。\n\n- **周六 10:00**　图书馆亲子绘本共读\n- **周日 14:00**　社区书屋故事会'})
+  ],
   'JOB-2':[
     W('moni','10:30','done','收到你的请求',ROLE_CODE_ASK,{text:'你在主会话 10:30 说：\n「'+ROLE_CODE_ASK+'」'}),
     W('moni','10:30','done','写好简报，交给「代码助手」','六项写全：目标、背景、你的原话、交付物、怎么算做完、限制',{text:ROLE_CODE_BRIEF,
@@ -2909,7 +2917,7 @@ const WORK_SEED={
     W('moni','19:15','failed','第 4 次安排没排出','换了个新对话重来，还是没给这件事起名',{raw:['title 必填：给主人看的短标题，概括这件事'],text:'前 3 次在同一个对话里改不过来，第 4 次换了个新对话重来。'}),
     W('moni','19:15','failed','第 5 次安排没排出','子 Bot 的设置写得不对',{raw:['subBot.folder 必须包含任务工作区 ~/MonitorBot/workspace/JOB-11']}),
     W('moni','19:15','failed','第 6 次安排没排出','回复不是能读的安排',{raw:['回复里没有可解析的 JSON 对象']}),
-    W('moni','19:15','failed','没做成，告诉你了','6 次都没排出能执行的安排，这件事还没开始做',{result:true,text:'主 Bot 6 次都没排出能执行的安排，这件事还没开始做。可以点「修改」换个说法，或回主会话再交代一次。',files:[['工作文件夹','~/MonitorBot/workspace/JOB-11']]})
+    W('moni','19:15','failed','没做成，告诉你了','6 次都没排出能执行的安排，这件事还没开始做',{result:true,text:'主 Bot 6 次都没排出能执行的安排，这件事还没开始做。可以回主对话补充要求后重试。',files:[['工作文件夹','~/MonitorBot/workspace/JOB-11']]})
   ]
 };
 const WORK_MARK={done:['完成','check'],running:['进行中',''],failed:['失败','close'],ask:['待回复','']};
@@ -3024,7 +3032,7 @@ function workDetailHtml(j,r,groups,key){
       <span class="work-state" data-status="${x.status}" aria-hidden="true">${glyph?icon(glyph):''}</span><span>${esc(x.title)}</span>
     </h1>
     ${x.line?`<p class="work-gist">${esc(x.line)}</p>`:''}
-    ${sec('做了什么',x.text?workLong(x.text):'')}
+    ${j.mainQuery&&x.result&&x.text?sec('查询结果',demoReply(x.text)):sec('做了什么',x.text?workLong(x.text):'')}
     ${sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
     ${sec('验收依据',x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}${c.note?`（${esc(c.note)}）`:''}</li>`).join('')}</ul>`:'')}
     ${sec('相关文件',x.files?.length?`<dl class="work-files">${x.files.map(([l,p])=>`<div><dt>${esc(l)}</dt><dd><code>${esc(p)}</code></dd></div>`).join('')}</dl>`:'')}
@@ -3056,19 +3064,19 @@ function taskNowTop(r,j){
 function taskDetail(t){
   const r=subInfo(t),j=jobFor(t.ref),groups=taskWork(j);
   const control=j.agent&&['运行中','排队'].includes(j.state)?btn('暂停这件','roleTaskPause:'+j.id):j.agent&&j.state==='已暂停'?btn('继续这件','roleTaskPause:'+j.id):'';
-  const dock=control&&`<div class="actions">${control}</div><span class="dock-note" role="status" aria-live="polite"></span>`;
+  const actions=control&&`<div class="actions">${control}<span class="dock-note" role="status" aria-live="polite"></span></div>`;
   // 第三层：工作项详情（#tasks/all/<任务>/w/<项>）。找不到这一项（比如已不在了）就回到工作项列表。
   const item=workSel&&workDetailHtml(j,r,groups,workSel);
-  if(item)return {body:item,dock};
+  if(item)return {body:item};
   // 第二层：任务头一张卡（标题 · 目标 · 验收 · 等你决定），下面是按 moni / 各子 Bot 分组的工作项列表。
   // 目标和验收点开才显示，等你决定跳到问你的那一项。
   const info=ui.taskInfo?.[j.id],ask=groups.some(g=>g.items.some(x=>x.status==='ask'));
   const tlink=(k,l)=>`<button type="button" class="link" data-do="roleTaskInfo:${j.id}.${k}" aria-expanded="${info===k}" aria-controls="task-info-${j.id}">${l}</button>`;
   return {body:`<div class="task-card">
-      <div class="task-headline"><h1 tabindex="-1">${esc(r.title)}</h1><span class="task-links">${tlink('goal','目标')}${tlink('accept','验收')}${ask?link('待回复','roleTaskAskJump:'+j.id,'task-ask-link'):''}</span></div>
-      <p class="task-now-top">${taskNowTop(r,j)}</p>
+      <div class="task-headline"><h1 tabindex="-1">${esc(r.title)}</h1><span class="task-links">${tlink('goal','目标')}${j.mainQuery?'':tlink('accept','验收')}${ask?link('待回复','roleTaskAskJump:'+j.id,'task-ask-link'):''}</span></div>
+      <p class="task-now-top">${taskNowTop(r,j)}</p>${actions}
       ${info?`<div class="task-info" id="task-info-${j.id}" role="region" aria-label="${info==='goal'?'目标':'验收'}">${info==='goal'?`<p class="task-goal">${esc(j.goal||j.config?.condition||'（没写目标）')}</p>`:`<p>${esc(taskAccept(j))}</p>`}</div>`:''}</div>
-    <div class="work">${groups.map(g=>workGroupHtml(j,g)).join('')}</div>`,dock};
+    <div class="work">${groups.map(g=>workGroupHtml(j,g)).join('')}</div>`};
 }
 // 打开着的工作项（第三层）和进去前列表滚到的位置。地址 #tasks/all/<任务>/w/<项>，刷新不丢。
 let workSel='',workListScroll=0;
@@ -3101,7 +3109,7 @@ function taskPage(){
     <div class="tools between task-head"><h2 class="task-title">任务</h2>${square(showSearch?'收起搜索':'搜索任务',showSearch?'close':'search','search')}</div>
     ${showSearch?`<div class="search"><input id="query" type="search" aria-label="搜索任务" placeholder="搜索任务、子 Bot 或状态（Esc 收起）" value="${esc(query)}"></div>`:''}
     <div class="scroll queue bot-menu task-groups task-recent">${list}</div>
-  </aside><article class="panel column reader" aria-label="任务详情">${reader?.body.startsWith('<div class="work-page">')?'':btn('返回列表','back','ghost mobile','left')}<div tabindex="-1" class="scroll detail">${reader?.body||empty('选一个任务看详情')}</div>${reader?.dock?`<div class="dock between">${reader.dock}</div>`:''}</article></div>`;
+  </aside><article class="panel column reader" aria-label="任务详情">${reader?.body.startsWith('<div class="work-page">')?'':btn('返回列表','back','ghost mobile','left')}<div tabindex="-1" class="scroll detail">${reader?.body||empty('选一个任务看详情')}</div></article></div>`;
 }
 function taskPause(id){
   const j=jobFor(id);
@@ -5563,7 +5571,7 @@ function simulate(action){
   save();navigate('health');toast(note);
 }
 function account(){
-  modal('这台电脑',`<p>个人模式无需登录。交互稿的示例记录仅保存在当前标签页。</p>`,btn('重置示例','reset','ghost')+btn('完成','close','primary'));
+  modal('这台电脑',`<p>个人模式无需登录。交互稿的示例记录仅保存在当前标签页。</p>`,btn('重置示例','reset','ghost')+btn('授权新浏览器','pair-demo','primary'));
 }
 // 统一路由和动作。真实授权、状态前置条件与并发版本检查仍须由业务服务执行。
 function action(value){
@@ -5752,6 +5760,12 @@ function action(value){
     case 'goto':return navigate('monitors',id);
     case 'tab':return navigate(view,id);
     case 'account':return account();
+    case 'pair-demo':return modal('授权新浏览器',`<p>在这台电脑的新浏览器打开 MonitorBot，输入下面的配对码。</p>
+      <div style="background:var(--wash);border-radius:12px;text-align:center;padding:20px;font-size:30px;letter-spacing:.12em">4826 0175</div>
+      <p>示例配对码 · 2 分钟内有效，仅可使用一次</p><small>配对后可以查看记录、发送消息和确认操作。请勿把配对码发给别人。</small>`,
+      btn('关闭','close')+btn('预览输入页','pair-entry','primary'));
+    case 'pair-entry':return modal('连接这台电脑',`<p>在已授权的浏览器中，点击「这台电脑」里的「授权新浏览器」。</p>
+      <label>配对码<input inputmode="numeric" maxlength="8" placeholder="输入 8 位配对码"></label>`,btn('返回','pair-demo')+btn('完成预览','close','primary'));
     case 'reset':return modal('重置示例？','<p>将清除本标签页的演示记录、输入和审核进度，恢复初始场景。</p>',btn('取消','close')+btn('确认重置','resetSave','primary'));
     case 'resetSave':db=initial();initChats();work=null;save();return navigate('chat');
     case 'close':return closeModal();

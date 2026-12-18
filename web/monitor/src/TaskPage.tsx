@@ -1,3 +1,4 @@
+import { MarkdownReply } from "./MarkdownReply";
 import { SourceDetails } from "./SourceDetails";
 // Design (taskPage / taskDetail / workDetailHtml, 2026-12-17 按 Muse 重做): the 任务 page, three layers.
 // 1. Left, tasks by update time. Each row shows the title, time, current work and status.
@@ -184,7 +185,9 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
       <div><dt>第几次执行</dt><dd>第 {item.attempt} 次</dd></div>
     </dl>}
     {item.status === "ask" && card && <Sec title="待回复">{card}</Sec>}
-    {d.text && <Sec title="做了什么"><Long text={d.text} /></Sec>}
+    {d.text && (task.mainQuery && item.kind === "result"
+      ? <Sec title="查询结果"><MarkdownReply content={d.text} /></Sec>
+      : <Sec title="做了什么"><Long text={d.text} /></Sec>)}
     {tool && <Sec title="调用的工具">
       {(d.tool || d.target) && <p>{d.tool && <code>{d.tool}</code>}{d.target && <>{d.tool && " · "}<code>{d.target}</code></>}</p>}
       {item.kind === "step" ? <StepIo taskId={task.id} itemId={item.id} /> : <small>这一项没有工具调用的参数和返回。</small>}</Sec>}
@@ -324,11 +327,13 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
           {task && workId ? <WorkDetail task={task} work={work} error={error} itemId={workId} card={card} name={name} back={backToWork} reload={reload} /> : <>
           <div className="task-card">
             <div className="task-headline"><h1 tabIndex={-1} ref={detail}>{row.title}</h1>
-              <span className="task-links">{infoLink("goal", "目标")}{task && infoLink("accept", "验收")}
+              <span className="task-links">{infoLink("goal", "目标")}{task && !task.mainQuery && infoLink("accept", "验收")}
                 {task && (facts.length > 0 || task.tokens) && infoLink("more", "更多")}
                 {asking && <button type="button" className="text-link task-ask-link" onClick={toAsk}>待回复</button>}</span></div>
             <p className="task-now-top"><b>{row.stopped || row.status === "FAILED" ? "没做成" : asking ? "在等你"
               : row.status === "DONE" ? "结果" : row.status === "PAUSED" ? "停在" : "现在"}：</b>{rowLine(row)}</p>
+            {task && !task.mainQuery && task.status !== "CANCELLED" && (task.monitor?.watching || !["DONE", "FAILED"].includes(task.status)) &&
+              <div className="task-actions">{controls(task)}</div>}
             {info && <div className="task-info" id="task-info" role="region" aria-label={{ goal: "目标", accept: "验收", more: "更多" }[info]}>
               {info === "goal" && <>{aim || "（没写目标）"}
                 {/* PA-21: one of several things handed over together; the left list then shows only that hand-over. */}
@@ -342,7 +347,6 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
             : <div className="work"><p className="work-loading" role="status">正在读取这件任务…</p></div>}
           </>}
         </div>
-        {task && <div className="task-dock">{controls(task)}</div>}
         {recordOf && <SubBotRecord bot={recordOf} main={name} close={() => setRecordOf(undefined)} openSessions={() => { setRecordOf(undefined); showSession(); }} />}
       </> : <p className="task-empty" role="status">{picked ? (data.loaded ? "正在读取这件任务…（找不到时，它可能已不在你的列表里）" : "正在读取任务…")
         : rows.length ? "选一个任务看详情" : "还没有任务"}</p>}

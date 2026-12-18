@@ -1,3 +1,4 @@
+import { backfillMainQueries, syncMainQuery } from "./main-queries.ts";
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
@@ -1392,6 +1393,62 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       await finishRouting(tx,actor,origin,resume,{action:"resume",target:1,evidence:"Ωを再開"});
       expect((await getTask(tx,id))?.status).toBe("QUEUED");
       await tx.query("ROLLBACK TO SAVEPOINT spoken");
+    });
+  });
+
+  it("tracks one streamed lookup through revision, ignores stale polls and recovers only actual searches", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat = await ensureMainSession(tx);
+      await tx.query("SAVEPOINT main_query");
+      await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE chat_id=$1 AND status NOT IN ('READY','FAILED')",[chat]);
+      await tx.query("UPDATE monitor_chats SET bot_id=$2,thread_id=$3 WHERE id=$1",[chat,"native:"+origin+"/bots/dev",randomUUID()]);
+      const begin = async (message: string, original?: string) => (await beginRouting(tx,actor,{message,chat,bot:"dev",...(original ? {original} : {}),
+        primary:!original,semantic:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const first = await begin("What happened this week?");
+      await finishRouting(tx,actor,origin,first,{action:"lookup"});
+      const receipt = async (turn: string) => (await tx.query<{id:string;status:string;revision:number;chat_id:string|null}>(
+        "SELECT id,status,revision,chat_id FROM monitor_tasks WHERE native_run->>'mainTurn'=$1",[turn])).rows;
+      const [task] = await receipt(first);
+      expect(task).toMatchObject({status:"RUNNING",revision:1,chat_id:null});
+      expect((await activeTargets(tx,chat,true)).some(t=>t.id===task!.id)).toBe(false);
+      const run = {publicLookup:true,conversation:true,request:randomUUID(),since:1,steps:[{tool:"web_search",label:"搜索网页"}]};
+      await tx.query("UPDATE monitor_chat_turns SET status='WORKING',native_run=$2 WHERE id=$1",[first,run]);
+      await syncMainQuery(tx, first);
+      const edit = await begin("按时间排序",first);
+      // The semantic router independently reviews the relation before it can amend.
+      await finishRouting(tx,actor,origin,edit,{action:"refine",order:"desc"});
+      const replacement = await finishRouting(tx,actor,origin,edit,{action:"refine",order:"desc"});
+      expect(replacement).toMatchObject({original:first});
+      await tx.query("UPDATE monitor_chat_turns SET status='WORKING',native_run=$2 WHERE id=$1",[edit,run]);
+      await syncMainQuery(tx, edit);
+      await syncMainQuery(tx, first);
+      await tx.query("UPDATE monitor_chat_turns SET status='READY',answer='查询结果' WHERE id=$1",[edit]);
+      await syncMainQuery(tx, edit);
+      expect(await receipt(edit)).toEqual([{...task,status:"DONE",revision:2}]);
+      expect(await receipt(first)).toHaveLength(0);
+      expect(await getTask(tx,task!.id)).toMatchObject({mainQuery:true,request:expect.stringContaining("按时间排序")});
+      expect((await tx.query("SELECT 1 FROM jobs WHERE payload->>'taskId'=$1",[task!.id])).rowCount).toBe(0);
+
+      const legacy = randomUUID(), plain = randomUUID();
+      for (const id of [legacy,plain]) {
+        await tx.query(`INSERT INTO monitor_chat_turns
+          (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer,native_run)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,'新闻','READY','有结果',$8)`,
+          [ORG,PROJECT,USER,chat,id,randomUUID(),"a".repeat(64),{steps:id===legacy ? run.steps : []}]);
+      }
+      await backfillMainQueries(tx);
+      await backfillMainQueries(tx);
+      expect(await receipt(legacy)).toMatchObject([{status:"DONE",revision:1}]);
+      expect(await receipt(plain)).toHaveLength(0);
+      expect(await receipt(edit)).toHaveLength(1);
+
+      const failed = await begin("Find the latest release");
+      await finishRouting(tx,actor,origin,failed,{action:"lookup"});
+      await tx.query("UPDATE monitor_chat_turns SET status='FAILED',answer='连接中断',native_run=NULL WHERE id=$1",[failed]);
+      await syncMainQuery(tx, failed);
+      expect(await receipt(failed)).toMatchObject([{status:"FAILED",revision:1}]);
+      await tx.query("ROLLBACK TO SAVEPOINT main_query");
     });
   });
 

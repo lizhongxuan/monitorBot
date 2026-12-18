@@ -138,7 +138,7 @@ export function buildHealthResponse(
   });
   if (metrics.failedTasks24h > 0) issues.push({
     id: "failed-tasks", title: "有任务没完成",
-    message: `最近 24 小时有 ${metrics.failedTasks24h} 个任务没完成。打开对应子会话可以看原因，点「修改」可以重做。`,
+    message: `最近 24 小时有 ${metrics.failedTasks24h} 个任务没完成。打开任务详情查看原因，回主对话可以补充要求或重试。`,
     severity: "warning", status: "FAILED",
   });
   if (metrics.failedJobs > 0) issues.push({
