@@ -1,0 +1,382 @@
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
+
+import type { MonitorDatabase } from "../store/database.ts";
+import { appendAudit } from "../store/repositories.ts";
+import type { StoreScope, StoreTransaction } from "../store/types.ts";
+import { requestDigest } from "../../routes/monitor/shared.ts";
+import type { Check, CheckFile, SubBotSpec } from "./spec.ts";
+
+// 数据飞轮第四版 §7.5 and review P0-06, P0-07: a candidate sub-Bot version is tried on a list frozen when it is first
+// driven, and is switched in only inside one short transaction that checks it was made against the version and epoch
+// still in service. Every change of the active version counts the epoch up (migration 086 trigger), rollbacks included,
+// so a late sibling or a candidate from before a rollback can never come back into service.
+//
+// Not wired yet (round 2, see reports/flywheel-v4/B-handover.md): runner.driveVersion freezes with freezeSuite, runs
+// only runnable cases, records refused ones with recordCaseNotRun, and switches with activate; runner.rollback calls
+// rollbackTo; runner.assign snapshots with snapshotInputsChecked.
+
+/** Bump when the selection below changes: a list frozen under another policy is never mixed with this one. */
+export const SUITE_POLICY_VERSION = 1;
+/** shortcut: acceptance.ts has no version of its own; bump this when the verifier's judgement changes. */
+export const VERIFIER_VERSION = 1;
+/** Required cases over this pause the activation (they are never dropped to fit). */
+export const MAX_SUITE_CASES = 12;
+/** The same limits as runner.copyTreeInto. */
+export const INPUT_LIMIT = { files: 2_000, bytes: 50 * 1024 * 1024 };
+export const INPUTS_MANIFEST = ".moni-inputs.json";
+const SKIP_DIRS = new Set(["node_modules", ".git", ".venv", "venv", "__pycache__", "target", "dist", ".next"]);
+
+const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+const sha = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
+
+// ----- inputs: complete or not, by a listing written when they were copied -----
+
+/** 无需输入、完整、缺失、超限、读取失败、摘要不符 (design 7.5 step 3). */
+export type InputState = "none" | "complete" | "missing" | "over_limit" | "unreadable" | "digest_mismatch";
+export const INPUT_WORDS: Record<InputState, string> = {
+  none: "无需输入", complete: "输入完整", missing: "输入缺失", over_limit: "输入超出上限", unreadable: "输入读取失败", digest_mismatch: "输入和冻结时不一致",
+};
+interface Listing { version: 1; files: { path: string; size: number; sha256: string }[]; skipped: { path: string; why: "limit" | "link" | "unreadable" }[]; bytes: number }
+export interface InputCheck { state: InputState; digest?: string; files?: number; bytes?: number; detail?: string }
+
+const listingDigest = (files: Listing["files"]) => requestDigest(files.map(f => [f.path, f.size, f.sha256]).sort());
+const rel = (root: string, full: string) => relative(root, full).split(sep).join("/");
+
+async function walk(root: string, visit: (full: string, kind: "file" | "link" | "error") => Promise<void>): Promise<void> {
+  const go = async (dir: string): Promise<void> => {
+    let entries;
+    try { entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0); }
+    catch { await visit(dir, "error"); return; }
+    for (const e of entries) {
+      const full = join(dir, e.name);
+      if (dir === root && e.name === INPUTS_MANIFEST) continue;
+      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) await go(full); continue; }
+      await visit(full, e.isFile() ? "file" : e.isSymbolicLink() ? "link" : "error");
+    }
+  };
+  await go(root);
+}
+
+/**
+ * Copy a task folder's inputs (regular files, no links, no dependency folders, within INPUT_LIMIT) and write next to
+ * them what was copied and what was left out (R6 P1-7 copied silently: a 50 MiB file just went missing). The state says
+ * whether the copy is the whole input.
+ */
+export async function snapshotInputsChecked(from: string, to: string): Promise<InputCheck> {
+  await rm(to, { recursive: true, force: true });
+  await mkdir(to, { recursive: true, mode: 0o700 });
+  const listing: Listing = { version: 1, files: [], skipped: [], bytes: 0 };
+  // No task folder yet is no input, not an unreadable one.
+  if (await lstat(from).then(() => true, e => (e as NodeJS.ErrnoException).code !== "ENOENT")) await walk(from, async (full, kind) => {
+    const path = rel(from, full);
+    if (kind !== "file") { listing.skipped.push({ path, why: kind === "link" ? "link" : "unreadable" }); return; }
+    try {
+      const size = (await lstat(full)).size;
+      if (listing.files.length + 1 > INPUT_LIMIT.files || listing.bytes + size > INPUT_LIMIT.bytes) { listing.skipped.push({ path, why: "limit" }); return; }
+      const body = await readFile(full);
+      await mkdir(dirname(join(to, path)), { recursive: true, mode: 0o700 });
+      await writeFile(join(to, path), body, { mode: 0o600 });
+      listing.files.push({ path, size: body.length, sha256: sha(body) });
+      listing.bytes += body.length;
+    } catch { listing.skipped.push({ path, why: "unreadable" }); }
+  });
+  await writeFile(join(to, INPUTS_MANIFEST), JSON.stringify(listing), { mode: 0o600 });
+  return inspectInputs(to);
+}
+
+/** Read a snapshot against its listing. A snapshot without one (made before 086) cannot be shown complete. */
+export async function inspectInputs(dir: string | null): Promise<InputCheck> {
+  if (!dir) return { state: "none" };
+  let listing: Listing;
+  try { listing = JSON.parse(await readFile(join(dir, INPUTS_MANIFEST), "utf8")) as Listing; }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? { state: "missing", detail: "没有输入清单" } : { state: "unreadable", detail: code ?? "清单读不了" };
+  }
+  if (!Array.isArray(listing.files) || !Array.isArray(listing.skipped)) return { state: "unreadable", detail: "清单格式不对" };
+  if (listing.skipped.some(s => s.why === "limit")) return { state: "over_limit", detail: `${listing.skipped.filter(s => s.why === "limit").length} 个文件超出上限没有复制` };
+  if (listing.skipped.some(s => s.why === "unreadable")) return { state: "unreadable", detail: "有文件当时读不了" };
+  if (!listing.files.length) return { state: "none" };
+  const seen = new Set<string>();
+  let state: InputState = "complete", detail: string | undefined;
+  const worse = (s: InputState, d: string) => { if (state === "complete") { state = s; detail = d; } };
+  await walk(dir, async (full, kind) => {
+    const path = rel(dir, full);
+    seen.add(path);
+    const want = listing.files.find(f => f.path === path);
+    if (kind === "error") return worse("unreadable", `${path} 读不了`);
+    if (!want || kind !== "file") return worse("digest_mismatch", `多出 ${path}`);
+    try {
+      const body = await readFile(full);
+      if (body.length !== want.size || sha(body) !== want.sha256) worse("digest_mismatch", `${path} 变了`);
+    } catch { worse("unreadable", `${path} 读不了`); }
+  });
+  for (const f of listing.files) if (!seen.has(f.path)) worse("missing", `少了 ${f.path}`);
+  if (state !== "complete") return { state, ...(detail ? { detail } : {}) };
+  return { state, digest: listingDigest(listing.files), files: listing.files.length, bytes: listing.bytes };
+}
+
+/**
+ * Copy a frozen case's inputs into its run folder: the snapshot must match the frozen digest before and after the
+ * copy, and every copied file is checked again where it landed.
+ */
+export async function copyFrozenInputs(dir: string, digest: string, to: string): Promise<{ ok: true } | { ok: false; state: InputState; detail: string }> {
+  const before = await inspectInputs(dir);
+  if (before.state !== "complete" || before.digest !== digest)
+    return { ok: false, state: before.state === "complete" ? "digest_mismatch" : before.state, detail: before.detail ?? "和冻结时的输入不一致" };
+  const listing = JSON.parse(await readFile(join(dir, INPUTS_MANIFEST), "utf8")) as Listing;
+  for (const f of listing.files) {
+    const body = await readFile(join(dir, f.path));
+    if (sha(body) !== f.sha256) return { ok: false, state: "digest_mismatch", detail: `${f.path} 在复制时变了` };
+    await mkdir(dirname(join(to, f.path)), { recursive: true, mode: 0o700 });
+    const handle = await open(join(to, f.path), "wx", 0o600).catch(() => undefined);
+    if (!handle) return { ok: false, state: "unreadable", detail: `${f.path} 写不进试跑目录` };
+    try { await handle.writeFile(body); } finally { await handle.close(); }
+  }
+  const after = await inspectInputs(dir);
+  if (after.state !== "complete" || after.digest !== digest) return { ok: false, state: "digest_mismatch", detail: "复制后输入变了" };
+  return { ok: true };
+}
+
+// ----- the frozen list -----
+
+export type CaseLayer = "trial" | "regression" | "normal";
+export interface SuiteCase {
+  /** "trial", or the sample id: the key driveVersion derives a run's send_id from (caseSendId). */
+  key: string;
+  layer: CaseLayer;
+  sampleId: string | null;
+  /** When the sample was made (samples are never edited) and the task revision it came from. */
+  sampleAt: string | null;
+  source: { taskId: string | null; revision: number | null } | null;
+  promptDigest: string;
+  checksDigest: string;
+  checkFilesDigest: string | null;
+  inputs: InputCheck;
+  /** 历史样本默认不拿去二次执行: only a sample marked isolated_replay may be sent to a runtime. */
+  replay: "allowed" | "forbidden";
+  required: true;
+}
+export interface Suite {
+  policyVersion: number; verifierVersion: number; baseVersion: number | null; baseEpoch: number; specHash: string; toolsDigest: string;
+  cases: SuiteCase[];
+  /** Required cases over MAX_SUITE_CASES (kept, not dropped): the activation is held. */
+  overBudget: number;
+}
+
+interface SampleRow { id: string; kind: "normal" | "miss"; prompt: string; checks: Check[]; inputs_path: string | null; check_files: CheckFile[] | null;
+  replay_use: "origin_only" | "local_check" | "isolated_replay"; source_task_id: string | null; source_revision: number | null; created_at: Date }
+
+const filesDigest = (files: CheckFile[] | null | undefined) => files?.length
+  ? requestDigest(files.map(f => [f.name, sha(f.content)]).sort()) : null;
+export const toolsDigest = (spec: Pick<SubBotSpec, "tools" | "folder" | "moniTools">) =>
+  requestDigest({ allow: [...spec.tools.allow].sort(), deny: [...spec.tools.deny].sort(), moniTools: [...(spec.moniTools ?? [])].sort(), folder: spec.folder });
+
+/** Deterministic per (version Bot, case) and within OpenMausBot's sendId format; the same formula driveVersion uses. */
+export const caseSendId = (upstreamBotId: string, key: string) => "trial_" + createHash("sha256").update(upstreamBotId + ":" + key).digest("hex").slice(0, 40);
+
+/**
+ * Freeze the list a candidate is tried on, once (design 7.5 steps 1-4). Every sample of the capability is a case: the
+ * same checks with another requirement or other inputs is another case; only an identical one is left out. Nothing is
+ * dropped to fit (MAX_SUITE_CASES holds the activation instead), and a sample added later goes to the next candidate.
+ * Input folders are read outside any transaction. A second call returns the stored list.
+ */
+export async function freezeSuite(database: MonitorDatabase, user: StoreScope, botId: string, v: number): Promise<{ suite: Suite } | { gone: string }> {
+  const read = await database.transaction(user, async tx => {
+    const row = (await tx.query<{ spec: SubBotSpec; spec_hash: string; base_version: number | null; base_epoch: string | null; suite: Suite | null }>(
+      `SELECT spec,spec_hash,base_version,base_epoch,suite FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
+    if (!row) return { gone: "配置版本不存在" };
+    if (row.suite) return { suite: row.suite };
+    if (row.base_epoch === null) return { gone: "这个版本在 086 之前创建，没有启用依据" };
+    if (!row.spec?.trial || !row.spec.tools) return { gone: "这个版本的配置缺试跑或工具范围" };
+    const samples = (await tx.query<SampleRow>(`SELECT id,kind,prompt,checks,inputs_path,check_files,replay_use,source_task_id,source_revision,created_at
+      FROM monitor_managed_bot_samples WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
+        AND capability=(SELECT capability FROM monitor_managed_bots WHERE id=$4) ORDER BY created_at,id`, [...owner(tx), botId])).rows;
+    return { row, samples };
+  });
+  if (!("row" in read)) return read;
+  const { row, samples } = read;
+  const cases: SuiteCase[] = [{ key: "trial", layer: "trial", sampleId: null, sampleAt: null, source: null, promptDigest: sha(row.spec.trial.prompt),
+    checksDigest: requestDigest(row.spec.trial.checks), checkFilesDigest: null, inputs: { state: "none" }, replay: "allowed", required: true }];
+  const same = new Set<string>();
+  for (const s of samples) {
+    const inputs = await inspectInputs(s.inputs_path);
+    const c: SuiteCase = { key: s.id, layer: s.kind === "miss" ? "regression" : "normal", sampleId: s.id, sampleAt: s.created_at.toISOString(),
+      source: { taskId: s.source_task_id, revision: s.source_revision }, promptDigest: sha(s.prompt), checksDigest: requestDigest(s.checks),
+      checkFilesDigest: filesDigest(s.check_files), inputs, replay: s.replay_use === "isolated_replay" ? "allowed" : "forbidden", required: true };
+    const identity = JSON.stringify([c.promptDigest, c.checksDigest, c.checkFilesDigest, inputs.state, inputs.digest ?? null]);
+    if (same.has(identity)) continue;
+    same.add(identity);
+    cases.push(c);
+  }
+  const suite: Suite = { policyVersion: SUITE_POLICY_VERSION, verifierVersion: VERIFIER_VERSION, baseVersion: row.base_version, baseEpoch: Number(row.base_epoch),
+    specHash: row.spec_hash, toolsDigest: toolsDigest(row.spec), cases, overBudget: Math.max(0, cases.length - MAX_SUITE_CASES) };
+  return database.transaction(user, async tx => {
+    const set = await tx.query(`UPDATE monitor_managed_bot_versions SET suite=$3::jsonb,suite_digest=$4,policy_version=$5
+      WHERE managed_bot_id=$1 AND version=$2 AND suite IS NULL`, [botId, v, JSON.stringify(suite), requestDigest(suite), SUITE_POLICY_VERSION]);
+    const stored = (await tx.query<{ suite: Suite | null }>(`SELECT suite FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
+    if (!stored?.suite) return { gone: "配置版本不存在" };
+    if (set.rowCount) await appendAudit(tx, { action: "managed_bot.version.frozen", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
+      details: { version: v, suiteDigest: requestDigest(suite), cases: cases.length, overBudget: suite.overBudget,
+        forbidden: cases.filter(c => c.replay === "forbidden").length } });
+    return { suite: stored.suite };
+  });
+}
+
+/** Whether a frozen case may be sent to a runtime at all. A refused one is recorded with recordCaseNotRun, never skipped. */
+export function caseRunnable(c: SuiteCase): { ok: true } | { ok: false; why: string } {
+  if (c.replay === "forbidden") return { ok: false, why: "历史样本默认不拿去二次执行" };
+  if (c.inputs.state !== "none" && c.inputs.state !== "complete") return { ok: false, why: INPUT_WORDS[c.inputs.state] + (c.inputs.detail ? `（${c.inputs.detail}）` : "") };
+  return { ok: true };
+}
+
+/**
+ * A case that is not run (refused, or its inputs failed copyFrozenInputs) gets a run row of its own: UNKNOWN with the
+ * reason, under the send_id driveVersion would use, so no later drive sends it and the verdict says 缺测, not 通过.
+ */
+export async function recordCaseNotRun(tx: StoreTransaction, botId: string, v: number, upstreamBotId: string, c: SuiteCase, why: string) {
+  await tx.query(`INSERT INTO monitor_managed_bot_runs (organization_id,project_id,user_id,id,managed_bot_id,version,kind,sample_id,send_id,status,finished_at,evidence)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'UNKNOWN',clock_timestamp(),$10::jsonb) ON CONFLICT (send_id) DO NOTHING`,
+    [...owner(tx), randomUUID(), botId, v, c.layer === "trial" ? "trial" : "sample", c.sampleId, caseSendId(upstreamBotId, c.key),
+      JSON.stringify([{ name: "未执行", ok: false, detail: why.slice(0, 300) }])]);
+}
+
+export type CaseOutcome = "passed" | "failed" | "not_run" | "unknown" | "pending";
+export interface SuiteVerdict { state: "pass" | "fail" | "held" | "pending"; reason: string; cases: { key: string; outcome: CaseOutcome; why?: string }[] }
+
+/**
+ * Pass only when every required case of the frozen list has a committed PASSED run. Failed, not run, unknown and
+ * still running stay apart; a missing case is never read as a pass (缺测不能通过).
+ */
+export async function suiteVerdict(tx: StoreTransaction, botId: string, v: number): Promise<SuiteVerdict> {
+  const row = (await tx.query<{ suite: Suite | null; suite_digest: string | null }>(`SELECT suite,suite_digest FROM monitor_managed_bot_versions
+    WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
+  if (!row?.suite) return { state: "held", reason: "没有冻结的试跑清单", cases: [] };
+  if (requestDigest(row.suite) !== row.suite_digest) return { state: "held", reason: "试跑清单和冻结时的摘要不一致", cases: [] };
+  const runs = (await tx.query<{ kind: string; sample_id: string | null; status: string; evidence: { detail?: string }[] | null }>(
+    `SELECT kind,sample_id,status,evidence FROM monitor_managed_bot_runs WHERE managed_bot_id=$1 AND version=$2 AND kind IN ('trial','sample')`, [botId, v])).rows;
+  const present = new Set((await tx.query<{ id: string }>(`SELECT id FROM monitor_managed_bot_samples WHERE id=ANY($1::uuid[])`,
+    [row.suite.cases.filter(c => c.sampleId).map(c => c.sampleId)])).rows.map(r => r.id));
+  const cases = row.suite.cases.map(c => {
+    const run = runs.find(r => c.layer === "trial" ? r.kind === "trial" : r.sample_id === c.sampleId);
+    if (run?.status === "PASSED") return { key: c.key, outcome: "passed" as const };
+    if (run?.status === "FAILED") return { key: c.key, outcome: "failed" as const };
+    if (run?.status === "UNKNOWN") return { key: c.key, outcome: "unknown" as const, why: run.evidence?.[0]?.detail ?? "结果不明" };
+    if (run) return { key: c.key, outcome: "pending" as const };
+    const can = caseRunnable(c);
+    if (!can.ok) return { key: c.key, outcome: "not_run" as const, why: can.why };
+    if (c.sampleId && !present.has(c.sampleId)) return { key: c.key, outcome: "not_run" as const, why: "样本已不在" };
+    return { key: c.key, outcome: "pending" as const };
+  });
+  const count = (o: CaseOutcome) => cases.filter(c => c.outcome === o).length;
+  if (count("failed")) return { state: "fail", reason: `${count("failed")} 个必测样本没通过`, cases };
+  if (row.suite.overBudget) return { state: "held", reason: `必测样本 ${row.suite.cases.length} 个，超过上限 ${MAX_SUITE_CASES} 个`, cases };
+  if (count("not_run") || count("unknown")) {
+    const why = [...new Set(cases.filter(c => c.why).map(c => c.why!))].join("；");
+    return { state: "held", reason: `缺测 ${count("not_run") + count("unknown")} 个：${why}`.slice(0, 300), cases };
+  }
+  if (count("pending")) return { state: "pending", reason: "还有样本在跑", cases };
+  return { state: "pass", reason: `${cases.length} 个必测样本全部通过`, cases };
+}
+
+// ----- the switch -----
+
+export type Activation =
+  | { state: "activated"; previous: number | null; epoch: number; expired: number[] }
+  | { state: "already" }
+  | { state: "expired"; reason: string }
+  | { state: "held"; reason: string }
+  | { state: "failed"; reason: string }
+  | { state: "pending" };
+
+interface BotLock { status: string; active_version: number | null; activation_epoch: string }
+interface VersionLock { status: string; base_version: number | null; base_epoch: string | null; spec: SubBotSpec; promoted_at: Date | null;
+  expired_at: Date | null; reason: string | null; suite_digest: string | null }
+
+/** Pure: the candidate can do more than the version in service (tools, MonitorBot tools, folder). */
+export function widens(base: Pick<SubBotSpec, "tools" | "folder" | "moniTools">, next: Pick<SubBotSpec, "tools" | "folder" | "moniTools">): boolean {
+  const all = (a: readonly string[], b: readonly string[]) => a.every(x => b.includes(x));
+  return !all(next.tools.allow, base.tools.allow) || !all(base.tools.deny, next.tools.deny) || !all(next.moniTools ?? [], base.moniTools ?? [])
+    || next.folder !== base.folder;
+}
+
+async function expireCandidates(tx: StoreTransaction, botId: string, keep: number | null, reason: string, only?: number): Promise<number[]> {
+  const gone = (await tx.query<{ version: number }>(`UPDATE monitor_managed_bot_versions SET status='REJECTED',expired_at=clock_timestamp(),reason=$3
+    WHERE managed_bot_id=$1 AND status IN ('CANDIDATE','CREATING') AND ($2::int IS NULL OR version<>$2) AND ($4::int IS NULL OR version=$4)
+    RETURNING version`, [botId, keep, reason.slice(0, 500), only ?? null])).rows.map(r => r.version).sort((a, b) => a - b);
+  if (gone.length) await appendAudit(tx, { action: "managed_bot.version.expired", objectType: "managed_bot", objectId: botId, outcome: "FAILED",
+    details: { versions: gone, reason: reason.slice(0, 300) } });
+  return gone;
+}
+
+/**
+ * Switch a candidate in (design 7.5 step 5), in the caller's transaction: lock the logical Bot and the candidate, check
+ * the candidate was made against the version and epoch in service now, that its frozen list passed in full and that it
+ * can do no more than the version it replaces; then switch, retire the old one, count the epoch up (trigger), expire
+ * every other candidate and audit, all in this transaction. Zero rows switched is never a success. Calling it again
+ * for a version it already switched in answers "already" and changes nothing.
+ */
+export async function activate(tx: StoreTransaction, botId: string, v: number, opts: { allowWidening?: boolean } = {}): Promise<Activation> {
+  const bot = (await tx.query<BotLock>(`SELECT status,active_version,activation_epoch FROM monitor_managed_bots WHERE id=$1 FOR UPDATE`, [botId])).rows[0];
+  if (!bot) return { state: "expired", reason: "子 Bot 不存在" };
+  const cand = (await tx.query<VersionLock>(`SELECT status,base_version,base_epoch,spec,promoted_at,expired_at,reason,suite_digest
+    FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2 FOR UPDATE`, [botId, v])).rows[0];
+  if (!cand) return { state: "expired", reason: "配置版本不存在" };
+  if (cand.status === "ACTIVE" || (cand.status === "RETIRED" && cand.promoted_at)) return { state: "already" };
+  if (cand.status === "REJECTED" && cand.expired_at) return { state: "expired", reason: cand.reason ?? "已过期" };
+  const expire = async (reason: string): Promise<Activation> => { await expireCandidates(tx, botId, null, reason, v); return { state: "expired", reason }; };
+  if (!["TRIAL", "ACTIVE", "CREATING"].includes(bot.status)) return expire("子 Bot 已停用或回收");
+  if (cand.status !== "CANDIDATE") return { state: "failed", reason: `这个版本现在是 ${cand.status}，不能启用` };
+  if (cand.base_epoch === null) return expire("这个版本在 086 之前创建，没有启用依据：重新生成一版");
+  if (Number(cand.base_epoch) !== Number(bot.activation_epoch) || cand.base_version !== bot.active_version)
+    return expire(`它生成之后子 Bot 已换过版本（现在是 ${bot.active_version ? "v" + bot.active_version : "没有在用的版本"}）`);
+  const verdict = await suiteVerdict(tx, botId, v);
+  if (verdict.state === "fail") return { state: "failed", reason: verdict.reason };
+  if (verdict.state === "pending") return { state: "pending" };
+  if (verdict.state === "held") {
+    await tx.query(`UPDATE monitor_managed_bot_versions SET reason=$3 WHERE managed_bot_id=$1 AND version=$2 AND reason IS DISTINCT FROM $3`, [botId, v, verdict.reason]);
+    await appendAudit(tx, { action: "managed_bot.version.held", objectType: "managed_bot", objectId: botId, outcome: "FAILED",
+      details: { version: v, reason: verdict.reason } });
+    return { state: "held", reason: verdict.reason };
+  }
+  if (bot.active_version && !opts.allowWidening) {
+    const base = (await tx.query<{ spec: SubBotSpec }>(`SELECT spec FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, bot.active_version])).rows[0];
+    // A version whose tools cannot be compared is treated as wider (never let in without the owner).
+    if (!base?.spec?.tools || !cand.spec?.tools || widens(base.spec, cand.spec))
+      return { state: "failed", reason: "新版本能做的比现在多（工具或目录），要主人确认" };
+  }
+  const moved = await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp()
+    WHERE managed_bot_id=$1 AND version=$2 AND status='CANDIDATE'`, [botId, v]);
+  if (moved.rowCount !== 1) throw new Error("ACTIVATION_LOST");
+  if (bot.active_version) await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp()
+    WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
+  const switched = (await tx.query<{ activation_epoch: string }>(`UPDATE monitor_managed_bots SET status='ACTIVE',active_version=$2,updated_at=clock_timestamp()
+    WHERE id=$1 AND activation_epoch=$3 RETURNING activation_epoch`, [botId, v, bot.activation_epoch])).rows[0];
+  if (!switched) throw new Error("ACTIVATION_LOST");
+  const expired = await expireCandidates(tx, botId, v, `v${v} 已启用，它不再是基于在用版本的候选`);
+  await appendAudit(tx, { action: "managed_bot.version.promoted", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
+    details: { version: v, previous: bot.active_version, epoch: Number(switched.activation_epoch), suiteDigest: cand.suite_digest, expired } });
+  return { state: "activated", previous: bot.active_version, epoch: Number(switched.activation_epoch), expired };
+}
+
+/**
+ * Roll back (design 7.5 step 6): point new tasks at an earlier kept version. The epoch counts up like any switch, so
+ * a candidate made before (even one based on the version rolled back to) can never come in later; all of them expire.
+ */
+export async function rollbackTo(tx: StoreTransaction, botId: string, to: number): Promise<{ from: number | null; to: number; epoch: number; expired: number[] }> {
+  const bot = (await tx.query<BotLock>(`SELECT status,active_version,activation_epoch FROM monitor_managed_bots WHERE id=$1 FOR UPDATE`, [botId])).rows[0];
+  const target = (await tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2 FOR UPDATE`, [botId, to])).rows[0];
+  if (!bot || !target || !["RETIRED", "ACTIVE"].includes(target.status)) throw Object.assign(new Error("只能回退到仍保留的已验证版本。"), { statusCode: 409 });
+  if (bot.active_version === to) return { from: to, to, epoch: Number(bot.activation_epoch), expired: [] };
+  await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`,
+    [botId, bot.active_version]);
+  await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp(),retired_at=NULL WHERE managed_bot_id=$1 AND version=$2`, [botId, to]);
+  const epoch = Number((await tx.query<{ activation_epoch: string }>(`UPDATE monitor_managed_bots SET active_version=$2,status='ACTIVE',updated_at=clock_timestamp()
+    WHERE id=$1 RETURNING activation_epoch`, [botId, to])).rows[0]!.activation_epoch);
+  const expired = await expireCandidates(tx, botId, to, `已回退到 v${to}，回退前生成的候选不再启用`);
+  await appendAudit(tx, { action: "managed_bot.version.rollback", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
+    details: { from: bot.active_version, to, epoch, expired } });
+  return { from: bot.active_version, to, epoch, expired };
+}
