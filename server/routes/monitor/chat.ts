@@ -1,5 +1,6 @@
 import { verifiedFiles } from "../../monitor/verified-files-sql.ts";
-import { fileMessage, type FileCheck } from "../../monitor/task-files.ts";
+import { CHANGED_RESULT, fileMessage, type FileCheck } from "../../monitor/task-files.ts";
+import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acceptance.ts";
 import { backfillMainQueries, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
 import { activeTargets, beginRouting, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
@@ -143,7 +144,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     if (found.rowCount) chat.acceptedRequestId = pendingRequestId;
   }
   const result = await tx.query<{
-    delivery: {title:string;checks:FileCheck[];summary:string|null} | null;
+    delivery: {title:string;checks:FileCheck[];summary:string|null;told:boolean;taskId:string;revision:number;attempt:number;
+      workspace:string;passed:CheckResult[]|null} | null;
     requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT";
     replyTo: ChatMessage["replyTo"] | null;
     quotedEvent: {id:string;title:string}|null; run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
@@ -166,9 +168,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       UNION ALL
       SELECT v.result_id,NULL,NULL,
         -- Flywheel P0-04 / R3 P2-3 (r20a S6): a file changed after the pass is not told as done (verified-files-sql.ts).
-        CASE WHEN v.result_status='DONE' AND EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=v.organization_id
-            AND s.project_id=v.project_id AND s.user_id=v.user_id AND s.task_id=v.task_id AND s.revision=v.revision AND s.changed)
-          THEN '「'||v.result_title||'」的产物在验收后被改过，现在这份没核对过，没按完成交给你。要用哪份，在主会话的结果卡上选。'
+        CASE WHEN v.result_status='DONE' AND told.changed THEN '「'||v.result_title||'」${CHANGED_RESULT}'
         WHEN v.result_status='DONE' THEN
           concat_ws(E'\\n', '「'||v.result_title||'」已完成。',
             CASE WHEN report.status='blocked' THEN '验收通过，但执行者报告了问题：'||report.why
@@ -177,15 +177,22 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         ELSE '「'||v.result_title||'」未完成。'||coalesce(nullif(v.result_summary,''),report.why,'') END,
         '[]'::jsonb,v.result_at,v.result_at,NULL,NULL,NULL,'RESULT',
         CASE WHEN files.checks IS NOT NULL THEN jsonb_build_object('title',v.result_title,'checks',files.checks,
-          'summary',CASE WHEN report.status='done' THEN report.summary END) END
+          'summary',CASE WHEN report.status='done' THEN report.summary END,
+          'told',told.changed IS NOT NULL,'taskId',v.task_id,'revision',v.revision,'attempt',v.result_attempt,'workspace',files.workspace_path,
+          'passed',(SELECT ar.checks FROM monitor_task_acceptance_results ar WHERE ar.organization_id=v.organization_id
+            AND ar.project_id=v.project_id AND ar.user_id=v.user_id AND ar.task_id=v.task_id AND ar.task_revision=v.revision
+            AND ar.attempt=v.result_attempt AND ar.verdict='PASSED')) END
       FROM monitor_task_revisions v
       JOIN monitor_tasks task ON task.organization_id=v.organization_id AND task.project_id=v.project_id
         AND task.user_id=v.user_id AND task.id=v.task_id
       LEFT JOIN monitor_task_reports report ON report.organization_id=v.organization_id AND report.project_id=v.project_id
         AND report.user_id=v.user_id AND report.task_id=v.task_id AND report.task_revision=v.revision AND report.attempt=v.result_attempt
       LEFT JOIN LATERAL (${verifiedFiles}) files ON true
+      -- told.changed: NULL before the result is told (no delivery snapshot yet), else whether a judged file had changed.
+      LEFT JOIN LATERAL (SELECT bool_or(s.changed) AS changed FROM monitor_delivery_snapshots s WHERE s.organization_id=v.organization_id
+        AND s.project_id=v.project_id AND s.user_id=v.user_id AND s.task_id=v.task_id AND s.revision=v.revision) told ON true
       WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id IS NOT NULL
-        AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND files.checks IS NOT NULL))
+        AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND (files.checks IS NOT NULL OR told.changed)))
     )
     SELECT request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",delivery,reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt",
       (SELECT jsonb_build_object('id',e.id,'title',e.title) FROM monitor_events e
@@ -201,7 +208,11 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
   for (const row of turns) {
     if (row.noticeKind === "RESULT") {
       const d = row.delivery;
-      const message = d && fileMessage(d.title, d.checks, d.summary);
+      // R3 merge (r20e S6): until the result is told (local-reminders.ts deliveryOf writes the snapshot) the judged
+      // files are compared here, so a file changed after its pass is never shown as 已完成 with a download.
+      // shortcut: a result that is never told (a sub-session follow-up, a monitor) is hashed on every read; cache it if that costs.
+      const moved = d && !d.told && d.passed ? (await deliveryCheck(d.workspace, d.taskId, d.revision, { attempt: d.attempt, checks: d.passed }))?.changed.length : 0;
+      const message = moved ? { content: `「${d!.title}」${CHANGED_RESULT}` } : d && fileMessage(d.title, d.checks, d.summary);
       messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,...(message || {content:row.answer!})});
       continue;
     }

@@ -1457,6 +1457,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await q<{ choice: string }>("SELECT choice FROM monitor_delivery_snapshots WHERE task_id=$1", [swapped.id])).map(r => r.choice)).toEqual(["passed"]);
       expect((await api("GET", "/reminders")).json<{ items: { task: { id: string } | null; choice?: unknown; chosen?: string }[] }>()
         .items.find(r => r.task?.id === swapped.id)).toMatchObject({ chosen: "用通过验收的那份" });
+      // r20e S6: read before the result is told (no snapshot yet), the chat compares the files itself: the changed one is
+      // not 已完成 in either conversation, the unchanged one is.
+      await q("DELETE FROM monitor_delivery_snapshots WHERE task_id=ANY($1::uuid[])", [[swapped.id, kept.id]]);
+      expect(await said(swapped.id)).toContain("验收后被改过");
+      expect(await said(swapped.id)).not.toContain("已完成");
+      expect(await said(kept.id)).toContain("已完成");
     } finally {
       fake.hooks.sub = sub;
       if (saved === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = saved;
