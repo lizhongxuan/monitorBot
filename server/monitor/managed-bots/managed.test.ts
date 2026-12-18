@@ -15,7 +15,8 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs, enqueueJob } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
-import { TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
+import { createMainBotSession, TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
+import { beginRouting, ConcurrentMessages } from "../../routes/monitor/concurrent-messages.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
@@ -2016,4 +2017,43 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(brief).toContain("keep 和 review");
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
+
+  it("uses the model's decision and preceding answers even for identical questions", async () => {
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    const chat = await database.transaction(user, async tx => {
+      const id = await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+      await savePreference(tx,{topic:"简答",value:"先给结论"});
+      return id;
+    });
+    const replies: string[] = [];
+    const ask = async (message:string) => {
+      const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",
+        message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+      // One send, then an inspection and a redundant poll after re-open.
+      for (let i=0; i<3; i++) {
+        const router = new ConcurrentMessages(database,origin,async (_,out)=>{ replies.push(out.message ?? ""); });
+        router.start(actor,routingId);
+        await router.close();
+      }
+      return q("SELECT status,answer,routing->>'action' AS action FROM monitor_chat_turns WHERE id=$1",[routingId]);
+    };
+    const calls=fake.messages.length;
+    const question="你还会做什么?";
+    const answer="可以帮你列出读书会的讨论提纲。";
+    const next="还可以按章节设计几个互动问题。";
+    plans.set(question,()=>({action:"answer",text:answer}));
+    expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer}]);
+    expect(fake.messages.slice(calls)).toEqual([expect.objectContaining({bot:"planner",text:expect.stringContaining("先给结论")})]);
+    expect(fake.messages[calls]!.text).toContain('"action":"answer"');
+    plans.set(question,()=>({action:"answer",text:next}));
+    expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer:next}]);
+    expect(fake.messages[calls+1]!.text).toContain(answer);
+    expect(fake.messages).toHaveLength(calls+2);
+    expect(replies).toHaveLength(0);
+    plans.set(question,()=>({action:"chat"}));
+    expect(await ask(question)).toMatchObject([{status:"SUBMITTING",action:"chat"}]);
+    expect(replies).toEqual([expect.stringContaining(answer)]);
+    expect(replies[0]).toContain(next);
+  });
 });

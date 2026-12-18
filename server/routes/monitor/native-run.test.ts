@@ -205,6 +205,8 @@ describe("Kiro ACP integration",()=>{
     expect(asksFileContent(ask.text)).toBe(true);
     expect(asksFileContent("今天天气怎么样")).toBe(false);
     expect(unreadFileNote("第一行是 hello",[ask] as never)).toBe(UNREAD_FILE+"第一行是 hello");
+    expect(unreadFileNote("缓存是临时存储。",[ask] as never,"缓存是什么？")).toBe("缓存是临时存储。");
+    expect(unreadFileNote("第一行是 hello",[],ask.text)).toBe(UNREAD_FILE+"第一行是 hello");
     const read={id:"a",at:2,role:"bot",kind:"activity",tool:{name:"read_file",input:'{"path":"/tmp/canary.txt"}',ok:true}};
     expect(unreadFileNote("第一行是 CANARY",[ask,read] as never)).toBe("第一行是 CANARY");
     expect(unreadFileNote("你好",[{...ask,text:"你好"}] as never)).toBe("你好");

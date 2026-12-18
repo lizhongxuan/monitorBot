@@ -1169,7 +1169,7 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .work-sources li + li { border-top: 1px solid var(--line); }
 .work-sources a { color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; }
 .work-sources a:hover, .work-sources a:focus-visible { text-decoration: underline; }
-.work-sources small, .work-clip { color: var(--muted); font-size: 12px; }
+.work-sources small { color: var(--muted); font-size: 12px; }
 .work-sources p { margin: 0; color: var(--text); }
 .work-page > *, .work-sec > *, .work-io { min-width: 0; overflow-wrap: anywhere; }
 .work-back{justify-self:start;display:inline-flex;align-items:center;gap:4px;font-size:13px}
@@ -3022,7 +3022,7 @@ function workDetailHtml(j,r,groups,key){
     </h1>
     ${x.line&&!(x.text||"").trim().startsWith(x.line.replace(/…$/,""))?`<p class="work-gist">${esc(x.line)}</p>`:''}
     ${j.mainQuery&&x.result&&x.text?sec('查询结果',demoReply(x.text)):x.text?workLong(x.text):''}
-    ${x.sources?sec('搜索结果',`<ul class="work-sources">${x.sources.map(v=>`<li><small>${esc(new URL(v.url).hostname)}</small><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a><p>${esc(v.snippet)}</p></li>`).join('')}</ul>`)+sourceDetails('调用记录',`<code>web_search</code>${workIo('参数',{text:JSON.stringify({query:x.line},null,2)})}${workIo('返回',{text:JSON.stringify({results:x.sources},null,2)})}`):sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
+    ${x.sources?sec('搜索结果',`<ul class="work-sources">${x.sources.map(v=>`<li><small>${esc(new URL(v.url).hostname)}</small><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a><p>${esc(v.snippet)}</p></li>`).join('')}</ul>`):sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
     ${sec('验收依据',x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}${c.note?`（${esc(c.note)}）`:''}</li>`).join('')}</ul>`:'')}
     ${sec('相关文件',x.files?.length?`<dl class="work-files">${x.files.map(([l,p])=>`<div><dt>${esc(l)}</dt><dd><code>${esc(p)}</code></dd></div>`).join('')}</dl>`:'')}
     ${sec('卡的结果',x.answered?`<p>${esc(x.answered)}</p>`:'')}
@@ -3991,7 +3991,7 @@ function showDemoReply(messages){
   }
   frame(started);
 }
-// 离线演示仅查询当前标签页。真实对话沿用 OpenMausBot 的同一线程。
+// 离线演示仅使用本页样例。实际对话等待时显示「正在回复…」，由模型结合上下文作答。
 const chatExamples={task:'帮我跟进候选版本的发版核对，有结论告诉我。',progress:'查看任务',explain:'连接超时和连接被拒绝有什么区别？',lookup:'现在有哪些未关闭的告警？'};
 function asksForMonitor(text){
   if(/不要|不用|不想|无需|不需要|别再|取消|只查|仅查|如何|怎么|为什么|什么是|举例|解释|翻译|改写|总结|[?？]/.test(text))return false;
@@ -4019,8 +4019,6 @@ function demoAnswer(t,text,reply){
   delete t.lastLookup;
   const name=currentBot().name.trim();
   if(/^(你好|您好|嗨|hi|hello)[！!。]?$/i.test(text))return reply('你好，我是 '+name+'。有什么事交给我？');
-  if(/^(帮助|你是谁|你能干嘛|你能做什么|能做什么|介绍一下自己)[？?！!。]?$/.test(text))
-    return reply('我是 '+name+'，你的个人助理。你交代的事我会安排好、跟到底，进度随时能看；需要你拍板的，我会先问你。');
   if(text===chatExamples.task){
     return reply('好，我去核对这次候选版本的发版，有结论发你。');
   }

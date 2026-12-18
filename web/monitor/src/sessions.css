@@ -430,13 +430,12 @@
 .work-item.flash { animation: work-flash 1.2s ease-out; border-radius: 10px; }
 @keyframes work-flash { from { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 40%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
 .work-page { display: grid; gap: 10px; }
-.work-call .source-body { display: grid; gap: 10px; }
 .work-sources { list-style: none; padding: 0; margin: 0; }
 .work-sources li { display: grid; gap: 4px; padding: 10px 0; overflow-wrap: anywhere; line-height: 1.6; }
 .work-sources li + li { border-top: 1px solid var(--edge); }
 .work-sources a { color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none; }
 .work-sources a:hover, .work-sources a:focus-visible { text-decoration: underline; }
-.work-sources small, .work-clip { color: var(--muted); font-size: 12px; }
+.work-sources small { color: var(--muted); font-size: 12px; }
 .work-sources p { margin: 0; color: var(--text); }
 .work-page > *, .work-sec > *, .work-io { min-width: 0; overflow-wrap: anywhere; }
 .task-main .work-back { justify-self: start; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; padding: 2px 0; }
