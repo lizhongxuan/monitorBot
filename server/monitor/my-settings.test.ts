@@ -578,6 +578,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     calls.length = 0;
     expect(await flushChannelSends(database, user, secret, fake, now + 120_000 + 7200_000 - 4 * 60_000)).toBe(1);
     expect(calls.map(c => c.url.includes("tenant_access_token"))).toEqual([true, false]);
+    // A lost receipt can be retried only with the same IM uuid, within its window.
+    const accepted = new Set<string>();
+    await tx(t => queueChannelSend(t, { ref: "alert:lost", tier: "alert", title: "断线" }));
+    for (const lost of [true, false]) {
+      await flushChannelSends(database, user, secret, async (url, init) => {
+        if (url.includes("tenant_access_token")) return fake(url, init);
+        const { uuid } = JSON.parse(init.body);
+        expect(uuid).toBeTruthy();
+        accepted.add(uuid);
+        if (lost) throw Error("lost");
+        return fake(url, init);
+      }, now + 7400_000);
+      await q("UPDATE monitor_channel_sends SET next_attempt_at=now() WHERE ref='alert:lost'");
+    }
+    expect(accepted.size).toBe(1);
+    expect(await q("SELECT outcome,attempts FROM monitor_channel_sends WHERE ref='alert:lost'")).toEqual([{ outcome: "SENT", attempts: 2 }]);
     // A wrong secret: no message is sent, the row says why (and is not retried into a flood).
     forgetChannelTokens();
     await tx(async t => {
@@ -686,6 +702,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     await tx(t => disablePlugin(t, "ghpoll", "owner", null));
   });
 
+  it("binds queued alerts to the approved recipient, checks cards again and never replays uncertain webhook sends", async () => {
+    const { flushChannelSends } = await import("./channels.ts");
+    const cfg = (to: string) => JSON.stringify({ ...FEISHU, id: "receiver", needs: [], endpoints: [{ method: "POST", url: "https://channel.invalid/" + to }] });
+    await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
+    await q(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by)
+      VALUES ($1,$2,$3,'receiver','channel','测试',1,$4::jsonb,repeat('c',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, cfg("A")]);
+    const queue = (ref: string) => tx(t => queueChannelSend(t, { ref, tier: ref.startsWith("ask:") ? "decision" : "alert", title: ref }));
+    await queue("alert:old");
+    await q("UPDATE monitor_plugins SET status='DISABLED' WHERE id='receiver'");
+    await q("UPDATE monitor_plugins SET manifest=$1, version=2,status='ACTIVE',manifest_hash=repeat('b',64) WHERE id='receiver'", [cfg("B")]);
+    await queue("ask:" + randomUUID());
+    await queue("alert:new");
+    const sent: string[] = [];
+    const flush = () => flushChannelSends(database, user, config().sessionSecret, async (url, init) => {
+      sent.push(url + JSON.parse(init.body).content.text);
+      throw Error("connection lost after acceptance");
+    });
+    await flush(); await flush();
+    expect(sent).toEqual(["https://channel.invalid/Balert:new"]);
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE plugin_id='receiver' ORDER BY created_at"))
+      .toEqual([{ outcome: "SKIPPED_STALE" }, { outcome: "SKIPPED_STALE" }, { outcome: "UNKNOWN" }]);
+  });
+
   it("P2-1: a send is claimed: two passes at once send it once; it is sent on the pass the wake starts, not on a 60 s sweep", async () => {
     const { channelPass } = await import("./channels.ts");
     await q("UPDATE monitor_plugins SET status='DISABLED' WHERE kind='channel'");
@@ -693,8 +732,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
       VALUES ($1,$2,$3,'claimch','channel','认领渠道',1,$4::jsonb,repeat('c',64),'ACTIVE','owner')`, [ORG, PROJECT, USER, JSON.stringify({ ...FEISHU, id: "claimch", needs: [] })]);
     await tx(t => queueChannelSend(t, { ref: "alert:claim", tier: "alert", title: "支付监控 · 单笔 9900 元" }));
     let calls = 0;
-    // The first pass holds its claimed row (its send waits) until the second pass has run to its end: the second finds
-    // the row locked, skips it and sends nothing; then the first finishes. Order comes from the promises, no sleep.
+    // The committed claim is visible and unlocked while the first sender waits.
     let release!: () => void;
     const held = new Promise<void>(r => { release = r; });
     let claimed!: () => void;
@@ -702,6 +740,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const send = async () => { calls++; claimed(); await held; return { status: 200, text: async () => "{}" }; };
     const a = channelPass(database, worker, config().sessionSecret, send);
     await inSend;
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref='alert:claim' FOR UPDATE NOWAIT")).toEqual([{ outcome: "SENDING" }]);
     const b = await channelPass(database, worker, config().sessionSecret, send);
     release();
     const sent = (await a) + b;
