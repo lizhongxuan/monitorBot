@@ -3,10 +3,10 @@ import { captureFrame, prepareAttachment } from "./composer-tools";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ChatActionCard } from "./ChatActionCard";
 import { MarkdownReply } from "./MarkdownReply";
-import { readDraft, saveDraft, beginMessage, finishMessage } from "./draft-storage";
+import { readDraft, saveDraft, beginMessage, finishMessage, clearOutgoing, readOutgoing, saveOutgoing } from "./draft-storage";
 import { chatApi, MonitorApiError } from "./api";
 import type { MonitorEvent } from "./types";
-import type { ChatAttachment, ChatDetail, ChatReference, ChatTask } from "./chat-contract";
+import type { ChatAttachment, ChatDetail, ChatReference, ChatTask, SendChatBody } from "./chat-contract";
 import { isReminder, reminderExample, reminderTitle } from "./chat-intent";
 import { Reminder, useReminders } from "./Reminder";
 import "./chat.css";
@@ -264,16 +264,23 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     if (!visible) return;
     const controller = new AbortController();
     // Rereview P1-N1: read in the background too, so a new 等你决定 card rings (tab title, system notice) like an alert.
-    const load = () => pendingApi.get(controller.signal).then(next => {
+    let loading = false;
+    const load = () => {
+      if (loading) return;
+      loading = true;
+      void pendingApi.get(controller.signal).then(next => {
+      if (controller.signal.aborted) return;
       ringPending(pendingSeen.current, next.total); pendingSeen.current = next.total; setPending(next);
-    }, () => undefined);
+      }, () => undefined).finally(() => { loading = false; });
+    };
     load();
-    // F3 (round 2): the 等你决定 count must match across windows within 5 s (test case P12). The task list already
-    // polls every 5 s and reloads this count when a task changes, but a card answered in another window that is not a
-    // task (an ask, the revoke card) only moved this standalone poll — at 15 s it lagged. Poll it at 5 s too.
-    const timer = window.setInterval(load, PENDING_POLL_MS);
+    let tick = 0;
+    const timer = window.setInterval(() => { if (!document.hidden || ++tick % 8 === 0) load(); }, PENDING_POLL_MS);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [visible, waitingCount, pendingTick, pendingTasks]);
+  const cardIds = (kind: PendingItem["kind"]) => pending?.items?.filter(i => i.kind === kind).map(i => i.id).join();
+  const taskCards = cardIds("task");
+  useEffect(() => { if (taskCards !== undefined) data.poke(); }, [taskCards]);
   // D1: the jump button shows only when no waiting card here is at least half in view.
   const [cardSide, setCardSide] = useState<"in" | "up" | "down">("in");
   useEffect(() => {
@@ -317,6 +324,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   }
   const text = texts[textKey] ?? readDraft(scope + "input:" + textKey);
   const inputKey = scope + "input:" + textKey;
+  const [, redrawOutgoing] = useState(0);
+  const outbound = readOutgoing(inputKey);
   const setTextFor = (key: string, value: string) => {
     setTexts(current => ({ ...current, [key]: value }));
     const storageKey = scope + "input:" + key;
@@ -327,7 +336,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const active_ = reminder.selected || reminder.draft;
   const showReminder = isMain && active_;
   // A 「+」 session starts on the same welcome as the main session.
-  const empty = (isMain || !!row?.direct) && !chat?.messages.length && !showReminder && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
+  const empty = (isMain || !!row?.direct) && !chat?.messages.length && !showReminder && !outbound && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
   const paused = chat?.status === "WAITING_APPROVAL";
   const autoWaiting = chat?.status === "WORKING" || chat?.status === "SUBMITTING";
@@ -336,7 +345,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const tool = tools[textKey];
   // Tools need a chat bound to a local Bot profile (the server refuses others).
   const canUseTools = !!chat?.nativeBot && !readOnly;
-  const editingLocked = busy === "正在发送…" || busy === "读取对话…";
+  const editingLocked = busy === "读取对话…";
   const subs = subBots(data.rows);
   // Rows are rebuilt each render; publish only when what ⌘K shows changed.
   const finderKey = JSON.stringify(finderSessions(data.rows));
@@ -527,15 +536,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
 
   async function exchange(operation: Promise<ChatDetail>, activity: string, before = false, sentId?: string) {
     const rev = ++sessionRevision.current;
-    const key = inputKey, sentText = text, sentKey = textKey, main = isMain;
+    const key = inputKey, sentKey = textKey, main = isMain;
     setBusy(activity);
     setProblem("");
     try {
       const next = await operation;
-      // A late reply from another conversation may clear only the exact draft it sent.
-      if (sentId && finishMessage(key, sentId, sentText)) {
-        setTexts(current => (current[sentKey] ?? sentText) === sentText ? { ...current, [sentKey]: "" } : current);
-      }
+      if (sentId) { clearOutgoing(key, sentId); redrawOutgoing(n => n + 1); }
       if (main && !mainId) { setMainId(next.id); setMainResolved(true); }
       // A hand-over opens sub-sessions at once (UI P0-1); the first send may also have created the main Bot.
       if (sentId && main) { setListRevision(n => n + 1); void refreshAssistantStatus(); }
@@ -551,10 +557,18 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         if (sentId && next.messages.findLast(m => m.role !== "NOTICE")?.references?.some(r => r.kind === "request")) refresh();
       }
     } catch (e) {
-      // Test case K7: a send whose answer was lost (no connection, or timed out) may have arrived. The draft keeps its
-      // request ID, so sending it again is the same sentence, never a second task; say so instead of "check the API".
-      const unknown = !!sentId && (!(e instanceof MonitorApiError) || e.status === 408);
-      if (rev === sessionRevision.current) { revoke(e); setProblem(unknown ? "刚才那句不确定发没发出去。再点一次「发送」就行，不会发成两遍。" : errorText(e)); }
+      const unknown = !!sentId && (!(e instanceof MonitorApiError) || e.status === 408 || e.status >= 500);
+      if (sentId && !unknown) {
+        const failed = readOutgoing(key);
+        if (failed?.requestId === sentId && !readDraft(key)) {
+          clearOutgoing(key, sentId);
+          setTextFor(sentKey, failed.message);
+        }
+      }
+      if (rev === sessionRevision.current) {
+        revoke(e);
+        setProblem(unknown ? "还没收到回执。重试会沿用原请求。" : errorText(e));
+      }
       if (sentId) void refreshAssistantStatus();
     } finally {
       if (rev === sessionRevision.current) setBusy("");
@@ -597,9 +611,19 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     }));
   }
 
+  function postMessage(body: SendChatBody, retry = false) {
+    if (busy) return;
+    if (!retry && readOutgoing(inputKey)) { setProblem("上一句还没收到回执，请先核对。"); return; }
+    if (!retry) {
+      saveOutgoing(inputKey, body);
+      if (text.trim() === body.message) setText("");
+    }
+    void exchange(chatApi.send(body), "正在发送…", false, body.requestId);
+  }
+
   function sendQuery(message: string, requestId: string, localOnly: boolean) {
-    void exchange(chatApi.send({ ...(localOnly ? { localOnly: true } : {}), ...(chat ? { chatId: chat.id } : mainId && isMain ? { chatId: mainId } : {}),
-      requestId, message }), "正在发送…", false, requestId);
+    postMessage({ ...(localOnly ? { localOnly: true } : {}), ...(chat ? { chatId: chat.id } : mainId && isMain ? { chatId: mainId } : {}),
+      requestId, message });
   }
   // asMessage: 「都不是，当普通消息」 sends the typed words on as an ordinary message.
   function send(raw = text, asMessage = false) {
@@ -609,10 +633,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     if (tool?.attachment || tool?.goal) {
       if (!canUseTools || blocked) { setProblem("当前会话暂不能使用该工具。"); return; }
       const requestId = beginMessage(inputKey, message, false);
-      void exchange(chatApi.send({
+      postMessage({
         chatId: chat!.id, requestId, message,
         ...(tool.goal ? { mode: "goal" } : {}), ...(tool.attachment ? { attachment: tool.attachment } : {}),
-      }), "正在发送…", false, requestId);
+      });
       return;
     }
     // Test case K9 (X19): the server takes 20 000 characters; past that, say the limit and the way out. The box has no
@@ -874,7 +898,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     let live = true;
     revokeApi.list(revokeChat).then(r => { if (live) setRevokeCards(r.items); }, () => { if (live) setRevokeCards([]); });
     return () => { live = false; };
-  }, [revokeChat, revokeTurns, revokeTick]);
+  }, [revokeChat, revokeTurns, revokeTick, cardIds("revoke")]);
   // The last command explains an UNKNOWN ("未确认是否已停止") and shows its result.
   // On the 任务 page it is the task open there (its dock has the controls).
   const shownTask = page === "tasks" ? taskOf(pageTaskId) : activeTask;
@@ -947,11 +971,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     const timer = setInterval(async () => {
       if (document.hidden) return;
       try {
-        const next = paused && !readOnly ? await chatApi.refresh(chat.id) : await chatApi.history(chat.id);
+        const next = await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
         if (next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
-    }, isMain ? 12000 : 5000);
+    }, paused ? 500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [visible, chat, autoWaiting, busy, paused, isMain, row?.status]);
   useEffect(() => {
@@ -959,11 +983,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     if (!visible || !chat || (!autoWaiting && !hydrate) || busy || problem) return;
     const rev = sessionRevision.current;
     let cancelled = false;
-    let delay = readOnly ? 5000 : paused ? 500 : chat.nativeBot ? 1200 : 3000;
+    let delay = readOnly ? 5000 : 450;
     async function poll(current: ChatDetail) {
       if (cancelled || rev !== sessionRevision.current) return;
       try {
-        const next = !readOnly && (current.status === "WORKING" || current.status === "WAITING_APPROVAL") ? await chatApi.refresh(current.id) : await chatApi.history(current.id);
+        const next = await chatApi.history(current.id);
         if (cancelled || rev !== sessionRevision.current) return;
         if (hydrate && next.status === "WAITING_APPROVAL" && !next.pending &&
           next.messages.at(-1)?.content === current.messages.at(-1)?.content) return;
@@ -971,7 +995,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           setChat(mergeRecent(current, next));
           return;
         }
-        delay = Math.min(delay * 2, 12000);
+        if (readOnly) delay = Math.min(delay * 2, 12000);
       } catch (e) {
         if (cancelled || rev !== sessionRevision.current) return;
         if (!(e instanceof MonitorApiError && e.status === 429)) { revoke(e); setProblem(errorText(e)); return; }
@@ -1162,7 +1186,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
         {/* PA-21 review §5: new results sit under the welcome, as in the design, not above it. */}
         {isMain && <LocalReminders state={notes} items={notes.shown} status {...reminderLinks} />}
         {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
-        {isMain && <SettingAskCards name={name} openTask={openTaskSession} />}</> : <div className="mb-stream">
+        {isMain && <SettingAskCards revision={cardIds("ask") ?? ""} name={name} openTask={openTaskSession} />}</> : <div className="mb-stream">
           {/* D2 定法 8: the standing 核查助手 · 细查记录, one section per triage. */}
           {!isMain && row?.triage && <TriageLog openEvent={viewEvent} openSession={id => openChat(id)} />}
           {!isMain && row && !row.triage && !row.direct && row.ownerKind !== "legacy" && (b => <div className="sub-brief"><small>{briefHead(row, name)}{clock(row.updatedAt) && " · " + clock(row.updatedAt)}</small>
@@ -1211,7 +1235,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           {/* D2: a triage that stayed UNKNOWN: the event's own 要你看 card (counted in 等你决定 as 异常). */}
           {isMain && <TriageCards openEvent={viewEvent} openRecord={openTriage} />}
           {/* D8-D10: moni's own asks (raise a limit, install a plugin, add 飞书, a tool you turned off). */}
-          {isMain && <SettingAskCards name={name} openTask={openTaskSession} />}
+          {isMain && <SettingAskCards revision={cardIds("ask") ?? ""} name={name} openTask={openTaskSession} />}
           {cards.length > 0 && <div className="task-confirms">{cards.map(m => {
             const id = m.kind === "live" ? m.task.id : m.taskId;
             const t = taskOf(id);
@@ -1230,7 +1254,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               <button onClick={() => { const t = picking.text; setPicking(undefined); send(t, true); }}>都不是，当普通消息</button>
             </div>
           </section>}
-          {busy && <p className="mb-progress" role="status">{busy}</p>}
+          {outbound && <article className="mb-mine" role="status"><div>{outbound.message}
+            <small className="mb-receipt">{busy === "正在发送…" ? "发送中…" : "未收到回执"}</small>
+            {!busy && <><button onClick={() => postMessage(outbound, true)}>重试原消息</button>
+              <button onClick={() => { clearOutgoing(inputKey, outbound.requestId); setProblem(""); redrawOutgoing(n => n + 1); }}>不再重试</button></>}
+          </div></article>}
+          {busy && !outbound && <p className="mb-progress" role="status">{busy}</p>}
           {chat?.pending && !readOnly && <ChatActionCard action={chat.pending} key={chat.pending.id} locked={locked} who={name}
             respond={choice => {
               if (locked) return;

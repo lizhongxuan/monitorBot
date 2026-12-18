@@ -328,8 +328,23 @@ try {
     if (lost++ === 0) { await route.fetch(); return route.fulfill({ status: 503, body: "" }); }
     return route.continue();
   });
+  await page.evaluate(() => {
+    window.startedSend = 0;
+    document.addEventListener("keydown", e => { if (e.key === "Enter") window.startedSend = performance.now(); }, { once: true, capture: true });
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(".mb-mine .mb-receipt")?.textContent.includes("发送中")) {
+        window.echoMs = performance.now() - window.startedSend;
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   await field().press("Enter");
+  await field().fill("下一句草稿");
   await page.locator(".mb-compose [role=alert]").waitFor();
+  const ms = await page.evaluate(() => window.echoMs);
+  console.log("optimistic echo ms", ms);
+  assert(ms >= 0 && ms < 100);
   const state = await context.storageState();
   await context.close();
   context = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: state });
@@ -337,15 +352,16 @@ try {
   await page.goto(url + "/#chat/main");
   await page.getByLabel("给 小助 发消息").waitFor();
   await ready();
-  assert.equal(await field().inputValue(), "现在有哪些未关闭的告警？");
-  await field().press("Enter");
-  // The first attempt was committed before its reply was lost; wait for the retry's reply.
-  await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "", null, { timeout: 20000 });
+  assert.equal(await field().inputValue(), "下一句草稿");
+  const retry = page.getByRole("button", { name: "重试原消息" });
+  await retry.click();
+  await page.locator(".mb-mine .mb-receipt").filter({ hasText: /发送中|未收到回执/ }).waitFor({ state: "hidden" });
   const retries = sent.filter(s => s.message === "现在有哪些未关闭的告警？");
   assert.equal(retries.length, 2);
   assert.equal(retries[0].requestId, retries[1].requestId);
   assert.equal(await page.locator(".mb-mine").filter({ hasText: "现在有哪些未关闭的告警？" }).count(), 1);
-  assert.equal(await field().inputValue(), "");
+  assert.equal(await field().inputValue(), "下一句草稿");
+  await field().fill("");
 
   // Old links: #chat/<id> opens that chat as a read-only sub-session, #chat/main the main session.
   await page.goto(url + "/#chat/" + legacyId);

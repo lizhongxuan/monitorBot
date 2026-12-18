@@ -1,3 +1,5 @@
+import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
+import { localActor } from "../../monitor/personal.ts";
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
 import { FALLBACK_NOTE,gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
 import { ensureMainTools } from "./main-tools.ts";
@@ -625,6 +627,87 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
   });
 }
 
+// Both the background service and a manual refresh inspect the existing thread only.
+// The database CAS in runTurn is the cross-process authority for answers and claims.
+async function inspectChat(deps: Deps, actor: Actor, id: string) {
+  const { database, config } = deps;
+  const turn = await database.transaction(storeScope(actor), async tx => {
+    const chat = await head(tx, id);
+    if (!chat) reject(404, "对话不存在或不可见。");
+    // Retest E P1-8 / P1-10: a turn left SUBMITTING (the process stopped mid-send), SUBMIT_UNKNOWN, or waiting on a
+    // card it already answered and never heard back from, kept the main session read-only for good. Three minutes
+    // after the message it ends FAILED with a plain line, so the owner can send again.
+    // Retest N13: a turn that still has a live thread is re-queried first (below); only a turn that cannot be
+    // re-queried (no thread, or a SUBMIT_UNKNOWN with no run to poll) ends at 3 minutes. A re-queryable turn is
+    // given much longer (15 minutes) as a last-resort backstop, so a slow-but-alive turn is not killed early.
+    if (["SUBMIT_UNKNOWN", "WAITING_APPROVAL"].includes(chat.status) && !(chat.status === "WAITING_APPROVAL" && chat.run?.pending)) {
+      const requeryable = !!chat.thread && (["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && !!chat.run));
+      const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
+        WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-make_interval(mins=>$6)`,
+        [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
+      if (ended.rowCount) return;
+    }
+    // Test case K5 (fix round 1): the 15-minute backstop above never covered WORKING, so a turn the executor
+    // never ends (OpenMausBot does end a silent model after its own timeout; a hung engine may not) kept the
+    // spinner turning for good. A main-session turn still WORKING 15 minutes after the message ends FAILED with
+    // a plain line and a next step, and its upstream turn is stopped so the next message is not queued behind it.
+    if (chat.status === "WORKING" && chat.thread && chat.botId?.startsWith("native:")) {
+      const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
+        WHERE ${scoped} AND id=$4 AND status='WORKING' AND created_at < now()-make_interval(mins=>15)`,
+        [...owner(tx), chat.turnId, SLOW_TURN]);
+      if (ended.rowCount) return { stop: { bot: chat.botId.split("/").at(-1)!, thread: chat.thread } };
+    }
+    // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
+    if (!chat.thread || !(["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && chat.run))
+      || await isLegacy(tx, chat.id)) return;
+    if(chat.botId?.startsWith("native:")){
+      const origin=config.localTaskOrigin;
+      if(!origin||!enabled(config,actor))reject(403,"此工作区未开放原生助手。");
+      const profile=(await bindings(tx,origin)).find(p=>prefix(origin)+p.id===chat.botId);
+      if(!profile||!chat.run)reject(409,"无法确认原助手。");
+      if(chat.run.respondingAt && Date.now()-chat.run.respondingAt<60000)return;
+      return {manual:chat.status==="WAITING_APPROVAL" || !!chat.run.respondingAt,id:chat.id,turnId:chat.turnId,version:chat.version,thread:chat.thread,botId:chat.botId,profile,run:chat.run};
+    }
+    const botId = checkBot(config, chat.botId);
+    // Reading the existing thread must not consume the budget for sending messages.
+    await reserve(tx, config, "inspect:" + botId);
+    return { id: chat.id, turnId: chat.turnId, version: chat.version, thread: chat.thread, botId };
+  });
+  if (turn && "stop" in turn) {
+    // Best effort: a stop that does not arrive leaves the upstream turn to end on its own; the owner's turn has ended.
+    if (config.localTaskOrigin) await native(config.localTaskOrigin, "bots/" + turn.stop.bot + "/interrupt", { threadId: turn.stop.thread }).catch(() => undefined);
+  } else if (turn) await runTurn(deps, actor, turn);
+}
+
+const inspections = new WeakMap<MonitorDatabase, Map<string, Promise<void>>>();
+async function inspectOnce(deps: Deps, actor: Actor, id: string) {
+  let active = inspections.get(deps.database);
+  if (!active) { active = new Map(); inspections.set(deps.database, active); }
+  const key = JSON.stringify([actor.organizationId, actor.projectId, actor.userId, id]);
+  const existing = active.get(key);
+  if (existing) return existing;
+  const job = inspectChat(deps, actor, id);
+  active.set(key, job);
+  try { await job; } finally { active.delete(key); }
+}
+
+export async function followChats(deps: Deps) {
+  const { config, database } = deps;
+  const actors: Actor[] = config.personal ? [localActor(config.personal, "")] : config.localFixtureAuth
+    ? fixtureIdentities.map(f => ({ ...f, userId: f.id, authMode: "fixture", csrfToken: "" })) : [];
+  for (const actor of actors) {
+    if (!hasRole(actor, "operator", "admin", "reviewer")) continue;
+    const due = await database.transaction(storeScope(actor), tx => tx.query<{ id: string }>(
+      `SELECT chat_id AS id FROM monitor_chat_turns WHERE ${scoped}
+        AND (status='WORKING' OR (status='SUBMITTING' AND updated_at<now()-interval '45 seconds')
+          OR status='SUBMIT_UNKNOWN' OR (status='WAITING_APPROVAL' AND native_run->'pending' IS NULL))
+        ORDER BY updated_at LIMIT 20`, owner(tx)));
+    for (const { id } of due.rows) {
+      await inspectOnce(deps, actor, id).catch(() => { /* The next pass rechecks the same persisted turn. */ });
+    }
+  }
+}
+
 export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
   // A monitoring bot can require structured responses. Override its identity only for
   // chat. Keep the deployment transport, and never reuse a thread across bot IDs.
@@ -636,6 +719,18 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     ? { ...base, openMausBotBotId: base.chatBotId, openMausBotApiKey: base.chatBotApiKey }
     : base;
   const deps = { database, config };
+  let timer: NodeJS.Timeout | undefined, active: Promise<void> | undefined;
+  app.addHook("onListen", async () => {
+    if (!config.personal && !config.localFixtureAuth) return;
+    const tick = () => {
+      if (active) return;
+      active = followChats(deps).catch(() => app.log.warn("无法续查本机对话，将重试")).finally(() => { active = undefined; });
+    };
+    timer = setInterval(tick, 750);
+    timer.unref();
+    tick();
+  });
+  app.addHook("onClose", async () => { clearInterval(timer); await active; });
   await app.register(async routes => {
     routes.addHook("preHandler", async (request, reply) => {
       const actor = requestActor(request);
@@ -787,52 +882,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     });
     routes.post<Resource>("/api/monitor/chats/:id/refresh", { schema: { params } }, async request => {
       const actor = requestActor(request);
-      const turn = await database.transaction(storeScope(actor), async tx => {
-        const chat = await head(tx, request.params.id);
-        if (!chat) reject(404, "对话不存在或不可见。");
-        // Retest E P1-8 / P1-10: a turn left SUBMITTING (the process stopped mid-send), SUBMIT_UNKNOWN, or waiting on a
-        // card it already answered and never heard back from, kept the main session read-only for good. Three minutes
-        // after the message it ends FAILED with a plain line, so the owner can send again.
-        // Retest N13: a turn that still has a live thread is re-queried first (below); only a turn that cannot be
-        // re-queried (no thread, or a SUBMIT_UNKNOWN with no run to poll) ends at 3 minutes. A re-queryable turn is
-        // given much longer (15 minutes) as a last-resort backstop, so a slow-but-alive turn is not killed early.
-        if (["SUBMIT_UNKNOWN", "WAITING_APPROVAL"].includes(chat.status) && !(chat.status === "WAITING_APPROVAL" && chat.run?.pending)) {
-          const requeryable = !!chat.thread && (["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && !!chat.run));
-          const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
-            WHERE ${scoped} AND id=$4 AND status IN ('SUBMITTING','SUBMIT_UNKNOWN','WAITING_APPROVAL') AND created_at < now()-make_interval(mins=>$6)`,
-            [...owner(tx), chat.turnId, STUCK_TURN, requeryable ? 15 : 3]);
-          if (ended.rowCount) return;
-        }
-        // Test case K5 (fix round 1): the 15-minute backstop above never covered WORKING, so a turn the executor
-        // never ends (OpenMausBot does end a silent model after its own timeout; a hung engine may not) kept the
-        // spinner turning for good. A main-session turn still WORKING 15 minutes after the message ends FAILED with
-        // a plain line and a next step, and its upstream turn is stopped so the next message is not queued behind it.
-        if (chat.status === "WORKING" && chat.thread && chat.botId?.startsWith("native:")) {
-          const ended = await tx.query(`UPDATE monitor_chat_turns SET status='FAILED',answer=$5,version=version+1,updated_at=clock_timestamp()
-            WHERE ${scoped} AND id=$4 AND status='WORKING' AND created_at < now()-make_interval(mins=>15)`,
-            [...owner(tx), chat.turnId, SLOW_TURN]);
-          if (ended.rowCount) return { stop: { bot: chat.botId.split("/").at(-1)!, thread: chat.thread } };
-        }
-        // PA-18: a legacy chat is a frozen record; it never polls or drives its old Bot.
-        if (!chat.thread || !(["WORKING", "WAITING_APPROVAL"].includes(chat.status) || (chat.status === "SUBMIT_UNKNOWN" && chat.run))
-          || await isLegacy(tx, chat.id)) return;
-        if(chat.botId?.startsWith("native:")){
-          const origin=config.localTaskOrigin;
-          if(!origin||!enabled(config,actor))reject(403,"此工作区未开放原生助手。");
-          const profile=(await bindings(tx,origin)).find(p=>prefix(origin)+p.id===chat.botId);
-          if(!profile||!chat.run)reject(409,"无法确认原助手。");
-          if(chat.run.respondingAt && Date.now()-chat.run.respondingAt<60000)return;
-          return {manual:chat.status==="WAITING_APPROVAL" || !!chat.run.respondingAt,id:chat.id,turnId:chat.turnId,version:chat.version,thread:chat.thread,botId:chat.botId,profile,run:chat.run};
-        }
-        const botId = checkBot(config, chat.botId);
-        // Reading the existing thread must not consume the budget for sending messages.
-        await reserve(tx, config, "inspect:" + botId);
-        return { id: chat.id, turnId: chat.turnId, version: chat.version, thread: chat.thread, botId };
-      });
-      if (turn && "stop" in turn) {
-        // Best effort: a stop that does not arrive leaves the upstream turn to end on its own; the owner's turn has ended.
-        if (config.localTaskOrigin) await native(config.localTaskOrigin, "bots/" + turn.stop.bot + "/interrupt", { threadId: turn.stop.thread }).catch(() => undefined);
-      } else if (turn) await runTurn(deps, actor, turn);
+      await inspectOnce(deps, actor, request.params.id);
       return database.transaction(storeScope(actor), tx => detail(tx, request.params.id));
     });
   });

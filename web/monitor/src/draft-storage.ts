@@ -1,3 +1,4 @@
+import type { SendChatBody } from "./chat-contract";
 import type { Actor } from "./types";
 
 // Drafts and pending request IDs live in localStorage so a full quit and
@@ -28,6 +29,7 @@ export function saveDraft(key: string, value = "") {
 
 export function clearDrafts(actor: Actor) {
   const prefix = draftKey(actor);
+  for (const key of transient.keys()) if (key.startsWith(prefix)) transient.delete(key);
   for (const storage of ["localStorage", "sessionStorage"] as const) {
     try {
       const store = globalThis[storage];
@@ -59,4 +61,26 @@ export function finishMessage(key: string, requestId: string, text: string) {
     saveDraft(key);
   }
   return true;
+}
+
+// An outbound request has a separate lifetime from the next editable draft.
+// Keep file bytes in the open page only, never in persistent browser storage.
+const transient = new Map<string, SendChatBody>();
+export function saveOutgoing(key: string, body: SendChatBody) {
+  transient.set(key, body);
+  if (!body.attachment) saveDraft(key + ":outgoing", JSON.stringify(body));
+}
+
+export function readOutgoing(key: string): SendChatBody | undefined {
+  const local = transient.get(key);
+  if (local) return local;
+  try {
+    const body = JSON.parse(readDraft(key + ":outgoing"));
+    if (typeof body?.message === "string" && typeof body.requestId === "string" && !body.attachment) return body;
+  } catch { /* no pending request */ }
+}
+
+export function clearOutgoing(key: string, requestId: string) {
+  if (transient.get(key)?.requestId === requestId) transient.delete(key);
+  if (readOutgoing(key)?.requestId === requestId) saveDraft(key + ":outgoing");
 }

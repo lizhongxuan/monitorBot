@@ -204,7 +204,7 @@ export function MySettings({ name, say, toMain, botSettings }: { name: string; s
 }
 
 /** D8-D10 cards in the main session: one per thing (定法 20), the verb of this change on the button (定法 16). */
-export function SettingAskCards({ name, openTask }: { name: string; openTask: (taskId: string) => void }) {
+export function SettingAskCards({ name, openTask, revision }: { revision?: string; name: string; openTask: (taskId: string) => void }) {
   const [items, setItems] = useState<SettingAskView[]>([]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState<Record<string, string>>({});
@@ -219,7 +219,7 @@ export function SettingAskCards({ name, openTask }: { name: string; openTask: (t
     void load(c.signal);
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(c.signal); }, 15_000);
     return () => { c.abort(); window.clearInterval(timer); };
-  }, [load]);
+  }, [load, revision]);
   useEffect(() => { if (focus.current) { (document.querySelector(`[data-ask="${focus.current}"]`) as HTMLElement | null)?.focus(); focus.current = ""; } }, [items]);
   if (!items.length) return null;
   const act = async (a: SettingAskView, work: () => Promise<{ notice?: string } | unknown>) => {

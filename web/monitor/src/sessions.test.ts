@@ -160,6 +160,19 @@ describe("持久化与改名", () => {
     expect(finishMessage(key, first, "整理周报")).toBe(true);
     expect(readDraft(key)).toBe("");
   });
+  it("发送和下一句独立保存，迟到的回执只删除原请求", async () => {
+    const { saveOutgoing, readOutgoing, clearOutgoing } = await import("./draft-storage");
+    const key = "scope:input:main";
+    const body = { message: "原消息", requestId: crypto.randomUUID(), chatId: crypto.randomUUID() };
+    saveOutgoing(key, body);
+    saveDraft(key, "下一句");
+    expect(readOutgoing(key)).toEqual(body);
+    clearOutgoing(key, "other");
+    expect(readOutgoing(key)).toEqual(body);
+    clearOutgoing(key, body.requestId);
+    expect(readOutgoing(key)).toBeUndefined();
+    expect(readDraft(key)).toBe("下一句");
+  });
   it("旧版 sessionStorage 草稿升级后仍能读到", () => {
     vi.stubGlobal("sessionStorage", { getItem: (k: string) => k === "old" ? "旧草稿" : null, removeItem: () => undefined });
     expect(readDraft("old")).toBe("旧草稿");

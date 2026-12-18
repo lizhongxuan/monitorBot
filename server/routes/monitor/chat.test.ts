@@ -168,6 +168,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect(posts.length).toBe(initial + 1);
   });
 
+  it("resumes the original thread from persisted turns without a browser or a second submission", async () => {
+    const { followChats } = await import("./chat.ts");
+    const before = posts.length;
+    const original = (await send("长时间处理")).json<ChatDetail>();
+    expect(original.status).toBe("WORKING");
+    await followChats({ database, config });
+    const reopened = (await get("/" + original.id)).json<ChatDetail>();
+    expect(reopened.status).toBe("READY");
+    expect(reopened.messages.filter(m => m.role === "ASSISTANT")).toHaveLength(1);
+    expect(posts).toHaveLength(before + 1);
+  });
+
   it("never retries unknown POSTs, or accepts a reply for another thread", async () => {
     const initial = posts.length;
     const key = randomUUID();
