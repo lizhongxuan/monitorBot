@@ -781,6 +781,24 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(sent).toEqual(["https://channel.invalid/Balert:new"]);
     expect(await q("SELECT outcome FROM monitor_channel_sends WHERE plugin_id='receiver' ORDER BY created_at"))
       .toEqual([{ outcome: "SKIPPED_STALE" }, { outcome: "SKIPPED_STALE" }, { outcome: "UNKNOWN" }]);
+    await queue("alert:limited");
+    let attempts = 0;
+    for (let i = 0; i < 6; i++) {
+      await flushChannelSends(database, user, config().sessionSecret, async () => {
+        attempts++; return { status: 429, text: async () => "" };
+      });
+      await q("UPDATE monitor_channel_sends SET next_attempt_at=now() WHERE ref='alert:limited'");
+    }
+    expect(attempts).toBe(4);
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref='alert:limited'")).toEqual([{ outcome: "FAILED" }]);
+    await queue("alert:legacy");
+    await queue("alert:crash");
+    await q("UPDATE monitor_channel_sends SET activated_at=NULL WHERE ref='alert:legacy'");
+    await q("UPDATE monitor_channel_sends SET outcome='SENDING',claim_id=$1 WHERE ref='alert:crash'", [randomUUID()]);
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(await q("SELECT outcome FROM monitor_channel_sends WHERE ref IN ('alert:legacy','alert:crash') ORDER BY created_at"))
+      .toEqual([{ outcome: "SKIPPED_STALE" }, { outcome: "UNKNOWN" }]);
   });
 
   it("P2-1: a send is claimed: two passes at once send it once; it is sent on the pass the wake starts, not on a 60 s sweep", async () => {

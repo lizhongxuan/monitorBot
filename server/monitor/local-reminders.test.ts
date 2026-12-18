@@ -112,6 +112,23 @@ import {
       "SELECT tier, outcome FROM monitor_channel_sends WHERE plugin_id='alertch' ORDER BY tier"));
     expect(rows.rows).toEqual([{ tier: "alert", outcome: "SENT" }, { tier: "decision", outcome: "SENT" }]);
     await f.database.transaction(owner(), async (tx) => {
+      // Only this second channel missed the alert during a two-day outage. The original
+      // channel already has its receipt; an unrelated, newly enabled one gets nothing.
+      await tx.query(`INSERT INTO monitor_plugins (organization_id,project_id,user_id,id,kind,name,version,manifest,manifest_hash,status,installed_by,active_since)
+        SELECT organization_id,project_id,user_id,'slowch',kind,name,version,manifest,manifest_hash,status,installed_by,now()-interval '3 days'
+        FROM monitor_plugins WHERE id='alertch'`);
+      await tx.query("UPDATE monitor_reminders SET created_at=now()-interval '2 days' WHERE notification_id=$1", [notificationId]);
+    });
+    const late: string[] = [];
+    const catchUp = () => channelPass(f.database, worker, "pa15-channel-secret".repeat(3), async (_, init) => {
+      if (init.body.includes("构建失败 · channel")) late.push(init.body);
+      return { status: 200, text: async () => "{}" };
+    });
+    await catchUp(); await catchUp();
+    expect(late).toHaveLength(1);
+    expect(late[0]).toContain("原告警时间");
+    await f.database.transaction(owner(), async (tx) => {
+      await tx.query("DELETE FROM monitor_plugins WHERE id='slowch'");
       await tx.query("DELETE FROM monitor_plugins WHERE id='alertch'");
       await tx.query("DELETE FROM monitor_settings WHERE key='notice.quiet_hours'");
     });

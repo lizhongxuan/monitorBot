@@ -420,6 +420,17 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
       const calls = (await api("GET", "/tool-calls?taskId=" + t.id)).json<{ items: { tool: string }[] }>().items;
       expect(new Set(calls.map(c => c.tool))).toEqual(new Set(["test_run", "pr_create", "sandbox_exec", "api_call"]));
       expect((await api("GET", "/tool-registry")).json<{ items: unknown[] }>().items).toHaveLength(REGISTRY.length);
+      const saved = env.handlers;
+      let effects = 0;
+      env.handlers = { ...HANDLERS, sandbox_exec: async () => { effects++; throw Error("lost receipt"); } };
+      try {
+        const argv = ["node", "-e", "console.log('once')"];
+        await sub("sandbox_exec", { argv });
+        await q("UPDATE monitor_tasks SET attempt=2 WHERE id=$1", [t.id]);
+        const next = await database.transaction(user, tx => issueTaskKey(tx, env.secret, { origin, botId: up, server: "moni0000000e", taskId: t.id, revision: 1, attempt: 2 }));
+        expect(text(await call(token, "sandbox_exec", { task_key: next, argv }))).toContain("没能确认");
+        expect(effects).toBe(1);
+      } finally { if (saved) env.handlers = saved; else delete env.handlers; }
     } finally {
       simulateSandboxForTests(undefined);
       if (savedDir === undefined) delete process.env.MONITOR_SANDBOX_DIR; else process.env.MONITOR_SANDBOX_DIR = savedDir;

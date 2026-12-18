@@ -37,7 +37,6 @@ try {
   await seedLocalFixture(pool);
   // What moni did on the owner's words before the page opens (the same calls its tools make).
   await tx(t => changeSetting(t, { key: "patrol.interval_seconds", value: 600, by: "moni", words: "巡检改成每 10 分钟" }));
-  await tx(t => changeSetting(t, { key: "model.daily_limit", value: 500, by: "moni", words: "模型每天最多 500 次" }));
   await tx(t => turnOff(t, "api_call", "owner", null));
   await tx(t => savePreference(t, { topic: "怎么跟你说事", value: "先说结论，再附证据" }));
   await tx(t => requestInstall(t, { id: "github", name: "GitHub", version: 1, kind: "source", adapter: "http_poll",
@@ -60,9 +59,23 @@ try {
   await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
   await page.getByLabel("给 moni 发消息").waitFor();
 
+  // A decision arrives while both windows are open. Measure commit -> enabled button.
+  const second = await context.newPage();
+  await second.goto(url + "/#chat/main");
+  await second.getByLabel("给 moni 发消息").waitFor();
+  await page.bringToFront();
+  await page.waitForTimeout(750);
+  const upstream = performance.now();
+  await tx(t => changeSetting(t, { key: "model.daily_limit", value: 500, by: "moni", words: "模型每天最多 500 次" }));
+  const committed = performance.now();
   // D8: the budget.raise card in the main session says what it costs and uses this change's verb (定法 16).
   const budget = page.locator(".mine-cards .task-confirm").filter({ hasText: "调高花钱上限" });
   await budget.waitFor();
+  const decision = budget.getByRole("button", { name: "同意调到 500 次" });
+  await decision.click({ trial: true });
+  const latency = performance.now() - committed;
+  console.log("synthetic question to commit ms", committed - upstream, "commit to actionable ms", latency);
+  assert(latency < 1000);
   assert.match(await budget.innerText(), /你说「模型每天最多 500 次」。现在是每天 200 次，改成每天 500 次[\s\S]*每天最多会多花：/);
   assert.doesNotMatch(await budget.innerText(), /告警结果/);
   const asked = page.locator(".mine-cards .task-confirm").filter({ hasText: "装 GitHub 插件" });
@@ -70,8 +83,16 @@ try {
   // Roles review P2-11: the card's title follows its 定法 20 stage, so it is held by its id, not its words.
   const plugin = page.locator(`.mine-cards [data-ask="${await asked.getAttribute("data-ask")}"]`);
   if (shots) await page.screenshot({ path: shots + "/1440-main-cards.png" });
-  await budget.getByRole("button", { name: "同意调到 500 次" }).dblclick();
-  await budget.getByText(/已同意，已生效/).waitFor();
+  const other = second.getByRole("button", { name: "同意调到 500 次" });
+  await other.waitFor();
+  const replied = p => p.waitForResponse(r => r.url().includes("/answer") && r.request().method() === "POST");
+  await Promise.all([replied(page), replied(second), decision.click(), other.click()]);
+  const counts = await Promise.all([page, second].map(p => p.evaluate(async () => (await (await fetch("/api/monitor/pending")).json()).total)));
+  assert.equal(counts[0], counts[1]);
+  const changed = await tx(t => t.query("SELECT count(*)::int AS n FROM monitor_setting_changes WHERE object_key='model.daily_limit'"));
+  assert.equal(changed.rows[0].n, 1);
+  await second.close();
+  await decision.waitFor({ state: "hidden" });
   // The plugin card moves on to its key on the same card (定法 20).
   await plugin.getByRole("button", { name: "同意安装" }).click();
   await plugin.getByLabel("GITHUB_TOKEN").waitFor();
