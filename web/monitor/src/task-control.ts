@@ -38,14 +38,14 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
     note: "已取消，不能继续或修改；已有产物保留。要做就回主会话新交代一件事。" };
   if (s === "PAUSED")
     return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续这件" }, revise,
-      note: "已暂停，已有产物保留。继续会在同一个子会话里接着做。" };
+      note: "已暂停，已有产物保留。继续就接着做。" };
   if (inFlight === "pause") return { primary: { kind: "pause", enabled: false, label: "暂停中…" }, revise };
   // O6/P8 (X26): no receipt yet, so 暂停中; never 执行端.
   if (s === "PAUSING") return { primary: { kind: "pause", enabled: false, label: "暂停中…" }, revise,
     note: "暂停中，停下了告诉你。" };
   if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停这件" }, revise,
     note: last?.kind === "pause" && last.status === "UNKNOWN" || last?.kind === "revise" && last.status === "UNKNOWN"
-      ? UNCONFIRMED_STOP + "。执行端没有回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
+      ? UNCONFIRMED_STOP + "。还没收到回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
       : "执行状态待核对，核对前不能暂停或继续。" };
   // R6 P2-3: acceptance can be paused too; its result is then dropped and checked again after 继续.
   const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
@@ -152,7 +152,9 @@ export function timeLeft(expiresAt: string, now: number) {
   return { expired: false, text: left + "（" + at + " 前有效）" };
 }
 
-export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation }
+// `answered` is set in this tab the moment the owner answers the card (H1): the card then shows 「你答了：…」 in place,
+// so it is still visible after it scrolls off, without any moni message.
+export interface SeenCard { taskId: string; title: string; receipt: string; revision: number; confirmation: TaskConfirmation; answered?: string }
 export type CardModel =
   | { kind: "live"; task: TaskView; confirmation: TaskConfirmation; critical: string | null; expired: boolean; left: string }
   | { kind: "ended"; taskId: string; title: string; receipt: string; label: string; reason: string; critical: string | null; unseen?: true };
@@ -198,7 +200,9 @@ export function confirmCards(tasks: TaskView[], seen: Map<string, SeenCard>, now
     const t = byId.get(s.taskId);
     if (liveCard(t)) continue; // still live, or replaced by a newer live card
     const last = t?.lastConfirmation;
-    if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
+    // H1 (X25): the owner just answered it here — show 「你答了：…」 in place, no reason, no moni line.
+    if (s.answered) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "你答了：" + s.answered, "");
+    else if (last) ended(s.taskId, s.title, s.receipt, s.confirmation.category, outcome[last.state], lastReason(last, "原因" + NOT_PROVIDED));
     else if (t && t.revision > s.revision) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已作废", `需求已更新为第 ${t.revision} 版，旧确认不能再用。`);
     else if (Date.parse(s.confirmation.expiresAt) <= now) ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已过期", "过期的确认不能再用。");
     else ended(s.taskId, s.title, s.receipt, s.confirmation.category, "已失效", "这张确认已不能使用，原因" + NOT_PROVIDED + "。");

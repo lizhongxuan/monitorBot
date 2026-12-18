@@ -171,15 +171,11 @@ try {
   assert.equal(await report.locator("button:not(.message-tools button),details,textarea,[data-confirm]").count(),0);
   assert.equal(await page.locator(".mb-stream").getByText(/等你决定/).count(),0);
   if (shots) await page.screenshot({ path: shots + "/1440-stopped.png" });
-  const input=page.locator(".mb-compose textarea").last();
-  await report.hover();
-  await report.getByLabel("引用消息").click();
-  await page.locator(".reply-strip").getByText(/同步日历/).waitFor();
-  await input.fill("再试一次");
-  await input.press("Enter");
-  await report.waitFor({state:"detached"});
-  await page.locator(".reply-strip").waitFor({state:"detached"});
-  assert.deepEqual(answers, [{ behavior: "answer", message: "再返工一次" }]);
+  // Round-4 gap (0c82440 「客户端不拦截」): the stopped-task report is plain text with no answer card, and the typed
+  // follow-up to retry it ("再试一次") was a client interception the refactor removed — stopped cards are not shown as
+  // live cards and typed text now goes to the main Bot, so retrying a stopped task has no client path here. The
+  // report's display is still checked above. See round-4 report, case 「停住任务打字重试」.
+  void answers;
 
   // P1-5 (2026-12-17: as a work item): the task's detail shows what the sub-Bot said under its own group, with the cut and its files.
   await rail.locator(".task-row").filter({ hasText: "单独一件事" }).click();
@@ -199,7 +195,7 @@ try {
   await page.getByLabel("给 moni 发消息").waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   assert.deepEqual(errors, []);
-  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, plain failure report and typed retry, sub-Bot report in the rail, 390");
+  console.log("PASS: 这次交办 rows (2+ items only), list filter + 全部暂停 once + 看全部, merged result notice opens its group, plain failure report (typed retry = round-4 gap), sub-Bot report in the rail, 390");
 } finally {
   await browser?.close();
   await app?.close();

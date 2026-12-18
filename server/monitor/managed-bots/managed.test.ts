@@ -1925,9 +1925,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [done] = await settle([t.id], 60);
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", revision: 1 });
       expect(seen.find(s => s.includes("主 Bot 的回答"))).toContain("（出处：你交代任务时的原话「放在订单号后面」）");
-      // Told at once, one line per task.
-      expect(await q<{ title: string; notice_event: string }>("SELECT title, notice_event FROM monitor_reminders WHERE kind='NOTICE' AND target_id=$1", [t.id]))
-        .toEqual([{ title: expect.stringMatching(/里替你答了 1 个问题$/), notice_event: "MONI_ANSWERED" }]);
+      // Round 3 (X23, W1): the answer is silent — no main-session reminder; it lives in the task detail and an audit row.
+      expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_reminders WHERE kind='NOTICE' AND target_id=$1", [t.id]))
+        .toEqual([{ n: 0 }]);
+      expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='notice.silent' AND object_id=$1", [t.id]))
+        .toEqual([{ n: 1 }]);
       const listed = (await api("GET", `/tasks/${t.id}/proxy-answers`)).json<{ items: { id: string; nth: number; max: number; status: string;
         question: string; source: { kind: string; quote: string; text: string } }[] }>().items;
       expect(listed).toEqual([expect.objectContaining({ nth: 1, max: 3, status: "ACTIVE", question: "客户名称这一列放在哪？",

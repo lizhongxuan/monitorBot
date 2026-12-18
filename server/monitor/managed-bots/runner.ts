@@ -1536,9 +1536,13 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
     await recordDecision(tx, { pattern: await reworkPattern(tx, task), itemRef: reworkItem(task), choice: again ? REWORK_AGAIN : REWORK_END, taskId });
     const { native_run: run } = task;
     const { pending: _p, ...rest } = run!;
+    // X7 (J4/H5): the owner chose to end it here, so it is their decision — but the result must still name why it
+    // did not pass and give a next step, not just "按你的决定结束". The failed checks are on the task's acceptance
+    // evidence (the result card shows them); the summary is the one plain line.
+    const endSummary = "没做成：返工后仍没通过验收，你选了结束。要换个做法，在主会话说「修改」或重新交代。";
     const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status=$5,native_run=$6::jsonb,holder=NULL,holder_seq=holder_seq+1,summary=$7
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
-      [...owner(tx), taskId, again ? "QUEUED" : "FAILED", JSON.stringify(rest), again ? "按你的决定再返工一次" : "按你的决定结束，验收未通过"]);
+      [...owner(tx), taskId, again ? "QUEUED" : "FAILED", JSON.stringify(rest), again ? "按你的决定再返工一次" : endSummary]);
     if (again) {
       await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1 WHERE task_id=$1 AND task_revision=$2`, [taskId, task.revision]);
       const rounds = (await tx.query<{ n: number }>(`SELECT count(DISTINCT round)::int AS n FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose='improve'`,

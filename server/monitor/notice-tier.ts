@@ -27,8 +27,11 @@ export const NOTICE_TIERS: Readonly<Record<NoticeEventKind, { tier: "tell" | "si
   AUTO_REPAIR: { tier: "tell", route: "NOTICE" },
   AUTO_CHANGE: { tier: "tell", route: "NOTICE" },
   REVOKED: { tier: "tell", route: "NOTICE" },
-  REWORK: { tier: "tell", route: "NOTICE" },
-  MONI_ANSWERED: { tier: "tell", route: "NOTICE" },
+  // W1/W2 (AGENTS.md, test cases I1/D10/D13): moni's proxy-answer and a rework are part of silent hand-over work —
+  // they stay in the task detail (U9 shows the answer, its source and 不对; the rework shows as a timeline step),
+  // never a main-session line. Only when rework runs out and moni is stuck does the "做不下去" card appear (G6, DECISION).
+  REWORK: { tier: "silent", route: "AUDIT" },
+  MONI_ANSWERED: { tier: "silent", route: "AUDIT" },
   TRIAGE_UNKNOWN: { tier: "tell", route: "NOTICE" },
   TRIAGE_LIMIT: { tier: "tell", route: "NOTICE" },
   // D6: retiring a lesson is an automatic change, so it is told (one line, like any automatic change).

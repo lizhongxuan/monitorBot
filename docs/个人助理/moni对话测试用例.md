@@ -439,12 +439,12 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 | X4 | 已修（`de828d5`） | `taskCountAnswer`（`chat.ts:402`）不列编号，结尾"点右边任务列表里的一件，能看它每一步。" |
 | X5 | 已修（`02b9268`） | 原在 `native-run.ts:507`、`:667`、`:678`。现按引擎说办法（`startFailure`），不再提"上游会话" |
 | X6 | 已修（`02b9268`） | 原在 `chat.ts:454`。额度/429 和"忙"分开说，各有下一步 |
-| X7 | 仍在 | `server/monitor/managed-bots/runner.ts:1469` |
+| X7 | 已修（`843a84b`，第 3 轮） | 返工「按现状结束」摘要改成白话「没做成：返工后仍没通过验收，你选了结束。要换个做法……」带原因+下一步；查证「按你的决定结束」只在真主人答卡时出，归属本就对 |
 | X8 | 已修（`f1ba841`） | 计划必须给 title，回话"可以"不当标题（`tasks.ts:660-672`） |
 | X9 | 仍在 | `server/routes/monitor/chat.ts:291-316`（回话在 `:313`） |
 | X10 | 已修（`5d8d752`，第 2 轮） | 服务端自己拆的交办也带上前面的对话（`handoverHistory` + `handoverSpec`）。真测 F1：「把它导出成 csv」简报里带着水果表，"它"对上（DeepSeek、kiro 各一次） |
 | X11 | 已修（`5d8d752`，第 2 轮） | 交办带的上文从固定 6 轮改成按字数（最多 20 轮、约 1.24 万字，每边截 600）。`r9-handover.test.ts`：10 轮前的提议总能带上 |
-| X12 | 仍在 | `web/monitor/src/task-control.ts:172`、`:184`；测试 `web/monitor/src/task-control.test.ts:238` |
+| X12 | 已修（`843a84b`，第 3 轮） | `send()` 加 `bareAffirm()` 守卫：有卡开着时「可以/好/行…」弹问要不要答那张卡、不建任务、卡不动；没有卡开着时「可以」照旧交服务端确认交办。真测 ds+kiro：有卡时「可以」「好」都出 `.mb-error` 问一句、无新任务 |
 | X13 | 仍在 | `server/routes/monitor/chat-lookups.ts:231` |
 | X14 | 仍在 | `server/routes/monitor/chat-lookups.ts:167-169` |
 | X15 | 仍在 | `server/routes/monitor/chat.ts:264`、`:274` |
@@ -455,9 +455,9 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 | X20 | 仍在 | `server/monitor/tasks.ts:704` |
 | X21 | 待查 | 要真底座复现那张没进计数的审批卡，本轮没做 |
 | X22 | 已修（`5d8d752`，第 2 轮） | 规划说明和 schema 改成"name 按主能力起（网页助手、写代码助手），不用某一件事的名字"（`spec.ts`）。真测：子 Bot 叫「表格导出助手 · csv-export」「网页助手」，按能力起名 |
-| X23 | 仍在 | `server/monitor/proxy-answer.ts:78`（发出）；`server/monitor/notice-tier.ts:31`（分档）、`:67`（文案） |
-| X24 | 仍在（未接上） | `server/monitor/notice-tier.ts:30`、`:66`；`server/` 里仍没有发 `REWORK` 告知的调用 |
-| X25 | 仍在 | `web/monitor/src/ChatWorkspace.tsx:792`、`:805` |
+| X23 | 已修（`4a1e42d`，第 3 轮） | `MONI_ANSWERED` 分档改 `silent/AUDIT`，代答不上主会话、只进任务详情（U9 出处+「不对」）和审计行。真测 ds+kiro：交办后主会话静默 |
+| X24 | 已修（`4a1e42d`，第 3 轮） | `REWORK` 分档改 `silent/AUDIT`，返工不上主会话、只进详情；返工用完才走 G6 卡。原「未接上」的发送点就算接上也不再上屏 |
+| X25 | 已修（`843a84b`，第 3 轮） | 新增 `SeenCard.answered`，答卡（点按钮/打字/自己写）后卡原地变「你答了：…」留下、moni 不另发话不点名执行者、计数即时减一。真测 ds（打字「同意」）+kiro（自己写）：卡变「你答了：…」，`.mb-notice` 数=0 |
 | X26 | 部分修（`40d2a93`、`de828d5`） | 暂停没回执已写"暂停中"（`task-control.ts:42`、`tasks.ts:804`）。仍在：`ChatWorkspace.tsx:669`（"已另开子会话「…」，… 在那边单独处理"）、`:699`（"会在同一个子会话里接着做"）、`task-control.ts:40`；任务详情里 `server/monitor/work-items.ts:51` 写"等执行端确认"。同类"执行端"还在 `task-control.ts:47`、`server/monitor/work-items.ts:35`、`server/routes/monitor/tasks.ts:49`、`:149`、`web/monitor/src/TaskPage.tsx:142`、`web/monitor/src/action-text.ts:96`、`server/monitor/tools/handlers.ts:108`、`:135`。主会话里的三处（`chat.ts:79`、`native-run.ts:421`、`:623`）第 1 轮已改（`ce085bc`） |
 | X27 | 已修（`0f5a073`） | `native-bots.ts:117-118` 已写"交办后用一两句说你打算怎么做……之后不报进度" |
 | X28 | 部分修（`37d74ff`、`3815450`、`959f576`） | 任务页按工作项分层，工作项详情里有谁、何时、工具参数和返回（`GET /tasks/:id/work`，迁移 078）。U2、U13 的逐条执行者和版本没逐条核对 |

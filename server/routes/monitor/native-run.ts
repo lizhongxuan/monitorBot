@@ -261,11 +261,23 @@ export function unfinishedAfter(lines:readonly Entry[],final:Entry|undefined):st
   if(after.some(l=>l.kind==="options" && typeof l.card?.answered==="string" && !/^allow/.test(l.card.answered)))
     return "这件事没有做完：有一步操作被拒绝了，已经做的改动可能被撤回。";
   // A failure it recovered from is not the end; only the last step failing is.
-  if(after.findLast(l=>l.kind==="activity")?.tool?.ok===false)return "这件事没有做完：最后一步操作失败了。";
+  // K4 (real base): a read-only gateway lookup (task_progress, ledger_query …) the Bot ran after its answer is
+  // a query, not an operation — its failure (the gateway offline, say) undoes nothing, so the answer still stands.
+  if(after.findLast(l=>l.kind==="activity" && !readGatewayQuery(l))?.tool?.ok===false)return "这件事没有做完：最后一步操作失败了。";
 }
 
-/** A card for one of the tool gateways' tools, as each engine names it: mcp__moni1a2b3c4d__task_progress (API engines), @moni1a2b3c4d/task_progress (kiro). */
-const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__|\/)([a-z_]{1,40})$/;
+/** Whether this activity is a read-only gateway tool call (task_progress …): a lookup whose failure leaves no work half-done. */
+function readGatewayQuery(l:Entry):boolean {
+  const own=gatewayStepName(l.tool?.name,l.tool?.input);
+  return !!own && entry(own)?.risk==="read";
+}
+
+/**
+ * A tool of one of the gateways, as each engine names it: a permission card is mcp__moni1a2b3c4d__task_progress
+ * (API engines) or @moni1a2b3c4d/task_progress (kiro); an activity line (K4 real base, DeepSeek) joins the gateway
+ * server and the tool with ONE underscore, moni1a2b3c4d_task_progress, so the separator is one or two underscores.
+ */
+const GATEWAY_TOOL=/^(?:mcp__|@)?(moni[0-9a-f]{8})(?:__?|\/)([a-z_]{1,40})$/;
 /**
  * The gateway tool this card is for, when it is this Bot's own gateway (the main Bot's, or a sub-Bot version's);
  * undefined otherwise. Review P1-e: moni_call carries every tool under one name, so its card is judged by the

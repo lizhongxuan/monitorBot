@@ -191,15 +191,16 @@ try {
   await page.waitForFunction(() => document.querySelector(".mb-compose textarea")?.value === "同意");
 
   await page.getByRole("button", {name:/^审核与提问/}).click();
-  // Allow: answered once even on a double click; the card goes away.
+  // X25/H1 (保留): answered once even on a double click; the card turns into 「你答了：…」 in place, no moni line.
   await merge.getByRole("button", { name: "同意本次" }).dblclick();
-  await page.locator(".mb-notice").getByText(/T-000003「合并 feat\/export」：已同意本次/).waitFor();
+  await page.locator(".task-confirm-detail").getByText("「合并 feat/export」的确认你答了：同意本次。").waitFor();
   assert.equal(answers.filter(a => a.id === uid(3)).length, 1);
   assert.deepEqual(answers[0], { id: uid(3), cid: uid(103), behavior: "allow" });
-  await merge.waitFor({ state: "detached" });
-  // Deny.
+  // X25: no main-session line, no executor name, after a card is answered.
+  assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
+  // Deny: turns into 「你答了：拒绝」 in place, no moni line.
   await plain.getByRole("button", { name: "拒绝" }).click();
-  await page.locator(".mb-notice").getByText(/T-000004「清理临时文件」：已拒绝/).waitFor();
+  await page.locator(".task-confirm-detail").getByText("「清理临时文件」的确认你答了：拒绝。").waitFor();
   assert.equal(answers.at(-1).behavior, "deny");
   // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
   await cal.getByRole("button", { name: "自己写" }).click();

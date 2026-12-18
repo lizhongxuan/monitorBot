@@ -7,12 +7,13 @@ const rule = (event: NoticeEvent["event"], version: number | string = 2): Notice
 
 describe("D1 告知分档", () => {
   it("follows the plan's table: background work is told as NOTICE, progress and retries only go to the audit", () => {
-    for (const e of ["AUTO_REPAIR", "AUTO_CHANGE", "REVOKED", "REWORK", "MONI_ANSWERED", "TRIAGE_UNKNOWN", "TRIAGE_LIMIT", "LESSON_RETIRED"] as const)
+    for (const e of ["AUTO_REPAIR", "AUTO_CHANGE", "REVOKED", "TRIAGE_UNKNOWN", "TRIAGE_LIMIT", "LESSON_RETIRED"] as const)
       expect(noticeTier(e), e).toEqual({ tier: "tell", route: "NOTICE" });
     expect(noticeTier("ALERT_HIT").route).toBe("ALERT");
     expect(noticeTier("TASK_RESULT").route).toBe("RESULT");
     expect(noticeTier("DECISION_NEEDED").route).toBe("DECISION");
-    for (const e of ["PROGRESS", "AUTO_RETRY", "RECOVERY_NO_GAP", "TRIAGE_PASS"] as const) expect(noticeTier(e), e).toEqual({ tier: "silent", route: "AUDIT" });
+    // Round 3 (X23/X24, W1/W2): a proxy-answer and a rework are silent hand-over work — audit only, no main-session line.
+    for (const e of ["PROGRESS", "AUTO_RETRY", "RECOVERY_NO_GAP", "TRIAGE_PASS", "MONI_ANSWERED", "REWORK"] as const) expect(noticeTier(e), e).toEqual({ tier: "silent", route: "AUDIT" });
     expect(Object.keys(NOTICE_TIERS)).toHaveLength(18);
   });
   it("an unknown event is told, never dropped", () => {
@@ -21,11 +22,9 @@ describe("D1 告知分档", () => {
   it("builds the line from a template, names the thing, counts merges and points at waiting cards (定法 4)", () => {
     expect(noticeLine(rule("AUTO_REPAIR"))).toBe("自动修好了规则「支付失败」");
     expect(noticeLine(rule("AUTO_REPAIR"), 3)).toBe("自动修好了规则「支付失败」（共 3 次）");
-    expect(noticeLine({ event: "MONI_ANSWERED", target: { type: "task", id: "t-1", name: "写周报" }, version: 1 }, 2)).toBe("任务「写周报」里替你答了 2 个问题");
     expect(noticeLine({ event: "LESSON_RETIRED", target: { type: "bot", id: "b-1", name: "订单导出" }, version: "l-1" }))
       .toBe("子 Bot「订单导出」的改进档案去掉了 1 条：连续 30 个同类活没再犯");
     expect(noticeLine(rule("AUTO_REPAIR"), 1, 1)).toBe("自动修好了规则「支付失败」；另有 1 件要你决定");
-    expect(noticeLine({ event: "REWORK", target: { type: "bot", id: "abcdef123456" }, version: 1 })).toBe("子 Bot「abcdef12」没过验收，已让子 Bot 返工");
     expect(noticeLine({ event: "AUTO_REPAIR", target: { type: "rule", id: "x", name: "长".repeat(400) }, version: 1 }).length).toBeLessThanOrEqual(300);
   });
   it("dedupes on thing + event + version", () => {

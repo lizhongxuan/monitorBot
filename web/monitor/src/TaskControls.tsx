@@ -77,6 +77,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const [text, setText] = useState("");
   const [writing, setWriting] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
+  // X25/H1: an answered card stays in place as 「你答了：…」 (model.label); moni posts no main-session line.
   if (model.kind === "ended") return <p className="task-confirm-detail">
     「{model.title}」的确认{model.label}。{model.reason}
   </p>;

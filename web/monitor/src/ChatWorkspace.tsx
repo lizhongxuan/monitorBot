@@ -853,7 +853,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // ---- PA-03b: pause / resume / revise and confirmation cards ----------
   const doneText = (kind: TaskCommandKind, t: TaskView) => kind === "pause"
     ? (t.status === "PAUSED" ? "停了，已有产物保留。其他任务不变。" : "暂停中，停下了告诉你。其他任务不变。")
-    : kind === "resume" ? "已继续，会在同一个子会话里接着做。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
+    : kind === "resume" ? "已继续，接着做了。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
   async function command(task: Pick<TaskView, "id" | "revision">, kind: TaskCommandKind, message?: string) {
     if (runner.busy(task.id)) return undefined;
     setFlying(f => ({ ...f, [task.id]: kind }));
@@ -929,9 +929,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     setCardError(x => { const copy = { ...x }; delete copy[t.id]; return copy; });
     try {
       const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
-      setSeen(prev => { const copy = new Map(prev); copy.delete(t.id); return copy; });
+      // H1 (X25): the card turns into 「你答了：…」 in place; moni says nothing and names no executor. The count drops
+      // because the task is no longer NEEDS_CONFIRM; the answered chip stays until dismissed, so it is visible after scroll.
+      const chose = c.action.kind === "question" ? (answer ?? "") : allow ? "同意本次" : "拒绝";
+      setSeen(prev => { const copy = new Map(prev); const s = copy.get(t.id); if (s) copy.set(t.id, { ...s, answered: chose }); return copy; });
       data.apply(next);
-      setNotice({ text: `${t.receipt}「${t.title}」：${!allow ? "已拒绝" : c.action.kind === "question" ? "已提交回答" : "已同意本次"}，${t.owner.name} 会接着处理。` });
     } catch (e) {
       revoke(e);
       const conflict = e instanceof MonitorApiError && e.status === 409;
