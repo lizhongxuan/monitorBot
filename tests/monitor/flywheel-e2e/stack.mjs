@@ -4,7 +4,7 @@
 // PostgreSQL 18 cluster that is deleted at the end. The DeepSeek key stays in this process: OpenMausBot
 // talks to a loopback relay with a one-time token, and the relay adds the key on the way out.
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { mkdtemp, mkdir, rm, appendFile, writeFile, readdir } from "node:fs/promises";
 import { createWriteStream, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -135,6 +135,16 @@ export async function withStack(out, work, options = {}) {
           Object.assign(rec, { model: obj.model, messages: obj.messages?.length, tools: obj.tools?.length ?? 0, stream: !!obj.stream, requestHash: sha(body) });
           // Synthetic-only guard: nothing that looks like an attachment or a home path leaves this machine.
           assert(!/data:[^"]*;base64|image_url"|input_file"/.test(body.toString()), "attachment-like content");
+          // S9 (late receipt): a scenario may hold one model call until it releases it. ctx.hold = { match(obj, text), released }.
+          const h = ctx.hold;
+          if (h && !h.taken && await h.match(obj, body.toString())) {
+            h.taken = true;
+            h.heldAt = rec.heldAt = new Date().toISOString();
+            res.on("close", () => { if (!res.writableEnded) h.callerGoneAt ??= new Date().toISOString(); });
+            await h.released;
+            h.releasedAt = rec.releasedAt = new Date().toISOString();
+            if (h.callerGoneAt) { rec.callerGoneAt = h.callerGoneAt; return; }
+          }
         }
         const upstream = await fetch("https://api.deepseek.com" + req.url, { method: req.method, redirect: "error",
           headers: { Authorization: "Bearer " + process.env.DEEPSEEK_API_KEY, "content-type": "application/json" },
@@ -190,6 +200,43 @@ export async function withStack(out, work, options = {}) {
     }
     await appendFile(join(logs, "openmausbot-instances.log"), JSON.stringify({ instances: (listed.instances ?? []).map(i => [i.instanceId, i.driverKind, i.snapshot?.state]), hidden }) + "\n");
 
+    // 3b. S9b (late receipt): MonitorBot reaches OpenMausBot through this view proxy. A scenario may freeze what
+    // MonitorBot reads of one thread (ctx.freeze = { thread, at }): its lines after `at` are left out and its job and
+    // bot task stay busy, until the scenario clears ctx.freeze. That is the real race: the old run has finished
+    // upstream and MonitorBot has not read it yet. Everything else passes through unchanged.
+    const view = createServer((req, res) => {
+      const f = ctx.freeze, url = req.url ?? "/";
+      const rewrite = !!f && req.method === "GET" && (url.startsWith(`/api/threads/${f.thread}/`) || /^\/api\/bots\/[^/?]+\?/.test(url));
+      const headers = { ...req.headers, host: `127.0.0.1:${ombPort}`, ...(req.headers.origin ? { origin: ombOrigin } : {}) };
+      const up = httpRequest({ host: "127.0.0.1", port: ombPort, method: req.method, path: url, headers }, upRes => {
+        if (!rewrite) { res.writeHead(upRes.statusCode ?? 502, upRes.headers); upRes.pipe(res); return; }
+        const chunks = [];
+        upRes.on("data", c => chunks.push(c));
+        upRes.on("end", () => {
+          let body = Buffer.concat(chunks);
+          try {
+            const j = JSON.parse(body.toString());
+            if (Array.isArray(j.messages)) {
+              const n = j.messages.length;
+              j.messages = j.messages.filter(l => !(l.at > f.at));
+              f.hidden = Math.max(f.hidden ?? 0, n - j.messages.length);
+            }
+            if (url.includes("/job?") && j.threadId === f.thread) { j.state = "running"; j.conversation = { ...(j.conversation ?? {}), busy: true }; }
+            for (const t of j.bot?.tasks ?? []) if (t.threadId === f.thread) t.busy = true;
+            body = Buffer.from(JSON.stringify(j));
+            f.reads = (f.reads ?? 0) + 1;
+          } catch { /* not JSON: as it is */ }
+          const h = { ...upRes.headers }; delete h["content-length"]; delete h["transfer-encoding"];
+          res.writeHead(upRes.statusCode ?? 502, { ...h, "content-length": body.length });
+          res.end(body);
+        });
+      });
+      up.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      req.pipe(up);
+    });
+    const viewPort = await listen(view);
+    ctx.closeView = () => { view.closeAllConnections?.(); view.close(); };
+
     // 4. MonitorBot server and worker, personal mode, own HOME / MONITOR_HOME / workspace / port.
     const port = await freePort();
     const ws = join(tmp, "workspace"), mhome = join(tmp, "monitor-home"), home = join(tmp, "home");
@@ -198,7 +245,7 @@ export async function withStack(out, work, options = {}) {
     const menv = { ...base, HOME: home, TMPDIR: tmp, NODE_ENV: "production", HOST: "127.0.0.1", PORT: String(port), DATABASE_URL: appUrl,
       // This harness itself runs inside a sandbox, so sandbox-exec cannot nest: command checks run unisolated and say so.
       MONITOR_SANDBOX_FALLBACK: "unisolated",
-      MONITOR_REQUIRE_APP_ROLE: "1", MONITOR_HOME: mhome, MONITOR_WORKSPACE_ROOT: ws, MONITOR_TASKS_BASE_URL: ombOrigin, ...(options.env ?? {}) };
+      MONITOR_REQUIRE_APP_ROLE: "1", MONITOR_HOME: mhome, MONITOR_WORKSPACE_ROOT: ws, MONITOR_TASKS_BASE_URL: `http://127.0.0.1:${viewPort}`, ...(options.env ?? {}) };
     let link;
     procs.server = daemon("server", process.execPath, ["--experimental-strip-types", "server/main.ts"], { cwd: ROOT, env: menv, logs,
       onLine: l => { const m = /http:\/\/127\.0\.0\.1:\d+\/\?launch=[A-Za-z0-9_-]+/.exec(l); if (m) link = m[0]; } });
@@ -239,7 +286,7 @@ export async function withStack(out, work, options = {}) {
     {
       await browser?.close().catch(() => undefined);
       await stop(procs.worker); await stop(procs.server); await stop(procs.omb);
-      relay?.closeAllConnections?.(); relay?.close();
+      relay?.closeAllConnections?.(); relay?.close(); ctx.closeView?.();
       await pool?.end().catch(() => undefined);
       // 2026-12-18: the agent running this harness may not remove databases (Kiro Crew policy), so the run stops its
       // private cluster and keeps it, test database included, under <tmp>/pg; everything else in <tmp> is removed.

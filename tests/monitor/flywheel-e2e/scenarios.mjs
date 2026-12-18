@@ -1,4 +1,4 @@
-// S1-S8 on the real chain. Every user turn is typed into the main session's real input.
+// S1-S9 on the real chain. Every user turn is typed into the main session's real input.
 import { readFile, writeFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { until, sha } from "./stack.mjs";
@@ -154,6 +154,46 @@ function sabotage(ctx, taskId, text, when, stopWhen) {
       l.judgedInjected = !!r?.checks?.some(c => c.path === "result.json" && c.sha256 === l.injected);
     }
   } };
+}
+/** The task page's own 修改, then the change typed into the main session's composer and submitted, as the owner does it. */
+async function reviseOnTaskPage(ctx, taskId, name, words = "改成按下单时间取最新") {
+  await ctx.page.goto(ctx.url + "/#tasks/t/" + taskId);
+  await ctx.page.locator('.task-dock button[data-command="revise"]').click({ timeout: 30_000 });
+  await ctx.page.locator(".revise-choice").waitFor({ timeout: 30_000 });
+  await ctx.page.getByLabel(/给 .+ 发消息/).fill(words);
+  const revisingShot = join(ctx.out, "shots", name + "-revising.png");
+  await ctx.page.screenshot({ path: revisingShot });
+  await ctx.page.getByRole("button", { name: "提交修改", exact: true }).click();
+  const rev2 = await until("revision 2 recorded", async () => (await ctx.sql(`SELECT revision,created_at FROM monitor_task_revisions WHERE task_id=$1 AND revision=2`, [taskId]))[0],
+    { timeout: 60_000, every: 300 });
+  return { rev2, revisingShot };
+}
+async function rev1Result(ctx, taskId) {
+  const [x] = await ctx.sql(`SELECT workspace_path FROM monitor_tasks WHERE id=$1`, [taskId]);
+  return fileSha(join(x.workspace_path, "result.json"));
+}
+/** S9: the old revision's receipt must not settle revision 2, tell a result, or reach the delivered rows. */
+async function revisionEvidence(ctx, t, turn, rows, name, { rev1File, rev2, ...extra }) {
+  const done = await settle(ctx, t.id, { want: ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"] });
+  const shot = await resultShot(ctx, t.id, name + "-result", { wait: TOLD.includes(done.status) });
+  const c = await chain(ctx, t.id);
+  const expected = expectedRows(ORDER_RULE, table(rows));
+  const live = await fileSha(join(c.task.workspace_path, "result.json"));
+  const revisions = await ctx.sql(`SELECT revision,created_at,archived FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision`, [t.id]);
+  const commands = await ctx.sql(`SELECT kind,status,expected_revision,upstream_receipt,requested_at,acked_at FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at`, [t.id]);
+  const told = await ctx.sql(`SELECT id,kind,task_revision,dedupe_key,created_at FROM monitor_reminders WHERE task_id=$1 ORDER BY created_at`, [t.id]);
+  const passed = c.results.filter(r => r.verdict === "PASSED").at(-1);
+  const accSha = passed?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null;
+  return row(c, { turnId: turn.id, ...extra, revision2At: rev2.created_at,
+    rev1File: rev1File && { sha256: rev1File.sha256, diffAgainstRev2: compare(rev1File.text, expected) },
+    revisions: revisions.map(r => ({ revision: r.revision, archived: r.archived })), commands,
+    reminders: told, oldRevisionReminders: told.filter(r => r.task_revision !== 2).length,
+    oldRevisionResults: c.results.filter(r => r.rev !== 2).map(r => `${r.rev}/${r.attempt}:${r.verdict}`),
+    oldRevisionRuns: c.runs.filter(r => r.rev !== 2).map(r => `${r.send_id}:${r.status}`),
+    expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"], sha_at_acceptance: accSha, sha_at_delivery: live?.sha256 ?? null,
+    stale: c.audit.filter(a => /late|stale|superseded|stop|revise|archiv/i.test(a.action)).map(a => ({ action: a.action, details: a.details })),
+    mainMessage: shot.text.slice(0, 200), screenshot: shot.file,
+    selection: c.plans.filter(p => p.purpose === "assign").map(p => `r${p.rev}:${JSON.stringify(p.output?.value?.selection ?? null)}`) });
 }
 const results = (ctx, id) => ctx.sql(`SELECT attempt,task_revision AS rev,verdict FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY task_revision,attempt`, [id]);
 
@@ -343,6 +383,61 @@ export const scenarios = [
     return { turnId: turn.id, goal, tasks: items.map(i => i.receipt), revise: revised.status, reports, goalRow: g,
       secondDiff: live ? compare(live.text, expectedRows(ORDER_RULE, table(b))) : ["no result.json"], screenshot: shot.file,
       rowSelection: (await Promise.all(items.map(i => chain(ctx, i.id)))).map(c => c.rowSelection) };
+  } },
+  { id: "S9a", async run(ctx) {
+    // A late receipt of the old revision, stop path. Revision 1's sub-Bot has written result.json; its next model call
+    // is held in the relay while the owner changes the task on the task page (修改) to revision 2, and released only
+    // 15 s after revision 2 exists. The old run's receipt (here its stop) therefore comes after the change.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "H$1"));
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    let release;
+    const hold = ctx.hold = { released: new Promise(r => { release = r; }), match: async (obj, text) => {
+      if (!obj.tools?.length || (obj.messages?.length ?? 0) < 3 || !text.includes("|H1|")) return false;
+      const [x] = await ctx.sql(`SELECT revision,status,workspace_path FROM monitor_tasks WHERE id=$1`, [t.id]);
+      return x?.revision === 1 && x.status === "RUNNING" && !!x.workspace_path && !!(await fileSha(join(x.workspace_path, "result.json")));
+    } };
+    try {
+      await until("revision 1's model call held", async () => hold.heldAt, { timeout: 10 * 60_000, every: 500 });
+      const rev1File = await rev1Result(ctx, t.id);
+      const { rev2, revisingShot } = await reviseOnTaskPage(ctx, t.id, "S9a");
+      await ctx.log("S9a revision 2 at", new Date(rev2.created_at).toISOString(), "held since", hold.heldAt);
+      await new Promise(r => setTimeout(r, 15_000));
+      release();
+      return await revisionEvidence(ctx, t, turn, rows, "S9a", { injected: "relay hold", rev1File, rev2, revisingShot,
+        hold: { heldAt: hold.heldAt, releasedAt: hold.releasedAt ?? null, callerGoneAt: hold.callerGoneAt ?? null } });
+    } finally { release(); ctx.hold = undefined; }
+  } },
+  { id: "S9b", async run(ctx) {
+    // A late receipt of the old revision, finish path. Once revision 1's sub-Bot has written result.json, MonitorBot's
+    // view of its thread is frozen (stack.mjs view proxy); the run finishes upstream, the owner changes the task on the
+    // task page (修改) to revision 2, and only 15 s later can MonitorBot read that revision 1 had finished.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "G$1"));
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    try {
+      const run1 = await until("revision 1 wrote result.json", async () => {
+        const [x] = await ctx.sql(`SELECT revision,status,thread_id,workspace_path FROM monitor_tasks WHERE id=$1`, [t.id]);
+        return x?.revision === 1 && x.status === "RUNNING" && x.thread_id && x.workspace_path && await fileSha(join(x.workspace_path, "result.json")) && x;
+      }, { timeout: 10 * 60_000, every: 100 });
+      const freeze = ctx.freeze = { thread: run1.thread_id, at: Date.now() };
+      // The old run finishes upstream, read straight from OpenMausBot (not through the frozen view).
+      const finished = await until("revision 1 finished upstream", async () => {
+        const r = await fetch(`${ctx.omb.origin}/api/threads/${run1.thread_id}/messages?limit=100`, { headers: { Origin: ctx.omb.origin } });
+        const lines = r.ok ? (await r.json()).messages ?? [] : [];
+        return lines.find(l => l.role === "bot" && l.kind === "text" && l.turnTerminal && l.at > freeze.at);
+      }, { timeout: 10 * 60_000, every: 300 });
+      const [seen] = await ctx.sql(`SELECT status,acceptance FROM monitor_tasks WHERE id=$1`, [t.id]);
+      const rev1File = await rev1Result(ctx, t.id);
+      const { rev2, revisingShot } = await reviseOnTaskPage(ctx, t.id, "S9b");
+      await ctx.log("S9b revision 1 finished upstream at", new Date(finished.at).toISOString(), "revision 2 at", new Date(rev2.created_at).toISOString());
+      await new Promise(r => setTimeout(r, 15_000));
+      ctx.freeze = undefined;
+      const unfrozenAt = new Date().toISOString();
+      return await revisionEvidence(ctx, t, turn, rows, "S9b", { injected: "view freeze", rev1File, rev2, revisingShot,
+        freeze: { thread: freeze.thread, at: new Date(freeze.at).toISOString(), finishedUpstreamAt: new Date(finished.at).toISOString(), unfrozenAt,
+          hiddenLines: freeze.hidden ?? 0, frozenReads: freeze.reads ?? 0, statusWhenRevised: seen } });
+    } finally { ctx.freeze = undefined; }
   } },
   { id: "S8", async run(ctx) {
     // The same hand-over sent twice while open, then once more after it is done, then "再做一份".
