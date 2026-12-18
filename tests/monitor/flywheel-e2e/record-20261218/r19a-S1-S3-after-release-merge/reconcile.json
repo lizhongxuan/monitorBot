@@ -1,0 +1,364 @@
+{
+  "asOf": "2026-12-18T10:11:06.601Z",
+  "policy": {
+    "dueMs": 86400000,
+    "observeMs": 604800000
+  },
+  "outcome": {
+    "matured": 0,
+    "pending": 5,
+    "pendingKnownF": 0,
+    "S": 0,
+    "F": 0,
+    "U": 0,
+    "X": 0,
+    "N": 0,
+    "confirmed": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "coverage": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "upper": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "sIdentityUnchecked": 0
+  },
+  "rows": [
+    {
+      "key": "797793cd-840b-40e3-a3f4-df07e1fe451d",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:07:09.675Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "797793cd-840b-40e3-a3f4-df07e1fe451d",
+          "requestId": "follow:f1250392-0d72-48af-b271-8218892174cd",
+          "link": "linked",
+          "turn": "f1250392-0d72-48af-b271-8218892174cd",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:08:02.337Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "8b19f472-d7dc-4742-b767-288618094abe",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:08:08.171Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "8b19f472-d7dc-4742-b767-288618094abe",
+          "requestId": "follow:6546309c-6a16-4b9f-bbb9-f725019a74f1",
+          "link": "linked",
+          "turn": "6546309c-6a16-4b9f-bbb9-f725019a74f1",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:08:37.358Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "8b96e7f0-ad15-4689-9c0a-60d051f41130",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:09:37.513Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "8b96e7f0-ad15-4689-9c0a-60d051f41130",
+          "requestId": "follow:8ec30b94-381a-495a-a272-89af7ce9284b",
+          "link": "linked",
+          "turn": "8ec30b94-381a-495a-a272-89af7ce9284b",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:10:17.375Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "f2db0246-200d-4d9c-adb5-3296fd8d16ce",
+      "verdict": "S",
+      "reasons": [],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:08:56.206Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "f2db0246-200d-4d9c-adb5-3296fd8d16ce",
+          "requestId": "follow:0c35ad18-e93d-442d-b6ad-c61d622bf7de",
+          "link": "linked",
+          "turn": "0c35ad18-e93d-442d-b6ad-c61d622bf7de",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T10:09:27.371Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "f6f4dd31-ae98-425b-ad73-6423c09f6ea5",
+      "verdict": "U",
+      "reasons": [
+        "f6f4dd31-ae98-425b-ad73-6423c09f6ea5 还没结束（NEEDS_CONFIRM）"
+      ],
+      "matured": false,
+      "acceptedAt": "2026-12-18T10:10:22.572Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "f6f4dd31-ae98-425b-ad73-6423c09f6ea5",
+          "requestId": "follow:77d627b7-3275-48c1-9c17-e75255207528",
+          "link": "linked",
+          "turn": "77d627b7-3275-48c1-9c17-e75255207528",
+          "status": "NEEDS_CONFIRM",
+          "revision": 1,
+          "verdict": "FAILED",
+          "resultAt": null,
+          "identity": "unchecked"
+        }
+      ]
+    }
+  ],
+  "corrected": [],
+  "gates": {
+    "items": 5,
+    "drafts": {
+      "missing": 0,
+      "unchecked": 0,
+      "undecidable": 5
+    },
+    "firstDraftRecurrence": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "blocked": 3,
+    "wrongCaught": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "correctBlocked": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "missed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "reworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "firstReworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "passedAfterRework": 2,
+    "rework": {
+      "calls": 5,
+      "timeouts": 0,
+      "items": 3
+    },
+    "newErrors": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：返工前后没逐项比较"
+    },
+    "newErrorsAtDelivery": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：返工前后没逐项比较"
+    },
+    "correctToBad": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "wrongDelivered": {
+      "num": 0,
+      "den": 5,
+      "value": 0,
+      "text": "0/5（0%）"
+    },
+    "undelivered": {
+      "num": 1,
+      "den": 5,
+      "value": 0.2,
+      "text": "1/5（20%）"
+    },
+    "unknownDelivered": {
+      "num": 4,
+      "den": 5,
+      "value": 0.8,
+      "text": "4/5（80%）"
+    },
+    "correctDelivered": {
+      "num": 0,
+      "den": 5,
+      "value": 0,
+      "text": "0/5（0%）"
+    }
+  },
+  "pipeline": {
+    "accepted": 5,
+    "notTriggered": 0,
+    "structureOnly": 0,
+    "blocked": 3,
+    "repaired": 2,
+    "resultRecorded": 4,
+    "shown": 4,
+    "read": 0,
+    "late": 0,
+    "done": 0
+  },
+  "gaps": {
+    "noResult": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noAcceptance": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noTrial": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    }
+  },
+  "denominator": {
+    "serverTasks": 0,
+    "monitorOnly": 0,
+    "links": {
+      "linked": 5,
+      "missing": 0,
+      "unknown": 0
+    },
+    "clientNotAccepted": 0,
+    "acceptedNoTask": 0,
+    "rejected": 0,
+    "cancelled": 0,
+    "longOpen": 0
+  },
+  "usage": {
+    "tasks": {
+      "measured": {
+        "tokens": 663338,
+        "readings": 10,
+        "threads": 5
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 0
+    },
+    "trials": {
+      "measured": {
+        "tokens": 48780,
+        "readings": 1,
+        "threads": 1
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 1
+    },
+    "planningUnmetered": 12
+  },
+  "learning": {
+    "items": [
+      {
+        "capability": "table-reconcile",
+        "checkKey": "v1:row_selection.keep",
+        "learnedAt": "2026-12-18T10:08:25.799Z",
+        "sourceTask": "8b19f472-d7dc-4742-b767-288618094abe",
+        "applicable": 3,
+        "recurred": 2,
+        "rate": {
+          "num": 2,
+          "den": 3,
+          "value": 0.6666666666666666,
+          "text": "2/3（66.67%）"
+        },
+        "delivered": {
+          "complete": 3,
+          "unclear": 0,
+          "notCarried": 0,
+          "unknown": 0
+        },
+        "untested": 0,
+        "outOfScope": 0,
+        "excluded": 1
+      }
+    ],
+    "total": {
+      "applicable": 3,
+      "recurred": 2,
+      "rate": {
+        "num": 2,
+        "den": 3,
+        "value": 0.6666666666666666,
+        "text": "2/3（66.67%）"
+      }
+    }
+  }
+}

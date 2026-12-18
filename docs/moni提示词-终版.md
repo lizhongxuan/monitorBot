@@ -4,7 +4,7 @@
 
 共 7 段。只有 P1 每轮都会注入，其余几段只在对应的调用里出现。
 
-## 0. 代码现状（按 feat/moni-prompts 核对，2026-12-18 合入 release，含修复线第 2 轮；P2–P4 行、§3“原话核对”、§4 的 P2 题按飞轮整合分支 `feat/flywheel-integrate` 的 `da53101` 核对，待真链路复跑）
+## 0. 代码现状（按 feat/moni-prompts 核对，2026-12-18 合入 release，含修复线第 2 轮；P2–P4 行、§3“原话核对”、§4 的 P2 题按飞轮整合分支 `feat/flywheel-integrate` 的 `da53101` 核对；R2c 的真链路复跑（`tests/monitor/flywheel-e2e/record-20261218/r19*`）只走交办到交付，这几行的提示词没有单独复跑）
 
 **结论：P1、P2、P3、P4、P7 已写进代码，P6 只改了开卡回执，P5 没做（用不到）。** 代码实际发给模型的是下表右列的文字。
 

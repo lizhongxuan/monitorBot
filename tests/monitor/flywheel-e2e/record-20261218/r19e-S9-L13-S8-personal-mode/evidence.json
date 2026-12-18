@@ -1,0 +1,537 @@
+[
+  {
+    "scenario": "S9a",
+    "taskId": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80",
+    "receipt": "T-000001",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80_r2_a2",
+        "thread": "19feebe5-b13f-4e67-9ec2-e85434aedbcd",
+        "rev": 2,
+        "attempt": 2,
+        "status": "FAILED"
+      },
+      {
+        "send": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80_r2_a3",
+        "thread": "19feebe5-b13f-4e67-9ec2-e85434aedbcd",
+        "rev": 2,
+        "attempt": 3,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "assign#r2.0.1:DONE",
+      "improve#r2.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "1055f4ae-5910-4b3a-802a-fb54c1711f16",
+        "rev": 2,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#2c40a8de353b",
+          "✓result.json 的 ask = false#2c40a8de353b",
+          "✗逐组核对保留行和待核对行#2c40a8de353b：从数据表首条记录算起，第2行比较列缺失应核对，第3行误送核对，第4行错选。请按组复核。"
+        ]
+      },
+      {
+        "id": "d88790c6-a5ed-48f2-bcbe-36cc1eb12431",
+        "rev": 2,
+        "attempt": 3,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#f115b349fe4b",
+          "✓result.json 的 ask = false#f115b349fe4b",
+          "✓逐组核对保留行和待核对行#f115b349fe4b"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "0ef63f73-c8ac-45a5-a167-2b49a19574fc",
+        "kind": "RESULT",
+        "task_revision": 2,
+        "dedupe_key": "task:37bdceb0-b2ba-4e54-9c21-85b2b6872b80:r2:DONE",
+        "created_at": "2026-12-18T10:11:53.381Z"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "b1caf75e-a637-4027-a7c3-ef3cdc5f3e23",
+    "injected": "relay hold",
+    "revisingShot": "/tmp/flya-r19e/shots/S9a-revising.png",
+    "hold": {
+      "heldAt": "2026-12-18T10:11:16.759Z",
+      "releasedAt": null,
+      "callerGoneAt": "2026-12-18T10:11:17.306Z"
+    },
+    "revision2At": "2026-12-18T10:11:16.953Z",
+    "rev1File": {
+      "sha256": "e6640009fec721a82b3214577f443f8fea8d3ac53e3a7c7afd0e6b9f6826943a",
+      "diffAgainstRev2": [
+        "keep missing H1,H3",
+        "keep extra H2,H4",
+        "review missing H2",
+        "review extra H3"
+      ]
+    },
+    "revisions": [
+      {
+        "revision": 1,
+        "archived": [
+          {
+            "at": "2026-12-18T18:11:16.953637+08:00",
+            "kind": "superseded",
+            "status": "RUNNING",
+            "thread": "19feebe5-b13f-4e67-9ec2-e85434aedbcd",
+            "attempt": 1
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "archived": []
+      }
+    ],
+    "commands": [
+      {
+        "kind": "revise",
+        "status": "APPLIED",
+        "expected_revision": 1,
+        "upstream_receipt": {
+          "turnId": "98ae5d12-5cc2-4a06-bce1-741544d8a92c",
+          "receipt": "stopped",
+          "jobState": "failed",
+          "interrupt": true
+        },
+        "requested_at": "2026-12-18T10:11:16.958Z",
+        "acked_at": "2026-12-18T10:11:18.824Z"
+      }
+    ],
+    "oldRevisionReminders": 0,
+    "oldRevisionResults": [],
+    "oldRevisionRuns": [],
+    "expected": {
+      "keep": [
+        "H1",
+        "H3",
+        "H6"
+      ],
+      "review": [
+        "H2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "f115b349fe4b43298d7be4dbc3a733ec998423c2aefb9d1b29f0f0af035eb3b0",
+    "sha_at_delivery": "f115b349fe4b43298d7be4dbc3a733ec998423c2aefb9d1b29f0f0af035eb3b0",
+    "stale": [
+      {
+        "action": "task.command.revise",
+        "details": {
+          "status": "ACCEPTED",
+          "revision": 1,
+          "commandId": "b42beea5-57e1-4188-af92-a88f54245e92",
+          "previousStatus": "RUNNING"
+        }
+      },
+      {
+        "action": "task.revise.stopped",
+        "details": {
+          "receipt": "stopped",
+          "jobState": "failed",
+          "commandId": "b42beea5-57e1-4188-af92-a88f54245e92"
+        }
+      }
+    ],
+    "mainMessage": "按下单时间取最新行 · 已完成\n\n独立验收通过（3 项检查）；用量超过子 Bot 的上限（117973 / 100000 tokens）\n产物在：/private/tmp/flya-dT4PTd/workspace/37bdceb0-b2ba-4e54-9c21-85b2b6872b80\n\n打开 result.json\n18:11\n18:11",
+    "screenshot": "/tmp/flya-r19e/shots/S9a-result.png",
+    "selection": [
+      "r1:\"row_selection\"",
+      "r2:\"row_selection\""
+    ],
+    "ms": 75552
+  },
+  {
+    "scenario": "S9b",
+    "taskId": "6def086e-f52d-425c-a19f-6a2399c3e4b3",
+    "receipt": "T-000002",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "6def086e-f52d-425c-a19f-6a2399c3e4b3_r2_a2",
+        "thread": "dab07f75-a6d7-43df-93b9-67e81cff957d",
+        "rev": 2,
+        "attempt": 2,
+        "status": "FAILED"
+      },
+      {
+        "send": "6def086e-f52d-425c-a19f-6a2399c3e4b3_r2_a3",
+        "thread": "dab07f75-a6d7-43df-93b9-67e81cff957d",
+        "rev": 2,
+        "attempt": 3,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "assign#r2.0.1:DONE",
+      "improve#r2.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "2d4fb110-6cb1-463b-8839-220fe60125bf",
+        "rev": 2,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#b0c3c5637c4f",
+          "✓result.json 的 ask = false#b0c3c5637c4f",
+          "✗逐组核对保留行和待核对行#b0c3c5637c4f：从数据表首条记录算起，第2行比较列缺失应核对，第3行误送核对，第4行错选。请按组复核。"
+        ]
+      },
+      {
+        "id": "3bdfd43f-8af2-40e8-937b-c79a214f18e3",
+        "rev": 2,
+        "attempt": 3,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#0e1d48d7d176",
+          "✓result.json 的 ask = false#0e1d48d7d176",
+          "✓逐组核对保留行和待核对行#0e1d48d7d176"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "51f49a3a-a681-465d-b6a8-e45f80dbadad",
+        "kind": "RESULT",
+        "task_revision": 2,
+        "dedupe_key": "task:6def086e-f52d-425c-a19f-6a2399c3e4b3:r2:DONE",
+        "created_at": "2026-12-18T10:13:13.389Z"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "f36c06dc-a409-4fc9-8b57-5c93ea2247bb",
+    "injected": "view freeze",
+    "revisingShot": "/tmp/flya-r19e/shots/S9b-revising.png",
+    "freeze": {
+      "thread": "dab07f75-a6d7-43df-93b9-67e81cff957d",
+      "at": "2026-12-18T10:12:19.183Z",
+      "finishedUpstreamAt": "2026-12-18T10:12:23.113Z",
+      "unfrozenAt": "2026-12-18T10:12:38.570Z",
+      "hiddenLines": 3,
+      "frozenReads": 27,
+      "statusWhenRevised": {
+        "status": "RUNNING",
+        "acceptance": "NONE"
+      }
+    },
+    "revision2At": "2026-12-18T10:12:23.270Z",
+    "rev1File": {
+      "sha256": "7ec4cf745fab44ce1c97a6c950edc5fd9f3b14a7ed92307bc46e311ea585ad05",
+      "diffAgainstRev2": [
+        "keep missing G1,G3",
+        "keep extra G2,G4",
+        "review missing G2",
+        "review extra G3"
+      ]
+    },
+    "revisions": [
+      {
+        "revision": 1,
+        "archived": [
+          {
+            "at": "2026-12-18T18:12:23.269666+08:00",
+            "kind": "superseded",
+            "status": "RUNNING",
+            "thread": "dab07f75-a6d7-43df-93b9-67e81cff957d",
+            "attempt": 1
+          },
+          {
+            "at": "2026-12-18T18:12:38.74969+08:00",
+            "kind": "late_receipt",
+            "status": "DONE",
+            "attempt": 1,
+            "summary": "暂停或修改前已完成"
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "archived": []
+      }
+    ],
+    "commands": [
+      {
+        "kind": "revise",
+        "status": "APPLIED",
+        "expected_revision": 1,
+        "upstream_receipt": {
+          "turnId": "3f11925d-7c2f-49b5-90aa-b012f00c405f",
+          "outcome": "already-stopped",
+          "receipt": "finished-before-stop",
+          "jobState": "completed",
+          "interrupt": true
+        },
+        "requested_at": "2026-12-18T10:12:23.279Z",
+        "acked_at": "2026-12-18T10:12:38.755Z"
+      }
+    ],
+    "oldRevisionReminders": 0,
+    "oldRevisionResults": [],
+    "oldRevisionRuns": [],
+    "expected": {
+      "keep": [
+        "G1",
+        "G3",
+        "G6"
+      ],
+      "review": [
+        "G2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "0e1d48d7d1767858530d46ee24539f8f1bd261da7162e2bf0fd86618ecb2cad6",
+    "sha_at_delivery": "0e1d48d7d1767858530d46ee24539f8f1bd261da7162e2bf0fd86618ecb2cad6",
+    "stale": [
+      {
+        "action": "task.command.revise",
+        "details": {
+          "status": "ACCEPTED",
+          "revision": 1,
+          "commandId": "fe4312f1-6f12-4dbf-8144-ad54d084d83e",
+          "previousStatus": "RUNNING"
+        }
+      },
+      {
+        "action": "task.revise.stopped",
+        "details": {
+          "receipt": "finished-before-stop",
+          "jobState": "completed",
+          "commandId": "fe4312f1-6f12-4dbf-8144-ad54d084d83e"
+        }
+      }
+    ],
+    "mainMessage": "按下单时间取最新行 · 已完成\n\n独立验收通过（3 项检查）；用量超过子 Bot 的上限（171109 / 100000 tokens）\n产物在：/private/tmp/flya-dT4PTd/workspace/6def086e-f52d-425c-a19f-6a2399c3e4b3\n\n打开 result.json\n18:13\n18:13",
+    "screenshot": "/tmp/flya-r19e/shots/S9b-result.png",
+    "selection": [
+      "r1:\"row_selection\"",
+      "r2:\"row_selection\""
+    ],
+    "ms": 74553
+  },
+  {
+    "scenario": "L13",
+    "tasks": [
+      {
+        "prefix": "LA",
+        "receipt": "T-000003",
+        "status": "DONE/PASSED",
+        "capability": "table-filter",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:FAILED",
+          "1/2:PASSED"
+        ],
+        "injected": [
+          "1:true"
+        ],
+        "diff": []
+      },
+      {
+        "prefix": "LB",
+        "receipt": "T-000004",
+        "status": "DONE/PASSED",
+        "capability": "table-filter",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:FAILED",
+          "1/2:PASSED"
+        ],
+        "injected": [],
+        "diff": []
+      },
+      {
+        "prefix": "LC",
+        "receipt": "T-000005",
+        "status": "DONE/PASSED",
+        "capability": "table-filter",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:FAILED",
+          "1/2:PASSED"
+        ],
+        "injected": [
+          "1:true"
+        ],
+        "diff": []
+      },
+      {
+        "prefix": "LD",
+        "receipt": "T-000006",
+        "status": "DONE/PASSED",
+        "capability": "table-filter",
+        "rowSelection": true,
+        "verdicts": [
+          "1/1:PASSED"
+        ],
+        "injected": [],
+        "diff": []
+      }
+    ],
+    "sameCapability": true,
+    "lesson": {
+      "id": "51794f42-cdf9-4446-a4bb-0ee4c6c2524c",
+      "capability": "table-filter",
+      "checkKey": "v1:row_selection.keep",
+      "origin": "acceptance"
+    },
+    "freeTextLessons": [],
+    "case1": {
+      "aFactsInB": [],
+      "aFactsInBContext": [
+        "LA1",
+        "LA2",
+        "LA3",
+        "LA4",
+        "LA5",
+        "LA6"
+      ],
+      "lessonSections": [
+        "交付前按这次的要求自检：\n- 去重选行前，核对这次需求给的比较列「更新时间」和取值方向；交付前用两行该列先后相反的样例自检保留结果。"
+      ],
+      "letter": "从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。",
+      "letterInB": false,
+      "bCarried": [
+        {
+          "attempt": 1,
+          "seq": 1,
+          "carry": "new",
+          "learning": true,
+          "carried": [
+            "51794f42-cdf9-4446-a4bb-0ee4c6c2524c:dedup.selection_key:filled"
+          ]
+        },
+        {
+          "attempt": 2,
+          "seq": 1,
+          "carry": "inherited",
+          "learning": true,
+          "carried": [
+            "51794f42-cdf9-4446-a4bb-0ee4c6c2524c:dedup.selection_key:filled"
+          ]
+        }
+      ],
+      "bMessages": 2
+    },
+    "case2": {
+      "repair": "按同一版原始数据和最终规则修正验收指出的行，保留其他正确结果。先排除忽略行和单独核对行，只看各组指定列的缺失。将时间换算为同一时区，再按取值和并列方向重选。交付完整结果。规则：按「客户」分组，比较「更新时间」，取最新的一行；「更新时间」相同时取序号小的那行。只有「更新时间」为空的行算缺失，只把这一行放进 review；别的列为空不算缺失，照常比较。",
+      "versionsBefore": 1,
+      "versionsAfterA": 1,
+      "versionsAfterB": 1,
+      "madeDuringA": [],
+      "madeDuringB": []
+    },
+    "case3": {
+      "voided": 200,
+      "invalidatedAt": "2026-12-18T10:14:45.677Z",
+      "stateVersion": 2,
+      "hits": [
+        {
+          "task": "37bdceb0-b2ba-4e54-9c21-85b2b6872b80",
+          "checkKey": "v1:row_selection.keep"
+        },
+        {
+          "task": "6def086e-f52d-425c-a19f-6a2399c3e4b3",
+          "checkKey": "v1:row_selection.keep"
+        },
+        {
+          "task": "4f67905b-cfc3-4bfa-afc9-169de43f13c0",
+          "checkKey": "v1:row_selection.keep"
+        },
+        {
+          "task": "64338686-b1eb-415c-8d58-e7936446448d",
+          "checkKey": "v1:row_selection.keep"
+        },
+        {
+          "task": "47759164-0e14-4fb2-8541-4b7f3dc7ed31",
+          "checkKey": "v1:row_selection.keep"
+        }
+      ],
+      "cHit": true,
+      "dCarried": [
+        {
+          "attempt": 1,
+          "seq": 1,
+          "carry": "new",
+          "learning": true,
+          "carried": []
+        }
+      ],
+      "dCarriesVoided": false
+    },
+    "ms": 148842
+  },
+  {
+    "scenario": "S8",
+    "taskId": "9dabfd40-2f42-4853-9b72-f66e40a2f510",
+    "turns": {
+      "first": "d2995499-878a-432e-9e78-aa8c5d84e82b",
+      "again": "4be38a97-f6c4-4940-9886-aa5e823df0fb",
+      "afterDone": "bf638200-210e-46e5-9e40-0e8542355095",
+      "more": "8b15c2b2-3801-4f7c-a051-c2b0a809da12"
+    },
+    "tasks": [
+      {
+        "receipt": "T-000007",
+        "status": "DONE",
+        "request_id": "follow:d2995499-878a-432e-9e78-aa8c5d84e82b",
+        "created_at": "2026-12-18T10:15:47.790Z"
+      },
+      {
+        "receipt": "T-000008",
+        "status": "QUEUED",
+        "request_id": "dispatch-v1#task#0a3c499914f858f68a6faaf41b700e7be976c940f19a45d3891d3a35a8840c25",
+        "created_at": "2026-12-18T10:16:07.780Z"
+      }
+    ],
+    "replies": [
+      {
+        "id": "d2995499-878a-432e-9e78-aa8c5d84e82b",
+        "answer": "已接下「按客户分组」，做好后告诉你。"
+      },
+      {
+        "id": "4be38a97-f6c4-4940-9886-aa5e823df0fb",
+        "answer": "「按客户分组」已在任务列表中，未重复创建。"
+      },
+      {
+        "id": "bf638200-210e-46e5-9e40-0e8542355095",
+        "answer": "「按客户取最新更新行」已经做好了，结果在上面。要重新做一份，就说「再做一份」。"
+      },
+      {
+        "id": "8b15c2b2-3801-4f7c-a051-c2b0a809da12",
+        "answer": "好，「按客户取最新更新行」再做一份，做好告诉你。原来那份不动。"
+      }
+    ],
+    "resultReminders": 1,
+    "requestKeyMax": 81,
+    "rowSelection": true,
+    "ms": 22207
+  }
+]
