@@ -399,4 +399,36 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     await expect(tx(t => planWork(t, actor, row, [{ kind: "task", quote: a }, { kind: "task", quote: "导出成 CSV" }], prefix(origin) + "dev")))
       .rejects.toMatchObject({ statusCode: 409 });
   });
+
+  it("R2b follow-up: a routed split with a monitor request maps both items (follow-v1); only the task is a hand-over and gets the owner's words", async () => {
+    const chat = await tx(t => ensureMainSession(t));
+    const origin = "http://127.0.0.1:9";
+    const a = "把三月的订单表按客户去重", m = "盯着支付成功率，低于 95% 就提醒我";
+    const said = a + "，再" + m;
+    const turn = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: said, semantic: true, primary: true,
+      targets: await activeTargets(t, chat, true), requestId: randomUUID(), digest: "c".repeat(64) })).routingId);
+    await tx(t => finishRouting(t, actor, origin, turn, { action: "work", items: [{ kind: "task", quote: a }, { kind: "monitor", quote: m, object: "支付成功率" }] }));
+    const map = (await tx(t => t.query<{ ordinal: number; item_kind: string; child_request_id: string; protocol: string }>(`SELECT ordinal,item_kind,
+        child_request_id,protocol FROM monitor_dispatch_children WHERE parent_request_id=$1 ORDER BY ordinal`, ["follow:" + turn]))).rows;
+    expect(map.map(c => [c.ordinal, c.item_kind, c.child_request_id, c.protocol]))
+      .toEqual([[1, "task", "follow:" + turn + ":0", "follow-v1"], [2, "demand", "follow:" + turn + ":1", "follow-v1"]]);
+    // The monitor item is a monitor request, never a task (no task row, no sources); the task is the only hand-over item.
+    const tasks = (await tx(t => t.query<{ id: string; request_id: string }>("SELECT id,request_id FROM monitor_tasks WHERE request_id LIKE $1",
+      ["follow:" + turn + "%"]))).rows;
+    expect(tasks.map(x => x.request_id)).toEqual(["follow:" + turn + ":0"]);
+    expect((await tx(t => t.query("SELECT 1 FROM monitor_requests WHERE object_type='支付成功率' AND description LIKE $1", ["%" + m + "%"]))).rowCount).toBe(1);
+    const pieces = await tx(t => taskSources(t, tasks[0]!.id, 1));
+    expect(pieces.filter(p => p.role === "requirement").map(p => [p.speaker, p.body])).toEqual([["user", a]]);
+    expect(pieces.map(p => p.body).join("\n")).not.toContain(m);
+    const sources = await tx(t => answerSources(t, { taskId: tasks[0]!.id, revision: 1 }));
+    const answer = (quote: string) => parseAnswer(JSON.stringify({ answer: "按客户", touches: null, source: { kind: "spec", id: "spec", quote } }), sources);
+    expect(answer(a)).toMatchObject({ ok: { quote: a } });
+    expect(answer("低于 95% 就提醒我")).toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
+    // The reconciliation links the task back to the turn through the map and counts no item for the monitor request.
+    const facts = await database.transaction(user, async t => { await t.query("SET LOCAL ROLE monitor_app"); return readFacts(t, new Date(Date.now() + 60_000)); });
+    const r = reconcile(facts);
+    const [{ goal_id: goal }] = (await tx(t => t.query<{ goal_id: string }>("SELECT goal_id FROM monitor_tasks WHERE id=$1", [tasks[0]!.id]))).rows as [{ goal_id: string }];
+    expect(r.rows.find(x => x.key === goal)).toMatchObject({ link: "linked" });
+    expect(facts.tasks.some(t => t.requestId === "follow:" + turn + ":1")).toBe(false);
+  });
 });
