@@ -23,7 +23,7 @@ import {
 import { delegationFor, normalizePattern, patternDigest, recordDecision } from "../memory/decisions.ts";
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
-import { endWatchIfDue, followLimitLine } from "../follow-links.ts";
+import { endWatchIfDue, followLimitLine, watchReminder } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
@@ -892,10 +892,10 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
     if (prev?.lastOk === ok) return;
     // The result changed: one reminder, named after the task (PA-15 RESULT reminders carry the task).
+    const reminder = watchReminder(p.taskId, p.revision, runs, locked!.title, ok);
     await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body)
       VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
-      [randomUUID(), ...owner(tx), `watch:${p.taskId}:r${p.revision}:${runs}`, p.taskId, p.revision,
-        `${locked!.title.slice(0, 260)} · ${ok ? "已恢复正常" : "发现问题"}`, detail]);
+      [randomUUID(), ...owner(tx), reminder.dedupeKey, p.taskId, p.revision, reminder.title, detail]);
     await appendAudit(tx, { action: "task.watch.changed", objectType: "task", objectId: p.taskId, outcome: ok ? "SUCCEEDED" : "FAILED",
       details: { revision: p.revision, runs, ok } });
   });

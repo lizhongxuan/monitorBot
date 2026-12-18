@@ -2240,4 +2240,88 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await personal.close();
     }
   }, 90_000);
+
+  // Review P1-7: the worker's own entries. check() with the deadline already past schedules no re-run; managedMessage
+  // gives a sub-Bot of the same chat the limit line while a linked check fails.
+  it("liveliness v1 through the worker: a check passing after the deadline is never scheduled, and a brief of the same chat carries the limit line", async () => {
+    const { finishRouting } = await import("../../routes/monitor/concurrent-messages.ts");
+    const { FOLLOW_LIMIT } = await import("../follow-links.ts");
+    const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR", "MONITOR_TASK_DAILY_LIMIT"] as const;
+    const savedEnv = env.map(k => process.env[k]);
+    delete process.env.MONITOR_SANDBOX_FALLBACK;
+    process.env.MONITOR_SANDBOX_DIR = join(root, ".sandbox");
+    // Earlier tests of this file spend the fixture member's default daily budget.
+    process.env.MONITOR_TASK_DAILY_LIMIT = "100000";
+    await simulatedSandbox();
+    const savedPlans = new Map(plans);
+    const sub = fake.hooks.sub;
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    try {
+      const chat = await database.transaction(user, async tx => {
+        const id = await createMainBotSession(tx,randomUUID());
+        await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+        return id;
+      });
+      // One routed message of this chat, dated so that 明早 is tomorrow; returns the tasks it made, in item order.
+      const hand = (message: string, items: object[]) => database.transaction(user, async tx => {
+        const {routingId} = await beginRouting(tx,actor,{chat,bot:"main",message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+        await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
+          THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
+          ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
+        await finishRouting(tx,actor,origin,routingId,{action:"work",items} as never);
+        return (await tx.query<{ id: string }>("SELECT id FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", ["follow:" + routingId + "%"])).rows.map(r => r.id);
+      });
+      // The pick is never run here: it is delivered by hand.
+      const deliverPick = async (id: string) => {
+        await pool.query(`DELETE FROM ${schema}.jobs WHERE aggregate_id=$1 AND status='QUEUED'`, [id]);
+        await q("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary='建议演示退款，能多展示一步审批。' WHERE id=$1", [id]);
+      };
+      // 1. The watch's first check passes only after the owner's time: it is ended, and no re-run is queued.
+      plans.clear();
+      plans.set("[lv1截止]", () => ({ capability: "lv1-watch", subBot: spec("lv1-watch"),
+        acceptance: { checks: [{ kind: "exit_code", command: ["node", "-e", "process.exit(0)"] }] } }));
+      const [pick, watch] = await hand("明早十点演示，帮我挑条流程。[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。",
+        [{ kind: "task", quote: "明早十点演示，帮我挑条流程。" }, { kind: "watch", quote: "[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。", minutes: 5 }]);
+      await deliverPick(pick!);
+      expect(await q("SELECT 1 FROM monitor_follow_links WHERE check_task_id=$1", [watch])).toHaveLength(1);
+      await q("UPDATE monitor_follow_links SET until_at=clock_timestamp()-interval '1 minute' WHERE check_task_id=$1", [watch]);
+      const [checked] = await settle([watch!]);
+      expect(checked).toMatchObject({ status: "DONE", acceptance: "PASSED", follow: { ended: "deadline" } });
+      expect((await q<{ ended: unknown }>("SELECT watch_state->'ended' AS ended FROM monitor_tasks WHERE id=$1", [watch]))[0]!.ended).toBeTruthy();
+      expect(await q("SELECT 1 FROM jobs WHERE aggregate_id=$1 AND kind='task.watch' AND status='QUEUED'", [watch])).toEqual([]);
+      // 2. A second hand-over whose check now fails; then a third task of the same chat: its sub-Bot is told the limit.
+      plans.clear();
+      const [pick2, watch2] = await hand("后天下午3点再演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。",
+        [{ kind: "task", quote: "后天下午3点再演示，帮我挑条流程。" }, { kind: "watch", quote: "开场前有变化告诉我，每 5 分钟看一次。", minutes: 5 }]);
+      await deliverPick(pick2!);
+      await pool.query(`DELETE FROM ${schema}.jobs WHERE aggregate_id=$1 AND status='QUEUED'`, [watch2]);
+      await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
+        'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`, [watch2]);
+      let brief = "";
+      fake.hooks.sub = (soul, text, ws, latest) => {
+        if (!text.includes("opening.md")) return sub(soul, text, ws, latest);
+        brief = text;
+        return { files: { "opening.md": "开场白" }, reply: "写好了" };
+      };
+      // The spec carries this chat's earlier turns, so the plan writes its own brief (never the main-session record).
+      plans.set("[lv1开场白]", () => ({ capability: "lv1-opening", subBot: spec("lv1-opening"),
+        brief: { goal: "写一份演示开场白 opening.md", context: "用户要在演示开场时用", userWords: ["存成文件"],
+          deliverable: "任务工作区里的 opening.md", done: "opening.md 含「开场」", limits: "只在任务工作区读写" },
+        acceptance: { checks: [{ kind: "file_contains", path: "opening.md", text: "开场" }] } }));
+      const [write] = await hand("[lv1开场白] 帮我写一下开场白，存成文件。", [{ kind: "task", quote: "[lv1开场白] 帮我写一下开场白，存成文件。" }]);
+      const [written] = await settle([write!]);
+      expect(written, written!.summary).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect(brief).toContain("已知限制");
+      expect(brief).toContain(FOLLOW_LIMIT);
+      expect(brief).toContain("的结果依赖「开场前有变化告诉我，每 5 分钟看一次」");
+      // The ended link of step 1 is not told.
+      expect(brief.match(/的结果依赖/g)).toHaveLength(1);
+    } finally {
+      plans.clear();
+      for (const [k, v] of savedPlans) plans.set(k, v);
+      fake.hooks.sub = sub;
+      simulateSandboxForTests(undefined);
+      env.forEach((k, i) => { if (savedEnv[i] === undefined) delete process.env[k]; else process.env[k] = savedEnv[i]; });
+    }
+  }, 90_000);
 });

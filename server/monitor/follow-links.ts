@@ -299,10 +299,14 @@ export function followLimitLine(tx: StoreTransaction, taskId: string, now = new 
 
 // ----- the owner's reminders -----
 
-const FAILED_WATCH = / · 发现问题$/;
+export const WATCH_FAILED = " · 发现问题";
+export const WATCH_RECOVERED = " · 已恢复正常";
+/** The one reminder runner.ts watch() writes when a check's result changes; watchProblem and the tests use the same. */
+export const watchReminder = (taskId: string, revision: number, runs: number, title: string, ok: boolean) =>
+  ({ dedupeKey: `watch:${taskId}:r${revision}:${runs}`, title: `${title.slice(0, 260)}${ok ? WATCH_RECOVERED : WATCH_FAILED}` });
 /** A watch's own failure reminder: its key (runner.ts watch) and its title both say so (review P2-9). */
 export const watchProblem = (r: { kind: string; title: string; dedupeKey?: string | null }) =>
-  r.kind === "RESULT" && !!r.dedupeKey?.startsWith("watch:") && FAILED_WATCH.test(r.title);
+  r.kind === "RESULT" && !!r.dedupeKey?.startsWith("watch:") && r.title.endsWith(WATCH_FAILED);
 
 /**
  * The owner's line under a check's newest failure reminder while the link holds: what the result said then and that it

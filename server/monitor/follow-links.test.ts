@@ -16,7 +16,7 @@ import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
-import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED } from "./follow-links.ts";
+import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchReminder } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -113,7 +113,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary='首次检查通过，之后每 5 分钟自动检查一次',
       watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','2 项检查通过') WHERE id=$1`, [check]);
   }
-  // One run of the watch whose result changed, exactly as runner.ts watch() writes it (state, then one RESULT reminder).
+  // One run of the watch whose result changed: the state, then the reminder runner.ts watch() writes (watchReminder, the
+  // same key and title). The worker's own run is covered end to end in managed.test.ts (UI P0-1, "through the worker").
   async function run(check: string, ok: boolean) {
     return tx(async t => {
       const task = (await t.query<{ title: string; revision: number; runs: number }>(
@@ -121,10 +122,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       const runs = task.runs + 1, detail = ok ? "2 项检查通过" : "node refund-approval.test.mjs：退出码 1";
       await t.query(`UPDATE monitor_tasks SET watch_state=jsonb_build_object('runs',$2::int,'lastRunAt',clock_timestamp(),'lastOk',$3::boolean,'lastDetail',$4::text) WHERE id=$1`,
         [check, runs, ok, detail]);
-      const id = randomUUID();
+      const id = randomUUID(), reminder = watchReminder(check, task.revision, runs, task.title, ok);
       await t.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body,created_at)
-        VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9,clock_timestamp())`, [id, ORG, PROJECT, USER, `watch:${check}:r${task.revision}:${runs}`, check, task.revision,
-        `${task.title} · ${ok ? "已恢复正常" : "发现问题"}`, detail]);
+        VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9,clock_timestamp())`, [id, ORG, PROJECT, USER, reminder.dedupeKey, check, task.revision, reminder.title, detail]);
       return id;
     });
   }
