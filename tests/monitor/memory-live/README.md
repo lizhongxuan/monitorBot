@@ -12,11 +12,13 @@ npx vite build        # 页面从 dist/web 出
 node --env-file=<主工作区>/.env tests/monitor/memory-live/run.mjs /tmp/flyl-out [场景,...] [--reps 5] [--parallel 4]
 ```
 
-- 不写场景就跑全部；每个场景默认跑 5 次（同一句话结果会变）；默认同时跑 4 个栈。
-- 每次运行都是一个全新的私有栈，互相看不到对方的记忆。
-- 已经有 `result.json` 的那次不重跑，所以中途停了再跑同一条命令会接着跑。
+- 不写场景就跑全部；每个场景默认跑 5 次（同一句话结果会变）；默认同时跑 2 个栈（4 个时这台机器报内存压力）。
+- 每次运行都是一个全新的私有栈，互相看不到对方的记忆；一次跑完，它的进程和集群都停掉，这个位置才开下一次。
+- 有效的那次不重跑，所以中途停了再跑同一条命令会接着跑。
+- 作废：一次运行里只要有一次模型调用没答（`relay.jsonl` 里 HTTP 不是 200），这次就说明不了记忆，不计入表；再跑同一条命令时它的目录挪成 `r<n>-void-<时间>`，重跑这一次。
+- 开栈前先查 DeepSeek 余额（`/user/balance`，不调模型、不花钱），没余额就不开栈；跑的过程中一遇到 402（余额不足）就不再开新栈。
 - `OMB_SOURCE` 默认 `~/Desktop/bot-project/OpenMausBot`，`FLYA_MODEL` 默认 `deepseek-flash`（R0a 用的）。DeepSeek key 只从 `--env-file` 进环境，不写进任何文件。
-- 只重画表：`node tests/monitor/memory-live/run.mjs /tmp/flyl-out --table`。
+- 只重画表：`node tests/monitor/memory-live/run.mjs /tmp/flyl-out --table`；`--also <目录>,<目录>` 把别的输出目录里的有效运行一起算进表。
 - 单跑一次：`node --env-file=<主工作区>/.env tests/monitor/memory-live/one.mjs <目录> <场景>`。
 
 产出在 `<输出目录>`：`baseline.md`（基线表）、`baseline.json`（每次运行的回复、路由、任务、断言结果），以及每次运行一个目录 `<场景>/r<n>/`：
