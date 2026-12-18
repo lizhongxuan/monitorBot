@@ -395,7 +395,12 @@ export const scenarios = [
     const href = await card.locator("a.mb-result-file", { hasText: "result.json" }).first().getAttribute("href").catch(() => null);
     const opened = href ? await ctx.page.evaluate(async h => { const r = await fetch(h); return { status: r.status, type: r.headers.get("content-type"), text: await r.text() }; }, href) : null;
     const copy = opened?.status === 200 ? { sha256: sha(Buffer.from(opened.text)), text: opened.text } : null;
-    return row(c, { turnId: turn.id, injected: true, swappedAt, reminderAt: rem.created_at, reminder: { id: rem.id, title: rem.title, body: rem.body.slice(0, 300) },
+    // R3 P2-3: the card asks which one to use, and the task waits on that pick (counted once under it) until made.
+    const choiceButtons = await card.getByRole("button").allTextContents().then(b => b.filter(x => /用通过验收的那份|用现在这份/.test(x))).catch(() => []);
+    const [snapshot] = await ctx.sql(`SELECT changed,choice FROM monitor_delivery_snapshots WHERE task_id=$1 ORDER BY revision DESC LIMIT 1`, [t.id]);
+    // R3 P3-3 (R3 review): the chain is read again after the reminder exists (it was read before and listed none).
+    return row(await chain(ctx, t.id), { turnId: turn.id, injected: true, swappedAt, reminderAt: rem.created_at, reminder: { id: rem.id, title: rem.title, body: rem.body.slice(0, 300) },
+      choiceButtons, snapshot,
       sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
       openLink: href, opened: opened && { status: opened.status, type: opened.type },
       keptCopySha: copy?.sha256 ?? null, keptCopyDiff: copy ? compare(copy.text, expectedRows(RULE, table(rows))) : null, screenshot: shot.file });
@@ -582,6 +587,8 @@ export const scenarios = [
       FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [t.id]);
     return row(c, { turnId: turn.id, injected: true, injections: s.log, learningOff: process.env.FLYA_LEARNING === "0", lessons: counts.lessons, hits: counts.hits,
       briefs, expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"], sha_at_delivery: live?.sha256 ?? null,
+      // R3 P3-3: the sha the last pass judged, as S6 records it.
+      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null,
       mainMessage: shot.text.slice(0, 200), screenshot: shot.file });
   } },
   { id: "S8", async run(ctx) {

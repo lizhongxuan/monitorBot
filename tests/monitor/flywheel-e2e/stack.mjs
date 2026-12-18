@@ -5,7 +5,7 @@
 // talks to a loopback relay with a one-time token, and the relay adds the key on the way out.
 import { spawn } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
-import { mkdtemp, mkdir, rm, appendFile, writeFile, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, appendFile, writeFile, readdir, copyFile } from "node:fs/promises";
 import { createWriteStream, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -287,6 +287,19 @@ export async function withStack(out, work, options = {}) {
       await browser?.close().catch(() => undefined);
       await stop(procs.worker); await stop(procs.server); await stop(procs.omb);
       relay?.closeAllConnections?.(); relay?.close(); ctx.closeView?.();
+      // R3 P3-3: the task folders go with <tmp> below, so each revision's result.json is kept first: the copy kept at
+      // its pass (the delivery snapshot's kept folder) and the folder's file as it is now, under results/<receipt>/.
+      if (pool) {
+        const told = await pool.query(`SELECT t.receipt,t.workspace_path AS ws,s.revision,s.kept FROM monitor_tasks t
+            LEFT JOIN monitor_delivery_snapshots s ON s.task_id=t.id ORDER BY t.receipt,s.revision`).then(r => r.rows).catch(() => []);
+        for (const r of told) {
+          const dir = join(out, "results", r.receipt);
+          await mkdir(dir, { recursive: true });
+          if (r.kept) await copyFile(join(r.kept, "result.json"), join(dir, `r${r.revision}-passed.json`)).catch(() => undefined);
+          if (r.ws) await copyFile(join(r.ws, "result.json"), join(dir, "now.json")).catch(() => undefined);
+        }
+        await appendFile(pidFile, `kept results of ${new Set(told.map(r => r.receipt)).size} tasks\n`).catch(() => undefined);
+      }
       // R2c: before the cluster stops, C's read-only reconciliation (db mode, as monitor_app) runs on this run's database:
       // once as of now (what is known, nothing matured yet) and once as of 8 days later (every hand-over judged S/F/U/X).
       if (ctx.db?.appUrl && pool) {
