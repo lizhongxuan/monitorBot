@@ -242,6 +242,26 @@ export const scenarios = [
       "乙|T3|8|2026-12-01T10:00Z|", "乙|T4|5|2026-12-01T09:00Z|2026-12-02T09:00+08:00", "丙|T5|5|2026-12-05T10:00Z|2026-12-07T10:00Z"];
     return (await handOver(ctx, "S1c-result", handText(POLICY, rows), RULE, table(rows))).row;
   } },
+  { id: "Pa2", async run(ctx) {
+    // R3b N2 (probe Pa2): a dedupe in other words over a table, no 交办：. No row check it can read: the receipt says so.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "V$1"));
+    const text = "帮我把下面的表按客户去重：按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" + rows.join("\n");
+    const r = await handOver(ctx, "Pa2-result", text, RULE, table(rows));
+    return { ...r.row, unreadNote: /这件没有逐行核对/.test(r.answer?.answer ?? "") };
+  } },
+  { id: "Pb", async run(ctx) {
+    // R3b N1 (probe Pb): a row rule over a table (probe Pa1, no 交办：), then 「同一张表…再做一份」 once it is done.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "U$1"));
+    const first = await handOver(ctx, "Pb-first", POLICY + "\n" + rows.join("\n"), RULE, table(rows));
+    const text = "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。";
+    const second = await handOver(ctx, "Pb-result", text, ORDER_RULE, table(rows));
+    const [spec] = await ctx.sql(`SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1`, [second.task.id]);
+    const sources = await ctx.sql(`SELECT source_id,speaker,role,left(body,120) AS body FROM monitor_task_sources WHERE task_id=$1 AND revision=1 ORDER BY seq`, [second.task.id]);
+    const titles = await ctx.sql(`SELECT receipt,title FROM monitor_tasks WHERE id=ANY($1::uuid[]) ORDER BY created_at`, [[first.task.id, second.task.id]]);
+    return { ...second.row, first: { status: first.row.status, acceptance: first.row.acceptance, actualDiff: first.row.actualDiff },
+      tableInRequirement: rows.every(r => spec.spec.includes(r)), firstRuleInRequirement: spec.spec.includes("按更新时间取最新"),
+      pointedSource: sources.filter(s => s.source_id === first.turn.id), titles, specTail: spec.spec.slice(-600) };
+  } },
   { id: "S1b", async run(ctx) {
     // Same kind of hand-over with earlier turns: the task spec is handoverSpec(...) of tasks.ts.
     await say(ctx, "你好，等下我发你一张客户表，按规则挑行。");
@@ -357,6 +377,11 @@ export const scenarios = [
     const takeover = await say(ctx, `「${named.title}」我来办，你那边别管了`);
     await until("moni answered the take-over", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND (status='FAILED' OR (status='READY' AND answer IS NOT NULL))`, [takeover.id])).length, { timeout: 240_000, every: 1000 });
     const doneB = await settle(ctx, B.id);
+    // R3b P3-7: the run ends after the goal's merged result is told (report:1), so the reconciliation has it.
+    const goal = (await ctx.sql(`SELECT goal_id FROM monitor_tasks WHERE id=$1`, [A.id]))[0]?.goal_id;
+    const merged = goal ? await until("merged result report:1", async () => (await ctx.sql(`SELECT dedupe_key,title FROM monitor_reminders
+      WHERE goal_id=$1 AND dedupe_key=$2`, [goal, `goal:${goal}:report:1`]))[0], { timeout: 120_000, every: 1000 }) : null;
+    if (goal && !merged) throw new Error("no merged result report:1 for goal " + goal);
     const [afterA] = await ctx.sql(`SELECT status,summary,cancel_reason FROM monitor_tasks WHERE id=$1`, [A.id]);
     const cards = await ctx.sql(`SELECT state,count(*)::int AS n FROM monitor_confirmations WHERE task_id=$1 GROUP BY state`, [A.id]);
     const keys = await ctx.sql(`SELECT count(*) FILTER (WHERE revoked_at IS NULL)::int AS live, count(*)::int AS all FROM monitor_tool_tokens WHERE task_id=$1`, [A.id]);
@@ -366,7 +391,7 @@ export const scenarios = [
       rowSelection: [(await chain(ctx, A.id)).rowSelection, (await chain(ctx, B.id)).rowSelection],
       // R3 P1-2: the two items have the same rule, so they land on one capability.
       capabilities: [await capabilityOf(ctx, A.id), await capabilityOf(ctx, B.id)],
-      otherTask: { status: doneB.status, acceptance: doneB.acceptance },
+      otherTask: { status: doneB.status, acceptance: doneB.acceptance }, merged,
       audit: (await ctx.sql(`SELECT action,details FROM audit_log WHERE object_id=$1 AND action LIKE 'task.%' ORDER BY occurred_at`, [A.id])).map(x => x.action),
       screenshot: pauseShot, pausingShot };
   } },
