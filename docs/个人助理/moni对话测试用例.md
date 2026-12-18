@@ -434,8 +434,8 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 | X7 | 仍在 | `server/monitor/managed-bots/runner.ts:1469` |
 | X8 | 已修（`f1ba841`） | 计划必须给 title，回话"可以"不当标题（`tasks.ts:660-672`） |
 | X9 | 仍在 | `server/routes/monitor/chat.ts:291-316`（回话在 `:313`） |
-| X10 | 仍在 | `server/routes/monitor/chat.ts:227-259`；`server/monitor/delegation.ts:115` |
-| X11 | 仍在 | `server/routes/monitor/chat.ts:493`（`LIMIT 6`）；`server/monitor/tasks.ts:679`（截 600 / 900 字） |
+| X10 | 已修（`5d8d752`，第 2 轮） | 服务端自己拆的交办也带上前面的对话（`handoverHistory` + `handoverSpec`）。真测 F1：「把它导出成 csv」简报里带着水果表，"它"对上（DeepSeek、kiro 各一次） |
+| X11 | 已修（`5d8d752`，第 2 轮） | 交办带的上文从固定 6 轮改成按字数（最多 20 轮、约 1.24 万字，每边截 600）。`r9-handover.test.ts`：10 轮前的提议总能带上 |
 | X12 | 仍在 | `web/monitor/src/task-control.ts:172`、`:184`；测试 `web/monitor/src/task-control.test.ts:238` |
 | X13 | 仍在 | `server/routes/monitor/chat-lookups.ts:231` |
 | X14 | 仍在 | `server/routes/monitor/chat-lookups.ts:167-169` |
@@ -446,7 +446,7 @@ P6–P12 涉及的代码（工具按任务还是按子 Bot 给、写文件冲突
 | X19 | 已修（`02b9268`，输入框一侧） | 原来输入框 `maxLength=4000` 会把长粘贴静默截断再发出；现在不截断，超过 2 万字提示上限和办法。服务端 `chat.ts:188` 的"请输入有效消息。"只在绕过页面直接调接口时出现 |
 | X20 | 仍在 | `server/monitor/tasks.ts:704` |
 | X21 | 待查 | 要真底座复现那张没进计数的审批卡，本轮没做 |
-| X22 | 仍在 | `server/monitor/managed-bots/runner.ts:997`（按 capability 复用）、`:1001`（名字在第一次建时定）。第 1 轮真测又见到：叫「记事本网页」的子 Bot 接了五子棋任务 |
+| X22 | 已修（`5d8d752`，第 2 轮） | 规划说明和 schema 改成"name 按主能力起（网页助手、写代码助手），不用某一件事的名字"（`spec.ts`）。真测：子 Bot 叫「表格导出助手 · csv-export」「网页助手」，按能力起名 |
 | X23 | 仍在 | `server/monitor/proxy-answer.ts:78`（发出）；`server/monitor/notice-tier.ts:31`（分档）、`:67`（文案） |
 | X24 | 仍在（未接上） | `server/monitor/notice-tier.ts:30`、`:66`；`server/` 里仍没有发 `REWORK` 告知的调用 |
 | X25 | 仍在 | `web/monitor/src/ChatWorkspace.tsx:792`、`:805` |
