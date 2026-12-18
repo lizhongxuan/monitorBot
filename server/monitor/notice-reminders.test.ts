@@ -63,11 +63,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D1 一行告知 and 
     expect(await notices(rule)).toHaveLength(2);
   });
 
-  it("moni's answers in one place add up on one line (替你答了 N 个问题)", async () => {
+  it("round 3 (X23, W1): moni's answers are silent — audit only, no main-session reminder", async () => {
     const chat = randomUUID();
-    for (const n of [1, 2, 3]) await database.transaction(scope, tx => tellNotice(tx,
-      { event: "MONI_ANSWERED", target: { type: "chat", id: chat, name: "写周报" }, version: n }, { now: new Date(Date.now() + n * 60_000) }));
-    expect(await notices(chat)).toEqual([{ title: "子会话「写周报」里替你答了 3 个问题", merged_count: 3, target_type: "chat" }]);
+    for (const n of [1, 2, 3]) expect(await database.transaction(scope, tx => tellNotice(tx,
+      { event: "MONI_ANSWERED", target: { type: "chat", id: chat, name: "写周报" }, version: n }, { now: new Date(Date.now() + n * 60_000) }))).toEqual({ told: "silent" });
+    expect(await notices(chat)).toEqual([]);
+    const audited = await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE organization_id=$1 AND project_id=$2
+      AND action='notice.silent' AND object_id=$3`, [ORG, PROJECT, chat]);
+    expect(audited[0]!.n).toBe(3);
   });
 
   it("the 等你决定 number has four parts that add up; an open data-source gap counts under 监控", async () => {
