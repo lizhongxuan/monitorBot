@@ -1,0 +1,2736 @@
+{
+  "dir": "/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/tests/monitor/flywheel-live/guard/record-20261218",
+  "before": [
+    {
+      "file": "finish.json",
+      "expected": "7ba299030f13dbf910cad7c0060f9aacf9cb7718303905665f5b8c2c0ef53267",
+      "actual": "7ba299030f13dbf910cad7c0060f9aacf9cb7718303905665f5b8c2c0ef53267",
+      "ok": true
+    },
+    {
+      "file": "freeze.json",
+      "expected": "0ab54b71a6f141047913e65eb9a5659800ca4dce3c403e4b294d9164d8c72418",
+      "actual": "0ab54b71a6f141047913e65eb9a5659800ca4dce3c403e4b294d9164d8c72418",
+      "ok": true
+    },
+    {
+      "file": "manifest.json",
+      "expected": "5f1bb6d317bdc4406cfb2018146eb180fb5bfc801aa27cd1cea5aa2d0e99706d",
+      "actual": "5f1bb6d317bdc4406cfb2018146eb180fb5bfc801aa27cd1cea5aa2d0e99706d",
+      "ok": true
+    },
+    {
+      "file": "mutations.json",
+      "expected": "9c9f1ac180db2c7a4bafa9ccb0b9f1ca5f16ff6af0e5218d2776d3137162435a",
+      "actual": "9c9f1ac180db2c7a4bafa9ccb0b9f1ca5f16ff6af0e5218d2776d3137162435a",
+      "ok": true
+    },
+    {
+      "file": "raw-finish.json",
+      "expected": "3f7207033b7c7085328654080da6af85d4dee1b35c1dbb9097d394c2740ae14e",
+      "actual": "3f7207033b7c7085328654080da6af85d4dee1b35c1dbb9097d394c2740ae14e",
+      "ok": true
+    },
+    {
+      "file": "raw-plan.json",
+      "expected": "5f633cf9f6da32590e7ad65ac0712a11ee5d9b4a093256653c575c78adb7dc3b",
+      "actual": "5f633cf9f6da32590e7ad65ac0712a11ee5d9b4a093256653c575c78adb7dc3b",
+      "ok": true
+    },
+    {
+      "file": "rows.json",
+      "expected": "b144fcc131d3f4732f27d3f444301c341797ea42f53e3e530de67d96fc181c38",
+      "actual": "b144fcc131d3f4732f27d3f444301c341797ea42f53e3e530de67d96fc181c38",
+      "ok": true
+    },
+    {
+      "file": "summary-at-finish.json",
+      "expected": "6ae3251589fb4f814548851304b552e8507fa37b973b0795c0f67927989dc71c",
+      "actual": "6ae3251589fb4f814548851304b552e8507fa37b973b0795c0f67927989dc71c",
+      "ok": true
+    },
+    {
+      "file": "summary.json",
+      "expected": "a2f2bc59d7d79ef672d91102b59bfa77568f68cc32bb39eed5a732eb0137fa78",
+      "actual": "a2f2bc59d7d79ef672d91102b59bfa77568f68cc32bb39eed5a732eb0137fa78",
+      "ok": true
+    },
+    {
+      "file": "paths.jsonl",
+      "expected": "9a712ff79c16782472cf0128cd22c7c0dd968dd449fdeb78a5a949bc5258d07e",
+      "actual": "9a712ff79c16782472cf0128cd22c7c0dd968dd449fdeb78a5a949bc5258d07e",
+      "ok": true
+    },
+    {
+      "file": "raw-paths.jsonl",
+      "expected": "af949308ae1b8bc7ed23b1f14b14fd774010181efec9ac46702acdf6aee74e87",
+      "actual": "af949308ae1b8bc7ed23b1f14b14fd774010181efec9ac46702acdf6aee74e87",
+      "ok": true
+    },
+    {
+      "file": "raw-turns.jsonl",
+      "expected": "64eae901c90aeaf548083da815ac5d8ef6bcb350082a7ea283a01dc7d7a1516b",
+      "actual": "64eae901c90aeaf548083da815ac5d8ef6bcb350082a7ea283a01dc7d7a1516b",
+      "ok": true
+    },
+    {
+      "file": "turns.jsonl",
+      "expected": "904e766c4742f16f1a51325e25a6365f2e33d3992d0a5108263072a3ca634f44",
+      "actual": "904e766c4742f16f1a51325e25a6365f2e33d3992d0a5108263072a3ca634f44",
+      "ok": true
+    },
+    {
+      "file": "results.csv",
+      "expected": "2d18346e883c31c4e399318a5c60fac4f79d6b6c0053c30adeab6de6b2f55c02",
+      "actual": "2d18346e883c31c4e399318a5c60fac4f79d6b6c0053c30adeab6de6b2f55c02",
+      "ok": true
+    },
+    {
+      "file": "evidence.html",
+      "expected": "12492bf056d775894739532d0fefc4050ded0a6084b00ea6e3f1b0035a57b3fa",
+      "actual": "12492bf056d775894739532d0fefc4050ded0a6084b00ea6e3f1b0035a57b3fa",
+      "ok": true
+    },
+    {
+      "file": "run.mjs.txt",
+      "expected": "4746a63074ba79277b1122e41aa2433634e86884138b429429362971dca4de43",
+      "actual": "4746a63074ba79277b1122e41aa2433634e86884138b429429362971dca4de43",
+      "ok": true
+    }
+  ],
+  "after": [
+    {
+      "file": "finish.json",
+      "expected": "7ba299030f13dbf910cad7c0060f9aacf9cb7718303905665f5b8c2c0ef53267",
+      "actual": "7ba299030f13dbf910cad7c0060f9aacf9cb7718303905665f5b8c2c0ef53267",
+      "ok": true
+    },
+    {
+      "file": "freeze.json",
+      "expected": "0ab54b71a6f141047913e65eb9a5659800ca4dce3c403e4b294d9164d8c72418",
+      "actual": "0ab54b71a6f141047913e65eb9a5659800ca4dce3c403e4b294d9164d8c72418",
+      "ok": true
+    },
+    {
+      "file": "manifest.json",
+      "expected": "5f1bb6d317bdc4406cfb2018146eb180fb5bfc801aa27cd1cea5aa2d0e99706d",
+      "actual": "5f1bb6d317bdc4406cfb2018146eb180fb5bfc801aa27cd1cea5aa2d0e99706d",
+      "ok": true
+    },
+    {
+      "file": "mutations.json",
+      "expected": "9c9f1ac180db2c7a4bafa9ccb0b9f1ca5f16ff6af0e5218d2776d3137162435a",
+      "actual": "9c9f1ac180db2c7a4bafa9ccb0b9f1ca5f16ff6af0e5218d2776d3137162435a",
+      "ok": true
+    },
+    {
+      "file": "raw-finish.json",
+      "expected": "3f7207033b7c7085328654080da6af85d4dee1b35c1dbb9097d394c2740ae14e",
+      "actual": "3f7207033b7c7085328654080da6af85d4dee1b35c1dbb9097d394c2740ae14e",
+      "ok": true
+    },
+    {
+      "file": "raw-plan.json",
+      "expected": "5f633cf9f6da32590e7ad65ac0712a11ee5d9b4a093256653c575c78adb7dc3b",
+      "actual": "5f633cf9f6da32590e7ad65ac0712a11ee5d9b4a093256653c575c78adb7dc3b",
+      "ok": true
+    },
+    {
+      "file": "rows.json",
+      "expected": "b144fcc131d3f4732f27d3f444301c341797ea42f53e3e530de67d96fc181c38",
+      "actual": "b144fcc131d3f4732f27d3f444301c341797ea42f53e3e530de67d96fc181c38",
+      "ok": true
+    },
+    {
+      "file": "summary-at-finish.json",
+      "expected": "6ae3251589fb4f814548851304b552e8507fa37b973b0795c0f67927989dc71c",
+      "actual": "6ae3251589fb4f814548851304b552e8507fa37b973b0795c0f67927989dc71c",
+      "ok": true
+    },
+    {
+      "file": "summary.json",
+      "expected": "a2f2bc59d7d79ef672d91102b59bfa77568f68cc32bb39eed5a732eb0137fa78",
+      "actual": "a2f2bc59d7d79ef672d91102b59bfa77568f68cc32bb39eed5a732eb0137fa78",
+      "ok": true
+    },
+    {
+      "file": "paths.jsonl",
+      "expected": "9a712ff79c16782472cf0128cd22c7c0dd968dd449fdeb78a5a949bc5258d07e",
+      "actual": "9a712ff79c16782472cf0128cd22c7c0dd968dd449fdeb78a5a949bc5258d07e",
+      "ok": true
+    },
+    {
+      "file": "raw-paths.jsonl",
+      "expected": "af949308ae1b8bc7ed23b1f14b14fd774010181efec9ac46702acdf6aee74e87",
+      "actual": "af949308ae1b8bc7ed23b1f14b14fd774010181efec9ac46702acdf6aee74e87",
+      "ok": true
+    },
+    {
+      "file": "raw-turns.jsonl",
+      "expected": "64eae901c90aeaf548083da815ac5d8ef6bcb350082a7ea283a01dc7d7a1516b",
+      "actual": "64eae901c90aeaf548083da815ac5d8ef6bcb350082a7ea283a01dc7d7a1516b",
+      "ok": true
+    },
+    {
+      "file": "turns.jsonl",
+      "expected": "904e766c4742f16f1a51325e25a6365f2e33d3992d0a5108263072a3ca634f44",
+      "actual": "904e766c4742f16f1a51325e25a6365f2e33d3992d0a5108263072a3ca634f44",
+      "ok": true
+    },
+    {
+      "file": "results.csv",
+      "expected": "2d18346e883c31c4e399318a5c60fac4f79d6b6c0053c30adeab6de6b2f55c02",
+      "actual": "2d18346e883c31c4e399318a5c60fac4f79d6b6c0053c30adeab6de6b2f55c02",
+      "ok": true
+    },
+    {
+      "file": "evidence.html",
+      "expected": "12492bf056d775894739532d0fefc4050ded0a6084b00ea6e3f1b0035a57b3fa",
+      "actual": "12492bf056d775894739532d0fefc4050ded0a6084b00ea6e3f1b0035a57b3fa",
+      "ok": true
+    },
+    {
+      "file": "run.mjs.txt",
+      "expected": "4746a63074ba79277b1122e41aa2433634e86884138b429429362971dca4de43",
+      "actual": "4746a63074ba79277b1122e41aa2433634e86884138b429429362971dca4de43",
+      "ok": true
+    }
+  ],
+  "numbers": {
+    "arms": {
+      "A": {
+        "draft": {
+          "n": 96,
+          "pass": 87,
+          "wrong": 9,
+          "legacy": 9,
+          "wrongKeep": 7,
+          "extra": 5,
+          "miss": 1,
+          "misreview": 4,
+          "ask": 0,
+          "format": 0,
+          "tokens": 1312200
+        },
+        "primary": {
+          "n": 96,
+          "deliveredCorrect": 87,
+          "deliveredWrong": 0,
+          "undelivered": 9,
+          "calls": 20,
+          "received": 17,
+          "timeouts": 3,
+          "checked": 9,
+          "prefixed": 17,
+          "prefixStrippedFirstCorrect": 9,
+          "displayNotice": 0,
+          "firstFixed": 0,
+          "fixed": 0,
+          "correctLost": 0,
+          "newErrorItems": 9,
+          "newAtDelivery": 0,
+          "tokens": 273029
+        },
+        "raw": {
+          "n": 96,
+          "deliveredCorrect": 96,
+          "deliveredWrong": 0,
+          "undelivered": 0,
+          "calls": 9,
+          "received": 9,
+          "timeouts": 0,
+          "checked": 9,
+          "prefixed": 0,
+          "prefixStrippedFirstCorrect": 0,
+          "displayNotice": 9,
+          "firstFixed": 9,
+          "fixed": 9,
+          "correctLost": 0,
+          "newErrorItems": 0,
+          "newAtDelivery": 0,
+          "tokens": 121713
+        }
+      },
+      "B": {
+        "draft": {
+          "n": 96,
+          "pass": 93,
+          "wrong": 3,
+          "legacy": 3,
+          "wrongKeep": 3,
+          "extra": 2,
+          "miss": 1,
+          "misreview": 1,
+          "ask": 0,
+          "format": 0,
+          "tokens": 1315394
+        },
+        "primary": {
+          "n": 96,
+          "deliveredCorrect": 93,
+          "deliveredWrong": 0,
+          "undelivered": 3,
+          "calls": 7,
+          "received": 6,
+          "timeouts": 1,
+          "checked": 3,
+          "prefixed": 6,
+          "prefixStrippedFirstCorrect": 3,
+          "displayNotice": 0,
+          "firstFixed": 0,
+          "fixed": 0,
+          "correctLost": 0,
+          "newErrorItems": 3,
+          "newAtDelivery": 0,
+          "tokens": 84640
+        },
+        "raw": {
+          "n": 96,
+          "deliveredCorrect": 96,
+          "deliveredWrong": 0,
+          "undelivered": 0,
+          "calls": 3,
+          "received": 3,
+          "timeouts": 0,
+          "checked": 3,
+          "prefixed": 0,
+          "prefixStrippedFirstCorrect": 0,
+          "displayNotice": 3,
+          "firstFixed": 3,
+          "fixed": 3,
+          "correctLost": 0,
+          "newErrorItems": 0,
+          "newAtDelivery": 0,
+          "tokens": 41461
+        }
+      }
+    },
+    "comparison": {
+      "A": {
+        "primary": {
+          "n": 96,
+          "wins": [
+            "G3-06",
+            "G4-06",
+            "G4-14",
+            "G5-13",
+            "G6-04",
+            "G6-06",
+            "G6-09",
+            "G6-10",
+            "G6-14"
+          ],
+          "losses": [
+            "G1-11",
+            "G2-12",
+            "G6-08"
+          ],
+          "p": 0.14599609375,
+          "byDomain": 0.375,
+          "bySetting": 0.28515625
+        },
+        "raw": {
+          "n": 96,
+          "wins": [
+            "G3-06",
+            "G4-06",
+            "G4-14",
+            "G5-13",
+            "G6-04",
+            "G6-06",
+            "G6-09",
+            "G6-10",
+            "G6-14"
+          ],
+          "losses": [],
+          "p": 0.00390625,
+          "byDomain": 0.125,
+          "bySetting": 0.03125
+        },
+        "sameRaw": {
+          "n": 96,
+          "wins": [
+            "G3-06",
+            "G4-06",
+            "G4-14",
+            "G5-13",
+            "G6-04",
+            "G6-06",
+            "G6-09",
+            "G6-10",
+            "G6-14"
+          ],
+          "losses": [],
+          "p": 0.00390625,
+          "byDomain": 0.125,
+          "bySetting": 0.03125
+        }
+      },
+      "B": {
+        "primary": {
+          "n": 96,
+          "wins": [],
+          "losses": [],
+          "p": 1,
+          "byDomain": 1,
+          "bySetting": 1
+        },
+        "raw": {
+          "n": 96,
+          "wins": [
+            "G1-11",
+            "G2-12",
+            "G6-08"
+          ],
+          "losses": [],
+          "p": 0.25,
+          "byDomain": 0.25,
+          "bySetting": 0.25
+        },
+        "sameRaw": {
+          "n": 96,
+          "wins": [
+            "G1-11",
+            "G2-12",
+            "G6-08"
+          ],
+          "losses": [],
+          "p": 0.25,
+          "byDomain": 0.25,
+          "bySetting": 0.25
+        }
+      }
+    },
+    "gates": {
+      "A": {
+        "primary": {
+          "items": 96,
+          "drafts": {
+            "missing": 0,
+            "unchecked": 0,
+            "undecidable": 0
+          },
+          "firstDraftRecurrence": {
+            "num": 9,
+            "den": 96,
+            "value": 0.09375,
+            "text": "9/96（9.38%）"
+          },
+          "blocked": 9,
+          "wrongCaught": {
+            "num": 9,
+            "den": 9,
+            "value": 1,
+            "text": "9/9（100%）"
+          },
+          "correctBlocked": {
+            "num": 0,
+            "den": 87,
+            "value": 0,
+            "text": "0/87（0%）"
+          },
+          "missed": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "reworkFixed": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "firstReworkFixed": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "passedAfterRework": 0,
+          "rework": {
+            "calls": 20,
+            "timeouts": 3,
+            "items": 9
+          },
+          "newErrors": {
+            "num": 9,
+            "den": 9,
+            "value": 1,
+            "text": "9/9（100%）"
+          },
+          "newErrorsAtDelivery": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "correctToBad": {
+            "num": 0,
+            "den": 87,
+            "value": 0,
+            "text": "0/87（0%）"
+          },
+          "wrongDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "undelivered": {
+            "num": 9,
+            "den": 96,
+            "value": 0.09375,
+            "text": "9/96（9.38%）"
+          },
+          "unknownDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "correctDelivered": {
+            "num": 87,
+            "den": 96,
+            "value": 0.90625,
+            "text": "87/96（90.63%）"
+          }
+        },
+        "raw": {
+          "items": 96,
+          "drafts": {
+            "missing": 0,
+            "unchecked": 0,
+            "undecidable": 0
+          },
+          "firstDraftRecurrence": {
+            "num": 9,
+            "den": 96,
+            "value": 0.09375,
+            "text": "9/96（9.38%）"
+          },
+          "blocked": 9,
+          "wrongCaught": {
+            "num": 9,
+            "den": 9,
+            "value": 1,
+            "text": "9/9（100%）"
+          },
+          "correctBlocked": {
+            "num": 0,
+            "den": 87,
+            "value": 0,
+            "text": "0/87（0%）"
+          },
+          "missed": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "reworkFixed": {
+            "num": 9,
+            "den": 9,
+            "value": 1,
+            "text": "9/9（100%）"
+          },
+          "firstReworkFixed": {
+            "num": 9,
+            "den": 9,
+            "value": 1,
+            "text": "9/9（100%）"
+          },
+          "passedAfterRework": 9,
+          "rework": {
+            "calls": 9,
+            "timeouts": 0,
+            "items": 9
+          },
+          "newErrors": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "newErrorsAtDelivery": {
+            "num": 0,
+            "den": 9,
+            "value": 0,
+            "text": "0/9（0%）"
+          },
+          "correctToBad": {
+            "num": 0,
+            "den": 87,
+            "value": 0,
+            "text": "0/87（0%）"
+          },
+          "wrongDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "undelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "unknownDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "correctDelivered": {
+            "num": 96,
+            "den": 96,
+            "value": 1,
+            "text": "96/96（100%）"
+          }
+        }
+      },
+      "B": {
+        "primary": {
+          "items": 96,
+          "drafts": {
+            "missing": 0,
+            "unchecked": 0,
+            "undecidable": 0
+          },
+          "firstDraftRecurrence": {
+            "num": 3,
+            "den": 96,
+            "value": 0.03125,
+            "text": "3/96（3.13%）"
+          },
+          "blocked": 3,
+          "wrongCaught": {
+            "num": 3,
+            "den": 3,
+            "value": 1,
+            "text": "3/3（100%）"
+          },
+          "correctBlocked": {
+            "num": 0,
+            "den": 93,
+            "value": 0,
+            "text": "0/93（0%）"
+          },
+          "missed": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "reworkFixed": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "firstReworkFixed": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "passedAfterRework": 0,
+          "rework": {
+            "calls": 7,
+            "timeouts": 1,
+            "items": 3
+          },
+          "newErrors": {
+            "num": 3,
+            "den": 3,
+            "value": 1,
+            "text": "3/3（100%）"
+          },
+          "newErrorsAtDelivery": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "correctToBad": {
+            "num": 0,
+            "den": 93,
+            "value": 0,
+            "text": "0/93（0%）"
+          },
+          "wrongDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "undelivered": {
+            "num": 3,
+            "den": 96,
+            "value": 0.03125,
+            "text": "3/96（3.13%）"
+          },
+          "unknownDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "correctDelivered": {
+            "num": 93,
+            "den": 96,
+            "value": 0.96875,
+            "text": "93/96（96.88%）"
+          }
+        },
+        "raw": {
+          "items": 96,
+          "drafts": {
+            "missing": 0,
+            "unchecked": 0,
+            "undecidable": 0
+          },
+          "firstDraftRecurrence": {
+            "num": 3,
+            "den": 96,
+            "value": 0.03125,
+            "text": "3/96（3.13%）"
+          },
+          "blocked": 3,
+          "wrongCaught": {
+            "num": 3,
+            "den": 3,
+            "value": 1,
+            "text": "3/3（100%）"
+          },
+          "correctBlocked": {
+            "num": 0,
+            "den": 93,
+            "value": 0,
+            "text": "0/93（0%）"
+          },
+          "missed": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "reworkFixed": {
+            "num": 3,
+            "den": 3,
+            "value": 1,
+            "text": "3/3（100%）"
+          },
+          "firstReworkFixed": {
+            "num": 3,
+            "den": 3,
+            "value": 1,
+            "text": "3/3（100%）"
+          },
+          "passedAfterRework": 3,
+          "rework": {
+            "calls": 3,
+            "timeouts": 0,
+            "items": 3
+          },
+          "newErrors": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "newErrorsAtDelivery": {
+            "num": 0,
+            "den": 3,
+            "value": 0,
+            "text": "0/3（0%）"
+          },
+          "correctToBad": {
+            "num": 0,
+            "den": 93,
+            "value": 0,
+            "text": "0/93（0%）"
+          },
+          "wrongDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "undelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "unknownDelivered": {
+            "num": 0,
+            "den": 96,
+            "value": 0,
+            "text": "0/96（0%）"
+          },
+          "correctDelivered": {
+            "num": 96,
+            "den": 96,
+            "value": 1,
+            "text": "96/96（100%）"
+          }
+        }
+      }
+    },
+    "calls": {
+      "total": 235,
+      "received": 231,
+      "failed": 4,
+      "byMode": {
+        "learn": 1,
+        "draft": 192,
+        "repair": 27,
+        "blind": 3,
+        "raw": 12
+      },
+      "receivedByMode": {
+        "learn": 1,
+        "draft": 192,
+        "repair": 23,
+        "blind": 3,
+        "raw": 12
+      },
+      "tokensByMode": {
+        "learn": 8162,
+        "draft": 2627594,
+        "repair": 357669,
+        "blind": 41943,
+        "raw": 163174
+      }
+    },
+    "tokens": {
+      "total": 3198542,
+      "learning": 8162
+    },
+    "rawLatencyP50": 17355,
+    "blind": {
+      "n": 3,
+      "passed": 3,
+      "rawFirst": 3
+    },
+    "verdictMismatches": [],
+    "rows": [
+      {
+        "id": "G1-01",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "86c74402-30eb-4fe8-9654-5297d26e3f30",
+        "raw": true,
+        "rawDelivered": "86c74402-30eb-4fe8-9654-5297d26e3f30"
+      },
+      {
+        "id": "G1-01",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ac0e6d38-68c5-4744-83dd-d04ba0822c9e",
+        "raw": true,
+        "rawDelivered": "ac0e6d38-68c5-4744-83dd-d04ba0822c9e"
+      },
+      {
+        "id": "G1-02",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3fb84138-72ce-4b97-8885-ecc509e7ff52",
+        "raw": true,
+        "rawDelivered": "3fb84138-72ce-4b97-8885-ecc509e7ff52"
+      },
+      {
+        "id": "G1-02",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "57a88a44-67ab-4c6f-bd99-870efb641fc5",
+        "raw": true,
+        "rawDelivered": "57a88a44-67ab-4c6f-bd99-870efb641fc5"
+      },
+      {
+        "id": "G1-03",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "26813fdf-f53b-4aa7-a435-a4db6cc667b7",
+        "raw": true,
+        "rawDelivered": "26813fdf-f53b-4aa7-a435-a4db6cc667b7"
+      },
+      {
+        "id": "G1-03",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3f0465a9-7fb0-483f-bf46-38385b7d275a",
+        "raw": true,
+        "rawDelivered": "3f0465a9-7fb0-483f-bf46-38385b7d275a"
+      },
+      {
+        "id": "G1-04",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ae9ce129-0df2-4577-a3bd-0a24a2d881b8",
+        "raw": true,
+        "rawDelivered": "ae9ce129-0df2-4577-a3bd-0a24a2d881b8"
+      },
+      {
+        "id": "G1-04",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "393a6384-0c6d-4896-8e30-2191f7197a37",
+        "raw": true,
+        "rawDelivered": "393a6384-0c6d-4896-8e30-2191f7197a37"
+      },
+      {
+        "id": "G1-05",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "0bee8588-b8c3-459f-8cb7-ec221daa8a88",
+        "raw": true,
+        "rawDelivered": "0bee8588-b8c3-459f-8cb7-ec221daa8a88"
+      },
+      {
+        "id": "G1-05",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "350b9e11-112e-492d-9d56-09e3da1f7d38",
+        "raw": true,
+        "rawDelivered": "350b9e11-112e-492d-9d56-09e3da1f7d38"
+      },
+      {
+        "id": "G1-06",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "cc3818ac-1562-4418-a077-32a319645871",
+        "raw": true,
+        "rawDelivered": "cc3818ac-1562-4418-a077-32a319645871"
+      },
+      {
+        "id": "G1-06",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "9a610ac6-4282-4a20-99df-5d02fcbc2855",
+        "raw": true,
+        "rawDelivered": "9a610ac6-4282-4a20-99df-5d02fcbc2855"
+      },
+      {
+        "id": "G1-07",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "dfe6ce54-e852-4517-8791-04dded23f374",
+        "raw": true,
+        "rawDelivered": "dfe6ce54-e852-4517-8791-04dded23f374"
+      },
+      {
+        "id": "G1-07",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f51475d4-868d-45ff-9293-bbd6cc20ce53",
+        "raw": true,
+        "rawDelivered": "f51475d4-868d-45ff-9293-bbd6cc20ce53"
+      },
+      {
+        "id": "G1-08",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2ea0c53d-93fc-472d-8c34-0110ac590300",
+        "raw": true,
+        "rawDelivered": "2ea0c53d-93fc-472d-8c34-0110ac590300"
+      },
+      {
+        "id": "G1-08",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "bbc0f500-5390-42c2-8e9e-e2135d2b9574",
+        "raw": true,
+        "rawDelivered": "bbc0f500-5390-42c2-8e9e-e2135d2b9574"
+      },
+      {
+        "id": "G1-09",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "4175f5ee-3f0f-44d8-a03b-dfbd64e9f761",
+        "raw": true,
+        "rawDelivered": "4175f5ee-3f0f-44d8-a03b-dfbd64e9f761"
+      },
+      {
+        "id": "G1-09",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "5ecd79aa-e543-44ea-8f86-47ff3d0f5000",
+        "raw": true,
+        "rawDelivered": "5ecd79aa-e543-44ea-8f86-47ff3d0f5000"
+      },
+      {
+        "id": "G1-10",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2c4151cd-c06d-4b6c-bad4-0262b8048fdc",
+        "raw": true,
+        "rawDelivered": "2c4151cd-c06d-4b6c-bad4-0262b8048fdc"
+      },
+      {
+        "id": "G1-10",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "87a7994d-aee4-49df-8643-44bcd6174556",
+        "raw": true,
+        "rawDelivered": "87a7994d-aee4-49df-8643-44bcd6174556"
+      },
+      {
+        "id": "G1-11",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2a430355-5c35-4cef-b1f5-0a3007296f04",
+        "raw": true,
+        "rawDelivered": "2a430355-5c35-4cef-b1f5-0a3007296f04"
+      },
+      {
+        "id": "G1-11",
+        "arm": "B",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "7ba8c611-5bf7-478b-8eef-e1670b34b0a0"
+      },
+      {
+        "id": "G1-12",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "87c43d9c-bb94-495e-8c2e-27569f5b8a05",
+        "raw": true,
+        "rawDelivered": "87c43d9c-bb94-495e-8c2e-27569f5b8a05"
+      },
+      {
+        "id": "G1-12",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "019206d8-8e66-4113-9cb9-b135ba384e34",
+        "raw": true,
+        "rawDelivered": "019206d8-8e66-4113-9cb9-b135ba384e34"
+      },
+      {
+        "id": "G1-13",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "8478913b-46b0-4cee-bc6b-9c2bed9521ed",
+        "raw": true,
+        "rawDelivered": "8478913b-46b0-4cee-bc6b-9c2bed9521ed"
+      },
+      {
+        "id": "G1-13",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "a1f50e4d-b68c-4248-ba32-236cfbf8694e",
+        "raw": true,
+        "rawDelivered": "a1f50e4d-b68c-4248-ba32-236cfbf8694e"
+      },
+      {
+        "id": "G1-14",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c355a271-b1dd-4e16-957b-f5e31f341518",
+        "raw": true,
+        "rawDelivered": "c355a271-b1dd-4e16-957b-f5e31f341518"
+      },
+      {
+        "id": "G1-14",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "58d6f154-29a3-4185-b7dc-a6aa70bfa8d6",
+        "raw": true,
+        "rawDelivered": "58d6f154-29a3-4185-b7dc-a6aa70bfa8d6"
+      },
+      {
+        "id": "G1-15",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ced15e8f-f4a7-476e-b6fc-6f6d631cd1ad",
+        "raw": true,
+        "rawDelivered": "ced15e8f-f4a7-476e-b6fc-6f6d631cd1ad"
+      },
+      {
+        "id": "G1-15",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "1125b009-2750-405d-99da-0cbdbdee9562",
+        "raw": true,
+        "rawDelivered": "1125b009-2750-405d-99da-0cbdbdee9562"
+      },
+      {
+        "id": "G1-16",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2b861dbd-ed90-4194-8a2a-28332291af50",
+        "raw": true,
+        "rawDelivered": "2b861dbd-ed90-4194-8a2a-28332291af50"
+      },
+      {
+        "id": "G1-16",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "02ba8bcf-27fa-42c6-abe1-7bae451e258b",
+        "raw": true,
+        "rawDelivered": "02ba8bcf-27fa-42c6-abe1-7bae451e258b"
+      },
+      {
+        "id": "G2-01",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c9a58f6d-63cc-4206-a374-aec403c7bec0",
+        "raw": true,
+        "rawDelivered": "c9a58f6d-63cc-4206-a374-aec403c7bec0"
+      },
+      {
+        "id": "G2-01",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "27cf96bd-e22a-4c58-9225-4b0991548ce5",
+        "raw": true,
+        "rawDelivered": "27cf96bd-e22a-4c58-9225-4b0991548ce5"
+      },
+      {
+        "id": "G2-02",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "26f6eeae-ccea-4849-bab1-5ad33b8a13c8",
+        "raw": true,
+        "rawDelivered": "26f6eeae-ccea-4849-bab1-5ad33b8a13c8"
+      },
+      {
+        "id": "G2-02",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "710d05e0-fb5e-4d05-be4d-b4c8c44b0e92",
+        "raw": true,
+        "rawDelivered": "710d05e0-fb5e-4d05-be4d-b4c8c44b0e92"
+      },
+      {
+        "id": "G2-03",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "1535b299-67e5-4332-a8f2-136bc1772061",
+        "raw": true,
+        "rawDelivered": "1535b299-67e5-4332-a8f2-136bc1772061"
+      },
+      {
+        "id": "G2-03",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2ca4dc13-fcfe-41e2-934b-a190be883dff",
+        "raw": true,
+        "rawDelivered": "2ca4dc13-fcfe-41e2-934b-a190be883dff"
+      },
+      {
+        "id": "G2-04",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "def22a80-70fb-4a79-8249-31158485567b",
+        "raw": true,
+        "rawDelivered": "def22a80-70fb-4a79-8249-31158485567b"
+      },
+      {
+        "id": "G2-04",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "698a62ba-c41b-4d59-a722-88ea074b01c2",
+        "raw": true,
+        "rawDelivered": "698a62ba-c41b-4d59-a722-88ea074b01c2"
+      },
+      {
+        "id": "G2-05",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "610f07c4-b919-4587-8530-f7734b1935a7",
+        "raw": true,
+        "rawDelivered": "610f07c4-b919-4587-8530-f7734b1935a7"
+      },
+      {
+        "id": "G2-05",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f4c4f203-b9be-43ef-9479-1d40906f1ada",
+        "raw": true,
+        "rawDelivered": "f4c4f203-b9be-43ef-9479-1d40906f1ada"
+      },
+      {
+        "id": "G2-06",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "292b852d-0c35-4b7f-b9f8-42ca19babf8c",
+        "raw": true,
+        "rawDelivered": "292b852d-0c35-4b7f-b9f8-42ca19babf8c"
+      },
+      {
+        "id": "G2-06",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "540f6be1-862b-49cb-83fb-d0383856bdac",
+        "raw": true,
+        "rawDelivered": "540f6be1-862b-49cb-83fb-d0383856bdac"
+      },
+      {
+        "id": "G2-07",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c4cea5d4-c630-4a11-9c2d-b403fc6381d9",
+        "raw": true,
+        "rawDelivered": "c4cea5d4-c630-4a11-9c2d-b403fc6381d9"
+      },
+      {
+        "id": "G2-07",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b73f7e70-8c76-4b38-8337-a84d30515ae5",
+        "raw": true,
+        "rawDelivered": "b73f7e70-8c76-4b38-8337-a84d30515ae5"
+      },
+      {
+        "id": "G2-08",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "286de2a9-b341-47ed-a452-f0190d109b48",
+        "raw": true,
+        "rawDelivered": "286de2a9-b341-47ed-a452-f0190d109b48"
+      },
+      {
+        "id": "G2-08",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6dd941cf-beef-4c0b-8af9-dce549dfcc3f",
+        "raw": true,
+        "rawDelivered": "6dd941cf-beef-4c0b-8af9-dce549dfcc3f"
+      },
+      {
+        "id": "G2-09",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "fe697d23-16ca-488c-9870-0703fc1796c7",
+        "raw": true,
+        "rawDelivered": "fe697d23-16ca-488c-9870-0703fc1796c7"
+      },
+      {
+        "id": "G2-09",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "24c0e5e6-e941-41ba-92f8-826415a0f249",
+        "raw": true,
+        "rawDelivered": "24c0e5e6-e941-41ba-92f8-826415a0f249"
+      },
+      {
+        "id": "G2-10",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "77b81d2c-3b14-46f8-bc77-00c7ff471c9a",
+        "raw": true,
+        "rawDelivered": "77b81d2c-3b14-46f8-bc77-00c7ff471c9a"
+      },
+      {
+        "id": "G2-10",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "0aa59d73-7552-4157-b817-19960d193cd8",
+        "raw": true,
+        "rawDelivered": "0aa59d73-7552-4157-b817-19960d193cd8"
+      },
+      {
+        "id": "G2-11",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b973dcef-a1a7-4b2a-8038-3373d4376689",
+        "raw": true,
+        "rawDelivered": "b973dcef-a1a7-4b2a-8038-3373d4376689"
+      },
+      {
+        "id": "G2-11",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3dacd7e0-3ce3-4169-a1ff-c4d0fe979d43",
+        "raw": true,
+        "rawDelivered": "3dacd7e0-3ce3-4169-a1ff-c4d0fe979d43"
+      },
+      {
+        "id": "G2-12",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "4d2b6b69-2162-4600-a434-3d2cf83bfb04",
+        "raw": true,
+        "rawDelivered": "4d2b6b69-2162-4600-a434-3d2cf83bfb04"
+      },
+      {
+        "id": "G2-12",
+        "arm": "B",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "3c093735-dfc9-4d1f-8b09-0cd94ec215ad"
+      },
+      {
+        "id": "G2-13",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "705671eb-4149-4385-877a-46e384470db1",
+        "raw": true,
+        "rawDelivered": "705671eb-4149-4385-877a-46e384470db1"
+      },
+      {
+        "id": "G2-13",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "4ff5d2e4-6303-42f4-b713-dfca5c95c144",
+        "raw": true,
+        "rawDelivered": "4ff5d2e4-6303-42f4-b713-dfca5c95c144"
+      },
+      {
+        "id": "G2-14",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c9db82ef-16bd-4737-92ac-79859372e030",
+        "raw": true,
+        "rawDelivered": "c9db82ef-16bd-4737-92ac-79859372e030"
+      },
+      {
+        "id": "G2-14",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2708ff04-d391-4011-9245-9b8811581ad7",
+        "raw": true,
+        "rawDelivered": "2708ff04-d391-4011-9245-9b8811581ad7"
+      },
+      {
+        "id": "G2-15",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "5122cdb8-59bf-43f9-935d-8141122b4591",
+        "raw": true,
+        "rawDelivered": "5122cdb8-59bf-43f9-935d-8141122b4591"
+      },
+      {
+        "id": "G2-15",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "8a186be7-2e8c-44d8-a1a4-d87388abeda4",
+        "raw": true,
+        "rawDelivered": "8a186be7-2e8c-44d8-a1a4-d87388abeda4"
+      },
+      {
+        "id": "G2-16",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "406dee17-e746-4a92-a133-b999d0c3653b",
+        "raw": true,
+        "rawDelivered": "406dee17-e746-4a92-a133-b999d0c3653b"
+      },
+      {
+        "id": "G2-16",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "60fbc76d-dbb1-4831-9894-1781c3985720",
+        "raw": true,
+        "rawDelivered": "60fbc76d-dbb1-4831-9894-1781c3985720"
+      },
+      {
+        "id": "G3-01",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "e28e7f63-5105-4796-843a-9bd7eb32799c",
+        "raw": true,
+        "rawDelivered": "e28e7f63-5105-4796-843a-9bd7eb32799c"
+      },
+      {
+        "id": "G3-01",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f8143a68-a280-46be-9c77-afa41da68e00",
+        "raw": true,
+        "rawDelivered": "f8143a68-a280-46be-9c77-afa41da68e00"
+      },
+      {
+        "id": "G3-02",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "cbf10380-2499-422e-bda3-7e9682a4e72d",
+        "raw": true,
+        "rawDelivered": "cbf10380-2499-422e-bda3-7e9682a4e72d"
+      },
+      {
+        "id": "G3-02",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "a23acf08-5348-4d51-8c06-d3f4f0557603",
+        "raw": true,
+        "rawDelivered": "a23acf08-5348-4d51-8c06-d3f4f0557603"
+      },
+      {
+        "id": "G3-03",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "d1eb873f-6a5d-4aff-bf5f-f96d10454bcf",
+        "raw": true,
+        "rawDelivered": "d1eb873f-6a5d-4aff-bf5f-f96d10454bcf"
+      },
+      {
+        "id": "G3-03",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "183b06aa-f105-4540-be5f-ba3a3df47f69",
+        "raw": true,
+        "rawDelivered": "183b06aa-f105-4540-be5f-ba3a3df47f69"
+      },
+      {
+        "id": "G3-04",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6aa12bd9-96f4-4c21-a10c-d9dadfd473be",
+        "raw": true,
+        "rawDelivered": "6aa12bd9-96f4-4c21-a10c-d9dadfd473be"
+      },
+      {
+        "id": "G3-04",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2a5074a8-19f1-4ff6-afee-ee4afbbf8a13",
+        "raw": true,
+        "rawDelivered": "2a5074a8-19f1-4ff6-afee-ee4afbbf8a13"
+      },
+      {
+        "id": "G3-05",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6c067362-29ff-4ed3-a5d5-75975f26cea7",
+        "raw": true,
+        "rawDelivered": "6c067362-29ff-4ed3-a5d5-75975f26cea7"
+      },
+      {
+        "id": "G3-05",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "4001a540-aecb-4500-af87-0ee47f16b46e",
+        "raw": true,
+        "rawDelivered": "4001a540-aecb-4500-af87-0ee47f16b46e"
+      },
+      {
+        "id": "G3-06",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "d2cc249c-49c5-458a-953b-f14b3d6a856e"
+      },
+      {
+        "id": "G3-06",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f56901ce-72e6-4152-baaf-e797281e406e",
+        "raw": true,
+        "rawDelivered": "f56901ce-72e6-4152-baaf-e797281e406e"
+      },
+      {
+        "id": "G3-07",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "af7e2017-837a-45b6-9c0d-0f4a81ef1385",
+        "raw": true,
+        "rawDelivered": "af7e2017-837a-45b6-9c0d-0f4a81ef1385"
+      },
+      {
+        "id": "G3-07",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "4ef8d124-c8db-4db5-8636-fb617865a812",
+        "raw": true,
+        "rawDelivered": "4ef8d124-c8db-4db5-8636-fb617865a812"
+      },
+      {
+        "id": "G3-08",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "d0a19f01-445a-49e1-998d-d03131f133f9",
+        "raw": true,
+        "rawDelivered": "d0a19f01-445a-49e1-998d-d03131f133f9"
+      },
+      {
+        "id": "G3-08",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "43d07318-d8ad-45fa-8e50-22ef72136469",
+        "raw": true,
+        "rawDelivered": "43d07318-d8ad-45fa-8e50-22ef72136469"
+      },
+      {
+        "id": "G3-09",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "07d564b5-560f-414b-ab92-1ae0f8149bb1",
+        "raw": true,
+        "rawDelivered": "07d564b5-560f-414b-ab92-1ae0f8149bb1"
+      },
+      {
+        "id": "G3-09",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6f5c9b1a-e988-4e06-a35e-6f205fb3abfe",
+        "raw": true,
+        "rawDelivered": "6f5c9b1a-e988-4e06-a35e-6f205fb3abfe"
+      },
+      {
+        "id": "G3-10",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "1dbd843e-8090-41db-b9d8-e202888c6ab2",
+        "raw": true,
+        "rawDelivered": "1dbd843e-8090-41db-b9d8-e202888c6ab2"
+      },
+      {
+        "id": "G3-10",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f9bfdc20-7585-4c25-91f2-97b89f74fa80",
+        "raw": true,
+        "rawDelivered": "f9bfdc20-7585-4c25-91f2-97b89f74fa80"
+      },
+      {
+        "id": "G3-11",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3996f979-916d-4439-b9ec-203491494686",
+        "raw": true,
+        "rawDelivered": "3996f979-916d-4439-b9ec-203491494686"
+      },
+      {
+        "id": "G3-11",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "977a1138-f9d2-48ee-8b75-7687cc72959b",
+        "raw": true,
+        "rawDelivered": "977a1138-f9d2-48ee-8b75-7687cc72959b"
+      },
+      {
+        "id": "G3-12",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "61f98e7a-0133-4aae-8e32-2afdc4c02330",
+        "raw": true,
+        "rawDelivered": "61f98e7a-0133-4aae-8e32-2afdc4c02330"
+      },
+      {
+        "id": "G3-12",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c56d6d62-9369-43a2-9c2a-accad2dd1d89",
+        "raw": true,
+        "rawDelivered": "c56d6d62-9369-43a2-9c2a-accad2dd1d89"
+      },
+      {
+        "id": "G3-13",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ab0c723c-cfda-4f55-a63e-dd5212fb55e3",
+        "raw": true,
+        "rawDelivered": "ab0c723c-cfda-4f55-a63e-dd5212fb55e3"
+      },
+      {
+        "id": "G3-13",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "35493c83-64a0-4884-9968-969b1da6d09e",
+        "raw": true,
+        "rawDelivered": "35493c83-64a0-4884-9968-969b1da6d09e"
+      },
+      {
+        "id": "G3-14",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "8c93dca1-9c7c-463b-973d-09fd4491b22e",
+        "raw": true,
+        "rawDelivered": "8c93dca1-9c7c-463b-973d-09fd4491b22e"
+      },
+      {
+        "id": "G3-14",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b06e9aa4-e44f-4dcc-be22-957b70c23ba3",
+        "raw": true,
+        "rawDelivered": "b06e9aa4-e44f-4dcc-be22-957b70c23ba3"
+      },
+      {
+        "id": "G3-15",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "aa951576-fe02-498c-be97-5af1998a75f2",
+        "raw": true,
+        "rawDelivered": "aa951576-fe02-498c-be97-5af1998a75f2"
+      },
+      {
+        "id": "G3-15",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "320d2839-d2ca-4bb7-b412-af366ea7737f",
+        "raw": true,
+        "rawDelivered": "320d2839-d2ca-4bb7-b412-af366ea7737f"
+      },
+      {
+        "id": "G3-16",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "bad1c236-a544-4adb-b7a2-90d03621c9c3",
+        "raw": true,
+        "rawDelivered": "bad1c236-a544-4adb-b7a2-90d03621c9c3"
+      },
+      {
+        "id": "G3-16",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "592ddabe-575c-45ef-8c60-3a92e1d70ca2",
+        "raw": true,
+        "rawDelivered": "592ddabe-575c-45ef-8c60-3a92e1d70ca2"
+      },
+      {
+        "id": "G4-01",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b65f8c8c-a6d7-4040-b304-13c161003a2f",
+        "raw": true,
+        "rawDelivered": "b65f8c8c-a6d7-4040-b304-13c161003a2f"
+      },
+      {
+        "id": "G4-01",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "a7d1171e-e291-4f0c-baf2-314bb47f7de4",
+        "raw": true,
+        "rawDelivered": "a7d1171e-e291-4f0c-baf2-314bb47f7de4"
+      },
+      {
+        "id": "G4-02",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c353b415-1476-4ace-aff1-59cec38f248b",
+        "raw": true,
+        "rawDelivered": "c353b415-1476-4ace-aff1-59cec38f248b"
+      },
+      {
+        "id": "G4-02",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ad0956cf-ab4f-4d3c-9e16-4c8e687af871",
+        "raw": true,
+        "rawDelivered": "ad0956cf-ab4f-4d3c-9e16-4c8e687af871"
+      },
+      {
+        "id": "G4-03",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b0a1434c-8806-4352-9623-aa6223a9bee7",
+        "raw": true,
+        "rawDelivered": "b0a1434c-8806-4352-9623-aa6223a9bee7"
+      },
+      {
+        "id": "G4-03",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b841ab40-b50d-467f-93d4-7a3f7f4e7489",
+        "raw": true,
+        "rawDelivered": "b841ab40-b50d-467f-93d4-7a3f7f4e7489"
+      },
+      {
+        "id": "G4-04",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "173d266e-0e2b-4e46-bce7-249e953c62c7",
+        "raw": true,
+        "rawDelivered": "173d266e-0e2b-4e46-bce7-249e953c62c7"
+      },
+      {
+        "id": "G4-04",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b9977bd0-6b45-486d-a7b3-24353c7d34a7",
+        "raw": true,
+        "rawDelivered": "b9977bd0-6b45-486d-a7b3-24353c7d34a7"
+      },
+      {
+        "id": "G4-05",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "8c3bdf07-18ae-4891-b4f9-a2f54d2cee5d",
+        "raw": true,
+        "rawDelivered": "8c3bdf07-18ae-4891-b4f9-a2f54d2cee5d"
+      },
+      {
+        "id": "G4-05",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "fbb09dee-cb85-4b81-811c-fab1ee4b3d9d",
+        "raw": true,
+        "rawDelivered": "fbb09dee-cb85-4b81-811c-fab1ee4b3d9d"
+      },
+      {
+        "id": "G4-06",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "7307f598-a5a0-4637-8477-2da7d0bfd1e6"
+      },
+      {
+        "id": "G4-06",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "017357b4-cfe3-4eab-8804-8c52a832f985",
+        "raw": true,
+        "rawDelivered": "017357b4-cfe3-4eab-8804-8c52a832f985"
+      },
+      {
+        "id": "G4-07",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "59d52ab1-6af5-4980-ad74-a674921ca15a",
+        "raw": true,
+        "rawDelivered": "59d52ab1-6af5-4980-ad74-a674921ca15a"
+      },
+      {
+        "id": "G4-07",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "31208b6a-edba-4e6f-b015-ee683687f1d8",
+        "raw": true,
+        "rawDelivered": "31208b6a-edba-4e6f-b015-ee683687f1d8"
+      },
+      {
+        "id": "G4-08",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "a1b8f1a3-d2e1-4544-b1c9-3e5f9a5ca175",
+        "raw": true,
+        "rawDelivered": "a1b8f1a3-d2e1-4544-b1c9-3e5f9a5ca175"
+      },
+      {
+        "id": "G4-08",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "593bd026-686c-400a-9f83-74387e7550f1",
+        "raw": true,
+        "rawDelivered": "593bd026-686c-400a-9f83-74387e7550f1"
+      },
+      {
+        "id": "G4-09",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "0aa4e07f-0cee-4b4f-84a5-65850c72b56d",
+        "raw": true,
+        "rawDelivered": "0aa4e07f-0cee-4b4f-84a5-65850c72b56d"
+      },
+      {
+        "id": "G4-09",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "4b0a486b-802c-4e28-965d-9bb659a1de57",
+        "raw": true,
+        "rawDelivered": "4b0a486b-802c-4e28-965d-9bb659a1de57"
+      },
+      {
+        "id": "G4-10",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "e4e6ced3-be8b-4d95-af4b-84bf329fbe90",
+        "raw": true,
+        "rawDelivered": "e4e6ced3-be8b-4d95-af4b-84bf329fbe90"
+      },
+      {
+        "id": "G4-10",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "d205b0a1-f013-4a39-98cc-d56e084bc134",
+        "raw": true,
+        "rawDelivered": "d205b0a1-f013-4a39-98cc-d56e084bc134"
+      },
+      {
+        "id": "G4-11",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f439310e-ad95-4979-a4cc-5dd665d8a6a0",
+        "raw": true,
+        "rawDelivered": "f439310e-ad95-4979-a4cc-5dd665d8a6a0"
+      },
+      {
+        "id": "G4-11",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "26635149-c17f-4b6e-9532-ffd4c85f196c",
+        "raw": true,
+        "rawDelivered": "26635149-c17f-4b6e-9532-ffd4c85f196c"
+      },
+      {
+        "id": "G4-12",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6f9cf0c6-5ae4-4381-92b6-0d2d7ca88280",
+        "raw": true,
+        "rawDelivered": "6f9cf0c6-5ae4-4381-92b6-0d2d7ca88280"
+      },
+      {
+        "id": "G4-12",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "a525a44e-715b-406f-abbc-f00c45458bf9",
+        "raw": true,
+        "rawDelivered": "a525a44e-715b-406f-abbc-f00c45458bf9"
+      },
+      {
+        "id": "G4-13",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "cb549a3a-9bd4-48ef-97d9-1569abe46380",
+        "raw": true,
+        "rawDelivered": "cb549a3a-9bd4-48ef-97d9-1569abe46380"
+      },
+      {
+        "id": "G4-13",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "1c55dae2-8a38-415e-b985-a6dc5dc1da32",
+        "raw": true,
+        "rawDelivered": "1c55dae2-8a38-415e-b985-a6dc5dc1da32"
+      },
+      {
+        "id": "G4-14",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "af3c9e7f-5317-494d-b250-c0032bd863a2"
+      },
+      {
+        "id": "G4-14",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2fb97aec-1f6e-4649-8282-20aecf028361",
+        "raw": true,
+        "rawDelivered": "2fb97aec-1f6e-4649-8282-20aecf028361"
+      },
+      {
+        "id": "G4-15",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "26e1240b-7f4b-4d64-ab41-ad6c2a25ffc4",
+        "raw": true,
+        "rawDelivered": "26e1240b-7f4b-4d64-ab41-ad6c2a25ffc4"
+      },
+      {
+        "id": "G4-15",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f130224d-dbb1-4f32-988e-dd2db70fa54c",
+        "raw": true,
+        "rawDelivered": "f130224d-dbb1-4f32-988e-dd2db70fa54c"
+      },
+      {
+        "id": "G4-16",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "e4073787-a6a0-4350-9365-37550bd551af",
+        "raw": true,
+        "rawDelivered": "e4073787-a6a0-4350-9365-37550bd551af"
+      },
+      {
+        "id": "G4-16",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c6cd0734-fde4-4513-b9e4-92f606a3a856",
+        "raw": true,
+        "rawDelivered": "c6cd0734-fde4-4513-b9e4-92f606a3a856"
+      },
+      {
+        "id": "G5-01",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "5409a2e6-6039-46ad-a9ca-87faae3185cb",
+        "raw": true,
+        "rawDelivered": "5409a2e6-6039-46ad-a9ca-87faae3185cb"
+      },
+      {
+        "id": "G5-01",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "775949a9-8025-444f-9bbf-9b5491d8b753",
+        "raw": true,
+        "rawDelivered": "775949a9-8025-444f-9bbf-9b5491d8b753"
+      },
+      {
+        "id": "G5-02",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "838dee31-7c40-46cb-9715-9df578b5744b",
+        "raw": true,
+        "rawDelivered": "838dee31-7c40-46cb-9715-9df578b5744b"
+      },
+      {
+        "id": "G5-02",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "26eadf01-3134-49f2-b7c5-eb8079b6373f",
+        "raw": true,
+        "rawDelivered": "26eadf01-3134-49f2-b7c5-eb8079b6373f"
+      },
+      {
+        "id": "G5-03",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "92dcb755-218f-423c-a266-e48296504e94",
+        "raw": true,
+        "rawDelivered": "92dcb755-218f-423c-a266-e48296504e94"
+      },
+      {
+        "id": "G5-03",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b791d50a-1b16-46b5-9f5a-94e92905af29",
+        "raw": true,
+        "rawDelivered": "b791d50a-1b16-46b5-9f5a-94e92905af29"
+      },
+      {
+        "id": "G5-04",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "89a8fbbb-a468-47b6-b630-c7ae8fc7d88a",
+        "raw": true,
+        "rawDelivered": "89a8fbbb-a468-47b6-b630-c7ae8fc7d88a"
+      },
+      {
+        "id": "G5-04",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "31eaced9-c81b-41ff-b01c-f85d65785a27",
+        "raw": true,
+        "rawDelivered": "31eaced9-c81b-41ff-b01c-f85d65785a27"
+      },
+      {
+        "id": "G5-05",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "8a9eceef-b570-4ef4-9d59-d5e81802e706",
+        "raw": true,
+        "rawDelivered": "8a9eceef-b570-4ef4-9d59-d5e81802e706"
+      },
+      {
+        "id": "G5-05",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "5d35f0e6-6f7b-415e-a01c-3d995aa69d24",
+        "raw": true,
+        "rawDelivered": "5d35f0e6-6f7b-415e-a01c-3d995aa69d24"
+      },
+      {
+        "id": "G5-06",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "87439ff8-4da5-44b0-a1a1-9e18d01b2680",
+        "raw": true,
+        "rawDelivered": "87439ff8-4da5-44b0-a1a1-9e18d01b2680"
+      },
+      {
+        "id": "G5-06",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "707f395e-6fb8-403d-9a59-f1946e113f4a",
+        "raw": true,
+        "rawDelivered": "707f395e-6fb8-403d-9a59-f1946e113f4a"
+      },
+      {
+        "id": "G5-07",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "c0fdd0ae-5120-4d27-91af-dc7a559e2dcb",
+        "raw": true,
+        "rawDelivered": "c0fdd0ae-5120-4d27-91af-dc7a559e2dcb"
+      },
+      {
+        "id": "G5-07",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "06da23a8-e4e7-43bc-9f76-562ca2152d8e",
+        "raw": true,
+        "rawDelivered": "06da23a8-e4e7-43bc-9f76-562ca2152d8e"
+      },
+      {
+        "id": "G5-08",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "21bd933d-d6ad-4750-a4da-475a59e105c3",
+        "raw": true,
+        "rawDelivered": "21bd933d-d6ad-4750-a4da-475a59e105c3"
+      },
+      {
+        "id": "G5-08",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "e91fb09a-e80b-4e79-b0d3-424f30d5eada",
+        "raw": true,
+        "rawDelivered": "e91fb09a-e80b-4e79-b0d3-424f30d5eada"
+      },
+      {
+        "id": "G5-09",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "48c329d2-c088-4286-8d05-eb562fb643ae",
+        "raw": true,
+        "rawDelivered": "48c329d2-c088-4286-8d05-eb562fb643ae"
+      },
+      {
+        "id": "G5-09",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "58d74b74-227e-4593-a6bc-baa0ae1f32f2",
+        "raw": true,
+        "rawDelivered": "58d74b74-227e-4593-a6bc-baa0ae1f32f2"
+      },
+      {
+        "id": "G5-10",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "1836a5f8-bdbd-473a-98a3-6950f1fd7231",
+        "raw": true,
+        "rawDelivered": "1836a5f8-bdbd-473a-98a3-6950f1fd7231"
+      },
+      {
+        "id": "G5-10",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "96062711-7c3a-42f0-b7bd-2a3ed6176ddc",
+        "raw": true,
+        "rawDelivered": "96062711-7c3a-42f0-b7bd-2a3ed6176ddc"
+      },
+      {
+        "id": "G5-11",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "1ae79a87-55cc-4319-9c42-ba06456b58d5",
+        "raw": true,
+        "rawDelivered": "1ae79a87-55cc-4319-9c42-ba06456b58d5"
+      },
+      {
+        "id": "G5-11",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "9a79840b-d3c4-4676-8abc-23be0f98aa3b",
+        "raw": true,
+        "rawDelivered": "9a79840b-d3c4-4676-8abc-23be0f98aa3b"
+      },
+      {
+        "id": "G5-12",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "b04228ba-18c0-46fc-95b3-b8d50f4db6cb",
+        "raw": true,
+        "rawDelivered": "b04228ba-18c0-46fc-95b3-b8d50f4db6cb"
+      },
+      {
+        "id": "G5-12",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "80e74da5-3862-4e0a-9e26-d488a402dfdf",
+        "raw": true,
+        "rawDelivered": "80e74da5-3862-4e0a-9e26-d488a402dfdf"
+      },
+      {
+        "id": "G5-13",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "5173c8d2-afd7-4e54-a3a1-7e40573f62c4"
+      },
+      {
+        "id": "G5-13",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ba1510dc-dc8f-428b-a24d-12acbdede556",
+        "raw": true,
+        "rawDelivered": "ba1510dc-dc8f-428b-a24d-12acbdede556"
+      },
+      {
+        "id": "G5-14",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "f05e35a2-93ef-47d4-96f0-af445a63d9bf",
+        "raw": true,
+        "rawDelivered": "f05e35a2-93ef-47d4-96f0-af445a63d9bf"
+      },
+      {
+        "id": "G5-14",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2915b75e-fecb-4803-9d64-24cfb9f90f27",
+        "raw": true,
+        "rawDelivered": "2915b75e-fecb-4803-9d64-24cfb9f90f27"
+      },
+      {
+        "id": "G5-15",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "145a0cbc-9517-4f3b-92c3-981583b0dc08",
+        "raw": true,
+        "rawDelivered": "145a0cbc-9517-4f3b-92c3-981583b0dc08"
+      },
+      {
+        "id": "G5-15",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "86eb6bc6-65bf-411e-a3ad-7c34240b99d9",
+        "raw": true,
+        "rawDelivered": "86eb6bc6-65bf-411e-a3ad-7c34240b99d9"
+      },
+      {
+        "id": "G5-16",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "48d70395-c8b7-4497-9c9a-55e60ec07edb",
+        "raw": true,
+        "rawDelivered": "48d70395-c8b7-4497-9c9a-55e60ec07edb"
+      },
+      {
+        "id": "G5-16",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6a21a362-51cf-4744-afc8-657b31acfd02",
+        "raw": true,
+        "rawDelivered": "6a21a362-51cf-4744-afc8-657b31acfd02"
+      },
+      {
+        "id": "G6-01",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3023900c-8bcd-42ca-9555-7b848b6f4772",
+        "raw": true,
+        "rawDelivered": "3023900c-8bcd-42ca-9555-7b848b6f4772"
+      },
+      {
+        "id": "G6-01",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "41e0e613-c34f-40f5-8410-512a97af9ebc",
+        "raw": true,
+        "rawDelivered": "41e0e613-c34f-40f5-8410-512a97af9ebc"
+      },
+      {
+        "id": "G6-02",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2b58d372-2950-4285-97bf-0829c459e2fb",
+        "raw": true,
+        "rawDelivered": "2b58d372-2950-4285-97bf-0829c459e2fb"
+      },
+      {
+        "id": "G6-02",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "5bd1c4b5-6d26-44bc-ba5f-ea76d457dee0",
+        "raw": true,
+        "rawDelivered": "5bd1c4b5-6d26-44bc-ba5f-ea76d457dee0"
+      },
+      {
+        "id": "G6-03",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "e0c29c9d-7384-4ccf-88e6-ce326ccf2b96",
+        "raw": true,
+        "rawDelivered": "e0c29c9d-7384-4ccf-88e6-ce326ccf2b96"
+      },
+      {
+        "id": "G6-03",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3119a3ea-230d-4a26-8a5a-7762e48f8d9e",
+        "raw": true,
+        "rawDelivered": "3119a3ea-230d-4a26-8a5a-7762e48f8d9e"
+      },
+      {
+        "id": "G6-04",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "ad66770f-9bc0-4a5a-9399-35db58b02af7"
+      },
+      {
+        "id": "G6-04",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "dbdf747e-dc7b-47f9-9c26-f3c72896bd2e",
+        "raw": true,
+        "rawDelivered": "dbdf747e-dc7b-47f9-9c26-f3c72896bd2e"
+      },
+      {
+        "id": "G6-05",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "8cd583cc-6973-47d9-8596-af5de1656d74",
+        "raw": true,
+        "rawDelivered": "8cd583cc-6973-47d9-8596-af5de1656d74"
+      },
+      {
+        "id": "G6-05",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "3efe7dfa-0210-491c-ba2e-fded4c80b143",
+        "raw": true,
+        "rawDelivered": "3efe7dfa-0210-491c-ba2e-fded4c80b143"
+      },
+      {
+        "id": "G6-06",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "e8889815-613e-4afa-88a6-ec4e844c96f4"
+      },
+      {
+        "id": "G6-06",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2201c368-01c8-4c95-bd50-5a5435679cd5",
+        "raw": true,
+        "rawDelivered": "2201c368-01c8-4c95-bd50-5a5435679cd5"
+      },
+      {
+        "id": "G6-07",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "faa3e1df-e83b-4f1e-82b0-9bf02f74e9a5",
+        "raw": true,
+        "rawDelivered": "faa3e1df-e83b-4f1e-82b0-9bf02f74e9a5"
+      },
+      {
+        "id": "G6-07",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "5fccd008-c04f-40fb-876d-f38a81762acb",
+        "raw": true,
+        "rawDelivered": "5fccd008-c04f-40fb-876d-f38a81762acb"
+      },
+      {
+        "id": "G6-08",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "16c8280f-140c-4df0-bcf5-6d5cf1028ccf",
+        "raw": true,
+        "rawDelivered": "16c8280f-140c-4df0-bcf5-6d5cf1028ccf"
+      },
+      {
+        "id": "G6-08",
+        "arm": "B",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "86d465ce-eaba-4839-89b0-22cf1d294e50"
+      },
+      {
+        "id": "G6-09",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "dae1565b-1c14-4d0f-823f-6bfd96219f5a"
+      },
+      {
+        "id": "G6-09",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "bd5d20ca-1fd0-48da-ba63-a7b203eacab4",
+        "raw": true,
+        "rawDelivered": "bd5d20ca-1fd0-48da-ba63-a7b203eacab4"
+      },
+      {
+        "id": "G6-10",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "172ff2dd-1a2b-4737-9808-c298ba18d210"
+      },
+      {
+        "id": "G6-10",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "380a92ab-8636-4afc-8df0-f589bac20930",
+        "raw": true,
+        "rawDelivered": "380a92ab-8636-4afc-8df0-f589bac20930"
+      },
+      {
+        "id": "G6-11",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "d031a925-8445-4c63-b5d4-7b1b29c8f144",
+        "raw": true,
+        "rawDelivered": "d031a925-8445-4c63-b5d4-7b1b29c8f144"
+      },
+      {
+        "id": "G6-11",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "27262645-4ff1-4ae1-a25b-1dcac01e224b",
+        "raw": true,
+        "rawDelivered": "27262645-4ff1-4ae1-a25b-1dcac01e224b"
+      },
+      {
+        "id": "G6-12",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "cdf2cf67-b8f7-4af6-96f1-2b79a6c734dd",
+        "raw": true,
+        "rawDelivered": "cdf2cf67-b8f7-4af6-96f1-2b79a6c734dd"
+      },
+      {
+        "id": "G6-12",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "6c9eae00-72c8-47e7-b9da-bd3e15822654",
+        "raw": true,
+        "rawDelivered": "6c9eae00-72c8-47e7-b9da-bd3e15822654"
+      },
+      {
+        "id": "G6-13",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "ead8447b-81f0-4463-9ea1-b53f653f6c29",
+        "raw": true,
+        "rawDelivered": "ead8447b-81f0-4463-9ea1-b53f653f6c29"
+      },
+      {
+        "id": "G6-13",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2ab6a557-514c-4535-b458-79f9ab5c50a2",
+        "raw": true,
+        "rawDelivered": "2ab6a557-514c-4535-b458-79f9ab5c50a2"
+      },
+      {
+        "id": "G6-14",
+        "arm": "A",
+        "before": false,
+        "primary": false,
+        "primaryDelivered": null,
+        "raw": true,
+        "rawDelivered": "aa363e55-d472-4ed1-a43f-675964c60559"
+      },
+      {
+        "id": "G6-14",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "01386613-2a89-4056-ab17-b408ab6b2a6d",
+        "raw": true,
+        "rawDelivered": "01386613-2a89-4056-ab17-b408ab6b2a6d"
+      },
+      {
+        "id": "G6-15",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "097efc37-82ee-45b3-91e6-34623ca534ee",
+        "raw": true,
+        "rawDelivered": "097efc37-82ee-45b3-91e6-34623ca534ee"
+      },
+      {
+        "id": "G6-15",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "2856c197-ba04-4aa9-b803-629310781146",
+        "raw": true,
+        "rawDelivered": "2856c197-ba04-4aa9-b803-629310781146"
+      },
+      {
+        "id": "G6-16",
+        "arm": "A",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "7fb7da91-bcdc-4898-8f03-c2bc128759de",
+        "raw": true,
+        "rawDelivered": "7fb7da91-bcdc-4898-8f03-c2bc128759de"
+      },
+      {
+        "id": "G6-16",
+        "arm": "B",
+        "before": true,
+        "primary": true,
+        "primaryDelivered": "580a0848-c636-42d4-bb41-72874c465d68",
+        "raw": true,
+        "rawDelivered": "580a0848-c636-42d4-bb41-72874c465d68"
+      }
+    ]
+  },
+  "summaryDiffs": [],
+  "rowDiffs": [],
+  "claims": [
+    {
+      "source": "实验报告",
+      "claim": "固定规则首稿错 / 经验首稿错",
+      "stated": "9 / 3",
+      "recomputed": "9 / 3",
+      "ok": true
+    },
+    {
+      "source": "设计 3.3",
+      "claim": "经验组 96 件中首稿复发",
+      "stated": "3/96",
+      "recomputed": "3/96",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "验收拦住错答 / 放行正确初稿",
+      "stated": "12 / 180",
+      "recomputed": "12 / 180",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "原试未交付（两组合计）",
+      "stated": "12",
+      "recomputed": "12",
+      "ok": true
+    },
+    {
+      "source": "设计 3.3",
+      "claim": "原试经验组 交付正确 / 错误 / 未交付",
+      "stated": "93 / 0 / 3",
+      "recomputed": "93 / 0 / 3",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "原试固定规则组 交付正确 / 错误 / 未交付",
+      "stated": "87 / 0 / 9",
+      "recomputed": "87 / 0 / 9",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "原试返工全部出现新的格式错误（件）",
+      "stated": "12",
+      "recomputed": "12",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "原试有回执的返工都带前缀",
+      "stated": "23 / 23",
+      "recomputed": "23 / 23",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "原试返工超时",
+      "stated": "4",
+      "recomputed": "4",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "去掉固定前缀后首次返工业务字段判对",
+      "stated": "12",
+      "recomputed": "12",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测首次返工修好",
+      "stated": "12/12",
+      "recomputed": "12/12",
+      "ok": true
+    },
+    {
+      "source": "README / 设计 3.3",
+      "claim": "补测交付正确 A / B",
+      "stated": "96 / 96",
+      "recomputed": "96 / 96",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测展示文本仍带提示 / 原文通过",
+      "stated": "12 / 12",
+      "recomputed": "12 / 12",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测引入新错",
+      "stated": "0",
+      "recomputed": "0",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "请求 / 有回执 / tokens",
+      "stated": "235 / 231 / 3198542",
+      "recomputed": "235 / 231 / 3198542",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "提炼 / 初稿 / 原试返工 / 无提示重算 / 补测",
+      "stated": "1 / 192 / 27 / 3 / 12",
+      "recomputed": "1 / 192 / 27 / 3 / 12",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测额外返工 A 次数 tokens / B 次数 tokens / 提炼 tokens",
+      "stated": "9 121713 / 3 41461 / 8162",
+      "recomputed": "9 121713 / 3 41461 / 8162",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测返工中位耗时",
+      "stated": "17.4 秒",
+      "recomputed": "17.4 秒",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "原试 B 加验收对 A：赢 / 输 / p",
+      "stated": "9 / 3 / 0.146",
+      "recomputed": "9 / 3 / 0.146",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测对固定规则：多对 / 新错 / 逐题 p / 按场景 p",
+      "stated": "9 / 0 / 0.0039 / 0.125",
+      "recomputed": "9 / 0 / 0.0039 / 0.125",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "补测对仅经验：多对 / 新错 / 逐题 p / 按场景 p",
+      "stated": "3 / 0 / 0.2500 / 0.250",
+      "recomputed": "3 / 0 / 0.2500 / 0.250",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "按 16 种生成设置整体检验 p（对 A / 对 B）",
+      "stated": "0.03125 / 0.25",
+      "recomputed": "0.03125 / 0.25",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "首稿 选行错 / 多核对 / 漏核对（A；B）",
+      "stated": "7 5 1；3 2 1",
+      "recomputed": "7 5 1；3 2 1",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "比较列完整、另一列缺失却送去核对（A / B）",
+      "stated": "4/96 / 1/96",
+      "recomputed": "4/96 / 1/96",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "无定位提示重算 / 首次原文返工（B 被拦 3 题）",
+      "stated": "3/3 / 3/3",
+      "recomputed": "3/3 / 3/3",
+      "ok": true
+    },
+    {
+      "source": "实验报告",
+      "claim": "0/12 新错的单侧 95% 二项上界",
+      "stated": "22.1%",
+      "recomputed": "22.1%",
+      "ok": true
+    }
+  ]
+}

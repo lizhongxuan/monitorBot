@@ -8,7 +8,7 @@ import { bindings, prefix, type Binding } from "../routes/monitor/native-bots.ts
 import { issueTaskKey } from "./tools/gateway.ts";
 import { native } from "../routes/monitor/native-bots.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, nativeTurn, THREAD_BUSY, type NativeRun } from "../routes/monitor/native-run.ts";
-import { requestDigest } from "../routes/monitor/shared.ts";
+import { redactSecrets, requestDigest } from "../routes/monitor/shared.ts";
 import { authorizeCard, cardContentDigest, ensureTaskWorkspace, evaluate, requestConfirmation, taskWorkspace, voidCardConfirmations } from "./authorization.ts";
 import { mainBotId, reject } from "./tasks.ts";
 import { nativeRefusal } from "./tool-prefs.ts";
@@ -17,8 +17,10 @@ import type { TaskConfirmationBody } from "../../web/monitor/src/task-contract.t
 import type { Job, Line } from "../routes/monitor/task-model.ts";
 import { enqueueDispatch, enqueueRefresh, MANAGED_JOB_KINDS, TASK_ANSWER, TASK_CHECK, TASK_COMMAND_PRIORITY, TASK_DISPATCH, TASK_PAUSE, TASK_REFRESH, TASK_ASSIGN, type TaskJobPayload } from "./tasks.ts";
 import {
-  enqueueManaged, hasCriteria, managedBinding, managedMessage, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
+  enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
+import { manifestStale } from "./managed-bots/lessons.ts";
+import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, unblocking, type ThreadMode } from "./context-deliveries.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
 import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
@@ -29,7 +31,7 @@ import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledg
 // holder can only append to the archive of its own revision.
 
 // managed: PA-05 sub-Bots are on. root is the fixed folder (config.workspaceRoot, PA-02).
-type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger"> & Partial<Pick<AppConfig, "sessionSecret" | "toolGateway">>; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
+type Deps = { database: MonitorDatabase; config: Pick<AppConfig, "localTaskOrigin" | "workspaceRoot" | "taskMaxRunning" | "ledger" | "learning"> & Partial<Pick<AppConfig, "sessionSecret" | "toolGateway">>; pauseConfirmMs?: number; managed?: { root: string; sweepEveryMs?: number } };
 // R5 line H: OpenMausBot's default per-Bot thread limit (PA-04), used when the config names none.
 export const DEFAULT_TASK_MAX_RUNNING = 16;
 const LOCAL_QUEUE_MS = 3_000;
@@ -70,7 +72,7 @@ const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch giv
 
 interface TaskRow {
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
-  thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
+  lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
   workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
 }
 
@@ -86,9 +88,14 @@ import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
+      c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
+     LEFT JOIN monitor_chat_turns c ON t.revision=1 AND t.kind='task' AND t.managed_bot_id IS NULL
+       AND c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
+       AND c.chat_id=t.parent_chat_id AND t.request_id='follow:'||c.id::text
+       AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text AND c.message=r.spec
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0];
 }
@@ -108,7 +115,7 @@ async function profileFor(tx: StoreTransaction, origin: string | undefined, botI
   return (await bindings(tx, origin)).find(b => prefix(origin) + b.id === botId);
 }
 
-export interface WriteBack { status?: TaskStatus; summary?: string; thread?: string | null; run?: NativeRun | null; attempt?: number }
+export interface WriteBack { lookupAnswer?: string; status?: TaskStatus; summary?: string; thread?: string | null; run?: NativeRun | null; attempt?: number }
 
 /** Conditional write. On a stale (revision, holder) a terminal result is archived under its own revision. */
 export async function writeBack(tx: StoreTransaction, key: { taskId: string; revision: number; holderSeq: number; attempt?: number }, patch: WriteBack): Promise<boolean> {
@@ -119,8 +126,19 @@ export async function writeBack(tx: StoreTransaction, key: { taskId: string; rev
       AND (status IS DISTINCT FROM coalesce($7,status) OR summary IS DISTINCT FROM coalesce($8,summary)
         OR thread_id IS DISTINCT FROM coalesce($9,thread_id) OR native_run IS DISTINCT FROM coalesce($10::jsonb,native_run)
         OR attempt IS DISTINCT FROM coalesce($11,attempt))
-    RETURNING id`, [...scope, patch.status ?? null, patch.summary?.slice(0, 500) ?? null, patch.thread ?? null,
+    RETURNING request_id,parent_chat_id`, [...scope, patch.status ?? null, patch.summary?.slice(0, 500) ?? null, patch.thread ?? null,
       patch.run ? JSON.stringify(patch.run) : null, patch.attempt ?? null]);
+  // Publish only the winning attempt, atomically with its task, and replace only its own receipt.
+  const task = updated.rows[0];
+  if (task && key.revision === 1 && task.request_id.startsWith("follow:") && (patch.lookupAnswer || patch.status === "FAILED")) {
+    const published = await tx.query(`UPDATE monitor_chat_turns SET answer=$7,routing=routing||'{"published":true}'::jsonb,
+        version=version+1,updated_at=clock_timestamp()
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4 AND id::text=$5
+        AND routing->>'action'='lookup' AND routing->>'taskId'=$6`, [...scope.slice(0,3), task.parent_chat_id,
+      task.request_id.slice("follow:".length), key.taskId, redactSecrets(patch.lookupAnswer || patch.summary || "查询未完成。")]);
+    if (published.rowCount) await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp()
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...scope.slice(0,3), task.parent_chat_id]);
+  }
   if (updated.rowCount) return true;
   const current = await tx.query(`SELECT 1 FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
     AND id=$4 AND revision=$5 AND holder_seq=$6`, scope);
@@ -143,7 +161,8 @@ export async function processTaskJob(deps: Deps, scope: StoreScope, job: StoredJ
   if ((MANAGED_JOB_KINDS as readonly string[]).includes(job.kind)) {
     if (!deps.managed || !deps.config.localTaskOrigin) throw new Error("MANAGED_BOTS_DISABLED");
     return processManagedJob({ database: deps.database, origin: deps.config.localTaskOrigin, ...deps.managed, ...(signal ? { signal } : {}),
-      ...(deps.config.ledger ? { ledger: true } : {}), ...(deps.config.toolGateway ? { gateway: deps.config.toolGateway.url } : {}) }, scope, job);
+      ...(deps.config.ledger ? { ledger: true } : {}), ...(deps.config.toolGateway ? { gateway: deps.config.toolGateway.url } : {}),
+      learning: deps.config.learning !== false }, scope, job);
   }
   throw new Error("UNKNOWN_JOB_KIND");
 }
@@ -179,7 +198,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     }
     // PA-05: a revision runs on a sub-Bot only after the main Bot planned it
     // (acceptance checks fixed) and the server bound a trial-passed sub-Bot.
-    if (managed && origin && !(task.managed_bot_id && await hasCriteria(tx, p.taskId, p.revision))) {
+    if (managed && origin && !task.lookup && !(task.managed_bot_id && await hasCriteria(tx, p.taskId, p.revision))) {
       if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { assign: true } })) throw new Error("LEASE_LOST");
       const { userId: _u, ...rest } = p;
       await enqueueManaged(tx, TASK_ASSIGN, rest);
@@ -198,12 +217,14 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     if (!profile) return { wait: "等待可用的执行助手" };
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
-    const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
+    // 飞轮 P1-01: the brief and the list of lessons in it (no text); the send boundary checks the list is still current.
+    const built = task.managed_bot_id ? await managedBrief(tx, p.taskId, p.revision, task.spec, task.receipt,
+      { ledger: !!config.ledger, learning: config.learning !== false }) : undefined;
     // Per-task authorization: a sub-Bot version with its own gateway gets this attempt's task key in every message of it.
     const server = (profile as Binding).managed?.server;
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
       revision: p.revision, attempt: p.attempt })) : "";
-    return { task, profile, brief, keyLine };
+    return { task, profile, brief: built?.message, manifest: built?.manifest, assembledAt: new Date(), keyLine };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -243,13 +264,15 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     });
     return;
   }
-  const { task, profile, brief, keyLine } = ctx;
+  const { task, profile, brief, manifest, assembledAt, keyLine } = ctx;
   let begun = false;
   let holderSeq = p.holderSeq;
-  let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | undefined;
+  let delivery: number | undefined;
+  let abort: "LEASE_LOST" | "TASK_CHANGED" | "TASK_LIMIT" | "BRIEF_STALE" | undefined;
   const stop = (reason: typeof abort): never => { abort = reason; throw new Error(reason); };
-  const submit = (thread: string | null, message: string) => nativeSubmit(origin!, {
-    profile, turnId: sendIdOf(p), message, thread,
+  const submit = (thread: string | null, message: string, mode: ThreadMode) => nativeSubmit(origin!, {
+    profile, turnId: sendIdOf(p), message, thread, publicLookup: task.lookup,
+    ...(task.lookup_order==="asc" || task.lookup_order==="desc" ? {order:task.lookup_order} : {}),
     task: { id: p.taskId, revision: p.revision },
     before: async () => {
       if (signal?.aborted) stop("LEASE_LOST");
@@ -260,6 +283,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
           [requestDigest(["task-slots", user.organizationId, user.projectId, user.userId])]);
         if (await runningSlots(tx, p.taskId) >= maxRunning) stop("TASK_LIMIT");
+        // 飞轮 P1-01 / design 5.4: a lesson in the brief was invalidated, retired or changed after it was assembled. The
+        // owner's 作废 must not ride along on a message that was already written: send nothing, assemble it again.
+        if (mode !== "same" && manifest && await manifestStale(tx, manifest)) stop("BRIEF_STALE");
         // The irreversible boundary: from here a restart only checks, never resends blindly.
         if (!await beginExternalSubmission(tx, { jobId: job.id, leaseToken: token })) stop("LEASE_LOST");
         const taken = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=$5,holder_seq=holder_seq+1,attempt=$6,
@@ -268,6 +294,10 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
           [user.organizationId, user.projectId, user.userId, p.taskId, job.id, p.attempt, p.revision, p.holderSeq]);
         if (!taken.rows[0]) stop("TASK_CHANGED");
         holderSeq = Number(taken.rows[0]!.holder_seq);
+        // 飞轮 P1-01: this submission and what it carries, with the slot (a submission that never got here carried nothing).
+        delivery = await unblocking(tx, () => recordSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, holderSeq, sendId: sendIdOf(p), mode,
+          reason: deliveryReason(p), ...(mode !== "same" && manifest ? { manifest } : {}), assembledAt,
+          runtime: { bot: profile.id, instanceId: profile.instanceId, model: profile.model, intensity: profile.intensity } }));
       });
       begun = true;
       inFlight.add(job.id);
@@ -317,9 +347,10 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let touching: ReturnType<typeof setInterval> | undefined;
   let state: Awaited<ReturnType<typeof submit>>;
   try {
-    state = await submit(p.continueThread ?? null, (p.continueThread ? same : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? resume : fresh) + keyLine);
+    const mode: ThreadMode = p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? "resume" : "fresh";
+    state = await submit(p.continueThread ?? null, (mode === "same" ? same : mode === "resume" ? resume : fresh) + keyLine, mode);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
-      state = await submit(null, resume + keyLine);
+      state = await submit(null, resume + keyLine, "resume");
   } finally {
     clearInterval(touching);
     inFlight.delete(job.id);
@@ -327,6 +358,15 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   if (!begun) {
     if (abort === "LEASE_LOST") return; // another worker owns this job now
     if (abort === "TASK_LIMIT") return queueLocally();
+    if (abort === "BRIEF_STALE") {
+      // The same job runs again at once and assembles the brief from the lessons as they are now.
+      await database.transaction(user, async tx => {
+        if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 500, error: { code: "TASK_BRIEF_STALE" } })) throw new Error("LEASE_LOST");
+        await appendAudit(tx, { action: "task.dispatch.brief_stale", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED",
+          details: { revision: p.revision, attempt: p.attempt, lessons: manifest?.carried.map(c => c.id) ?? [] } });
+      });
+      return;
+    }
     if (abort === "TASK_CHANGED") {
       await database.transaction(scope, tx => completeJob(tx, { jobId: job.id, leaseToken: token, result: { stale: true } }));
       return;
@@ -364,6 +404,8 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const held = { ...key, holderSeq };
   let lateSend: "interrupt" | undefined;
   await database.transaction(user, async tx => {
+    // 飞轮 P1-01: what the executor answered is a fact about the submission, whoever writes the task back.
+    if (delivery) await unblocking(tx, () => recordReceipt(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, seq: delivery! }, state));
     // A reconciler may have taken over meanwhile: then this process must not write back.
     if (!await finishExternalSubmission(tx, { jobId: job.id, operationStatus: "DONE" })) return;
     if (abort === "TASK_CHANGED") return;
@@ -458,7 +500,8 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       }
       if (hit) {
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 2_000 })) throw new Error("LEASE_LOST");
-        await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } });
+        if (await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } }))
+          await unblocking(tx, () => confirmSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, hit.id));
         return;
       }
       if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { resend: resends < MAX_UNSENT_RETRIES } })) throw new Error("LEASE_LOST");
@@ -523,7 +566,9 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       await hasCriteria(tx, p.taskId, p.revision);
     if (unfinished) status = "CHECKING";
     if (ask) status = relay ? "QUEUED" : "NEEDS_CONFIRM";
-    const summary = relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`
+    const lookupAnswer = task.lookup && status === "DONE" ? state.answer : undefined;
+    const summary = lookupAnswer ? "查询结果已返回主对话"
+      : relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`
       : status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : status === "QUEUED" ? "执行端排队中"
       : state.answer ?? (status === "RUNNING" ? "正在执行" : "");
     const ok = live && !relay
@@ -532,7 +577,9 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     if (!ok) throw new Error("LEASE_LOST"); // lease lost: roll back, never write back
     // relay: the question is kept (asked) for the owner's card in case the main Bot cannot answer it; no card is open yet.
     const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), ...(relay ? { asked: ask } : { pending: ask }) } : run;
-    if (!await writeBack(tx, key, { status, summary, ...(written ? { run: written } : {}) })) return;
+    if (!await writeBack(tx, key, { status, summary, ...(lookupAnswer ? { lookupAnswer } : {}), ...(written ? { run: written } : {}) })) return;
+    // 飞轮 P1-01 / design 5.3: the executor resent this attempt at the default thinking level (same thread, same message).
+    if (run?.fallback && run.fallback !== task.native_run?.fallback) await unblocking(tx, () => recordFallback(tx, { ...attemptKey, holderSeq: p.holderSeq }, run));
     // Stored only with this successful write-back (R10), keyed by the attempt the polled sendId belongs to.
     // It is data for the board and the blocked route, never the verdict.
     if (report) await recordReport(tx, attemptKey, report);
@@ -686,7 +733,7 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
       : cancelling ? ("已取消，产物已保留：" + cancel).slice(0, 500) : revise ? "旧版本已停止，按新需求继续执行" : "已暂停，产物已保留";
     if (!await writeBack(tx, key, { status, summary })) return;
     // D6: the owner's cancel ended it; it may be one more task of the capability without the miss.
-    if (status === "CANCELLED") await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, p.taskId);
+    if (status === "CANCELLED") await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, p.taskId, config.learning !== false);
     if (status === "QUEUED" && cancel) await tx.query(`UPDATE monitor_tasks SET cancel_reason=NULL WHERE organization_id=$1 AND project_id=$2
       AND user_id=$3 AND id=$4`, [user.organizationId, user.projectId, user.userId, p.taskId]);
     if (status === "QUEUED") await enqueueDispatch(tx, { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq,

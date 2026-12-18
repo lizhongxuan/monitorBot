@@ -6,9 +6,10 @@ import type { MonitorDatabase } from "../store/database.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { appendAudit, getHealthSummary, listAudit, listCollectors, listGaps, listRules, upsertGap, enqueueJob } from "../store/repositories.ts";
 import { cancelTask, commandTask, getTask, MANAGED_CREATE, taskChanges, type CommandOptions } from "../tasks.ts";
+import { recordSources } from "../provenance.ts";
 import { listGrants, requestGrant, revokeGrant } from "../authorization.ts";
 import { preferencesFor, savePreference } from "../memory/preferences.ts";
-import { carriedLessons, invalidateLesson } from "../managed-bots/lessons.ts";
+import { invalidateLesson, recordToolLesson } from "../managed-bots/lessons.ts";
 import { runSandboxed, sandboxAvailable, sandboxDir } from "../sandbox.ts";
 import { buildHealthResponse } from "../../routes/monitor/health.ts";
 import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
@@ -126,7 +127,7 @@ async function revokeTaskKeysTx(tx: StoreTransaction, taskId: string, reason: st
 const taskCancel: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const t = await findTask(tx, args.task);
   await tx.query("SELECT set_config('app.actor','moni',true)");
-  const { task: now, stopping } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300) });
+  const { task: now, stopping } = await cancelTask(tx, t.id, { requestId: requestId(ctx), reason: clip(String(args.reason), 300), learning: ctx.env.learning });
   await revokeTaskKeysTx(tx, t.id, "cancelled");
   const live = (await listGrants(tx, t.id)).items.filter(g => g.state === "active");
   for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + clip(String(args.reason), 100));
@@ -161,10 +162,14 @@ const taskReject: Handler = async (ctx, args) => inTx(ctx, async tx => {
   const change = `打回重做（第 ${done + 1} 次）：没有满足 ${failed.join("；")}。改进要求：${clip(String(args.instructions), 2000)}`;
   await tx.query("SELECT set_config('app.actor','moni',true)");
   const { task, command: c } = await commandTask(tx, t.id, { requestId: requestId(ctx), kind: "revise", expectedRevision: t.revision, message: change });
+  // P0-01 (E-handover 4.3): the new revision's words are moni's rework instruction. It cannot change the owner's standard,
+  // so it is context: it backs no proxy answer, and it does not stop the owner's earlier words from backing one.
+  await recordSources(tx, t.id, c.expectedRevision + 1, [{ kind: "task_change", id: requestId(ctx), speaker: "assistant", role: "context", body: change }]);
   // The lesson goes to the capability's record, so the next task of this kind starts with it.
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks x JOIN monitor_managed_bots b ON b.id::text=x.managed_bot_id
     WHERE x.organization_id=$1 AND x.project_id=$2 AND x.user_id=$3 AND x.id=$4`, [...owner(tx), t.id])).rows[0]?.capability;
-  const lesson = cap ? await recordLesson(tx, cap, "上次被打回：" + failed.join("；"), t.id, "medium") : undefined;
+  // 飞轮 P0-03: one fact per tool call, a candidate on the sub-Bot page (never carried into a brief by itself).
+  const lesson = cap ? await recordLesson(tx, cap, "上次被打回：" + failed.join("；"), t.id, "medium", requestId(ctx), ctx.env.learning) : undefined;
   return json({ task: line(task), command: c.status, round: done + 1, ...(lesson ? { lesson: lesson.id, hits: lesson.hits } : {}) });
 });
 
@@ -513,22 +518,19 @@ const monitorStatus: Handler = async ctx => inTx(ctx, async tx => {
 
 // ----- lessons -----
 
-export async function recordLesson(tx: StoreTransaction, capability: string, lesson: string, taskId: string, severity: "low" | "medium" | "high") {
-  const text = clip(lesson, 500);
-  const digest = createHash("sha256").update(text.replace(/\s+/g, "").toLowerCase()).digest("hex");
-  const r = (await tx.query<{ id: string; hits: number }>(`INSERT INTO monitor_improvement_records
-      (id,organization_id,project_id,user_id,capability,lesson,lesson_digest,severity,source_task_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-    ON CONFLICT (organization_id,project_id,user_id,capability,lesson_digest) DO UPDATE SET hits=monitor_improvement_records.hits+1,
-      severity=EXCLUDED.severity,source_task_id=EXCLUDED.source_task_id,invalidated_at=NULL,invalid_reason=NULL,invalidated_by=NULL,
-      last_hit_at=clock_timestamp(),retired_at=NULL,updated_at=clock_timestamp()
-    RETURNING id,hits`, [randomUUID(), ...owner(tx), capability, text, digest, severity, taskId])).rows[0]!;
-  await appendAudit(tx, { action: "improvement.recorded", objectType: "capability", objectId: capability, outcome: "SUCCEEDED",
-    details: { recordId: r.id, hits: r.hits, taskId } });
-  return r;
+/**
+ * moni's lesson on a real task (improvement_record_write, task_reject). 飞轮 P0-03: the same state machine as the
+ * server's own lessons (lessons.ts recordHit): one tool call (operationId) is one fact, the same text is the same
+ * lesson, and writing it again never clears 作废. It is a candidate: shown on the sub-Bot page, never carried into a
+ * brief by itself. undefined when learning is off (MONITOR_LEARNING=0).
+ */
+export async function recordLesson(tx: StoreTransaction, capability: string, lesson: string, taskId: string, severity: "low" | "medium" | "high",
+  operationId: string, learning: boolean) {
+  return recordToolLesson(tx, { capability, lesson: clip(lesson, 500), taskId, severity, operationId, learning });
 }
 
-/** The live lessons of a capability, most repeated first: attached to a new task of that kind (managedMessage). D6: 5 at most, 600 characters. */
-export const lessonsFor = carriedLessons;
+const CANDIDATE_NOTE = "已记进这类子 Bot 的改进档案（主人在子 Bot 页面能看到、能作废）。它是候选，不会自动带给以后的任务；" +
+  "主人明确要以后都这样做时，用 user_profile_write 记成偏好。";
 
 const improvementWrite: Handler = async (ctx, args) => inTx(ctx, async tx => {
   if (args.invalidate) {
@@ -538,8 +540,11 @@ const improvementWrite: Handler = async (ctx, args) => inTx(ctx, async tx => {
   if (!args.capability || !args.lesson || !args.task) throw new ToolError("VALIDATION_ERROR", "写教训要 capability、lesson 和来源任务 task（没有来源不收）。");
   if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(String(args.capability))) throw new ToolError("VALIDATION_ERROR", "capability 是子 Bot 的主能力标签，如 csv-export。");
   const t = await findTask(tx, args.task);
-  const r = await recordLesson(tx, String(args.capability), String(args.lesson), t.id, (args.severity as "low") ?? "medium");
-  return json({ record: r.id, hits: r.hits, ...(r.hits >= 3 ? { warn: `这条教训已出现 ${r.hits} 次：考虑换子 Bot（bot_configure）或改做法。` } : {}) });
+  const r = await recordLesson(tx, String(args.capability), String(args.lesson), t.id, (args.severity as "low") ?? "medium", requestId(ctx), ctx.env.learning);
+  if (!r) return json({ recorded: false, note: "学习已关闭（MONITOR_LEARNING=0），这条没有记下。" });
+  return json({ record: r.id, hits: r.hits, ...(r.invalidated ? { invalidated: true } : {}), note: r.invalidated
+    ? "这条主人或 moni 作废过：这次只记下又出现了一次，仍是作废，只有主人撤回作废才会放回。" : CANDIDATE_NOTE,
+    ...(r.hits >= 3 && !r.invalidated ? { warn: `这条教训已出现 ${r.hits} 次：考虑换子 Bot（bot_configure）或改做法。` } : {}) });
 });
 
 // ----- preferences -----
@@ -704,7 +709,7 @@ export async function disableBot(tx: StoreTransaction, botId: string, why: strin
  * Design 6.1: temporary sub-Bots whose time is up. Their unfinished tasks are cancelled (a running one is
  * stopped first), every grant of those tasks is revoked, then the Bot is disabled. Returns how many ended.
  */
-export async function expireTemporaryBots(tx: StoreTransaction, now: Date) {
+export async function expireTemporaryBots(tx: StoreTransaction, now: Date, learning: boolean) {
   const due = (await tx.query<{ id: string; name: string }>(`SELECT id,name FROM monitor_managed_bots WHERE organization_id=$1 AND project_id=$2
     AND user_id=$3 AND expires_at<=$4 AND status IN ('CREATING','TRIAL','ACTIVE') ORDER BY expires_at LIMIT 20 FOR UPDATE SKIP LOCKED`, [...owner(tx), now])).rows;
   for (const b of due) {
@@ -712,7 +717,7 @@ export async function expireTemporaryBots(tx: StoreTransaction, now: Date) {
       AND managed_bot_id=$4 AND status NOT IN ('DONE','FAILED','CANCELLED')`, [...owner(tx), b.id])).rows;
     let grants = 0;
     for (const t of tasks) {
-      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期" });
+      await cancelTask(tx, t.id, { requestId: "ttl-" + b.id.slice(0, 8) + "-" + t.id, reason: "临时子 Bot 到期", learning });
       await revokeTaskKeysTx(tx, t.id, "bot_expired");
       for (const g of (await listGrants(tx, t.id)).items.filter(g => g.state === "active")) { await revokeGrant(tx, g.id, "临时子 Bot 到期"); grants++; }
     }

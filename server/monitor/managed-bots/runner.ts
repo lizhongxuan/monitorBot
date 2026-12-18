@@ -11,7 +11,7 @@ import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts"
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
 import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
-import { lessonsFor, versionTools } from "../tools/handlers.ts";
+import { versionTools } from "../tools/handlers.ts";
 import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
 import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
@@ -39,12 +39,14 @@ import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectio
 import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
-import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
+import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
+import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
   answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
 } from "./spec.ts";
 import { alwaysConfirmTopic, answerSources, MAX_PROXY, proxyCount, recordProxyAnswer } from "../proxy-answer.ts";
+import { subjectProjectOf, taskSources } from "../provenance.ts";
 
 // PA-05 job handlers. task.assign: the main Bot plans the revision (capability,
 // sub-Bot spec, acceptance checks); the server reuses or creates the sub-Bot,
@@ -59,7 +61,9 @@ export { MANAGED_JOB_KINDS } from "../tasks.ts";
 // ledger: PA-21 on (MONITOR_LEDGER): a sub-Bot's "blocked" report may send a failed check to the owner.
 export interface ManagedDeps { database: MonitorDatabase; origin: string; root: string; sweepEveryMs?: number; signal?: AbortSignal; ledger?: boolean;
   // Tool registry: the gateway URL a version with moniTools gets its own entry for.
-  gateway?: string }
+  gateway?: string;
+  // 飞轮 P1-06: AppConfig.learning (MONITOR_LEARNING). Off: no lesson is written, carried or retired.
+  learning: boolean }
 
 // UI P1-1: three tries in one planning thread, then three more in a fresh
 // thread (a thread that went wrong tends to stay wrong). Only then does the
@@ -336,32 +340,8 @@ export async function threadTokens(origin: string, thread: string | null): Promi
 
 // ----- trials and regression samples -----
 
-interface Sample { key: string; kind: "trial" | "sample"; sampleId: string | null; prompt: string; checks: Check[]; inputsPath?: string | null; files?: CheckFile[] }
-
-// R6 P2-6: a version runs at most this many miss samples, the newest per distinct set of checks.
-export const MAX_SAMPLES = 5;
-
-async function samplesFor(tx: StoreTransaction, botId: string, spec: SubBotSpec): Promise<Sample[]> {
-  // P1-2: misses belong to the capability, so a sub-Bot created again after a reclaim still passes them.
-  const misses = await tx.query<{ id: string; prompt: string; checks: Check[]; inputs_path: string | null; check_files: CheckFile[]; checks_hash: string | null }>(
-    `SELECT id,prompt,checks,inputs_path,check_files,checks_hash FROM monitor_managed_bot_samples
-    WHERE capability=(SELECT capability FROM monitor_managed_bots WHERE id=$1) ORDER BY created_at DESC,id DESC LIMIT 200`, [botId]);
-  const seen = new Set<string>();
-  const kept = misses.rows.filter(r => {
-    const key = r.checks_hash ?? requestDigest(r.checks);
-    if (seen.has(key) || seen.size >= MAX_SAMPLES) return false;
-    seen.add(key);
-    return true;
-  }).reverse();
-  return [{ key: "trial", kind: "trial", sampleId: null, prompt: spec.trial.prompt, checks: spec.trial.checks },
-    ...kept.map(r => ({ key: r.id, kind: "sample" as const, sampleId: r.id, prompt: r.prompt, checks: r.checks,
-      inputsPath: r.inputs_path, files: r.check_files ?? [] }))];
-}
-
-// R6 P1-7: a miss sample re-runs the task from the inputs its folder held
-// before the sub-Bot started, not from an empty folder. Copies are capped and
-// skip dependency folders; anything bigger is left out (and the run may fail).
-const INPUT_LIMIT = { files: 2_000, bytes: 50 * 1024 * 1024 };
+// R6 P1-7 / 飞轮 P0-07: a miss sample's inputs, snapshotted with a listing (activation.snapshotInputsChecked) and copied
+// into a run only when they match the frozen digest (activation.copyFrozenInputs).
 export const inputsDir = (taskId: string, revision: number) => join(sandboxDir(), "inputs", taskId, `r${revision}`);
 /**
  * Flywheel P0-04: per check of earlier revisions, the files (sha256) it passed on in that revision's PASSED verdict.
@@ -377,30 +357,6 @@ export function carriedFiles(rows: { checks: Check[]; results: CheckResult[] | n
     out.get(key)!.add(r.sha256);
   }
   return out;
-}
-/** Copy regular files (no links, no dependency folders) from one folder into another, within INPUT_LIMIT. Returns the file count. */
-export async function copyTreeInto(from: string, to: string): Promise<number> {
-  let files = 0, bytes = 0;
-  const skip = new Set(["node_modules", ".git", ".venv", "venv", "__pycache__", "target", "dist", ".next"]);
-  const copyTree = async (src: string, dst: string): Promise<void> => {
-    for (const e of await readdir(src, { withFileTypes: true }).catch(() => [])) {
-      if (skip.has(e.name)) continue;
-      const s = join(src, e.name), d = join(dst, e.name);
-      if (e.isDirectory()) { await mkdir(d, { recursive: true, mode: 0o700 }); await copyTree(s, d); continue; }
-      if (!e.isFile()) continue; // links are not followed out of the folder
-      const size = (await stat(s)).size;
-      if (files + 1 > INPUT_LIMIT.files || bytes + size > INPUT_LIMIT.bytes) continue;
-      files++; bytes += size;
-      await copyFile(s, d);
-    }
-  };
-  await mkdir(to, { recursive: true, mode: 0o700 });
-  await copyTree(from, to);
-  return files;
-}
-export async function snapshotInputs(from: string, to: string): Promise<boolean> {
-  await rm(to, { recursive: true, force: true });
-  return (await copyTreeInto(from, to)) > 0;
 }
 
 /** P0-2: how a sub-Bot runs tests, builds and git without asking. */
@@ -434,7 +390,7 @@ const runMessage = (prompt: string, ws: string) => `这是一次试跑。${promp
  * Drive one version through creation and every sample (its trial, then every
  * miss the verifier caught). The first failure rejects the version.
  */
-export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: string, v: number, taskId?: string): Promise<"pending" | "passed" | { failed: string }> {
+export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: string, v: number, taskId?: string): Promise<"pending" | "passed" | { failed: string; held?: true }> {
   const { database, origin, signal } = deps;
   let row = await database.transaction(user, tx => version(tx, botId, v));
   if (!row) return { failed: "配置版本不存在" };
@@ -457,21 +413,39 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
     row = { ...row, status: "CANDIDATE" };
   }
   const profile = managedProfile(row);
-  const samples = await database.transaction(user, tx => samplesFor(tx, botId, row!.spec));
-  for (const s of samples) {
+  const frozen = await freezeSuite(database, user, botId, v);
+  if ("gone" in frozen) return { failed: frozen.gone };
+  const stored = await database.transaction(user, tx => tx.query<{ id: string; prompt: string; checks: Check[]; inputs_path: string | null; check_files: CheckFile[] | null }>(
+    `SELECT id,prompt,checks,inputs_path,check_files FROM monitor_managed_bot_samples WHERE id=ANY($1::uuid[])`,
+    [frozen.suite.cases.filter(c => c.sampleId).map(c => c.sampleId)])).then(r => r.rows);
+  for (const c of frozen.suite.cases) {
+    // A real sample with a made-up equivalent is run through the equivalent (its own case below).
+    if (c.coveredBy) continue;
+    const notRun = (why: string) => database.transaction(user, tx => recordCaseNotRun(tx, botId, v, c, why));
+    const can = caseRunnable(c);
+    if (!can.ok) { await notRun(can.why); continue; }
+    const real = stored.find(r => r.id === c.sampleId);
+    const s = c.layer === "trial" ? { key: "trial", kind: "trial" as const, sampleId: null, prompt: row.spec.trial.prompt, checks: row.spec.trial.checks,
+        inputsPath: null as string | null, files: [] as CheckFile[] }
+      : real && createHash("sha256").update(real.prompt).digest("hex") === c.promptDigest && requestDigest(real.checks) === c.checksDigest
+        ? { key: c.key, kind: "sample" as const, sampleId: c.sampleId, prompt: real.prompt, checks: real.checks, inputsPath: real.inputs_path, files: real.check_files ?? [] }
+        : undefined;
+    if (!s) { await notRun("样本已不在或和冻结时不一致"); continue; }
     // R6 P1-13: a trial or sample whose checks run commands needs the same approval without a sandbox.
     if (taskId && hasCommands(s.checks)) {
       const gate = await unisolatedGate(deps, user, taskId);
       if (gate === "wait") return "pending";
       if (gate !== "ok") return { failed: gate.denied };
     }
-    // Deterministic per (version Bot, sample) and within OpenMausBot's sendId format.
-    const sendId = "trial_" + createHash("sha256").update(row.upstream_bot_id + ":" + s.key).digest("hex").slice(0, 40);
+    const sendId = caseSendId(row.upstream_bot_id, c.key);
     let run = await database.transaction(user, tx => tx.query<RunRow>(`SELECT * FROM monitor_managed_bot_runs WHERE send_id=$1`, [sendId])).then(r => r.rows[0]);
     if (!run) {
       const id = randomUUID();
       const ws = await sampleWorkspace(deps.root, id);
-      if (s.inputsPath) await copyTreeInto(s.inputsPath, ws);
+      if (c.inputs.state === "complete") {
+        const copied = await copyFrozenInputs(s.inputsPath!, c.inputs.digest!, ws);
+        if (!copied.ok) { await notRun(INPUT_WORDS[copied.state] + "：" + copied.detail); continue; }
+      }
       if (s.files?.length) await freezeCheckFiles(ws, 0, s.files);
       await database.transaction(user, tx => tx.query(`INSERT INTO monitor_managed_bot_runs
           (organization_id,project_id,user_id,id,managed_bot_id,version,kind,sample_id,send_id,workspace_path,status)
@@ -479,8 +453,8 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
         [...owner(tx), id, botId, v, s.kind, s.sampleId, sendId, ws]));
       run = (await database.transaction(user, tx => tx.query<RunRow>(`SELECT * FROM monitor_managed_bot_runs WHERE send_id=$1`, [sendId]))).rows[0]!;
     }
-    if (run.status === "PASSED") continue;
-    if (run.status === "FAILED" || run.status === "UNKNOWN") return { failed: await rejectVersion(deps, user, botId, v, s.kind, run.id) };
+    if (run.status === "PASSED" || run.status === "UNKNOWN") continue;
+    if (run.status === "FAILED") return { failed: await rejectVersion(deps, user, botId, v, s.kind, run.id) };
     const ws = run.workspace_path!;
     const out = await converse(origin, run, profile, runMessage(s.prompt, ws), "monitor_managed_bot_runs", { database, user },
       patch => saveRun(database, user, run!.id, patch), sampleAuthorize(deps, user, botId, v, ws));
@@ -500,8 +474,10 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
       [botId, v, JSON.stringify([{ sample: s.kind, sampleId: s.sampleId, runId: run!.id, verdict: verdict.verdict, checks: verdict.checks }])]));
     if (verdict.verdict === "FAILED") return { failed: await rejectVersion(deps, user, botId, v, s.kind, run.id) };
   }
-  await promote(database, user, botId, v);
-  return "passed";
+  const a = await database.transaction(user, async tx => { const r = await activate(tx, botId, v); if (r.state === "activated") await armSweep(tx); return r; });
+  if (a.state === "activated" || a.state === "already") return "passed";
+  if (a.state === "pending") return "pending";
+  return a.state === "held" ? { failed: a.reason, held: true } : { failed: a.reason };
 }
 
 /**
@@ -544,23 +520,6 @@ async function rejectVersion(deps: ManagedDeps, user: StoreScope, botId: string,
   });
 }
 
-/** Make v the version new tasks get. Tasks already on the old version keep it. */
-async function promote(database: MonitorDatabase, user: StoreScope, botId: string, v: number) {
-  await database.transaction(user, async tx => {
-    const bot = (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1 FOR UPDATE`, [botId])).rows[0];
-    if (!bot) return;
-    const moved = await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp()
-      WHERE managed_bot_id=$1 AND version=$2 AND status='CANDIDATE'`, [botId, v]);
-    if (!moved.rowCount) return;
-    if (bot.active_version && bot.active_version !== v)
-      await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
-    await tx.query(`UPDATE monitor_managed_bots SET status='ACTIVE',active_version=$2,updated_at=clock_timestamp() WHERE id=$1`, [botId, v]);
-    await appendAudit(tx, { action: "managed_bot.version.promoted", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
-      details: { version: v, previous: bot.active_version } });
-    await armSweep(tx);
-  });
-}
-
 /** One sweep job per member: re-armed when it had stopped because nothing was left. */
 export async function armSweep(tx: StoreTransaction, delayMs = 60_000) {
   const dedupeKey = `${MANAGED_SWEEP}:${tx.scope.userId}`;
@@ -575,15 +534,8 @@ export async function armSweep(tx: StoreTransaction, delayMs = 60_000) {
 
 /** Roll back: point new tasks at an earlier kept version. Running tasks are untouched. */
 export async function rollback(tx: StoreTransaction, botId: string, to: number) {
-  const bot = (await tx.query<BotRow>(`SELECT * FROM monitor_managed_bots WHERE id=$1 FOR UPDATE`, [botId])).rows[0];
-  const target = await version(tx, botId, to);
-  if (!bot || !target || !["RETIRED", "ACTIVE"].includes(target.status)) throw Object.assign(new Error("只能回退到仍保留的已验证版本。"), { statusCode: 409 });
-  if (bot.active_version === to) return;
-  await tx.query(`UPDATE monitor_managed_bot_versions SET status='RETIRED',retired_at=clock_timestamp() WHERE managed_bot_id=$1 AND version=$2 AND status='ACTIVE'`, [botId, bot.active_version]);
-  await tx.query(`UPDATE monitor_managed_bot_versions SET status='ACTIVE',promoted_at=clock_timestamp(),retired_at=NULL WHERE managed_bot_id=$1 AND version=$2`, [botId, to]);
-  await tx.query(`UPDATE monitor_managed_bots SET active_version=$2,status='ACTIVE',updated_at=clock_timestamp() WHERE id=$1`, [botId, to]);
-  await appendAudit(tx, { action: "managed_bot.version.rollback", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
-    details: { from: bot.active_version, to } });
+  // 飞轮 P0-06: the epoch counts up and every candidate made before expires (activation.ts).
+  await rollbackTo(tx, botId, to);
 }
 
 // ----- main Bot planning -----
@@ -979,14 +931,17 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const scopeNow = await authorizedScope(deps.root);
   let allowed: ModelChoice[] | undefined;
   const allowedModels = async () => allowed ??= await models(origin).catch(() => []);
+  // P0-01: the owner's registered words for this revision; only these may be quoted to the sub-Bot as 用户原话.
+  const quotes = await database.transaction(user, tx => taskSources(tx, p.taskId, p.revision));
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
     first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
+      quotes, subjectProject: subjectProjectOf(quotes),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
       (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : "") + rowCheckNote(task.kind, task.spec),
     parse: async text => {
-      const parsed = parsePlan(text);
+      const parsed = parsePlan(text, quotes);
       if ("problems" in parsed) return parsed;
       if ("ask" in parsed) return { ok: parsed };
       // R9 + 2026-12-17: the main Bot always names the task from its content; the first clause of the message is only a draft.
@@ -1071,7 +1026,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   // R6 P0-2: the main Bot's check files go where no sandboxed run can write; R6 P1-7: the
   // folder's inputs as they are before the sub-Bot starts, for a later regression sample.
   const checkFiles = plan.files?.length ? await freezeCheckFiles(workspace, p.revision, plan.files) : {};
-  await snapshotInputs(workspace, inputsDir(p.taskId, p.revision)).catch(() => false);
+  await snapshotInputsChecked(workspace, inputsDir(p.taskId, p.revision)).catch(() => undefined);
   // 2. Fix the revision's checks, then reuse or claim creation under a per-capability lock.
   const claim = await database.transaction(user, async tx => {
     await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
@@ -1224,9 +1179,20 @@ async function subBotEngine(tx: StoreTransaction, taskId: string): Promise<strin
 }
 
 /** What a managed task's first message says: the workspace, the brief and the requirement. */
-export async function managedMessage(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string, ledger = false) {
-  const c = (await tx.query<{ workspace_path: string }>(`SELECT workspace_path FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`,
-    [taskId, revision])).rows[0];
+export async function managedMessage(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string,
+  options: { ledger?: boolean; learning: boolean }) {
+  return (await managedBrief(tx, taskId, revision, spec, receipt, options))?.message;
+}
+
+/**
+ * 飞轮 P1-01: the first message, and a list of the lessons in it without their text (id, version, characters,
+ * template, mode). Only the reviewed templates of the capability's live lessons go in, filled from this revision's own
+ * requirement and frozen checks (P0-02): never an old task's rework letter, field, path, remaining rounds or grant.
+ */
+export async function managedBrief(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string,
+  { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; manifest: LessonManifest } | undefined> {
+  const c = (await tx.query<{ workspace_path: string; checks: Check[] }>(`SELECT workspace_path,checks FROM monitor_task_acceptance_criteria
+    WHERE task_id=$1 AND task_revision=$2`, [taskId, revision])).rows[0];
   const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
     AND purpose='assign' AND status='DONE' ORDER BY seq DESC LIMIT 1`, [taskId, revision])).rows[0];
   if (!c) return;
@@ -1235,13 +1201,13 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
   const rows = planned?.checks.find(c => c.kind === "row_selection");
   const brief = [planned?.brief, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
     (planned?.brief || rows) && planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
-  // Tool registry (improvement_record_write): the capability's live lessons go with every new task of that kind.
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
-  const lessons = cap ? await lessonsFor(tx, cap) : [];
-  return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
+  const lessons = cap ? await lessonBrief(tx, cap, { spec, checks: c.checks }, learning) : NO_LESSONS(learning);
+  const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES + (brief ? `\n\n说明：${brief}` : "") +
-    (lessons.length ? `\n\n以前同类任务的教训（照着避免）：\n${lessons.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
+    (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
+  return { message, manifest: lessons.manifest };
 }
 
 // ----- R6 P1-13: running sub-Bot code without the sandbox asks the owner -----
@@ -1385,7 +1351,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       // D6: one more task of this capability passed; lessons not seen for 30 tasks in a row retire (told at once).
       const bot = task.managed_bot_id ? (await tx.query<{ id: string; name: string; capability: string }>(
         `SELECT id::text AS id,name,capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0] : undefined;
-      if (bot) await retireLessons(tx, bot.capability, { id: bot.id, name: bot.name });
+      if (bot) await retireLessons(tx, bot.capability, deps.learning, { id: bot.id, name: bot.name });
       if (task.kind === "monitor") {
         // R5 line U: from now on the server re-runs the frozen commands; no Bot is involved.
         const every = task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES;
@@ -1592,7 +1558,9 @@ async function answer(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     const proxied = await proxyCount(tx, p.taskId);
     const skip = topic ? `涉及${topic}，每次都要你自己定` : proxied >= MAX_PROXY ? `这个任务已经替你答了 ${proxied} 次，之后的都问你` : undefined;
     return { task: task!, asked, brief: plan && "plan" in plan.output.value ? plan.output.value.plan.brief : undefined,
-      main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx, task!.spec) };
+      main: skip ? undefined : await mainProfile(tx, origin), skip, sources: await answerSources(tx,
+        // P0-01: the task's registered words for this revision, and the question with its options (checkQuote holds the answer to them).
+        { taskId: p.taskId, revision: p.revision, ...(asked.kind === "question" ? { asked: { title: asked.title, options: asked.options } } : {}) }) };
   });
   if (!ctx) return finish(deps, scope, job, { stale: true });
   const { task, asked, brief, main, skip, sources } = ctx;
@@ -1830,12 +1798,13 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
   const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
-  // D6: the rework starts, so the miss goes to the capability's record (moni's note is the lesson; counted once per round).
+  // D6 / 飞轮 P0-02: the rework letter stays with this rework (reworkNote below). The capability's record gets the failed
+  // items of this attempt's committed acceptance, once whatever round or job reports them. A learning fault never stops the rework.
   await database.transaction(user, async tx => {
     const cap = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0]?.capability;
-    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, attempt: task.attempt, revision: p.revision, round,
-      note: fix.kind === "rework" ? fix.message : fix.reason, failed: failedEvidence });
-  });
+    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, revision: p.revision, attempt: task.attempt, operationId: job.id,
+      learning: deps.learning });
+  }).catch(e => { process.stderr.write(`lesson not recorded (the rework goes on): ${e instanceof Error ? e.message : String(e)}\n`); });
   if (fix.kind === "rework") return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `第 ${round} 次返工，交给子 Bot`, {
     attempt: task.attempt + 1, reason: "rework", note: reworkNote(fix.message, failedEvidence),
     ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
@@ -1856,6 +1825,12 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   });
   const driven = await driveVersion(deps, user, task.managed_bot_id!, next, p.taskId);
   if (driven === "pending") return wait(deps, user, job, 2_000, `新配置 v${next} 正在用样本试跑`, p);
+  if (driven !== "passed" && driven.held) {
+    // B2: the new configuration could not be tried on the old misses (缺测) and is not used; this round still reworks on v.
+    return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `新配置 v${next} 缺测没启用，按 v${v.version} 返工`, {
+      attempt: task.attempt + 1, reason: "rework", note: reworkNote(FALLBACK_NOTE, failedEvidence),
+      ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
+  }
   if (driven !== "passed") {
     // The regression is rejected; v stays active. The round is spent: try again within budget, else ask.
     return database.transaction(user, async tx => {

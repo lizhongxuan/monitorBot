@@ -15,13 +15,19 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
-import { activeTargets, beginRouting, finishRouting, readChoice } from "../routes/monitor/concurrent-messages.ts";
-import { acceptTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { readChoice } from "../routes/monitor/turn-decision.ts";
+import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+
+// The routed turn with learning on (AppConfig.learning as loadConfig sets it by default).
+type Route = Parameters<typeof routeTurn>;
+const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4]) => routeTurn(tx, actor, origin, id, choice, true);
+import { acceptTask, getTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
+import { childRequestId } from "./dispatch-keys.ts";
 import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -63,8 +69,9 @@ function fakeOpenMausBot() {
   const held: ServerResponse[] = [];
   // reject: answer a send with 502 without keeping it; rejectAfterStore: keep it, then 502 (a reply lost after a timeout).
   // gate: a send lands only once the test opens it (no timing window, review P2-7).
+  // failThreads: refuse this many new threads (after the send boundary, before anything is sent).
   const opt = { hold: false, drop: false, queue: false, interruptStops: true, unavailable: new Set<string>(), reject: 0, rejectAfterStore: false, slowMs: 0,
-    gate: undefined as Promise<void> | undefined };
+    gate: undefined as Promise<void> | undefined, failThreads: 0 };
   let n = 0;
   const bot = { id: "dev", name: "开发助手", approvalMode: "ask", browser: true, browserProfile: "guest",
     modelSelection: { instanceId: "local", model: "demo" } };
@@ -87,6 +94,7 @@ function fakeOpenMausBot() {
       return json({ error: "sendId must be a client-generated id" }, 400);
     }
     if (req.method === "POST" && path === "bots/dev/tasks") {
+      if (opt.failThreads > 0) { opt.failThreads--; return json({ error: "cannot start a thread now" }, 500); }
       const existing = byTaskSend.get(input.sendId);
       const id = existing ?? "th" + (++n);
       if (!existing) { threads.set(id, { id, state: "idle", lines: [], sendIds: new Set() }); byTaskSend.set(input.sendId, id); }
@@ -601,6 +609,30 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await task(t.id)).status).toBe("DONE");
   });
 
+  it("R2b follow-up: a send that fails after the boundary is retried as one more submission; each answer lands on its own row", async () => {
+    const t = await accept("R2b 边界后失败重试");
+    fake.opt.failThreads = 1;
+    await tick(); // the boundary is crossed, the thread cannot be made: nothing sent, a retry is queued
+    expect(fake.opt.failThreads).toBe(0);
+    expect(fake.sends.filter(s => s.sendId.startsWith(t.id))).toHaveLength(0);
+    for (let i = 0; i < 6 && (await task(t.id)).status !== "RUNNING"; i++) await tick();
+    expect((await task(t.id)).status).toBe("RUNNING");
+    const sent = fake.sends.filter(s => s.sendId.startsWith(t.id));
+    expect(sent.map(s => s.sendId)).toEqual([sendIdOf({ taskId: t.id, revision: 1, attempt: 1 })]);
+    const rows = (await database.transaction(user, tx => tx.query(`SELECT attempt,submission_seq AS seq,parent_seq AS parent,thread_mode AS mode,reason,
+        receipt_state AS receipt,message_ref IS NOT NULL AS ref FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [t.id]))).rows;
+    expect(rows).toEqual([
+      { attempt: 1, seq: 1, parent: null, mode: "fresh", reason: "dispatch", receipt: "not_sent", ref: false },
+      { attempt: 1, seq: 2, parent: 1, mode: "fresh", reason: "retry", receipt: "accepted", ref: true }]);
+    // Polling the running send adds no submission and moves no receipt.
+    await tick();
+    expect((await database.transaction(user, tx => tx.query("SELECT receipt_state FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY submission_seq",
+      [t.id]))).rows.map(r => r.receipt_state)).toEqual(["not_sent", "accepted"]);
+    fake.finish((await row(t.id)).thread_id);
+    await tick();
+    expect((await task(t.id)).status).toBe("DONE");
+  });
+
   it("B2: a send that landed although the reply failed is found, not resent", async () => {
     const t = await accept("B2 回包丢失");
     fake.opt.rejectAfterStore = true;
@@ -737,6 +769,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(second.threadId).toBe(r2.thread_id);
     expect(second.text).toContain("继续完成这项任务");
     expect(second.text).not.toContain("断点");
+    // 飞轮 P1-01: one row per real submission; a task without a managed brief carries no lessons, and the resume in the
+    // same thread is written as "same" (only the change goes).
+    expect((await database.transaction(user, tx => tx.query(`SELECT attempt,submission_seq AS seq,thread_mode AS mode,reason,carry,receipt_state AS receipt,
+        manifest IS NULL AS bare FROM monitor_context_deliveries WHERE task_id=$1 ORDER BY attempt,submission_seq`, [s2.id]))).rows)
+      .toEqual([{ attempt: 1, seq: 1, mode: "fresh", reason: "dispatch", carry: "none", receipt: "accepted", bare: true },
+        { attempt: 2, seq: 1, mode: "same", reason: "resume", carry: "none", receipt: "accepted", bare: true }]);
     // The late completion seen by the holder retired by the pause is archived, never applied.
     expect(await database.transaction(user, tx => writeBack(tx, { taskId: s2.id, revision: 1, holderSeq: Number(r2.holder_seq) },
       { status: "DONE", summary: "暂停后迟到完成" }))).toBe(false);
@@ -815,7 +853,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我同时做两件事：1) 导出订单 2) 每 5 分钟监控本机测试" });
     expect(sent.statusCode, sent.body).toBe(200);
     expect(sent.json<ChatDetail>().messages.at(-1)!.content).not.toContain("自动检查");
-    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", [requestId + ":%"]));
+    // P0-13: the items' keys come from the whole parent key; the mapping keeps their order.
+    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>(`SELECT t.kind FROM monitor_tasks t JOIN monitor_dispatch_children c
+      ON c.child_request_id=t.request_id AND c.user_id=t.user_id WHERE c.parent_request_id=$1 ORDER BY c.ordinal`, [requestId]));
     expect(kinds.rows.map(r => r.kind)).toEqual(["task", "task"]);
     const many = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main,
       message: "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ") });
@@ -829,7 +869,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const it = randomUUID();
     expect((await api("POST", "/chats/messages", { requestId: it, chatId: main, message: "交办：把它导出成 csv" })).statusCode).toBe(200);
     const spec = (await database.transaction(user, tx => tx.query<{ spec: string }>(`SELECT r.spec FROM monitor_task_revisions r
-      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [it + ":t1"]))).rows[0]!.spec;
+      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [childRequestId(it, "task", 1)]))).rows[0]!.spec;
     expect(spec).toContain("用户在主会话里最后说：「把它导出成 csv」");
     expect(spec).toContain("订单表在 ~/work/orders.xlsx");
     // D14: the same words again while that task is open make no second task; moni says it is already being done.
@@ -1342,6 +1382,128 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     }
   }, 60_000);
 
+  it("carries local clarification turns into the native conversation without executing them again", async () => {
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat=await ensureMainSession(tx);
+      await tx.query("SAVEPOINT clarify_context");
+      // This suite also exercises a deliberately occupied main thread. Model a free slot for this exchange.
+      await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE chat_id=$1 AND status NOT IN ('READY','FAILED')",[chat]);
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const begin=async (message:string) => (await beginRouting(tx,actor,{chat,message,bot:"dev",
+        semantic:true,primary:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const object="west wing", first="Track "+object, condition="above 65 dB";
+      await finishRouting(tx,actor,origin,await begin(first),{action:"ask",text:"What level?"});
+      const request=await begin(condition);
+      await finishRouting(tx,actor,origin,request,{action:"work",items:[{kind:"monitor",object,quote:condition}]});
+      const reply=await finishRouting(tx,actor,origin,await begin("Translate both."),{action:"chat"});
+      expect(reply?.message).toContain(first);
+      expect(reply?.message).toContain(condition);
+      expect(reply?.message).toContain("Translate both.");
+      const records=await tx.query("SELECT description FROM monitor_requests WHERE object_type=$1",[object]);
+      expect(records.rows).toEqual([{description:first+"\n"+condition}]);
+      await tx.query("ROLLBACK TO SAVEPOINT clarify_context");
+    });
+  });
+
+  it("binds first-turn work and spoken controls to live scoped tasks exactly once", async () => {
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat=await ensureMainSession(tx);
+      await tx.query("SAVEPOINT spoken");
+      const begin=async (message:string) => (await beginRouting(tx,actor,{chat,message,bot:"dev",
+        semantic:true,primary:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const words="Create a file containing Ω";
+      const first=await begin(words);
+      const plan={action:"work",items:[{kind:"task",quote:words}]} as const;
+      for (let i=0;i<2;i++) await finishRouting(tx,actor,origin,first,readChoice(JSON.stringify(plan)));
+      const tasks=await activeTargets(tx,chat,true);
+      const matches=tasks.filter(t=>t.spec.includes(words));
+      expect(matches).toHaveLength(1);
+      const id=matches[0]!.id, target=tasks.findIndex(t=>t.id===id)+1;
+      const pause=await begin("Hold Ω"), stale=await begin("Cancel Ω");
+      await finishRouting(tx,actor,origin,await begin("What does hold mean?"),{action:"pause",target,evidence:"Hold Ω"});
+      expect((await getTask(tx,id))?.status).toBe("QUEUED");
+      await finishRouting(tx,actor,origin,pause,{action:"pause",target,evidence:"Hold Ω"});
+      await finishRouting(tx,actor,origin,stale,{action:"cancel",target,evidence:"Cancel Ω"});
+      expect((await getTask(tx,id))?.status).toBe("PAUSED");
+      const resume=await begin("Ωを再開");
+      await finishRouting(tx,actor,origin,resume,{action:"resume",target:1,evidence:"Ωを再開"});
+      expect((await getTask(tx,id))?.status).toBe("QUEUED");
+      await tx.query("ROLLBACK TO SAVEPOINT spoken");
+    });
+  });
+
+  it("revises an active public lookup in place, fencing out late replies and duplicate routing", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat = await ensureMainSession(tx);
+      await tx.query("SAVEPOINT lookup_test");
+      const original = randomUUID();
+      const thread = randomUUID();
+      await tx.query("UPDATE monitor_chats SET bot_id=$2,thread_id=$3 WHERE id=$1",[chat,"native:"+origin+"/bots/dev",thread]);
+      const run = {conversation:true,request:"first-request",since:1,steps:[{label:"搜索网页",result:"成功"}]};
+      await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,native_run)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'WORKING',$9)`,[ORG,PROJECT,USER,chat,original,randomUUID(),"a".repeat(64),"查最近的 AI 大事件",run]);
+      const follow = async (message: string) => (await beginRouting(tx,actor,{message,chat,bot:"dev",original,
+        targets:await activeTargets(tx,chat),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const independent = await follow("杭州明天的天气如何？");
+      await finishRouting(tx,actor,origin,independent,{action:"lookup"});
+      const id = await follow("只看国内的，按时间排序");
+      const revise = (turn:string) => finishRouting(tx,actor,origin,turn,{action:"refine",order:"desc"});
+      const next = await revise(id);
+      expect(next).toMatchObject({id:chat,thread,turnId:id,original,replaceRequest:run.request,publicLookup:true,order:"desc"});
+      expect(next?.message).toContain("查最近的 AI 大事件");
+      expect(next?.message).toContain("只看国内的，按时间排序");
+      expect(await revise(id)).toBeUndefined();
+      expect(await revise(await follow("再按公司分组"))).toBeUndefined();
+      expect((await tx.query("SELECT status,superseded_by FROM monitor_chat_turns WHERE id=$1",[original])).rows[0])
+        .toEqual({status:"READY",superseded_by:id});
+      expect((await tx.query("UPDATE monitor_chat_turns SET answer='旧结果' WHERE id=$1 AND version=1",[original])).rowCount).toBe(0);
+      expect((await tx.query("SELECT 1 FROM monitor_tasks WHERE request_id=$1",["follow:"+id])).rowCount).toBe(0);
+      await restoreLookup(tx,id); // Still submitting, so no restoration.
+      expect((await tx.query("SELECT status FROM monitor_chat_turns WHERE id=$1",[original])).rows[0]!.status).toBe("READY");
+      await tx.query("UPDATE monitor_chat_turns SET status='FAILED' WHERE id=$1",[id]);
+      await restoreLookup(tx,id);
+      expect((await tx.query("SELECT status,superseded_by FROM monitor_chat_turns WHERE id=$1",[original])).rows[0])
+        .toEqual({status:"WORKING",superseded_by:null});
+      expect((await tx.query("SELECT revision,request_id FROM monitor_tasks WHERE request_id=$1",["follow:"+independent])).rows)
+        .toEqual([{revision:1,request_id:"follow:"+independent}]);
+      await tx.query("ROLLBACK TO SAVEPOINT lookup_test");
+    });
+  });
+
+  it("publishes parallel lookups under their own turns even when the second finishes first", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    const chat = await database.transaction(user, ensureMainSession);
+    const lookup = (message: string) => database.transaction(user, async tx => {
+      const { routingId } = await beginRouting(tx, actor, { message, chat, bot: "dev", targets: await activeTargets(tx, chat),
+        requestId: randomUUID(), digest: "a".repeat(64) });
+      await finishRouting(tx, actor, origin, routingId, { action: "lookup" });
+      const { rows: [turn] } = await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1", [routingId]);
+      expect(turn!.routing.action).toBe("lookup");
+      return { id: routingId, taskId: turn!.routing.taskId as string };
+    });
+    const first = await lookup("你帮我看看最近有什么AI大事件");
+    const second = await lookup("你帮我看看最近有什么小孩相关的新闻");
+    const history = async () => (await api("GET", "/chats/" + chat)).json<ChatDetail>();
+    const publish = (taskId: string, lookupAnswer: string, holderSeq = 0) => database.transaction(user, tx =>
+      writeBack(tx, { taskId, revision: 1, holderSeq }, { status: "DONE", summary: "查询完成", lookupAnswer }));
+    expect((await history()).lookingUp).toBe(true);
+    expect(await publish(second.taskId, "迟到的回执", 99)).toBe(false);
+    const answer = "儿童新闻".repeat(200);
+    expect(await publish(second.taskId, answer)).toBe(true);
+    expect((await history()).lookingUp).toBe(true);
+    expect(await publish(first.taskId, "AI 动态")).toBe(true);
+    const final = await history();
+    expect(final.lookingUp).toBeFalsy();
+    expect(final.messages.slice(-4).map(m => [m.id,m.content])).toEqual([
+      [first.id,"你帮我看看最近有什么AI大事件"], [first.id+"-reply","AI 动态"],
+      [second.id,"你帮我看看最近有什么小孩相关的新闻"], [second.id+"-reply",answer]
+    ]);
+  });
+
   it("keeps distinct work separate, deduplicates retries and rechecks only a later stale change", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     const chat = await database.transaction(user, ensureMainSession);
@@ -1361,22 +1523,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const first = await begin("加上退款金额");
     const next = await begin("再加上下单时间");
     const another = await begin("做一个围棋教学助手");
-    const update = {action:"update",target:first.target,delta:"加退款金额"};
+    const update = {action:"update",target:first.target,delta:"加上退款金额"};
     await Promise.all([decide(first.id,update),decide(first.id,update),decide(another.id,{action:"new"})]);
     await decide(older.id,{...update,target:older.target,delta:"不要退款金额"});
     expect(await state(older.id)).toMatchObject({state:"done",action:"ask"});
     expect((await task(original.id)).revision).toBe(2);
     const other = (await state(another.id)).taskId;
     expect(other).not.toBe(original.id);
-    await decide(next.id,{action:"update",target:next.target,delta:"加下单时间"});
+    await decide(next.id,{action:"update",target:next.target,delta:"加上下单时间"});
     const retry = await state(next.id);
     expect(retry).toMatchObject({state:"start",rechecked:true});
     const target = retry.candidates.findIndex((t:{id:string})=>t.id===original.id)+1;
-    await decide(next.id,{action:"update",target,delta:"加下单时间"});
+    await decide(next.id,{action:"update",target,delta:"加上下单时间"});
     expect(await task(original.id)).toMatchObject({revision:3,request:expect.stringMatching(/汇总订单.*退款金额.*下单时间/s)});
     const repeated = await begin("再加上下单时间");
     await decide(repeated.id,{...update,target:repeated.target});
     expect(await state(repeated.id)).toMatchObject({action:"same"});
+    const invented = await begin("Which fields are included?");
+    await decide(invented.id,{action:"update",target:invented.target,delta:"Add a contact column"});
+    expect(await state(invented.id)).toMatchObject({state:"start",rechecked:true});
     const ambiguous = await begin("改一下");
     await decide(ambiguous.id,{...update,target:999});
     expect(await state(ambiguous.id)).toMatchObject({action:"ask"});

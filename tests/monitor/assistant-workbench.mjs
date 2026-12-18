@@ -562,8 +562,8 @@ try {
   await field().fill("重试");
   await field().press("Enter");
   await failure.waitFor({state:"detached"});
-  assert.equal(sent.at(-1).message, question);
-  assert.equal(sent.at(-1).replyTo, undefined);
+  assert.equal(sent.at(-1).message, "重试");
+  assert.deepEqual(sent.at(-1).replyTo, {author:"小助",text:explanation});
   assert.notEqual(sent.at(-1).requestId, sent.at(-2).requestId);
   await expectValue("");
   assert.equal(await strip.count(), 0);

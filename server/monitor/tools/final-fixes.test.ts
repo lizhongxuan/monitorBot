@@ -278,6 +278,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const first = await moni("task_reject", { task: t.receipt.toLowerCase(), failed: long, instructions: "按要求改" });
     expect(first.result!.isError, text(first)).toBeUndefined();
     expect(JSON.parse(text(first)).round).toBe(1);
+    // P0-01 (E-handover 4.3): the revision task_reject made is moni's rework instruction, context only; the owner's words stay theirs.
+    expect(await q("SELECT revision,speaker,role,source_kind FROM monitor_task_sources WHERE task_id=$1 ORDER BY revision,seq", [t.id]))
+      .toEqual([{ revision: 1, speaker: "user", role: "requirement", source_kind: "task_request" }, { revision: 2, speaker: "assistant", role: "context", source_kind: "task_change" }]);
     // Still running the first rework: refused.
     expect(text(await moni("task_reject", { task: " " + t.receipt + " ", failed: ["还是不对"], instructions: "再改" }))).toContain("还没交付");
     await deliver();
@@ -309,7 +312,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(text(await moni("rule_manage", { action: "resume", rule }))).toContain("换版本要主人确认");
     // At the deadline, a changed rule is not resumed; the owner is told why.
     await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1", [rule]);
-    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true });
     expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [rule]))[0]!.status).toBe("PAUSED");
     const kept = await q<{ title: string; body: string }>("SELECT title,body FROM monitor_reminders WHERE kind='NOTICE' ORDER BY created_at DESC LIMIT 1");
     expect(kept[0]!.title).toContain("没有自动恢复");
@@ -317,7 +320,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     await q("UPDATE rules SET current_version=1 WHERE id=$1", [rule]);
     await moni("rule_manage", { action: "pause", rule, reason: "再停一次", hours: 2 });
     await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1 AND ended_at IS NULL", [rule]);
-    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).pauses).toBe(1);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true })).pauses).toBe(1);
     expect((await q<{ status: string; running_version: number }>("SELECT status,running_version FROM rules WHERE id=$1", [rule]))[0])
       .toEqual({ status: "ACTIVE", running_version: 1 });
     expect((await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE kind='NOTICE' ORDER BY created_at DESC LIMIT 1"))[0]!.title).toContain("已恢复");
@@ -362,7 +365,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     await q("UPDATE rules SET status='ACTIVE',running_version=1 WHERE id=$1", [rule]);
     await moni("rule_manage", { action: "pause", rule, reason: "到期测试", hours: 1 });
     await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1 AND ended_at IS NULL", [rule]);
-    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true });
     expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [rule]))[0]!.status).toBe("ACTIVE");
     expect((await q<{ end_reason: string }>("SELECT end_reason FROM monitor_config_pauses WHERE config_id=$1 ORDER BY created_at DESC LIMIT 1", [rule]))[0]!.end_reason).toBe("expired_resumed");
   });
@@ -417,7 +420,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     expect(open.length).toBe(1);
     expect(open[0]!.end_reason).toBeNull();
     await q("UPDATE monitor_config_pauses SET paused_until=now()-interval '1 second' WHERE config_id=$1 AND ended_at IS NULL", [rule]);
-    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true });
     expect((await q<{ status: string }>("SELECT status FROM rules WHERE id=$1", [rule]))[0]!.status).toBe("ACTIVE");
   });
 
@@ -457,7 +460,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const [first] = await q<{ id: string; approval_task_id: string }>(`SELECT id,approval_task_id FROM monitor_tool_calls WHERE outcome='NEEDS_APPROVAL'
       AND args->>'rule'=$1`, [a]);
     await q("UPDATE monitor_confirmations SET expires_at=now()-interval '1 second' WHERE task_id=$1", [first!.approval_task_id]);
-    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).approvals).toBe(1);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true })).approvals).toBe(1);
     expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [first!.id]))[0])
       .toEqual({ outcome: "DENIED", error_code: "APPROVAL_EXPIRED" });
     expect((await task(first!.approval_task_id)).status).toBe("FAILED");
@@ -472,7 +475,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const token = (await q<{ id: string }>("SELECT id FROM monitor_tool_tokens WHERE kind='bot' AND role='main' AND revoked_at IS NULL LIMIT 1"))[0]!.id;
     await q(`INSERT INTO monitor_tool_calls (id,organization_id,project_id,user_id,token_id,bot_id,role,tool,args,outcome,result_bytes,ms,args_sha256,runner,approval_task_id,at)
       VALUES ($1,$2,$3,$4,$5,'main','main','rule_manage','{}'::jsonb,'STARTED',0,0,'x','gone',$6,now()-interval '1 hour')`, [randomUUID(), ORG, PROJECT, USER, token, t.id]);
-    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true });
     const after = await task(t.id);
     expect(after.status).toBe("FAILED");
     expect(after.summary).toContain("没能确认");
@@ -520,7 +523,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     // 31 days unused, nothing unfinished: archived (never deleted), and asset_search no longer returns it.
     await q("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [t.id]);
     await q("UPDATE monitor_managed_bots SET last_used_at=now()-interval '31 days' WHERE id=$1", [bot]);
-    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).archived).toBeGreaterThanOrEqual(1);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true })).archived).toBeGreaterThanOrEqual(1);
     expect((await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='bot' AND asset_id=$1", [bot]))[0]!.state).toBe("archived");
   });
 
@@ -565,7 +568,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const { armSweep } = await import("../managed-bots/runner.ts");
     await database.transaction(user, tx => armSweep(tx, 600_000));
     await q("UPDATE jobs SET status='QUEUED',available_at=now()+interval '10 minutes' WHERE kind='managed.sweep' AND dedupe_key=$1", ["managed.sweep:" + USER]);
-    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER })).expired).toBe(1);
+    expect((await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true })).expired).toBe(1);
     expect((await q<{ due: boolean }>("SELECT available_at<=now() AS due FROM jobs WHERE kind='managed.sweep' AND dedupe_key=$1", ["managed.sweep:" + USER]))[0]!.due).toBe(true);
     expect((await q<{ status: string }>("SELECT status FROM monitor_managed_bots WHERE id=$1", [bot]))[0]!.status).toBe("RECLAIMED");
     expect(["CANCELLED", "PAUSING"]).toContain((await task(t.id)).status);
@@ -589,7 +592,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
       WHERE outcome='NEEDS_APPROVAL' ORDER BY at DESC LIMIT 1`);
     // Approved (first transaction), then the process stopped before the call was settled.
     await q("UPDATE monitor_confirmations SET state='APPROVED',decided_at=now()-interval '3 minutes' WHERE id=$1", [c!.confirmation_id]);
-    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    await toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true });
     expect((await q<{ outcome: string; error_code: string }>("SELECT outcome,error_code FROM monitor_tool_calls WHERE id=$1", [c!.id]))[0])
       .toEqual({ outcome: "DENIED", error_code: "APPROVAL_INTERRUPTED" });
     expect((await task(c!.approval_task_id))).toMatchObject({ status: "FAILED", summary: expect.stringContaining("没有执行") });
@@ -646,7 +649,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool registry final 
     const id = await approvedRule("很久没用的规则");
     // Retest P2-N5: only an ACTIVE (in-service) config ages; a draft awaiting review never does.
     await q("UPDATE rules SET status='ACTIVE',last_used_at=now()-interval '15 days' WHERE id=$1", [id]);
-    const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER });
+    const sweep = () => toolSweep(database, { organizationId: ORG, projectId: PROJECT, userId: USER }, { learning: true });
     await sweep();
     const state = async () => (await q<{ state: string }>("SELECT state FROM monitor_asset_states WHERE asset_type='rule' AND asset_id=$1", [id]))[0]?.state;
     expect(await state()).toBe("stale");

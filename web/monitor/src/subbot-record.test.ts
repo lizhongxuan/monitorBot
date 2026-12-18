@@ -11,10 +11,14 @@ describe("D6/D7 sub-Bot page words (design draft roleBotPage)", () => {
     expect(scorecardNote(view().scorecard, "moni")).toBe("按这类活算：同类活的子 Bot 共用这些数，重建子 Bot 也不清零。任务还不到 20 个，这些数只给 moni 交活时参考，不用来自动挑子 Bot。");
     expect(scorecardNote({ ...view().scorecard, tasks: 25 }, "小助")).not.toContain("不到 20");
   });
-  it("each lesson says how often and where it came from; from the 6th on it is marked as not carried", () => {
-    expect(lessonMeta({ id: "1", lesson: "x", hits: 2, carried: true, source: "「账单导出改金额格式」", lastHitAt: "" })).toBe("犯过 2 次 · 最近一次：「账单导出改金额格式」返工");
-    expect(lessonMeta({ id: "1", lesson: "x", hits: 1, carried: false, source: null, lastHitAt: "" })).toBe("犯过 1 次 · 暂不带上（只带前 5 条）");
-    expect(lessonsHeader(view())).toBe("交给它做事时带前 5 条 · 共 6 条");
+  it("each lesson says how often and where it came from, and whether new tasks get it (飞轮 P0-02: by its kind, not its place)", () => {
+    expect(lessonMeta({ id: "1", lesson: "x", hits: 2, carried: true, carry: "template", source: "「账单导出改金额格式」", lastHitAt: "" }))
+      .toBe("犯过 2 次 · 最近一次：「账单导出改金额格式」返工");
+    expect(lessonMeta({ id: "1", lesson: "x", hits: 1, carried: false, carry: "over_count", source: null, lastHitAt: "" })).toBe("犯过 1 次 · 暂不带上（同类检查最多带 5 条）");
+    // A note in moni's words is kept on this page even in the first five, and never goes with a new task.
+    expect(lessonMeta({ id: "1", lesson: "x", hits: 3, carried: false, carry: "free_text", source: null, lastHitAt: "" })).toBe("犯过 3 次 · 只记下，不带给新任务");
+    expect(lessonsHeader(view())).toBe("审过的检查按新任务的要求带上，最多 5 条 · 共 6 条");
+    expect(lessonsHeader(view())).not.toContain("带前 5 条");
   });
   it("作废 is asked in the row, says it is shared and can be put back; put-aside ones are counted under the list", () => {
     expect(invalidateAsk("订单导出")).toContain("同类活的子 Bot 共用这一份，会一起作废。想放回来，在主会话说「撤回」。");

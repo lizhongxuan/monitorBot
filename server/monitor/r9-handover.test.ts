@@ -33,18 +33,11 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     const text = mainInstruction("monitorbot-x");
     expect(text).toContain("不提子 Bot、助手名、子会话、任务编号");
     expect(text).toContain("之后不报进度");
-    // K4: a failing tool is said as such, with the task list as the way to look, never a progress from memory.
-    expect(text).toContain("现在查不到（工具没连上），点任务列表里那一件看");
-    // Fix round 2 (D14, F3, F5): no second dispatch of the same thing; 刚才那个 = the newest hand-over; only the named task is touched.
-    expect(text).toContain("交办前先用 task_progress 看是不是已经在做同一件事");
-    expect(text).toContain("按 task_progress 里的交办时间找");
-    // F4 (fix round 2): 「那个导出」matching two tasks must ask which, not pick the newest.
-    expect(text).toContain("对上两件以上就先问是哪一件");
-    expect(text).toContain("暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动");
-    // Fix round 2 (D3, F5, K4 recital): ask one short question when unclear; one line on a tool failure, no memory list.
-    expect(text).toContain("只问一句「你说的是哪件？」");
-    expect(text).toContain("不要把所有任务列一遍");
-    expect(text).toContain("不要再按记忆补一份进度清单");
+    // Exercise the actual resolution invariants in tasks.test.ts. No canned user
+    // utterance or exact clarification wording is part of the Bot contract.
+    expect(text).toMatch(/查不到进度.*任务详情.*不凭记忆/);
+    expect(text).toMatch(/task_progress.*避免重复/);
+    expect(text).toMatch(/唯一.*暂停、继续、修改或取消.*歧义.*保留所有任务现状/);
   });
   it("D6 (fix round 2): a password written without a colon is caught and masked; words about passwords are not", () => {
     for (const s of ["用这个密码 abc123 登录服务器帮我部署", "密码是123456", "password hunter22", "我的 API key 是 sk-abcdefghijklmnop1234", "密码：x1"])

@@ -2267,15 +2267,17 @@ const ROLE_TRIAGE={title:'核查助手 · 细查记录',goal:'规则判不了的
     '**10:52 · 测试报告已过期**\n规则判不了：最新测试报告停在 09:10。\n找了测试目录和构建记录，没有更新的报告。\n结论：判不了，已请 moni 交给你看。']};
 const ROLE_BOTS={
   '代码助手':{cap:'写代码',role:'改本机项目代码，跑通测试后交回结果。',stats:[12,8,6,'12/15 16:20'],lessons:[
-    ['改了导出的列，要跑导出测试，只跑单元测试不算完成',2,'最近一次：「账单导出改金额格式」返工'],
-    ['改表头时，README 里的示例表头也要一起改',1,'「库存表加仓库列」返工'],
-    ['新加的列没有数据时不要编默认值，按任务原话处理',1,'「地址导出补邮编」返工'],
-    ['不要动 package-lock.json 里和任务无关的依赖',1,'「登录提示改文案」返工'],
-    ['交回前先跑类型检查，有类型错误不算完成',1,'「订单分页」返工'],
-    ['改完先在本机打开导出文件看一眼',1,'「订单导出去掉空行」返工']]},
+    // 4th item (飞轮 P0-02): template = a reviewed check, filled from each new task's own requirement and carried when it
+    // fits; over_count = such a check past the first 5; free_text = moni's own note, only kept here, never carried.
+    ['交付前逐列对照这次需求核对 CSV 表头（列名和顺序）',2,'最近一次：「账单导出改金额格式」返工','template'],
+    ['改表头时，README 里的示例表头也要一起改',1,'「库存表加仓库列」返工','free_text'],
+    ['新加的列没有数据时不要编默认值，按任务原话处理',1,'「地址导出补邮编」返工','free_text'],
+    ['不要动 package-lock.json 里和任务无关的依赖',1,'「登录提示改文案」返工','free_text'],
+    ['交回前先跑类型检查，有类型错误不算完成',1,'「订单分页」返工','free_text'],
+    ['改完先在本机打开导出文件看一眼',1,'「订单导出去掉空行」返工','free_text']]},
   '发版核对助手':{cap:'发版核对',role:'对照发布范围与候选制品，区分遗漏和证据不足。',stats:[6,6,0,''],lessons:[]},
   '测试看护':{cap:'看测试',role:'盯本机测试结果，失败时整理原因。',stats:[8,7,1,'12/14 11:05'],lessons:[
-    ['测试失败要附上第一行报错，只说「失败」不算交回',1,'「本机测试第 3 轮」返工']]},
+    ['测试失败要附上第一行报错，只说「失败」不算交回',1,'「本机测试第 3 轮」返工','free_text']]},
   '日常助手':{cap:'日常整理',role:'整理消息、文件、日历这类日常小事。',stats:[9,8,1,'12/16 09:40'],lessons:[]},
   '核查助手':{cap:'细查',role:'规则判不了的事，去查清楚、带上证据交回。不能把规则判出的风险改成正常。',stats:[3,3,0,''],lessons:[]}
 };
@@ -2420,15 +2422,6 @@ function roleFmtCard(){
     `<p class="said">周报素材存成哪种？你的偏好里没说过。Markdown 好改，Word 好直接发给别人。</p>
     ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('Markdown','roleFmt:Markdown','primary compact')}${btn('Word','roleFmt:Word','compact')}</div>`}
     ${sourceDetails('看原话','<p class="said">周报素材要输出成 .md 还是 .docx？</p>')}`);
-}
-function roleMatch(text){
-  const s=text.replace(/[\s，,。.！!～~]/g,''),hits=[];
-  for(const id of roleWaitingOrdered()){
-    const c=ROLE_CHOICES[id];
-    const o=c?.opts.find(([,,al])=>al.some(a=>s===a||s.startsWith(a)&&s.length<=a.length+3));
-    if(o)hits.push([id,o[0],o[1]]);
-  }
-  return hits;
 }
 function roleAnswer(id,value){roleAction(ROLE_CHOICES[id].act,value)}
 function rolePickCard(id){
@@ -2586,16 +2579,18 @@ function roleBotPage(name){
   const b=ROLE_BOTS[name],n=esc(roleName()),r=db.roles;
   if(!b)return toast('没有这个子 Bot');
   const lessons=r.lessons[name]||[],[tasks,first,rework,last]=b.stats,ask=r.lessonAsk;
-  const row=(x,i)=>`<div class="lesson ${i>=5?'muted-row':''}"><div class="grow"><p>${esc(x[0])}</p><small>犯过 ${x[1]} 次 · ${esc(x[2])}${i>=5?' · 暂不带上（只带前 5 条）':''}</small>
-    ${ask?.name===name&&ask.i===i?`<div class="inline-action"><p>删了以后，交给它做「${esc(b.cap)}」这类活时不再提醒这条。同类活的子 Bot 共用这一份，会一起删掉，删了不能恢复。</p>
-      <div class="row tight">${btn('确认删除',`roleLessonDo:${name}:${i}`,'primary compact')}${btn('取消','roleLessonNo:'+name,'compact')}</div></div>`:''}</div>
-    ${ask?.name===name&&ask.i===i?'':btn('删除',`roleLessonAsk:${name}:${i}`,'compact ghost')}</div>`;
+  const carryNote={template:'',over_count:' · 暂不带上（同类检查最多带 5 条）',free_text:' · 只记下，不带给新任务'};
+  const row=(x,i)=>`<div class="lesson ${(x[3]||'free_text')!=='template'?'muted-row':''}"><div class="grow"><p>${esc(x[0])}</p><small>犯过 ${x[1]} 次 · ${esc(x[2])}${carryNote[x[3]||'free_text']}</small>
+    ${ask?.name===name&&ask.i===i?`<div class="inline-action"><p>作废以后，交给它做「${esc(b.cap)}」这类活时不再带上这条。同类活的子 Bot 共用这一份，会一起作废。想放回来，在主会话说「撤回」。</p>
+      <div class="row tight">${btn('确认作废',`roleLessonDo:${name}:${i}`,'primary compact')}${btn('取消','roleLessonNo:'+name,'compact')}</div></div>`:''}</div>
+    ${ask?.name===name&&ask.i===i?'':btn('作废',`roleLessonAsk:${name}:${i}`,'compact ghost')}</div>`;
+  const voided=(r.voided?.[name]||[]).length;
   modal('子 Bot · '+name,`<div class="stack tight"><small>由 ${n} 管理 · 只读</small><p>${esc(b.role)}</p></div>
     <section class="stack tight"><h3>评价账 ·「${esc(b.cap)}」这类活</h3><div class="role-stats">${[['任务数',tasks+' 个'],['一次通过',first+' 个'],['返工次数',rework+' 次'],['最近失败',last||'没有']].map(([k,v])=>`<div><b>${esc(v)}</b><small>${k}</small></div>`).join('')}</div>
     <small>按这类活算：同类活的子 Bot 共用这些数，重建子 Bot 也不清零。任务还不到 20 个，这些数只给 ${n} 交活时参考，不用来自动挑子 Bot。</small></section>
-    <section class="stack tight"><div class="between"><h3>改进档案 ·「${esc(b.cap)}」这类活</h3><small>交给它做事时带前 5 条 · 共 ${lessons.length} 条</small></div>
+    <section class="stack tight"><div class="between"><h3>改进档案 ·「${esc(b.cap)}」这类活</h3><small>审过的检查按新任务的要求带上，最多 5 条 · 共 ${lessons.length} 条</small></div>
     ${lessons.length?`<div>${lessons.map(row).join('')}</div>`:`<small>还没有。验收没通过、要返工时，${n} 会记一条。</small>`}
-    <small>犯得多的在前。换了子 Bot，档案还在。连续 30 个同类活没再犯，会自动去掉。</small></section>`,
+    <small>犯得多的在前。换了子 Bot，档案还在。连续 30 个同类活没再犯，会自动去掉。${voided?`另有 ${voided} 条已作废，在主会话说「撤回」可以放回来。`:''}</small></section>`,
     roleHost.botLinks(name)+btn('完成','close','primary'));
 }
 function roleWhy(id){
@@ -2622,19 +2617,8 @@ function roleIsUndo(text){
 function roleRevokeAsk(t,text){
   if(!db.rolesSeed||t!==roleHost.main())return false;
   if(roleIsUndo(text)){t.messages.push(['me',text]);roleNewRevoke('');return true}
-  const hits=roleMatch(text),open=roleWaitingOrdered();
-  if(!hits.length)return false;
-  t.messages.push(['me',text]);
-  // 用例 1.1 / H1、H2：看对上了几张卡，不看一共开着几张。只对上 1 张就答它；对上 2 张以上才问「你在回答哪一张？」。
-  if(hits.length===1){
-    // H1：只有一张卡对得上，就答这张。卡原地变成「你答了：…」，你那条气泡下挂一个小标；moni 不另发话。
-    const [id,value]=hits[0];
-    t.messages.at(-1).push('answered',[id],now());
-    roleAnswer(id,value);return true;
-  }
-  const r=db.roles,id='pk'+(++r.seq);
-  r.cards[id]={text,hits,total:open.length,time:roleTime()};
-  t.messages.push(['bot','','roleCard',[id]]);save();roleHost.refresh(`#role-${id} .btn`);return true;
+  // 离线设计稿没有语义模型，输入文字不能代替用户点击审核选项。
+  return false;
 }
 function roleNewRevoke(key){
   const r=db.roles,keys=roleKeys(),main=roleHost.main();
@@ -2677,7 +2661,8 @@ function roleAction(key,id,arg){
     case 'roleLessonDo':{
       const list=r.lessons[id];
       if(!list?.[+arg]||r.lessonAsk?.i!==+arg)return;
-      list.splice(+arg,1);r.lessonAsk=null;save();roleBotPage(id);return toast('已删除这条，以后交给它做事时不再带上');
+      // 作废, never a delete: the lesson leaves the list and is kept, so 「撤回」 in the main session can put it back.
+      ((r.voided??={})[id]??=[]).push(...list.splice(+arg,1));r.lessonAsk=null;save();roleBotPage(id);return toast('已作废这条，以后交给它做事时不再带上。');
     }
     case 'roleRepair':
       if(id==='redo'){if(r.repair!=='no')return;r.repair='';roleSetHold('risk-scale',false);roleMon('access').roleBroken=false;save();roleHost.refresh();return roleJump('repair')}
@@ -4062,7 +4047,7 @@ function demoAnswer(t,text,reply){
   const uid=text.match(/demo-user-\d+/i)?.[0].toLowerCase();
   const follow=last?.ids&&/^(那|其中|再|这些|只看|第一条|第一个|展开|具体|为什么|哪些|详情|原因|帮我总结|总结一下)/.test(text);
   if(!id&&!uid&&!issue&&/新闻|头条|快讯|大事件/.test(text)&&!/本机|监控|异常记录|告警/.test(text))
-    return reply('离线演示无法获取最新报道。');
+    return reply('离线演示无法获取最新报道。联网后，补充范围或排序会更新原查询，独立的查询会分别返回结果。');
   if(id||issue||/告警|异常记录|风险事件|事件记录|查.*异常/.test(text)||follow||uid&&/查|异常|记录/.test(text)){
     const key=id||(follow&&/第一条|第一个/.test(text)?last.ids[0]:'');
     if(!key&&/上周|昨天|今天|最近\s*\d|过去|本月|小时|分钟/.test(text))return reply('演示记录没有完整日期，无法按这个时间段统计。可以按异常名称查找。');

@@ -666,8 +666,12 @@ export const PENDING_TITLE = "正在整理任务说明";
 export const UNNAMED_TITLE = "还没起好名字的任务";
 /** A title moni still has to write: the placeholders, or a bare reply left from before R9 (T-000001「可以」). */
 export const needsName = (title: string) => title === PENDING_TITLE || title === UNNAMED_TITLE || BARE_REPLY.test(title.trim());
-/** R9: the earlier main-session turns that go with a hand-over, oldest first. */
-export interface HandoverTurn { said: string; answer: string | null }
+/**
+ * R9: the earlier main-session turns that go with a hand-over, oldest first. P0-01: id, version and settled (the
+ * answer is final and not replaced) let the task record who said what (provenance.ts handoverPieces); handoverSpec
+ * reads said and answer only, so its text is the same with or without them.
+ */
+export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean }
 const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
 /**
  * R9 (live 4170): the task was the user's last line only ("可以"), so the title was "可以" and the sub-Bot asked
@@ -844,7 +848,7 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
  * (task-runner pauseTask). No command works on a cancelled task afterwards. Done work is kept.
  * Returns whether the stop is still on its way (PAUSING).
  */
-export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string }) {
+export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string; learning: boolean }) {
   const keys = owner(tx);
   const t = (await tx.query<{ status: TaskStatus; revision: number; thread_id: string | null; native_run: unknown; kind: string; watch_state: { paused?: boolean } | null }>(
     `SELECT status,revision,thread_id,native_run,kind,watch_state FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
@@ -874,7 +878,7 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
         watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE watch_state||'{"paused":true}'::jsonb END
       WHERE ${scoped} AND id=$4`, [...keys, taskId, ("已取消：" + reason).slice(0, 500)]);
     // D6: a task the owner ended still counts towards retiring the capability's lessons when it was accepted without the miss.
-    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId);
+    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId, input.learning);
   }
   // Any card still open on it (an executor's, a grant request, a tool approval) can no longer be answered.
   await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='任务已取消' WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,

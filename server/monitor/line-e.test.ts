@@ -252,8 +252,12 @@ const build = (id: string, extra: Record<string, unknown>) => ({ sourceEventId: 
     const at = (m: number) => new Date(Date.UTC(2026, 11, 16, 2, m)).toISOString();
     const s = await scenario("late", [
       build("late-fail", { objectRef: "svc", happenedAt: at(10), durationMs: 5000 }),
-      build("late-old-pass", { objectRef: "svc", happenedAt: at(1), durationMs: 10 }),
     ]);
+    // Job order within one poll is unspecified. Finish the failure before delivering the older sample.
+    await poll(s.collectorId);
+    await drain(["source.event.evaluate"]);
+    await q("UPDATE collector_versions SET definition = jsonb_set(definition, '{sampleEvents}', $2::jsonb) WHERE id=$1",
+      [s.versionId, JSON.stringify([build("late-old-pass", { objectRef: "svc", happenedAt: at(1), durationMs: 10 })])]);
     await poll(s.collectorId);
     await drain(["source.event.evaluate"]);
     const state = async () => (await q<{ status: string; outcome: string; reason: string }>(

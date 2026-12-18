@@ -1,12 +1,12 @@
 // R7 (user run 2026-12-16): single hand-overs, visible progress, plain-words cards, no empty promises.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { splitDelegation, workRequest } from "../../../server/monitor/delegation.ts";
+import { splitDelegation, workRequest } from "../../../server/routes/monitor/demo/delegation.ts";
 import { PREVIEW_CUT, permissionAction, previewWritePath } from "../../../server/monitor/authorization.ts";
 import { currentAction, nativeTurn, unfinishedAfter } from "../../../server/routes/monitor/native-run.ts";
 import { stepView } from "../../../server/monitor/tasks.ts";
 import { describeAction, rawArgs } from "./action-text";
-import { requestIntent } from "./request-intent";
-import { missingSourceLine } from "../../../server/routes/monitor/chat-demand.ts";
+import { requestIntent } from "../../../server/routes/monitor/demo/request-intent.ts";
+import { missingSourceLine } from "../../../server/routes/monitor/demo/chat-demand.ts";
 import { doingLine, stepLine, taskStage } from "./sessions";
 
 describe("R7 一件要动手的事也建任务", () => {

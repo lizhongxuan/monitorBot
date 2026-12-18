@@ -12,11 +12,8 @@ function record(value:unknown): Record<string,unknown> {
   return value && typeof value==="object" && !Array.isArray(value) ? value as Record<string,unknown> : {};
 }
 export const releaseScope = "当前项目每次发版关联的用户故事";
-export function releaseStoryIntent(text:string) {
-  return /发版|版本发布|发布版本/.test(text) && /用户故事/.test(text) && /完成/.test(text);
-}
 function releaseStories(request?:Record<string,unknown>) {
-  return request?.objectType==="用户故事" && releaseStoryIntent(String(request.description));
+  return request?.objectType==="用户故事" && record(request.scope).description===releaseScope;
 }
 
 function requestGroupKey(row: Record<string, unknown>): string | null {

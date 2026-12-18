@@ -231,7 +231,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     await setStatus(ids[0]!, "FAILED");
     await settleDueGoals(database, project, later());
     expect(await goalReminders(goal)).toHaveLength(3);
-    // A goal reported before migration 085 takes its current set as the baseline, with no extra reminder.
+    // A goal reported before migration 089 takes its current set as the baseline, with no extra reminder.
     await tx(x => x.query("UPDATE monitor_work_goals SET reported_items=NULL WHERE id=$1", [goal]));
     await setStatus(ids[0]!, "DONE");
     await settleDueGoals(database, project, later());

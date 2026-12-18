@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MonitorApiError } from "./api";
 import { shiftCounts, countTasks } from "./sessions";
 import {
-  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, confirmBody, confirmCards, createCommandRunner, matchTyped, parseTaskCommand, stoppedFollowUp, stoppedReason,
+  CONFLICT_TEXT, RETRY_TEXT, UNCONFIRMED_STOP, acceptanceView, confirmBody, confirmCards, createCommandRunner, stoppedReason,
   taskControls, timeLeft, type SeenCard,
 } from "./task-control";
 import { plainFallback, plainProblems } from "./ledger-contract";
@@ -201,52 +201,7 @@ describe("验收展示", () => {
   });
 });
 
-describe("主会话里的自然语言命令", () => {
-  const rows = [
-    { taskId: "a", receipt: "T-000001", title: "订单导出" },
-    { taskId: "b", receipt: "T-000002", title: "消息筛选" },
-    { taskId: null, receipt: null, title: "旧对话" },
-  ];
-  it("按编号或任务名暂停、继续、修改", () => {
-    expect(parseTaskCommand("只暂停 T-000002", rows)).toEqual({ taskId: "b", kind: "pause" });
-    expect(parseTaskCommand("继续「订单导出」。", rows)).toEqual({ taskId: "a", kind: "resume" });
-    expect(parseTaskCommand("恢复 t-000001", rows)).toEqual({ taskId: "a", kind: "resume" });
-    expect(parseTaskCommand("给订单导出加客户名称列", rows)).toEqual({ taskId: "a", kind: "revise", message: "给订单导出加客户名称列" });
-    expect(parseTaskCommand("只给 T-000001 加一列客户名称", rows)).toMatchObject({ taskId: "a", kind: "revise" });
-  });
-  it("不认识的任务交给主 Bot，同名任务要求用编号", () => {
-    expect(parseTaskCommand("暂停监控", rows)).toBeNull();
-    expect(parseTaskCommand("给我讲讲今天的告警", rows)).toBeNull();
-    expect(parseTaskCommand("给订单导出", rows)).toBeNull();
-    const twins = [...rows, { taskId: "c", receipt: "T-000003", title: "订单导出" }];
-    expect(parseTaskCommand("暂停 订单导出", twins)).toHaveProperty("error");
-  });
-});
-
-describe("design round 11: typed answers and the plain line", () => {
-  const q = (options: string[]): TaskConfirmation => ({ id: "c", revision: 1, expiresAt: at(90),
-    action: { kind: "question", id: "q", turnId: "t", title: "跳过的 2 个用例要算失败吗", detail: "", options } });
-  const tool = (canAllow = true): TaskConfirmation => ({ id: "p", revision: 1, expiresAt: at(90),
-    action: { kind: "permission", id: "p", turnId: "t", tool: "shell", input: "{}", canAllow } });
-  const card = (key: string, c: TaskConfirmation) => ({ key, title: key, confirmation: c });
-  it("matches a card's own choice, said in full or by its short form, and nothing else", () => {
-    const cards = [card("测试", q(["算失败，告诉我", "不算，跳过就行"]))];
-    expect(matchTyped("算失败", cards)).toEqual([{ key: "测试", title: "测试", choice: { allow: true, answer: "算失败，告诉我", label: "算失败，告诉我" } }]);
-    expect(matchTyped("不算，跳过就行。", cards)[0]!.choice.answer).toBe("不算，跳过就行");
-    expect(matchTyped("不算吧", cards)[0]!.choice.answer).toBe("不算，跳过就行");
-    expect(matchTyped("帮我把订单导出一下", cards)).toEqual([]);
-    expect(matchTyped("可以", [card("工具", tool())])).toEqual([]);
-  });
-  it("on a tool card 同意 allows (only when it can be allowed) and 不同意 / 拒绝 deny", () => {
-    expect(matchTyped("同意", [card("工具", tool())])[0]!.choice).toEqual({ allow: true, label: "同意本次" });
-    expect(matchTyped("不同意", [card("工具", tool())])[0]!.choice).toEqual({ allow: false, label: "拒绝" });
-    expect(matchTyped("同意", [card("工具", tool(false))])).toEqual([]);
-    expect(matchTyped("拒绝", [card("工具", tool(false))])[0]!.choice.allow).toBe(false);
-  });
-  it("one word matching two cards gives both (moni then asks which one)", () => {
-    const hits = matchTyped("同意", [card("A", tool()), card("B", tool()), card("C", q(["再返工一次", "按现状结束"]))]);
-    expect(hits.map(h => h.key)).toEqual(["A", "B"]);
-  });
+describe("任务说明", () => {
   it("the plain line falls back to the sub-Bot's first sentence, and moni's line is one short line", () => {
     expect(plainFallback("没有日历权限。系统设置里也找不到入口")).toBe("没有日历权限。");
     expect(plainFallback("")).toBe("子 Bot 没说原因，验收也没通过。");
@@ -266,20 +221,7 @@ describe("unfinished task conversations", () => {
     const t = stopped("同步日历");
     expect(stoppedReason(t.confirmation)).toBe("没有日历权限。");
     expect(confirmCards([t], new Map(), Date.parse(at(1)))).toEqual([]);
-    expect(stoppedFollowUp("再试一次", [t])).toEqual({task:t, choice:"再返工一次"});
-    expect(stoppedFollowUp("不用再试了", [t])).toEqual({task:t, choice:"按现状结束"});
-    expect(stoppedFollowUp("改成每十分钟提醒", [t], "2030-01-01T00:00:00Z")).toBeUndefined();
-    expect(stoppedFollowUp("同步日历，再试一次", [t], "2030-01-01T00:00:00Z")).toMatchObject({task:t, choice:"再返工一次"});
     const permission = card("approval");
     expect(confirmCards([{...t, confirmations:[t.confirmation!,permission]}], new Map(), Date.parse(at(1)))).toMatchObject([{confirmation:permission}]);
-    expect(stoppedFollowUp("改用下载文件夹里的日历.ics", [t])).toEqual({task:t, message:"改用下载文件夹里的日历.ics"});
-    for (const phrase of ["同意","再试一次吗？","不需要重试","帮我查一下日历"]) expect(stoppedFollowUp(phrase,[t])).toBeUndefined();
-    expect(stoppedFollowUp("重试", [stopped("同步日历", ["按现状结束"])] )?.error).toContain("上限");
-  });
-  it("requires a target when ambiguous and never treats a permission as a retry", () => {
-    const t = stopped("同步日历"), other = stopped("导出订单");
-    expect(stoppedFollowUp("再试一次", [t,other])?.error).toContain("名称");
-    expect(stoppedFollowUp("「同步日历」再试一次", [t,other])).toEqual({task:t, choice:"再返工一次"});
-    expect(stoppedFollowUp("重试", [task("NEEDS_CONFIRM", { confirmation:card() })])).toBeUndefined();
   });
 });

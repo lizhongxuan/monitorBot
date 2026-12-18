@@ -158,6 +158,11 @@ export async function resultFile(tx: StoreTransaction, taskId: string, revision:
  */
 export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope, options: { ledger?: boolean } = {}): Promise<number> {
   // PA-21: with the ledger on, a task handed over with others is reported in its goal's one merged reminder (ledger/settle.ts).
+  // Direct lookup replies are already delivered on the originating turn. Other tasks and later revisions still notify.
+  const undelivered = ` AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
+    SELECT 1 FROM monitor_chat_turns c WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3
+      AND c.chat_id=monitor_tasks.parent_chat_id AND c.routing->>'taskId'=monitor_tasks.id::text
+      AND c.routing->>'action'='lookup' AND c.routing->>'published'='true'))`;
   const single = options.ledger ? ` AND (SELECT count(*) FROM monitor_tasks g WHERE g.organization_id=monitor_tasks.organization_id
     AND g.project_id=monitor_tasks.project_id AND g.user_id=monitor_tasks.user_id AND g.goal_id=monitor_tasks.goal_id) < 2` : "";
   const blockedColumn = options.ledger ? `, (SELECT r.why FROM monitor_task_reports r WHERE r.task_id=monitor_tasks.id
@@ -176,7 +181,7 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
       if (saved !== undefined) {
         const rows = (await tx.query<{ id: string; revision: number; status: string; title: string; summary: string; xid: string; blocked?: string | null; workspace_path: string | null }>(
           `SELECT id, revision, status, title, summary, change_xid::text AS xid, workspace_path${blockedColumn} FROM monitor_tasks
-            WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)${single}
+            WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid >= $4::xid8 AND status = ANY($5)${single}${undelivered}
             ORDER BY change_xid, id LIMIT ${SCAN_LIMIT}`, [...owner, saved, [...RESULT_STATUSES]],
         )).rows;
         // shortcut: a full page resumes from its last transaction id; rows at that id repeat and are deduplicated.
@@ -187,7 +192,7 @@ export async function generateTaskResultReminders(database: MonitorDatabase, pro
           const last = rows.at(-1)!;
           rows.push(...(await tx.query<typeof last>(
             `SELECT id, revision, status, title, summary, change_xid::text AS xid, workspace_path${blockedColumn} FROM monitor_tasks
-              WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid = $4::xid8 AND id > $5::uuid AND status = ANY($6)${single}
+              WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND change_xid = $4::xid8 AND id > $5::uuid AND status = ANY($6)${single}${undelivered}
               ORDER BY id LIMIT 20000`, [...owner, saved, last.id, [...RESULT_STATUSES]])).rows);
           next = (BigInt(saved) + 1n).toString();
         }

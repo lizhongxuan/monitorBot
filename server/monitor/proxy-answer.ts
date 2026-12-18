@@ -14,6 +14,7 @@ import { tellNotice } from "./notice-reminders.ts";
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import { assistantName, commandTask } from "./tasks.ts";
+import { citable, recordSources, renderSources, squash, subjectProjectOf, taskSources } from "./provenance.ts";
 
 /** Review P2-2: at most this many answers by moni per task; after that every question goes to the owner. */
 export const MAX_PROXY = 3;
@@ -47,13 +48,27 @@ export function alwaysConfirmTopic(question: string, options: readonly string[] 
   return hit && TOPIC_NAMES[hit];
 }
 
-/** The three places moni may answer from, as the prompt lists them. */
-export async function answerSources(tx: StoreTransaction, spec: string): Promise<AnswerSource[]> {
-  const out: AnswerSource[] = [{ kind: "spec", id: "spec", label: "你交代任务时的原话", text: cut(spec.trim() || "（空）", 4000) }];
-  for (const p of (await preferencesFor(tx)).slice(0, 30))
+/** Which task revision a proxy answer is for (runner passes it; see answerSources). */
+export interface AnswerFor { taskId: string; revision: number; asked?: { title: string; options: readonly string[] } }
+
+/**
+ * The three places moni may answer from, as the prompt lists them. P0-01 (design 4.3): the requirement source is the
+ * owner's own registered words for this task (provenance.ts), never the requirement text, which mixes in moni's
+ * replies and was cut at 4000 characters. A task without registered words (made before this, or by an entry that does
+ * not register them) gets no requirement source: moni cannot answer from it. Preferences and decisions are those of
+ * the business project the owner named for the task, and with none named only the general ones (no project's).
+ */
+export async function answerSources(tx: StoreTransaction, target: AnswerFor): Promise<AnswerSource[]> {
+  const out: AnswerSource[] = [];
+  const pieces = await taskSources(tx, target.taskId, target.revision);
+  const project = subjectProjectOf(pieces);
+  if (citable(pieces).length) out.push({ kind: "spec", id: "spec", label: "你交代任务时的原话", text: renderSources(pieces, 4000).text, pieces,
+    ...(target.asked ? { asked: target.asked } : {}) });
+  for (const p of (await preferencesFor(tx, project)).slice(0, 30))
     out.push({ kind: "preference", id: p.id, label: `偏好「${cut(p.topic, 60)}」`, text: `${p.topic}：${p.value}` });
-  // Only what decisions.ts already decides on the owner's behalf ('auto': three same answers, never ALWAYS_CONFIRM).
-  for (const d of (await listDecisions(tx)).items.filter(d => d.streak.ready && !d.alwaysConfirm && d.streak.choice).slice(0, 20)) {
+  // Only what decisions.ts already decides on the owner's behalf ('auto': three same answers, never ALWAYS_CONFIRM),
+  // and only the decisions of this task's project: every pattern names one, so an unknown project borrows none.
+  for (const d of (await listDecisions(tx)).items.filter(d => d.streak.ready && !d.alwaysConfirm && d.streak.choice && !!project && d.pattern.project === project).slice(0, 20)) {
     const when = Object.entries(d.pattern.conditions).map(([k, v]) => `${k}=${v}`).join("，");
     out.push({ kind: "decision", id: d.digest.slice(0, 16), label: `以前的决定（${cut(d.pattern.action, 40)}）`,
       text: `${d.pattern.action}${when ? `（${when}）` : ""}：你连续 ${d.streak.count} 次选了「${d.streak.choice}」` });
@@ -128,6 +143,10 @@ export async function correctProxyAnswer(tx: StoreTransaction, id: string, input
   const name = await assistantName(tx);
   const message = `你问我：${row.question}\n${name} 替我答的「${row.answer}」不对，作废。\n我的回答：${answer}\n请按这个答案重做这一步。`;
   const out = await commandTask(tx, row.task_id, { requestId: input.requestId, kind: "revise", expectedRevision: task.revision, message });
+  // P0-01: the owner's answer is their own words for the new revision; it replaces moni's answer and the clause it
+  // quoted, so the same quote cannot answer this again.
+  await recordSources(tx, row.task_id, out.task.revision, [{ kind: "proxy_correction", id, speaker: "user", role: "requirement", body: answer,
+    supersedes: [`proxy_answer:${id}`, `quote:${squash(row.quote)}`] }]);
   await tx.query(`UPDATE monitor_proxy_answers SET status='VOID',corrected=$5,corrected_revision=$6,voided_at=clock_timestamp()
     WHERE ${scoped} AND id=$4`, [...owner(tx), id, answer, out.task.revision]);
   await appendAudit(tx, { action: "task.question.proxy_corrected", objectType: "task", objectId: row.task_id, outcome: "SUCCEEDED",
