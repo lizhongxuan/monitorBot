@@ -155,6 +155,7 @@ export async function withStack(out, work, options = {}) {
         for await (const block of upstream.body) { data.push(block); res.write(block); }
         res.end();
         const raw = Buffer.concat(data).toString();
+        let said = "";
         for (const line of rec.stream ? raw.split("\n").filter(l => l.startsWith("data:")).map(l => l.slice(5).trim()) : [raw]) {
           if (!line || line === "[DONE]") continue;
           let item; try { item = JSON.parse(line); } catch { continue; }
@@ -163,6 +164,19 @@ export async function withStack(out, work, options = {}) {
           if (item.usage) rec.usage = { in: item.usage.prompt_tokens, out: item.usage.completion_tokens };
           if (item.choices?.[0]?.finish_reason) rec.finish = item.choices[0].finish_reason;
           if (item.data && req.url.startsWith("/v1/models")) rec.models = item.data.map(m => m.id);
+          said += item.choices?.[0]?.delta?.content ?? item.choices?.[0]?.message?.content ?? "";
+        }
+        // Probes Pa2/Pb (R3b follow-up): the routing planner's own output, kept as it answered (synthetic tables only).
+        // Its thread is deleted once it has answered (retirePlanner), so this is the one place it can be read back.
+        const last = req.method === "POST" ? JSON.parse(body).messages?.findLast(m => m.role === "user") : undefined;
+        const asked = typeof last?.content === "string" ? last.content : (last?.content ?? []).map(p => p.text ?? "").join("");
+        if (/为主助手决定如何回复用户|只判断两条请求的交付关系/.test(asked)) {
+          // The prompt's facts are its last line that parses as a JSON object with 新消息 (the review prompt has 新消息 too).
+          const facts = asked.split("\n").reverse().map(l => { try { return JSON.parse(l); } catch { return undefined; } })
+            .find(o => o && typeof o === "object" && "新消息" in o);
+          appendFile(join(out, "planner.jsonl"), JSON.stringify({ at: rec.at, completionId: rec.completionId, newMessage: facts?.新消息,
+            rechecked: asked.includes("上次未通过校验"), tasks: facts?.任务?.map(t => [t.序号, t.title, t.status]),
+            files: facts?.已交付文件?.map(f => [f.文件序号, f.文件名, f.原任务状态]), shortAnswer: !!facts?.答复资料, output: said }) + "\n").catch(() => undefined);
         }
       } catch (err) {
         rec.error = String(err?.message ?? err).slice(0, 200);
