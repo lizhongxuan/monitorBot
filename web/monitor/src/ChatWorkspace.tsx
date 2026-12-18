@@ -130,8 +130,8 @@ function StreamingReply({ id, turn, name, transcript, follow, progress }: {
         if (typeof content === "string") setText(content);
       } catch { source.close(); }
     };
-    // History polling continues if this connection ends or the executor lacks live events.
-    source.onerror = () => source.close();
+    // Let EventSource resume on a transient disconnect. The server replays a scoped snapshot
+    // or returns 204 to end the subscription when only persisted history remains.
     return () => source.close();
   }, [id, turn]);
   useLayoutEffect(() => {
@@ -853,7 +853,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // ---- PA-03b: pause / resume / revise and confirmation cards ----------
   const doneText = (kind: TaskCommandKind, t: TaskView) => kind === "pause"
     ? (t.status === "PAUSED" ? "停了，已有产物保留。其他任务不变。" : "暂停中，停下了告诉你。其他任务不变。")
-    : kind === "resume" ? "已继续，会在同一个子会话里接着做。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
+    : kind === "resume" ? "已继续，接着做了。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
   async function command(task: Pick<TaskView, "id" | "revision">, kind: TaskCommandKind, message?: string) {
     if (runner.busy(task.id)) return undefined;
     setFlying(f => ({ ...f, [task.id]: kind }));
@@ -929,9 +929,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     setCardError(x => { const copy = { ...x }; delete copy[t.id]; return copy; });
     try {
       const next = await taskApi.confirm(t.id, c.id, confirmBody(c, allow, answer));
-      setSeen(prev => { const copy = new Map(prev); copy.delete(t.id); return copy; });
+      // H1 (X25): the card turns into 「你答了：…」 in place; moni says nothing and names no executor. The count drops
+      // because the task is no longer NEEDS_CONFIRM; the answered chip stays until dismissed, so it is visible after scroll.
+      const chose = c.action.kind === "question" ? (answer ?? "") : allow ? "同意本次" : "拒绝";
+      setSeen(prev => { const copy = new Map(prev); const s = copy.get(t.id); if (s) copy.set(t.id, { ...s, answered: chose }); return copy; });
       data.apply(next);
-      setNotice({ text: `${t.receipt}「${t.title}」：${!allow ? "已拒绝" : c.action.kind === "question" ? "已提交回答" : "已同意本次"}，${t.owner.name} 会接着处理。` });
     } catch (e) {
       revoke(e);
       const conflict = e instanceof MonitorApiError && e.status === 409;
@@ -1416,7 +1418,9 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !reports.at[i]?.length)}
             {m.files?.map((file, index) => <DeliveredFile key={index} id={m.id} index={index} name={file}
               at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m), false, {file:{deliveryId:m.id,index}})} />)}
-            {chat && (activeStreams.has(m.id)||m.id===streaming) && (activeStreams.get(m.id)?.queued
+            {chat && (activeStreams.has(m.id)||m.id===streaming) && (activeStreams.get(m.id)?.uncertain
+              ? <p className="mb-progress" role="status">正在核对发送结果…</p>
+              : activeStreams.get(m.id)?.queued
               ? <p className="mb-progress" role="status">已接收，等待执行…</p>
               : <StreamingReply id={chat.id} turn={m.id} name={name} progress={activeStreams.get(m.id)?.progress??(m.id===streaming?chat.liveProgress:undefined)}
                 transcript={transcript} follow={atBottom} />)}
@@ -1433,7 +1437,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
           {busy && !outbound.length && <p className="mb-progress" role="status">{busy}</p>}
           {!reviewing && unplacedAccess.length > 0 && askCards(unplacedAccess)}
           {!reviewing && pendingAction}
-          {blocked && (!streaming || problem) && !chat.superseded && !busy && (!chat.pending || readOnly) && <div className="mb-progress" role="status">
+          {blocked && (!streaming && !activeStreams.size || problem) && !chat.superseded && !busy && (!chat.pending || readOnly) && <div className="mb-progress" role="status">
             {readOnly ? <span>{chat.status === "WAITING_APPROVAL" ? "请在主会话审核。" : "正在执行，进度会自动更新。"}</span>
               : autoWaiting && !problem ? <span>{chat.nativeBot ? name + " 正在执行，进度会自动更新。" : "正在等待回复，收到后会自动显示。"}</span>
               : paused ? <><span>正在等待任务更新</span><button onClick={check}>重新核对</button></>

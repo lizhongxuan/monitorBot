@@ -41,6 +41,12 @@ const model=createServer(async(req,res)=>{
   }
   if(bot && path.endsWith("/messages")){
     const user={role:"user",kind:"text",id:"user",at:10,sendId:body.sendId,text:body.text};
+    // turn-decision (31e42a0): the first call is the planner classifying the turn; it returns one JSON Choice, no tools.
+    if(/你是主助手|只输出一个 JSON/.test(body.text??"")){
+      messages=[user,{role:"bot",kind:"text",id:"choice",requestMessageId:user.id,at:11,turnTerminal:true,turnSucceeded:true,text:'{"action":"lookup"}'}];
+      return send({threadId,message:user});
+    }
+    // Execution: the public lookup reads a page (one permission), then answers.
     const step={role:"bot",kind:"activity",id:"read",at:11,requestMessageId:user.id,
       tool:{name:"Fetch URL",input:JSON.stringify({url:"https://example.org/",mode:"selective",searchPhrase:"AI"})}};
     messages=[user,step,{role:"bot",kind:"options",id:"ask",requestMessageId:user.id,parentId:step.id,at:12,
@@ -50,7 +56,10 @@ const model=createServer(async(req,res)=>{
   // Tool registry L4: the main Bot's tool scope is narrowed with a PATCH, which the executor keeps.
   if(bot && req.method==="PATCH")Object.assign(bot,body);
   if(bot)return send({bot});
-  if(path.endsWith("/job"))return send({threadId,now:1,state:decisions.length?"completed":"needs-input",nodes:[]});
+  if(path.endsWith("/job")){
+    const open=messages.some(m=>m.kind==="options" && !m.card?.answered);
+    return send({threadId,now:1,state:open?"needs-input":"completed",nodes:[]});
+  }
   if(path.endsWith("/messages"))return send({messages});
   if(path.endsWith("/respond")){
     decisions.push(body);
@@ -116,9 +125,14 @@ try{
   assert.equal(mainSession.status,200,await mainSession.clone().text());
   const started=await post("/messages",{requestId:randomUUID(),chatId:(await mainSession.json()).id,message:"查一下今天的 AI 新闻"});
   const poll=()=>post("/"+started.id+"/refresh",{});
-  assert.equal((await poll()).status,"WORKING");
+  // turn-decision (31e42a0): the turn is first classified by the planner, then the public lookup runs. Both are driven
+  // in the background, so a single poll races the classification. Drive to settle: the lookup goes WORKING, its public
+  // read is auto-allowed, and the turn ends READY.
+  let settled, sawWorking=false;
+  for(let i=0;i<120;i++){ settled=await poll(); if(settled.status==="WORKING")sawWorking=true; if(settled.status==="READY"&&decisions.length)break; await new Promise(r=>setTimeout(r,200)); }
+  assert.ok(sawWorking,"the lookup turn should go WORKING");
+  assert.equal(settled.status,"READY");
   assert.deepEqual(decisions,[{behavior:"allow",requestId:"only-once"}]);
-  assert.equal((await poll()).status,"READY");
   await app.close();
   url=await start();
   await page.goto(url+"/?launch="+issueLaunchToken(app)+"#chat/main");

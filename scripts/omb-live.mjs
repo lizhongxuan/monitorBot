@@ -30,9 +30,10 @@ const child=spawn(process.execPath,["--experimental-strip-types",resolve(process
     OMB_DATA_DIR:data,OMB_PORT:String(port),OMB_WEBHOOK_PORT:String(hook),OMB_OFF_THE_GRID:"1",OMB_TELEMETRY:"0",OMB_DAILY_CHECKIN:"0",
     OPENAI_COMPAT_URL:"https://api.deepseek.com/v1",OPENAI_COMPAT_MODEL:model,OPENAI_COMPAT_API_KEY:process.env.DEEPSEEK_API_KEY}
 });
-async function send(profile,message,thread=null) {
-  const turnId=randomUUID(),call={profile,turnId,thread,task:null};
-  const result=await nativeSubmit(origin,{...call,message,beforeSend:t=>streams.start(origin,t,profile.id,turnId)});
+async function send(profile,message,thread=null,defer=false,replaceRequest) {
+  const turnId=randomUUID(),call={profile,turnId,thread,task:null,
+    ...(replaceRequest?{publicLookup:true,replaceRequest}:{})};
+  const result=await nativeSubmit(origin,{...call,message,beforeSend:t=>streams.start(origin,defer?'':t,profile.id,turnId)});
   assert.equal(result.status,"WORKING",result.answer??"submit failed");
   const state={...call,thread:result.thread,run:result.run,stream:""};
   streams.subscribe(turnId,result.thread,result.run.request)?.on("data",s=>state.stream+=s);
@@ -45,7 +46,7 @@ async function poll(call,decision) {
   return {...state,obs};
 }
 async function done(call) {
-  for(let i=0;i<100;i++) {
+  for(let i=0;i<200;i++) {
     await sleep(600);
     const r=await poll(call);
     if(r.status!=="WORKING")return r;
@@ -60,16 +61,29 @@ try {
   }
   if(!process.argv.includes("--tools")){
   const a=await planner("alpha"),b=await planner("beta");
-  const first=await send(a,"请输出从 1 到 100 的整数，每行一个，最后一行写 ALPHA_END。");
-  const second=await send(b,"仅输出 BETA_END");
+  const first=await send(a,"请输出从 1 到 400 的整数，每行一个，最后一行写 ALPHA_END。");
+  const second=await send(b,"仅输出 BETA_END",null,true);
   const ra=await poll(first);
   console.log("parallel",ra.status,!!second.run.request,ra.obs.ordered.map(m=>[m.role,m.kind,!!m.turnId,!!m.requestMessageId]).slice(-5));
-  const [x,y]=await Promise.all([done(first),done(second)]);
+  assert.equal(ra.status,"WORKING");
+  const y=await done(second);
+  assert.equal((await poll(first)).status,"WORKING","first finished before second");
+  const x=await done(first);
+  console.log("stream bytes",first.stream.length,second.stream.length);
+  assert(first.stream.includes("ALPHA") && second.stream.includes("BETA"));
+  assert(!first.stream.includes("BETA") && !second.stream.includes("ALPHA"));
   console.log("final",x.status,y.status,"streams",first.stream.length,second.stream.length,"provider",!!first.run.providerTurn);
   assert(x.answer?.includes("ALPHA_END") && y.answer?.includes("BETA_END"));
   await retirePlanner(origin,main,a,first.thread);
   console.log("retired",await native(origin,"bots/"+a.id+"?messages=0").then(()=>false,e=>e.upstreamStatus===404));
-  const running=await send(b,"逐行输出从1到500的整数。",second.thread);
+  const c=await planner("gamma");
+  const isolated=await send(c,"如果前面的对话有大写英文标识，回复那些标识，否则只回复 EMPTY。");
+  const check=await done(isolated);
+  assert(check.answer?.includes("EMPTY")&&!/ALPHA|BETA/.test(check.answer));
+  console.log("isolated",check.status);
+  await retirePlanner(origin,main,c,isolated.thread);
+  const hold=process.argv.includes("--long-queue");
+  const running=await send(b,hold?"逐行写出 1 到 3000 的所有整数。每行写 数字、平方、立方，不能省略。":"逐行输出从1到500的整数。",second.thread);
   await sleep(600);
   const waiting=await send(b,"仅回复 CANCEL_ME");
   const cancel=await send(b,"仅回复 CANCEL_OTHER");
@@ -77,14 +91,27 @@ try {
   console.log("queue",w.status,!!w.run?.queueId,!!cancel.run.queueId);
   assert(w.run.queued && w.status==="WORKING");
   assert.equal((await stopRequest(origin,b.id,cancel.thread,cancel.run)).outcome,"cancelled");
-  await stopRequest(origin,b.id,second.thread,second.run).catch(e=>console.log("late stop",e.upstreamStatus));
+  const late=await stopRequest(origin,b.id,second.thread,second.run).then(r=>r.outcome,e=>e.upstreamStatus);
+  console.log("late stop",late);
+  assert(late===409||late==="settled");
   assert.equal((await poll(running)).status,"WORKING");
+  if(hold){
+    const saved=JSON.stringify(waiting.run);
+    await sleep(46_000);
+    waiting.run=JSON.parse(saved);
+    const resumed=await poll(waiting);
+    console.log("after hold",resumed.status,resumed.obs.job.state,resumed.obs.job.conversation?.queued,!!resumed.run?.queued,(await poll(running)).status);
+    assert(resumed.status==="WORKING" && resumed.run?.queued && resumed.run.queueId===JSON.parse(saved).queueId);
+    console.log("restored after 46s",resumed.status);
+  }
   const stopped=await stopRequest(origin,b.id,running.thread,running.run);
   console.log("stop",stopped.outcome);
   assert.equal(stopped.outcome,"stopped");
   const final=await done(waiting);
   console.log("queued result",final.status,final.answer?.includes("CANCEL_ME"));
   assert.equal(final.status,"READY");
+  assert(final.answer.includes("CANCEL_ME"));
+  assert.equal(final.obs.ordered.filter(m=>m.sendId===waiting.turnId).length,1);
   const invalid=await nativeSubmit(origin,{profile:b,thread:second.thread,turnId:"bad",message:"test",task:null});
   console.log("invalid",invalid.status,invalid.upstreamStatus);
   assert.equal(invalid.upstreamStatus,400);
@@ -107,14 +134,19 @@ try {
   const reply=await done(question);
   console.log("answered",reply.status,choices.flat().map(o=>reply.answer?.includes(o)));
   assert.equal(reply.status,"READY");
+  assert(choices.flat().every(o=>reply.answer?.includes(o)));
   }
   if(kiro){
   const web=await toolsBot("web_search");
-  const search=await send(web,"使用 web_search 搜索 W3C Web Accessibility Initiative，给我一个来源链接。");
-  search.publicLookup=true;
-  search.run.publicLookup=true;
+  const old=await send(web,"请简单介绍 W3C 组织，先逐行列出 1 到 400 的所有整数。");
+  await sleep(350);
+  assert.equal((await poll(old)).status,"WORKING");
+  const search=await send(web,"不用列数字了。使用 web_search 搜索 W3C Web Accessibility Initiative，给我一个来源链接。",old.thread,false,old.run.request);
   const s=await done(search);
-  const hit=s.obs.ordered.find(m=>m.tool?.name==="web_search" && m.tool.output);
+  console.log("amend",s.status,!!search.run.request,s.obs.job.state);
+  assert.equal(s.status,"READY");
+  assert.notEqual(search.run.request,old.run.request);
+  const hit=s.obs.ordered.find(m=>m.requestMessageId===search.run.request && m.tool?.name==="web_search" && m.tool.output);
   assert(hit,"missing search result");
   const detail=await stepIo(origin,search.thread,key(hit.id));
   const before=workSources("web_search",{text:hit.tool.output,cut:0,clipped:true});

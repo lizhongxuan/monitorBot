@@ -522,7 +522,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       }
       if (hit) {
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 2_000 })) throw new Error("LEASE_LOST");
-        if (await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } }))
+        if (await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id, sendId } }))
           await unblocking(tx, () => confirmSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, hit.id));
         return;
       }

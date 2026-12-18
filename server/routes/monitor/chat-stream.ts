@@ -27,7 +27,7 @@ async function frames(body: ReadableStream<Uint8Array>, consume: (frame: Frame) 
 // Never pass through the executor's global feed, including reasoning, tool arguments or other threads.
 export class ChatStreams {
   private live = new Map<string, {
-    thread: string; listen: (expected: string) => PassThrough | undefined; stop: () => void;
+    thread: string; bind:(id:string)=>void; listen: (expected: string) => PassThrough | undefined; stop: () => void;
   }>();
 
   async start(origin: string, thread: string, bot: string, turn: string) {
@@ -57,7 +57,7 @@ export class ChatStreams {
       client.write(preview || ": ready\n\n");
       return client;
     };
-    this.live.set(turn, {get thread(){return thread;}, listen, stop});
+    this.live.set(turn, {get thread(){return thread;}, bind:id=>{thread ||= id;}, listen, stop});
     const publish = () => {
       flush = undefined;
       // Redact across chunk boundaries and hold back unfinished credential-like tokens.
@@ -119,7 +119,10 @@ export class ChatStreams {
   // Called only after reading the current turn under the authenticated member's scope.
   subscribe(turn: string, thread: string, request: string) {
     const live = this.live.get(turn);
-    return live?.thread === thread ? live.listen(request) : undefined;
+    // A verified DB receipt can precede the SSE user frame. Binding does not
+    // authorize deltas until that frame matches both the sendId and receipt.
+    if(thread && request)live?.bind(thread);
+    return thread && request && live?.thread === thread ? live.listen(request) : undefined;
   }
 
   finish(turn: string) { this.live.get(turn)?.stop(); }

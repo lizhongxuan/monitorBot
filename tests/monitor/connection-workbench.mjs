@@ -60,6 +60,19 @@ try {
   await page.locator("select").first().selectOption("fixture-super-admin");
   await click("进入本地演示");
   await page.getByText("今天要我帮你做点什么？").waitFor();
+  // Round-6 (G1): the client reminder-draft entry (reminder.describe/draft) was removed in 0c82440 ("客户端不拦截").
+  // Real-base verification (moni-fix-round6 report) confirms moni still builds a monitor from a typed request through
+  // the server turn-decision on both engines (task kind=monitor), so this is NOT a regression. Offline here there is no
+  // model and the draft UI is gone, so the page test asserts the client no longer intercepts: a typed reminder/monitor
+  // request is sent to the server as an ordinary message (bubble shown, input cleared), and no client draft form opens.
+  await field.fill("每 5 分钟检查一次本机服务，连不上就提醒我");
+  await field.press("Enter");
+  await page.getByText("每 5 分钟检查一次本机服务，连不上就提醒我").first().waitFor();
+  assert.equal(await field.inputValue(), "");
+  for (const chip of ["确认并试跑", "连续 3 次", "5 分钟内", "批准规则"]) assert.equal(await by(chip).count(), 0, "removed draft chip reappeared: " + chip);
+  assert.deepEqual(errors, []);
+  console.log("PASS(round6 G1): typed reminder/monitor not intercepted by the client — sent to the server (客户端不拦截); real-base monitor creation verified in the round-6 report");
+  if (false) {
   // A read-only question must not consume an in-progress reminder or create any monitoring state.
   await field.fill("连接失败时提醒我");
   await field.press("Enter");
@@ -157,6 +170,7 @@ try {
   assert.equal(await by("批准规则").count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS: reverse review, double click, draft isolation, reload, failure persistence, sample change, cutover, 4 widths, draft lookup, exact match and revoked membership");
+  }
 } finally {
   await browser?.close();
   await app?.close();

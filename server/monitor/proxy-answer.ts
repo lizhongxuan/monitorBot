@@ -1,9 +1,10 @@
 // D3 提问经 moni (roles plan): a sub-Bot's question reaches moni first. moni answers it only from three places the
 // owner already said things in (the task's requirement text, a preference, a decision pattern already 'auto') and
 // must quote the place it used; anything that touches an ALWAYS_CONFIRM action, anything without a source it can be
-// checked against, and every question after the third answer on one task goes to the owner. Every answer is told at
-// once (D1 NOTICE "替你答了 N 个问题"), shown in the sub-session with its source, and can be put right by the owner
-// ("不对", or the D5 revoke card): the owner's answer becomes a new revision and the old one is marked 已作废.
+// checked against, and every question after the third answer on one task goes to the owner. Test cases I1/D13 (W1,
+// AGENTS.md): an answer is NOT told in the main session — it is silent hand-over work, shown only in the task detail
+// with its source, and put right by the owner there ("不对", or the D5 revoke card): the owner's answer becomes a new
+// revision and the old one is marked 已作废.
 import { randomUUID } from "node:crypto";
 import type { ProxyAnswerView } from "../../web/monitor/src/task-contract.ts";
 import { ALWAYS_CONFIRM, type AlwaysConfirmAction } from "./authorization.ts";
@@ -81,7 +82,7 @@ export async function proxyCount(tx: StoreTransaction, taskId: string): Promise<
     [...owner(tx), taskId])).rows[0]!.n;
 }
 
-/** Record moni's answer and tell the owner at once (one line per task, "替你答了 N 个问题"). */
+/** Record moni's answer. Silent (W1): it goes to the task detail and an audit row, never a main-session line. */
 export async function recordProxyAnswer(tx: StoreTransaction, input: { taskId: string; revision: number; attempt: number; question: string;
   proxied: ProxiedAnswer; title: string }): Promise<string> {
   const id = randomUUID();
@@ -90,6 +91,7 @@ export async function recordProxyAnswer(tx: StoreTransaction, input: { taskId: s
       source_kind,source_ref,source_label,quote,source_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [...owner(tx), id, input.taskId, input.revision, input.attempt, cut(input.question, 400), cut(answer, 1000), source.kind, cut(source.id, 100),
       cut(source.label, 200), cut(quote, 200), cut(source.text, 4000)]);
+  // Silent (W1): MONI_ANSWERED is in the 不报 tier, so this only writes an audit row — no main-session line.
   await tellNotice(tx, { event: "MONI_ANSWERED", target: { type: "task", id: input.taskId, name: input.title }, version: id,
     detail: `问：${cut(input.question, 300)}\n答：${cut(answer, 300)}\n出处：${source.label}「${cut(quote, 100)}」` });
   await appendAudit(tx, { action: "task.question.proxied", objectType: "task", objectId: input.taskId, outcome: "SUCCEEDED",

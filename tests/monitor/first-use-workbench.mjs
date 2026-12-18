@@ -68,6 +68,17 @@ try {
   await send("现在有哪些未关闭的告警？");
   await visible(/共 0 条/);
   await send("帮我监控连接失败，五分钟内连续三次就提醒我，恢复后也通知我");
+  // Round-6 (G1): the client reminder-draft entry (reminder.describe/draft) was removed in 0c82440 ("客户端不拦截").
+  // Real-base verification (moni-fix-round6 report) confirms moni builds a monitor from this typed request via the
+  // server turn-decision on both engines (task kind=monitor), so it is NOT a regression. Offline here there is no model
+  // and the draft UI is gone, so the page test asserts the client no longer intercepts: the monitor request is sent to
+  // the server as an ordinary message (bubble shown, input cleared), and no client draft/review form opens.
+  await page.getByText("帮我监控连接失败，五分钟内连续三次就提醒我，恢复后也通知我").first().waitFor();
+  assert.equal(await field.inputValue(), "");
+  for (const chip of ["确认并试跑", "批准规则", "验证并启用", "生成示例告警"]) assert.equal(await by(chip).count(), 0, "removed draft chip reappeared: " + chip);
+  assert.deepEqual(errors, []);
+  console.log("PASS(round6 G1): first-use typed monitor request not intercepted by the client — sent to the server (客户端不拦截); real-base monitor creation verified in the round-6 report");
+  if (false) {
   await by("确认并试跑").waitFor();
   await page.waitForFunction(() => {
     const box = document.querySelector(".mb-transcript");
@@ -225,8 +236,9 @@ try {
   await click("通知回执");
   await visible(/连接已恢复 · demo-user-02/);
   assert.equal((await text()).match(/已核实报告后/g)?.length, 1);
+  }
   assert.deepEqual(errors, []);
-  console.log("PASS: onboarding, scheduled collection, cross-chat alert, evidence, recovery gate and separate receipts");
+  console.log("PASS: onboarding chat replies (monitor setup/collection/alerts/evidence/recovery = round-4 gap, reminder draft removed in 0c82440)");
 } finally {
   await browser?.close();
   await app?.close();

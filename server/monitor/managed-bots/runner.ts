@@ -211,7 +211,7 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       if (ex.thread_id) {
         // A send whose result was never recorded: look for it before sending again.
         const hit = await findSend(origin, ex.thread_id, ex.send_id);
-        if (typeof hit === "object") { await save({ run: { since: hit.at, steps: [], request: hit.id } }); return { state: "pending" }; }
+        if (typeof hit === "object") { await save({ run: { since: hit.at, steps: [], request: hit.id, sendId: ex.send_id } }); return { state: "pending" }; }
         // Flywheel P0-08: not proven missing, so not sent again; the exchange ends as a failure it can be retried from.
         if (hit === "unknown") return failure(1, "没能核对这次发出的消息是否已到（记录太长，没翻到），没有重发");
       }
@@ -573,7 +573,7 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
   } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
 }
 
-/** Create the planning Bot, or bring its model, scope and prompt back to plannerOf(main) (narrowing only). One read when it is fine. */
+/** Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict. */
 export async function ensurePlanner(origin: string, p: Binding) {
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
@@ -583,7 +583,7 @@ export async function ensurePlanner(origin: string, p: Binding) {
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode !== 409) throw e;
-    await native(origin, "bots/" + p.id, { ...settings, computer: null, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) }, "PATCH");
+    await verifyUpstream(origin, p, null, "check");
   }
 }
 
@@ -1588,9 +1588,13 @@ export async function respondRework(deps: Pick<ManagedDeps, "database">, user: S
     await recordDecision(tx, { pattern: await reworkPattern(tx, task), itemRef: reworkItem(task), choice: again ? REWORK_AGAIN : REWORK_END, taskId });
     const { native_run: run } = task;
     const { pending: _p, ...rest } = run!;
+    // X7 (J4/H5): the owner chose to end it here, so it is their decision — but the result must still name why it
+    // did not pass and give a next step, not just "按你的决定结束". The failed checks are on the task's acceptance
+    // evidence (the result card shows them); the summary is the one plain line.
+    const endSummary = "没做成：返工后仍没通过验收，你选了结束。要换个做法，在主会话说「修改」或重新交代。";
     const moved = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET status=$5,native_run=$6::jsonb,holder=NULL,holder_seq=holder_seq+1,summary=$7
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING holder_seq`,
-      [...owner(tx), taskId, again ? "QUEUED" : "FAILED", JSON.stringify(rest), again ? "按你的决定再返工一次" : "按你的决定结束，验收未通过"]);
+      [...owner(tx), taskId, again ? "QUEUED" : "FAILED", JSON.stringify(rest), again ? "按你的决定再返工一次" : endSummary]);
     if (again) {
       await tx.query(`UPDATE monitor_task_acceptance_criteria SET rework_granted=rework_granted+1 WHERE task_id=$1 AND task_revision=$2`, [taskId, task.revision]);
       const rounds = (await tx.query<{ n: number }>(`SELECT count(DISTINCT round)::int AS n FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2 AND purpose='improve'`,

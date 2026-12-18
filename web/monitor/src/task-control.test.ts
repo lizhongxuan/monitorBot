@@ -41,9 +41,13 @@ describe("按钮状态机", () => {
     // O6/P8: before the receipt the note says 暂停中, and never 执行端 (G1).
     expect(taskControls({ status: "PAUSING" }, null).note).toBe("暂停中，停下了告诉你。");
     expect(taskControls({ status: "PAUSED" }, "resume").primary).toMatchObject({ enabled: false, label: "正在继续…" });
+    // X26: the pause/resume note never narrates 「子会话」 (an internal mechanism word).
+    expect(taskControls({ status: "PAUSED" }, null).note).not.toContain("子会话");
   });
   it("暂停没有回执的 UNKNOWN 如实写未确认是否已停止，其他 UNKNOWN 写待核对", () => {
     expect(taskControls({ status: "UNKNOWN" }, null, { kind: "pause", status: "UNKNOWN" }).note).toContain(UNCONFIRMED_STOP);
+    // X26: the user-facing note never says 「执行端」.
+    expect(taskControls({ status: "UNKNOWN" }, null, { kind: "pause", status: "UNKNOWN" }).note).not.toContain("执行端");
     expect(taskControls({ status: "UNKNOWN" }, null).note).not.toContain(UNCONFIRMED_STOP);
     expect(taskControls({ status: "UNKNOWN" }, null).note).toContain("待核对");
   });
@@ -180,6 +184,13 @@ describe("确认卡片", () => {
     const [o] = confirmCards([task("NEEDS_CONFIRM")], new Map(), now);
     expect(o).toMatchObject({ kind: "ended", label: "已失效" });
     expect(o!.kind === "ended" && o!.reason).toContain("后端未提供");
+  });
+  it("H1 (X25) 刚答完的卡原地显示「你答了：…」，不另写原因", () => {
+    const answered = (t: TaskView, label: string): [string, SeenCard] =>
+      [t.id, { taskId: t.id, title: t.title, receipt: t.receipt, revision: 1, confirmation: card("a1"), answered: label }];
+    const done = task("RUNNING", { lastConfirmation: { state: "approved", at: at(9) } });
+    const [o] = confirmCards([done], new Map([answered(done, "Excel")]), now);
+    expect(o).toMatchObject({ kind: "ended", label: "你答了：Excel", reason: "" });
   });
   it("同意、拒绝和回答的请求体", () => {
     expect(confirmBody(card(), true)).toEqual({ behavior: "allow" });

@@ -2426,8 +2426,7 @@ const ROLE_CHOICES={
 function roleFmtCard(){
   const done=db.roles.fmt;
   return roleCardShell('fmt',done?'revoke-card':'blocked-card','周报素材存成 Markdown 还是 Word？','09:06 · 本周周报素材整理',
-    `<p class="said">周报素材存成哪种？你的偏好里没说过。Markdown 好改，Word 好直接发给别人。</p>
-    ${done?`<p class="picked">你答了：${esc(done)}</p>`:`<div class="row tight">${btn('Markdown','roleFmt:Markdown','primary compact')}${btn('Word','roleFmt:Word','compact')}</div>`}
+    `${done?`<p class="picked">${esc(done)}</p>`:groupedQuestions()}
     ${sourceDetails('看原话','<p class="said">周报素材要输出成 .md 还是 .docx？</p>')}`);
 }
 function roleAnswer(id,value){roleAction(ROLE_CHOICES[id].act,value)}
@@ -2506,12 +2505,14 @@ function roleRepairCard(){
 }
 // 同一轮的多题澄清一次提交。每个回复在原消息下独立更新，附件仍只在完成后展示。
 function groupedQuestions(){
-  return `<fieldset class="stack tight"><legend>导出格式</legend>
-    <label><input type="radio" name="export" required> CSV</label><label><input type="radio" name="export"> Excel</label></fieldset>
-    <fieldset class="stack tight"><legend>保留哪些列（可多选）</legend>
-    <label><input type="checkbox"> 日期</label><label><input type="checkbox"> 来源</label>
-    <textarea aria-label="补充回答" placeholder="其他要求…"></textarea></fieldset>
-    <button class="primary compact">提交回答</button>`;
+  return `<form class="stack tight" onsubmit="event.preventDefault();roleAction('roleFmt',new FormData(this).getAll('report').join(' · '))">
+    <fieldset style="border:0;padding:0"><legend>导出格式</legend>
+    <label><input type="radio" name="report" value="Markdown" required> Markdown</label>
+    <label><input type="radio" name="report" value="Word"> Word</label></fieldset>
+    <fieldset style="border:0;padding:0"><legend>附加内容（可多选，选填）</legend>
+    <label><input type="checkbox" name="report" value="进度"> 进度</label>
+    <label><input type="checkbox" name="report" value="风险"> 风险</label></fieldset>
+    <div><button type="submit" class="primary compact">提交回答</button></div></form>`;
 }
 function roleAskCard(){
   const n=roleName(),done=db.roles.ask;
@@ -4064,7 +4065,7 @@ function showDemoReply(messages){
   }
   frame(started);
 }
-// 每条消息独立显示「已接收，等待执行…」「等待模型回复…」或流式正文。不要用后发的消息替换前一条进度。
+// 每条消息独立显示「正在核对发送结果…」「已接收，等待执行…」「等待模型回复…」或流式正文。不要用后发的消息替换前一条进度。
 // 离线演示仅使用本页样例。实际对话等待时显示「正在回复…」，由模型结合上下文作答。
 const chatExamples={task:'帮我跟进候选版本的发版核对，有结论告诉我。',progress:'查看任务',explain:'连接超时和连接被拒绝有什么区别？',lookup:'现在有哪些未关闭的告警？'};
 function asksForMonitor(text){

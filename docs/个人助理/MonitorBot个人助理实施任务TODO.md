@@ -668,6 +668,19 @@
 - [ ] **只记录、本次不修**　本机代码直接回答、不进 OpenMausBot 的说法清单，「以后都自动合并」的 §4 失败，规划 Bot 写错检查脚本，返工书原文被当成教训带进别的任务。见报告第 4、5 节。
 - **验证**（worktree `.worktrees/final-polish`，测试库 `monitor_mpm_test`@55433，smoke 库 `monitor_mpmsmoke_test`，用完已删）：两次合并后各跑一遍，最后一遍 `npm test` → 96 个文件、1059 过、4 跳过；`npm run typecheck` 通过；`npm run build` 通过（只有原有的 chunk >500KB 警告）；`NODE_ENV=test npm run e2e:workbench` → 13 个脚本全过；fixture 模式 server+worker:4291 上 `npm run e2e:smoke` → 通过，`notification: DELIVERED`。
 
+### 21. 对话用例修复线第 3 轮：静默代办、答卡与结果说法（2026-12-18，分支 `fix/dialog-round3`，从 release `d36eb85` 起，合入时并最新 release `5c8f18f`；报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/moni-fix-round3-2026-12-18.md`）
+
+- [x] **X23/X24 代答·返工不告知**（`4a1e42d`）　`notice-tier` 两档改 `silent/AUDIT`，不上主会话、只进详情+审计；返工用完才走 G6。锁旧说法的 notice-tier/notice-reminders/managed 测试改并过。真测 ds+kiro：交办后主会话静默。
+- [x] **X25/H1 答卡原地变「你答了」**（`843a84b` + e2e `dde4d71`）　新增 `SeenCard.answered`，点按钮/打字/自己写答卡后卡原地变「你答了：…」留下、moni 不另发话不点名执行者、计数即时减一。真测 ds（打字「同意」）+kiro（自己写）：卡变「你答了：…」、`.mb-notice` 数=0。
+- [x] **X12/H3 有卡开着时光应声话不建任务**（`843a84b`）　`send()` 加 `bareAffirm()` 守卫。真测 ds+kiro：有卡时「可以」「好」都出 `.mb-error` 问一句、无新任务、卡不动。
+- [x] **X7 返工「按现状结束」白话**（`843a84b`）　结果改带原因+下一步；「按你的决定结束」只在真主人答卡时出。
+- [x] **K4 主 Bot 答完后只读网关查询失败不判没做完**（`b6e91a8`）　`unfinishedAfter` 跳过只读网关查询，写操作失败仍判没做完。
+- [x] **K4 真底座发现：网关活动名单下划线**（`67dc0c2`）　实测 DeepSeek 活动行记成 `moni4b6ce7a3_task_progress`（单下划线），`GATEWAY_TOOL` 只认 `mcp__…__`/`@…/`，放宽成一到两个下划线；补真实格式回归。
+- [x] **真测过的**　A/B、D1、D4/X22、D5、D8/D9、J3/D13、J1、H1/X25、H3/X12、E2、H4、D3、D11，两引擎（见报告 §3）。
+- [ ] **没稳定触发/替代验证**　I1–I6（真子 Bot 倾向自己定默认、不发问，实测 T-000004 即此）、H2、H5、J4/D10/G6、F4 复测、D15、K4 补清单的 kiro 侧——以 `proxy-answer`/`managed`/`notice-reminders`/`task-control` 单测 + `task-control-workbench` e2e 覆盖，原因见报告 §4。
+- [ ] **限制（本轮不改）**　结果卡只有「原任务（看过程）」链接，没有直达产物的「打开网页」链接（需产物文件服务+设计稿场景，不改设计稿）。kiro 把「今天天气怎么样」建成查天气任务（B 系列过度，非本轮范围，记录待查）。
+- **验证**（HEAD `dde4d71`，库 `monitor_fr3_{unit,e2e,smoke}_test`，用完清理）：`tsc` 过；`npm test` 96 文件/1063 过/4 跳过；`build` 过（仅原有 chunk 警告）；`e2e:workbench` 13 个全过；`e2e:smoke` 过。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。
@@ -717,6 +730,32 @@
 **本期技术验证**　优先核对站内提醒与任务的对应关系、主 Bot 动态创建子 Bot 的能力和本机执行端的暂停回执。记录操作系统、模型和配额对 22 项并发的影响。技术限制按实际结果记录。
 
 **验收记录要求**　版本与环境、是否模拟、输入和期望、实际动作次数、来源及任务号、回执和产物、失败与恢复结果、未通过项。改错任务、越权、重复执行、错误送达、漏报断流或旧结果冒充通过，均阻断对应功能验收。追问减少或性能改善不能抵消这些问题。
+
+### 2026-12-18 · OpenMausBot 适配复测
+
+对应[八项审计](MonitorBot与OpenMausBot适配审计-20261218.md)。本机 macOS、Node 26.13.0、OpenMausBot 0.1.198。使用独立进程、临时数据目录和合成文本。模型调用经 MonitorBot 的原生适配代码执行。浏览器另用隔离数据库和测试会话验证，未把个人文件发给模型。没有修改底座源码、日常配置或个人记忆。执行标识随机生成，临时数据在退出时删除。
+
+| 项 | 验证与结果 |
+| --- | --- |
+| 1 接收和排队 | DeepSeek 同 Bot 单执行位。恢复序列化的排队回执，46 秒时上游排队数 1，无需重发，停止前一条后后一条完成，匹配发送标识的用户消息只有一条。另用可控本地响应重测 46 秒边界。恢复过程重载回执，未重启日常服务。 |
+| 2 规划隔离 | 新任务、不同复核轮次各用独立规划 Bot，完成后核对身份再回收。受控模型检查实际请求，共用 Bot 即使关闭记忆仍带有前一条标记，隔离后不含该标记。DeepSeek 先后验证第三个规划 Bot 未复述前两条标记，并核对回收后返回 404。 |
+| 3 并发与进度 | DeepSeek 直连的长短两条请求都收到增量，短请求先完成时长请求仍在运行。受控本地 OpenAI 兼容驱动即使有两个 Bot 执行位仍按地址串行。区分回执核对、等待执行、等待回复和增量正文，保留底座容量限制。 |
+| 4 停止与改要求 | DeepSeek 取消指定排队项，迟到停止返回 409，新请求继续。按请求快照停止当前项得到 stopped。Kiro 同线程中途改要求，原轮留下停止记录，新轮以独立请求完成 W3C 搜索。 |
+| 5 成组澄清 | DeepSeek 一次生成格式单选和列名多选，两题一次提交，复述包含三项选择。浏览器核对缺必答项时不可提交、完整答案对应一个请求。非法选项、重复项和未知协议另用单测。 |
+| 6 错误处理 | 真实进程拒绝格式错误的发送标识，保留 HTTP 400。403、409、413、429、500、503、断连和重试时间另用故障模拟，明确拒绝与结果待核对分开，不回显上游错误体。 |
+| 7 来源详情 | Kiro 的 web_search 预览能恢复 3 个来源，读取同线程同消息工具详情能恢复 10 个。数字仅代表可解析出处。另测详情不匹配、跨消息访问和不完整链接。 |
+| 8 多路输出 | 真实 DeepSeek 两路分别收取，含先订阅后绑定线程的请求。浏览器用合成事件复测逆序完成、草稿和切换。数据库回归覆盖目标和附件轮次的流标识及成员隔离，未向外部模型上传附件。 |
+
+相关 11 个测试文件共 249 项通过，`npm run build` 通过，Vite 提示主包大于 500 kB。`assistant-workbench.mjs` 和 `result-card-workbench.mjs` 均通过。未跑全库测试。
+
+复测使用 [真实适配脚本](../../scripts/omb-live.mjs) 与 [本地协议对照](../../scripts/openmausbot-contract.mjs)。本地设置 `OMB_SOURCE` 指向已安装的底座目录。真实脚本读取环境变量 `DEEPSEEK_API_KEY`，`--kiro` 需要已登录的本机 Kiro。`--long-queue` 要求前一条在 46 秒时仍运行，模型提前结束时单独用受控对照的 `--hold` 验证。短请求能否先完成受模型延迟影响。
+
+```sh
+node --experimental-strip-types scripts/omb-live.mjs --kiro --long-queue
+node --experimental-strip-types scripts/openmausbot-contract.mjs --hold
+node --experimental-strip-types scripts/openmausbot-contract.mjs --isolated
+node --experimental-strip-types scripts/openmausbot-contract.mjs --two-threads
+```
 
 ## 开发准备 Prompt
 

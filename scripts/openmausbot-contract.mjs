@@ -54,7 +54,7 @@ const modelServer = createServer(async (req, res) => {
   if (tag === "SECOND") secondReachedModel = true;
   if (tag === "FIRST") reachedModel = true;
   if (tag === "SECOND") {
-    sawFirstInSecond ||= request.includes("MBPROBE-FIRST");
+    sawFirstInSecond ||= JSON.stringify(body.messages).includes("MBPROBE-FIRST");
     console.log("second prompt", {
       recentWorkBlock: request.includes("Your recent work"),
       recallBlock: request.includes("end of recalled passages"),
@@ -96,7 +96,9 @@ try {
     await sleep(200);
     if (await native(origin,"instances").catch(()=>null)) break;
   }
-  const profile = plannerOf({id:randomUUID(),instanceId,model,intensity:""}, "openai-compat");
+  const isolated=process.argv.includes("--isolated");
+  const main={id:randomUUID(),instanceId,model,intensity:""};
+  const profile = plannerOf(main, "openai-compat", isolated?"first":undefined);
   await ensurePlanner(origin,profile);
   console.log("late stop reaches new turn", {
     withoutTurnId:stopReachesLiveTurn(undefined,"next"),
@@ -114,7 +116,8 @@ try {
   }
   if (control) await native(origin,"bots/"+profile.id,{memoryEnabled:false},"PATCH");
   console.log("planner memory",control?"off":"default",(await native(origin,"bots/"+profile.id+"?messages=0")).bot.memoryEnabled);
-  async function send(tag) {
+  async function send(tag,bot=profile) {
+    const profile=bot;
     const turnId = randomUUID();
     const call = {profile,turnId,thread:null,task:null};
     const result=await nativeSubmit(origin,{...call,message:"MBPROBE-"+tag,beforeSend:thread=>streams.start(origin,thread,profile.id,turnId)});
@@ -132,7 +135,9 @@ try {
   streams.subscribe(first.turnId,first.thread,first.run.request)?.on("data",s=>stream+=s);
   for (let i=0;i<100 && !reachedModel;i++) await sleep(100);
   if (!reachedModel) throw Error("First prompt never reached the local model");
-  const second=await send("SECOND");
+  const next=isolated?plannerOf(main,"openai-compat","second"):profile;
+  if(isolated)await ensurePlanner(origin,next);
+  const second=await send("SECOND",next);
   assert.notEqual(first.thread,second.thread);
   // Two Bot slots do not imply two provider slots on the loopback driver.
   await sleep(capacity===2 ? 2500 : 600);
@@ -141,8 +146,19 @@ try {
   console.log("second receipt", {queued:second.run.queued, request:!!second.run.request});
   const before=await read(second);
   console.log("second before release",before);
-  if (capacity===2) assert.ok(before.seen && !before.queued,"Second thread did not start");
+  assert.equal(before.status,"WORKING");
+  if (capacity===2 || isolated) assert.ok(before.seen && !before.queued,"Second thread did not start");
   else assert.ok(second.run.queued && before.queued===1,"Queue condition was not created");
+  if(process.argv.includes("--hold")){
+    assert(second.run.queueId);
+    const stored=JSON.stringify(second.run);
+    await sleep(46000);
+    second.run=JSON.parse(stored);
+    const reloaded=await read(second);
+    console.log("restored after 46s",reloaded);
+    assert.equal(reloaded.status,"WORKING");
+    assert.equal(reloaded.queued,1);
+  }
   gate.resolve();
   for(const call of [first,second]) {
     for(let i=0;i<50;i++) {
@@ -157,11 +173,13 @@ try {
     }
   }
   console.log("first thread marker in second model input",sawFirstInSecond);
+  if(isolated)assert(!sawFirstInSecond);
   const path="bots/"+profile.id+"/messages";
   const invalid={threadId:first.thread,sendId:"short",text:"MBPROBE-BAD-ID"};
   const response=await fetch(origin+"/api/"+path,{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(invalid)});
   await response.body?.cancel();
   const mapped=await native(origin,path,invalid).then(()=>"accepted",e=>e.statusCode);
+  assert.equal(mapped,response.status);
   console.log("invalid sendId", {upstream:response.status,mapped});
 } finally {
   gate.resolve();
