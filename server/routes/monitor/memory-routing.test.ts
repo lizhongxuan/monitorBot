@@ -99,14 +99,33 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     return made.id;
   });
   const setStatus = (id: string, status: string) => tx(t => t.query("UPDATE monitor_tasks SET status=$2 WHERE id=$1", [id, status]));
-  // While the main session is busy (not primary), as on the real base, so "answer" is offered.
   const say = (message: string) => tx(async t => (await routing.beginRouting(t, actor, { chat, bot: "dev", message, requestId: randomUUID(),
     digest: "a".repeat(64), semantic: true, primary: false, targets: await routing.activeTargets(t, chat, true) })).routingId);
-  const decide = (id: string, choice: Choice | undefined) => tx(t => routing.finishRouting(t, actor, origin, id, choice, true));
+  // L0 review 7.3 (test problem 1): as the worker does (cm:712), the planning message is built from the database first. It
+  // sets primary (no other turn of this chat running) and shortAnswer; a recheck builds it again. Only then does the
+  // planner's stubbed output land. Before, primary:false was given with nothing running, so a hand-over could not be busy.
+  const plan = (id: string) => tx(async t => {
+    const row = await routing.readPending(t, id, true);
+    if (row?.routing.state === "start") await routing.planningMessage(t, row);
+  });
+  const decide = async (id: string, choice: Choice | undefined) => {
+    await plan(id);
+    return tx(t => routing.finishRouting(t, actor, origin, id, choice, true));
+  };
   const turn = (id: string) => tx(async t => (await t.query<{ answer: string | null; status: string; routing: { state: string; action?: string; rechecked?: boolean;
-    candidates?: { id: string }[] } }>("SELECT answer,status,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
+    primary?: boolean; candidates?: { id: string }[] } }>("SELECT answer,status,routing FROM monitor_chat_turns WHERE id=$1", [id])).rows[0]!);
   // A turn handed to the main Bot stays SUBMITTING here (no native run in this test); put it back so the next one can start.
   const settle = (id: string) => tx(t => t.query("UPDATE monitor_chat_turns SET status='READY' WHERE id=$1", [id]));
+  // A turn left to be read again blocks the next one's planning message (cm:621-624); close it after the assertion.
+  const close = (id: string) => tx(t => t.query(`UPDATE monitor_chat_turns SET routing=routing||'{"state":"done"}'::jsonb WHERE id=$1`, [id]));
+  // A turn the main Bot is really working on, as chat.ts leaves it: WORKING, its routing done.
+  const running = () => tx(async t => {
+    const id = (await routing.beginRouting(t, actor, { chat, bot: "dev", message: "帮我查一下今天的天气", requestId: randomUUID(),
+      digest: "b".repeat(64), semantic: true, primary: true, targets: [] })).routingId;
+    await t.query("UPDATE monitor_chat_turns SET status='WORKING',routing=$2 WHERE id=$1", [id, { state: "done", action: "chat" }]);
+    return id;
+  });
+  const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
   const number = async (turnId: string, taskId: string) => (await turn(turnId)).routing.candidates!.findIndex(c => c.id === taskId) + 1;
   const status = (id: string) => tx(async t => (await t.query<{ status: string }>("SELECT status FROM monitor_tasks WHERE id=$1", [id])).rows[0]!.status);
   const taskCount = () => tx(async t => (await t.query("SELECT 1 FROM monitor_tasks")).rowCount);
@@ -137,22 +156,56 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     expect((await turn(plain)).answer).toBe("好的，李老板。");
   });
 
-  it("② a 「记住了」 that is true (already saved) is not read again", async () => {
+  it("② 7.2: nothing already saved makes an answer's 「记住了」 true: the answer saved nothing in this turn", async () => {
+    // The old value fooled the 「already saved」 check (L0 review §2): 李老板 and 不吃香菜 were in both the words and the answer.
     await tx(t => savePreference(t, { topic: "称呼", value: "称呼主人为「李老板」", project: "" }, "chat"));
-    const id = await say("以后都叫我李老板，记住");
-    await decide(id, { action: "answer", text: "好的李老板，记住了，以后都这么称呼您。" });
-    expect(await turn(id)).toMatchObject({ answer: "好的李老板，记住了，以后都这么称呼您。", routing: { state: "done", action: "answer" } });
-    // But a true name does not cover another thing said in the same reply: 香菜 is not saved, so it is read again.
-    const other = await say("记住我不喝咖啡");
-    await decide(other, { action: "answer", text: "记住了，李老板——您不喝咖啡。" });
-    expect(await turn(other)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
+    await tx(t => savePreference(t, { topic: "饮食", value: "不吃香菜", project: "" }, "chat"));
+    for (const [said, answer] of [
+      ["别叫我李老板了，叫我王总", "好的王总，记住了，以后不叫您李老板了。"],
+      ["记住我不吃香菜，也不吃葱", "记住了，您不吃香菜也不吃葱。"],
+      ["记住我不喝咖啡", "记住了，李老板——您不喝咖啡。"],
+      // Saved already, and still read again: only the main Bot's save makes 「记住了」 true (one more turn, never a false one).
+      ["以后都叫我李老板，记住", "好的李老板，记住了，以后都这么称呼您。"],
+    ] as const) {
+      const id = await say(said);
+      await decide(id, { action: "answer", text: answer });
+      expect(await turn(id), said).toMatchObject({ answer: null, routing: { state: "start", rechecked: true } });
+      await close(id);
+    }
+    // Said again, the rename goes to the main Bot as a preference (it saves 王总 with its tool, then says so).
+    const rename = await say("别叫我李老板了，叫我王总");
+    await decide(rename, { action: "answer", text: "好的王总，记住了，以后不叫您李老板了。" });
+    await decide(rename, { action: "answer", text: "好的王总，记住了。" });
+    expect(await turn(rename)).toMatchObject({ answer: null, status: "SUBMITTING", routing: { state: "done", action: "preference" } });
+    await settle(rename);
+  });
+
+  it("② 7.3: with another turn really running, the preference is not lost silently: moni says so in Codex X17's words", async () => {
+    const busy = await running();
+    const id = await say("记住我不吃葱");
+    await decide(id, { action: "answer", text: "记下了：你不吃葱。" });
+    expect(await turn(id)).toMatchObject({ answer: null, routing: { state: "start", rechecked: true, primary: false } });
+    await decide(id, { action: "answer", text: "记下了：你不吃葱。" });
+    expect(await turn(id)).toMatchObject({ answer: BUSY_PREFERENCE, status: "READY", routing: { state: "done", action: "busy" } });
+    // The planner's own preference action while busy says the same, not 「当前有其他请求正在执行……」.
+    const asked = await say("以后结果都给我 CSV");
+    await decide(asked, { action: "preference" });
+    expect(await turn(asked)).toMatchObject({ answer: BUSY_PREFERENCE, routing: { state: "done", action: "busy" } });
+    // Neighbour: another busy hand-over keeps its own words.
+    const other = await say("你写一段长一点的自我介绍");
+    await decide(other, { action: "chat" });
+    expect((await turn(other)).answer).toBe("当前有其他请求正在执行，请明确要查询或修改的内容。");
+    await settle(busy);
   });
 
   it("③ 「忘掉我的称呼」 cancels nothing and makes no task: the revoke card opens with the name picked", async () => {
     // seg3: the rename had become a task; 「忘掉我的称呼」 was then read as cancelling it.
     const rename = await task("把称呼从李老板更正为王总", "其实我姓王，叫我王总");
+    // L0 review 7.9: this test saves its own name, so it also holds when run alone.
+    await tx(t => savePreference(t, { topic: "称呼", value: "称呼主人为「李老板」", project: "" }, "chat"));
     await tx(t => savePreference(t, { topic: "饮食", value: "不吃香菜", project: "" }, "chat"));
     const forget = await say("忘掉我的称呼");
+    await plan(forget);
     await decide(forget, { action: "cancel", target: await number(forget, rename), evidence: "忘掉我的称呼" });
     expect(await status(rename)).toBe("RUNNING");
     expect(await turn(forget)).toMatchObject({ answer: REVOKE_PROMPT, routing: { state: "done", action: "revoke" } });
@@ -169,6 +222,42 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     expect(await turn(again)).toMatchObject({ answer: REVOKE_PROMPT, routing: { action: "revoke" } });
     expect(await taskCount()).toBe(before);
     await setStatus(rename, "DONE");
+  });
+
+  it("③ 7.1: another request in the same message is still done; only words asking just to forget become the card", async () => {
+    const before = (await taskCount())!;
+    // The planner quotes the whole message for its one item (单项用完整新消息): the list is made, not swallowed.
+    const whole = await say("忘掉我的称呼，再帮我做一份水果清单");
+    await decide(whole, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼，再帮我做一份水果清单" }] });
+    expect((await turn(whole)).routing.action).toBe("work");
+    expect(await taskCount()).toBe(before + 1);
+    // The forget half was not done, and moni says so instead of 「忘掉了」 or nothing.
+    expect((await turn(whole)).answer).toContain(routing.FORGET_SKIPPED);
+    // Split in two: the forget item makes no task (it is not work); the other item does.
+    const split = await say("忘掉我的称呼，再帮我整理一份蔬菜清单");
+    await decide(split, { action: "work", items: [{ kind: "task", quote: "忘掉我的称呼" }, { kind: "task", quote: "再帮我整理一份蔬菜清单" }] });
+    expect(await taskCount()).toBe(before + 2);
+    expect((await turn(split)).answer).toContain(routing.FORGET_SKIPPED);
+    // 「别管甲表了」 still cancels 甲表, with the cancel words or the whole message as evidence.
+    const a = await task("甲表合并", "交办：合并甲表"), b = await task("乙表合并", "交办：合并乙表");
+    const one = await say("别管甲表了，顺便忘掉我的称呼");
+    await plan(one);
+    await decide(one, { action: "cancel", target: await number(one, a), evidence: "别管甲表了" });
+    expect(await status(a)).toBe("PAUSING");
+    expect((await turn(one)).answer).toContain(routing.FORGET_SKIPPED);
+    const all = await say("别管乙表了，顺便忘掉我的称呼");
+    await plan(all);
+    await decide(all, { action: "cancel", target: await number(all, b), evidence: "别管乙表了，顺便忘掉我的称呼" });
+    expect(await status(b)).toBe("PAUSING");
+    await tx(t => t.query("UPDATE monitor_tasks SET status='DONE' WHERE status<>'DONE'"));
+  });
+
+  it("③ 7.1 words: forgetOnly reads the planner's evidence or quote", () => {
+    for (const w of ["忘掉我的称呼", "帮我忘掉我的称呼吧", "顺便忘掉我的称呼", "忘掉我的称呼，好吗", "别记我的偏好了。谢谢"])
+      expect(routing.forgetOnly(w), w).toBe(true);
+    for (const w of ["忘掉我的称呼，再帮我做一份水果清单", "忘掉我的称呼再帮我做一份水果清单", "别管甲表了，顺便忘掉我的称呼",
+      "别管甲表了", "再帮我做一份水果清单", ""])
+      expect(routing.forgetOnly(w), w).toBe(false);
   });
 
   it("③ neighbours: 「X」不要了 and 「忘掉这件任务」 still cancel the task they name", async () => {

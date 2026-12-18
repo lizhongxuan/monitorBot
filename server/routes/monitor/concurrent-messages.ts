@@ -11,7 +11,7 @@ import { splitDelegation } from "./demo/delegation.ts";
 import { looksLikeRowRule } from "../../monitor/managed-bots/selection-input.ts";
 import { tableLines } from "../../monitor/task-handoff.ts";
 import { taskBudgetLeft } from "../../monitor/model-budget.ts";
-import { readChoice, reviewLookup, type Choice } from "./turn-decision.ts";
+import { readChoice, reviewLookup, type Choice, type WorkItem } from "./turn-decision.ts";
 import { quotedFile, viewDelivery, type FileReply } from "./quoted-file.ts";
 import type { TimelineOrder } from "./timeline.ts";
 import { ensurePlanner, plannerOf, retirePlanner } from "../../monitor/managed-bots/runner.ts";
@@ -51,17 +51,15 @@ export function claimsControl(message: string, answer: string) {
 const MEMORY_ASKED = /记住|记下|记一下|记着|帮我记|以后|今后|往后|从现在起|别再|叫我|称呼我|我叫|我姓|我不吃|我不喝|我喜欢|我不喜欢/;
 const MEMORY_CLAIMED = /记住了|记下了|记下来了|记好了|已记|已经记|会记住|记着呢|我记着|我会记|写进(?:了)?偏好|存(?:下|好)了|以后(?:我)?(?:就|都)?(?:这么|这样)(?:称呼|叫)|以后(?:我)?(?:就|都)(?:叫你|称呼你|给你|按)|以后.{0,8}都(?:用|给|按|会)/;
 const QUESTION = /[吗嘛？?]\s*$/;
-/** An answer that says something was remembered, to a request to remember it (nothing is saved by an answer). */
+/**
+ * An answer that says something was remembered, to a request to remember it. An answer saves nothing, so its claim is
+ * never true in this turn, whatever is saved already (L0 review 7.2: 「别叫我李老板了，叫我王总」 passed on the old 李老板).
+ */
 export function claimsMemory(message: string, answer: string) {
   return MEMORY_ASKED.test(message) && !DISCUSSION.test(message) && !QUESTION.test(message) && MEMORY_CLAIMED.test(answer);
 }
-/** The answer's claim is already true: a saved preference's core words are both in what the owner said and in the answer. */
-async function alreadyRemembered(tx: StoreTransaction, message: string, answer: string) {
-  return (await preferencesFor(tx)).some(p => {
-    const core = (p.value.match(/[「“"]([^」”"]{2,})[」”"]/)?.[1] ?? p.value).trim();
-    return core.length >= 2 && message.includes(core) && answer.includes(core);
-  });
-}
+/** Codex X17's words (fix/dialog-round7 2afed63, chat.ts:517): a preference said while the main Bot is busy is not saved yet. */
+export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
 // Memory L0 ③ (R0a seg3, seg7): 「忘掉我的称呼」 cancelled the rename task, or became a task of its own. It is about what
 // moni remembers. Until forgetting is designed (D5) it opens the existing revoke card, the named preference picked.
 const FORGET_ASKED = /忘掉|忘记|忘了吧|别记|不要记|不用记|别再记|删掉你记/;
@@ -74,6 +72,18 @@ export function forgetsMemory(message: string) {
   if (!FORGET_ASKED.test(message) || OWNER_FORGOT.test(message) || DISCUSSION.test(message) || QUESTION.test(message)) return false;
   return MEMORY_THING.test(message) || (!TASK_THING.test(message) && OWNER_THING.test(message));
 }
+// L0 review 7.1: only words that ask for nothing but forgetting become the revoke card, so 「忘掉我的称呼，再帮我做一份水果清单」
+// still makes the list. shortcut: clauses split on punctuation and a fixed list of joining words; L2's forget action replaces it.
+const JOINED = /再帮|再给|再做|再把|然后|顺便|另外|还有|并且|同时|接着|以及/;
+const LEADING = /^(?:顺便|另外|还有|然后|并且|同时|接着|以及|也|再)+/;
+const FILLER = /^(?:好吗|好不好|行吗|可以吗|谢谢|谢了|麻烦了|麻烦你了|拜托了|吧|啊|呀|呢|哦|嗯|就这样)$/;
+/** The planner's cancel evidence or task quote asks only to forget something moni remembers. */
+export function forgetOnly(words: string) {
+  const parts = words.split(/[，,。；;！!？?、\s]+/).map(p => p.replace(LEADING, "")).filter(Boolean);
+  return parts.some(p => FORGET_ASKED.test(p)) && parts.every(p => FILLER.test(p) || (FORGET_ASKED.test(p) && !JOINED.test(p)));
+}
+/** Said after the rest of the message was done, when its forget part was not (L2 will do both). */
+export const FORGET_SKIPPED = "要我忘掉的那句这次没处理，单独再说一次就行。";
 /** The revoke card picks the newest change; a preference the owner named (its topic in the words) is picked instead. */
 async function namedPreference(tx: StoreTransaction, message: string) {
   return (await liveChanges(tx)).find(c => {
@@ -320,7 +330,8 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
     WHERE ${scoped} AND id=$4 AND ${personalChatSql} AND bot_id=$5
       AND NOT EXISTS(SELECT 1 FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND status NOT IN ('READY','FAILED'))`,
     [...keys,botId])).rows[0];
-  if (!chat) return complete(tx,actor,row,"当前有其他请求正在执行，请明确要查询或修改的内容。","busy");
+  // L0 review 7.3: in personal mode this is where a busy preference lands (chat.ts:577 is not reached); say it was not saved.
+  if (!chat) return complete(tx,actor,row,choice.action==="preference" ? BUSY_PREFERENCE : "当前有其他请求正在执行，请明确要查询或修改的内容。","busy");
   let message=row.message;
   if (choice.action==="chat") {
     const missing=row.reply_to ? [] : await previousMessages(tx,row.chat_id,row.id,true);
@@ -367,7 +378,8 @@ async function startReply(tx:StoreTransaction, actor:Actor, origin:string, row:R
 async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, row: Row, choice: Choice | undefined, learning: boolean,
     workspaceRoot?:string):Promise<Dispatch|void> {
   const keys=owner(tx);
-  const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text,action,id);
+  let tail="";
+  const finish=(text: string, action="ask", id?: string) => complete(tx,actor,row,text+tail,action,id);
   if (!choice) return finish(row.routing.semantic ? "我没能核对这条消息，未执行操作。请重新发送。" : unclear);
   // Probe Pa2 (r24d): a pasted table to be written to a file, answered in chat, had the main Bot do it itself and stop
   // at a card the server could not check. It is the one task the message asks for.
@@ -378,9 +390,17 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   if (choice.action==="work" && NEW_COPY.test(row.message))
     choice={...choice,items:choice.items.map(i=>i.kind!=="edit" ? i : row.reply_to?.file
       ? {kind:"task",quote:i.quote,inputs:[i.source]} : {kind:"task",quote:i.quote})};
-  // Memory L0 ③: forgetting what moni remembers is neither cancelling a task nor a new one (see forgetsMemory).
-  if (row.routing.semantic && !row.reply_to && forgetsMemory(row.message) && (choice.action==="cancel" ||
-      (choice.action==="work" && choice.items.length===1 && choice.items[0]!.kind==="task"))) choice={action:"revoke"};
+  // Memory L0 ③: forgetting what moni remembers is neither cancelling a task nor a new one (see forgetsMemory). Review 7.1:
+  // only the planner's words that ask for nothing else become the revoke card; another request in the message is still
+  // done (a forget item is dropped from the work), and moni says the forget part was not.
+  if (row.routing.semantic && !row.reply_to && forgetsMemory(row.message) && (choice.action==="cancel" || choice.action==="work")) {
+    const forgetItem=(i:WorkItem)=>i.kind==="task" && !i.inputs && forgetOnly(i.quote);
+    if (choice.action==="work" ? choice.items.every(forgetItem) : forgetOnly(choice.evidence)) choice={action:"revoke"};
+    else {
+      tail=FORGET_SKIPPED;
+      if (choice.action==="work") choice={...choice,items:choice.items.filter(i=>!forgetItem(i))};
+    }
+  }
   // The decision was made outside the transaction. An unseen or revised
   // candidate could already cover this request, including a new query.
   if (row.routing.semantic && ["work","lookup","file","inspect","preference"].includes(choice.action)) {
@@ -465,10 +485,9 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     // R2e: an answer never pauses or cancels anything, so it may not say it did. Read once more, then say so plainly.
     if (choice.action==="answer" && claimsControl(row.message,choice.text))
       return row.routing.rechecked ? finish(notDone) : reconsider(tx,actor,row);
-    // Memory L0 ②: an answer saves nothing, so it may not say it remembered (unless that is already saved). Read once
-    // more; said again, the main Bot gets it as a preference: it saves with its tool and only then says so (soul).
-    if (row.routing.semantic && choice.action==="answer" && claimsMemory(row.message,choice.text) &&
-        !await alreadyRemembered(tx,row.message,choice.text))
+    // Memory L0 ②: an answer saves nothing, so it may not say it remembered, even what is saved already (review 7.2). Read
+    // once more; said again, the main Bot gets it as a preference: it saves with its tool and only then says so (soul).
+    if (row.routing.semantic && choice.action==="answer" && claimsMemory(row.message,choice.text))
       return row.routing.rechecked ? startReply(tx,actor,origin,row,{action:"preference"}) : reconsider(tx,actor,row);
     // Only an actual question from the planner can carry monitor context into the next turn.
     return finish(choice.action==="answer" ? routedAnswer(row.message,choice.text) : choice.text,
