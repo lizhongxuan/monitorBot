@@ -453,4 +453,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect(r.body).not.toMatch(/[\u0000-\u0009\u000b-\u001f]/);
     expect(r.body.split("\n")[0]).toContain("已完成，持续监控中");
   });
+
+  it("flywheel S6: a done item whose file changed after the pass is told as such and not counted as 完成", () => {
+    const base = { acceptance: "PASSED", kind: "task", revision: 1, summary: "独立验收通过（2 项检查）", status: "DONE" };
+    const r = goalReminder({ title: "两件" }, [{ ...base, id: "a", receipt: "T-000001", title: "甲" },
+      { ...base, id: "b", receipt: "T-000002", title: "乙", changed: "result.json 在验收后被改过，现在这份没核对过" }]);
+    expect(r.title).toBe("「两件」2 件都有结果：1 件完成，1 件验收后被改过");
+    expect(r.body.split("\n")[1]).toBe("2. T-000002「乙」 · 验收后被改过：result.json 在验收后被改过，现在这份没核对过");
+  });
 });
