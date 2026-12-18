@@ -1386,6 +1386,20 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .inline-review .permission-scope,.review-pane .permission-scope{color:var(--muted);font-size:13px;font-weight:400}
 .inline-review .card-title{font-size:16px}
 .inline-review .said{font-weight:400}
+/* 生命感首版 · 演示路线：只用样式变量，暗色跟着变。示例切换条是设计稿专用，虚线框和产品界面分开。 */
+.live-demo-box{display:grid;gap:7px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:12.5px;line-height:1.5}
+.live-demo-head{font-weight:600}
+.live-demo{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+.live-demo>small{min-width:5em;font-size:12px}
+.live-demo .chip{min-height:30px;padding:3px 10px;font-size:12.5px;text-align:left}
+.bubble .live-impact,.bubble .live-after,.bubble .live-go{display:block;margin-top:3px}
+.bubble .live-impact{color:var(--ink);font-weight:550}
+.bubble .live-after{color:var(--green);font-weight:550}
+.unknown.live-after svg{color:var(--green)}
+.unknown.live-impact span{display:grid;gap:2px}
+.unknown.live-impact small{color:var(--muted);font-size:12px}
+.incident-view .live-demo-box{margin-top:18px}
+.chat-bubble .row.live-links{opacity:1}
 </style>
 </head>
 <body>
@@ -1468,7 +1482,9 @@ const specs={
   stock:{name:'库存低于安全线',domain:'供应链',scope:'华东仓 · SKU-17',source:'库存快照',key:'warehouseId + sku',skill:'库存核验',condition:'可用库存 < 20 件',example:'华东仓 SKU-17 的可用库存低于 20 件时提醒。',sample:'SKU-17 可用 12 件'},
   pay:{name:'支付监控',domain:'财务',scope:'支付流水',source:'支付流水',key:'payId',skill:'支付核对',condition:'单笔支付 ≥ 5000 元',example:'单笔支付到 5000 元时提醒我。',sample:'P-3301 · 6200 元',push:true},
   // D9：靠 GitHub 插件读数据。缺插件时是一条「缺的数据来源」（gap: github）。
-  github:{name:'GitHub 提交监控',domain:'研发',scope:'GitHub · zhongxuan-li/monitorBot · main 分支',source:'GitHub 提交记录',key:'repo + sha',skill:'提交核对',condition:'main 分支有新提交',example:'帮我盯 GitHub 提交，main 分支有新提交就告诉我。',sample:'a91c3e2 · 修登录超时',gap:'github'}
+  github:{name:'GitHub 提交监控',domain:'研发',scope:'GitHub · zhongxuan-li/monitorBot · main 分支',source:'GitHub 提交记录',key:'repo + sha',skill:'提交核对',condition:'main 分支有新提交',example:'帮我盯 GitHub 提交，main 分支有新提交就告诉我。',sample:'a91c3e2 · 修登录超时',gap:'github'},
+  // 生命感首版（演示路线）：演示前就在跑的那条监控。moni 只是把「开场前有变化告诉我」接到它上面，不另建监控。
+  demo:{name:'演示环境测试',domain:'研发',scope:'演示环境 · 退款、查单',source:'本机测试结果',key:'caseId + runId',skill:'测试结果核对',condition:'退款或查单用例没通过',example:'演示环境的退款、查单测试没通过时提醒我。',sample:'退款审批 · 第 3 步没等到结果'}
 };
 // 每个配置版本冻结采集对象、来源、授权引用和 Skill。
 function targetOf(c){return c.userId||specs[c.type].scope}
@@ -1754,6 +1770,8 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
     mainChat().messages.push(['me',MODEL_ERR_ASK,null,null,'10:58'],['bot','','modelErr',['kiro',MODEL_ERR_ANSWER,'10:58']]);
     db.modelErrSeed=true;
   }
+  // 生命感首版：演示路线（周四交代 → 周五异常 → 开场白 → 十点结束）。放在主会话最后，打开就能看到。
+  liveSeed();
   for(const t of db.chats)if(t.time)for(const row of t.messages)row[4]??=t.time;
   mainChat().bot='B1';mainChat().title='主会话';
   for(const e of db.events)if(e.silent&&!e.silentUntil)e.silentUntil=Date.now()+3600000;
@@ -3778,6 +3796,151 @@ function mineAction(key,id){
   }
 }
 // ===== 按人调（D8–D10）结束 =====
+// ===== 生命感首版 · 演示路线（MonitorBot生命感设计方案 §1.1、§3.1、§3.3、§7.2）=====
+// 只画一件新事：昨天的建议依赖一条已在跑的监控，今天监控发现前提变了。原异常照常发；
+// 本人看这条异常时多一行影响说明；再写开场白时不沿用失效的建议；十点后这条跟进结束。
+// 接法照 D8–D10：段外包一层，不改共用段。示例切换条只在设计稿里有，用来看几种情况。
+const LIVE_EVT='EVT-2412',LIVE_JOB='JOB-12',LIVE_TITLE='明早十点演示：挑流程，开场前盯着';
+const LIVE_ASK='明早十点演示，帮我挑条流程。开场前有变化告诉我。';
+const LIVE_ASK_TWO='明天演示，帮我挑条流程。开场前有变化告诉我。';
+// 交办回复从 server/routes/monitor/chat.ts delegationAnswer 现有的「跑通后每 N 分钟检查一次，有变化就提醒你」改起：
+// 只多写范围（哪些测试）、条件（本机运行时）和截止（到明早 10:00 为止）。接不到的变化当场说清。
+const LIVE_HAND={
+  ok:'好，2 件同时做：\n1. 「挑演示流程」 · 先把退款和查单各跑一遍\n2. 「开场前盯着演示环境测试」 · 跑通后到明早 10:00 为止，本机运行时每 5 分钟检查一次，有变化就提醒你\n流程挑好就告诉你。',
+  partial:'好，2 件同时做：\n1. 「挑演示流程」 · 先把退款和查单各跑一遍\n2. 「开场前盯着演示环境测试」 · 跑通后到明早 10:00 为止，本机运行时每 5 分钟检查一次退款测试，有变化就提醒你\n查单测试还没接进来，它有变化我接不到。流程挑好就告诉你。',
+  two:'十点的客户演示，还是下午的内部演练？'
+};
+const LIVE_RESULT={
+  ok:'退款和查单都跑通了。我建议演示退款，能多展示一步审批。明早十点前，本机运行时每 5 分钟检查一次，有变化我会告诉你。',
+  partial:'退款和查单都跑通了。我建议演示退款，能多展示一步审批。明早十点前，本机运行时每 5 分钟检查一次退款测试，有变化我会告诉你。查单测试还没接进来，它有变化我接不到。'
+};
+// 开场白：第一版末尾说一次为什么没写死路线；「知道了」之后连改三次，三版都不提退款，也不再重复解释。
+const LIVE_OPEN={
+  askOpen:{me:'帮我写一下十点的开场白。'},
+  open1:{bot:'“大家上午好，今天我们从一位客户的订单出发，看看服务人员怎样查到处理进度、跟进下一步。”\n\n我先没写死演示路线，最近一次退款审批测试没通过。'},
+  ask2:{me:'知道了，再短一点。'},
+  open2:{bot:'“大家上午好，今天从一位客户的订单出发，看服务人员怎样跟进处理。”'},
+  ask3:{me:'开头加一句谢谢大家来。'},
+  open3:{bot:'“谢谢大家抽空来。今天从一位客户的订单出发，看服务人员怎样跟进处理。”'},
+  ask4:{me:'口气再轻松一点。'},
+  open4:{bot:'“谢谢大家来！咱们就从一位客户的订单说起，看看服务人员怎么一步步跟进。”'},
+  cancelAsk:{me:'演示取消了。',end:true},
+  cancelAck:{bot:'好，演示这条跟进停了。「演示环境测试」这条监控照常跑，有异常照常告诉你。',end:true}
+};
+const LIVE_EVT_LOG=[['09:12','收到测试结果 · 退款审批用例第 3 步没通过'],['09:12','建立工单 · 风险 · 每 5 分钟 · v1']];
+function liveJob(){
+  return {id:LIVE_JOB,agent:true,bot:'B1',state:'已完成',title:LIVE_TITLE,goal:LIVE_ASK,config:{condition:LIVE_ASK},results:[],seen:true,origin:MAIN_CHAT,
+    updatedAt:Date.now()-30*60000,log:[['12/17 16:20','收到你的请求'],['12/18 10:00','到点了，这条跟进已结束']]};
+}
+function liveSeed(){
+  db.live??={thu:'ok',fri:'fail',who:'me',end:'time'};
+  if(db.liveSeed)return;
+  db.liveSeed=true;
+  let m=roleMon('demo');
+  if(!m){
+    m=seedMonitor('demo',`REQ-${String(db.monitors.length+1).padStart(3,'0')}`,'12/16',true);
+    m.originals=[{text:specs.demo.example,source:'监控需求',time:'12/16'}];db.monitors.push(m);
+  }
+  if(!incident(LIVE_EVT)){
+    const e=makeEvent(LIVE_EVT,m,'退款审批测试失败','周五 09:12','风险','演示环境 · 退款审批用例第 3 步没通过：提交审批后 30 秒没等到结果。');
+    e.log=copy(LIVE_EVT_LOG);db.events.unshift(e);db.seq=Math.max(db.seq,2413);
+  }
+  if(!jobFor(LIVE_JOB))db.jobs.push(liveJob());
+  const at=(time,row)=>{row[4]=time;return row};
+  mainChat().messages.push(['demo','','live',['switch']],
+    at('周四 16:20',['me',LIVE_ASK,'live',['thuAsk']]),at('周四 16:20',['bot','','live',['thuHand']]),at('周四 16:24',['bot','','live',['thuResult']]),
+    ['bot','','tell',['liveAlert']],
+    ...['askOpen','open1','ask2','open2','ask3','open3','ask4','open4','cancelAsk','cancelAck'].map((id,i)=>at('周五 '+['09:15','09:15','09:17','09:17','09:18','09:18','09:20','09:20','09:40','09:40'][i],[LIVE_OPEN[id].me?'me':'bot',LIVE_OPEN[id].me||'','live',[id]])));
+}
+// 切换后各处读同一份状态：主会话那条提醒、「异常」页、任务详情一起变。
+function liveApply(){
+  const L=db.live,e=incident(LIVE_EVT),late=L.fri==='late';
+  if(e){e.closed=late;if(late)e.outcome='已恢复';else delete e.outcome;e.log=copy(LIVE_EVT_LOG).concat(late?[['09:22','复验通过 · 退款审批用例都过了']]:[])}
+  // 两场演示分不清时，moni 只问一句，还没交办，所以任务页没有这件。
+  const has=!!jobFor(LIVE_JOB);
+  if(L.thu==='two'&&has)db.jobs=db.jobs.filter(j=>j.id!==LIVE_JOB);
+  if(L.thu!=='two'&&!has)db.jobs.push(liveJob());
+  const row=mainChat().messages.find(r=>r[2]==='live'&&r[3]?.[0]==='thuAsk');
+  if(row)row[1]=L.thu==='two'?LIVE_ASK_TWO:LIVE_ASK;
+}
+function liveSwitch(label,key,opts){
+  return `<div class="live-demo" role="group" aria-label="${esc(label)}"><small>${esc(label)}</small>${opts.map(([v,l])=>
+    `<button type="button" class="chip" aria-pressed="${db.live[key]===v}" data-do="roleLiveSet:${key}:${v}">${esc(l)}</button>`).join('')}</div>`;
+}
+function liveSet(key,value){
+  if(!['thu','fri','who','end'].includes(key)||!db.live)return;
+  db.live[key]=value;liveApply();
+  roleHost.refresh(`[data-do="roleLiveSet:${key}:${value}"]`);
+}
+function liveBubble(id){
+  const L=db.live;
+  if(!L)return '';
+  const me=text=>`<div class="chat-bubble out"><div class="bubble mine">${esc(text)}</div></div>`;
+  const bot=(text,extra='')=>`<div class="chat-bubble"><div class="bubble">${demoReply(text)}${extra}</div></div>`;
+  if(id==='switch')return `<div class="live-demo-box" role="group" aria-label="演示路线示例切换"><small class="live-demo-head">设计稿示例 · 演示路线（生命感首版）。点下面换情况，主会话、「异常」页和任务详情一起变。</small>
+    ${liveSwitch('周四交代时','thu',[['ok','都接得上'],['partial','查单测试没接进来'],['two','有两场演示']])}
+    ${liveSwitch('周五早上','fri',[['fail','9:12 失败，一直没恢复'],['late','9:22 复验通过，9:30 才看']])}
+    ${L.thu==='two'?'':liveSwitch('这条跟进','end',[['time','到 10:00 结束'],['cancel','09:40 说演示取消了']])}</div>`;
+  if(id==='thuAsk')return me(L.thu==='two'?LIVE_ASK_TWO:LIVE_ASK);
+  if(id==='thuHand')return bot(LIVE_HAND[L.thu]);
+  if(id==='thuResult')return L.thu==='two'?'':bot(LIVE_RESULT[L.thu],`<div class="row tight live-links">${link('看任务 · '+LIVE_TITLE,'roleTaskOpen:'+LIVE_JOB)}</div>`);
+  const x=LIVE_OPEN[id];
+  // 只问了一句、还没交办时，后面的事都没发生；晚看那种情况你 9:30 才回来，也还没让它写开场白。
+  if(!x||L.thu==='two'||(x.end?L.end!=='cancel':L.fri!=='fail'))return '';
+  return x.me?me(x.me):bot(x.bot);
+}
+// 周五 9:12 的原异常提醒。原文（标题、原因、时间）是所有人共用的那一份；只有本人那条多一行影响说明。
+// 影响说明是打开时按本人的建议现算的，不写进提醒正文。晚看时原提醒和时间不变，补一行「9:22 复验通过」，不再说有风险。
+function liveAlertHtml(){
+  const L=db.live,e=incident(LIVE_EVT);
+  if(!L||!e)return '';
+  const late=L.fri==='late',linked=L.thu!=='two';
+  const extra=late?'<span class="live-after">9:22 复验通过</span>':linked?'<span class="live-impact">昨天建议演示的退款流程可能卡在审批。</span>':'';
+  return `<div class="chat-bubble"><div class="bubble"><b>退款审批测试失败</b><br>${esc(e.summary)}${extra}<span class="live-go">${link('查看异常','roleAnomaly:'+LIVE_EVT)}</span></div></div>`;
+}
+ROLE_KINDS.add('live');
+const _liveBubble=roleBubble;roleBubble=(kind,refs)=>kind==='live'?liveBubble(refs[0]):_liveBubble(kind,refs);
+const _liveTellData=roleTellData;roleTellData=id=>id==='liveAlert'?{tone:'alert',time:'周五 09:12',head:'监控通知',title:'退款审批测试失败'}:_liveTellData(id);
+const _liveTell=roleTell;roleTell=id=>id==='liveAlert'?liveAlertHtml():_liveTell(id);
+const _liveAction=roleAction;roleAction=(key,id,arg)=>key==='roleLiveSet'?liveSet(id,arg):_liveAction(key,id,arg);
+// 「异常」页：同一条异常。本人看多一行影响说明；同项目成员看没有这一行，也看不到你的建议、任务和选择。
+const _liveEventDetail=eventDetail;
+eventDetail=(e,inChat=false)=>{
+  const part=_liveEventDetail(e,inChat);
+  if(e?.id!==LIVE_EVT||inChat||!db.live)return part;
+  const L=db.live,late=L.fri==='late',mine=L.who==='me';
+  const lines=(late?`<div class="unknown live-after">${icon('done')}<span><b>9:22 复验通过</b></span></div>`:'')+
+    (mine&&!late&&L.thu!=='two'?`<div class="unknown live-impact">${icon('risk')}<span><b>昨天建议演示的退款流程可能卡在审批。</b><small>只有你看得到这一行</small></span></div>`:'');
+  let body=part.body.replace(`<p>${esc(e.summary)}</p>`,m=>m+lines);
+  if(late&&mine)body=body.replace('<small>已查看</small>','<small>你 09:30 打开</small>');
+  const sw=`<div class="live-demo-box" role="group" aria-label="演示路线示例切换"><small class="live-demo-head">设计稿示例 · 换个人看、换一种后续</small>
+    ${liveSwitch('谁在看','who',[['me','我'],['other','同项目成员 · 王磊']])}${liveSwitch('这条之后','fri',[['fail','一直没恢复'],['late','9:22 复验通过，9:30 才打开']])}</div>`;
+  return {...part,body:body.replace(/<\/div>\s*$/,sw+'</div>')};
+};
+// 任务详情：这件跟进到 10:00（或你说演示取消了）就结束，之后不再检查、不再提醒。原监控照常跑。
+roleHost.accept[LIVE_JOB]='挑流程：退款、查单各跑一遍都通过才建议。跟进：到明早 10:00 为止，到点就停';
+const _liveNowTop=taskNowTop;
+taskNowTop=(r,j)=>j?.id===LIVE_JOB?`<b>已结束：</b>${db.live?.end==='cancel'?'你说演示取消了，不再跟进':'十点后不再跟进'}`:_liveNowTop(r,j);
+Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
+  const L=db.live||{},late=L.fri==='late',partial=L.thu==='partial',cancel=L.end==='cancel';
+  const items=[
+    W('moni','12/17 16:20','done','收到你的请求',LIVE_ASK,{text:'你在主会话周四 16:20 说：\n「'+LIVE_ASK+'」'}),
+    W('moni','12/17 16:23','done','跑了退款、查单测试 · 都通过','演示环境，用的是「演示环境测试」那套用例',{text:'退款：5 个用例都通过，含审批这一步。\n查单：4 个用例都通过。\n跑在演示环境，用的是「演示环境测试」这条监控的同一套用例。'}),
+    W('moni','12/17 16:24','done','建议演示退款，已告诉你','能多展示一步审批',{text:LIVE_RESULT[partial?'partial':'ok']}),
+    W('moni','12/17 16:24','done','开始跟进：到明早 10:00 为止',partial?'只接得到退款测试，查单测试还没接进来':'本机运行时每 5 分钟检查一次退款、查单测试',
+      {text:`跟进什么：${partial?'退款测试':'退款、查单测试'}有变化就告诉你。\n用哪条监控：「演示环境测试」，原来就在跑，没有另建。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n到什么时候：明早（周五）10:00，到点就停。${partial?'\n接不到的：查单测试还没接进来，它有变化我接不到。':''}`}),
+    W('moni','12/18 09:12','done','退款审批测试失败 · 原提醒照常发出','你那条多一行：昨天建议演示的退款流程可能卡在审批',
+      {text:'原提醒照常发出，标题、原因、时间都没改：退款审批测试失败。\n你那条下面多一行：昨天建议演示的退款流程可能卡在审批。\n同项目其他人看到的只有原提醒。'})
+  ];
+  if(late)items.push(W('moni','12/18 09:22','done','复验通过','你 09:30 打开提醒时，下面写的是「9:22 复验通过」',
+    {text:'09:22 退款审批测试复验通过。\n你 09:30 才打开 09:12 那条提醒：原提醒和时间不变，下面补一行「9:22 复验通过」，不再说退款可能卡住。'}));
+  else items.push(W('moni','12/18 09:15','done','写了开场白，没写死演示路线','最近一次退款审批测试没通过',{text:LIVE_OPEN.open1.bot}),
+    W('moni','12/18 09:20','done','按你的话改了 3 版','短一点、加一句感谢、口气轻松些。3 版都没提退款',{text:[LIVE_OPEN.open2.bot,LIVE_OPEN.open3.bot,LIVE_OPEN.open4.bot].join('\n')}));
+  items.push(cancel?W('moni','12/18 09:40','done','你说演示取消了，这条跟进已结束','不再为演示检查、不再提醒',{result:true,text:'你在主会话 09:40 说「演示取消了」。\n这条跟进已结束，之后不再为演示检查、不再提醒。\n「演示环境测试」这条监控照常跑，有异常照常告诉你。'})
+    :W('moni','12/18 10:00','done','到点了，这条跟进已结束','十点后不再跟进',{result:true,text:'周五 10:00 到了，这条跟进已结束，之后不再为演示检查、不再提醒。\n「演示环境测试」这条监控照常跑，有异常照常告诉你。\n十点后你再问起，我会重新查一次现在的结果。'}));
+  return items;
+}});
+// ===== 生命感首版 · 演示路线结束 =====
 function contextLine(t){
   const file=db.files.find(f=>f.id===t.attachment);
   const ref=incident(t.eventRef);
@@ -3952,7 +4115,8 @@ function chatRuns(t,messages,start,end,tail){
     }
     if(id==='toolon'&&kind==='mine'&&messages.slice(i+1).some(m=>m[2]==='mine'&&m[3]?.[0]==='toolon'))continue;
     const activity=kind==='tell'||kind==='mine'&&['quiet1','quiet2','quietAlert'].includes(id);
-    put(bubble(t,row,i),who==='me'?'':activity?'activity':'reply');
+    // 'demo'：设计稿里的示例切换条，不归在 moni 的回复下面。
+    put(bubble(t,row,i),who==='me'||who==='demo'?'':activity?'activity':'reply');
   }
   if(tail)put(tail,'reply');
   close();return out;
