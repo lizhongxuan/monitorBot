@@ -9,8 +9,8 @@
 //   node --experimental-strip-types tests/monitor/flywheel-reconcile.mjs db <out prefix> [as-of ISO time]
 //     One read-only member transaction (SELECT only; a role that skips row-level security is refused), then the
 //     report. Exit code 0 means the report was written, not that the numbers are good.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import pg from "pg";
 import { MonitorDatabase } from "../../server/monitor/store/database.ts";
 import { readFacts } from "../../server/monitor/flywheel/read.ts";
@@ -28,7 +28,10 @@ const write = (prefix, md, json) => {
 if (mode === "round3") {
   const [dirArg, outArg] = rest;
   if (!dirArg || !outArg) throw new Error("usage: round3 <archive dir> <out prefix>");
-  const dir = resolve(dirArg), out = resolve(outArg);
+  // R3 P3-6: compare real paths (/tmp and /private/tmp are one folder on macOS); the output, not written yet, by its
+  // nearest folder that exists.
+  const real = p => { const tail = []; for (; !existsSync(p); p = dirname(p)) tail.unshift(basename(p)); return join(realpathSync(p), ...tail); };
+  const dir = realpathSync(resolve(dirArg)), out = real(resolve(outArg));
   if (!relative(dir, out).startsWith("..")) throw new Error("refusing to write inside the archive directory");
   const { archive, summary, rows, sums: before } = loadArchive(dir);
   if (before.some(s => !s.ok)) throw new Error("SHA256SUMS does not match before reading: " + before.filter(s => !s.ok).map(s => s.file).join(", "));
