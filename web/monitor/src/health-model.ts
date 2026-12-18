@@ -77,7 +77,11 @@ export function issueTitle(issue: Issue) {
 export function healthSummary(health: Health) {
   // The endpoint always includes readiness notes. They aren't incidents.
   // A missing submission receipt has status UNKNOWN too, but *is* actionable.
-  const issues = health.issues ?? [];
+  const issues = [...(health.issues ?? [])];
+  const info = health.reliability;
+  if (info?.gateway && !info.gateway.recoveredAt) issues.push({ title: "工具连接待验证", severity: "warning" });
+  if (info?.actions.length || info?.sends.some(s => s.outcome === "UNKNOWN" || s.outcome === "FAILED"))
+    issues.push({ title: "有回执需要核对", severity: "warning" });
   const actions = issues.filter(i => i.severity === "error" || i.severity === "warning")
     .sort((a, b) => Number(b.severity === "error") - Number(a.severity === "error"));
   const noSample = issues.some(i => i.id === "unknown-data-freshness");

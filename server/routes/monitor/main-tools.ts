@@ -1,3 +1,4 @@
+import { gatewayFailure } from "../../monitor/tools/connection.ts";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
@@ -33,17 +34,17 @@ export const forgetMainToolsCheck = () => checked.clear();
  * The scope is narrowed even when the gateway cannot be registered: losing the
  * team and outbound tools (review F5) does not depend on the gateway.
  */
-export async function ensureMainTools(config: AppConfig, db: MonitorDatabase, actor: Actor, profile: Binding): Promise<Binding> {
+export async function ensureMainTools(config: AppConfig, db: MonitorDatabase, actor: Actor, profile: Binding, turnId?: string): Promise<Binding> {
   const origin = config.localTaskOrigin;
   if (!origin || profile.managed) return profile;
   const key = origin + "\n" + profile.id;
   while (running.has(key)) await running.get(key)!.catch(() => undefined);
-  const work = ensure(config, db, actor, profile, origin);
+  const work = ensure(config, db, actor, profile, origin, turnId);
   running.set(key, work);
   try { return await work; } finally { running.delete(key); }
 }
 
-async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, profile: Binding, origin: string): Promise<Binding> {
+async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, profile: Binding, origin: string, turnId?: string): Promise<Binding> {
   const scope = storeScope(actor);
   if (await db.transaction(scope, tx => mainBotId(tx, origin)) !== profile.id) return profile;
   const server = gatewayServer(profile.id);
@@ -90,6 +91,7 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
       let token = live?.id;
       if (!fine) {
         const issued = await db.transaction(scope, async tx => {
+          if (entry && live && !fine) await gatewayFailure(tx, origin, profile.id, "凭据已更换", turnId);
           // Audit P2-5: a main Bot token ends by itself after MAIN_TOKEN_DAYS; the next send issues a new one (liveToken skips expired).
           const made = await issueToken(tx, { origin, botId: profile.id, server, role: "main", roles: actorRoles(actor),
             expiresAt: new Date(Date.now() + MAIN_TOKEN_DAYS * 86_400_000) });
@@ -107,11 +109,14 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
       }
       checked.set(key, { at: Date.now(), url: config.toolGateway.url, token: token! });
     }
-  } catch (e) {
+  } catch {
     checked.delete(key);
     // shortcut: a missing gateway only costs the main Bot its MonitorBot tools for this send; the next send retries.
-    await db.transaction(scope, tx => appendAudit(tx, actor, { action: "tool_gateway.register", objectType: "bot", objectId: profile.id,
-      outcome: "FAILED", details: { server, error: String((e as Error)?.message ?? e).slice(0, 160) } })).catch(() => undefined);
+    await db.transaction(scope, async tx => {
+      await gatewayFailure(tx, origin, profile.id, "注册失败", turnId);
+      await appendAudit(tx, actor, { action: "tool_gateway.register", objectType: "bot", objectId: profile.id,
+        outcome: "FAILED", details: { server, error: "注册失败" } });
+    });
   }
   if (profile.main?.server === server && profile.main.gen === gen) return profile;
   const main = { server, ...(gen ? { gen } : {}) };

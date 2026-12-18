@@ -129,6 +129,9 @@ async function detail(tx: StoreTransaction, id: string, before?: string): Promis
     FROM activity WHERE $5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM activity WHERE id=$5)
     ORDER BY created_at DESC,id DESC LIMIT 26`, [...owner(tx), id, before]);
   const turns = result.rows.slice(0, 25).reverse();
+  const unavailable = chat.botId?.startsWith("native:") ? (await tx.query<{ id: string }>(
+    `SELECT gateway_turn_id AS id FROM monitor_native_bots WHERE ${scoped} AND 'native:'||origin||'/bots/'||bot_id=$4
+      AND gateway_turn_id IS NOT NULL AND gateway_recovered_at IS NULL`, [...owner(tx), chat.botId])).rows[0]?.id : undefined;
   const messages: ChatMessage[] = [];
   for (const row of turns) {
     if (row.message===null) {
@@ -139,6 +142,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string): Promis
     if (row.answer && !(chat.status==="WAITING_APPROVAL" && chat.run?.pending && chat.turnId===row.id)) messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: presentReply(row.message, row.answer, chat.assistantName), createdAt: row.updatedAt, references: row.refs });
   }
   return {
+    ...(unavailable ? { toolsUnavailable: unavailable + "-reply" } : {}),
     ...(chat.status==="WAITING_APPROVAL" && chat.run?.pending ? {pending:chat.run.pending}:{}),
     id, pinned:!!chat.pinned, ...(chat.botId?.startsWith("native:")?{nativeBot:chat.botId.split("/").at(-1)!}:{}), title: chat.title, status: chat.status, updatedAt: chat.updatedAt, messages,
     ...(result.rows.length > 25 ? { nextCursor: turns[0]!.id } : {})
@@ -574,7 +578,7 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
 async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> {
   const { config, database } = deps;
   // Tool registry L4/L2: a send on the main Bot first makes sure of its narrowed scope and its tool gateway.
-  const out = sent.profile && sent.message ? { ...sent, profile: await ensureMainTools(config, database, actor, sent.profile as Binding) } : sent;
+  const out = sent.profile && sent.message ? { ...sent, profile: await ensureMainTools(config, database, actor, sent.profile as Binding, sent.turnId) } : sent;
   // Claim a single live request after verifying it, before responding. This
   // also serializes automatic public reads across tabs. A restart can only
   // inspect the original thread, never replay the response.

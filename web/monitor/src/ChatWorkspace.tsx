@@ -973,7 +973,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       try {
         const next = await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
-        if (next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat, next));
+        if (next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
     }, paused ? 500 : isMain ? 12000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
@@ -1222,6 +1222,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
               {m.role === "ASSISTANT" && !run && <span className="mb-bot"><Icon name="bot" /></span>}
               <div>{m.role === "ASSISTANT" && !run && <b className="mb-who">{isMain ? name : row?.exec ?? name}</b>}
                 {m.role === "ASSISTANT" ? <MarkdownReply content={m.content} /> : m.content}{refs(m.references, true)}
+                {m.id === chat.toolsUnavailable && <small className="mb-receipt" role="status">暂时查不到最新进度，可以先<button className="text-link" onClick={() => showList()}>打开任务列表</button>。</small>}
                 {m.receipts?.map((receipt, i) => <small className="mb-receipt" key={i}>{receipt}</small>)}
                 {revokeCards.filter(c => c.turnId + "-reply" === m.id).map(c =>
                   <RevokeCard key={c.id} card={c} name={name} changed={() => setRevokeTick(t => t + 1)} />)}

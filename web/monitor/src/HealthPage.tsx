@@ -59,6 +59,30 @@ export function HealthBrief({ health, onOpen }: Props) {
   </button>;
 }
 
+const receiptState: Record<string, string> = { PENDING: "等待发送", SENDING: "发送中", SENT: "渠道已受理，未确认已读",
+  FAILED: "未受理", UNKNOWN: "回执待核对", SKIPPED_QUIET: "安静时段跳过", SKIPPED_STALE: "已停止发送" };
+const when = (v: string | null) => v ? new Date(v).toLocaleString("zh-CN", { hour12: false }) : "未知";
+
+function Reliability({ info }: { info: NonNullable<Health["reliability"]> }) {
+  const { gateway, actions, sends, sources } = info;
+  return <>
+    {gateway && <p>工具连接于 {when(gateway.failedAt)} {gateway.reason}。{gateway.recoveredAt
+      ? "已通过进度查询验证恢复，时间 " + when(gateway.recoveredAt) : "暂时查不到最新进度。下次发消息时会重连，查询任务进度可验证恢复。"}</p>}
+    {actions.length > 0 && <details className="hp-extra"><summary>有操作待核对，请先确认结果再继续</summary>
+      {actions.map((a,i) => <p key={i}>{when(a.at)} · {a.receipt ? a.receipt + " 第 " + a.revision + " 版，第 " + a.attempt + " 次执行" : "主会话"} · {a.tool}</p>)}
+    </details>}
+    {sends.length > 0 && <details className="hp-extra"><summary>外部渠道回执{ sends.some(s => ["UNKNOWN","FAILED"].includes(s.outcome)) && " · 有未受理或待核对的通知"}</summary>
+      <p>请在渠道中核对同一时间的记录。连接失败可在「我的设置」检查渠道。</p>
+      {sends.map((s,i) => <p key={i}>{when(s.acceptedAt ?? s.createdAt)} · {s.channel} · {receiptState[s.outcome]} · {s.attempts} 次尝试
+        {s.reason && " · " + s.reason}<br/><small>{s.ref}</small></p>)}
+    </details>}
+    {sources.length > 0 && <details className="hp-extra"><summary>采集覆盖情况</summary>
+      {sources.map((s,i) => <p key={i}>{s.name} · 最后查全 {when(s.completeAt)} · 最近观测 {when(s.observedAt)}
+        {s.error && " · 未查全，漏读数量未知 · " + s.error}</p>)}
+    </details>}
+  </>;
+}
+
 export function HealthPage({ health, revision, canInspect, onOpen, receipts }: Props) {
   const { title, tone, actions, notes } = healthSummary(health);
   const first = actions[0];
@@ -72,6 +96,7 @@ export function HealthPage({ health, revision, canInspect, onOpen, receipts }: P
         <p>{issueDetail(issue)}</p>
       </details>)}
       {notes.length > 0 && <p>{notes.join("，")}。</p>}
+      {health.reliability && <Reliability info={health.reliability} />}
 
     </section>
     <section className="health-overview" aria-label="运行情况">

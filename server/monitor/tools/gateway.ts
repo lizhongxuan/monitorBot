@@ -1,3 +1,4 @@
+import { gatewayFailure, verifyGatewayRead } from "./connection.ts";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { MonitorDatabase } from "../store/database.ts";
@@ -382,12 +383,15 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
           def?.risk ?? null, def?.effect ?? null, sha(JSON.stringify(canonical(raw))), o.dedupe ?? null, RUNNER,
           o.storeResult === false ? null : text, o.confirmation ?? null, o.approvalTask ?? null,
           meter ? Math.min(meter.used, 2_000_000_000) : null, meter?.budget ?? null, meter?.estimated ?? false]);
+      if (row.role === "main" && tool === "task_progress" && o.outcome === "OK" && !o.result.isError)
+        await verifyGatewayRead(tx, row.id);
       return { ...o, outcome: o.outcome === "STARTED" ? "OK" : o.outcome, callId, result: { ...o.result, text } };
     };
     const deny = (code: string, text: string) => record({ outcome: "DENIED", code, result: { text, isError: true } });
     if (row.revoked_at) {
       // Audit P1-3: an older token of this Bot still in use means its executor entry and the database disagree;
       // the next send then registers the live one again instead of trusting it.
+      if (row.revoke_reason === "replaced" && row.role === "main") await gatewayFailure(tx, row.origin, row.bot_id, "凭据已更换");
       if (row.revoke_reason === "replaced") await tx.query(`UPDATE monitor_tool_tokens SET registered_at=NULL WHERE organization_id=$1 AND project_id=$2
         AND user_id=$3 AND origin=$4 AND bot_id=$5 AND task_id IS NULL AND revoked_at IS NULL`, [...owner(tx), row.origin, row.bot_id]);
       return { done: await deny("TOKEN_REVOKED", "这个工具连接已收回，不能再用。") };
@@ -668,10 +672,14 @@ export async function settleToolApproval(db: MonitorDatabase, scope: StoreScope,
 async function noteReplaced(db: MonitorDatabase, token: string) {
   const scope = tokenScope(token);
   if (!scope) return;
-  await db.transaction(scope, tx => tx.query(`UPDATE monitor_tool_tokens l SET registered_at=NULL FROM monitor_tool_tokens o
+  await db.transaction(scope, async tx => {
+    const changed = await tx.query<{ origin: string; bot_id: string }>(`UPDATE monitor_tool_tokens l SET registered_at=NULL FROM monitor_tool_tokens o
     WHERE o.organization_id=$1 AND o.project_id=$2 AND o.user_id=$3 AND o.token_sha256=$4 AND o.kind='bot' AND o.revoke_reason='replaced'
       AND l.organization_id=o.organization_id AND l.project_id=o.project_id AND l.user_id=o.user_id AND l.origin=o.origin AND l.bot_id=o.bot_id
-      AND l.task_id IS NULL AND l.revoked_at IS NULL AND l.registered_at IS NOT NULL`, [...[scope.organizationId, scope.projectId, scope.userId], sha(token)]));
+      AND l.task_id IS NULL AND l.revoked_at IS NULL AND l.registered_at IS NOT NULL AND l.role='main' RETURNING l.origin,l.bot_id`,
+      [...owner(tx), sha(token)]);
+    for (const r of changed.rows) await gatewayFailure(tx, r.origin, r.bot_id, "凭据已更换");
+  });
 }
 
 /**

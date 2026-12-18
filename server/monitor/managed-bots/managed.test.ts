@@ -67,7 +67,7 @@ function fakeUpstream() {
     mainChat: undefined as undefined | ((text: string, sent: Line) => Line[] | undefined),
     kiroUnoffered: false,
     // The executor refuses the planning Bot outright (whatever the reason), to see the task say so.
-    refusePlanner: false,
+    refusePlanner: false, failRegistration: false,
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
@@ -137,6 +137,7 @@ function fakeUpstream() {
       return json({ threadId: t.id, state: t.state, nodes: [], roots: [], conversation: { busy: t.state === "running" } });
     }
     // Tool registry L2: the executor's MCP server entries (the add route drops bot, as OpenMausBot's does).
+    if (path === "mcp/servers" && hooks.failRegistration) return json({ error: "fake secret do not log" }, 503);
     if (path === "mcp/servers" && req.method === "GET") return json({ servers: [...mcp.entries()].map(([name, s]) => ({ name, enabled: s.enabled === true,
       url: s.url, headerKeys: Object.keys(s.headers ?? {}), ...(s.bot ? { bot: s.bot } : {}) })) });
     if (path === "mcp/servers" && req.method === "POST") {
@@ -994,6 +995,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect((await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + again },
         payload: { jsonrpc: "2.0", id: 4, method: "tools/list" } })).json<{ error?: object }>().error).toBeDefined();
     } finally { fake.hooks.mainChat = undefined; delete cfg.toolGateway; }
+  });
+
+  it("reports a broken gateway once, only a successful current read verifies recovery", async () => {
+    cfg.toolGateway = { url: "http://127.0.0.1:4170/api/monitor/tools/mcp" };
+    const before = await q("SELECT count(*) FROM monitor_tasks");
+    forgetMainToolsCheck();
+    try {
+      fake.hooks.failRegistration = true;
+      const send = (chatId?: string) => api("POST", "/chats/messages", { requestId: randomUUID(), ...(chatId ? { chatId } : {}), message: "你好呀" });
+      const first = await send();
+      const id = first.json().id;
+      expect(id, first.body).toBeTruthy();
+      const view = async () => (await api("GET", "/chats/" + id)).json();
+      for (let i = 0; i < 10 && (await view()).status !== "READY"; i++) await api("POST", "/chats/" + id + "/refresh", {});
+      expect((await view()).toolsUnavailable).toBeTruthy();
+      const health = async () => (await api("GET", "/health")).json().reliability.gateway;
+      expect(await health()).toMatchObject({ reason: "注册失败", recoveredAt: null });
+      fake.hooks.failRegistration = false;
+      await send(id);
+      expect((await health()).recoveredAt).toBeNull();
+      const auth = fake.mcp.get(gatewayServer("main"))!.headers!.Authorization!;
+      const read = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: auth },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "task_progress", arguments: {} } } });
+      expect(read.json().result.isError).toBeUndefined();
+      expect((await health()).recoveredAt).toBeTruthy();
+      expect((await view()).toolsUnavailable).toBeUndefined();
+      expect(await q("SELECT count(*) FROM monitor_tasks")).toEqual(before);
+    } finally { fake.hooks.failRegistration = false; delete cfg.toolGateway; forgetMainToolsCheck(); }
   });
 
   it("audit P1-3: an executor entry left with an older token than the database's live one is written again on the next send", async () => {
