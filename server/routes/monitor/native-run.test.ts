@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, canReplaceLookup, checkedAnswer, savedAnswer, currentAction, findSend, FIND_SEND_PAGES, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, canReplaceLookup, checkedAnswer, savedAnswer, currentAction, findSend, FIND_SEND_PAGES, gatewayAction, gatewayStepName, nativeInspect, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -405,6 +405,30 @@ describe("Kiro ACP integration",()=>{
     expect(await findSend(origin,"thread","the-send")).toBe("missing");
     total=FIND_SEND_PAGES+5;
     expect(await findSend(origin,"thread","the-send")).toBe("unknown");
+  });
+
+  // R3 P3-5: nativeInspect stopped at 10 pages with a plain break, so a long thread whose send lies further back read
+  // as "this message is not ours". A search that stops early says so: unknown, nothing sent again.
+  it("R3 P3-5: an inspect that stops at the page limit without the send says it could not read that far",async()=>{
+    let total=FIND_SEND_PAGES+3, at=-1;
+    vi.spyOn(globalThis,"fetch").mockImplementation(async url=>{
+      const path=String(url).slice(origin.length+5);
+      if(path==="bots/approved?messages=0")return Response.json({bot:{...profile,approvalMode:"ask",browserProfile:"guest",modelSelection:profile,tasks:[{threadId:"thread"}]}});
+      if(path.startsWith("threads/thread/job?"))return Response.json({threadId:"thread",state:"running",nodes:[]});
+      const u=new URL(String(url)), page=u.searchParams.get("before")?Number(u.searchParams.get("before")!.slice(1)):0;
+      return Response.json({messages:[{id:"p"+(page+1),at:1000-page,role:"user",kind:"text",...(page===at?{sendId:"turn-1"}:{})}],hasMore:page+1<total});
+    });
+    const call={profile,thread:"thread",turnId:"turn-1",run:{since:0,steps:[]}} as never;
+    const far=await nativeInspect(origin,call);
+    expect(far.searched).toBe("unknown");
+    expect(await nativeSettle(origin,call,far)).toMatchObject({status:"SUBMIT_UNKNOWN",answer:expect.stringContaining("没翻到")});
+    // Neighbours: found within the pages, or read to the thread's start, are said as before.
+    at=2;
+    expect((await nativeInspect(origin,call)).searched).toBe("found");
+    at=-1;total=3;
+    const short=await nativeInspect(origin,call);
+    expect(short.searched).toBe("start");
+    expect(await nativeSettle(origin,call,short)).toMatchObject({status:"SUBMIT_UNKNOWN",answer:"无法确认当前消息的归属，请查看任务记录。"});
   });
 
   it("leaves a terminal request pending for the owner without responding",async()=>{
