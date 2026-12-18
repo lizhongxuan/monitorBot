@@ -318,6 +318,16 @@ export function renderReconciliation(r: Reconciliation): string {
     usageRow("试跑与回归样本（共享）", r.usage.trials),
     `| 规划 | — | — | ${r.usage.planningUnmetered} 次无读数 | — |`,
     "",
+    "## 逐件",
+    "",
+    ...(r.rows.length ? [
+      "| 交办 | 受理 | 回合关联 | 成熟 | 判定 | 依据 |",
+      "|---|---|---|---|---|---|",
+      ...r.rows.slice(0, ROWS_SHOWN).map(x => `| ${x.key} | ${x.acceptedAt.toISOString()} | ${x.link} | ${x.matured ? "是" : "否"} | ${x.verdict} | ` +
+        `${x.reasons.join("；").replaceAll("|", "/") || "—"} |`),
+      ...(r.rows.length > ROWS_SHOWN ? ["", `另有 ${r.rows.length - ROWS_SHOWN} 件见同名 .json 的 rows。`] : []),
+    ] : ["没有交办。"]),
+    "",
     "## 现有表看不到的",
     "",
     ...LIMITS.map(x => "- " + x),
@@ -325,5 +335,6 @@ export function renderReconciliation(r: Reconciliation): string {
   ];
   return lines.join("\n");
 }
+const ROWS_SHOWN = 300;
 
 export { ratio };

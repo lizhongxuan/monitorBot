@@ -329,7 +329,7 @@ export function renderRound3(input: { dir: string; before: Sum[]; after: Sum[]; 
     "",
     "胜负题号按集合比较：归档按答题顺序记，这里按题号记。",
     "",
-    `检查器判决与参考答案不一致：${r.verdictMismatches.length} 处。`,
+    `检查器判决与参考答案不一致：${r.verdictMismatches.length} 处。逐题（首稿对错、原试与补测交付回执和对错）见同名 .json 的 \`numbers.rows\`。`,
     "",
     "## 文中数字核对",
     "",

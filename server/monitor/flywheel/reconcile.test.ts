@@ -217,5 +217,11 @@ describe("render", () => {
     expect(md).toMatch(/证据不足/);
     expect(md).toMatch(/现有表看不到/);
     expect(md).not.toMatch(/0%）\s*\|\s*已确认/);
+    expect(md).toMatch(/没有交办/);
+  });
+  it("lists every intake with its verdict and grounds", () => {
+    const md = renderReconciliation(reconcile(new World().passed("a").task("b", "b", "rq-b").move("b", "QUEUED", "RUNNING", 1).f));
+    expect(md).toMatch(/\| a \| .* \| S \|/);
+    expect(md).toMatch(/\| b \| .* \| F \| b 逾期 \|/);
   });
 });
