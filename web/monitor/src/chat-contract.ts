@@ -44,7 +44,7 @@ export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }
   | { behavior: "answer"; message: string }
 );
-export interface ChatDetail extends ChatSummary { toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
+export interface ChatDetail extends ChatSummary { acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
 export interface ChatAttachment { name:string; mime:string; data:string }

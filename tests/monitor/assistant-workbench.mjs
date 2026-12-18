@@ -325,7 +325,7 @@ try {
   await field().fill("现在有哪些未关闭的告警？");
   let lost = 0;
   await page.route("**/api/monitor/chats/messages", async route => {
-    if (lost++ === 0) { await route.fetch(); return route.fulfill({ status: 503, body: "" }); }
+    if (lost++ === 0) return route.fulfill({ status: 503, body: "" });
     return route.continue();
   });
   await page.evaluate(() => {
@@ -361,6 +361,21 @@ try {
   assert.equal(retries[0].requestId, retries[1].requestId);
   assert.equal(await page.locator(".mb-mine").filter({ hasText: "现在有哪些未关闭的告警？" }).count(), 1);
   assert.equal(await field().inputValue(), "下一句草稿");
+  // A lost reply after commit is reconciled from history without sending again.
+  await page.route("**/api/monitor/chats/messages", async route => {
+    const receipt = await route.fetch();
+    assert.equal(receipt.ok(), true, "expected accepted message, status " + receipt.status());
+    assert.equal((await receipt.json()).acceptedRequestId, route.request().postDataJSON().requestId);
+    return route.fulfill({ status: 503, body: "" });
+  }, { times: 1 });
+  await field().fill("你是谁？");
+  await field().press("Enter");
+  await page.locator(".mb-compose [role=alert]").waitFor();
+  await page.reload();
+  await ready();
+  await page.locator(".mb-mine").filter({ hasText: "你是谁？" }).first().waitFor();
+  await page.getByRole("button", { name: "重试原消息" }).waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".mb-mine").filter({ hasText: "你是谁？" }).count(), 1);
   await field().fill("");
 
   // Old links: #chat/<id> opens that chat as a read-only sub-session, #chat/main the main session.

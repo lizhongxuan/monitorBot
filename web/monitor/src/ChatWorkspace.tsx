@@ -269,8 +269,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
       if (loading) return;
       loading = true;
       void pendingApi.get(controller.signal).then(next => {
-      if (controller.signal.aborted) return;
-      ringPending(pendingSeen.current, next.total); pendingSeen.current = next.total; setPending(next);
+        if (controller.signal.aborted) return;
+        ringPending(pendingSeen.current, next.total); pendingSeen.current = next.total; setPending(next);
       }, () => undefined).finally(() => { loading = false; });
     };
     load();
@@ -325,7 +325,13 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
   const text = texts[textKey] ?? readDraft(scope + "input:" + textKey);
   const inputKey = scope + "input:" + textKey;
   const [, redrawOutgoing] = useState(0);
-  const outbound = readOutgoing(inputKey);
+  const outgoing = readOutgoing(inputKey);
+  const accepted = outgoing && chat?.acceptedRequestId === outgoing.requestId;
+  const outbound = accepted ? undefined : outgoing;
+  // A tab may have closed after commit but before the HTTP response. History is a receipt.
+  useEffect(() => {
+    if (accepted) clearOutgoing(inputKey, outgoing.requestId);
+  }, [accepted, inputKey, outgoing?.requestId]);
   const setTextFor = (key: string, value: string) => {
     setTexts(current => ({ ...current, [key]: value }));
     const storageKey = scope + "input:" + key;
@@ -983,11 +989,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
     if (!visible || !chat || (!autoWaiting && !hydrate) || busy || problem) return;
     const rev = sessionRevision.current;
     let cancelled = false;
-    let delay = readOnly ? 5000 : 450;
+    let delay = readOnly ? 5000 : chat.nativeBot ? 450 : 3000;
     async function poll(current: ChatDetail) {
       if (cancelled || rev !== sessionRevision.current) return;
       try {
-        const next = await chatApi.history(current.id);
+        const next = !readOnly && !current.nativeBot && current.status === "WORKING"
+          ? await chatApi.refresh(current.id) : await chatApi.history(current.id);
         if (cancelled || rev !== sessionRevision.current) return;
         if (hydrate && next.status === "WAITING_APPROVAL" && !next.pending &&
           next.messages.at(-1)?.content === current.messages.at(-1)?.content) return;
@@ -995,7 +1002,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, ask, clearAs
           setChat(mergeRecent(current, next));
           return;
         }
-        if (readOnly) delay = Math.min(delay * 2, 12000);
+        if (readOnly || !current.nativeBot) delay = Math.min(delay * 2, 12000);
       } catch (e) {
         if (cancelled || rev !== sessionRevision.current) return;
         if (!(e instanceof MonitorApiError && e.status === 429)) { revoke(e); setProblem(errorText(e)); return; }

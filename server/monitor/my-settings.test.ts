@@ -715,32 +715,58 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     const poll = (batch: unknown[]) => pollCollector(database, worker, { ...job, id: randomUUID() }, {
       secret: config().sessionSecret, pluginFetch: async () => ({ status: 200, text: async () => JSON.stringify(batch) }),
     });
+    const { createRuleWithVersion, reviewRuleVersion, setRuleAction } = await import("./store/repositories.ts");
+    const { evaluateSourceEvent } = await import("../worker.ts");
+    const checks = [
+      { id: "reopen", allOf: [
+        { field: "transition.hasPrevious", operator: "equals", value: true },
+        { field: "transition.previous.message", operator: "equals", value: "FIXED" },
+        { field: "message", operator: "equals", value: "OPEN" },
+      ], outcome: "RISK", reason: "缺陷重新打开" },
+      { id: "risk", field: "message", operator: "equals", value: "RISK", outcome: "RISK", reason: "风险记录" },
+    ];
+    const ruleId = randomUUID();
+    await tx(async t => {
+      await createRuleWithVersion(t, { id: ruleId, name: "状态变化", content: { version: 1, severity: "HIGH",
+        definition: { capabilityId: cap!.id, objectType: "commit", checks, defaultOutcome: "PASS" } } });
+      await reviewRuleVersion(t, { ruleId, version: 1, decision: "approve", comment: "合成数据测试" });
+      await setRuleAction(t, { ruleId, expectedCurrentVersion: 1, action: "activate" });
+    });
+    const judge = async (ref: string) => {
+      const [row] = await q<{ id: string }>("SELECT id FROM source_events WHERE source_id=$1 AND object_ref=$2 ORDER BY received_at DESC LIMIT 1", [cap!.id, ref]);
+      return evaluateSourceEvent(database, worker, { ...job, id: randomUUID(), payload: {
+        sourceEventId: row!.id, objectType: "commit", objectRef: ref,
+      } });
+    };
     const items = Array.from({ length: 101 }, (_, i) => ({ sha: "num-" + i, message: i === 100 ? "RISK" : "OK" }));
     expect(await poll(items)).toMatchObject({ status: "DONE", emitted: 101, pages: 5 });
     const evidence = (ref: string) => q<{ payload: Record<string, unknown> }>(
       "SELECT payload FROM source_events WHERE source_id=$1 AND object_ref=$2 ORDER BY received_at", [cap!.id, ref]);
     expect(await evidence("num-100")).toMatchObject([{ payload: { message: "RISK" } }]);
+    expect(await judge("num-100")).toMatchObject({ results: [{ outcome: "RISK" }] });
     const cursor = () => q("SELECT last_success_at FROM collector_poll_cursors WHERE capability_id=$1", [cap!.id]);
     const before = await cursor();
     expect(await poll([null, {}, { sha: "valid", message: "RISK" }])).toMatchObject({ status: "UNKNOWN", emitted: 1 });
     expect(await cursor()).toEqual(before);
     const { pluginRecord } = await import("./adapters/source/plugin.ts");
     expect(String(pluginRecord({ ...checked.manifest, id: "a".repeat(40) }, items[0]!).sourceEventId).length).toBeLessThanOrEqual(80);
-    const { evaluateRuleDefinition } = await import("./rule-evaluator.ts");
+    expect(await judge("valid")).toMatchObject({ results: [{ outcome: "RISK" }] });
+    expect(await poll(Array(1001).fill(items[1]))).toMatchObject({ status: "UNKNOWN", read: 1000, emitted: 0 });
+    expect(await cursor()).toEqual(before);
+    expect((await api("GET", "/health")).json().reliability.sources).toContainEqual(expect.objectContaining({
+      name: "GitHub 提交 poll", completeAt: expect.any(String), error: expect.any(String),
+    }));
     const counts = [], alerts = [];
     for (const message of ["OPEN", "OPEN", "FIXED", "OPEN"]) {
       const result = await poll([{ sha: "issue", message }]);
       counts.push(result.emitted);
-      const rows = await evidence("issue");
-      const verdict = evaluateRuleDefinition({ checks: [{ id: "reopen", allOf: [
-        { field: "transition.hasPrevious", operator: "equals", value: true },
-        { field: "transition.previous.message", operator: "equals", value: "FIXED" },
-        { field: "message", operator: "equals", value: "OPEN" },
-      ], outcome: "RISK", reason: "缺陷重新打开" }], defaultOutcome: "PASS" }, rows.at(-1)!.payload);
-      alerts.push(verdict.outcome);
+      if (result.emitted) {
+        const verdict = await judge("issue");
+        alerts.push((verdict.results as { outcome: string }[])[0]?.outcome);
+      } else alerts.push("SKIPPED");
     }
     expect(counts).toEqual([1, 0, 1, 1]);
-    expect(alerts).toEqual(["PASS", "PASS", "PASS", "RISK"]);
+    expect(alerts).toEqual(["PASS", "SKIPPED", "PASS", "RISK"]);
     expect(await evidence("issue")).toHaveLength(3);
     let unblock!: () => void, entered!: () => void;
     const pending = new Promise<void>(r => { unblock = r; });
@@ -756,6 +782,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     finally { unblock(); }
     expect(await late).toMatchObject({ emitted: 0 });
     expect(await evidence("issue")).toHaveLength(3);
+    // A deployed immutable poll row is the upgrade baseline, not a fresh opening.
+    const legacy = pluginRecord(checked.manifest, { sha: "legacy" });
+    const { insertSourceEvent } = await import("./store/repositories.ts");
+    const [v] = await q<{ id: string }>("SELECT id FROM collector_versions WHERE collector_id=$1", [String(c.id)]);
+    await tx(t => insertSourceEvent(t, { sourceId: cap!.id, objectRef: "legacy", sourceEventId: String(legacy.sourceEventId),
+      eventKey: "poll:" + cap!.id + ":" + legacy.sourceEventId, collectorVersionId: v!.id,
+      payload: { objectType: "commit", sha: "legacy", message: "OPEN" } }));
+    expect(await poll([{ message: "OPEN", sha: "legacy" }])).toMatchObject({ emitted: 0 });
+    await q("UPDATE monitor_plugins SET manifest=jsonb_set(manifest,'{provides,versionField}',to_jsonb('revision'::text)) WHERE id='ghpoll'");
+    const versioned = (revision: number) => poll([{ sha: "versioned", revision, message: "OPEN" }]);
+    expect(await versioned(2)).toMatchObject({ emitted: 1 });
+    expect(await versioned(1)).toMatchObject({ emitted: 0, status: "UNKNOWN" });
+    expect(await versioned(2)).toMatchObject({ emitted: 0 });
+    expect(await versioned(3)).toMatchObject({ emitted: 1 });
     await q("UPDATE collectors SET status='RETIRED' WHERE id=$1", [String(c.id)]);
     await tx(t => disablePlugin(t, "ghpoll", "owner", null));
   });
@@ -781,6 +821,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(sent).toEqual(["https://channel.invalid/Balert:new"]);
     expect(await q("SELECT outcome FROM monitor_channel_sends WHERE plugin_id='receiver' ORDER BY created_at"))
       .toEqual([{ outcome: "SKIPPED_STALE" }, { outcome: "SKIPPED_STALE" }, { outcome: "UNKNOWN" }]);
+    expect((await api("GET", "/health")).json().reliability.sends).toContainEqual(expect.objectContaining({
+      channel: "receiver", ref: "alert:new", outcome: "UNKNOWN", attempts: 1, acceptedAt: null,
+    }));
     await queue("alert:limited");
     let attempts = 0;
     for (let i = 0; i < 6; i++) {

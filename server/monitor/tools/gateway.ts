@@ -487,9 +487,9 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [sha(JSON.stringify(["tool-caller", ...owner(tx), caller]))]);
       const request = once && !task ? (await tx.query<{ request_id: string }>(`SELECT t.request_id FROM monitor_chat_turns t
         JOIN monitor_chats c ON c.id=t.chat_id AND c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
-        WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND c.bot_id LIKE 'native:%/' || $4
+        WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND c.bot_id=$4
           AND t.status IN ('SUBMITTING','WORKING','WAITING_APPROVAL','SUBMIT_UNKNOWN') ORDER BY t.created_at DESC LIMIT 1`,
-        [...owner(tx), row.bot_id])).rows[0]?.request_id : undefined;
+        [...owner(tx), "native:" + row.origin + "/bots/" + row.bot_id])).rows[0]?.request_id : undefined;
       dedupe = sha(JSON.stringify([row.bot_id, task?.id ?? request ?? null, task?.revision ?? null, task?.attempt ?? null, def.name, canonical(clean)]));
       const argsHash = sha(JSON.stringify(canonical(clean)));
       const prior = (await tx.query<{ dedupe_key: string; outcome: string; result: string | null; fresh: boolean }>(
@@ -501,8 +501,10 @@ export async function callTool(db: MonitorDatabase, env: GatewayEnv, token: stri
           AND (NOT $7 OR dedupe_key=$8 OR (tool=$9 AND args_sha256=$10 AND outcome IN ('STARTED','NEEDS_APPROVAL','UNKNOWN')))
           ORDER BY ($7 AND outcome <> 'OK') DESC,at DESC,id DESC LIMIT 1`,
         [...owner(tx), row.bot_id, task?.id ?? null, env.dedupeMs ?? DEDUPE_MS, once, dedupe, def.name, argsHash])).rows[0];
-      const last = prior && ((once && prior.outcome !== "OK") || (prior.dedupe_key === dedupe && (prior.fresh || (once && (task || request))))) ? prior : null;
-      if (last) {
+      const unresolved = once && prior && prior.outcome !== "OK";
+      const replay = prior?.dedupe_key === dedupe && (prior.fresh || (once && (task || request)));
+      if (prior && (unresolved || replay)) {
+        const last = prior;
         const said = { OK: "同样的调用这个任务已经做过，没有再做一次，下面是上次的结果：\n" + (last.result ?? ""),
           STARTED: "同样的调用正在执行，没有再做一次。等一会儿用查询类工具看结果。",
           UNKNOWN: "同样的调用上一次没能确认结果，为了不重复执行没有再做。先用查询类工具核对现状，再决定要不要换个做法。",

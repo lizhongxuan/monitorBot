@@ -12,7 +12,7 @@ interface ListedServer { name: string; enabled: boolean; bot?: string; url?: str
 
 /** Audit P1-7: after a check that found everything in place, sends skip the executor round trip for this long. */
 const CHECKED_MS = 5 * 60_000;
-const checked = new Map<string, { at: number; url: string; token: string }>();
+const checked = new Map<string, { at: number; url: string; token: string; engine: string }>();
 /** Audit P1-3: one registration at a time per Bot in this process, so two first sends cannot cross their tokens. */
 const running = new Map<string, Promise<unknown>>();
 export const forgetMainToolsCheck = () => checked.clear();
@@ -79,7 +79,7 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
   try {
     const live = await db.transaction(scope, tx => liveToken(tx, { origin, botId: profile.id }));
     const recent = checked.get(key);
-    const skip = live?.registered_at && recent && recent.token === live.id && recent.url === config.toolGateway.url && Date.now() - recent.at < CHECKED_MS;
+    const skip = live?.registered_at && recent && recent.engine === profile.instanceId && recent.token === live.id && recent.url === config.toolGateway.url && Date.now() - recent.at < CHECKED_MS;
     if (!skip) {
       const { servers } = await native<{ servers: ListedServer[] }>(origin, "mcp/servers", undefined, "GET");
       const entry = servers.find(s => s.name === server);
@@ -91,7 +91,7 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
       let token = live?.id;
       if (!fine) {
         const issued = await db.transaction(scope, async tx => {
-          if (entry && live && !fine) await gatewayFailure(tx, origin, profile.id, "凭据已更换", turnId);
+          if (entry && live) await gatewayFailure(tx, origin, profile.id, "凭据已更换", turnId);
           // Audit P2-5: a main Bot token ends by itself after MAIN_TOKEN_DAYS; the next send issues a new one (liveToken skips expired).
           const made = await issueToken(tx, { origin, botId: profile.id, server, role: "main", roles: actorRoles(actor),
             expiresAt: new Date(Date.now() + MAIN_TOKEN_DAYS * 86_400_000) });
@@ -107,7 +107,7 @@ async function ensure(config: AppConfig, db: MonitorDatabase, actor: Actor, prof
         await db.transaction(scope, tx => tx.query(`UPDATE monitor_tool_tokens SET registered_at=clock_timestamp() WHERE id=$1 AND revoked_at IS NULL`, [issued.id]));
         token = issued.id;
       }
-      checked.set(key, { at: Date.now(), url: config.toolGateway.url, token: token! });
+      checked.set(key, { at: Date.now(), url: config.toolGateway.url, token: token!, engine: profile.instanceId });
     }
   } catch {
     checked.delete(key);

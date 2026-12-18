@@ -41,6 +41,7 @@ type Resource = { Params: { id: string } };
 type Status = ChatSummary["status"];
 type Deps = { config: AppConfig; database: MonitorDatabase };
 interface ChatHead extends ChatSummary {
+  acceptedRequestId: string | null;
   assistantName?: string;
   botId: string | null;
   thread: string | null;
@@ -94,10 +95,10 @@ async function head(tx: StoreTransaction, id: string): Promise<ChatHead | undefi
             -- Every reply, old chats included, speaks as the main Bot's current name (GET /assistant).
             coalesce((SELECT a.name FROM monitor_assistant_profiles a WHERE a.organization_id=c.organization_id
               AND a.project_id=c.project_id AND a.user_id=c.user_id),$6) AS "assistantName",
-            last.native_run AS run,coalesce(last.status,'READY') AS status,last.id AS "turnId",last.version,last.message AS "lastMessage",last.answer=$5 AS "requestedDetails",
+            last.request_id AS "acceptedRequestId",last.native_run AS run,coalesce(last.status,'READY') AS status,last.id AS "turnId",last.version,last.message AS "lastMessage",last.answer=$5 AS "requestedDetails",
             coalesce((SELECT refs FROM monitor_chat_turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1),'[]'::jsonb) AS refs
        FROM monitor_chats c LEFT JOIN LATERAL (
-         SELECT id,${currentStatus} AS status,version,answer,message,native_run FROM monitor_chat_turns
+         SELECT id,request_id,${currentStatus} AS status,version,answer,message,native_run FROM monitor_chat_turns
           WHERE chat_id=c.id ${turnPriority}
        ) last ON true
       WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3 AND c.id=$4`, [...owner(tx), id, requestPrompt, DEFAULT_ASSISTANT_NAME]);
@@ -142,6 +143,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string): Promis
     if (row.answer && !(chat.status==="WAITING_APPROVAL" && chat.run?.pending && chat.turnId===row.id)) messages.push({ id: row.id + "-reply", role: "ASSISTANT", content: presentReply(row.message, row.answer, chat.assistantName), createdAt: row.updatedAt, references: row.refs });
   }
   return {
+    ...(chat.acceptedRequestId ? { acceptedRequestId: chat.acceptedRequestId } : {}),
     ...(unavailable ? { toolsUnavailable: unavailable + "-reply" } : {}),
     ...(chat.status==="WAITING_APPROVAL" && chat.run?.pending ? {pending:chat.run.pending}:{}),
     id, pinned:!!chat.pinned, ...(chat.botId?.startsWith("native:")?{nativeBot:chat.botId.split("/").at(-1)!}:{}), title: chat.title, status: chat.status, updatedAt: chat.updatedAt, messages,
@@ -703,6 +705,7 @@ export async function followChats(deps: Deps) {
     if (!hasRole(actor, "operator", "admin", "reviewer")) continue;
     const due = await database.transaction(storeScope(actor), tx => tx.query<{ id: string }>(
       `SELECT chat_id AS id FROM monitor_chat_turns WHERE ${scoped}
+        AND status NOT IN ('READY','FAILED')
         AND (status='WORKING' OR (status='SUBMITTING' AND updated_at<now()-interval '45 seconds')
           OR status='SUBMIT_UNKNOWN' OR (status='WAITING_APPROVAL' AND native_run->'pending' IS NULL))
         ORDER BY updated_at LIMIT 20`, owner(tx)));

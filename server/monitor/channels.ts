@@ -182,7 +182,7 @@ export function listenChannelWake(pool: { connect(): Promise<WakeClient> }, wake
   return { stop: () => { stopped = true; client?.release(); client = undefined; } };
 }
 
-export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ status: number; text(): Promise<string> }>;
+export type ChannelFetch = (url: string, init: { method: "POST"; headers: Record<string, string>; body: string; signal?: AbortSignal; redirect?: "error" }) => Promise<{ status: number; text(): Promise<string> }>;
 // Each request has a deadline well inside the dispatch lease.
 const SEND_TIMEOUT_MS = 10_000;
 
@@ -207,7 +207,7 @@ async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_tok
   if (hit && hit.until > now) return { token: hit.token, cacheKey };
   let res: { status: number; text(): Promise<string> };
   try {
-    res = await send(auth.url, { method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+    res = await send(auth.url, { method: "POST", redirect: "error", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
   } catch { return { error: "连不上飞书换取令牌" }; }
   const body = parse(await res.text().catch(() => ""));
@@ -219,7 +219,7 @@ async function feishuToken(auth: Extract<ChannelAuth, { type: "feishu_tenant_tok
 }
 
 /** One message out of a channel: its bearer (the first key, or Feishu's tenant token) and Feishu's own reply code. */
-async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string, string>, text: string, send: ChannelFetch, now: number, id: string): Promise<Receipt> {
+async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string, string>, text: string, send: ChannelFetch, now: number, id: string, valid: () => Promise<boolean>): Promise<Receipt> {
   const ep = m.endpoints?.find(e => e.method === "POST");
   if (!ep?.url) return { ok: false, detail: "这个渠道没有发送接口" };
   const url = new URL(ep.url);
@@ -238,9 +238,11 @@ async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string
       if ("error" in t) return { ok: false, detail: t.error, retry: t.error.startsWith("连不上") };
       bearer = t.token; cacheKey = t.cacheKey;
     }
+    // Obtaining a tenant token can take seconds. Check the exact lease and card again afterwards.
+    if (!await valid()) return { ok: false, stale: true, detail: "渠道或决定已变更，未发送" };
     let res: { status: number; text(): Promise<string> };
     try {
-      res = await send(url.href, { method: "POST", headers: { "content-type": "application/json; charset=utf-8", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+      res = await send(url.href, { method: "POST", redirect: "error", headers: { "content-type": "application/json; charset=utf-8", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
         body: JSON.stringify(payload), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
     } catch { return { ok: false, uncertain: true, detail: "发送中断，渠道是否受理待核对" }; }
     if (res.status === 429) return { ok: false, retry: true, detail: "渠道限流，未受理" };
@@ -256,7 +258,7 @@ async function sendOne(m: ChannelManifest, pluginId: string, keys: Record<string
   return { ok: false, detail: "飞书令牌两次都无效" };
 }
 
-interface Receipt { ok: boolean; detail: string; retry?: boolean; uncertain?: boolean }
+interface Receipt { ok: boolean; detail: string; retry?: boolean; uncertain?: boolean; stale?: boolean }
 interface Dispatch {
   id: string; plugin_id: string; title: string; body: string; manifest: ChannelManifest; tier: ChannelTier;
   ref: string; attempts: number; bound: boolean; unresolved: boolean; in_window: boolean;
@@ -274,11 +276,11 @@ async function claimSend(tx: StoreTransaction, secret: string) {
     ORDER BY s.next_attempt_at,s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED`, [...owner(tx)])).rows[0];
   if (!p) return;
   const urgent = p.tier === "alert" || p.tier === "decision";
-  const live = p.bound && (p.tier !== "decision" || !!(await tx.query(`SELECT 1 FROM (${toldRows("'-infinity'::timestamptz")}) t
-    WHERE t.ref=$4 AND tier='decision'`, [...owner(tx), p.ref])).rowCount);
+  const live = p.bound;
   // Only the Feishu IM endpoint has a dedupe contract. Keep a safety margin before key expiry.
-  const keyed = p.manifest?.auth?.type === "feishu_tenant_token" && p.manifest.endpoints?.some(e =>
-    e.method === "POST" && e.url && new URL(e.url).pathname === "/open-apis/im/v1/messages");
+  const endpoint = p.manifest?.endpoints?.find(e => e.method === "POST")?.url;
+  const keyed = p.manifest?.auth?.type === "feishu_tenant_token" && endpoint &&
+    new URL(endpoint).pathname === "/open-apis/im/v1/messages";
   if (!live || (p.unresolved && !(keyed && urgent && p.in_window && p.attempts < 4))) {
     await tx.query(`UPDATE monitor_channel_sends SET outcome=$5,detail=$6,claim_id=NULL WHERE ${scoped} AND id=$4`,
       [...owner(tx), p.id, p.unresolved ? "UNKNOWN" : "SKIPPED_STALE", p.unresolved ? "回执不明，请核对渠道记录" : "渠道已更改、归属不明或决定已失效，未发送"]);
@@ -300,11 +302,21 @@ export async function flushChannelSends(database: MonitorDatabase, scope: StoreS
     if (job === undefined) break;
     if (!job) continue;
     const { p, claim, keys, urgent, keyed } = job;
-    const r: Receipt = keys ? await sendOne(p.manifest, p.plugin_id, keys, p.body ? p.title + "\n" + p.body : p.title, send, now, p.id)
+    const valid = () => database.transaction(scope, async tx => {
+      const current = await tx.query(`SELECT 1 FROM monitor_channel_sends s JOIN monitor_plugins c
+          ON c.organization_id=s.organization_id AND c.project_id=s.project_id AND c.user_id=s.user_id AND c.id=s.plugin_id
+        WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.id=$4 AND s.claim_id=$5 AND s.outcome='SENDING'
+          AND c.status='ACTIVE' AND c.active_since=s.activated_at AND c.manifest_hash=s.target_hash AND s.next_attempt_at>now()`,
+        [...owner(tx), p.id, claim]);
+      if (!current.rowCount) return false;
+      return p.tier !== "decision" || !!(await tx.query(`SELECT 1 FROM (${toldRows("'-infinity'::timestamptz")}) t
+        WHERE t.ref=$4 AND tier='decision'`, [...owner(tx), p.ref])).rowCount;
+    });
+    const r: Receipt = keys ? await sendOne(p.manifest, p.plugin_id, keys, p.body ? p.title + "\n" + p.body : p.title, send, now, p.id, valid)
       : { ok: false, detail: "无法读取渠道凭据" };
     const unknown = p.unresolved || r.uncertain;
-    const retry = urgent && p.attempts < 3 && (unknown ? keyed : r.retry);
-    const outcome = r.ok ? "SENT" : retry ? "PENDING" : unknown ? "UNKNOWN" : "FAILED";
+    const retry = !r.stale && urgent && p.attempts < 3 && (unknown ? keyed : r.retry);
+    const outcome = r.ok ? "SENT" : retry ? "PENDING" : unknown ? "UNKNOWN" : r.stale ? "SKIPPED_STALE" : "FAILED";
     await database.transaction(scope, async tx => {
       const updated = await tx.query(`UPDATE monitor_channel_sends SET outcome=$6,detail=$7,claim_id=NULL,uncertain=$9,
         sent_at=CASE WHEN $6='SENT' THEN clock_timestamp() END,next_attempt_at=now()+$8*interval '1 second'

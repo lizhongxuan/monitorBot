@@ -561,7 +561,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const parent={role:"bot",kind:"activity",id:"tool",at:54,requestMessageId:"u1",tool:{name:"Fetch URL",input:'{"url":"https://example.org/"}'}};
       const card={role:"bot",kind:"options",id:"ask",at:55,requestMessageId:"u1",parentId:"tool",
         card:{requestType:"permission",requestId:"only-live",subtitle:"Fetch URL",tool:"tool"}};
+      const upstreamAt = performance.now();
       lines.push(parent,card);
+      const { followChats } = await import("./chat.ts");
+      await followChats({ database, config: { ...config, localTaskOrigin: origin, nativeBotIds: ["approved"] } });
+      const atRest = await database.transaction(adminScope, t => t.query("SELECT native_run->'pending' AS pending FROM monitor_chat_turns WHERE chat_id=$1", [chat.id]));
+      expect(atRest.rows[0]?.pending).toMatchObject({ kind: "permission" });
+      console.log("simulated upstream ready to persisted card, ms", performance.now() - upstreamAt);
       const pending=(await poll()).pending!;
       expect(pending).toMatchObject({kind:"permission",tool:"Fetch URL",canAllow:true});
       expect(JSON.stringify(pending)).not.toContain("only-live");

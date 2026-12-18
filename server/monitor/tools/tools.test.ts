@@ -430,6 +430,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
         const next = await database.transaction(user, tx => issueTaskKey(tx, env.secret, { origin, botId: up, server: "moni0000000e", taskId: t.id, revision: 1, attempt: 2 }));
         expect(text(await call(token, "sandbox_exec", { task_key: next, argv }))).toContain("没能确认");
         expect(effects).toBe(1);
+        expect((await api("GET", "/health")).json().reliability.actions).toContainEqual(expect.objectContaining({
+          tool: "sandbox_exec", receipt: t.receipt, revision: 1, attempt: 1,
+        }));
       } finally { if (saved) env.handlers = saved; else delete env.handlers; }
     } finally {
       simulateSandboxForTests(undefined);
