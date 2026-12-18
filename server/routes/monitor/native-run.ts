@@ -6,7 +6,7 @@ import { permitted,publicPage } from "../../monitor/adapters/openmausbot/search.
 import { activity,browserName,clean,stamp,validId,toolScopeFailure,type Job,type Line } from "./task-model.ts";
 import { approvalMessage } from "./assistant-profile.ts";
 import { native,verify,refuse,selectionOf,type Binding } from "./native-bots.ts";
-import { requireListed } from "./kiro-models.ts";
+import { isKiro, requireListed } from "./kiro-models.ts";
 import { callable, entry } from "../../monitor/tools/registry.ts";
 import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
@@ -418,7 +418,7 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
         // Retest E P1-9: the executor answered and refused the send (409/502): nothing was sent, the turn fails now
         // and the owner can send again. Only a lost connection (503) may have delivered it and is followed.
         const code=(e as {statusCode?:number}).statusCode;
-        if(out.failOnRefusal&&(code===409||code===502))throw Object.assign(new Error("执行端没有收下这条消息（线程忙、模型不可用或配置变了），可以再发一次。"),{refused:true});
+        if(out.failOnRefusal&&(code===409||code===502))throw Object.assign(new Error("本机助手服务没收下这条消息（上一句还没答完、模型用不了或设置刚改过），可以再发一次。"),{refused:true});
         throw e;
       });
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
@@ -493,8 +493,9 @@ function chainedTo(ordered:Entry[],line:Entry,root:string) {
  * the turn is sent once more at the default level, said in plain words, and never counted as a rework.
  */
 export const LEVEL_UNSET=/does not advertise (?:variant|effort)|(?:variant|effort(?:Level)?)\b.{0,80}\bnot (?:available|supported|advertised)/i;
-export const FALLBACK_SENT="这次没设上思考强度，已改用默认强度重发。";
-export const FALLBACK_NOTE="（这次没设上思考强度，已用默认强度。）";
+// Test case K8: the owner is told in one plain line (at the end of the reply); the level itself stays in the upstream record.
+export const FALLBACK_SENT="刚才没回上，换了个默认设置再发一次，稍等。";
+export const FALLBACK_NOTE="（这次换了个默认设置才回上。）";
 /** The sendId of the one default-level resend of a turn (OpenMausBot: [A-Za-z0-9_-]{16,80}). */
 export const fallbackSend=(turnId:string)=>turnId.slice(0,72)+"-default";
 /** What the executor said when a turn could not start: its "error: …" activities, in order. */
@@ -510,6 +511,28 @@ export function plainStartError(message:string):string {
   if(/ENOENT|not installed|command not found|spawn/i.test(message))return "找不到模型服务的程序，可能没有安装";
   const own=clean(message,80);
   return own?"本机助手服务报错（"+own+"）":"本机助手服务报错";
+}
+/**
+ * Test cases C3, K1-K5, T3 (X5): what the owner reads when a turn could not start: what broke, for the engine in use
+ * (kiro: log in; DeepSeek or another key-based service: change the key), and the one thing to do next. Never 上游会话.
+ * shortcut: there is no 重试 button yet (not in the design draft), so the next step is "再说一次"; say 「重试」 once it is drawn.
+ */
+export function startFailure(message:string,p:Pick<BotProfile,"instanceId"|"model">):string {
+  const kiro=isKiro(p.instanceId);
+  // shortcut: DeepSeek is named from its instance or model id; another key-based service is "模型服务".
+  const of=kiro?"kiro 的":/deepseek/i.test(p.instanceId+" "+p.model)?"DeepSeek 的":"模型服务的";
+  if(LEVEL_UNSET.test(message))return "这次没回上：kiro 刚启动，还没准备好。再说一次试试；还不行，在「Bot 设置」里把思考强度选成「默认」。";
+  if(/quota|rate.?limit|\b429\b|\b402\b|insufficient|balance|credit/i.test(message))
+    return of+"额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。";
+  if(/auth|log.?in|sign.?in|unauthori[sz]ed|credential|api.?key|forbidden|\b40[13]\b/i.test(message))return kiro
+    ? "我现在用不了模型：kiro 的登录过期了。在终端运行 kiro-cli login 登录一次，再把这句说一次，我接着做。"
+    : of+" Key 用不了了（没填、填错或已失效）。打开「Bot 设置」，点「连接设置」换一个，再把这句说一次。";
+  if(/model\b.{0,80}\b(?:not (?:available|found|supported)|unknown|unavailable)|unknown model|requireAvailableModel/i.test(message))
+    return "选的模型现在用不了。在「Bot 设置」里换一个模型，再说一次。";
+  if(/time.?out|timed out|took too long/i.test(message))return "模型启动太慢，这次没回上。再说一次试试。";
+  if(/ENOENT|not installed|command not found|spawn/i.test(message))return kiro
+    ? "找不到 kiro-cli，可能没装好。装好并登录后再说一次。" : "找不到模型服务的程序，可能没装好。装好后再说一次。";
+  return "这次没回上："+plainStartError(message)+"。再说一次试试；还不行，打开「Bot 设置」看看模型和连接。";
 }
 
 /**
@@ -620,7 +643,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
         run.handled=(run.handled??[]).filter(k=>k!==requestKey);
         if(!automatic){
           run.pending=action;
-          return {...partial,status:"WAITING_APPROVAL",answer:"刚才的回答执行端没有收下，请再决定一次。"};
+          return {...partial,status:"WAITING_APPROVAL",answer:"刚才的回答没送到，请再决定一次。"};
         }
       }
       return {...partial,status:"WORKING",answer:"尚未确认操作结果，正在核对。"};
@@ -662,9 +685,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
   const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines):"";
   // P1-2: a turn that never started says why, in plain words, where the owner reads it.
   if(started.length && final?.turnSucceeded!==true && !answer){
-    const why=started.at(-1)!;
-    return {...partial,status:"FAILED",answer:"这一轮没能开始："+plainStartError(why)+"。"+
-      (LEVEL_UNSET.test(why)?"可以在「Bot 设置」里把思考强度改成默认再试。":"")+"详细记录可以点「上游会话」查看。"};
+    return {...partial,status:"FAILED",answer:startFailure(started.at(-1)!,p)};
   }
   if(job.hidden && job.state==="completed")return {...partial,status:"FAILED",answer:"部分任务不可见，无法核实完整结果。"};
   const undone=unfinishedAfter(lines,final);
@@ -673,7 +694,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     return {...partial,status:"READY",answer};
   const mismatch=job.nodes.filter(n=>!n.parentId).map(toolScopeFailure).find(Boolean);
   if(mismatch)return {...partial,status:"FAILED",answer:mismatch+"。"};
-  const reason=childFailed?"子任务执行失败":job.state==="completed"?"未记录本轮成功答复":
-    job.nodes.some(n=>n.result?.includes("wasn't allowed"))?"有工具请求未获授权":"任务未完成";
-  return {...partial,status:"FAILED",answer:reason+"，详细记录可以点「上游会话」查看。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
+  // X5 (G6): the next step is the owner's, in place; 上游会话 is an internal record, not where they are sent.
+  const reason=childFailed?"这次没做完：中间有一步出错了":job.state==="completed"?"这次没回上":
+    job.nodes.some(n=>n.result?.includes("wasn't allowed"))?"这次没做完：有一步要用的工具没被允许":"这次没做完";
+  return {...partial,status:"FAILED",answer:reason+"。再说一次试试。"+(answer?"\n\n以下是助手已返回的内容，仍需核对。\n\n"+answer:"")};
 }

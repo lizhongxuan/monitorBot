@@ -16,6 +16,7 @@ import type { StoredJob } from "../../monitor/store/types.ts";
 import { releaseScope } from "../../monitor/request-analysis.ts";
 import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
 import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
+import { SLOW_TURN } from "./chat.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and scoped read-only lookup", () => {
@@ -62,6 +63,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     else if (payload.message === "长时间处理") res.writeHead(202).end(JSON.stringify({ thread, status: "working" }));
     else if (payload.message === "断线") res.destroy();
     else if (payload.message === "乱序响应") res.end(JSON.stringify({ thread: "wrong_thread", reply: "其他会话内容" }));
+    else if (payload.message === "额度用完") res.writeHead(429).end(JSON.stringify({ error: "limited" }));
     else res.end(JSON.stringify({ thread, reply: "回答 " + payload.message }));
   });
   let app: Awaited<ReturnType<typeof createMonitorApp>>;
@@ -180,9 +182,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     await database.transaction(scope, tx => tx.query("UPDATE monitor_chat_turns SET created_at=now()-interval '4 minutes' WHERE chat_id=$1", [lost.id]));
     const ended = (await refresh(lost.id)).json<ChatDetail>();
     expect(ended.status).toBe("FAILED");
-    expect(JSON.stringify(ended)).toContain("一直没能确认结果");
+    expect(JSON.stringify(ended)).toContain("一直没等到回复");
+    expect(JSON.stringify(ended)).not.toContain("执行端");
     expect(posts.length).toBe(initial + 1);
     expect((await send("新消息", lost.id)).statusCode).toBe(200);
+    // K3 (X6): a rate limit or used-up quota is said as such with a next step, never as "Bot 正忙".
+    const limited = (await send("额度用完")).json<ChatDetail>();
+    expect(limited.status).toBe("FAILED");
+    expect(limited.messages.at(-1)?.content).toBe("模型额度用完了，或者请求太频繁。过一会儿再说一次，或在「Bot 设置」里换个模型。");
     const normal = (await send("正常")).json<ChatDetail>();
     const mismatch = (await send("乱序响应", normal.id)).json();
     expect(mismatch.status).toBe("SUBMIT_UNKNOWN");
@@ -454,6 +461,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     let children:object[]=[];
     let lines:object[]=[];
     let respondFails=false;
+    const interrupts:unknown[]=[];
     const fetcher=vi.spyOn(globalThis,"fetch").mockImplementation(async(url,init)=>{
       const path=String(url).slice(origin.length+5);
       if(path==="instances")return Response.json({instances:["kiro","codex"].map(instanceId=>({
@@ -491,6 +499,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
         return Response.json({ok:true,outcome:body.behavior==="allow"?"allowed-once":body.behavior==="deny"?"rejected":"answered"});
       }
       if(path==="threads/abc/messages?limit=100")return Response.json({messages:lines});
+      if(path==="bots/approved/interrupt"){interrupts.push(JSON.parse(String(init?.body)));return Response.json({ok:true});}
       throw Error("Unexpected endpoint "+path);
     });
     const post=(url:string,payload:object,auth=admin)=>isolated.inject({method:"POST",url:base+url,headers:auth,payload});
@@ -591,8 +600,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(count).toBe(2);
       await post("/messages",{...next,requestId:randomUUID()});
       children=[{parentId:"parent",status:"failed"}];
-      expect((await poll()).messages.at(-1)?.content).toContain("子任务执行失败");
+      // X5: a failed step says so with a next step, never 上游会话.
+      expect((await poll()).messages.at(-1)?.content).toMatch(/^这次没做完：中间有一步出错了。再说一次试试。/);
+      expect((await poll()).messages.at(-1)?.content).not.toContain("上游会话");
       children=[];
+      // K5: a turn the model never answers ends 15 minutes after the message, with a next step, and its upstream
+      // turn is stopped; before that it keeps waiting.
+      state="running";
+      expect((await post("/messages",{...next,requestId:randomUUID()})).json().status).toBe("WORKING");
+      // The whole chat moves back in time together, so the turns keep their order.
+      const age=(minutes:number)=>database.transaction(adminScope,tx=>tx.query(
+        "UPDATE monitor_chat_turns SET created_at=created_at-make_interval(mins=>$2) WHERE chat_id=$1",[chat.id,minutes]));
+      await age(14);
+      expect((await poll()).status).toBe("WORKING");
+      await age(2);
+      const slow=await poll();
+      expect(slow.status).toBe("FAILED");
+      expect(slow.messages.at(-1)?.content).toBe(SLOW_TURN);
+      expect(interrupts).toEqual([{threadId:"abc"}]);
+      state="completed";
       const resume=(bot:string,auth=admin)=>isolated.inject({method:"GET",url:base+"/resume?bot="+bot,headers:auth});
       expect((await resume("approved")).json().chat.id).toBe(chat.id);
       expect((await resume("approved",headers)).statusCode).toBe(403);
@@ -620,7 +646,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect((await resume("approved&preferred="+chat.id)).json().chat.id).toBe(chat.id);
       profile.approvalMode="full";
       expect((await post("/messages",{...next,requestId:randomUUID()})).json().status).toBe("FAILED");
-      expect(count).toBe(6);
+      expect(count).toBe(7);
     }finally{fetcher.mockRestore();await isolated.close()}
   });
 

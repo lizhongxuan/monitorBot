@@ -213,6 +213,7 @@ export function markProbed(instanceId: string, model: string) { listed.add(insta
 /** Kiro instances seen in this process; "kiro" is the executor's own id for its Kiro driver. */
 const kiroInstances = new Set(["kiro"]);
 export function markKiro(instanceId: string) { kiroInstances.add(instanceId); }
+export const isKiro = (instanceId: string) => kiroInstances.has(instanceId);
 /**
  * Whether a create or update may ask the executor to check the model against
  * its own catalog. A probed Kiro model is not in that catalog (see above).
