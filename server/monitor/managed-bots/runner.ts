@@ -35,7 +35,7 @@ import {
   acceptedDir, CHANGED_AFTER_CHECK, checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, keepAccepted, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
-import { selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
+import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
@@ -937,7 +937,7 @@ function rowCheckNote(kind: string, spec: string): string {
   const s = selectionForTask(spec);
   // Flywheel S1 (real base r08b): the planner's own check.mjs read "缺失单行核对" as "any empty cell"; it is told the rule the server judges.
   const words = selectionRuleWords(spec);
-  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你的检查不要再判断 ${s.path} 的格式或内容，也不要写读它的检查脚本；不要求子 Bot 把需求原文或原表抄进别的文件再去检查；brief 里照这个规则和格式交代。` : "";
+  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你对 ${s.path} 的检查只写 file_exists 或 ${ASK_CHECK(s.path)}（这条算内容检查），不要判断或猜它的格式和行标，也不要写读它的检查脚本；不要求子 Bot 把需求原文或原表抄进别的文件再去检查；brief 里照这个规则和格式交代。` : "";
 }
 
 /** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */

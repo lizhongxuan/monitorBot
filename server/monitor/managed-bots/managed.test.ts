@@ -2127,6 +2127,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(planner).toContain(words);
       expect(repair).toContain(words);
       expect(corrected).toContain("抄进 input.csv");
+      // Flywheel S8 (real base r14b): the planner is told which check on result.json counts as a content check.
+      expect(planner).toContain('{"kind":"json_field","path":"result.json","field":"ask","equals":false}');
       expect((await q<{ status: string }>("SELECT status FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' ORDER BY seq", [simple.id])).map(r => r.status))
         .toEqual(["INVALID", "DONE"]);
       // Flywheel P0-19: the plan records that the row check was installed (a plain task records "none").

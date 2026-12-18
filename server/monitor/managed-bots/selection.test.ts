@@ -108,8 +108,13 @@ describe("frozen row selection", () => {
   // Flywheel S1 (real base r04): the main Bot's check.mjs wanted an array in result.json; nothing could pass both.
   it("a plan may not judge the shape of the file the server checks rows in, nor read it in a script", () => {
     const plan = (checks: { kind: string; path?: string }[], files: { name: string; content: string }[] = []) => ({ checks, files });
-    expect(selectionClashes(plan([{ kind: "file_exists", path: "result.json" }, { kind: "file_contains", path: "result.json" },
+    expect(selectionClashes(plan([{ kind: "file_exists", path: "result.json" },
       { kind: "csv_header", path: "other.csv" }], [{ name: "check.mjs", content: "read('other.csv')" }]), "result.json")).toEqual([]);
+    // Flywheel S8 (real base r14b): the planner guessed "result.json 含 K1、K5"; both are tie losers that a right answer
+    // leaves out, so no file could pass both. The server judges every row; the plan does not guess at its contents.
+    const guessed = selectionClashes(plan([{ kind: "file_contains", path: "result.json", text: "K1" } as never]), "result.json");
+    expect(guessed).toHaveLength(1);
+    expect(guessed[0]).toContain('"field":"ask"');
     const clashes = selectionClashes(plan([{ kind: "json_field", path: "result.json", field: "rows" } as never, { kind: "csv_header", path: "result.json" }],
       [{ name: "check.mjs", content: "JSON.parse(readFileSync('result.json'))" }]), "result.json");
     expect(clashes).toHaveLength(3);

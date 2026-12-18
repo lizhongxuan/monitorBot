@@ -13,8 +13,11 @@ export async function say(ctx, text) {
   await field.fill(text);
   // The send button, as a user clicks it (Enter right after a programmatic fill is not always taken).
   await ctx.page.getByRole("button", { name: "发送", exact: true }).click();
+  // r14b: the same words sent twice within a second matched the first turn again; a turn is returned once only.
+  const seen = ctx.seenTurns ??= new Set();
   const turn = await until("turn recorded: " + text.slice(0, 20), async () => (await ctx.sql(`SELECT id,chat_id,request_id,status,answer,created_at
-    FROM monitor_chat_turns WHERE message=$1 AND created_at >= $2 ORDER BY created_at DESC LIMIT 1`, [text.trim(), t0]))[0], { timeout: 30_000 });
+    FROM monitor_chat_turns WHERE message=$1 AND created_at >= $2 AND NOT (id::text = ANY($3)) ORDER BY created_at LIMIT 1`, [text.trim(), t0, [...seen]]))[0], { timeout: 30_000 });
+  seen.add(turn.id);
   await ctx.log("said", JSON.stringify(text.slice(0, 40)), "turn", turn.id, turn.status);
   return { ...turn, t0 };
 }
@@ -332,6 +335,7 @@ export const scenarios = [
     const answers = await ctx.sql(`SELECT id,left(answer,160) AS answer,routing->>'action' AS action FROM monitor_chat_turns WHERE id=ANY($1)`, [[pause.id, takeover.id].filter(Boolean)]);
     const commands = await ctx.sql(`SELECT kind,status,requested_at,acked_at FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at`, [A.id]);
     return { taskId: A.id, receipt: A.receipt, other: B.id, statusSeen: seen, commands, afterTakeover: afterA, cards, toolKeys: keys[0], answers,
+      rowSelection: [(await chain(ctx, A.id)).rowSelection, (await chain(ctx, B.id)).rowSelection],
       otherTask: { status: doneB.status, acceptance: doneB.acceptance },
       audit: (await ctx.sql(`SELECT action,details FROM audit_log WHERE object_id=$1 AND action LIKE 'task.%' ORDER BY occurred_at`, [A.id])).map(x => x.action),
       screenshot: pauseShot, pausingShot };
@@ -460,6 +464,8 @@ export const scenarios = [
     const tasks = await ctx.sql(`SELECT receipt,status,request_id,created_at FROM monitor_tasks WHERE created_at >= $1 ORDER BY created_at`, [first.t0]);
     const replies = await ctx.sql(`SELECT id,left(answer,120) AS answer FROM monitor_chat_turns WHERE id=ANY($1)`, [[first.id, again.id, after.id, more.id]]);
     const told = await ctx.sql(`SELECT count(*)::int AS n FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id]);
-    return { taskId: t.id, tasks, replies, resultReminders: told[0].n, requestKeyMax: Math.max(...tasks.map(x => x.request_id.length)) };
+    return { taskId: t.id, turns: { first: first.id, again: again.id, afterDone: after.id, more: more.id }, tasks, replies, resultReminders: told[0].n,
+      requestKeyMax: Math.max(...tasks.map(x => x.request_id.length)),
+      rowSelection: (await chain(ctx, t.id)).rowSelection };
   } },
 ];
