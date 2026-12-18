@@ -274,7 +274,17 @@ describe.skipIf(!sandboxAvailable())("P0-2 sandbox on this computer", () => {
     expect(existsSync(join(base, "outside.txt"))).toBe(false);
     expect(await runSandboxed(home, ["/usr/bin/curl", "-sS", "-m", "3", "http://127.0.0.1:9/"], { dir })).not.toMatchObject({ exitCode: 0 });
     expect(await runSandboxed(home, ["/bin/sh", "-c", `echo x > ${join(dir, "x.sb")}`], { dir })).not.toMatchObject({ exitCode: 0 });
-    expect(await runSandboxed(home, ["/bin/sh", "-c", `echo x > ${join(tmpdir(), "moni-sandbox-probe")}`], { dir })).toMatchObject({ exitCode: 0 });
+    // The host's shared temp directory is outside the task. Use a unique probe
+    // so a regression could never overwrite an existing file.
+    const shared = await mkdtemp(join(tmpdir(), "moni-sandbox-probe-"));
+    try {
+      const probe = join(shared, "outside.txt");
+      expect(await runSandboxed(home, ["/bin/sh", "-c", 'echo x > "$1"', "probe", probe], { dir }))
+        .toMatchObject({ sandboxed: true, exitCode: 1 });
+      expect(existsSync(probe)).toBe(false);
+    } finally {
+      await rm(shared, { recursive: true, force: true });
+    }
   });
 
   it("R6 P0-3: cannot read home (~/.ssh, the repo's .env), cannot start open or osascript, can still run node", async () => {

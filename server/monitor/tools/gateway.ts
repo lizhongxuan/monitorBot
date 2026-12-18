@@ -591,7 +591,9 @@ async function runOutside(db: MonitorDatabase, env: GatewayEnv, scope: StoreScop
     out = { outcome: "OK", result: { ...result, text: cut(result.text) }, callId: p.callId };
   } catch (e) {
     const { code, text } = errorOf(e, p.def.name);
-    const rejected = ["VALIDATION_ERROR", "PERMISSION_DENIED", "NOT_FOUND", "CONFLICT", "DEPENDENCY_UNAVAILABLE",
+    // Both rule checks reject before any write. Preserve the reason for the
+    // assistant while leaving ambiguous transport failures non-retryable.
+    const rejected = ["NEEDS_OWNER", "TOO_DENSE", "VALIDATION_ERROR", "PERMISSION_DENIED", "NOT_FOUND", "CONFLICT", "DEPENDENCY_UNAVAILABLE",
       "EVIDENCE_REQUIRED", "PRECONDITION_FAILED"].includes(code) || e instanceof RequestRejected;
     const unknown = p.def.risk !== "read" && !rejected;
     out = { outcome: unknown ? "UNKNOWN" : "FAILED", code,

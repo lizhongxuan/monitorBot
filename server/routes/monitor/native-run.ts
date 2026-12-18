@@ -11,6 +11,8 @@ import { callable, entry } from "../../monitor/tools/registry.ts";
 import { permissionAction, PREVIEW_CUT, previewWritePath, type AuthorizationTask } from "../../monitor/authorization.ts";
 
 export interface NativeRun {
+  // Older saved replies contain MonitorBot's per-link annotations.
+  linksAsWritten?: boolean;
   startIssue?: { detail: string; retryHint?: string };
   pending?:ChatAction;
   // R9: a sub-Bot's question the main Bot is looking at first (task.answer); it becomes pending only if the owner must answer.
@@ -357,22 +359,24 @@ export function unreadFileNote(text:string,lines:Entry[]):string {
   return !ranTool && asksFileContent(asked) && !text.startsWith(UNREAD_FILE) ? UNREAD_FILE+text : text;
 }
 
-// A link in generated text is not a browser receipt.
+// Undo just the suffix appended by older versions, without editing stored turns.
+export function savedAnswer(text:string, run?:NativeRun | null) {
+  if (!run || run.linksAsWritten || !text.includes("（本轮未核验）")) return text;
+  return text.replace(/(https?:\/\/[^\s<>。，“”！？、【】（）\]`]+)（本轮未核验）/gi, "$1");
+}
+
 export function checkedAnswer(text:string,lines:Entry[]) {
-  const opened=new Set<string>();
-  for(const l of lines){
-    if(l.tool?.ok!==true||!opensPage(l.tool.name))continue;
+  const answer=text.split("<｜DSML｜")[0]!.replaceAll("\0","");
+  const attempted=lines.some(l=>l.kind==="activity"&&(opensPage(l.tool?.name)||browserName(l.tool?.name)?.startsWith("browser_agent_")));
+  if (!attempted) return answer;
+  const opened=lines.some(l=>{
+    if(l.tool?.ok!==true || !opensPage(l.tool.name)) return false;
     try {
       const url=JSON.parse(l.tool.input??"{}").url;
-      if(typeof url==="string" && publicPage(url))opened.add(new URL(url).href);
-    }catch { /* Missing URL is not evidence. */ }
-  }
-  const answer=text.split("<｜DSML｜")[0]!.replaceAll("\0","").replace(/https?:\/\/[^\s<>。，“”！？、【】（）\]`]+/gi,link=>{
-    const url=URL.parse(link.replace(/[),.;!?]+$/,""));
-    return url&&opened.has(url.href)?link:link+"（本轮未核验）";
+      return typeof url==="string" && publicPage(url);
+    } catch { return false; }
   });
-  return lines.some(l=>l.kind==="activity"&&(opensPage(l.tool?.name)||browserName(l.tool?.name)?.startsWith("browser_agent_")))&&!opened.size
-    ? "本轮未能打开公开网页，以下内容未经网页核实。\n\n"+answer:answer;
+  return opened ? answer : "本轮未能打开公开网页，以下内容未经网页核实。\n\n"+answer;
 }
 
 // OpenMausBot only accepts paths it issued. Never take a path from the client.
@@ -611,6 +615,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     ordered.some(l=>l.role==="user"&&l.id!==input.id&&!retries.has(l.id)&&l.at>=run.since))
     return {status:"SUBMIT_UNKNOWN",thread,answer:"无法确认当前消息的归属，请查看任务记录。",run};
   run.request=input.id;
+  run.linksAsWritten=true;
   const lines=ordered.filter(l=>l.id===input.id||l.requestMessageId===input.id||retries.has(l.id)||retries.has(l.requestMessageId??""));
   run.steps=sourceSteps(lines);
   const last=lines.at(-1);

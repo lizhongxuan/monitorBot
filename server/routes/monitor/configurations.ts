@@ -125,7 +125,7 @@ async function collectorDraftError(
     [tx.scope.organizationId, tx.scope.projectId, capabilityId],
   );
   const row = capability.rows[0];
-  if (!row) return { code: "CAPABILITY_REFERENCE_UNAVAILABLE", message: "采集器只能绑定当前项目已登记的数据能力" };
+  if (!row) return { code: "CAPABILITY_REFERENCE_UNAVAILABLE", message: "请选择已接入的数据源" };
   const contract = validateInputContract(row.inputContract);
   if (!contract.ok) return { code: "CONNECTOR_CONTRACT_INVALID", message: "已登记的数据能力 inputContract 未通过安全结构校验" };
   const parameters = validateConnectorParameters(row.inputContract, definition.parameters ?? {});
@@ -771,7 +771,7 @@ export async function registerConfigurationRoutes(app: FastifyInstance, deps: { 
           [tx.scope.organizationId, tx.scope.projectId, request.params.id, targetVersion ?? null],
         );
         const binding = selected.rows[0];
-        if (!binding) return { status: 409, body: errorBody("ACTION_REJECTED", "采集器版本未批准或未绑定当前项目的数据能力") };
+        if (!binding) return { status: 409, body: errorBody("ACTION_REJECTED", "请确认这个版本的采集器已通过审核并关联了可用的数据源") };
         if (binding.objectType === "connection_attempt" || binding.definition.objectType === "connection_attempt") {
           return { status: 409, body: errorBody("CONNECTION_VERIFY_REQUIRED", "请在连接监控中验证首批数据并联合启用") };
         }

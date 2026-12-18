@@ -219,7 +219,7 @@ export async function registerEventRoutes(app: FastifyInstance, deps: { config: 
       }));
       reply.header("Retry-After", "5");
       return reply.code(429).send({
-        ...errorBody("SOURCE_EVENT_CAPACITY_REACHED", "当前项目有较多监控任务尚未完成，请稍后重试"),
+        ...errorBody("SOURCE_EVENT_CAPACITY_REACHED", "还有较多监控数据等待处理，请稍后重试"),
         retryAfterSeconds: 5,
       });
     }

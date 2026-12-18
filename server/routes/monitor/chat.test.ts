@@ -189,7 +189,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     expect((await get("/" + started.id)).json().status).toBe("WAITING_APPROVAL");
     const read = (await send("只查未关闭的告警", started.id)).json<ChatDetail>();
     expect(read.status).toBe("WAITING_APPROVAL");
-    expect(read.messages.at(-1)?.content).toContain("当前项目");
+    expect(read.messages.at(-1)?.content).toContain("异常记录");
     expect((await get("")).json().items).toContainEqual(expect.objectContaining({id:started.id,status:"WAITING_APPROVAL"}));
     expect((await send("继续普通提问", started.id)).statusCode).toBe(409);
     // Retest N13: this turn still has a live thread, so a refresh after 4 minutes re-queries it (and it resolves)
@@ -203,6 +203,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const stale = await app.inject({method:"POST",url:base+"/messages",headers,
       payload:{chatId:started.id, requestId:randomUUID(), localOnly:true, message:"问一个普通问题"}});
     expect(stale.statusCode).toBe(409);
+    expect(stale.json().message ?? stale.json().error.message).toContain("没有发给助手");
+    expect(stale.json().message ?? stale.json().error.message).not.toMatch(/告警|项目|新建对话/);
     expect((await refresh(started.id)).json()).toEqual(done);
     expect(inspections).toBe(2);
     expect(posts.length).toBe(initial + 1);
@@ -323,12 +325,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     });
   });
 
+  it("keeps ordinary questions with the assistant and explicit local requests on the device", async () => {
+    for (const message of ["你帮我看看最近有什么小孩相关的新闻", "只看今天的新闻", "查一下最近有什么 AI 大事件", "只看前两段，帮我总结一下"]) {
+      const response = (await send(message)).json<ChatDetail>();
+      expect(response.messages.at(-1)?.content).toBe("回答 " + message);
+    }
+    const initial = posts.length;
+    for (const message of ["只查本机的新闻记录", "只看今天的告警", "查一下本机的事件记录"]) {
+      const result = (await send(message)).json<ChatDetail>();
+      expect(result.messages.at(-1)?.content).not.toMatch(/当前项目|本项目|普通消息请|新建对话/);
+    }
+    expect(posts.length).toBe(initial);
+  });
+
   it("keeps requests about concepts on the Bot and resolves lookups without using that thread", async () => {
     const chat = (await send("什么是告警？")).json<ChatDetail>();
     expect(chat.messages.at(-1)?.content).toBe("回答 什么是告警？");
     const recent = posts.length;
     const lookup = (await send("查未关闭的告警", chat.id)).json<ChatDetail>();
-    expect(lookup.messages.at(-1)?.content).toContain("当前项目");
+    expect(lookup.messages.at(-1)?.content).toContain("异常记录");
     expect(posts).toHaveLength(recent);
     await send("用一句话总结", chat.id);
     expect(posts.at(-1)?.thread).toBeTruthy();
@@ -364,7 +379,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
     const question = "查一下 demo-user-01 最近的连接记录";
     const operator = await login("fixture-operator");
     const reply = (await send(question, undefined, randomUUID(), operator)).json<ChatDetail>();
-    expect(reply.messages.at(-1)?.content).toContain("不能查看模拟连接明细");
+    expect(reply.messages.at(-1)?.content).toContain("无法查看模拟连接明细");
     const empty = (await send(question)).json<ChatDetail>();
     expect(empty.messages.at(-1)?.content).toContain("暂无匹配记录");
     expect((await send("查询 demo-user-01 和 demo-user-02 的连接记录")).json<ChatDetail>()
@@ -648,7 +663,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       lines.splice(-3);
       state="completed";
       expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
-      expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/（本轮未核验）");
+      expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/");
       const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
       expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(400);
       expect((await post("/messages",next)).json().status).toBe("WORKING");

@@ -164,8 +164,16 @@ describe("monitorApi request layer", () => {
 
     const error = await monitorApi.events().catch((value: unknown) => value);
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("无法连接监控服务");
+    expect((error as Error).message).toContain("连不上这台电脑上的 MonitorBot");
     expect((error as Error).message).not.toContain("secret transport detail");
+  });
+
+  it("explains old query-only rejections without advertising a monitoring-only chat", async () => {
+    const message = "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。";
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { message } }, { status: 409 }));
+    await expect(monitorApi.events()).rejects.toMatchObject({
+      status: 409, message: "这条消息没发出。请刷新页面后重新发送。",
+    });
   });
 
   it("hides non-JSON server details for 5xx responses", async () => {

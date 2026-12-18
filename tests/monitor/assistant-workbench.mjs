@@ -507,6 +507,18 @@ try {
   assert.equal(await field().inputValue(),"留着的第三句");
   assert.equal(await page.locator(".mb-compose [role=alert]").count(),0);
   await checking.waitFor();
+  // Even an older server's rejection must leave the text editable and avoid monitoring-only advice.
+  await page.route("**/api/monitor/chats/messages", route => route.fulfill({
+    status: 409, json: { message: "当前只能查询本项目的告警、任务或运行中的监控。普通消息请等待原任务完成或新建对话。" },
+  }), { times: 1 });
+  await field().press("Enter");
+  const rejected = page.locator(".mb-compose [role=alert]");
+  await rejected.waitFor();
+  assert.equal(await rejected.innerText(), "这条消息没发出。请刷新页面后重新发送。");
+  await expectValue("留着的第三句");
+  await field().fill("改写第三句");
+  await rejected.waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".mb-compose button[type=submit]").isEnabled(), true);
   // A failed send cannot stop the previous stream or block another send.
   await page.route("**/api/monitor/chats/messages",route=>route.fulfill({status:503,body:""}),{times:1});
   await field().press("Enter");

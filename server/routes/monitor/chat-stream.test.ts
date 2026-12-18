@@ -45,6 +45,18 @@ describe("active reply feed", () => {
     expect(body).not.toContain("next user");
   });
 
+  it("streams a source link across chunks without adding labels",async()=>{
+    const emit=await start();
+    const client=streams.subscribe("send","thread","receipt")!;
+    let body="";
+    client.on("data", chunk=>body+=chunk.toString());
+    emit(user,delta("1","[来源](https://example.org/"));
+    await vi.waitFor(()=>expect(body).toContain('https://example.org/"'));
+    emit(delta("2","article)"));
+    await vi.waitFor(()=>expect(body).toContain('[来源](https://example.org/article)"'));
+    expect(body).not.toContain("本轮未核验");
+  });
+
   it("fails closed on a mismatched receipt even if the browser subscribed first",async()=>{
     const emit=await start();
     const client=streams.subscribe("send","thread","wrong")!;

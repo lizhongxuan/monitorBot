@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, checkedAnswer, savedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -168,7 +168,17 @@ describe("Kiro ACP integration",()=>{
     expect(steps[0]?.summary).toBe("查询中");
     expect(steps[1]).toMatchObject({tool:"browser_agent_browser_open",result:"成功",summary:"example.org"});
     expect(checkedAnswer("https://example.org/",[result])).toBe("https://example.org/");
-    expect(checkedAnswer("https://example.org/",[open])).toContain("未核验");
+    const sources = "来源：[报道](https://example.net/a) 和 https://example.com/b";
+    expect(checkedAnswer(sources,[])).toBe(sources);
+    expect(checkedAnswer(sources,[result])).toBe(sources);
+    expect(checkedAnswer(sources,[open])).toBe("本轮未能打开公开网页，以下内容未经网页核实。\n\n"+sources);
+  });
+  it("removes only historical link annotations and preserves the author's wording",()=>{
+    const run={since:1,steps:[]};
+    const text="说明（本轮未核验） [原文](https://example.org/a)（本轮未核验）\nhttps://example.org/b（本轮未核验）";
+    expect(savedAnswer(text,run)).toBe("说明（本轮未核验） [原文](https://example.org/a)\nhttps://example.org/b");
+    expect(savedAnswer(text,{...run,linksAsWritten:true})).toBe(text);
+    expect(savedAnswer(text)).toBe(text);
   });
   it("audit P1-5: a file's content quoted with no tool run is marked unverified; one that read it is not",()=>{
     const ask={id:"q",at:1,role:"user",kind:"text",text:"/tmp/canary.txt 第一行写的什么？"};
