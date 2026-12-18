@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { verify } from "./acceptance.ts";
 import { selectionCheck, selectionClashes, selectionContract, selectionProblem } from "./selection.ts";
 import { validateChecks } from "./spec.ts";
-import { selectionForTask } from "./selection-input.ts";
+import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
 import { handoverSpec, revisedSpec } from "../tasks.ts";
 
 const source = [
@@ -96,6 +96,14 @@ describe("frozen row selection", () => {
     expect(selectionForTask(revisedSpec("把这两份表合并", 2, "改成按下单时间取最新"))).toBeUndefined();
     // Versions out of order are not guessed at.
     expect(selectionForTask(simpleTask + "\n\n【第 3 版修改，与上文冲突时以此为准】\n取最早")).toHaveProperty("unread");
+  });
+  // Flywheel S1 (real base r08b): "缺失单行核对" was read as "any empty cell"; the planner gets the judged rule in words.
+  it("says the current rule in words: which column, which way, which tie, and that only that column can be missing", () => {
+    expect(selectionRuleWords(simpleTask)).toMatch(/比较「更新时间」.*只有「更新时间」为空的行算缺失，只把这一行放进 review；别的列为空不算缺失/u);
+    const changed = selectionRuleWords(revisedSpec(handoverSpec(simpleTask, [{ said: "你好", answer: null }]), 2, "改成按下单时间取最新，缺失整组核对"));
+    expect(changed).toContain("只有「下单时间」为空的行算缺失，把这一组的有效行全部放进 review");
+    expect(selectionRuleWords(revisedSpec(simpleTask, 2, "不对，我要 Excel"))).toBeUndefined();
+    expect(selectionRuleWords("把这两份表合并")).toBeUndefined();
   });
   // Flywheel S1 (real base r04): the main Bot's check.mjs wanted an array in result.json; nothing could pass both.
   it("a plan may not judge the shape of the file the server checks rows in, nor read it in a script", () => {

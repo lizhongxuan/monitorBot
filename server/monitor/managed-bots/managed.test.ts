@@ -2101,12 +2101,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       }
       expect(notes).toHaveLength(2);
       expect(notes.every(s => s.includes("误送核对"))).toBe(true);
-      plans.set("输出行标到 result.json", () => ({ capability: "row-select", subBot: null,
-        acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }] } }));
-      let brief = "";
-      fake.hooks.sub = (_soul, text) => {
-        brief = text;
-        return { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" };
+      let planner = "";
+      plans.set("输出行标到 result.json", text => (planner ||= text, { capability: "row-select", subBot: null,
+        acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }));
+      let brief = "", repair = "";
+      fake.hooks.sub = (_soul, text, _ws, latest) => {
+        brief ||= text;
+        // Flywheel S1 (real base r08b): the first draft reads an empty 下单时间 as "missing"; the repair says what missing means.
+        if (latest?.includes("服务端独立验收没有通过")) repair = latest;
+        return { files: { "result.json": repair ? '{"keep":["B"],"review":[],"ask":false}' : '{"keep":[],"review":["B"],"ask":false}' }, reply: "已保存。" };
       };
       const simple = await accept("按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
         "行标\t客户\t序号\t更新时间\nA\t甲\t10\t2026-01-01T00:00Z\nB\t甲\t9\t2026-01-01T00:00Z");
@@ -2114,6 +2117,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(verified?.status, verified?.summary).toBe("DONE");
       expect(verified?.acceptanceEvidence?.checks.some(c => c.name === "逐组核对保留行和待核对行" && c.ok)).toBe(true);
       expect(brief).toContain("keep 和 review");
+      // Flywheel S1 (real base r08b): the planner and the bounded repair are told which empty cell counts as missing.
+      const words = "只有「更新时间」为空的行算缺失，只把这一行放进 review；别的列为空不算缺失";
+      expect(planner).toContain(words);
+      expect(repair).toContain(words);
       // Flywheel P0-19: the plan records that the row check was installed (a plain task records "none").
       expect((await q<{ s: string }>("SELECT output->'value'->>'selection' AS s FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'",
         [simple.id]))[0]?.s).toBe("row_selection");

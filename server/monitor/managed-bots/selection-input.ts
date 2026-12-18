@@ -98,8 +98,26 @@ function edit(terms: Terms, change: string): Terms | undefined {
  * Bot's own checks, honestly marked as without a row check).
  */
 export function selectionForTask(spec: string): Selection | undefined {
+  return effective(spec)?.check;
+}
+
+/**
+ * Flywheel S1 (real base r08b): "缺失单行核对" was read by the model as "any empty cell", so a row with an empty
+ * 下单时间 went to review while the server only counts the compare column. The rule the server judges, in words, for
+ * the planner's brief and the bounded repair note (simple policy only; a rule table already says it per group).
+ */
+export function selectionRuleWords(spec: string): string | undefined {
+  const s = effective(spec)?.simple;
+  if (!s) return;
+  const t = s.terms;
+  return `按「${t.group}」分组，比较「${t.field}」，取${t.direction}的一行；「${t.field}」相同时取序号${t.tie}的那行。` +
+    `只有「${t.field}」为空的行算缺失，${t.blank === "单行" ? "只把这一行" : "把这一组的有效行全部"}放进 review；别的列为空不算缺失，照常比较。` +
+    (s.header.split(/\t|\|/).map(x => x.trim()).includes("状态") ? "「状态」为「单独核对」的行放进 review，为「忽略」的行 keep 和 review 都不放。" : "");
+}
+
+function effective(spec: string): { check?: Selection | undefined; simple?: Simple } | undefined {
   const parts = revisions(spec);
-  if (!parts) return { unread: "需求的修改记录顺序对不上" };
+  if (!parts) return { check: { unread: "需求的修改记录顺序对不上" } };
   const one = (text: string, change = false) => {
     const direct = selectionCheck(text);
     if (direct) return { check: direct };
@@ -114,9 +132,9 @@ export function selectionForTask(spec: string): Selection | undefined {
     if (whole) { now = whole; read = true; continue; }
     if (!read) continue;
     const terms = now?.simple ? edit(now.simple.terms, change) : undefined;
-    if (!terms) return { unread: `第 ${i + 2} 版的修改不是能自动核对的选行规则` };
+    if (!terms) return { check: { unread: `第 ${i + 2} 版的修改不是能自动核对的选行规则` } };
     const simpleNext = { ...now!.simple!, terms };
     now = { simple: simpleNext, check: build(simpleNext) };
   }
-  return now?.check;
+  return now;
 }

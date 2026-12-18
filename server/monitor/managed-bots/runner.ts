@@ -36,7 +36,7 @@ import {
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
 import { selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
-import { selectionForTask } from "./selection-input.ts";
+import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
@@ -935,7 +935,9 @@ export function overCap(tokens: { input: number; output: number } | null, cap: n
 function rowCheckNote(kind: string, spec: string): string {
   if (kind === "monitor" || kind === "triage.run") return "";
   const s = selectionForTask(spec);
-  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}你的检查不要再判断 ${s.path} 的格式或内容，也不要写读它的检查脚本；brief 里照这个格式交代。` : "";
+  // Flywheel S1 (real base r08b): the planner's own check.mjs read "缺失单行核对" as "any empty cell"; it is told the rule the server judges.
+  const words = selectionRuleWords(spec);
+  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你的检查不要再判断 ${s.path} 的格式或内容，也不要写读它的检查脚本；brief 里照这个规则和格式交代。` : "";
 }
 
 /** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */
@@ -1808,9 +1810,10 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   // A row discrepancy has a bounded local repair. Keep the reserved round, lease,
   // same bot, original checks and audit path. Never rewrite a sent or completed plan.
   if (!p.note && failedEvidence.length === 1 && failedEvidence[0]!.name === selectionName) {
+    const rule = selectionRuleWords(task.spec);
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='DONE',output=$4::jsonb,updated_at=clock_timestamp()
       WHERE task_id=$1 AND task_revision=$2 AND purpose='improve' AND round=$3 AND seq=1 AND status='SENDING' AND native_run IS NULL`,
-    [p.taskId, p.revision, round, JSON.stringify({ value: { kind: "rework", message: selectionRepair }, source: "row_selection" })]));
+    [p.taskId, p.revision, round, JSON.stringify({ value: { kind: "rework", message: selectionRepair + (rule ? "规则：" + rule : "") }, source: "row_selection" })]));
   }
   const planned = await drivePlan<{ kind: "rework"; message: string } | { kind: "config"; instructions: string; reason: string; version?: number }>(deps, user, {
     taskId: p.taskId, revision: p.revision, purpose: "improve", round, profile: main,
