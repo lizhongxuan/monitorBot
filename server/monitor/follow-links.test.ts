@@ -355,6 +355,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(PROVIDERS.map(p => [p.name, !!p.strict])).toEqual([["live", false]]);
   });
 
+  it("what the result said then: the sub-Bot's done report first (the ledger is on by default); an acceptance line alone says nothing, so no line", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    // A managed task ends with the verifier's line as its summary; the recommendation is in the sub-Bot's report.
+    // (085's trigger copies the summary at the end into result_summary, so both carry the verifier's line.)
+    await q("UPDATE monitor_tasks SET summary='独立验收通过（2 项检查）' WHERE id=$1", [pick!.id]);
+    await q("UPDATE monitor_task_revisions SET result_summary='独立验收通过（2 项检查）' WHERE task_id=$1", [pick!.id]);
+    const failed = await run(watch!.id, false);
+    expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
+    expect((await tx(t => followStates(t, { chatId: chat })))[0]!.resultSummary).toBe("");
+    await q(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
+      VALUES ($1,$2,$3,$4,1,1,'done','block','建议演示退款：多一步主管审批，查单只有两步。')`, [ORG, PROJECT, USER, pick!.id]);
+    await q("UPDATE monitor_task_revisions SET result_attempt=1 WHERE task_id=$1 AND revision=1", [pick!.id]);
+    expect((await reminders()).find(r => r.id === failed)!.impact).toMatch(/当时的结果是：建议演示退款：多一步主管审批，查单只有两步。$/);
+  });
+
   it("review P0-4 / 7.2 #2 (known gap): saying 改演查单 as an ordinary turn leaves the link, so the line still shows; it only states facts", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);

@@ -157,8 +157,13 @@ export interface FollowState {
   ended?: TaskFollowView["ended"];
 }
 
+// What the result said: the sub-Bot's done report of the delivered attempt first (the ledger is on by default, and a
+// managed task's own summary is the verifier's line), then the result summary, as the main session's result card reads it.
 const LINKS = `SELECT l.id,l.chat_id,l.result_task_id,l.check_task_id,l.until_at,l.created_at,
-    r.title AS result_title,r.status AS result_status,coalesce(nullif(rv.result_summary,''),r.summary) AS result_summary,
+    r.title AS result_title,r.status AS result_status,
+    coalesce((SELECT nullif(rep.summary,'') FROM monitor_task_reports rep WHERE rep.organization_id=r.organization_id AND rep.project_id=r.project_id
+      AND rep.user_id=r.user_id AND rep.task_id=r.id AND rep.task_revision=r.revision AND rep.attempt=coalesce(rv.result_attempt,r.attempt)
+      AND rep.status='done'),nullif(rv.result_summary,''),r.summary) AS result_summary,
     coalesce(rv.result_at,r.updated_at) AS result_at,${ownerRevised("r", "result_revision")} AS result_revised,
     c.title AS check_title,c.status AS check_status,c.kind AS check_kind,c.acceptance AS check_acceptance,c.revision AS check_revision,
     ${ownerRevised("c", "check_revision")} AS check_revised,c.watch_state,l.until_at<=clock_timestamp() AS due
@@ -169,6 +174,9 @@ const LINKS = `SELECT l.id,l.chat_id,l.result_task_id,l.check_task_id,l.until_at
     AND rv.task_id=r.id AND rv.revision=r.revision
   WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3`;
 
+/** runner.ts check(): the verifier's own line says it passed, not what the result said. */
+const VERIFIER_LINE = /^独立验收通过（\d+ 项检查）$/;
+
 function state(row: LinkRow): FollowState {
   const w = row.watch_state ?? {};
   const watching = row.check_kind === "monitor" && row.check_status === "DONE" && row.check_acceptance === "PASSED" && !w.paused && !w.ended;
@@ -177,7 +185,8 @@ function state(row: LinkRow): FollowState {
   const ended: FollowState["ended"] = changed ? "changed" : row.due || w.ended ? "deadline"
     : ["CANCELLED", "FAILED"].includes(row.check_status) || w.paused || ["CANCELLED", "FAILED"].includes(row.result_status) ? "stopped" : undefined;
   return { id: row.id, chatId: row.chat_id, resultTaskId: row.result_task_id, checkTaskId: row.check_task_id, untilAt: row.until_at, createdAt: row.created_at,
-    resultTitle: row.result_title, resultSummary: clip(row.result_summary, 200), resultAt: row.result_at, checkTitle: row.check_title,
+    resultTitle: row.result_title, resultSummary: VERIFIER_LINE.test((row.result_summary ?? "").trim()) ? "" : clip(row.result_summary, 200),
+    resultAt: row.result_at, checkTitle: row.check_title,
     checkRevision: row.check_revision, active, ok: active && typeof w.lastOk === "boolean" ? w.lastOk : undefined,
     lastRunAt: w.lastRunAt ? new Date(w.lastRunAt) : undefined, lastDetail: clip(w.lastDetail, 120), ...(ended ? { ended } : {}) };
 }
