@@ -37,6 +37,8 @@ import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.t
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
+import { handoverPieces, knownProjects, projectOf, recordSources } from "../../monitor/provenance.ts";
+import { childRequestId, fixChildren } from "../../monitor/dispatch-keys.ts";
 
 const uuid = { type: "string", format: "uuid" };
 const params = { type: "object", required: ["id"], properties: { id: uuid } };
@@ -360,24 +362,30 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     // turns go with each task the way a card hand-over carries them; the main Bot's plan writes the brief from them.
     const history = chat ? await handoverHistory(tx, id) : [];
     const name = history.length ? await assistantName(tx) : undefined;
+    // P0-13: each item's key comes from the whole parent key (never `${parent}:t${n}` cut to 200), fixed at the first split.
+    const childKeys = await fixChildren(tx, body.requestId, handed.items.map(i => ({ kind: i.kind, payload: [i.title, i.spec, i.everyMinutes ?? null] })));
+    // P0-01: the turn is written below; its id is known now, so each task records which words were the owner's.
+    const turnId = randomUUID();
     for (const [i, item] of handed.items.entries()) {
       // R5 merge: a business data monitor is a monitor request, as it would be on its own (no command to re-run).
       const registered = item.kind === "demand"
-        ? await chatDemand(tx, actor, demandText(item.title), `${body.requestId}:m${i + 1}`.slice(0, 200), false, false) : null;
+        ? await chatDemand(tx, actor, demandText(item.title), childKeys[i]!, false, false) : null;
       if (registered) { entries.push({ title: item.title, demand: registered.content }); continue; }
       // Review P1-3/P2-6: a goal only for two or more tasks, named after its items, not a cut of the message.
       if (taskItems.length > 1) goal ??= await createGoal(tx, { requestId: body.requestId, title: goalTitle(taskItems.map(t => taskTitle(t.title))), chatId: id });
-      tasks.push((await acceptTask(tx, { requestId: `${body.requestId}:t${i + 1}`.slice(0, 200),
+      const accepted = await acceptTask(tx, { requestId: childKeys[i]!,
         message: history.length ? handoverSpec(item.spec, history, name) : item.spec, title: titles[i]!,
         sessionId: id, ...(item.kind === "monitor" ? { kind: "monitor" as const, ...(item.everyMinutes ? { everyMinutes: item.everyMinutes } : {}) } : {}) },
-        executor, goal)).task);
+        executor, goal);
+      if (!accepted.replayed) await recordSources(tx, accepted.task.id, 1, handoverPieces(turnId, item.spec, history));
+      tasks.push(accepted.task);
       entries.push(tasks.at(-1)!);
     }
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-      [...owner(tx), id, randomUUID(), body.requestId, digest, message, delegationAnswer(entries)]);
+      [...owner(tx), id, turnId, body.requestId, digest, message, delegationAnswer(entries)]);
     await appendAudit(tx, actor, { action: "chat.task.delegated", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
       details: { tasks: tasks.map(t => t.receipt), monitors: tasks.filter(t => t.monitor).length, requests: entries.length - tasks.length } });
     return id;
@@ -388,7 +396,9 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const taskHelp = config.localTaskOrigin && !config.toolGateway && /长任务|目标任务|任务进度|任务详情|任务列表|查.*任务/.test(message)
     && !/告警|报警|事件|工单|^请联网搜索/.test(message);
   // PA-08 (R4 integration): the owner's saved preferences, read before "你记得什么" is answered and passed to the main Bot.
-  const preferences = toolRequest ? [] : await preferencesFor(tx);
+  // P0-01 (design 4.3): the business project is the one this message names (none: the general preferences only, never
+  // another project's); the hand-over's tasks and their proxy answers use the same rule (provenance.ts).
+  const preferences = toolRequest ? [] : await preferencesFor(tx, projectOf([message], await knownProjects(tx)).project);
   // Tool final audit P1-5: only a question about what is remembered is answered here; "记住我的偏好：…" is an
   // instruction and goes to the main Bot (user_profile_write).
   const memoryQuestion = MEMORY_QUESTION.test(message) && !MEMORY_INSTRUCTION.test(message);
@@ -433,12 +443,14 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
           "我正忙着上一件事，这条偏好没有当成任务。等它结束你再说一次，我就记到你的偏好里（不会写文件、不会另开子 Bot）。"]);
       return id;
     }
-    const {task}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
+    const {task,replayed}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
+    const turnId=randomUUID();
+    if (!replayed) await recordSources(tx, task.id, 1, handoverPieces(turnId, message, []));
     await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,[...owner(tx),id]);
     await tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-      [...owner(tx), id, randomUUID(), body.requestId, digest, message,
+      [...owner(tx), id, turnId, body.requestId, digest, message,
         `已受理任务 ${task.receipt}「${task.title}」，当前对话继续进行。进度可在任务列表查看。`]);
     await appendAudit(tx, actor, { action: "chat.task.accepted", objectType: "chat", objectId: id, outcome: "SUCCEEDED",
       details: { taskId: task.id, receipt: task.receipt } });
@@ -638,7 +650,9 @@ async function openTwin(tx: StoreTransaction, said: string): Promise<{ title: st
 
 /** R9 / X10 / X11: the main-session turns before `turnId` (every turn when absent), oldest first, for a hand-over. */
 async function handoverHistory(tx: StoreTransaction, chatId: string, turnId?: string): Promise<HandoverTurn[]> {
-  return (await tx.query<HandoverTurn>(`SELECT message AS said,answer FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
+  // P0-01: id, version and whether the answer is settled go with each turn, so the task records which turn said what.
+  return (await tx.query<HandoverTurn>(`SELECT message AS said,answer,id,version,(status='READY' AND superseded_by IS NULL) AS settled
+      FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
       AND message IS NOT NULL AND ($5::uuid IS NULL OR seq < (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND id=$5))
     ORDER BY seq DESC LIMIT ${HANDOVER_TURNS}`, [...owner(tx), chatId, turnId ?? null])).rows.reverse();
 }
@@ -661,8 +675,10 @@ async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: Native
   const stop = () => native(origin, "bots/" + out.profile!.id + "/interrupt", { threadId: thread });
   try {
     await database.transaction(storeScope(actor), async tx => {
-      const { task } = await acceptTask(tx, { requestId: ("turn:" + out.turnId).slice(0, 200), message: spec,
+      // P0-13: the card's task key is derived from the turn, so no client key (they cannot hold "#") takes its place.
+      const { task, replayed } = await acceptTask(tx, { requestId: childRequestId(out.turnId, "card", 1), message: spec,
         title: BARE_REPLY.test(turn.message.trim()) ? PENDING_TITLE : taskTitle(turn.message), sessionId: out.id }, await mainBot(tx, config, actor));
+      if (!replayed) await recordSources(tx, task.id, 1, handoverPieces(out.turnId, turn.message, history.turns));
       const closed = await tx.query(`UPDATE monitor_chat_turns SET status='READY',answer=$6,native_run=$7::jsonb,version=version+1,
           updated_at=clock_timestamp() WHERE ${scoped} AND id=$4 AND version=$5 AND superseded_by IS NULL`,
         // G1/G9: the reply says what moni will do, nothing about sub-sessions, task numbers or why it moved.

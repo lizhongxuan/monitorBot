@@ -23,6 +23,7 @@ import {
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
+import { childRequestId } from "./dispatch-keys.ts";
 import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -816,7 +817,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const sent = await api("POST", "/chats/messages", { requestId, chatId: main, message: "帮我同时做两件事：1) 导出订单 2) 每 5 分钟监控本机测试" });
     expect(sent.statusCode, sent.body).toBe(200);
     expect(sent.json<ChatDetail>().messages.at(-1)!.content).not.toContain("自动检查");
-    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>("SELECT kind FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", [requestId + ":%"]));
+    // P0-13: the items' keys come from the whole parent key; the mapping keeps their order.
+    const kinds = await database.transaction(user, tx => tx.query<{ kind: string }>(`SELECT t.kind FROM monitor_tasks t JOIN monitor_dispatch_children c
+      ON c.child_request_id=t.request_id AND c.user_id=t.user_id WHERE c.parent_request_id=$1 ORDER BY c.ordinal`, [requestId]));
     expect(kinds.rows.map(r => r.kind)).toEqual(["task", "task"]);
     const many = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main,
       message: "帮我做十三件事：" + Array.from({ length: 13 }, (_, i) => `${i + 1}) 事${i + 1}`).join(" ") });
@@ -830,7 +833,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const it = randomUUID();
     expect((await api("POST", "/chats/messages", { requestId: it, chatId: main, message: "交办：把它导出成 csv" })).statusCode).toBe(200);
     const spec = (await database.transaction(user, tx => tx.query<{ spec: string }>(`SELECT r.spec FROM monitor_task_revisions r
-      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [it + ":t1"]))).rows[0]!.spec;
+      JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [childRequestId(it, "task", 1)]))).rows[0]!.spec;
     expect(spec).toContain("用户在主会话里最后说：「把它导出成 csv」");
     expect(spec).toContain("订单表在 ~/work/orders.xlsx");
     // D14: the same words again while that task is open make no second task; moni says it is already being done.

@@ -666,8 +666,12 @@ export const PENDING_TITLE = "正在整理任务说明";
 export const UNNAMED_TITLE = "还没起好名字的任务";
 /** A title moni still has to write: the placeholders, or a bare reply left from before R9 (T-000001「可以」). */
 export const needsName = (title: string) => title === PENDING_TITLE || title === UNNAMED_TITLE || BARE_REPLY.test(title.trim());
-/** R9: the earlier main-session turns that go with a hand-over, oldest first. */
-export interface HandoverTurn { said: string; answer: string | null }
+/**
+ * R9: the earlier main-session turns that go with a hand-over, oldest first. P0-01: id, version and settled (the
+ * answer is final and not replaced) let the task record who said what (provenance.ts handoverPieces); handoverSpec
+ * reads said and answer only, so its text is the same with or without them.
+ */
+export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean }
 const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
 /**
  * R9 (live 4170): the task was the user's last line only ("可以"), so the title was "可以" and the sub-Bot asked

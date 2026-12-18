@@ -121,8 +121,14 @@ describe("sub-Bot spec (PA-05)", () => {
   it("R9 + P2: the brief is goal, the user's words, context, deliverable, done and limits; a plan may name the task or ask instead", () => {
     const acceptance = { checks: [{ kind: "file_contains", path: "notes.html", text: "textarea" }] };
     const brief = { goal: "写记事本 notes.html", context: "用户想离线记笔记", userWords: ["存到任务文件夹", " "], deliverable: "notes.html", done: "notes.html 存在", limits: "不联网" };
-    expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }))).toMatchObject({ plan: { title: "Markdown 记事本",
+    // P0-01: only words found in the owner's registered pieces are 用户原话 (the server's whole clause is shown);
+    // without those pieces nothing can be checked, so the plan's words are moni's understanding.
+    const owned = [{ revision: 1, seq: 1, kind: "chat_turn" as const, id: "u1", version: "1", speaker: "user" as const, role: "requirement" as const,
+      body: "写个离线记事本，存到任务文件夹", requirementKey: "k1", subjectProject: "", supersedes: [], confirms: null, key: "chat_turn:u1", confirmed: false, superseded: false }];
+    expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }), owned)).toMatchObject({ plan: { title: "Markdown 记事本",
       brief: "要做什么：写记事本 notes.html\n用户原话：「存到任务文件夹」\n对话里的背景：用户想离线记笔记\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
+    expect(parsePlan(JSON.stringify({ title: "Markdown 记事本", capability: "md-notes", brief, acceptance }))).toMatchObject({ plan: {
+      brief: "要做什么：写记事本 notes.html\nmoni 的理解（不是用户原话）：「存到任务文件夹」\n对话里的背景：用户想离线记笔记\n产物和位置：notes.html\n怎么算做完：notes.html 存在\n限制：不联网" } });
     // P2: the words are copied as they are, and a task running alongside is named with what it owns.
     expect(MAIN_BOT_GUIDE).toContain("逐字照抄最关键的几句，一个字不改");
     expect(MAIN_BOT_GUIDE).toContain("有并行任务时，写明对方负责什么，不要改它的东西");

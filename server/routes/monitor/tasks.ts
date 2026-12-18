@@ -22,6 +22,7 @@ import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeSc
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
 import type { WorkIoPart, WorkIoView } from "../../../web/monitor/src/task-contract.ts";
+import { recordSources } from "../../monitor/provenance.ts";
 
 /** How much of one step's tool input / output the work-item detail shows; the rest is said, and is in the sub-session. */
 export const IO_MAX = 4000;
@@ -125,7 +126,14 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       // R6 P1-3: only managed sub-Bots set up a monitor whose checks the server re-runs; without them it would never run.
       if (request.body.kind === "monitor" && !config.managedRoot)
         throw Object.assign(new Error("持续监控需要开启子 Bot 管理（MONITOR_MANAGED_BOTS=1），否则不会定时检查。可以先作为普通任务交代。"), { statusCode: 409 });
-      return tx(request, async (t, actor) => { await person(t); return acceptTask(t, request.body, await mainBot(t, config, actor)); });
+      return tx(request, async (t, actor) => {
+        await person(t);
+        const out = await acceptTask(t, request.body, await mainBot(t, config, actor));
+        // P0-01: the owner typed this task; moni's own task_dispatch (an in-process tool request) wrote it for them.
+        if (!out.replayed) await recordSources(t, out.task.id, 1, [{ kind: "task_request", id: request.body.requestId, body: request.body.message,
+          speaker: request.headers["x-monitor-internal"] === undefined ? "user" : "assistant", role: "requirement" }]);
+        return out;
+      });
     });
     routes.post<{ Params: { id: string }; Body: TaskCommandBody }>("/api/monitor/tasks/:id/commands", {
       preValidation: strictKeys(["requestId", "kind", "expectedRevision", "message"]),
@@ -134,7 +142,16 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
           requestId, kind: { enum: ["pause", "resume", "revise"] }, expectedRevision: { type: "integer", minimum: 1 },
           message: { type: "string", minLength: 1, maxLength: 20_000 },
         } } },
-    }, async request => tx(request, async t => { await person(t); return commandTask(t, request.params.id, request.body); }));
+    }, async request => tx(request, async t => {
+      await person(t);
+      const out = await commandTask(t, request.params.id, request.body);
+      // P0-01: the owner's own change is the newest of their words for the new revision.
+      // A replay returns the first command, so its revision is still expectedRevision + 1 (a replayed piece is a no-op).
+      if (request.body.kind === "revise" && request.body.message)
+        await recordSources(t, request.params.id, out.command.expectedRevision + 1, [{ kind: "task_change", id: request.body.requestId, body: request.body.message,
+          speaker: request.headers["x-monitor-internal"] === undefined ? "user" : "assistant", role: "requirement" }]);
+      return out;
+    }));
     // 2026-12-17: the task's work items, grouped by who did them (moni, then each sub-Bot).
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/work", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => taskWork(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
