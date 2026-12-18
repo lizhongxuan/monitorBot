@@ -474,6 +474,19 @@
 - [ ] **只记录、本次不修**　本机代码直接回答、不进 OpenMausBot 的说法清单，「以后都自动合并」的 §4 失败，规划 Bot 写错检查脚本，返工书原文被当成教训带进别的任务。见报告第 4、5 节。
 - **验证**（worktree `.worktrees/final-polish`，测试库 `monitor_mpm_test`@55433，smoke 库 `monitor_mpmsmoke_test`，用完已删）：两次合并后各跑一遍，最后一遍 `npm test` → 96 个文件、1059 过、4 跳过；`npm run typecheck` 通过；`npm run build` 通过（只有原有的 chunk >500KB 警告）；`NODE_ENV=test npm run e2e:workbench` → 13 个脚本全过；fixture 模式 server+worker:4291 上 `npm run e2e:smoke` → 通过，`notification: DELIVERED`。
 
+### 21. 对话用例修复线第 3 轮：静默代办、答卡与结果说法（2026-12-18，分支 `fix/dialog-round3`，从 release `d36eb85` 起，合入时并最新 release `5c8f18f`；报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/moni-fix-round3-2026-12-18.md`）
+
+- [x] **X23/X24 代答·返工不告知**（`4a1e42d`）　`notice-tier` 两档改 `silent/AUDIT`，不上主会话、只进详情+审计；返工用完才走 G6。锁旧说法的 notice-tier/notice-reminders/managed 测试改并过。真测 ds+kiro：交办后主会话静默。
+- [x] **X25/H1 答卡原地变「你答了」**（`843a84b` + e2e `dde4d71`）　新增 `SeenCard.answered`，点按钮/打字/自己写答卡后卡原地变「你答了：…」留下、moni 不另发话不点名执行者、计数即时减一。真测 ds（打字「同意」）+kiro（自己写）：卡变「你答了：…」、`.mb-notice` 数=0。
+- [x] **X12/H3 有卡开着时光应声话不建任务**（`843a84b`）　`send()` 加 `bareAffirm()` 守卫。真测 ds+kiro：有卡时「可以」「好」都出 `.mb-error` 问一句、无新任务、卡不动。
+- [x] **X7 返工「按现状结束」白话**（`843a84b`）　结果改带原因+下一步；「按你的决定结束」只在真主人答卡时出。
+- [x] **K4 主 Bot 答完后只读网关查询失败不判没做完**（`b6e91a8`）　`unfinishedAfter` 跳过只读网关查询，写操作失败仍判没做完。
+- [x] **K4 真底座发现：网关活动名单下划线**（`67dc0c2`）　实测 DeepSeek 活动行记成 `moni4b6ce7a3_task_progress`（单下划线），`GATEWAY_TOOL` 只认 `mcp__…__`/`@…/`，放宽成一到两个下划线；补真实格式回归。
+- [x] **真测过的**　A/B、D1、D4/X22、D5、D8/D9、J3/D13、J1、H1/X25、H3/X12、E2、H4、D3、D11，两引擎（见报告 §3）。
+- [ ] **没稳定触发/替代验证**　I1–I6（真子 Bot 倾向自己定默认、不发问，实测 T-000004 即此）、H2、H5、J4/D10/G6、F4 复测、D15、K4 补清单的 kiro 侧——以 `proxy-answer`/`managed`/`notice-reminders`/`task-control` 单测 + `task-control-workbench` e2e 覆盖，原因见报告 §4。
+- [ ] **限制（本轮不改）**　结果卡只有「原任务（看过程）」链接，没有直达产物的「打开网页」链接（需产物文件服务+设计稿场景，不改设计稿）。kiro 把「今天天气怎么样」建成查天气任务（B 系列过度，非本轮范围，记录待查）。
+- **验证**（HEAD `dde4d71`，库 `monitor_fr3_{unit,e2e,smoke}_test`，用完清理）：`tsc` 过；`npm test` 96 文件/1063 过/4 跳过；`build` 过（仅原有 chunk 警告）；`e2e:workbench` 13 个全过；`e2e:smoke` 过。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。
