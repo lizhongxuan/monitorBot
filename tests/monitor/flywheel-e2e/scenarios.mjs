@@ -184,6 +184,9 @@ function sabotage(ctx, taskId, text, when, stopWhen) {
 /** The task page's own 修改, then the change typed into the main session's composer and submitted, as the owner does it. */
 // The task page's own controls: release 0c82440 moved them from the bottom dock (.task-dock) under the headline (.task-actions).
 const taskControls = ctx => ctx.page.locator(".task-actions, .task-dock");
+// R3 P1-2: which capability (kind of sub-Bot) a task was bound to.
+const capabilityOf = async (ctx, taskId) => (await ctx.sql(`SELECT b.capability FROM monitor_tasks t
+  JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.id=$1`, [taskId]))[0]?.capability ?? null;
 async function reviseOnTaskPage(ctx, taskId, name, words = "改成按下单时间取最新") {
   await ctx.page.goto(ctx.url + "/#tasks/t/" + taskId);
   await taskControls(ctx).locator('button[data-command="revise"]').click({ timeout: 30_000 });
@@ -361,6 +364,8 @@ export const scenarios = [
     const commands = await ctx.sql(`SELECT kind,status,requested_at,acked_at FROM monitor_task_commands WHERE task_id=$1 ORDER BY requested_at`, [A.id]);
     return { taskId: A.id, receipt: A.receipt, other: B.id, statusSeen: seen, commands, afterTakeover: afterA, cards, toolKeys: keys[0], answers,
       rowSelection: [(await chain(ctx, A.id)).rowSelection, (await chain(ctx, B.id)).rowSelection],
+      // R3 P1-2: the two items have the same rule, so they land on one capability.
+      capabilities: [await capabilityOf(ctx, A.id), await capabilityOf(ctx, B.id)],
       otherTask: { status: doneB.status, acceptance: doneB.acceptance },
       audit: (await ctx.sql(`SELECT action,details FROM audit_log WHERE object_id=$1 AND action LIKE 'task.%' ORDER BY occurred_at`, [A.id])).map(x => x.action),
       screenshot: pauseShot, pausingShot };
@@ -415,7 +420,8 @@ export const scenarios = [
     const shot = await resultShot(ctx, goal, "S7-result", { goal: true });
     return { turnId: turn.id, goal, tasks: items.map(i => i.receipt), revise: revised.status, reports, goalRow: g,
       secondDiff: live ? compare(live.text, expectedRows(ORDER_RULE, table(b))) : ["no result.json"], screenshot: shot.file,
-      rowSelection: (await Promise.all(items.map(i => chain(ctx, i.id)))).map(c => c.rowSelection) };
+      rowSelection: (await Promise.all(items.map(i => chain(ctx, i.id)))).map(c => c.rowSelection),
+      capabilities: await Promise.all(items.map(i => capabilityOf(ctx, i.id))) };
   } },
   { id: "S9a", async run(ctx) {
     // A late receipt of the old revision, stop path. Revision 1's sub-Bot has written result.json; its next model call

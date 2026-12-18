@@ -21,7 +21,8 @@ import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines, overCap } from "./runner.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, ROW_SELECTION_CAPABILITY, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines, overCap } from "./runner.ts";
+import { disableBot } from "../tools/handlers.ts";
 import { checksDirOf, keepAccepted } from "./acceptance.ts";
 import { generateTaskResultReminders } from "../local-reminders.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
@@ -2321,6 +2322,33 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
 
+  // R3 P1-2 (r19g): two items of one hand-over, same rule, same table shape, were bound to group-time-select and
+  // record-select, so a lesson learnt on one never reached the other. The server names a row-checked task's capability.
+  it("R3 P1-2: row-checked work of the same rule lands on one capability, whatever the planner calls it", async () => {
+    const sub = fake.hooks.sub;
+    const names = ["group-time-select", "record-select"];
+    let n = 0;
+    plans.set("同规则甲", () => { const c = names[n++ % 2]!; return { capability: c, subBot: spec(c),
+      acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }; });
+    plans.set("[不选行]", () => ({ capability: "plain-writer", subBot: spec("plain-writer"),
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    fake.hooks.sub = (soul, text, ws, latest) => text.includes("同规则甲")
+      ? { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" }
+      : text.includes("[不选行]") ? { files: { "a.md": "hello plain" }, reply: "已保存。" } : sub(soul, text, ws, latest);
+    try {
+      const rule = "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
+        "行标\t客户\t序号\t更新时间\nA\t同规则甲\t10\t2026-01-01T00:00Z\nB\t同规则甲\t9\t2026-01-01T00:00Z";
+      const one = await accept(rule), two = await accept(rule.replace("A\t同规则甲\t10", "C\t同规则甲\t11"));
+      const plain = await accept("[不选行] 写一个 a.md，内容是 hello plain");
+      const views = await settle([one.id, two.id, plain.id]);
+      for (const v of views) expect(v?.status, v?.summary).toBe("DONE");
+      const bots = await q<{ task: string; capability: string; bot: string }>(`SELECT t.id AS task,b.capability,b.id::text AS bot FROM monitor_tasks t
+        JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.id=ANY($1::uuid[]) ORDER BY t.created_at`, [[one.id, two.id, plain.id]]);
+      expect(bots.map(b => b.capability)).toEqual([ROW_SELECTION_CAPABILITY, ROW_SELECTION_CAPABILITY, "plain-writer"]);
+      expect(bots[0]!.bot).toBe(bots[1]!.bot);
+    } finally { fake.hooks.sub = sub; }
+  }, 90_000);
+
   // B2 scratch, wired, policy 2: what 461 becomes when its csv miss sample may not be replayed.
   it.skipIf(process.env.FLYB_REPLAY_ALL === "1")("B2: a configuration replacing v1 cannot run the real csv miss: held and rejected naming the case; each round still reworks on v1; the owner decides at the end", async () => {
     plans.set("[漏检严格]", text => text.includes("没有通过服务端的独立验收")
@@ -2381,10 +2409,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       return { files: solve(text, soul.includes("按规则表的比较列") || !!latest?.includes("服务端独立验收没有通过")), reply: "完成" };
     };
     try {
+      // R3 P1-2: every row-checked task shares one capability; this case counts its own Bot's versions and samples, so
+      // the capability starts afresh here (earlier cases in this file left a live Bot and miss samples on it).
+      for (const b of await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')", [ROW_SELECTION_CAPABILITY]))
+        await database.transaction(user, tx => disableBot(tx, b.id, "test", "test", {}));
+      await q("DELETE FROM monitor_managed_bot_samples WHERE capability=$1", [ROW_SELECTION_CAPABILITY]);
       const t = await accept("[选行等价] 合并客户表\n" + input);
       const [done] = await settle([t.id], 60);
       expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
-      const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='row-eq'");
+      // R3 P1-2: the planner says row-eq; a row-checked task lands on the server-named capability.
+      const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability=$1 AND status IN ('CREATING','TRIAL','ACTIVE')", [ROW_SELECTION_CAPABILITY]);
       const [real] = await q<{ id: string; replay_use: string }>("SELECT id,replay_use FROM monitor_managed_bot_samples WHERE source_task_id=$1", [t.id]);
       expect(real!.replay_use).toBe("origin_only");
       const { token } = await database.transaction(user, tx => issueToken(tx, { origin, botId: "tool-main", server: "moni000000aa", role: "main",
@@ -2398,7 +2432,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const versions = () => q<{ version: number; status: string; reason: string | null; trial: { sample: string; sampleId: string | null; verdict: string }[] }>(
         "SELECT version,status,reason,trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [bot!.id]);
       const active = async () => (await q<{ active_version: number }>("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot!.id]))[0]!.active_version;
-      const good = await moni("bot_configure", { bot: "row-eq", instructions: "合并客户表。按规则表的比较列选行，缺比较时间的放进 review。", reason: "上次用错时间列" });
+      const good = await moni("bot_configure", { bot: ROW_SELECTION_CAPABILITY, instructions: "合并客户表。按规则表的比较列选行，缺比较时间的放进 review。", reason: "上次用错时间列" });
       expect(good.error, good.text).toBe(false);
       for (let i = 0; i < 30 && (await active()) !== 2; i++) await tick();
       expect(await active()).toBe(2);
@@ -2407,7 +2441,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // The runtime saw only the made-up table, never the task's rows.
       expect(seen.some(s => s.includes("虚构的回归样例"))).toBe(true);
       expect(seen.filter(s => s.includes("虚构的回归样例")).some(s => s.includes("r1|A") || s.includes("merged.json"))).toBe(false);
-      const bad = await moni("bot_configure", { bot: "row-eq", instructions: "合并客户表。按下单时间选行。", reason: "试试下单时间" });
+      const bad = await moni("bot_configure", { bot: ROW_SELECTION_CAPABILITY, instructions: "合并客户表。按下单时间选行。", reason: "试试下单时间" });
       expect(bad.error, bad.text).toBe(false);
       for (let i = 0; i < 30; i++) { const v3 = (await versions())[2]; if (v3 && !["CREATING", "CANDIDATE"].includes(v3.status)) break; await tick(); }
       expect((await versions())[2]).toMatchObject({ status: "REJECTED", reason: expect.stringContaining("错选") });

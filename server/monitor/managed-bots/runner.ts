@@ -90,6 +90,8 @@ interface TaskRow {
 }
 /** D2: the capability every triage.run task is planned onto (a 核查助手 is built under it when there is none). */
 export const TRIAGE_CAPABILITY = "triage";
+/** R3 P1-2: the capability every row-checked task is planned onto, whatever the planner calls it. */
+export const ROW_SELECTION_CAPABILITY = "row-selection";
 interface BotRow { id: string; capability: string; name: string; duty: string; status: string; active_version: number | null;
   creator_task_id: string | null; idle_reclaim_minutes: number; last_used_at: Date }
 interface VersionRow { managed_bot_id: string; version: number; upstream_bot_id: string; spec: SubBotSpec; spec_hash: string;
@@ -889,7 +891,7 @@ function rowCheckNote(kind: string, spec: string): string {
   const s = selectionForTask(spec);
   // Flywheel S1 (real base r08b): the planner's own check.mjs read "缺失单行核对" as "any empty cell"; it is told the rule the server judges.
   const words = selectionRuleWords(spec);
-  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你对 ${s.path} 的检查只写 file_exists 或 ${ASK_CHECK(s.path)}（这条算内容检查），不要判断或猜它的格式和行标，也不要写读它的检查脚本；不要求子 Bot 把需求原文或原表抄进别的文件再去检查；brief 里照这个规则和格式交代。` : "";
+  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你对 ${s.path} 的检查只写 file_exists 或 ${ASK_CHECK(s.path)}（这条算内容检查），不要判断或猜它的格式和行标，也不要写读它的检查脚本；不要求子 Bot 把需求原文或原表抄进别的文件再去检查；brief 里照这个规则和格式交代。这类活的 capability 固定是 ${ROW_SELECTION_CAPABILITY}（已有就复用，没有就按它写 subBot）。` : "";
 }
 
 /** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */
@@ -968,6 +970,12 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
           if (clashes.length) return { problems: clashes };
           parsed.plan.checks.push(selection);
           selected = "row_selection";
+          // R3 P1-2 (r19g): the planner named two items of one hand-over, same rule, group-time-select and record-select,
+          // so a lesson (capability + check item) learnt on one never reached the other. The server names it.
+          // shortcut: one capability for every row-checked task; split it by rule shape if those ever need different Bots.
+          parsed.plan.capability = ROW_SELECTION_CAPABILITY;
+          const caps = (parsed.plan.subBot as { capabilities?: unknown } | null)?.capabilities;
+          if (Array.isArray(caps) && caps.length) caps[0] = ROW_SELECTION_CAPABILITY;
         }
       }
       const live = await database.transaction(user, tx => tx.query<{ status: string }>(`SELECT status FROM monitor_managed_bots
