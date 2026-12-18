@@ -369,6 +369,10 @@ export interface SessionList {
 // no control characters. Renaming never changes the upstream Bot's settings.
 export interface AssistantProfile { name: string }
 export const DEFAULT_ASSISTANT_NAME = "moni";
+// X20 (S4): a direct "修改" whose change would push the task's requirement past the cap cannot consolidate (no model
+// on that route). The server returns this; the composer re-sends the same text through the main Bot, which consolidates
+// and says "好，加上了。" — the owner never rewrites the whole requirement.
+export const REVISE_TOO_LONG = "这件事的要求已经很长，我在对话里整理一下再加。";
 
 // --- line B1 ---
 // PA-09/10/11/13 monitoring shapes live in their own file.
