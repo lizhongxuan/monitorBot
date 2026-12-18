@@ -65,6 +65,7 @@ interface Outgoing {
   // Tool final audit P1-6: a "remember this" turn; every native card is refused so the preference goes through user_profile_write.
   refuseAll?:boolean;
   publicLookup?:boolean;
+  replaceRequest?:string;
   manual?:boolean;
   id: string;
   turnId: string;
@@ -830,7 +831,21 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
     ? { ...base, openMausBotBotId: base.chatBotId, openMausBotApiKey: base.chatBotApiKey }
     : base;
   const streams = new ChatStreams();
-  const concurrent = config.localTaskOrigin ? new ConcurrentMessages(database,config.localTaskOrigin) : undefined;
+  const concurrent = config.localTaskOrigin ? new ConcurrentMessages(database,config.localTaskOrigin,async (actor,revision)=>{
+    streams.finish(revision.original);
+    const scope = storeScope(actor);
+    try {
+      const profile = await database.transaction(scope, async tx => (await bindings(tx,config.localTaskOrigin!))
+        .find(p=>prefix(config.localTaskOrigin!)+p.id===revision.botId));
+      if (!profile) throw new Error("MAIN_BOT_CHANGED");
+      await runTurn({database,config,streams}, actor, {...revision,profile});
+    } catch {
+      await database.transaction(scope, tx=>tx.query(`UPDATE monitor_chat_turns SET status='FAILED',
+        answer='未能确认查询是否已更新，请重试。',updated_at=clock_timestamp(),version=version+1
+        WHERE ${scoped} AND id=$4 AND version=$5 AND status='SUBMITTING'`,
+        [...owner(tx),revision.turnId,revision.version]));
+    }
+  }) : undefined;
   const deps = { database, config, streams, ...(concurrent ? {routes:concurrent} : {}) };
   app.addHook("preClose", async () => streams.close());
   let timer: NodeJS.Timeout | undefined, active: Promise<void> | undefined;

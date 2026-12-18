@@ -1342,6 +1342,36 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     }
   }, 60_000);
 
+  it("revises an active public lookup in place, fencing out late replies and duplicate routing", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat = await ensureMainSession(tx);
+      await tx.query("SAVEPOINT lookup_test");
+      const original = randomUUID();
+      const thread = randomUUID();
+      await tx.query("UPDATE monitor_chats SET bot_id=$2,thread_id=$3 WHERE id=$1",[chat,"native:"+origin+"/bots/dev",thread]);
+      const run = {publicLookup:true,request:"first-request",since:1,steps:[{label:"搜索网页",result:"成功"}]};
+      await tx.query(`INSERT INTO monitor_chat_turns
+        (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,native_run)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'WORKING',$9)`,[ORG,PROJECT,USER,chat,original,randomUUID(),"a".repeat(64),"查最近的 AI 大事件",run]);
+      const follow = async (message: string) => (await beginRouting(tx,actor,{message,chat,bot:"dev",original,
+        targets:[],requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const id = await follow("只看国内的，按时间排序");
+      const revise = (turn:string) => finishRouting(tx,actor,origin,turn,{action:"amend"});
+      const next = await revise(id);
+      expect(next).toMatchObject({id:chat,thread,turnId:id,original,replaceRequest:run.request,publicLookup:true});
+      expect(next?.message).toContain("查最近的 AI 大事件");
+      expect(next?.message).toContain("只看国内的，按时间排序");
+      expect(await revise(id)).toBeUndefined();
+      expect(await revise(await follow("再按公司分组"))).toBeUndefined();
+      expect((await tx.query("SELECT status,superseded_by FROM monitor_chat_turns WHERE id=$1",[original])).rows[0])
+        .toEqual({status:"READY",superseded_by:id});
+      expect((await tx.query("UPDATE monitor_chat_turns SET answer='旧结果' WHERE id=$1 AND version=1",[original])).rowCount).toBe(0);
+      expect((await tx.query("SELECT 1 FROM monitor_tasks WHERE request_id=$1",["follow:"+id])).rowCount).toBe(0);
+      await tx.query("ROLLBACK TO SAVEPOINT lookup_test");
+    });
+  });
+
   it("publishes parallel lookups under their own turns even when the second finishes first", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     const chat = await database.transaction(user, ensureMainSession);

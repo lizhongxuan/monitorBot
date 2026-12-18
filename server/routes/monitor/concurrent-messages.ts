@@ -102,7 +102,7 @@ function prompt(row: Row, targets: Target[], original?: string) {
 先区分已有任务的输入材料和交付要求。样例数据中出现过某字段，并不代表已经要求输出它。新增输出字段属于修改。核对最新一版的交付要求，再按下面顺序判断。
 - 对同一交付物，只在已有要求能完全满足新请求时，返回 {"evidence":"逐字摘录已经提出这条要求的原文","target":序号,"action":"same"}。例如上次已明确要求“增加联系人”，这次说“还要有联系人这一栏”也是 same。输入样例不能作为要求的证据。询问进度返回 {"action":"progress","target":序号}。
 - 只有同一交付物有实质变化时才返回 {"delta":"与现有要求相比具体新增或改变了什么","target":序号,"action":"update"}。没有证据表明已要求输出、而用户明确要求新增的内容，应当更新。同主题但不同交付物应独立。
-- 明确补充或修改“正在回复”的要求，且没有对应任务，返回 {"action":"amend"}。这会沿用原始要求，不要用于独立工作。
+- 明确补充或修改“正在回复”的要求，且没有对应任务，返回 {"action":"amend"}。查询中缩小地区、改变日期范围、指定排序或筛选条件也是 amend，要保留原查询主题。不要用于独立工作。
 - 需要查最新消息、搜索资料或核实外部事实的请求需要实际查询，不凭记忆作答。独立的新工作返回 {"action":"new"}。有多个可能的对象、无法确定要改哪件，返回 {"action":"ask","text":"一句具体的澄清问题"}。
 - 普通聊天、知识问题、对当前回复的简单追问，用 {"action":"answer","text":"直接回答用户"}。不得声称已操作、已授权或编造进度。
 - 暂停、取消、授权、改设置都不能归为 update、amend 或 new。不得把单纯的确认词变成执行任务。
@@ -122,7 +122,7 @@ async function complete(tx: StoreTransaction, actor: Actor, row: Row, answer: st
 async function originalTurn(tx: StoreTransaction, row: Row) {
   if (!row.routing.original) return;
   return (await tx.query<{message:string; status:string; native_run:NativeRun|null; superseded_by:string|null}>(
-    `SELECT message,status,native_run,superseded_by FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND id=$5 FOR UPDATE`,
+    `SELECT coalesce(routing->>'lookupSpec',message) AS message,status,native_run,superseded_by FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND id=$5 FOR UPDATE`,
     [...owner(tx),row.chat_id,row.routing.original])).rows[0];
 }
 
@@ -150,6 +150,36 @@ export function publicNewsQuestion(text: string) {
   return publicQuery(q) && isWebSearch(q)
     && /(?:新闻|头条|快讯|大事件|要闻|报道)(?:有哪些|有什么|吗|呢|吧)?$/u.test(q)
     && !/写|文件|保存|下载|生成|导出|发布到|发送|转发|发给|上传|删除|脚本|运行|执行|打开|修改|更改|整理成|监控|订阅|提醒|定时|每天|每周|本地|本机|之前|刚才|上一|这条|那条/u.test(q);
+}
+
+export interface LookupRevision {
+  id: string; turnId: string; version: number; thread: string; botId: string;
+  message: string; publicLookup: true; replaceRequest: string; original: string;
+}
+
+// A read-only query already runs on the main thread. Transfer its one live slot to
+// the amendment, invalidating any poll of the old version before sending upstream.
+async function reviseLookup(tx: StoreTransaction, actor: Actor, origin: string, row: Row, spec: string, request: string) {
+  const original = row.routing.original!;
+  const keys = [...owner(tx), row.chat_id];
+  const botId = prefix(origin) + row.routing.bot;
+  const current = await tx.query<{thread_id:string}>(`SELECT thread_id FROM monitor_chats
+    WHERE ${scoped} AND id=$4 AND kind='main' AND bot_id=$5 AND thread_id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
+        AND seq > (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4 AND id=$6)
+        AND (native_run IS NOT NULL OR status NOT IN ('READY','FAILED')))`,[...keys,botId,original]);
+  const thread = current.rows[0]?.thread_id;
+  if (!thread || spec.length > 20000 || SECRET.test(spec)) return complete(tx,actor,row,changed,"stale");
+  await tx.query(`UPDATE monitor_chat_turns SET status='READY',superseded_by=$6,version=version+1
+    WHERE ${scoped} AND chat_id=$4 AND id=$5`,[...keys,original,row.id]);
+  const reserved = await tx.query<{version:number}>(`UPDATE monitor_chat_turns SET status='SUBMITTING',
+    routing=$6,version=version+1,updated_at=clock_timestamp() WHERE ${scoped} AND chat_id=$4 AND id=$5 RETURNING version`,
+    [...keys,row.id,{state:"done",action:"amend",original,lookupSpec:spec}]);
+  await tx.query(`UPDATE monitor_chats SET updated_at=clock_timestamp() WHERE ${scoped} AND id=$4`,keys);
+  await appendAudit(tx,actor,{action:"chat.routing.finished",objectType:"chat",objectId:row.chat_id,
+    outcome:"SUCCEEDED",details:{turnId:row.id,action:"amend",original}});
+  return {id:row.chat_id,turnId:row.id,version:reserved.rows[0]!.version,thread,botId,
+    message:spec,publicLookup:true,replaceRequest:request,original} satisfies LookupRevision;
 }
 
 async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, row: Row, choice: Choice | undefined) {
@@ -190,6 +220,13 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
   }
   if (choice.action==="amend" && !row.routing.original) return finish(unclear);
   const original=choice.action==="amend" ? await originalTurn(tx,row) : undefined;
+  const run = original?.native_run;
+  if (original && run?.publicLookup) {
+    if (!run.request || run.pending || run.goal || run.attachment || row.reply_to || original.superseded_by ||
+        !["WORKING","READY"].includes(original.status)) return finish(changed,"stale");
+    const spec = original.message + "\n补充要求（保留原查询主题，冲突处以本次为准）：" + row.message;
+    return reviseLookup(tx,actor,origin,row,spec,run.request);
+  }
   if (choice.action==="amend" && (!original || !["WORKING","READY"].includes(original.status) ||
       original.native_run?.steps.length || original.native_run?.pending || original.native_run?.goal || original.native_run?.attachment))
     return finish(changed);
@@ -233,7 +270,7 @@ export async function finishRouting(tx:StoreTransaction, actor:Actor, origin:str
   if (!before) return;
   await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`,[...owner(tx),before.chat_id]);
   const row=await readPending(tx,id,true);
-  if (row) await applyChoice(tx,actor,origin,row,choice);
+  if (row) return applyChoice(tx,actor,origin,row,choice);
 }
 
 // A distinct, tool-restricted planning thread per message. Reopening a conversation only resumes inspection.
@@ -242,7 +279,10 @@ export class ConcurrentMessages {
   private closing=false;
   private database: MonitorDatabase;
   private origin: string;
-  constructor(database:MonitorDatabase, origin:string){this.database=database;this.origin=origin;}
+  private revise: (actor:Actor,revision:LookupRevision)=>Promise<void>;
+  constructor(database:MonitorDatabase, origin:string, revise:(actor:Actor,revision:LookupRevision)=>Promise<void>){
+    this.database=database;this.origin=origin;this.revise=revise;
+  }
 
   start(actor:Actor,id:string) {
     if (this.closing || this.active.has(id)) return;
@@ -259,7 +299,8 @@ export class ConcurrentMessages {
   async close() { this.closing=true; await Promise.all(this.active.values()); }
 
   private async finish(actor:Actor,id:string,choice:Choice|undefined) {
-    await this.database.transaction(storeScope(actor),tx=>finishRouting(tx,actor,this.origin,id,choice));
+    const revision = await this.database.transaction(storeScope(actor),tx=>finishRouting(tx,actor,this.origin,id,choice));
+    if (revision) await this.revise(actor, revision);
   }
 
   private async inspect(actor:Actor,id:string) {

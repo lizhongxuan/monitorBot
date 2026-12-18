@@ -4059,7 +4059,7 @@ function demoAnswer(t,text,reply){
   const uid=text.match(/demo-user-\d+/i)?.[0].toLowerCase();
   const follow=last?.ids&&/^(那|其中|再|这些|只看|第一条|第一个|展开|具体|为什么|哪些|详情|原因|帮我总结|总结一下)/.test(text);
   if(!id&&!uid&&!issue&&/新闻|头条|快讯|大事件/.test(text)&&!/本机|监控|异常记录|告警/.test(text))
-    return reply('离线演示无法获取最新报道。联网后，各条新闻查询会分别在对应的问题下返回结果。');
+    return reply('离线演示无法获取最新报道。联网后，补充范围或排序会更新原查询，独立的查询会分别返回结果。');
   if(id||issue||/告警|异常记录|风险事件|事件记录|查.*异常/.test(text)||follow||uid&&/查|异常|记录/.test(text)){
     const key=id||(follow&&/第一条|第一个/.test(text)?last.ids[0]:'');
     if(!key&&/上周|昨天|今天|最近\s*\d|过去|本月|小时|分钟/.test(text))return reply('演示记录没有完整日期，无法按这个时间段统计。可以按异常名称查找。');
