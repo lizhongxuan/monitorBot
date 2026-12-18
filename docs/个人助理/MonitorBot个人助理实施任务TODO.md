@@ -692,6 +692,32 @@
 
 **验收记录要求**　版本与环境、是否模拟、输入和期望、实际动作次数、来源及任务号、回执和产物、失败与恢复结果、未通过项。改错任务、越权、重复执行、错误送达、漏报断流或旧结果冒充通过，均阻断对应功能验收。追问减少或性能改善不能抵消这些问题。
 
+### 2026-12-18 · OpenMausBot 适配复测
+
+对应[八项审计](MonitorBot与OpenMausBot适配审计-20261218.md)。本机 macOS、Node 26.13.0、OpenMausBot 0.1.198。使用独立进程、临时数据目录和合成文本。模型调用经 MonitorBot 的原生适配代码执行。浏览器另用隔离数据库和测试会话验证，未把个人文件发给模型。没有修改底座源码、日常配置或个人记忆。执行标识随机生成，临时数据在退出时删除。
+
+| 项 | 验证与结果 |
+| --- | --- |
+| 1 接收和排队 | DeepSeek 同 Bot 单执行位。恢复序列化的排队回执，46 秒时上游排队数 1，无需重发，停止前一条后后一条完成，匹配发送标识的用户消息只有一条。另用可控本地响应重测 46 秒边界。恢复过程重载回执，未重启日常服务。 |
+| 2 规划隔离 | 新任务、不同复核轮次各用独立规划 Bot，完成后核对身份再回收。受控模型检查实际请求，共用 Bot 即使关闭记忆仍带有前一条标记，隔离后不含该标记。DeepSeek 先后验证第三个规划 Bot 未复述前两条标记，并核对回收后返回 404。 |
+| 3 并发与进度 | DeepSeek 直连的长短两条请求都收到增量，短请求先完成时长请求仍在运行。受控本地 OpenAI 兼容驱动即使有两个 Bot 执行位仍按地址串行。区分回执核对、等待执行、等待回复和增量正文，保留底座容量限制。 |
+| 4 停止与改要求 | DeepSeek 取消指定排队项，迟到停止返回 409，新请求继续。按请求快照停止当前项得到 stopped。Kiro 同线程中途改要求，原轮留下停止记录，新轮以独立请求完成 W3C 搜索。 |
+| 5 成组澄清 | DeepSeek 一次生成格式单选和列名多选，两题一次提交，复述包含三项选择。浏览器核对缺必答项时不可提交、完整答案对应一个请求。非法选项、重复项和未知协议另用单测。 |
+| 6 错误处理 | 真实进程拒绝格式错误的发送标识，保留 HTTP 400。403、409、413、429、500、503、断连和重试时间另用故障模拟，明确拒绝与结果待核对分开，不回显上游错误体。 |
+| 7 来源详情 | Kiro 的 web_search 预览能恢复 3 个来源，读取同线程同消息工具详情能恢复 10 个。数字仅代表可解析出处。另测详情不匹配、跨消息访问和不完整链接。 |
+| 8 多路输出 | 真实 DeepSeek 两路分别收取，含先订阅后绑定线程的请求。浏览器用合成事件复测逆序完成、草稿和切换。数据库回归覆盖目标和附件轮次的流标识及成员隔离，未向外部模型上传附件。 |
+
+相关 11 个测试文件共 249 项通过，`npm run build` 通过，Vite 提示主包大于 500 kB。`assistant-workbench.mjs` 和 `result-card-workbench.mjs` 均通过。未跑全库测试。
+
+复测使用 [真实适配脚本](../../scripts/omb-live.mjs) 与 [本地协议对照](../../scripts/openmausbot-contract.mjs)。本地设置 `OMB_SOURCE` 指向已安装的底座目录。真实脚本读取环境变量 `DEEPSEEK_API_KEY`，`--kiro` 需要已登录的本机 Kiro。`--long-queue` 要求前一条在 46 秒时仍运行，模型提前结束时单独用受控对照的 `--hold` 验证。短请求能否先完成受模型延迟影响。
+
+```sh
+node --experimental-strip-types scripts/omb-live.mjs --kiro --long-queue
+node --experimental-strip-types scripts/openmausbot-contract.mjs --hold
+node --experimental-strip-types scripts/openmausbot-contract.mjs --isolated
+node --experimental-strip-types scripts/openmausbot-contract.mjs --two-threads
+```
+
 ## 开发准备 Prompt
 
 ```text

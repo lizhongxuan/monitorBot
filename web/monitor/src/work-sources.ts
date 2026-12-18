@@ -7,7 +7,7 @@ function searchResponse(part: WorkIoPart): unknown {
   }
   // The executor may stop mid-field. Keep only complete values. Never supply
   // missing characters of a link, title or snippet. Raw output stays untouched.
-  for (let end = text.length; end > 0; end = text.lastIndexOf(",", end - 1)) {
+  for (let end = text.length, attempts = 0; end > 0 && attempts++ < 128; end = text.lastIndexOf(",", end - 1)) {
     const prefix = text.slice(0, end).trimEnd();
     if (!prefix.endsWith('"') && !prefix.endsWith("}")) continue;
     try { return JSON.parse(prefix + (prefix.endsWith("}") ? "]}" : "}]}")); } catch { /* earlier field */ }

@@ -234,3 +234,12 @@
 .file-message [role=alert] { color: var(--muted); font-size: 12px; }
 .mb-stream .message-tools button.file-action { display: inline-flex; align-items: center; gap: 3px; width: auto; min-height: 26px; padding: 0 5px; border-radius: 7px; color: var(--accent); font-size: 12px; font-weight: 550; text-decoration: none; }
 .mb-stream .message-tools .file-action:hover { background: var(--wash); }
+
+.mb-questions { display:grid; gap:16px; min-width:0; }
+.mb-questions fieldset { min-width:0; margin:0; padding:0; border:0; }
+.mb-questions legend { padding:0; margin-bottom:8px; font-weight:600; overflow-wrap:anywhere; }
+.mb-questions .mb-options button { height:auto; padding:7px 12px; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+.mb-questions .mb-options button[aria-pressed=true] { color:var(--accent); border-color:currentColor; background:color-mix(in srgb,currentColor 8%,transparent); }
+.mb-questions small { display:block; color:var(--subtle); }
+.mb-questions textarea { display:block; width:100%; margin-top:8px; }
+.mb-questions > button { justify-self:start; }

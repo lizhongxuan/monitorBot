@@ -63,6 +63,7 @@ export async function searchWeb({ origin, botId }: Search, message: string, send
     return response.json();
   }
   let threadId: string | undefined;
+  let receipt: {queued?:boolean;queueId?:string} = {};
   try {
     const { bots } = await request<{ bots: {
       id: string; computer: string; browser: boolean; browserProfile: string; approvalMode: string;
@@ -79,7 +80,11 @@ export async function searchWeb({ origin, botId }: Search, message: string, send
     threadId = task.threadId;
     const thread = "/threads/" + threadId;
     const { now } = await request<{now: number}>(thread + "/job");
-    await request(path + "/messages", { threadId, text: message, sendId,answer:"never" });
+    const sent=await request<{threadId?:string;queued?:boolean;queueId?:string}>(path + "/messages",
+      {threadId,text:message,sendId,answer:"never"});
+    if(sent.threadId && sent.threadId!==threadId)return failed;
+    if(sent.threadId===threadId && sent.queued===true && typeof sent.queueId==="string")
+      receipt={queued:true,queueId:sent.queueId};
     let approvals = 0;
     while (!deadline.aborted) {
       await sleep(600, undefined, { signal: deadline });
@@ -98,7 +103,7 @@ export async function searchWeb({ origin, botId }: Search, message: string, send
   } catch {
     if (deadline.aborted) return { status: "FAILED", answer: "网页搜索超时，请缩小范围后重试。" } as const;
   } finally {
-    if (threadId) await stopRequest(origin,botId,threadId,{sendId}).catch(() => {});
+    if (threadId) await stopRequest(origin,botId,threadId,{sendId,...receipt}).catch(() => {});
     searching.delete(botId);
   }
   return failed;

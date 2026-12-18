@@ -414,6 +414,29 @@ try {
   await page.getByLabel("给 小助 发消息").waitFor();
   await ready();
 
+  // A single provider request collects all choices and can be reopened from the review tab.
+  const multi={id:randomUUID(),turnId:randomUUID(),kind:"question",title:"请补充 2 项信息",detail:"",options:[],questions:[
+    {question:"格式",options:[{label:"CSV"},{label:"JSON"}],multiSelect:false,optional:false,custom:false},
+    {question:"列名",options:[{label:"日期"},{label:"城市"}],multiSelect:true,optional:false,custom:true}
+  ]};
+  await page.route("**/api/monitor/chats/messages",route=>route.fulfill({json:{...firstChat,
+    nativeBot:"moni",status:"WAITING_APPROVAL",pending:multi}}),{times:1});
+  await page.route("**/api/monitor/chats/"+firstChat.id+"/respond",route=>{
+    const choice=route.request().postDataJSON();
+    assert.deepEqual(choice,{actionId:multi.id,behavior:"answer",message:JSON.stringify([["CSV"],["日期","城市"]])});
+    return route.fulfill({json:firstChat});
+  },{times:1});
+  await field().fill("选择导出格式和列名");
+  await field().press("Enter");
+  const form=page.locator(".mb-questions");
+  const pick=label=>form.getByRole("button",{name:label,exact:true});
+  await pick("CSV").click();
+  assert(await pick("提交回答").isDisabled());
+  await pick("日期").click();
+  await pick("城市").click();
+  await pick("提交回答").click();
+  await form.waitFor({state:"hidden"});
+
   // The event stream can end before history settles. Keep the preview and the next draft until then.
   const liveTurn = randomUUID();
   const liveMessage = {id:liveTurn,role:"USER",content:"讲个故事",createdAt:new Date().toISOString()};
@@ -449,7 +472,21 @@ try {
   await waitingAfter(another.content).waitFor();
   const history = await page.locator(".mb-transcript").innerText();
   assert.ok(history.indexOf("小船靠岸") >= 0 && history.indexOf("小船靠岸") < history.indexOf(another.content));
+  const both=[{id:liveTurn,queued:false},{id:another.id,queued:true}];
+  pending={...working,lookingUp:true,streams:both,messages:[liveMessage,another]};
+  await page.getByText("已接收，等待执行…",{exact:true}).waitFor();
+  await page.route(historyUrl+"/stream/"+another.id, route=>route.fulfill({
+    contentType:"text/event-stream",body:'data: "订单共十条"\n\n'
+  }));
+  pending={...pending,streams:both.map(s=>({...s,queued:false}))};
+  await preview.getByText("订单共十条",{exact:true}).waitFor();
+  assert.equal(await preview.count(),2);
   await field().fill("下一句");
+  pending={...working,messages:[liveMessage,another,
+    {id:another.id+"-reply",role:"ASSISTANT",content:"已单独接下五月订单。",createdAt:another.createdAt}]};
+  await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
+  assert.equal(await preview.count(),1);
+  assert.equal(await preview.getByText("小船靠岸",{exact:true}).count(),1);
   settled = true;
   await waitingAfter(another.content).waitFor({state:"hidden"});
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();

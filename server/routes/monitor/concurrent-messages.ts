@@ -374,6 +374,7 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       const c=(await getTask(tx,target.id))?.confirmation;
       if (c?.id!==target.confirmation || c.action.kind!=="question" || (c.category && c.category!=="question"))
         return finish("请在对应审核卡上确认，我没有代你授权。");
+      if(c.action.questions)return finish("请在这组问题里分别选择答案，再一起提交。");
       const answer=choice.option ? c.action.options[choice.option-1] : c.action.options.length ? undefined : row.message;
       if (!answer || answer.length>4000) return finish(unclear);
       await finish("正在核对这条回答。","answering",target.id);
@@ -459,7 +460,8 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
 
 async function readPending(tx:StoreTransaction,id:string,lock=false){
   return (await tx.query<Row>(`SELECT id,chat_id,message,reply_to,routing,
-      created_at < now()-interval '2 minutes' AS expired, updated_at < now()-interval '45 seconds' AS lost
+      (CASE WHEN routing->>'state'='watch' THEN updated_at ELSE created_at END) < now() - CASE WHEN routing->>'state'='watch' AND routing->'run'->>'queued'='true'
+        THEN interval '30 minutes' ELSE interval '2 minutes' END AS expired, updated_at < now()-interval '45 seconds' AS lost
     FROM monitor_chat_turns WHERE ${scoped} AND id=$4 AND ${pending} ${lock?"FOR UPDATE":""}`,[...owner(tx),id])).rows[0];
 }
 
@@ -563,7 +565,14 @@ export class ConcurrentMessages {
     if (!route.thread || !route.run) return this.finish(actor,id,undefined);
     const result=await nativeTurn(origin,{profile,thread:route.thread,turnId,run:route.run,refuseAll:true,task:null,
       userMessage:input.userMessage});
-    if (result.status==="WORKING") return;
+    if (result.status==="WORKING") {
+      if(result.run && JSON.stringify(result.run)!==JSON.stringify(route.run))
+        await this.database.transaction(scope,tx=>tx.query(`UPDATE monitor_chat_turns
+          SET routing=jsonb_set(routing,'{run}',$5::jsonb),updated_at=clock_timestamp()
+          WHERE ${scoped} AND id=$4 AND routing->>'state'='watch' AND routing->>'thread'=$6`,
+          [...owner(tx),id,result.run,route.thread]));
+      return;
+    }
     const raw=result.answer ?? "";
     const choice=result.status!=="READY" ? undefined :
       route.review ? reviewLookup(raw,route.review.order) : readChoice(raw);

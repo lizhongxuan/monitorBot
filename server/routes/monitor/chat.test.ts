@@ -18,6 +18,7 @@ import type { StoredJob } from "../../monitor/store/types.ts";
 import { releaseScope } from "../../monitor/request-analysis.ts";
 import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob, reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
+import { acceptTask } from "../../monitor/tasks.ts";
 import { SLOW_TURN } from "./chat.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -338,6 +339,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(result.messages.at(-1)?.content).not.toMatch(/当前项目|本项目|普通消息请|新建对话/);
     }
     expect(posts.length).toBe(initial);
+  });
+
+  it("binds a queued lookup to its own message, then replaces it only with that task's result",async()=>{
+    const message="查询演示数据";
+    const chat=(await send(message)).json<ChatDetail>();
+    const id=chat.messages.find(m=>m.role==="USER")!.id;
+    const taskId=await database.transaction(scope,async tx=>{
+      const {task}=await acceptTask(tx,{message,requestId:"follow:"+id,sessionId:chat.id},null);
+      await tx.query(`UPDATE monitor_chat_turns SET routing=$2,answer='等待中' WHERE id=$1`,
+        [id,{state:"done",action:"lookup",taskId:task.id}]);
+      return task.id;
+    });
+    const read=async()=> (await get("/"+chat.id)).json<ChatDetail>();
+    expect((await read()).streams).toEqual([{id,queued:true}]);
+    expect((await read()).messages.map(m=>m.content)).not.toContain("等待中");
+    await database.transaction(scope,tx=>tx.query(`UPDATE monitor_tasks SET status='RUNNING',thread_id='thread',
+      native_run=$2 WHERE id=$1`,[taskId,{request:"receipt",sendId:"send",since:1,steps:[]}]));
+    expect((await read()).streams).toEqual([{id,queued:false}]);
+    expect((await get("/"+chat.id+"/stream/"+id,await login("fixture-operator"))).statusCode).toBe(404);
+    await database.transaction(scope,async tx=>{
+      await tx.query("UPDATE monitor_tasks SET status='DONE' WHERE id=$1",[taskId]);
+      await tx.query("UPDATE monitor_chat_turns SET answer='结果已核对' WHERE id=$1",[id]);
+    });
+    const done=await read();
+    expect(done.streams).toBeUndefined();
+    expect(done.messages.at(-1)?.content).toBe("结果已核对");
   });
 
   it("keeps requests about concepts on the Bot and resolves lookups without using that thread", async () => {
@@ -733,7 +760,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect((await resume("approved",headers)).statusCode).toBe(403);
       expect((await resume("not-bound")).statusCode).toBe(403);
       const goal={...next,requestId:randomUUID(),mode:"goal"};
-      expect((await post("/messages",goal)).json().status).toBe("WORKING");
+      expect((await post("/messages",goal)).json()).toMatchObject({status:"WORKING",streams:[{id:expect.any(String),queued:false}]});
       expect((await poll()).status).toBe("WORKING");
       Object.assign((lines.at(-1) as {goalRun:object}).goalRun,{status:"completed"});
       state="running";
@@ -743,7 +770,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const attachment={name:"test.txt",mime:"text/plain",data:"bW9jaw=="};
       expect((await post("/messages",{...goal,requestId:randomUUID(),attachment})).statusCode).toBe(400);
       const file={...next,requestId:randomUUID(),attachment};
-      expect((await post("/messages",file)).json().status).toBe("WORKING");
+      expect((await post("/messages",file)).json()).toMatchObject({status:"WORKING",streams:[{id:expect.any(String),queued:false}]});
       expect(lines.at(-4)).toMatchObject({text:expect.stringContaining('<attached-file path="test-upload.txt" name="test.txt" />')});
       expect((await poll()).status).toBe("READY");
       profile.tasks.unshift({threadId:"def"});

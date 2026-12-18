@@ -189,7 +189,7 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
       if (ex.thread_id) {
         // A send whose result was never recorded: look for it before sending again.
         const hit = await findSend(origin, ex.thread_id, ex.send_id);
-        if (hit) { await save({ run: { since: hit.at, steps: [], request: hit.id } }); return { state: "pending" }; }
+        if (hit) { await save({ run: { since: hit.at, steps: [], request: hit.id,sendId:ex.send_id } }); return { state: "pending" }; }
       }
       const res = await nativeSubmit(origin, { profile, turnId: ex.send_id, message, thread: ex.thread_id, task: null,
         onThread: async thread => { if (!await save({ thread })) throw new Error("EXCHANGE_CHANGED"); } });
@@ -585,7 +585,7 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
   } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
 }
 
-/** Create the planning Bot, or bring its model, scope and prompt back to plannerOf(main) (narrowing only). One read when it is fine. */
+/** Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict. */
 export async function ensurePlanner(origin: string, p: Binding) {
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
@@ -595,7 +595,7 @@ export async function ensurePlanner(origin: string, p: Binding) {
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });
   } catch (e) {
     if ((e as { statusCode?: number }).statusCode !== 409) throw e;
-    await native(origin, "bots/" + p.id, { ...settings, computer: null, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) }, "PATCH");
+    await verifyUpstream(origin, p, null, "check");
   }
 }
 

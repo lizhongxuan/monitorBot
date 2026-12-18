@@ -135,9 +135,10 @@ const legacyLoginFailure = "这一轮没能开始：模型服务没有登录，�
 
 // Only replies published to this conversation are eligible. Planner, review and worker internals never stream.
 async function lookupStreams(tx:StoreTransaction,id:string) {
-  return (await tx.query<{id:string;thread:string|null;receipt:string|null;send:string|null;queued:boolean}>(`
+  return (await tx.query<{id:string;thread:string|null;receipt:string|null;send:string|null;queued:boolean;uncertain:boolean}>(`
     SELECT c.id,t.thread_id AS thread,t.native_run->>'request' AS receipt,t.native_run->>'sendId' AS send,
-      (t.status='QUEUED' OR t.native_run->>'queued'='true' IS TRUE) AS queued
+      (t.native_run->>'uncertain'='true') IS TRUE AS uncertain,
+      (t.status='QUEUED' OR t.native_run->>'request' IS NULL OR (t.native_run->>'queued'='true') IS TRUE) AS queued
     FROM monitor_chat_turns c JOIN monitor_tasks t ON t.organization_id=c.organization_id
       AND t.project_id=c.project_id AND t.user_id=c.user_id AND t.parent_chat_id=c.chat_id
       AND t.request_id='follow:'||c.id::text AND c.routing->>'taskId'=t.id::text
@@ -210,9 +211,9 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         SELECT id FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$5)`, [...owner(tx), chat.botId, id])).rows[0]?.id : undefined;
   const messages: ChatMessage[] = [];
   const active=chat.lookingUp ? await lookupStreams(tx,id) : [];
-  const live:NonNullable<ChatDetail["streams"]>=active.map(l=>({id:l.id,queued:l.queued}));
+  const live:NonNullable<ChatDetail["streams"]>=active.map(l=>({id:l.id,queued:l.queued,...(l.uncertain?{uncertain:true}:{})}));
   if(!chat.superseded && chat.status==="WORKING" && chat.run && chat.botId?.startsWith("native:"))
-    live.push({id:chat.turnId,queued:!!chat.run.queued,progress:chat.run.progress??""});
+    live.push({id:chat.turnId,...(chat.run.uncertain?{uncertain:true}:{}),queued:!!chat.run.queued || !chat.run.request,progress:chat.run.progress??""});
   for (const row of turns) {
     if (row.noticeKind === "RESULT") {
       const d = row.delivery;
@@ -789,7 +790,7 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     });
     version++;
   }
-  const turn = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim,failOnRefusal:true,keepProgress:true,
+  const turn = out.profile ? await nativeTurn(config.localTaskOrigin!,{...out,profile:out.profile,claim,keepProgress:true,
     ...(deps.streams ? {
       beforeSend: (thread: string) => deps.streams!.start(config.localTaskOrigin!, thread, out.profile!.id, out.turnId),
     } : {})})

@@ -1,3 +1,4 @@
+import {stopRequest} from "./stop-request.ts";
 import {questionSet,answerSet} from "../../../web/monitor/src/question-set.ts";
 import { timelineFormat, orderTimeline, type TimelineOrder } from "./timeline.ts";
 import { appendItem, publicItem } from "./chat-text.ts";
@@ -69,8 +70,6 @@ export type Call = {
   conversation?:boolean;
   order?:TimelineOrder;
   replaceRequest?:string;
-  // Retest E P1-9: a chat turn fails at once when the executor refuses the send (a task resends instead, B2).
-  failOnRefusal?:boolean;
   decision?:ChatDecision;manual?:boolean;mode?:"goal";attachment?:ChatAttachment;thread:string|null;turnId:string;message?:string;profile:BotProfile;run?:NativeRun};
 
 export function publicQuery(q:unknown) {
@@ -456,6 +455,12 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
       const {messages}=await native<{messages:Entry[]}>(origin,"threads/"+thread+"/messages?limit=100");
       if(!canReplaceLookup(messages,out.replaceRequest,p.instanceId==="kiro"))
         refuse(409,"原对话已有新进展，未中断当前工作。");
+      // A thread-wide restart would interrupt any successor admitted between this read and POST.
+      if(bot.tasks.find(t=>t.threadId===thread)?.busy){
+        const sendId=messages.findLast(m=>m.role==="user")?.sendId;
+        if(!sendId)refuse(409,"无法核对原查询，未中断当前工作。");
+        await stopRequest(origin,p.id,thread,{sendId,request:out.replaceRequest});
+      }
     } else if(thread&&bot.tasks.find(t=>t.threadId===thread)?.busy)return {status:"FAILED",answer:THREAD_BUSY,thread};
     await out.before?.();
     if(!thread){
@@ -475,7 +480,7 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
     run={sendId:turnId,since:now,steps:[],...(order?{order}:{}),...(out.conversation?{conversation:true}:{}),...(out.publicLookup?{publicLookup:true}:{}),...(out.mode==="goal"?{goal:true}:{}),...(out.attachment&&attached?{filename:out.attachment.name,attachment:attached.path}:{}),...(out.refuseAll?{refuseNative:true}:{})};
     await out.beforeSend?.(thread);
     sent=true;
-    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:order ? text+timelineFormat(order,now) : text,sendId:turnId,...(out.replaceRequest?{followUp:"restart"}:{}),...(run.goal?{mode:"goal"}:{})});
+    const reply=await native<{threadId?:string;queued?:boolean;queueId?:string;message?:Line}>(origin,base+"/messages",{threadId:thread,answer:"never",text:order ? text+timelineFormat(order,now) : text,sendId:turnId,...(out.replaceRequest?{followUp:"queue"}:{}),...(run.goal?{mode:"goal"}:{})});
     // Over the per-Bot thread limit the upstream accepts and queues ({queued:true}).
     if(reply.queued===true){
       run.queued=true;
@@ -492,7 +497,7 @@ export async function nativeSubmit(origin:string,out:Call & {message:string}) {
     if(e instanceof Error && "statusCode" in e && e.statusCode===409)
       return {status:"FAILED",thread:out.thread,answer:e.message};
     // UI P1-4: nothing reached the executor. Callers wait for it instead of failing.
-    if(e instanceof Error && "statusCode" in e && e.statusCode===503)
+    if(e instanceof Error && "statusCode" in e && e.statusCode===503 && (!(e instanceof NativeHttpError)||e.upstreamStatus===503))
       return {status:"FAILED",thread:out.thread,answer:OFFLINE_ANSWER,offline:true as const};
     return {status:"FAILED",thread:out.thread,answer:"无法连接助手或配置已变化，请检查 Bot 设置后重试。"};
   }
@@ -620,10 +625,10 @@ async function levelFallback(origin:string,p:BotProfile,thread:string,run:Native
     if(validId(reply.message?.id))next.request=reply.message.id;
     return {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next};
   } catch(e) {
-    // A lost connection or timeout during the send (native() says 503) may still have delivered it: it is then
-    // followed by its own sendId, never read as a failure. A refusal the executor answered (409/502), or anything
-    // before the send, sent nothing, and the turn fails as it is.
-    return next && (e as {statusCode?:number}).statusCode===503 ? {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next} : undefined;
+    // Even a malformed success response can follow a committed send.
+    if (!next || (e instanceof NativeHttpError && e.rejected))return;
+    next.uncertain=true;
+    return {status:"WORKING" as const,thread,answer:FALLBACK_SENT,run:next};
   }
 }
 
