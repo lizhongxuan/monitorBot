@@ -13,6 +13,6 @@ for (const dir of process.argv.slice(2)) {
     const results = (r.acceptance_results ?? []).map(a => `${short(a.id)} r${a.rev}a${a.attempt} ${a.verdict}`).join("；");
     const sends = (r.sends ?? []).map(s => `${s.send}@${short(s.thread)}`).join("；");
     const verdict = r.actualDiff ? (r.actualDiff.length ? "结果不对：" + r.actualDiff.join("，") : "结果与独立重算一致") : "";
-    console.log(`| ${r.scenario} | ${short(r.turnId)} | ${cell(r.receipt)} r${cell(r.revision)} ${cell(r.status)}/${cell(r.acceptance)} | ${cell(r.rowSelection)} | ${cell(sends)} | ${cell(results)} | ${short(r.sha_at_acceptance)}→${short(r.sha_at_delivery)} | ${cell((r.reminders ?? []).map(x => short(x.id) + " " + x.title).join("；"))} | ${cell(r.screenshot?.split("/").slice(-2).join("/"))} | ${cell(r.driveVersion)} | ${r.injected ? "是" : "否"} | ${cell(verdict)} |`);
+    console.log(`| ${r.scenario} | ${short(r.turnId)} | ${cell(r.receipt)} r${cell(r.revision)} ${cell(r.status)}/${cell(r.acceptance)} | ${cell(r.rowSelection)} | ${cell(sends)} | ${cell(results)} | ${short(r.sha_at_acceptance)}→${short(r.sha_at_delivery)} | ${cell((r.reminders ?? []).map(x => short(x.id) + " " + (x.title ?? `${x.kind} r${x.task_revision}`)).join("；"))} | ${cell(r.screenshot?.split("/").slice(-2).join("/"))} | ${cell(r.driveVersion)} | ${r.injected ? "是" : "否"} | ${cell(verdict)} |`);
   }
 }
