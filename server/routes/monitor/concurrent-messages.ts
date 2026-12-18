@@ -8,6 +8,7 @@ import { BARE_REPLY, personalChatSql, acceptTask, assistantName, cancelTask, com
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { openTwin, twinAnswer } from "./repeats.ts";
 import { splitDelegation } from "./demo/delegation.ts";
+import { looksLikeRowRule } from "../../monitor/managed-bots/selection-input.ts";
 import { taskBudgetLeft } from "../../monitor/model-budget.ts";
 import { readChoice, reviewLookup, type Choice } from "./turn-decision.ts";
 import { quotedFile, viewDelivery, type FileReply } from "./quoted-file.ts";
@@ -136,6 +137,9 @@ async function replyContext(tx:StoreTransaction, row:Row, targets:Target[]) {
   // R3 merge (r20d S5): a message that hands work over is not offered the short answer: given it, the planner worked a
   // two-item hand-over out in its reply and made no task. splitDelegation is the scripted session's hand-over reader.
   if (splitDelegation(row.message)) return;
+  // R3b P3-3 (probes Pa1-Pa3): nor a row rule over a pasted table, nor a pasted table to be written to a .json file.
+  if (looksLikeRowRule(row.message) || (tableLines(row.message).length > 1 && /\S\.json\b/i.test(row.message) &&
+    /(?:写|输出|存|保存|导出|生成|放)(?:到|进|成|为)?/u.test(row.message))) return;
   const preferences=(await preferencesFor(tx)).map(({topic,value})=>[redactSecrets(topic),redactSecrets(value)]);
   // Keep large preference sets on the main thread rather than copying them
   // into every routing request or applying only some of the user's settings.

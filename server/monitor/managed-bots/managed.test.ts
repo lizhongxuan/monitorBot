@@ -2587,6 +2587,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await offered("帮我同时做两件事：1) 写 a.md，内容是 hello 2) 写 b.md，内容是 world")).toBe(false);
     expect(await offered("交办：写 c.md，内容是 hi")).toBe(false);
     expect(await offered("帮我写一个 notes.html 记事本")).toBe(false);
+    // R3b P3-3 (probes Pa1-Pa3): a row rule over a pasted table, or a pasted table to be written to a .json, without 交办：.
+    const rows = "客户|行标|序号|更新时间\n甲|P1|2|2026-12-03T02:00Z\n甲|P2|1|2026-12-03T10:00+08:00";
+    expect(await offered("按客户分组，按更新时间取最新，时间相同时取序号最小。输出行标到 result.json。\n" + rows)).toBe(false);
+    expect(await offered("帮我把下面的表按客户去重：按更新时间取最新\n" + rows)).toBe(false);
+    expect(await offered("整理一下这张表，结果写到 out.json\n" + rows)).toBe(false);
+    // A table to talk about, or a question naming a .json, still may be answered on the spot.
+    expect(await offered("这张表里有几个客户？\n" + rows)).toBe(true);
+    expect(await offered("package.json 是做什么的？")).toBe(true);
     expect(await offered("HTTP 和 HTTPS 有什么区别？")).toBe(true);
     expect(await offered("帮我同时想两个名字：1) 猫 2) 狗")).toBe(true);
   });
