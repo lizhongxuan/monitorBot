@@ -736,6 +736,8 @@ export function improvePrompt(input: { spec: string; revision: number; attempt: 
     "不要做：放宽或绕过验收、改动已经通过的部分、扩大范围。",
     "自检：<逐项对照哪几条检查>。",
     "不道歉，也不评价。验收标准不能放宽，也不要让子 Bot 改验收。",
+    // 飞轮 P0-02: a rework letter serves this rework only; a configuration serves every later task of the kind.
+    "rework 的 message 只用于这一次返工，不会带给以后的任务。config 的 instructions 会用在以后所有同类任务上：只写做法，不写这次任务的字段名、取值、文件路径、剩余返工次数或授权。",
     // left counts the reworks after this one, so 0 means this letter is the last chance (budget 2: left 1, then 0).
     ...(input.left === 0 ? ["这是最后一次返工：message 末尾加一句“这是最后一次，再不过就换做法”。"] : []),
     // R10: the sub-Bot's own "做不下去" comes with the evidence; the main Bot weighs it, the bar stays.
@@ -747,11 +749,21 @@ export function improvePrompt(input: { spec: string; revision: number; attempt: 
     `任务需求（第 ${input.revision} 版，第 ${input.attempt} 次尝试）：`, input.spec].join("\n");
 }
 
+/**
+ * 飞轮 P0-02: what only one task may say, refused in a configuration every later task of the capability gets: its last
+ * chance or remaining rounds, a grant, a home-folder path. shortcut: words and paths only; a task's own field names and
+ * values cannot be told apart from a general method here, so improvePrompt asks for them to stay out.
+ */
+const TASK_ONLY = /这是最后一次|最后一次(?:机会|返工)|剩余返工|再不过就|已(?:经)?授权|主人已(?:经)?同意|(?:\/(?:Users|home)\/[^\s/"'，。]+|~\/)/u;
+
 export function parseImprovement(text: string): { improvement: Improvement } | { problems: Problems } {
   const raw = extractJson(text);
   if (!isObject(raw)) return { problems: ["回复里没有可解析的 JSON 对象"] };
   if (raw.kind === "rework" && str(raw.message, 1, 4000)) return { improvement: { kind: "rework", message: (raw.message as string).trim() } };
-  if (raw.kind === "config" && str(raw.instructions, 1, 4000) && str(raw.reason, 1, 500))
+  if (raw.kind === "config" && str(raw.instructions, 1, 4000) && str(raw.reason, 1, 500)) {
+    if (TASK_ONLY.test(raw.instructions as string))
+      return { problems: ["config 的 instructions 会用在以后所有同类任务上：去掉这次任务的剩余次数、授权和本机路径，只写做法"] };
     return { improvement: { kind: "config", instructions: (raw.instructions as string).trim(), reason: (raw.reason as string).trim() } };
+  }
   return { problems: ["kind 必须是 rework（含 message）或 config（含 instructions 和 reason）"] };
 }

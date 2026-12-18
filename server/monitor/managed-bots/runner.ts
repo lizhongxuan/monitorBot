@@ -11,7 +11,7 @@ import type { StoreScope, StoredJob, StoreTransaction } from "../store/types.ts"
 import { appendAudit, completeJob, enqueueJob, rescheduleJob } from "../store/repositories.ts";
 import { bindings, driverKindOf, engines, gatewayServer, native, prefix, verify as verifyUpstream, type Binding, type Upstream } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeBotTokens } from "../tools/gateway.ts";
-import { lessonsFor, versionTools } from "../tools/handlers.ts";
+import { versionTools } from "../tools/handlers.ts";
 import { WIDENING_SUB_TOOLS } from "../tools/registry.ts";
 import { requireListed } from "../../routes/monitor/kiro-models.ts";
 import { findSend, matchesAction, nativeInspect, nativeSettle, nativeSubmit, type NativeRun } from "../../routes/monitor/native-run.ts";
@@ -39,7 +39,7 @@ import { selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
-import { FALLBACK_NOTE, recordReworkLesson, retireLessons, scorecardWords } from "./lessons.ts";
+import { FALLBACK_NOTE, learningEnabled, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import {
   answerPrompt, guessedTexts, improvePrompt, monitorProblems, triageProblems, parseAnswer, parseImprovement, parsePlain, parsePlan, parseTitle, plainPrompt, planPrompt, titlePrompt, soulOf, specHash, upstreamModel, validateSpec, within,
   type Check, type CheckFile, type ExistingBot, type ModelChoice, type Plan, type ProxiedAnswer, type SubBotSpec,
@@ -1163,8 +1163,18 @@ async function subBotEngine(tx: StoreTransaction, taskId: string): Promise<strin
 
 /** What a managed task's first message says: the workspace, the brief and the requirement. */
 export async function managedMessage(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string, ledger = false) {
-  const c = (await tx.query<{ workspace_path: string }>(`SELECT workspace_path FROM monitor_task_acceptance_criteria WHERE task_id=$1 AND task_revision=$2`,
-    [taskId, revision])).rows[0];
+  return (await managedBrief(tx, taskId, revision, spec, receipt, ledger))?.message;
+}
+
+/**
+ * 飞轮 P1-01: the first message, and a list of the lessons in it without their text (id, version, characters,
+ * template, mode). Only the reviewed templates of the capability's live lessons go in, filled from this revision's own
+ * requirement and frozen checks (P0-02): never an old task's rework letter, field, path, remaining rounds or grant.
+ */
+export async function managedBrief(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string, ledger = false)
+  : Promise<{ message: string; manifest: LessonManifest } | undefined> {
+  const c = (await tx.query<{ workspace_path: string; checks: Check[] }>(`SELECT workspace_path,checks FROM monitor_task_acceptance_criteria
+    WHERE task_id=$1 AND task_revision=$2`, [taskId, revision])).rows[0];
   const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
     AND purpose='assign' AND status='DONE' ORDER BY seq DESC LIMIT 1`, [taskId, revision])).rows[0];
   if (!c) return;
@@ -1173,13 +1183,13 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
   const rows = planned?.checks.find(c => c.kind === "row_selection");
   const brief = [planned?.brief, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
     (planned?.brief || rows) && planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
-  // Tool registry (improvement_record_write): the capability's live lessons go with every new task of that kind.
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
-  const lessons = cap ? await lessonsFor(tx, cap) : [];
-  return `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
+  const lessons = cap ? await lessonBrief(tx, cap, { spec, checks: c.checks }) : NO_LESSONS(learningEnabled());
+  const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES + (brief ? `\n\n说明：${brief}` : "") +
-    (lessons.length ? `\n\n以前同类任务的教训（照着避免）：\n${lessons.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
+    (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
+  return { message, manifest: lessons.manifest };
 }
 
 // ----- R6 P1-13: running sub-Bot code without the sandbox asks the owner -----
@@ -1760,12 +1770,12 @@ async function improve(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (planned.state === "pending") return wait(deps, user, job, 2_000, "主 Bot 正在分析漏检并安排改进", p);
   // An unusable answer still leaves the evidence: rework with it, the checks unchanged.
   const fix = planned.state === "done" ? planned.value : { kind: "rework" as const, message: FALLBACK_NOTE };
-  // D6: the rework starts, so the miss goes to the capability's record (moni's note is the lesson; counted once per round).
+  // D6 / 飞轮 P0-02: the rework letter stays with this rework (reworkNote below). The capability's record gets the failed
+  // items of this attempt's committed acceptance, once whatever round or job reports them. A learning fault never stops the rework.
   await database.transaction(user, async tx => {
     const cap = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1::uuid`, [task.managed_bot_id])).rows[0]?.capability;
-    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, attempt: task.attempt, revision: p.revision, round,
-      note: fix.kind === "rework" ? fix.message : fix.reason, failed: failedEvidence });
-  });
+    if (cap) await recordReworkLesson(tx, { capability: cap, taskId: p.taskId, revision: p.revision, attempt: task.attempt, operationId: job.id });
+  }).catch(e => { process.stderr.write(`lesson not recorded (the rework goes on): ${e instanceof Error ? e.message : String(e)}\n`); });
   if (fix.kind === "rework") return bind(deps, user, job, p, task.managed_bot_id!, task.managed_version!, `第 ${round} 次返工，交给子 Bot`, {
     attempt: task.attempt + 1, reason: "rework", note: reworkNote(fix.message, failedEvidence),
     ...(task.thread_id ? { continueThread: task.thread_id } : {}) });
