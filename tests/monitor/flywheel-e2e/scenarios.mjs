@@ -352,7 +352,7 @@ export const scenarios = [
     await ctx.page.waitForTimeout(1500);
     await ctx.page.screenshot({ path: pauseShot });
     const takeover = await say(ctx, `「${named.title}」我来办，你那边别管了`);
-    await until("moni answered the take-over", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND status IN ('READY','FAILED')`, [takeover.id])).length, { timeout: 240_000, every: 1000 });
+    await until("moni answered the take-over", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND (status='FAILED' OR (status='READY' AND answer IS NOT NULL))`, [takeover.id])).length, { timeout: 240_000, every: 1000 });
     const doneB = await settle(ctx, B.id);
     const [afterA] = await ctx.sql(`SELECT status,summary,cancel_reason FROM monitor_tasks WHERE id=$1`, [A.id]);
     const cards = await ctx.sql(`SELECT state,count(*)::int AS n FROM monitor_confirmations WHERE task_id=$1 GROUP BY state`, [A.id]);
@@ -586,7 +586,7 @@ export const scenarios = [
     const after = await say(ctx, text);
     await new Promise(r => setTimeout(r, 4000));
     const more = await say(ctx, "这个再做一份");
-    await until("moni answered 再做一份", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND status IN ('READY','FAILED')`, [more.id])).length,
+    await until("moni answered 再做一份", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND (status='FAILED' OR (status='READY' AND answer IS NOT NULL))`, [more.id])).length,
       { timeout: 240_000, every: 1000 }).catch(() => undefined);
     const tasks = await ctx.sql(`SELECT receipt,status,request_id,created_at FROM monitor_tasks WHERE created_at >= $1 ORDER BY created_at`, [first.t0]);
     const replies = await ctx.sql(`SELECT id,left(answer,120) AS answer FROM monitor_chat_turns WHERE id=ANY($1)`, [[first.id, again.id, after.id, more.id]]);

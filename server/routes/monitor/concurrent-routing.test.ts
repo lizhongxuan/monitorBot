@@ -211,6 +211,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     await setStatus((await turn(later)).routing.taskId!, "DONE");
   });
 
+  it("r19f (S5): two numbered items in one routed hand-over each get the row check; the list marker is not the requirement", async () => {
+    const policy = POLICY.replace(/^交办：/, "");
+    const one = `1) ${policy}\n${table("M").join("\n")}`, two = `2) ${policy}\n${table("N").join("\n")}`;
+    const both = await say(`帮我同时做两件事：\n${one}\n${two}`);
+    // The planner copies each item word for word, its number included (r19f).
+    await decide(both, { action: "work", items: [{ kind: "task", quote: one }, { kind: "task", quote: two }] });
+    const made = await tx(async t => (await t.query<{ id: string; spec: string }>(`SELECT t.id,r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=1 WHERE t.request_id LIKE $1 ORDER BY t.request_id`, ["follow:" + both + ":%"])).rows);
+    expect(made).toHaveLength(2);
+    for (const m of made) {
+      expect(selectionForTask(m.spec), m.spec.slice(0, 80)).toHaveProperty("rows");
+      await setStatus(m.id, "DONE");
+    }
+  });
+
   it("item 4: a second hand-over of another table while busy is a new task; a named or explicit change still updates", async () => {
     const a = await task("戊表选最新行", handOver("V"));
     // r05b: the same rules over another table, routed as an update of the first.
