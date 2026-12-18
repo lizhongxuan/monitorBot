@@ -319,8 +319,9 @@ function cardView(row: { id: string; turn_id: string; keys: string[]; picked: st
  * "不对": a new card over the newest changes, superseding any open one. Returns
  * null when nothing can be revoked (the caller answers "最近没有能撤回的改动。").
  * `pin` (a change key from 「我的设置」) is pinned last and picked when it is not among the newest 5 (定法 14).
+ * `unpicked` (memory L0 review 7.7): 「忘掉…」 named nothing that could be pinned, so the owner picks; the newest is not picked for them.
  */
-export async function openRevokeCard(tx: StoreTransaction, input: { chatId: string; turnId: string; pin?: string }): Promise<string | null> {
+export async function openRevokeCard(tx: StoreTransaction, input: { chatId: string; turnId: string; pin?: string; unpicked?: boolean }): Promise<string | null> {
   const live = await liveChanges(tx);
   const keys = live.slice(0, RECENT_CHANGES).map((c) => c.key);
   if (input.pin && !keys.includes(input.pin) && live.some((c) => c.key === input.pin)) keys.push(input.pin);
@@ -330,7 +331,7 @@ export async function openRevokeCard(tx: StoreTransaction, input: { chatId: stri
   await tx.query(
     `INSERT INTO monitor_revoke_cards (organization_id, project_id, user_id, id, chat_id, turn_id, keys, picked)
      VALUES ($1,$2,$3,$4,$5,$6,$7::text[],$8)`,
-    [...owner(tx), id, input.chatId, input.turnId, keys, input.pin && keys.includes(input.pin) ? input.pin : keys[0]]);
+    [...owner(tx), id, input.chatId, input.turnId, keys, input.pin && keys.includes(input.pin) ? input.pin : input.unpicked ? null : keys[0]]);
   await appendAudit(tx, { action: "revoke.card.opened", objectType: "chat", objectId: input.chatId, outcome: "SUCCEEDED", details: { cardId: id, keys } });
   return id;
 }

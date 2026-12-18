@@ -288,6 +288,46 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
   });
 
 
+  it("7.6: the planning message says a reminder at set times is watch or a task, not a preference", async () => {
+    const id = await say("以后每天 9 点提醒我开会");
+    const sent = await tx(async t => routing.planningMessage(t, (await routing.readPending(t, id, true))!));
+    expect(sent).toContain("按时间重复的事（以后每天 9 点提醒我开会）仍用 watch 或任务，不是偏好。");
+    await close(id);
+  });
+
+  it("③ 7.7: the card pins the remembered item by its topic or its value; when neither matches, nothing is picked for the owner", async () => {
+    // A schema of its own: which item is newest matters here.
+    const fresh = "meml0b_pin_" + randomUUID().replaceAll("-", "");
+    const pool2 = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + fresh });
+    const db2 = new MonitorDatabase(pool2);
+    const t2 = <T>(work: (t: StoreTransaction) => Promise<T>) => db2.transaction(user, work);
+    try {
+      await pool2.query("CREATE SCHEMA " + fresh);
+      await applyMigrations(pool2);
+      await seedLocalFixture(pool2);
+      const chat2 = await t2(ensureMainSession);
+      // The main Bot names the topic itself (handlers.ts:550): 「用户称呼」 is not in 「忘掉我的称呼」. Saved oldest first.
+      for (const [topic, value] of [["饮食", "不吃香菜"], ["用户称呼", "称呼主人为「王总」"], ["结果格式", "交付的结果都用 CSV 文件"]] as const)
+        await t2(t => savePreference(t, { topic, value, project: "" }, "chat"));
+      const forget = async (message: string) => {
+        const id = await t2(async t => (await routing.beginRouting(t, actor, { chat: chat2, bot: "dev", message, requestId: randomUUID(),
+          digest: "a".repeat(64), semantic: true, primary: false, targets: [] })).routingId);
+        await t2(t => routing.finishRouting(t, actor, origin, id, { action: "work", items: [{ kind: "task", quote: message }] }, true));
+        expect((await t2(t => t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [id]))).rows[0]!.answer, message)
+          .toBe(REVOKE_PROMPT);
+        const picked = (await t2(t => t.query<{ picked: string | null }>(
+          "SELECT picked FROM monitor_revoke_cards WHERE chat_id=$1 ORDER BY created_at DESC LIMIT 1", [chat2]))).rows[0]!.picked;
+        return picked && (await t2(t => t.query<{ topic: string }>("SELECT topic FROM monitor_preferences WHERE id=$1",
+          [picked.split(":")[1]]))).rows[0]?.topic;
+      };
+      expect(await forget("忘掉我的称呼")).toBe("用户称呼");      // a name word, a name topic
+      expect(await forget("忘掉我说的不吃香菜")).toBe("饮食");    // by value
+      expect(await forget("忘掉我的偏好")).toBeNull();            // neither: the owner picks, not the newest for them
+    } finally {
+      try { await pool2.query("DROP SCHEMA IF EXISTS " + fresh + " CASCADE"); } finally { await db2.close(); }
+    }
+  }, 30_000);
+
   it("③ neighbours: 「X」不要了 and 「忘掉这件任务」 still cancel the task they name", async () => {
     const a = await task("甲表选最新行", "交办：甲表按客户取最新一行"), b = await task("乙表选最新行", "交办：乙表按客户取最新一行");
     const drop = await say("「甲表选最新行」不要了");

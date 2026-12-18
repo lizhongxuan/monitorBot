@@ -93,11 +93,19 @@ export function forgetOnly(words: string) {
 }
 /** Said after the rest of the message was done, when its forget part was not (L2 will do both). */
 export const FORGET_SKIPPED = "要我忘掉的那句这次没处理，单独再说一次就行。";
-/** The revoke card picks the newest change; a preference the owner named (its topic in the words) is picked instead. */
+// L0 review 7.7: the main Bot names a preference's topic itself (「用户称呼」), so the words are matched by topic, by a name
+// word against a name topic, or by the value's core words. shortcut: one synonym group (names); L1's forget finds by kind.
+const NAME_TOPIC = /称呼|叫法|名字/;
+const NAME_WORDS = /称呼|叫法|名字|叫我|我叫/;
+const valueCore = (value: string) => (value.match(/[「“"]([^」”"]{2,})[」”"]/)?.[1] ?? value.replace(/^(?:主人|用户)(?:的)?/, "")).trim();
+/** The preference the owner named in the words; none means the card picks nothing for them (not the newest change). */
 async function namedPreference(tx: StoreTransaction, message: string) {
   return (await liveChanges(tx)).find(c => {
-    const topic = c.before.topic;
-    return c.type === "preference" && typeof topic === "string" && topic.length >= 2 && message.includes(topic);
+    const { topic, value } = c.before;
+    if (c.type !== "preference" || typeof topic !== "string" || typeof value !== "string") return false;
+    const core = valueCore(value);
+    return (topic.length >= 2 && message.includes(topic)) || (NAME_TOPIC.test(topic) && NAME_WORDS.test(message)) ||
+      (core.length >= 2 && message.includes(core));
   })?.key;
 }
 
@@ -232,7 +240,7 @@ ${row.routing.files?.length ? `如涉及已有文件，结合上下文判断用�
 {"kind":"watch","quote":"原文","minutes":整数} 明确要求按固定间隔重复执行本机检查，间隔不明先问；
 {"kind":"monitor","quote":"原文","object":"监控对象"} 持续监测业务数据或条件触发提醒。object、可选 scope 须逐字来自该项。若用户正在回答上一条澄清，prior 字段逐字摘录上一条用户要求，缺失的字段可以取自该原话。只有明确起止日期时附 from 和 to 原文（YYYY-MM-DD 或含 HH:mm），不推断范围。条件或对象不清先问。
 对编号任务的明确控制请求用 {"action":"pause"或"resume"或"cancel","target":序号,"evidence":"新消息中逐字操作要求"}。“先停一下”“暂停”“先别做”是 pause；“继续”“接着做”是 resume；“我来办”“我自己来”“你别管了”“不用你做了”“不要了”是主人接手或放弃这件，选 cancel。只是暂时停下不选 cancel。“忘掉我的称呼”“别记我的偏好”说的是你记住的事，用 revoke，不是 cancel，也不是新任务。控制编号任务只能用这三个动作，不能用 chat 或 answer 回复。
-回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(TOOL_LABELS)}。撤回设置、忘掉记住的事用 {"action":"revoke"}，保存偏好用 {"action":"preference"}：主人要你记住、以后都怎样、以后叫他什么都算，不是任务。重发上次未成功发送的消息用 {"action":"retry"}。
+回答已有非授权问题用 {"action":"clarify","target":序号,"option":从1开始的选项号}，无选项时省略 option。不得代为审核、授权。用户申请启用工具用 {"action":"access","tool":"工具名"} 只发审核卡，支持 ${JSON.stringify(TOOL_LABELS)}。撤回设置、忘掉记住的事用 {"action":"revoke"}，保存偏好用 {"action":"preference"}：主人要你记住、以后都怎样、以后叫他什么都算，不是任务。按时间重复的事（以后每天 9 点提醒我开会）仍用 watch 或任务，不是偏好。重发上次未成功发送的消息用 {"action":"retry"}。
 独立的只读查询需要调用工具、实际核实本机信息时用 {"action":"inspect"}，公开检索用 lookup，引用的文件按上面的 file 处理。讨论、假设、示范、引用、否定均不执行。仅靠对话和已有知识能直接回答的长答、写作或需要完整对话背景${reply ? "" : "及其他普通对话"}用 {"action":"chat"}。` : '独立交办用 {"action":"new"}。'}
 对象不明确时用 {"action":"ask","text":"澄清问题"}。${row.routing.primary ? "" : reply ? "主会话正忙。" : '主会话正忙，可以直接回答的对话用 {"action":"answer","text":"回答"}。'}${reply || !row.routing.primary ? "answer 不会执行任何操作，回答里不能说已经或将要暂停、取消、修改哪件任务。answer 也不会保存任何东西，回答里不能说记住了、记下了或以后都这样，要记住用 preference。" : ""}不得虚构操作和进度。
 ${row.routing.rechecked ? "上次未通过校验。按上述 JSON 结构重新核对最新要求、动作与逐字摘录。暂停、取消、修改要用对应动作，answer 不会执行。":""}
@@ -454,8 +462,9 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
       return finish(opened ? "已申请开启「"+toolLabel(choice.tool)+"」。" : "「"+toolLabel(choice.tool)+"」已开启。","access");
     }
     if (choice.action==="revoke" && !row.reply_to) {
-      const pin=forgetsMemory(row.message) ? await namedPreference(tx,row.message) : undefined;
-      const opened=await openRevokeCard(tx,{chatId:row.chat_id,turnId:row.id,...(pin ? {pin} : {})});
+      const forgetting=forgetsMemory(row.message);
+      const pin=forgetting ? await namedPreference(tx,row.message) : undefined;
+      const opened=await openRevokeCard(tx,{chatId:row.chat_id,turnId:row.id,...(pin ? {pin} : forgetting ? {unpicked:true} : {})});
       return finish(opened ? REVOKE_PROMPT : NOTHING_TO_REVOKE,"revoke");
     }
     if (choice.action==="work" || choice.action==="inspect") {
