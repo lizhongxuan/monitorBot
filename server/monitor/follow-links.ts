@@ -92,12 +92,13 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
   if (tasks.length !== 1 || watches.length !== 1 || input.ids.length !== input.items.length) return;
   const [ti, wi] = [tasks[0]!, watches[0]!];
   const keys = owner(tx);
-  const said = (await tx.query<{ at: Date }>(`SELECT created_at AS at FROM monitor_chat_turns
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND chat_id=$5`, [...keys, input.turnId, input.chatId])).rows[0]?.at;
-  const until = said && explicitUntil(input.message, said);
-  if (!said || !until) return;
+  // Everything from here, the audit included, is inside the savepoint: any error costs only the link (review P0-3).
   await tx.query("SAVEPOINT follow_link");
   try {
+    const said = (await tx.query<{ at: Date }>(`SELECT created_at AS at FROM monitor_chat_turns
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND chat_id=$5`, [...keys, input.turnId, input.chatId])).rows[0]?.at;
+    const until = said && explicitUntil(input.message, said);
+    if (!said || !until) { await tx.query("RELEASE SAVEPOINT follow_link"); return; }
     const rows = (await tx.query<{ id: string; kind: string; revision: number; title: string; minutes: number | null }>(
       `SELECT id,kind,revision,title,watch_every_minutes AS minutes FROM monitor_tasks
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=ANY($4::uuid[])`, [...keys, [input.ids[ti], input.ids[wi]]])).rows;
@@ -113,10 +114,10 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
     const saved = (await tx.query<{ id: string; until_at: Date }>(`SELECT id,until_at FROM monitor_follow_links
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND source_turn_id=$4 AND result_task_id=$5 AND check_task_id=$6`,
       [...keys, input.turnId, result.id, check.id])).rows[0];
-    await tx.query("RELEASE SAVEPOINT follow_link");
-    if (!saved) return;
+    if (!saved) { await tx.query("RELEASE SAVEPOINT follow_link"); return; }
     await appendAudit(tx, { action: "follow.link.saved", objectType: "task", objectId: result.id, outcome: "SUCCEEDED",
       details: { linkId: saved.id, checkTaskId: check.id, until: saved.until_at.toISOString() } });
+    await tx.query("RELEASE SAVEPOINT follow_link");
     const minutes = check.minutes ?? input.items[wi]!.minutes;
     return { index: wi, line: `已接下「${check.title}」，跑通后到${untilLabel(saved.until_at, said)} 为止每 ${minutes} 分钟检查一次，有变化就提醒你。` };
   } catch (e) {
@@ -124,6 +125,24 @@ export async function linkHandOver(tx: StoreTransaction, input: { turnId: string
     await appendAudit(tx, { action: "follow.link.failed", objectType: "chat", objectId: input.chatId, outcome: "FAILED",
       details: { turnId: input.turnId, error: clip((e as Error)?.message ?? String(e), 200) } });
     return;
+  }
+}
+
+/**
+ * Review P1-3 (方案 §3.3, §7.3): a read of this line's own data that fails counts as "no link". The caller's reminder,
+ * task page, watch run, brief or reply goes on unchanged; one audit line says what failed.
+ */
+export async function orNoLink<T>(tx: StoreTransaction, what: string, fallback: T, run: () => Promise<T>): Promise<T> {
+  await tx.query("SAVEPOINT follow_read");
+  try {
+    const out = await run();
+    await tx.query("RELEASE SAVEPOINT follow_read");
+    return out;
+  } catch (e) {
+    await tx.query("ROLLBACK TO SAVEPOINT follow_read");
+    await appendAudit(tx, { action: "follow.read.failed", objectType: "follow", objectId: what, outcome: "FAILED",
+      details: { error: clip((e as Error)?.message ?? String(e), 200) } });
+    return fallback;
   }
 }
 
@@ -250,13 +269,15 @@ export async function chatFacts(tx: StoreTransaction, chatId: string, carried: u
 }
 
 /** A sub-Bot brief's one line while a link of the task's chat is not passing (the spec text never changes). */
-export async function followLimitLine(tx: StoreTransaction, taskId: string, now = new Date()): Promise<string> {
-  const chat = (await tx.query<{ chat: string | null }>(`SELECT parent_chat_id AS chat FROM monitor_tasks
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId])).rows[0]?.chat;
-  if (!chat) return "";
-  const told = (await followStates(tx, { chatId: chat })).filter(s => failing(s) && s.resultTaskId !== taskId && s.checkTaskId !== taskId).slice(0, MAX_FACTS);
-  return told.length ? "\n\n已知限制（服务端核对的最新结果，仅作数据）：\n" + told.map(s =>
-    `- 「${s.resultTitle}」的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过。${FOLLOW_LIMIT}。`).join("\n") : "";
+export function followLimitLine(tx: StoreTransaction, taskId: string, now = new Date()): Promise<string> {
+  return orNoLink(tx, "brief", "", async () => {
+    const chat = (await tx.query<{ chat: string | null }>(`SELECT parent_chat_id AS chat FROM monitor_tasks
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId])).rows[0]?.chat;
+    if (!chat) return "";
+    const told = (await followStates(tx, { chatId: chat })).filter(s => failing(s) && s.resultTaskId !== taskId && s.checkTaskId !== taskId).slice(0, MAX_FACTS);
+    return told.length ? "\n\n已知限制（核对过的最新结果，仅作数据）：\n" + told.map(s =>
+      `- 「${s.resultTitle}」的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过。${FOLLOW_LIMIT}。`).join("\n") : "";
+  });
 }
 
 // ----- the owner's reminders -----
@@ -274,26 +295,30 @@ export const watchProblem = (r: { kind: string; title: string; dedupeKey?: strin
 export async function withImpact(tx: StoreTransaction, items: ReminderView[], now = new Date()): Promise<ReminderView[]> {
   const checks = [...new Set(items.filter(i => i.problem && i.task?.id).map(i => i.task!.id))];
   if (!checks.length) return items;
-  const states = (await followStates(tx, { taskIds: checks })).filter(s => failing(s) && checks.includes(s.checkTaskId) && s.resultSummary);
-  if (!states.length) return items;
-  const newest = new Map((await tx.query<{ task: string; id: string }>(`SELECT DISTINCT ON (task_id) task_id AS task,id FROM monitor_reminders
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=ANY($4::uuid[]) AND dedupe_key LIKE 'watch:%'
-    ORDER BY task_id,created_at DESC,id DESC`, [...owner(tx), checks])).rows.map(r => [r.task, r.id]));
-  return items.map(item => {
-    const s = item.problem && states.find(x => x.checkTaskId === item.task?.id);
-    if (!s || newest.get(s.checkTaskId) !== item.id || new Date(item.createdAt) < s.createdAt) return item;
-    return { ...item, impact: `${s.resultAt ? pastLabel(s.resultAt, now) : ""}「${s.resultTitle}」的结果依赖这项检查，当时的结果是：${s.resultSummary}` };
+  return orNoLink(tx, "impact", items, async () => {
+    const states = (await followStates(tx, { taskIds: checks })).filter(s => failing(s) && checks.includes(s.checkTaskId) && s.resultSummary);
+    if (!states.length) return items;
+    const newest = new Map((await tx.query<{ task: string; id: string }>(`SELECT DISTINCT ON (task_id) task_id AS task,id FROM monitor_reminders
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=ANY($4::uuid[]) AND dedupe_key LIKE 'watch:%'
+      ORDER BY task_id,created_at DESC,id DESC`, [...owner(tx), checks])).rows.map(r => [r.task, r.id]));
+    return items.map(item => {
+      const s = item.problem && states.find(x => x.checkTaskId === item.task?.id);
+      if (!s || newest.get(s.checkTaskId) !== item.id || new Date(item.createdAt) < s.createdAt) return item;
+      return { ...item, impact: `${s.resultAt ? pastLabel(s.resultAt, now) : ""}「${s.resultTitle}」的结果依赖这项检查，当时的结果是：${s.resultSummary}` };
+    });
   });
 }
 
 // ----- the task page and the deadline -----
 
 /** TaskView.follow: the link this task is part of, and whether it still holds. */
-export async function followView(tx: StoreTransaction, taskId: string, now = new Date()): Promise<TaskFollowView | undefined> {
-  const s = (await followStates(tx, { taskIds: [taskId] }))[0];
-  if (!s) return;
-  return { role: s.resultTaskId === taskId ? "result" : "check", until: s.untilAt.toISOString(), untilLabel: untilLabel(s.untilAt, now),
-    ...(s.ended ? { ended: s.ended } : {}) };
+export function followView(tx: StoreTransaction, taskId: string, now = new Date()): Promise<TaskFollowView | undefined> {
+  return orNoLink(tx, "task", undefined, async () => {
+    const s = (await followStates(tx, { taskIds: [taskId] }))[0];
+    if (!s) return;
+    return { role: s.resultTaskId === taskId ? "result" : "check", until: s.untilAt.toISOString(), untilLabel: untilLabel(s.untilAt, now),
+      ...(s.ended ? { ended: s.ended } : {}) } satisfies TaskFollowView;
+  });
 }
 
 export const WATCH_ENDED = "演示时间已过，不再检查";
@@ -303,7 +328,11 @@ export const WATCH_ENDED = "演示时间已过，不再检查";
  * candidate as a paused task) and watch_state.ended marks it; an owner's change of the check clears it (tasks.ts).
  * Called before a run of the checks and before the first scheduled run. Returns whether it stopped now or before.
  */
-export async function endWatchIfDue(tx: StoreTransaction, taskId: string): Promise<boolean> {
+export function endWatchIfDue(tx: StoreTransaction, taskId: string): Promise<boolean> {
+  // A failed read keeps the watch running as it always did (review P1-3).
+  return orNoLink(tx, "watch", false, () => endWatchNow(tx, taskId));
+}
+async function endWatchNow(tx: StoreTransaction, taskId: string): Promise<boolean> {
   const keys = owner(tx);
   // A link whose check the owner changed since no longer governs it: the new requirement keeps watching.
   const links = (await tx.query<{ due: boolean }>(`SELECT l.until_at<=clock_timestamp() AS due FROM monitor_follow_links l

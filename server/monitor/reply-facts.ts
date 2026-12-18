@@ -12,7 +12,7 @@
 //   compares the provider's baseline from when the reply was asked for with now, and adds fixed lines. Nothing reruns.
 import { appendAudit } from "./store/repositories.ts";
 import type { StoreTransaction } from "./store/types.ts";
-import { chatFacts, followStates, staleLines, type FollowBaseline } from "./follow-links.ts";
+import { chatFacts, followStates, orNoLink, staleLines, type FollowBaseline } from "./follow-links.ts";
 
 export interface FactInput { chatId: string; turnId: string; message: string }
 export interface ProviderFacts {
@@ -77,14 +77,17 @@ async function guarded<T>(tx: StoreTransaction, p: FactProvider, i: number, run:
 }
 
 /** What the main thread of this chat was last told, per provider (the newest turn that carried facts). */
-async function carriedOf(tx: StoreTransaction, input: FactInput): Promise<Record<string, unknown>> {
-  const row = (await tx.query<{ carried: Record<string, unknown> | null; thread: string | null }>(`SELECT
-      (SELECT routing->'facts'->'carried' FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
-        AND id<>$5 AND routing->'facts'->'carried' IS NOT NULL AND status<>'FAILED' ORDER BY seq DESC LIMIT 1) AS carried,
-      (SELECT thread_id FROM monitor_chats WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4) AS thread`,
-    [...owner(tx), input.chatId, input.turnId])).rows[0];
-  // A new thread has been told nothing yet.
-  return row?.thread && row.carried && typeof row.carried === "object" ? row.carried : {};
+function carriedOf(tx: StoreTransaction, input: FactInput): Promise<Record<string, unknown>> {
+  // A failed read means "told nothing yet": the facts go again, which is safe (review P1-3).
+  return orNoLink(tx, "carried", {}, async () => {
+    const row = (await tx.query<{ carried: Record<string, unknown> | null; thread: string | null }>(`SELECT
+        (SELECT routing->'facts'->'carried' FROM monitor_chat_turns WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND chat_id=$4
+          AND id<>$5 AND routing->'facts'->'carried' IS NOT NULL AND status<>'FAILED' ORDER BY seq DESC LIMIT 1) AS carried,
+        (SELECT thread_id FROM monitor_chats WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4) AS thread`,
+      [...owner(tx), input.chatId, input.turnId])).rows[0];
+    // A new thread has been told nothing yet.
+    return row?.thread && row.carried && typeof row.carried === "object" ? row.carried : {};
+  });
 }
 
 export async function replyFacts(tx: StoreTransaction, input: FactInput): Promise<ReplyFacts> {
@@ -103,8 +106,11 @@ export async function replyFacts(tx: StoreTransaction, input: FactInput): Promis
 
 /** Keep what this turn was told and written against (routing.facts). Never bumps the turn's version. */
 export async function recordFacts(tx: StoreTransaction, turnId: string, facts: TurnFacts) {
-  await tx.query(`UPDATE monitor_chat_turns SET routing=coalesce(routing,'{}'::jsonb)||jsonb_build_object('facts',$5::jsonb)
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), turnId, JSON.stringify(facts)]);
+  // A failed write costs only "changed since" and the stale check of this reply; the send goes on (review P1-3).
+  await orNoLink(tx, "record", undefined, async () => {
+    await tx.query(`UPDATE monitor_chat_turns SET routing=coalesce(routing,'{}'::jsonb)||jsonb_build_object('facts',$5::jsonb)
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), turnId, JSON.stringify(facts)]);
+  });
 }
 
 /** The main thread's message with what changed for it; records the digests and the baseline on the turn. */
@@ -128,10 +134,13 @@ export async function staleNotes(tx: StoreTransaction, input: FactInput, baselin
 export const withNotes = (answer: string, notes: readonly string[]) => notes.length ? `${answer}\n\n${notes.join("\n")}` : answer;
 
 /** runTurn, before a main-thread chat reply is saved: the turn's own baseline against now. */
-export async function staleChatReply(tx: StoreTransaction, turnId: string, answer: string): Promise<string> {
-  const row = (await tx.query<{ chat: string; action: string | null; facts: TurnFacts | null; message: string }>(`SELECT chat_id AS chat,
-      routing->>'action' AS action,routing->'facts' AS facts,message FROM monitor_chat_turns
-    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), turnId])).rows[0];
-  if (!row || row.action !== "chat" || !row.facts?.baseline) return answer;
-  return withNotes(answer, await staleNotes(tx, { chatId: row.chat, turnId, message: row.message }, row.facts.baseline));
+export function staleChatReply(tx: StoreTransaction, turnId: string, answer: string): Promise<string> {
+  // A failed read saves the reply as it came (review P1-3).
+  return orNoLink(tx, "stale", answer, async () => {
+    const row = (await tx.query<{ chat: string; action: string | null; facts: TurnFacts | null; message: string }>(`SELECT chat_id AS chat,
+        routing->>'action' AS action,routing->'facts' AS facts,message FROM monitor_chat_turns
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), turnId])).rows[0];
+    if (!row || row.action !== "chat" || !row.facts?.baseline) return answer;
+    return withNotes(answer, await staleNotes(tx, { chatId: row.chat, turnId, message: row.message }, row.facts.baseline));
+  });
 }

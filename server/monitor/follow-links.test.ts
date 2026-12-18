@@ -391,6 +391,63 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(impact).not.toMatch(/建议你|还是演示|改回/);
   });
 
+  it("review P1-3: when this line's own reads fail, the reminder, task page, watch, brief and reply go on as if there were no link", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    const failed = await run(watch!.id, false);
+    const opening = await say("帮我写一下十点的开场白，存成文件。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成文件。" }] });
+    const [write] = await tasksOf(opening.id);
+    await q("UPDATE monitor_chats SET thread_id='th-p13' WHERE id=$1", [chat]);
+    const audits = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed'"))[0]!.n;
+    const places = async () => (await q<{ id: string }>("SELECT DISTINCT object_id AS id FROM audit_log WHERE action='follow.read.failed' ORDER BY 1")).map(r => r.id);
+    const before = await audits();
+    // Any SQL error in the link reads stands in for a bug: the table is out of reach for a moment.
+    await pool.query(`ALTER TABLE ${schema}.monitor_follow_links RENAME TO lv1_hidden_links`);
+    try {
+      const line = (await reminders()).find(r => r.id === failed)!;
+      expect(line).toMatchObject({ problem: true, title: `${watch!.title} · 发现问题` });
+      expect(line.impact).toBeUndefined();
+      expect((await tx(t => markReminderRead(t, failed)))).toMatchObject({ state: "READ" });
+      const task = (await tx(t => getTask(t, watch!.id)))!;
+      expect(task.status).toBe("DONE");
+      expect(task.follow).toBeUndefined();
+      expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(false);
+      expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
+    } finally {
+      await pool.query(`ALTER TABLE ${schema}.lv1_hidden_links RENAME TO monitor_follow_links`);
+    }
+    expect(await audits()).toBeGreaterThanOrEqual(before + 5);
+    // reply-facts.ts's own reads and write (carriedOf, recordFacts, staleChatReply) fall back the same way.
+    const id = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "再写一版", semantic: true, primary: true,
+      targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
+    await pool.query(`ALTER TABLE ${schema}.monitor_chat_turns RENAME TO lv1_hidden_turns`);
+    try {
+      expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("没通过");
+      expect(await tx(t => staleChatReply(t, id, "正文"))).toBe("正文");
+    } finally {
+      await pool.query(`ALTER TABLE ${schema}.lv1_hidden_turns RENAME TO monitor_chat_turns`);
+    }
+    expect(await audits()).toBeGreaterThanOrEqual(before + 8);
+    // One audit line per place: withImpact, followView, endWatchIfDue, followLimitLine, carriedOf, recordFacts, staleChatReply.
+    expect(await places()).toEqual(["brief", "carried", "impact", "record", "stale", "task", "watch"]);
+  });
+
+  it("review P2 (P0-3 tail): the saved-link audit runs before the savepoint is released, so its failure only drops the link", async () => {
+    await fresh();
+    await pool.query(`CREATE FUNCTION ${schema}.lv1_refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF NEW.action='follow.link.saved' THEN RAISE EXCEPTION 'lv1 audit refused'; END IF; RETURN NEW; END $$`);
+    await pool.query(`CREATE TRIGGER lv1_refuse_audit BEFORE INSERT ON ${schema}.audit_log FOR EACH ROW EXECUTE FUNCTION ${schema}.lv1_refuse_audit()`);
+    try {
+      const turn = await handOver();
+      expect((await tasksOf(turn.id)).map(t => t.kind)).toEqual(["task", "monitor"]);
+      expect(turn.answer.endsWith("跑通后每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
+      expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toEqual([]);
+    } finally {
+      await pool.query(`DROP TRIGGER lv1_refuse_audit ON ${schema}.audit_log`);
+    }
+  });
+
   it("a provider that fails is skipped under its own savepoint (default); a strict one stops the round", async () => {
     await fresh();
     const boom = { name: "boom", facts: async (t: StoreTransaction) => { await t.query("SELECT 1/0"); return {}; } };
