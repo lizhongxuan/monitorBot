@@ -6,7 +6,7 @@ import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acce
 import { quotedFile, viewDelivery } from "./quoted-file.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
-import { activeTargets, beginRouting, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
+import { activeTargets, beginRouting, BUSY_PREFERENCE, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
 import { ChatStreams } from "./chat-stream.ts";
 import { localActor } from "../../monitor/personal.ts";
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
@@ -573,8 +573,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       await tx.query(`INSERT INTO monitor_chat_turns
           (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
-        [...owner(tx), id, randomUUID(), body.requestId, digest, message,
-          "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。"]);
+        [...owner(tx), id, randomUUID(), body.requestId, digest, message, BUSY_PREFERENCE]);
       return id;
     }
     const {task,replayed}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);

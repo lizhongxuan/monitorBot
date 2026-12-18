@@ -64,7 +64,8 @@ export function claimsMemory(message: string, answer: string) {
   const asked = plainAsk(message);
   return MEMORY_ASKED.test(asked) && !DISCUSSION.test(asked) && !QUESTION.test(asked) && MEMORY_CLAIMED.test(answer);
 }
-/** Codex X17's words (fix/dialog-round7 2afed63, chat.ts:517): a preference said while the main Bot is busy is not saved yet. */
+/** Codex X17's words (fix/dialog-round7 2afed63): a preference said while the main Bot is busy is not saved yet. chat.ts's
+ *  scripted busy path says the same, imported from here, so the two never drift. */
 export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
 // Memory L0 ③ (R0a seg3, seg7): 「忘掉我的称呼」 cancelled the rename task, or became a task of its own. It is about what
 // moni remembers. Until forgetting is designed (D5) it opens the existing revoke card, the named preference picked.
