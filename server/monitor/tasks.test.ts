@@ -1,8 +1,8 @@
-import { backfillMainQueries, syncMainQuery } from "./main-queries.ts";
+import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "./main-queries.ts";
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Pool } from "pg";
@@ -18,11 +18,16 @@ import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
 import { generateTaskResultReminders, listReminders } from "./local-reminders.ts";
 import { readChoice } from "../routes/monitor/turn-decision.ts";
+import { conversationTasks } from "../routes/monitor/assistant-actions.ts";
+import { deliveryFile, readDelivery } from "./task-files.ts";
+import { deliveredFiles, stageInputs, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
+import { requestDigest } from "../routes/monitor/shared.ts";
 import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
 
-// The routed turn with learning on (AppConfig.learning as loadConfig sets it by default).
+// The routed turn with learning on (AppConfig.learning as loadConfig sets it by default); root: release's workspace root.
 type Route = Parameters<typeof routeTurn>;
-const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4]) => routeTurn(tx, actor, origin, id, choice, true);
+const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4], root?: string) =>
+  routeTurn(tx, actor, origin, id, choice, true, root);
 import { acceptTask, getTask, ensureMainSession, createMainBotSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
@@ -130,6 +135,21 @@ function fakeOpenMausBot() {
       if (opt.hold) { held.push(res); return; }
       if (opt.rejectAfterStore) return json({ error: "gateway timeout" }, 502);
       return json({ threadId: t.id, message: line, ...(opt.queue ? { queued: true } : {}) }, 202);
+    }
+    if(path.startsWith("bots/dev/requests/")){
+      const send=path.split("/")[3]!;
+      const t=thread(input.threadId??url.searchParams.get("threadId")!)!;
+      const user=t.lines.findLast(l=>l.sendId===send);
+      const turn=t.lines.findLast(l=>l.requestMessageId===user?.id && l.turnId)?.turnId??null;
+      if(!user || t.lines.findLast(l=>l.role==="user")!==user)return json({},409);
+      if(req.method==="GET")return json({messageId:user.id,phase:t.state==="completed"?"settled":"working",
+        activeTurnId:turn,executionId:"exec",activeLeafId:t.lines.at(-1)!.id});
+      if(input.messageId!==user.id || input.expectedTurnId!==turn || input.expectedActiveLeafId!==t.lines.at(-1)!.id)return json({},409);
+      interrupts.push(t.id);
+      interruptBodies.push({threadId:t.id,...(turn?{turnId:turn}:{})});
+      if(!opt.interruptStops)return json({},503);
+      stop(t.id);
+      return json({ok:true,outcome:"stopped"});
     }
     if (req.method === "POST" && path === "bots/dev/interrupt") {
       interrupts.push(input.threadId);
@@ -1458,6 +1478,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       expect(reply?.message).toContain("Translate both.");
       const records=await tx.query("SELECT description FROM monitor_requests WHERE object_type=$1",[object]);
       expect(records.rows).toEqual([{description:first+"\n"+condition}]);
+      expect((await tx.query("SELECT status,summary FROM monitor_tasks WHERE native_run->>'mainTurn'=$1",[request])).rows)
+        .toEqual([{status:"DONE",summary:"需求已登记，监控尚未启用"}]);
       await tx.query("ROLLBACK TO SAVEPOINT clarify_context");
     });
   });
@@ -1490,6 +1512,51 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
+  it("grounds both reply paths in the latest task revision and rejects a stale in-flight answer", async () => {
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      await tx.query("SAVEPOINT chat_receipt");
+      const chat=await createMainBotSession(tx,randomUUID());
+      const sibling=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const begin=async (message:string) => (await beginRouting(tx,actor,{chat,message,bot:"dev",
+        semantic:true,primary:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const request="生成一张随机表格";
+      await finishRouting(tx,actor,origin,await begin(request),{action:"work",items:[{kind:"task",quote:request}]});
+      const [task]=await activeTargets(tx,chat,true);
+      const id=task!.id;
+      const pending=await conversationTasks(tx,chat);
+      expect(pending.未结束).toMatchObject([{status:"QUEUED"}]);
+      const check=await begin("手头忙吗");
+      await tx.query(`UPDATE monitor_chat_turns SET routing=routing||jsonb_build_object('shortAnswer',true,'taskDigest',$2::text)
+        WHERE id=$1`,[check,requestDigest(pending)]);
+      const keys=[ORG,PROJECT,USER,id];
+      await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+        VALUES ($1,$2,$3,$4,1,'[{"kind":"file_exists","path":"private/example.csv"}]',1,'/tmp/private')`,keys);
+      await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+        VALUES ($1,$2,$3,$4,gen_random_uuid(),1,1,'PASSED','[]')`,keys);
+      await tx.query("UPDATE monitor_tasks SET status='DONE',attempt=1,acceptance='PASSED',summary='验收通过' WHERE id=$1",[id]);
+      const current=await conversationTasks(tx,chat);
+      expect(current).toEqual({未结束:[],最近结束:[{title:task!.title,status:"DONE",已验收文件:["example.csv"]}]});
+      expect(await conversationTasks(tx,sibling)).toEqual({未结束:[],最近结束:[]});
+      expect(await activeTargets(tx,chat,true)).toEqual([]);
+      await finishRouting(tx,actor,origin,check,{action:"answer",text:"还在生成表格。"});
+      const reread=await tx.query("SELECT answer,routing FROM monitor_chat_turns WHERE id=$1",[check]);
+      expect(reread.rows[0]).toMatchObject({answer:null,routing:{state:"start",rechecked:true}});
+      await finishRouting(tx,actor,origin,check,{action:"list"});
+      const reply=await finishRouting(tx,actor,origin,await begin("回顾一下"),{action:"chat"});
+      expect(reply?.message).toContain("已接下");
+      expect(reply?.message).toContain("当前没有进行中或暂停的任务");
+      expect(reply?.message).toContain("example.csv");
+      expect(reply?.message).not.toContain("private/");
+      await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
+        VALUES ($1,$2,$3,$4,2,'改列名',$5)`,[...keys,randomUUID()]);
+      await tx.query("UPDATE monitor_tasks SET status='QUEUED',revision=2,acceptance='NONE' WHERE id=$1",[id]);
+      expect(await conversationTasks(tx,chat)).toEqual(pending);
+      await tx.query("ROLLBACK TO SAVEPOINT chat_receipt");
+    });
+  });
+
   it("follows up on the linked failed task in place, without exposing it to another conversation", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     await database.transaction(user, async tx => {
@@ -1512,6 +1579,170 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       expect(await getTask(tx,task.id)).toMatchObject({status:"QUEUED",revision:2,sessionId:chat,originalRequest:"整理会议记录",request:expect.stringContaining(delta)});
       expect((await activeTargets(tx,chat,true)).map(t=>t.id)).toEqual([task.id]);
       await tx.query("ROLLBACK TO SAVEPOINT task_chat");
+    });
+  });
+
+  it("keeps delivered versions readable and binds edits and new tasks to the exact verified file in this chat", () => withRoot(async root => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT versions");
+      const chat=await createMainBotSession(tx,randomUUID()), other=await createMainBotSession(tx,randomUUID());
+      const {task}=await acceptTask(tx,{requestId:randomUUID(),sessionId:chat,message:"制作表格"},null);
+      const keys=[ORG,PROJECT,USER,task.id], child=randomUUID(), name="random.csv";
+      await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        VALUES ($1,$2,$3,$5,'表格','sub',$4,'test',$6)`,[...keys,child,chat]);
+      const deliver=async (revision:number,folder:string,text:string)=>{
+        await writeFile(join(folder,name),text);
+        await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+          VALUES ($1,$2,$3,$4,$5,$6,1,$7)`,[...keys,revision,JSON.stringify([{kind:"file_exists",path:name}]),folder]);
+        await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+          VALUES ($1,$2,$3,$4,$5,$6,$6,'PASSED','[]')`,[...keys,randomUUID(),revision]);
+        await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=$2,workspace_path=$3,owner_kind='sub',chat_id=$4
+          WHERE id=$1`,[task.id,revision,folder,child]);
+        return (await deliveredFiles(tx,chat))[0]!;
+      };
+      const original=join(root,task.id);
+      await mkdir(original,{recursive:true});
+      const first=await deliver(1,original,"id\n1");
+      expect(first).toMatchObject({taskId:task.id,name,revision:1});
+      expect(await deliveredFiles(tx,other,first)).toEqual([]);
+      const read=async (f:DeliveredFile)=>(await readDelivery(root,(await deliveryFile(tx,f.deliveryId,f.index,chat))!))?.bytes.toString();
+      const begin=async (message:string,quote?:DeliveredFile,session=chat)=>{
+        const reply=quote && {author:"moni",text:"文件："+quote.name,file:{deliveryId:quote.deliveryId,index:quote.index}};
+        const {routingId:id}=await beginRouting(tx,actor,{chat:session,bot:"dev",message,semantic:true,primary:true,
+          ...(reply ? {reply} : {}),targets:await activeTargets(tx,session,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        const files=await deliveredFiles(tx,chat,quote);
+        await tx.query("UPDATE monitor_chat_turns SET routing=routing||$2::jsonb WHERE id=$1",[id,{files}]);
+        return id;
+      };
+      const revisionOf=async (id:string)=>(await tx.query<{workspace_id:string;file_inputs:TaskInput[];spec:string}>(`
+        SELECT workspace_id,file_inputs,spec FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision DESC LIMIT 1`,[id])).rows[0]!;
+      const edit=(id:string,quote:string,source=1)=>finishRouting(tx,actor,origin,id,{action:"work",items:[{kind:"edit",source,quote}]});
+      const change="多一列 city";
+      await edit(await begin(change,undefined,other),change);
+      await edit(await begin(change),change,99);
+      expect((await getTask(tx,task.id))?.revision).toBe(1);
+      const id=await begin(change);
+      await edit(id,change);
+      await edit(id,change);
+      expect(await getTask(tx,task.id)).toMatchObject({revision:2,status:"QUEUED"});
+      const rev=await revisionOf(task.id);
+      expect(rev.workspace_id).not.toBe(task.id);
+      expect(rev.file_inputs).toMatchObject([{deliveryId:first.deliveryId,path:name,revision:1,edit:true}]);
+      const folder=await stageInputs(tx,root,rev.workspace_id,rev.file_inputs);
+      expect(await readFile(join(folder,name),"utf8")).toBe("id\n1");
+      expect((await stat(join(folder,name))).mtimeMs).toBe(0);
+      const second=await deliver(2,folder,"id,city\n1,杭州");
+      expect(await read(first)).toBe("id\n1");
+      expect(await read(second)).toBe("id,city\n1,杭州");
+      const preview=await begin("查一下旧表的表头");
+      await finishRouting(tx,actor,origin,preview,{action:"file",source:2,view:"columns"},root);
+      const viewed=(await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1",[preview])).rows[0]!.routing;
+      expect(viewed).toMatchObject({action:"file",filePreview:"id",viewedFile:{file:{deliveryId:first.deliveryId,index:0}}});
+      const conflict=await begin("看表头",first);
+      await finishRouting(tx,actor,origin,conflict,{action:"file",source:2,view:"columns"},root);
+      expect((await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1",[conflict])).rows[0]!.routing)
+        .toMatchObject({state:"start",rechecked:true});
+      const quote="单独导出清单";
+      const separate=async (turn:string,source:number)=>finishRouting(tx,actor,origin,turn,{action:"work",items:[{kind:"task",quote,inputs:[source]}]});
+      await separate(await begin(quote,first),2); // Conflicts with the explicitly quoted v1.
+      expect(await activeTargets(tx,chat,true)).toHaveLength(0);
+      await separate(await begin(quote),1);
+      const [next]=await activeTargets(tx,chat,true);
+      expect(next!.id).not.toBe(task.id);
+      const {file_inputs}=await revisionOf(next!.id);
+      expect(file_inputs).toMatchObject([{deliveryId:second.deliveryId,revision:2,edit:false}]);
+      const copy=await stageInputs(tx,root,next!.id,file_inputs);
+      expect(await readFile(join(copy,file_inputs[0]!.path),"utf8")).toBe("id,city\n1,杭州");
+      const branch="基于本次引用的旧版加备注";
+      await edit(await begin(branch,first),branch);
+      expect((await getTask(tx,task.id))?.revision).toBe(3);
+      const third=await revisionOf(task.id);
+      expect(third.spec).not.toContain(change);
+      expect(third.file_inputs[0]!.deliveryId).toBe(first.deliveryId);
+      await sleep(10);
+      await writeFile(join(original,name),"replacement");
+      await expect(stageInputs(tx,root,third.workspace_id,third.file_inputs)).rejects.toThrow("INPUT_UNAVAILABLE");
+      await expect(stat(join(root,third.workspace_id))).rejects.toMatchObject({code:"ENOENT"});
+      expect(await read(second)).toBe("id,city\n1,杭州");
+      await tx.query("ROLLBACK TO SAVEPOINT versions");
+    });
+  }));
+
+  it("rechecks new work against unseen or revised tasks, updates the same result and keeps independent work separate", async () => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT intent");
+      const chat=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const begin=async (message:string)=>(await beginRouting(tx,actor,{chat,bot:"dev",message,semantic:true,primary:true,
+        targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const first=await begin("核对两份报表");
+      const change=await begin("按更新时间去重");
+      const pending=async (id:string)=>(await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1",[id])).rows[0]?.routing;
+      await finishRouting(tx,actor,origin,first,{action:"inspect"});
+      await finishRouting(tx,actor,origin,change,{action:"lookup"});
+      expect(await pending(change)).toMatchObject({state:"start",rechecked:true});
+      const separate=await begin("另存一份说明");
+      const id=(await activeTargets(tx,chat,true))[0]!.id;
+      await finishRouting(tx,actor,origin,change,{action:"update",target:1,delta:"按更新时间去重"});
+      expect(await pending(change)).toMatchObject({action:"update",taskId:id});
+      const plan={action:"work",items:[{kind:"task",quote:"另存一份说明"}]} as const;
+      await finishRouting(tx,actor,origin,separate,readChoice(JSON.stringify(plan)));
+      expect(await pending(separate)).toMatchObject({state:"start",rechecked:true});
+      await finishRouting(tx,actor,origin,await begin("只保留更新较晚的记录"),{action:"same",target:1,evidence:"按更新时间去重"});
+      expect(await activeTargets(tx,chat,true)).toMatchObject([{id,revision:2,spec:expect.stringContaining("按更新时间去重")}]);
+      await finishRouting(tx,actor,origin,separate,readChoice(JSON.stringify(plan)));
+      expect(await activeTargets(tx,chat,true)).toHaveLength(2);
+      const delta="原表增加来源列",fresh="导出另一份清单";
+      const target=(await activeTargets(tx,chat,true)).findIndex(t=>t.id===id)+1;
+      const mixed=await begin(delta+"。"+fresh);
+      const decide=(index:number)=>readChoice(JSON.stringify({action:"work",items:[
+        {kind:"update",target:index,quote:delta},{kind:"task",quote:fresh}]}));
+      await finishRouting(tx,actor,origin,mixed,decide(99));
+      expect(await activeTargets(tx,chat,true)).toHaveLength(2);
+      expect((await getTask(tx,id))?.revision).toBe(2);
+      await finishRouting(tx,actor,origin,mixed,decide(target));
+      const tasks=await activeTargets(tx,chat,true);
+      expect(tasks).toHaveLength(3);
+      const revised=tasks.find(t=>t.id===id)!;
+      expect(revised.revision).toBe(3);
+      expect(revised.spec).toContain(delta);
+      expect(revised.spec).not.toContain(fresh);
+      await tx.query("ROLLBACK TO SAVEPOINT intent");
+    });
+  });
+
+  it("records unexpected tool use once, even after a failed poll or a handover, and skips plain text", async () => {
+    const actor={...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user,async tx=>{
+      await tx.query("SAVEPOINT main_tools");
+      const chat=await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      for (const mode of ["text","failure","transfer"]) {
+        const {routingId:turn}=await beginRouting(tx,actor,{chat,bot:"dev",message:mode,semantic:true,primary:true,
+          targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+        await finishRouting(tx,actor,origin,turn,{action:"chat"});
+        const receipt=async()=> (await tx.query("SELECT id,status FROM monitor_tasks WHERE request_id=$1",["main-query:"+turn])).rows;
+        expect(await receipt()).toEqual([]);
+        await tx.query("UPDATE monitor_chat_turns SET status='WORKING',native_run=$2 WHERE id=$1",
+          [turn,{steps:mode==="text"?[]:[{tool:"read_file",label:"读取文件"}]}]);
+        await syncMainQuery(tx,turn);
+        if (mode==="text") expect(await receipt()).toEqual([]);
+        else {
+          const task=(await receipt())[0]!;
+          expect(task.status).toBe("RUNNING");
+          if (mode==="transfer") {
+            expect((await delegateMainTurn(tx,chat,turn,mode))?.id).toBe(task.id);
+            expect(await delegateMainTurn(tx,chat,turn,mode)).toBeUndefined();
+            expect((await tx.query("SELECT 1 FROM jobs WHERE payload->>'taskId'=$1",[task.id])).rowCount).toBe(1);
+          }
+        }
+        await tx.query("UPDATE monitor_chat_turns SET status='FAILED',native_run=NULL WHERE id=$1",[turn]);
+        await syncMainQuery(tx,turn);
+        expect((await receipt()).map(t=>t.status)).toEqual(mode==="text"?[]:[mode==="failure"?"FAILED":"QUEUED"]);
+      }
+      await tx.query("ROLLBACK TO SAVEPOINT main_tools");
     });
   });
 

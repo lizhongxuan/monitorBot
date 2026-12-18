@@ -12,6 +12,8 @@ describe("concurrent main Bot decisions", () => {
   });
 
   it("accepts unused nulls and fenced JSON without treating model output as a task specification", () => {
+    expect(readChoice('{"action":"inspect"}')).toEqual({action:"inspect"});
+    expect(readChoice('{"action":"inspect","path":"/tmp/file"}')).toBeUndefined();
     expect(readChoice('```json\n{"action":"new","target":null}\n```')).toEqual({action:"new"});
     expect(readChoice('{"action":"update","target":1,"delta":"新增邮编"}\n\n这是新增的输出列。'))
       .toEqual({action:"update",target:1,delta:"新增邮编"});
@@ -40,6 +42,20 @@ describe("personal assistant plan boundary", () => {
     expect(bindWork([items[0],items[0]],input)).toBe(false);
     expect(bindWork([{...items[1],scope:"α"}],input)).toBe(false);
     expect(readChoice(JSON.stringify({action:"work",items}))).toEqual({action:"work",items});
+  });
+
+  it("accepts only file numbers for edits and independent inputs, never a model-supplied path or identifier", () => {
+    const proposal=(item:object)=>readChoice(JSON.stringify({action:"work",items:[{quote:"α",...item}]}));
+    expect(proposal({kind:"edit",source:1})).toEqual({action:"work",items:[{kind:"edit",source:1,quote:"α"}]});
+    expect(proposal({kind:"task",inputs:[2,1]})).toEqual({action:"work",items:[{kind:"task",inputs:[2,1],quote:"α"}]});
+    for (const source of [0,-1,1.5,"1","file-id","../data.csv",{}]) {
+      expect(proposal({kind:"edit",source})).toBeUndefined();
+      expect(proposal({kind:"task",inputs:[source]})).toBeUndefined();
+    }
+    for (const inputs of [[],[1,1],Array.from({length:17},(_,i)=>i+1)])
+      expect(proposal({kind:"task",inputs})).toBeUndefined();
+    expect(proposal({kind:"edit",source:1,path:"/tmp/file"})).toBeUndefined();
+    expect(proposal({kind:"task",inputs:[1],deliveryId:"other"})).toBeUndefined();
   });
 
   it("uses the immediately preceding user clarification only when the original material binds", () => {

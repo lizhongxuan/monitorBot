@@ -12,8 +12,8 @@ export const NATIVE_NARROWABLE: ReadonlySet<string> = new Set(["grok", "grokAgen
   "groq", "greenference", "modelgo", "meta"]);
 
 /** The planning Bot of a main Bot. driverKind unknown (never read): native tools kept, the safe side (its cards are refused anyway). */
-export function plannerOf(main: Binding, driverKind?: string): Binding {
-  const h = createHash("sha256").update("moni-planner/" + main.id).digest("hex");
+export function plannerOf(main: Binding, driverKind?: string, scope?:string): Binding {
+  const h = createHash("sha256").update("moni-planner/" + main.id + (scope ? "/"+scope : "")).digest("hex");
   const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${"89ab"[parseInt(h[16]!, 16) % 4]}${h.slice(17, 20)}-${h.slice(20, 32)}`;
   const toolScope = { allow: driverKind && NATIVE_NARROWABLE.has(driverKind) ? [] : ["native:*"], deny: [] };
   return { id, name: "moni·规划", instanceId: main.instanceId, model: main.model, intensity: main.intensity,

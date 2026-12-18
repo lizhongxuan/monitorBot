@@ -30,21 +30,25 @@ export function fileMessage(title: string, checks: FileCheck[], summary?: string
   return { content, files };
 }
 
-export async function deliveryFile(tx: StoreTransaction, resultId: string, index: number) {
+export async function deliveryFile(tx: StoreTransaction, resultId: string, index: number, chatId?: string) {
   const { organizationId, projectId, userId } = tx.scope;
-  const row = (await tx.query<{task_id: string; workspace_path: string; result_at: Date; checks: FileCheck[]}>(`
-    SELECT v.task_id, v.result_at, f.workspace_path, f.checks FROM monitor_task_revisions v
+  const row = (await tx.query<{task_id: string; workspace_id:string|null; workspace_path: string; result_at: Date; checks: FileCheck[]}>(`
+    SELECT v.task_id, v.workspace_id, v.result_at, f.workspace_path, f.checks FROM monitor_task_revisions v
     CROSS JOIN LATERAL (${verifiedFiles}) f
-    WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id=$4`,
-    [organizationId, projectId, userId, resultId])).rows[0];
+    WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3 AND v.result_id=$4
+      AND ($5::uuid IS NULL OR v.result_chat_id=$5 OR (v.reply_chat_id IS NULL AND EXISTS (
+        SELECT 1 FROM monitor_tasks t WHERE t.organization_id=v.organization_id AND t.project_id=v.project_id
+          AND t.user_id=v.user_id AND t.id=v.task_id AND t.parent_chat_id=$5)))`,
+    [organizationId, projectId, userId, resultId, chatId ?? null])).rows[0];
   const path = row && checkedPaths(row.checks)[index];
-  if (row && path) return { path, taskId: row.task_id, workspace: row.workspace_path, at: row.result_at };
+  if (row && path) return { path, taskId: row.task_id, workspace: row.workspace_path, at: row.result_at,
+    ...(row.workspace_id ? {workspaceId:row.workspace_id} : {}) };
 }
 
 // Refuse links (including parent symlinks), replacements and files changed after delivery.
 // Read the opened descriptor only, with the verifier's 5 MiB limit.
 export async function readDelivery(root: string, file: NonNullable<Awaited<ReturnType<typeof deliveryFile>>>) {
-  const workspace = taskWorkspace(await realpath(root), file.taskId);
+  const workspace = taskWorkspace(await realpath(root), file.workspaceId ?? file.taskId);
   if (workspace !== file.workspace) return;
   const path = join(workspace, file.path);
   if (await realpath(path) !== path) return;

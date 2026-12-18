@@ -40,6 +40,7 @@ import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectio
 import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
+import { inputInstructions, type TaskInput } from "../task-inputs.ts";
 import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
 import {
@@ -84,6 +85,7 @@ const REWORK_CARD = CHOICE_CARD_PREFIX;
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId] as const;
 
 interface TaskRow {
+  file_inputs:TaskInput[];
   id: string; receipt: string; status: string; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; workspace_path: string | null; managed_bot_id: string | null;
   managed_version: number | null; acceptance: string; spec: string; revision_at: Date; chat_id: string | null;
@@ -110,7 +112,7 @@ function payloadOf(job: StoredJob): TaskJobPayload {
 
 async function loadTask(tx: StoreTransaction, taskId: string, lock = false): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.receipt,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,
-      t.workspace_path,t.managed_bot_id,t.managed_version,t.acceptance,t.chat_id,r.spec,r.created_at AS revision_at,
+      t.workspace_path,t.managed_bot_id,t.managed_version,t.acceptance,t.chat_id,r.spec,r.file_inputs,r.created_at AS revision_at,
       t.kind,t.watch_every_minutes,t.watch_state,t.title
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4${lock ? " FOR UPDATE OF t" : ""}`, [...owner(tx), taskId])).rows[0];
@@ -217,6 +219,7 @@ async function converse(origin: string, ex: Exchange, profile: Binding, message:
         onThread: async thread => { if (!await save({ thread })) throw new Error("EXCHANGE_CHANGED"); } });
       if (res.status === "WORKING" && "run" in res && res.run) { await save({ thread: res.thread!, run: res.run }); return { state: "pending" }; }
       if ("offline" in res && res.offline) return { state: "pending", offline: true };
+      if("refused" in res && res.refused)return {state:"failed",reason:res.answer};
       return failure(10, res.answer ?? "无法发送");
     }
     const call = { profile, thread: ex.thread_id, turnId: ex.send_id, run: ex.native_run, task: null, ...(authorize ? { authorize } : {}),
@@ -560,6 +563,16 @@ async function mainProfile(tx: StoreTransaction, origin: string) {
  */
 export { PLANNER_SOUL, plannerOf };
 
+/** Only retire a scoped planner after its final state is durable. Never delete a shared or repurposed Bot. */
+export async function retirePlanner(origin:string, main:Binding, profile:Binding, thread?:string|null) {
+  if(!thread || profile.id===plannerOf(main).id || profile.id===main.id)return;
+  try {
+    const bot=await verifyUpstream(origin,profile,thread,"check");
+    if(bot.tasks.some(t=>t.busy || (t.threadId!==thread && t.threadId!==bot.mainThreadId)))return;
+    await native(origin,"bots/"+profile.id,{},"DELETE");
+  } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
+}
+
 /** Create the planning Bot, or bring its model, scope and prompt back to plannerOf(main) (narrowing only). One read when it is fine. */
 export async function ensurePlanner(origin: string, p: Binding) {
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
@@ -653,7 +666,10 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     [input.taskId, input.revision, input.purpose, input.round, plan.seq - 1]))).rows[0]?.error ?? "[]"));
   const p = plan;
   // L1: the plan goes to the tool-less planning Bot. A failure to set it up is counted by converse (its verify fails).
-  const planner = plannerOf(input.profile, await driverKindOf(origin, input.profile.instanceId));
+  // Keep corrections in their own exchange. A new revision, reviewer or retry from scratch gets no prior threads.
+  const scope=[input.taskId,input.revision,input.purpose,input.round,plan.seq>=FRESH_PLAN_SEQ].join("/");
+  const planner = plannerOf(input.profile, await driverKindOf(origin, input.profile.instanceId),
+    plan.native_run && !plan.native_run.plannerId ? undefined : scope);
   if (!plan.native_run) {
     // Audit P0-1: a planning Bot the executor refuses ends the plan with the executor's own reason, not six
     // silent retries and "换个说法". An unreachable executor is still waited for (converse sees it).
@@ -664,7 +680,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
       return { state: "failed", reason: refused };
     }
   }
-  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch), undefined, true);
+  const out = await converse(origin, p, planner, message, "monitor_task_plans", { database, user }, patch => savePlan(database, user, p.id, patch.run ? {...patch,run:{...patch.run,plannerId:planner.id}} : patch), undefined, true);
   // R6 P2-2: how long this exchange has been waiting for an unreachable executor.
   const offline = await database.transaction(user, tx => tx.query<{ ms: number | null }>(`UPDATE monitor_task_plans
       SET offline_since=CASE WHEN $2 THEN coalesce(offline_since,clock_timestamp()) END WHERE id=$1
@@ -673,6 +689,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   if (out.state === "pending") return out.offline ? { ...out, offlineMs: offline } : out;
   if (out.state === "failed") {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error=$2,updated_at=clock_timestamp() WHERE id=$1`, [p.id, out.reason]));
+    await retirePlanner(origin,input.profile,planner,p.thread_id);
     return out;
   }
   // Parse the raw plan so display-only notes cannot break its JSON or check script.
@@ -680,10 +697,12 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
   if ("problems" in parsed) {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='INVALID',error=$2,updated_at=clock_timestamp() WHERE id=$1`,
       [p.id, JSON.stringify(parsed.problems.slice(0, 12))]));
+    if(p.seq>=MAX_PLAN_SEQ || p.seq+1===FRESH_PLAN_SEQ)await retirePlanner(origin,input.profile,planner,p.thread_id);
     return p.seq >= MAX_PLAN_SEQ ? { state: "failed", exhausted: true, reason: "主 Bot 的回复都不可用：" + parsed.problems.slice(0, 3).join("；") } : { state: "pending" };
   }
   await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='DONE',output=$2::jsonb,updated_at=clock_timestamp() WHERE id=$1`,
     [p.id, JSON.stringify({ value: parsed.ok })]));
+  await retirePlanner(origin,input.profile,planner,p.thread_id);
   return { state: "done", value: parsed.ok };
 }
 
@@ -929,6 +948,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   if (await parkedOverBudget(deps, user, job, p, round, "assign")) return;
   let workspace = task.workspace_path;
   if (!workspace) {
+    if (task.file_inputs.length) return failTask(deps, user, job, p, "未准备好原文件副本，已停止派发", "QUEUED");
     workspace = await taskWorkspace(deps.root, task.id);
     await database.transaction(user, tx => tx.query(`UPDATE monitor_tasks SET workspace_path=$5 WHERE organization_id=$1 AND project_id=$2
       AND user_id=$3 AND id=$4 AND workspace_path IS NULL`, [...owner(tx), p.taskId, workspace]));
@@ -939,7 +959,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   // P0-01: the owner's registered words for this revision; only these may be quoted to the sub-Bot as 用户原话.
   const quotes = await database.transaction(user, tx => taskSources(tx, p.taskId, p.revision));
   const planned = await drivePlan<Assigned>(deps, user, { taskId: p.taskId, revision: p.revision, purpose: "assign", round, profile: main,
-    first: async () => planPrompt({ spec: task.spec, revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
+    first: async () => planPrompt({ spec: task.spec+inputInstructions(task.file_inputs), revision: p.revision, workspace: workspace!, scope: scopeNow, models: await allowedModels(),
       quotes, subjectProject: subjectProjectOf(quotes),
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
@@ -954,6 +974,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if ((task.spec.startsWith(REQUEST_START) || parsed.plan.brief) && !scopedBrief(parsed.plan.brief))
         return { problems: ["请单独写出当前任务的 brief，保留必要的要求和验收条件，不能转发主会话记录。"] };
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
+      if (parsed.plan.checks.some(c => "path" in c && task.file_inputs.some(i => !i.edit && i.path === c.path)))
+        return { problems: ["输入副本不能作为新任务的交付物，请验收本次新生成的文件。"] };
       // D2: 例外研判 goes to the triage capability only (the server checks it; the brief alone is not enough).
       if (task.kind === "triage.run" && triageProblems(parsed.plan, TRIAGE_CAPABILITY).length) return { problems: triageProblems(parsed.plan, TRIAGE_CAPABILITY) };
       // Final review P1-1: a file_contains text must be quoted from the requirement or the inputs, never guessed.
@@ -1217,11 +1239,16 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
  */
 export async function managedBrief(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string,
   { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; manifest: LessonManifest } | undefined> {
-  const c = (await tx.query<{ workspace_path: string; checks: Check[] }>(`SELECT workspace_path,checks FROM monitor_task_acceptance_criteria
-    WHERE task_id=$1 AND task_revision=$2`, [taskId, revision])).rows[0];
+  const c = (await tx.query<{ workspace_path: string; checks: Check[]; file_inputs: TaskInput[] }>(`SELECT a.workspace_path,a.checks,r.file_inputs
+    FROM monitor_task_acceptance_criteria a JOIN monitor_task_revisions r ON r.task_id=a.task_id AND r.revision=a.task_revision
+    WHERE a.task_id=$1 AND a.task_revision=$2`, [taskId, revision])).rows[0];
   if (!c) return;
   const planned = await assignmentFor(tx, taskId, revision);
   const description = scopedBrief(planned?.brief);
+  // A new workspace starts a new thread, without the previous conversation.
+  // Carry the user's exact correction even when the plan shortened the brief.
+  const change = spec.lastIndexOf(`【第 ${revision} 版修改`);
+  const amendment = description && change >= 0 && c.file_inputs.some(i => i.edit) ? "\n" + spec.slice(change) : "";
   // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
   const rows = planned?.checks.find(c => c.kind === "row_selection");
   const brief = [description && `说明：${description}`, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
@@ -1231,10 +1258,11 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const requirement = taskInstruction(spec);
   const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
+    inputInstructions(c.file_inputs) +
     (brief ? `\n\n${brief}\n` : "") +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
-    (description ? "" : `\n\n需求：\n${requirement}`);
+    (description ? amendment : `\n\n需求：\n${requirement}`);
   return { message, manifest: lessons.manifest };
 }
 
@@ -1332,7 +1360,10 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (gate !== "ok") return failTask(deps, user, job, p, gate.denied, "CHECKING");
   }
   // Artifacts must be newer than this revision: an older revision's output never passes.
-  const { verdict, inputs } = await verifyFrozen(criteria, task.revision_at.getTime(), { carried: (c, sum) => !!ctx.carried.get(checkKey(c))?.has(sum),
+  // P0-04: a file carried over must still be the bytes an earlier revision passed on; a file input that has to change
+  // (release: an edit of a delivered file) is never carried.
+  const { verdict, inputs } = await verifyFrozen(criteria, task.revision_at.getTime(), {
+    carried: (c, sum) => !!ctx.carried.get(checkKey(c))?.has(sum) && !("path" in c && task.file_inputs.some(i => i.requireChange && i.path === c.path)),
     ...(deps.signal ? { signal: deps.signal } : {}) });
   // Flywheel S6: what passed is copied out of the task folder at once; a file changed since it was judged fails here.
   if (verdict.verdict === "PASSED") {

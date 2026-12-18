@@ -1,11 +1,10 @@
 import { PassThrough } from "node:stream";
-import { redactSecrets } from "./shared.ts";
-import { checkedAnswer } from "./native-run.ts";
+import { appendItem, publicItem } from "./chat-text.ts";
 
 // Only the active answer is transient. Polling still owns settlement, approvals and history.
 type Frame = {
   kind?: string; threadId?: string;
-  message?: { role?: string; id?: string; sendId?: string };
+  message?: { role?: string; id?: string; sendId?: string; requestMessageId?:string; turnTerminal?:boolean };
   event?: { threadId?: string; botId?: string; type?: string; eventId?: string; turnId?: string;
     itemId?: string; streamKind?: string; delta?: string; synthetic?: boolean };
 };
@@ -36,7 +35,7 @@ export class ChatStreams {
     const controller = new AbortController();
     const clients = new Set<PassThrough>();
     let expected: string | undefined, request: string | undefined, providerTurn: string | undefined, item: string | undefined;
-    let text = "", preview = "", flush: NodeJS.Timeout | undefined;
+    let prior = "", text = "", preview = "", flush: NodeJS.Timeout | undefined;
     const seen = new Set<string>();
     const stop = () => {
       if (controller.signal.aborted) return;
@@ -58,13 +57,11 @@ export class ChatStreams {
       client.write(preview || ": ready\n\n");
       return client;
     };
-    this.live.set(turn, {thread, listen, stop});
+    this.live.set(turn, {get thread(){return thread;}, listen, stop});
     const publish = () => {
       flush = undefined;
       // Redact across chunk boundaries and hold back unfinished credential-like tokens.
-      const safe = redactSecrets(text.split(/<｜DSML｜|<think>|<openmaus-goal>/i)[0]!)
-        .replace(/(?:sk-|bearer\s+|(?:password|token|api[_ -]?key|密钥|令牌|密码)\s*[:：=]\s*)[\w.-]*$/i,"");
-      const frame = "data: " + JSON.stringify(checkedAnswer(safe, [])) + "\n\n";
+      const frame = "data: " + JSON.stringify(appendItem(prior, publicItem(text))) + "\n\n";
       if (frame === preview) return;
       preview = frame;
       for (const client of clients) {
@@ -73,10 +70,20 @@ export class ChatStreams {
       }
     };
     const consume = (frame: Frame) => {
+      // Worker lookups reserve the generated sendId before the upstream thread exists.
+      // A subscriber must still match the DB thread and exact user receipt below.
+      if(!thread && frame.kind==="message" && frame.message?.role==="user" && frame.message.sendId===turn && frame.threadId)
+        thread=frame.threadId;
+      if(!thread)return;
       if (frame.kind === "message" && frame.threadId === thread && frame.message?.role === "user") {
         if ((expected && expected !== frame.message.id) || frame.message.sendId !== turn || (request && frame.message.id !== request)) return stop();
         request = frame.message.id;
         return;
+      }
+      if(frame.kind==="message" && frame.threadId===thread && request && frame.message?.role==="bot" &&
+        frame.message.requestMessageId===request && frame.message.turnTerminal){
+        if(flush){clearTimeout(flush);publish();}
+        return stop();
       }
       const e = frame.event;
       if (!request || frame.kind !== "runtime" || !e || e.threadId !== thread || e.synthetic ||
@@ -88,10 +95,13 @@ export class ChatStreams {
       if (e.type !== "content.delta" || e.streamKind !== "assistant_text" || typeof e.delta !== "string" ||
           !e.delta || !e.eventId || seen.has(e.eventId) || (providerTurn && e.turnId && e.turnId !== providerTurn)) return;
       providerTurn ??= e.turnId;
-      if (seen.size >= 50_000 || text.length + e.delta.length > 100_000) return stop();
+      if (seen.size >= 50_000 || prior.length + text.length + e.delta.length > 100_000) return stop();
       seen.add(e.eventId);
-      if (item && e.itemId !== item) text = "";
-      item = e.itemId;
+      if (item && e.itemId && e.itemId !== item) {
+        prior = appendItem(prior, publicItem(text).trim());
+        text = "";
+      }
+      item = e.itemId ?? item;
       text += e.delta;
       flush ??= setTimeout(publish, 50);
     };

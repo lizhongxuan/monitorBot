@@ -42,7 +42,7 @@ export interface Assignment {
   turnId?:string; requestMessageId?:string;
 }
 export interface Job {
-  threadId:string; state:string; reason?:string; nodes:Assignment[]; roots:string[]; hidden?:number;
+  threadId:string; state:string; reason?:string; conversation?:{queued?:number;busy?:boolean}; nodes:Assignment[]; roots:string[]; hidden?:number;
   counts?:Record<string,number>; needsInput?:{id:string;question?:string}[];
 }
 export interface Run {

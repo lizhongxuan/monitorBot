@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,8 +15,9 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs, enqueueJob } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
-import { createMainBotSession, TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
-import { beginRouting, ConcurrentMessages } from "../../routes/monitor/concurrent-messages.ts";
+import { createMainBotSession, renameAssistant, TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
+import { beginRouting, ConcurrentMessages, finishRouting, planningMessage, readPending } from "../../routes/monitor/concurrent-messages.ts";
+import { conversationTasks } from "../../routes/monitor/assistant-actions.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
@@ -83,6 +84,7 @@ function fakeUpstream() {
   };
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
+  const createdPlanners:object[]=[];
   const roleOf = (id: string) => id === "main" ? "main" : bots.get(id)?.soul === PLANNER_SOUL ? "planner" : "sub";
   const mcp = new Map<string, { enabled?: boolean; url?: string; headers?: Record<string, string>; bot?: string; type?: string }>();
   const responses: { requestId: string; behavior: string; always?: boolean }[] = [];
@@ -112,6 +114,7 @@ function fakeUpstream() {
       if (hooks.refusePlanner && (input.settings?.soul ?? input.soul) === PLANNER_SOUL) return json({ error: "planner refused for the test" }, 400);
       if (bots.has(input.id)) return json({ error: "a bot with this id already exists here" }, 409);
       bots.set(input.id, { id: input.id, ...input.settings, modelSelection: input.modelSelection });
+      if(roleOf(input.id)==="planner")createdPlanners.push(bots.get(input.id)!);
       return json({ bot: bots.get(input.id) }, 201);
     }
     let m = /^bots\/([\w-]+)$/.exec(path);
@@ -136,6 +139,14 @@ function fakeUpstream() {
       const id = "th" + (++n);
       threads.set(id, { id, bot: m[1]!, state: "idle", lines: [], sends: new Set() });
       return json({ task: { threadId: id } });
+    }
+    if(path.startsWith("bots/main/requests/")){
+      const t=threads.get(input.threadId??url.searchParams.get("threadId")!)!;
+      const u=t.lines.find(l=>l.sendId===path.split("/")[3]);
+      if(!u)return json({},409);
+      if(req.method==="GET")return json({messageId:u.id,activeTurnId:"t",activeLeafId:t.lines.at(-1)?.id,executionId:"e",phase:"waiting"});
+      if(input.messageId!==u.id||input.expectedTurnId!=="t")return json({},409);
+      t.state="completed";return json({ok:true,outcome:"stopped"});
     }
     m = /^bots\/([\w-]+)\/interrupt$/.exec(path);
     if (m && req.method === "POST" && m[1] === "main") {
@@ -218,7 +229,7 @@ function fakeUpstream() {
     }
     json({ error: "unexpected " + req.method + " " + path }, 404);
   });
-  return { server, bots, threads, log, messages, hooks, mcp, responses };
+  return { server, bots, threads, log, messages, hooks, mcp, responses, createdPlanners };
 }
 
 describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and independent acceptance (PA-05)", () => {
@@ -337,6 +348,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const tasks = await Promise.all([1, 2, 3].map(i => accept(`[并发] 导出订单 ${i}`)));
     const done = await settle(tasks.map(t => t.id));
     expect(done.map(t => [t.status, t.acceptance])).toEqual([["DONE", "PASSED"], ["DONE", "PASSED"], ["DONE", "PASSED"]]);
+    const parent=done[0]!.parentSessionId!;
+    const recent=await database.transaction(user,tx=>conversationTasks(tx,parent));
+    expect(recent.未结束).toEqual([]);
+    expect(recent.最近结束).toHaveLength(3);
+    for (const record of recent.最近结束) expect(record).toMatchObject({status:"DONE",已验收文件:["orders.csv"]});
+    expect(await database.transaction({...user,userId:"fixture-admin"},tx=>conversationTasks(tx,parent)))
+      .toEqual({未结束:[],最近结束:[]});
     const bots = await q<{ id: string; status: string; active_version: number }>("SELECT id,status,active_version FROM monitor_managed_bots WHERE capability='csv-export'");
     expect(bots).toHaveLength(1);
     // One sub-Bot upstream; besides it only the planning Bot (tool registry L1), never a second sub-Bot.
@@ -349,7 +367,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(plannerOf({ id: "main", name: "moni", instanceId: "my-own-name", model: "m", intensity: "" }, kind).managed!.toolScope.allow).toEqual([]);
     for (const kind of ["kiroAgent", "codex", "minimaxCodeAgent", undefined])
       expect(plannerOf({ id: "main", name: "moni", instanceId: "openai-compat", model: "m", intensity: "" }, kind).managed!.toolScope.allow).toEqual(["native:*"]);
-    expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, browser: false, toolScope: { allow: ["native:*"], deny: [] } });
+    expect(fake.bots.has(planner.id)).toBe(false);
+    expect(fake.createdPlanners.length).toBeGreaterThan(1);
+    expect(fake.createdPlanners.at(-1)).toMatchObject({ soul: PLANNER_SOUL, browser: false, toolScope: { allow: ["native:*"], deny: [] } });
     expect(fake.messages.filter(x => x.text.includes("你是主 Bot moni")).every(x => x.bot === "planner")).toBe(true);
     const trials = await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_runs WHERE kind='trial'");
     expect(trials[0]!.n).toBe(1);
@@ -967,7 +987,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // Test cases G1/G9 (X1, X3): only what moni will do; no 子会话, task number or reason it moved.
       expect(reply.content).toBe("好，我来做「这个页面你觉得能不能用」，做好告诉你。");
       expect(after.messages.at(-2)!.receipts ?? []).toEqual([]);
-      expect(fake.log).toContain("POST bots/main/interrupt");
+      expect(fake.log.some(x=>x.startsWith("POST bots/main/requests/")&&x.endsWith("/interrupt"))).toBe(true);
       // The card was never answered (no allow went upstream), and the task exists once.
       expect(fake.log.filter(l => l.endsWith("/respond"))).toHaveLength(0);
       const tasks = await q<{ parent_chat_id: string }>("SELECT parent_chat_id FROM monitor_tasks WHERE request_id LIKE 'dispatch-v1#card#%'");
@@ -1164,7 +1184,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [ok] = await settle([t.id]);
       expect([ok!.status, ok!.acceptance], ok!.summary).toEqual(["DONE", "PASSED"]);
       const planner = plannerOf({ id: "main", name: "moni", instanceId: "kiro", model: "claude-sonnet-4.5", intensity: "" });
-      expect(fake.bots.get(planner.id)).toMatchObject({ soul: PLANNER_SOUL, modelSelection: { instanceId: "kiro", model: "claude-sonnet-4.5" } });
+      expect(fake.bots.has(planner.id)).toBe(false);
+      expect(fake.createdPlanners.at(-1)).toMatchObject({ soul: PLANNER_SOUL, modelSelection: { instanceId: "kiro", model: "claude-sonnet-4.5" } });
     } finally {
       fake.hooks.kiroUnoffered = false;
       fake.hooks.refusePlanner = false;
@@ -1348,8 +1369,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   // revision because the same check key had passed before. Only the very bytes that passed may be reused.
   it("flywheel P0-04: an older file counts for an earlier revision's check only while it is the file that passed", async () => {
     const sub = fake.hooks.sub;
-    fake.hooks.sub = (soul, text, ws) => !text.includes("[换旧]") ? sub(soul, text, ws)
-      : text.includes("第 2 版") ? { files: { "b.md": "B" }, reply: "只补了 b.md" } : { files: { "a.md": "A,right" }, reply: "写了 a.md" };
+    // Release d70ac74: revision 2 of a done task works in a new folder on copies of what passed (task-inputs.ts, mtime 0).
+    // Injected there, while revision 2 runs: a.md is swapped for an older one that still contains "A".
+    const old = new Date(Date.now() - 3_600_000);
+    fake.hooks.sub = (soul, text, ws) => {
+      if (!text.includes("[换旧]")) return sub(soul, text, ws);
+      if (!text.includes("第 2 版")) return { files: { "a.md": "A,right" }, reply: "写了 a.md" };
+      writeFileSync(join(ws, "a.md"), "A,wrong");
+      utimesSync(join(ws, "a.md"), old, old);
+      return { files: { "b.md": "B" }, reply: "只补了 b.md" };
+    };
     plans.set("[换旧]", text => {
       const checks = [{ kind: "file_contains", path: "a.md", text: "A" }, ...(text.includes("第 2 版") ? [{ kind: "file_contains", path: "b.md", text: "B" }] : [])];
       return { capability: "swap-old", subBot: spec("swap-old"), acceptance: { checks } };
@@ -1361,10 +1390,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         [t.id]))[0]?.s).toBe("none");
       const [first] = await q<{ checks: { path?: string; sha256?: string }[] }>("SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1", [t.id]);
       expect(first!.checks[0]).toMatchObject({ path: "a.md", sha256: createHash("sha256").update("A,right").digest("hex") });
-      // Injected: the file is swapped for an older one that still contains "A" (mtime well before revision 2).
-      const file = join(root, t.id, "a.md"), old = new Date(Date.now() - 3_600_000);
-      await writeFile(file, "A,wrong");
-      await utimes(file, old, old);
       const revised = await api("POST", `/tasks/${t.id}/commands`, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一个 b.md" });
       expect(revised.statusCode, revised.body).toBe(200);
       await settle([t.id], 30, v => v.revision === 2 && v.acceptance === "FAILED");
@@ -2528,8 +2553,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer}]);
     expect(fake.messages.slice(calls)).toEqual([expect.objectContaining({bot:"planner",text:expect.stringContaining("先给结论")})]);
     expect(fake.messages[calls]!.text).toContain('"action":"answer"');
+    await database.transaction(user,tx=>renameAssistant(tx,"小助"));
     plans.set(question,()=>({action:"answer",text:next}));
     expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer:next}]);
+    expect(fake.messages[calls+1]!.text).toContain('"助手名":"小助"');
     expect(fake.messages[calls+1]!.text).toContain(answer);
     expect(fake.messages).toHaveLength(calls+2);
     expect(replies).toHaveLength(0);
@@ -2548,18 +2575,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
       return id;
     });
+    // The planner's message for each turn, read where the router builds it; each turn is then closed with a question.
     const offered = async (message: string) => {
-      const calls = fake.messages.length;
-      plans.set(message, () => ({ action: "ask", text: "要哪种格式？" }));
-      try {
-        const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",
-          message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
-        const router = new ConcurrentMessages(database,origin,async () => undefined,true);
-        router.start(actor,routingId);
-        await router.close();
-        const sent = fake.messages.slice(calls).find(m => m.bot === "planner")!.text;
-        return sent.includes('"action":"answer","text":"给用户的完整回答"');
-      } finally { plans.delete(message); }
+      const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",
+        message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+      const sent = await database.transaction(user, async tx => planningMessage(tx, (await readPending(tx, routingId, true))!));
+      await database.transaction(user, tx => finishRouting(tx, actor, origin, routingId, { action: "ask", text: "要哪种格式？" }, true));
+      expect(sent, message).toBeDefined();
+      return sent!.includes("根据常识和已有对话就能简短答完的");
     };
     expect(await offered("帮我同时做两件事：1) 写 a.md，内容是 hello 2) 写 b.md，内容是 world")).toBe(false);
     expect(await offered("交办：写 c.md，内容是 hi")).toBe(false);

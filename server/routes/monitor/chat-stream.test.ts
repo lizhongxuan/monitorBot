@@ -45,6 +45,21 @@ describe("active reply feed", () => {
     expect(body).not.toContain("next user");
   });
 
+  it("keeps each public text item before and after tools, including on reconnect",async()=>{
+    const emit=await start();
+    const client=streams.subscribe("send","thread","receipt")!;
+    let body="";
+    client.on("data", chunk=>body+=chunk.toString());
+    emit(user,delta("1","我先找一下这个文件。<think>hidden"),
+      delta("2","private",{itemId:"tool",streamKind:"tool_input"}));
+    await vi.waitFor(()=>expect(body).toContain('data: "我先找一下这个文件。"'));
+    emit(delta("3","找到了",{itemId:"after"}),delta("4","。",{itemId:"after"}));
+    const expected='data: "我先找一下这个文件。\\n\\n找到了。"\n\n';
+    await vi.waitFor(()=>expect(body).toContain(expected));
+    expect(body).not.toMatch(/private|hidden/);
+    expect(streams.subscribe("send","thread","receipt")!.read().toString()).toBe(expected);
+  });
+
   it("streams a source link across chunks without adding labels",async()=>{
     const emit=await start();
     const client=streams.subscribe("send","thread","receipt")!;

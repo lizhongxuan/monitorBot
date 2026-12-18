@@ -1,4 +1,6 @@
+import {stopRequest} from "../routes/monitor/stop-request.ts";
 import { taskInstruction } from "./task-handoff.ts";
+import { inputInstructions, stageInputs, type TaskInput } from "./task-inputs.ts";
 import type { AppConfig } from "../config.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "./store/types.ts";
@@ -73,6 +75,7 @@ const carry = (p: Partial<TaskJobPayload>) => ({
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
+  workspace_id:string|null; file_inputs:TaskInput[];
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
   workspace_path: string | null; managed_bot_id: string | null; managed_version: number | null; receipt: string;
@@ -88,8 +91,8 @@ function payloadOf(job: StoredJob): TaskJobPayload {
 export { sendIdOf } from "./tasks.ts";
 import { sendIdOf } from "./tasks.ts";
 
-async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow | undefined> {
-  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
+async function loadTask(tx: StoreTransaction, taskId: string,lock=false): Promise<TaskRow | undefined> {
+  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,r.workspace_id,r.file_inputs,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
       c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
@@ -98,7 +101,7 @@ async function loadTask(tx: StoreTransaction, taskId: string): Promise<TaskRow |
        AND c.organization_id=t.organization_id AND c.project_id=t.project_id AND c.user_id=t.user_id
        AND c.chat_id=t.parent_chat_id AND t.request_id='follow:'||c.id::text
        AND c.routing->>'action'='lookup' AND c.routing->>'taskId'=t.id::text AND c.message=r.spec
-    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4`,
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4${lock ? " FOR UPDATE OF t" : ""}`,
     [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, taskId])).rows[0];
 }
 
@@ -179,21 +182,29 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   // PA-02b: every task gets its own folder under the fixed root before it is sent anywhere.
   // Retest P2-⑦: a mkdir failure here is an I/O error, not an out-of-scope folder; keep its message so the task
   // summary says what really went wrong instead of "不在授权范围内".
-  let folderError: string | undefined;
-  const folder = root ? await ensureTaskWorkspace(root, p.taskId).catch((e: unknown) => { folderError = (e as Error).message; return null; }) : undefined;
   const ctx = await database.transaction(user, async tx => {
-    const task = await loadTask(tx, p.taskId);
+    const task = await loadTask(tx, p.taskId,true);
     if (!task || task.revision !== p.revision || Number(task.holder_seq) !== p.holderSeq || task.status !== "QUEUED") return { stale: true as const };
     if (task.pending) return { wait: "等待依赖任务完成" };
+    if (!root && task.file_inputs.length) return {refuse:"未配置工作目录，无法准备原文件副本。"};
     if (root) {
+      const workspaceId=task.workspace_id ?? p.taskId;
+      let folder:string;
+      try {
+        folder=!task.workspace_path && task.file_inputs.length
+          ? await stageInputs(tx,root,workspaceId,task.file_inputs)
+          : await ensureTaskWorkspace(root,workspaceId);
+      } catch (error) {
+        return {refuse:task.file_inputs.length ? "原文件已变化、不可用或无法复制，未执行。请核对原文件卡。"
+          : `建不了任务文件夹（${(error as Error).message || "未知错误"}），未派发`};
+      }
       if (folder && !task.workspace_path) {
         await tx.query(`UPDATE monitor_tasks SET workspace_path=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4
           AND workspace_path IS NULL`, [user.organizationId, user.projectId, user.userId, p.taskId, folder]);
         task.workspace_path = folder;
       }
       // Checked before every dispatch: the folder the task works in must be in its scope.
-      const where = task.workspace_path ?? taskWorkspace(root, p.taskId);
-      if (!folder) return { refuse: `建不了任务文件夹（${(folderError ?? "未知错误").slice(0, 200)}），未派发` };
+      const where = task.workspace_path ?? taskWorkspace(root, workspaceId);
       if (evaluate({ kind: "develop", paths: [{ path: where, access: "write" }] },
         { id: p.taskId, revision: p.revision, workspacePath: where }, { root, grants: [] }).decision !== "auto")
         return { refuse: "任务文件夹不在授权范围内，未派发" };
@@ -220,8 +231,11 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
     // 飞轮 P1-01: the brief and the list of lessons in it (no text); the send boundary checks the list is still current.
+    // Release: a task on the main Bot that works from copies of delivered files gets them named in its first message.
     const built = task.managed_bot_id ? await managedBrief(tx, p.taskId, p.revision, task.spec, task.receipt,
-      { ledger: !!config.ledger, learning: config.learning !== false }) : undefined;
+      { ledger: !!config.ledger, learning: config.learning !== false })
+      : task.file_inputs.length ? { message: taskInstruction(task.spec)+"\n工作目录："+task.workspace_path+inputInstructions(task.file_inputs), manifest: undefined }
+      : undefined;
     // Per-task authorization: a sub-Bot version with its own gateway gets this attempt's task key in every message of it.
     const server = (profile as Binding).managed?.server;
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
@@ -428,7 +442,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     }
     // Failed after the boundary but before the message was sent.
     const retry = (p.retry ?? 0) + 1;
-    if (retry > MAX_UNSENT_RETRIES) {
+    if (("refused" in state && state.refused) || retry > MAX_UNSENT_RETRIES) {
       await writeBack(tx, held, { status: "FAILED", summary: state.answer ?? "无法派发" });
       return;
     }
@@ -437,7 +451,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   });
   // A late send nobody else will stop: stop this one thread now (never the whole Bot).
   if (lateSend && "thread" in state && state.thread)
-    await native(origin!, "bots/" + profile.id + "/interrupt", { threadId: state.thread }).catch(() => undefined);
+    await stopRequest(origin!,profile.id,state.thread,("run" in state && state.run)||{}).catch(() => undefined);
 }
 
 /**
@@ -545,10 +559,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
   // A thread queued by the executor reports job.state "running" before the Bot
   // has produced anything for this send; it starts with the first Bot line.
   const run = "run" in state && state.run ? state.run : undefined;
-  if (status === "RUNNING" && run?.queued) {
-    if (observed.ordered.some(l => l.role === "bot" && l.requestMessageId === run.request)) delete run.queued;
-    else status = "QUEUED";
-  }
+  if (status === "RUNNING" && run?.queued) status = "QUEUED";
   const live = status === "RUNNING" || status === "NEEDS_CONFIRM" || status === "QUEUED";
   const attemptKey = { taskId: p.taskId, revision: p.revision, attempt: task.attempt };
   // PA-21 L2: the sub-Bot's report block, parsed from the raw final reply of a finished turn.
@@ -770,11 +781,12 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
   const run = task.native_run;
   const read = () => native<{ messages: Line[] }>(origin!, "threads/" + task.thread_id + "/messages?limit=100").then(r => r.messages, () => undefined);
   if (!command.upstream_receipt) {
-    // Pass the live turn so a repeated interrupt can answer already-stopped.
-    const turnId = (await read())?.findLast(l => l.requestMessageId === run.request && l.turnId)?.turnId;
     try {
-      const reply = await native<{ ok?: boolean; outcome?: string }>(origin!, "bots/" + profile.id + "/interrupt",
-        { threadId: task.thread_id, ...(turnId ? { turnId } : {}) });
+      const reply=await stopRequest(origin!,profile.id,task.thread_id,run);
+      if(reply.outcome==="cancelled" || reply.outcome==="stopped")
+        return settle("STOPPED",{receipt:reply.outcome,...(reply.turnId?{turnId:reply.turnId}:{})});
+      const turnId=reply.turnId;
+      if(turnId)run.providerTurn=turnId;
       await database.transaction(user, tx => tx.query(`UPDATE monitor_task_commands SET upstream_receipt=$5::jsonb
         WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND upstream_receipt IS NULL`,
         [user.organizationId, user.projectId, user.userId, p.commandId,
@@ -791,8 +803,9 @@ async function pauseTask({ database, config, pauseConfirmMs = 30_000 }: Deps, sc
     native<Job & { conversation?: { busy?: boolean } }>(origin!, "threads/" + task.thread_id + "/job?since=" + run.since).catch(() => undefined)]);
   const idle = !!state && state.threadId === task.thread_id && !["running", "queued"].includes(state.state) && state.conversation?.busy !== true;
   const after = (lines ?? []).filter(l => l.at >= run.since);
-  const stoppedLine = after.some(l => l.role === "bot" && l.kind === "activity" && /^stopped:/i.test(l.tool?.name ?? ""));
-  const finished = after.some(l => l.role === "bot" && l.kind === "text" && l.turnTerminal && l.requestMessageId === run.request);
+  const pinned=run.providerTurn ?? (command.upstream_receipt as {turnId?:string}|null)?.turnId;
+  const stoppedLine = after.some(l => ((!!pinned && l.turnId===pinned) || (!!run.request && l.requestMessageId===run.request)) && l.role === "bot" && l.kind === "activity" && /^stopped:/i.test(l.tool?.name ?? ""));
+  const finished = after.some(l => l.role === "bot" && l.kind === "text" && l.turnTerminal && !!run.request && l.requestMessageId === run.request);
   if (idle && (stoppedLine || finished)) {
     if (!stoppedLine) {
       // It finished before the interrupt landed: keep that result, archived under the revision it ran for.

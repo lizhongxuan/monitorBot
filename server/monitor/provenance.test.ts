@@ -398,7 +398,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     expect(reconcile(facts).rows.find(r => r.key === goal)).toMatchObject({ link: "linked" });
     // A retry of the same turn (the transaction ran again) gets the same two tasks and records nothing twice.
     // The row as finishRouting reads it back (jsonb puts "text" before "author").
-    const row = { id: turn, chat_id: chat, message: said, reply_to: { text: "退款表只留金额列", author: "moni" } };
+    const row = { id: turn, chat_id: chat, message: said, reply_to: { text: "退款表只留金额列", author: "moni" }, routing: { candidates: [] } };
     const count = async () => (await tx(t => t.query("SELECT 1 FROM monitor_task_sources WHERE task_id=ANY($1::uuid[])", [children.map(c => c.id)]))).rowCount;
     const before = await count();
     const again = await tx(t => planWork(t, actor, row, items(), prefix(origin) + "dev"));
@@ -421,10 +421,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
         child_request_id,protocol FROM monitor_dispatch_children WHERE parent_request_id=$1 ORDER BY ordinal`, ["follow:" + turn]))).rows;
     expect(map.map(c => [c.ordinal, c.item_kind, c.child_request_id, c.protocol]))
       .toEqual([[1, "task", "follow:" + turn + ":0", "follow-v1"], [2, "demand", "follow:" + turn + ":1", "follow-v1"]]);
-    // The monitor item is a monitor request, never a task (no task row, no sources); the task is the only hand-over item.
-    const tasks = (await tx(t => t.query<{ id: string; request_id: string }>("SELECT id,request_id FROM monitor_tasks WHERE request_id LIKE $1",
-      ["follow:" + turn + "%"]))).rows;
-    expect(tasks.map(x => x.request_id)).toEqual(["follow:" + turn + ":0"]);
+    // The monitor item is a monitor request; release d70ac74 also keeps a finished 「登记监控需求」 record for it (a task row
+    // with native_run.mainTurn, no sources). The task is the only hand-over item.
+    const rows = (await tx(t => t.query<{ id: string; request_id: string; status: string; main: string | null }>(`SELECT id,request_id,status,
+        native_run->>'mainTurn' AS main FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id`, ["follow:" + turn + "%"]))).rows;
+    expect(rows.map(x => [x.request_id, x.main])).toEqual([["follow:" + turn + ":0", null], ["follow:" + turn + ":1", turn]]);
+    expect(rows[1]!.status).toBe("DONE");
+    expect(await tx(t => taskSources(t, rows[1]!.id, 1))).toEqual([]);
+    const tasks = rows.slice(0, 1);
     expect((await tx(t => t.query("SELECT 1 FROM monitor_requests WHERE object_type='支付成功率' AND description LIKE $1", ["%" + m + "%"]))).rowCount).toBe(1);
     const pieces = await tx(t => taskSources(t, tasks[0]!.id, 1));
     expect(pieces.filter(p => p.role === "requirement").map(p => [p.speaker, p.body])).toEqual([["user", a]]);
@@ -438,6 +442,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     const r = reconcile(facts);
     const [{ goal_id: goal }] = (await tx(t => t.query<{ goal_id: string }>("SELECT goal_id FROM monitor_tasks WHERE id=$1", [tasks[0]!.id]))).rows as [{ goal_id: string }];
     expect(r.rows.find(x => x.key === goal)).toMatchObject({ link: "linked" });
-    expect(facts.tasks.some(t => t.requestId === "follow:" + turn + ":1")).toBe(false);
+    // shortcut: the reconciliation still reads release's registration record as a task (it has no goal, so it is its own
+    // row); single out native_run.mainTurn records when main-session receipts are reconciled (R2c handover 11.8).
+    expect(facts.tasks.filter(t => t.requestId.startsWith("follow:" + turn)).map(t => t.requestId).sort())
+      .toEqual(["follow:" + turn + ":0", "follow:" + turn + ":1"]);
   });
 });

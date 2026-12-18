@@ -55,15 +55,17 @@ describe("local browser search", () => {
       {state:"completed"}, {messages: success});
     const result = await searchWeb(config, "今天的新闻", "id");
     expect(result).toEqual({status:"READY", answer:"文章 " + url});
-    expect(calls[3]?.body).toEqual({threadId:"unique", text:"今天的新闻", sendId:"id"});
+    expect(calls[3]?.body).toEqual({threadId:"unique", text:"今天的新闻", sendId:"id",answer:"never"});
     expect(calls[9]?.body).toEqual({requestId:"read",behavior:"allow"});
     expect(calls[6]).toEqual({path:"/api/threads/unique/respond",body:{requestId:"single",behavior:"allow"}});
   });
 
   it("interrupts requests for local pages without approving access", async () => {
-    const calls = simulate(...start, {state:"needs-input"}, {messages:[{card:{...open, subtitle:'{"url":"https://127.0.0.1/"}'}}]}, {});
-    expect((await searchWeb(config, "今天的新闻", "id")).status).toBe("FAILED");
-    expect(calls.at(-1)?.path).toBe("/api/bots/search-only/interrupt");
+    const calls = simulate(...start, {state:"needs-input"}, {messages:[{card:{...open, subtitle:'{"url":"https://127.0.0.1/"}'}}]},
+      {messageId:"m",phase:"waiting",activeLeafId:"ask",activeTurnId:"turn",executionId:"exec"},{ok:true,outcome:"stopped"});
+    expect((await searchWeb(config, "今天的新闻", "search-test-turn-id")).status).toBe("FAILED");
+    expect(calls.at(-1)).toMatchObject({path:"/api/bots/search-only/requests/search-test-turn-id/interrupt",
+      body:{threadId:"unique",messageId:"m",expectedTurnId:"turn",expectedActiveLeafId:"ask",expectedExecutionId:"exec"}});
     expect(calls.some(c => c.path.endsWith("/respond"))).toBe(false);
   });
 
