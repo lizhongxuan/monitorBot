@@ -6,7 +6,7 @@ import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../seed.ts";
@@ -291,6 +291,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     root = await realpath(await mkdtemp(join(tmpdir(), "pa05-root-")));
     await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
+    // B2: a test of the configuration machinery may mark the miss samples it makes as approved for isolated replay.
+    await pool.query(`CREATE FUNCTION ${schema}.test_replayable() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN NEW.replay_use := 'isolated_replay'; RETURN NEW; END $f$`);
     await seedLocalFixture(pool);
     fake.server.listen(0, "127.0.0.1");
     await once(fake.server, "listening");
@@ -462,8 +464,19 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect(g!.revoke_reason).toBe("任务已改派给其他执行者");
   });
 
+  /** 飞轮 B2: miss samples made while on count as approved for isolated replay (design 7.5 step 2's third use); off by default. */
+  const replayable = async (on: boolean) => {
+    await pool.query(`DROP TRIGGER IF EXISTS test_replayable ON ${schema}.monitor_managed_bot_samples`);
+    if (on) await pool.query(`CREATE TRIGGER test_replayable BEFORE INSERT ON ${schema}.monitor_managed_bot_samples FOR EACH ROW
+      WHEN (NEW.equivalent_of IS NULL) EXECUTE FUNCTION ${schema}.test_replayable()`);
+  };
   let exportBot = "";
   it("catches a missed check (empty header), rejects it, improves the sub-Bot and passes the miss, a normal sample and a new task", async () => {
+    // This tests the configuration machinery: S1's miss sample is approved for isolated replay (B2 tests the default).
+    await replayable(true);
+    try { await missedHeader(); } finally { await replayable(false); }
+  });
+  async function missedHeader() {
     let improvePrompt = "";
     plans.set("[漏检]", text => text.includes("没有通过服务端的独立验收")
       ? (improvePrompt = text, { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明只检查下载成功，没有核对表头" })
@@ -499,7 +512,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     expect((await q<{ managed_version: number }>("SELECT managed_version FROM monitor_tasks WHERE id=$1", [s3.id]))[0]!.managed_version).toBe(2);
     const runs = await q<{ rework: number }>("SELECT rework FROM monitor_managed_bot_runs WHERE task_id=$1 ORDER BY attempt", [s1.id]);
     expect(runs.map(r => r.rework)).toEqual([0, 1]);
-  });
+  }
 
   it("rejects a regressed configuration while the old version keeps serving, then asks the owner when rework runs out", async () => {
     // S5 needs a summary v2 does not write. The main Bot first proposes a config that drops the header check (a regression).
@@ -688,6 +701,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // The earlier "never.txt" miss is one no configuration can pass (that test ends it FAILED); keep only real misses.
     await database.transaction(user, tx => tx.query("DELETE FROM monitor_managed_bot_samples WHERE checks::text LIKE '%never.txt%'"));
     const misses = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE capability='order-export'"))[0]!.n;
+    const replayableMisses = (await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE capability='order-export' AND replay_use='isolated_replay'"))[0]!.n;
     await database.transaction(user, tx => tx.query("UPDATE monitor_managed_bots SET last_used_at=now()-interval '10 minutes' WHERE id=$1", [exportBot]));
     await sweepManaged(d, user);
     expect(fake.bots.has(v2!.upstream_bot_id)).toBe(false);
@@ -703,8 +717,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // P1-2: the misses caught on the reclaimed Bot were replayed against the new one before it was used.
     expect(misses).toBeGreaterThan(0);
     const [fresh] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='order-export' AND status='ACTIVE'");
-    const trial = (await q<{ trial: { sample: string }[] }>("SELECT trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [fresh!.id]))[0]!.trial;
-    expect(trial.filter(r => r.sample === "sample")).toHaveLength(misses);
+    const [v1new] = await q<{ trial: { sample: string; verdict: string }[]; reason: string | null }>(
+      "SELECT trial,reason FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [fresh!.id]);
+    // B2 policy 1: a rebuilt first version runs the misses it may (approved for isolated replay) and writes the rest down as gaps.
+    expect(replayableMisses).toBeGreaterThan(0);
+    expect(misses).toBeGreaterThan(replayableMisses);
+    expect(v1new!.trial.filter(r => r.sample === "sample" && r.verdict === "PASSED")).toHaveLength(replayableMisses);
+    expect(v1new!.trial.filter(r => r.verdict === "NOT_RUN")).toHaveLength(misses - replayableMisses);
+    expect(v1new!.reason).toMatch(new RegExp(`^首版启用，缺测 ${misses - replayableMisses} 例历史样本（没有在用版本，不挡启用）`));
   });
 
   it("re-asks the main Bot for an unusable plan: three times in one thread, three more in a fresh one, then a plain failure (UI P1-1)", async () => {
@@ -1303,6 +1323,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     plans.set("[输入]", text => text.includes("没有通过服务端的独立验收")
       ? { kind: "config", instructions: "复制输入：读 in.csv，写 out.txt", reason: "上次没读输入" }
       : { capability: "input-copy", subBot: spec("input-copy"), acceptance: { checks: [{ kind: "file_contains", path: "out.txt", text: "copied:" }] } });
+    // Tests copying a sample's inputs: its miss sample is approved for isolated replay (B2 tests the default).
+    await replayable(true);
     try {
       const t = await accept("[输入] 把 in.csv 抄到 out.txt，开头写 copied:");
       await mkdir(join(root, t.id), { recursive: true, mode: 0o700 });
@@ -1314,7 +1336,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         "SELECT inputs_path,checks_hash FROM monitor_managed_bot_samples WHERE source_task_id=$1", [t.id]);
       expect(s!.inputs_path).toBeTruthy();
       expect(s!.checks_hash).toMatch(/^[0-9a-f]{64}$/);
-    } finally { fake.hooks.sub = sub; }
+      // 086: the snapshot says it is the whole input, and the run copied exactly that.
+      const { inspectInputs } = await import("./activation.ts");
+      expect(await inspectInputs(s!.inputs_path)).toMatchObject({ state: "complete", files: 1 });
+    } finally { fake.hooks.sub = sub; await replayable(false); }
   });
 
   it("R6 P1-5: one transient refusal late in a long assign job does not reject a good version", async () => {
@@ -1672,10 +1697,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         const t = await accept(`[档案] ${which} 导出订单`);
         expect((await settle([t.id], 60))[0], which).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
       }
-      expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "补上表头里的金额列", hits: 2 }]);
+      expect(await q("SELECT lesson,hits FROM monitor_improvement_records WHERE capability='lesson-flow'")).toEqual([{ lesson: "没通过：CSV 表头和需求不一致", hits: 2 }]);
       const c = await accept("[档案] C 导出订单");
       expect((await settle([c.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 1 });
-      expect(carried).toContain("以前同类任务的教训（照着避免）：\n- 补上表头里的金额列（已出现 2 次）");
+      expect(carried).toContain("交付前按这次的要求自检：\n- 交付前逐列对照这次需求核对 CSV 表头（列名和顺序）。");
+      expect(carried).not.toMatch(/补上表头里的金额列|已出现/);
       const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='lesson-flow'");
       const record = (await api("GET", `/managed-bots/${bot!.id}/record`)).json<{ scorecard: object; total: number; lessons: { id: string; hits: number; carried: boolean }[] }>();
       expect(record).toMatchObject({ total: 1, scorecard: { tasks: 3, firstPass: 1, reworks: 2 }, lessons: [{ hits: 2, carried: true }] });
@@ -2015,4 +2041,101 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(brief).toContain("keep 和 review");
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
+
+  // B2 scratch, wired, policy 2: what 461 becomes when its csv miss sample may not be replayed.
+  it.skipIf(process.env.FLYB_REPLAY_ALL === "1")("B2: a configuration replacing v1 cannot run the real csv miss: held and rejected naming the case; each round still reworks on v1; the owner decides at the end", async () => {
+    plans.set("[漏检严格]", text => text.includes("没有通过服务端的独立验收")
+      ? { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明没有核对表头" }
+      : { capability: "order-strict", subBot: spec("order-strict"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } });
+    try {
+      const s1 = await accept("[漏检严格] 导出订单，含客户名称列");
+      const [after] = await settle([s1.id], 80);
+      expect(after).toMatchObject({ status: "NEEDS_CONFIRM", acceptance: "FAILED", attempt: 3 });
+      expect(after!.confirmation?.action).toMatchObject({ kind: "question", options: ["再返工一次", "按现状结束"] });
+      const [bot] = await q<{ id: string; active_version: number }>("SELECT id,active_version FROM monitor_managed_bots WHERE capability='order-strict'");
+      expect(bot!.active_version).toBe(1);
+      const versions = await q<{ version: number; status: string; held: boolean; reason: string | null; upstream_bot_id: string }>(
+        "SELECT version,status,held_at IS NOT NULL AS held,reason,upstream_bot_id FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [bot!.id]);
+      expect(versions.map(v => [v.version, v.status, v.held])).toEqual([[1, "ACTIVE", false], [2, "REJECTED", true], [3, "REJECTED", true]]);
+      expect(versions[1]!.reason).toMatch(/^缺测 1 例（替换在用版本前必须测过）：样本 .{8}（任务 .{8} 第 1 版）历史样本默认不拿去二次执行（不是选行检查/);
+      expect(await q("SELECT replay_use FROM monitor_managed_bot_samples WHERE source_task_id=$1", [s1.id])).toEqual([{ replay_use: "origin_only" }]);
+      // v2 and v3 saw only their trial; the real task never went to them. The reworks ran on v1.
+      for (const v of versions.slice(1)) expect(fake.messages.filter(m => m.bot === v.upstream_bot_id).map(m => m.text.slice(0, 6))).toEqual(["这是一次试跑"]);
+      expect(await q<{ attempt: number; managed_version: number }>("SELECT attempt,managed_version FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY attempt", [s1.id]))
+        .toEqual([{ attempt: 1, managed_version: 1 }, { attempt: 2, managed_version: 1 }, { attempt: 3, managed_version: 1 }]);
+    } finally { plans.delete("[漏检严格]"); }
+  }, 120_000);
+
+  // B2 scratch, wired: a real row-selection miss is never replayed; its made-up equivalent is, when the sub-Bot is next reconfigured.
+  it.skipIf(process.env.FLYB_REPLAY_ALL === "1")("B2: a row-selection miss is reproduced by its made-up equivalent: a good reconfiguration passes it and serves, a bad one fails it", async () => {
+    // The whole file spends the default 300 runs a day before it gets here.
+    const savedLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
+    process.env.MONITOR_TASK_DAILY_LIMIT = "1000";
+    onTestFinished(() => { if (savedLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedLimit; });
+    const sub = fake.hooks.sub;
+    const input = ["输出 keep、review、ask 三个字段到 merged.json。", "逐组去重结果：merged.json", "客户|比较列|取值|并列序号|缺失范围",
+      "A|更新时间|最新|大|单行", "B|更新时间|最新|大|单行", "行标|客户|序号|状态|下单时间|更新时间",
+      "r1|A|1|有效|2026-12-10T00:00:00Z|2026-12-12T00:00:00Z", "r2|A|2|有效|2026-12-11T00:00:00Z|2026-12-11T00:00:00Z",
+      "r3|B|3|有效|2026-12-09T00:00:00Z|缺"].join("\n");
+    plans.set("[选行等价]", () => ({ capability: "row-eq", subBot: spec("row-eq", { instructions: "合并客户表。" }),
+      acceptance: { checks: [{ kind: "json_field", path: "merged.json", field: "ask", equals: false }], reworkBudget: 2 } }));
+    // A sub-Bot that picks by the other time column unless its instructions (or a rework) say to use the rule's column.
+    const solve = (text: string, right: boolean) => {
+      const lines = text.split("\n").map(l => l.trim());
+      const start = lines.findLastIndex(l => /^逐组去重结果[：:]/.test(l));
+      const path = lines[start]!.replace(/^逐组去重结果[：:]\s*/, "");
+      const n = lines[start + 1]!.split("|").length - 4;
+      const at = lines.findIndex((l, i) => i > start && l.startsWith("行标|"));
+      const header = lines[at]!.split("|");
+      const rows = lines.slice(at + 1).filter(l => l.includes("|")).map(l => l.split("|"));
+      const keep: string[] = [], review: string[] = [];
+      for (const rule of lines.slice(start + 2, at).map(l => l.split("|"))) {
+        const key = rule.slice(0, n).join("|"), mine = rows.filter(r => r.slice(1, n + 1).join("|") === key);
+        const ci = header.indexOf(rule[n]!), di = right ? ci : header.findIndex((h, i) => i > n + 2 && h !== rule[n]);
+        for (const r of mine) if (r[n + 2] === "单独核对" || (r[n + 2] === "有效" && r[ci] === "缺")) review.push(r[0]!);
+        const timed = mine.filter(r => r[n + 2] === "有效" && r[ci] !== "缺").sort((a, b) => (rule[n + 1] === "最新" ? -1 : 1) * a[di]!.localeCompare(b[di]!));
+        if (timed[0]) keep.push(timed[0][0]!);
+      }
+      return { [path]: JSON.stringify({ keep, review, ask: false }) };
+    };
+    const seen: string[] = [];
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (!text.includes("[选行等价]") && !text.includes("虚构的回归样例")) return sub(soul, text, ws, latest);
+      seen.push(text);
+      return { files: solve(text, soul.includes("按规则表的比较列") || !!latest?.includes("服务端独立验收没有通过")), reply: "完成" };
+    };
+    try {
+      const t = await accept("[选行等价] 合并客户表\n" + input);
+      const [done] = await settle([t.id], 60);
+      expect(done).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
+      const [bot] = await q<{ id: string }>("SELECT id FROM monitor_managed_bots WHERE capability='row-eq'");
+      const [real] = await q<{ id: string; replay_use: string }>("SELECT id,replay_use FROM monitor_managed_bot_samples WHERE source_task_id=$1", [t.id]);
+      expect(real!.replay_use).toBe("origin_only");
+      const { token } = await database.transaction(user, tx => issueToken(tx, { origin, botId: "tool-main", server: "moni000000aa", role: "main",
+        roles: ["mode:fixture", "super_admin"] }));
+      const moni = async (name: string, args: object) => {
+        const r = await app.inject({ method: "POST", url: "/api/monitor/tools/mcp", headers: { authorization: "Bearer " + token },
+          payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "moni_call", arguments: { name, arguments: args } } } });
+        const out = r.json<{ result: { content: { text: string }[]; isError?: boolean } }>().result;
+        return { error: !!out.isError, text: out.content[0]!.text };
+      };
+      const versions = () => q<{ version: number; status: string; reason: string | null; trial: { sample: string; sampleId: string | null; verdict: string }[] }>(
+        "SELECT version,status,reason,trial FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 ORDER BY version", [bot!.id]);
+      const active = async () => (await q<{ active_version: number }>("SELECT active_version FROM monitor_managed_bots WHERE id=$1", [bot!.id]))[0]!.active_version;
+      const good = await moni("bot_configure", { bot: "row-eq", instructions: "合并客户表。按规则表的比较列选行，缺比较时间的放进 review。", reason: "上次用错时间列" });
+      expect(good.error, good.text).toBe(false);
+      for (let i = 0; i < 30 && (await active()) !== 2; i++) await tick();
+      expect(await active()).toBe(2);
+      const [made] = await q<{ id: string; prompt: string }>("SELECT id,prompt FROM monitor_managed_bot_samples WHERE equivalent_of=$1", [real!.id]);
+      expect((await versions())[1]!.trial.map(r => [r.sample, r.sampleId, r.verdict])).toEqual([["trial", null, "PASSED"], ["sample", made!.id, "PASSED"]]);
+      // The runtime saw only the made-up table, never the task's rows.
+      expect(seen.some(s => s.includes("虚构的回归样例"))).toBe(true);
+      expect(seen.filter(s => s.includes("虚构的回归样例")).some(s => s.includes("r1|A") || s.includes("merged.json"))).toBe(false);
+      const bad = await moni("bot_configure", { bot: "row-eq", instructions: "合并客户表。按下单时间选行。", reason: "试试下单时间" });
+      expect(bad.error, bad.text).toBe(false);
+      for (let i = 0; i < 30; i++) { const v3 = (await versions())[2]; if (v3 && !["CREATING", "CANDIDATE"].includes(v3.status)) break; await tick(); }
+      expect((await versions())[2]).toMatchObject({ status: "REJECTED", reason: expect.stringContaining("错选") });
+      expect(await active()).toBe(2);
+    } finally { fake.hooks.sub = sub; plans.delete("[选行等价]"); }
+  }, 120_000);
 });
