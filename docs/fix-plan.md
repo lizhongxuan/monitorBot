@@ -109,7 +109,7 @@
 - **通用连接器、移动审批、语音**　等出现具体使用场景。下一家真实来源按实际接口补分页和鉴权。
 - **完整备份系统**　暂缓建设。迁移重要数据前，先在隔离副本验证本地备份可恢复，恢复后不自动重放旧动作。
 
-## 数据飞轮第 4 版（`feat/flywheel-integrate`，`da53101`，未合 release）
+## 数据飞轮第 4 版（`feat/flywheel-e2e`，R2c 与 R3 修复，未合 release；第 2 轮整合在 `feat/flywheel-integrate` 的 `da53101`）
 
 按[数据飞轮设计方案](个人助理/MonitorBot数据飞轮设计方案.md)第 8.2 节修。代码和用例已在分支上，只在临时库和模拟上游上验证过。真实 OpenMausBot 和真模型复跑后才勾，逐项见[实施 TODO](个人助理/MonitorBot个人助理实施任务TODO.md)的“2026-12-18 数据飞轮第 4 版”一节。2026-12-18 R2c 在 `feat/flywheel-e2e`（合了整合、文档、路由三条线和 release `0c82440`）上用真实 OpenMausBot 和 DeepSeek Flash 复跑，证据在 `tests/monitor/flywheel-e2e/record-20261218/r19*`，只勾有证据的项。
 

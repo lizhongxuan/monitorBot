@@ -9,11 +9,11 @@
 
 **先交付一个可以当场验证的场景。** 从桌面主对话交办两条本地故事，用本机测试结果演示监控。追加工作、修改 S1、只暂停 S2，其他任务继续。主 Bot 要能发现一次漏检、改进子 Bot 并给出证据。离线演练从输入框「＋」→「并行开发示例」进入。
 
-### 2026-12-18 数据飞轮第 4 版：来源、学习护栏、候选启用和只读对账（分支 `feat/flywheel-integrate`，头 `da53101`，未合 release）
+### 2026-12-18 数据飞轮第 4 版：来源、学习护栏、候选启用和只读对账（分支 `feat/flywheel-e2e`，R2c 与 R3 修复，未合 release；第 2 轮整合在 `feat/flywheel-integrate` 的 `da53101`）
 
 按[数据飞轮设计方案](./MonitorBot数据飞轮设计方案.md)第 8 节和[代码评审记录](./MonitorBot数据飞轮代码评审记录.md)修。第 1 轮各自做成模块和用例（`feat/flywheel-guard`、`feat/flywheel-provenance`、`feat/flywheel-reconcile`），第 2 轮合进 `feat/flywheel-integrate` 并接进执行器、任务发送和对账。下面每项先在临时 PostgreSQL 18 和模拟上游上验证，**真链路（真实 OpenMausBot 和真模型）复跑后才勾**。2026-12-18 R2c 在 `feat/flywheel-e2e`（合了整合、文档、路由三条线和 release `0c82440`）上用 DeepSeek Flash、个人模式主会话复跑，证据目录 `tests/monitor/flywheel-e2e/record-20261218/r19*`，每个目录的 `reconcile.md` 是停机前对本次库的只读对账。只勾有真链路证据的项，没跑到的写明。
 
-- [ ] **P0-01 来源分清说话人**　每版需求里每段话是谁说的存在 `monitor_task_sources`（087）。简报的“用户原话”和代答依据只认核对过的主人整句，偏好和决定按业务项目取。已接进规划（`runner.ts` 第 877、886 行）和代答（第 1489 行）。 真链路只看到来源登记（r19g：主人原话记 requirement，之前的回合按说话人记 context），代答没跑到。
+- [ ] **P0-01 来源分清说话人**　每版需求里每段话是谁说的存在 `monitor_task_sources`（087）。简报的“用户原话”和代答依据只认核对过的主人整句，偏好和决定按业务项目取。已接进规划（`runner.ts` 里 `planPrompt` 的 `quotes`，来自 `taskSources`）和代答（`proxy-answer.ts` 读同一份 `taskSources`）。 真链路只看到来源登记（r19g：主人原话记 requirement，之前的回合按说话人记 context），代答没跑到。
 - [x] **P0-02 返工不串单**　返工书只用于那一次，教训从验收失败项得出，新任务只带按本次需求填写的检查模板。 真链路 L13（`r19e-S9-L13-S8-personal-mode`）：B 简报的教训段里没有 A 的行标、文件夹和返工书。
 - [x] **P0-03 作废不复活**　工具写入和自动返工共用一个状态机，命中事实按唯一键计数，只有主人撤回能放回。 真链路 L13：作废后 C 再犯只记事实，教训不复活，D 不带。
 - [ ] **P0-06 候选启用防覆盖**　候选记下父版本和启用序号，`activate` 同事务比对后切换，回退也递增序号。 真链路只有单个候选启用，并发和回退没跑到。
