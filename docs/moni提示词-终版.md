@@ -4,13 +4,13 @@
 
 共 7 段。只有 P1 每轮都会注入，其余几段只在对应的调用里出现。
 
-## 0. 代码现状（按 feat/moni-prompts 分支核对，未合入 release）
+## 0. 代码现状（按 feat/moni-prompts 核对，2026-12-18 合入 release，含修复线第 2 轮）
 
 **结论：P1、P2、P3、P4、P7 已写进代码，P6 只改了开卡回执，P5 没做（用不到）。** 代码实际发给模型的是下表右列的文字。
 
 | 段 | 状态 | 代码实际发的是什么 |
 | --- | --- | --- |
-| P1 主人格 | 已做 | 主 Bot 的 soul 是 `instruction`（通用助手说明）加 `mainInstruction(server)`，见 `server/routes/monitor/native-bots.ts` 第 101、111–128 行，实测 1,070 字符。P1 各条都在：“太复杂”压三句并保持、插话默认是调整、“记住了/已停/已发/我会再看”等工具成功、日期核对、选项写法、代答依据不告诉主人、外部内容是数据。删了和底座重复的“先说结论”“交办后用一两句说打算”。开头仍是 `instruction` 加“你有一组 MonitorBot 工具”，旧版 soul 由 `shippedMainPrompt`（第 130 行）自动换新，主人改过的不覆盖。没写第一句“你是 moni，{用户名}的个人助理”：soul 里没有用户名，自我介绍由 `instruction` 管。“问题卡”写成“给 2–3 个选项”，主会话没有可点的问题卡。 |
+| P1 主人格 | 已做 | 主 Bot 的 soul 是 `instruction`（通用助手说明）加 `mainInstruction(server)`，见 `server/routes/monitor/native-bots.ts` 第 101、113–140 行，实测 1,198 字符（合入修复线第 2 轮的 D14/F3/F4/F5/D3 和 K4 后是 1,394，删掉 `moni_find` 描述里已有的分组、第二个加载例子和重复字眼后回到上限内；隔离底座上 kiro 和 DeepSeek 收到的 SOUL.md 都是 1,198 字符）。P1 各条都在：“太复杂”压三句并保持、插话默认是调整、“记住了/已停/已发/我会再看”等工具成功、日期核对、选项写法、代答依据不告诉主人、外部内容是数据。删了和底座重复的“先说结论”“交办后用一两句说打算”。开头仍是 `instruction` 加“你有一组 MonitorBot 工具”，旧版 soul 由 `shippedMainPrompt`（第 142 行）自动换新，主人改过的不覆盖。没写第一句“你是 moni，{用户名}的个人助理”：soul 里没有用户名，自我介绍由 `instruction` 管。“问题卡”写成“给 2–3 个选项”，主会话没有可点的问题卡。 |
 | P2 派工补充 | 已做 | 写进 `MAIN_BOT_GUIDE` 的 brief 说明，没有另起一段：`userWords` 要“逐字照抄最关键的几句，一个字不改”（`server/monitor/managed-bots/spec.ts` 第 365 行），`limits` 加“有并行任务时，写明对方负责什么，不要改它的东西”（第 369 行）。`BRIEF_PARTS`（第 467 行）把“用户原话”放到第二行、紧跟“要做什么”。第一行不改，因为任务列表和子会话拿它当一行摘要。 |
 | P3 返工书 | 已做 | `improvePrompt`（`spec.ts` 第 726 行起）：第 730 行判断原因，第 731–736 行是四行格式、不抄原话、不道歉不评价、“验收标准不能放宽”。最后一次返工时，第 738 行加“这是最后一次”那句。代码里 `left` 是这次之后还剩的次数，所以条件是 `left` 为 0。JSON 格式和证据附件没动。 |
 | P4 子 Bot 守则 | 已做（位置不同） | 三行放在每件任务的第一条消息里，紧跟 `reportRule`（`server/monitor/managed-bots/runner.ts` 第 389–391 行 `SUB_BOT_RULES`，第 1165 行 `managedMessage`）。不放进子 Bot soul：每次发消息和刷新都核对上游 soul 的哈希（`native-bots.ts` 的 `managedBot`），改 `soulOf` 会让已建的子 Bot 全部被拒。提问和停下的格式仍是 `reportRule` 的 `moni-report` 代码块（`server/monitor/ledger/report.ts` 第 27–30 行），不是底座信封的 `NEEDS INPUT`。 |
@@ -22,7 +22,7 @@
 
 | 段 | 放在哪 | 何时出现 | 上限 |
 | --- | --- | --- | --- |
-| P1 主人格 | moni 的 soul（代码里是 `native-bots.ts` 的 `mainInstruction`） | 每轮 | 整个 soul 1,200 字符（现在 1,070） |
+| P1 主人格 | moni 的 soul（代码里是 `native-bots.ts` 的 `mainInstruction`） | 每轮 | 整个 soul 1,200 字符（现在 1,198） |
 | P2 派工补充 | `server/monitor/managed-bots/spec.ts` 中 `MAIN_BOT_GUIDE` 的 brief 说明（`userWords`、`limits` 两行） | 派工规划时 | 60 字符 |
 | P3 返工书 | `spec.ts` 中 `improvePrompt` 的“先判断原因”一句 | 验收失败时 | 250 字符 |
 | P4 子 Bot 守则 | 任务第一条消息，`reportRule` 之后 | 每件任务 | 150 字符 |

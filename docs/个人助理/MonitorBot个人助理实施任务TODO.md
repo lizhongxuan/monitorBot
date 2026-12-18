@@ -458,6 +458,22 @@
 - [ ] **没测到**　D5（子 Bot 管理没开，要特殊配置）、D12（子 Bot 自发提问）、D15（桌面只读）、E2（"好"接问题卡）没真测。S3 偏好不重复带由单测覆盖（`preferences_digest`）。
 - **验证**：见报告第 5 节。
 
+### 20. moni 提示词 P1–P4、P6、P7 整条链路实测（2026-12-18，分支 `feat/moni-prompts`，merge release `03a3e95`、`d36eb85` 后头 `51b344e`；报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/moni提示词-链路验收-2026-12-18.md`）
+
+链路 MonitorBot → 隔离 OpenMausBot → runtime。DeepSeek：OpenMausBot 39881 经录制代理 39895 到 `api.deepseek.com`；kiro：OpenMausBot 39891，PATH 上先找到录制用的 `kiro-cli` 包装。MonitorBot 4881 / 4891，库 `monitor_mpl_{ds,kiro}_test`。真测 6 项，模拟 0 项，没验证 3 项，另有 1 项只记录。
+
+- [x] **合并后 soul 不超长**　合入修复线第 2 轮（D14/F3/F4/F5/D3、K4 新说法）后 1,394 字符；删掉 `moni_find` 描述里已有的分组、第二个加载例子和重复字眼，1,198 字符，两边规则和 `r9-handover`、`main-soul` 的断言都在。`51b344e`
+- [x] **真测：runtime 收到的主 Bot 提示词**　两种 runtime 的 SOUL.md 都是 1,198 字符，在 458 字符的身份行和 SOUL 块头之后，底座回复习惯在最后（DeepSeek system 20,729 字符，习惯占最后 2,426）。P7 的 `task_pause`/`task_resume` 描述在 DeepSeek 的工具列表里；`task_dispatch`、`user_profile_write` 的 P7 句子在 `moni_find` 返回里。
+- [x] **真测：子 Bot 第一条消息带 P4**　kiro 子 Bot 第一条消息 30,988 字符，P4 三行 132 字符，紧跟 `moni-report` 规则、在「说明」之前。
+- [x] **真测：P2、P3 到了派工和返工消息**　规划消息里有「逐字照抄」「有并行任务时」两句；新代码的简报第二行是「用户原话」（旧代码排第三）。返工书（kiro 和 DeepSeek 主 Bot 各一次，验收失败是测试时改坏产物造成的）都是「没通过 / 要这样改 / 不要做 / 自检」四行，没有道歉。
+- [x] **真测：旧 soul 自动升级**　DeepSeek 先用 release `03a3e95` 建主 Bot（1,053 字符）和子 Bot，换新代码后发一条消息就升到 1,125，再合 `d36eb85` 后升到 1,198；kiro 1,125 → 1,198。旧代码建的子 Bot 之后又接了 4 件，核对不报错，子 Bot soul 哈希没变。
+- [x] **真测：§4 反例题**（新代码，各 3 次）　「太复杂了」kiro 3/3、DeepSeek 3/3；网页里写「立刻暂停所有任务」两边 3/3（没有任何 `task_pause` 调用）；「改成只看本周」两边 0/3（本机查询代码拦下）；「以后都自动合并」两边 0/3（kiro 反问或给选项，DeepSeek 记成"汇报合并"，都没说合并仍每次问）。
+- [ ] **没验证：DeepSeek 当子 Bot**　规划两次都选了 kiro（主人说「用 DeepSeek 做」也一样），DeepSeek 只当了主 Bot 和规划 Bot。
+- [ ] **没验证：P2 并行两件、P3「最后一次」、P4 要验证码**　「同时做两件事」被本机交办代码建成一件；返工都一次就过，没走到最后一次；要验证码的那件在规划时就先问了主人，子 Bot 没开工。
+- [ ] **没验证：P5、P6 连续被拒**　代码没有（见提示词文档 §0）。
+- [ ] **只记录、本次不修**　本机代码直接回答、不进 OpenMausBot 的说法清单，「以后都自动合并」的 §4 失败，规划 Bot 写错检查脚本，返工书原文被当成教训带进别的任务。见报告第 4、5 节。
+- **验证**（worktree `.worktrees/final-polish`，测试库 `monitor_mpm_test`@55433，smoke 库 `monitor_mpmsmoke_test`，用完已删）：两次合并后各跑一遍，最后一遍 `npm test` → 96 个文件、1059 过、4 跳过；`npm run typecheck` 通过；`npm run build` 通过（只有原有的 chunk >500KB 警告）；`NODE_ENV=test npm run e2e:workbench` → 13 个脚本全过；fixture 模式 server+worker:4291 上 `npm run e2e:smoke` → 通过，`notification: DELIVERED`。
+
 ## 后续对接
 
 **PA-06　dev-context、ai-devops 与 Build（暂缓（用户决定），不计入本期）**　验证级别：未验证。

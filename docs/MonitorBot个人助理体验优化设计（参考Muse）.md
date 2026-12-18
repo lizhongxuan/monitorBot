@@ -97,9 +97,9 @@ sequenceDiagram
 
 ## 3.3 讲话规则
 
-（部分做：主 Bot 的 soul 已和用户自建助手分开，主 Bot 用 `mainInstruction(server)`，用户 Bot 用 `instruction`（`server/routes/monitor/native-bots.ts` 第 101、111 行）；旧版 soul 的哈希表 `previousPrompts`（第 257 行）在发消息时自动换成新版；判断“发布过的”用的是哈希或开头相同（第 130、242 行），开头被改过的 soul 不覆盖。P1 已全部写进 `mainInstruction`（feat/moni-prompts，整个 soul 1,070 字符），见提示词文档 §0。未开发：“有新版讲话规则”的提示和对比采用没有做；`mainInstruction` 是在 `instruction` 后面追加的，改 `instruction` 会同时影响两者。）
+（部分做：主 Bot 的 soul 已和用户自建助手分开，主 Bot 用 `mainInstruction(server)`，用户 Bot 用 `instruction`（`server/routes/monitor/native-bots.ts` 第 101、111 行）；旧版 soul 的哈希表 `previousPrompts`（第 257 行）在发消息时自动换成新版；判断“发布过的”用的是哈希或开头相同（第 130、242 行），开头被改过的 soul 不覆盖。P1 已全部写进 `mainInstruction`（feat/moni-prompts，2026-12-18 合入 release，整个 soul 1,198 字符），见提示词文档 §0。未开发：“有新版讲话规则”的提示和对比采用没有做；`mainInstruction` 是在 `instruction` 后面追加的，改 `instruction` 会同时影响两者。）
 
-**内容。** 以 `/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/docs/moni提示词-终版.md` 的 P1 为准（已写进 soul，整个 soul 1,070 个字符）。P1 只写底座 `REPLY_HABITS_PROMPT` 和代码都没管的规则，并写明“以下优先”。**不开** `replyStyle: "conversational"`：它会追加“结尾追问一句”，和 P1 冲突；拆气泡也只对 OpenMausBot 自己的前端有效。
+**内容。** 以 `/Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/docs/moni提示词-终版.md` 的 P1 为准（已写进 soul，整个 soul 1,198 个字符）。P1 只写底座 `REPLY_HABITS_PROMPT` 和代码都没管的规则，并写明“以下优先”。**不开** `replyStyle: "conversational"`：它会追加“结尾追问一句”，和 P1 冲突；拆气泡也只对 OpenMausBot 自己的前端有效。
 
 **下发方式。**
 
