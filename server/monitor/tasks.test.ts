@@ -696,6 +696,27 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect(cmds[0]).toMatchObject({ kind: "revise", status: "APPLIED" });
   });
 
+  // R3 P2-1 (r19e S9a/S9b, r2a2): in the same thread the sub-Bot got only the change and three first drafts of three
+  // picked 甲 by the new rule and 乙 by the old one. The message opens with the whole rule of this revision.
+  it("R3 P2-1: a revise in the same thread opens with the whole current rule of a row-checked task", async () => {
+    const t = await accept("按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" +
+      "行标|客户|序号|下单时间|更新时间\nA|甲|1|2026-01-01T00:00Z|2026-01-02T00:00Z\nB|乙|2|2026-01-01T00:00Z|2026-01-03T00:00Z");
+    await tick();
+    const old = await row(t.id);
+    expect((await command(t, "revise", { message: "改成按下单时间取最新" })).statusCode).toBe(200);
+    fake.stop(old.thread_id);
+    await tick();
+    await tick();
+    const [next] = fake.sends.filter(s => s.sendId === sendIdOf({ taskId: t.id, revision: 2, attempt: 2 }));
+    expect(next!.threadId).toBe(old.thread_id);
+    const rule = "按「客户」分组，比较「下单时间」，取最新的一行";
+    expect(next!.text).toContain(rule);
+    // Before the change itself, and said to replace the old rule for every group.
+    expect(next!.text.indexOf(rule)).toBeLessThan(next!.text.indexOf("改成按下单时间取最新"));
+    expect(next!.text).toContain("每一组都按它重新选");
+    // A task with no row rule gets the change only, as before (its neighbour above).
+  });
+
   it("B4: a revise keeps the original requirement, so a new thread still gets all of it", async () => {
     const t = await accept("S1 订单导出：把订单导出成 orders.csv，列为订单号、日期、金额");
     await tick();

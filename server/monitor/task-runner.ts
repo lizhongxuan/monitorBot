@@ -20,6 +20,7 @@ import {
   enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
+import { selectionRuleWords } from "./managed-bots/selection-input.ts";
 import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, unblocking, type ThreadMode } from "./context-deliveries.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
@@ -339,7 +340,12 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     : p.reason === "revise"
     ? `需求已更新为第 ${p.revision} 版（第 ${p.attempt} 次尝试），旧版本的执行已停止。已完成且仍符合要求的部分不要重做。`
     : `继续完成这项任务（第 ${p.attempt} 次尝试）。上次执行已暂停，${kept}请先查看已有结果，只补完剩余部分，不要重做已完成的部分。`;
-  const same = p.reason === "revise" ? `${head}\n\n${change}` : head;
+  // R3 P2-1 (r19e S9a/S9b): given only the change in the same thread, three first drafts of three picked one group by
+  // the new rule and another by the old. A row-checked task's message opens with the whole rule of this revision.
+  // shortcut: only the row rule is said in full; other tasks still get the change alone (their thread holds the rest).
+  const rule = p.reason === "revise" ? selectionRuleWords(task.spec) : undefined;
+  const same = p.reason === "revise"
+    ? `${head}${rule ? `\n\n这一版的完整规则（替换之前的规则，每一组都按它重新选，不要沿用上一版的结果）：${rule}` : ""}\n\n${change}` : head;
   const resume = p.reason === "revise"
     ? `${head}${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准。\n\n${full}`
     : `${head}${p.reason === "resume" || !p.reason ? "" : kept}\n\n${full}`;
