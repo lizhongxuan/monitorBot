@@ -55,6 +55,11 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
       expect((p + rule).replace(ITEM_NUMBER, ""), p).toBe(rule);
     for (const s of ["1.5 万以上的", "-5 度以下", "a.csv 里的", "2026-12-03 的", "10:00 以后的", "一共三件", "第一季度的", "A>B 的"])
       expect(s.replace(ITEM_NUMBER, ""), s).toBe(s);
+    // R3b P3-2: Roman numerals and lettered items too; a mark the words go straight on from is part of the words.
+    for (const p of ["Ⅰ. ", "Ⅱ、", "(a) ", "（b）", "A. ", "B、", "a)", "1)"])
+      expect((p + rule).replace(ITEM_NUMBER, ""), p).toBe(rule);
+    for (const s of ["* 号开头的行留下", "#1 号客户先做", "a)b 两列都要", "A.csv 和 B.csv", "e.g. 按客户", "Ⅰ型客户"])
+      expect(s.replace(ITEM_NUMBER, ""), s).toBe(s);
     // Short turns: at most HANDOVER_TURNS of them.
     const many = handoverSpec("可以", Array.from({ length: 25 }, (_, i) => ({ said: `第${i}句`, answer: null })));
     expect(many).not.toContain("第4句");

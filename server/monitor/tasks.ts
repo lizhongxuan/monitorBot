@@ -685,10 +685,11 @@ export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayl
 export const HAND_OVER_STARTER = /^(?:帮我安排一件事|安排一件事|交办一件事|交代一件事|交办|新任务)\s*[:：]\s*/;
 /**
  * One item's number in a list hand-over: "1) ", "（2）", "③", and since R3 P2-5 also "一、", "第一件：", "- ", "* ", "1：",
- * "a) ", "#1". A number that is part of the words ("1.5 万", "-5 度", "10:00", "第一季度") is not one.
+ * "a) ", "#1", since R3b P3-2 "Ⅰ.", "(a)", "A.". A number that is part of the words ("1.5 万", "-5 度", "10:00", "第一季度")
+ * is not one, nor (R3b P3-2) a mark the words go on from: "* 号开头", "#1 号客户", "a)b 两列", "A.csv".
  * shortcut: the written forms owners use most; one outside them leaves the row rule unread, which the receipt then says.
  */
-export const ITEM_NUMBER = /^\s*(?:[(（]\s*[1-9]\d?\s*[)）]|[1-9]\d?\s*(?:[)）.．、]|[:：](?!\d))(?!\d)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]|[一二三四五六七八九十]{1,3}\s*[、.．)）]|第[一二三四五六七八九十\d]{1,3}\s*[件项个条]\s*[:：、，,]?|[-*•]\s+|[a-zA-Z]\s*[)）]|#\s*[1-9]\d?\s*[:：.、)）]?)\s*/u;
+export const ITEM_NUMBER = /^\s*(?:[(（]\s*(?:[1-9]\d?|[a-zA-Z])\s*[)）]|[1-9]\d?\s*(?:[)）.．、]|[:：](?!\d))(?!\d)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]|[一二三四五六七八九十]{1,3}\s*[、.．)）]|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]\s*[、.．)）]|第[一二三四五六七八九十\d]{1,3}\s*[件项个条]\s*[:：、，,]?|[-*•](?=\s)|[a-zA-Z]\s*[)）.．、]|#\s*[1-9]\d?\s*[:：.、)）]?)(?!\s*号)(?:\s+|(?![A-Za-z0-9]))/u;
 
 export function taskTitle(message: string): string {
   const line = message.split("\n").map(l => l.trim()).find(Boolean) ?? "";
