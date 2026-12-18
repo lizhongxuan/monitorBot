@@ -5,10 +5,13 @@ import type { StoreTransaction } from "../../monitor/store/types.ts";
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 
 /**
- * What the owner's words were, without spaces and the closing 。！？, so 「帮我做个五子棋。」 and 「帮我做个五子棋」 match.
- * R3 review P1-1: every other mark is part of the meaning (+08:00 / -08:00, -5 / 5, 1.5 / 15, A>B / AB).
+ * What the owner's words were, without spaces and the closing 。！？ (or ASCII . ! ?), so 「帮我做个五子棋。」 and
+ * 「帮我做个五子棋」 match. R3 review P1-1: every other mark is part of the meaning (+08:00 / -08:00, -5 / 5, 1.5 / 15,
+ * A>B / AB). R3b P3-1: spaces between two digits stay as one ("1 5" is not "15").
  */
-export const sameWords = (s: string) => s.replace(/\s+/gu, "").replace(/[。！？]+$/u, "").toLowerCase();
+export const sameWords = (s: string) => s.trim().replace(/\s+/gu, (gap, at: number, all: string) =>
+  /\d/.test(all[at - 1] ?? "") && /\d/.test(all[at + gap.length] ?? "") ? " " : "")
+  .replace(/[。！？.!?]+$/u, "").toLowerCase();
 const POINTS_BACK = /它|他们|它们|这个|那个|这张|那张|这份|那份|这些|那些|上面|刚才|前面|之前|同样|一样的/;
 const OPEN_STATUSES = ["QUEUED", "RUNNING", "CHECKING", "NEEDS_CONFIRM", "PAUSING", "PAUSED", "UNKNOWN"];
 /**

@@ -11,7 +11,19 @@ describe("sameWords: a repeat is the same words, only spacing and the closing �
       ["A>B 的行留下", "AB 的行留下"],
       ["比较列：更新时间", "比较列更新时间"],
       ["按客户分组，按更新时间取最新", "按客户分组按更新时间取最新"],
+      // R3b P3-1: a space between two digits is part of the number.
+      ["留 1 5 两行", "留 15 两行"],
+      ["阈值 2 0.5", "阈值 20.5"],
     ]) expect(sameWords(a!), a + " / " + b).not.toBe(sameWords(b!));
+  });
+  it("R3b P3-1: a closing ASCII . ! ? is the end of the sentence too; spaces next to only one digit still go", () => {
+    expect(sameWords("Make a gomoku game.")).toBe(sameWords("Make a gomoku game"));
+    expect(sameWords("帮我做个五子棋!")).toBe(sameWords("帮我做个五子棋"));
+    expect(sameWords("帮我做个五子棋?!")).toBe(sameWords("帮我做个五子棋。"));
+    expect(sameWords("留 15 行")).toBe(sameWords("留15行"));
+    expect(sameWords("留 1  5 两行")).toBe(sameWords("留 1 5 两行"));
+    // Only the very end: a dot inside stays.
+    expect(sameWords("v1.5 版")).not.toBe(sameWords("v15 版"));
   });
   it("still matches what only spacing, a closing mark or letter case changes", () => {
     expect(sameWords("帮我做个五子棋。")).toBe(sameWords("帮我做个五子棋"));
