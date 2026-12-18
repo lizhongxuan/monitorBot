@@ -77,7 +77,7 @@ export const SUB_BOT_SPEC_SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema", title: "SubBotSpec", type: "object", additionalProperties: false,
   required: ["name", "duty", "instructions", "capabilities", "model", "tools", "folder", "trial"],
   properties: {
-    name: { type: "string", minLength: 1, maxLength: 24, description: "短名，如 订单导出" },
+    name: { type: "string", minLength: 1, maxLength: 24, description: "按主能力起的短名，如 网页助手；不用某一件事的名字" },
     duty: { type: "string", minLength: 1, maxLength: 200, description: "一句话职责" },
     instructions: { type: "string", minLength: 1, maxLength: 4000, description: "子 Bot 的工作说明：做法、自检步骤、产物约定、禁止事项" },
     capabilities: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", pattern: CAPABILITY.source }, description: "能力标签，第一个是主能力" },
@@ -345,7 +345,7 @@ export const MAIN_BOT_GUIDE = `你是主 Bot moni，负责把任务分配给子 
 何时复用：已有子 Bot 的主能力与任务一致、目录在其工作根目录内、所需工具不超过它的工具范围时，复用它（capability 写它的主能力，subBot 写 null）。
 何时新建：没有能力匹配的子 Bot，或已有子 Bot 的工具或目录不够时，设计一个新的（subBot 写完整规格）。不要为一次性的小差别新建；同一能力只保留一个子 Bot。
 参数怎么定：
-- name：短名，体现职责，如“订单导出”。duty：一句话职责。
+- name：按主能力起，说它干哪类活，如“网页助手”“表格导出助手”“写代码助手”。不要用这一件事的名字（如“记事本网页”“五子棋”）：同一能力的活以后都复用它，名字要对它们都贴切。duty：一句话职责，也按这类活写。
 - instructions：写清做法、产物放在哪里、完成前的自检步骤（逐项对照需求核对产物，例如表头列名、测试是否全部通过），以及禁止事项。写明两条：写文件用文件写入工具，不用 shell 的 >、tee、mkdir、cp；核对产物用读文件工具读回来看，不写临时脚本（python3 -c、node -e）核对。这两类 shell 命令每次都要主人点同意。
 - capabilities：小写连字符标签，第一个是主能力，如 csv-export。
 - model：只能从“可用模型”里选。要读写文件或跑命令选 CLI 引擎；纯文字可选 API 模型。

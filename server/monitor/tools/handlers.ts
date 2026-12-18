@@ -56,7 +56,9 @@ async function findTask(tx: StoreTransaction, ref: unknown): Promise<TaskView> {
     : "没有找到这个任务：task 要写任务编号（如 T-000001）。先用 task_progress 看有哪些任务。");
   return (await getTask(tx, hit.id)) ?? hit;
 }
-const line = (t: TaskView) => `${t.receipt}「${clip(t.title, 40)}」 ${t.status} · 更新于 ${t.updatedAt}`;
+// Fix round 2 (F3 on the real base): "刚才那个任务" was read as the last one moni itself dispatched, not the last one handed
+// over; the list carries when each was handed over, newest first, so "刚才那个" can be found.
+const line = (t: TaskView) => `${t.receipt}「${clip(t.title, 40)}」 ${t.status} · 交办于 ${t.createdAt} · 更新于 ${t.updatedAt}`;
 /** A sub-Bot only ever sees its own task; the main Bot names one. */
 async function taskFor(ctx: HandlerContext, tx: StoreTransaction, ref: unknown, required = true): Promise<TaskView | undefined> {
   if (ctx.task) {
