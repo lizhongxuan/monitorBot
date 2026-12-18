@@ -343,8 +343,9 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
         return finish(name+(task.status==="PAUSED" ? "已经暂停了，做好的都留着。要接着做就说「继续」。" : "正在暂停，停下了告诉你。"),"pause",target.id);
       if (choice.action==="resume" && task.status!=="PAUSED")
         return finish(name+(task.status==="PAUSING" ? "还在暂停中，停下了才能继续。" : "没有暂停，正在照常做。"),"resume",target.id);
-      // A pause or a cancel still holds when the task only moved between live states since the snapshot.
-      if (!["QUEUED","RUNNING","CHECKING","NEEDS_CONFIRM","PAUSING","PAUSED"].includes(task.status)) return finish(changed);
+      // Any other change since the snapshot is asked about, except the stop receipt landing (PAUSING → PAUSED,
+      // r14b / r15c): the owner saw 暂停中 and still means it.
+      if (task.status!==target.status && !(target.status==="PAUSING" && task.status==="PAUSED")) return finish(changed);
       if (choice.action==="cancel") {
         const result=await cancelTask(tx,target.id,{requestId,reason:row.message,learning});
         return finish(name+(result.stopping ? "正在取消。" : "已取消。"),"cancel",target.id);
