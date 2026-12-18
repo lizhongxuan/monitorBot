@@ -21,7 +21,7 @@ import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
 import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
-import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines } from "./runner.ts";
+import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines, overCap } from "./runner.ts";
 import { checksDirOf, keepAccepted } from "./acceptance.ts";
 import { generateTaskResultReminders } from "../local-reminders.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
@@ -1371,6 +1371,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // A failed check vouches for nothing.
       expect(await keepAccepted(ws, [{ name: "c", ok: false, path: "r.json", sha256: sum }], dir + "-3")).toEqual([]);
     } finally { await rm(ws, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  // Flywheel S1 (real base r05a): a correct rework was withheld because both attempts' tokens were over the cap.
+  it("flywheel S1: usage over the cap is said with the result, never a failed check", () => {
+    expect(overCap({ input: 120_000, output: 10_825 }, 100_000)).toEqual({ used: 130_825, cap: 100_000, line: "用量超过子 Bot 的上限（130825 / 100000 tokens）" });
+    expect(overCap({ input: 50, output: 50 }, 100)).toBeUndefined();
+    expect(overCap(null, 100)).toBeUndefined();
+    expect(overCap({ input: 1, output: 1 }, undefined)).toBeUndefined();
   });
 
   it("flywheel S1: sub-Bots are planned only on engines that work in a folder, unless nothing else is connected", () => {

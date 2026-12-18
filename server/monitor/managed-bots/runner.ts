@@ -919,6 +919,18 @@ export async function enqueueManaged(tx: StoreTransaction, kind: string, input: 
 // ----- task.assign -----
 
 // R9: { ask } when the main Bot could not tell what to do; nothing is sent to a sub-Bot then.
+/**
+ * Flywheel S1 (real base r05a): the rework fixed every row, and the task still went to the owner as "返工 2 次仍未
+ * 通过验收": the thread's cumulative tokens (both attempts, 130825) were over the sub-Bot's cap (100000), which was
+ * pushed as a failed check. A rework can only add tokens, so that check could never pass, and a correct result was
+ * withheld. Usage is a cost limit, not correctness: it is recorded and said with the result, never fails it.
+ * (Runaway use is stopped where it is spent, by the tool gateway's per-task budget.)
+ */
+export function overCap(tokens: { input: number; output: number } | null, cap: number | undefined) {
+  const used = tokens ? tokens.input + tokens.output : 0;
+  return cap && used > cap ? { used, cap, line: `用量超过子 Bot 的上限（${used} / ${cap} tokens）` } : undefined;
+}
+
 /** Flywheel S1 (r04): the planner is told up front which file the server judges and in what shape, so its own checks and brief agree. */
 function rowCheckNote(kind: string, spec: string): string {
   if (kind === "monitor" || kind === "triage.run") return "";
@@ -1335,12 +1347,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     }
   }
   const tokens = await threadTokens(origin, task.thread_id);
-  const cap = ctx.version?.spec.limits.maxTokensPerTask;
-  // The usage cap is part of acceptance only when it is exceeded; usage itself is always recorded.
-  if (tokens && cap && tokens.input + tokens.output > cap) {
-    verdict.checks.push({ name: `Token 用量不超过 ${cap}`, ok: false, detail: `本线程 ${tokens.input + tokens.output}` });
-    verdict.verdict = "FAILED";
-  }
+  const over = overCap(tokens, ctx.version?.spec.limits.maxTokensPerTask);
   const since = task.native_run?.since ?? Date.now();
   const sendId = sendIdOf({ taskId: p.taskId, revision: p.revision, attempt: task.attempt });
   await database.transaction(user, async tx => {
@@ -1370,6 +1377,8 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     await appendAudit(tx, { action: "task.acceptance." + recorded.verdict.toLowerCase(), objectType: "task", objectId: p.taskId,
       outcome: recorded.verdict === "PASSED" ? "SUCCEEDED" : "FAILED", details: { revision: p.revision, attempt: task.attempt,
         failed: recorded.checks.filter(c => !c.ok).map(c => c.name).slice(0, 8) } });
+    if (over) await appendAudit(tx, { action: "task.tokens.over", objectType: "task", objectId: p.taskId, outcome: "FAILED",
+      details: { revision: p.revision, attempt: task.attempt, used: over.used, cap: over.cap } });
     if (recorded.verdict === "PASSED") {
       // D6: one more task of this capability passed; lessons not seen for 30 tasks in a row retire (told at once).
       const bot = task.managed_bot_id ? (await tx.query<{ id: string; name: string; capability: string }>(
@@ -1387,7 +1396,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         return;
       }
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',summary=$7 WHERE ${where}`,
-        [...key, `独立验收通过（${recorded.checks.length} 项检查）`]);
+        [...key, `独立验收通过（${recorded.checks.length} 项检查）` + (over ? "；" + over.line : "")]);
       return;
     }
     const failed = recorded.checks.filter(c => !c.ok);
