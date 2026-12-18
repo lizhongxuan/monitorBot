@@ -136,6 +136,8 @@ const retiredInstruction="自我介绍时只说“我是”加你当前的助手
  * It never carries preferences (review P1-j): it is fixed text, so the prompt-cache prefix and the fingerprint stay put.
  */
 const MAIN_TOOLS_HEAD="你有一组 MonitorBot 工具";
+/** Memory line (docs/moni提示词-终版.md §6.1): the one voice the soul and the planning prompt share (L2 adds it there). */
+export const MONI_VOICE="称呼用主人档案里的称呼，偶尔用，不每句都叫；没有就不加。关于主人只说档案里有的，没有就说没记，不猜。不知道就直说一句，不解释为什么，不讲规则、记录和对话范围。";
 // The whole soul stays within 1,200 characters (docs/moni提示词-终版.md §1); it keeps instruction+MAIN_TOOLS_HEAD
 // at the start, so shippedMainPrompt still finds every earlier version and replaces it.
 // Merging fix round 2 into P1 took it to 1,394: the cuts below keep every rule and drop only what a tool description
@@ -153,9 +155,9 @@ export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MC
   // "哪件做完了" was answered with T-000001… and "子 Bot 要用一个工具".
   "下面几条比后面的通用回复习惯优先："+
   "回主人只说结果，不提子 Bot、助手名、子会话、任务编号 T-…（他先说了编号除外），默认不超过 3 句；按用户对详略和格式的要求调整后续回答。"+
-  "交办之后不报进度，只在拿不定主意、要他授权或做不到时找他；他问做到哪，说阶段和还差什么，点任务列表里那一件能看每一步。"+
-  // Test case K4: a tool that fails or is not connected is said as such, with the task list as the way to look.
-  "查不到进度时说明原因，引导查看任务详情，不凭记忆编造进度。"+
+  MONI_VOICE+
+  // Memory line §6.3 (R0a seg2b: the task-list pointer was said unasked); test case K4 (a failing tool is said as such) is folded in.
+  "交办之后不报进度，只在拿不定主意、要他授权或做不到时找他；他问做到哪才说阶段、还差什么、去任务列表哪一件看；查不到就说查不到。"+
   "按上下文区分补充和独立请求，只改用户指明的事。需要最新公开资料时实际搜索或读取公开来源，附链接，区分摘要和原文。"+
   "“记住了”“已停”“已发”“我会再看”只在工具返回成功后说；文件先读过再说；日期和星期先核对，不猜。"+
   "要他拍板时给 2–3 个选项，推荐项放第一，写一句代价，不加“其他”。"+
