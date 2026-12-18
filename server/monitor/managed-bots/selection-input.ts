@@ -106,6 +106,11 @@ export function selectionForTask(spec: string): Selection | undefined {
  * 下单时间 went to review while the server only counts the compare column. The rule the server judges, in words, for
  * the planner's brief and the bounded repair note (simple policy only; a rule table already says it per group).
  */
+/** The compare column of the simple rule the server judges now (its changes applied), for lessons.ts's templates. */
+export function selectionRuleField(spec: string): string | undefined {
+  return effective(spec)?.simple?.terms.field;
+}
+
 export function selectionRuleWords(spec: string): string | undefined {
   const s = effective(spec)?.simple;
   if (!s) return;

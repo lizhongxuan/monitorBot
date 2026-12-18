@@ -4,6 +4,7 @@ import { tellNotice } from "../notice-reminders.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { checkName, INPUTS_CHANGED, type CheckResult } from "./acceptance.ts";
+import { selectionRuleField } from "./selection-input.ts";
 import type { Check } from "./spec.ts";
 
 // D6 改进档案 (roles plan), redone for 数据飞轮第四版 §5.4 and 8.3 step 2. Lessons belong to a capability, not to one
@@ -117,10 +118,9 @@ export interface RequirementFacts {
   csvHeader?: true;
 }
 
-// The two contracts selection-input.ts and selection.ts accept. shortcut: a copy of their shapes, read-only; use a
-// parser exported from selection-input.ts once it has one.
+// The table contract selection.ts accepts. shortcut: a copy of its marker, read-only; use a parser exported from
+// selection-input.ts once it has one for the table (the simple policy line already reads through it).
 const MARKER = /^逐组去重结果[：:]/u;
-const POLICY = /^(?:请)?按([^，。]+)分组，按([^，。]+?)(?:取|保留)(?:最新|最早)/u;
 // A dedupe asked in plain words, not one that is ruled out ("不用去重", "无需去重", "别去重").
 // shortcut: a word list, only deciding whether the "ask when the column is missing" line goes in (it never fills a value);
 // replace it with the requirement's semantic keys once tasks.ts records them (design 4.3, 5.1).
@@ -141,7 +141,8 @@ function ruleColumns(spec: string): string[] | null {
     }
     return cols.length ? cols : null;
   }
-  const field = POLICY.exec(spec.trim().split(/\r?\n/)[0]?.trim() ?? "")?.[2]?.trim();
+  // R2c (r17b): read as the row check reads it (a hand-over's own last line, then its changes), not the first line.
+  const field = selectionRuleField(spec)?.trim();
   return field ? [field] : null;
 }
 

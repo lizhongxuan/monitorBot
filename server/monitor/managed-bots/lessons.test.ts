@@ -5,7 +5,7 @@ import { seedLocalFixture } from "../seed.ts";
 import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
-import { acceptTask, ensureMainSession } from "../tasks.ts";
+import { acceptTask, ensureMainSession, handoverSpec, revisedSpec } from "../tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { openRevokeCard, recentChanges, restoreRevocation, revokeChange } from "../revoke.ts";
 import { checkName, INPUTS_CHANGED } from "./acceptance.ts";
@@ -60,6 +60,12 @@ describe("D6 lessons: pure parts", () => {
     expect(requirementFacts(table, [rowCheck])).toEqual({ dedup: { columns: ["下单时间"] } });
     expect(requirementFacts("按客户分组，按更新时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 out.json。\n行标|客户|序号|更新时间", [rowCheck]))
       .toEqual({ dedup: { columns: ["更新时间"] } });
+    // R2c (r17b): the policy line is read the way the row check reads it: the owner's own line of a hand-over that
+    // carried earlier turns, and the column after a closed change (S4), never the first line of the wrapped text.
+    const policy = "按客户分组，按更新时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 out.json。\n行标|客户|序号|更新时间|下单时间\nr1|甲|1|2026-01-01T00:00:00Z|2026-01-01T00:00:00Z";
+    const wrapped = handoverSpec(policy, [{ said: "你好", answer: "你好" }], "主助手");
+    expect(requirementFacts(wrapped, [rowCheck])).toEqual({ dedup: { columns: ["更新时间"] } });
+    expect(requirementFacts(revisedSpec(wrapped, 2, "改成按下单时间取最新"), [rowCheck])).toEqual({ dedup: { columns: ["下单时间"] } });
     expect(requirementFacts("把两份表合起来，重复的客户只留一条", [fileCheck])).toEqual({ dedup: { columns: null } });
     expect(requirementFacts("合并两张表，去重", [])).toEqual({ dedup: { columns: null } });
     expect(requirementFacts("每个客户保留最新一条", [fileCheck])).toEqual({ dedup: { columns: null } });
@@ -300,7 +306,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D6 改进档案 + D7
     expect(change).toMatchObject({ by: "you", what: expect.stringContaining("作废了一条：没通过：选错了保留行") });
     card = (await tx(t => openRevokeCard(t, { chatId: main, turnId: randomUUID() })))!;
     await tx(t => revokeChange(t, card, change.key, false));
-    const dedupe = { spec: "按客户分组，按下单时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 out.json。", checks: [rowCheck] };
+    const dedupe = { spec: "按客户分组，按下单时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 out.json。\n行标|客户|序号|下单时间", checks: [rowCheck] };
     expect(await tx(t => carriedLessons(t, "revoke-export", dedupe))).toEqual([expect.stringContaining("「下单时间」")]);
   });
 });

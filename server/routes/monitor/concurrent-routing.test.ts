@@ -11,7 +11,8 @@ import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { acceptTask, commandTask, ensureMainSession } from "../../monitor/tasks.ts";
+import { acceptTask, commandTask, ensureMainSession, getTask } from "../../monitor/tasks.ts";
+import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { issueTaskKey } from "../../monitor/tools/gateway.ts";
 import { activeTargets, beginRouting, finishRouting } from "./concurrent-messages.ts";
 import { readChoice, type Choice } from "./turn-decision.ts";
@@ -195,6 +196,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     const spec = await tx(async t => (await t.query<{ spec: string }>(`SELECT r.spec FROM monitor_tasks t JOIN monitor_task_revisions r
       ON r.task_id=t.id AND r.revision=1 WHERE t.id=$1`, [made.taskId])).rows[0]?.spec);
     expect(spec).toContain("|W2|");
+    // Hand-over item 4 and r17b: the starter word stays out of the task (its name was 「交办」), so the owner's own line
+    // reads as the row rule and the routed hand-over gets its row check, as a scripted one does.
+    // (The earlier turns of this chat wrap it in handoverSpec, as in r17b.)
+    expect(spec).not.toContain("交办：");
+    expect(selectionForTask(spec!)).toHaveProperty("rows");
+    expect((await tx(t => getTask(t, made.taskId!)))!.title).toBe("按客户分组");
     // S4a: the whole request pasted again over the same table, opened as a change: an update.
     const change = await say("改一下：" + handOver("V", POLICY.replace("更新时间", "下单时间")).replace(/^交办：/, ""));
     await decide(change, { action: "update", target: await number(change, a), delta: "按下单时间取最新" });

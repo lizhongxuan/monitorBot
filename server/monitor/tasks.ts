@@ -642,9 +642,14 @@ export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayl
  * and links are shortened to their last part, polite openers are dropped, and
  * the first clause is kept (at most 24 characters).
  */
+/** The words that open a single hand-over ("交办：…"): a marker of the main session, not part of the requirement. */
+export const HAND_OVER_STARTER = /^(?:帮我安排一件事|安排一件事|交办一件事|交代一件事|交办|新任务)\s*[:：]\s*/;
+
 export function taskTitle(message: string): string {
   const line = message.split("\n").map(l => l.trim()).find(Boolean) ?? "";
   const plain = line
+    // R2e item 4: the routed hand-over kept its starter, so its task was named 「交办」.
+    .replace(HAND_OVER_STARTER, "")
     // R8: "链接" for every URL made sibling tasks indistinguishable ("从 链接 下载文件" three times); keep the
     // link's last part (a.csv) or its host instead.
     .replace(/https?:\/\/[^\s，。；、）)]+/g, u => { try { const url = new URL(u); return url.pathname.split("/").filter(Boolean).at(-1) || url.hostname; } catch { return "链接"; } })

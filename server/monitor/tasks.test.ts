@@ -1591,6 +1591,10 @@ describe("B5: task titles made from the request", () => {
     expect(taskTitle("看下 https://example.com 首页")).toBe("看下 example.com 首页");
     expect(taskTitle("x".repeat(80))).toBe("x".repeat(23) + "…");
     expect(taskTitle(" \n\n ")).toBe("新任务");
+    // R2e item 4 (u1): the hand-over's starter word is not the task's name.
+    expect(taskTitle("交办：按客户分组，按更新时间取最新，时间相同时取序号最小")).toBe("按客户分组");
+    expect(taskTitle("新任务: 写一个 note.txt")).toBe("写一个 note.txt");
+    expect(taskTitle("交办的那件怎么样了")).toBe("交办的那件怎么样了");
     expect(taskTitle("C:\\Users\\me\\proj 跑测试")).toBe("proj 跑测试");
   });
 });
