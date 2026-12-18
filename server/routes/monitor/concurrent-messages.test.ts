@@ -19,6 +19,15 @@ describe("concurrent main Bot decisions", () => {
       .toEqual({action:"update",target:1,delta:"新增邮编"});
   });
 
+  it("X20 (S4): an overflowing update may carry a consolidated whole requirement, bounded by the spec cap", () => {
+    expect(readChoice(JSON.stringify({action:"update",target:1,delta:"再加一列部门",consolidated:"做一张考勤表：八行，含工号、部门两列。"})))
+      .toEqual({action:"update",target:1,delta:"再加一列部门",consolidated:"做一张考勤表：八行，含工号、部门两列。"});
+    // Rejected: blank, over the 40,000 cap, NUL, or without the verbatim delta.
+    expect(readChoice(JSON.stringify({action:"update",target:1,delta:"d",consolidated:"   "}))).toBeUndefined();
+    expect(readChoice(JSON.stringify({action:"update",target:1,delta:"d",consolidated:"x".repeat(40_001)}))).toBeUndefined();
+    expect(readChoice(JSON.stringify({action:"update",target:1,delta:"d",consolidated:"a\0b"}))).toBeUndefined();
+  });
+
   it("keeps file warnings on conversational answers without breaking decisions", () => {
     expect(readChoice(UNREAD_FILE+'{"action":"new"}')).toEqual({action:"new"});
     expect(readChoice(UNREAD_FILE+'{"action":"answer","text":"未核实"}')).toEqual({action:"answer",text:UNREAD_FILE+"未核实"});
