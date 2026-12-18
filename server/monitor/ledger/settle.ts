@@ -17,7 +17,7 @@ interface GoalRow { id: string; title: string; round: number; reported_round: nu
 // blocked: what the sub-Bot said when it reported blocked on the current attempt (review P1-2).
 // changed (flywheel S6): a done item whose judged files changed after the pass; it is not counted as 完成.
 interface ItemRow { id: string; receipt: string; title: string; status: string; acceptance: string; kind: string; revision: number; summary: string;
-  blocked?: string | null; workspace_path?: string | null; changed?: string }
+  local_reply?: boolean; already_reported?: boolean; blocked?: string | null; workspace_path?: string | null; changed?: string }
 
 /** An item has its result: it ended, or (a monitor) its first check passed and it keeps watching. */
 // Retest C P1-6: a cancelled item has its result too (it was settled never, so the group's reminder never went out).
@@ -69,8 +69,13 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 FOR NO KEY UPDATE`, keys)).rows[0];
   if (!goal) return "missing";
   const items = (await tx.query<ItemRow>(`SELECT t.id,t.receipt,t.title,t.status,t.acceptance,t.kind,t.revision,t.summary,t.workspace_path,
+      v.reply_chat_id IS NOT NULL AS local_reply,
+      EXISTS (SELECT 1 FROM monitor_reminders m WHERE m.organization_id=t.organization_id AND m.project_id=t.project_id
+        AND m.user_id=t.user_id AND m.goal_id=t.goal_id AND m.kind='RESULT' AND m.created_at>=v.created_at) AS already_reported,
       (SELECT r.why FROM monitor_task_reports r WHERE r.task_id=t.id AND r.task_revision=t.revision AND r.attempt=t.attempt AND r.status='blocked') AS blocked
-    FROM monitor_tasks t WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.goal_id=$4 ORDER BY t.created_at,t.id`, keys)).rows;
+    FROM monitor_tasks t LEFT JOIN monitor_task_revisions v ON v.organization_id=t.organization_id AND v.project_id=t.project_id
+      AND v.user_id=t.user_id AND v.task_id=t.id AND v.revision=t.revision
+    WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.goal_id=$4 ORDER BY t.created_at,t.id`, keys)).rows;
   const set = (sql: string) => tx.query(`UPDATE monitor_work_goals SET ${sql},updated_at=clock_timestamp()
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, keys);
   if (!items.length || !items.every(settled)) {
@@ -95,19 +100,22 @@ export async function settleGoal(tx: StoreTransaction, goalId: string): Promise<
   if (goal.state === "REPORTED" && goal.reported_items === null) { await record(); return "unchanged"; }
   if (goal.state === "REPORTED") goal.round = (await tx.query<{ round: number }>(`UPDATE monitor_work_goals SET round=round+1
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 RETURNING round`, keys)).rows[0]!.round;
-  if (items.length >= 2) {
+  // A follow-up to one item must not re-announce its siblings in the original chat.
+  const shared = items.some(item => item.local_reply)
+    ? items.filter(item => !item.local_reply && !item.already_reported) : items;
+  if (items.length >= 2 && shared.length) {
     // Items already told one by one (the ledger was off when they finished) are not told again.
     const told = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_reminders r JOIN monitor_tasks t
         ON t.organization_id=r.organization_id AND t.project_id=r.project_id AND t.user_id=r.user_id AND t.id=r.task_id
-      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND t.goal_id=$4 AND r.kind='RESULT'
-        AND r.dedupe_key='task:'||t.id||':r'||t.revision||':'||t.status`, keys)).rows[0]!.n;
-    if (told < items.length) {
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND t.goal_id=$4 AND t.id=ANY($5::uuid[]) AND r.kind='RESULT'
+        AND r.dedupe_key='task:'||t.id||':r'||t.revision||':'||t.status`, [...keys, shared.map(item => item.id)])).rows[0]!.n;
+    if (told < shared.length) {
       // Flywheel S6: each done item's judged files are compared with its folder before the round is told.
-      for (const t of items) if (t.status === "DONE" && t.kind !== "monitor") {
+      for (const t of shared) if (t.status === "DONE" && t.kind !== "monitor") {
         const d = await deliveryOf(tx, { id: t.id, revision: t.revision, workspace_path: t.workspace_path ?? null });
         if (d?.changed) t.changed = d.line;
       }
-      const { title, body } = goalReminder(goal, items);
+      const { title, body } = goalReminder(goal, shared);
       await tx.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,goal_id,title,body)
         VALUES ($5,$1,$2,$3,'RESULT',$6,$4,$7,$8) ON CONFLICT (organization_id,project_id,user_id,dedupe_key) DO NOTHING`,
         [...keys, randomUUID(), `goal:${goalId}:report:${goal.round}`, title, body]);

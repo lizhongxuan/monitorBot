@@ -22,8 +22,6 @@ export const roleApi = {
     { method: "POST", body: JSON.stringify({ choice }) }),
 };
 
-/** 定法 5: the read-only note of a sub-session that has answers by moni. */
-export const proxyReadonlyNote = (name: string) => `这里只能改 ${name} 替你答的话，其他的回主会话说。`;
 /** The 细查记录 marker the server puts at the start of a triaged verdict's reason (investigations.ts). */
 export const TRIAGE_REASON = "细查子 Bot：";
 
@@ -91,27 +89,17 @@ export function ProxyFix({ id, question, name, exec, saved }: { id: string; ques
     <small>改了以后，{exec}按你的答案重做这一步，{name} 原来的答案标为已作废。</small></div>;
 }
 
-/** D3 in a sub-session: moni's answers on this task. `count` reports how many, for the read-only note. */
-export function ProxyAnswers({ taskId, name, exec, revision, count }: { taskId: string; name: string; exec: string; revision: number; count?: (n: number) => void }) {
+/** D3 in a sub-session: moni's answers on this task. */
+export function ProxyAnswers({ taskId, name, exec, revision }: { taskId: string; name: string; exec: string; revision: number }) {
   const [items, setItems] = useState<ProxyAnswerView[]>([]);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    roleApi.proxies(taskId, controller.signal).then(r => { setItems(r.items); count?.(r.items.length); }, () => undefined);
+    roleApi.proxies(taskId, controller.signal).then(r => setItems(r.items), () => undefined);
     return () => controller.abort();
   }, [taskId, revision, tick]);
   if (!items.length) return null;
   return <div className="proxy-cards">{items.map(p => <ProxyCard key={p.id} p={p} name={name} exec={exec} saved={() => setTick(t => t + 1)} />)}</div>;
-}
-
-/** 定法 7: a question moni did not answer is asked on the main session's card; the sub-session only says so. */
-export function NoProxyNote({ name, exec, question, why, goMain }: { name: string; exec: string; question: string; why?: string; goMain: () => void }) {
-  return <section className="task-confirm proxy-card pass" aria-label={`${name} 没有代答`}>
-    <header className="mb-line"><strong>{name} 没有代答</strong></header>
-    <p>{exec}问：{question}</p>
-    <small>{why || "你交代的原话、你的偏好和以前的决定里都找不到答案"}，已在主会话问你。</small>
-    <div className="mb-options"><button className="text-link" onClick={goMain}>去主会话回答</button></div>
-  </section>;
 }
 
 const VERDICT = { RISK: "风险", PASS: "正常", UNKNOWN: "判不了" } as const;

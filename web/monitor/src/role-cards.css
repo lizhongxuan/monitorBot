@@ -2,7 +2,6 @@
    moni's answers. Colours are variables only, so dark mode follows (dark.css is generated from these). */
 .proxy-cards { display: grid; gap: 10px; margin: 10px 0; }
 .task-confirm.proxy-card { border-left: 3px solid var(--violet); }
-.task-confirm.proxy-card.pass { border-left-color: var(--muted); }
 .proxy-card .proxy-void { text-decoration: line-through; color: var(--muted); }
 .proxy-card .proxy-src { font-size: 13px; }
 .proxy-quote { margin: 0; padding: 8px 12px; border-left: 2px solid var(--edge); color: var(--text); font-size: 13px; white-space: pre-wrap; display: grid; gap: 6px; }

@@ -37,6 +37,9 @@ type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:st
   tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
 };tool?:{input?:string}};
 export type Call = {
+  // A routing prompt contains tool descriptions and past turns. Only the
+  // current user's words can make this a question about a file's contents.
+  userMessage?:string;
   beforeSend?:(thread:string)=>Promise<void>;
   claim?:(run:NativeRun,id:string)=>Promise<void>;
   // Task dispatch only: before runs after the Bot check and before the first
@@ -355,10 +358,13 @@ export function asksFileContent(message:string):boolean {
 // Flywheel R2e item 1: a main-session chat turn sends the unsynced history first, then this marker and the owner's
 // message (concurrent-messages.ts startReply). The history is JSON, so the marker's real line breaks are only ours.
 export const CURRENT_MESSAGE="\n\n本次用户消息：\n";
-/** serverThread: a thread no owner reads as a reply (planning, routing, sub-Bot exchanges; the call's task is null). */
-export function unreadFileNote(text:string,lines:Entry[],serverThread=false):string {
+/**
+ * userMessage: the owner's own words when the caller has them. serverThread: a thread no owner reads as a reply
+ * (planning, routing, sub-Bot exchanges; the call's task is null).
+ */
+export function unreadFileNote(text:string,lines:Entry[],userMessage?:string,serverThread=false):string {
   if(serverThread)return text;
-  const first=lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+  const first=userMessage ?? lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
   const at=first.indexOf(CURRENT_MESSAGE);
   const asked=at>=0?first.slice(at+CURRENT_MESSAGE.length):first;
   const ranTool=lines.some(l=>l.kind==="activity" && l.role==="bot");
@@ -774,7 +780,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     if(resent)return resent;
   }
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
-  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines,out.task===null):"";
+  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines,out.userMessage,out.task===null):"";
   // P1-2: a turn that never started says why, in plain words, where the owner reads it.
   if(started.length && final?.turnSucceeded!==true && !answer){
     const failure=started.at(-1)!;

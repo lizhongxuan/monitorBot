@@ -4,9 +4,9 @@ import { chatApi, MonitorApiError } from "./api";
 import type { ChatSummary } from "./chat-contract";
 import { readDraft, saveDraft } from "./draft-storage";
 import type { PendingView } from "./pending-contract";
-import type { SessionList, SessionView, TaskCounts, TaskStepView, TaskView } from "./task-contract";
+import type { SessionList, SessionView, TaskCounts, TaskView } from "./task-contract";
 import { taskApi } from "./task-api";
-import { batchLabel, buildSubRows, countTasks, goalBatches, mergeTasks, matchRow, recentRows, rowBot, rowLine, rowMeta, shiftCounts, statusMeta, stepLine, taskRows, taskStage, taskStepText, NO_SESSIONS, NO_TASKS, TASK_STAGES, type SubFilter, type SubRow } from "./sessions";
+import { batchLabel, buildSubRows, conversationRows, countTasks, goalBatches, mergeTasks, matchRow, recentRows, rowBot, rowLine, rowMeta, shiftCounts, statusMeta, taskRows, taskStepText, NO_SESSIONS, NO_TASKS, type SubFilter, type SubRow } from "./sessions";
 
 const pollMs = 5000;
 // While a pause waits for its receipt, read changes faster so the button and
@@ -26,6 +26,7 @@ export const clock = (value: string) => {
 
 export interface SessionData {
   rows: SubRow[];
+  taskEntries: SubRow[];
   tasks: TaskView[];
   counts: TaskCounts;
   main: SessionView | null;
@@ -142,7 +143,7 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
 
   const currentMainId = mainId ?? sessions.main?.id ?? null;
   const mainNativeBot = legacy.find(c => c.id === currentMainId)?.nativeBot;
-  const rows = buildSubRows({ tasks, sessions: sessions.items, legacy, mainId: currentMainId, mainName });
+  const taskEntries = buildSubRows({ tasks, sessions: sessions.items, legacy, mainId: currentMainId, mainName });
   const apply = (task: TaskView) => {
     const before = tasksRef.current.find(t => t.id === task.id);
     if (before && (Date.parse(before.updatedAt) || 0) > (Date.parse(task.updatedAt) || 0)) return;
@@ -150,7 +151,7 @@ export function useSessionData(visible: boolean, mainId: string | null, mainName
     setTasks(tasksRef.current);
     setCounts(c => c && shiftCounts(c, before, task));
   };
-  return { rows, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, mainNativeBot, loaded, warning, reload: () => setTick(n => n + 1),
+  return { rows: conversationRows(taskEntries), taskEntries, tasks, counts: counts ?? countTasks(tasks), main: sessions.main, mainNativeBot, loaded, warning, reload: () => setTick(n => n + 1),
     apply, poke: () => pokeRef.current() };
 }
 
@@ -240,7 +241,7 @@ export function TaskRail({ data, ui, setUi, pending, currentTask, openRow, unrea
   unread: readonly Entry[]; eventProblem: ReactNode; openEvent: (id: string) => void;
 }) {
   const panel = useId();
-  const tasks = taskRows(data.rows, pending?.items);
+  const tasks = taskRows(data.taskEntries, pending?.items);
   const running = data.loaded && !data.warning ? tasks.filter(r => rowMeta(r).label === statusMeta.RUNNING.label).length : null;
   const alerts = !!ui.alerts;
   const entries = alerts ? unread.filter(r => matchesEntry(r, ui.q)) : [];
@@ -338,7 +339,7 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       {/* Design (subGroups): one list, newest first, no groups and no filter. */}
       <div className="sub-groups">
         {!data.loaded ? <small role="status" className="sub-loading">正在读取子会话…</small>
-          : !shown.length ? <div className="sub-empty"><p>{NO_SESSIONS}</p><small>交给 {mainName} 的事会在这里出现。{onNew && `点上面的 + 可以和 ${mainName} 另开一个会话。`}</small></div>
+          : !shown.length ? <div className="sub-empty"><p>{NO_SESSIONS}</p><small>{onNew && `点上面的 + 可以和 ${mainName} 另开一个会话。`}</small></div>
           : <div className="sub-rows" aria-label="子会话">{shown.map(r => <Row key={r.id} row={r} current={r.id === currentId} open={open} mainName={mainName} />)}</div>}
       </div>
     </div>
@@ -346,20 +347,4 @@ export function SessionSide({ data, ui, setUi, mainName, onMain, mainCurrent, cu
       <button onClick={settings}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h5m4 0h7M4 17h9m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></svg>Bot 设置</button>
     </div>
   </div>;
-}
-
-/** R7: 已受理 → 安排执行者 → 执行中 → 验收 → 完成, with the current stage marked. */
-export function StageTrack({ row }: { row: SubRow }) {
-  const { at, failed } = taskStage(row);
-  const stages = TASK_STAGES.map(s => s === "执行中" && row.status !== "RUNNING" ? "执行" : s);
-  return <ol className="stage-track" aria-label={`进度：${stages[at]}${failed ? "，没有完成" : ""}`}>
-    {stages.map((s, i) => <li key={s} data-state={i < at || (i === at && s === "完成") ? "done" : i === at ? (failed ? "failed" : "now") : "next"}
-      aria-current={i === at ? "step" : undefined}>{s}</li>)}
-  </ol>;
-}
-
-/** R7: the executor's steps, oldest first, with time and what each was about. */
-export function StepList({ steps }: { steps: readonly TaskStepView[] }) {
-  return <ol className="step-list">{steps.map((s, i) => <li key={s.at + ":" + i} data-failed={s.result === "失败" || undefined}>
-    <time>{clock(new Date(s.at).toISOString())}</time><span>{stepLine(s)}</span></li>)}</ol>;
 }

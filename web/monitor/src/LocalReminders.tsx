@@ -42,7 +42,7 @@ export interface ReminderLinks {
 export type LocalReminderState = ReturnType<typeof useLocalReminders>;
 
 /** The main session's reminders: read (and rung) in the background, marked shown once the chat is on screen. */
-export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | null>) {
+export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | null>, messages: readonly {id:string}[] | undefined) {
   const [items, setItems] = useState<ReminderView[]>([]);
   const [failed, setFailed] = useState(false);
   const [readProblem, setReadProblem] = useState("");
@@ -78,7 +78,10 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
     return () => { controller.abort(); window.clearInterval(timer); document.removeEventListener("visibilitychange", wake); window.removeEventListener("focus", wake); };
   }, [load, on]);
 
-  const { shown, more } = visibleReminders(on ? items : []);
+  // File results already have a persistent message. Keep the notification bell,
+  // but never draw a second, transient link to the worker conversation.
+  const deliveries = on ? items.filter(item => item.deliveryId && item.state !== "READ") : [];
+  const { shown, more } = visibleReminders(on ? items.filter(item => !item.deliveryId) : []);
   // Report "shown" only after the list stayed on screen for a second in a visible,
   // focused window; a flash during loading or a collapsed window reports nothing.
   useEffect(() => {
@@ -108,7 +111,22 @@ export function useLocalReminders(on: boolean, view: RefObject<HTMLElement | nul
     try { const next = await reminderApi.read(item.id); setItems((old) => old.map((x) => x.id === next.id ? next : x)); }
     catch { setReadProblem("没能标为已读，请稍后再点一次。"); } // retest I P2: it failed silently
   };
-  return { shown, more, failed, readProblem, read, displayFailed };
+  useEffect(() => {
+    if (!on || !view.current || !deliveries.length) return;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || document.hidden) continue;
+        const item = deliveries.find(i => i.deliveryId === entry.target.getAttribute("data-delivery"));
+        if (item) {
+          observer.unobserve(entry.target);
+          void read(item);
+        }
+      }
+    }, { root: view.current });
+    view.current.querySelectorAll("[data-delivery]").forEach(el => observer.observe(el));
+    return () => observer.disconnect();
+  }, [on, items, view, messages]);
+  return { shown, more, deliveries, failed, readProblem, read, displayFailed };
 }
 
 // A single compact row for both in-app notifications and local reminders.

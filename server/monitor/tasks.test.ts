@@ -16,13 +16,14 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
+import { generateTaskResultReminders, listReminders } from "./local-reminders.ts";
 import { readChoice } from "../routes/monitor/turn-decision.ts";
 import { activeTargets, beginRouting, finishRouting as routeTurn, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
 
 // The routed turn with learning on (AppConfig.learning as loadConfig sets it by default).
 type Route = Parameters<typeof routeTurn>;
 const finishRouting = (tx: Route[0], actor: Route[1], origin: Route[2], id: Route[3], choice: Route[4]) => routeTurn(tx, actor, origin, id, choice, true);
-import { acceptTask, getTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { acceptTask, getTask, ensureMainSession, createMainBotSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
@@ -358,7 +359,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const first = results[0]!.json<AcceptTaskResult>().task;
     expectTaskShape(first);
     expect(first).toMatchObject({ status: "QUEUED", acceptance: "NONE", revision: 1, attempt: 0, owner: { kind: "main", name: "moni" } });
-    expect(first.sessionId).toBeTruthy();
+    expect(first.sessionId).toBeNull();
     expect((await api("POST", "/tasks", { ...body, message: "别的内容" })).statusCode).toBe(409);
     const rows = await database.transaction(user, tx => tx.query("SELECT count(*)::int AS n FROM monitor_tasks WHERE request_id=$1", [requestId]));
     expect(rows.rows[0]!.n).toBe(1);
@@ -390,8 +391,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     } finally { late.release(); }
     expect(changes.counts.queued).toBeGreaterThanOrEqual(2);
     const session = (await api("GET", "/sessions")).json<SessionList>().items.find(s => s.taskId === next.id);
-    expect(session).toMatchObject({ kind: "sub", receipt: next.receipt, status: "QUEUED", parentId: next.parentSessionId });
-    expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: next.sessionId, message: "直接问子会话" })).statusCode).toBe(403);
+    expect(session).toBeUndefined();
+    expect(next.sessionId).toBeNull();
   });
 
   it("turns a message to a busy main session into an accepted task and rejects any named executor or thread", async () => {
@@ -1489,11 +1490,37 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     });
   });
 
-  it("tracks one streamed lookup through revision, ignores stale polls and recovers only actual searches", async () => {
+  it("follows up on the linked failed task in place, without exposing it to another conversation", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     await database.transaction(user, async tx => {
-      const chat = await ensureMainSession(tx);
+      await tx.query("SAVEPOINT task_chat");
+      const parent = await ensureMainSession(tx);
+      const chat = randomUUID();
+      const {task} = await acceptTask(tx, {message:"整理会议记录", requestId:randomUUID(), sessionId:parent}, null);
+      await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        SELECT organization_id,project_id,user_id,$2,title,'sub',id,'notes',parent_chat_id FROM monitor_tasks WHERE id=$1`, [task.id,chat]);
+      await tx.query("UPDATE monitor_tasks SET chat_id=$2,owner_kind='sub',status='FAILED',summary='缺少原文' WHERE id=$1", [task.id,chat]);
+      expect((await activeTargets(tx,parent,true)).some(t => t.id === task.id)).toBe(false);
+      expect(await activeTargets(tx,chat,true)).toMatchObject([{id:task.id,linked:true}]);
+      const begin = async (message:string) => (await beginRouting(tx,actor,{chat,message,bot:"dev",
+        semantic:true,primary:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      await finishRouting(tx,actor,origin,await begin("怎么没做成？"),{action:"progress",target:1});
+      expect(await getTask(tx,task.id)).toMatchObject({status:"FAILED",revision:1});
+      const delta = "只列三条结论";
+      const update = await begin(delta);
+      await finishRouting(tx,actor,origin,update,{action:"update",target:1,delta});
+      expect(await getTask(tx,task.id)).toMatchObject({status:"QUEUED",revision:2,sessionId:chat,originalRequest:"整理会议记录",request:expect.stringContaining(delta)});
+      expect((await activeTargets(tx,chat,true)).map(t=>t.id)).toEqual([task.id]);
+      await tx.query("ROLLBACK TO SAVEPOINT task_chat");
+    });
+  });
+
+  it.each(["main", "manual"])("tracks one streamed lookup through revision in a %s chat, ignores stale polls and recovers only actual searches", async kind => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
       await tx.query("SAVEPOINT main_query");
+      const main = await ensureMainSession(tx);
+      const chat = kind === "main" ? main : await createMainBotSession(tx, randomUUID());
       await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE chat_id=$1 AND status NOT IN ('READY','FAILED')",[chat]);
       await tx.query("UPDATE monitor_chats SET bot_id=$2,thread_id=$3 WHERE id=$1",[chat,"native:"+origin+"/bots/dev",randomUUID()]);
       const begin = async (message: string, original?: string) => (await beginRouting(tx,actor,{message,chat,bot:"dev",...(original ? {original} : {}),
@@ -1504,6 +1531,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
         "SELECT id,status,revision,chat_id FROM monitor_tasks WHERE native_run->>'mainTurn'=$1",[turn])).rows;
       const [task] = await receipt(first);
       expect(task).toMatchObject({status:"RUNNING",revision:1,chat_id:null});
+      expect((await tx.query("SELECT parent_chat_id FROM monitor_tasks WHERE id=$1",[task!.id])).rows).toEqual([{parent_chat_id:chat}]);
+      if (kind === "manual") expect((await activeTargets(tx, main, true)).some(t => t.id === task!.id)).toBe(false);
       expect((await activeTargets(tx,chat,true)).some(t=>t.id===task!.id)).toBe(false);
       const run = {publicLookup:true,conversation:true,request:randomUUID(),since:1,steps:[{tool:"web_search",label:"搜索网页"}]};
       await tx.query("UPDATE monitor_chat_turns SET status='WORKING',native_run=$2 WHERE id=$1",[first,run]);
@@ -1659,6 +1688,47 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     expect((await task(original.id)).revision).toBe(3);
     expect((await task(other)).revision).toBe(1);
   });
+  it("delivers a revised task after the follow-up only in that chat, once across reloads and reminder scans", async () => {
+    const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
+    const parent = await database.transaction(user, ensureMainSession);
+    const sibling = await database.transaction(user, tx => createMainBotSession(tx,randomUUID()));
+    const chat = randomUUID();
+    const first = await accept("准备一份徒步清单");
+    const scan = () => generateTaskResultReminders(database,worker,{ledger:true});
+    await scan();
+    await database.transaction(user, async tx => {
+      await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        SELECT organization_id,project_id,user_id,$2,title,'sub',id,'notes',parent_chat_id FROM monitor_tasks WHERE id=$1`,[first.id,chat]);
+      await tx.query("UPDATE monitor_tasks SET chat_id=$2,owner_kind='sub',status='DONE',summary='第一版已完成' WHERE id=$1",[first.id,chat]);
+    });
+    await scan();
+    const notices = async () => (await database.transaction(user,tx => listReminders(tx,100))).items.filter(m=>m.task?.id===first.id);
+    const before = await notices();
+    expect(before).toHaveLength(1);
+    const history = async (id: string) => (await api("GET","/chats/"+id)).json<ChatDetail>().messages;
+    const otherMessages = await Promise.all([parent,sibling].map(history));
+    const delta = "增加雨天备选方案";
+    await database.transaction(user, async tx => {
+      const {routingId}=await beginRouting(tx,actor,{chat,message:delta,bot:"dev",semantic:true,primary:true,
+        targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)});
+      await finishRouting(tx,actor,origin,routingId,{action:"update",target:1,delta});
+      await tx.query("UPDATE monitor_tasks SET status='DONE',title='雨天清单',summary='第二版已验收' WHERE id=$1 AND revision=2",[first.id]);
+      await tx.query("UPDATE monitor_tasks SET status='DONE',summary='重复回执' WHERE id=$1",[first.id]);
+    });
+    await scan();
+    await scan();
+    const messages=await history(chat);
+    expect(messages.map(m=>m.role)).toEqual(["ASSISTANT","USER","ASSISTANT","ASSISTANT"]);
+    expect(messages[0]?.content).toContain("第一版已完成");
+    expect(messages[1]?.content).toBe(delta);
+    expect(messages.at(-1)?.content).toContain("第二版已验收");
+    expect(await history(chat)).toEqual(messages);
+    expect(await Promise.all([parent,sibling].map(history))).toEqual(otherMessages);
+    expect(await notices()).toEqual(before);
+    const other = await login("fixture-admin");
+    expect((await api("GET","/chats/"+chat,undefined,other)).statusCode).toBe(404);
+  });
+
 });
 
 describe("B5: task titles made from the request", () => {

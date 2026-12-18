@@ -175,7 +175,9 @@ try {
   const skip = page.locator('.task-confirm[data-confirm="' + uid(8) + '"]');
   const cal = page.locator('.task-confirm[data-confirm="' + uid(9) + '"]');
   assert.match(await skip.innerText(), /澄清[\s\S]*跳过的 2 个用例要算失败吗[\s\S]*本机测试里有 2 个用例一直被跳过/);
-  assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "自己写", "查看子会话", "不回答，让它自己定"]);
+  // Only the first seven fixtures have a transcript. A task without one opens its detail.
+  await merge.getByRole("button", { name: "查看子会话" }).waitFor();
+  assert.deepEqual(await skip.locator(".card-actions button").allInnerTexts(), ["算失败，告诉我", "不算，跳过就行", "自己写", "查看任务", "不回答，让它自己定"]);
   assert.equal(await skip.locator("textarea").count(), 0);
   if (shots) await page.screenshot({ path: shots + "/1440-main-confirm.png" });
 
@@ -310,6 +312,17 @@ try {
   await page.locator(".task-actions").getByText(/未确认是否已停止/).waitFor({ timeout: 15000 });
   assert.equal(await page.locator(".task-actions").getByRole("button", { name: "继续这件", exact: true }).count(), 0);
   assert.equal(await stateOf("订单导出"), "待核对");
+
+  // A query without a worker transcript belongs on the task rail only.
+  tasks.set(uid(10), base(10, "独立查询", "DONE", { owner: { kind: "main", botId: null, name: "moni" }, sessionId: null, updatedAt: iso() }));
+  await toChat();
+  await page.reload();
+  await rail.locator(".task-row").filter({ hasText: "独立查询" }).waitFor();
+  assert.equal(await row("独立查询").count(), 0);
+  await row("订单导出").click();
+  await page.locator("#chat-feed .mb-mine").first().waitFor();
+  assert.equal(await page.locator("#chat-feed .sub-brief, #chat-feed .sub-progress").count(), 0);
+  await side.getByRole("button", { name: "主会话 · moni" }).click();
 
   // 390 px: the task page shows the list first, then one task with its controls; cards fit the width.
   await page.setViewportSize({ width: 390, height: 844 });

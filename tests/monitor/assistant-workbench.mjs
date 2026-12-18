@@ -1,4 +1,4 @@
-// PA-03 browser regression: one main session with moni, read-only sub-sessions,
+// PA-03 browser regression: one main session with moni, editable task conversations,
 // rename, persisted drafts and request IDs, IME, keyboard, narrow screens and old links.
 // The task/session/assistant routes are mocked in the browser with the contract shapes.
 import assert from "node:assert/strict";
@@ -35,7 +35,7 @@ function tasks() {
     title: i === 3 ? "依赖升级检查（vite、typescript、playwright、react、fastify 与其余全部开发依赖的版本核对）" : "示例任务 " + (i + 1),
     status: statuses[i % statuses.length], acceptance: "NONE", revision: 1, attempt: i % 3,
     owner: i === 5 ? { kind: "main", botId: null, name: "moni" } : { kind: "sub", botId: "b" + (i % 2), name: bots[i % 2] },
-    sessionId: null, parentSessionId: null, dependsOn: [], summary: "第 " + (i + 1) + " 项的进度", createdAt: at(90), updatedAt: at(60 - i),
+    sessionId: i === 5 ? null : "00000000-0000-4000-9000-" + String(i + 1).padStart(12, "0"), parentSessionId: null, dependsOn: [], summary: "第 " + (i + 1) + " 项的进度", createdAt: at(90), updatedAt: at(60 - i),
   }));
   items[0].title = "订单导出加客户名称列";
   items[0].sessionId = legacyId;
@@ -240,7 +240,7 @@ try {
   await upDialog.waitFor({ state: "hidden" });
   await page.unroute(/\/api\/monitor\/chats\/upstream\?/);
   await page.unroute(/\/api\/monitor\/chats\/upstream\/[a-f0-9]{32}$/);
-  // Another chat made outside the main session becomes a read-only sub-session (an old link target).
+  // Another chat made outside the main session becomes a task conversation (an old link target).
   const login = await page.request.get(url + "/api/monitor/session");
   const csrf = (await login.json()).csrfToken;
   const legacy = await page.request.post(url + "/api/monitor/chats/messages", { headers: { "x-csrf-token": csrf },
@@ -259,7 +259,7 @@ try {
   // 2026-12-17: the list head is 「子会话」 and one 「+」 (新建 moni 会话).
   assert.equal(await side.locator(".sub-head h3").innerText(), "子会话");
   await side.getByRole("button", { name: "新建 moni 会话" }).waitFor();
-  assert.equal(await side.locator(".mb-sub-row").count(), 22);
+  assert.equal(await side.locator(".mb-sub-row").count(), 21);
   assert.deepEqual(await side.locator(".mb-sub-row strong").evaluateAll(els => els.slice(0, 2).map(e => e.textContent)), ["示例任务 22", "示例任务 21"]);
   // Each row shows its name, its time and its Bot, and no state words.
   const first = side.locator(".mb-sub-row").first();
@@ -316,9 +316,9 @@ try {
   assert.equal(await page.locator(".task-list-panel .sub-group").count(), 0);
   assert.deepEqual(await readList(page.locator(".task-list-panel")), mainList);
   await page.locator(".work-header nav").getByRole("button", { name: "Bot 对话" }).click();
-  await rail.locator('.task-row[data-row="task:00000000-0000-4000-8000-000000000002"]').click();
-  await page.locator(".task-reader h1").getByText("示例任务 2").waitFor();
-  assert.equal(new URL(page.url()).hash, "#tasks/t/00000000-0000-4000-8000-000000000002");
+  await rail.locator('.task-row[data-row="task:00000000-0000-4000-8000-000000000006"]').click();
+  await page.locator(".task-reader h1").getByText("示例任务 6").waitFor();
+  assert.equal(new URL(page.url()).hash, "#tasks/t/00000000-0000-4000-8000-000000000006");
   // A task in the address that is not in the list is never swapped for another one (its controls would act on that one).
   await page.evaluate(() => { location.hash = "#tasks/t/00000000-0000-4000-8000-000000000999"; });
   await page.locator(".task-reader").getByText(/正在读取这件任务/).waitFor();
@@ -335,33 +335,29 @@ try {
   await rail.locator(".task-row[data-group=done]").first().waitFor();
   assert.deepEqual(await readList(rail), mainList);
 
-  // A sub-Bot's sub-session is read-only; "在主会话里说" returns with a prefilled draft.
+  // Task conversations use the same composer, with independent drafts.
   await field().fill("主会话里的草稿");
   await side.locator(".mb-sub-row").filter({ hasText: "订单导出加客户名称列" }).click();
-  await page.locator(".mb-chat-head .sub-heading").getByText("订单导出加客户名称列").waitFor();
+  await page.getByRole("group", { name: "子会话视图" }).waitFor();
   await page.locator(".mb-stream").getByText(/异常记录/).first().waitFor();
-  assert.equal(await page.locator(".mb-compose textarea").count(), 0);
-  await page.locator(".sub-readonly").getByText("子会话只读。要补充或改方向，在主会话告诉 moni。").waitFor();
+  assert.equal(await page.locator(".sub-readonly").count(), 0);
+  await field().fill("子会话草稿");
   // Design round 11: the sub-session's right column is the same task list, with this task marked.
   await alerts.click();
   await rail.getByRole("tabpanel", { name: "未查看的异常" }).waitFor();
   await taskTab.click();
   await rail.locator(".rail-tasks .task-row[aria-current]").filter({ hasText: "订单导出加客户名称列" }).waitFor();
   assert.deepEqual(await readList(rail), mainList);
-  // R9: one way back (the header's ‹ 主会话) and one way to say something (the read-only bar); the rail has neither.
-  assert.equal(await rail.getByRole("button", { name: /回主会话|在主会话里说/ }).count(), 0);
-  assert.equal(await page.getByRole("button", { name: /回主会话|在主会话里说|主会话$/ }).count(), 2);
   assert.equal(new URL(page.url()).hash, "#chat/" + legacyId);
   if (shots) await page.screenshot({ path: shots + "/1440-sub.png" });
-  await page.locator(".sub-readonly").getByRole("button", { name: "在主会话里说" }).click();
+  await side.locator(".mb-main-entry").click();
+  await page.getByRole("group", { name: "主会话视图" }).waitFor();
   await page.getByLabel("给 moni 发消息").waitFor();
-  assert.equal(await field().inputValue(), "主会话里的草稿\n关于子会话「订单导出加客户名称列」：");
+  assert.equal(await field().inputValue(), "主会话里的草稿");
   assert.equal(new URL(page.url()).hash, "#chat/main");
 
   // IME: Enter while composing (and right after compositionend, as Safari fires it) never sends.
   const before = sent.length;
-  // Retest P2-F1: clear the "在主会话里说" prefill first and let the controlled input settle, so filling the IME
-  // text replaces it instead of racing a re-render and ending up with "prefill + text".
   // The main session's transcript finished loading (the box is locked while it loads) before the box is edited.
   await ready();
   await page.waitForFunction(() => !document.querySelector(".mb-compose textarea")?.readOnly);
@@ -382,18 +378,14 @@ try {
   assert.equal(await field().inputValue(), "选字中\n");
   await field().fill("");
 
-  // Concurrent sub-session from the "+" menu; the draft comes along and the request ID is reused on retry.
+  // The composer cannot create a task masquerading as a conversation.
   await field().fill("把今天的消息里需要我回复的筛出来");
   await click("对话工具");
-  await click("另开子会话");
-  const parallel = page.getByRole("dialog", { name: "另开子会话" });
-  assert.equal(await parallel.locator("textarea").inputValue(), "把今天的消息里需要我回复的筛出来");
-  await parallel.getByRole("button", { name: "开始" }).click();
-  await page.locator(".mb-notice").getByText(/已另开子会话「把今天的消息里需要我回复的筛出来」/).waitFor();
-  assert.equal(accepted.length, 1);
-  assert.equal(accepted[0].title, undefined);
-  assert.equal(accepted[0].message, "把今天的消息里需要我回复的筛出来");
-  assert.equal(await field().inputValue(), "");
+  assert.equal(await page.getByRole("button", { name: "另开子会话" }).count(), 0);
+  await page.keyboard.press("Escape");
+  assert.equal(accepted.length, 0);
+  assert.equal(await field().inputValue(), "把今天的消息里需要我回复的筛出来");
+  await field().fill("");
 
   // Rename: the header, main entry, composer, settings and main-owned tasks follow at once.
   await side.getByRole("button", { name: "Bot 设置" }).click();
@@ -416,7 +408,8 @@ try {
   await page.getByLabel("给 小助 发消息").waitFor();
   assert.equal((await side.locator(".mb-main-entry b").innerText()).trim(), "小助");
   await side.getByRole("button", { name: "主会话 · 小助" }).waitFor();
-  await side.locator(".mb-sub-row").filter({ hasText: "示例任务 6" }).locator(".sub-meta").getByText(/^小助$/).waitFor();
+  assert.equal(await side.locator(".mb-sub-row").filter({ hasText: "示例任务 6" }).count(), 0);
+  await rail.locator(".task-row").filter({ hasText: "示例任务 6" }).waitFor();
   await page.reload();
   await page.getByLabel("给 小助 发消息").waitFor();
   await ready();
@@ -450,13 +443,14 @@ try {
   },{times:1});
   await field().fill(another.content);
   await field().press("Enter");
-  const checking = page.getByText(/正在核对进行中的任务/);
-  await checking.waitFor();
+  // The first stream and the follow-up can both be waiting for a reply.
+  const waitingAfter = text => page.locator(`.mb-mine:has-text(${JSON.stringify(text)}) + .mb-progress`).filter({hasText:"正在回复…"});
+  await waitingAfter(another.content).waitFor();
   const history = await page.locator(".mb-transcript").innerText();
   assert.ok(history.indexOf("小船靠岸") >= 0 && history.indexOf("小船靠岸") < history.indexOf(another.content));
   await field().fill("下一句");
   settled = true;
-  await checking.waitFor({state:"hidden"});
+  await waitingAfter(another.content).waitFor({state:"hidden"});
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
   await page.getByText("小船靠岸了。",{exact:true}).waitFor();
   assert.equal(await preview.count(),0);
@@ -495,6 +489,7 @@ try {
   assert.equal(await field().isEditable(),true);
   assert.equal(await page.locator(".mb-compose button[type=submit]").isEnabled(),true);
   await page.locator(".mb-compose button[type=submit]").click();
+  const checking = waitingAfter(secondNews.content);
   await checking.waitFor({timeout:4000});
   assert.equal(await field().evaluate(el => el === document.activeElement),true);
   assert.equal(await page.locator(".mb-mine").filter({hasText:firstNews.content}).count(),1);
@@ -650,9 +645,9 @@ try {
   assert.equal(await page.locator(".mb-mine").filter({ hasText: "你是谁？" }).count(), 1);
   await field().fill("");
 
-  // Old links: #chat/<id> opens that chat as a read-only sub-session, #chat/main the main session.
+  // Old links: #chat/<id> opens that chat as a task conversation, #chat/main the main session.
   await page.goto(url + "/#chat/" + legacyId);
-  await page.locator(".sub-readonly").waitFor();
+  await page.getByRole("group", { name: "子会话视图" }).waitFor();
   await page.goto(url + "/#chat/main");
   await page.getByLabel("给 小助 发消息").waitFor();
 
@@ -666,7 +661,7 @@ try {
   await sessions.locator(".mb-sub-row").first().waitFor();
   if (shots) await page.screenshot({ path: shots + "/390-sessions.png" });
   await sessions.locator(".mb-sub-row").filter({ hasText: "订单导出加客户名称列" }).click();
-  await page.locator(".sub-readonly").waitFor();
+  await page.getByRole("group", { name: "子会话视图" }).waitFor();
   await page.locator(".mb-stream .mb-reply").first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   if (shots) await page.screenshot({ path: shots + "/390-sub.png" });
@@ -674,9 +669,13 @@ try {
   await subReply.hover();
   await subReply.getByLabel("引用消息").click();
   await page.getByLabel("给 小助 发消息").waitFor();
-  assert.equal(await field().inputValue(), "窄屏草稿");
-  await page.locator(".reply-strip").getByText(/正在回复\s*代码助手/).waitFor();
+  assert.equal(new URL(page.url()).hash, "#chat/" + legacyId);
+  assert.notEqual(await field().inputValue(), "窄屏草稿");
+  await page.locator(".reply-strip").getByText(/正在回复/).waitFor();
   await click("取消引用");
+  await click("查看会话");
+  await sessions.locator(".mb-main-entry").click();
+  await page.getByRole("group", { name: "主会话视图" }).waitFor();
   await expectValue("窄屏草稿");
   await click("查看详情");
   await page.getByRole("dialog", { name: "详情" }).getByRole("tab", { name: /^任务，运行中/ }).waitFor();
@@ -687,7 +686,7 @@ try {
   }
   await field().fill("");
   assert.deepEqual(errors, []);
-  console.log("PASS: moni home, no guide or picker, 20+ sub-sessions, read-only sub-session, say-in-main, IME, parallel, rename, relaunch retry, old links, 390 back");
+  console.log("PASS: moni home, no guide or picker, 20+ sub-sessions, task conversation, local quote, separate drafts, IME, parallel, rename, relaunch retry, old links, 390 back");
 } finally {
   await browser?.close();
   await app?.close();

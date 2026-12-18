@@ -1,3 +1,4 @@
+import { HISTORY_LABEL, REQUEST_START, scopedBrief, taskInstruction } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
@@ -134,7 +135,7 @@ interface TaskRow {
   last_confirmation: { state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
   archived: { kind?: string; revision: number; attempt?: number | null; status?: string; summary?: string; at: string }[];
-  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; brief: string | null;
+  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_state: WatchState | null; request: string; original_request: string | null; original_brief: string | null; result_chat_id: string | null; brief: string | null;
   goal?: TaskGoalRef | null;
   report?: TaskReportView | null;
   /** D2: a triage task (a 细查 section of the standing 细查记录). */
@@ -192,6 +193,16 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
   CASE WHEN jsonb_typeof(t.native_run->'steps')='array' THEN jsonb_array_length(t.native_run->'steps') ELSE 0 END AS step_count,
   coalesce((SELECT left(r.spec,1000) FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
      AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=t.revision),'') AS request,
+  (SELECT r.result_chat_id FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
+    AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=t.revision) AS result_chat_id,
+  CASE WHEN t.owner_kind='sub' AND t.revision>1 THEN
+    (SELECT CASE WHEN length(r.spec)>1000 THEN left(r.spec,1000)||'…（已截断）' ELSE r.spec END
+       FROM monitor_task_revisions r WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id
+         AND r.user_id=t.user_id AND r.task_id=t.id AND r.revision=1) END AS original_request,
+  CASE WHEN t.owner_kind='sub' AND t.revision>1 THEN
+    (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
+      AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=1 AND p.purpose='assign' AND p.status='DONE'
+      ORDER BY p.round DESC,p.seq DESC LIMIT 1) END AS original_brief,
   (SELECT p.output->'value'->'plan'->>'brief' FROM monitor_task_plans p WHERE p.organization_id=t.organization_id AND p.project_id=t.project_id
      AND p.user_id=t.user_id AND p.task_id=t.id AND p.task_revision=t.revision AND p.purpose='assign' AND p.status='DONE'
     ORDER BY p.round DESC,p.seq DESC LIMIT 1) AS brief,
@@ -230,13 +241,18 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
     WHERE r.organization_id=t.organization_id AND r.project_id=t.project_id AND r.user_id=t.user_id AND r.task_id=t.id) AS archived`;
 
 function taskView(row: TaskRow, mainName: string): TaskView {
+  const brief = scopedBrief(row.brief);
+  const originalBrief = scopedBrief(row.original_brief);
   return {
     id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
-    sessionId: row.chat_id, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request: row.request,
-    ...(row.brief ? { brief: row.brief.slice(0, 4000) } : {}),
+    sessionId: row.owner_kind === "sub" ? row.chat_id : null, parentSessionId: row.parent_chat_id, dependsOn: row.depends_on, summary: row.summary, request: taskInstruction(row.request),
+    ...(row.result_chat_id ? { resultSessionId: row.result_chat_id } : {}),
+    ...(row.original_request ? { originalRequest: taskInstruction(row.original_request) } : {}),
+    ...(originalBrief ? { originalBrief: originalBrief.slice(0, 4000) } : {}),
+    ...(brief ? { brief: brief.slice(0, 4000) } : {}),
     createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
     ...(row.evidence ? { acceptanceEvidence: { revision: row.evidence.revision, verdict: row.evidence.verdict,
       checks: row.evidence.checks.map(c => ({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) })),
@@ -331,6 +347,16 @@ export async function taskForEvent(tx: StoreTransaction, eventId: string): Promi
      WHERE e.organization_id=$1 AND e.project_id=$2 AND link.user_id=$3 AND e.id=$4`, [...owner(tx), eventId])).rows[0];
 }
 
+// A task conversation can carry messages to the main Bot. The worker's own
+// thread stays on monitor_tasks and must never be selected as a chat binding.
+// h is the member-scoped monitor_chats row in each caller.
+export const workerChatSql = `(h.kind='sub' AND h.legacy_at IS NULL AND h.task_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM monitor_tasks linked WHERE linked.organization_id=h.organization_id
+    AND linked.project_id=h.project_id AND linked.user_id=h.user_id AND linked.id=h.task_id
+    AND linked.chat_id=h.id AND linked.owner_kind='sub'))`;
+export const personalChatSql = `(h.kind='main' OR (h.kind='sub' AND h.owner_bot='main'
+  AND h.task_id IS NULL AND h.legacy_at IS NULL) OR ${workerChatSql})`;
+
 /**
  * The one long-lived main session. Concurrent callers get the same row (a
  * partial unique index allows one per member). Alerts created from now on are
@@ -415,12 +441,12 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   const draft = body.title?.trim().slice(0, 48) || taskTitle(message);
   const title = BARE_REPLY.test(draft) ? PENDING_TITLE : draft;
   if (title.includes("\0")) reject(400, "任务标题无效。");
-  let parent: { id: string; bot_id: string | null };
+  let parent: { id: string; bot_id: string | null; sub?: boolean };
   if (body.sessionId) {
-    const found = await tx.query<{ id: string; bot_id: string | null; task_id: string | null }>(
-      `SELECT id,bot_id,task_id FROM monitor_chats WHERE ${scoped} AND id=$4`, [...keys, body.sessionId]);
+    const found = await tx.query<{ id: string; bot_id: string | null; task_id: string | null; worker: boolean; sub: boolean }>(
+      `SELECT id,bot_id,task_id,kind='sub' AND ${personalChatSql} AS sub,${workerChatSql} AS worker FROM monitor_chats h WHERE ${scoped} AND id=$4`, [...keys, body.sessionId]);
     if (!found.rows[0]) reject(404, "会话不存在或不可见。");
-    if (found.rows[0].task_id) reject(403, "子会话只读，请回到主会话交代。");
+    if (found.rows[0].task_id && !found.rows[0].worker) reject(403, "无法在这个历史会话中交办任务。");
     parent = found.rows[0];
   } else {
     const id = await ensureMainSession(tx);
@@ -436,23 +462,20 @@ export async function acceptTask(tx: StoreTransaction, body: AcceptTaskBody, mai
   const every = body.everyMinutes ?? DEFAULT_WATCH_MINUTES;
   if (monitor && !(Number.isInteger(every) && every >= 1 && every <= 1440)) reject(400, "监控间隔需在 1 到 1440 分钟之间。");
   const id = randomUUID();
-  const chatId = inline ? null : randomUUID();
   // PA-21: a task accepted on its own is a one-item goal with the task's id.
   const goal = goalId ?? id;
   if (!goalId) await tx.query(`INSERT INTO monitor_work_goals (organization_id,project_id,user_id,id,chat_id,request_id,title)
     VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, id, parent.id, "task:" + id, title]);
-  // The sub-session's FK to the task is deferred, so both rows land together.
-  if (chatId) await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
-    VALUES ($1,$2,$3,$4,$5,'sub',$6,'main',$7)`, [...keys, chatId, title, id, parent.id]);
   await tx.query(`INSERT INTO monitor_tasks (organization_id,project_id,user_id,id,request_id,request_digest,title,bot_id,
       chat_id,parent_chat_id,depends_on,summary,kind,watch_every_minutes,goal_id,status,attempt,native_run,created_at,updated_at)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid[],$12,$13,$14,$15,$16,$17,$18::jsonb,
       coalesce($19::timestamptz,clock_timestamp()),coalesce($20::timestamptz,clock_timestamp()))`,
-    [...keys, id, body.requestId, digest, title, botId, chatId, parent.id, dependsOn, inline?.summary ?? (botId ? "已受理，排队中" : "已受理，等待连接助手"),
+    [...keys, id, body.requestId, digest, title, botId, null, parent.id, dependsOn, inline?.summary ?? (botId ? "已受理，排队中" : "已受理，等待连接助手"),
       monitor ? "monitor" : body.kind === "triage.run" ? "triage.run" : "task", monitor ? every : null, goal,
       inline?.status ?? "QUEUED", inline ? 1 : 0, inline?.run ?? null, inline?.createdAt ?? null, inline?.updatedAt ?? null]);
-  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,created_at)
-    VALUES ($1,$2,$3,$4,1,$5,$6,coalesce($7::timestamptz,clock_timestamp()))`, [...keys, id, message, body.requestId, inline?.createdAt ?? null]);
+  await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,created_at,reply_chat_id)
+    VALUES ($1,$2,$3,$4,1,$5,$6,coalesce($7::timestamptz,clock_timestamp()),$8)`,
+    [...keys, id, message, body.requestId, inline?.createdAt ?? null, parent.sub && !inline ? parent.id : null]);
   if (!inline) await enqueueDispatch(tx, { taskId: id, revision: 1, holderSeq: 0, attempt: 1 });
   await appendAudit(tx, { action: "task.accepted", objectType: "task", objectId: id, outcome: "SUCCEEDED",
     details: { requestId: body.requestId, parentSessionId: parent.id, dependsOn: dependsOn.length } });
@@ -602,7 +625,7 @@ export async function getSession(tx: StoreTransaction, id: string): Promise<Sess
 export async function listSessions(tx: StoreTransaction, before?: string): Promise<SessionList> {
   const name = await assistantName(tx);
   const main = (await tx.query<SessionRow>(SESSION_SQL + " AND c.kind='main'", owner(tx))).rows[0];
-  const rows = (await tx.query<SessionRow>(`WITH s AS NOT MATERIALIZED (${SESSION_SQL} AND c.kind='sub')
+  const rows = (await tx.query<SessionRow>(`WITH s AS NOT MATERIALIZED (${SESSION_SQL} AND c.kind='sub' AND (c.task_id IS NULL OR t.owner_kind='sub'))
     SELECT * FROM s WHERE $4::uuid IS NULL OR (activity,id) < (SELECT activity,id FROM s WHERE id=$4)
     ORDER BY activity DESC,id DESC LIMIT 21`, [...owner(tx), before ?? null])).rows;
   const items = rows.slice(0, 20).map(r => sessionView(r, name));
@@ -727,8 +750,8 @@ export function handoverSpec(said: string, history: readonly HandoverTurn[], nam
     lines.unshift(...turn);
     used += size;
   }
-  return [`用户在主会话里最后说：「${now}」`, "",
-    "之前的对话（从早到晚，用来弄清这句话要做什么）：", ...lines, `用户：${now}`].join("\n");
+  return [`${REQUEST_START}${now}」`, "",
+    HISTORY_LABEL, ...lines, `用户：${now}`].join("\n");
 }
 /** X11: how many earlier main-session turns a hand-over may carry, and how many characters of them. */
 export const HANDOVER_TURNS = 20, HANDOVER_CHARS = 12_400;
@@ -771,7 +794,7 @@ export const ANSWER_ROOM = 5 * 4_700;
  * so nothing needs stopping; the next attempt continues its thread with the
  * question and answer only (reason "answer"), on criteria planned for the new revision.
  */
-export interface CommandOptions { answer?: { note: string } }
+export interface CommandOptions { sourceChat?: string; answer?: { note: string } }
 
 /** Revoke every key of one task (cancel, pause): its next call is refused. */
 export async function revokeTaskKeys(tx: StoreTransaction, taskId: string, reason: string) {
@@ -817,11 +840,21 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       WHERE ${scoped} AND task_id=$4 AND revision=$5`, [...keys, taskId, task.revision, task.status, task.thread_id, task.attempt]);
     // B4: a change is usually a delta ("加客户名称列"). The new revision keeps
     // the full requirement so a fresh thread or a new planner still sees it.
-    const previous = (await tx.query<{ spec: string }>(`SELECT spec FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
-      [...keys, taskId, task.revision])).rows[0]?.spec ?? "";
-    await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [...keys, taskId, revision,
-        revisedSpec(previous, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId]);
+    const previous = (await tx.query<{ spec: string; reply_chat_id: string | null }>(
+      `SELECT spec,reply_chat_id FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision=$5`,
+      [...keys, taskId, task.revision])).rows[0]!;
+    // Only the authenticated turn supplies a new destination. Internal retries and
+    // clarification revisions inherit it, even if the worker changes.
+    let replyChat = previous.reply_chat_id;
+    if (options.sourceChat) {
+      const source = (await tx.query<{kind:string}>(`SELECT kind FROM monitor_chats h WHERE ${scoped}
+        AND id=$4 AND ${personalChatSql}`, [...keys, options.sourceChat])).rows[0];
+      if (!source) reject(403, "无法在这个会话中更新任务。");
+      replyChat = source.kind === "sub" ? options.sourceChat : null;
+    }
+    await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,reply_chat_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [...keys, taskId, revision,
+        revisedSpec(previous.spec, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId, replyChat]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);
     // An unfinished pause or an earlier revise still stopping the old run is

@@ -1,6 +1,6 @@
 import type { StoreTransaction } from "./store/types.ts";
 import { SECRET } from "../routes/monitor/shared.ts";
-import { acceptTask } from "./tasks.ts";
+import { acceptTask, personalChatSql } from "./tasks.ts";
 
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
 const scope = "organization_id=$1 AND project_id=$2 AND user_id=$3";
@@ -9,7 +9,7 @@ const scope = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 // have only the executor's tool records. Never infer a task from words in the message.
 const mainLookup = `c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3
   AND c.superseded_by IS NULL
-  AND EXISTS (SELECT 1 FROM monitor_chats h WHERE ${scope} AND h.id=c.chat_id AND h.kind='main')
+  AND EXISTS (SELECT 1 FROM monitor_chats h WHERE ${scope} AND h.id=c.chat_id AND ${personalChatSql})
   AND c.routing->>'taskId' IS NULL
   AND (c.routing->>'action'='search'
     OR (c.routing->>'action'='amend' AND EXISTS (SELECT 1 FROM monitor_chat_turns prev
@@ -41,7 +41,7 @@ export async function syncMainQuery(tx: StoreTransaction, turn: string) {
   if (!row || !row.spec.trim() || row.spec.length > 20000 || SECRET.test(row.spec)) return;
   const status = row.status === "FAILED" || (row.status === "READY" && !row.answered) ? "FAILED"
     : row.status === "READY" ? "DONE" : "RUNNING";
-  const summary = status === "DONE" ? "查询结果已返回主对话" : status === "FAILED" ? "查询未完成，请查看主对话"
+  const summary = status === "DONE" ? "查询结果已发回原会话" : status === "FAILED" ? "查询未完成，请查看原会话"
     : row.status === "WAITING_APPROVAL" ? "等待授权" : "正在查询公开资料";
   const run = { mainTurn: turn, steps: Array.isArray(row.steps) ? row.steps : [] };
   const requestId = "main-query:" + turn;

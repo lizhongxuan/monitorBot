@@ -1,3 +1,4 @@
+import { verifiedFiles } from "./verified-files-sql.ts";
 // PA-15 (line B2): local reminders for alerts, recovery notices and task results.
 // A reminder is generated once per member (unique dedupe key), shown when an open window
 // displays it and read when the member opens it. Its text is source or task data: it is
@@ -193,7 +194,10 @@ export async function resultFile(tx: StoreTransaction, taskId: string, revision:
 export async function generateTaskResultReminders(database: MonitorDatabase, projectScope: StoreScope, options: { ledger?: boolean } = {}): Promise<number> {
   // PA-21: with the ledger on, a task handed over with others is reported in its goal's one merged reminder (ledger/settle.ts).
   // Direct lookup replies are already delivered on the originating turn. Other tasks and later revisions still notify.
-  const undelivered = ` AND native_run->>'mainTurn' IS NULL AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
+  const undelivered = ` AND NOT EXISTS (
+    SELECT 1 FROM monitor_task_revisions v WHERE v.organization_id=$1 AND v.project_id=$2 AND v.user_id=$3
+      AND v.task_id=monitor_tasks.id AND v.revision=monitor_tasks.revision AND v.reply_chat_id IS NOT NULL)
+    AND native_run->>'mainTurn' IS NULL AND NOT (revision=1 AND request_id LIKE 'follow:%' AND EXISTS (
     SELECT 1 FROM monitor_chat_turns c WHERE c.organization_id=$1 AND c.project_id=$2 AND c.user_id=$3
       AND c.chat_id=monitor_tasks.parent_chat_id AND c.routing->>'taskId'=monitor_tasks.id::text
       AND c.routing->>'action'='lookup' AND c.routing->>'published'='true'))`;
@@ -264,7 +268,7 @@ type Row = {
   id: string; kind: ReminderKind; state: ReminderState; title: string; body: string; eventId: string | null;
   notificationId: string | null; taskId: string | null; taskRevision: number | null; receipt: string | null; taskTitle: string | null;
   createdAt: Date; shownAt: Date | null; readAt: Date | null; showAttempts: number; lastShowError: string | null;
-  goalId?: string | null; goalTitle?: string | null; currentRevision?: number | null;
+  deliveryId?: string | null; goalId?: string | null; goalTitle?: string | null; currentRevision?: number | null;
   targetType?: NonNullable<ReminderView["target"]>["type"] | null; targetId?: string | null; mergedCount?: number | null; quiet?: boolean | null;
 };
 const iso = (value: Date | null) => value ? value.toISOString() : null;
@@ -277,6 +281,7 @@ function view(row: Row): ReminderView {
     id: row.id, kind: row.kind, state: row.state,
     title: row.kind === "RESULT" && row.taskRevision && row.currentRevision && row.currentRevision > row.taskRevision
       ? `${row.title}（这是第 ${row.taskRevision} 版的结果，之后改过，现在是第 ${row.currentRevision} 版）`.slice(0, 300) : row.title, body: row.body, eventId: row.eventId, notificationId: row.notificationId,
+    ...(row.deliveryId ? { deliveryId: row.deliveryId } : {}),
     task: row.taskId ? { id: row.taskId, receipt: row.receipt, revision: row.taskRevision, title: row.taskTitle } : null,
     createdAt: row.createdAt.toISOString(), shownAt: iso(row.shownAt), readAt: iso(row.readAt),
     showAttempts: row.showAttempts, lastShowError: row.lastShowError,
@@ -288,12 +293,19 @@ function view(row: Row): ReminderView {
   };
 }
 const COLUMNS = `r.id, r.kind, r.state, r.title, r.body, r.event_id AS "eventId", r.notification_id AS "notificationId",
-  r.task_id AS "taskId", coalesce(r.task_revision, t.revision) AS "taskRevision", t.receipt, t.title AS "taskTitle",
+  CASE WHEN r.kind='RESULT' THEN (SELECT v.result_id FROM monitor_task_revisions v
+    WHERE v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.user_id=r.user_id
+      AND v.task_id=r.task_id AND v.revision=r.task_revision AND EXISTS (${verifiedFiles})) END AS "deliveryId",
+  r.task_id AS "taskId", coalesce(r.task_revision, t.revision) AS "taskRevision", t.receipt,
+  CASE WHEN r.kind='RESULT' AND v.reply_chat_id IS NOT NULL THEN regexp_replace(r.title,' · (已完成|未完成)$','')
+       ELSE t.title END AS "taskTitle",
   r.created_at AS "createdAt", r.shown_at AS "shownAt", r.read_at AS "readAt", r.show_attempts AS "showAttempts",
-  r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle", t.revision AS "currentRevision",
+  r.last_show_error AS "lastShowError", r.goal_id AS "goalId", g.title AS "goalTitle", CASE WHEN v.reply_chat_id IS NULL THEN t.revision ELSE r.task_revision END AS "currentRevision",
   r.target_type AS "targetType", r.target_id AS "targetId", r.merged_count AS "mergedCount", r.quiet`;
 const FROM = `monitor_reminders r LEFT JOIN monitor_tasks t ON t.organization_id=r.organization_id AND t.project_id=r.project_id
   AND t.user_id=r.user_id AND t.id=r.task_id
+  LEFT JOIN monitor_task_revisions v ON v.organization_id=t.organization_id AND v.project_id=t.project_id
+    AND v.user_id=t.user_id AND v.task_id=t.id AND v.revision=t.revision
   LEFT JOIN monitor_work_goals g ON g.organization_id=r.organization_id AND g.project_id=r.project_id
   AND g.user_id=r.user_id AND g.id=r.goal_id`;
 

@@ -16,6 +16,7 @@ export interface ReminderTaskRef {
 }
 
 export interface ReminderView {
+  deliveryId?: string;
   id: string;
   kind: ReminderKind;
   state: ReminderState;

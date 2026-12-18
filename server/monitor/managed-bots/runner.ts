@@ -1,3 +1,4 @@
+import { REQUEST_START, samplePrefix, scopedBrief, taskInstruction } from "../task-handoff.ts";
 import { interruptedPlan } from "../plan-outcome.ts";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
@@ -344,6 +345,8 @@ export async function threadTokens(origin: string, thread: string | null): Promi
 
 // R6 P1-7 / 飞轮 P0-07: a miss sample's inputs, snapshotted with a listing (activation.snapshotInputsChecked) and copied
 // into a run only when they match the frozen digest (activation.copyFrozenInputs).
+// An older miss sample may carry the planner's transcript in its requirement: it runs with the task's own words.
+const samplePrompt = (prompt: string) => prompt.startsWith(samplePrefix) ? samplePrefix + taskInstruction(prompt.slice(samplePrefix.length)) : prompt;
 export const inputsDir = (taskId: string, revision: number) => join(sandboxDir(), "inputs", taskId, `r${revision}`);
 /**
  * Flywheel P0-04: per check of earlier revisions, the files (sha256) it passed on in that revision's PASSED verdict.
@@ -430,7 +433,7 @@ export async function driveVersion(deps: ManagedDeps, user: StoreScope, botId: s
     const s = c.layer === "trial" ? { key: "trial", kind: "trial" as const, sampleId: null, prompt: row.spec.trial.prompt, checks: row.spec.trial.checks,
         inputsPath: null as string | null, files: [] as CheckFile[] }
       : real && createHash("sha256").update(real.prompt).digest("hex") === c.promptDigest && requestDigest(real.checks) === c.checksDigest
-        ? { key: c.key, kind: "sample" as const, sampleId: c.sampleId, prompt: real.prompt, checks: real.checks, inputsPath: real.inputs_path, files: real.check_files ?? [] }
+        ? { key: c.key, kind: "sample" as const, sampleId: c.sampleId, prompt: samplePrompt(real.prompt), checks: real.checks, inputsPath: real.inputs_path, files: real.check_files ?? [] }
         : undefined;
     if (!s) { await notRun("样本已不在或和冻结时不一致"); continue; }
     // R6 P1-13: a trial or sample whose checks run commands needs the same approval without a sandbox.
@@ -948,6 +951,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       if ("ask" in parsed) return { ok: parsed };
       // R9 + 2026-12-17: the main Bot always names the task from its content; the first clause of the message is only a draft.
       if (!parsed.plan.title) return { problems: ["title 必填：给主人看的短标题，概括这件事"] };
+      if ((task.spec.startsWith(REQUEST_START) || parsed.plan.brief) && !scopedBrief(parsed.plan.brief))
+        return { problems: ["请单独写出当前任务的 brief，保留必要的要求和验收条件，不能转发主会话记录。"] };
       if (task.kind === "monitor" && monitorProblems(parsed.plan.checks).length) return { problems: monitorProblems(parsed.plan.checks) };
       // D2: 例外研判 goes to the triage capability only (the server checks it; the brief alone is not enough).
       if (task.kind === "triage.run" && triageProblems(parsed.plan, TRIAGE_CAPABILITY).length) return { problems: triageProblems(parsed.plan, TRIAGE_CAPABILITY) };
@@ -1149,12 +1154,19 @@ async function bind(deps: ManagedDeps, user: StoreScope, job: StoredJob, p: Task
       [...owner(tx), botId, v, p.taskId, REWORK_CARD + "%"])).rows[0]!.n;
     if (busy >= row.spec.limits.concurrency) return "full";
     const botKey = prefix(origin) + row.upstream_bot_id;
-    const updated = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET owner_kind='sub',managed_bot_id=$5,managed_version=$6,bot_id=$7,
+    // Allocate an execution transcript only after binding a real worker. Reuse it on retries.
+    const chatId = task!.chat_id ?? randomUUID();
+    if (!task!.chat_id) {
+      await tx.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        SELECT organization_id,project_id,user_id,$5,title,'sub',id,$6,parent_chat_id FROM monitor_tasks
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), p.taskId, chatId, botId]);
+    }
+    const updated = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET chat_id=$11,owner_kind='sub',managed_bot_id=$5,managed_version=$6,bot_id=$7,
         holder=NULL,holder_seq=holder_seq+1,summary=$8
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND revision=$9 AND holder_seq=$10 AND status='QUEUED' RETURNING holder_seq`,
-      [...owner(tx), p.taskId, botId, v, botKey, `${why}「${bot.name}」（v${v}）`, p.revision, p.holderSeq]);
+      [...owner(tx), p.taskId, botId, v, botKey, `${why}「${bot.name}」（v${v}）`, p.revision, p.holderSeq, chatId]);
     const holderSeq = Number(updated.rows[0]!.holder_seq);
-    await tx.query(`UPDATE monitor_chats SET owner_bot=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [...owner(tx), p.taskId, botId]);
+    if (task!.chat_id) await tx.query(`UPDATE monitor_chats SET owner_bot=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4`, [...owner(tx), p.taskId, botId]);
     await tx.query(`UPDATE monitor_managed_bots SET last_used_at=clock_timestamp() WHERE id=$1`, [botId]);
     if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");
     // A thread belongs to one upstream Bot: continue it only on the same Bot.
@@ -1186,7 +1198,13 @@ async function subBotEngine(tx: StoreTransaction, taskId: string): Promise<strin
     JOIN monitor_managed_bot_versions v ON v.managed_bot_id::text=t.managed_bot_id AND v.version=t.managed_version WHERE t.id=$1`, [taskId])).rows[0]?.engine ?? null;
 }
 
-/** What a managed task's first message says: the workspace, the brief and the requirement. */
+async function assignmentFor(tx: StoreTransaction, taskId: string, revision: number) {
+  const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
+    AND purpose='assign' AND status='DONE' ORDER BY round DESC,seq DESC LIMIT 1`, [taskId, revision])).rows[0];
+  return plan && "plan" in plan.output.value ? plan.output.value.plan : undefined;
+}
+
+/** What a managed task's first message says: the brief, verified checks and execution boundaries. */
 export async function managedMessage(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string,
   options: { ledger?: boolean; learning: boolean }) {
   return (await managedBrief(tx, taskId, revision, spec, receipt, options))?.message;
@@ -1201,20 +1219,22 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; manifest: LessonManifest } | undefined> {
   const c = (await tx.query<{ workspace_path: string; checks: Check[] }>(`SELECT workspace_path,checks FROM monitor_task_acceptance_criteria
     WHERE task_id=$1 AND task_revision=$2`, [taskId, revision])).rows[0];
-  const plan = (await tx.query<{ output: { value: Assigned } }>(`SELECT output FROM monitor_task_plans WHERE task_id=$1 AND task_revision=$2
-    AND purpose='assign' AND status='DONE' ORDER BY seq DESC LIMIT 1`, [taskId, revision])).rows[0];
   if (!c) return;
-  const planned = plan && "plan" in plan.output.value ? plan.output.value.plan : undefined;
+  const planned = await assignmentFor(tx, taskId, revision);
+  const description = scopedBrief(planned?.brief);
   // R9: the brief's "怎么算做完" and the verifier read the same checks: the sub-Bot sees the list the verifier runs.
   const rows = planned?.checks.find(c => c.kind === "row_selection");
-  const brief = [planned?.brief, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
-    (planned?.brief || rows) && planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
+  const brief = [description && `说明：${description}`, rows && `将行标写入 ${rows.path}，只写一个 JSON 对象，keep 和 review 分别为保留和待核对行标的字符串数组，规则已明确时 ask 为 false。忽略行不参与，单独核对行只放入 review。`,
+    planned?.checks.length ? `服务端独立验收会查：${planned.checks.map(checkName).join("；")}` : ""].filter(Boolean).join("\n");
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
-  const lessons = cap ? await lessonBrief(tx, cap, { spec, checks: c.checks }, learning) : NO_LESSONS(learning);
+  const requirement = taskInstruction(spec);
+  const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
-    sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES + (brief ? `\n\n说明：${brief}` : "") +
-    (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") + `\n\n需求：\n${spec}`;
+    (brief ? `\n\n${brief}\n` : "") +
+    sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
+    (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
+    (description ? "" : `\n\n需求：\n${requirement}`);
   return { message, manifest: lessons.manifest };
 }
 
@@ -1387,7 +1407,7 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         inputs_path,check_files,checks_hash)
       SELECT $1,$2,$3,$4,$5::uuid,'miss',$6,$7::jsonb,$8,$9,b.capability,$10,$11::jsonb,$12 FROM monitor_managed_bots b WHERE b.id=$5::uuid
       ON CONFLICT (managed_bot_id,source_task_id,source_revision) DO NOTHING`,
-      [...owner(tx), randomUUID(), task.managed_bot_id, `完成下面的需求，产物写在 {workspace}。\n\n需求：\n${redactSecrets(task.spec)}`,
+      [...owner(tx), randomUUID(), task.managed_bot_id, samplePrefix + redactSecrets(scopedBrief((await assignmentFor(tx, p.taskId, p.revision))?.brief) ?? taskInstruction(task.spec)),
         JSON.stringify(criteria.checks), p.taskId, p.revision, ctx.inputs ? inputsDir(p.taskId, p.revision) : null, JSON.stringify(files),
         requestDigest(criteria.checks)]);
     // PA-21 L2: only after a FAILED verdict, a sub-Bot that said it cannot go on goes to the owner

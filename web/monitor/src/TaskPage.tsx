@@ -1,4 +1,5 @@
 import { MarkdownReply } from "./MarkdownReply";
+import { workSources } from "./work-sources";
 import { SourceDetails } from "./SourceDetails";
 // Design (taskPage / taskDetail / workDetailHtml, 2026-12-17 按 Muse 重做): the 任务 page, three layers.
 // 1. Left, tasks by update time. Each row shows the title, time, current work and status.
@@ -57,18 +58,25 @@ function Mark({ status }: { status: WorkStatus }) {
 
 const askId = (taskId: string) => "work-ask-" + taskId;
 
-/** One row of the work list. An item waiting for you keeps its card under it; any other item opens its own layer. */
+// Status-only rows stay in the timeline. Use the same test for bookmarked steps.
+function hasWorkDetail(item: WorkItem) {
+  const d = item.detail;
+  return item.status !== "ask" && !!(d?.text?.trim() || d?.target || d?.hasCall || d?.checks?.length ||
+    d?.files?.length || d?.raw?.length || d?.proxyId || (d?.card && d.card.state !== "open"));
+}
+
 function Item({ item, card, taskId, open }: { item: WorkItem; card: ReactNode; taskId: string; open: (id: string) => void }) {
   const head = <>
     <Mark status={item.status} />
-    <span className="work-text-col"><strong>{item.title}</strong>{item.line && <span className="work-line">{item.line}</span>}</span>
+    <span className="work-text-col"><strong title={item.title}>{item.title}</strong>{item.line && <span className="work-line" title={item.line}>{item.line}</span>}</span>
     <time dateTime={item.at}>{clock(item.at)}</time><span className="sr-only">，{STATUS_TEXT[item.status]}</span>
   </>;
   if (item.status === "ask") return <li className="work-item" data-status="ask" data-work={item.id} id={card ? askId(taskId) : undefined} tabIndex={card ? -1 : undefined}>
     <div className="work-head">{head}</div>{card && <div className="work-detail">{card}</div>}</li>;
   return <li className="work-item" data-status={item.status} data-work={item.id} data-kind={item.kind}>
+    {!hasWorkDetail(item) ? <div className="work-head">{head}</div> :
     <button type="button" className="work-head" data-open={item.id} onClick={() => open(item.id)}>{head}<span className="sr-only">，看详情</span>
-      <span className="work-go">{chevron("m9 5 7 7-7 7")}</span></button></li>;
+      <span className="work-go">{chevron("m9 5 7 7-7 7")}</span></button>}</li>;
 }
 
 function Group({ group, task, cardFor, open, record, openSession }: {
@@ -139,7 +147,7 @@ function Long({ text }: { text: string }) {
 function IoPart({ label, part }: { label: string; part: WorkIoPart | undefined }) {
   if (!part) return null;
   return <div className="work-io"><b>{label}</b><pre>{part.text || "（空）"}</pre>
-    {part.cut > 0 && <small>已截断：后面还有 {part.cut} 字没显示，完整的在子会话。</small>}
+    {part.cut > 0 && <small>已截断：后面还有 {part.cut} 字未显示。</small>}
     {part.clipped && <small>执行端只记下了前一部分。</small>}</div>;
 }
 
@@ -155,7 +163,19 @@ function StepIo({ taskId, itemId }: { taskId: string; itemId: string }) {
   if (io === "loading") return <small role="status">正在读取参数和返回…</small>;
   if (io === "error") return <small role="status">参数和返回暂时读不到，稍后再打开这一项。</small>;
   if (!io.available) return <small>{io.reason}</small>;
-  return <><IoPart label="参数（密钥、令牌已打码）" part={io.input} /><IoPart label="返回" part={io.output} /></>;
+  const sources = workSources(io.tool, io.output);
+  if (!sources.length) return <Sec title="调用记录">
+    {io.tool && <code>{io.tool}</code>}
+    <IoPart label="参数（密钥、令牌已打码）" part={io.input} />
+    <IoPart label="返回" part={io.output} />
+  </Sec>;
+  return <Sec title="搜索结果">
+    <ul className="work-sources">{sources.map((s, i) => <li key={i}>
+      <small>{s.domain}{s.date && " · " + s.date}</small>
+      <a href={s.href} target="_blank" rel="noopener noreferrer">{s.title}</a>
+      {s.snippet && <p>{s.snippet}</p>}
+    </li>)}</ul>
+  </Sec>;
 }
 
 const Sec = ({ title, children }: { title: string; children: ReactNode }) => <section className="work-sec"><h3>{title}</h3>{children}</section>;
@@ -168,29 +188,30 @@ function WorkDetail({ task, work, error, itemId, card, name, back, reload }: {
   const group = work?.groups.find(g => g.items.some(i => i.id === itemId));
   const item = group?.items.find(i => i.id === itemId);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [itemId, !!item]);
-  const backButton = <button type="button" className="text-link work-back" onClick={back}>{chevron("m15 5-7 7 7 7")}返回「{task.title}」</button>;
+  const backButton = <button type="button" className="text-link work-back" onClick={back}>{chevron("m15 5-7 7 7 7")}返回</button>;
   if (!work || !item || !group) return <div className="work-page">{backButton}
     <p className="work-loading" role="status">{!work ? (error ? "工作项暂时读不到，稍后自动重试。" : "正在读取这一项…") : "这一项已不在这件任务里了。"}</p></div>;
   const d = item.detail ?? {};
   const sub = group.actor.kind === "sub";
   const exec = sub ? group.actor.name : name;
-  const tool = d.tool || d.target || item.kind === "step";
+  const gist = d.target || item.line;
+  const showGist = gist && !d.text?.trim().startsWith(gist.replace(/…$/, "").trim()) && gist !== item.title;
   return <div className="work-page" data-work={item.id}>
     {backButton}
     <h1 className="work-title" tabIndex={-1} ref={heading} aria-label={item.title + "，" + STATUS_TEXT[item.status]}>
       <Mark status={item.status} /><span>{item.title}</span>
     </h1>
-    {item.line && <p className="work-gist">{item.line}</p>}
-    {item.attempt !== undefined && <dl className="work-facts">
-      <div><dt>第几次执行</dt><dd>第 {item.attempt} 次</dd></div>
+    {showGist && <p className="work-gist">{gist}</p>}
+    {item.attempt !== undefined && (item.attempt > 1 || d.outcome || (d.tool && !d.hasCall)) && <dl className="work-facts">
+      {item.attempt > 1 && <div><dt>执行</dt><dd>第 {item.attempt} 次</dd></div>}
+      {d.tool && !d.hasCall && <div><dt>工具</dt><dd><code>{d.tool}</code></dd></div>}
+      {d.outcome && !gist.startsWith("结果：") && <div><dt>调用结果</dt><dd>{d.outcome}</dd></div>}
     </dl>}
     {item.status === "ask" && card && <Sec title="待回复">{card}</Sec>}
     {d.text && (task.mainQuery && item.kind === "result"
       ? <Sec title="查询结果"><MarkdownReply content={d.text} /></Sec>
-      : <Sec title="做了什么"><Long text={d.text} /></Sec>)}
-    {tool && <Sec title="调用的工具">
-      {(d.tool || d.target) && <p>{d.tool && <code>{d.tool}</code>}{d.target && <>{d.tool && " · "}<code>{d.target}</code></>}</p>}
-      {item.kind === "step" ? <StepIo taskId={task.id} itemId={item.id} /> : <small>这一项没有工具调用的参数和返回。</small>}</Sec>}
+      : <Long text={d.text} />)}
+    {d.hasCall && <StepIo key={item.id} taskId={task.id} itemId={item.id} />}
     {!!d.checks?.length && <Sec title="验收依据"><ul className="work-checks">{d.checks.map((c, i) => <li key={i} data-ok={c.ok}>
       <span>{c.ok ? "通过" : "没过"}</span> · {c.name}{c.detail && <small> · {c.detail}</small>}</li>)}</ul></Sec>}
     {!!d.files?.length && <Sec title="相关文件"><dl className="work-files">{d.files.map(f => <div key={f.label + f.path}><dt>{f.label}</dt><dd><code>{f.path}</code></dd></div>)}</dl></Sec>}
@@ -251,7 +272,7 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
   }, [data.loaded]);
-  const rows = taskRows(data.rows, pending?.items);
+  const rows = taskRows(data.taskEntries, pending?.items);
   const entries = rows.filter(r => matchRow(r, q));
   // A deep link must never fall through to a different task while it loads.
   const row = picked ? rows.find(r => r.taskId === picked) : phone ? undefined : entries[0];
@@ -296,8 +317,16 @@ export function TaskPage({ data, pending, name, openSession, confirmCard, contro
     if (reader.current) reader.current.scrollTop = 0;
   };
   const backToWork = () => { setWorkId(undefined); if (task) history.replaceState(null, "", taskHash(task.id)); };
+  useLayoutEffect(() => {
+    if (!workId || !work || !task) return;
+    const item = work.groups.flatMap(g => g.items).find(i => i.id === workId);
+    if (item && !hasWorkDetail(item)) {
+      setWorkId(undefined);
+      history.replaceState(null, "", taskHash(task.id));
+    }
+  }, [workId, work, task?.id]);
   const back = () => { setPicked(undefined); setWorkId(undefined); history.replaceState(null, "", taskHash()); };
-  const batch = row?.goal ? goalBatches(data.rows).find(b => b.id === row.goal?.id) : undefined;
+  const batch = row?.goal ? goalBatches(data.taskEntries).find(b => b.id === row.goal?.id) : undefined;
   const aim = row && (row.request || row.brief?.split("\n")[0]?.replace(/^要做什么：/, "") || "");
   const card = task ? confirmCard(task) : null;
   const asking = !!card || !!work?.groups.some(g => g.items.some(i => i.status === "ask"));

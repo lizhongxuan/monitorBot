@@ -240,6 +240,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-21 work ledger", 
     expect(await goalReminders(goal)).toHaveLength(3);
   });
 
+  it("keeps a worker follow-up out of the batch without losing another item's later main-chat result", async () => {
+    const { goal, ids } = await handOver(2);
+    const chat = randomUUID();
+    await tx(async t => {
+      await t.query(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+        SELECT organization_id,project_id,user_id,$2,title,'sub',id,'notes',parent_chat_id FROM monitor_tasks WHERE id=$1`, [ids[0],chat]);
+      await t.query("UPDATE monitor_tasks SET owner_kind='sub',chat_id=$2 WHERE id=$1",[ids[0],chat]);
+    });
+    for (const id of ids) await setStatus(id,"DONE");
+    await settleDueGoals(database,project,later());
+    for (const [i,id] of ids.entries()) {
+      await tx(t => commandTask(t,id,{requestId:randomUUID(),kind:"revise",expectedRevision:1,message:"修改内容"},
+        i === 0 ? {sourceChat:chat} : {}));
+      await settleDueGoals(database,project,later());
+      await setStatus(id,"DONE",i === 0 ? ",summary='仅发给子会话'" : ",summary='另一项已更新'");
+      await settleDueGoals(database,project,later());
+      expect(await goalReminders(goal)).toHaveLength(i+1);
+    }
+    const last = (await goalReminders(goal)).at(-1)!;
+    expect(last.body).toContain("另一项已更新");
+    expect(last.body).not.toContain("仅发给子会话");
+  });
+
   it("settling twice or from two workers at once makes one reminder; a crash leaves the wake for the next sweep", async () => {
     const { goal, ids } = await handOver(2);
     for (const id of ids) await setStatus(id, "DONE");

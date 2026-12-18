@@ -123,7 +123,7 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
           <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : "同意本次"}</button>
           <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>拒绝</button>
         </>}
-        {openTask && <button type="button" className="text-link" onClick={openTask}>查看子会话</button>}
+        {openTask && <button type="button" className="text-link" onClick={openTask}>{task.owner.kind === "sub" && task.sessionId ? "查看子会话" : "查看任务"}</button>}
         {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
         {question && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
       </div>}

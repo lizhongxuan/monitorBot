@@ -507,10 +507,6 @@
     background: #0e0c2a;
   }
   /* sessions.css */
-  :root .sub-brief {
-    background: #0e121b;
-  }
-  /* sessions.css */
   :root .sub-readonly {
     border: 1px solid #30343e;
   }
@@ -538,15 +534,10 @@
     background: #0f0a23;
   }
   /* sessions.css */
-  :root .mb-dialog[data-view="另开子会话"] {
-    box-shadow: 0 16px 64px rgba(3, 5, 9, 0.133);
-  }
-  /* sessions.css */
   :root .mb-dialog[data-view="Bot 设置"] {
     box-shadow: 0 16px 64px rgba(3, 5, 9, 0.133);
   }
   /* sessions.css */
-  :root .mb-dialog .mb-parallel-actions button,
   :root .bot-settings button {
     background: #0e121b;
   }

@@ -13,6 +13,7 @@ import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
 
 export interface Candidate {
   id:string; revision:number; title:string; receipt:string; status:string; summary:string; spec:string;
+  linked?:boolean;
   confirmation?:string;
   question?:{ title:string; options:string[] };
 }

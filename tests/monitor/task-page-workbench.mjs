@@ -91,15 +91,19 @@ try {
     JSON.stringify([{ name: "文件存在 sample.csv", ok: false, detail: "没找到" }])]);
   await plan(order.id, 1, "DONE", { round: 1, output: { value: { plan: { capability: "code-change", title: "订单导出加客户名称列",
     brief: "要做什么：改 src/export/orders.ts，订单号后面加客户名称列", checks: [{ kind: "csv_header", path: "orders.csv" }] }, spec: null } } });
-  await run(`UPDATE monitor_tasks SET title='订单导出加客户名称列',status='RUNNING',owner_kind='sub',managed_bot_id=$5,attempt=1,native_run=$6::jsonb
+  const workerChat = randomUUID();
+  await run(`INSERT INTO monitor_chats (organization_id,project_id,user_id,id,title,kind,task_id,owner_bot,parent_chat_id)
+    SELECT organization_id,project_id,user_id,$5,title,'sub',id,$6,parent_chat_id FROM monitor_tasks
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [order.id, workerChat, second]);
+  await run(`UPDATE monitor_tasks SET title='订单导出加客户名称列',chat_id=$7,status='RUNNING',owner_kind='sub',managed_bot_id=$5,attempt=1,native_run=$6::jsonb
     WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [order.id, second,
-    JSON.stringify({ since: 1, steps: [step(9, "读取文件", "src/export/orders.ts"), step(8, "写入文件", "src/export/orders.ts"), step(7, "运行命令", "npm test -- export")] })]);
+    JSON.stringify({ since: 1, steps: [step(9, "读取文件", "src/export/orders.ts"), step(8, "写入文件", "src/export/orders.ts"), step(7, "运行命令", "npm test -- export")] }), workerChat]);
   await run(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
     VALUES ($1,$2,$3,$4,1,'[{"kind":"file_exists","path":"orders.csv"}]'::jsonb,2,'/tmp/x')`, [order.id]);
   await run(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)
     VALUES ($1,$2,$3,$4,$5,1,1,$6,1,'FAILED',$7::jsonb)`, [randomUUID(), order.id, second,
     JSON.stringify([{ name: "CSV 表头含 客户名称（orders.csv）", ok: false, detail: "缺少列" }, { name: "文件存在 orders.csv", ok: true }])]);
-  const steps2 = [step(5, "读取文件", "src/export/orders.ts"), ...Array.from({ length: 8 }, (_, i) => step(4 - i * 0.3, "写入文件", `src/export/part-${i + 1}.ts`))];
+  const steps2 = [step(5, "收到请求"), ...Array.from({ length: 8 }, (_, i) => step(4 - i * 0.3, "写入文件", `src/export/part-${i + 1}.ts`))];
   await run(`UPDATE monitor_tasks SET attempt=2,native_run=$5::jsonb WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
     [order.id, JSON.stringify({ since: 2, steps: steps2 })]);
 
@@ -147,9 +151,9 @@ try {
   await open(gomoku, "写一个五子棋小游戏");
   const moni = reader.getByLabel("moni 做的");
   const titles = await moni.locator(".work-head strong").allInnerTexts();
-  assert.deepEqual(titles, ["接下这件事", ...[1, 2, 3, 4, 5, 6].map(n => `第 ${n} 次安排没排出`), "没做成，告诉你了"]);
+  assert.deepEqual(titles, ["接下这件事", ...[1, 2, 3, 4, 5, 6].map(n => `第 ${n} 次方案未通过检查`), "没做成，告诉你了"]);
   const lines = await moni.locator(".work-item[data-status=failed] .work-line").allInnerTexts();
-  assert.deepEqual(lines.slice(0, 6), ["没给这件事起名", "回复不是能读的安排", "回复不是能读的安排", "验收标准写得不对", "子 Bot 的设置写得不对", "没给这件事起名"]);
+  assert.deepEqual(lines.slice(0, 6), ["没给这件事起名", "回复不是能读的安排", "回复不是能读的安排", "第 2 项验收条件要匹配的文字必须为 1 到 200 字", "子 Bot 的工作目录没有包含任务文件夹", "没给这件事起名"]);
   assert.doesNotMatch(lines.join(" "), /JSON|capability|subBot/, "the owner reads plain words; the raw problems are folded");
   // The list row's middle line: one line, 「执行者 · …」; an ended task says its last result (moni's report).
   const middle = rowTitle => page.locator(".task-list-panel .task-row").filter({ hasText: rowTitle }).locator(".sub-meta");
@@ -164,11 +168,11 @@ try {
   assert.match((await oneLine("写一个五子棋小游戏")).text, /^moni · 主 Bot /);
   assert.ok((await oneLine("写一个五子棋小游戏")).cut, "a long result is cut with an ellipsis, not wrapped");
   // Keyboard: the third try opens its own layer (address, refresh), with 看原话; back returns to the list where it was.
-  const third = moni.getByRole("button", { name: /第 3 次安排没排出/ });
+  const third = moni.getByRole("button", { name: /第 3 次方案未通过检查/ });
   await third.focus();
   await page.keyboard.press("Enter");
   const layer = reader.locator(".work-page");
-  await layer.locator("h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
+  await layer.locator("h1.work-title").getByText("第 3 次方案未通过检查", { exact: true }).waitFor();
   assert.equal(await reader.locator(".work-group").count(), 0, "the work list is not the main view while an item is open");
   assert.match(await page.evaluate(() => location.hash), new RegExp(`^#tasks/t/${gomoku.id}/w/plan%3A[0-9a-f-]{36}$`));
   assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("work-title")), true, "focus moves to the item's heading");
@@ -182,7 +186,7 @@ try {
     assert.ok(icon.x + icon.width <= label.x && Math.abs(icon.y - label.y) < 5, "status icon on the first title line");
   };
   await checkHeading("failed");
-  assert.equal(await layer.locator(".work-title").innerText(), "第 3 次安排没排出");
+  assert.equal(await layer.locator(".work-title").innerText(), "第 3 次方案未通过检查");
   if (shots) await page.screenshot({ path: shots + "/plan-item.png" });
   const disclosure = layer.locator("details.work-raw.source-details");
   const toggle = disclosure.locator(":scope > summary");
@@ -195,7 +199,7 @@ try {
   await toggle.press("Space");
   await raw.waitFor({state:"hidden"});
   await page.reload();
-  await reader.locator(".work-page h1.work-title").getByText("第 3 次安排没排出", { exact: true }).waitFor();
+  await reader.locator(".work-page h1.work-title").getByText("第 3 次方案未通过检查", { exact: true }).waitFor();
   await reader.locator(".work-group").first().waitFor({ state: "detached" });
   await page.goto(url + "/#tasks/t/" + gomoku.id);
   await moni.locator(".work-head strong").first().waitFor();
@@ -203,11 +207,17 @@ try {
   const before = await reader.locator(".task-detail").evaluate(el => el.scrollTop);
   await third.click();
   await layer.waitFor();
-  await layer.getByRole("button", { name: /返回「写一个五子棋小游戏」/ }).click();
+  await layer.getByRole("button", { name: "返回", exact: true }).click();
   await moni.waitFor();
   assert.equal(await reader.locator(".task-detail").evaluate(el => el.scrollTop), before, "back keeps the list's scroll position");
-  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes("第 3 次安排没排出")), true, "focus returns to the item");
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes("第 3 次方案未通过检查")), true, "focus returns to the item");
   assert.equal(await page.evaluate(() => location.hash), "#tasks/t/" + gomoku.id);
+
+  await moni.locator('[data-work="accept"] button').click();
+  await layer.locator(".work-title").waitFor();
+  assert.equal(await layer.locator(".work-gist, .work-text").count(), 1);
+  assert.doesNotMatch(await layer.innerText(), /做了什么|返回「/);
+  await layer.locator(".work-back").click();
 
   // --- two sub-Bots: three groups, attempts counted as the sub-session counts them ---
   await open(order, "订单导出加客户名称列");
@@ -233,23 +243,35 @@ try {
   assert.equal(await coder.locator(".work-item[data-kind=step]").count(), 12);
   assert.equal(await coder.locator(".work-item").last().getAttribute("data-status"), "running");
   assert.equal((await oneLine("订单导出加客户名称列")).text, "代码助手 · 写入文件", "a running task names who runs which item now");
-  // A step's own layer retains the attempt and tool; without the executor's record it says so instead of making it up.
+  const empty = coder.locator('[data-work="step:1:2:1"]');
+  await empty.getByText("收到请求").waitFor();
+  assert.equal(await empty.locator("button, .work-go").count(), 0);
+  const alignment = await reader.locator(".work-head").evaluateAll(rows => rows.map(el => ({
+    height: el.getBoundingClientRect().height,
+    right: el.querySelector("time").getBoundingClientRect().right,
+    subtitle: !!el.querySelector(".work-line"),
+    button: el.tagName === "BUTTON",
+  })));
+  assert.ok(alignment.some(r => !r.subtitle && !r.button) && alignment.some(r => r.subtitle && r.button));
+  assert.equal(new Set(alignment.map(r => r.height)).size, 1, "every timeline row reserves two lines");
+  assert.equal(new Set(alignment.map(r => r.right)).size, 1, "the detail arrow never moves the time");
+  // A known target can be read without requesting missing tool records.
   await coder.locator(".work-item[data-kind=step]").last().locator("button").click();
   await checkHeading("running");
   await layer.locator(".work-facts").getByText("第 2 次").waitFor();
-  await layer.locator(".work-sec h3").getByText("调用的工具", { exact: true }).waitFor();
-  await layer.getByText("这一步没记下是哪次调用，参数和返回读不到。").waitFor();
+  await layer.getByText("src/export/part-8.ts", { exact: true }).waitFor();
+  assert.doesNotMatch(await layer.innerText(), /没记下|读不到|调用记录/);
   assert.match(await page.evaluate(() => location.hash), /\/w\/step%3A1%3A2%3A9$/);
   await layer.locator(".work-back").click();
   await coder.waitFor();
-  // The same number on the sub-session: its 执行过程 shows the current attempt's steps.
+  // Execution stays in task details. The worker link opens an editable conversation.
   const view = await (await page.request.get(url + "/api/monitor/tasks/" + order.id)).json();
   assert.equal(view.stepCount, 9);
   assert.equal(view.work.total, (await (await page.request.get(url + "/api/monitor/tasks/" + order.id + "/work")).json()).total);
 
   await coder.locator(".work-session").press("Enter");
-  await page.locator(".sub-readonly").waitFor();
-  await page.locator(".sub-heading").filter({ hasText: "订单导出加客户名称列" }).waitFor();
+  await page.getByRole("group", { name: "子会话视图" }).waitFor();
+  await page.locator(".mb-compose textarea").waitFor();
   await page.goBack();
   await reader.locator(".task-card h1").getByText("订单导出加客户名称列").waitFor();
 

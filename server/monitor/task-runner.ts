@@ -1,3 +1,4 @@
+import { taskInstruction } from "./task-handoff.ts";
 import type { AppConfig } from "../config.ts";
 import type { MonitorDatabase } from "./store/database.ts";
 import type { StoreScope, StoredJob, StoreTransaction } from "./store/types.ts";
@@ -324,13 +325,14 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   // Resume: continue in the paused thread (context and workspace files are
   // kept). If that thread is unusable, a new thread names the kept work.
   const kept = task.workspace_path ? `已保留的产物在 ${task.workspace_path}。` : "已完成的产物都保留在原工作区。";
-  const fresh = brief ?? task.spec;
+  const request = taskInstruction(task.spec);
+  const fresh = brief ?? request;
   // PA-21 review P1-B: in the same thread the sub-Bot still has the task, so a continuation says only
   // what is new; the whole requirement is attached only when a new thread has to start (`resume`).
-  const full = brief ? fresh : "需求：\n" + task.spec;
+  const full = brief ?? "需求：\n" + request;
   // The marker revisedSpec writes for this revision (a change that itself quotes "【第 " is not cut).
   const at = task.spec.lastIndexOf(`【第 ${p.revision} 版修改`);
-  const change = at >= 0 ? task.spec.slice(at) : task.spec;
+  const change = at >= 0 ? task.spec.slice(at) : request;
   const head = p.reason === "answer"
     ? `${p.note ?? ""}\n\n需求已按这个回答更新为第 ${p.revision} 版，验收按新要求。请接着完成（第 ${p.attempt} 次尝试），已做完的部分不要重做。`
     : p.reason === "relay"
@@ -347,7 +349,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   const same = p.reason === "revise"
     ? `${head}${rule ? `\n\n这一版的完整规则（替换之前的规则，每一组都按它重新选，不要沿用上一版的结果）：${rule}` : ""}\n\n${change}` : head;
   const resume = p.reason === "revise"
-    ? `${head}${kept}下面是完整需求，末尾是这次的修改，与前文冲突时以修改为准。\n\n${full}`
+    ? `${head}${kept}下面是更新后的完整任务说明，以此为准。\n\n${full}`
     : `${head}${p.reason === "resume" || !p.reason ? "" : kept}\n\n${full}`;
   // A rework on a new configuration version starts a new thread on its own Bot, with the full task.
   let touching: ReturnType<typeof setInterval> | undefined;

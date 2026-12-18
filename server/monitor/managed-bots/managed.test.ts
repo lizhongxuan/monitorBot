@@ -15,7 +15,8 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import { claimJobs, enqueueJob } from "../store/repositories.ts";
 import { processTaskJob } from "../task-runner.ts";
-import { TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
+import { createMainBotSession, TASK_JOB_KINDS, UNNAMED_TITLE } from "../tasks.ts";
+import { beginRouting, ConcurrentMessages } from "../../routes/monitor/concurrent-messages.ts";
 import { ensureMainBot, executorStatus, gatewayServer, mainToolScope, verify } from "../../routes/monitor/native-bots.ts";
 import { issueToken, revokeTokens } from "../tools/gateway.ts";
 import { forgetMainToolsCheck, tokenMark } from "../../routes/monitor/main-tools.ts";
@@ -672,7 +673,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { await isolated.close(); }
     expect((await api("POST", "/tasks", { requestId: randomUUID(), message: "x", nativeBot: v!.upstream_bot_id })).statusCode).toBe(400);
     const [sub] = await q<{ chat_id: string }>("SELECT chat_id FROM monitor_tasks WHERE managed_bot_id=$1 LIMIT 1", [exportBot]);
-    expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: sub!.chat_id, message: "直接问子 Bot" })).statusCode).toBe(403);
+    // A message in the worker view goes to moni, never to the worker's execution thread.
+    const follow = await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: sub!.chat_id, message: "你是谁？" });
+    expect(follow.statusCode).toBe(200);
+    expect(follow.json().id).toBe(sub!.chat_id);
+    expect((await q("SELECT bot_id FROM monitor_chats WHERE id=$1", [sub!.chat_id]))[0]).toMatchObject({bot_id: "native:" + origin + "/bots/main"});
     expect((await api("POST", "/managed-bots", {})).statusCode).toBe(404);
   });
 
@@ -769,8 +774,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   });
 
   it("2026-12-17 (T-000001「可以」): a bare reply never names a task; when moni cannot name it the title is neutral, and the next main-session message names it from the content everywhere", async () => {
-    const titleOf = async (id: string) => (await q<{ task: string; chat: string; goal: string }>(`SELECT t.title AS task,c.title AS chat,g.title AS goal
-      FROM monitor_tasks t JOIN monitor_chats c ON c.task_id=t.id JOIN monitor_work_goals g ON g.id=t.id WHERE t.id=$1`, [id]))[0]!;
+    const titleOf = async (id: string) => (await q<{ task: string; chat: string | null; goal: string }>(`SELECT t.title AS task,c.title AS chat,g.title AS goal
+      FROM monitor_tasks t LEFT JOIN monitor_chats c ON c.task_id=t.id JOIN monitor_work_goals g ON g.id=t.id WHERE t.id=$1`, [id]))[0]!;
     const before = titles;
     try {
       // The model gives nothing usable: no plan (the task stops) and no name.
@@ -780,14 +785,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [stopped] = await settle([t.id]);
       expect(stopped).toMatchObject({ status: "FAILED" });
       for (let i = 0; i < 40 && !(await q("SELECT 1 FROM audit_log WHERE action='task.title.fallback' AND object_id=$1", [t.id])).length; i++) await tick();
-      expect(await titleOf(t.id)).toEqual({ task: UNNAMED_TITLE, chat: UNNAMED_TITLE, goal: UNNAMED_TITLE });
+      expect(await titleOf(t.id)).toEqual({ task: UNNAMED_TITLE, chat: null, goal: UNNAMED_TITLE });
       // A message right away does not ask again; one after TITLE_RETRY_MS does (the last try is moved back instead of waiting).
       expect(await database.transaction(user, tx => armTitles(tx))).toBe(0);
       await q("UPDATE monitor_task_plans SET updated_at=updated_at-interval '11 minutes' WHERE task_id=$1 AND purpose='title'", [t.id]);
       titles = first => first.includes("需求：\n可以") ? { title: "处理监控审批卡住" } : {};
       expect(await database.transaction(user, tx => armTitles(tx))).toBe(1);
       for (let i = 0; i < 40 && (await titleOf(t.id)).task === UNNAMED_TITLE; i++) await tick();
-      expect(await titleOf(t.id)).toEqual({ task: "处理监控审批卡住", chat: "处理监控审批卡住", goal: "处理监控审批卡住" });
+      expect(await titleOf(t.id)).toEqual({ task: "处理监控审批卡住", chat: null, goal: "处理监控审批卡住" });
       expect((await task(t.id)).title).toBe("处理监控审批卡住");
       // Named by moni: nothing is armed again.
       await q("UPDATE monitor_task_plans SET updated_at=updated_at-interval '11 minutes' WHERE task_id=$1 AND purpose='title'", [t.id]);
@@ -846,7 +851,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     simulateSandboxForTests(exec);
   }
 
-  it("UI P0-1: one main-session message hands over several things, each in its own sub-session; a monitor keeps watching without a model", async () => {
+  it("UI P0-1: one main-session message hands over several things, each with its own transcript after worker binding; a monitor keeps watching without a model", async () => {
     const env = ["MONITOR_SANDBOX", "MONITOR_SANDBOX_FALLBACK", "MONITOR_SANDBOX_DIR"] as const;
     const saved = env.map(k => process.env[k]);
     delete process.env.MONITOR_SANDBOX_FALLBACK;
@@ -871,7 +876,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(fake.messages.some(m => m.bot === "main" && m.text.includes("帮我同时做两件事"))).toBe(false);
       const rows = await q<{ id: string; kind: string; watch_every_minutes: number | null; chat_id: string; parent_chat_id: string }>(SPLIT_TASKS, [main, requestId]);
       expect(rows.map(r => [r.kind, r.watch_every_minutes])).toEqual([["task", null], ["monitor", 5]]);
-      expect(new Set(rows.map(r => r.chat_id)).size).toBe(2);
+      expect(rows.map(r => r.chat_id)).toEqual([null, null]);
       // PA-21: both items share the one goal of this hand-over, named after the message's request.
       const goals = await q<{ goal_id: string; request_id: string; chat_id: string }>(`SELECT DISTINCT t.goal_id,g.request_id,g.chat_id FROM monitor_tasks t
         JOIN monitor_work_goals g ON g.id=t.goal_id WHERE t.id=ANY($1)`, [rows.map(r => r.id)]);
@@ -879,6 +884,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const [exported, watched] = await settle(rows.map(r => r.id));
       expect(exported).toMatchObject({ status: "DONE", acceptance: "PASSED" });
       expect(watched).toMatchObject({ status: "DONE", acceptance: "PASSED", monitor: { everyMinutes: 5, watching: true, runs: 1, lastOk: true } });
+      expect(exported!.sessionId).toBeTruthy();
+      expect(watched!.sessionId).toBeTruthy();
+      expect(exported!.sessionId).not.toEqual(watched!.sessionId);
       expect(watched!.request).toContain("ok.flag");
       // The check runs again on its own: break it, and the next run reminds the owner once.
       const [{ workspace_path: ws }] = await q<{ workspace_path: string }>("SELECT workspace_path FROM monitor_task_acceptance_criteria WHERE task_id=$1", [watched!.id]) as [{ workspace_path: string }];
@@ -923,7 +931,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const key = childRequestId(requestId, "task", 1);
     const [row] = await q<{ chat_id: string; parent_chat_id: string; status: string }>("SELECT chat_id,parent_chat_id,status FROM monitor_tasks WHERE request_id=$1", [key]);
     expect(row).toMatchObject({ parent_chat_id: main, status: "QUEUED" });
-    expect(row!.chat_id).not.toBe(main);
+    expect(row!.chat_id).toBeNull();
     // The sub-session shows the attempt's newest 30 steps and how many there were.
     const steps = Array.from({ length: 35 }, (_, i) => ({ id: "s" + i, at: 1000 + i, label: "第" + (i + 1) + "步", target: "gomoku.html", input: "不外传" }));
     await q("UPDATE monitor_tasks SET native_run=$2::jsonb WHERE request_id=$1", [key, JSON.stringify({ since: 1, steps })]);
@@ -2136,6 +2144,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // The sub-Bot got the brief and the checks the verifier runs, and never had to ask what "可以" means.
       expect(got[0]).toContain("说明：要做什么：写一个单文件 markdown 记事本网页 notes.html");
       expect(got[0]).toContain("服务端独立验收会查：notes.html 含“textarea”");
+      expect(got[0]).not.toMatch(/用户在主会话里最后说|之前的对话|R9笔记/);
+      expect(done!.request).toBe("可以");
 
       // Nothing to go on: the main Bot asks the owner in the main session; no sub-Bot gets an empty task.
       await say("今天天气不错 [R9空]");
@@ -2470,4 +2480,43 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(await active()).toBe(2);
     } finally { fake.hooks.sub = sub; plans.delete("[选行等价]"); }
   }, 120_000);
+
+  it("uses the model's decision and preceding answers even for identical questions", async () => {
+    const actor: Actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]};
+    const chat = await database.transaction(user, async tx => {
+      const id = await createMainBotSession(tx,randomUUID());
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[id,"native:"+origin+"/bots/main"]);
+      await savePreference(tx,{topic:"简答",value:"先给结论"});
+      return id;
+    });
+    const replies: string[] = [];
+    const ask = async (message:string) => {
+      const {routingId} = await database.transaction(user, tx => beginRouting(tx,actor,{chat,bot:"main",
+        message,semantic:true,primary:true,targets:[],requestId:randomUUID(),digest:"a".repeat(64)}));
+      // One send, then an inspection and a redundant poll after re-open.
+      for (let i=0; i<3; i++) {
+        const router = new ConcurrentMessages(database,origin,async (_,out)=>{ replies.push(out.message ?? ""); },true);
+        router.start(actor,routingId);
+        await router.close();
+      }
+      return q("SELECT status,answer,routing->>'action' AS action FROM monitor_chat_turns WHERE id=$1",[routingId]);
+    };
+    const calls=fake.messages.length;
+    const question="你还会做什么?";
+    const answer="可以帮你列出读书会的讨论提纲。";
+    const next="还可以按章节设计几个互动问题。";
+    plans.set(question,()=>({action:"answer",text:answer}));
+    expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer}]);
+    expect(fake.messages.slice(calls)).toEqual([expect.objectContaining({bot:"planner",text:expect.stringContaining("先给结论")})]);
+    expect(fake.messages[calls]!.text).toContain('"action":"answer"');
+    plans.set(question,()=>({action:"answer",text:next}));
+    expect(await ask(question)).toEqual([{status:"READY",action:"answer",answer:next}]);
+    expect(fake.messages[calls+1]!.text).toContain(answer);
+    expect(fake.messages).toHaveLength(calls+2);
+    expect(replies).toHaveLength(0);
+    plans.set(question,()=>({action:"chat"}));
+    expect(await ask(question)).toMatchObject([{status:"SUBMITTING",action:"chat"}]);
+    expect(replies).toEqual([expect.stringContaining(answer)]);
+    expect(replies[0]).toContain(next);
+  });
 });

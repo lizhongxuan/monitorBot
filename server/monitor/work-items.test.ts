@@ -21,7 +21,7 @@ describe("work items: plain words for a refused plan", () => {
     expect(planProblemLine(["title 必填：给主人看的短标题，概括这件事"])).toBe("没给这件事起名");
     expect(planProblemLine(["回复里没有可解析的 JSON 对象"])).toBe("回复不是能读的安排");
     expect(planProblemLine(["acceptance.checks[0]: text 需要 1 到 200 字", "subBot.capabilities 的第一个必须等于 capability", "brief 最多 4000 字"]))
-      .toBe("验收标准写得不对；子 Bot 的设置写得不对");
+      .toBe("第 1 项验收条件要匹配的文字必须为 1 到 200 字；子 Bot 的首要能力与任务要求不一致");
     expect(planProblemLine([])).toBe("回复不能用");
     for (const p of ["capability 必须是小写连字符标签", "tools.allow 超出授权范围：native:shell"]) expect(planProblemLine([p])).not.toMatch(/capability|tools|JSON/);
   });
@@ -50,6 +50,24 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
   });
 
+  it("resolves lookup steps only through the matching turn in the task's source chat", async () => {
+    const chat = await tx(ensureMainSession), turn = randomUUID(), id = await task("查最近的新闻");
+    const line = "b".repeat(32);
+    await run("UPDATE monitor_chats SET thread_id='source-thread' WHERE id=$1", [chat]);
+    await run(`INSERT INTO monitor_chat_turns
+      (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'查最近的新闻','READY','已查到')`, [ORG, PROJECT, USER, chat, turn, randomUUID(), "x".repeat(64)]);
+    await run(`UPDATE monitor_tasks SET attempt=1,parent_chat_id=$2,native_run=$3::jsonb WHERE id=$1`, [id, chat,
+      JSON.stringify({mainTurn: turn, steps: [step(1, "收到请求"), { ...step(2, "搜索网页", "新闻"), tool: "web_search", id: line, result: "成功" }]})]);
+    const work = (await tx(t => workFor(t, [id], "moni"))).get(id)!;
+    const items = work.groups.flatMap(g => g.items).filter(i => i.kind === "step");
+    expect(items[0]?.detail?.hasCall).toBeUndefined();
+    expect(items[1]?.detail).toMatchObject({hasCall: true, outcome: "成功"});
+    expect(await tx(t => stepRecord(t, id, "step:1:1:2"))).toEqual({thread: "source-thread", line});
+    await run(`UPDATE monitor_tasks SET native_run=jsonb_set(native_run,'{mainTurn}',to_jsonb($2::text)) WHERE id=$1`, [id,randomUUID()]);
+    expect((await tx(t => stepRecord(t, id, "step:1:1:2")))?.thread).toBeNull();
+  });
+
   it("keeps a stopped plan's actual cause even when a title arrives later", async () => {
     const id = await task("记录一次启动失败");
     await plan(id, 1, "FAILED", {error:"这一轮没能开始：模型服务没有登录，或者登录已过期。"});
@@ -64,6 +82,24 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     expect((await tx(t => getTask(t, id)))?.summary).toBe(work.latest?.line);
   });
 
+  it("shows the rejected literal and the corrected plan's independent checks", async () => {
+    const id = await task("生成一份随机 CSV");
+    const reason = "acceptance.checks[2]: file_contains 的 text「id,city」在需求和输入文件里都没有原样出现。不要猜产物里的文字";
+    await plan(id, 1, "INVALID", { error: JSON.stringify([reason]) });
+    const first = async () => (await tx(t => workFor(t, [id], "moni"))).get(id)!.groups[0]!.items.find(i => i.kind === "plan")!;
+    expect((await first()).title).toBe("第 1 次方案未通过检查");
+    await plan(id, 2, "DONE", { output: { value: { plan: { capability: "csv", brief: "生成随机 CSV" } } } });
+    const checks = [{ name: "文件存在 sample.csv", ok: true }, { name: "CSV 表头含 id、city（sample.csv）", ok: true }];
+    await run(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+      VALUES ($1,$2,$3,$4,1,'[{"kind":"file_exists","path":"sample.csv"}]'::jsonb,1,'/tmp/x')`, [ORG, PROJECT, USER, id]);
+    await run(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,1,'PASSED',$6::jsonb)`, [ORG, PROJECT, USER, randomUUID(), id, JSON.stringify(checks)]);
+    expect(await first()).toMatchObject({
+      title: "第 1 次方案未通过检查（已修正）", line: "第 3 项验收条件要求逐字匹配「id,city」，但需求和输入文件中没有这段原文",
+      detail: { text: "第 2 次方案通过了检查。", checks, raw: [reason] },
+    });
+  });
+
   it("a task moni could not plan shows each of the six tries and why, and the list row's line is the last item", async () => {
     const id = await task("你帮我写个五子棋的游戏");
     const problems = [["title 必填：给主人看的短标题，概括这件事"], ["回复里没有可解析的 JSON 对象"], ["brief 最多 4000 字"],
@@ -74,9 +110,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("work items (database
     expect(work.groups).toHaveLength(1);
     const [moni] = work.groups;
     expect(moni!.actor).toEqual({ kind: "main", name: "moni", botId: null });
-    expect(moni!.items.map(i => i.title)).toEqual(["接下这件事", ...[1, 2, 3, 4, 5, 6].map(n => `第 ${n} 次安排没排出`), "没做成，告诉你了"]);
-    expect(moni!.items.slice(1, 7).map(i => i.line)).toEqual(["没给这件事起名", "回复不是能读的安排", "简报没写清要做什么、怎么算做完",
-      "验收标准写得不对", "子 Bot 的设置写得不对", "没给这件事起名"]);
+    expect(moni!.items.map(i => i.title)).toEqual(["接下这件事", ...[1, 2, 3, 4, 5, 6].map(n => `第 ${n} 次方案未通过检查`), "没做成，告诉你了"]);
+    expect(moni!.items.slice(1, 7).map(i => i.line)).toEqual(["没给这件事起名", "回复不是能读的安排", "任务简报超过了 4000 字",
+      "第 1 项验收条件要匹配的文字必须为 1 到 200 字", "子 Bot 的首要能力与任务要求不一致", "没给这件事起名"]);
     expect(moni!.items.slice(1, 7).every(i => i.status === "failed" && i.detail?.raw?.length === 1)).toBe(true);
     expect(moni!.items[0]!.line).toBe("你帮我写个五子棋的游戏");
     expect(work.total).toBe(8);

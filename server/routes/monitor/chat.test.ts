@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../../config.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
+import { internalHeaders } from "../../monitor/auth.ts";
+import { localActor } from "../../monitor/personal.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";
 import { MonitorDatabase } from "../../monitor/store/database.ts";
 import { applyMigrations } from "../../monitor/store/migrations.ts";
@@ -14,7 +16,7 @@ import { enqueueInAppNotification } from "../../monitor/in-app.ts";
 import { evaluateSourceEvent } from "../../worker.ts";
 import type { StoredJob } from "../../monitor/store/types.ts";
 import { releaseScope } from "../../monitor/request-analysis.ts";
-import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob } from "../../monitor/store/repositories.ts";
+import { insertSourceEvent, reviewRuleVersion, setRuleAction, upsertCapability, createTicket, createEvidence, createMonitorEvent, createVerdict, createOperation, enqueueJob, reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import type { ChatDetail, ChatTask } from "../../../web/monitor/src/chat-contract.ts";
 import { SLOW_TURN } from "./chat.ts";
 
@@ -513,6 +515,36 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       .map((m: {content:string})=>m.content).join(" ")).not.toMatch(/OpenMausBot/i);
     await send("翻译一下“你是谁”",chat.id);
     expect(posts.at(-1)?.message).toBe("翻译一下“你是谁”");
+  });
+
+  it("keeps personal introductions on the model path even offline or rate limited", async () => {
+    const origin = config.openMausBotBaseUrl!;
+    const personal = await createMonitorApp({database,webRoot:"/nonexistent",config:{
+      ...config,localFixtureAuth:false,personal:"local",localTaskOrigin:origin,botApiRateLimit:1,
+    }});
+    const actor = localActor("local","");
+    const localSend = (message:string, extra:object={}) => personal.inject({method:"POST",url:base+"/messages",
+      headers:internalHeaders(personal,actor),payload:{message,requestId:randomUUID(),...extra}});
+    const fetch = vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("unexpected model call"));
+    try {
+      const offline=await localSend("你是谁？");
+      expect(offline.statusCode).toBe(409);
+      expect(offline.body).toContain("本机助手服务");
+      fetch.mockClear();
+      await database.transaction(actor,async tx=>{
+        const keys=[actor.organizationId,actor.projectId,actor.userId];
+        await tx.query(`INSERT INTO monitor_native_bots(organization_id,project_id,user_id,origin,bot_id,profile)
+          VALUES ($1,$2,$3,$4,'personal',$5)`,[...keys,origin,{id:"personal",name:"moni",instanceId:"test",model:"demo",intensity:""}]);
+        await reserveBotApiAttempt(tx,{botId:"native:"+origin+"/bots/personal",limit:1,windowMs:60_000});
+      });
+      for (const message of ["你还会做什么?", "你是谁？", "你好", "你还会做什么？帮我查新闻"])
+        expect((await localSend(message)).statusCode).toBe(429);
+      expect((await localSend("你是谁？",{replyTo:{author:"我",text:"翻译这句"}})).statusCode).toBe(429);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+      await personal.close();
+    }
   });
 
   it("keeps native tools scoped to a bound bot, member, thread and exact send",async()=>{
