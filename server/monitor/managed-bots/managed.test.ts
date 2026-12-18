@@ -1775,7 +1775,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         if (gone || !(await q("SELECT 1 FROM jobs WHERE kind='task.dispatch' AND status='RUNNING' AND payload->>'taskId'=$1 AND payload->>'attempt'='2'",
           [b.id])).length) return;
         gone = (await q<{ thread_id: string }>("SELECT thread_id FROM monitor_tasks WHERE id=$1", [b.id]))[0]!.thread_id;
-        fake.threads.delete(gone);
+        // The sub-Bot no longer lists the thread (verify refuses it); the thread itself still answers reads.
+        fake.threads.get(gone)!.bot = "moved-away";
       };
       expect((await settle([b.id], 60))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED", attempt: 2 });
       fake.hooks.onBot = undefined;
@@ -2139,6 +2140,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     plans.set("[漏检严格]", text => text.includes("没有通过服务端的独立验收")
       ? { kind: "config", instructions: "按需求导出订单。导出后核对表头：逐列对照需求，缺列就补上再交付。", reason: "原说明没有核对表头" }
       : { capability: "order-strict", subBot: spec("order-strict"), acceptance: { checks: [{ kind: "csv_header", path: "orders.csv", columns: ["订单号", "客户名称"] }] } });
+    // Like the case below: the file spends the default 300 task runs a day before it gets here (R2b added runs before it).
+    const savedLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
+    process.env.MONITOR_TASK_DAILY_LIMIT = "1000";
+    onTestFinished(() => { if (savedLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedLimit; });
     try {
       const s1 = await accept("[漏检严格] 导出订单，含客户名称列");
       const [after] = await settle([s1.id], 80);
