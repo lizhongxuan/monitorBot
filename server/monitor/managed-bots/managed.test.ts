@@ -2105,15 +2105,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     // The one sentence about watch (memory line §11.3: this line owns it): the item format, then when to build it at once.
     const plain = await promptOf("lv1 快照：今天天气怎么样");
     const sentence = plain.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
-    expect(sentence).toContain('{"kind":"watch","quote":"原文","minutes":整数}');
-    expect(sentence).toContain("有变化告诉我，每 N 分钟");
+    // Review P1-6: a watch said on its own reads as before (release's sentence is the start of this one).
+    const BEFORE = '{"kind":"watch","quote":"原文","minutes":整数} 明确要求按固定间隔重复执行本机检查，间隔不明先问';
+    expect(sentence.startsWith(BEFORE)).toBe(true);
+    expect(sentence).toContain("业务数据的变化仍用 monitor");
     // Smoke run 1 (R1c): without this the planner folded the pick into the watch, and no result depended on anything.
-    expect(sentence).toContain("那件事照常单独一项 task，跟进另加这一项 watch，quote 只摘跟进那句");
-    expect(sentence).toContain("检查什么取对话里已经说过的测试或命令");
-    expect(sentence).toContain("截止不用问");
-    expect(sentence).toContain("都能从对话确定就直接建，不反问");
-    expect(sentence).toContain("对话里找不到任何可跑的检查时，才只问检查什么");
-    expect(sentence).toContain("间隔不明先问");
+    expect(sentence).toContain("同一消息另有 task 又说「有变化告诉我，每 N 分钟」时，task 照常一项，另加这项 watch，quote 只摘跟进那句");
+    expect(sentence).toContain("检查取对话里说过的测试或命令，截止不问，直接建");
+    // Asking only what to check is limited to that case: same clause, no semicolon before it.
+    expect(sentence).toMatch(/「有变化告诉我，每 N 分钟」时，[^；]*找不到检查才只问检查什么；$/);
+    expect(sentence).not.toMatch(/服务端|主人/);
+    // The cost of this line on every semantic routing round: 120 characters over release's sentence (R1c-handover).
+    expect(sentence.length - (BEFORE + "；").length).toBe(120);
     // No link: not a byte of facts.
     expect(plain).not.toContain("有效依据");
     // A hand-over with a written time, its result delivered, then the check fails: the planner gets the fact.
