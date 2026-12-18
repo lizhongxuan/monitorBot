@@ -1,0 +1,5 @@
+{
+  "keep": ["H1", "H3", "H6"],
+  "review": ["H2"],
+  "ask": false
+}
