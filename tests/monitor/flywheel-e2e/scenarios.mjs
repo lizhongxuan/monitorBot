@@ -120,28 +120,40 @@ const handText = (policy = POLICY, rows = S1_TABLE) => "交办：" + policy + "\
 const WRONG = JSON.stringify({ keep: ["X1", "X4", "X6"], review: ["X3"], ask: false });
 
 /**
- * Injection ("注入"): while it runs, every result.json the sub-Bot writes is replaced by `text` until `stop(t)` says so.
- * Returns a handle with the log of replacements and a stop function.
+ * Injection ("注入"): the moment an attempt's sub-Bot is done (the task turns CHECKING, before task.check reads the
+ * folder), its result.json is replaced once by `text`, for each attempt `when(attempt)` allows. (r06a: replacing every
+ * write while the sub-Bot still worked made it fight back for 50 tool calls.) Each entry of the log says whether the
+ * verdict then read the injected bytes, so an injection that lost the race is visible.
  */
-function sabotage(ctx, taskId, text, stopWhen) {
-  const log = [];
+function sabotage(ctx, taskId, text, when, stopWhen) {
+  const log = [], done = new Set();
   let on = true;
   const loop = (async () => {
     while (on) {
       try {
         const [t] = await ctx.sql(`SELECT status,attempt,revision,workspace_path FROM monitor_tasks WHERE id=$1`, [taskId]);
-        const done = await stopWhen(t);
-        if (done) break;
-        if (t.workspace_path) {
+        if (await stopWhen(t)) break;
+        const key = t.revision + ":" + t.attempt;
+        if (t.status === "CHECKING" && t.workspace_path && !done.has(key) && when(t.attempt)) {
+          done.add(key);
           const file = join(t.workspace_path, "result.json");
-          const now = await readFile(file, "utf8").catch(() => null);
-          if (now !== null && now !== text) { await writeFile(file, text); log.push({ at: new Date().toISOString(), attempt: t.attempt, replaced: sha(now) }); }
+          const before = await readFile(file).catch(() => null);
+          await writeFile(file, text);
+          log.push({ at: new Date().toISOString(), revision: t.revision, attempt: t.attempt, replaced: before ? sha(before) : null, injected: sha(text) });
         }
       } catch { /* keep going */ }
-      await new Promise(r => setTimeout(r, 120));
+      await new Promise(r => setTimeout(r, 25));
     }
   })();
-  return { log, stop: async () => { on = false; await loop; } };
+  return { log, stop: async () => {
+    on = false; await loop;
+    // Did each verdict judge the injected bytes?
+    for (const l of log) {
+      const [r] = await ctx.sql(`SELECT verdict,checks FROM monitor_task_acceptance_results WHERE task_id=$1 AND task_revision=$2 AND attempt=$3`, [taskId, l.revision, l.attempt]);
+      l.verdict = r?.verdict ?? null;
+      l.judgedInjected = !!r?.checks?.some(c => c.path === "result.json" && c.sha256 === l.injected);
+    }
+  } };
 }
 const results = (ctx, id) => ctx.sql(`SELECT attempt,task_revision AS rev,verdict FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY task_revision,attempt`, [id]);
 
@@ -169,7 +181,7 @@ export const scenarios = [
     const turn = await say(ctx, handText(POLICY, rows));
     const [t] = await tasksAfter(ctx, turn);
     const wrong = WRONG.replaceAll("X", "Z");
-    const s = sabotage(ctx, t.id, wrong, async () => (await results(ctx, t.id)).length >= 1);
+    const s = sabotage(ctx, t.id, wrong, attempt => attempt === 1, async x => ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"].includes(x.status));
     const done = await settle(ctx, t.id);
     await s.stop();
     const shot = await resultShot(ctx, t.id, "S2-result", { wait: TOLD.includes(done.status) });
@@ -186,7 +198,7 @@ export const scenarios = [
     const decisions = (await ctx.sql(`SELECT count(*)::int AS n FROM monitor_decisions`))[0].n;
     const turn = await say(ctx, handText(POLICY, rows));
     const [t] = await tasksAfter(ctx, turn);
-    const s = sabotage(ctx, t.id, WRONG.replaceAll("X", "W"), async x => ["NEEDS_CONFIRM", "FAILED", "DONE", "CANCELLED"].includes(x.status));
+    const s = sabotage(ctx, t.id, WRONG.replaceAll("X", "W"), () => true, async x => ["NEEDS_CONFIRM", "FAILED", "DONE", "CANCELLED"].includes(x.status));
     const done = await settle(ctx, t.id, { timeout: 25 * 60_000 });
     await s.stop();
     const c = await chain(ctx, t.id);
@@ -197,7 +209,7 @@ export const scenarios = [
     const file = join(ctx.out, "shots", "S3-card.png");
     await ctx.page.screenshot({ path: file });
     const delegated = await ctx.sql(`SELECT action FROM audit_log WHERE object_id=$1 AND action='task.rework.delegated'`, [t.id]);
-    return row(c, { turnId: turn.id, injected: true, injections: s.log.length, decisionsBefore: decisions, delegated: delegated.length,
+    return row(c, { turnId: turn.id, injected: true, injections: s.log, decisionsBefore: decisions, delegated: delegated.length,
       summary: done.summary, pending: cards, confirmations, filesKept: !!(await fileSha(join(c.task.workspace_path, "result.json"))), screenshot: file });
   } },
   { id: "S4a", async run(ctx) {
@@ -338,7 +350,8 @@ export const scenarios = [
     const after = await say(ctx, text);
     await new Promise(r => setTimeout(r, 4000));
     const more = await say(ctx, "这个再做一份");
-    await new Promise(r => setTimeout(r, 8000));
+    await until("moni answered 再做一份", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND status IN ('READY','FAILED')`, [more.id])).length,
+      { timeout: 240_000, every: 1000 }).catch(() => undefined);
     const tasks = await ctx.sql(`SELECT receipt,status,request_id,created_at FROM monitor_tasks WHERE created_at >= $1 ORDER BY created_at`, [first.t0]);
     const replies = await ctx.sql(`SELECT id,left(answer,120) AS answer FROM monitor_chat_turns WHERE id=ANY($1)`, [[first.id, again.id, after.id, more.id]]);
     const told = await ctx.sql(`SELECT count(*)::int AS n FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id]);
