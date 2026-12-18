@@ -515,7 +515,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
           (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'READY',$9)`,
         [...owner(tx), id, randomUUID(), body.requestId, digest, message,
-          "我正忙着上一件事，这条偏好没有当成任务。等它结束你再说一次，我就记到你的偏好里（不会写文件、不会另开子 Bot）。"]);
+          "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。"]);
       return id;
     }
     const {task}=await acceptTask(tx,{requestId:body.requestId,message,sessionId:id},null);
