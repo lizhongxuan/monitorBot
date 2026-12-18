@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, checkedAnswer, currentAction, gatewayAction, gatewayStepName, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -178,6 +178,22 @@ describe("Kiro ACP integration",()=>{
     const read={id:"a",at:2,role:"bot",kind:"activity",tool:{name:"read_file",input:'{"path":"/tmp/canary.txt"}',ok:true}};
     expect(unreadFileNote("第一行是 CANARY",[ask,read] as never)).toBe("第一行是 CANARY");
     expect(unreadFileNote("你好",[{...ask,text:"你好"}] as never)).toBe("你好");
+  });
+  it("K4: a read-only gateway lookup failing after the answer does not mark the chat turn unfinished",()=>{
+    const final={id:"t",at:1,role:"bot",kind:"text",text:"工具连不上，只能先说这些。",turnTerminal:true};
+    const query=(ok:boolean)=>({id:"g",at:2,role:"bot",kind:"activity",tool:{name:"@moni1a2b3c4d/task_progress",input:"{}",ok}});
+    // The Bot answered, then its task_progress lookup failed (gateway offline): the answer stands, the turn is not unfinished.
+    expect(unfinishedAfter([final,query(false)] as never,final as never)).toBeUndefined();
+    // A real operation failing after the answer is still unfinished.
+    const write={id:"w",at:2,role:"bot",kind:"activity",tool:{name:"Write File",input:'{"path":"/work/a.txt"}',ok:false}};
+    expect(unfinishedAfter([final,write] as never,final as never)).toContain("最后一步操作失败了");
+    // A failed lookup does not hide a real op that failed before it.
+    expect(unfinishedAfter([final,write,query(false)] as never,final as never)).toContain("最后一步操作失败了");
+    // A real op that succeeded, then a failed lookup: still fine.
+    expect(unfinishedAfter([final,{...write,id:"w2",tool:{...write.tool,ok:true}},query(false)] as never,final as never)).toBeUndefined();
+    // moni_call wrapping a write (task_dispatch) is a real operation, not a lookup: its failure is still unfinished.
+    const call={id:"c",at:2,role:"bot",kind:"activity",tool:{name:"@moni1a2b3c4d/moni_call",input:JSON.stringify({name:"task_dispatch",arguments:{}}),ok:false}};
+    expect(unfinishedAfter([final,call] as never,final as never)).toContain("最后一步操作失败了");
   });
   it.each([
     ["kiro",true,[...tools,"native:*"]],["kiro",true,[...tools]],["local",false,[]],

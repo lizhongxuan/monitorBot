@@ -240,7 +240,15 @@ export function unfinishedAfter(lines:readonly Entry[],final:Entry|undefined):st
   if(after.some(l=>l.kind==="options" && typeof l.card?.answered==="string" && !/^allow/.test(l.card.answered)))
     return "这件事没有做完：有一步操作被拒绝了，已经做的改动可能被撤回。";
   // A failure it recovered from is not the end; only the last step failing is.
-  if(after.findLast(l=>l.kind==="activity")?.tool?.ok===false)return "这件事没有做完：最后一步操作失败了。";
+  // K4 (real base): a read-only gateway lookup (task_progress, ledger_query …) the Bot ran after its answer is
+  // a query, not an operation — its failure (the gateway offline, say) undoes nothing, so the answer still stands.
+  if(after.findLast(l=>l.kind==="activity" && !readGatewayQuery(l))?.tool?.ok===false)return "这件事没有做完：最后一步操作失败了。";
+}
+
+/** Whether this activity is a read-only gateway tool call (task_progress …): a lookup whose failure leaves no work half-done. */
+function readGatewayQuery(l:Entry):boolean {
+  const own=gatewayStepName(l.tool?.name,l.tool?.input);
+  return !!own && entry(own)?.risk==="read";
 }
 
 /** A card for one of the tool gateways' tools, as each engine names it: mcp__moni1a2b3c4d__task_progress (API engines), @moni1a2b3c4d/task_progress (kiro). */
