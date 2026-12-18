@@ -65,8 +65,10 @@ export function unknownRatio(why: string): Ratio { return { num: null, den: null
 // Late = delivered after the due time, or still not finished at it. Finished without a result record is a
 // missing receipt (U and gap 1), not a late delivery.
 const UNFINISHED: readonly ItemStatus[] = ["QUEUED", "RUNNING", "PAUSING", "PAUSED", "NEEDS_CONFIRM", "CHECKING"];
-const late = (i: Intake, t: ItemEvidence, asOf: Date) =>
-  t.deliveredAt ? t.deliveredAt.getTime() > i.dueAt.getTime() : UNFINISHED.includes(t.status) && asOf.getTime() > i.dueAt.getTime();
+// After a revision on a delivered result the due time of the new version is not recorded, so lateness is not judged
+// there (the revision itself decides: correction F, reason unknown U).
+const late = (i: Intake, t: ItemEvidence, asOf: Date) => t.revisedAfterResult === "none" &&
+  (t.deliveredAt ? t.deliveredAt.getTime() > i.dueAt.getTime() : UNFINISHED.includes(t.status) && asOf.getTime() > i.dueAt.getTime());
 
 /** Design 3.2: F first, then X, then S; U is whatever the evidence cannot decide. */
 export function classify(i: Intake, asOf: Date): Classified {

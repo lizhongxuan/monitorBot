@@ -85,6 +85,9 @@ describe("F is judged first", () => {
   it("a correction whose reason is unknown: U, never F and never S", () => {
     expect(verdict(intake({}, [item({ revisedAfterResult: "unknown" })]))).toBe("U");
   });
+  it("reopened by a revision of unknown reason and open past the first due time: U (the new version's due time is unknown)", () => {
+    expect(verdict(intake({}, [item({ revisedAfterResult: "unknown", status: "RUNNING", acceptance: null, result: false, deliveredAt: null })]))).toBe("U");
+  });
   it("an added requirement after delivery, then passed: S", () => {
     expect(verdict(intake({}, [item({ revisedAfterResult: "addition" })]))).toBe("S");
   });
