@@ -137,6 +137,17 @@ export function selectionRuleField(spec: string): string | undefined {
   return effective(spec)?.simple?.terms.field;
 }
 
+/**
+ * R3b 2.2: the table the row check judges, as the owner pasted it (header and rows of the simple rule, or the rule
+ * table block itself), for the sub-Bot's first message when the planner's brief did not copy it.
+ */
+export function selectionTable(spec: string): string | undefined {
+  const now = effective(spec);
+  if (now?.simple) return [now.simple.header, ...now.simple.lines].join("\n");
+  const check = now?.check;
+  return check && "source" in check ? check.source : undefined;
+}
+
 export function selectionRuleWords(spec: string): string | undefined {
   const s = effective(spec)?.simple;
   if (!s) return;

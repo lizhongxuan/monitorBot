@@ -2442,6 +2442,37 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
 
+  // R3b 2.2: with a brief the sub-Bot's message carries no 需求, so a row-checked task depended on the planner copying
+  // the table into its brief. The server attaches the table it judges, as the owner pasted it, when the brief lacks it.
+  it("R3b 2.2: a row-checked task's first message carries the owner's table whatever the brief copied", async () => {
+    const sub = fake.hooks.sub;
+    const seen: string[] = [];
+    const rule = "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。";
+    const rows = ["行标\t客户\t序号\t更新时间", "A\t附表甲\t10\t2026-01-01T00:00Z", "B\t附表甲\t9\t2026-01-01T00:00Z"];
+    plans.set("附表甲", () => ({ capability: "table-attach", subBot: spec("table-attach"), brief: { goal: "按规则选行，写 result.json", done: "result.json 写好" },
+      acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }));
+    plans.set("[附表乙]", () => ({ capability: "plain-writer", subBot: spec("plain-writer"), brief: { goal: "写 a.md", done: "a.md 存在" },
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    fake.hooks.sub = (soul, text, ws, latest) => {
+      if (text.includes("附表")) seen.push(text);
+      return text.includes("附表甲") ? { files: { "result.json": '{"keep":["B"],"review":[],"ask":false}' }, reply: "已保存。" }
+        : text.includes("[附表乙]") || text.includes("写 a.md") ? { files: { "a.md": "hello plain" }, reply: "已保存。" } : sub(soul, text, ws, latest);
+    };
+    try {
+      const t = await accept(rule + "\n" + rows.join("\n"));
+      const plain = await accept("[附表乙] 写一个 a.md，内容是 hello plain");
+      for (const v of await settle([t.id, plain.id])) expect(v?.status, v?.summary).toBe("DONE");
+      // The first message the sub-Bot got for it: with a brief (说明) the table is attached; without one the 需求 has it.
+      const first = seen.find(s => s.startsWith("新任务 " + t.receipt))!;
+      expect(first, JSON.stringify(seen.map(s => s.slice(0, 200)))).toBeDefined();
+      for (const r of rows) expect(first).toContain(r);
+      if (first.includes("说明：")) expect(first).toContain("需求里的表（服务端原样附上，按它选行）：\n" + rows.join("\n"));
+      else expect(first).toContain("需求：\n");
+      // A task with no row check gets no table.
+      expect(fake.messages.find(m => m.text.includes("说明：要做什么：写 a.md"))?.text ?? "").not.toContain("服务端原样附上");
+    } finally { fake.hooks.sub = sub; }
+  }, 90_000);
+
   // R3b N1 (probe Pb): the planner named three tasks of one conversation alike, so nothing told them apart.
   it("R3b N1: a title moni gives that a recent task already has is numbered; another title is kept as it is", async () => {
     plans.set("[同名]", () => ({ title: "同名的整理", capability: "plain-writer", subBot: spec("plain-writer"),

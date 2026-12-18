@@ -37,7 +37,7 @@ import {
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
 import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
-import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
+import { selectionForTask, selectionRuleWords, selectionTable } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
 import { inputInstructions, type TaskInput } from "../task-inputs.ts";
@@ -1258,10 +1258,14 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   const cap = (await tx.query<{ capability: string }>(`SELECT b.capability FROM monitor_tasks t JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id
     WHERE t.id=$1`, [taskId])).rows[0]?.capability;
   const requirement = taskInstruction(spec);
+  // R3b 2.2: with a brief the requirement is not attached, so a row-checked task depended on the planner copying the
+  // table. The table the server judges goes along as the owner pasted it unless every line of it is in the brief.
+  const judged = rows && description ? selectionTable(spec) : undefined;
+  const table = judged && !judged.split("\n").every(l => description!.includes(l.trim())) ? `\n\n需求里的表（服务端原样附上，按它选行）：\n${judged}` : "";
   const lessons = cap ? await lessonBrief(tx, cap, { spec: requirement, checks: c.checks }, learning) : NO_LESSONS(learning);
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
-    (brief ? `\n\n${brief}\n` : "") +
+    (brief ? `\n\n${brief}\n` : "") + table +
     sandboxHint(c.workspace_path) + SCRATCH_RULE + (ledger ? "\n" + reportRule(await subBotEngine(tx, taskId)) : "") + SUB_BOT_RULES +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
     (description ? amendment : `\n\n需求：\n${requirement}`);
