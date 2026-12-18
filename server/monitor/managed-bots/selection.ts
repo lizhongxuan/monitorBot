@@ -92,6 +92,23 @@ const format = "结果须为单个 JSON 对象，keep 和 review 是互不重复
  */
 export const selectionContract = (path: string) =>
   `服务端会独立核对 ${path}：写成一个 JSON 对象 {"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}，只有这三个字段；行标照原表写成字符串，keep 和 review 不重复。`;
+
+/**
+ * Flywheel S1 (real base, r04): the main Bot's own check.mjs expected result.json to be an array while the server's
+ * row check needs {keep, review, ask}; no file could pass both, so every rework failed one of them. When the server
+ * judges a file's rows, the plan's own checks may still ask that it exists or contains a text, but not judge its
+ * shape or read it in a script. These are the plan's problems, sent back to the main Bot as a correction.
+ */
+export function selectionClashes(plan: { checks: { kind: string; path?: string }[]; files?: { name: string; content: string }[] }, path: string): string[] {
+  const shape = `${path} 由服务端按 {"keep":[...],"review":[...],"ask":false} 独立核对`;
+  const out: string[] = [];
+  for (const [i, c] of plan.checks.entries())
+    if (c.path === path && !["file_exists", "file_contains", "row_selection"].includes(c.kind)) out.push(`acceptance.checks[${i}]: ${shape}，不要再用 ${c.kind} 检查它（可以删掉这条）`);
+  const name = path.split("/").at(-1)!;
+  for (const f of plan.files ?? [])
+    if (f.content.includes(name)) out.push(`acceptance.files（${f.name}）读了 ${path}：${shape}，检查脚本里不要再读它（这条检查可以删掉），brief 里也照这个格式交代`);
+  return out;
+}
 export function selectionProblem(check: SelectionCheck, text: string): string | undefined {
   // Three flat properties, no duplicate keys, hidden extra fields or nested objects.
   let obj;

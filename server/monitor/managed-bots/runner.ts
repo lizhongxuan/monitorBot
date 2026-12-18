@@ -35,7 +35,7 @@ import {
   acceptedDir, CHANGED_AFTER_CHECK, checkKey, checkName, checksDirOf, freezeCheckFiles, INPUTS_CHANGED, inputChanges, keepAccepted, UNISOLATED, verificationInputs, verify as verifyArtifacts,
   type CheckResult, type Verdict, type VerifyOptions,
 } from "./acceptance.ts";
-import { selectionName, selectionRepair } from "./selection.ts";
+import { selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
 import { PLANNER_SOUL, plannerOf } from "./planner.ts";
@@ -919,6 +919,13 @@ export async function enqueueManaged(tx: StoreTransaction, kind: string, input: 
 // ----- task.assign -----
 
 // R9: { ask } when the main Bot could not tell what to do; nothing is sent to a sub-Bot then.
+/** Flywheel S1 (r04): the planner is told up front which file the server judges and in what shape, so its own checks and brief agree. */
+function rowCheckNote(kind: string, spec: string): string {
+  if (kind === "monitor" || kind === "triage.run") return "";
+  const s = selectionForTask(spec);
+  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}你的检查不要再判断 ${s.path} 的格式或内容，也不要写读它的检查脚本；brief 里照这个格式交代。` : "";
+}
+
 /** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */
 export type SelectionOutcome = "row_selection" | "none" | { unread: string };
 type Assigned = { plan: Plan; spec: SubBotSpec | null; selection?: SelectionOutcome } | { ask: string; selection?: "ask" };
@@ -963,7 +970,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
       existing: await database.transaction(user, existingBots), sources: await sourceListing(deps.root, task.spec),
       ...(task.kind === "monitor" ? { monitor: { everyMinutes: task.watch_every_minutes ?? DEFAULT_WATCH_MINUTES } } : {}),
       ...(task.kind === "triage.run" ? { triage: { capability: TRIAGE_CAPABILITY } } : {}) }) +
-      (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : ""),
+      (round ? await database.transaction(user, tx => trialRedesignNote(tx, p.taskId)) : "") + rowCheckNote(task.kind, task.spec),
     parse: async text => {
       const parsed = parsePlan(text);
       if ("problems" in parsed) return parsed;
@@ -988,6 +995,8 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         if (selection && "unread" in selection) selected = { unread: selection.unread };
         else if (selection) {
           if (parsed.plan.checks.length >= 16) return { problems: ["逐组去重需要预留一项服务端验收，其他检查最多 15 项"] };
+          const clashes = selectionClashes(parsed.plan, selection.path);
+          if (clashes.length) return { problems: clashes };
           parsed.plan.checks.push(selection);
           selected = "row_selection";
         }
