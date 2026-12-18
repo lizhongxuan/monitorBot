@@ -2107,6 +2107,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const sentence = plain.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
     expect(sentence).toContain('{"kind":"watch","quote":"原文","minutes":整数}');
     expect(sentence).toContain("有变化告诉我，每 N 分钟");
+    // Smoke run 1 (R1c): without this the planner folded the pick into the watch, and no result depended on anything.
+    expect(sentence).toContain("那件事照常单独一项 task，跟进另加这一项 watch，quote 只摘跟进那句");
     expect(sentence).toContain("检查什么取对话里已经说过的测试或命令");
     expect(sentence).toContain("截止不用问");
     expect(sentence).toContain("都能从对话确定就直接建，不反问");
