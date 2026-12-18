@@ -3892,7 +3892,7 @@ function liveAlertHtml(){
   const L=db.live;
   if(!L)return '';
   const impact=liveFollowing()&&L.fri==='fail'?`<span class="live-impact">${esc(LIVE_IMPACT)}</span>`:'';
-  return `<div class="chat-bubble"><div class="bubble"><small class="live-kind">异常</small><b>${esc(LIVE_WATCH)} · 发现问题</b><br>退款审批测试：提交审批后 30 秒没等到结果${impact}<span class="live-go">${link('查看任务','roleTaskOpen:'+LIVE_JOB)}</span></div></div>`;
+  return `<div class="chat-bubble"><div class="bubble"><small class="live-kind">异常</small><b>${esc(LIVE_WATCH)} · 异常</b><br>退款审批测试：提交审批后 30 秒没等到结果${impact}<span class="live-go">${link('查看任务','roleTaskOpen:'+LIVE_JOB)}</span></div></div>`;
 }
 // 复验通过后照常再写一条「已恢复正常」（原有行为，不为生命感去掉）。9:12 那条不再补字，免得两行说同一件事（C2）。
 function liveRecoverHtml(){
@@ -3902,7 +3902,7 @@ function liveRecoverHtml(){
 }
 const liveTellData=id=>{
   const L=db.live;
-  if(id==='liveAlert')return {tone:'alert',time:'周五 09:12',head:'异常',title:LIVE_WATCH+' · 发现问题'};
+  if(id==='liveAlert')return {tone:'alert',time:'周五 09:12',head:'异常',title:LIVE_WATCH+' · 异常'};
   if(id==='liveRecover')return L&&L.fri!=='fail'?{tone:'restored',time:L.fri==='mid'?'周五 09:16':'周五 09:22',head:'恢复',title:LIVE_WATCH+' · 已恢复正常'}:undefined;
 };
 ROLE_KINDS.add('live');
@@ -3929,7 +3929,7 @@ Object.defineProperty(WORK_SEED,LIVE_JOB,{enumerable:true,get(){
       {text:linked?`检查什么：退款、查单测试有变化就告诉你。\n这是这次交办里新建的检查，不是原来就在跑的监控。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n到什么时候：明天（周五）10:00，到点就停。\n挑流程的结果依赖这项检查，它变了会在提醒和下次回复里说。`
         :`检查什么：退款、查单测试有变化就告诉你。\n多久查一次：本机运行时每 5 分钟。关机时不查。\n原话只说了「明天演示」，没写几点，所以不定截止，也不把挑流程的结果连到这项检查上。`}),
     W('moni','12/18 09:12','done','检查没通过 · 已提醒你',linked?'你那条多一行影响说明':'原提醒照常发出',
-      {text:linked?'提醒的标题和正文照检查结果写，没改：「'+LIVE_WATCH+' · 发现问题」。\n你那条下面多一行：'+LIVE_IMPACT+'\n这一行是读的时候现算的，不写进提醒正文。':'提醒的标题和正文照检查结果写：「'+LIVE_WATCH+' · 发现问题」。没有关联，所以不带影响说明。'})
+      {text:linked?'提醒的标题和正文照检查结果写，没改：「'+LIVE_WATCH+' · 异常」。\n你那条下面多一行：'+LIVE_IMPACT+'\n这一行是读的时候现算的，不写进提醒正文。':'提醒的标题和正文照检查结果写：「'+LIVE_WATCH+' · 异常」。没有关联，所以不带影响说明。'})
   ];
   if(late)items.push(W('moni','12/18 09:22','done','复验通过 · 另发了一条「已恢复正常」','9:12 那条不再带影响说明',
     {text:'09:22 复验通过，照常另发一条「'+LIVE_WATCH+' · 已恢复正常」。\n你 09:30 回来时两条都在：9:12 那条只剩原文，不再说可能不成立，也不再补「9:22 复验通过」。'}));

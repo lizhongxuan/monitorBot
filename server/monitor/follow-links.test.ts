@@ -16,7 +16,7 @@ import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
-import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchReminder } from "./follow-links.ts";
+import { endWatchIfDue, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -63,6 +63,14 @@ describe("explicitUntil: only one time the owner wrote counts", () => {
     expect(until("明早十点演示，帮我挑条流程。用之前那条测试每 5 分钟跑一次", "用之前那条测试每 5 分钟跑一次")).toBeUndefined();
     expect(until("明早十点演示，帮我挑条流程。目前有变化就告诉我，每 5 分钟看一次", "目前有变化就告诉我，每 5 分钟看一次")).toBeUndefined();
     expect(until(SAID, "不在这条消息里")).toBeUndefined();
+  });
+  it("review P2-10: a failure reminder says 异常; one written before the rename still counts as a problem", () => {
+    expect(watchReminder("t", 1, 2, "退款测试", false)).toEqual({ dedupeKey: "watch:t:r1:2", title: "退款测试 · 异常" });
+    expect(watchReminder("t", 1, 3, "退款测试", true).title).toBe("退款测试 · 已恢复正常");
+    expect(watchProblem({ kind: "RESULT", title: "退款测试 · 异常", dedupeKey: "watch:t:r1:2" })).toBe(true);
+    expect(watchProblem({ kind: "RESULT", title: "退款测试 · 发现问题", dedupeKey: "watch:t:r1:2" })).toBe(true);
+    expect(watchProblem({ kind: "RESULT", title: "退款测试 · 已恢复正常", dedupeKey: "watch:t:r1:3" })).toBe(false);
+    expect(watchProblem({ kind: "RESULT", title: "退款测试 · 异常", dedupeKey: "result:t" })).toBe(false);
   });
   it("words a deadline from when it was said", () => {
     expect(untilLabel(at("2026-12-18T10:00:00"), thu)).toBe("明天 10:00");
@@ -198,7 +206,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect((await reminders()).some(r => r.impact)).toBe(false);
     const failed = await run(watch!.id, false);
     const mine = (await reminders()).find(r => r.id === failed)!;
-    expect(mine).toMatchObject({ kind: "RESULT", problem: true, title: `${watch!.title} · 发现问题`, body: "node refund-approval.test.mjs：退出码 1" });
+    expect(mine).toMatchObject({ kind: "RESULT", problem: true, title: `${watch!.title} · 异常`, body: "node refund-approval.test.mjs：退出码 1" });
     expect(mine.impact).toMatch(new RegExp(`「${pick!.title}」的结果依赖这项检查，当时的结果是：${RESULT}$`));
     // Facts only (review P0-4): nothing about which way the owner chose since.
     expect(mine.impact).not.toMatch(/演示路线|你选|改选|你现在|改回/);
@@ -427,7 +435,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await pool.query(`ALTER TABLE ${schema}.monitor_follow_links RENAME TO lv1_hidden_links`);
     try {
       const line = (await reminders()).find(r => r.id === failed)!;
-      expect(line).toMatchObject({ problem: true, title: `${watch!.title} · 发现问题` });
+      expect(line).toMatchObject({ problem: true, title: `${watch!.title} · 异常` });
       expect(line.impact).toBeUndefined();
       expect((await tx(t => markReminderRead(t, failed)))).toMatchObject({ state: "READ" });
       const task = (await tx(t => getTask(t, watch!.id)))!;

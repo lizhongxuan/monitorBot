@@ -870,7 +870,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(broken.status).toBe("DONE");
       expect(fake.messages.length).toBe(planned); // no model call
       const reminders = await q<{ title: string }>("SELECT title FROM monitor_reminders WHERE task_id=$1 AND dedupe_key LIKE 'watch:%'", [watched!.id]);
-      expect(reminders.map(r => r.title)).toEqual([expect.stringContaining("发现问题")]);
+      // Review P2-10: what monitoring finds is called 异常.
+      expect(reminders.map(r => r.title)).toEqual([expect.stringMatching(/ · 异常$/)]);
       // Pause stops the checks; resume runs one at once.
       const paused = (await api("POST", `/tasks/${watched!.id}/commands`, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 })).json<{ task: TaskView }>().task;
       expect(paused).toMatchObject({ status: "PAUSED", monitor: { watching: false } });
