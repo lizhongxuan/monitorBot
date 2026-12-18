@@ -3706,6 +3706,10 @@ function chatPage(){
       ${(t.links||[]).map(id=>link(`查看协作对话 · ${id}`,`resumeChat:${id}`)).join('')}
       ${start?link(`加载更早消息 · 还有 ${start} 条`,'earlier','history-load'):''}
       ${chatRuns(t,messages,start,end,`${attachAnswer?bubble(t,latest,messages.length-1):''}${card}`)}
+      ${t.toolsUnavailable?'<p role="status">暂时查不到最新进度，可以先打开任务列表。</p>':''}
+      ${t.outgoing?`<div class="box" role="status">${esc(t.outgoing.text)}<small>${t.outgoing.unknown?'回执待核对':'发送中…'}</small>
+        ${t.outgoing.unknown?btn('重试原消息','retryOriginal','compact'):''}</div>`:''}
+      <!-- 待发送消息独立显示，输入框保留下一句。只有服务端回执能确认已受理。 -->
     </div></div>
     <div class="write-area"><button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="job-return">${isMain(t)?'':taskReturn(t)}</div>${readonly?`<div class="write sub-readonly" role="note"><p>${roleHost.readonlyNote(t)||`这是 ${esc(currentBot().name)} 的子会话，只读。要补充或改方向，回主会话告诉 ${esc(mainBot().name)}。`}</p>${btn('在主会话里说','sayInMain:'+t.id,'primary compact','chat')}</div>`:`<div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
       <div class="composer-line">${square('对话工具与附件','plus','chatTools')}
@@ -5285,6 +5289,8 @@ function health(){
     return `<div class="panel column grow">${tabsBar}<div class="scroll detail">
       <section class="section"><div class="between"><h3>需要关注</h3>${link('通知回执','tab:notifications')}</div>
       ${ops}${issues}
+      ${db.toolsUnavailable?'<p>暂时查不到最新进度。最近一次连接失败，正在等待只读查询验证。</p>':''}
+      ${db.receiptUnknown?'<p>外部通知回执待核对，请先查看渠道记录。渠道受理不代表已读。</p>':''}
       ${!issues&&!ops?'<p>采集与研判正常，暂无受阻检查。</p>':''}</section>
       <div class="between"><h3>最近 24 小时</h3><small>演示快照 · 上海时间 · 非实时</small></div>
       <div class="metrics" style="margin-top:16px">${metric('采集成功率',`${(100*(1-db.failedBatches/db.totalBatches)).toFixed(1)}%`,`${db.totalBatches-db.failedBatches} / ${db.totalBatches} 批`,db.stale||db.offline)}
