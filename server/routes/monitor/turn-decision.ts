@@ -4,7 +4,9 @@ import { redactSecrets } from "./shared.ts";
 import type { TimelineOrder } from "./timeline.ts";
 
 export type WorkItem =
-  | { kind:"task"; quote:string }
+  | { kind:"task"; quote:string; inputs?:number[] }
+  | { kind:"edit"; quote:string; source:number }
+  | { kind:"update"; quote:string; target:number }
   | { kind:"watch"; quote:string; minutes:number }
   | { kind:"monitor"; quote:string; object:string; prior?:string; scope?:string; from?:string; to?:string };
 
@@ -13,10 +15,17 @@ const string = (v:unknown, max:number): v is string =>
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,minutes,object,scope,from,to,prior}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,object,scope,from,to,prior,inputs,source}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if (kind==="task" && size===2) return {kind,quote};
+  if (kind==="task" && size===3 && Array.isArray(inputs) && inputs.length>0 && inputs.length<=16 &&
+      inputs.every(i=>Number.isSafeInteger(i) && i>0) && new Set(inputs).size===inputs.length)
+    return {kind,quote,inputs};
+  if (kind==="edit" && size===3 && typeof source==="number" && Number.isSafeInteger(source) && source>0)
+    return {kind,quote,source};
+  if (kind==="update" && size===3 && typeof target==="number" && Number.isSafeInteger(target) && target>0)
+    return {kind,quote,target};
   if (kind==="watch" && size===3 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
     return {kind,quote,minutes};
   if (kind!=="monitor" || !string(object,120) || size!==3+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
@@ -40,18 +49,24 @@ export function monitorContext(item:Extract<WorkItem,{kind:"monitor"}>, previous
 // Bind each proposal to ordered excerpts of the user's own words.
 export function bindWork(items:WorkItem[], message:string, previous?:string) {
   let offset=0;
+  const updates=new Set<number>();
   for (const item of items) {
     const start=message.indexOf(item.quote,offset);
     if (start<0) return false;
     offset=start+item.quote.length;
+    if (item.kind==="update") {
+      if (items.length===1 || updates.has(item.target)) return false;
+      updates.add(item.target);
+    }
     if (item.kind==="monitor" && monitorContext(item,previous)===undefined) return false;
   }
   return true;
 }
 
 export type Choice =
+  | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
   | { action:"work"; items:WorkItem[] }
-  | { action:"chat" | "preference" | "revoke" | "list" | "retry" }
+  | { action:"chat" | "inspect" | "preference" | "revoke" | "list" | "retry" }
   | { action:"access"; tool:string }
   | { action:"pause" | "resume" | "cancel"; target:number; evidence:string }
   | { action:"clarify"; target:number; option?:number }
@@ -71,10 +86,20 @@ export function readChoice(raw: string): Choice | undefined {
   let value:unknown;
   try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return; }
   if (!value || typeof value!=="object" || Array.isArray(value)) return;
-  const {action,target,text,delta,evidence,order,items,option,tool}=value as Record<string,unknown>;
+  const {action,target,text,delta,evidence,order,items,option,tool,view,start,limit,source:fileSource}=value as Record<string,unknown>;
   // Some models include unused optional fields as null.
   const size=Object.values(value).filter(v=>v!=null).length;
-  if (size===1 && (action==="new" || action==="amend" || action==="chat" || action==="preference" ||
+  if (action==="file") {
+    if (fileSource!=null && (typeof fileSource!=="number" || !Number.isSafeInteger(fileSource) || fileSource<1)) return;
+    const selection=fileSource ? {source:fileSource} : {};
+    const fields=2+Number(fileSource!=null);
+    if (size===fields && (view==="columns" || view==="count")) return {action,view,...selection};
+    if (view!=="preview" || size!==fields+Number(start!=null)+Number(limit!=null)) return;
+    if (start!=null && (typeof start!=="number" || !Number.isSafeInteger(start) || start<1)) return;
+    if (limit!=null && (typeof limit!=="number" || !Number.isSafeInteger(limit) || limit<1)) return;
+    return {action,view,...selection,...(start ? {start} : {}),...(limit ? {limit} : {})};
+  }
+  if (size===1 && (action==="new" || action==="amend" || action==="chat" || action==="inspect" || action==="preference" ||
       action==="revoke" || action==="list" || action==="retry")) return {action};
   if (size===2 && action==="work" && Array.isArray(items) && items.length>0 && items.length<=12) {
     const plan=items.map(workItem);

@@ -116,10 +116,11 @@ function mergeRecent(current: ChatDetail | undefined, next: ChatDetail): ChatDet
 }
 
 // Keep incremental Markdown renders local to the active bubble. Only history supplies the final message.
-function StreamingReply({ id, turn, name, transcript, follow }: {
-  id: string; turn: string; name: string; transcript: RefObject<HTMLDivElement | null>; follow: boolean;
+function StreamingReply({ id, turn, name, transcript, follow, progress }: {
+  id: string; turn: string; name: string; transcript: RefObject<HTMLDivElement | null>; follow: boolean; progress: string | undefined;
 }) {
-  const [text, setText] = useState("");
+  const [live, setText] = useState("");
+  const text = live || progress;
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
     const source = chatApi.stream(id, turn);
@@ -137,7 +138,7 @@ function StreamingReply({ id, turn, name, transcript, follow }: {
     const root = transcript.current;
     if (root && follow && text) root.scrollTop = root.scrollHeight;
   }, [text, follow, transcript]);
-  if (!text) return <p className="mb-progress" role="status">{name} 正在回复…</p>;
+  if (!text) return <p className="mb-progress" role="status">等待 {name} 回复…</p>;
   return <article className="mb-reply mb-streaming" aria-busy="true" aria-live="off">
     <span className="mb-bot"><Icon name="bot" /></span>
     <div><b className="mb-who">{name}</b><MarkdownReply content={text} /></div>
@@ -469,6 +470,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   const empty = !unplacedAccess.length && !chat?.pending && !stopped.length && (isMain ? mainResolved : !!row?.direct) && !chat?.messages.length && !showReminder && !outbound.length && !busy && !reminder.error && !cards.some(m => !(m.kind === "ended" && m.unseen)) && !revising;
   const blocked = chat && !["READY", "FAILED"].includes(chat.status);
   const paused = chat?.status === "WAITING_APPROVAL";
+  const activeStreams = new Map((readOnly?[]:chat?.streams??[]).map(x=>[x.id,x]));
   const streaming = chat?.status === "WORKING" && !readOnly ? chat.liveTurn : undefined;
   const lastStream = useRef<string | undefined>(undefined);
   const autoWaiting = !!chat?.routing?.length || chat?.status === "WORKING" || chat?.status === "SUBMITTING";
@@ -780,7 +782,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       if (text.trim() === body.message) setText("");
     }
     // Detach context now. A later response must never clear the next quote or draft.
-    if (reply && (!retry || (body.replyTo?.text === reply.text && body.replyTo.author === reply.author)))
+    if (reply && (!retry || (body.replyTo?.text === reply.text && body.replyTo.author === reply.author &&
+        body.replyTo.file?.deliveryId === reply.file?.deliveryId && body.replyTo.file?.index === reply.file?.index)))
       saveReply(inputKey, null);
     if (body.eventId && body.eventId === eventId) quoteEvent("");
     if (!retry) field.current?.focus({preventScroll:true});
@@ -798,10 +801,10 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     if (!isMain && !chat) { setProblem("这个子会话还没开始，稍后再试。"); return; }
     if (reply && raw === text) {
       if (tool?.attachment || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再回复。"); return; }
-      const { author, text: excerpt } = reply;
+      const { author, text: excerpt, file } = reply;
       const requestId = beginMessage(inputKey, message, false);
       const chatId = chat?.id ?? mainId;
-      postMessage({ ...(chatId ? {chatId} : {}), message, replyTo: {author, text: excerpt}, requestId });
+      postMessage({ ...(chatId ? {chatId} : {}), message, replyTo: {author, text: excerpt, ...(file ? {file} : {})}, requestId });
       return;
     }
     if (isMain && !revising && eventId && raw===text) {
@@ -1074,7 +1077,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       try {
         const next = await chatApi.history(chat.id);
         if (cancelled || rev !== sessionRevision.current) return;
-        if (next.updatedAt !== chat.updatedAt || next.lookingUp !== chat.lookingUp || next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id || next.messages.some(m => m.files && !chat.messages.some(old => old.id === m.id))) setChat(mergeRecent(chat, next));
+        if (JSON.stringify(next.streams)!==JSON.stringify(chat.streams) || next.updatedAt !== chat.updatedAt || next.lookingUp !== chat.lookingUp || next.toolsUnavailable !== chat.toolsUnavailable || next.status !== chat.status || next.pending?.id !== chat.pending?.id || next.messages.at(-1)?.id !== chat.messages.at(-1)?.id || next.messages.some(m => m.files && !chat.messages.some(old => old.id === m.id))) setChat(mergeRecent(chat, next));
       } catch (e) { if (!cancelled) revoke(e); }
     };
     if (missingDelivery) void pollHistory();
@@ -1237,20 +1240,22 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     : t.type === "setting" ? void (location.hash = mineHash("settings", t.id.replace(/[^a-z0-9_-]/gi, "_")))
     : t.type === "plugin" ? void (location.hash = mineHash("sources", t.id))
     : t.type === "tool" ? void (location.hash = mineHash("tools", t.id)) : go("reviews");
-  function quoteMessage(content: string, author: string, mine = false, confirmationId?: string, startIssueId?: string) {
+  function quoteMessage(content: string, author: string, mine = false, context: Omit<DraftReply,"author"|"text"> = {}) {
     const main = isMain || readOnly;
     if (main && revising) stopRevise();
     if (main && eventId) quoteEvent("");
     const chars = Array.from(content);
     saveReply(main ? scope + "input:main" : inputKey, {
-      ...(confirmationId ? {confirmationId} : {}), ...(startIssueId ? {startIssueId} : {}),
+      ...context,
       author: mine ? "我" : author, text: chars.length > 4000 ? chars.slice(0, 3999).join("") + "…" : content,
     });
     if (readOnly) void toMain().then(focusEnd);
     else focusEnd();
   }
   function messageTools(content: string, at: string, author = name, mine = false, confirmationId?: string, startIssueId?: string) {
-    const onReply = () => quoteMessage(content, author, mine, confirmationId, startIssueId);
+    const onReply = () => quoteMessage(content, author, mine, {
+      ...(confirmationId ? {confirmationId} : {}), ...(startIssueId ? {startIssueId} : {}),
+    });
     return <MessageTools content={content} at={at} onReply={onReply} disabled={locked}
       onEdit={mine && !readOnly && !text.trim() && content.length <= 4000 ? () => fill(content) : undefined} onError={setProblem} />;
   }
@@ -1400,6 +1405,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
                     : part === "「重试」" ? <span className="retry-word" key={i}>{part}</span> : part)}</div>
                   <SourceDetails label="错误详情"><code>{m.startIssue.detail}</code></SourceDetails>
                 </div> : m.role === "ASSISTANT" ? assistantReply(m.id, m.content) : m.content}{refs(m.references, true)}
+                {m.filePreview && <div className="mb-markdown"><pre tabIndex={0}>{m.filePreview}</pre></div>}
                 {m.id === chat?.toolsUnavailable && <small className="mb-receipt" role="status">
                   {!/工具没连上|查不到.{0,8}进度/.test(m.content) && "暂时查不到最新进度，可以先"}
                   <button className="text-link" onClick={() => showList()}>打开任务列表</button>
@@ -1409,9 +1415,11 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               {messageTools(m.content, m.createdAt, authorOf(m), m.role === "USER" && m.id !== activeTask?.id, undefined, m.startIssue ? m.id : undefined)}
             </article>)(m.role === "ASSISTANT" && all[i - 1]?.role === "ASSISTANT" && all[i - 1]?.id !== workerReportId && !placed?.at[i]?.length && !reports.at[i]?.length)}
             {m.files?.map((file, index) => <DeliveredFile key={index} id={m.id} index={index} name={file}
-              at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m))} />)}
-            {chat && m.id === streaming && <StreamingReply id={chat.id} turn={m.id} name={name}
-              transcript={transcript} follow={atBottom} />}
+              at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m), false, {file:{deliveryId:m.id,index}})} />)}
+            {chat && (activeStreams.has(m.id)||m.id===streaming) && (activeStreams.get(m.id)?.queued
+              ? <p className="mb-progress" role="status">已接收，等待执行…</p>
+              : <StreamingReply id={chat.id} turn={m.id} name={name} progress={activeStreams.get(m.id)?.progress??(m.id===streaming?chat.liveProgress:undefined)}
+                transcript={transcript} follow={atBottom} />)}
             {chat?.routing?.includes(m.id) && <p className="mb-progress" role="status">{name} 正在回复…</p>}
           </Fragment>)}
           {/* Reminders newer than every message come after the conversation (UI P2-6), and only until a newer message arrives. */}

@@ -12,10 +12,12 @@ export type ChatReference = {
   id: string;
   title: string;
 }
-export interface MessageQuote { author: string; text: string }
+export interface MessageQuote { author: string; text: string; file?: { deliveryId: string; index: number } }
 export interface ChatMessage {
   /** Names in delivery order. The message id and index address the server-verified file. */
   files?: string[];
+  /** Local, inert text. Never copied into the next model turn or a message quote. */
+  filePreview?: string;
   startIssue?: { detail: string; retryable: boolean };
   replyTo?: MessageQuote;
   id: string;
@@ -45,13 +47,13 @@ export type ChatAction = { id: string; turnId: string } & (
   | { kind: "permission"; tool: string; input: string; canAllow: boolean }
   // plain (design round 11, "子 Bot 说做不下去" cards): the one line in view. plainBy: moni wrote it, or it is the
   // first sentence of the sub-Bot's words (moni could not answer in time).
-  | { kind: "question"; title: string; detail: string; options: string[]; plain?: string; plainBy?: "moni" | "first-sentence" }
+  | { kind: "question"; questions?:import("./question-set").Question[]; title: string; detail: string; options: string[]; plain?: string; plainBy?: "moni" | "first-sentence" }
 );
 export type ChatDecision = { actionId: string } & (
   | { behavior: "allow" | "deny" }
   | { behavior: "answer"; message: string }
 );
-export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; liveTurn?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
+export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
 export interface ChatAttachment { name:string; mime:string; data:string }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, canReplaceLookup, checkedAnswer, savedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, canReplaceLookup, chatTranscript, checkedAnswer, savedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -13,13 +13,13 @@ const card={...ask,card:permission};
 
 describe("Kiro ACP integration",()=>{
   afterEach(()=>vi.restoreAllMocks());
-  it("R9 (real base, DeepSeek ask_user): a structured one-question card is a question with its choices; two questions are not read",()=>{
+  it("R9 (real base, DeepSeek ask_user): a structured one-question card is a question with its choices; multiple questions keep their own choices",()=>{
     const q=(questions:object[])=>({...ask,card:{title:"Your bot has a question",subtitle:"任务文件夹是哪个路径？",options:[],requestId:"r9",requestType:"question",
       questionRequest:{version:1,questions}}});
     const one=[{question:"任务文件夹是哪个路径？",header:"任务文件夹",options:[{label:"就在当前工作文件夹里新建一个",description:"…"}]}];
     expect(currentAction([parent,q(one)] as never,"t","th",profile as never)).toMatchObject({kind:"question",title:"Your bot has a question",
       detail:"任务文件夹是哪个路径？",options:["就在当前工作文件夹里新建一个"]});
-    expect(currentAction([parent,q([...one,...one])] as never,"t","th",profile as never)).toBeUndefined();
+    expect(currentAction([parent,q([...one,...one])] as never,"t","th",profile as never)).toMatchObject({kind:"question",questions:[one[0],one[0]].map(q=>({question:q!.question,options:q!.options}))});
   });
   it("R5 merge: reads Kiro's generic shell card from its command activity, answerable only when the card shows that command",()=>{
     const command="cd /work/t1 && ls -la && cat -A in.csv | head -50";
@@ -457,7 +457,7 @@ describe("Kiro ACP integration",()=>{
     expect(first).toMatchObject({status:"WORKING",answer:"刚才没回上，换了个默认设置再发一次，稍等。",run:{fallback:"this-turn-default",since:10,request:"q2"}});
     // The thread moves to the same model without a level, and the same message goes out once with its own sendId.
     expect(patches).toEqual([{modelSelection:{instanceId:"kiro",model:"claude-haiku-5.5"},requireAvailableModel:false}]);
-    expect(sends).toEqual([{threadId:"thread",text:"只回复 OK",sendId:"this-turn-default"}]);
+    expect(sends).toEqual([{threadId:"thread",answer:"never",text:"只回复 OK",sendId:"this-turn-default"}]);
     // The lowered thread is read as this turn's (not "原线程使用不同的模型"), and the reply is the result.
     expect(await nativeTurn(origin,{...call,run:first.run!})).toMatchObject({status:"READY",answer:"OK"});
     expect(sends).toHaveLength(1);
@@ -477,6 +477,30 @@ describe("Kiro ACP integration",()=>{
     const refused=await nativeTurn(origin,call);
     expect(refused.status).toBe("FAILED");
     expect(refused.answer).toContain("这次没回上：kiro 刚启动，还没准备好");
+  });
+
+  it("keeps the public lead-in on refresh without changing the terminal answer or leaking other items", async () => {
+    const lead="我先找一下这个文件。", explanation="核对".repeat(75)+"。";
+    const result=await nativeSettle(origin,{...send,keepProgress:true},{
+      run:{since:1,steps:[]},thread:send.thread,
+      job:{threadId:send.thread,state:"completed",nodes:[],roots:[]},
+      ordered:[
+        {id:"q",at:1,role:"user",kind:"text",sendId:send.turnId,text:"查一下"},
+        {...parent,id:"old",kind:"text",requestMessageId:"other",text:"另一个问题"},
+        {...parent,id:"a",kind:"text",text:lead},
+        {...parent,id:"b",at:2,kind:"text",text:"<think>hidden"},
+        {...parent,id:"c",at:3,tool:{name:"read",output:"private"}},
+        {...parent,id:"d",at:4,kind:"text",text:explanation+"<｜DSML｜internal"},
+        {...parent,id:"f",at:5,kind:"text",text:"已核对。",turnTerminal:true,turnSucceeded:true},
+      ],
+    });
+    expect(result).toMatchObject({status:"READY",answer:"已核对。",raw:"已核对。"});
+    const full=lead+"\n\n"+explanation+"\n\n已核对。";
+    expect(chatTranscript("已核对。",result.run)).toBe(full);
+    expect(chatTranscript(full,result.run)).toBe(full);
+    const legacy={since:1,steps:sourceSteps([{...parent,kind:"text",text:lead}])};
+    expect(chatTranscript("找到了。",legacy)).toBe(lead+"\n\n找到了。");
+    expect(chatTranscript(lead+" 找到了。",legacy)).toBe(lead+" 找到了。");
   });
 
   it("requires a successful public read from the current request before reporting news", async () => {

@@ -28,13 +28,38 @@ export function refuse(statusCode:number,message:string):never {
   throw Object.assign(new Error(message),{statusCode});
 }
 
+/** Only an explicit client rejection proves that no work started. Never surface the raw upstream body. */
+export class NativeHttpError extends Error {
+  readonly statusCode:number;
+  readonly rejected:boolean;
+  readonly upstreamStatus:number;
+  readonly retryAfter:number|undefined;
+  constructor(upstreamStatus:number, retryAfter?:number) {
+    const messages:Record<number,string>={
+      400:"请求格式不受支持，请检查消息或附件。",401:"助手连接已失效，请重新登录。",
+      403:"当前助手没有执行这项操作的权限。",404:"找不到对应的助手或会话。",
+      409:"当前操作与会话状态冲突，请刷新后重试。",413:"消息或附件过大，请缩小后重试。",
+      415:"不支持此附件格式。",429:retryAfter ? `请求过于频繁，请在 ${retryAfter} 秒后重试。` : "请求过于频繁，请稍后重试。"
+    };
+    super(messages[upstreamStatus] ?? "助手暂时无法确认请求结果。");
+    this.upstreamStatus=upstreamStatus;
+    this.retryAfter=retryAfter;
+    this.rejected=upstreamStatus>=400 && upstreamStatus<500 && upstreamStatus!==408;
+    this.statusCode=this.rejected ? upstreamStatus : 503;
+  }
+}
 export async function native<T>(origin:string,path:string,body?:object,method="POST"):Promise<T> {
   const response=await fetch(origin+"/api/"+path,{
     redirect:"error",credentials:"omit",signal:AbortSignal.timeout(10000),
     headers:{Origin:origin,"Content-Type":"application/json"},
     ...(body?{method,body:JSON.stringify(body)}:{})
   }).catch(()=>refuse(503,"本机助手服务暂时无法连接，请稍后重试。"));
-  if (!response.ok) refuse(response.status===409?409:502,"助手未接受请求，请检查模型、授权或当前任务。");
+  if (!response.ok) {
+    const value=response.headers.get("retry-after");
+    const seconds=value && (/^\d+$/.test(value) ? Number(value) : Math.ceil((Date.parse(value)-Date.now())/1000));
+    await response.body?.cancel().catch(()=>{});
+    throw new NativeHttpError(response.status,typeof seconds==="number" && Number.isSafeInteger(seconds) && seconds>0 ? seconds : undefined);
+  }
   return response.json() as Promise<T>;
 }
 
@@ -84,6 +109,7 @@ export async function engines(origin:string,{waitKiroMs=0,refreshKiro=false}={})
     }));
 }
 export interface Upstream {
+  mainThreadId?:string;
   id:string; name:string; approvalMode:string; soul?:string; computer?:string; browser?:boolean; browserProfile?:string;
   busy?:boolean; autoApprove?:boolean; alwaysAllow?:string[]; toolScope?:{allow?:string[];deny?:string[]}; cwd?:string|null;
   modelSelection:{instanceId:string;model:string;effort?:string;variant?:string};

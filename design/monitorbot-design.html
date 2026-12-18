@@ -1160,7 +1160,10 @@ button.work-head:focus-visible{outline:2px solid var(--violet);outline-offset:1p
 .chat-file { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: min(100%, 248px); padding: 5px 11px 5px 6px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); font-size: 13.5px; line-height: 20px; font-weight: 550; }
 .chat-file b { flex: none; border-radius: 6px; background: var(--soft); color: var(--violet); min-width: 30px; padding: 0 4px; text-align: center; font-size: 10px; line-height: 26px; }
 .chat-file span { min-width: 0; overflow-wrap: anywhere; }
-.chat-main .file-message > .msg-tools { opacity: 1; pointer-events: auto; }
+.chat-main .file-message { width: fit-content; max-width: 100%; }
+@media (hover: hover) {
+  .chat-main .file-message:not(:hover):not(:has(:focus-visible)) > .msg-tools { opacity: 0; pointer-events: none; }
+}
 .chat-main .msg-tools .file-action { display: inline-flex; align-items: center; gap: 3px; width: auto; min-height: 26px; padding: 0 5px; border-radius: 7px; color: var(--violet); font-size: 12px; font-weight: 550; text-decoration: none; }
 .chat-main .msg-tools .file-action:hover { background: var(--soft); }
 .work-page{display:grid;gap:10px}
@@ -1721,7 +1724,12 @@ db.profiles??=['demo-user-01','demo-user-02'].map((id,i)=>({id,sourceId:`SIM-${i
   // 最终复查示例：验收通过但子 Bot 说没做成的，标题里单独算；Kiro 强度没设上时那一轮用默认强度并说明。
   if(!db.fileDeliverySeed){
     mainChat().messages.push(['me','帮我生成一份随机数据 CSV。',null,null,'09:45'],
-      ['bot','CSV 文件已做好，包含 id、name、age、city、score 这 5 列。','delivery',null,'09:46']);
+      ['bot','CSV 文件已做好，包含 id、name、age、city、score 这 5 列。','delivery',null,'09:46'],
+      ['me','刚才的表加一列部门。',null,null,'09:47'],
+      ['bot','我会在「生成随机内容 CSV」里修改 random.csv，保留原文件。',null,null,'09:47'],
+      ['bot','第 2 版已做好，新增了部门列。原版仍可从上面的文件卡下载。','delivery',2,'09:48'],
+      ['me','再用新版单独做一份统计。',null,null,'09:49'],
+      ['bot','已另建统计任务，将使用 random.csv 第 2 版的副本。',null,null,'09:49']);
     db.fileDeliverySeed=true;
   }
   if(!db.finalSeed){
@@ -1794,6 +1802,7 @@ function seedAgentTasks(){
        ['bot','已把两条风险移到开头，5 条完成项保留在后面。`周报素材.md` 已保存并通过检查。',null,null,'09:16']],{ago:120})
   ];
 }
+// 已有上下文能答就直接答。需要实际执行就登记任务，同一在办成果的补充沿用原任务。
 // 主对话直接执行的查询无需另建子会话。
 function subFor(j){
   if(!db.bots.find(b=>b.id===j.bot)?.sub)return mainChat();
@@ -2485,6 +2494,15 @@ function roleRepairCard(){
     <small>先不改：保留 60 分的提醒线，这条监控显示「数据中断」，等你改主意。改提醒条件每次都要你点头。</small>`)}
     ${done?`<p class="picked">${done==='yes'?'你答了：同意修改 · 已生效':'你答了：先不改 · 这条监控显示「数据中断」'}</p>`:''}`);
 }
+// 同一轮的多题澄清一次提交。每个回复在原消息下独立更新，附件仍只在完成后展示。
+function groupedQuestions(){
+  return `<fieldset class="stack tight"><legend>导出格式</legend>
+    <label><input type="radio" name="export" required> CSV</label><label><input type="radio" name="export"> Excel</label></fieldset>
+    <fieldset class="stack tight"><legend>保留哪些列（可多选）</legend>
+    <label><input type="checkbox"> 日期</label><label><input type="checkbox"> 来源</label>
+    <textarea aria-label="补充回答" placeholder="其他要求…"></textarea></fieldset>
+    <button class="primary compact">提交回答</button>`;
+}
 function roleAskCard(){
   const n=roleName(),done=db.roles.ask;
   return roleCardShell('ask',done?'revoke-card':'blocked-card','需要你决定 · 跳过的 2 个用例要算失败吗？','10:46 · 监控本机测试结果',
@@ -3022,7 +3040,7 @@ function workDetailHtml(j,r,groups,key){
     </h1>
     ${x.line&&!(x.text||"").trim().startsWith(x.line.replace(/…$/,""))?`<p class="work-gist">${esc(x.line)}</p>`:''}
     ${j.mainQuery&&x.result&&x.text?sec('查询结果',demoReply(x.text)):x.text?workLong(x.text):''}
-    ${x.sources?sec('搜索结果',`<ul class="work-sources">${x.sources.map(v=>`<li><small>${esc(new URL(v.url).hostname)}</small><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a><p>${esc(v.snippet)}</p></li>`).join('')}</ul>`):sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
+    ${x.sources?sec('搜索结果（'+x.sources.length+'）',`<ul class="work-sources">${x.sources.map(v=>`<li><small>${esc(new URL(v.url).hostname)}</small><a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a><p>${esc(v.snippet)}</p></li>`).join('')}</ul>`):sec('调用的工具',x.tool?`<p class="work-tool-name"><span>${esc(TOOL_LABEL[x.tool]||'工具')} · <code>${esc(x.tool)}</code></span>${x.ok!=null?`<span data-ok="${x.ok}">${x.ok?'调用成功':'调用没成功'}${x.okNote?' · '+esc(x.okNote):''}</span>`:''}${x.ms?`<span>用了 ${esc(x.ms)}</span>`:''}</p>${workIo('参数（密钥、令牌已打码）',x.io?.input)}${workIo('返回',x.io?.output)}${x.io?'':x.status==='running'?'<small>这一步还在做，参数和返回做完才有。</small>':'<small>这一步没记下参数和返回。</small>'}`:'')}
     ${sec('验收依据',x.checks?.length?`<ul class="work-checks">${x.checks.map(c=>`<li data-ok="${c.ok}">${c.ok===true?'通过':c.ok===false?'没过':'待验收'} · ${esc(c.name)}${c.note?`（${esc(c.note)}）`:''}</li>`).join('')}</ul>`:'')}
     ${sec('相关文件',x.files?.length?`<dl class="work-files">${x.files.map(([l,p])=>`<div><dt>${esc(l)}</dt><dd><code>${esc(p)}</code></dd></div>`).join('')}</dl>`:'')}
     ${sec('卡的结果',x.answered?`<p>${esc(x.answered)}</p>`:'')}
@@ -3161,6 +3179,10 @@ function retryModel(t,text){
   refreshChat(true);
   return true;
 }
+function exampleCsv(row){
+  return row?.[3]===2?'id,name,age,city,score,部门\n1,Lin,29,Shanghai,86,研发\n2,Li,31,Hangzhou,92,财务\n'
+    :'id,name,age,city,score\n1,Lin,29,Shanghai,86\n2,Li,31,Hangzhou,92\n';
+}
 function bubble(t,row,i){
   const html=messageBody(t,row,i);
   if(!html||!/^<[^>]*class="(?:chat-bubble|chat-notice)/.test(html))return html;
@@ -3174,7 +3196,7 @@ function bubble(t,row,i){
   const end=html.lastIndexOf('</');
   const message=html.slice(0,end).replace(/^<(\w+)/,`<$1 data-msg="${i}"`)+tools+html.slice(end);
   if(row[2]!=='delivery')return message;
-  const csv='id,name,age,city,score\n1,Lin,29,Shanghai,86\n2,Li,31,Hangzhou,92\n';
+  const csv=exampleCsv(row);
   return message+`<article class="chat-bubble file-message" data-msg="file-${i}">
     <div class="chat-file"><b aria-hidden="true">CSV</b><span>random.csv</span></div>
     <div class="msg-tools">${time}
@@ -3991,6 +4013,7 @@ function showDemoReply(messages){
   }
   frame(started);
 }
+// 每条消息独立显示「已接收，等待执行…」「等待模型回复…」或流式正文。不要用后发的消息替换前一条进度。
 // 离线演示仅使用本页样例。实际对话等待时显示「正在回复…」，由模型结合上下文作答。
 const chatExamples={task:'帮我跟进候选版本的发版核对，有结论告诉我。',progress:'查看任务',explain:'连接超时和连接被拒绝有什么区别？',lookup:'现在有哪些未关闭的告警？'};
 function asksForMonitor(text){
@@ -4090,12 +4113,20 @@ function sendMessage(value){
     if(!text||db.botDown||file||t.goalMode)return fail(db.botDown?'Bot 暂不可用，引用和草稿已保留。':!text?'请输入回复。':'请先移除附件或退出「做到完成」。');
     reviewing=false;
     const r=t.replyTo;
-    const answer=r.calendar&&jobFor('JOB-7')?.state==='失败'?calendarFollowUp(text):null;
+    const csv=r.file&&exampleCsv(messages[Number(r.file.deliveryId)]).trim();
+    const answer=r.file?'random.csv 有 2 行数据、'+csv.split('\n')[0].split(',').length+' 列。\n\n'+csv
+      :r.calendar&&jobFor('JOB-7')?.state==='失败'?calendarFollowUp(text):null;
     const response=answer||(/模型每天最多调用/.test(r.text)&&/\d/.test(text)
       ?`你说的是每天最多调用模型 ${text.match(/\d+/)[0]} 次吗？`
       :`收到，你在回复「${r.text.slice(0,32)}${r.text.length>32?'…':''}」。这是离线演示，未实际执行。`);
     delete t.replyTo;t.input='';
     messages.push(['me',text,'replyTo',r],['bot',response]);
+    if(r.file){
+      const time=now();
+      db.jobs.unshift({id:`JOB-${db.jobs.length+1}`,agent:true,mainQuery:true,origin:t.id,bot:currentBot().id,
+        title:'查看 random.csv',goal:text,config:{condition:text},state:'已完成',done:'已完成',seen:true,updatedAt:Date.now(),
+        results:[],log:[[time,'收到请求'],[time,'读取已交付的 random.csv'],[time,'文件内容已返回原会话']]});
+    }
     return showDemoReply(messages);
   }
   const cited=value==null&&incident(t.eventRef);
@@ -5668,6 +5699,7 @@ function action(value){
       const dest=t;
       const chars=Array.from(text);
       dest.replyTo={author:row[0]==='me'?'我':currentBot().name,text:chars.length>4000?chars.slice(0,3999).join('')+'…':text};
+      if(arg==='file')dest.replyTo.file={deliveryId:id,index:0};
       if(row[2]==='notice'&&row[3]?.[0]==='G-0')dest.replyTo.calendar=true;
       if(row[2]==='modelErr')dest.replyTo.modelError=Number(id);
       delete dest.eventRef;

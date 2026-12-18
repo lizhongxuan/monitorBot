@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { acceptTask, handoverSpec, ensureMainSession, createMainBotSession } from "../../server/monitor/tasks.ts";
 import { deliveryFile } from "../../server/monitor/task-files.ts";
+import { backfillMainQueries } from "../../server/monitor/main-queries.ts";
 import { generateTaskResultReminders } from "../../server/monitor/local-reminders.ts";
 import { createRequire } from "node:module";
 import { Pool } from "pg";
@@ -138,11 +139,80 @@ try {
   assert.ok((await fileLabel.boundingBox()).height <= 42);
   assert.ok((await fileLabel.boundingBox()).width < 248);
   assert.equal(await attachment.locator("time + button.file-action").count(), 1);
+  const resultId = await attachment.getAttribute("data-delivery");
+  const toolbar = attachment.locator(".message-tools");
+  const opacity = () => toolbar.evaluate(el => getComputedStyle(el).opacity);
+  await page.mouse.move(5,5);
+  assert.equal(await opacity(), "0");
+  await fileLabel.hover();
+  assert.equal(await opacity(), "1");
+  const box = await fileLabel.boundingBox();
+  await page.mouse.move(box.x + box.width + 180, box.y + 12);
+  assert.equal(await opacity(), "0");
+  await description.getByRole("button", { name: "引用消息" }).focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await attachment.locator(".file-action").evaluate(b => b.matches(":focus-visible")));
+  assert.equal(await opacity(), "1");
+  await fileLabel.hover();
   await attachment.getByRole("button", { name:"引用消息" }).click();
   assert.ok((await page.locator(".reply-strip").innerText()).includes("文件：" + name));
-  await page.locator(".reply-strip button").click();
+  await page.reload();
+  await page.locator(".reply-strip").waitFor();
+  await attachment.waitFor();
+  const sendQuote = async () => {
+    await field.fill("文件有什么？");
+    await page.locator(".mb-compose button[type=submit]:enabled").waitFor();
+    const sent = page.waitForResponse(r => r.url()===url+"/api/monitor/chats/messages" && r.request().method()==="POST");
+    await field.press("Enter");
+    const response = await sent;
+    assert.equal(response.status(),200);
+    assert.deepEqual(response.request().postDataJSON().replyTo.file,{deliveryId:resultId,index:0});
+    return response;
+  };
+  const sent = await sendQuote();
+  const preview = page.locator("#chat-feed .mb-reply pre");
+  await preview.waitFor();
+  assert.equal(await preview.textContent(), csv.trim().replaceAll("\r\n","\n"));
+  const {requestId,replyTo} = sent.request().postDataJSON();
+  const [turn] = (await pool.query("SELECT answer, native_run FROM monitor_chat_turns WHERE request_id=$1",[requestId])).rows;
+  assert.match(turn.answer,/2 行数据、2 列/);
+  assert.doesNotMatch(turn.answer,/杭州|上海/);
+  assert.equal(turn.native_run,null);
+  const fileTasks=async()=> (await pool.query(`SELECT t.id,t.title,t.status,t.native_run AS run,v.spec,
+      (SELECT count(*)::int FROM jobs j WHERE j.payload->>'taskId'=t.id::text) AS jobs
+    FROM monitor_tasks t JOIN monitor_task_revisions v ON t.id=v.task_id AND t.revision=v.revision
+      JOIN monitor_chat_turns c ON c.id::text=t.native_run->>'mainTurn' AND c.chat_id=t.parent_chat_id
+    WHERE t.parent_chat_id=$1 AND c.routing->>'action'='file' ORDER BY c.seq`,[parent])).rows;
+  const [read]=await fileTasks();
+  assert.equal(read.title,"查看 "+name);
+  assert.equal(read.status,"DONE");
+  assert.equal(read.jobs,0);
+  assert.notEqual(read.id,task.id);
+  assert.equal(read.run.steps[0].target,name);
+  assert.doesNotMatch(JSON.stringify(read),/杭州|上海|delivery-test-/);
+  await database.transaction(scope,async tx=>{
+    await tx.query("SAVEPOINT legacy_file");
+    const id=randomUUID();
+    await tx.query(`INSERT INTO monitor_chat_turns
+      (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer,reply_to,routing)
+      SELECT organization_id,project_id,user_id,chat_id,$2,$3,request_digest,message,status,answer,reply_to,routing-'fileFailed'
+      FROM monitor_chat_turns WHERE request_id=$1`,[requestId,id,randomUUID()]);
+    await backfillMainQueries(tx);
+    await backfillMainQueries(tx);
+    assert.deepEqual((await tx.query("SELECT title,status FROM monitor_tasks WHERE native_run->>'mainTurn'=$1",[id])).rows,
+      [{title:read.title,status:"DONE"}]);
+    await tx.query("ROLLBACK TO SAVEPOINT legacy_file");
+  });
+  assert.deepEqual(await fileTasks(),[read]);
+  const post = async (chatId, quote) => (await page.request.post(sent.url(), {
+    headers:{origin:url,"x-csrf-token":sent.request().headers()["x-csrf-token"]},
+    data:{requestId:randomUUID(),chatId,message:"文件有什么？",replyTo:quote},
+  })).status();
+  assert.equal(await post(other,replyTo),404);
+  assert.equal(await post(parent,{...replyTo,text:"文件：另一个.csv"}),404);
+  assert.equal(await post(parent,{...replyTo,file:{deliveryId:resultId,index:1}}),404);
+  assert.equal(await post(parent,{...replyTo,file:{deliveryId:resultId,index:-1}}),400);
   assert.equal(await page.locator(".mb-reminder.is-result").filter({hasText:"生成随机数据表"}).count(), 0);
-  const resultId = await attachment.evaluate(el => el.closest("[data-delivery]").dataset.delivery);
   const lookup = tx => deliveryFile(tx, resultId, 0);
   assert.equal((await database.transaction(scope, lookup)).path, name);
   assert.equal(await database.transaction({ ...scope, userId: "another-member" }, lookup), undefined);
@@ -154,6 +224,8 @@ try {
   const download = await downloaded;
   assert.equal(download.suggestedFilename(), name);
   assert.equal(await readFile(await download.path(),"utf8"), csv);
+  await page.mouse.move(5,5);
+  assert.equal(await opacity(), "0");
   assert.equal(page.url(), home);
   await page.goto(url+"/#chat/"+child);
   const handoff = page.locator(".mb-mine .handoff");
@@ -172,6 +244,8 @@ try {
   await page.reload();
   await attachment.waitFor();
   assert.equal(await attachment.count(), 1);
+  assert.equal(await preview.textContent(),csv.trim().replaceAll("\r\n","\n"));
+  console.log("PASS: keyboard and mouse file tools, scoped quote through draft reload, real CSV preview without a model");
   await page.setViewportSize({ width:360,height:800 });
   await attachment.getByRole("button", {name:"下载"}).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
@@ -181,6 +255,14 @@ try {
   await unlink(file);
   await symlink(join(workspaceRoot, "private.txt"), file);
   await writeFile(join(workspaceRoot, "private.txt"), "private");
+  await fileLabel.hover();
+  await attachment.getByRole("button", { name:"引用消息" }).click();
+  const denied = (await (await sendQuote()).json()).messages.at(-1);
+  assert.match(denied.content,/已更改、移走或不可用/);
+  assert.equal(denied.filePreview,undefined);
+  await database.transaction(scope,backfillMainQueries);
+  assert.deepEqual((await fileTasks()).map(t=>[t.status,t.jobs]),[["DONE",0],["FAILED",0]]);
+  await fileLabel.hover();
   await attachment.getByRole("button", { name:"下载" }).click();
   await attachment.getByRole("alert").waitFor();
   assert.equal(page.url(), home);

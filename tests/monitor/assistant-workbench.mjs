@@ -422,17 +422,18 @@ try {
   const another = {...liveMessage,id:randomUUID(),content:"另外整理五月订单"};
   let pending = working, settled = false;
   await page.route(historyUrl, route => route.fulfill({json:settled ? {...firstChat, messages:[
-    liveMessage, {id:liveTurn+"-reply",role:"ASSISTANT",content:"小船靠岸了。",createdAt:liveMessage.createdAt},
+    liveMessage, {id:liveTurn+"-reply",role:"ASSISTANT",content:"风停了。\n\n小船靠岸了。",createdAt:liveMessage.createdAt},
     another, {id:another.id+"-reply",role:"ASSISTANT",content:"已单独接下五月订单。",createdAt:another.createdAt},
   ]} : pending}));
   await page.route(historyUrl+"/stream/"+liveTurn, route => route.fulfill({
-    contentType:"text/event-stream",body:'data: "小船"\n\ndata: "小船靠岸"\n\n',
+    contentType:"text/event-stream",body:'data: "风停了。"\n\ndata: "风停了。\\n\\n小船靠岸"\n\n',
   }));
   await page.route("**/api/monitor/chats/messages",route=>route.fulfill({json:working}),{times:1});
   await field().fill(liveMessage.content);
   await field().press("Enter");
   const preview = page.locator(".mb-streaming");
   await preview.getByText("小船靠岸",{exact:true}).waitFor();
+  assert.equal(await preview.getByText("风停了。",{exact:true}).count(),1);
   assert.equal(await preview.locator(".message-tools").count(),0);
   assert.equal(await field().getAttribute("placeholder"),"输入消息…");
   assert.equal(await page.locator(".mb-compose button[type=submit]").innerText(),"发送");
@@ -453,6 +454,7 @@ try {
   await waitingAfter(another.content).waitFor({state:"hidden"});
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
   await page.getByText("小船靠岸了。",{exact:true}).waitFor();
+  assert.equal(await page.getByText("风停了。",{exact:true}).count(),1);
   assert.equal(await preview.count(),0);
   assert.equal(await page.locator(".mb-reply").filter({hasText:"小船"}).count(),1);
   assert.equal(await field().inputValue(),"下一句");

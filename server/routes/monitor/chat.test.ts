@@ -592,13 +592,16 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
         return Response.json({threadId,message:input});
       }
       if(path==="threads/abc/respond"){
-        if(respondFails){ respondFails=false; return new Response("busy",{status:502}); }
+        if(respondFails){ respondFails=false; return new Response("busy",{status:409}); }
         const body=JSON.parse(String(init?.body));
         decisions.push(body);
         return Response.json({ok:true,outcome:body.behavior==="allow"?"allowed-once":body.behavior==="deny"?"rejected":"answered"});
       }
       if(path==="threads/abc/messages?limit=100")return Response.json({messages:lines});
-      if(path==="bots/approved/interrupt"){interrupts.push(JSON.parse(String(init?.body)));return Response.json({ok:true});}
+      if(path.startsWith("bots/approved/requests/")){
+        if(!init?.body)return Response.json({messageId:"u"+count,phase:"working",activeTurnId:"slow",activeLeafId:"leaf",executionId:"exec"});
+        interrupts.push(JSON.parse(String(init.body)));return Response.json({ok:true,outcome:"stopped"});
+      }
       throw Error("Unexpected endpoint "+path);
     });
     const post=(url:string,payload:object,auth=admin)=>isolated.inject({method:"POST",url:base+url,headers:auth,payload});
@@ -642,7 +645,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       expect(count).toBe(1);
       const poll=async()=> (await post("/"+chat.id+"/refresh",{})).json<ChatDetail>();
       expect((await poll()).messages[0]?.steps).toHaveLength(3);
-      expect((await poll()).status).toBe("WORKING");
+      lines.splice(1,0,{role:"bot",kind:"text",id:"lead",at:51,requestMessageId:"u1",text:"我先查一下。"});
+      expect(await poll()).toMatchObject({status:"WORKING",liveProgress:"我先查一下。"});
       state="needs-input";
       expect((await poll()).status).toBe("WAITING_APPROVAL");
       const parent={role:"bot",kind:"activity",id:"tool",at:54,requestMessageId:"u1",tool:{name:"Fetch URL",input:'{"url":"https://example.org/"}'}};
@@ -695,7 +699,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       lines.splice(-3);
       state="completed";
       expect((await poll()).messages[0]?.receipts).toEqual(["已允许一次 · Fetch URL","已拒绝 · Fetch URL","已拒绝 · Fetch URL","已回答 · 查询哪天？"]);
-      expect((await poll()).messages.at(-1)?.content).toBe("答复1 https://example.org/ https://example.net/");
+      expect((await poll()).messages.at(-1)?.content).toBe("我先查一下。\n\n答复1 https://example.org/ https://example.net/");
       const next={requestId:randomUUID(),message:"继续",chatId:chat.id};
       expect((await post("/messages",{...next,nativeBot:"other"})).statusCode).toBe(400);
       expect((await post("/messages",next)).json().status).toBe("WORKING");
@@ -722,7 +726,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("ordinary chat and sc
       const slow=await poll();
       expect(slow.status).toBe("FAILED");
       expect(slow.messages.at(-1)?.content).toBe(SLOW_TURN);
-      expect(interrupts).toEqual([{threadId:"abc"}]);
+      expect(interrupts).toEqual([{threadId:"abc",messageId:"u"+count,expectedTurnId:"slow",expectedActiveLeafId:"leaf",expectedExecutionId:"exec"}]);
       state="completed";
       const resume=(bot:string,auth=admin)=>isolated.inject({method:"GET",url:base+"/resume?bot="+bot,headers:auth});
       expect((await resume("approved")).json().chat.id).toBe(chat.id);

@@ -163,13 +163,13 @@ function StepIo({ taskId, itemId }: { taskId: string; itemId: string }) {
   if (io === "loading") return <small role="status">正在读取参数和返回…</small>;
   if (io === "error") return <small role="status">参数和返回暂时读不到，稍后再打开这一项。</small>;
   if (!io.available) return <small>{io.reason}</small>;
-  const sources = workSources(io.tool, io.output);
+  const sources = io.sources ?? workSources(io.tool, io.output);
   if (!sources.length) return <Sec title="调用记录">
     {io.tool && <code>{io.tool}</code>}
     <IoPart label="参数（密钥、令牌已打码）" part={io.input} />
     <IoPart label="返回" part={io.output} />
   </Sec>;
-  return <Sec title="搜索结果">
+  return <Sec title={`搜索结果（${sources.length}）`}>
     <ul className="work-sources">{sources.map((s, i) => <li key={i}>
       <small>{s.domain}{s.date && " · " + s.date}</small>
       <a href={s.href} target="_blank" rel="noopener noreferrer">{s.title}</a>

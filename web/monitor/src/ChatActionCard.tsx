@@ -1,3 +1,4 @@
+import {answerSet,type Question} from "./question-set";
 import { SourceDetails } from "./SourceDetails";
 import { useState } from "react";
 import type { ChatAction, ChatDecision } from "./chat-contract";
@@ -33,6 +34,29 @@ export function ActionSummary({tool,input,who,why}:{tool:string; input:string; w
   </div>;
 }
 
+export function Questions({questions,locked,submit}:{questions:Question[];locked:boolean;submit:(value:string)=>void}){
+  const [rows,setRows]=useState(()=>questions.map(()=>({picked:[] as string[],other:""})));
+  const value=JSON.stringify(rows.map(({picked,other})=>other.trim()?[...picked,other.trim()]:picked));
+  return <div className="mb-questions">
+    {questions.map((q,i)=>{
+      const row=rows[i]!;
+      const change=(picked:string[],other:string)=>setRows(prev=>prev.map((r,j)=>j===i?{picked,other}:r));
+      return <fieldset key={i} disabled={locked}>
+        <legend>{q.question}{q.multiSelect?"（可多选）":""}{q.optional?"（选填）":""}</legend>
+        <div className="mb-options">{q.options.map(({label,description})=>{
+          const on=row.picked.includes(label);
+          return <button key={label} type="button" aria-pressed={on} onClick={()=>change(
+            on?row.picked.filter(x=>x!==label):q.multiSelect?[...row.picked,label]:[label],q.multiSelect?row.other:"")}>
+            {label}{description && <small>{description}</small>}</button>;
+        })}</div>
+        {q.custom && <textarea rows={2} aria-label={`第 ${i+1} 题补充回答`} placeholder="输入回答…" maxLength={2000}
+          value={row.other} onChange={e=>change(q.multiSelect?row.picked:[],e.target.value)}/>}
+      </fieldset>;
+    })}
+    <button type="button" className="mb-primary" disabled={locked||!answerSet(questions,value)} onClick={()=>submit(value)}>提交回答</button>
+  </div>;
+}
+
 // Data supplied by a tool is text, never markup or interactive controls.
 export function ChatActionCard({action,locked,respond,who="助手",why="为了处理你刚才这条消息"}:{
   action:ChatAction; locked:boolean; respond:(choice:ChatDecision)=>void; who?:string; why?:string;
@@ -50,7 +74,8 @@ export function ChatActionCard({action,locked,respond,who="助手",why="为了�
       <ActionSummary tool={action.tool} input={action.input} who={who} why={why}/>
       {/* The server answers a card it cannot check by itself (R7); an old one left over can only be declined. */}
       {!action.canAllow && <p>这一步的参数不完整，没法核对，只能拒绝。拒绝后它会换个做法或说明做不了。</p>}
-    </> : <>
+    </> : action.questions ? <Questions key={actionId} questions={action.questions} locked={locked}
+      submit={message=>respond({actionId,behavior:"answer",message})}/> : <>
       <strong>{action.title}</strong>
       {action.detail && <p>{action.detail}</p>}
       {!!action.options.length && <div className="mb-options">{action.options.map((option,i)=>
@@ -63,7 +88,7 @@ export function ChatActionCard({action,locked,respond,who="助手",why="为了�
       <button disabled={locked} onClick={()=>respond({actionId,behavior:"deny"})}>{permission?"拒绝":"不回答"}</button>
       {permission ? action.canAllow && <button className="mb-primary" disabled={locked}
         onClick={()=>respond({actionId,behavior:"allow"})}>同意本次</button>
-        : <button className="mb-primary" disabled={locked || !answer.trim() || answer.length>4000}
+        : !action.questions && <button className="mb-primary" disabled={locked || !answer.trim() || answer.length>4000}
           onClick={()=>respond({actionId,behavior:"answer",message:answer.trim()})}>提交回答</button>}
     </footer>
   </section>;

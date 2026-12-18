@@ -1,3 +1,4 @@
+import {stopRequest} from "../../../routes/monitor/stop-request.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AppConfig } from "../../../config.ts";
 
@@ -78,7 +79,7 @@ export async function searchWeb({ origin, botId }: Search, message: string, send
     threadId = task.threadId;
     const thread = "/threads/" + threadId;
     const { now } = await request<{now: number}>(thread + "/job");
-    await request(path + "/messages", { threadId, text: message, sendId });
+    await request(path + "/messages", { threadId, text: message, sendId,answer:"never" });
     let approvals = 0;
     while (!deadline.aborted) {
       await sleep(600, undefined, { signal: deadline });
@@ -97,7 +98,7 @@ export async function searchWeb({ origin, botId }: Search, message: string, send
   } catch {
     if (deadline.aborted) return { status: "FAILED", answer: "网页搜索超时，请缩小范围后重试。" } as const;
   } finally {
-    if (threadId) await request(path + "/interrupt", { threadId }, AbortSignal.timeout(2000)).catch(() => {});
+    if (threadId) await stopRequest(origin,botId,threadId,{sendId}).catch(() => {});
     searching.delete(botId);
   }
   return failed;
