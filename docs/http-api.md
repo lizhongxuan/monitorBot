@@ -353,7 +353,7 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | POST `/tasks` | `{"requestId":"task-20261215-01","message":"做订单导出 S1"}`，可选 `title`（≤120）、`sessionId`（默认主会话，子会话 403）、`dependsOn`（本人已有任务，≤32）、`kind`（`task` 默认，或 `monitor` 持续监控，可配 `everyMinutes` 1–1440，默认 10；没开 `MONITOR_MANAGED_BOTS=1` 时 `monitor` 返回 409）。只写本机库，不等执行端。返回 `{"task":TaskView,"replayed":false}`。同 requestId 同内容返回原任务且 `replayed:true`，内容不同 409；并发同 requestId 只落一行。受理号 `receipt` 如 `T-000042` 由服务端生成。 |
 | GET `/tasks` | 返回 `{"items":[TaskView],"counts":TaskCounts,"cursor":"…"}`，最近更新的 200 条。 |
 | GET `/tasks?since=<cursor>` | 只返回上次 `cursor` 之后变化的任务（最多 500 条）。可能重复，按 `id` 合并、保留较新的 `updatedAt`；不会漏掉晚提交的变更。`counts` 总是全量：`running` 含 PAUSING，`unknown` 为待核对。 |
-| GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。 |
+| GET `/tasks/:id` | 返回 `TaskView`，无权或不存在 404。生命感首版：任务是一条跟进的结果或检查时多 `follow: {role:"result"\|"check", until, untilLabel, ended?}`，`ended` 为 `deadline`（到了原话写的时间）、`stopped`（检查或结果停了）或 `changed`（主人改了要求；回答子 Bot 的提问、改正代答不算）。检查过了时间就停：`monitor.ended:true`、`watching:false`、状态仍是 `DONE`、摘要「演示时间已过，不再检查」，不能暂停或继续，主人改要求后才重新检查。 |
 | POST `/tasks/:id/commands` | `{"requestId":"…","kind":"revise","expectedRevision":1,"message":"S1 加客户名称列"}`。`expectedRevision` 不是当前版本返回 409，同 requestId 重放返回原结果。返回 `{"task":TaskView,"command":TaskCommandView}`。见下方三种命令。 |
 | GET `/sessions?before=<id>` | `{"main":SessionView|null,"items":[SessionView],"nextCursor"?}`。`items` 只有子会话，每页 20 条，按最后活动倒序。`SessionView.id` 就是 `monitor_chats.id`，用 `GET /chats/:id` 打开。`direct` 为 true 的是左栏「+」开的会话（可以直接说话）；没有任务、`direct` 为 false 的是旧对话，只读。 |
 | POST `/sessions/main` | 传 `{}`。创建唯一主会话（并发只成一个），之后的站内告警归入主会话。返回 `SessionView`。 |
@@ -495,6 +495,13 @@ GET /api/monitor/chats/bot-tasks/{id}?node={nodeId}&before={before}
 | `POST /api/monitor/reminders/links` | `{taskId,ruleId}`，仅 admin/operator | `{taskId,ruleId}`；任务不属于本人或规则不存在 404，规则已关联其他任务 409 `RULE_ALREADY_LINKED` |
 
 别人的提醒返回 404。未知顶层字段返回 400。`GET /api/monitor/notifications` 的每项可带 `reminder: {state, task?: {id, receipt}}`。站内通道投递就是在本机写入提醒；送达未知时先查这些记录，缺了才补写提醒，不重新研判、不重发通知。任务修订以 `DONE`/`FAILED` 结束时，Worker 每 5 秒只读 `monitor_tasks` 生成一条结果提醒；首次扫描只建游标，不回放历史。
+
+**生命感首版：检查失败和影响说明（迁移 `100_follow_links.sql`）**　`ReminderView` 多两个可选字段，列表、`shown`、`read`、`show-failed` 的返回都一样带：
+
+- `problem: true`：本机检查（watch 任务，去重键以 `watch:` 开头、标题以「 · 发现问题」结尾）发现问题。网页上标红、叫「异常」，标题打开那件任务。它仍是 `kind:"RESULT"`，标题、正文、时间和安静时段规则都不变，不进「异常」页，也不算进 `GET /pending`。
+- `impact`：只在本人那条上、只在这项检查最新的那条失败提醒上，读的时候现算，不写进 `title` 和 `body`。条件：同一次交办里有一件结果依赖这项检查（见下），结果已交付，检查还在跑且最近一次没通过，原话写明的时间还没到，两件任务都没被主人改过要求。内容只写事实，例如「昨天 16:24「挑演示流程」的结果依赖这项检查，当时的结果是：……」。之后恢复、过了时间、检查停了、主人改了要求，就不再带。
+
+关联只在一种情况下建：规划器把一句话拆成恰好一项 `task` 加一项 `watch`，这句话里写明了唯一一处时间（「明早十点」「今晚八点」「后天下午3点」之类；只说「明天」或「开场前」不算，凌晨 0–5 点说「明早」也不算）。建上了，交办回复里检查那一行写「跑通后到明天 10:00 为止每 5 分钟检查一次」；没建上就照原说法「跑通后每 5 分钟检查一次」。建关联失败只丢关联（审计 `follow.link.failed`），交办照常。
 
 ## 本机启动器与旧会话（PA-18）
 
