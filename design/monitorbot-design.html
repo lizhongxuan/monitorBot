@@ -2125,14 +2125,14 @@ dialog.addEventListener('click',ev=>{
   if(ev.target===dialog&&dialog.classList.contains('plus-menu'))closeModal();
 });
 function skillPanel(){
-  modal('技能与应用',`<p>选择 Skill 作为当前对话的监控模板。接口由监控服务按授权取数。</p>
+  modal('技能与应用',`<p>选择 Skill 作为当前对话的监控模板。仅在你授权的范围内读取数据。</p>
     <div>${Object.entries(specs).filter(([k])=>k!=='stock'||db.stock).map(([k,s])=>`<div class="between pair"><div class="grow"><b>${link(s.skill,`cap:${k}:Skill`)} · v${skillSnapshot(k).v}</b><p>${esc(s.source)} · ${sourceStatus(k)}</p></div>${btn('用于对话',`useSkill:${k}`,'compact')}</div>`).join('')}</div>
     ${fold('连接的应用与 MCP',`<p>当前只展示能力目录里的只读接口。受限线程不能直接调用外部应用或 MCP。</p>${link('查看能力目录','goto:catalog')}`)}`,
     btn('返回','close')+btn('登记能力','catalogAdd','primary'));
 }
 function handoff(){
   const t=conversation();
-  modal('交给其他 Bot',`<p>新会话只引用当前项目的${t.ref?'关联记录 '+esc(t.ref):'任务说明'}。原对话、未发送内容和附件保留在这里。</p>
+  modal('交给其他 Bot',`<p>新会话只引用这条${t.ref?'关联记录 '+esc(t.ref):'任务说明'}。原对话、未发送内容和附件保留在这里。</p>
     <label>协作 Bot<select id="otherBot">${db.bots.filter(b=>b!==currentBot()).map(b=>`<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></label>
     <label>任务说明<textarea id="brief" maxlength="400" placeholder="例如：请复核判断依据和下一步。"></textarea></label>
     <small>工作台内的模拟交接，不会调用其他 Bot 或扩大权限。</small>`,btn('取消','close')+btn('创建协作对话','handoffSave','primary'));
@@ -3979,9 +3979,9 @@ function chatPage(){
       ${start?link(`加载更早消息 · 还有 ${start} 条`,'earlier','history-load'):''}
       ${chatRuns(t,messages,start,end,card)}
       ${t.toolsUnavailable?`<p role="status">${t.explainedOutage?'':'暂时查不到最新进度，可以先'}${btn('打开任务列表','tasks','compact')}</p>`:''}
-      ${t.outgoing?`<div class="box" role="status">${esc(t.outgoing.text)}<small>${t.outgoing.unknown?'回执待核对':'发送中…'}</small>
+      ${t.outgoing?`<div class="box" role="status">${esc(t.outgoing.text)}<small>${t.outgoing.unknown?'还没收到回执，重试不会重复发送。':'发送中…'}</small>
         ${t.outgoing.unknown?btn('重试原消息','retryOriginal','compact'):''}</div>`:''}
-      <!-- 打开时先确定主会话，期间可输入，加载失败时可重新读取主会话。每条消息独立核对回执，保留下一句草稿。 -->
+      <!-- 每条消息独立核对回执。改写草稿后清除上次拒绝发送的提示，送达情况未知的消息保留重试入口。 -->
     </div></div>
     ${isMain(t)?reviews():''}
     <div class="write-area"><button hidden class="back-latest btn compact" data-do="latest">↓ 回到最新</button><div class="job-return">${isMain(t)?'':taskReturn(t)}</div>${readonly?`<div class="write sub-readonly" role="note"><p>${roleHost.readonlyNote(t)||`这是 ${esc(currentBot().name)} 的子会话，只读。要补充或改方向，回主会话告诉 ${esc(mainBot().name)}。`}</p>${btn('在主会话里说','sayInMain:'+t.id,'primary compact','chat')}</div>`:`<div class="write">${contextLine(t)}${db.botDown?'<small>Bot 暂不可用。消息可暂存，恢复后由你确认发送。</small>':''}<p class="error" role="alert"></p>
@@ -4035,6 +4035,7 @@ function demoAnswer(t,text,reply){
       config:{condition:'已查到 npm 包 typescript，命令名为 tsc。'},results:[],
       log:[[time,'收到请求'],[time,'打开网页 · 成功',{input:url,output:'已打开 npm 包信息页'}],
         [time,'读取页面 · 成功',{input:url,output:'typescript · tsc'}],[time,'已返回结果']]});
+    // 来源按回复原文展示，核验范围只在正文说明，不给每个链接追加标签。
     return reply('## 查询结果\n\n**包名**  `typescript`\n**命令**  `tsc`\n\n## 来源依据\n\n- npm 包信息页（离线示例）');
   }
   const last=t.lastLookup;
@@ -4049,7 +4050,7 @@ function demoAnswer(t,text,reply){
   const id=text.match(/\b(?:EVT|JOB)-\d+\b/i)?.[0].toUpperCase();
   if(id?.startsWith('JOB-')||!id&&/长任务|任务进度|任务详情/.test(text)){
     const jobs=db.jobs.filter(j=>id?j.id===id:/已结束|已完成/.test(text)?!!j.done:/运行中|正在跑/.test(text)?jobStatus(j)==='运行中':true);
-    if(!jobs.length)return reply('当前项目没有匹配的任务。');
+    if(!jobs.length)return reply('没找到符合条件的任务。');
     const rows=jobs.slice(0,5);
     return reply('任务 · 演示数据 · '+jobs.length+' 项\n'+rows.map(j=>j.title+' · '+jobStatus(j)+' · '+j.results.length+'/3\n'+j.log.at(-1)[1]).join('\n'),rows.map(j=>j.id));
   }
@@ -4057,9 +4058,11 @@ function demoAnswer(t,text,reply){
   const issue=text.match(/\bBUG-\d+\b/i)?.[0].toUpperCase();
   const uid=text.match(/demo-user-\d+/i)?.[0].toLowerCase();
   const follow=last?.ids&&/^(那|其中|再|这些|只看|第一条|第一个|展开|具体|为什么|哪些|详情|原因|帮我总结|总结一下)/.test(text);
+  if(!id&&!uid&&!issue&&/新闻|头条|快讯|大事件/.test(text)&&!/本机|监控|异常记录|告警/.test(text))
+    return reply('离线演示无法获取最新报道。');
   if(id||issue||/告警|异常记录|风险事件|事件记录|查.*异常/.test(text)||follow||uid&&/查|异常|记录/.test(text)){
     const key=id||(follow&&/第一条|第一个/.test(text)?last.ids[0]:'');
-    if(!key&&/上周|昨天|今天|最近\s*\d|过去|本月|小时|分钟/.test(text))return reply('演示记录没有完整日期，无法按这个时间段统计。可以查当前未关闭的告警。');
+    if(!key&&/上周|昨天|今天|最近\s*\d|过去|本月|小时|分钟/.test(text))return reply('演示记录没有完整日期，无法按这个时间段统计。可以按异常名称查找。');
     const rows=db.events.filter(e=>{
       if(key)return e.id===key;
       if(issue&&!e.summary.toUpperCase().split(/[^A-Z0-9-]+/).includes(issue))return false;
@@ -4070,7 +4073,7 @@ function demoAnswer(t,text,reply){
       if(/已关闭/.test(text)&&!e.closed)return false;
       return /等你决定/.test(text)?e.status==='等你决定':/高风险/.test(text)?e.status==='高风险':true;
     });
-    if(!rows.length)return reply('当前项目的演示记录中没有匹配的异常。');
+    if(!rows.length)return reply('演示记录里没有符合条件的异常。');
     t.lastLookup={ids:rows.map(e=>e.id)};
     const shown=rows.slice(0,5);
     const line=e=>e.time+' · '+e.title+'（'+(e.closed?e.outcome||'已结束':e.status)+'）'+(rows.length===1||/原因|总结|为什么/.test(text)?'\n'+e.summary:'');
@@ -5054,7 +5057,7 @@ function confirmView(){
     <div class="stack tight"><label for="correction">补充或纠正</label><div class="line"><input id="correction" maxlength="400" placeholder="${c.type==='connection'?'例如：改为 5 分钟内连续 3 次':'如需更换监控场景，请输入新描述'}">${btn('更新','correct','compact')}</div></div>
     ${work.unmatched?'<p class="notice">没有识别出新的条件。原话已保留，摘要仍按上方口径；请核对后再确认。</p>':''}
     ${conflict?field('冲突处理','conflict',conflictOptions(c),work.conflict):''}
-    <small>按上述摘要和当前项目只读范围核验；示例不支持的条件不会自动扩展到其他对象。</small>`,
+    <small>按上述摘要核对，只读取已授权的记录；示例不支持的条件不会自动扩展到其他对象。</small>`,
     btn('取消','close')+btn(!m&&same?'确认合并并保留原话':'确认并试跑','submit','primary'));
 }
 function tune(){

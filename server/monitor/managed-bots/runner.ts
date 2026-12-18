@@ -157,7 +157,7 @@ async function models(origin: string): Promise<ModelChoice[]> {
 
 // offline: the executor could not be reached at all. The work waits for it
 // instead of failing (UI P1-4): nothing was sent, so nothing is lost.
-// raw: the reply exactly as the Bot wrote it; text is the owner-facing copy (checkedAnswer marks unopened links).
+// raw: the reply exactly as the Bot wrote it; text is the owner-facing copy, which may include a note about failed browser access.
 type Outcome = { state: "pending"; offline?: true } | { state: "done"; text: string; raw?: string } | { state: "failed"; reason: string };
 export const OFFLINE_WAIT = "本机助手服务暂时连不上，恢复后自动继续";
 // R6 P2-2: waiting (offline executor, a trial that never ends) is bounded; past it the task ends with a plain line.
@@ -685,8 +685,7 @@ async function drivePlan<T>(deps: ManagedDeps, user: StoreScope, input: { taskId
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='FAILED',error=$2,updated_at=clock_timestamp() WHERE id=$1`, [p.id, out.reason]));
     return out;
   }
-  // R10 (real base, T-000035): a plan is machine-read, so it is parsed from the raw reply. The owner-facing copy
-  // adds "（本轮未核验）" after every link, which broke the plan's JSON and its check script ('http://www.w3.org/'（本轮未核验）).
+  // Parse the raw plan so display-only notes cannot break its JSON or check script.
   const parsed = await input.parse(out.raw ?? out.text);
   if ("problems" in parsed) {
     await database.transaction(user, tx => tx.query(`UPDATE monitor_task_plans SET status='INVALID',error=$2,updated_at=clock_timestamp() WHERE id=$1`,

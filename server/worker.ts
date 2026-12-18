@@ -2064,7 +2064,7 @@ async function botSingleEvidenceProblem(
     [scope.organizationId, scope.projectId, target.evidenceId, target.eventId, plan.sourceEventId],
   );
   const row = result.rows[0];
-  if (!row) return "研判证据不存在或不在当前组织项目范围内，结论判不了。";
+  if (!row) return "找不到这条记录的依据，或没有读取权限，暂时无法判断。";
   const capturedAt = evidenceDate(row.capturedAt);
   const staleAt = row.staleAt === null ? null : evidenceDate(row.staleAt);
   if (!capturedAt || capturedAt.getTime() > Date.now() + 60_000 || (row.staleAt !== null && (!staleAt || staleAt.getTime() <= Date.now()))) {

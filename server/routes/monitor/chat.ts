@@ -3,7 +3,7 @@ import { activeTargets, beginRouting, ConcurrentMessages } from "./concurrent-me
 import { ChatStreams } from "./chat-stream.ts";
 import { localActor } from "../../monitor/personal.ts";
 import { registerNativeBots, enabled, bindings, native, prefix, ensureMainBot, MAIN_BOT_CHOOSE, MAIN_BOT_NO_MODEL, MAIN_BOT_OFFLINE, type Binding, type MainBotState } from "./native-bots.ts";
-import { FALLBACK_NOTE,gatewayAction,matchesAction,nativeTurn,type NativeRun } from "./native-run.ts";
+import { FALLBACK_NOTE,gatewayAction,matchesAction,nativeTurn,savedAnswer,type NativeRun } from "./native-run.ts";
 import { gatewayFailure } from "../../monitor/tools/connection.ts";
 import { ensureMainTools } from "./main-tools.ts";
 import type { BotProfile } from "../../../web/monitor/src/native-contract.ts";
@@ -170,7 +170,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       const retryable = !!issue?.retryHint && chat.status === "FAILED" && chat.turnId === row.id &&
         !row.replyTo && !row.quotedEvent && !!row.message && row.message.length <= 20_000;
       const content = legacy ? "当时没有有效的模型登录，这条消息未能处理。"
-        : retryable ? issue.retryHint! : presentReply(row.message, row.answer, chat.assistantName);
+        : retryable ? issue.retryHint! : presentReply(row.message, savedAnswer(row.answer, row.run), chat.assistantName);
       messages.push({ id: row.id + "-reply", role: "ASSISTANT", content, createdAt: row.updatedAt, references: row.refs,
         ...(issue ? { startIssue: { detail: issue.detail, retryable } } : {}) });
     }
@@ -195,11 +195,11 @@ function reject(statusCode: number, message: string): never {
 }
 function checkBot(config: AppConfig, previous?: string | null) {
   const botId = config.openMausBotBotId;
-  if (!botId || !config.openMausBotApiKey) reject(409, "助手服务尚未连接。仍可查询项目告警和任务。");
+  if (!botId || !config.openMausBotApiKey) reject(409, "还没连接助手。请在「Bot 设置」检查模型和连接。");
   // Use the same transport + bot scope as the worker. A reconfigured endpoint cannot inherit a thread.
   const target = config.openMausBotBaseUrl ? new URL(config.openMausBotBaseUrl).origin : "unix:" + config.openMausBotSocketPath;
   const binding = target + "/bots/" + encodeURIComponent(botId);
-  if (previous && previous !== binding) reject(409, "此对话的 Bot 配置已变更，请新建对话或核对原 Bot。");
+  if (previous && previous !== binding) reject(409, "这段对话使用的助手配置已变更。请在「Bot 设置」核对后重试。");
   return binding;
 }
 
@@ -250,7 +250,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const citation = body.eventId ? await readProjectData(tx, "告警 " + body.eventId, []) : null;
   if (body.eventId && !citation?.references.some(ref=>ref.kind==="event" && ref.id===body.eventId?.toLowerCase()))
     reject(404,"引用的异常不存在或不可见。");
-  if (toolRequest && readOnly) reject(409,"请等待当前任务结束后再使用对话工具。");
+  if (toolRequest && readOnly) reject(409,"这次回复结束后才能使用这个工具。你可以先发文字消息。");
   if (body.mode && body.attachment) reject(400,"做到完成仅支持文字目标。");
   if (body.attachment) {
     const {name,data} = body.attachment;
@@ -271,7 +271,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     if (!origin || !enabled(config,actor)) reject(403,"本机助手服务没开，我还说不了话。启动后刷新一下就好。");
     profile=(await bindings(tx,origin)).find(p=>p.id===chosen);
     if (!profile) reject(403,"无权使用该助手。");
-    if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"切换助手请新建对话。");
+    if (chat?.botId && chat.botId!==prefix(origin)+chosen) reject(409,"这段对话使用的助手已变更。请在「Bot 设置」核对后重试。");
   }
   // D5: a whole-sentence "不对 / 改回去 / 撤回" in the main session gives the revoke card (no model call).
   const direct = isMain && !reply && !citation && !toolRequest && !body.localOnly;
@@ -372,7 +372,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   // R8 (R6/R6z finding, reproduced on the real base): the main Bot cannot see the task list and answered
   // "一共交给你几件" with a guess. The count comes from the task records instead (0 model calls).
   const countQuestion = !toolRequest && TASK_COUNT_QUESTION.test(message);
-  const canned = taskHelp ? "任务仅供查看。请在任务栏选择记录，查看处理过程和工具执行情况。"
+  const canned = taskHelp ? "打开「任务」，选中要查看的那一项，就能看到进度和执行记录。"
     : memoryQuestion ? rememberedAnswer(preferences)
     : countQuestion ? taskCountAnswer((await tx.query<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>(
       // shortcut: counts the newest 2000 tasks; switch to a GROUP BY count if a member ever keeps more.
@@ -386,7 +386,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   const local = reply ? undefined : citation ? (readOnly || !profile || /触发原因|告警依据|哪些证据|哪几次失败/.test(message) ? citation : undefined)
     : toolRequest ? undefined : demand ?? (canned ? { content: canned, references: [] }
     : ownTasks ? undefined : await readProjectData(tx, message, refs, canReadSamples));
-  if (disconnected && !local) reject(409,"原助手暂未连接。可以继续查询本机告警和监控记录。");
+  if (disconnected && !local) reject(409,"暂时连不上这段对话使用的助手。请在「系统健康」检查连接。");
   if (profile) {
     if(!local && SECRET.test(message))
       reject(400, SECRET_REFUSED);
@@ -397,8 +397,8 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (!local && readOnly) {
     // A busy native session accepts new work as a task instead of refusing it.
     // An explicit local-only request must never be forwarded to a model.
-    if (body.localOnly) reject(409, "这条消息只允许在本机查询。若要发给助手，请刷新页面后重新发送。");
-    if (!profile || !chat) reject(409, "当前会话未连接可并行处理消息的本机助手，请检查助手连接。");
+    if (body.localOnly) reject(409, "这条消息没有发给助手。若要发送，请刷新页面后重试。");
+    if (!profile || !chat) reject(409, "这条消息没发出。请在「系统健康」检查本机助手的连接。");
     // Retest N10: a "记住我的偏好 / 以后……" message is the owner's preference, not a hands-on task. While the session
     // is busy it must not be turned into a sub-task (it was, as T-000002「记录汇报偏好」). It is answered in place and
     // the owner is asked to say it again once free, when it goes through user_profile_write (never a file or sub-Bot).
@@ -425,7 +425,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
   if (!profile && !local && mainState === "offline") reject(409, MAIN_BOT_OFFLINE);
   if (!profile && !local && mainState === "no_model") reject(409, MAIN_BOT_NO_MODEL);
   if (!profile && !local && mainState === "choose") reject(409, MAIN_BOT_CHOOSE);
-  if (toolRequest && !profile) reject(403,"请先选择已连接的助手。");
+  if (toolRequest && !profile) reject(403,"还没连接助手，暂时不能使用这个工具。请在「Bot 设置」检查连接。");
   // Web lookup is a tool decision in the selected Bot's existing thread.
   const botId = profile ? prefix(origin!)+profile.id : local ? null : checkBot(config, chat?.botId);
   if (botId && !local) await reserve(tx, config, botId);

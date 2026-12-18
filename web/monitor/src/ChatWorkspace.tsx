@@ -780,7 +780,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
     }
     if (reply && raw === text) {
       if (tool?.attachment || tool?.goal) { setProblem("请先移除附件或退出「做到完成」再回复。"); return; }
-      if (blocked && !isMain) { setProblem("当前会话正忙，请稍后再回复。引用和草稿已保留。"); return; }
+      if (blocked && !isMain) { setProblem("这条引用还没发出，草稿已保留。等这段对话回复后再试。"); return; }
       const { author, text: excerpt, confirmationId } = reply;
       if (isMain && confirmationId) {
         const target = data.tasks.find(t => t.confirmation?.id === confirmationId);
@@ -1530,7 +1530,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             {readOnly ? <span>{chat.status === "WAITING_APPROVAL" ? "请在主会话审核。" : "正在执行，进度会自动更新。"}</span>
               : autoWaiting && !problem ? <span>{chat.nativeBot ? name + " 正在执行，进度会自动更新。" : "正在等待回复，收到后会自动显示。"}</span>
               : paused ? <><span>正在等待任务更新</span><button onClick={check}>重新核对</button></>
-              : chat.status === "SUBMIT_UNKNOWN" ? <span>消息是否送达尚未确认，请勿重复发送。可以先查询告警或任务。</span>
+              : chat.status === "SUBMIT_UNKNOWN" ? <span>还没确认这条消息是否送达，请先别重复发送。</span>
               : <button onClick={check}>重新获取回复</button>}
           </div>}
           {(showReminder || (isMain && reminder.error)) && <Reminder scope={scope + "new"} state={reminder} openEvent={viewEvent} answer={send} review={() => go("reviews")} />}
@@ -1573,7 +1573,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
         </p>}
         {!problem && sendError?.key === inputKey && <p role="alert" className="mb-error">{sendError.message}</p>}
         {assistant.service === "offline" && !readOnly && <p className="mb-offline" role="status">
-          <span>本机助手服务连不上。交代的事会先排队，恢复后自动继续；提问要等恢复后再发。</span>
+          <span>暂时连不上本机助手。已受理的任务会在恢复后继续。</span>
           <button className="text-link" onClick={() => go("health")}>查看连接</button></p>}
         {assistant.service === "online" && !assistant.mainBot && assistant.canCreate && isMain && <p className="mb-offline" role="status">
           <span>{connecting ? "正在创建主 Bot…" : `还没有主 Bot。${name} 需要一个模型才能回答和安排事情。`}</span>
@@ -1614,7 +1614,12 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
             <button type="button" ref={toolsButton} aria-haspopup="dialog" aria-label="对话工具" title="对话工具" onClick={() => open("对话工具")}><Icon name="plus" /></button>
             <textarea ref={field} aria-label={"给 " + name + " 发消息"} rows={1}
               placeholder={reply ? "输入回复…" : isMain && eventId && !revising ? "想问这条异常的什么问题？" : isMain && revising ? "写下要怎么改，例如：加一列客户名称" : isMain && liveCount > 0 && !tool?.goal && !tool?.attachment ? "输入消息…" : tool?.goal ? "描述要完成的目标…" : tool?.attachment ? "说明要对附件做什么…" : showReminder && reminder.draft ? "补充或修改提醒条件…" : empty ? "交代一件事，或问我任何问题…" : "输入消息…"}
-              value={text} onChange={(e) => setText(e.target.value)} readOnly={editingLocked}
+              value={text} onChange={(e) => {
+                setText(e.target.value);
+                // A rejection belongs to the old draft. Missing receipts still need reconciliation.
+                if (sendError?.key === inputKey && !outbound.some(body => body.requestId === sendError.requestId))
+                  setSendError(undefined);
+              }} readOnly={editingLocked}
               onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={() => { setTimeout(() => { composing.current = false; }, 0); }}
               onKeyDown={(e) => {

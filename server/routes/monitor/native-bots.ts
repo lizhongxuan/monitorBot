@@ -241,7 +241,7 @@ export async function verify(origin:string,p:Binding,thread?:string|null,mode:"e
     if(s&&!(lowered&&mode==="check")&&(s.instanceId!==p.instanceId||s.model!==p.model||intensity(s)!==p.intensity)){
       // The owner changed the Bot's model in Bot 设置: an existing thread moves
       // to it on its next send (the change applies from the next turn), never mid-turn.
-      if(mode!=="send"||synced||(p.managed&&!lowered)||task.busy)refuse(409,"原线程使用不同的模型，请新建对话。");
+      if(mode!=="send"||synced||(p.managed&&!lowered)||task.busy)refuse(409,"这段对话使用的模型和当前设置不一致。请在「Bot 设置」核对模型后重试。");
       await native(origin,"bots/"+p.id+"/tasks/"+thread,{modelSelection:selectionOf(p),
         requireAvailableModel:requireListed(p.instanceId,p.model)},"PATCH");
       return verify(origin,p,thread,"send",true);

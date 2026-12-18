@@ -54,7 +54,7 @@ function requestFailure(error: unknown, signal?: AbortSignal, timeoutSignal?: Ab
     cancelled.name = "AbortError";
     return cancelled;
   }
-  return new Error("无法连接监控服务，请确认 API 正在运行后重试。", { cause: error });
+  return new Error("连不上这台电脑上的 MonitorBot。请确认应用已启动，再试一次。", { cause: error });
 }
 
 function errorDetail(body: unknown, status: number): string {
@@ -71,6 +71,9 @@ function errorDetail(body: unknown, status: number): string {
         : typeof value.error === "string"
           ? value.error
           : undefined;
+    // An older local server can still reject a send during an upgrade.
+    if (status === 409 && detail?.startsWith("当前只能查询本项目的告警、任务或运行中的监控"))
+      return "这条消息没发出。请刷新页面后重新发送。";
     if (detail) return detail.slice(0, 300);
   }
   return "请求失败（HTTP " + status + "）";

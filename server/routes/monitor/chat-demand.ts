@@ -18,7 +18,7 @@ export function missingSourceLine(text: string): string {
     const missing = [!repo ? "哪个仓库" : "", !branch ? "哪个分支" : ""].filter(Boolean);
     return `还缺数据来源：${which}${branch ? `（${branch} 分支）` : ""}的提交记录。` +
       (missing.length ? `消息里没说${missing.join("和")}，补上会更准。` : "") +
-      "MonitorBot 的采集器目前只能读已接入的来源，还没有 GitHub 提交的采集器，所以没能自动建。";
+      "我还读不到这个仓库的提交记录，暂时无法启用监控。";
   }
   return "还缺数据来源：能提供这件事数据的来源（系统、接口或文件）还没接入。";
 }
@@ -34,7 +34,7 @@ export async function chatDemand(tx: StoreTransaction, actor: Actor, message: st
   if (!requireRoles(actor, "operator", "admin")) {
     return { content: "当前账号没有登记监控需求的权限。请检查权限设置。", references };
   }
-  if (readOnly) return { content: "当前对话只能查询，未登记需求。请等上一轮结束或另开对话。", references };
+  if (readOnly) return { content: "这次未登记监控需求。请稍后在主会话重发这条要求，我会先生成草稿供你审核。", references };
   const text = intent.content;
   if (!text) return { content: requestPrompt, references };
 
