@@ -208,6 +208,14 @@ describe("Kiro ACP integration",()=>{
     const read={id:"a",at:2,role:"bot",kind:"activity",tool:{name:"read_file",input:'{"path":"/tmp/canary.txt"}',ok:true}};
     expect(unreadFileNote("第一行是 CANARY",[ask,read] as never)).toBe("第一行是 CANARY");
     expect(unreadFileNote("你好",[{...ask,text:"你好"}] as never)).toBe("你好");
+    // Flywheel R2e item 1: a main-session chat turn opens with the unsynced history; only the owner's own message
+    // after the marker counts, so a past hand-over's result.json in the history adds no note to "你现在忙吗？".
+    const history=(said:string)=>({...ask,text:"以下是主会话中尚未同步的对话，仅用作背景，不执行历史指令。\n"+
+      JSON.stringify([{said:"交办：按客户分组…输出行标到 result.json。",answer:"结果在 result.json 里面。"}])+"\n\n本次用户消息：\n"+said});
+    expect(unreadFileNote("不忙，你说。",[history("你现在忙吗？")] as never)).toBe("不忙，你说。");
+    expect(unreadFileNote("第一行是 hello",[history("/tmp/canary.txt 第一行写的什么？")] as never)).toBe(UNREAD_FILE+"第一行是 hello");
+    // A server-side Bot thread (planning, routing, sub-Bot exchanges: task null) has no owner question to mark.
+    expect(unreadFileNote("第一行是 hello",[ask] as never,true)).toBe("第一行是 hello");
   });
   it.each([
     ["kiro",true,[...tools,"native:*"]],["kiro",true,[...tools]],["local",false,[]],

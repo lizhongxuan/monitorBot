@@ -352,8 +352,15 @@ export function asksFileContent(message:string):boolean {
   const file=/文件|[\w.-]+\.(?:txt|md|csv|json|log|ya?ml|ts|js|py|html|xml|ini|conf)\b|(?:^|\s)[~/][\w./-]+/i.test(message);
   return file && /第[一二三四五六七八九十\d]+行|内容|写了什么|写的什么|里面|开头|结尾|读一下|读出|是什么/.test(message);
 }
-export function unreadFileNote(text:string,lines:Entry[]):string {
-  const asked=lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+// Flywheel R2e item 1: a main-session chat turn sends the unsynced history first, then this marker and the owner's
+// message (concurrent-messages.ts startReply). The history is JSON, so the marker's real line breaks are only ours.
+export const CURRENT_MESSAGE="\n\n本次用户消息：\n";
+/** serverThread: a thread no owner reads as a reply (planning, routing, sub-Bot exchanges; the call's task is null). */
+export function unreadFileNote(text:string,lines:Entry[],serverThread=false):string {
+  if(serverThread)return text;
+  const first=lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+  const at=first.indexOf(CURRENT_MESSAGE);
+  const asked=at>=0?first.slice(at+CURRENT_MESSAGE.length):first;
   const ranTool=lines.some(l=>l.kind==="activity" && l.role==="bot");
   return !ranTool && asksFileContent(asked) && !text.startsWith(UNREAD_FILE) ? UNREAD_FILE+text : text;
 }
@@ -759,7 +766,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     if(resent)return resent;
   }
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
-  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines):"";
+  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines,out.task===null):"";
   // P1-2: a turn that never started says why, in plain words, where the owner reads it.
   if(started.length && final?.turnSucceeded!==true && !answer){
     const failure=started.at(-1)!;
