@@ -114,6 +114,17 @@ CREATE TRIGGER monitor_managed_bot_version_frozen BEFORE UPDATE ON monitor_manag
 -- candidate may run. Every sample made from a real task starts as origin_only.
 ALTER TABLE monitor_managed_bot_samples ADD COLUMN replay_use text NOT NULL DEFAULT 'origin_only'
   CHECK (replay_use IN ('origin_only', 'local_check', 'isolated_replay'));
+-- 先用本地代码重建虚构等价物并验证能复现 (7.5 step 2): a made-up sample standing in for one real row-selection miss
+-- (equivalent.ts). It has no source task and no inputs; equivalent says what it reproduces and which checks it passed.
+-- At most one per real sample; the real sample itself is never changed.
+ALTER TABLE monitor_managed_bot_samples ADD COLUMN equivalent_of uuid REFERENCES monitor_managed_bot_samples(id) ON DELETE CASCADE;
+ALTER TABLE monitor_managed_bot_samples ADD COLUMN equivalent jsonb;
+ALTER TABLE monitor_managed_bot_samples ADD CONSTRAINT monitor_managed_bot_samples_equivalent CHECK (equivalent_of IS NULL
+  OR (replay_use = 'isolated_replay' AND source_task_id IS NULL AND inputs_path IS NULL AND jsonb_typeof(equivalent) = 'object'));
+CREATE UNIQUE INDEX monitor_managed_bot_samples_one_equivalent ON monitor_managed_bot_samples (equivalent_of) WHERE equivalent_of IS NOT NULL;
+-- A candidate held for cases it could not run (缺测) is REJECTED at held_at with the cases and why in reason, so the
+-- sweep reclaims its upstream Bot; the version in service keeps serving.
+ALTER TABLE monitor_managed_bot_versions ADD COLUMN held_at timestamptz;
 
 ALTER TABLE monitor_lesson_hits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE monitor_lesson_hits FORCE ROW LEVEL SECURITY;

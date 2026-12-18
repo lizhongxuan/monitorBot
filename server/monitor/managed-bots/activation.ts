@@ -6,6 +6,10 @@ import type { MonitorDatabase } from "../store/database.ts";
 import { appendAudit } from "../store/repositories.ts";
 import type { StoreScope, StoreTransaction } from "../store/types.ts";
 import { requestDigest } from "../../routes/monitor/shared.ts";
+import type { CheckResult } from "./acceptance.ts";
+import { buildEquivalent, SAMPLE_PREFIX } from "./equivalent.ts";
+import { failedItems } from "./lessons.ts";
+import { selectionName } from "./selection.ts";
 import type { Check, CheckFile, SubBotSpec } from "./spec.ts";
 
 // 数据飞轮第四版 §7.5 and review P0-06, P0-07: a candidate sub-Bot version is tried on a list frozen when it is first
@@ -18,7 +22,8 @@ import type { Check, CheckFile, SubBotSpec } from "./spec.ts";
 // rollbackTo; runner.assign snapshots with snapshotInputsChecked.
 
 /** Bump when the selection below changes: a list frozen under another policy is never mixed with this one. */
-export const SUITE_POLICY_VERSION = 1;
+// 2 (B2): historical cases are required only when replacing a version in service; a made-up equivalent covers its real sample.
+export const SUITE_POLICY_VERSION = 2;
 /** shortcut: acceptance.ts has no version of its own; bump this when the verifier's judgement changes. */
 export const VERIFIER_VERSION = 1;
 /** Required cases over this pause the activation (they are never dropped to fit). */
@@ -155,9 +160,19 @@ export interface SuiteCase {
   checksDigest: string;
   checkFilesDigest: string | null;
   inputs: InputCheck;
-  /** 历史样本默认不拿去二次执行: only a sample marked isolated_replay may be sent to a runtime. */
+  /** 历史样本默认不拿去二次执行: only a sample marked isolated_replay (a verified made-up equivalent) may be sent to a runtime. */
   replay: "allowed" | "forbidden";
-  required: true;
+  /**
+   * Must pass before the switch. A case that can run always is. A historical case that cannot run is required only
+   * when the candidate would replace a version in service (B2 policy 2); with nothing in service it is a gap written
+   * down, not a stop (policy 1, design 7.3 无安全旧版时退到基础流程). A real sample with a made-up equivalent is covered by it.
+   */
+  required: boolean;
+  /** Why it cannot run (the reason no equivalent could be made, or 历史样本默认不拿去二次执行). */
+  why: string | null;
+  /** The made-up equivalent standing in for this real sample, or the real sample this one stands in for. */
+  coveredBy: string | null;
+  equivalentOf: string | null;
 }
 export interface Suite {
   policyVersion: number; verifierVersion: number; baseVersion: number | null; baseEpoch: number; specHash: string; toolsDigest: string;
@@ -167,7 +182,45 @@ export interface Suite {
 }
 
 interface SampleRow { id: string; kind: "normal" | "miss"; prompt: string; checks: Check[]; inputs_path: string | null; check_files: CheckFile[] | null;
-  replay_use: "origin_only" | "local_check" | "isolated_replay"; source_task_id: string | null; source_revision: number | null; created_at: Date }
+  replay_use: "origin_only" | "local_check" | "isolated_replay"; source_task_id: string | null; source_revision: number | null; created_at: Date;
+  equivalent_of: string | null }
+
+const NOT_REPLAYED = "历史样本默认不拿去二次执行";
+
+/**
+ * 7.5 step 2 for row selection: every real sample of the capability that may not be replayed and has a failed
+ * row_selection check gets one made-up equivalent (equivalent.ts), made by local code from its frozen requirement and
+ * the failed items of the committed acceptance it came from, kept only when its three checks pass. The real sample is
+ * never changed. Returns, per real sample, why none could be made (a sample with one is not listed).
+ */
+export async function ensureEquivalents(tx: StoreTransaction, capability: string): Promise<Map<string, string>> {
+  const why = new Map<string, string>();
+  const real = (await tx.query<SampleRow & { managed_bot_id: string; has: boolean }>(`SELECT s.id,s.kind,s.prompt,s.checks,s.source_task_id,s.source_revision,s.managed_bot_id,
+      EXISTS (SELECT 1 FROM monitor_managed_bot_samples e WHERE e.equivalent_of=s.id) AS has
+    FROM monitor_managed_bot_samples s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.capability=$4
+      AND s.equivalent_of IS NULL AND s.replay_use<>'isolated_replay' ORDER BY s.created_at,s.id`, [...owner(tx), capability])).rows;
+  for (const s of real) {
+    if (s.has) continue;
+    if (!s.checks.some(c => c.kind === "row_selection")) { why.set(s.id, NOT_REPLAYED + "（不是选行检查，不造虚构等价样本）"); continue; }
+    if (!s.prompt.startsWith(SAMPLE_PREFIX) || !s.source_task_id) { why.set(s.id, NOT_REPLAYED + "（样本没有来源验收，造不出虚构等价样本）"); continue; }
+    const failed = (await tx.query<{ checks: CheckResult[] }>(`SELECT checks FROM monitor_task_acceptance_results WHERE organization_id=$1 AND project_id=$2
+      AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND verdict='FAILED' ORDER BY attempt LIMIT 1`, [...owner(tx), s.source_task_id, s.source_revision])).rows[0];
+    if (!failed) { why.set(s.id, NOT_REPLAYED + "（找不到它来源的失败验收）"); continue; }
+    const items = failedItems(s.checks, failed.checks);
+    const detail = failed.checks.find(c => c.name === selectionName && !c.ok)?.detail ?? "";
+    const made = buildEquivalent(s.prompt.slice(SAMPLE_PREFIX.length), { items, detail });
+    if ("why" in made) { why.set(s.id, NOT_REPLAYED + "（" + made.why + "）"); continue; }
+    const id = randomUUID();
+    const added = await tx.query(`INSERT INTO monitor_managed_bot_samples (organization_id,project_id,user_id,id,managed_bot_id,kind,prompt,checks,capability,
+        checks_hash,replay_use,equivalent_of,equivalent)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,'isolated_replay',$11,$12::jsonb) ON CONFLICT (equivalent_of) WHERE equivalent_of IS NOT NULL DO NOTHING`,
+      [...owner(tx), id, s.managed_bot_id, s.kind, made.prompt, JSON.stringify([made.check]), capability, requestDigest([made.check]), s.id,
+        JSON.stringify({ version: made.version, covers: made.covers, verified: ["wrong_fails", "right_passes", "order_free"] })]);
+    if (added.rowCount) await appendAudit(tx, { action: "managed_bot.sample.equivalent", objectType: "managed_bot", objectId: s.managed_bot_id,
+      outcome: "SUCCEEDED", details: { sample: s.id, equivalent: id, covers: made.covers, version: made.version } });
+  }
+  return why;
+}
 
 const filesDigest = (files: CheckFile[] | null | undefined) => files?.length
   ? requestDigest(files.map(f => [f.name, sha(f.content)]).sort()) : null;
@@ -185,35 +238,46 @@ export const caseSendId = (upstreamBotId: string, key: string) => "trial_" + cre
  */
 export async function freezeSuite(database: MonitorDatabase, user: StoreScope, botId: string, v: number): Promise<{ suite: Suite } | { gone: string }> {
   type Row = { spec: SubBotSpec; spec_hash: string; base_version: number | null; base_epoch: string | null; suite: Suite | null };
-  const read = await database.transaction(user, async (tx): Promise<{ suite: Suite } | { gone: string } | { row: Row; samples: SampleRow[] }> => {
+  const read = await database.transaction(user, async (tx): Promise<{ suite: Suite } | { gone: string } | { row: Row; samples: SampleRow[]; why: Map<string, string> }> => {
     const row = (await tx.query<Row>(
       `SELECT spec,spec_hash,base_version,base_epoch,suite FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
     if (!row) return { gone: "配置版本不存在" };
     if (row.suite) return { suite: row.suite };
     if (row.base_epoch === null) return { gone: "这个版本在 086 之前创建，没有启用依据" };
     if (!row.spec?.trial || !row.spec.tools) return { gone: "这个版本的配置缺试跑或工具范围" };
-    const samples = (await tx.query<SampleRow>(`SELECT id,kind,prompt,checks,inputs_path,check_files,replay_use,source_task_id,source_revision,created_at
-      FROM monitor_managed_bot_samples WHERE organization_id=$1 AND project_id=$2 AND user_id=$3
-        AND capability=(SELECT capability FROM monitor_managed_bots WHERE id=$4) ORDER BY created_at,id`, [...owner(tx), botId])).rows;
-    return { row, samples };
+    const capability = (await tx.query<{ capability: string }>(`SELECT capability FROM monitor_managed_bots WHERE id=$1`, [botId])).rows[0]?.capability;
+    if (!capability) return { gone: "子 Bot 不存在" };
+    const why = await ensureEquivalents(tx, capability);
+    const samples = (await tx.query<SampleRow>(`SELECT id,kind,prompt,checks,inputs_path,check_files,replay_use,source_task_id,source_revision,created_at,equivalent_of
+      FROM monitor_managed_bot_samples WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND capability=$4 ORDER BY created_at,id`,
+      [...owner(tx), capability])).rows;
+    return { row, samples, why };
   });
   if (!("row" in read)) return read;
-  const { row, samples } = read;
+  const { row, samples, why } = read;
+  const replacing = row.base_version !== null;
   const cases: SuiteCase[] = [{ key: "trial", layer: "trial", sampleId: null, sampleAt: null, source: null, promptDigest: sha(row.spec.trial.prompt),
-    checksDigest: requestDigest(row.spec.trial.checks), checkFilesDigest: null, inputs: { state: "none" }, replay: "allowed", required: true }];
+    checksDigest: requestDigest(row.spec.trial.checks), checkFilesDigest: null, inputs: { state: "none" }, replay: "allowed", required: true,
+    why: null, coveredBy: null, equivalentOf: null }];
   const same = new Set<string>();
+  const coveredBy = new Map(samples.filter(s => s.equivalent_of).map(s => [s.equivalent_of!, s.id]));
   for (const s of samples) {
     const inputs = await inspectInputs(s.inputs_path);
+    const replay = s.replay_use === "isolated_replay" ? "allowed" as const : "forbidden" as const;
+    const cover = coveredBy.get(s.id) ?? null;
     const c: SuiteCase = { key: s.id, layer: s.kind === "miss" ? "regression" : "normal", sampleId: s.id, sampleAt: s.created_at.toISOString(),
       source: { taskId: s.source_task_id, revision: s.source_revision }, promptDigest: sha(s.prompt), checksDigest: requestDigest(s.checks),
-      checkFilesDigest: filesDigest(s.check_files), inputs, replay: s.replay_use === "isolated_replay" ? "allowed" : "forbidden", required: true };
+      checkFilesDigest: filesDigest(s.check_files), inputs, replay, coveredBy: cover, equivalentOf: s.equivalent_of,
+      required: !cover && (replay === "allowed" || replacing),
+      why: cover ? "由虚构等价样本代测" : replay === "forbidden" ? why.get(s.id) ?? NOT_REPLAYED : null };
     const identity = JSON.stringify([c.promptDigest, c.checksDigest, c.checkFilesDigest, inputs.state, inputs.digest ?? null]);
     if (same.has(identity)) continue;
     same.add(identity);
     cases.push(c);
   }
+  const required = cases.filter(c => c.required).length;
   const suite: Suite = { policyVersion: SUITE_POLICY_VERSION, verifierVersion: VERIFIER_VERSION, baseVersion: row.base_version, baseEpoch: Number(row.base_epoch),
-    specHash: row.spec_hash, toolsDigest: toolsDigest(row.spec), cases, overBudget: Math.max(0, cases.length - MAX_SUITE_CASES) };
+    specHash: row.spec_hash, toolsDigest: toolsDigest(row.spec), cases, overBudget: Math.max(0, required - MAX_SUITE_CASES) };
   return database.transaction(user, async tx => {
     const set = await tx.query(`UPDATE monitor_managed_bot_versions SET suite=$3::jsonb,suite_digest=$4,policy_version=$5
       WHERE managed_bot_id=$1 AND version=$2 AND suite IS NULL`, [botId, v, JSON.stringify(suite), requestDigest(suite), SUITE_POLICY_VERSION]);
@@ -228,7 +292,7 @@ export async function freezeSuite(database: MonitorDatabase, user: StoreScope, b
 
 /** Whether a frozen case may be sent to a runtime at all. A refused one is recorded with recordCaseNotRun, never skipped. */
 export function caseRunnable(c: SuiteCase): { ok: true } | { ok: false; why: string } {
-  if (c.replay === "forbidden") return { ok: false, why: "历史样本默认不拿去二次执行" };
+  if (c.replay === "forbidden") return { ok: false, why: c.why ?? NOT_REPLAYED };
   if (c.inputs.state !== "none" && c.inputs.state !== "complete") return { ok: false, why: INPUT_WORDS[c.inputs.state] + (c.inputs.detail ? `（${c.inputs.detail}）` : "") };
   return { ok: true };
 }
@@ -245,17 +309,33 @@ export async function recordCaseNotRun(tx: StoreTransaction, botId: string, v: n
 }
 
 export type CaseOutcome = "passed" | "failed" | "not_run" | "unknown" | "pending";
-export interface SuiteVerdict { state: "pass" | "fail" | "held" | "pending"; reason: string; cases: { key: string; outcome: CaseOutcome; why?: string }[] }
+export interface CaseGap { key: string; source: { taskId: string | null; revision: number | null } | null; why: string }
+export interface SuiteVerdict { state: "pass" | "fail" | "held" | "pending"; reason: string; cases: { key: string; outcome: CaseOutcome; why?: string }[];
+  /** Cases not run that did not have to be (a first version's historical cases, B2 policy 1): written down, never a pass of their own. */
+  gaps: CaseGap[]; missing: CaseGap[] }
+
+/** "样本 1a2b3c4d（任务 5e6f7a8b 第 1 版）历史样本……": which case, from where, and why, for a version's reason. */
+const caseWords = (g: CaseGap) => `样本 ${g.key.slice(0, 8)}${g.source?.taskId ? `（任务 ${g.source.taskId.slice(0, 8)} 第 ${g.source.revision ?? "?"} 版）` : ""}${g.why}`;
+const listWords = (gaps: readonly CaseGap[], room = 420) => {
+  let out = "";
+  for (const [i, g] of gaps.entries()) {
+    const next = (i ? "；" : "") + caseWords(g);
+    if (out.length + next.length > room) return out + `；另 ${gaps.length - i} 例`;
+    out += next;
+  }
+  return out;
+};
 
 /**
  * Pass only when every required case of the frozen list has a committed PASSED run. Failed, not run, unknown and
- * still running stay apart; a missing case is never read as a pass (缺测不能通过).
+ * still running stay apart; a missing required case is never read as a pass (缺测不能通过). A failed run fails the
+ * candidate whether or not the case was required.
  */
 export async function suiteVerdict(tx: StoreTransaction, botId: string, v: number): Promise<SuiteVerdict> {
   const row = (await tx.query<{ suite: Suite | null; suite_digest: string | null }>(`SELECT suite,suite_digest FROM monitor_managed_bot_versions
     WHERE managed_bot_id=$1 AND version=$2`, [botId, v])).rows[0];
-  if (!row?.suite) return { state: "held", reason: "没有冻结的试跑清单", cases: [] };
-  if (requestDigest(row.suite) !== row.suite_digest) return { state: "held", reason: "试跑清单和冻结时的摘要不一致", cases: [] };
+  if (!row?.suite) return { state: "held", reason: "没有冻结的试跑清单", cases: [], gaps: [], missing: [] };
+  if (requestDigest(row.suite) !== row.suite_digest) return { state: "held", reason: "试跑清单和冻结时的摘要不一致", cases: [], gaps: [], missing: [] };
   const runs = (await tx.query<{ kind: string; sample_id: string | null; status: string; evidence: { detail?: string }[] | null }>(
     `SELECT kind,sample_id,status,evidence FROM monitor_managed_bot_runs WHERE managed_bot_id=$1 AND version=$2 AND kind IN ('trial','sample')`, [botId, v])).rows;
   const present = new Set((await tx.query<{ id: string }>(`SELECT id FROM monitor_managed_bot_samples WHERE id=ANY($1::uuid[])`,
@@ -271,15 +351,20 @@ export async function suiteVerdict(tx: StoreTransaction, botId: string, v: numbe
     if (c.sampleId && !present.has(c.sampleId)) return { key: c.key, outcome: "not_run" as const, why: "样本已不在" };
     return { key: c.key, outcome: "pending" as const };
   });
-  const count = (o: CaseOutcome) => cases.filter(c => c.outcome === o).length;
-  if (count("failed")) return { state: "fail", reason: `${count("failed")} 个必测样本没通过`, cases };
-  if (row.suite.overBudget) return { state: "held", reason: `必测样本 ${row.suite.cases.length} 个，超过上限 ${MAX_SUITE_CASES} 个`, cases };
-  if (count("not_run") || count("unknown")) {
-    const why = [...new Set(cases.filter(c => c.why).map(c => c.why!))].join("；");
-    return { state: "held", reason: `缺测 ${count("not_run") + count("unknown")} 个：${why}`.slice(0, 300), cases };
-  }
-  if (count("pending")) return { state: "pending", reason: "还有样本在跑", cases };
-  return { state: "pass", reason: `${cases.length} 个必测样本全部通过`, cases };
+  const frozen = new Map(row.suite.cases.map(c => [c.key, c]));
+  const gapOf = (c: { key: string; why?: string }): CaseGap => ({ key: c.key, source: frozen.get(c.key)?.source ?? null, why: c.why ?? "结果不明" });
+  const open = (c: { outcome: CaseOutcome }) => c.outcome === "not_run" || c.outcome === "unknown";
+  const missing = cases.filter(c => open(c) && frozen.get(c.key)?.required).map(gapOf);
+  // A covered real sample is not a gap: its made-up equivalent is the case that runs.
+  const gaps = cases.filter(c => open(c) && !frozen.get(c.key)?.required && !frozen.get(c.key)?.coveredBy).map(gapOf);
+  const required = row.suite.cases.filter(c => c.required).length;
+  const failed = cases.filter(c => c.outcome === "failed").length;
+  if (failed) return { state: "fail", reason: `${failed} 个样本没通过`, cases, gaps, missing };
+  if (row.suite.overBudget) return { state: "held", reason: `必测样本 ${required} 个，超过上限 ${MAX_SUITE_CASES} 个`, cases, gaps, missing };
+  if (missing.length) return { state: "held", cases, gaps, missing, reason: `缺测 ${missing.length} 例（${row.suite.baseVersion !== null
+    ? "替换在用版本前必须测过" : "能跑的必测样本没有跑成"}）：${listWords(missing)}`.slice(0, 500) };
+  if (cases.some(c => c.outcome === "pending" && frozen.get(c.key)?.required)) return { state: "pending", reason: "还有样本在跑", cases, gaps, missing };
+  return { state: "pass", reason: `${required} 个必测样本全部通过`, cases, gaps, missing };
 }
 
 // ----- the switch -----
@@ -294,7 +379,7 @@ export type Activation =
 
 interface BotLock { status: string; active_version: number | null; activation_epoch: string }
 interface VersionLock { status: string; base_version: number | null; base_epoch: string | null; spec: SubBotSpec; promoted_at: Date | null;
-  expired_at: Date | null; reason: string | null; suite_digest: string | null }
+  expired_at: Date | null; held_at: Date | null; reason: string | null; suite_digest: string | null }
 
 /** Pure: the candidate can do more than the version in service (tools, MonitorBot tools, folder). */
 export function widens(base: Pick<SubBotSpec, "tools" | "folder" | "moniTools">, next: Pick<SubBotSpec, "tools" | "folder" | "moniTools">): boolean {
@@ -322,11 +407,12 @@ async function expireCandidates(tx: StoreTransaction, botId: string, keep: numbe
 export async function activate(tx: StoreTransaction, botId: string, v: number, opts: { allowWidening?: boolean } = {}): Promise<Activation> {
   const bot = (await tx.query<BotLock>(`SELECT status,active_version,activation_epoch FROM monitor_managed_bots WHERE id=$1 FOR UPDATE`, [botId])).rows[0];
   if (!bot) return { state: "expired", reason: "子 Bot 不存在" };
-  const cand = (await tx.query<VersionLock>(`SELECT status,base_version,base_epoch,spec,promoted_at,expired_at,reason,suite_digest
+  const cand = (await tx.query<VersionLock>(`SELECT status,base_version,base_epoch,spec,promoted_at,expired_at,held_at,reason,suite_digest
     FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=$2 FOR UPDATE`, [botId, v])).rows[0];
   if (!cand) return { state: "expired", reason: "配置版本不存在" };
   if (cand.status === "ACTIVE" || (cand.status === "RETIRED" && cand.promoted_at)) return { state: "already" };
   if (cand.status === "REJECTED" && cand.expired_at) return { state: "expired", reason: cand.reason ?? "已过期" };
+  if (cand.status === "REJECTED" && cand.held_at) return { state: "held", reason: cand.reason ?? "缺测" };
   const expire = async (reason: string): Promise<Activation> => { await expireCandidates(tx, botId, null, reason, v); return { state: "expired", reason }; };
   if (!["TRIAL", "ACTIVE", "CREATING"].includes(bot.status)) return expire("子 Bot 已停用或回收");
   if (cand.status !== "CANDIDATE") return { state: "failed", reason: `这个版本现在是 ${cand.status}，不能启用` };
@@ -337,9 +423,12 @@ export async function activate(tx: StoreTransaction, botId: string, v: number, o
   if (verdict.state === "fail") return { state: "failed", reason: verdict.reason };
   if (verdict.state === "pending") return { state: "pending" };
   if (verdict.state === "held") {
-    await tx.query(`UPDATE monitor_managed_bot_versions SET reason=$3 WHERE managed_bot_id=$1 AND version=$2 AND reason IS DISTINCT FROM $3`, [botId, v, verdict.reason]);
+    // B2 policy 2: nothing will ever run the missing cases of this candidate, so it is rejected with them named; the
+    // sweep reclaims its upstream Bot, the samples stay as they are, the version in service keeps serving.
+    await tx.query(`UPDATE monitor_managed_bot_versions SET status='REJECTED',held_at=clock_timestamp(),reason=$3
+      WHERE managed_bot_id=$1 AND version=$2 AND status='CANDIDATE'`, [botId, v, verdict.reason]);
     await appendAudit(tx, { action: "managed_bot.version.held", objectType: "managed_bot", objectId: botId, outcome: "FAILED",
-      details: { version: v, reason: verdict.reason } });
+      details: { version: v, reason: verdict.reason, missing: verdict.missing } });
     return { state: "held", reason: verdict.reason };
   }
   if (bot.active_version && !opts.allowWidening) {
@@ -357,8 +446,16 @@ export async function activate(tx: StoreTransaction, botId: string, v: number, o
     WHERE id=$1 AND activation_epoch=$3 RETURNING activation_epoch`, [botId, v, bot.activation_epoch])).rows[0];
   if (!switched) throw new Error("ACTIVATION_LOST");
   const expired = await expireCandidates(tx, botId, v, `v${v} 已启用，它不再是基于在用版本的候选`);
+  if (verdict.gaps.length) {
+    // B2 policy 1: nothing was in service, so the historical cases it could not run did not stop it; they are written down.
+    const note = `首版启用，缺测 ${verdict.gaps.length} 例历史样本（没有在用版本，不挡启用）：${listWords(verdict.gaps)}`;
+    await tx.query(`UPDATE monitor_managed_bot_versions SET reason=left(coalesce(reason||'；','')||$3,500) WHERE managed_bot_id=$1 AND version=$2`, [botId, v, note]);
+    await appendAudit(tx, { action: "managed_bot.version.gaps", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
+      details: { version: v, missing: verdict.gaps } });
+  }
   await appendAudit(tx, { action: "managed_bot.version.promoted", objectType: "managed_bot", objectId: botId, outcome: "SUCCEEDED",
-    details: { version: v, previous: bot.active_version, epoch: Number(switched.activation_epoch), suiteDigest: cand.suite_digest, expired } });
+    details: { version: v, previous: bot.active_version, epoch: Number(switched.activation_epoch), suiteDigest: cand.suite_digest, expired,
+      ...(verdict.gaps.length ? { gaps: verdict.gaps.length } : {}) } });
   return { state: "activated", previous: bot.active_version, epoch: Number(switched.activation_epoch), expired };
 }
 

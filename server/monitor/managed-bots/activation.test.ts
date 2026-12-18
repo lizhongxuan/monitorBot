@@ -13,7 +13,17 @@ import { requestDigest } from "../../routes/monitor/shared.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, inspectInputs, INPUT_LIMIT, INPUTS_MANIFEST, MAX_SUITE_CASES,
   recordCaseNotRun, rollbackTo, snapshotInputsChecked, suiteVerdict, widens, type Suite } from "./activation.ts";
 import { rollback } from "./runner.ts";
-import type { SubBotSpec } from "./spec.ts";
+import { ITEMS } from "./lessons.ts";
+import { selectionName, type SelectionCheck } from "./selection.ts";
+import { selectionForTask } from "./selection-input.ts";
+import type { Check, SubBotSpec } from "./spec.ts";
+import { acceptTask, ensureMainSession } from "../tasks.ts";
+import { SAMPLE_PREFIX } from "./equivalent.ts";
+
+// 1.3: the owner said 按更新时间, the sub-Bot picked by 下单时间 (rows 1 and 2 swapped).
+const ORIGINAL = "按客户分组，按更新时间取最新一行，时间相同取序号大，缺失单行核对。输出行标到 merged.json。\n行标|客户|序号|下单时间|更新时间|来源\n" +
+  "r1|A|1|2026-12-10T00:00:00Z|2026-12-12T00:00:00Z|甲\nr2|A|2|2026-12-11T00:00:00Z|2026-12-11T00:00:00Z|乙\nr3|B|3|2026-12-09T00:00:00Z|缺|乙";
+const KEEP_DETAIL = "从数据表首条记录算起，第1行漏选，第2行错选。请按组复核。";
 
 // 数据飞轮第四版 §7.5, review P0-06 and P0-07. The experiments siblings and sameChecksDifferentCases of
 // tests/monitor/flywheel-review.mjs (on ccbb923: the late v2 replaced v3; v4 passed with its old case failing) as target
@@ -134,6 +144,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
         opts.replay ?? "origin_only", opts.at ?? 0]);
     return id;
   };
+  /** A real task whose row selection failed, and the miss sample runner.check made of it (prompt, frozen checks, source). */
+  const missedSelection = async (botId: string, capability: string, detail: string, extraResults: { name: string; ok: boolean }[] = [],
+    extraChecks: Check[] = []) => {
+    const taskId = (await tx(t => acceptTask(t, { requestId: randomUUID(), message: "合并客户表" }, null))).task.id;
+    const checks: Check[] = [selectionForTask(ORIGINAL) as SelectionCheck, ...extraChecks];
+    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+      VALUES ($1,$2,$3,$4,1,$5::jsonb,2,'/Users/demo/客户A')`, [...keys, taskId, JSON.stringify(checks)]);
+    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,1,$6,1,'FAILED',$7::jsonb)`, [...keys, randomUUID(), taskId, botId,
+      JSON.stringify([{ name: selectionName, ok: false, detail }, ...extraResults])]);
+    const id = randomUUID();
+    await q(`INSERT INTO monitor_managed_bot_samples (organization_id,project_id,user_id,id,managed_bot_id,kind,prompt,checks,source_task_id,source_revision,capability,checks_hash)
+      VALUES ($1,$2,$3,$4,$5,'miss',$6,$7::jsonb,$8,1,$9,$10)`, [...keys, id, botId, SAMPLE_PREFIX + ORIGINAL, JSON.stringify(checks), taskId, capability, requestDigest(checks)]);
+    return { task: taskId, sample: id };
+  };
   const ready = async (botId: string, v: number) => {
     expect(await freezeSuite(database, user, botId, v)).toMatchObject({ suite: expect.any(Object) });
     await run(botId, v, "trial", "PASSED");
@@ -162,6 +187,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
     await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
     await seedLocalFixture(pool);
+    await tx(ensureMainSession);
   }, 60_000);
   afterAll(async () => {
     for (const d of roots) await rm(d, { recursive: true, force: true });
@@ -289,21 +315,133 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 B: candidate 
     expect(((await freezeSuite(database, user, id, 3)) as { suite: Suite }).suite.cases).toHaveLength(2);
   });
 
-  it("a historical sample is not re-run by default: 缺测 holds the switch, the version stays a candidate, nothing is in service by default", async () => {
+  // B2 policy 2: replacing a version in service, a required historical case that cannot run holds and rejects it.
+  it("a replacement whose historical case cannot run is held and rejected, naming the case and why; the sample stays as it was; the old version serves", async () => {
     const { id, capability } = await makeBot();
     const real = await sample(id, capability, "合并客户表（来自真实任务）");
+    const before = await q("SELECT * FROM monitor_managed_bot_samples WHERE id=$1", [real]);
     const upstream = await candidate(id, 2);
     const { suite } = await freezeSuite(database, user, id, 2) as { suite: Suite };
     const c = suite.cases.find(x => x.key === real)!;
-    expect(caseRunnable(c)).toEqual({ ok: false, why: "历史样本默认不拿去二次执行" });
+    expect(c).toMatchObject({ required: true, replay: "forbidden" });
+    expect(caseRunnable(c)).toEqual({ ok: false, why: "历史样本默认不拿去二次执行（不是选行检查，不造虚构等价样本）" });
     await run(id, 2, "trial", "PASSED");
-    expect(await tx(t => activate(t, id, 2))).toEqual({ state: "held", reason: "缺测 1 个：历史样本默认不拿去二次执行" });
-    expect(await status(id, 2)).toBe("CANDIDATE");
+    const held = await tx(t => activate(t, id, 2));
+    expect(held).toEqual({ state: "held", reason: expect.stringMatching(/^缺测 1 例（替换在用版本前必须测过）：样本 .{8}.*历史样本默认不拿去二次执行/) });
+    expect((held as { reason: string }).reason).toContain(real.slice(0, 8));
+    // REJECTED with the reason, so the sweep reclaims its upstream Bot; the sample row is untouched; v1 still serves.
+    expect(await q("SELECT status,reason,held_at IS NOT NULL AS held,expired_at FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=2", [id]))
+      .toEqual([{ status: "REJECTED", reason: (held as { reason: string }).reason, held: true, expired_at: null }]);
+    expect(await q("SELECT * FROM monitor_managed_bot_samples WHERE id=$1", [real])).toEqual(before);
+    expect(await state(id)).toEqual({ active_version: 1, activation_epoch: "1" });
+    expect(await tx(t => activate(t, id, 2))).toEqual(held);
+    expect(await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE object_id=$1 AND action='managed_bot.version.held'`, [id])).toEqual([{ n: 1 }]);
     // Recorded as not run (under the send_id driveVersion would use): still 缺测, and no drive sends it.
     await tx(t => recordCaseNotRun(t, id, 2, upstream, c, "历史样本默认不拿去二次执行"));
     expect(await q("SELECT status FROM monitor_managed_bot_runs WHERE send_id=$1", [caseSendId(upstream, real)])).toEqual([{ status: "UNKNOWN" }]);
     expect(await tx(t => suiteVerdict(t, id, 2))).toMatchObject({ state: "held", cases: expect.arrayContaining([{ key: real, outcome: "unknown", why: "历史样本默认不拿去二次执行" }]) });
-    expect(await state(id)).toEqual({ active_version: 1, activation_epoch: "1" });
+  });
+
+  // B2 policy 1 (design 7.3 「无安全旧版时退到基础流程」): with nothing in service, a historical case that cannot run is a gap, not a stop.
+  it("a first version with historical cases that cannot run goes in; each gap is written to its reason and the audit", async () => {
+    const { id, capability } = await makeBot(true);
+    const real = await sample(id, capability, "合并客户表（来自真实任务）");
+    const before = await q("SELECT * FROM monitor_managed_bot_samples WHERE id=$1", [real]);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,'h1','CANDIDATE')`, [...keys, id, randomUUID(), JSON.stringify(spec())]);
+    const { suite } = await freezeSuite(database, user, id, 1) as { suite: Suite };
+    expect(suite.cases.find(x => x.key === real)).toMatchObject({ required: false, replay: "forbidden" });
+    expect(await tx(t => activate(t, id, 1))).toMatchObject({ state: "pending" });
+    await run(id, 1, "trial", "PASSED");
+    const notSelection = "历史样本默认不拿去二次执行（不是选行检查，不造虚构等价样本）";
+    expect(await tx(t => suiteVerdict(t, id, 1))).toMatchObject({ state: "pass", missing: [], gaps: [{ key: real, why: notSelection }] });
+    expect(await tx(t => activate(t, id, 1))).toMatchObject({ state: "activated", previous: null });
+    const [v] = await q<{ status: string; reason: string }>("SELECT status,reason FROM monitor_managed_bot_versions WHERE managed_bot_id=$1 AND version=1", [id]);
+    expect(v).toEqual({ status: "ACTIVE", reason: expect.stringMatching(/^首版启用，缺测 1 例历史样本（没有在用版本，不挡启用）：样本 .{8}/) });
+    const [gaps] = await q<{ details: { version: number; missing: { key: string; why: string }[] } }>(
+      `SELECT details FROM audit_log WHERE object_id=$1 AND action='managed_bot.version.gaps'`, [id]);
+    expect(gaps!.details).toMatchObject({ version: 1, missing: [{ key: real, why: notSelection }] });
+    expect(await q("SELECT * FROM monitor_managed_bot_samples WHERE id=$1", [real])).toEqual(before);
+    // A failed historical case is still a failure, first version or not.
+    const second = await makeBot(true);
+    const ran = await sample(second.id, second.capability, "也来自真实任务");
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,'h1','CANDIDATE')`, [...keys, second.id, randomUUID(), JSON.stringify(spec())]);
+    await ready(second.id, 1);
+    await run(second.id, 1, "sample", "FAILED", ran);
+    expect(await tx(t => activate(t, second.id, 1))).toMatchObject({ state: "failed" });
+  });
+
+  // B2 policy 3: a failed row-selection sample gets a made-up equivalent (equivalent.ts), verified three ways, and stands in for it.
+  it("a row-selection miss gets one made-up equivalent: it is a required, runnable case, the real one is covered, and the real sample is untouched", async () => {
+    const { id, capability } = await makeBot();
+    const { sample: real } = await missedSelection(id, capability, KEEP_DETAIL);
+    const before = await q("SELECT * FROM monitor_managed_bot_samples WHERE id=$1", [real]);
+    await candidate(id, 2);
+    const { suite } = await freezeSuite(database, user, id, 2) as { suite: Suite };
+    const [made] = await q<{ id: string; prompt: string; checks: { kind: string }[]; replay_use: string; source_task_id: string | null; inputs_path: string | null;
+      equivalent: { version: number; covers: string[]; verified: string[] } }>(
+      "SELECT id,prompt,checks,replay_use,source_task_id,inputs_path,equivalent FROM monitor_managed_bot_samples WHERE equivalent_of=$1", [real]);
+    expect(made).toMatchObject({ replay_use: "isolated_replay", source_task_id: null, inputs_path: null, checks: [{ kind: "row_selection" }],
+      equivalent: { version: 1, covers: [ITEMS.selectionKeep], verified: ["wrong_fails", "right_passes", "order_free"] } });
+    for (const leak of ["merged.json", "r1|A", "2026-12-1", "|A|", "|B|"]) expect(made!.prompt).not.toContain(leak);
+    expect(await q("SELECT * FROM monitor_managed_bot_samples WHERE id=$1", [real])).toEqual(before);
+    expect(suite.cases.filter(c => c.layer !== "trial").map(c => [c.key, c.replay, c.required, c.coveredBy, c.equivalentOf])).toEqual([
+      [real, "forbidden", false, made!.id, null], [made!.id, "allowed", true, null, real]]);
+    expect(caseRunnable(suite.cases.find(c => c.key === made!.id)!)).toEqual({ ok: true });
+    await run(id, 2, "trial", "PASSED");
+    expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "pending" });
+    await run(id, 2, "sample", "PASSED", made!.id);
+    expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "activated" });
+    // The next candidate reuses it; there is only ever one per real sample.
+    await candidate(id, 3);
+    const next = await freezeSuite(database, user, id, 3) as { suite: Suite };
+    expect(next.suite.cases.map(c => c.key)).toEqual(["trial", real, made!.id]);
+    expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM monitor_managed_bot_samples WHERE equivalent_of=$1", [real])).toEqual([{ n: 1 }]);
+    expect(await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE object_id=$1 AND action='managed_bot.sample.equivalent'`, [id])).toEqual([{ n: 1 }]);
+  });
+
+  it("the made-up equivalent reproduces the old miss: a candidate that fails it is rejected like one failing the real case", async () => {
+    const { id, capability } = await makeBot();
+    const { sample: real } = await missedSelection(id, capability, KEEP_DETAIL);
+    await candidate(id, 2);
+    const { suite } = await freezeSuite(database, user, id, 2) as { suite: Suite };
+    const made = suite.cases.find(c => c.equivalentOf === real)!;
+    await run(id, 2, "trial", "PASSED");
+    await run(id, 2, "sample", "FAILED", made.sampleId);
+    expect(await tx(t => activate(t, id, 2))).toMatchObject({ state: "failed" });
+  });
+
+  it("a row-selection miss that cannot be made up (a bad file, or other checks failing too) stays 缺测 and says why", async () => {
+    const { id, capability } = await makeBot();
+    const { sample: format } = await missedSelection(id, capability, "结果须为单个 JSON 对象，keep 和 review 是互不重复的行标字符串数组，ask 为 false。");
+    const { sample: mixed } = await missedSelection(id, capability, KEEP_DETAIL, [{ name: "CSV 表头含 订单号（orders.csv）", ok: false }],
+      [{ kind: "csv_header", path: "orders.csv", columns: ["订单号"] }]);
+    await candidate(id, 2);
+    const { suite } = await freezeSuite(database, user, id, 2) as { suite: Suite };
+    expect(await q("SELECT 1 FROM monitor_managed_bot_samples WHERE equivalent_of=ANY($1::uuid[])", [[format, mixed]])).toEqual([]);
+    expect(suite.cases.find(c => c.key === format)).toMatchObject({ required: true, why: expect.stringContaining("格式") });
+    expect(suite.cases.find(c => c.key === mixed)).toMatchObject({ required: true, why: expect.stringContaining("非选行") });
+    await run(id, 2, "trial", "PASSED");
+    const held = await tx(t => activate(t, id, 2)) as { state: string; reason: string };
+    expect(held).toMatchObject({ state: "held", reason: expect.stringMatching(/^缺测 2 例/) });
+    expect(held.reason).toContain("格式");
+    expect(held.reason).toContain("非选行");
+  });
+
+  it("a first version runs the made-up equivalent as well: it can run, so it is required", async () => {
+    const { id, capability } = await makeBot(true);
+    const { sample: real } = await missedSelection(id, capability, KEEP_DETAIL);
+    await q(`INSERT INTO monitor_managed_bot_versions (organization_id,project_id,user_id,managed_bot_id,version,upstream_bot_id,spec,spec_hash,status)
+      VALUES ($1,$2,$3,$4,1,$5,$6::jsonb,'h1','CANDIDATE')`, [...keys, id, randomUUID(), JSON.stringify(spec())]);
+    const { suite } = await freezeSuite(database, user, id, 1) as { suite: Suite };
+    const made = suite.cases.find(c => c.equivalentOf === real)!;
+    expect(made).toMatchObject({ required: true, replay: "allowed" });
+    await run(id, 1, "trial", "PASSED");
+    expect(await tx(t => activate(t, id, 1))).toMatchObject({ state: "pending" });
+    await run(id, 1, "sample", "PASSED", made.sampleId);
+    expect(await tx(t => activate(t, id, 1))).toMatchObject({ state: "activated" });
+    expect(await q("SELECT 1 FROM audit_log WHERE object_id=$1 AND action='managed_bot.version.gaps'", [id])).toEqual([]);
   });
 
   it("inputs that are not whole hold the case; a deleted sample is 缺测; more required cases than the budget hold the switch", async () => {
