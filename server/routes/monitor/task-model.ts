@@ -104,7 +104,7 @@ export function runs(source:Source, job:Job, allowed:Map<string,Source>): Run[] 
         id, ...(n.parentId ? {parent:key(taskId,n.parentId)}:{}),
         title:taskText(n.threadTitle) || allowed.get(n.threadId)!.task.title,
         bot,
-        state, result:presentReply("",result,bot) || (ended(n.status) ? "未记录结果" : conclusion(state)), hasSteps:true,
+        state, result:presentReply(result,bot) || (ended(n.status) ? "未记录结果" : conclusion(state)), hasSteps:true,
         ...(typeof n.awaited==="boolean" ? {awaited:n.awaited}:{}),
         ...(stamp(n.startedAt)?{startedAt:n.startedAt}:{}), ...(stamp(n.finishedAt)?{finishedAt:n.finishedAt}:{}),
       });
@@ -143,7 +143,7 @@ export function runs(source:Source, job:Job, allowed:Map<string,Source>): Run[] 
     if (only && summary===conclusion(state) && taskText(job.reason) && state!=="已完成") summary=taskText(job.reason);
     const created = start(root);
     const updated = Math.max(...nodes.map(n=>n.finishedAt ?? n.startedAt ?? 0));
-    const task:BotTask = {...source.task, id:taskId, kind:"运行", bot:main.bot, state,summary:presentReply("",summary,main.bot),
+    const task:BotTask = {...source.task, id:taskId, kind:"运行", bot:main.bot, state,summary:presentReply(summary,main.bot),
       createdAt:stamp(created)?created:source.task.createdAt,
       updatedAt:ended(root.status) && updated ? updated : source.task.updatedAt};
     return {task,nodes,assignments,...(restricted?{warning:"部分子任务不可见或记录不完整"}:{})};

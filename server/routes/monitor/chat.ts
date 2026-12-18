@@ -22,7 +22,8 @@ import { reserveBotApiAttempt } from "../../monitor/store/repositories.ts";
 import { OpenMausBotAdapter, type BotInspectResult, type BotSubmitResult } from "../../monitor/adapters/openmausbot/index.ts";
 import { appendAudit, denyRole, errorBody, requestActor, requestDigest, requireRoles, SECRET, SECRET_REFUSED, storeScope } from "./shared.ts";
 import { isLocalSyntheticSourceEnvironment } from "../../monitor/adapters/source/factory.ts";
-import { presentReply, profileAnswer } from "./assistant-profile.ts";
+import { presentReply } from "./assistant-profile.ts";
+import { profileAnswer } from "./demo/profile-answer.ts";
 import { registerGoalRoutes } from "./goal-runs.ts";
 import { chatDemand } from "./demo/chat-demand.ts";
 import { requestIntent, requestPrompt, revokeIntent } from "./demo/request-intent.ts";
@@ -208,7 +209,8 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       const retryable = !!issue?.retryHint && chat.status === "FAILED" && chat.turnId === row.id &&
         !row.replyTo && !row.quotedEvent && !!row.message && row.message.length <= 20_000;
       const content = legacy ? "当时没有有效的模型登录，这条消息未能处理。"
-        : retryable ? issue.retryHint! : presentReply(row.message, savedAnswer(row.answer, row.run), chat.assistantName);
+        : retryable ? issue.retryHint! : presentReply(savedAnswer(row.answer, row.run), chat.assistantName,
+          chat.botId?.startsWith("native:") ? "native" : "legacy");
       messages.push({ id: row.id + "-reply", role: "ASSISTANT", content, createdAt: row.updatedAt, references: row.refs,
         ...(issue ? { startIssue: { detail: issue.detail, retryable } } : {}) });
     }
@@ -441,7 +443,7 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
     : countQuestion ? taskCountAnswer((await tx.query<{ receipt: string; title: string; status: TaskView["status"]; acceptance: string }>(
       // shortcut: counts the newest 2000 tasks; switch to a GROUP BY count if a member ever keeps more.
       `SELECT receipt, title, status, acceptance FROM monitor_tasks WHERE ${scoped} ORDER BY created_at DESC LIMIT 2000`, owner(tx))).rows)
-    : profileAnswer(message, chat?.assistantName ?? await assistantName(tx));
+    : scripted ? profileAnswer(message, chat?.assistantName ?? await assistantName(tx)) : undefined;
   const canReadSamples = ((actor.authMode === "fixture" && config.localFixtureAuth) || config.personal==="previous-demo") &&
     isLocalSyntheticSourceEnvironment(config.nodeEnv) && requireRoles(actor, "admin");
   // Audit P1-1: with the gateway, a question about the owner's own tasks goes to the main Bot (task_progress); the local

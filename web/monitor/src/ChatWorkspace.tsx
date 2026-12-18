@@ -1414,7 +1414,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
               at={m.createdAt} disabled={locked} onReply={() => quoteMessage(`文件：${file}`, authorOf(m))} />)}
             {chat && m.id === streaming && <StreamingReply id={chat.id} turn={m.id} name={name}
               transcript={transcript} follow={atBottom} />}
-            {chat?.routing?.includes(m.id) && <p className="mb-progress" role="status">{name} 正在核对进行中的任务…</p>}
+            {chat?.routing?.includes(m.id) && <p className="mb-progress" role="status">{name} 正在回复…</p>}
           </Fragment>)}
           {/* Reminders newer than every message come after the conversation (UI P2-6), and only until a newer message arrives. */}
           {reports.after.map(report)}

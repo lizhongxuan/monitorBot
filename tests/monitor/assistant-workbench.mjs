@@ -443,13 +443,14 @@ try {
   },{times:1});
   await field().fill(another.content);
   await field().press("Enter");
-  const checking = page.getByText(/正在核对进行中的任务/);
-  await checking.waitFor();
+  // The first stream and the follow-up can both be waiting for a reply.
+  const waitingAfter = text => page.locator(`.mb-mine:has-text(${JSON.stringify(text)}) + .mb-progress`).filter({hasText:"正在回复…"});
+  await waitingAfter(another.content).waitFor();
   const history = await page.locator(".mb-transcript").innerText();
   assert.ok(history.indexOf("小船靠岸") >= 0 && history.indexOf("小船靠岸") < history.indexOf(another.content));
   await field().fill("下一句");
   settled = true;
-  await checking.waitFor({state:"hidden"});
+  await waitingAfter(another.content).waitFor({state:"hidden"});
   await page.getByText("已单独接下五月订单。",{exact:true}).waitFor();
   await page.getByText("小船靠岸了。",{exact:true}).waitFor();
   assert.equal(await preview.count(),0);
@@ -488,6 +489,7 @@ try {
   assert.equal(await field().isEditable(),true);
   assert.equal(await page.locator(".mb-compose button[type=submit]").isEnabled(),true);
   await page.locator(".mb-compose button[type=submit]").click();
+  const checking = waitingAfter(secondNews.content);
   await checking.waitFor({timeout:4000});
   assert.equal(await field().evaluate(el => el === document.activeElement),true);
   assert.equal(await page.locator(".mb-mine").filter({hasText:firstNews.content}).count(),1);

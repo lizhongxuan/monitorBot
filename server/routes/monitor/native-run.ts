@@ -37,6 +37,9 @@ type Entry = Line & {goalRun?:{runId:string;goal:string;status:string;detail?:st
   tool?:string; title?:string; options?:string[]; expired?:boolean; stopped?:boolean;
 };tool?:{input?:string}};
 export type Call = {
+  // A routing prompt contains tool descriptions and past turns. Only the
+  // current user's words can make this a question about a file's contents.
+  userMessage?:string;
   beforeSend?:(thread:string)=>Promise<void>;
   claim?:(run:NativeRun,id:string)=>Promise<void>;
   // Task dispatch only: before runs after the Bot check and before the first
@@ -364,8 +367,8 @@ export function asksFileContent(message:string):boolean {
   const file=/文件|[\w.-]+\.(?:txt|md|csv|json|log|ya?ml|ts|js|py|html|xml|ini|conf)\b|(?:^|\s)[~/][\w./-]+/i.test(message);
   return file && /第[一二三四五六七八九十\d]+行|内容|写了什么|写的什么|里面|开头|结尾|读一下|读出|是什么/.test(message);
 }
-export function unreadFileNote(text:string,lines:Entry[]):string {
-  const asked=lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
+export function unreadFileNote(text:string,lines:Entry[],userMessage?:string):string {
+  const asked=userMessage ?? lines.find(l=>l.role==="user" && typeof l.text==="string")?.text ?? "";
   const ranTool=lines.some(l=>l.kind==="activity" && l.role==="bot");
   return !ranTool && asksFileContent(asked) && !text.startsWith(UNREAD_FILE) ? UNREAD_FILE+text : text;
 }
@@ -763,7 +766,7 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
     if(resent)return resent;
   }
   const childFailed=job.nodes.some(n=>n.parentId&&n.status==="failed");
-  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines):"";
+  const answer=final?.text?.trim()?unreadFileNote(checkedAnswer(final.text,lines),lines,out.userMessage):"";
   // P1-2: a turn that never started says why, in plain words, where the owner reads it.
   if(started.length && final?.turnSucceeded!==true && !answer){
     const failure=started.at(-1)!;

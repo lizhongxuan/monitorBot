@@ -164,20 +164,18 @@ function StepIo({ taskId, itemId }: { taskId: string; itemId: string }) {
   if (io === "error") return <small role="status">参数和返回暂时读不到，稍后再打开这一项。</small>;
   if (!io.available) return <small>{io.reason}</small>;
   const sources = workSources(io.tool, io.output);
-  const record = <>{io.tool && <code>{io.tool}</code>}
-    <IoPart label="参数（密钥、令牌已打码）" part={io.input} /><IoPart label="返回" part={io.output} /></>;
-  if (!sources.length) return <Sec title="调用记录">{record}</Sec>;
-  return <>
-    <Sec title="搜索结果">
-      <ul className="work-sources">{sources.map((s, i) => <li key={i}>
-        <small>{s.domain}{s.date && " · " + s.date}</small>
-        <a href={s.href} target="_blank" rel="noopener noreferrer">{s.title}</a>
-        {s.snippet && <p>{s.snippet}</p>}
-      </li>)}</ul>
-      {(io.output?.clipped || !!io.output?.cut) && <small className="work-clip">返回内容已截断，仅展示记录中可读取的来源。</small>}
-    </Sec>
-    <SourceDetails label="调用记录" className="work-call">{record}</SourceDetails>
-  </>;
+  if (!sources.length) return <Sec title="调用记录">
+    {io.tool && <code>{io.tool}</code>}
+    <IoPart label="参数（密钥、令牌已打码）" part={io.input} />
+    <IoPart label="返回" part={io.output} />
+  </Sec>;
+  return <Sec title="搜索结果">
+    <ul className="work-sources">{sources.map((s, i) => <li key={i}>
+      <small>{s.domain}{s.date && " · " + s.date}</small>
+      <a href={s.href} target="_blank" rel="noopener noreferrer">{s.title}</a>
+      {s.snippet && <p>{s.snippet}</p>}
+    </li>)}</ul>
+  </Sec>;
 }
 
 const Sec = ({ title, children }: { title: string; children: ReactNode }) => <section className="work-sec"><h3>{title}</h3>{children}</section>;
