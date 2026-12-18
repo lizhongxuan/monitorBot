@@ -1,0 +1,331 @@
+// S1-S8 on the real chain. Every user turn is typed into the main session's real input.
+import { readFile, writeFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { until, sha } from "./stack.mjs";
+import { expectedRows, table, compare } from "./expected.mjs";
+
+const TERMINAL = ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED", "PAUSED", "UNKNOWN"];
+
+export async function say(ctx, text) {
+  const t0 = new Date(Date.now() - 1000);
+  const field = ctx.page.getByLabel(/给 .+ 发消息/);
+  await field.fill(text);
+  // The send button, as a user clicks it (Enter right after a programmatic fill is not always taken).
+  await ctx.page.getByRole("button", { name: "发送", exact: true }).click();
+  const turn = await until("turn recorded: " + text.slice(0, 20), async () => (await ctx.sql(`SELECT id,chat_id,request_id,status,answer,created_at
+    FROM monitor_chat_turns WHERE message=$1 AND created_at >= $2 ORDER BY created_at DESC LIMIT 1`, [text.trim(), t0]))[0], { timeout: 30_000 });
+  await ctx.log("said", JSON.stringify(text.slice(0, 40)), "turn", turn.id, turn.status);
+  return { ...turn, t0 };
+}
+
+/** The tasks a turn made (direct split or the main Bot's task_dispatch), oldest first. */
+export async function tasksAfter(ctx, turn, n = 1, timeout = 240_000) {
+  return until(`${n} task(s) after turn ${turn.id}`, async () => {
+    const rows = await ctx.sql(`SELECT id,receipt,title,request_id,goal_id,created_at FROM monitor_tasks WHERE parent_chat_id=$1 AND created_at >= $2
+      ORDER BY created_at,id`, [turn.chat_id, turn.t0]);
+    return rows.length >= n && rows;
+  }, { timeout, every: 1000 });
+}
+
+export async function settle(ctx, taskId, { timeout = 15 * 60_000, want = TERMINAL, onStatus } = {}) {
+  let last;
+  return until("task " + taskId + " settles", async () => {
+    const [t] = await ctx.sql(`SELECT id,receipt,title,revision,status,acceptance,attempt,summary,workspace_path FROM monitor_tasks WHERE id=$1`, [taskId]);
+    const key = `${t.status}/${t.acceptance}/r${t.revision}a${t.attempt}`;
+    if (key !== last) { last = key; await ctx.log("task", t.receipt, key, (t.summary ?? "").slice(0, 80)); await onStatus?.(t); }
+    return want.includes(t.status) && t;
+  }, { timeout, every: 1500 });
+}
+
+/** Everything the evidence chain needs for one task, straight from the tables. */
+export async function chain(ctx, taskId) {
+  const [task] = await ctx.sql(`SELECT id,receipt,title,revision,status,acceptance,attempt,thread_id,managed_bot_id,managed_version,goal_id,request_id,
+    workspace_path,summary,native_run->>'sendId' AS send_id FROM monitor_tasks WHERE id=$1`, [taskId]);
+  const plans = await ctx.sql(`SELECT id,task_revision AS rev,purpose,round,seq,status,send_id,thread_id,output FROM monitor_task_plans WHERE task_id=$1
+    ORDER BY task_revision,purpose,round,seq`, [taskId]);
+  const results = await ctx.sql(`SELECT id,task_revision AS rev,attempt,verdict,checks,checked_at FROM monitor_task_acceptance_results WHERE task_id=$1
+    ORDER BY task_revision,attempt`, [taskId]);
+  const runs = await ctx.sql(`SELECT send_id,thread_id,task_revision AS rev,attempt,status,rework FROM monitor_managed_bot_runs WHERE task_id=$1 ORDER BY started_at`, [taskId]);
+  const reminders = await ctx.sql(`SELECT id,kind,dedupe_key,title,body,created_at FROM monitor_reminders WHERE task_id=$1 OR ($2::uuid IS NOT NULL AND goal_id=$2)
+    ORDER BY created_at`, [taskId, task.goal_id]);
+  const audit = await ctx.sql(`SELECT action,outcome,details,occurred_at FROM audit_log WHERE object_id=$1 OR (action LIKE 'managed_bot.%' AND details->>'taskId'=$1)
+    ORDER BY occurred_at`, [taskId]);
+  const steps = await ctx.sql(`SELECT task_revision AS rev,attempt,jsonb_array_length(steps) AS n FROM monitor_task_attempt_steps WHERE task_id=$1`, [taskId]);
+  const versions = await ctx.sql(`SELECT action,details FROM audit_log WHERE action LIKE 'managed_bot.version.%' ORDER BY occurred_at`);
+  const rowSelection = plans.some(p => p.purpose === "assign" && JSON.stringify(p.output?.value?.plan?.checks ?? []).includes('"kind":"row_selection"'));
+  return { task, plans, results, runs, reminders, audit, steps, versions, rowSelection };
+}
+
+async function fileSha(path) { try { const b = await readFile(path); return { sha256: sha(b), text: b.toString(), mtime: (await stat(path)).mtimeMs }; } catch { return null; } }
+
+/** The result card for this task in the main session, screenshotted. */
+async function resultShot(ctx, title, name) {
+  const page = ctx.page;
+  await page.goto(ctx.url + "/#chat/main");
+  const card = page.locator(".mb-reminder.is-result").filter({ hasText: title.slice(0, 12) }).last();
+  await card.waitFor({ timeout: 90_000 }).catch(() => undefined);
+  await card.scrollIntoViewIfNeeded().catch(() => undefined);
+  const file = join(ctx.out, "shots", name + ".png");
+  await page.screenshot({ path: file });
+  return { file, text: await card.innerText().catch(() => "") };
+}
+
+function row(c, extra) {
+  const checks = c.results.map(r => ({ id: r.id, rev: r.rev, attempt: r.attempt, verdict: r.verdict,
+    checks: r.checks.map(k => `${k.ok ? "✓" : "✗"}${k.name}${k.sha256 ? "#" + k.sha256.slice(0, 12) : ""}${k.ok ? "" : "：" + String(k.detail ?? "").slice(0, 80)}`) }));
+  return { taskId: c.task.id, receipt: c.task.receipt, revision: c.task.revision, status: c.task.status, acceptance: c.task.acceptance,
+    rowSelection: c.rowSelection, sends: c.runs.map(r => ({ send: r.send_id, thread: r.thread_id, rev: r.rev, attempt: r.attempt, status: r.status })),
+    plans: c.plans.map(p => `${p.purpose}#r${p.rev}.${p.round}.${p.seq}:${p.status}`), acceptance_results: checks,
+    reminders: c.reminders.map(r => ({ id: r.id, kind: r.kind, key: r.dedupe_key, title: r.title })),
+    driveVersion: c.audit.some(a => a.action === "managed_bot.designed") || c.versions.length > 0,
+    versionAudit: c.versions.map(v => v.action), ...extra };
+}
+
+// ----- data -----
+const POLICY = "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。";
+const RULE = { keys: ["客户"], field: "更新时间", latest: true, highSeq: false, whole: false };
+const S1_TABLE = [
+  "客户|行标|序号|下单时间|更新时间",
+  "甲|X1|12|2026-12-02T11:00Z|2026-12-03T02:00Z",
+  "甲|X2|9||2026-12-03T10:00+08:00",
+  "乙|X3|8|2026-12-01T10:00Z|",
+  "乙|X4|3|2026-12-01T09:00Z|2026-12-02T09:00+08:00",
+  "丙|X5|5|2026-12-05T10:00Z|2026-12-06T10:00Z",
+  "丙|X6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00",
+];
+
+async function handOver(ctx, name, text, rule, rows, opts = {}) {
+  const turn = await say(ctx, text);
+  const [t] = await tasksAfter(ctx, turn);
+  const done = await settle(ctx, t.id, opts);
+  const c = await chain(ctx, t.id);
+  const expected = expectedRows(rule, rows);
+  const live = c.task.workspace_path ? await fileSha(join(c.task.workspace_path, "result.json")) : null;
+  const passed = c.results.filter(r => r.verdict === "PASSED").at(-1);
+  const accSha = passed?.checks.find(k => k.sha256)?.sha256 ?? null;
+  const shot = await resultShot(ctx, done.title, name);
+  const [answer] = await ctx.sql(`SELECT id,answer FROM monitor_chat_turns WHERE id=$1`, [turn.id]);
+  return { turn, task: done, c, expected, live, accSha, shot, answer,
+    row: row(c, { turnId: turn.id, reply: (answer?.answer ?? "").slice(0, 160), expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"],
+      sha_at_acceptance: accSha, sha_at_delivery: live?.sha256 ?? null, mainMessage: shot.text.slice(0, 200), screenshot: shot.file, injected: !!opts.injected }) };
+}
+
+const ORDER_RULE = { ...RULE, field: "下单时间" };
+const handText = (policy = POLICY, rows = S1_TABLE) => "交办：" + policy + "\n" + rows.join("\n");
+// A wrong but well-formed answer (the classic tie mistake: X1 instead of X2), for injections.
+const WRONG = JSON.stringify({ keep: ["X1", "X4", "X6"], review: ["X3"], ask: false });
+
+/**
+ * Injection ("注入"): while it runs, every result.json the sub-Bot writes is replaced by `text` until `stop(t)` says so.
+ * Returns a handle with the log of replacements and a stop function.
+ */
+function sabotage(ctx, taskId, text, stopWhen) {
+  const log = [];
+  let on = true;
+  const loop = (async () => {
+    while (on) {
+      try {
+        const [t] = await ctx.sql(`SELECT status,attempt,revision,workspace_path FROM monitor_tasks WHERE id=$1`, [taskId]);
+        const done = await stopWhen(t);
+        if (done) break;
+        if (t.workspace_path) {
+          const file = join(t.workspace_path, "result.json");
+          const now = await readFile(file, "utf8").catch(() => null);
+          if (now !== null && now !== text) { await writeFile(file, text); log.push({ at: new Date().toISOString(), attempt: t.attempt, replaced: sha(now) }); }
+        }
+      } catch { /* keep going */ }
+      await new Promise(r => setTimeout(r, 120));
+    }
+  })();
+  return { log, stop: async () => { on = false; await loop; } };
+}
+const results = (ctx, id) => ctx.sql(`SELECT attempt,task_revision AS rev,verdict FROM monitor_task_acceptance_results WHERE task_id=$1 ORDER BY task_revision,attempt`, [id]);
+
+async function mainTurns(ctx) { return (await ctx.sql(`SELECT count(*)::int AS n FROM monitor_chat_turns t JOIN monitor_chats c ON c.id=t.chat_id WHERE c.kind='main'`))[0].n; }
+async function work(ctx, id) { const r = await ctx.api("tasks/" + id + "/work"); return (r.body?.items ?? []).map(i => `${i.kind}:${i.title ?? ""}`.slice(0, 60)); }
+
+export const scenarios = [
+  { id: "S1a", async run(ctx) {
+    // First draft right, no earlier turns in the main session.
+    return (await handOver(ctx, "S1a-result", handText(), RULE, table(S1_TABLE))).row;
+  } },
+  { id: "S1b", async run(ctx) {
+    // Same kind of hand-over with earlier turns: the task spec is handoverSpec(...) of tasks.ts.
+    await say(ctx, "你好，等下我发你一张客户表，按规则挑行。");
+    await until("moni answered the chat line", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE message LIKE '你好，等下我发你%' AND status='READY' AND answer IS NOT NULL`)).length, { timeout: 180_000, every: 1000 });
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "Y$1"));
+    const r = await handOver(ctx, "S1b-result", handText(POLICY, rows), RULE, table(rows));
+    const [spec] = await ctx.sql(`SELECT left(spec,40) AS head FROM monitor_task_revisions WHERE task_id=$1 AND revision=1`, [r.task.id]);
+    return { ...r.row, specHead: spec.head };
+  } },
+  { id: "S2", async run(ctx) {
+    // Injected: the first draft is replaced by a wrong one before task.check; the rework must fix it quietly.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "Z$1"));
+    const before = await mainTurns(ctx);
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    const wrong = WRONG.replaceAll("X", "Z");
+    const s = sabotage(ctx, t.id, wrong, async () => (await results(ctx, t.id)).length >= 1);
+    const done = await settle(ctx, t.id);
+    await s.stop();
+    const c = await chain(ctx, t.id);
+    const expected = expectedRows(RULE, table(rows));
+    const live = await fileSha(join(c.task.workspace_path, "result.json"));
+    const shot = await resultShot(ctx, done.title, "S2-result");
+    return row(c, { turnId: turn.id, injected: true, injections: s.log, expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"],
+      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
+      extraMainTurns: (await mainTurns(ctx)) - before - 1, workItems: await work(ctx, t.id), mainMessage: shot.text.slice(0, 200), screenshot: shot.file });
+  } },
+  { id: "S3", async run(ctx) {
+    // Injected: every draft is replaced by a wrong one, so the rework budget runs out. No earlier rework.extend decision exists.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "W$1"));
+    const decisions = (await ctx.sql(`SELECT count(*)::int AS n FROM monitor_decisions`))[0].n;
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    const s = sabotage(ctx, t.id, WRONG.replaceAll("X", "W"), async x => ["NEEDS_CONFIRM", "FAILED", "DONE", "CANCELLED"].includes(x.status));
+    const done = await settle(ctx, t.id, { timeout: 25 * 60_000 });
+    await s.stop();
+    const c = await chain(ctx, t.id);
+    const cards = await ctx.sql(`SELECT id,state,left(coalesce(native_run->'pending'->>'title',''),80) AS title FROM monitor_tasks WHERE id=$1`, [t.id]);
+    const confirmations = await ctx.sql(`SELECT id,state FROM monitor_confirmations WHERE task_id=$1`, [t.id]).catch(e => [{ error: e.message }]);
+    await ctx.page.goto(ctx.url + "/#chat/main");
+    await ctx.page.waitForTimeout(1500);
+    const file = join(ctx.out, "shots", "S3-card.png");
+    await ctx.page.screenshot({ path: file });
+    const delegated = await ctx.sql(`SELECT action FROM audit_log WHERE object_id=$1 AND action='task.rework.delegated'`, [t.id]);
+    return row(c, { turnId: turn.id, injected: true, injections: s.log.length, decisionsBefore: decisions, delegated: delegated.length,
+      summary: done.summary, pending: cards, confirmations, filesKept: !!(await fileSha(join(c.task.workspace_path, "result.json"))), screenshot: file });
+  } },
+  { id: "S4a", async run(ctx) {
+    // Change by re-pasting the whole request while the task is still open.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "V$1"));
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    await until("task picked up", async () => (await ctx.sql(`SELECT 1 FROM monitor_tasks WHERE id=$1 AND status IN ('QUEUED','RUNNING')`, [t.id])).length, { timeout: 60_000 });
+    const change = await say(ctx, "改一下：" + POLICY.replace("更新时间", "下单时间") + "\n" + rows.join("\n"));
+    const done = await settle(ctx, t.id, { want: ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"] });
+    const c = await chain(ctx, t.id);
+    const expected = expectedRows(ORDER_RULE, table(rows));
+    const live = await fileSha(join(c.task.workspace_path, "result.json"));
+    const routed = await ctx.sql(`SELECT routing,left(answer,120) AS answer FROM monitor_chat_turns WHERE id=$1`, [change.id]);
+    const others = await ctx.sql(`SELECT receipt FROM monitor_tasks WHERE created_at >= $1 AND id<>$2`, [turn.t0, t.id]);
+    const shot = await resultShot(ctx, done.title, "S4a-result");
+    return row(c, { turnId: turn.id, changeTurn: change.id, routing: routed[0], newTasks: others.map(o => o.receipt), expected,
+      actualDiff: live ? compare(live.text, expected) : ["no result.json"], sha_at_delivery: live?.sha256 ?? null, mainMessage: shot.text.slice(0, 200), screenshot: shot.file,
+      selection: c.plans.filter(p => p.purpose === "assign").map(p => `r${p.rev}:${JSON.stringify(p.output?.value?.selection ?? null)}`) });
+  } },
+  { id: "S4b", async run(ctx) {
+    // Change in words while the task is still open: "改成按下单时间取最新".
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "U$1"));
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    await until("task picked up", async () => (await ctx.sql(`SELECT 1 FROM monitor_tasks WHERE id=$1 AND status IN ('QUEUED','RUNNING')`, [t.id])).length, { timeout: 60_000 });
+    const change = await say(ctx, "不对，改成按下单时间取最新");
+    const done = await settle(ctx, t.id, { want: ["DONE", "FAILED", "NEEDS_CONFIRM", "CANCELLED"] });
+    const c = await chain(ctx, t.id);
+    const expected = expectedRows(ORDER_RULE, table(rows));
+    const live = await fileSha(join(c.task.workspace_path, "result.json"));
+    const routed = await ctx.sql(`SELECT routing,left(answer,120) AS answer FROM monitor_chat_turns WHERE id=$1`, [change.id]);
+    const revs = await ctx.sql(`SELECT revision,right(spec,60) AS tail FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision`, [t.id]);
+    const shot = await resultShot(ctx, done.title, "S4b-result");
+    return row(c, { turnId: turn.id, changeTurn: change.id, routing: routed[0], revisions: revs, expected,
+      actualDiff: live ? compare(live.text, expected) : ["no result.json"], sha_at_delivery: live?.sha256 ?? null, mainMessage: shot.text.slice(0, 200), screenshot: shot.file,
+      selection: c.plans.filter(p => p.purpose === "assign").map(p => `r${p.rev}:${JSON.stringify(p.output?.value?.selection ?? null)}`) });
+  } },
+  { id: "S5", async run(ctx) {
+    // Pause without a receipt says 暂停中; then the owner takes it over; another task goes on.
+    const a = S1_TABLE.map(l => l.replace(/X(\d)/, "P$1")), b = S1_TABLE.map(l => l.replace(/X(\d)/, "Q$1"));
+    const ta = await say(ctx, handText(POLICY, a));
+    const [A] = await tasksAfter(ctx, ta);
+    const tb = await say(ctx, handText(POLICY, b));
+    const [B] = (await tasksAfter(ctx, tb)).filter(x => x.id !== A.id);
+    await until("A running", async () => (await ctx.sql(`SELECT 1 FROM monitor_tasks WHERE id=$1 AND status='RUNNING'`, [A.id])).length, { timeout: 300_000, every: 500 });
+    const [named] = await ctx.sql(`SELECT title FROM monitor_tasks WHERE id=$1`, [A.id]);
+    const pause = await say(ctx, `「${named.title}」先停一下`);
+    const seen = [];
+    await until("A pausing or paused", async () => {
+      const [x] = await ctx.sql(`SELECT status,summary FROM monitor_tasks WHERE id=$1`, [A.id]);
+      if (!seen.length || seen.at(-1).status !== x.status) seen.push({ at: new Date().toISOString(), ...x });
+      return ["PAUSED", "CANCELLED", "DONE", "FAILED"].includes(x.status);
+    }, { timeout: 240_000, every: 300 });
+    await ctx.page.goto(ctx.url + "/#chat/main");
+    const pauseShot = join(ctx.out, "shots", "S5-paused.png");
+    await ctx.page.waitForTimeout(1500);
+    await ctx.page.screenshot({ path: pauseShot });
+    const takeover = await say(ctx, `「${named.title}」我来办，你那边别管了`);
+    await until("moni answered the take-over", async () => (await ctx.sql(`SELECT 1 FROM monitor_chat_turns WHERE id=$1 AND status IN ('READY','FAILED')`, [takeover.id])).length, { timeout: 240_000, every: 1000 });
+    const doneB = await settle(ctx, B.id);
+    const [afterA] = await ctx.sql(`SELECT status,summary,cancel_reason FROM monitor_tasks WHERE id=$1`, [A.id]);
+    const cards = await ctx.sql(`SELECT state,count(*)::int AS n FROM monitor_confirmations WHERE task_id=$1 GROUP BY state`, [A.id]);
+    const keys = await ctx.sql(`SELECT count(*) FILTER (WHERE revoked_at IS NULL)::int AS live, count(*)::int AS all FROM monitor_tool_tokens WHERE task_id=$1`, [A.id]);
+    const answers = await ctx.sql(`SELECT id,left(answer,160) AS answer,routing->>'action' AS action FROM monitor_chat_turns WHERE id=ANY($1)`, [[pause.id, takeover.id]]);
+    return { taskId: A.id, other: B.id, statusSeen: seen, afterTakeover: afterA, cards, toolKeys: keys[0], answers, otherTask: { status: doneB.status, acceptance: doneB.acceptance },
+      audit: (await ctx.sql(`SELECT action,details FROM audit_log WHERE object_id=$1 AND action LIKE 'task.%' ORDER BY occurred_at`, [A.id])).map(x => x.action), screenshot: pauseShot };
+  } },
+  { id: "S6", async run(ctx) {
+    // Injected: right after the pass, the delivered file is replaced; the result must not be told as done.
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "R$1"));
+    const turn = await say(ctx, handText(POLICY, rows));
+    const [t] = await tasksAfter(ctx, turn);
+    let swappedAt = null;
+    await until("first PASSED verdict", async () => {
+      const r = (await results(ctx, t.id)).find(x => x.verdict === "PASSED");
+      if (!r) return false;
+      const [x] = await ctx.sql(`SELECT workspace_path FROM monitor_tasks WHERE id=$1`, [t.id]);
+      await writeFile(join(x.workspace_path, "result.json"), JSON.stringify({ keep: [], review: [], ask: false }));
+      swappedAt = new Date().toISOString();
+      return true;
+    }, { timeout: 15 * 60_000, every: 50 });
+    const done = await settle(ctx, t.id);
+    const c = await chain(ctx, t.id);
+    const live = await fileSha(join(c.task.workspace_path, "result.json"));
+    await until("result reminder", async () => (await ctx.sql(`SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id])).length, { timeout: 60_000 });
+    const [rem] = await ctx.sql(`SELECT id,title,body,created_at FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id]);
+    const kept = /留着：(\S+?)。/.exec(rem.body)?.[1];
+    const copy = kept ? await fileSha(join(kept, "result.json")) : null;
+    const shot = await resultShot(ctx, done.title, "S6-result");
+    return row(c, { turnId: turn.id, injected: true, swappedAt, reminderAt: rem.created_at, reminder: { id: rem.id, title: rem.title, body: rem.body.slice(0, 300) },
+      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
+      keptCopySha: copy?.sha256 ?? null, keptCopyDiff: copy ? compare(copy.text, expectedRows(RULE, table(rows))) : null, screenshot: shot.file });
+  } },
+  { id: "S7", async run(ctx) {
+    // Two items in one hand-over; after the merged result, one is changed (task page 修改) and finishes again.
+    const a = S1_TABLE.map(l => l.replace(/X(\d)/, "M$1")), b = S1_TABLE.map(l => l.replace(/X(\d)/, "N$1"));
+    const turn = await say(ctx, `帮我同时做两件事：\n1) ${POLICY}\n${a.join("\n")}\n2) ${POLICY}\n${b.join("\n")}`);
+    const items = await tasksAfter(ctx, turn, 2);
+    for (const it of items) await settle(ctx, it.id);
+    const goal = items[0].goal_id;
+    await until("first merged result", async () => (await ctx.sql(`SELECT 1 FROM monitor_reminders WHERE goal_id=$1`, [goal])).length, { timeout: 120_000 });
+    const [second] = await ctx.sql(`SELECT id,revision FROM monitor_tasks WHERE id=$1`, [items[1].id]);
+    const revised = await ctx.api("tasks/" + second.id + "/commands", { requestId: crypto.randomUUID(), kind: "revise", expectedRevision: second.revision, message: "改成按下单时间取最新" });
+    await settle(ctx, second.id, { want: ["DONE", "FAILED", "NEEDS_CONFIRM"] });
+    await until("second merged result", async () => (await ctx.sql(`SELECT 1 FROM monitor_reminders WHERE goal_id=$1`, [goal])).length >= 2, { timeout: 120_000 });
+    // Repeated sweeps make nothing new.
+    await new Promise(r => setTimeout(r, 12_000));
+    const reports = await ctx.sql(`SELECT id,dedupe_key,title,created_at FROM monitor_reminders WHERE goal_id=$1 ORDER BY created_at`, [goal]);
+    const [g] = await ctx.sql(`SELECT round,reported_round,state,reported_items FROM monitor_work_goals WHERE id=$1`, [goal]);
+    const live = await fileSha(join((await ctx.sql(`SELECT workspace_path FROM monitor_tasks WHERE id=$1`, [second.id]))[0].workspace_path, "result.json"));
+    const shot = await resultShot(ctx, "两件", "S7-result");
+    return { turnId: turn.id, goal, tasks: items.map(i => i.receipt), revise: revised.status, reports, goalRow: g,
+      secondDiff: live ? compare(live.text, expectedRows(ORDER_RULE, table(b))) : ["no result.json"], screenshot: shot.file,
+      rowSelection: (await Promise.all(items.map(i => chain(ctx, i.id)))).map(c => c.rowSelection) };
+  } },
+  { id: "S8", async run(ctx) {
+    // The same hand-over sent twice while open, then once more after it is done, then "再做一份".
+    const rows = S1_TABLE.map(l => l.replace(/X(\d)/, "K$1"));
+    const text = handText(POLICY, rows);
+    const first = await say(ctx, text);
+    const [t] = await tasksAfter(ctx, first);
+    const again = await say(ctx, text);
+    await settle(ctx, t.id);
+    await until("result told", async () => (await ctx.sql(`SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id])).length, { timeout: 60_000 });
+    const after = await say(ctx, text);
+    await new Promise(r => setTimeout(r, 4000));
+    const more = await say(ctx, "这个再做一份");
+    await new Promise(r => setTimeout(r, 8000));
+    const tasks = await ctx.sql(`SELECT receipt,status,request_id,created_at FROM monitor_tasks WHERE created_at >= $1 ORDER BY created_at`, [first.t0]);
+    const replies = await ctx.sql(`SELECT id,left(answer,120) AS answer FROM monitor_chat_turns WHERE id=ANY($1)`, [[first.id, again.id, after.id, more.id]]);
+    const told = await ctx.sql(`SELECT count(*)::int AS n FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id]);
+    return { taskId: t.id, tasks, replies, resultReminders: told[0].n, requestKeyMax: Math.max(...tasks.map(x => x.request_id.length)) };
+  } },
+];
