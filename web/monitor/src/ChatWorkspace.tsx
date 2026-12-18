@@ -884,7 +884,8 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       setParallelText("");
       if ((texts.main ?? readDraft(scope + "input:main")).trim() === message) setTextFor("main", "");
       close();
-      setNotice({ text: `已另开子会话「${result.task.title}」，${name} 在那边单独处理。你可以继续在这里说别的。` });
+      // X26: don't narrate the sub-session arrangement; use the design draft's wording (我会单独做「…」，完成后告诉你).
+      setNotice({ text: `我会单独做「${result.task.title}」，完成后告诉你。你可以继续在这里说别的。` });
       setListRevision(n => n + 1);
     } catch (e) { revoke(e); setDrawerProblem(errorText(e)); }
     finally { setLoading(false); }

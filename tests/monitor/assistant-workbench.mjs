@@ -389,7 +389,7 @@ try {
   const parallel = page.getByRole("dialog", { name: "另开子会话" });
   assert.equal(await parallel.locator("textarea").inputValue(), "把今天的消息里需要我回复的筛出来");
   await parallel.getByRole("button", { name: "开始" }).click();
-  await page.locator(".mb-notice").getByText(/已另开子会话「把今天的消息里需要我回复的筛出来」/).waitFor();
+  await page.locator(".mb-notice").getByText(/我会单独做「把今天的消息里需要我回复的筛出来」/).waitFor();
   assert.equal(accepted.length, 1);
   assert.equal(accepted[0].title, undefined);
   assert.equal(accepted[0].message, "把今天的消息里需要我回复的筛出来");
