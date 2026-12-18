@@ -107,7 +107,7 @@ async function handOver(ctx, name, text, rule, rows, opts = {}) {
   const expected = expectedRows(rule, rows);
   const live = c.task.workspace_path ? await fileSha(join(c.task.workspace_path, "result.json")) : null;
   const passed = c.results.filter(r => r.verdict === "PASSED").at(-1);
-  const accSha = passed?.checks.find(k => k.sha256)?.sha256 ?? null;
+  const accSha = passed?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null;
   const [answer] = await ctx.sql(`SELECT id,answer FROM monitor_chat_turns WHERE id=$1`, [turn.id]);
   return { turn, task: done, c, expected, live, accSha, shot, answer,
     row: row(c, { turnId: turn.id, reply: (answer?.answer ?? "").slice(0, 160), expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"],
@@ -189,7 +189,7 @@ export const scenarios = [
     const expected = expectedRows(RULE, table(rows));
     const live = await fileSha(join(c.task.workspace_path, "result.json"));
     return row(c, { turnId: turn.id, injected: true, injections: s.log, expected, actualDiff: live ? compare(live.text, expected) : ["no result.json"],
-      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
+      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
       extraMainTurns: (await mainTurns(ctx)) - before - 1, workItems: await work(ctx, t.id), mainMessage: shot.text.slice(0, 200), screenshot: shot.file });
   } },
   { id: "S3", async run(ctx) {
@@ -202,8 +202,8 @@ export const scenarios = [
     const done = await settle(ctx, t.id, { timeout: 25 * 60_000 });
     await s.stop();
     const c = await chain(ctx, t.id);
-    const cards = await ctx.sql(`SELECT id,state,left(coalesce(native_run->'pending'->>'title',''),80) AS title FROM monitor_tasks WHERE id=$1`, [t.id]);
-    const confirmations = await ctx.sql(`SELECT id,state FROM monitor_confirmations WHERE task_id=$1`, [t.id]).catch(e => [{ error: e.message }]);
+    const cards = await ctx.sql(`SELECT native_run->'pending' AS card FROM monitor_tasks WHERE id=$1`, [t.id]);
+    const confirmations = await ctx.sql(`SELECT c.id,c.state,c.action FROM monitor_confirmations c WHERE c.task_id=$1`, [t.id]).catch(e => [{ error: e.message }]);
     await ctx.page.goto(ctx.url + "/#chat/main");
     await ctx.page.waitForTimeout(1500);
     const file = join(ctx.out, "shots", "S3-card.png");
@@ -313,7 +313,7 @@ export const scenarios = [
     const copy = kept ? await fileSha(join(kept, "result.json")) : null;
     const shot = await resultShot(ctx, t.id, "S6-result");
     return row(c, { turnId: turn.id, injected: true, swappedAt, reminderAt: rem.created_at, reminder: { id: rem.id, title: rem.title, body: rem.body.slice(0, 300) },
-      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
+      sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
       keptCopySha: copy?.sha256 ?? null, keptCopyDiff: copy ? compare(copy.text, expectedRows(RULE, table(rows))) : null, screenshot: shot.file });
   } },
   { id: "S7", async run(ctx) {
