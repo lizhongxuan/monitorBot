@@ -28,16 +28,20 @@ CREATE TABLE monitor_follow_links (
   FOREIGN KEY (organization_id, project_id, user_id, check_task_id)
     REFERENCES monitor_tasks(organization_id, project_id, user_id, id) ON DELETE CASCADE,
   FOREIGN KEY (organization_id, project_id, user_id)
-    REFERENCES project_memberships(organization_id, project_id, user_id)
+    REFERENCES project_memberships(organization_id, project_id, user_id),
+  FOREIGN KEY (organization_id, project_id, user_id, chat_id)
+    REFERENCES monitor_chats(organization_id, project_id, user_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (source_turn_id) REFERENCES monitor_chat_turns(id) ON DELETE CASCADE
 );
 CREATE INDEX monitor_follow_links_by_check ON monitor_follow_links (organization_id, project_id, user_id, check_task_id);
+CREATE INDEX monitor_follow_links_by_result ON monitor_follow_links (organization_id, project_id, user_id, result_task_id);
 CREATE INDEX monitor_follow_links_by_chat ON monitor_follow_links (organization_id, project_id, user_id, chat_id, until_at);
 
+-- Per member, like the tasks it links (023): every read and write is in the member's own scope (hand-over, reminders,
+-- the watch run), so unlike 037's reminders nothing writes for another member.
 ALTER TABLE monitor_follow_links ENABLE ROW LEVEL SECURITY;
 ALTER TABLE monitor_follow_links FORCE ROW LEVEL SECURITY;
-CREATE POLICY app_tenant_scope ON monitor_follow_links USING (
+CREATE POLICY monitor_follow_links_owner ON monitor_follow_links USING (
   organization_id = NULLIF(current_setting('app.org', true), '')::uuid AND
-  project_id = NULLIF(current_setting('app.project', true), '')::uuid
-) WITH CHECK (
-  organization_id = NULLIF(current_setting('app.org', true), '')::uuid AND
-  project_id = NULLIF(current_setting('app.project', true), '')::uuid);
+  project_id = NULLIF(current_setting('app.project', true), '')::uuid AND
+  user_id = current_setting('app.user', true));

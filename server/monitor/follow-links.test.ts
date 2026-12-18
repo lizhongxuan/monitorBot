@@ -187,6 +187,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     // Review P2-11: the other member, through the app role (RLS on), has no link, no fact and no reminder of it.
     const asApp = <T>(work: (t: StoreTransaction) => Promise<T>) => tx(async t => { await t.query("SET LOCAL ROLE monitor_app"); return work(t); }, other);
     expect(await asApp(t => followStates(t, {}))).toEqual([]);
+    // RLS itself is per member (review P0-2): a query that names no member still sees none of the owner's links.
+    expect((await asApp(t => t.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_follow_links"))).rows[0]!.n).toBe(0);
+    expect((await tx(async t => { await t.query("SET LOCAL ROLE monitor_app"); return (await t.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM monitor_follow_links WHERE chat_id=$1", [chat])).rows[0]!.n; }))).toBe(1);
     expect((await asApp(t => listReminders(t))).items.some(r => r.impact || r.id === failed)).toBe(false);
     expect((await asApp(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts).toEqual({});
   });
