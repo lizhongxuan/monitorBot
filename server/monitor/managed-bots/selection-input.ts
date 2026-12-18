@@ -98,7 +98,22 @@ function edit(terms: Terms, change: string): Terms | undefined {
  * Bot's own checks, honestly marked as without a row check).
  */
 export function selectionForTask(spec: string): Selection | undefined {
-  return effective(spec)?.check;
+  const read = effective(spec)?.check;
+  if (read) return read;
+  // R3 P2-5: words that look like a row rule over a pasted table, in a shape this module cannot read, are named as
+  // unread (the owner is told the task has no row check) instead of silently running without one.
+  const parts = revisions(spec);
+  return parts && looksLikeRowRule(currentRequest(parts.base)) ? { unread: UNREAD_RULE } : undefined;
+}
+
+/** R3 P2-5: why a hand-over that looks like a row rule got no row check (said to the owner on the receipt). */
+export const UNREAD_RULE = "选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」）";
+// shortcut: a word check (a group and a newest/oldest pick on the first line, a table below), only ever used to say
+// "没有逐行核对", never to build a check; widen it when owners phrase row rules otherwise.
+const GROUPS = /分组|每(?:个|组|位|一)/u, PICKS = /(?:取|保留|留|选)(?:最新|最早|最近)/u;
+export function looksLikeRowRule(text: string): boolean {
+  const [first = "", ...rest] = text.trim().split(/\r?\n/);
+  return GROUPS.test(first) && PICKS.test(first) && rest.some(l => l.includes("|") || l.includes("\t"));
 }
 
 /**

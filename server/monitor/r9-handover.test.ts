@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BARE_REPLY, handoverSpec } from "./tasks.ts";
+import { BARE_REPLY, handoverSpec, ITEM_NUMBER } from "./tasks.ts";
 import { delegationAnswer } from "../routes/monitor/chat.ts";
 import { mainInstruction } from "../routes/monitor/native-bots.ts";
 import { redactSecrets, SECRET, SECRET_REFUSED } from "../routes/monitor/shared.ts";
@@ -39,6 +39,13 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
       { said: "我忘了", answer: "这句里有密码" }, { said: "y", answer: null, handed: [{ receipt: "T-000005", title: "写 hello.txt" }] }]);
     expect(SECRET.test(secret)).toBe(false);
     expect(secret).toContain("T-000004「（这句里有密码或密钥，已略去）」已交办");
+    // R3 P2-5: the number of a list item, however the owner wrote it, is not the requirement; a number that is part of
+    // it (1.5 万, -5 度, a.csv, 2026-12-03, 10:00) stays.
+    const rule = "按客户分组，按更新时间取最新";
+    for (const p of ["1) ", "1、", "（2）", "③", "10) ", "一、", "第一件：", "第二件，", "- ", "* ", "1：", "a) ", "#1 ", "#2：", "1. "])
+      expect((p + rule).replace(ITEM_NUMBER, ""), p).toBe(rule);
+    for (const s of ["1.5 万以上的", "-5 度以下", "a.csv 里的", "2026-12-03 的", "10:00 以后的", "一共三件", "第一季度的", "A>B 的"])
+      expect(s.replace(ITEM_NUMBER, ""), s).toBe(s);
     // Short turns: at most HANDOVER_TURNS of them.
     const many = handoverSpec("可以", Array.from({ length: 25 }, (_, i) => ({ said: `第${i}句`, answer: null })));
     expect(many).not.toContain("第4句");

@@ -1,5 +1,6 @@
 import { acceptTask, createGoal, distinctTitles, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, type HandoverTurn } from "../../monitor/tasks.ts";
 import { goalTitle } from "../../monitor/ledger/goals.ts";
+import { selectionForTask } from "../../monitor/managed-bots/selection-input.ts";
 import { handoverPieces, recordSources, withHanded } from "../../monitor/provenance.ts";
 import { FOLLOW_PROTOCOL, fixChildren, type SplitItem } from "../../monitor/dispatch-keys.ts";
 import { prepareRequest } from "../../monitor/request-analysis.ts";
@@ -106,7 +107,10 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       if (!replayed) await recordSources(tx,task.id,1,[...handoverPieces(row.id,words[i]!,turns),
         ...(row.reply_to ? [{kind:"quote" as const,id:row.id,speaker:"unknown" as const,role:"quote" as const,body:JSON.stringify(row.reply_to)}] : [])]);
       ids.push(task.id);
-      lines.push(no(i)+"已接下「"+task.title+"」，"+(item.kind==="watch" ? "会先验证检查方式。" : "做好后告诉你。"));
+      // R3 P2-5: a row rule it cannot read means the task runs on the main Bot's own checks only; the owner hears so now.
+      const rows=item.kind==="task" ? selectionForTask(message) : undefined;
+      lines.push(no(i)+"已接下「"+task.title+"」，"+(item.kind==="watch" ? "会先验证检查方式。" : "做好后告诉你。")+
+        (rows && "unread" in rows ? "这件没有逐行核对："+rows.unread+"，做好后请自己核对一下。" : ""));
     }
   }
   return {answer:lines.join("\n"),refs,ids};

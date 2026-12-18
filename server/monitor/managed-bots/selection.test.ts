@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { verify } from "./acceptance.ts";
 import { selectionCheck, selectionClashes, selectionContract, selectionProblem } from "./selection.ts";
 import { validateChecks } from "./spec.ts";
-import { selectionForTask, selectionRuleWords } from "./selection-input.ts";
+import { selectionForTask, selectionRuleWords, UNREAD_RULE } from "./selection-input.ts";
 import { handoverSpec, revisedSpec } from "../tasks.ts";
 
 const source = [
@@ -46,7 +46,8 @@ describe("frozen row selection", () => {
     expect(selectionForTask(request)).toHaveProperty("error");
     expect(selectionForTask(task + "\n这次改按下单时间")).toHaveProperty("error");
     expect(selectionForTask(task.replace("客户、订单", "客户、批次"))).toHaveProperty("error");
-    expect(selectionForTask(task.replace("更新时间取最新", "更新时间取最新，但东区相反"))).toBeUndefined();
+    // R3 P2-5: still no row check, but named as unread so the owner hears it (never a silent run without one).
+    expect(selectionForTask(task.replace("更新时间取最新", "更新时间取最新，但东区相反"))).toEqual({ unread: UNREAD_RULE });
     expect(selectionForTask(source)).toEqual(check(source));
   });
   // Flywheel S1/S4 (real base): earlier turns and later changes wrap the owner's table; the check must follow the
@@ -69,7 +70,7 @@ describe("frozen row selection", () => {
     // An earlier turn's table is context, never the rule: the owner's current line has none.
     expect(selectionForTask(handoverSpec("帮我看看这个", [{ said: simpleTask, answer: null }]))).toBeUndefined();
     // A head and tail that do not quote the same words are not a hand-over of ours.
-    expect(selectionForTask(wrapped.replace(/用户：按客户分组[^\n]*\n/, "用户：别的\n"))).toBeUndefined();
+    expect(selectionForTask(wrapped.replace(/用户：按客户分组[^\n]*\n/, "用户：别的\n"))).toEqual({ unread: UNREAD_RULE });
   });
   it("follows a re-pasted block and a closed edit in words; a change it cannot read is named, not a table error", () => {
     const repasted = revisedSpec(simpleTask, 2, request.replace("更新时间", "下单时间") + "\n" + rows.join("\n"));
@@ -77,7 +78,9 @@ describe("frozen row selection", () => {
     for (const lead of ["改一下：", "不对，按这个来：", "更正 "])
       expect(verdict(revisedSpec(simpleTask, 2, lead + request.replace("更新时间", "下单时间") + "\n" + rows.join("\n")), { keep: ["X2", "X3"], review: [] }), lead).toBeUndefined();
     // A lead-in is only stripped from a change, never from the first request (where 交办： is the main session's own marker).
-    expect(selectionForTask("改一下：" + simpleTask)).toBeUndefined();
+    expect(selectionForTask("改一下：" + simpleTask)).toEqual({ unread: UNREAD_RULE });
+    // Words with no row rule in them stay plain (no table, or no group and pick).
+    for (const s of ["按客户分组汇总金额\n客户|金额\n甲|1", "取最新的那份发我", "每个客户留最新一条"]) expect(selectionForTask(s), s).toBeUndefined();
     for (const words of ["改成按下单时间取最新", "不对，改成按下单时间取最新。", "按下单时间取最新"]) {
       const v = revisedSpec(simpleTask, 2, words);
       expect(verdict(v, { keep: ["X2", "X3"], review: [] }), words).toBeUndefined();

@@ -260,6 +260,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     for (const id of [aId, bId]) await setStatus(id, "DONE");
   });
 
+  it("R3 P2-5: other list numbers are not the requirement either; a row rule it cannot read is said on the receipt", async () => {
+    const policy = POLICY.replace(/^交办：/, "");
+    const one = `一、${policy}\n${table("E").join("\n")}`, two = `第二件：${policy}\n${table("F").join("\n")}`;
+    const both = await say(`帮我做两件事：\n${one}\n${two}`);
+    await decide(both, { action: "work", items: [{ kind: "task", quote: one }, { kind: "task", quote: two }] });
+    const made = await tx(async t => (await t.query<{ id: string; spec: string }>(`SELECT t.id,r.spec FROM monitor_tasks t
+      JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=1 WHERE t.request_id LIKE $1 ORDER BY t.request_id`, ["follow:" + both + ":%"])).rows);
+    for (const m of made) expect(selectionForTask(m.spec), m.spec.slice(0, 60)).toHaveProperty("rows");
+    expect((await turn(both)).answer).not.toContain("没有逐行核对");
+    // A rule in a shape it cannot read: the task still goes, and the owner hears it has no row check.
+    const odd = `按客户分组，按更新时间取最新，但东区相反。输出行标到 result.json\n${table("G").join("\n")}`;
+    const third = await say(odd);
+    await decide(third, { action: "work", items: [{ kind: "task", quote: odd }] });
+    expect((await turn(third)).answer).toMatch(/^已接下「.+」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂/);
+    for (const id of [...made.map(m => m.id), (await turn(third)).routing.taskId!]) await setStatus(id, "DONE");
+  });
+
   it("item 4: a second hand-over of another table while busy is a new task; a named or explicit change still updates", async () => {
     const a = await task("戊表选最新行", handOver("V"));
     // r05b: the same rules over another table, routed as an update of the first.
