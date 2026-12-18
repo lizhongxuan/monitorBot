@@ -40,7 +40,7 @@ import {
 import { ASK_CHECK, selectionClashes, selectionContract, selectionName, selectionRepair } from "./selection.ts";
 import { selectionForTask, selectionRuleWords, selectionTable } from "./selection-input.ts";
 import { authorizedScope, inputText, sampleWorkspace, sourceListing, taskWorkspace } from "./scope.ts";
-import { PLANNER_SOUL, plannerOf } from "./planner.ts";
+import { PLANNER_SOUL, plannerOf, routerOf } from "./planner.ts";
 import { inputInstructions, type TaskInput } from "../task-inputs.ts";
 import { FALLBACK_NOTE, lessonBrief, NO_LESSONS, recordReworkLesson, retireLessons, scorecardWords, type LessonManifest } from "./lessons.ts";
 import { activate, caseRunnable, caseSendId, copyFrozenInputs, freezeSuite, INPUT_WORDS, recordCaseNotRun, rollbackTo, snapshotInputsChecked } from "./activation.ts";
@@ -566,7 +566,7 @@ export { PLANNER_SOUL, plannerOf };
 
 /** Only retire a scoped planner after its final state is durable. Never delete a shared or repurposed Bot. */
 export async function retirePlanner(origin:string, main:Binding, profile:Binding, thread?:string|null) {
-  if(!thread || profile.id===plannerOf(main).id || profile.id===main.id)return;
+  if(!thread || profile.id===plannerOf(main).id || profile.id===routerOf(main).id || profile.id===main.id)return;
   try {
     const bot=await verifyUpstream(origin,profile,thread,"check");
     if(bot.tasks.some(t=>t.busy || (t.threadId!==thread && t.threadId!==bot.mainThreadId)))return;
@@ -574,12 +574,18 @@ export async function retirePlanner(origin:string, main:Binding, profile:Binding
   } catch { /* An unavailable planner stays isolated. Cleanup must not replay completed work. */ }
 }
 
-/** Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict. */
-export async function ensurePlanner(origin: string, p: Binding) {
+/**
+ * Concurrent attempts may create the same planner. Never take over an existing, changed Bot on a conflict.
+ * soul: PLANNER_SOUL for dispatch plans (plannerOf), ROUTER_SOUL for routing (routerOf); it must be the profile's own.
+ */
+export async function ensurePlanner(origin: string, p: Binding, soul: string = PLANNER_SOUL) {
+  // A soul the profile does not expect would make a Bot verify refuses on every turn: refuse it before creating anything.
+  if (createHash("sha256").update(soul).digest("hex") !== p.managed?.soulHash)
+    throw Object.assign(new Error("规划助手的设定和登记的不一致"), { statusCode: 400 });
   try { await verifyUpstream(origin, p, null, "check"); return; } catch (e) { if (offlineError(e)) throw e; }
   const [kind, value] = (p.intensity ?? "").split(":");
   const modelSelection = { instanceId: p.instanceId, model: p.model, ...(kind && value ? { [kind]: value } : {}) };
-  const settings = { name: p.name, soul: PLANNER_SOUL, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
+  const settings = { name: p.name, soul, approvalMode: "ask", browser: false, toolScope: p.managed!.toolScope };
   try {
     // Memory line L3: memoryEnabled is not a create setting (OpenMausBot answers 400); it is PATCHed off once made.
     await native(origin, "bots", { id: p.id, useDefaults: false, settings, modelSelection, requireAvailableModel: requireListed(p.instanceId, p.model) });

@@ -7,7 +7,8 @@ import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { instruction, mainInstruction, mainToolScope, verify, type Binding } from "../../routes/monitor/native-bots.ts";
-import { ensurePlanner, plannerOf } from "./runner.ts";
+import { ensurePlanner, plannerOf, PLANNER_SOUL, retirePlanner } from "./runner.ts";
+import { ROUTER_SOUL, routerOf } from "./planner.ts";
 
 interface FakeBot { [k: string]: unknown; id: string; memoryEnabled: boolean; busy: boolean }
 const CREATE_SETTINGS = new Set(["name", "soul", "approvalMode", "browser", "browserProfile", "computer", "toolScope", "cwd"]);
@@ -90,6 +91,25 @@ describe("L3: MonitorBot's Bots run with OpenMausBot's memory off", () => {
     await verify(origin, p, null, "send");
     expect(bots.get(main.id)?.memoryEnabled).toBe(false);
     expect(bots.get(main.id)?.soul).toBe(mainInstruction(server));
+  });
+
+  it("ROUTER_SOUL follow-ups (design §8): ensurePlanner takes the soul; the routing planner is named as the assistant; the shared one is never deleted", async () => {
+    const route = routerOf(main, undefined, "route/t2");
+    await ensurePlanner(origin, route, ROUTER_SOUL);
+    expect(bots.get(route.id)).toMatchObject({ soul: ROUTER_SOUL, name: "moni", memoryEnabled: false });
+    await expect(verify(origin, route, null, "check")).resolves.toBeTruthy();
+    // The dispatch planner keeps PLANNER_SOUL and its own name.
+    expect(plannerOf(main).name).toBe("moni·规划");
+    expect(routerOf(main).id).not.toBe(plannerOf(main).id);
+    // A soul that is not the profile's is refused before anything is created (verify would refuse that Bot forever).
+    calls.length = 0;
+    await expect(ensurePlanner(origin, routerOf(main, undefined, "route/t3"), PLANNER_SOUL)).rejects.toThrow();
+    expect(calls.filter(c => c.method === "POST")).toEqual([]);
+    // The shared routing planner (no scope) is never retired, as the shared dispatch planner is not.
+    await ensurePlanner(origin, routerOf(main), ROUTER_SOUL);
+    calls.length = 0;
+    await retirePlanner(origin, main, routerOf(main), "11111111-1111-4111-8111-111111111111");
+    expect(calls.filter(c => c.method === "DELETE")).toEqual([]);
   });
 
   it("neighbour: the owner's own Bot (not made by MonitorBot) keeps its memory", async () => {

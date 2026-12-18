@@ -25,6 +25,7 @@ import type { Actor } from "../domain.ts";
 import { tools as browserTools } from "../adapters/openmausbot/search.ts";
 import { armTitles, managedMessage, PLANNER_SOUL, plannerOf, reserveTaskBudget, rollback, ROW_SELECTION_CAPABILITY, sampleAuthorize, SUB_BOT_RULES, sweepManaged, verifyFrozen, workEngines, overCap } from "./runner.ts";
 import { disableBot } from "../tools/handlers.ts";
+import { ROUTER_SOUL } from "./planner.ts";
 import { checksDirOf, keepAccepted } from "./acceptance.ts";
 import { generateTaskResultReminders } from "../local-reminders.ts";
 import { simulateSandboxForTests } from "../sandbox.ts";
@@ -85,7 +86,8 @@ function fakeUpstream() {
   bots.set("main", { id: "main", name: "moni", approvalMode: "ask", browser: true, browserProfile: "guest", soul: "自定义主 Bot 指令",
     modelSelection: { instanceId: "local", model: "demo" } });
   const createdPlanners:object[]=[];
-  const roleOf = (id: string) => id === "main" ? "main" : bots.get(id)?.soul === PLANNER_SOUL ? "planner" : "sub";
+  // Memory line (design §8): a planning Bot has either soul, the dispatch one or the routing one.
+  const roleOf = (id: string) => id === "main" ? "main" : [PLANNER_SOUL, ROUTER_SOUL].includes(bots.get(id)?.soul ?? "") ? "planner" : "sub";
   const mcp = new Map<string, { enabled?: boolean; url?: string; headers?: Record<string, string>; bot?: string; type?: string }>();
   const responses: { requestId: string; behavior: string; always?: boolean }[] = [];
   const server = createServer(async (req, res) => {

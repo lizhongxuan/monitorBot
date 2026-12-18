@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
 import {enabled, bindings, prefix} from "./native-bots.ts";
-import { plannerOf } from "../../monitor/managed-bots/planner.ts";
+import { plannerOf, routerOf } from "../../monitor/managed-bots/planner.ts";
 import { assistantName } from "../../monitor/tasks.ts";
 import { registerUpstreamSessions } from "./upstream-sessions.ts";
 
@@ -53,7 +53,10 @@ export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
   const mainProfile=managed.find(p=>p.id===main);
   const planner=mainProfile?plannerOf(mainProfile).id:undefined;
   if(planner)bots.set(planner,name+"·规划");
-  const own=new Set([...managed.map(p=>p.id),...subs.map(s=>s.upstream_bot_id),...(planner?[planner]:[])]);
+  // Memory line (design §8): the shared routing planner speaks as the assistant (ROUTER_SOUL), so it is listed by that name.
+  const router=mainProfile?routerOf(mainProfile).id:undefined;
+  if(router)bots.set(router,name);
+  const own=new Set([...managed.map(p=>p.id),...subs.map(s=>s.upstream_bot_id),...(planner?[planner]:[]),...(router?[router]:[])]);
   const models=new Map<string,string>();
   const busy=new Set<string>();
   const selections=new Map<string,NonNullable<Task["modelSelection"]>>();
@@ -81,7 +84,7 @@ export async function catalog(config:AppConfig,db:MonitorDatabase,actor:Actor) {
   pages.forEach((page,i)=>{
     const [id,label]=[...bots][i]!;
     // The planning Bot exists only once something was planned: its absence hides nothing.
-    if (page.status==="rejected") { if(id!==planner)partial=true; return; }
+    if (page.status==="rejected") { if(id!==planner&&id!==router)partial=true; return; }
     visibleBots.set(id,label);
     for (const source of page.value) {
       if (allowed.has(source.thread)) duplicates.add(source.thread);
