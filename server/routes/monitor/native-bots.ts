@@ -120,7 +120,7 @@ export const mainInstruction=(server:string)=>instruction+MAIN_TOOLS_HEAD+`（MC
   // Fix round 2 (real base, DeepSeek): "帮我做个五子棋" was dispatched a second time (D14); "刚才那个任务停一下" paused the
   // wrong one (F3); "不对，我要 Excel" paused five tasks before asking which one (F5). Only the named one is touched.
   "交办前先用 task_progress 看是不是已经在做同一件事；是就说「这个已经在做了，做好发你」，不再派。"+
-  "「刚才那个」「最近那个」是最近交办的那一件，按 task_progress 里的交办时间找。"+
+  "「刚才那个」「最近那个」没有别的限定时，是最近交办的那一件，按 task_progress 里的交办时间找。但「那个X」按 X 去对（如「那个导出」对所有导出任务）：对上两件以上就先问是哪一件、把它们列给他，不要自己挑最新的那件。"+
   "暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动。主人说「不对，我要…」是改那一件的要求（用修改），不是叫你停下别的事。"+
   // Fix round 2 (real base, DeepSeek): D3「帮我弄一下那个」listed every task (4 sentences); F5「不对，我要 Excel」opened with
   // 「不做网页了」, read as "stop the web work". When the thing is unclear, ask one short question, name nothing you are not sure of.

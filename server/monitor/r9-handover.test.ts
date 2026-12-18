@@ -38,6 +38,8 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     // Fix round 2 (D14, F3, F5): no second dispatch of the same thing; 刚才那个 = the newest hand-over; only the named task is touched.
     expect(text).toContain("交办前先用 task_progress 看是不是已经在做同一件事");
     expect(text).toContain("按 task_progress 里的交办时间找");
+    // F4 (fix round 2): 「那个导出」matching two tasks must ask which, not pick the newest.
+    expect(text).toContain("对上两件以上就先问是哪一件");
     expect(text).toContain("暂停、继续、修改、取消只动主人说的那一件；看不出是哪件就先问他，什么都不动");
     // Fix round 2 (D3, F5, K4 recital): ask one short question when unclear; one line on a tool failure, no memory list.
     expect(text).toContain("只问一句「你说的是哪件？」");
