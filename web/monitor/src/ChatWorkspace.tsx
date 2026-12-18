@@ -21,7 +21,7 @@ import { appendLine, finderSessions, handoffView, OPEN_MAIN, OPEN_SESSION, recen
 import { ProxyAnswers, TriageCards, TriageLog } from "./RoleCards";
 import { createMainBot, refreshAssistantStatus, useAssistantStatus } from "./assistant-status";
 import { taskApi } from "./task-api";
-import type { TaskCommandKind, TaskCommandView, TaskView } from "./task-contract";
+import { REVISE_TOO_LONG, type TaskCommandKind, type TaskCommandView, type TaskView } from "./task-contract";
 import { TaskConfirmCard, TaskControlBar } from "./TaskControls";
 import { ActivityLine, LocalReminders, useLocalReminders } from "./LocalReminders";
 import { pendingApi, placeReminders } from "./local-reminders";
@@ -899,6 +899,16 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
       setRevising(undefined);
       saveDraft(scope + "revise");
       setNotice({ text: `${r.receipt}「${r.title}」：${doneText("revise", out.task)}` });
+      return;
+    }
+    // X20 (S4): the requirement is already near the cap; the direct route can't consolidate. Re-send the same text
+    // through the main Bot, which consolidates and says only "好，加上了。". Clear the pin and the error note — no process talk.
+    if (!out.skipped && out.text === REVISE_TOO_LONG) {
+      setTextFor(key, "");
+      setRevising(undefined);
+      saveDraft(scope + "revise");
+      setTaskNote(undefined);
+      sendText(message);
       return;
     }
     // A 409 refreshed the task: the user reads the new state, then may send

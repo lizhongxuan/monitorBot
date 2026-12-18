@@ -6,7 +6,7 @@ import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
 import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
-  DEFAULT_ASSISTANT_NAME, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
+  DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
   type TaskCommandBody, type TaskCommandView, type TaskConfirmationExplain, type TaskCounts, type TaskStatus, type TaskStepView, type TaskView,
   type TaskWorkView,
 } from "../../web/monitor/src/task-contract.ts";
@@ -771,7 +771,10 @@ export const ANSWER_ROOM = 5 * 4_700;
  * so nothing needs stopping; the next attempt continues its thread with the
  * question and answer only (reason "answer"), on criteria planned for the new revision.
  */
-export interface CommandOptions { sourceChat?: string; answer?: { note: string }; baseFile?:DeliveredFile }
+// X20 (S4): `consolidated` is the model's rewrite of the whole requirement when a revise would overflow MAX_SPEC.
+// It replaces the stored spec for the new revision (prior revisions stay in history); it must be checked non-empty
+// and within the cap first. The text format is unchanged — it is plain requirement text, same as a spec.
+export interface CommandOptions { sourceChat?: string; answer?: { note: string }; baseFile?:DeliveredFile; consolidated?: string }
 
 export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody, options: CommandOptions = {}) {
   const keys = owner(tx);
@@ -828,9 +831,21 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       if (!source) reject(403, "无法在这个会话中更新任务。");
       replyChat = source.kind === "sub" ? options.sourceChat : null;
     }
+    // X20 (S4): an owner revise that would overflow and brings no consolidation cannot be stored as-is. The direct
+    // "修改" route gets REVISE_TOO_LONG, so the composer re-sends the same text through the main Bot, which consolidates
+    // (the chat path passes `consolidated` and never reaches this; the answer path keeps its larger ANSWER_ROOM cap).
+    if (options.consolidated === undefined && !options.answer && previous.spec.trim() &&
+        previous.spec.trim().length + message.length + 30 > MAX_SPEC)
+      reject(400, REVISE_TOO_LONG);
+    // A consolidated rewrite replaces the whole spec (no append, no overflow); the caller validated it. The server
+    // re-checks here too: a blank or over-cap consolidation is rejected rather than stored.
+    if (options.consolidated !== undefined && (!options.consolidated.trim() || options.consolidated.length > MAX_SPEC || options.consolidated.includes("\0")))
+      reject(400, "整理后的需求无效（空或超过上限）。");
+    const newSpec = options.consolidated !== undefined ? options.consolidated.trim()
+      : revisedSpec(previous.spec, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC);
     await tx.query(`INSERT INTO monitor_task_revisions (organization_id,project_id,user_id,task_id,revision,spec,request_id,reply_chat_id,workspace_id,file_inputs)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [...keys, taskId, revision,
-        revisedSpec(previous.spec, revision, message, options.answer ? MAX_SPEC + ANSWER_ROOM : MAX_SPEC), body.requestId, replyChat,
+        newSpec, body.requestId, replyChat,
         fork ? randomUUID() : previous.workspace_id, JSON.stringify(fork ? inputs : previous.file_inputs)]);
     await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',decided_at=clock_timestamp(),void_reason='任务需求已改为第 '||$5||' 版'
       WHERE ${scoped} AND task_id=$4 AND task_revision<$5 AND state IN ('PENDING','APPROVED')`, [...keys, taskId, revision]);

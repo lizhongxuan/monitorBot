@@ -23,13 +23,13 @@ import { deliveryFile, readDelivery } from "./task-files.ts";
 import { deliveredFiles, stageInputs, type DeliveredFile, type TaskInput } from "./task-inputs.ts";
 import { requestDigest } from "../routes/monitor/shared.ts";
 import { activeTargets, beginRouting, finishRouting, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
-import { acceptTask, getTask, ensureMainSession, createMainBotSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { acceptTask, commandTask, getTask, ensureMainSession, createMainBotSession, mainBotId, MAX_SPEC, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
 import { runJobLoop, withLeaseHeartbeat } from "../worker.ts";
 import type { ChatDetail } from "../../web/monitor/src/chat-contract.ts";
-import { TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
+import { REVISE_TOO_LONG, TASK_STATUSES, type AcceptTaskResult, type SessionList, type SessionView, type TaskChanges, type TaskView } from "../../web/monitor/src/task-contract.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -705,6 +705,29 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
         "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision", [t.id]));
       expect(specs.rows[1]!.spec).toBe(revisedSpec(specs.rows[0]!.spec, 2, "加客户名称列"));
     } finally { fake.opt.unavailable.delete(old.thread_id); }
+  });
+
+  it("X20 (S4): an overflowing revise needs a consolidation that replaces the spec and loses nothing", async () => {
+    const t = await accept("做一张考勤表");
+    // Pad the stored requirement to just under the cap so the next change would overflow.
+    await database.transaction(user, tx => tx.query(
+      "UPDATE monitor_task_revisions SET spec=$2 WHERE task_id=$1 AND revision=1", [t.id, "甲".repeat(MAX_SPEC - 10)]));
+    // No consolidation: the would-overflow revise is refused with the signal the composer reroutes on — never a demand to rewrite.
+    await expect(database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一列部门" }))).rejects.toThrow(REVISE_TOO_LONG);
+    // With a consolidation: the new revision's spec is exactly the rewrite, and the full pre-consolidation version stays in history.
+    await database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "再加一列部门" }, { consolidated: "考勤表：八行，含工号、部门两列。" }));
+    const specs = await database.transaction(user, tx => tx.query<{ spec: string }>(
+      "SELECT spec FROM monitor_task_revisions WHERE task_id=$1 ORDER BY revision", [t.id]));
+    expect(specs.rows.length).toBe(2);
+    expect(specs.rows[1]!.spec).toBe("考勤表：八行，含工号、部门两列。");
+    expect(specs.rows[0]!.spec.length).toBe(MAX_SPEC - 10);
+    // A blank or over-cap consolidation is rejected, not stored.
+    await expect(database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 2, message: "x" }, { consolidated: "   " }))).rejects.toThrow("整理后的需求无效");
+    await expect(database.transaction(user, tx => commandTask(tx, t.id,
+      { requestId: randomUUID(), kind: "revise", expectedRevision: 2, message: "x" }, { consolidated: "甲".repeat(MAX_SPEC + 1) }))).rejects.toThrow("整理后的需求无效");
   });
 
   it("a revise during PAUSING supersedes the pause visibly instead of leaving it ACCEPTED", async () => {
