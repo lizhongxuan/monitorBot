@@ -67,7 +67,8 @@ async function readInside(workspace: string, path: string, since: number, kept?:
   try { bytes = await handle.readFile(); } finally { await handle.close(); }
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (info.mtimeMs + CLOCK_SLACK_MS < since && !kept?.(sha256)) return { error: "产物早于本版本需求，是旧结果" };
-  return { text: bytes.toString("utf8"), sha256, bytes };
+  // R3b P3-5: decoded only by a check that reads the words (fileDigest and keepAccepted need the bytes alone).
+  return { get text() { return bytes.toString("utf8"); }, sha256, bytes };
 }
 
 export const CHANGED_AFTER_CHECK = "产物在验收途中又被改动";
