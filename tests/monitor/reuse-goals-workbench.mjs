@@ -305,11 +305,12 @@ try {
   await dialog.getByText("已返回结果").waitFor();
   await page.keyboard.press("Escape");
   assert(!/待处理|持续监控|发起长任务|目标任务/.test(await page.locator(".mb-workspace").innerText()));
-  // Asking to see tasks shows the sub-session list instead of sending a message (a create-intent like 发起长任务 is sent, retest H P2).
+  // 0c82440: the client no longer intercepts typed text. "查看全部任务" goes to the main Bot like any message (the task
+  // list is reached from the side rail / 任务 page). The old typed list-shortcut has no client path now (round-4 gap).
   await input.fill("查看全部任务");
   await input.press("Enter");
   assert.equal(await input.inputValue(),"");
-  await page.waitForFunction(()=>!!document.activeElement?.closest(".mb-side"));
+  await page.locator(".mb-mine").filter({ hasText: "查看全部任务" }).waitFor();
   assert.equal((await app.inject({method:"POST",url:"/api/monitor/chats/goals",headers,
     payload:{requestId:randomUUID(),goal:"禁止提交"}})).statusCode,404);
   const path = "/api/monitor/chats/bot-tasks";
