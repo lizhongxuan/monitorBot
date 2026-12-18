@@ -20,7 +20,7 @@ import {
   enqueueManaged, hasCriteria, managedBinding, managedBrief, OFFLINE_WAIT, processManagedJob, RELAY_WAIT, respondRework, STALL_LIMIT_MS, STALLED,
 } from "./managed-bots/runner.ts";
 import { manifestStale } from "./managed-bots/lessons.ts";
-import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, type ThreadMode } from "./context-deliveries.ts";
+import { confirmSubmission, deliveryReason, recordFallback, recordReceipt, recordSubmission, unblocking, type ThreadMode } from "./context-deliveries.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
 import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
@@ -293,9 +293,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         if (!taken.rows[0]) stop("TASK_CHANGED");
         holderSeq = Number(taken.rows[0]!.holder_seq);
         // 飞轮 P1-01: this submission and what it carries, with the slot (a submission that never got here carried nothing).
-        delivery = await recordSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, holderSeq, sendId: sendIdOf(p), mode,
+        delivery = await unblocking(tx, () => recordSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, holderSeq, sendId: sendIdOf(p), mode,
           reason: deliveryReason(p), ...(mode !== "same" && manifest ? { manifest } : {}), assembledAt,
-          runtime: { bot: profile.id, instanceId: profile.instanceId, model: profile.model, intensity: profile.intensity } });
+          runtime: { bot: profile.id, instanceId: profile.instanceId, model: profile.model, intensity: profile.intensity } }));
       });
       begun = true;
       inFlight.add(job.id);
@@ -403,7 +403,7 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let lateSend: "interrupt" | undefined;
   await database.transaction(user, async tx => {
     // 飞轮 P1-01: what the executor answered is a fact about the submission, whoever writes the task back.
-    if (delivery) await recordReceipt(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, seq: delivery }, state);
+    if (delivery) await unblocking(tx, () => recordReceipt(tx, { taskId: p.taskId, revision: p.revision, attempt: p.attempt, seq: delivery! }, state));
     // A reconciler may have taken over meanwhile: then this process must not write back.
     if (!await finishExternalSubmission(tx, { jobId: job.id, operationStatus: "DONE" })) return;
     if (abort === "TASK_CHANGED") return;
@@ -489,7 +489,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       if (hit) {
         if (!await rescheduleJob(tx, { jobId: job.id, leaseToken: token, delayMs: 2_000 })) throw new Error("LEASE_LOST");
         if (await writeBack(tx, key, { status: "RUNNING", summary: "已核对原派发，正在执行", run: { since: hit.at, steps: [], request: hit.id } }))
-          await confirmSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, hit.id);
+          await unblocking(tx, () => confirmSubmission(tx, { taskId: p.taskId, revision: p.revision, attempt: task.attempt }, hit.id));
         return;
       }
       if (!await completeJob(tx, { jobId: job.id, leaseToken: token, result: { resend: resends < MAX_UNSENT_RETRIES } })) throw new Error("LEASE_LOST");
@@ -567,7 +567,7 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
     const written = ask ? { ...(run ?? { since: Date.now(), steps: [] }), ...(relay ? { asked: ask } : { pending: ask }) } : run;
     if (!await writeBack(tx, key, { status, summary, ...(lookupAnswer ? { lookupAnswer } : {}), ...(written ? { run: written } : {}) })) return;
     // 飞轮 P1-01 / design 5.3: the executor resent this attempt at the default thinking level (same thread, same message).
-    if (run?.fallback && run.fallback !== task.native_run?.fallback) await recordFallback(tx, { ...attemptKey, holderSeq: p.holderSeq }, run);
+    if (run?.fallback && run.fallback !== task.native_run?.fallback) await unblocking(tx, () => recordFallback(tx, { ...attemptKey, holderSeq: p.holderSeq }, run));
     // Stored only with this successful write-back (R10), keyed by the attempt the polled sendId belongs to.
     // It is data for the board and the blocked route, never the verdict.
     if (report) await recordReport(tx, attemptKey, report);

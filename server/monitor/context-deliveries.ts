@@ -13,6 +13,8 @@ export type DeliveryReason = "dispatch" | "resume" | "revise" | "rework" | "answ
 export type ReceiptState = "submitted" | "accepted" | "queued" | "not_sent" | "unknown";
 export interface Attempt { taskId: string; revision: number; attempt: number }
 export interface Runtime { bot: string; instanceId?: string; model?: string; intensity?: string }
+export interface Submission extends Attempt { holderSeq: number; sendId: string; mode: ThreadMode; reason: DeliveryReason; manifest?: LessonManifest;
+  runtime: Runtime; assembledAt: Date }
 
 const scoped = "organization_id=$1 AND project_id=$2 AND user_id=$3";
 const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
@@ -32,8 +34,7 @@ export function receiptOf(state: { status: string; run?: NativeRun | null }): { 
  * holds the brief (fresh or resume with a managed brief); a same-thread continuation records the newest brief this task
  * actually carried before as possibly inherited, never as a new carry. Returns the submission number.
  */
-export async function recordSubmission(tx: StoreTransaction, s: Attempt & { holderSeq: number; sendId: string; mode: ThreadMode; reason: DeliveryReason;
-  manifest?: LessonManifest; runtime: Runtime; assembledAt: Date }): Promise<number> {
+export async function recordSubmission(tx: StoreTransaction, s: Submission): Promise<number> {
   const keys = [...owner(tx), s.taskId, s.revision, s.attempt];
   const last = (await tx.query<{ n: number | null }>(`SELECT max(submission_seq)::int AS n FROM monitor_context_deliveries
     WHERE ${scoped} AND task_id=$4 AND revision=$5 AND attempt=$6`, keys)).rows[0]?.n ?? null;
@@ -50,6 +51,24 @@ export async function recordSubmission(tx: StoreTransaction, s: Attempt & { hold
     [...keys, seq, last, s.holderSeq, s.sendId.slice(0, 200), s.mode, s.reason, carry, manifest ? JSON.stringify(manifest) : null,
       JSON.stringify(s.runtime), s.assembledAt]);
   return seq;
+}
+
+/**
+ * How task-runner.ts writes these records: never stopping the owner's task (design P0-17, a statistic must not block
+ * the work). A failed write is rolled back to its own savepoint and logged; the send or write-back goes on without the
+ * row, which the reconciliation reads as an attempt whose delivery is unknown.
+ */
+export async function unblocking<T>(tx: StoreTransaction, work: () => Promise<T>): Promise<T | undefined> {
+  await tx.query("SAVEPOINT context_delivery");
+  try {
+    const out = await work();
+    await tx.query("RELEASE SAVEPOINT context_delivery");
+    return out;
+  } catch (e) {
+    await tx.query("ROLLBACK TO SAVEPOINT context_delivery");
+    process.stderr.write(`context delivery not recorded (the task goes on): ${e instanceof Error ? e.message : String(e)}\n`);
+    return undefined;
+  }
 }
 
 /** What the executor answered to submission `seq`. Only a still unanswered row changes, so a late answer cannot rewrite one. */

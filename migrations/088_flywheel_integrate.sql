@@ -26,7 +26,8 @@ CREATE TABLE monitor_context_deliveries (
   user_id text NOT NULL,
   task_id uuid NOT NULL,
   revision integer NOT NULL CHECK (revision > 0),
-  attempt integer NOT NULL CHECK (attempt > 0),
+  -- monitor_tasks.attempt is 0 until a send takes its slot; a resend after a crash before that is attempt 0.
+  attempt integer NOT NULL CHECK (attempt >= 0),
   submission_seq integer NOT NULL CHECK (submission_seq > 0),
   parent_seq integer CHECK (parent_seq IS NULL OR (parent_seq > 0 AND parent_seq < submission_seq)),
   holder_seq bigint NOT NULL,

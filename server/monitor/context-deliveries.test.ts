@@ -2,7 +2,7 @@
 // covered end to end in managed.test.ts (D6/D7) and tasks.test.ts (pause/resume); these are the rules themselves.
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { seedLocalFixture } from "./seed.ts";
 import { isDisposableTestDatabaseUrl } from "./test-database.ts";
 import { MonitorDatabase } from "./store/database.ts";
@@ -10,7 +10,7 @@ import { applyMigrations } from "./store/migrations.ts";
 import type { StoreTransaction } from "./store/types.ts";
 import { acceptTask } from "./tasks.ts";
 import type { LessonManifest } from "./managed-bots/lessons.ts";
-import { confirmSubmission, deliveryReason, receiptOf, recordFallback, recordReceipt, recordSubmission } from "./context-deliveries.ts";
+import { confirmSubmission, deliveryReason, receiptOf, recordFallback, recordReceipt, recordSubmission, unblocking } from "./context-deliveries.ts";
 
 describe("飞轮 P1-01 delivery rules (pure)", () => {
   it("names why a dispatch sends, and reads the executor's answer without guessing", () => {
@@ -84,6 +84,22 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("飞轮 P1-01 monitor
     expect(await rows(task.id)).toEqual([
       { attempt: 1, seq: 1, parent: null, mode: "fresh", reason: "dispatch", carry: "new", receipt: "accepted", ref: "m1", lesson: L, intensity: "high" },
       { attempt: 1, seq: 2, parent: 1, mode: "same", reason: "level_fallback", carry: "inherited", receipt: "accepted", ref: "m2", lesson: L, intensity: "" }]);
+  });
+
+  it("a delivery write that fails never stops the task's own write in the same transaction (P0-17); attempt 0 (a resend before any slot) is kept", async () => {
+    const task = (await tx(t => acceptTask(t, { requestId: randomUUID(), message: "崩溃后重发" }, null))).task;
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const out = await tx(async t => {
+        const r = await unblocking(t, () => recordSubmission(t, { ...base, taskId: task.id, attempt: -1, mode: "fresh", reason: "resend" }));
+        await t.query("UPDATE monitor_tasks SET summary='照常写回' WHERE id=$1", [task.id]);
+        return r;
+      });
+      expect(out).toBeUndefined();
+      expect(write.mock.calls.join("")).toContain("context delivery not recorded");
+    } finally { write.mockRestore(); }
+    expect((await tx(t => t.query("SELECT summary FROM monitor_tasks WHERE id=$1", [task.id]))).rows).toEqual([{ summary: "照常写回" }]);
+    expect(await tx(t => unblocking(t, () => recordSubmission(t, { ...base, taskId: task.id, attempt: 0, mode: "fresh", reason: "resend" })))).toBe(1);
   });
 
   it("another member reads none of it (RLS as the app role)", async () => {
