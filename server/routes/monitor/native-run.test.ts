@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { asksFileContent, browserPermission, checkedAnswer, savedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
+import { asksFileContent, browserPermission, canReplaceLookup, checkedAnswer, savedAnswer, currentAction, gatewayAction, gatewayStepName, nativeSettle, nativeTurn, plainStartError, sourceSteps, startFailure, toolWords, unfinishedAfter, unreadFileNote, UNREAD_FILE } from "./native-run.ts";
 import { tools } from "../../monitor/adapters/openmausbot/search.ts";
 
 const origin="http://127.0.0.1:28799";
@@ -144,6 +144,17 @@ describe("Kiro ACP integration",()=>{
     expect(browserPermission([{...ok,requestMessageId:"another"},read,askRead],true)).toBe(false);
     expect(browserPermission([{...ok,tool:{...ok.tool,ok:false}},read,askRead],true)).toBe(false);
   });
+  it("can replace an in-flight public read but never a write, a manual decision or another turn",()=>{
+    const user={id:"q",at:0,role:"user",kind:"text"};
+    const read={...parent,tool:{name:"Fetch URL",input:JSON.stringify({url:"https://example.org",mode:"truncated"})}};
+    const card={...ask,card:{...permission,subtitle:"Fetch URL"}};
+    expect(canReplaceLookup([user,read,card],"q",true)).toBe(true);
+    expect(canReplaceLookup([user,read,card,{...user,id:"later"}],"q",true)).toBe(false);
+    expect(canReplaceLookup([user,read,{...card,parentId:"unknown"}],"q",true)).toBe(false);
+    expect(canReplaceLookup([user,{...read,tool:{...read.tool,clipped:true}},card],"q",true)).toBe(false);
+    expect(canReplaceLookup([user,{...parent,tool:{name:"Write File",ok:true}}],"q",true)).toBe(false);
+  });
+
   it("recognises only the exact read-only search and fetch argument shapes",()=>{
     const accepts=(name:string,subtitle:string,args:object,lookup=false)=>browserPermission([
       {...parent,tool:{name,input:JSON.stringify(args)}},{...ask,card:{...permission,subtitle}}],true,lookup);

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { requestIntent } from "../../../web/monitor/src/request-intent.ts";
+import { requestIntent } from "./demo/request-intent.ts";
 import { createMonitorApp } from "../../main.ts";
 import { seedLocalFixture } from "../../monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../monitor/test-database.ts";

@@ -1,6 +1,6 @@
 // R5 line U: the UI acceptance fixes that are pure logic.
 import { describe, expect, it } from "vitest";
-import { everyMinutes, splitDelegation } from "../../../server/monitor/delegation.ts";
+import { everyMinutes, splitDelegation } from "../../../server/routes/monitor/demo/delegation.ts";
 import { delegationAnswer } from "../../../server/routes/monitor/chat.ts";
 import { buildHealthResponse } from "../../../server/routes/monitor/health.ts";
 import { splitCommand, validateChecks } from "../../../server/monitor/managed-bots/spec.ts";

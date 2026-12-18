@@ -15,8 +15,9 @@ import { applyMigrations } from "./store/migrations.ts";
 import { claimJobs, completeJob, enqueueJob } from "./store/repositories.ts";
 import type { StoredJob } from "./store/types.ts";
 import { forgetInFlightSend, processTaskJob, reconcileInterruptedTaskDispatches, SUBMIT_STALE_MS, writeBack } from "./task-runner.ts";
-import { activeTargets, beginRouting, finishRouting, readChoice } from "../routes/monitor/concurrent-messages.ts";
-import { acceptTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
+import { readChoice } from "../routes/monitor/turn-decision.ts";
+import { activeTargets, beginRouting, finishRouting, restoreLookup } from "../routes/monitor/concurrent-messages.ts";
+import { acceptTask, getTask, ensureMainSession, mainBotId, parseSendId, revisedSpec, SEND_ID, sendIdOf, TASK_CHECK, TASK_CHECK_LOOP_KINDS, TASK_JOB_KINDS, TASK_LOOP_KINDS, TASK_WATCH_LOOP_KINDS, taskTitle } from "./tasks.ts";
 import {
   ALWAYS_CONFIRM, answerConfirmation, authorizationContext, consumeActionConfirmation, consumeConfirmation, decide, requestActionConfirmation, requestConfirmation,
 } from "./authorization.ts";
@@ -1342,6 +1343,58 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     }
   }, 60_000);
 
+  it("carries local clarification turns into the native conversation without executing them again", async () => {
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat=await ensureMainSession(tx);
+      await tx.query("SAVEPOINT clarify_context");
+      // This suite also exercises a deliberately occupied main thread. Model a free slot for this exchange.
+      await tx.query("UPDATE monitor_chat_turns SET status='READY' WHERE chat_id=$1 AND status NOT IN ('READY','FAILED')",[chat]);
+      await tx.query("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1",[chat,"native:"+origin+"/bots/dev"]);
+      const begin=async (message:string) => (await beginRouting(tx,actor,{chat,message,bot:"dev",
+        semantic:true,primary:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const object="west wing", first="Track "+object, condition="above 65 dB";
+      await finishRouting(tx,actor,origin,await begin(first),{action:"ask",text:"What level?"});
+      const request=await begin(condition);
+      await finishRouting(tx,actor,origin,request,{action:"work",items:[{kind:"monitor",object,quote:condition}]});
+      const reply=await finishRouting(tx,actor,origin,await begin("Translate both."),{action:"chat"});
+      expect(reply?.message).toContain(first);
+      expect(reply?.message).toContain(condition);
+      expect(reply?.message).toContain("Translate both.");
+      const records=await tx.query("SELECT description FROM monitor_requests WHERE object_type=$1",[object]);
+      expect(records.rows).toEqual([{description:first+"\n"+condition}]);
+      await tx.query("ROLLBACK TO SAVEPOINT clarify_context");
+    });
+  });
+
+  it("binds first-turn work and spoken controls to live scoped tasks exactly once", async () => {
+    const actor = {...user,displayName:"test",authMode:"fixture",csrfToken:"",roles:["super_admin"]} satisfies import("./domain.ts").Actor;
+    await database.transaction(user, async tx => {
+      const chat=await ensureMainSession(tx);
+      await tx.query("SAVEPOINT spoken");
+      const begin=async (message:string) => (await beginRouting(tx,actor,{chat,message,bot:"dev",
+        semantic:true,primary:true,targets:await activeTargets(tx,chat,true),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const words="Create a file containing Ω";
+      const first=await begin(words);
+      const plan={action:"work",items:[{kind:"task",quote:words}]} as const;
+      for (let i=0;i<2;i++) await finishRouting(tx,actor,origin,first,readChoice(JSON.stringify(plan)));
+      const tasks=await activeTargets(tx,chat,true);
+      const matches=tasks.filter(t=>t.spec.includes(words));
+      expect(matches).toHaveLength(1);
+      const id=matches[0]!.id, target=tasks.findIndex(t=>t.id===id)+1;
+      const pause=await begin("Hold Ω"), stale=await begin("Cancel Ω");
+      await finishRouting(tx,actor,origin,await begin("What does hold mean?"),{action:"pause",target,evidence:"Hold Ω"});
+      expect((await getTask(tx,id))?.status).toBe("QUEUED");
+      await finishRouting(tx,actor,origin,pause,{action:"pause",target,evidence:"Hold Ω"});
+      await finishRouting(tx,actor,origin,stale,{action:"cancel",target,evidence:"Cancel Ω"});
+      expect((await getTask(tx,id))?.status).toBe("PAUSED");
+      const resume=await begin("Ωを再開");
+      await finishRouting(tx,actor,origin,resume,{action:"resume",target:1,evidence:"Ωを再開"});
+      expect((await getTask(tx,id))?.status).toBe("QUEUED");
+      await tx.query("ROLLBACK TO SAVEPOINT spoken");
+    });
+  });
+
   it("revises an active public lookup in place, fencing out late replies and duplicate routing", async () => {
     const actor = { ...user, displayName:"test", authMode:"fixture", csrfToken:"", roles:["super_admin"] } satisfies import("./domain.ts").Actor;
     await database.transaction(user, async tx => {
@@ -1350,16 +1403,18 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       const original = randomUUID();
       const thread = randomUUID();
       await tx.query("UPDATE monitor_chats SET bot_id=$2,thread_id=$3 WHERE id=$1",[chat,"native:"+origin+"/bots/dev",thread]);
-      const run = {publicLookup:true,request:"first-request",since:1,steps:[{label:"搜索网页",result:"成功"}]};
+      const run = {conversation:true,request:"first-request",since:1,steps:[{label:"搜索网页",result:"成功"}]};
       await tx.query(`INSERT INTO monitor_chat_turns
         (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,native_run)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'WORKING',$9)`,[ORG,PROJECT,USER,chat,original,randomUUID(),"a".repeat(64),"查最近的 AI 大事件",run]);
       const follow = async (message: string) => (await beginRouting(tx,actor,{message,chat,bot:"dev",original,
-        targets:[],requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+        targets:await activeTargets(tx,chat),requestId:randomUUID(),digest:"a".repeat(64)})).routingId;
+      const independent = await follow("杭州明天的天气如何？");
+      await finishRouting(tx,actor,origin,independent,{action:"lookup"});
       const id = await follow("只看国内的，按时间排序");
-      const revise = (turn:string) => finishRouting(tx,actor,origin,turn,{action:"amend"});
+      const revise = (turn:string) => finishRouting(tx,actor,origin,turn,{action:"refine",order:"desc"});
       const next = await revise(id);
-      expect(next).toMatchObject({id:chat,thread,turnId:id,original,replaceRequest:run.request,publicLookup:true});
+      expect(next).toMatchObject({id:chat,thread,turnId:id,original,replaceRequest:run.request,publicLookup:true,order:"desc"});
       expect(next?.message).toContain("查最近的 AI 大事件");
       expect(next?.message).toContain("只看国内的，按时间排序");
       expect(await revise(id)).toBeUndefined();
@@ -1368,6 +1423,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
         .toEqual({status:"READY",superseded_by:id});
       expect((await tx.query("UPDATE monitor_chat_turns SET answer='旧结果' WHERE id=$1 AND version=1",[original])).rowCount).toBe(0);
       expect((await tx.query("SELECT 1 FROM monitor_tasks WHERE request_id=$1",["follow:"+id])).rowCount).toBe(0);
+      await restoreLookup(tx,id); // Still submitting, so no restoration.
+      expect((await tx.query("SELECT status FROM monitor_chat_turns WHERE id=$1",[original])).rows[0]!.status).toBe("READY");
+      await tx.query("UPDATE monitor_chat_turns SET status='FAILED' WHERE id=$1",[id]);
+      await restoreLookup(tx,id);
+      expect((await tx.query("SELECT status,superseded_by FROM monitor_chat_turns WHERE id=$1",[original])).rows[0])
+        .toEqual({status:"WORKING",superseded_by:null});
+      expect((await tx.query("SELECT revision,request_id FROM monitor_tasks WHERE request_id=$1",["follow:"+independent])).rows)
+        .toEqual([{revision:1,request_id:"follow:"+independent}]);
       await tx.query("ROLLBACK TO SAVEPOINT lookup_test");
     });
   });
@@ -1378,7 +1441,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const lookup = (message: string) => database.transaction(user, async tx => {
       const { routingId } = await beginRouting(tx, actor, { message, chat, bot: "dev", targets: await activeTargets(tx, chat),
         requestId: randomUUID(), digest: "a".repeat(64) });
-      await finishRouting(tx, actor, origin, routingId, { action: "new" });
+      await finishRouting(tx, actor, origin, routingId, { action: "lookup" });
       const { rows: [turn] } = await tx.query("SELECT routing FROM monitor_chat_turns WHERE id=$1", [routingId]);
       expect(turn!.routing.action).toBe("lookup");
       return { id: routingId, taskId: turn!.routing.taskId as string };
@@ -1421,22 +1484,25 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const first = await begin("加上退款金额");
     const next = await begin("再加上下单时间");
     const another = await begin("做一个围棋教学助手");
-    const update = {action:"update",target:first.target,delta:"加退款金额"};
+    const update = {action:"update",target:first.target,delta:"加上退款金额"};
     await Promise.all([decide(first.id,update),decide(first.id,update),decide(another.id,{action:"new"})]);
     await decide(older.id,{...update,target:older.target,delta:"不要退款金额"});
     expect(await state(older.id)).toMatchObject({state:"done",action:"ask"});
     expect((await task(original.id)).revision).toBe(2);
     const other = (await state(another.id)).taskId;
     expect(other).not.toBe(original.id);
-    await decide(next.id,{action:"update",target:next.target,delta:"加下单时间"});
+    await decide(next.id,{action:"update",target:next.target,delta:"加上下单时间"});
     const retry = await state(next.id);
     expect(retry).toMatchObject({state:"start",rechecked:true});
     const target = retry.candidates.findIndex((t:{id:string})=>t.id===original.id)+1;
-    await decide(next.id,{action:"update",target,delta:"加下单时间"});
+    await decide(next.id,{action:"update",target,delta:"加上下单时间"});
     expect(await task(original.id)).toMatchObject({revision:3,request:expect.stringMatching(/汇总订单.*退款金额.*下单时间/s)});
     const repeated = await begin("再加上下单时间");
     await decide(repeated.id,{...update,target:repeated.target});
     expect(await state(repeated.id)).toMatchObject({action:"same"});
+    const invented = await begin("Which fields are included?");
+    await decide(invented.id,{action:"update",target:invented.target,delta:"Add a contact column"});
+    expect(await state(invented.id)).toMatchObject({state:"start",rechecked:true});
     const ambiguous = await begin("改一下");
     await decide(ambiguous.id,{...update,target:999});
     expect(await state(ambiguous.id)).toMatchObject({action:"ask"});
