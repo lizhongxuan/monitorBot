@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Actor } from "../../monitor/domain.ts";
 import type { MonitorDatabase } from "../../monitor/store/database.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
-import { BARE_REPLY, acceptTask, cancelTask, commandTask, getTask, taskTitle, revisedSpec } from "../../monitor/tasks.ts";
+import { BARE_REPLY, acceptTask, cancelTask, commandTask, getTask, HAND_OVER_STARTER, taskTitle, revisedSpec } from "../../monitor/tasks.ts";
+import { openTwin, twinAnswer } from "./repeats.ts";
 import { taskBudgetLeft } from "../../monitor/model-budget.ts";
 import { readChoice, reviewLookup, type Choice } from "./turn-decision.ts";
 import type { TimelineOrder } from "./timeline.ts";
@@ -276,8 +277,14 @@ async function applyChoice(tx: StoreTransaction, actor: Actor, origin: string, r
     }
     if (choice.action==="work") {
       const active=await activeTargets(tx,row.chat_id,true);
-      const twin=active.find(t=>t.spec===row.message || t.spec.startsWith("用户在主会话里最后说：「"+row.message+"」"));
+      // R2e item 4: a routed hand-over's requirement drops its 交办： starter (planWork); older tasks kept it.
+      const said=[row.message,row.message.replace(HAND_OVER_STARTER,"")];
+      const twin=active.find(t=>said.some(s=>t.spec===s || t.spec.startsWith("用户在主会话里最后说：「"+s+"」")));
       if (twin) return finish("「"+twin.title+"」已在任务列表中，未重复创建。","same",twin.id);
+      // Flywheel S8 in personal mode (r17b): the same words once it is done (in the last 24 h) or paused make no second
+      // task either; moni says so, and how to ask for a copy, as the scripted main session does (chat.ts).
+      const repeat=choice.items.length===1 && choice.items[0]!.kind==="task" && !row.reply_to ? await openTwin(tx,said[1]!) : undefined;
+      if (repeat) return finish(twinAnswer(repeat),"same",repeat.id);
       if (!row.routing.rechecked && active.some(t=>!row.routing.candidates.some(c=>c.id===t.id))) return reconsider(tx,actor,row);
       const result=await planWork(tx,actor,row,choice.items,prefix(origin)+row.routing.bot);
       if (!result) return row.routing.rechecked ? finish(unclear) : reconsider(tx,actor,row);

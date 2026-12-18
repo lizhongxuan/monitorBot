@@ -184,6 +184,33 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect((await turn(plain)).answer).toBe("不客气。");
   });
 
+  it("S8 in personal mode: the same hand-over again makes no second task, while open or done in the last day", async () => {
+    const tasksNow = () => tx(async t => (await t.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tasks")).rows[0]!.n);
+    const words = handOver("K");
+    const first = await say(words);
+    await decide(first, { action: "work", items: [{ kind: "task", quote: words }] });
+    const made = (await turn(first)).routing.taskId!;
+    const n = await tasksNow();
+    // Said again while it runs: the routed task's requirement has no 交办： (item 4), the owner's message still has it.
+    const again = await say(words);
+    await decide(again, { action: "work", items: [{ kind: "task", quote: words }] });
+    expect(await turn(again)).toMatchObject({ routing: { state: "done", action: "same", taskId: made } });
+    // r17b / r15b: once done, the same words made a second task. Now it is said as it is, with how to ask for a copy.
+    await setStatus(made, "DONE");
+    const after = await say(words);
+    await decide(after, { action: "work", items: [{ kind: "task", quote: words }] });
+    expect((await turn(after)).answer).toBe("「按客户分组」已经做好了，结果在上面。要重新做一份，就说「再做一份」。");
+    expect(await tasksNow()).toBe(n);
+    // A done one from more than a day ago is a new ask (a daily one).
+    await pool.query("ALTER TABLE monitor_tasks DISABLE TRIGGER monitor_tasks_touch");
+    try { await tx(t => t.query("UPDATE monitor_tasks SET updated_at=now()-interval '25 hours' WHERE id=$1", [made])); }
+    finally { await pool.query("ALTER TABLE monitor_tasks ENABLE TRIGGER monitor_tasks_touch"); }
+    const later = await say(words);
+    await decide(later, { action: "work", items: [{ kind: "task", quote: words }] });
+    expect(await tasksNow()).toBe(n + 1);
+    await setStatus((await turn(later)).routing.taskId!, "DONE");
+  });
+
   it("item 4: a second hand-over of another table while busy is a new task; a named or explicit change still updates", async () => {
     const a = await task("戊表选最新行", handOver("V"));
     // r05b: the same rules over another table, routed as an update of the first.
@@ -198,8 +225,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     expect(spec).toContain("|W2|");
     // Hand-over item 4 and r17b: the starter word stays out of the task (its name was 「交办」), so the owner's own line
     // reads as the row rule and the routed hand-over gets its row check, as a scripted one does.
-    // (The earlier turns of this chat wrap it in handoverSpec, as in r17b.)
-    expect(spec).not.toContain("交办：");
+    // (The earlier turns of this chat wrap it in handoverSpec, as in r17b; they keep their words as said.)
+    expect(spec).toMatch(/^用户在主会话里最后说：「按客户分组/);
     expect(selectionForTask(spec!)).toHaveProperty("rows");
     expect((await tx(t => getTask(t, made.taskId!)))!.title).toBe("按客户分组");
     // S4a: the whole request pasted again over the same table, opened as a change: an update.
