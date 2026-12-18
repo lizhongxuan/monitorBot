@@ -12,7 +12,7 @@ import type { BotInspectResult, BotSubmitResult } from "./monitor/adapters/openm
 import type { FixtureSourceAdapterOptions } from "./monitor/adapters/source/fixture.ts";
 import { createRegisteredSourceAdapter } from "./monitor/adapters/source/factory.ts";
 import { isSimulatedUserSourceRef } from "./monitor/adapters/source/simulated-user.ts";
-import { SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
+import { SOURCE_MAX_RECORDS, SourceAdapterError, type SourceAdapter, type SourceEventRecord, type SourceObjectReadResult } from "./monitor/adapters/source/contract.ts";
 import { evaluateRuleDefinition, type RuleOperator } from "./monitor/rule-evaluator.ts";
 // line B1 (PA-09/10/13): collector-side helpers live outside worker.ts.
 import { closeCoverageGap, normalizeSourceTime, openCoverageGap, pollPausedByUser, scheduleCollectorPoll } from "./monitor/collector-coverage.ts";
@@ -2701,7 +2701,7 @@ export async function deliverNotification(
 
 const SOURCE_PAGE_SIZE = 25;
 const SOURCE_MAX_PAGES = 40;
-const SOURCE_MAX_RECORDS = 1_000;
+
 const SOURCE_CURSOR_MAX_CHARS = 4_096;
 // ① How many times one page read may be discarded and re-read when a concurrent poll advanced the cursor
 // under our unlocked read, before we give up this tick and let the next poll take over.
@@ -2812,7 +2812,8 @@ async function saveCollectorPage(
         sourceId: identity.capabilityId,
         scope: identity.capabilityScope,
         now: observedAt,
-        cursor: currentCursor ?? null,
+        // HTTP offsets only identify a position inside this response. Never resume one on a new GET.
+        cursor: identity.sourceRef.startsWith("plugin://") && totalRead === 0 ? null : currentCursor,
         limit: SOURCE_PAGE_SIZE,
       });
     } catch (error) {
@@ -2828,7 +2829,7 @@ async function saveCollectorPage(
       || /[\u0000-\u001f\u007f]/.test(page.nextCursor))) {
       throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source cursor violated the adapter contract.");
     }
-    if (page.nextCursor !== null && (page.nextCursor === currentCursor || seenCursors.has(page.nextCursor))) {
+    if (page.nextCursor !== null && ((page.nextCursor === currentCursor && !(identity.sourceRef.startsWith("plugin://") && totalRead === 0)) || seenCursors.has(page.nextCursor))) {
       throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination did not advance.");
     }
     if (totalRead + page.records.length > SOURCE_MAX_RECORDS) {
@@ -2913,11 +2914,11 @@ async function saveCollectorPage(
       await tx.query(
         `UPDATE collector_poll_cursors
             SET cursor = $7, last_page_at = now(), last_source_observed_at = $8::timestamptz,
-                last_success_at = CASE WHEN $7::text IS NULL THEN now() ELSE last_success_at END,
+                last_success_at = CASE WHEN $7::text IS NULL AND $9 THEN now() ELSE last_success_at END,
                 last_error_code = NULL, updated_at = now()
           WHERE organization_id = $1 AND project_id = $2 AND collector_id = $3
             AND collector_version = $4 AND capability_id = $5 AND source_fingerprint = $6`,
-        [...values, page.nextCursor, page.observedAt],
+        [...values, page.nextCursor, page.observedAt, !adapter.incomplete],
       );
       // Design 10.4: a collector that collected was used now (14/30-day aging in tools/sweeps.ts).
       await tx.query(`UPDATE collectors SET last_used_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
@@ -3112,7 +3113,10 @@ export async function pollCollector(
         conflicts += result.conflicts;
         pages += 1;
         lastObservedAt = result.observedAt;
-        if (result.cursor === null) break;
+        if (result.cursor === null) {
+          if (adapter.incomplete) throw new SourceAdapterError("SOURCE_RECORD_INVALID", "未查全：" + adapter.incomplete);
+          break;
+        }
         if (seenCursors.has(result.cursor)) {
           throw new SourceAdapterError("SOURCE_CURSOR_INVALID", "Source pagination repeated a saved cursor.");
         }

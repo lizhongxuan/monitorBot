@@ -712,6 +712,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("D8-D10 on the local 
     expect(auth.length).toBeGreaterThan(0);
     expect(auth.every(a => a === "Bearer ghp_poll")).toBe(true);
     expect(await q("SELECT count(*)::int AS n FROM source_events WHERE source_id=$1", [cap!.id])).toEqual([{ n: 1 }]);
+    const poll = (batch: unknown[]) => pollCollector(database, worker, { ...job, id: randomUUID() }, {
+      secret: config().sessionSecret, pluginFetch: async () => ({ status: 200, text: async () => JSON.stringify(batch) }),
+    });
+    const items = Array.from({ length: 101 }, (_, i) => ({ sha: "num-" + i, message: i === 100 ? "RISK" : "OK" }));
+    expect(await poll(items)).toMatchObject({ status: "DONE", emitted: 101, pages: 5 });
+    const evidence = (ref: string) => q<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM source_events WHERE source_id=$1 AND object_ref=$2 ORDER BY received_at", [cap!.id, ref]);
+    expect(await evidence("num-100")).toMatchObject([{ payload: { message: "RISK" } }]);
+    const cursor = () => q("SELECT last_success_at FROM collector_poll_cursors WHERE capability_id=$1", [cap!.id]);
+    const before = await cursor();
+    expect(await poll([null, {}, { sha: "valid", message: "RISK" }])).toMatchObject({ status: "UNKNOWN", emitted: 1 });
+    expect(await cursor()).toEqual(before);
+    const { pluginRecord } = await import("./adapters/source/plugin.ts");
+    expect(String(pluginRecord({ ...checked.manifest, id: "a".repeat(40) }, items[0]!).sourceEventId).length).toBeLessThanOrEqual(80);
     await q("UPDATE collectors SET status='RETIRED' WHERE id=$1", [String(c.id)]);
     await tx(t => disablePlugin(t, "ghpoll", "owner", null));
   });

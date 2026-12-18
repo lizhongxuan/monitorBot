@@ -230,14 +230,14 @@ export async function writeApproved(tx: StoreTransaction, m: Manifest, by: Chang
   return (await getPlugin(tx, m.id))!;
 }
 
-export interface TrialResult { ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
+export interface TrialResult { incomplete?: string; ok: boolean; count: number; reason: string; sample: Record<string, unknown>[] }
 export type PluginFetch = (url: string, init: { method: "GET"; headers: Record<string, string>; redirect: "error"; signal: AbortSignal }) =>
-  Promise<{ status: number; text(): Promise<string> }>;
+  Promise<{ status: number; headers?: { get(name: string): string | null }; text(): Promise<string> }>;
 
 const pick = (v: unknown, path: string | undefined): unknown => !path ? v : path.split(".").reduce<unknown>((o, k) => isObj(o) ? o[k] : undefined, v);
 
 /** One GET of a source plugin's first endpoint (the trial read, and each poll). Nothing is written. */
-export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch): Promise<TrialResult> {
+export async function readSource(m: Manifest, keys: Record<string, string>, f: PluginFetch = fetch as unknown as PluginFetch, pollLimit?: number): Promise<TrialResult> {
   const ep = m.endpoints.find(e => e.method === "GET");
   // D9 webhook (roles review P2-5): a source that only pushes has nothing to read; its trial is that it is set up to
   // receive (its key is filled). A webhook source that also lists a GET endpoint is read once like any other.
@@ -251,7 +251,7 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   const url = new URL(ep.url);
   for (const [k, v] of Object.entries(ep.params ?? {})) url.searchParams.set(k, String(v));
   const token = keys[m.needs[0] ?? ""];
-  let res: { status: number; text(): Promise<string> };
+  let res: { status: number; headers?: { get(name: string): string | null }; text(): Promise<string> };
   try {
     res = await f(url.href, { method: "GET", headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, redirect: "error",
       signal: AbortSignal.timeout(10_000) });
@@ -259,10 +259,23 @@ export async function readSource(m: Manifest, keys: Record<string, string>, f: P
   if (res.status === 401 || res.status === 403) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}：这把钥匙没有读取权限。`, sample: [] };
   if (res.status < 200 || res.status >= 300) return { ok: false, count: 0, reason: `${m.name} 返回 ${res.status}，没读到数据。`, sample: [] };
   let body: unknown;
-  try { body = JSON.parse((await res.text()).slice(0, 2_000_000)); } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
+  try {
+    const raw = await res.text();
+    if (raw.length > 2_000_000) return { ok: false, count: 0, reason: "响应过大，未能查全。", sample: [] };
+    body = JSON.parse(raw);
+  } catch { return { ok: false, count: 0, reason: `${m.name} 返回的不是 JSON。`, sample: [] }; }
   const list = pick(body, m.provides.records);
   if (!Array.isArray(list)) return { ok: false, count: 0, reason: `${m.name} 返回的数据里没有记录列表${m.provides.records ? `（${m.provides.records}）` : ""}。`, sample: [] };
-  return { ok: true, count: list.length, reason: "", sample: list.filter(isObj).slice(0, 100) };
+  if (!pollLimit) return { ok: true, count: list.length, reason: "", sample: list.filter(isObj).slice(0, 100) };
+  const rows = list.filter(isObj);
+  const gaps: string[] = [];
+  if (rows.length !== list.length) gaps.push(`跳过 ${list.length - rows.length} 条非对象记录`);
+  if (rows.length > pollLimit) gaps.push(`超过 ${pollLimit} 条上限`);
+  const more = (o: unknown) => isObj(o) && (o.has_more || o.hasMore || o.next || o.next_cursor || o.nextCursor
+    || o.next_page || o.nextPage || Number(o.total) > list.length);
+  if (res.status === 206 || /rel="?next"?/i.test(res.headers?.get("link") ?? "") || more(body) || more(pick(body, "pagination"))
+    || more(pick(body, "meta"))) gaps.push("来源还有未读页，漏读数量未知");
+  return { ok: true, count: list.length, reason: "", sample: rows.slice(0, pollLimit), incomplete: gaps.join("，") };
 }
 
 /**
