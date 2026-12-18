@@ -165,6 +165,12 @@ export const scenarios = [
     // First draft right, no earlier turns in the main session.
     return (await handOver(ctx, "S1a-result", handText(), RULE, table(S1_TABLE))).row;
   } },
+  { id: "S1c", async run(ctx) {
+    // No earlier turns, a table without the cross-timezone tie that DeepSeek usually gets wrong on the first draft.
+    const rows = ["客户|行标|序号|下单时间|更新时间", "甲|T1|3|2026-12-02T11:00Z|2026-12-03T02:00Z", "甲|T2|9||2026-12-04T10:00+08:00",
+      "乙|T3|8|2026-12-01T10:00Z|", "乙|T4|5|2026-12-01T09:00Z|2026-12-02T09:00+08:00", "丙|T5|5|2026-12-05T10:00Z|2026-12-07T10:00Z"];
+    return (await handOver(ctx, "S1c-result", handText(POLICY, rows), RULE, table(rows))).row;
+  } },
   { id: "S1b", async run(ctx) {
     // Same kind of hand-over with earlier turns: the task spec is handoverSpec(...) of tasks.ts.
     await say(ctx, "你好，等下我发你一张客户表，按规则挑行。");
