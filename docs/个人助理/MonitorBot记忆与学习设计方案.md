@@ -1,6 +1,6 @@
 # MonitorBot 记忆、学习和口吻
 
-2026-12-19 · 设计稿第二版，按 R2 设计评审（`reports/memory-v1/R2-design-review.md`）改过。除 L0 外未实施。代码按 `feat/memory-v1` 的 `607d314`（飞轮 `c8a2083` 加 L0）核对，下文 `path:line@607d314`。OpenMausBot（下称 OMB）是 0.1.198 的磁盘文件，不是 git 仓库，只写 `OMB path:line`。Muse 资料只读，`SP:行` 指 `muse-docs/muse-all-materials/system_prompt.md`。真链路证据来自 R0a（`/tmp/flym-out-seg*`，只有合成对话）。
+2026-12-19 · 设计稿第二版，按 R2 设计评审（`reports/memory-v1/R2-design-review.md`）改过。除 L0 外未实施；L0 初版已做，换人复核（`reports/memory-v1/L0-review.md`）第 7 节的 10 条待修，§11.1 按修好后的样子写。代码按 `feat/memory-v1` 的 `607d314`（飞轮 `c8a2083` 加 L0）核对，下文 `path:line@607d314`。OpenMausBot（下称 OMB）是 0.1.198 的磁盘文件，不是 git 仓库，只写 `OMB path:line`。Muse 资料只读，`SP:行` 指 `muse-docs/muse-all-materials/system_prompt.md`。真链路证据来自 R0a（`/tmp/flym-out-seg*`，只有合成对话）。
 
 **要做到的样子。** 你说一次「叫我李老板」，以后哪个对话都这么叫你。说「忘掉」就真忘了，不用再说第二遍。交出去的活也照你的习惯做。你随时能看到 moni 记了什么、是你哪句话说的，点一下就能改或撤回。你问「我关注什么」，它能照你交代过的事说出来，你点一下才记。
 
@@ -91,7 +91,7 @@
 | 主人问「我关注什么」「你知道我关注什么吗」 | D4（待主人定，推荐 B）：服务端照任务记录数，比如「你让我查过 3 次 AI 大事件，要记下吗？〔记下〕」。不调模型。点了才存 |
 | moni 从对话里自己看出来的 | 不记，也不生成候选 |
 | 「以后有 X 就告诉我」「X 有变化提醒我」 | **不是记忆**（总控已定）。交给监控（`work` 里的 `monitor`）或一次查询（`lookup`），由那条路说清能不能盯、多久查一次。不回「有大事我告诉你」这种做不到的话 |
-| 忙的时候说的（N2） | 和平时一样当场存，不变成任务。现在的回话「这条偏好没有当成任务……等它结束你再说一次」（`chat.ts:577@607d314`）要改，这一行 Codex 线 `2afed63` 也改了，见 §11.2 |
+| 忙的时候说的（N2） | 和平时一样当场存，不变成任务（L1 以后）。个人模式在 `chat.ts:413-423@607d314` 就进了选路，忙时真正说出口的是 `concurrent-messages.ts:323@607d314` 的「当前有其他请求正在执行……」，走不到 `chat.ts:577@607d314`（L0 复核 §4）。L0 修好后，这里先用 Codex 线 `2afed63` X17 的口径（§11.1）；`chat.ts:577` 那一行 Codex 线也改了，见 §11.2 |
 
 **和 Muse 的不同。** Muse 让主 Bot 当场写，后台每小时再自动抽取，事后可撤回（R0b 2.1）。主人在《怎样让 moni 有生命感》§三 要「明确意愿」（`docs/个人助理/怎样让moni有生命感.md:71@607d314`），生命感方案 §5.1 不许为记忆单独发请求。本文：明说的当场存；不做后台抽取；「我关注什么」由主人问起、服务端数记录、主人点了才存。点〔记下〕就是明确意愿。
 
@@ -162,7 +162,7 @@
 | 动作 | 谁发起 | 服务端做什么 | 回你什么（模板） |
 |---|---|---|---|
 | 记住 | 窄句式（§1），或规划器 `{"action":"remember","items":[{"kind":"name","topic":"称呼","value":"李老板","quote":"你叫我李老板"}]}`，≤3 项 | 原话必须逐字在这条消息里；过 §2.2 的不记清单；存进库，旧的进 `previous_*` | 「好，以后叫你李老板。」下面一行「记住了 · 称呼：李老板 · 撤回」 |
-| 忘掉 | 规划器 `{"action":"forget","topic":"称呼","quote":"忘掉我的称呼"}`；L0 期间先转撤回卡（已做） | 按类别或子串找（中文按子串）；只找到一条照 D5 办 | 「忘掉了。」下面一行「已忘掉 · 称呼 · 7 天内能撤回 · 撤回」。不复述原值 |
+| 忘掉 | 规划器 `{"action":"forget","topic":"称呼","quote":"忘掉我的称呼"}`；L0 期间先转撤回卡，只改写说忘掉的那一项，同一句里别的要求照办（§11.1） | 按类别或子串找（中文按子串）；只找到一条照 D5 办 | 「忘掉了。」下面一行「已忘掉 · 称呼 · 7 天内能撤回 · 撤回」。不复述原值 |
 | 想起 | 窄句式，或规划器 `{"action":"recall"}` | 照库列 | 见 §4.1 |
 
 - 写库失败：「这句没记上，存的时候出错了。」加〔重试〕。不说「记住了」。
@@ -230,26 +230,26 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：每个�
 | # | 原话（R0a 段） | 来源 | OMB | 改法 | 可靠 | 线 |
 |---|---|---|---|---|---|---|
 | 1 | 我先在这段对话里这样称呼你（截图） | 规划器 answer 不执行（cm:200,218），没地方存 | 是 | 「叫我 X」走窄句式，模板回「好，以后叫你 X。」；三类 Bot 关 OMB 记忆 | 服务端 | L2 L3 |
-| 2 | 好的，李老板。以后我就这么称呼您。（seg1/4/4b）没存 | cm:200 answer | 是 | 窄句式；answer 里说记住会重判（L0 已做，cm:468-472） | 服务端 | L0 L2 |
+| 2 | 好的，李老板。以后我就这么称呼您。（seg1/4/4b）没存 | cm:200 answer | 是 | 窄句式；answer 里说记住会重判，改口的话（别叫、改成、其实）不算已存（L0，cm:468-472，§11.1） | 服务端 | L0 L2 |
 | 3 | 记下了：你不吃香菜。（seg5）没存 | 同上 | 是 | 同 2 | 服务端 | L0 |
 | 4 | 我只知道你是 moni 的用户（截图） | soul「你是 moni 的规划助手」（`planner.ts:5`）；名字「moni·规划」进了 OMB 人设（`planner.ts:19`；OMB `server/system-prompt.ts:86-87`）；cm:195「为主助手决定如何回复用户」 | 是 | 选路另起一个 soul 和名字（§8 末）；对主人说话那几句「用户」改「主人」 | 提示词 | L2 L3 |
 | 5 | 你叫 moni。（seg3 子会话） | 答复资料只有助手名（cm:185），历史只本会话（`assistant-actions.ts:212-215`） | | 「我叫什么」走窄句式，模板回答 | 服务端 | L2 |
 | 6 | 所以不想编造／这只是推测（截图） | cm:200「依据不足时不能用 answer」、cm:218「不得虚构」、`taskFacts`（cm:35）；soul nb:130 | 是 | 口吻常量「不知道就直说一句，不解释为什么」；「关于主人只用档案，没有就说没记，不猜」 | 提示词 | L2 L3 |
-| 7 | 你要愿意说说……我记下来，后面每次对话都能直接用上（seg2b） | 规划器以为能记 | 是 | 服务端真能记了；answer 里仍不许许诺（L0 已做） | 服务端 | L0 L2 |
-| 8 | 已接下「其实我姓王，叫我王总」（seg3） | cm:196「执行操作的都要作为任务处理」 | | 窄句式；提示词写明记住、忘掉不是任务（L0 已加 cm:215-216） | 服务端 | L0 L2 |
+| 7 | 你要愿意说说……我记下来，后面每次对话都能直接用上（seg2b） | 规划器以为能记 | 是 | 服务端真能记了；answer 里仍不许许诺（L0，许诺词含「叫您」「往后」「今后」，§11.1） | 服务端 | L0 L2 |
+| 8 | 已接下「其实我姓王，叫我王总」（seg3） | cm:196「执行操作的都要作为任务处理」 | | 窄句式；提示词写明记住、忘掉不是任务，按时间重复的事（每天 9 点提醒我开会）仍是 watch 或任务（L0 cm:215-216，§11.1） | 服务端 | L0 L2 |
 | 9 | 等你补充：这句话是改称呼，不用派活…（seg3 任务卡） | 8 的后果 | | 8 修好就没有 | 服务端 | L0 |
-| 10 | 「把称呼从李老板更正为王总」已取消。（seg3） | cm:215 取消词表 | | L0 已转撤回卡（cm:381-383）；L2 换成 forget | 服务端 | L0 L2 |
+| 10 | 「把称呼从李老板更正为王总」已取消。（seg3） | cm:215 取消词表 | | L0 只把说忘掉的那一项转撤回卡，同句里别的要求照办（cm:381-383，§11.1）；L2 换成 forget | 服务端 | L0 L2 |
 | 11 | 「王总」这个称呼已经忘掉了…之前您提过姓王（seg3） | 什么都没删；6 轮历史里原话还在 | | forget 真删；按轮次遮历史；模板回「忘掉了。」 | 服务端 | L1 L2 |
 | 12 | 李老板，你姓李，我叫你李老板。（seg4b） | 原话滑出 6 轮（`assistant-actions.ts:215`） | | 档案每轮带；「我叫什么」走模板 | 服务端 | L2 |
-| 13 | 你上一条说……但那次没记成功。你再说一次（seg5） | cm:371 校验失败 | | L0 已收下带 text 的 preference（`turn-decision.ts:104-107`）；写库失败回「这句没记上」加〔重试〕 | 服务端 | L0 L1 |
-| 14 | 我没能核对这条消息，未执行操作。请重新发送。（28 次里 9 次） | `turn-decision.ts:91,102-103` 只收不带别的字段的 preference | | L0 已放宽；cm:371 改成问一句具体的：「这句是要我记住，还是要我去办？」 | 服务端 | L0 L2 |
+| 13 | 你上一条说……但那次没记成功。你再说一次（seg5） | cm:371 校验失败 | | L0 已收下带多余字段的 preference（`turn-decision.ts:104-107`）；写库失败回「这句没记上」加〔重试〕 | 服务端 | L0 L1 |
+| 14 | 我没能核对这条消息，未执行操作。请重新发送。（28 次里 9 次） | `turn-decision.ts:91,102-103` 只收不带别的字段的 preference | | L0 已放宽（text、reply、topic、value 都收，§11.1）；cm:371 改成问一句具体的：「这句是要我记住，还是要我去办？」 | 服务端 | L0 L2 |
 | 15 | 我已交代下去……你可以在任务列表里点这一件（seg2b） | soul nb:147,156 被主动说出口 | | nb:156 改成「他问做到哪才说」 | 提示词 | L3 |
 | 16 | （这一轮没有读取任何文件……）readme.md 的内容可以这样写（seg2b） | cm:196「纯文本创作直接回答」；声明来自 `native-run.ts:369`，由 `routedAnswer`（cm:90）加上 | | 「要你写成文件的是交办」；声明只在回答说到已有文件内容时加。B2「写一段请假的话」仍直接答 | 提示词 | L2 |
 | 17 | 可以帮您……跑定时任务、跟其他机器人协调活儿（seg2b） | OMB 约 2 万字的通用段（`/tmp/flym-out-seg1/system-3.txt` 20,040 字节）；cm:201「介绍能力时结合……」 | | 介绍能力只照一份固定说法（A6）；OMB 那段报上游（§13 A） | 提示词 | L2 |
 | 18 | 水果,颜色/苹果,红色……（seg3） | cm:201「用户偏好只影响答复风格」 | | 偏好只决定交付的样子；偏好里要文件，就是要交文件：用 work | 提示词 | L2 |
 | 19 | 任务列表多出「记住我不吃香菜」（seg3） | cm:359 把偏好轮记成主会话查询 | | 记住、忘掉不进任务列表 | 服务端 | L2 |
 | 20 | 已接下「记住我不吃香菜」（seg8） | 同 8 | | 同 8 | 服务端 | L0 L2 |
-| 21 | 「忘掉用户对我的称呼」已经在做了（seg7 ×4） | 没有 forget，选了 same（cm:202） | | L0 已转撤回卡；派工标题用主人的话（`spec.ts:346` 加一句） | 服务端 | L0 L2 L3 |
+| 21 | 「忘掉用户对我的称呼」已经在做了（seg7 ×4） | 没有 forget，选了 same（cm:202） | | L0 转撤回卡（§11.1）；派工标题用主人的话（`spec.ts:346` 加一句） | 服务端 | L0 L2 L3 |
 | 22 | 好的，王总……顺带说一句，结果仍会优先以 CSV 格式提供。（seg7） | 偏好整组放进答复资料（cm:181-186），又叫它影响风格（cm:201） | | 「偏好只在和这句有关时用，不顺带提」（SP:147） | 提示词 | L2 |
 
 另有两处语气规矩：称呼偶尔用，别每句都叫（seg4）；回执不讲内部名词（SP:202）。
@@ -257,7 +257,7 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：每个�
 **soul 怎么改**（照 release X16 的升级链，`nb:126-131,166-167,294-300@607d314`）：
 
 - **主 Bot**：只改 `mainInstruction` 尾部，不动开头的 `instruction`。旧 soul 靠前缀认出来，下次发消息换新（`nb:166-167,278-281`）。`main-soul.test.ts` 把 `607d314` 的 `mainInstruction` 全文逐字留作样本，断言它被认出并换新；新 soul ≤1,200 字（`server/routes/monitor/main-soul.test.ts:13-15@607d314`）；soul 和规划提示词含同一个口吻常量。要改 `instruction` 时，现在这句进 `retiredInstruction`（改成数组），sha256 进 `previousPrompts`，照 `main-soul.test.ts:30-35` 加一条。
-- **选路另起一个 soul（评审 2 #7）。** `PLANNER_SOUL` 不只给选路用，派工规划、验收、起标题也用它（`runner.ts:671-677@607d314` 调 `plannerOf`，soul 写死在 `runner.ts:581@607d314`）。所以 `PLANNER_SOUL` 原样留给派工；选路用新的 `ROUTER_SOUL` 和新的 profile（`routerOf`），名字是助手名。要跟着改的：`runner.ts:581`（`ensurePlanner` 收 soul 参数）、`managed-bots/managed.test.ts:88`（按 soul 认规划器，要认两种）、`server/routes/monitor/bot-tasks.ts:54-55`（`name+"·规划"` 只认派工那个，选路的也要列）。选路的 Bot 每轮新建，不用升级链；共用的那个（不带 scope）认 `RETIRED_ROUTER_SOULS`。
+- **选路另起一个 soul（评审 2 #7）。** `PLANNER_SOUL` 不只给选路用，派工规划、验收、起标题也用它（`runner.ts:671-677@607d314` 调 `plannerOf`，soul 写死在 `runner.ts:581@607d314`）。所以 `PLANNER_SOUL` 原样留给派工；选路用新的 `ROUTER_SOUL` 和新的 profile（`routerOf`），名字是助手名。要跟着改的：`runner.ts:581`（`ensurePlanner` 收 soul 参数）、`managed-bots/managed.test.ts:88`（按 soul 认规划器，要认两种）、`server/routes/monitor/bot-tasks.ts:54-55`（`name+"·规划"` 只认派工那个，选路的也要列）。选路的 Bot 按轮次 id 每轮新建、用完就删（`concurrent-messages.ts:719-720,751@607d314`），不用升级链。升级前已开始、没有 plannerId 的旧轮次仍落到不带 scope 的共用规划器（`PLANNER_SOUL`），只影响升级那一刻，不改。
 
 ## 9. 规划器的原始输出存进这一轮
 
@@ -308,7 +308,7 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：每个�
 
 | 线 | 做什么 | 状态 |
 |---|---|---|
-| **L0 急修** | ① 带 text 或 reply 的 preference 照收；② answer 说记住了却没存要重判；③「忘掉…」不再取消任务，转去撤回卡 | **已做**：`607d314`，交接 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/memory-v1/L0-handover.md`。不单独合，随记忆线第一次合并一起合（D7） |
+| **L0 急修** | ① 带多余字段的 preference 照收；② answer 说记住了却没存要重判；③「忘掉…」不再取消任务，转去撤回卡。修好后的样子见下表 | **初版已做**：`607d314`，交接 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/memory-v1/L0-handover.md`。换人复核 `reports/memory-v1/L0-review.md`：① 修好，② ③ 有漏，第 7 节 10 条待修（下一件，同一分支）。不单独合，随记忆线第一次合并一起合（D7） |
 | L1 记忆库 | 迁移 101、存取函数、原话核对、不记清单、忘掉和 7 天清理（含 §5.2 那几处副本）、撤回卡、设置页接口、MonitorBot 自己的记住和忘掉工具 | D3 定了以后开 |
 | L2 规划器 | 窄句式先判、新动作接线、主人档案进规划器、选路的新 soul、口吻改写、按轮次遮历史、原始输出落库 | L1 接口定下后可并行 |
 | L3 主 Bot 和交办 | soul 尾部、主 Bot 档案按 digest 带并带项目、派工规划和子 Bot 简报带偏好、代答的项目、**三类 Bot 关 OMB 记忆整件**（`ensurePlanner` 建完再 PATCH、`verifyUpstream` 查 `memoryEnabled`、主 Bot 409 重试、子 Bot） | 可并行 |
@@ -316,6 +316,24 @@ AGENTS.md 要求改了偏好要说清改了什么，并给撤回入口：每个�
 | L5 关注候选 | 「我关注什么」时数任务记录、〔记下〕 | D4 定 B 以后 |
 | L6 真链路场景 | M1–M23 一条命令能跑 | 现在就能写不依赖存法的断言；真模型等充值 |
 | R4 整合 | TODO、测试用例、旧文档改指向、接口文档、手册、`released.sha256` | 最后 |
+
+**L0 修好后的样子**（按 `L0-review.md` 第 7 节；行号 `@607d314`，cm = `concurrent-messages.ts`）。L1、L2 上线后，②③ 这套判法整个退役：记住和忘掉由服务端执行，answer 一律不许说记住。
+
+| 复核 | 主人说（例） | 修好后 | 怎么判 |
+|---|---|---|---|
+| 7.1 高 | 忘掉我的称呼，再帮我做一份水果清单 / 别管甲表了，顺便忘掉我的称呼 | 清单照建、甲表照取消，不被撤回卡盖掉 | 只在 cancel 的 evidence 或那一项 task 的 quote 里有「忘掉」时才改写成撤回卡（cm:381-383）。这时忘掉那半句本轮没接住，回执也不说忘了；要等 L2 |
+| 7.2 高 | 别叫我李老板了，叫我王总（已存「李老板」） | 不算已存，重判，交主 Bot 存王总 | 原话里有「别叫、不叫、不要再、改成、其实」时不算已存（cm:59-64）；原话在已存的词之外用「也、还、另外」接了新内容（「也不吃葱」）也不算。判不准往重判那边偏：重判只多一次主 Bot，没存却说记住了是 0 次的硬规矩 |
+| 7.3 中 | 主会话正忙时：记住我不吃香菜 | 「我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。」（Codex X17 原话，`chat.ts:517@2afed63`） | ② 重判后要交主 Bot、主会话却正忙（cm:316-323 的 `startReply` 不成立）时用这句，不回 cm:323 的「当前有其他请求正在执行……」。测试要有真在跑的轮次：给 `primary:false` 时库里得真有一轮在跑 |
+| 7.4 中 | 其实我姓王，叫我王总（规划器回「以后就称呼您为王总」）/ 我对花生过敏，记得哦 / 以后叫我王总，好吗？ | 都重判 | 许诺词（cm:52）加「叫您、称呼您、往后、今后」；要记的词（cm:51）加「记得、称我、喊我、过敏」；问句（cm:42、:53）遇到「记住、叫我、忘掉」时，句尾「好吗」、句中「不管什么」不算问句 |
+| 7.5 中 | 别记我叫李老板了 / 帮我忘掉我的称呼 | 判成忘掉 | cm:71 加「我叫」；cm:68 的「我忘」排除「帮我忘、给我忘」 |
+| 7.5 中 | 忘掉我的那张表，重新做 / 忘掉这个任务，按我的习惯重新做 | 不判成忘掉，照旧取消或新建 | cm:75 先判任务词（`TASK_THING`），再判「我的」「习惯」 |
+| 7.6 中 | 以后每天 9 点提醒我开会 | 是 watch 或任务，不是 preference | cm:216 写明按时间重复的事仍用 watch 或任务（提示词终版 §6.2）；真链路复验时加这一句 |
+| 7.7 低 | 忘掉我的称呼（主 Bot 存的 topic 叫「用户称呼」） | 撤回卡钉到那一条；钉不上就让主人在卡上选，不默认选最新的一项 | 钉选（cm:78-83）同时比对 topic 和 value |
+| 7.8 低 | 规划器回 preference 时多带 topic、value | 照收 | `turn-decision.ts:104-107` 一并放过 topic、value，和 text、reply 一样丢掉，只留 action |
+| 7.9 低 | — | `memory-routing.test.ts:151` 单跑也绿 | 这条用例自己先存一条「称呼」 |
+| 7.10 低 | — | L0 交接的距离改成「第 13 到 16 行」 | 只改交接，结论不变 |
+
+L0 修好后仍有的已知缺口：撤回卡只退一步，改过称呼再撤回会退回旧称呼（`revoke.ts:54-55`）；「以后再说吧」配「以后有需要我都会在」仍会被 `以后.{0,8}都会` 拦下重判（复核 §2 最后一行，第 7 节没列改法）；「已存」却重判（以后结果都给我 CSV）照旧多一次主 Bot。这三处都等 L1、L2。
 
 关记忆整件归 L3（评审 §4）：`ensurePlanner`（`runner.ts:577-588`）、`verifyUpstream`、主 Bot 的 PATCH、子 Bot 的建法都在 L3 的文件里。L2 只调。
 
@@ -349,9 +367,9 @@ forgottenTurns(tx, chatId): Promise<string[]>                                   
 
 | 文件 | 线 | 飞轮线 | Codex 线 `2afed63` | 生命感线 |
 |---|---|---|---|---|
-| `server/routes/monitor/turn-decision.ts` | L0（已做）→ L2 | 无改动 | **重叠**：`Choice` 的 update 加 `consolidated`（`:75-77@2afed63`）；解构行加字段（`:91`）；新分支（`:130-136`）。L0 改在 `:104-107`，试合不冲突。L2 要在 `Choice` 加 remember/forget/recall，会碰同一个联合类型，加在别的成员行上 | 可能改 watch 那几行 |
-| `server/routes/monitor/concurrent-messages.ts` | L0（已做）→ L2 | 改过多次 | **重叠**：第 7 行 import 加 `MAX_SPEC`；`prompt()` 加 `consolidate`，改「对编号任务」那一行；`applyChoice` 的 update 分支。试合有两处冲突（第 7 行 import、「对编号任务」那一行），L0 前后一样，是飞轮和 Codex 本来就有的。L2 改提示词时不碰这两行 | **共用**：答复资料（`:174-187@607d314`），见 11.3 |
-| `server/routes/monitor/memory-routing.test.ts` | L0（已做）→ L2 | — | — | — |
+| `server/routes/monitor/turn-decision.ts` | L0（初版已做，复核 10 条待修）→ L2 | 无改动 | **重叠**：`Choice` 的 update 加 `consolidated`（`:75-77@2afed63`）；解构行加字段（`:91`）；新分支（`:130-136`）。L0 改在 `:104-107`，试合不冲突。L2 要在 `Choice` 加 remember/forget/recall，会碰同一个联合类型，加在别的成员行上 | 可能改 watch 那几行 |
+| `server/routes/monitor/concurrent-messages.ts` | L0（初版已做，复核 10 条待修）→ L2 | 改过多次 | **重叠**：第 7 行 import 加 `MAX_SPEC`；`prompt()` 加 `consolidate`，改「对编号任务」那一行；`applyChoice` 的 update 分支。试合有两处冲突（第 7 行 import、「对编号任务」那一行），L0 前后一样，是飞轮和 Codex 本来就有的。L2 改提示词时不碰这两行 | **共用**：答复资料（`:174-187@607d314`），见 11.3 |
+| `server/routes/monitor/memory-routing.test.ts` | L0（初版已做，复核 10 条待修）→ L2 | — | — | — |
 | `server/routes/monitor/memory-shortcuts.ts`（新） | L2 | — | — | — |
 | `server/routes/monitor/concurrent-routing.test.ts`、`concurrent-messages.test.ts` | L2 | 改过 | `concurrent-messages.test.ts` 加了 X20 测试 | — |
 | `server/monitor/managed-bots/planner.ts` | L2（`ROUTER_SOUL`、`routerOf`） | 无改动 | 无改动 | — |
@@ -365,7 +383,7 @@ forgottenTurns(tx, chatId): Promise<string[]>                                   
 | `server/monitor/notice-reminders.ts` | L1（静默通知不写摘录） | — | — | 可能改（它的评审说本机提醒） |
 | `server/monitor/tools/registry.ts`、`handlers.ts`、`server/monitor/tool-prefs.ts`、`tools.test.ts` | L1 | 改过 | — | — |
 | `server/routes/monitor/native-bots.ts`、`main-soul.test.ts` | L3 | — | X16（已在 release） | — |
-| `server/routes/monitor/chat.ts` | L3 | 改过 | **同一行**：`:517@2afed63` 改了忙时说偏好的回话，就是 `:577@607d314`；M12 也要改它。等 Codex 线先合，再在它的新话上改 | 只加调用点 |
+| `server/routes/monitor/chat.ts` | L3 | 改过 | **同一行**：`:517@2afed63` 改了忙时说偏好的回话，就是 `:577@607d314`；M12 也要改它。等 Codex 线先合，再在它的新话上改。个人模式走不到这一句，忙时真说出口的是 `concurrent-messages.ts:323`，两条线原来都没管，L0 修好后用 X17 的话（§11.1） | 只加调用点 |
 | `server/monitor/managed-bots/spec.ts`、`spec.test.ts` | L3 | 改过 | — | — |
 | `server/monitor/managed-bots/runner.ts` | L3（`ensurePlanner` 收 soul、建完 PATCH、简报、`:1491`） | 改过 | 改过（release 上） | 可能改 |
 | `server/monitor/managed-bots/managed.test.ts` | L3（`:88` 认两种 soul） | 飞轮 A 的文件 | — | — |
