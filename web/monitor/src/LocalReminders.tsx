@@ -8,6 +8,7 @@ import type { ReminderKind, ReminderView } from "./reminder-contract";
 import { NOTICE_TARGET_LINK, REMINDER_KIND_LABEL, reminderApi, remindersToMarkShown, visibleReminders } from "./local-reminders";
 import { TRIAGE_REASON } from "./RoleCards";
 import { ring, ringSeen, toRing } from "./ring";
+import { taskHash } from "./sessions";
 
 const POLL_MS = 15_000;
 /** D2: the server starts a triaged verdict's reason with this (investigations.ts), and the alert's body carries the reason. */
@@ -181,7 +182,8 @@ export function LocalReminders({ state, items, messageTools, status = false, ope
           : item.body && item.body !== item.title && <p>{item.body}</p>}
         {/* Liveliness v1: this member's own line, computed when read; the title and body above are everyone's. */}
         {item.impact && <p className="mb-impact">{item.impact}</p>}
-        {item.problem && item.task && <a href={"#tasks/t/" + item.task.id} onClick={e=>{e.preventDefault();void read(item);openTask(item.task!.id);}}>查看任务</a>}
+        {/* 查看任务 opens the check's task page (its follow-up and checks); the title above still opens its sub-session. */}
+        {item.problem && item.task && <a href={taskHash(item.task.id)} onClick={() => void read(item)}>查看任务</a>}
         {openTriage && triaged(item) && <a href="#chat/main" onClick={e=>{e.preventDefault();void read(item);openTriage();}}>细查记录</a>}
       </ActivityLine>)}
       {status && state.more > 0 && <p className="mb-reminder-more">还有 {state.more} 条未读提醒，可在“运行概览 · 通知回执”查看。</p>}
