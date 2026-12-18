@@ -172,6 +172,11 @@ describe("P0-01 pieces of a hand-over and the business project (pure)", () => {
     expect(said.find(p => p.speaker === "assistant")!.role).toBe("context");
     // A turn the server cannot trace (no id) is left out.
     expect(handoverPieces("now", "导出", [{ said: "x", answer: "y" }]).map(p => p.id)).toEqual(["now"]);
+    // R3 P1-3: a turn that already became a task is not this task's context (its spec names it in one line only).
+    expect(handoverPieces("now", "导出", [t("a", "甲|LA1", "已接下", { handed: [{ receipt: "T-000001", title: "甲" }] }), t("b", "x", "y")])
+      .map(p => p.id)).toEqual(["b", "b", "now"]);
+    // A bare 可以 right after a handed turn confirms nothing of it.
+    expect(handoverPieces("now", "可以", [t("a", "甲", "要我做吗？", { handed: [{ receipt: "T-000001", title: "甲" }] })]).at(-1)!.confirms).toBeUndefined();
   });
 
   it("names a project only when the owner names it as one, and two names make it unknown", () => {

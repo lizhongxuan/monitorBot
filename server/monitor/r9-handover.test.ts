@@ -23,6 +23,22 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(ten.includes("第100句")).toBe(false);
     expect(ten.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
     expect(ten.split("\n").find(l => l.startsWith("moni：答3"))!.length).toBeLessThanOrEqual(605);
+    // R3 P1-3 (design P0-02): a turn that already became a task goes along as one line naming it, never its words
+    // (its table rows, paths, counts or grants); a turn that did not (X10's 「它」) still goes along as said.
+    const handed = handoverSpec("按同样的规则处理这张", [
+      { said: "按客户分组…\n客户|行标\n甲|LA1\n存到 ~/work/a.json，返工 2 次", answer: "已接下「按客户分组」，做好后告诉你。",
+        handed: [{ receipt: "T-000001", title: "按客户分组" }] },
+      { said: "帮我同时做两件事：1) 甲表 2) 乙表", answer: "已接下。", handed: [{ receipt: "T-000002", title: "甲表" }, { receipt: "T-000003", title: "乙表" }] },
+      { said: "订单表在 ~/work/orders.xlsx，先别动", answer: "好，记下了。" }], "小莫");
+    expect(handed.split("\n").slice(3)).toEqual(["（T-000001「按客户分组」已交办）", "（T-000002「甲表」、T-000003「乙表」已交办）",
+      "用户：订单表在 ~/work/orders.xlsx，先别动", "小莫：好，记下了。", "用户：按同样的规则处理这张"]);
+    for (const leaked of ["LA1", "~/work/a.json", "返工 2 次", "已接下"]) expect(handed).not.toContain(leaked);
+    // A title written from words with a password in them is masked like any other line; and the line after an answer
+    // that ends in 「密码」 is not read as a password (a bare "T-000005" there was, and the hand-over was refused).
+    const secret = handoverSpec("导出", [{ said: "x", answer: null, handed: [{ receipt: "T-000004", title: "密码是123456" }] },
+      { said: "我忘了", answer: "这句里有密码" }, { said: "y", answer: null, handed: [{ receipt: "T-000005", title: "写 hello.txt" }] }]);
+    expect(SECRET.test(secret)).toBe(false);
+    expect(secret).toContain("T-000004「（这句里有密码或密钥，已略去）」已交办");
     // Short turns: at most HANDOVER_TURNS of them.
     const many = handoverSpec("可以", Array.from({ length: 25 }, (_, i) => ({ said: `第${i}句`, answer: null })));
     expect(many).not.toContain("第4句");

@@ -39,7 +39,7 @@ import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.t
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
-import { handoverPieces, knownProjects, projectOf, recordSources, taskSources } from "../../monitor/provenance.ts";
+import { handoverPieces, knownProjects, projectOf, recordSources, taskSources, withHanded } from "../../monitor/provenance.ts";
 import { childRequestId, fixChildren } from "../../monitor/dispatch-keys.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -660,10 +660,11 @@ async function exchange(config: AppConfig, out: Pick<Outgoing, "message" | "thre
 /** R9 / X10 / X11: the main-session turns before `turnId` (every turn when absent), oldest first, for a hand-over. */
 async function handoverHistory(tx: StoreTransaction, chatId: string, turnId?: string): Promise<HandoverTurn[]> {
   // P0-01: id, version and whether the answer is settled go with each turn, so the task records which turn said what.
-  return (await tx.query<HandoverTurn>(`SELECT message AS said,answer,id,version,(status='READY' AND superseded_by IS NULL) AS settled
+  // R3 P1-3: a turn that already became a task is marked, so the brief names it instead of quoting it.
+  return withHanded(tx, (await tx.query<HandoverTurn>(`SELECT message AS said,answer,id,version,(status='READY' AND superseded_by IS NULL) AS settled
       FROM monitor_chat_turns WHERE ${scoped} AND chat_id=$4
       AND message IS NOT NULL AND ($5::uuid IS NULL OR seq < (SELECT seq FROM monitor_chat_turns WHERE ${scoped} AND id=$5))
-    ORDER BY seq DESC LIMIT ${HANDOVER_TURNS}`, [...owner(tx), chatId, turnId ?? null])).rows.reverse();
+    ORDER BY seq DESC LIMIT ${HANDOVER_TURNS}`, [...owner(tx), chatId, turnId ?? null])).rows.reverse());
 }
 
 async function handOverCard(deps: Deps, actor: Actor, out: Outgoing, run: NativeRun, thread: string | null): Promise<boolean> {

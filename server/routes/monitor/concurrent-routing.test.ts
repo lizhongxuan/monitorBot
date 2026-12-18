@@ -226,6 +226,32 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
     }
   });
 
+  it("R3 P1-3 (design P0-02): a later hand-over names the earlier one in one line and carries none of its rows", async () => {
+    const first = handOver("H");
+    const a = await say(first);
+    await decide(a, { action: "work", items: [{ kind: "task", quote: first }] });
+    const aId = (await turn(a)).routing.taskId!;
+    const receipt = await tx(async t => (await t.query<{ receipt: string; title: string }>("SELECT receipt,title FROM monitor_tasks WHERE id=$1", [aId])).rows[0]!);
+    // X10's neighbour: a turn that became no task still goes along as said.
+    const note = await say("订单表在 ~/work/orders.xlsx，先别动");
+    await decide(note, { action: "answer", text: "好，记下了。" });
+    const second = handOver("J");
+    const b = await say(second);
+    await decide(b, { action: "work", items: [{ kind: "task", quote: second }] });
+    const bId = (await turn(b)).routing.taskId!;
+    const spec = await tx(async t => (await t.query<{ spec: string }>("SELECT spec FROM monitor_task_revisions WHERE task_id=$1 AND revision=1", [bId])).rows[0]!.spec);
+    expect(spec).toContain(`${receipt.receipt}「${receipt.title}」已交办`);
+    for (const row of ["H1", "H2", "H3", "H6"]) expect(spec).not.toContain(`|${row}|`);
+    expect(spec).toContain("用户：订单表在 ~/work/orders.xlsx，先别动");
+    expect(spec).toContain("|J2|");
+    expect(selectionForTask(spec)).toHaveProperty("rows");
+    // The recorded context agrees: A's turn is not B's context.
+    const context = await tx(async t => (await t.query<{ id: string }>(`SELECT source_id AS id FROM monitor_task_sources WHERE task_id=$1 AND role='context'`, [bId])).rows.map(r => r.id));
+    expect(context).not.toContain(a);
+    expect(context).toContain(note);
+    for (const id of [aId, bId]) await setStatus(id, "DONE");
+  });
+
   it("item 4: a second hand-over of another table while busy is a new task; a named or explicit change still updates", async () => {
     const a = await task("戊表选最新行", handOver("V"));
     // r05b: the same rules over another table, routed as an update of the first.

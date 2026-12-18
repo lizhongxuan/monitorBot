@@ -873,6 +873,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
       JOIN monitor_tasks t ON t.id=r.task_id WHERE t.request_id=$1 AND r.revision=1`, [childRequestId(it, "task", 1)]))).rows[0]!.spec;
     expect(spec).toContain("用户在主会话里最后说：「把它导出成 csv」");
     expect(spec).toContain("订单表在 ~/work/orders.xlsx");
+    // R3 P1-3 (design P0-02): the earlier two-item hand-over is named in one line; its words do not go along.
+    expect(spec).toMatch(/\n（T-\d{6}「[^」\n]+」、T-\d{6}「[^」\n]+」已交办）\n/);
+    expect(spec).not.toContain("帮我同时做两件事");
     // D14: the same words again while that task is open make no second task; moni says it is already being done.
     const count = async () => (await database.transaction(user, tx => tx.query<{ n: number }>("SELECT count(*)::int AS n FROM monitor_tasks"))).rows[0]!.n;
     expect((await api("POST", "/chats/messages", { requestId: randomUUID(), chatId: main, message: "交办：把订单表导出成 csv" })).statusCode).toBe(200);

@@ -159,13 +159,33 @@ export function citable(sources: readonly TaskSource[]): TaskSource[] {
  * one proposal right before it, by turn and version, when that answer is final; anything else confirms nothing.
  * Turns without an id (not read from the turn table) are left out: they cannot be traced.
  */
+/**
+ * R3 P1-3 (design P0-02): marks each earlier turn that already became a task (the owner's words of some revision,
+ * recorded by recordSources), so a later hand-over names it in one line instead of carrying its table along.
+ */
+export async function withHanded<T extends HandoverTurn>(tx: StoreTransaction, turns: readonly T[]): Promise<T[]> {
+  const ids = turns.map(t => t.id).filter((id): id is string => !!id);
+  if (!ids.length) return [...turns];
+  const rows = (await tx.query<{ turn: string; receipt: string; title: string }>(`SELECT s.source_id AS turn,t.receipt,t.title
+      FROM monitor_task_sources s JOIN monitor_tasks t ON t.organization_id=s.organization_id AND t.project_id=s.project_id
+        AND t.user_id=s.user_id AND t.id=s.task_id
+    WHERE s.organization_id=$1 AND s.project_id=$2 AND s.user_id=$3 AND s.source_kind='chat_turn' AND s.source_id=ANY($4::text[])
+      AND s.speaker='user' AND s.role IN ('requirement','confirmation')
+    GROUP BY s.source_id,t.id,t.receipt,t.title ORDER BY min(t.created_at),t.receipt`,
+    [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId, ids])).rows;
+  const by = new Map<string, { receipt: string; title: string }[]>();
+  for (const r of rows) by.set(r.turn, [...(by.get(r.turn) ?? []), { receipt: r.receipt, title: r.title }]);
+  return turns.map(t => t.id && by.has(t.id) ? { ...t, handed: by.get(t.id)! } : t);
+}
+
 export function handoverPieces(turnId: string, said: string, history: readonly HandoverTurn[]): SourceInput[] {
   const out: SourceInput[] = [];
   const last = history.at(-1);
   const bare = BARE_REPLY.test(said.trim());
-  const proposal = bare && last?.id && last.answer && last.settled !== false ? `chat_turn:${last.id}@${last.version ?? 1}` : undefined;
+  const proposal = bare && last?.id && last.answer && last.settled !== false && !last.handed?.length ? `chat_turn:${last.id}@${last.version ?? 1}` : undefined;
   for (const t of history) {
-    if (!t.id) continue;
+    // R3 P1-3: a turn that already became a task is that task's words, not this one's context (handoverSpec names it only).
+    if (!t.id || t.handed?.length) continue;
     out.push({ kind: "chat_turn", id: t.id, speaker: "user", role: "context", body: t.said });
     if (t.answer) out.push({ kind: "chat_turn", id: t.id, version: String(t.version ?? 1), speaker: "assistant",
       role: t === last && proposal ? "proposal" : "context", body: t.answer });

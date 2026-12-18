@@ -1,5 +1,5 @@
 import { acceptTask, createGoal, getTask, HAND_OVER_STARTER, handoverSpec, ITEM_NUMBER, taskTitle, type HandoverTurn } from "../../monitor/tasks.ts";
-import { handoverPieces, recordSources } from "../../monitor/provenance.ts";
+import { handoverPieces, recordSources, withHanded } from "../../monitor/provenance.ts";
 import { FOLLOW_PROTOCOL, fixChildren, type SplitItem } from "../../monitor/dispatch-keys.ts";
 import { prepareRequest } from "../../monitor/request-analysis.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
@@ -60,7 +60,9 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   // so a retry reuses them and the reconciliation links every item back to this turn (monitor_dispatch_children).
   const childKeys=items.length===1 ? [key] : await fixChildren(tx,key,items.map(i=>({kind:SPLIT_KIND[i.kind],payload:i})),FOLLOW_PROTOCOL);
   // P0-01: the earlier turns in full (previousMessages cuts them for the model), so each task records who said what.
-  const turns=await sourceTurns(tx,row.chat_id,row.id,history.length);
+  const turns=await withHanded(tx,await sourceTurns(tx,row.chat_id,row.id,history.length));
+  // R3 P1-3: the same rows in the same order, so a turn that already became a task is named in the brief, not quoted.
+  const brief=history.map((h,i)=>turns[i]?.handed ? {...h,handed:turns[i]!.handed} : h);
   for (const [i,item] of items.entries()) {
     const requestId=childKeys[i]!;
     const words=items.length===1 ? row.message : item.quote;
@@ -87,7 +89,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
       // row check. The requirement drops the starter, and an item of a list its number (r19f: the planner copies
       // "1) 按客户分组…"), as splitDelegation does; the recorded source keeps the words as said.
       const said=(items.length>1 ? words.trim().replace(ITEM_NUMBER,"") : words.trim()).replace(HAND_OVER_STARTER,"") || words;
-      const message=handoverSpec(said,history,"主助手")+background;
+      const message=handoverSpec(said,brief,"主助手")+background;
       if (SECRET.test(message)) throw new Error("PRIVATE_CONTEXT");
       const {task,replayed}=await acceptTask(tx,{requestId,title:taskTitle(said),message,sessionId:row.chat_id,
         ...(item.kind==="watch" ? {kind:"monitor",everyMinutes:item.minutes} : {})},botId,goal);

@@ -690,7 +690,9 @@ export const needsName = (title: string) => title === PENDING_TITLE || title ===
  * answer is final and not replaced) let the task record who said what (provenance.ts handoverPieces); handoverSpec
  * reads said and answer only, so its text is the same with or without them.
  */
-export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean }
+export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean;
+  /** R3 P1-3 (design P0-02): the tasks this turn already became (provenance.ts withHanded); named, never quoted. */
+  handed?: readonly { receipt: string; title: string }[] }
 const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
 /**
  * R9 (live 4170): the task was the user's last line only ("可以"), so the title was "可以" and the sub-Bot asked
@@ -708,7 +710,11 @@ export function handoverSpec(said: string, history: readonly HandoverTurn[], nam
   // was refused ("请移除任务内容中的密码…"). Such a line is left out of the brief, and the secret never reaches a sub-Bot.
   const safe = (s: string) => SECRET.test(s) ? "（这句里有密码或密钥，已略去）" : s;
   for (const t of history.slice(-HANDOVER_TURNS).reverse()) {
-    const turn = [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
+    // R3 P1-3 (design P0-02, r19e L13): B's sub-Bot got A's whole table as context. A turn that already became a task
+    // is one line naming it; its rows, paths, counts and grants stay with that task. The line is the server's note,
+    // not anyone's words, so it is in （）; that also keeps a bare "T-…" from reading as the value of a 密码 just before.
+    const turn = t.handed?.length ? ["（" + t.handed.map(h => `${h.receipt}「${clipTurn(safe(h.title), 60)}」`).join("、") + "已交办）"]
+      : [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
     const size = turn.reduce((n, l) => n + l.length + 1, 0);
     if (lines.length && used + size > HANDOVER_CHARS) break;
     lines.unshift(...turn);
