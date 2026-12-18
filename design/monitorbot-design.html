@@ -1558,7 +1558,7 @@ function phase(m){
   if(!d.rule||!d.collector)return '待审核';
   return '待生效';
 }
-const severity=status=>({'高风险':'red','风险':'red','正常':'green','已恢复':'green','已关闭':'gray','等你决定':'amber','待补权限':'amber','数据中断':'amber','已退回':'amber','运行中':'green','已审核':'green','待审核':'purple','待生效':'blue','已送达':'green','回执未知':'amber','失败':'red','待补充':'amber','待审批':'purple','已达上限':'amber','受阻':'red','已完成':'green','等你决定':'amber','排队':'blue','已暂停':'gray','已拒绝':'red','试跑受阻':'red','已静默':'blue'}[status]||'gray');
+const severity=status=>({'验收后被改过':'amber','高风险':'red','风险':'red','正常':'green','已恢复':'green','已关闭':'gray','等你决定':'amber','待补权限':'amber','数据中断':'amber','已退回':'amber','运行中':'green','已审核':'green','待审核':'purple','待生效':'blue','已送达':'green','回执未知':'amber','失败':'red','待补充':'amber','待审批':'purple','已达上限':'amber','受阻':'red','已完成':'green','等你决定':'amber','排队':'blue','已暂停':'gray','已拒绝':'red','试跑受阻':'red','已静默':'blue'}[status]||'gray');
 const badge=s=>pill(s==='等你决定'?'待回复':s,severity(s==='待回复'?'等你决定':s));
 // 任务的状态牌：失败的任务写「没做成」（G6），颜色不变。
 const taskBadge=s=>s==='失败'?pill('没做成',severity(s)):badge(s);
@@ -1781,6 +1781,10 @@ function seedAgentTasks(){
       [['19:15','6 次都没排出能执行的安排，这件事还没开始做']],[],{ago:30}),
     task('JOB-Q','B1','已完成','查询儿童阅读活动','查一下本周的儿童阅读活动，按时间排序。',
       [['15:31','搜索公开活动信息'],['15:33','查询结果已返回主对话']],[],{mainQuery:true,ago:35}),
+    // R3 P2-3：验收通过后 result.json 又被改了，这件不按完成算，列表写「验收后被改过」，等你选用哪份。
+    task('JOB-12','B6','验收后被改过','按客户取最新行','按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。',
+      [['10:00','独立验收通过（3 项检查）'],['10:01','result.json 在验收后被改过，没按完成交给你']],
+      [['bot','已按规则选好行，写进 result.json。']],{ago:20}),
     task('JOB-8','B6','已完成','本周周报素材整理','把本周完成的事和风险整理成周报素材。',
       [['09:05','汇总本周会话和任务'],['09:12','已整理 5 条完成项、2 条风险']],
       [['bot','已整理 5 条完成项、2 条风险，放在主会话里了。']],{ago:120})
@@ -1797,12 +1801,15 @@ function subFor(j){
   return t;
 }
 // 保留状态值供旧任务链接定位，列表统一按更新时间排。
-const subGroup=s=>s==='等你决定'?'ask':s==='已暂停'?'pause':/运行中|排队|暂停中/.test(s)?'run':'done';
-const subColor=s=>({'运行中':'green','排队':'blue','等你决定':'amber','暂停中':'gray','已暂停':'gray','已完成':'gray','失败':'red'})[s]||'gray';
+// R3 P2-3：「验收后被改过」在等你选用哪份，和等你决定放一组。
+const subGroup=s=>s==='等你决定'||s==='验收后被改过'?'ask':s==='已暂停'?'pause':/运行中|排队|暂停中/.test(s)?'run':'done';
+const subColor=s=>({'运行中':'green','排队':'blue','等你决定':'amber','验收后被改过':'amber','暂停中':'gray','已暂停':'gray','已完成':'gray','失败':'red'})[s]||'gray';
 function subStatus(t){
   if(t.work||t.permission)return '等你决定';
   const j=jobFor(t.ref),m=monitor(t.ref),e=incident(t.ref),g=gapById(t.ref);
   if(j){
+    // R3 P2-3：它的卡在等你，但列表写的是它为什么在等：验收后被改过（不是「已完成」，也不是泛泛的「等你决定」）。
+    if(j.agent&&j.state==='验收后被改过')return j.state;
     // 主会话里属于这个任务的卡还没答，这个任务也算「等你决定」（左侧、任务页、进度面板同一个分法）。
     if(j.agent)return j.state!=='等你决定'&&roleTaskWaiting(j.id)?'等你决定':j.state;
     if(j.done)return j.done==='已完成'?'已完成':'失败';
@@ -2974,7 +2981,7 @@ function taskWork(j){
   // 子 Bot 名称已经能打开子会话，卡里不重复放入口。
   const cards=taskMainCards(j.id).map(h=>h.replace(/<button class="link[^"]*" data-do="(?:jobInfo|roleTaskOpen):[^"]*">[^<]*<\/button>/g,''));
   if(cards.length||j.state==='等你决定'){
-    items.push(W('moni',latest,'ask',j.ask?'问你：'+j.ask:'有个问题需要确认',j.ask?'子 Bot 拿不准，你的偏好里也没说过':'在下面直接答',{card:cards.join('')||(j.id==='JOB-3'?roleSubAskCard():'')}));
+    items.push(W('moni',latest,'ask',j.ask?'问你：'+j.ask:j.state==='验收后被改过'?'验收后被改过，问你用哪份':'有个问题需要确认',j.ask?'子 Bot 拿不准，你的偏好里也没说过':j.state==='验收后被改过'?'result.json 在验收后被改过，现在这份没核对过，在下面选':'在下面直接答',{card:cards.join('')||(j.id==='JOB-3'?roleSubAskCard():'')}));
   }
   const order=[...new Set(['moni',...items.map(x=>x.who)])];
   // 同一分钟里按记录先后，不按字面排。
@@ -3756,6 +3763,42 @@ function mineAction(key,id){
   }
 }
 // ===== 按人调（D8–D10）结束 =====
+// ===== R3 P2-3：验收后被改过 =====
+// 验收通过以后，文件夹里的 result.json 又被改了：这件不按完成算。列表上写「验收后被改过」，不写「已完成」。
+// moni 在主会话里那张「要用哪份」的卡就是这件任务在等你：算进等你决定，只算一次，挂在这件任务下（「任务」那一份里）。
+// 选了哪份，卡原地写「你选了：…」，任务回到「已完成」，数字一起减。和 D1–D7 的卡一样接在共用段外。
+const CHANGED_JOB='JOB-12',CHANGED_FILE='result.json';
+const CHANGED_OPTS=[['passed','用通过验收的那份'],['current','用现在这份']];
+const changedOpen=()=>!!db.rolesSeed&&!!jobFor(CHANGED_JOB)&&!db.roles?.changed;
+roleHost.accept[CHANGED_JOB]='通过过（3 项检查），之后 result.json 被改过：现在这份没核对过';
+const _chgCardJob=roleHost.cardJob;roleHost.cardJob=id=>id==='changed'?CHANGED_JOB:_chgCardJob(id);
+const _chgWaiting=roleWaiting;roleWaiting=()=>[..._chgWaiting(),...(changedOpen()?['changed']:[])];
+const _chgCardTitle=roleCardTitle;roleCardTitle=id=>id==='changed'?`${jobFor(CHANGED_JOB)?.title||'这件任务'} · 验收后被改过，要用哪份`:_chgCardTitle(id);
+const _chgBubble=roleBubble;roleBubble=(kind,refs)=>kind==='roleCard'&&refs?.[0]==='changed'?changedCard():_chgBubble(kind,refs);
+const _chgAction=roleAction;roleAction=(key,id,arg)=>key==='roleChanged'?changedPick(id):_chgAction(key,id,arg);
+function changedCard(){
+  const j=jobFor(CHANGED_JOB),picked=db.roles?.changed,label=CHANGED_OPTS.find(([k])=>k===picked)?.[1];
+  return roleCardShell('changed',picked?'revoke-card':'blocked-card',`${j?.title||'这件任务'} · 验收后被改过`,'10:01 · '+(j?.title||'任务'),
+    `<p class="said">${CHANGED_FILE} 在验收后被改过，现在这份没核对过，没按完成交给你。下面「打开」的是通过验收的那份。</p>
+    <div class="row tight">${link('打开 '+CHANGED_FILE+'（通过验收的那份）','result:'+CHANGED_FILE)}</div>
+    ${picked?`<p class="picked" tabindex="-1" id="role-changed-done">你选了：${esc(label)}</p>`
+      :`<div class="row tight">${CHANGED_OPTS.map(([k,l],i)=>btn(l,'roleChanged:'+k,i?'compact':'primary compact')).join('')}</div>`}`);
+}
+// 卡放进主会话一次（在 D1–D7 示例之后，10:01 那件结果的位置）。
+const _chgSeed=roleSeed;roleSeed=()=>{
+  _chgSeed();
+  if(db.changedSeed||!jobFor(CHANGED_JOB))return;
+  roleHost.main().messages.push(['bot','','roleCard',['changed'],'10:01']);
+  db.changedSeed=true;
+};
+function changedPick(use){
+  const j=jobFor(CHANGED_JOB),label=CHANGED_OPTS.find(([k])=>k===use)?.[1];
+  if(!j||!label||db.roles.changed)return;
+  db.roles.changed=use;j.state='已完成';j.updatedAt=Date.now();
+  record(j,use==='passed'?'你选了通过验收的那份':'你选了现在这份（没核对过）');
+  roleHost.refresh('#role-changed-done');
+}
+// ===== R3 P2-3 结束 =====
 function contextLine(t){
   const file=db.files.find(f=>f.id===t.attachment);
   const ref=incident(t.eventRef);
