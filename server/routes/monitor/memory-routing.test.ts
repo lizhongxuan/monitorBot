@@ -24,14 +24,17 @@ describe("L0 ①: a preference with the planner's own words is still a preferenc
     expect(readChoice('{"action":"preference","text":"以后结果都用 CSV 文件给出（已记下，之后所有会话都按这条来）"}')).toEqual({ action: "preference" });
     expect(readChoice('{"action":"preference","text":"我不吃香菜","reply":"记住了，李老板：您不吃香菜。"}')).toEqual({ action: "preference" });
     expect(readChoice('{"action":"preference","reply":"好的，记住了。"}')).toEqual({ action: "preference" });
+    // L0 review 7.8: the design says extra fields are ignored; the planner's topic and value are dropped the same way.
+    expect(readChoice('{"action":"preference","text":"x","topic":"称呼"}')).toEqual({ action: "preference" });
+    expect(readChoice('{"action":"preference","topic":"称呼","value":"李老板"}')).toEqual({ action: "preference" });
     expect(readChoice('```json\n{"action":"preference","text":"以后都称呼用户为“李老板”"}\n```')).toEqual({ action: "preference" });
   });
   it("neighbours: a bare preference as before; any other field, a non-string or an oversized text is still refused", () => {
     expect(readChoice('{"action":"preference"}')).toEqual({ action: "preference" });
     expect(readChoice('{"action":"preference","text":null}')).toEqual({ action: "preference" });
     expect(readChoice('{"action":"preference","target":1}')).toBeUndefined();
-    expect(readChoice('{"action":"preference","text":"x","topic":"称呼"}')).toBeUndefined();
     expect(readChoice('{"action":"preference","text":42}')).toBeUndefined();
+    expect(readChoice('{"action":"preference","topic":42}')).toBeUndefined();
     expect(readChoice(JSON.stringify({ action: "preference", text: "x".repeat(4001) }))).toBeUndefined();
     expect(readChoice(JSON.stringify({ action: "preference", text: "a\0b" }))).toBeUndefined();
     // Only preference gains this: other bare actions with text stay refused.
@@ -53,6 +56,38 @@ describe("L0 ② and ③: which words count (no database)", () => {
     expect(routing.claimsMemory("你会记住我的称呼吗？", "会记住的，你说一声就行。")).toBe(false);
     expect(routing.claimsMemory("今天出门要注意什么", "记住了要带伞。")).toBe(false);
     expect(routing.claimsMemory("如果我说以后都叫我王总，你会怎么做", "我会记下来，以后都这么叫你。")).toBe(false);
+  });
+  it("7.4: the promises, the asks and the polite questions the first word lists missed (L0 review §2)", () => {
+    expect(routing.claimsMemory("其实我姓王，叫我王总", "好的，王总，以后就称呼您为王总。")).toBe(true); // seg7 verbatim
+    expect(routing.claimsMemory("记住我不吃香菜", "收到，往后都不放香菜。")).toBe(true);
+    expect(routing.claimsMemory("我对花生过敏", "记住了，您对花生过敏。")).toBe(true);
+    expect(routing.claimsMemory("我是素食者，记得哦", "记住了，你吃素。")).toBe(true);
+    expect(routing.claimsMemory("喊我老王就行", "好的老王，记住了。")).toBe(true);
+    expect(routing.claimsMemory("以后叫我王总，好吗？", "好的王总，记住了。")).toBe(true);
+    expect(routing.claimsMemory("以后不管什么结果都给我 CSV", "好的，记住了，以后都用 CSV。")).toBe(true);
+    // Neighbours: a question is still a question.
+    expect(routing.claimsMemory("你还记得我叫什么吗", "记得，你叫李老板，记住了。")).toBe(false);
+    expect(routing.claimsMemory("你会记住我的称呼吗？", "会记住的。")).toBe(false);
+    expect(routing.claimsMemory("我以前对花生过敏，现在好了，你觉得为什么", "记住了。")).toBe(false);
+  });
+  it("7.5: forgetting is told from the owner forgetting and from dropping a task, in the cases the first lists got wrong", () => {
+    expect(routing.forgetsMemory("别记我叫李老板了")).toBe(true);
+    expect(routing.forgetsMemory("帮我忘掉我的称呼")).toBe(true);
+    expect(routing.forgetsMemory("给我忘掉我说的那个叫法")).toBe(true);
+    expect(routing.forgetsMemory("忘掉我的称呼，好吗")).toBe(true);
+    expect(routing.forgetsMemory("忘掉我的那张表，重新做")).toBe(false);
+    expect(routing.forgetsMemory("忘掉这个任务，按我的习惯重新做")).toBe(false);
+    expect(routing.forgetsMemory("忘掉我叫你做的那件事")).toBe(false);
+    // Neighbours kept: a habit alone is still what moni remembers; the owner forgetting is not.
+    expect(routing.forgetsMemory("忘掉我的习惯")).toBe(true);
+    expect(routing.forgetsMemory("我忘了我的称呼是什么")).toBe(false);
+  });
+  it("7.1 words: forgetOnly reads the planner's evidence or quote", () => {
+    for (const w of ["忘掉我的称呼", "帮我忘掉我的称呼吧", "顺便忘掉我的称呼", "忘掉我的称呼，好吗", "别记我的偏好了。谢谢"])
+      expect(routing.forgetOnly(w), w).toBe(true);
+    for (const w of ["忘掉我的称呼，再帮我做一份水果清单", "忘掉我的称呼再帮我做一份水果清单", "别管甲表了，顺便忘掉我的称呼",
+      "别管甲表了", "再帮我做一份水果清单", ""])
+      expect(routing.forgetOnly(w), w).toBe(false);
   });
   it("forgetting what moni remembers is told apart from dropping a task and from the owner forgetting", () => {
     expect(routing.forgetsMemory("忘掉我的称呼")).toBe(true);
@@ -252,13 +287,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L0 ② and ③ on th
     await tx(t => t.query("UPDATE monitor_tasks SET status='DONE' WHERE status<>'DONE'"));
   });
 
-  it("③ 7.1 words: forgetOnly reads the planner's evidence or quote", () => {
-    for (const w of ["忘掉我的称呼", "帮我忘掉我的称呼吧", "顺便忘掉我的称呼", "忘掉我的称呼，好吗", "别记我的偏好了。谢谢"])
-      expect(routing.forgetOnly(w), w).toBe(true);
-    for (const w of ["忘掉我的称呼，再帮我做一份水果清单", "忘掉我的称呼再帮我做一份水果清单", "别管甲表了，顺便忘掉我的称呼",
-      "别管甲表了", "再帮我做一份水果清单", ""])
-      expect(routing.forgetOnly(w), w).toBe(false);
-  });
 
   it("③ neighbours: 「X」不要了 and 「忘掉这件任务」 still cancel the task they name", async () => {
     const a = await task("甲表选最新行", "交办：甲表按客户取最新一行"), b = await task("乙表选最新行", "交办：乙表按客户取最新一行");

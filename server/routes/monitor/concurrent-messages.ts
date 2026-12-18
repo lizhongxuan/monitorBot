@@ -48,29 +48,38 @@ export function claimsControl(message: string, answer: string) {
 // Memory L0 ② (R0a seg1/5/7/8): asked to remember, the planner answered 「记下了：你不吃香菜」 and nothing was saved; an
 // answer executes nothing. Such an answer is read once more; a second one goes to the main Bot as a preference.
 // shortcut: fixed word lists, as for control; the memory line (L2) replaces them with server-run remember/forget actions.
-const MEMORY_ASKED = /记住|记下|记一下|记着|帮我记|以后|今后|往后|从现在起|别再|叫我|称呼我|我叫|我姓|我不吃|我不喝|我喜欢|我不喜欢/;
-const MEMORY_CLAIMED = /记住了|记下了|记下来了|记好了|已记|已经记|会记住|记着呢|我记着|我会记|写进(?:了)?偏好|存(?:下|好)了|以后(?:我)?(?:就|都)?(?:这么|这样)(?:称呼|叫)|以后(?:我)?(?:就|都)(?:叫你|称呼你|给你|按)|以后.{0,8}都(?:用|给|按|会)/;
+// L0 review 7.4 added 记得、称我、喊我、过敏 (asks) and 叫您、称呼您、往后、今后 (promises).
+const MEMORY_ASKED = /记住|记下|记一下|记着|记得|帮我记|以后|今后|往后|从现在起|别再|叫我|称呼我|称我|喊我|我叫|我姓|我不吃|我不喝|我喜欢|我不喜欢|过敏/;
+const MEMORY_CLAIMED = /记住了|记下了|记下来了|记好了|已记|已经记|会记住|记着呢|我记着|我会记|写进(?:了)?偏好|存(?:下|好)了|(?:以后|往后|今后)(?:我)?(?:就|都)?(?:这么|这样)(?:称呼|叫)|(?:以后|往后|今后)(?:我)?(?:就|都)(?:叫你|称呼你|叫您|称呼您|给你|给您|按)|(?:以后|往后|今后).{0,8}都(?:用|给|按|会|不)/;
 const QUESTION = /[吗嘛？?]\s*$/;
+// L0 review 7.4: 「以后叫我王总，好吗？」 asks politely, it does not wonder; 「不管什么结果」 is not a question about what.
+const POLITE_TAIL = /[，,\s]*(?:好吗|好不好|行吗|行不行|可以吗|好嘛)[？?。！!\s]*$/;
+const WHATEVER = /(?:不管|无论|不论)(?:是)?什么/g;
+const plainAsk = (message: string) => (/记住|叫我|忘掉/.test(message) ? message.replace(POLITE_TAIL, "") : message).replace(WHATEVER, "");
 /**
  * An answer that says something was remembered, to a request to remember it. An answer saves nothing, so its claim is
  * never true in this turn, whatever is saved already (L0 review 7.2: 「别叫我李老板了，叫我王总」 passed on the old 李老板).
  */
 export function claimsMemory(message: string, answer: string) {
-  return MEMORY_ASKED.test(message) && !DISCUSSION.test(message) && !QUESTION.test(message) && MEMORY_CLAIMED.test(answer);
+  const asked = plainAsk(message);
+  return MEMORY_ASKED.test(asked) && !DISCUSSION.test(asked) && !QUESTION.test(asked) && MEMORY_CLAIMED.test(answer);
 }
 /** Codex X17's words (fix/dialog-round7 2afed63, chat.ts:517): a preference said while the main Bot is busy is not saved yet. */
 export const BUSY_PREFERENCE = "我正忙着上一件事，这条偏好先没记下。等它结束你再说一次，我就记到你的偏好里。";
 // Memory L0 ③ (R0a seg3, seg7): 「忘掉我的称呼」 cancelled the rename task, or became a task of its own. It is about what
 // moni remembers. Until forgetting is designed (D5) it opens the existing revoke card, the named preference picked.
 const FORGET_ASKED = /忘掉|忘记|忘了吧|别记|不要记|不用记|别再记|删掉你记/;
-const OWNER_FORGOT = /我(?:也|都|又)?忘/;
-const MEMORY_THING = /称呼|叫法|名字|偏好|习惯|记住的|记下的|你记的|关于我/;
-const TASK_THING = /任务|这件|那件|这个活|那个活|T-\d+/;
-const OWNER_THING = /叫我|我的|我说的/;
+// L0 review 7.5: 「帮我忘掉」 is not the owner forgetting; 「别记我叫李老板了」 names a memory; a task word (这个任务、那张表、
+// 重新做) is checked before the weak 我的、习惯, so 「忘掉这个任务，按我的习惯重新做」 still drops the task.
+const OWNER_FORGOT = /(?<![帮给替])我(?:也|都|又)?忘/;
+const NAMED_MEMORY = /称呼|叫法|名字|偏好|记住的|记下的|你记的|关于我|我叫(?!你)/;
+const TASK_THING = /任务|这件|那件|这个活|那个活|T-\d+|(?:这|那)(?:张|份|个)?表|表格|文件|清单|报告|重新做|重做/;
+const OWNER_THING = /叫我|我的|我说的|习惯/;
 /** The owner asks moni to forget something it remembers about them (not to drop a task, not that they forgot). */
 export function forgetsMemory(message: string) {
-  if (!FORGET_ASKED.test(message) || OWNER_FORGOT.test(message) || DISCUSSION.test(message) || QUESTION.test(message)) return false;
-  return MEMORY_THING.test(message) || (!TASK_THING.test(message) && OWNER_THING.test(message));
+  const asked = plainAsk(message);
+  if (!FORGET_ASKED.test(asked) || OWNER_FORGOT.test(asked) || DISCUSSION.test(asked) || QUESTION.test(asked)) return false;
+  return NAMED_MEMORY.test(asked) || (!TASK_THING.test(asked) && OWNER_THING.test(asked));
 }
 // L0 review 7.1: only words that ask for nothing but forgetting become the revoke card, so 「忘掉我的称呼，再帮我做一份水果清单」
 // still makes the list. shortcut: clauses split on punctuation and a fixed list of joining words; L2's forget action replaces it.
