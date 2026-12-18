@@ -9,6 +9,18 @@
 
 **先交付一个可以当场验证的场景。** 从桌面主对话交办两条本地故事，用本机测试结果演示监控。追加工作、修改 S1、只暂停 S2，其他任务继续。主 Bot 要能发现一次漏检、改进子 Bot 并给出证据。离线演练从输入框「＋」→「并行开发示例」进入。
 
+### 2026-12-18 五项修复验收
+
+按[修复清单](../fix-plan.md)在本机独立 PostgreSQL 18 测试库验证。全部使用合成数据，外部通知用本机模拟渠道，未发送真实消息或文件。
+
+- [x] [轮询与研判](../../server/monitor/my-settings.test.ts)　同名来源按成员与能力匹配。第 101 条有风险，坏记录及超限保留健康页缺口和上次查全时间。OPEN → OPEN → FIXED → OPEN 新增研判 1、0、1、1，仅最后一次报异常。旧版本、迟到响应及升级前快照均有回归。
+- [x] [写入回执](../../server/monitor/tools/tools.test.ts)　A、B、重试 A 各生效一次，强杀进程 5 轮无重复。写完丢回执后重派仍被拦截，健康页能按任务查到未决动作。暂停、继续、再暂停分别生效。
+- [x] [通知](../../server/monitor/my-settings.test.ts)　换人后旧消息被拦截，并发领取只有一次发送。模拟接收后断线，幂等渠道两次请求仅生效一次，普通 Webhook 在健康页标为待核对。[停机两天补查](../../server/monitor/local-reminders.test.ts)保留原时间。
+- [x] [聊天](../../tests/monitor/assistant-workbench.mjs)与[决定卡](../../tests/monitor/settings-workbench.mjs)　本机 Chrome 抽样，发送到上屏 10.8 毫秒，卡片入库到可操作约 800 毫秒，双窗口回答只生效一次。另测模拟上游已有提问到主动检查入库约 2.4 毫秒，未含后台轮询等待（间隔 750 毫秒）。入库前断线重试、入库后丢回执重开都保留单条消息。
+- [x] [工具失联与恢复](../../server/monitor/managed-bots/managed.test.ts)　模拟注册失败、凭据失效。失联提示和健康页记录可查，注册后须当前有效凭据实际读到进度才清除提示。
+
+**真机复核**　本机 OpenMausBot 和 Kiro 真模型。对话进入 WORKING 后重启 MonitorBot 服务，未打开页面，约 6.2 秒后原线程 READY。注入工具失联后，模型明确说明进度不可查。恢复后同一任务的 `task_progress` 从 DENIED 变为 OK，健康页记录恢复时间。另一次重复交办和修改均复用原请求，重启后只执行第 2 版。主 Bot、子 Bot 和独立验收完成，4 项检查通过。打开成品核对了原两行与追加的一行，任务和通过验收的记录各一条。
+
 **当前状态**　已完成设计和离线交互检查。本期 18 项，沿用原编号 PA-01 至 PA-05、PA-08 至 PA-20。[PA-06 暂缓](#后续对接)。复用[个人模式](../verification.md#个人电脑模式)、[任务记录](../verification.md#任务列表与步骤原文)和[连接监控](../verification.md#工作台与连接监控回归)的本地成果。每项先验证已有能力，只补缺口。2026-12-15 R4 后：已勾选 PA-01、PA-04、PA-05；PA-02、PA-03、PA-08 至 PA-15、PA-18 已合入 release，但只在合成来源或模拟上游测过（或沙箱实跑未验证），未勾选；PA-16、PA-17、PA-19、PA-20 未开始。见 [R4 验证记录](../verification.md#个人助理第-4-轮集成r4)。2026-12-15 R5 合并（release `55abb04`）：线 S、线 E、线 H、线 U 全部合入，PA-16、PA-17 已实现（模拟验证）；本轮没有新增勾选，原因是 DeepSeek 余额和 OpenCode 额度都用完，首个场景在真底座只跑到"受理、暂停、执行中修改、离线排队与恢复"，验收和监控重跑没能在合并后的 release 上跑完。报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-r5-merge-2026-12-15.md`。2026-12-15 R6（release `23f80eb`）：主 Bot 用 DeepSeek（已充值），子 Bot 用本机 kiro-cli，隔离 OpenMausBot。首个场景在真底座跑完：独立验收、监控每 2 分钟重跑与提醒、漏检后返工通过；PA-19 首用回归跑通（过期确认只有模拟验证）；PA-20 22 项真实并发通过。**新增勾选 PA-20**。修了 12 个真底座 bug。验证级别分三档：真底座验证、模拟验证、未验证。报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-r6-2026-12-15.md`。2026-12-15 R6z 终版（release `964cbfa` 合入 `feat/r6fix`，之后 4 个真底座修复提交）：合并后首个场景和 22 项并发在真底座重跑通过，修了 6 个真底座 bug，没有新增勾选。报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-final-2026-12-15.md`。2026-12-16 R8（release，在 `2806041` 之上）：新增本机真实来源（`local-file://`、`local-git://`），在真底座逐项补测，**新增勾选 PA-03、PA-08、PA-09、PA-10、PA-11、PA-13、PA-15、PA-16、PA-17、PA-19、PA-21**；PA-12、PA-14 只差模型诊断和连接类来源；PA-02、PA-18 要你在普通终端跑报告第 1 节的命令。修了 17 个 bug。报告 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/monitorbot-r8-verify-2026-12-16.md`。2026-12-16 用户在普通终端跑补测脚本，18 步全过：**新增勾选 PA-02**（sandbox-exec 真拦截）；PA-18 真 launchd 已验证，但"登录即启动"按用户决定不测、打包暂缓，仍不勾选。日志 `/Users/zhongxuan_li/.kiro/crew/workspace/reports/r8-manual/results-20261216-134931.log`。
 
 ### 终版状态（2026-12-16 R8）
