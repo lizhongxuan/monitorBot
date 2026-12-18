@@ -13,7 +13,7 @@ import { checkQuote, handoverPieces, namedProjects, projectOf, recordSources, re
 import { childRequestId, fixChildren } from "./dispatch-keys.ts";
 import { acceptTask, commandTask, ensureMainSession } from "./tasks.ts";
 import { answerSources, correctProxyAnswer, recordProxyAnswer } from "./proxy-answer.ts";
-import { parseAnswer, parsePlan, PROPOSAL_LABEL } from "./managed-bots/spec.ts";
+import { parseAnswer, parsePlan, planPrompt, PROPOSAL_LABEL } from "./managed-bots/spec.ts";
 import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
 import { savePreference } from "./memory/preferences.ts";
 import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
@@ -129,6 +129,20 @@ describe("P0-01 原文命中只是第一关 (pure)", () => {
   });
 });
 
+describe("P0-01 the planning prompt once runner.ts passes the registered words (E-handover wiring)", () => {
+  const base = { spec: "用户在主会话里最后说：「可以」", revision: 1, workspace: "/tmp/w", existing: [], scope: { folders: [], tools: [] }, models: [] };
+  it("lists the owner's own words and the business project, and says nothing when not passed", () => {
+    const quotes = [piece("合并两张表"), piece("我按更新时间去重", { speaker: "assistant", role: "context" })];
+    const prompt = planPrompt({ ...base, quotes, subjectProject: "甲" });
+    expect(prompt).toContain("主人自己说过的话（服务端存的原文；userWords 只从这里逐字抄，需求里你说过的话不算）：\n- 第 1 版的话：合并两张表");
+    expect(prompt).not.toContain("- 第 1 版的话：我按更新时间去重");
+    expect(prompt).toContain("业务项目：甲（主人自己说的）");
+    expect(planPrompt({ ...base, quotes: [], subjectProject: "" })).toContain("业务项目：主人没说是哪个项目（不要套用任何项目的偏好）");
+    expect(planPrompt(base)).not.toContain("业务项目");
+    expect(planPrompt(base)).not.toContain("主人自己说过的话");
+  });
+});
+
 describe("P0-01 pieces of a hand-over and the business project (pure)", () => {
   const t = (id: string, said: string, answer: string | null, extra: object = {}) => ({ id, said, answer, version: 2, settled: true, ...extra });
   it("a bare 可以 confirms only the settled answer right before it, by turn and version", () => {
@@ -230,6 +244,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
     expect((await tx(t => taskSources(t, t1.id, 2))).map(p => p.revision)).toEqual([1, 2]);
     expect((await asApp({ ...user, userId: "fixture-operator" }, t => t.query("SELECT 1 FROM monitor_task_sources"))).rows).toEqual([]);
     expect((await asApp(user, t => t.query("SELECT 1 FROM monitor_task_sources WHERE task_id=$1", [t1.id]))).rows).toHaveLength(3);
+  });
+
+  it("a later revision nobody can attribute (moni's task_revise) stops the earlier words from answering, and keeps the project", async () => {
+    const t1 = await task("甲项目的报表用 CSV 格式");
+    await tx(t => recordSources(t, t1.id, 1, [{ kind: "task_request", id: "req", speaker: "user", role: "requirement", body: "甲项目的报表用 CSV 格式" }]));
+    const reply = JSON.stringify({ answer: "CSV", touches: null, source: { kind: "spec", id: "spec", quote: "报表用 CSV 格式" } });
+    expect(parseAnswer(reply, await tx(t => answerSources(t, "", { taskId: t1.id, revision: 1 })))).toMatchObject({ ok: { answer: "CSV" } });
+    // What tools/handlers.ts command() does: commandTask with moni's words, nothing registered.
+    await tx(t => commandTask(t, t1.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "打回重做：格式不对" }));
+    const pieces = await tx(t => taskSources(t, t1.id, 2));
+    expect(pieces.map(p => [p.revision, p.speaker])).toEqual([[1, "user"], [2, "unknown"]]);
+    const after = await tx(t => answerSources(t, "", { taskId: t1.id, revision: 2 }));
+    expect(parseAnswer(reply, after)).toEqual({ ok: { owner: "给不出能核对的出处，交给你答：后来有一版改动说不清是谁说的" } });
+    expect(after.filter(s => s.kind === "preference").map(s => s.text)).toEqual(["报表：Excel"]);
   });
 
   it("可以 + a settled proposal backs a proxy answer as 你同意过的 moni 提议; moni's other replies never do", async () => {

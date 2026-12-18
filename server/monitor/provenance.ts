@@ -115,17 +115,29 @@ export async function taskSources(tx: StoreTransaction, taskId: string, revision
     [...owner(tx), taskId, revision])).rows;
   const replaced = new Set(rows.flatMap(r => r.supersedes));
   const confirmed = new Set(rows.filter(r => r.role === "confirmation" && r.speaker === "user" && r.confirms).map(r => r.confirms!));
-  return rows.map(r => {
+  const out: TaskSource[] = rows.map(r => {
     const key = sourceKey(r.source_kind, r.source_id);
     return { revision: r.revision, seq: r.seq, kind: r.source_kind, id: r.source_id, version: r.source_version, speaker: r.speaker, role: r.role,
       body: r.body, requirementKey: r.requirement_key, subjectProject: r.subject_project, supersedes: r.supersedes, confirms: r.confirms, key,
       confirmed: r.role === "proposal" && confirmed.has(`${key}@${r.source_version}`), superseded: replaced.has(key) };
   });
+  // A later revision made by an entry that registers nothing (moni's task_revise / task_reject, a settings card) changed
+  // the requirement in words nobody can attribute: it is kept as a marker, so nothing said before it backs an answer.
+  if (!rows.length) return out;
+  const said = new Set(rows.map(r => r.revision));
+  const gaps = (await tx.query<{ revision: number }>(`SELECT revision FROM monitor_task_revisions WHERE ${scoped} AND task_id=$4 AND revision<=$5
+    AND revision>$6 ORDER BY revision`, [...owner(tx), taskId, revision, Math.min(...said)])).rows.map(r => r.revision).filter(r => !said.has(r));
+  for (const r of gaps) out.push({ revision: r, seq: 0, kind: "task_change", id: `revision:${r}`, version: "1", speaker: "unknown", role: "context",
+    body: UNATTRIBUTED_CHANGE, requirementKey: `gap:${r}`, subjectProject: "", supersedes: [], confirms: null, key: `task_change:revision:${r}`,
+    confirmed: false, superseded: false });
+  return out.sort((a, b) => a.revision - b.revision || a.seq - b.seq);
 }
+/** The marker of a revision whose words were not registered (see taskSources). */
+export const UNATTRIBUTED_CHANGE = "（这一版的改动没有登记是谁说的）";
 
 /** The confirmed business project of the task at that revision ('' = unknown: borrow no project's preferences). */
 export function subjectProjectOf(sources: readonly TaskSource[]): string {
-  return sources.at(-1)?.subjectProject ?? "";
+  return sources.filter(s => s.seq > 0).at(-1)?.subjectProject ?? "";
 }
 
 /**
@@ -257,6 +269,8 @@ export function checkQuote(raw: string, sources: readonly TaskSource[], question
   if (/[？?]$|[吗呢][。！!]?$/.test(hit.sentence)) return { refused: "原话是个问句" };
   if (TAKEN_BACK.test(hit.sentence.slice(hit.sentence.indexOf(hit.clause) + hit.clause.length))) return { refused: "原话后面又收回了" };
   // A later piece of the owner that negates these words, or changes the same thing, replaces them.
+  // A later revision whose words nobody can attribute may have changed exactly this (taskSources).
+  if (sources.some(s => s.seq === 0 && s.revision > hit.source.revision)) return { refused: "后来有一版改动说不清是谁说的" };
   // Pieces are registered in the order they were said (recordSources), so (revision, seq, offset) is time order.
   const after_ = (s: TaskSource) => s.revision > hit.source.revision || (s.revision === hit.source.revision && s.seq > hit.source.seq);
   const own = sources.filter(s => s.speaker === "user" && !s.superseded && (s.role === "requirement" || s.role === "context"));
