@@ -1381,7 +1381,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     };
     plans.set("[换旧]", text => {
       const checks = [{ kind: "file_contains", path: "a.md", text: "A" }, ...(text.includes("第 2 版") ? [{ kind: "file_contains", path: "b.md", text: "B" }] : [])];
-      return { capability: "swap-old", subBot: spec("swap-old"), acceptance: { checks } };
+      // No rework: the first verdict of revision 2 is the point, and reworks would run on into the next cases.
+      return { capability: "swap-old", subBot: spec("swap-old"), acceptance: { checks, reworkBudget: 0 } };
     });
     try {
       const t = await accept("[换旧] 写 a.md，内容是 A；以后可能要 b.md，内容是 B");
@@ -2438,6 +2439,24 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         JOIN monitor_managed_bots b ON b.id::text=t.managed_bot_id WHERE t.id=ANY($1::uuid[]) ORDER BY t.created_at`, [[one.id, two.id, plain.id]]);
       expect(bots.map(b => b.capability)).toEqual([ROW_SELECTION_CAPABILITY, ROW_SELECTION_CAPABILITY, "plain-writer"]);
       expect(bots[0]!.bot).toBe(bots[1]!.bot);
+    } finally { fake.hooks.sub = sub; }
+  }, 90_000);
+
+  // R3b N1 (probe Pb): the planner named three tasks of one conversation alike, so nothing told them apart.
+  it("R3b N1: a title moni gives that a recent task already has is numbered; another title is kept as it is", async () => {
+    plans.set("[同名]", () => ({ title: "同名的整理", capability: "plain-writer", subBot: spec("plain-writer"),
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    plans.set("[另名]", () => ({ title: "另一个名字", capability: "plain-writer", subBot: spec("plain-writer"),
+      acceptance: { checks: [{ kind: "file_contains", path: "a.md", text: "hello plain" }], reworkBudget: 1 } }));
+    const sub = fake.hooks.sub;
+    fake.hooks.sub = (soul, text, ws, latest) => /\[同名\]|\[另名\]/.test(text) ? { files: { "a.md": "hello plain" }, reply: "已保存。" } : sub(soul, text, ws, latest);
+    try {
+      const made = [await accept("[同名] 写 a.md，内容是 hello plain"), await accept("[同名] 再写一份 a.md，内容是 hello plain"),
+        await accept("[另名] 写 a.md，内容是 hello plain"), await accept("[同名] 第三份 a.md，内容是 hello plain")];
+      for (const t of made) { const [v] = await settle([t.id]); expect(v?.status, v?.summary).toBe("DONE"); }
+      expect((await Promise.all(made.map(t => task(t.id)))).map(v => v.title)).toEqual(["同名的整理", "同名的整理（2）", "另一个名字", "同名的整理（3）"]);
+      // A numbered title is still moni's own: no naming try is queued for it.
+      expect(await q("SELECT 1 FROM jobs WHERE kind='task.title' AND aggregate_id=ANY($1::uuid[]) AND status NOT IN ('DONE','FAILED')", [made.map(t => t.id)])).toEqual([]);
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
 

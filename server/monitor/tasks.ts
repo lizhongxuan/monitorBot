@@ -1,4 +1,4 @@
-import { HISTORY_LABEL, REQUEST_START, scopedBrief, taskInstruction } from "./task-handoff.ts";
+import { HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, tableLines, taskInstruction } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
@@ -731,9 +731,27 @@ const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").tr
  * what to do. The requirement now carries the recent main-session turns as data; the main Bot's plan turns them
  * into the brief (goal, context, the user's words, deliverable, done, limits) and the title.
  */
+export { TABLE_BACK, tableLines } from "./task-handoff.ts";
+// R3b N1 (probe Pb): words that point back at a table pasted earlier.
+const POINTS_TO_TABLE = /(?:同一|同样的?|这|那|上面(?:那|这)?|刚才(?:那|这)?|前面(?:那|这)?|之前(?:那|这)?)(?:一)?\s*(?:张|份|个)\s*(?:表格|表)/u;
+/**
+ * R3b N1 (probe Pb): 「同一张表，改按下单时间取最新…再做一份」 after that table became a task: the earlier turn is one
+ * line (R3 P1-3), so the new task had no table. When the owner's new words point back at a table and bring none, the
+ * newest earlier turn that both became a task and pasted one gives its table rows, only them (never that task's rule,
+ * paths, counts, grants or rework letters). Without such words nothing is pulled.
+ */
+export function pointedTable(said: string, history: readonly HandoverTurn[]): { turn: HandoverTurn; rows: string[] } | undefined {
+  if (!POINTS_TO_TABLE.test(said) || tableLines(said).length) return;
+  for (const t of [...history].reverse()) {
+    const rows = tableLines(t.said);
+    if (t.handed?.length && rows.length > 1) return { turn: t, rows };
+  }
+}
+
 export function handoverSpec(said: string, history: readonly HandoverTurn[], name = DEFAULT_ASSISTANT_NAME): string {
   const now = said.trim();
   if (!history.length) return now;
+  const back = pointedTable(now, history);
   // X11 (test cases E6, S5): six turns lost a proposal made eight or ten turns back. The newest turns go first until
   // HANDOVER_CHARS is used (each side clipped to 600), at most HANDOVER_TURNS; so ten turns always fit.
   const lines: string[] = [];
@@ -745,7 +763,9 @@ export function handoverSpec(said: string, history: readonly HandoverTurn[], nam
     // R3 P1-3 (design P0-02, r19e L13): B's sub-Bot got A's whole table as context. A turn that already became a task
     // is one line naming it; its rows, paths, counts and grants stay with that task. The line is the server's note,
     // not anyone's words, so it is in （）; that also keeps a bare "T-…" from reading as the value of a 密码 just before.
-    const turn = t.handed?.length ? ["（" + t.handed.map(h => `${h.receipt}「${clipTurn(safe(h.title), 60)}」`).join("、") + "已交办）"]
+    const turn = t.handed?.length ? ["（" + t.handed.map(h => `${h.receipt}「${clipTurn(safe(h.title), 60)}」`).join("、") + "已交办）",
+        // R3b N1: the table that turn pasted, when the new words point back at it (the owner's own rows, as pasted).
+        ...(back?.turn === t ? [TABLE_BACK, ...back.rows.slice(0, 200).map(r => clipTurn(safe(r), 600))] : [])]
       : [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
     const size = turn.reduce((n, l) => n + l.length + 1, 0);
     if (lines.length && used + size > HANDOVER_CHARS) break;

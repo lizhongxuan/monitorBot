@@ -1057,7 +1057,9 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     return { ...rest, ...(kept.length ? { moniTools: kept } : {}) } as SubBotSpec;
   })(planned.value.spec) : planned.value.spec;
   // R9: the main Bot's short title replaces the placeholder (or the first clause of the message) everywhere the task is named.
-  if (plan.title && plan.title !== task.title) await database.transaction(user, tx => renameTask(tx, p.taskId, plan.title!));
+  // R3b N1: a title already numbered for this plan's name stays (this step may run again for the same plan).
+  if (plan.title && plan.title !== task.title.replace(/（\d+）$/u, ""))
+    await database.transaction(user, async tx => renameTask(tx, p.taskId, await distinctTitle(tx, p.taskId, plan.title!)));
   // R6 P0-2: the main Bot's check files go where no sandboxed run can write; R6 P1-7: the
   // folder's inputs as they are before the sub-Bot starts, for a later regression sample.
   const checkFiles = plan.files?.length ? await freezeCheckFiles(workspace, p.revision, plan.files) : {};
@@ -1729,11 +1731,26 @@ async function renameTask(tx: StoreTransaction, taskId: string, title: string) {
   await tx.query(`UPDATE monitor_work_goals SET title=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId, title]);
 }
 
-/** Whether the task's current title is one moni wrote (in a plan or a naming try). */
+/**
+ * R3b N1 (probe Pb): three tasks in one conversation were all named 「客户最新记录筛选」, so neither the list nor a later
+ * 「同一张表」 could tell them apart. A title moni gives is numbered when another task of the member's last 24 hours
+ * already has it: 「客户最新记录筛选（2）」.
+ * shortcut: compared over the last 24 hours of the member's tasks; widen if owners revisit older ones by name.
+ */
+async function distinctTitle(tx: StoreTransaction, taskId: string, title: string): Promise<string> {
+  const taken = (await tx.query<{ n: number | null }>(`SELECT max(CASE WHEN title=$5 THEN 1 ELSE substring(title from '（([0-9]+)）$')::int END) AS n
+    FROM monitor_tasks WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id<>$4
+      AND created_at > clock_timestamp()-interval '24 hours'
+      AND (title=$5 OR (left(title,length($5))=$5 AND substring(title from length($5)+1) ~ '^（[0-9]+）$'))`,
+    [...owner(tx), taskId, title])).rows[0]?.n;
+  return taken ? `${title}（${taken + 1}）` : title;
+}
+
+/** Whether the task's current title is one moni wrote (in a plan or a naming try; R3b N1: numbered or not). */
 async function namedByMoni(tx: StoreTransaction, taskId: string): Promise<boolean> {
   return (await tx.query<{ named: boolean }>(`SELECT EXISTS (SELECT 1 FROM monitor_task_plans pl JOIN monitor_tasks t ON t.id=pl.task_id
-      WHERE pl.task_id=$1 AND pl.status='DONE' AND ((pl.purpose='title' AND pl.output->>'value'=t.title)
-        OR (pl.purpose='assign' AND pl.output->'value'->'plan'->>'title'=t.title))) AS named`, [taskId])).rows[0]!.named;
+      WHERE pl.task_id=$1 AND pl.status='DONE' AND ((pl.purpose='title' AND pl.output->>'value' IN (t.title, regexp_replace(t.title,'（[0-9]+）$','')))
+        OR (pl.purpose='assign' AND pl.output->'value'->'plan'->>'title' IN (t.title, regexp_replace(t.title,'（[0-9]+）$',''))))) AS named`, [taskId])).rows[0]!.named;
 }
 
 /**
@@ -1800,7 +1817,7 @@ async function nameTask(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   await database.transaction(user, async tx => {
     const locked = await loadTask(tx, p.taskId, true);
     if (locked && !await namedByMoni(tx, p.taskId) && locked.title !== planned.value) {
-      await renameTask(tx, p.taskId, planned.value);
+      await renameTask(tx, p.taskId, await distinctTitle(tx, p.taskId, planned.value));
       await appendAudit(tx, { action: "task.title.written", objectType: "task", objectId: p.taskId, outcome: "SUCCEEDED", details: { round } });
     }
     if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token! })) throw new Error("LEASE_LOST");

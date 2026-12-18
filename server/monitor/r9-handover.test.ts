@@ -1,6 +1,8 @@
 import { taskInstruction } from "./task-handoff.ts";
 import { describe, expect, it } from "vitest";
-import { BARE_REPLY, handoverSpec, ITEM_NUMBER, revisedSpec } from "./tasks.ts";
+import { BARE_REPLY, handoverSpec, ITEM_NUMBER, revisedSpec, TABLE_BACK } from "./tasks.ts";
+import { selectionForTask, UNREAD_RULE } from "./managed-bots/selection-input.ts";
+import { handoverPieces } from "./provenance.ts";
 import { delegationAnswer } from "../routes/monitor/chat.ts";
 import { mainInstruction } from "../routes/monitor/native-bots.ts";
 import { redactSecrets, SECRET, SECRET_REFUSED } from "../routes/monitor/shared.ts";
@@ -60,6 +62,25 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
       expect((p + rule).replace(ITEM_NUMBER, ""), p).toBe(rule);
     for (const s of ["* 号开头的行留下", "#1 号客户先做", "a)b 两列都要", "A.csv 和 B.csv", "e.g. 按客户", "Ⅰ型客户"])
       expect(s.replace(ITEM_NUMBER, ""), s).toBe(s);
+    // R3b N1 (probe Pb): new words that point back at a table a done task pasted bring its rows, only its rows.
+    const table = ["客户|行标|序号|下单时间|更新时间", "甲|U1|12|2026-12-02T11:00Z|2026-12-03T02:00Z", "甲|U2|9||2026-12-03T10:00+08:00"];
+    const pasted = { said: "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" + table.join("\n"),
+      answer: "已接下「客户最新记录筛选」，做好后告诉你。", id: "t1", handed: [{ receipt: "T-000001", title: "客户最新记录筛选" }] };
+    const pb = "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。";
+    const back = handoverSpec(pb, [pasted, { said: "好的", answer: null }]);
+    expect(back).toContain("（T-000001「客户最新记录筛选」已交办）\n" + TABLE_BACK + "\n" + table.join("\n"));
+    expect(back).not.toContain("按更新时间取最新");
+    expect(back).not.toContain("已接下");
+    expect(selectionForTask(back)).toEqual({ unread: UNREAD_RULE });
+    for (const w of ["这张表再按下单时间做一份", "上面那张表也这样做", "用刚才那张表", "同一份表，换个规则"])
+      expect(handoverSpec(w, [pasted]), w).toContain(TABLE_BACK);
+    // Without words pointing back, or with a table of its own, or when the table's turn became no task: nothing pulled.
+    for (const w of ["再做一份，改按下单时间", "这件做完了吗", "同一张表：\n" + table.join("\n").replace(/U/g, "W")])
+      expect(handoverSpec(w, [pasted]), w).not.toContain(TABLE_BACK);
+    expect(handoverSpec(pb, [{ said: pasted.said, answer: pasted.answer, id: pasted.id }])).not.toContain(TABLE_BACK);
+    // Its source: the owner's rows, from that turn, as this task's requirement.
+    expect(handoverPieces("t2", pb, [pasted]).filter(p => p.id === "t1")).toEqual([{ kind: "chat_turn", id: "t1", speaker: "user", role: "requirement", body: table.join("\n") }]);
+    expect(handoverPieces("t2", "再做一份", [pasted]).filter(p => p.id === "t1")).toEqual([]);
     // Short turns: at most HANDOVER_TURNS of them.
     const many = handoverSpec("可以", Array.from({ length: 25 }, (_, i) => ({ said: `第${i}句`, answer: null })));
     expect(many).not.toContain("第4句");

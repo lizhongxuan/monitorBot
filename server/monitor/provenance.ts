@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { SECRET } from "../routes/monitor/shared.ts";
 import type { StoreTransaction } from "./store/types.ts";
-import { BARE_REPLY, type HandoverTurn } from "./tasks.ts";
+import { BARE_REPLY, pointedTable, type HandoverTurn } from "./tasks.ts";
 
 export type Speaker = "user" | "assistant" | "sub_bot" | "unknown";
 export type SourceKind = "chat_turn" | "card_answer" | "task_request" | "task_change" | "proxy_correction" | "quote" | "sub_bot_question";
@@ -198,6 +198,9 @@ export function handoverPieces(turnId: string, said: string, history: readonly H
     if (t.answer) out.push({ kind: "chat_turn", id: t.id, version: String(t.version ?? 1), speaker: "assistant",
       role: t === last && proposal ? "proposal" : "context", body: t.answer });
   }
+  // R3b N1: a table the new words point back at is the owner's own input to this task, from that turn (rows only).
+  const back = pointedTable(said, history);
+  if (back?.turn.id) out.push({ kind: "chat_turn", id: back.turn.id, speaker: "user", role: "requirement", body: back.rows.join("\n") });
   out.push({ kind: "chat_turn", id: turnId, speaker: "user", role: bare ? "confirmation" : "requirement", body: said, ...(proposal ? { confirms: proposal } : {}) });
   return out;
 }

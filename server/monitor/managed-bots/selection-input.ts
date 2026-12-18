@@ -1,4 +1,5 @@
 import { selectionCheck, type SelectionCheck } from "./selection.ts";
+import { TABLE_BACK, tableLines } from "../task-handoff.ts";
 
 // Paste a small table (tabs from a spreadsheet or pipe-separated) beneath a single
 // explicit policy. Do not infer a key, a default timezone or the scope of an
@@ -103,7 +104,16 @@ export function selectionForTask(spec: string): Selection | undefined {
   // R3 P2-5: words that look like a row rule over a pasted table, in a shape this module cannot read, are named as
   // unread (the owner is told the task has no row check) instead of silently running without one.
   const parts = revisions(spec);
-  return parts && looksLikeRowRule(currentRequest(parts.base)) ? { unread: UNREAD_RULE } : undefined;
+  return parts && looksLikeRowRule(currentRequest(parts.base) + pointedRows(parts.base)) ? { unread: UNREAD_RULE } : undefined;
+}
+
+// R3b N1: the rows of a table the owner's words point back at (tasks.ts handoverSpec, under TABLE_BACK).
+function pointedRows(spec: string): string {
+  const at = spec.indexOf("\n" + TABLE_BACK + "\n");
+  if (at < 0) return "";
+  const rows: string[] = [];
+  for (const line of spec.slice(at + TABLE_BACK.length + 2).split("\n")) { if (!tableLines(line).length) break; rows.push(line); }
+  return rows.length ? "\n" + rows.join("\n") : "";
 }
 
 /** R3 P2-5: why a hand-over that looks like a row rule got no row check (said to the owner on the receipt). */

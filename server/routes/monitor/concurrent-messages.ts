@@ -9,6 +9,7 @@ import { preferencesFor } from "../../monitor/memory/preferences.ts";
 import { openTwin, twinAnswer } from "./repeats.ts";
 import { splitDelegation } from "./demo/delegation.ts";
 import { looksLikeRowRule } from "../../monitor/managed-bots/selection-input.ts";
+import { tableLines } from "../../monitor/task-handoff.ts";
 import { taskBudgetLeft } from "../../monitor/model-budget.ts";
 import { readChoice, reviewLookup, type Choice } from "./turn-decision.ts";
 import { quotedFile, viewDelivery, type FileReply } from "./quoted-file.ts";
@@ -55,9 +56,7 @@ export function routedAnswer(message: string, text: string) {
   return asksFileContent(message) || asksFileContent(body) ? UNREAD_FILE + body : body;
 }
 
-// Lines of a pasted table: two or more | separators, a tab, or two or more ASCII commas (a Chinese sentence has ，).
-const tableLines = (text: string) => text.split(/\r?\n/).map(l => l.trim())
-  .filter(l => (l.match(/\|/g)?.length ?? 0) >= 2 || l.includes("\t") || (l.match(/,/g)?.length ?? 0) >= 2);
+
 // A message that opens like this, names the task or quotes it is a change of that task.
 const CHANGE_OPENER = /^\s*(?:改一下|改下|改成|改为|改用|换成|换用|换一下|换这张|用这张|不对|更正|纠正|重新|还是按|刚才那|上一个|那个|这个|再加|加上|去掉|删掉)/;
 /**
