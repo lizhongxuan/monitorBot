@@ -1301,6 +1301,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     try {
       const t = await accept("[换旧] 写 a.md，内容是 A；以后可能要 b.md，内容是 B");
       expect((await settle([t.id]))[0]).toMatchObject({ status: "DONE", acceptance: "PASSED" });
+      expect((await q<{ s: string }>("SELECT output->'value'->>'selection' AS s FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'",
+        [t.id]))[0]?.s).toBe("none");
       const [first] = await q<{ checks: { path?: string; sha256?: string }[] }>("SELECT checks FROM monitor_task_acceptance_results WHERE task_id=$1", [t.id]);
       expect(first!.checks[0]).toMatchObject({ path: "a.md", sha256: createHash("sha256").update("A,right").digest("hex") });
       // Injected: the file is swapped for an older one that still contains "A" (mtime well before revision 2).
@@ -2112,6 +2114,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       expect(verified?.status, verified?.summary).toBe("DONE");
       expect(verified?.acceptanceEvidence?.checks.some(c => c.name === "逐组核对保留行和待核对行" && c.ok)).toBe(true);
       expect(brief).toContain("keep 和 review");
+      // Flywheel P0-19: the plan records that the row check was installed (a plain task records "none").
+      expect((await q<{ s: string }>("SELECT output->'value'->>'selection' AS s FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'",
+        [simple.id]))[0]?.s).toBe("row_selection");
     } finally { fake.hooks.sub = sub; }
   }, 90_000);
 });
