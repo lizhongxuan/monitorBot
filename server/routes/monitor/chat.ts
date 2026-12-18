@@ -42,6 +42,7 @@ import type { TaskView } from "../../../web/monitor/src/task-contract.ts";
 import { DEFAULT_ASSISTANT_NAME } from "../../../web/monitor/src/task-contract.ts";
 import { mainBot, strictKeys } from "./tasks.ts";
 import { preferencesFor } from "../../monitor/memory/preferences.ts";
+import { staleChatReply, withReplyFacts } from "../../monitor/reply-facts.ts";
 import type { PreferenceView } from "../../../web/monitor/src/memory-contract.ts";
 
 const uuid = { type: "string", format: "uuid" };
@@ -809,6 +810,8 @@ async function runTurn(deps: Deps, actor: Actor, sent: Outgoing): Promise<void> 
     // Match finishRouting's chat → turn → task lock order. Polling the old
     // query must not deadlock with applying its replacement.
     await tx.query(`SELECT 1 FROM monitor_chats WHERE ${scoped} AND id=$4 FOR UPDATE`,[...owner(tx),out.id]);
+    // Liveliness v1 (decision 5): every runTurn that saves a chat reply compares the facts it was written against with now.
+    if (state.status === "READY" && typeof state.answer === "string") state.answer = await staleChatReply(tx, out.turnId, state.answer);
     const updated = await tx.query(`UPDATE monitor_chat_turns
       SET status=$6,answer=$7,native_run=$8,version=version+1,updated_at=clock_timestamp()
       WHERE ${scoped} AND id=$4 AND version=$5
@@ -967,6 +970,10 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
       if (!revision.original && !revision.publicLookup) {
         const prefs=await database.transaction(scope,tx=>preferencesFor(tx));
         if (prefs.length) message=withPreferences(message,prefs,false);
+        // Liveliness v1 + memory line (reply-facts.ts): only a chat reply gets deliberate facts, only what changed for
+        // this thread; the turn keeps each provider's digest and the baseline its reply is checked against.
+        if (revision.conversation) message=await database.transaction(scope,tx=>withReplyFacts(tx,
+          {chatId:revision.id,turnId:revision.turnId,message:revision.message},message));
         if (revision.preference) message+="\n\n"+PREFERENCE_HINT;
       }
       await runTurn({database,config,streams}, actor, {...revision,message,profile});

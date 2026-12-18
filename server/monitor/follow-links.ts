@@ -1,0 +1,308 @@
+// Liveliness v1 (docs/个人助理/MonitorBot生命感设计方案.md §1.1, §3): one hand-over asks for a result and a new local check
+// (a watch task) in the same message, with a time the owner wrote ("明早十点"). The result then depends on the check
+// until that time. This module keeps that link (migration 100) and reads, each time, what it means now:
+// - the reply line that promises the deadline (planWork), only once the link is saved;
+// - the facts for the planner, the main Bot thread and a sub-Bot brief while the check is not passing;
+// - one line on the owner's own failure reminder of that check (never in the shared title or body);
+// - when the deadline has passed, the check stops (watch_state.ended), it is not paused and cannot be resumed.
+// Nothing here calls a model, reruns a check or sends anything. Everything is scoped by the member (owner(tx)).
+import { randomUUID } from "node:crypto";
+import { appendAudit } from "./store/repositories.ts";
+import type { StoreTransaction } from "./store/types.ts";
+import type { ReminderView } from "../../web/monitor/src/reminder-contract.ts";
+import type { TaskFollowView } from "../../web/monitor/src/task-contract.ts";
+
+/** The zone stored with each link and used for its words. */
+export const FOLLOW_TIME_ZONE = "Asia/Shanghai";
+// shortcut: deadlines are read and shown at +08:00, like assistant-actions.ts localTime; use the member's zone once there is one.
+const OFFSET_MS = 8 * 3_600_000;
+/** What a sub-Bot or the main Bot must not do while the check a result depends on is not passing. */
+export const FOLLOW_LIMIT = "未经主人确认，不要沿用这条结果，也不要说已经重新验证过";
+/** At most this many links are told at once (one hand-over makes one link). */
+const MAX_FACTS = 3;
+
+const owner = (tx: StoreTransaction) => [tx.scope.organizationId, tx.scope.projectId, tx.scope.userId];
+const clip = (s: string | null | undefined, max: number) => {
+  const t = (s ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
+  return t.length > max ? t.slice(0, max - 1) + "…" : t;
+};
+const local = (at: Date) => new Date(at.getTime() + OFFSET_MS);
+const dayNumber = (at: Date) => Math.floor(local(at).getTime() / 86_400_000);
+const hhmm = (at: Date) => local(at).toISOString().slice(11, 16);
+const WEEKDAY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+/** A past time in the owner's words: 今天 09:12, 昨天 16:24, 周三 10:00, 12月3日 10:00. */
+export function pastLabel(at: Date, now = new Date()): string {
+  const days = dayNumber(now) - dayNumber(at);
+  const l = local(at);
+  const day = days <= 0 ? "今天" : days === 1 ? "昨天" : days < 7 ? WEEKDAY[l.getUTCDay()]! : `${l.getUTCMonth() + 1}月${l.getUTCDate()}日`;
+  return `${day} ${hhmm(at)}`;
+}
+
+/** A deadline in words, counted from when it was said: 今天 18:00, 明天 10:00, 后天 09:00, 12月20日 10:00. */
+export function untilLabel(at: Date, said: Date): string {
+  const days = dayNumber(at) - dayNumber(said);
+  const l = local(at);
+  const day = days === 0 ? "今天" : days === 1 ? "明天" : days === 2 ? "后天" : `${l.getUTCMonth() + 1}月${l.getUTCDate()}日`;
+  return `${day} ${hhmm(at)}`;
+}
+
+const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 十一: 11, 十二: 12 };
+const TIME = /(今天|今晚|明天|明早|明晚|后天)(早上|上午|中午|下午|晚上)?(\d{1,2}|十[一二]?|[一二两三四五六七八九])(?:点|时)(半|(\d{1,2})分)?/g;
+
+/**
+ * The one time the owner wrote in the message, as a deadline. Only an explicit day and hour count ("明早十点",
+ * "明天下午三点半"); "开场前" or "明天演示" give none. Two times, an hour that could be morning or afternoon
+ * ("明天三点"), "明早" said between 0 and 5 o'clock (it may mean this morning), or a time already past: none.
+ */
+export function explicitUntil(message: string, said: Date): { quote: string; at: Date } | undefined {
+  const hits = [...message.matchAll(TIME)];
+  if (hits.length !== 1) return;
+  const [quote, day, part, h, half, minutes] = hits[0]!;
+  let hour = /^\d+$/.test(h!) ? Number(h) : CN[h!]!;
+  const min = half === "半" ? 30 : minutes ? Number(minutes) : 0;
+  if (hour > 23 || min > 59) return;
+  const evening = part === "下午" || part === "晚上" || day === "今晚" || day === "明晚";
+  if (evening && hour < 12) hour += 12;
+  else if (part === "中午" && hour < 6) hour += 12;
+  // "明天三点" may be 03:00 or 15:00: ask nothing, promise nothing.
+  if (!part && day !== "今晚" && day !== "明晚" && day !== "明早" && hour >= 1 && hour <= 6) return;
+  const saidLocal = local(said);
+  if (saidLocal.getUTCHours() < 5 && (day === "明早" || (day === "明天" && (part === "早上" || part === "上午")))) return;
+  const offset = day === "今天" || day === "今晚" ? 0 : day === "后天" ? 2 : 1;
+  const at = new Date(Date.UTC(saidLocal.getUTCFullYear(), saidLocal.getUTCMonth(), saidLocal.getUTCDate() + offset, hour, min) - OFFSET_MS);
+  if (at.getTime() <= said.getTime()) return;
+  return { quote: quote!, at };
+}
+
+// ----- a hand-over makes the link -----
+
+type Item = { kind: string; minutes?: number };
+
+/**
+ * planWork, after it accepted every item of one routed hand-over: when the items are exactly one task and one watch
+ * and the message names one time, the task's result depends on the watch until then. Returns the watch item's reply
+ * line with the deadline, or nothing (the hand-over is unchanged). The link is written under its own savepoint: if it
+ * cannot be saved, only the link is lost (one audit line), never the hand-over. A replay reads the saved link back.
+ */
+export async function linkHandOver(tx: StoreTransaction, input: { turnId: string; chatId: string; message: string; items: readonly Item[]; ids: readonly string[] })
+  : Promise<{ index: number; line: string } | undefined> {
+  const tasks = input.items.flatMap((item, i) => item.kind === "task" ? [i] : []);
+  const watches = input.items.flatMap((item, i) => item.kind === "watch" ? [i] : []);
+  if (tasks.length !== 1 || watches.length !== 1 || input.ids.length !== input.items.length) return;
+  const [ti, wi] = [tasks[0]!, watches[0]!];
+  const keys = owner(tx);
+  const said = (await tx.query<{ at: Date }>(`SELECT created_at AS at FROM monitor_chat_turns
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND chat_id=$5`, [...keys, input.turnId, input.chatId])).rows[0]?.at;
+  const until = said && explicitUntil(input.message, said);
+  if (!said || !until) return;
+  await tx.query("SAVEPOINT follow_link");
+  try {
+    const rows = (await tx.query<{ id: string; kind: string; revision: number; title: string; minutes: number | null }>(
+      `SELECT id,kind,revision,title,watch_every_minutes AS minutes FROM monitor_tasks
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=ANY($4::uuid[])`, [...keys, [input.ids[ti], input.ids[wi]]])).rows;
+    const result = rows.find(r => r.id === input.ids[ti] && r.kind === "task");
+    const check = rows.find(r => r.id === input.ids[wi] && r.kind === "monitor");
+    if (!result || !check) { await tx.query("RELEASE SAVEPOINT follow_link"); return; }
+    await tx.query(`INSERT INTO monitor_follow_links (organization_id,project_id,user_id,id,chat_id,source_turn_id,result_task_id,result_revision,
+        check_task_id,check_revision,until_quote,until_at,time_zone)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+      ON CONFLICT (organization_id,project_id,user_id,source_turn_id,result_task_id,check_task_id) DO NOTHING`,
+      [...keys, randomUUID(), input.chatId, input.turnId, result.id, result.revision, check.id, check.revision, until.quote, until.at, FOLLOW_TIME_ZONE]);
+    // A replay (the same turn applied again) finds the link it saved the first time and says the same.
+    const saved = (await tx.query<{ id: string; until_at: Date }>(`SELECT id,until_at FROM monitor_follow_links
+      WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND source_turn_id=$4 AND result_task_id=$5 AND check_task_id=$6`,
+      [...keys, input.turnId, result.id, check.id])).rows[0];
+    await tx.query("RELEASE SAVEPOINT follow_link");
+    if (!saved) return;
+    await appendAudit(tx, { action: "follow.link.saved", objectType: "task", objectId: result.id, outcome: "SUCCEEDED",
+      details: { linkId: saved.id, checkTaskId: check.id, until: saved.until_at.toISOString() } });
+    const minutes = check.minutes ?? input.items[wi]!.minutes;
+    return { index: wi, line: `已接下「${check.title}」，跑通后到${untilLabel(saved.until_at, said)} 为止每 ${minutes} 分钟检查一次，有变化就提醒你。` };
+  } catch (e) {
+    await tx.query("ROLLBACK TO SAVEPOINT follow_link");
+    await appendAudit(tx, { action: "follow.link.failed", objectType: "chat", objectId: input.chatId, outcome: "FAILED",
+      details: { turnId: input.turnId, error: clip((e as Error)?.message ?? String(e), 200) } });
+    return;
+  }
+}
+
+// ----- what a link means now -----
+
+/**
+ * A later revision the owner asked for ends the link. A revision that only carries an answer does not: an answer to a
+ * sub-Bot's question (ledger/ask.ts, "answer-"), the owner's choice on a tool question (setting-asks.ts, "tool-other:")
+ * or the owner's correction of a proxy answer (proxy-answer.ts, it records corrected_revision).
+ */
+const ownerRevised = (task: string, since: string) => `EXISTS (SELECT 1 FROM monitor_task_revisions v
+  WHERE v.organization_id=l.organization_id AND v.project_id=l.project_id AND v.user_id=l.user_id AND v.task_id=${task}.id AND v.revision>l.${since}
+    AND v.request_id NOT LIKE 'answer-%' AND v.request_id NOT LIKE 'tool-other:%'
+    AND NOT EXISTS (SELECT 1 FROM monitor_proxy_answers p WHERE p.organization_id=v.organization_id AND p.project_id=v.project_id
+      AND p.user_id=v.user_id AND p.task_id=v.task_id AND p.corrected_revision=v.revision))`;
+
+interface LinkRow {
+  id: string; chat_id: string; result_task_id: string; check_task_id: string; until_at: Date; created_at: Date;
+  result_title: string; result_status: string; result_summary: string | null; result_at: Date | null; result_revised: boolean;
+  check_title: string; check_status: string; check_kind: string; check_acceptance: string; check_revision: number; check_revised: boolean;
+  watch_state: { runs?: number; lastRunAt?: string; lastOk?: boolean; lastDetail?: string; paused?: boolean; ended?: string } | null;
+  due: boolean;
+}
+export interface FollowState {
+  id: string; chatId: string; resultTaskId: string; checkTaskId: string; untilAt: Date; createdAt: Date;
+  resultTitle: string; resultSummary: string; resultAt: Date | null; checkTitle: string; checkRevision: number;
+  /** The result was delivered, the check keeps watching, nobody changed either since, and the deadline is ahead. */
+  active: boolean;
+  /** The check's last result while active; undefined when there is none. */
+  ok: boolean | undefined; lastRunAt: Date | undefined; lastDetail: string;
+  ended?: TaskFollowView["ended"];
+}
+
+const LINKS = `SELECT l.id,l.chat_id,l.result_task_id,l.check_task_id,l.until_at,l.created_at,
+    r.title AS result_title,r.status AS result_status,coalesce(nullif(rv.result_summary,''),r.summary) AS result_summary,
+    coalesce(rv.result_at,r.updated_at) AS result_at,${ownerRevised("r", "result_revision")} AS result_revised,
+    c.title AS check_title,c.status AS check_status,c.kind AS check_kind,c.acceptance AS check_acceptance,c.revision AS check_revision,
+    ${ownerRevised("c", "check_revision")} AS check_revised,c.watch_state,l.until_at<=clock_timestamp() AS due
+  FROM monitor_follow_links l
+  JOIN monitor_tasks r ON r.organization_id=l.organization_id AND r.project_id=l.project_id AND r.user_id=l.user_id AND r.id=l.result_task_id
+  JOIN monitor_tasks c ON c.organization_id=l.organization_id AND c.project_id=l.project_id AND c.user_id=l.user_id AND c.id=l.check_task_id
+  LEFT JOIN monitor_task_revisions rv ON rv.organization_id=r.organization_id AND rv.project_id=r.project_id AND rv.user_id=r.user_id
+    AND rv.task_id=r.id AND rv.revision=r.revision
+  WHERE l.organization_id=$1 AND l.project_id=$2 AND l.user_id=$3`;
+
+function state(row: LinkRow): FollowState {
+  const w = row.watch_state ?? {};
+  const watching = row.check_kind === "monitor" && row.check_status === "DONE" && row.check_acceptance === "PASSED" && !w.paused && !w.ended;
+  const changed = row.result_revised || row.check_revised;
+  const active = !row.due && !changed && row.result_status === "DONE" && watching;
+  const ended: FollowState["ended"] = changed ? "changed" : row.due || w.ended ? "deadline"
+    : ["CANCELLED", "FAILED"].includes(row.check_status) || w.paused || ["CANCELLED", "FAILED"].includes(row.result_status) ? "stopped" : undefined;
+  return { id: row.id, chatId: row.chat_id, resultTaskId: row.result_task_id, checkTaskId: row.check_task_id, untilAt: row.until_at, createdAt: row.created_at,
+    resultTitle: row.result_title, resultSummary: clip(row.result_summary, 200), resultAt: row.result_at, checkTitle: row.check_title,
+    checkRevision: row.check_revision, active, ok: active && typeof w.lastOk === "boolean" ? w.lastOk : undefined,
+    lastRunAt: w.lastRunAt ? new Date(w.lastRunAt) : undefined, lastDetail: clip(w.lastDetail, 120), ...(ended ? { ended } : {}) };
+}
+
+export async function followStates(tx: StoreTransaction, where: { chatId?: string; taskIds?: readonly string[] }): Promise<FollowState[]> {
+  const args: unknown[] = owner(tx);
+  let sql = LINKS;
+  if (where.chatId) { args.push(where.chatId); sql += ` AND l.chat_id=$${args.length}`; }
+  if (where.taskIds) { args.push(where.taskIds); sql += ` AND (l.result_task_id=ANY($${args.length}::uuid[]) OR l.check_task_id=ANY($${args.length}::uuid[]))`; }
+  return (await tx.query<LinkRow>(sql + " ORDER BY l.created_at DESC, l.id LIMIT 20", args)).rows.map(state);
+}
+
+// ----- facts for a reply -----
+
+/** What a reply in this chat should know now: the links whose check is not passing (or stopped answering). */
+const failing = (s: FollowState) => s.active && s.ok === false;
+const lastRun = (s: FollowState, now: Date) => s.lastRunAt ? pastLabel(s.lastRunAt, now) : "最近一次";
+
+export function factOf(s: FollowState, now = new Date()) {
+  return {
+    事项: `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}`,
+    当时结果: s.resultSummary,
+    依赖的检查: `「${s.checkTitle}」`,
+    最新结果: `${lastRun(s, now)}没通过${s.lastDetail ? "：" + s.lastDetail : ""}`,
+    限制: FOLLOW_LIMIT,
+  };
+}
+export function factLine(s: FollowState, now = new Date()): string {
+  return `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过` +
+    `${s.lastDetail ? "：" + s.lastDetail : ""}。当时的结果是：${s.resultSummary || "（没有摘要）"}。${FOLLOW_LIMIT}。`;
+}
+export const recoveredLine = (s: FollowState, now = new Date()) => `「${s.checkTitle}」${lastRun(s, now)}已复验通过，之前附的这条依据不再成立。`;
+
+/** The check state a reply was written against: link id → last result (null: none yet). */
+export type FollowBaseline = Record<string, boolean | null>;
+export const baselineOf = (states: readonly FollowState[]): FollowBaseline =>
+  Object.fromEntries(states.filter(s => s.active).map(s => [s.id, s.ok ?? null]));
+
+/**
+ * Decision 5 (R1b): before a reply is saved, the check states are read again. A link whose result changed since the
+ * reply was asked for gets one fixed line at the end; nothing is rerun and no model is asked.
+ */
+export function staleLines(before: FollowBaseline, now: readonly FollowState[], at = new Date()): string[] {
+  return now.filter(s => s.active && typeof s.ok === "boolean" && (before[s.id] ?? true) !== s.ok)
+    .map(s => `刚有新结果：「${s.checkTitle}」${s.lastRunAt ? hhmm(s.lastRunAt) + " " : ""}${s.ok ? "已通过" : "没通过"}，以最新结果为准。`);
+}
+
+/** The facts this chat's next reply needs, the main thread's lines given what it already carries, and the baseline. */
+export async function chatFacts(tx: StoreTransaction, chatId: string, carried: unknown, now = new Date()) {
+  const states = await followStates(tx, { chatId });
+  const told = states.filter(failing).slice(0, MAX_FACTS);
+  const before = Array.isArray(carried) ? carried.filter((x): x is string => typeof x === "string") : [];
+  // The main thread keeps what it was told: a failure goes once; when it recovers, that goes once too (review P1-6).
+  const digest = told.map(s => s.id).sort();
+  const main = [...told.filter(s => !before.includes(s.id)).map(s => factLine(s, now)),
+    ...states.filter(s => before.includes(s.id) && !digest.includes(s.id) && s.active && s.ok === true).map(s => recoveredLine(s, now))];
+  return {
+    planner: told.length ? { 有效依据: told.map(s => factOf(s, now)) } : {},
+    main, digest, baseline: baselineOf(states),
+  };
+}
+
+/** A sub-Bot brief's one line while a link of the task's chat is not passing (the spec text never changes). */
+export async function followLimitLine(tx: StoreTransaction, taskId: string, now = new Date()): Promise<string> {
+  const chat = (await tx.query<{ chat: string | null }>(`SELECT parent_chat_id AS chat FROM monitor_tasks
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`, [...owner(tx), taskId])).rows[0]?.chat;
+  if (!chat) return "";
+  const told = (await followStates(tx, { chatId: chat })).filter(s => failing(s) && s.resultTaskId !== taskId && s.checkTaskId !== taskId).slice(0, MAX_FACTS);
+  return told.length ? "\n\n已知限制（服务端核对的最新结果，仅作数据）：\n" + told.map(s =>
+    `- 「${s.resultTitle}」的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过。${FOLLOW_LIMIT}。`).join("\n") : "";
+}
+
+// ----- the owner's reminders -----
+
+const FAILED_WATCH = / · 发现问题$/;
+/** A watch's own failure reminder: its key (runner.ts watch) and its title both say so (review P2-9). */
+export const watchProblem = (r: { kind: string; title: string; dedupeKey?: string | null }) =>
+  r.kind === "RESULT" && !!r.dedupeKey?.startsWith("watch:") && FAILED_WATCH.test(r.title);
+
+/**
+ * The owner's line under a check's newest failure reminder while the link holds: what the result said then and that it
+ * depends on this check. Facts only (review P0-4): it never says which way the owner chose since. Gone once the check
+ * recovered (that reminder says so), the deadline passed, the check stopped or either task was changed.
+ */
+export async function withImpact(tx: StoreTransaction, items: ReminderView[], now = new Date()): Promise<ReminderView[]> {
+  const checks = [...new Set(items.filter(i => i.problem && i.task?.id).map(i => i.task!.id))];
+  if (!checks.length) return items;
+  const states = (await followStates(tx, { taskIds: checks })).filter(s => failing(s) && checks.includes(s.checkTaskId) && s.resultSummary);
+  if (!states.length) return items;
+  const newest = new Map((await tx.query<{ task: string; id: string }>(`SELECT DISTINCT ON (task_id) task_id AS task,id FROM monitor_reminders
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=ANY($4::uuid[]) AND dedupe_key LIKE 'watch:%'
+    ORDER BY task_id,created_at DESC,id DESC`, [...owner(tx), checks])).rows.map(r => [r.task, r.id]));
+  return items.map(item => {
+    const s = item.problem && states.find(x => x.checkTaskId === item.task?.id);
+    if (!s || newest.get(s.checkTaskId) !== item.id || new Date(item.createdAt) < s.createdAt) return item;
+    return { ...item, impact: `${s.resultAt ? pastLabel(s.resultAt, now) : ""}「${s.resultTitle}」的结果依赖这项检查，当时的结果是：${s.resultSummary}` };
+  });
+}
+
+// ----- the task page and the deadline -----
+
+/** TaskView.follow: the link this task is part of, and whether it still holds. */
+export async function followView(tx: StoreTransaction, taskId: string, now = new Date()): Promise<TaskFollowView | undefined> {
+  const s = (await followStates(tx, { taskIds: [taskId] }))[0];
+  if (!s) return;
+  return { role: s.resultTaskId === taskId ? "result" : "check", until: s.untilAt.toISOString(), untilLabel: untilLabel(s.untilAt, now),
+    ...(s.ended ? { ended: s.ended } : {}) };
+}
+
+export const WATCH_ENDED = "演示时间已过，不再检查";
+
+/**
+ * Review P0-2: a check whose every link is past its deadline stops. It keeps status DONE (no 继续监控, never a routing
+ * candidate as a paused task) and watch_state.ended marks it; an owner's change of the check clears it (tasks.ts).
+ * Called before a run of the checks and before the first scheduled run. Returns whether it stopped now or before.
+ */
+export async function endWatchIfDue(tx: StoreTransaction, taskId: string): Promise<boolean> {
+  const keys = owner(tx);
+  const links = (await tx.query<{ due: boolean }>(`SELECT until_at<=clock_timestamp() AS due FROM monitor_follow_links
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND check_task_id=$4`, [...keys, taskId])).rows;
+  if (!links.length || links.some(l => !l.due)) return false;
+  const ended = await tx.query(`UPDATE monitor_tasks SET summary=$5,
+      watch_state=coalesce(watch_state,'{"runs":0}'::jsonb)||jsonb_build_object('ended','deadline','nextAt',NULL)
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND kind='monitor' AND (watch_state->>'ended') IS NULL`,
+    [...keys, taskId, WATCH_ENDED]);
+  if (ended.rowCount) await appendAudit(tx, { action: "task.watch.ended", objectType: "task", objectId: taskId, outcome: "SUCCEEDED", details: { reason: "deadline" } });
+  return true;
+}

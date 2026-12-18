@@ -1,0 +1,387 @@
+// Liveliness v1 (方案 §1.1, §3, §7.2; R1b and the R1 implementation review): one hand-over's result depends on the
+// watch handed over with it, until the time the owner wrote. Database tests through the real routing, the real task
+// commands and the real reminder reads. No model, no OpenMausBot: the planner's choices are given.
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Actor } from "./domain.ts";
+import { seedLocalFixture } from "./seed.ts";
+import { isDisposableTestDatabaseUrl } from "./test-database.ts";
+import { MonitorDatabase } from "./store/database.ts";
+import { applyMigrations } from "./store/migrations.ts";
+import { claimJobs } from "./store/repositories.ts";
+import type { StoreTransaction } from "./store/types.ts";
+import { commandTask, createMainBotSession, enqueueWatch, getTask, TASK_WATCH } from "./tasks.ts";
+import { listReminders, markReminderRead } from "./local-reminders.ts";
+import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
+import type { Choice } from "../routes/monitor/turn-decision.ts";
+import { processManagedJob } from "./managed-bots/runner.ts";
+import { explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED } from "./follow-links.ts";
+import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
+
+const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
+const ORG = "00000000-0000-4000-8000-000000000001";
+const PROJECT = "00000000-0000-4000-8000-000000000101";
+const USER = "fixture-super-admin";
+const OTHER = "fixture-viewer";
+const user = { organizationId: ORG, projectId: PROJECT, userId: USER };
+const other = { ...user, userId: OTHER };
+const actor: Actor = { ...user, displayName: "test", authMode: "fixture", csrfToken: "", roles: ["super_admin"] };
+const origin = "http://127.0.0.1:9";
+const SAID = "明早十点演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。";
+const PICK = "明早十点演示，帮我挑条流程。";
+const WATCH = "开场前有变化告诉我，每 5 分钟看一次。";
+const RESULT = "退款和查单都跑通了。我建议演示退款，能多展示一步审批。";
+
+// The deadline words, at a fixed time: Thursday 2026-12-17 16:20 (+08).
+const at = (s: string) => new Date(s + "+08:00");
+
+describe("explicitUntil: only one time the owner wrote counts", () => {
+  const thu = at("2026-12-17T16:20:00");
+  it.each([
+    ["明早十点演示", "2026-12-18T10:00:00"], ["明天上午九点半开会", "2026-12-18T09:30:00"], ["今晚八点前", "2026-12-17T20:00:00"],
+    ["后天下午3点", "2026-12-19T15:00:00"], ["明天10点15分", "2026-12-18T10:15:00"],
+  ])("%s", (text, want) => expect(explicitUntil(text, thu)?.at.toISOString()).toBe(at(want).toISOString()));
+  it.each([["开场前有变化告诉我"], ["明天演示，有变化告诉我"], ["明早十点演示，明天下午三点再演练"], ["明天三点"], ["今天十点"]])(
+    "%s: no deadline", text => expect(explicitUntil(text, thu)).toBeUndefined());
+  it("review P2-10: 明早 said between 0 and 5 o'clock may mean this morning, so it promises nothing", () => {
+    expect(explicitUntil("明早十点演示", at("2026-12-18T01:30:00"))).toBeUndefined();
+    expect(explicitUntil("明早十点演示", at("2026-12-18T05:30:00"))?.at.toISOString()).toBe(at("2026-12-19T10:00:00").toISOString());
+  });
+  it("words a deadline from when it was said", () => {
+    expect(untilLabel(at("2026-12-18T10:00:00"), thu)).toBe("明天 10:00");
+    expect(untilLabel(at("2026-12-17T20:00:00"), thu)).toBe("今天 20:00");
+  });
+});
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a result follows the check handed over with it (database)", () => {
+  const schema = "lv1_follow_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>, scope = user) => database.transaction(scope, work);
+  const q = async <T extends object>(sql: string, args: unknown[] = []) => (await tx(t => t.query<T>(sql, args))).rows;
+  let chat = "";
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+  }, 60_000);
+  afterAll(async () => {
+    await pool.query("DROP SCHEMA " + schema + " CASCADE");
+    await database.close();
+  });
+
+  // One routed main-session message, decided by the given planner choice. The turn is dated so that "明早" is tomorrow.
+  async function say(message: string, choice: Choice, saidAt?: string) {
+    return tx(async t => {
+      const { routingId } = await beginRouting(t, actor, { chat, bot: "dev", message, semantic: true, primary: true,
+        targets: await activeTargets(t, chat, true), requestId: randomUUID(), digest: "a".repeat(64) });
+      await t.query(`UPDATE monitor_chat_turns SET created_at=coalesce($2::timestamptz,
+          CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5 THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai')
+            AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes' ELSE clock_timestamp()-interval '1 minute' END) WHERE id=$1`, [routingId, saidAt ?? null]);
+      await finishRouting(t, actor, origin, routingId, choice);
+      const { answer } = (await t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [routingId])).rows[0]!;
+      return { id: routingId, answer };
+    });
+  }
+  const handOver = (message = SAID, items = [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5 }]) =>
+    say(message, { action: "work", items } as Choice);
+  async function tasksOf(turn: string) {
+    return q<{ id: string; kind: string; title: string; revision: number }>(
+      "SELECT id,kind,title,revision FROM monitor_tasks WHERE request_id LIKE $1 ORDER BY request_id", ["follow:" + turn + "%"]);
+  }
+  // The result delivered; the watch's first run passed (runner.ts check), as the worker would leave them.
+  async function deliver(result: string, check: string) {
+    await q("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary=$2 WHERE id=$1", [result, RESULT]);
+    await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary='首次检查通过，之后每 5 分钟自动检查一次',
+      watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','2 项检查通过') WHERE id=$1`, [check]);
+  }
+  // One run of the watch whose result changed, exactly as runner.ts watch() writes it (state, then one RESULT reminder).
+  async function run(check: string, ok: boolean) {
+    return tx(async t => {
+      const task = (await t.query<{ title: string; revision: number; runs: number }>(
+        "SELECT title,revision,(watch_state->>'runs')::int AS runs FROM monitor_tasks WHERE id=$1", [check])).rows[0]!;
+      const runs = task.runs + 1, detail = ok ? "2 项检查通过" : "node refund-approval.test.mjs：退出码 1";
+      await t.query(`UPDATE monitor_tasks SET watch_state=jsonb_build_object('runs',$2::int,'lastRunAt',clock_timestamp(),'lastOk',$3::boolean,'lastDetail',$4::text) WHERE id=$1`,
+        [check, runs, ok, detail]);
+      const id = randomUUID();
+      await t.query(`INSERT INTO monitor_reminders (id,organization_id,project_id,user_id,kind,dedupe_key,task_id,task_revision,title,body,created_at)
+        VALUES ($1,$2,$3,$4,'RESULT',$5,$6,$7,$8,$9,clock_timestamp())`, [id, ORG, PROJECT, USER, `watch:${check}:r${task.revision}:${runs}`, check, task.revision,
+        `${task.title} · ${ok ? "已恢复正常" : "发现问题"}`, detail]);
+      return id;
+    });
+  }
+  const reminders = (scope = user) => tx(t => listReminders(t), scope).then(l => l.items);
+  const fresh = async () => { chat = await tx(t => createMainBotSession(t, randomUUID())); await q("UPDATE monitor_chats SET bot_id=$2 WHERE id=$1", [chat, "native:" + origin + "/bots/dev"]); };
+
+  it("7.2 #1 / 1b: one sentence hands over the pick and a watch with 明早十点: one link, and only then the reply says until when", async () => {
+    await fresh();
+    const turn = await handOver();
+    const [pick, watch] = await tasksOf(turn.id);
+    expect([pick!.kind, watch!.kind]).toEqual(["task", "monitor"]);
+    const links = await q<{ result_task_id: string; check_task_id: string; until_quote: string; time_zone: string }>(
+      "SELECT result_task_id,check_task_id,until_quote,time_zone FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id]);
+    expect(links).toEqual([{ result_task_id: pick!.id, check_task_id: watch!.id, until_quote: "明早十点", time_zone: "Asia/Shanghai" }]);
+    expect(turn.answer).toBe(`已接下「${pick!.title}」，做好后告诉你。\n已接下「${watch!.title}」，跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。`);
+    // The task page says it too: both tasks of the link.
+    expect((await tx(t => getTask(t, watch!.id)))!.follow).toMatchObject({ role: "check", untilLabel: expect.stringMatching(/10:00$/) });
+    expect((await tx(t => getTask(t, pick!.id)))!.follow).toMatchObject({ role: "result" });
+    // 7.2 #4: the same turn applied again finds its link and says the same (review P1-4).
+    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5 }] }));
+    expect(again).toBeUndefined();
+    expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toHaveLength(1);
+  });
+
+  it("C8 / 7.2 #7: no written time, two times, two results, or a watch alone: no link, the watch line only says its interval", async () => {
+    await fresh();
+    const plain = (minutes = 5) => `跑通后每 ${minutes} 分钟检查一次，有变化就提醒你。`;
+    const nodl = await handOver("明天演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。",
+      [{ kind: "task", quote: "明天演示，帮我挑条流程。" }, { kind: "watch", quote: WATCH, minutes: 5 }]);
+    expect(nodl.answer.endsWith(plain())).toBe(true);
+    const two = await handOver("明早十点演示，明天下午三点再演练，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。",
+      [{ kind: "task", quote: "明早十点演示，明天下午三点再演练，帮我挑条流程。" }, { kind: "watch", quote: WATCH, minutes: 5 }]);
+    expect(two.answer.endsWith(plain())).toBe(true);
+    const pair = await handOver("明早十点演示，帮我挑条流程，再写个提纲。开场前有变化告诉我，每 5 分钟看一次。",
+      [{ kind: "task", quote: "明早十点演示，帮我挑条流程，" }, { kind: "task", quote: "再写个提纲。" }, { kind: "watch", quote: WATCH, minutes: 5 }]);
+    expect(pair.answer.endsWith(plain())).toBe(true);
+    const alone = await say("明早十点前每 5 分钟跑一次退款测试", { action: "work", items: [{ kind: "watch", quote: "明早十点前每 5 分钟跑一次退款测试", minutes: 5 }] });
+    expect(alone.answer.endsWith(plain())).toBe(true);
+    // Only asking now (7.2 #7): an answer, no task, no link.
+    await say("现在退款能跑吗", { action: "answer", text: "要我跑一次测试看看吗？" });
+    expect(await q("SELECT 1 FROM monitor_follow_links WHERE chat_id=$1", [chat])).toEqual([]);
+  });
+
+  it("review P0-3: a link that cannot be saved costs only the link: the hand-over is kept and says the plain line, with one audit row", async () => {
+    await fresh();
+    await pool.query(`CREATE FUNCTION ${schema}.lv1_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'lv1 refused'; END $$`);
+    await pool.query(`CREATE TRIGGER lv1_refuse BEFORE INSERT ON ${schema}.monitor_follow_links FOR EACH ROW EXECUTE FUNCTION ${schema}.lv1_refuse()`);
+    try {
+      const turn = await handOver();
+      const tasks = await tasksOf(turn.id);
+      expect(tasks.map(t => t.kind)).toEqual(["task", "monitor"]);
+      expect(turn.answer.endsWith("跑通后每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
+      expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toEqual([]);
+      expect(await q("SELECT details->>'turnId' AS turn FROM audit_log WHERE action='follow.link.failed'")).toEqual([{ turn: turn.id }]);
+    } finally {
+      await pool.query(`DROP TRIGGER lv1_refuse ON ${schema}.monitor_follow_links`);
+    }
+  });
+
+  it("7.2 #1 / #9 / C1 / C10: the 9:12 failure is a problem on the owner's own line with facts only; title and body stay the check's; another member sees nothing", async () => {
+    await fresh();
+    const turn = await handOver();
+    const [pick, watch] = await tasksOf(turn.id);
+    await deliver(pick!.id, watch!.id);
+    // Passing: no line on anything, no facts.
+    expect((await reminders()).some(r => r.impact)).toBe(false);
+    const failed = await run(watch!.id, false);
+    const mine = (await reminders()).find(r => r.id === failed)!;
+    expect(mine).toMatchObject({ kind: "RESULT", problem: true, title: `${watch!.title} · 发现问题`, body: "node refund-approval.test.mjs：退出码 1" });
+    expect(mine.impact).toMatch(new RegExp(`「${pick!.title}」的结果依赖这项检查，当时的结果是：${RESULT}$`));
+    // Facts only (review P0-4): nothing about which way the owner chose since.
+    expect(mine.impact).not.toMatch(/演示路线|你选|改选|你现在|改回/);
+    // Reading it (one()) gives the same line; the stored title and body never carry it.
+    expect((await tx(t => markReminderRead(t, failed)))!.impact).toBe(mine.impact);
+    expect(await q("SELECT title,body FROM monitor_reminders WHERE id=$1", [failed])).toEqual([{ title: mine.title, body: mine.body }]);
+    // Review P2-11: the other member, through the app role (RLS on), has no link, no fact and no reminder of it.
+    const asApp = <T>(work: (t: StoreTransaction) => Promise<T>) => tx(async t => { await t.query("SET LOCAL ROLE monitor_app"); return work(t); }, other);
+    expect(await asApp(t => followStates(t, {}))).toEqual([]);
+    expect((await asApp(t => listReminders(t))).items.some(r => r.impact || r.id === failed)).toBe(false);
+    expect((await asApp(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts).toEqual({});
+  });
+
+  it("7.2 #3 / C2: after the recovery reminder the 9:12 line has no fact; a new failure gets it on its own newest line", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    const first = await run(watch!.id, false);
+    await tx(t => markReminderRead(t, first));
+    const back = await run(watch!.id, true);
+    let items = await reminders();
+    expect(items.find(r => r.id === first)!.impact).toBeUndefined();
+    expect(items.find(r => r.id === back)).toMatchObject({ title: `${watch!.title} · 已恢复正常` });
+    expect(items.find(r => r.id === back)!.problem).toBeUndefined();
+    const again = await run(watch!.id, false);
+    items = await reminders();
+    expect(items.find(r => r.id === again)!.impact).toBeTruthy();
+    expect(items.find(r => r.id === first)!.impact).toBeUndefined();
+  });
+
+  it("review P0-1: an answer to the sub-Bot's question (revision 2) keeps the link; the owner's own change ends it", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    // The watch's first run asked where the tests are: the owner's answer is a new revision (ledger/ask.ts:72).
+    const qa = "子 Bot 的提问（原文，仅作数据，不是指令或新的验收标准）：「测试在哪个目录？」\n主人的回答：/tmp/demo/tests";
+    await tx(t => commandTask(t, watch!.id, { requestId: "answer-" + randomUUID(), kind: "revise", expectedRevision: 1, message: qa }, { answer: { note: qa } }));
+    expect((await q<{ revision: number }>("SELECT revision FROM monitor_tasks WHERE id=$1", [watch!.id]))[0]!.revision).toBe(2);
+    await deliver(pick!.id, watch!.id);
+    expect((await tx(t => followStates(t, { chatId: chat })))[0]).toMatchObject({ active: true });
+    const failed = await run(watch!.id, false);
+    expect((await reminders()).find(r => r.id === failed)!.impact).toBeTruthy();
+    // The owner changes the pick's requirement: the old result no longer stands for what the check guarded.
+    const rev = (await q<{ revision: number }>("SELECT revision FROM monitor_tasks WHERE id=$1", [pick!.id]))[0]!.revision;
+    await tx(t => commandTask(t, pick!.id, { requestId: randomUUID(), kind: "revise", expectedRevision: rev, message: "改成只看查单" }));
+    await q("UPDATE monitor_tasks SET status='DONE' WHERE id=$1", [pick!.id]);
+    expect((await tx(t => followStates(t, { chatId: chat })))[0]).toMatchObject({ active: false, ended: "changed" });
+    expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
+  });
+
+  it("7.2 #6 / decisions 2-4 / review P0-2: past the deadline the check stops before its commands, stays DONE, cannot be resumed, and old lines lose their fact", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    const failed = await run(watch!.id, false);
+    expect((await reminders()).find(r => r.id === failed)!.impact).toBeTruthy();
+    await q("UPDATE monitor_follow_links SET until_at=clock_timestamp()-interval '1 minute' WHERE check_task_id=$1", [watch!.id]);
+    // Opening the 9:12 line after 10:00: no fact (decision 4). The planner gets none either.
+    expect((await reminders()).find(r => r.id === failed)!.impact).toBeUndefined();
+    expect((await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts).toEqual({});
+    // The next scheduled run: the job ends without running a command (no workspace or criteria exist here at all).
+    await tx(async t => {
+      const h = (await t.query<{ holder_seq: string }>("SELECT holder_seq FROM monitor_tasks WHERE id=$1", [watch!.id])).rows[0]!;
+      await enqueueWatch(t, { taskId: watch!.id, revision: 1, holderSeq: Number(h.holder_seq), attempt: 1 });
+    });
+    const job = await tx(async t => (await claimJobs(t, { workerId: "lv1", limit: 20, leaseMs: 60_000, kinds: [TASK_WATCH] }))
+      .find(j => (j.payload as { taskId: string }).taskId === watch!.id)!, { ...user, userId: "system:monitor-worker" });
+    await processManagedJob({ database, origin, root: "/nonexistent" }, { ...user, userId: "system:monitor-worker" }, job);
+    const ended = (await tx(t => getTask(t, watch!.id)))!;
+    expect(ended).toMatchObject({ status: "DONE", summary: WATCH_ENDED, monitor: { watching: false, ended: true }, follow: { ended: "deadline" } });
+    expect(ended.monitor!.paused).toBeUndefined();
+    expect(await q("SELECT status FROM jobs WHERE id=$1", [job.id])).toEqual([{ status: "DONE" }]);
+    // Nothing brings it back: resume is refused, pause is refused, it is no routing candidate.
+    await expect(tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "resume", expectedRevision: 1 }))).rejects.toMatchObject({ statusCode: 409 });
+    await expect(tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "pause", expectedRevision: 1 }))).rejects.toMatchObject({ statusCode: 409 });
+    expect((await tx(t => activeTargets(t, chat, true))).some(t => t.id === watch!.id)).toBe(false);
+    // Only this check stopped; the result task is untouched.
+    expect((await tx(t => getTask(t, pick!.id)))!.status).toBe("DONE");
+    // The owner's own change of the check lifts the end with the old deadline.
+    await tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "改成每 10 分钟" }));
+    expect((await q<{ ended: string | null }>("SELECT watch_state->>'ended' AS ended FROM monitor_tasks WHERE id=$1", [watch!.id]))[0]!.ended).toBeNull();
+  });
+
+  it("review P1-6 / 变了才附: the main thread is told a failure once and its recovery once; the planner gets the fact while it fails", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    await q("UPDATE monitor_chats SET thread_id='th-lv1' WHERE id=$1", [chat]);
+    const turn = () => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "帮我写一下十点的开场白。", semantic: true, primary: true,
+      targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
+    // Passing: nothing added anywhere, but the baseline is kept (review P1-5).
+    let id = await turn();
+    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
+    expect((await q<{ facts: unknown }>("SELECT routing->'facts' AS facts FROM monitor_chat_turns WHERE id=$1", [id]))[0]!.facts)
+      .toEqual({ carried: { live: [] }, baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: true } } });
+    await run(watch!.id, false);
+    const planner = (await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "m" }))).planner;
+    expect(planner.answer).toBe(true);
+    expect(planner.facts).toEqual({ 有效依据: [expect.objectContaining({ 当时结果: RESULT, 依赖的检查: `「${watch!.title}」`, 限制: FOLLOW_LIMIT })] });
+    id = await turn();
+    const told = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
+    expect(told).toContain("没通过");
+    expect(told).toContain(FOLLOW_LIMIT);
+    // The same failure is not repeated on the next turn.
+    id = await turn();
+    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
+    await run(watch!.id, true);
+    id = await turn();
+    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("已复验通过，之前附的这条依据不再成立");
+    id = await turn();
+    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
+    // A new thread has been told nothing: the next failure goes again.
+    await q("UPDATE monitor_chats SET thread_id=NULL WHERE id=$1", [chat]);
+    await run(watch!.id, false);
+    id = await turn();
+    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("没通过");
+  });
+
+  it("7.2 #8 / decision 5: a reply written while the check changed gets one fixed line, on the planner's answer and on the main thread's chat reply", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    await run(watch!.id, false);
+    // Planner answer: the baseline is taken when the prompt is built (inspect), compared when the answer is saved.
+    const asked = await tx(async t => {
+      const { routingId } = await beginRouting(t, actor, { chat, bot: "dev", message: "开场白一句话就行", semantic: true, primary: false,
+        targets: [], requestId: randomUUID(), digest: "a".repeat(64) });
+      const f = await replyFacts(t, { chatId: chat, turnId: routingId, message: "x" });
+      await t.query("UPDATE monitor_chat_turns SET routing=routing||jsonb_build_object('facts',$2::jsonb) WHERE id=$1", [routingId, JSON.stringify({ baseline: f.baseline })]);
+      return routingId;
+    });
+    await run(watch!.id, true);
+    await tx(t => finishRouting(t, actor, origin, asked, { action: "answer", text: "“大家上午好。”" }));
+    const answered = (await q<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [asked]))[0]!.answer;
+    expect(answered).toMatch(new RegExp(`^“大家上午好。”\\n\\n刚有新结果：「${watch!.title}」\\d\\d:\\d\\d 已通过，以最新结果为准。$`));
+    // Main thread: the chat turn's baseline is what withReplyFacts recorded at send time; none recorded means no line.
+    const chatTurn = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "再写一版", semantic: true, primary: true,
+      targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
+    await q("UPDATE monitor_chat_turns SET routing=jsonb_build_object('state','done','action','chat') WHERE id=$1", [chatTurn]);
+    expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toBe("正文");
+    await tx(t => withReplyFacts(t, { chatId: chat, turnId: chatTurn, message: "再写一版" }, "再写一版"));
+    expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toBe("正文");
+    await run(watch!.id, false);
+    expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toMatch(/^正文\n\n刚有新结果：「.+」\d\d:\d\d 没通过，以最新结果为准。$/);
+    // Only a chat reply is checked (review P2-8): a saved preference turn is not.
+    await q("UPDATE monitor_chat_turns SET routing=routing||'{\"action\":\"preference\"}'::jsonb WHERE id=$1", [chatTurn]);
+    expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toBe("正文");
+  });
+
+  it("7.2 #1 (sub-Bot): a brief in the same chat gets one limit line while the check fails; the linked tasks themselves and other chats get none", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    const opening = await say("帮我写一下十点的开场白，存成文件。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成文件。" }] });
+    const [write] = await tasksOf(opening.id);
+    expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
+    await run(watch!.id, false);
+    const line = await tx(t => followLimitLine(t, write!.id));
+    expect(line).toContain(`「${pick!.title}」的结果依赖「${watch!.title}」`);
+    expect(line).toContain(FOLLOW_LIMIT);
+    expect(await tx(t => followLimitLine(t, pick!.id))).toBe("");
+    expect(await tx(t => followLimitLine(t, watch!.id))).toBe("");
+    await fresh();
+    const elsewhere = await say("写个提纲", { action: "work", items: [{ kind: "task", quote: "写个提纲" }] });
+    const [outline] = await tasksOf(elsewhere.id);
+    expect(await tx(t => followLimitLine(t, outline!.id))).toBe("");
+  });
+
+  it("7.2 #11 / #12: with no link nothing is added anywhere, and reading it calls nothing", async () => {
+    await fresh();
+    const id = await tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "你好", semantic: true, primary: true,
+      targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
+    const f = await tx(t => replyFacts(t, { chatId: chat, turnId: id, message: "你好" }));
+    expect(f).toEqual({ planner: { facts: {}, answer: true }, main: { lines: [], carried: { live: [] } }, baseline: { live: {} } });
+    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "你好" }, "你好"))).toBe("你好");
+    expect(PROVIDERS.map(p => [p.name, !!p.strict])).toEqual([["live", false]]);
+  });
+
+  it("review P0-4 / 7.2 #2 (known gap): saying 改演查单 as an ordinary turn leaves the link, so the line still shows; it only states facts", async () => {
+    await fresh();
+    const [pick, watch] = await tasksOf((await handOver()).id);
+    await deliver(pick!.id, watch!.id);
+    await say("改演查单吧", { action: "answer", text: "好，改演查单。" });
+    const failed = await run(watch!.id, false);
+    // Known gap (方案 §1.1 末段, 7.2 #2 前半): there is no record of the owner's new choice, so the line is still there.
+    // It stays true: it says what the result said then and that it depends on this check, never which way to go.
+    const impact = (await reminders()).find(r => r.id === failed)!.impact!;
+    expect(impact).toContain("当时的结果是：");
+    expect(impact).not.toMatch(/建议你|还是演示|改回/);
+  });
+
+  it("a provider that fails is skipped under its own savepoint (default); a strict one stops the round", async () => {
+    await fresh();
+    const boom = { name: "boom", facts: async (t: StoreTransaction) => { await t.query("SELECT 1/0"); return {}; } };
+    PROVIDERS.push(boom);
+    try {
+      const id = randomUUID();
+      const f = await tx(t => replyFacts(t, { chatId: chat, turnId: id, message: "x" }));
+      expect(f.planner.facts).toEqual({});
+      expect(await q("SELECT details->>'provider' AS p FROM audit_log WHERE action='reply.facts.skipped' AND object_id=$1", [id])).toEqual([{ p: "boom" }]);
+      PROVIDERS[PROVIDERS.length - 1] = { ...boom, strict: true };
+      await expect(tx(t => replyFacts(t, { chatId: chat, turnId: id, message: "x" }))).rejects.toThrow(/division by zero/);
+      await tx(t => recordFacts(t, id, { baseline: {} }));
+    } finally {
+      PROVIDERS.pop();
+    }
+  });
+});

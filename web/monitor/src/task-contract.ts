@@ -141,6 +141,18 @@ export interface TaskView {
   tokens?: { used: number; budget: number; left: number; estimated: boolean };
   // 2026-12-17: how many work items the task has and its newest one (the list row's second line).
   work?: { total: number; latest?: WorkLatest };
+  // Liveliness v1: this task is the result or the check of one hand-over's follow-up (until the time the owner wrote).
+  follow?: TaskFollowView;
+}
+
+/** Liveliness v1: a result that depends on a new local check of the same hand-over, until the owner's deadline. */
+export interface TaskFollowView {
+  role: "result" | "check";
+  /** The deadline (ISO) and the same in words, counted from now (今天 10:00, 明天 10:00). */
+  until: string;
+  untilLabel: string;
+  /** Why it no longer holds: the deadline passed, the check or the result stopped, or the owner changed either. */
+  ended?: "deadline" | "stopped" | "changed";
 }
 
 /** R7: one step of the current attempt, as the sub-session shows it. */
@@ -224,6 +236,8 @@ export interface TaskMonitorView {
   // Short, user-facing line about the last run.
   lastDetail?: string;
   nextAt?: string;
+  // Liveliness v1: the time the owner wrote has passed and the checks stopped for good (not paused: nothing resumes it).
+  ended?: true;
 }
 
 export interface TaskAcceptanceEvidence {

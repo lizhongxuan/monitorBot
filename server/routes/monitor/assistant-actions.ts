@@ -10,6 +10,7 @@ import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requireRoles, SECRET } from "./shared.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
+import { linkHandOver } from "../../monitor/follow-links.ts";
 
 export interface Candidate {
   id:string; revision:number; title:string; receipt:string; status:string; summary:string; spec:string;
@@ -142,10 +143,14 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
         ...(item.kind==="watch" ? {kind:"monitor",everyMinutes:item.minutes} : {})},botId,goal,undefined,sources.map(independentInput));
       ids.push(task.id);
       const sourceNote=sources.map(file=>file.name+" 第 "+file.revision+" 版").join("、");
+      // Liveliness v1 (C8): a watch says its interval; the deadline is added below only once its link is saved.
       lines.push("已接下「"+task.title+"」，"+(sourceNote ? "会用 "+sourceNote+"的副本，保留原文件。" :
-        item.kind==="watch" ? "会先验证检查方式。" : "做好后告诉你。"));
+        item.kind==="watch" ? "跑通后每 "+item.minutes+" 分钟检查一次，有变化就提醒你。" : "做好后告诉你。"));
     }
   }
+  // Liveliness v1: one task and one watch with a time the owner wrote: the result depends on the check until then.
+  const follow=await linkHandOver(tx,{turnId:row.id,chatId:row.chat_id,message:row.message,items,ids});
+  if (follow) lines[follow.index]=follow.line;
   return {answer:lines.join("\n"),refs,ids};
 }
 
