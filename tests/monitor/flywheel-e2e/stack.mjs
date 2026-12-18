@@ -124,7 +124,8 @@ export async function withStack(out, work, options = {}) {
     relay = createServer(async (req, res) => {
       const rec = { at: new Date().toISOString(), method: req.method, url: req.url };
       try {
-        assert.equal(req.headers.authorization, "Bearer " + proxyToken);
+        // The error message never repeats the token (it ended up in relay.jsonl before).
+        assert(req.headers.authorization === "Bearer " + proxyToken, "wrong or missing relay token");
         assert(["/v1/models", "/v1/chat/completions"].includes(req.url.split("?")[0]), "unexpected route " + req.url);
         const chunks = [];
         for await (const c of req) chunks.push(c);

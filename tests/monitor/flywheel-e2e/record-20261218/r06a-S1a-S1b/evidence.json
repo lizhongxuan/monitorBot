@@ -1,0 +1,153 @@
+[
+  {
+    "scenario": "S1a",
+    "taskId": "1695a0c7-f9f7-470d-9f44-844a74fc18fa",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "1695a0c7-f9f7-470d-9f44-844a74fc18fa_r1_a1",
+        "thread": "b7e3b30b-799d-4d65-a974-44da2f1e08b8",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "1695a0c7-f9f7-470d-9f44-844a74fc18fa_r1_a2",
+        "thread": "b7e3b30b-799d-4d65-a974-44da2f1e08b8",
+        "rev": 1,
+        "attempt": 2,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:DONE",
+      "improve#r1.1.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "cf6d9a73-cc53-42e8-978d-6638f2362b30",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 audit.md#f2ae5f0ff936",
+          "✓node {checks}/check.mjs 退出码为 0",
+          "✗逐组核对保留行和待核对行#31ae548ab4e5：从数据表首条记录算起，第1行错选，第2行误送核对。请按组复核。"
+        ]
+      },
+      {
+        "id": "8a7de315-595e-46cb-aeed-4c9ab51b62c6",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 audit.md#f2ae5f0ff936",
+          "✓node {checks}/check.mjs 退出码为 0",
+          "✓逐组核对保留行和待核对行#22ae36be925d"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "030f001f-a3af-41b9-845e-26dd62f11de9",
+        "kind": "RESULT",
+        "key": "task:1695a0c7-f9f7-470d-9f44-844a74fc18fa:r1:DONE",
+        "title": "客户取最新行标并标注缺失 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "eb9b09f8-990a-4228-91a9-b56875aaf18d",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "X2",
+        "X4",
+        "X6"
+      ],
+      "review": [
+        "X3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "f2ae5f0ff93690a75c7c3673070ea5cf3c2802048c07651ae098f7b87186b506",
+    "sha_at_delivery": "22ae36be925d709e6ff8084270ccc26aff5aa5a814cb8db91f877ba77b7dd770",
+    "mainMessage": "客户取最新行标并标注缺失 · 已完成\n\n独立验收通过（3 项检查）\n产物：/private/tmp/flya-BekjQB/workspace/1695a0c7-f9f7-470d-9f44-844a74fc18fa/audit.md、/private/tmp/flya-BekjQB/workspace/1695a0c7-f9f7-470d-9f44-844a74fc18fa/result.jso",
+    "screenshot": "/tmp/flya-r06a/shots/S1a-result.png",
+    "injected": false,
+    "ms": 90114
+  },
+  {
+    "scenario": "S1b",
+    "taskId": "ab988171-045a-4211-8d89-ada3655135f3",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "ab988171-045a-4211-8d89-ada3655135f3_r1_a1",
+        "thread": "6690efb2-5004-4f11-aad5-9fc2fa84653c",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:INVALID",
+      "assign#r1.0.2:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "a8904ef2-1a87-4a62-9621-022c9b5dc218",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓node {checks}/check.mjs 退出码为 0",
+          "✓逐组核对保留行和待核对行#b9b84538c562"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "5d45c02f-232f-4354-af49-8196f50f0234",
+        "kind": "RESULT",
+        "key": "task:ab988171-045a-4211-8d89-ada3655135f3:r1:DONE",
+        "title": "客户表取最新行标 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "e42e2ad9-be79-4b71-bc22-03dc10bdf357",
+    "reply": "好，我来做「按客户分组」，做好告诉你。",
+    "expected": {
+      "keep": [
+        "Y2",
+        "Y4",
+        "Y6"
+      ],
+      "review": [
+        "Y3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "b9b84538c562bca59589fd55f309ce25c30c67dabc1358dd647074215a39dc5a",
+    "sha_at_delivery": "b9b84538c562bca59589fd55f309ce25c30c67dabc1358dd647074215a39dc5a",
+    "mainMessage": "客户表取最新行标 · 已完成\n\n独立验收通过（2 项检查）\n产物：/private/tmp/flya-BekjQB/workspace/ab988171-045a-4211-8d89-ada3655135f3/result.json\n\n打开 result.json\n14:46\n14:46",
+    "screenshot": "/tmp/flya-r06a/shots/S1b-result.png",
+    "injected": false,
+    "specHead": "用户在主会话里最后说：「按客户分组，按更新时间取最新，时间相同时取序号最小，缺失",
+    "ms": 60079
+  }
+]

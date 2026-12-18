@@ -1,0 +1,25 @@
+[2026-12-18T06:44:12.057Z] stack up http://127.0.0.1:62229 omb http://127.0.0.1:61946 model deepseek-flash
+[2026-12-18T06:44:12.374Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T06:44:12.371Z"}
+[2026-12-18T06:44:12.427Z] main bot 200 {"state":"ok"}
+[2026-12-18T06:44:12.491Z] scenario S1a start
+[2026-12-18T06:44:12.873Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn eb9b09f8-990a-4228-91a9-b56875aaf18d READY
+[2026-12-18T06:44:12.882Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:45:12.929Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:45:20.434Z] task T-000001 CHECKING/NONE/r1a1 这台电脑没有可用沙箱：验收要在沙箱外、以你的权限运行子 Bot 写的命令，请在任务卡上同意一次（只对这一版需求有效）
+[2026-12-18T06:45:24.938Z] task T-000001 QUEUED/FAILED/r1a1 第 1 次返工，交给子 Bot「数据核对助手」（v1）
+[2026-12-18T06:45:26.440Z] task T-000001 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T06:45:30.942Z] task T-000001 DONE/PASSED/r1a2 独立验收通过（3 项检查）
+[2026-12-18T06:45:42.606Z] scenario S1a done
+[2026-12-18T06:45:42.607Z] scenario S1b start
+[2026-12-18T06:45:42.898Z] said "你好，等下我发你一张客户表，按规则挑行。" turn 364cba1a-54b6-4dcc-9b63-6b72459fb295 WORKING
+[2026-12-18T06:45:46.201Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn e42e2ad9-be79-4b71-bc22-03dc10bdf357 READY
+[2026-12-18T06:45:46.202Z] task T-000002 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:46:13.275Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:46:23.785Z] task T-000002 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-18T06:46:29.794Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（2 项检查）
+[2026-12-18T06:46:42.686Z] scenario S1b done
+[2026-12-18T06:46:42.686Z] scenario S2 start
+[2026-12-18T06:46:42.980Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn f408c00e-cf52-4459-a470-8db7dfd836e9 READY
+[2026-12-18T06:46:42.988Z] task T-000003 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:46:54.993Z] task T-000003 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:49:16.131Z] task T-000003 RUNNING/FAILED/r1a2 正在执行
