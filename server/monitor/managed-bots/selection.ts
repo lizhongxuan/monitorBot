@@ -99,11 +99,14 @@ export const selectionContract = (path: string) =>
  * judges a file's rows, the plan's own checks may still ask that it exists or contains a text, but not judge its
  * shape or read it in a script. These are the plan's problems, sent back to the main Bot as a correction.
  */
-export function selectionClashes(plan: { checks: { kind: string; path?: string }[]; files?: { name: string; content: string }[] }, path: string): string[] {
+export function selectionClashes(plan: { checks: { kind: string; path?: string; field?: string; equals?: unknown }[]; files?: { name: string; content: string }[] }, path: string): string[] {
   const shape = `${path} 由服务端按 {"keep":[...],"review":[...],"ask":false} 独立核对`;
+  // A check that agrees with that shape (ask is false) is harmless and kept.
+  const agrees = (c: { kind: string; field?: string; equals?: unknown }) => ["file_exists", "file_contains", "row_selection"].includes(c.kind)
+    || (c.kind === "json_field" && c.field === "ask" && c.equals === false);
   const out: string[] = [];
   for (const [i, c] of plan.checks.entries())
-    if (c.path === path && !["file_exists", "file_contains", "row_selection"].includes(c.kind)) out.push(`acceptance.checks[${i}]: ${shape}，不要再用 ${c.kind} 检查它（可以删掉这条）`);
+    if (c.path === path && !agrees(c)) out.push(`acceptance.checks[${i}]: ${shape}，不要再用 ${c.kind} 检查它（可以删掉这条）`);
   const name = path.split("/").at(-1)!;
   for (const f of plan.files ?? [])
     if (f.content.includes(name)) out.push(`acceptance.files（${f.name}）读了 ${path}：${shape}，检查脚本里不要再读它（这条检查可以删掉），brief 里也照这个格式交代`);

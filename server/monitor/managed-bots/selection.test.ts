@@ -102,9 +102,12 @@ describe("frozen row selection", () => {
     const plan = (checks: { kind: string; path?: string }[], files: { name: string; content: string }[] = []) => ({ checks, files });
     expect(selectionClashes(plan([{ kind: "file_exists", path: "result.json" }, { kind: "file_contains", path: "result.json" },
       { kind: "csv_header", path: "other.csv" }], [{ name: "check.mjs", content: "read('other.csv')" }]), "result.json")).toEqual([]);
-    const clashes = selectionClashes(plan([{ kind: "json_field", path: "result.json" }, { kind: "csv_header", path: "result.json" }],
+    const clashes = selectionClashes(plan([{ kind: "json_field", path: "result.json", field: "rows" } as never, { kind: "csv_header", path: "result.json" }],
       [{ name: "check.mjs", content: "JSON.parse(readFileSync('result.json'))" }]), "result.json");
     expect(clashes).toHaveLength(3);
+    // A check that agrees with the shape (ask is false) stays.
+    expect(selectionClashes(plan([{ kind: "json_field", path: "result.json", field: "ask", equals: false } as never]), "result.json")).toEqual([]);
+    expect(selectionClashes(plan([{ kind: "json_field", path: "result.json", field: "ask", equals: true } as never]), "result.json")).toHaveLength(1);
     expect(clashes.join("\n")).toContain('{"keep":[...],"review":[...],"ask":false}');
     expect(selectionContract("out/r.json")).toContain('{"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}');
   });

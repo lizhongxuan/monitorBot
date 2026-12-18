@@ -283,7 +283,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     return { files, reply: "已完成，自检通过" };
   };
 
+  // Every test here runs as one member on one day, so the default daily cap (300 plans and runs) ran out before
+  // the last tests (row_selection, then D3 once the flywheel tests were added). Tests about the cap set it themselves.
+  const savedDailyLimit = process.env.MONITOR_TASK_DAILY_LIMIT;
   beforeAll(async () => {
+    process.env.MONITOR_TASK_DAILY_LIMIT = "100000";
     root = await realpath(await mkdtemp(join(tmpdir(), "pa05-root-")));
     await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
@@ -306,6 +310,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   }, 30_000);
 
   afterAll(async () => {
+    if (savedDailyLimit === undefined) delete process.env.MONITOR_TASK_DAILY_LIMIT; else process.env.MONITOR_TASK_DAILY_LIMIT = savedDailyLimit;
     if (app) await app.close();
     fake.server.close();
     await rm(root, { recursive: true, force: true });
