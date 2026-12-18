@@ -192,15 +192,17 @@ try {
   await asMessage;
   assert.equal(answers.length, 0);
 
-  // Allow: answered once even on a double click; the card goes away.
+  // Allow: answered once even on a double click; the card turns into 「你答了：…」 in place (X25/H1), not a moni line.
   await merge.getByRole("button", { name: "同意本次" }).dblclick();
-  await page.locator(".mb-notice").getByText(/T-000003「合并 feat\/export」：已同意本次/).waitFor();
+  await merge.getByText("你答了：同意本次").waitFor();
+  assert.match(await merge.getAttribute("class"), /ended/);
   assert.equal(answers.filter(a => a.id === uid(3)).length, 1);
   assert.deepEqual(answers[0], { id: uid(3), cid: uid(103), behavior: "allow" });
-  await merge.waitFor({ state: "detached" });
-  // Deny.
+  // X25: no main-session line, no executor name, after a card is answered.
+  assert.equal(await page.locator(".mb-notice").filter({ hasText: /已同意本次|会接着处理|替你答了/ }).count(), 0);
+  // Deny: the card turns into 「你答了：拒绝」 in place, no moni line.
   await plain.getByRole("button", { name: "拒绝" }).click();
-  await page.locator(".mb-notice").getByText(/T-000004「清理临时文件」：已拒绝/).waitFor();
+  await plain.getByText("你答了：拒绝").waitFor();
   assert.equal(answers.at(-1).behavior, "deny");
   // 「自己写」 opens the answer box on the card; the written answer goes as the answer.
   await cal.getByRole("button", { name: "自己写" }).click();
@@ -208,7 +210,8 @@ try {
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "自己写回答");
   await box.fill("只要工作日历里的会议");
   await cal.getByRole("button", { name: "提交回答" }).click();
-  await cal.waitFor({ state: "detached" });
+  // X25/H1: the written answer turns the card into 「你答了：…」 in place, no moni line.
+  await cal.getByText("你答了：只要工作日历里的会议").waitFor();
   assert.deepEqual(answers.at(-1), { id: uid(9), cid: uid(109), behavior: "answer", message: "只要工作日历里的会议" });
   // Expiry: the card turns into "已过期" and cannot be answered (its choices are gone).
   await web.getByText("已过期", { exact: true }).waitFor({ timeout: 30000 });
@@ -219,13 +222,14 @@ try {
   if (shots) await page.screenshot({ path: shots + "/1440-main-expired.png" });
   await web.getByRole("button", { name: "知道了" }).click();
   await web.waitFor({ state: "detached" });
-  // One card left: typing its choice answers it at once, and moni says which card it answered.
+  // One card left: typing its choice answers it at once, and the card shows 「你答了：…」 in place.
   await field().fill("算失败");
   await field().press("Enter");
-  await page.locator(".mb-notice").getByText("好的，已回答「跳过的 2 个用例要算失败吗」：算失败，告诉我。代码助手 会接着处理。").waitFor();
+  // X25/H1: typing the choice turns the card into 「你答了：…」 in place; no moni line, no executor name.
+  await skip.getByText("你答了：算失败，告诉我").waitFor();
   assert.deepEqual(answers.at(-1), { id: uid(8), cid: uid(108), behavior: "answer", message: "算失败，告诉我" });
   assert.equal(await field().inputValue(), "");
-  await skip.waitFor({ state: "detached" });
+  assert.equal(await page.locator(".mb-notice").filter({ hasText: /已回答|会接着处理/ }).count(), 0);
 
   // Pause one task: "暂停中…" until PAUSED; the other task keeps running.
   assert.equal(await stateOf("订单导出"), "运行中");
