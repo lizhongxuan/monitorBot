@@ -18,6 +18,8 @@ import { askAction, openAsk, respondAsk } from "./ledger/ask.ts";
 import { savePreference } from "./memory/preferences.ts";
 import { activeTargets, beginRouting, finishRouting } from "../routes/monitor/concurrent-messages.ts";
 import { planWork } from "../routes/monitor/assistant-actions.ts";
+import { readFacts } from "./flywheel/read.ts";
+import { reconcile } from "./flywheel/reconcile.ts";
 import { prefix } from "../routes/monitor/native-bots.ts";
 
 let n = 0;
@@ -380,6 +382,11 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("P0-01 / P0-13 record
       // Another item's words, moni's question and the quoted snapshot are not this task's owner's words.
       for (const not of [other, "两份表分别要怎么处理", "退款表只留金额列"]) expect(answer(not)).toEqual({ ok: { owner: "给不出能核对的出处，交给你答" } });
     }
+    // The read-only reconciliation links the hand-over (one goal, two items) back to this turn through the split map.
+    const [{ goal_id: goal }] = (await tx(t => t.query<{ goal_id: string }>("SELECT DISTINCT goal_id FROM monitor_tasks WHERE id=ANY($1::uuid[])",
+      [children.map(c => c.id)]))).rows as [{ goal_id: string }];
+    const facts = await database.transaction(user, async t => { await t.query("SET LOCAL ROLE monitor_app"); return readFacts(t, new Date(Date.now() + 60_000)); });
+    expect(reconcile(facts).rows.find(r => r.key === goal)).toMatchObject({ link: "linked" });
     // A retry of the same turn (the transaction ran again) gets the same two tasks and records nothing twice.
     // The row as finishRouting reads it back (jsonb puts "text" before "author").
     const row = { id: turn, chat_id: chat, message: said, reply_to: { text: "退款表只留金额列", author: "moni" } };

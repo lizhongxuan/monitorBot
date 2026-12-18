@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { reconcile, renderReconciliation, type Facts } from "./reconcile.ts";
+import { childRequestId } from "../dispatch-keys.ts";
 
 // Synthetic business rows, shaped like what read.ts SELECTs. Hours from T0.
 const T0 = new Date("2026-12-01T00:00:00Z");
 const at = (h: number) => new Date(T0.getTime() + h * 3_600_000);
 const LATER = at(24 * 10);
 const empty = (): Facts => ({ asOf: LATER, goals: [], tasks: [], events: [], revisions: [], criteria: [], verdicts: [], results: [], turns: [],
-  reports: [], runs: [], estimates: [], versions: [], samples: [], checkRuns: [], denials: [], plans: 0 });
+  reports: [], runs: [], estimates: [], versions: [], samples: [], checkRuns: [], denials: [], plans: 0,
+  sources: [], children: [], lessonHits: [], capabilities: [], firstDrafts: [], deliveries: [] });
+const turn = (id: string, requestId: string, h = 0) => ({ id, requestId, status: "READY", createdAt: at(h), action: null, routedTask: null, routingState: null });
 
 /** A small builder: each call adds the rows the server would have written for that step. */
 class World {
@@ -65,6 +68,102 @@ describe("the queue: one row per independent hand-over", () => {
     const w = new World().passed("a", "a", "R2");
     w.f.turns.push({ id: "t2", requestId: "R2", status: "READY", createdAt: at(0), action: null, routedTask: null, routingState: null });
     expect(reconcile(w.f).denominator.links.linked).toBe(1);
+  });
+});
+
+describe("R2b: E's split map and derived keys link a task back to its turn (C handover 5)", () => {
+  it("a split item, a card task and a routed split item link through monitor_dispatch_children or the derived key; an unmapped derived key is missing", () => {
+    const card = childRequestId("turn-c", "card", 1);
+    const w = new World().passed("a", "a", "dispatch-v1#task#aaa").passed("c", "c", card).passed("f", "f", "follow:turn-f:1")
+      .passed("x", "x", "dispatch-v1#task#orphan").passed("old", "old", "follow:turn-old:0");
+    w.f.turns.push(turn("turn-a", "client-request-a"), turn("turn-c", "client-c"), turn("turn-f", "client-f"), turn("turn-old", "client-old"));
+    w.f.children.push({ parent: "client-request-a", child: "dispatch-v1#task#aaa", protocol: "dispatch-v1" },
+      { parent: "follow:turn-f", child: "follow:turn-f:1", protocol: "follow-v1" });
+    const r = reconcile(w.f);
+    expect(Object.fromEntries(r.rows.map(x => [x.key, x.link]))).toEqual({ a: "linked", c: "linked", f: "linked", x: "missing", old: "linked" });
+  });
+});
+
+describe("R2b: who changed a delivered result comes from E's source rows", () => {
+  const delivered = () => {
+    const w = new World().passed("a");
+    w.f.revisions.push({ taskId: "a", revision: 2, createdAt: at(5) });
+    w.move("a", "DONE", "QUEUED", 5, 2, 1).move("a", "QUEUED", "RUNNING", 6, 2, 1).move("a", "RUNNING", "CHECKING", 7, 2, 1).checks("a", ["row_selection"], 2)
+      .verdict("a", "PASSED", 7, 1, 2).move("a", "CHECKING", "DONE", 7, 2, 1).result("a", "DONE", 8, 2);
+    return w;
+  };
+  it("the owner's words replacing what moni answered for them is a correction: F", () => {
+    const w = delivered();
+    w.f.sources.push({ taskId: "a", revision: 1, speaker: "user", role: "requirement", supersedes: [] },
+      { taskId: "a", revision: 2, speaker: "user", role: "requirement", supersedes: ["proxy_answer:p1"] });
+    const r = reconcile(w.f);
+    expect(r.rows[0]).toMatchObject({ verdict: "F", reasons: ["a 交付后被纠正"] });
+  });
+  it("the owner's words without what they replace, moni's reject and a revision nobody registered stay U (never counted as a mere addition)", () => {
+    for (const piece of [{ speaker: "user", role: "requirement", supersedes: [] }, { speaker: "assistant", role: "context", supersedes: [] }, undefined]) {
+      const w = delivered();
+      if (piece) w.f.sources.push({ taskId: "a", revision: 2, ...piece });
+      const r = reconcile(w.f);
+      expect(r.rows[0]!.verdict).toBe("U");
+      expect(r.rows[0]!.reasons.join()).toMatch(/交付后又改/);
+    }
+  });
+});
+
+describe("R2b: the configuration each attempt really ran comes from the delivery record", () => {
+  it("an earlier attempt resent at the default level is a fallback; one recorded without it is a known configuration", () => {
+    const f = new World().passed("a").f;
+    f.runs = [
+      { kind: "task", taskId: "a", revision: 1, attempt: 1, thread: "th", at: at(2), input: 50, output: 50 },
+      { kind: "task", taskId: "a", revision: 1, attempt: 2, thread: "th", at: at(3), input: 60, output: 60 },
+      { kind: "task", taskId: "a", revision: 1, attempt: 3, thread: "th", at: at(4), input: 80, output: 60 },
+    ];
+    f.events.push({ taskId: "a", revision: 1, attempt: 3, from: "RUNNING", to: "DONE", at: at(4) });
+    const sent = (attempt: number, seq: number, reason: string) => ({ taskId: "a", revision: 1, attempt, seq, reason, carry: "none", receipt: "accepted", at: at(attempt), lessons: [] });
+    f.deliveries = [sent(1, 1, "dispatch"), sent(1, 2, "level_fallback"), sent(2, 1, "rework")];
+    const u = reconcile(f).usage.tasks;
+    expect(u.unknown.fallback).toBe(1);
+    // Attempt 3 has no delivery row (made before 088) and is the current one: its native_run flag (false) is read as before.
+    expect(u.configUnknown).toBe(0);
+  });
+});
+
+describe("R2b: 学习 (design 3.3): does the same check item fail again the first time it applies to a new task", () => {
+  const CSV = "v1:csv_header", KEEP = "v1:row_selection.keep";
+  const world = () => {
+    const w = new World();
+    const managed = (id: string, h: number, cap = "orders") => { w.passed(id, id, "rq-" + id, h); w.f.capabilities.push({ taskId: id, capability: cap }); };
+    const draft = (taskId: string, h: number, items: Record<string, boolean>, attempt = 1) => w.f.firstDrafts.push({ taskId, revision: 1, attempt, at: at(h), items });
+    const sent = (taskId: string, h: number, carry: string, receipt: string, lessons: string[]) =>
+      w.f.deliveries.push({ taskId, revision: 1, attempt: 1, seq: 1, reason: "dispatch", carry, receipt, at: at(h), lessons: lessons.map(id => ({ id, clipped: false })) });
+    // Task old (before the lesson) and A (its source): A's first draft got the CSV header wrong, a lesson L is learned at hour 2.
+    managed("old", 0); draft("old", 0.5, { [CSV]: false });
+    managed("A", 1); draft("A", 2, { [CSV]: false });
+    w.f.lessonHits.push({ recordId: "L", capability: "orders", checkKey: CSV, taskId: "A", at: at(2) });
+    // New tasks of the same capability after that.
+    managed("B", 3); draft("B", 4, { [CSV]: false }); sent("B", 3, "new", "accepted", ["L"]);           // applies, fails again (a later fix still counts)
+    w.f.lessonHits.push({ recordId: "L", capability: "orders", checkKey: CSV, taskId: "B", at: at(4) });
+    managed("C", 5); draft("C", 6, { [CSV]: true }); sent("C", 5, "inherited", "accepted", ["L"]);      // applies, clean; delivery only inherited
+    managed("D", 7); sent("D", 7, "new", "accepted", ["L"]);                                            // no acceptance yet: 缺测
+    managed("E", 8); draft("E", 9, { [KEEP]: true }); sent("E", 8, "new", "accepted", ["L"]);          // cannot check CSV: L went where it does not apply
+    managed("F", 10); draft("F", 11, { [CSV]: true }); sent("F", 10, "new", "accepted", []);            // applies, clean, L not carried
+    managed("G", 12); draft("G", 13, { [CSV]: true });                                                  // applies, no delivery row (before 088)
+    managed("other", 3, "invoices"); draft("other", 4, { [CSV]: false });                                // another capability
+    return w;
+  };
+  it("counts the first applicable draft of each new task, with delivery, missing tests, scope and the excluded source apart", () => {
+    const l = reconcile(world().f).learning;
+    expect(l.items).toEqual([expect.objectContaining({ capability: "orders", checkKey: CSV, learnedAt: at(2), applicable: 4, recurred: 1,
+      delivered: { complete: 1, unclear: 1, notCarried: 1, clipped: 0, unknown: 1 }, untested: 1, outOfScope: 1, excluded: 1 })]);
+    expect(l.items[0]!.rate.text).toBe("1/4（25%）");
+    expect(l.total).toMatchObject({ applicable: 4, recurred: 1 });
+  });
+  it("as-of hides what was not known yet; no lesson or no applicable task says 证据不足", () => {
+    const w = world();
+    expect(reconcile({ ...w.f, asOf: at(4.5) }).learning.items[0]).toMatchObject({ applicable: 1, recurred: 1 });
+    expect(reconcile({ ...w.f, asOf: at(1.5) }).learning.items).toEqual([]);
+    expect(reconcile(empty()).learning.total.rate.text).toBe("证据不足");
+    expect(renderReconciliation(reconcile(w.f))).toMatch(/## 学习/);
   });
 });
 

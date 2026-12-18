@@ -9,6 +9,11 @@ import { acceptTask } from "../tasks.ts";
 import { isDisposableTestDatabaseUrl } from "../test-database.ts";
 import { readFacts } from "./read.ts";
 import { reconcile } from "./reconcile.ts";
+import { checkName } from "../managed-bots/acceptance.ts";
+import { recordReworkLesson } from "../managed-bots/lessons.ts";
+import { recordSources } from "../provenance.ts";
+import { fixChildren } from "../dispatch-keys.ts";
+import { recordSubmission } from "../context-deliveries.ts";
 
 // Real migrations on a throwaway schema; synthetic tasks moved through the same columns the runner writes, so the
 // status history comes from the real monitor_task_events trigger. Reads run as monitor_app (SET LOCAL ROLE).
@@ -98,5 +103,38 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("flywheel reconcile: 
 
   it("refuses a role that skips row-level security", async () => {
     await expect(as(USER, t => readFacts(t, new Date()))).rejects.toThrow(/monitor_app/);
+  });
+
+  it("R2b: reads E's source rows and split map, B's lesson hits with each first draft's items, and the delivery record; never another member's", async () => {
+    const check = { kind: "csv_header", path: "orders.csv", columns: ["订单号", "金额"] } as const;
+    const bot = randomUUID();
+    const c = await as(USER, async t => (await acceptTask(t, { requestId: "rq-c", message: "导出订单，表头为 订单号、金额。" }, null)).task.id);
+    await as(USER, async t => {
+      await t.query(`INSERT INTO monitor_managed_bots (organization_id,project_id,user_id,id,capability,name,duty,status,idle_reclaim_minutes)
+        VALUES ($1,$2,$3,$4,'orders-r2b','导出助手','导出订单','ACTIVE',60)`, [...owner(t), bot]);
+      await move(t, c, `managed_bot_id='${bot}',status='RUNNING',attempt=1`);
+      await t.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path)
+        VALUES ($1,$2,$3,$4,1,$5::jsonb,2,'/tmp/x')`, [...owner(t), c, JSON.stringify([check])]);
+      await t.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
+        VALUES ($1,$2,$3,$4,$5,1,1,'FAILED',$6::jsonb)`, [...owner(t), randomUUID(), c, JSON.stringify([{ name: checkName(check), ok: false, detail: "缺少列：金额" }])]);
+      await recordReworkLesson(t, { capability: "orders-r2b", taskId: c, revision: 1, attempt: 1, operationId: "job-c" });
+      await recordSources(t, c, 1, [{ kind: "task_request", id: "rq-c", speaker: "user", role: "requirement", body: "导出订单，表头为 订单号、金额。" }]);
+      await fixChildren(t, "client-split", [{ kind: "task", payload: ["x"] }, { kind: "task", payload: ["y"] }]);
+      await recordSubmission(t, { taskId: c, revision: 1, attempt: 1, holderSeq: 1, sendId: "send-c", mode: "fresh", reason: "dispatch",
+        manifest: { version: 1, learning: true, skipped: [], carried: [{ id: "00000000-0000-4000-8000-0000000000aa", version: 1, stateVersion: 1,
+          template: "csv.header", templateVersion: 1, mode: "filled", chars: 20, clipped: false }] }, assembledAt: new Date(), runtime: { bot: "b" } });
+    });
+    const f = await read(USER);
+    expect(f.lessonHits).toEqual([expect.objectContaining({ capability: "orders-r2b", checkKey: "v1:csv_header", taskId: c })]);
+    expect(f.capabilities).toEqual([{ taskId: c, capability: "orders-r2b" }]);
+    // A's acceptance has no per-check results, so it judged no item; C's judged the CSV header and failed it.
+    expect(f.firstDrafts.map(d => [d.taskId, d.revision, d.attempt, d.items])).toEqual([[a, 1, 1, {}], [c, 1, 1, { "v1:csv_header": false }]]
+      .sort((x, y) => String(x[0]).localeCompare(String(y[0]))));
+    expect(f.sources).toEqual([{ taskId: c, revision: 1, speaker: "user", role: "requirement", supersedes: [] }]);
+    expect(f.children.map(x => [x.parent, x.protocol])).toEqual([["client-split", "dispatch-v1"], ["client-split", "dispatch-v1"]]);
+    expect(f.deliveries).toEqual([expect.objectContaining({ taskId: c, revision: 1, attempt: 1, seq: 1, reason: "dispatch", carry: "new", receipt: "submitted",
+      lessons: [{ id: "00000000-0000-4000-8000-0000000000aa", clipped: false }] })]);
+    const other = await read(OTHER);
+    expect([other.lessonHits, other.capabilities, other.firstDrafts, other.sources, other.children, other.deliveries]).toEqual([[], [], [], [], [], []]);
   });
 });

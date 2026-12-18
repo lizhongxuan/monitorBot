@@ -3,6 +3,9 @@
 // so it reads what monitor_app may read. Every query also names the member itself: monitor_reminders and
 // monitor_goal_wakes are only project-scoped under RLS, and another member's rows must never count here.
 import type { StoreTransaction } from "../store/types.ts";
+import type { CheckResult } from "../managed-bots/acceptance.ts";
+import { checkItems } from "../managed-bots/lessons.ts";
+import type { Check } from "../managed-bots/spec.ts";
 import type { Facts } from "./reconcile.ts";
 
 export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts> {
@@ -57,6 +60,30 @@ export async function readFacts(tx: StoreTransaction, asOf: Date): Promise<Facts
       FROM monitor_confirmations WHERE ${W} AND state = 'DENIED' AND decided_at IS NOT NULL AND decided_at <= $4`),
     await rows<{ n: number }>(`SELECT count(*)::int AS n FROM monitor_task_plans WHERE ${W} AND status <> 'SENDING' AND created_at <= $4`),
   ];
+  // R2b: the tables round 1 added (E 087, B 086, 088). Words are not read: who said it, what it replaces, ids only.
+  const [sources, children, lessonHits, capabilities, drafts, deliveries] = [
+    await rows<Facts["sources"][number]>(`SELECT task_id::text AS "taskId", revision, speaker, role, supersedes
+      FROM monitor_task_sources WHERE ${W} AND created_at <= $4 ORDER BY task_id, revision, seq`),
+    await rows<Facts["children"][number]>(`SELECT parent_request_id AS parent, child_request_id AS child, protocol
+      FROM monitor_dispatch_children WHERE ${W} AND created_at <= $4 ORDER BY parent_request_id, ordinal`),
+    await rows<Facts["lessonHits"][number]>(`SELECT record_id::text AS "recordId", capability, check_key AS "checkKey", task_id::text AS "taskId", created_at AS at
+      FROM monitor_lesson_hits WHERE ${W} AND source_kind = 'acceptance' AND check_key IS NOT NULL AND created_at <= $4 ORDER BY created_at`),
+    await rows<Facts["capabilities"][number]>(`SELECT t.id::text AS "taskId", b.capability FROM monitor_tasks t
+      JOIN monitor_managed_bots b ON b.id::text = t.managed_bot_id AND ${member("b.")} WHERE ${member("t.")} AND t.created_at <= $4`),
+    // Each task's first committed acceptance (earliest checked), with its frozen checks, so its items are judged as lessons.ts does.
+    await rows<{ taskId: string; revision: number; attempt: number; at: Date; checks: Check[]; results: CheckResult[] }>(`SELECT DISTINCT ON (r.task_id)
+        r.task_id::text AS "taskId", r.task_revision AS revision, r.attempt, r.checked_at AS at, c.checks, r.checks AS results
+      FROM monitor_task_acceptance_results r JOIN monitor_task_acceptance_criteria c ON c.task_id = r.task_id AND c.task_revision = r.task_revision
+        AND ${member("c.")}
+      WHERE ${member("r.")} AND r.checked_at <= $4 ORDER BY r.task_id, r.checked_at, r.task_revision, r.attempt`),
+    await rows<Facts["deliveries"][number]>(`SELECT task_id::text AS "taskId", revision, attempt, submission_seq AS seq, reason, carry,
+        receipt_state AS receipt, submitted_at AS at,
+        coalesce((SELECT jsonb_agg(jsonb_build_object('id', l->>'id', 'clipped', coalesce((l->>'clipped')::boolean, false)))
+          FROM jsonb_array_elements(coalesce(manifest->'carried', '[]'::jsonb)) AS l), '[]'::jsonb) AS lessons
+      FROM monitor_context_deliveries WHERE ${W} AND submitted_at <= $4 ORDER BY task_id, revision, attempt, submission_seq`),
+  ];
+  const firstDrafts = drafts.map(d => ({ taskId: d.taskId, revision: d.revision, attempt: d.attempt, at: d.at,
+    items: Object.fromEntries(checkItems(d.checks ?? [], d.results ?? [])) }));
   return { asOf, goals, tasks, events, revisions, criteria, verdicts, results, turns, reports, runs, estimates, versions, samples, checkRuns, denials,
-    plans: plans[0]?.n ?? 0 };
+    plans: plans[0]?.n ?? 0, sources, children, lessonHits, capabilities, firstDrafts, deliveries };
 }

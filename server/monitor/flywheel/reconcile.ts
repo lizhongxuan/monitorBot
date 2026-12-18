@@ -6,6 +6,8 @@
 import { corrections, DEFAULT_POLICY, ratio, tally, type Intake, type ItemEvidence, type ItemStatus, type Policy, type Row, type Tally, type Verdict } from "./outcome.ts";
 import { gateTally, type GateItem, type GateReport } from "./gates.ts";
 import { usageTally, type UsageReading, type UsageReport } from "./usage.ts";
+import { learningTally, type LearningFacts, type LearningReport } from "./learning.ts";
+import { childRequestId } from "../dispatch-keys.ts";
 
 export interface Facts {
   asOf: Date;
@@ -34,6 +36,18 @@ export interface Facts {
   denials: { taskId: string; at: Date }[];
   /** Planning exchanges (monitor_task_plans) that ran: they carry no usage reading. */
   plans: number;
+  /** E · monitor_task_sources: who said each piece a revision added (without the words). */
+  sources: { taskId: string; revision: number; speaker: string; role: string; supersedes: string[] }[];
+  /** E · monitor_dispatch_children: the request of the turn a split item came from (follow-v1: "follow:<turn id>"). */
+  children: { parent: string; child: string; protocol: string }[];
+  /** B · monitor_lesson_hits from committed acceptances: one per failed check item. */
+  lessonHits: LearningFacts["lessonHits"];
+  /** The capability of each managed task (its sub-Bot's). */
+  capabilities: LearningFacts["capabilities"];
+  /** Each task's first committed acceptance and what it judged per check item (lessons.ts checkItems; true = clean). */
+  firstDrafts: LearningFacts["firstDrafts"];
+  /** R2b · monitor_context_deliveries: one per real submission, with the lessons it carried (ids only). */
+  deliveries: (LearningFacts["deliveries"][number] & { seq: number; reason: string })[];
 }
 
 export interface Gap { count: number; oldestWaitMs: number | null; items: { key: string; since: Date }[] }
@@ -52,6 +66,8 @@ export interface Reconciliation {
   denominator: { serverTasks: number; monitorOnly: number; links: Record<Link, number>; clientNotAccepted: number; acceptedNoTask: number;
     rejected: number; cancelled: number; longOpen: number };
   usage: { tasks: UsageReport; trials: UsageReport; planningUnmetered: number };
+  /** Design 3.3 学习: does a learned check item fail again the first time it applies to a new task. */
+  learning: LearningReport;
 }
 
 // Server-made work is not a hand-over (design 5.1): patrol repairs, triage investigations and their runs.
@@ -88,16 +104,29 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
   const ownResults = by(results.filter(r => r.taskId), r => r.taskId!), goalResults = by(results.filter(r => r.goalId), r => r.goalId!);
   const criteria = new Map(input.criteria.map(c => [`${c.taskId}:${c.revision}`, c.kinds]));
   const reportsOf = by(input.reports, r => `${r.taskId}:${r.revision}`);
+  const sourcesOf = by(input.sources, s => `${s.taskId}:${s.revision}`);
   const deniedTasks = new Set(denials.map(d => d.taskId));
   const turnRequests = new Set(turns.map(t => t.requestId)), turnIds = new Set(turns.map(t => t.id));
   const server = (t: Facts["tasks"][number]) => t.kind === "triage.run" || SERVER_REQUEST.test(t.requestId);
 
+  // E (P0-13): a split item's key resolves through monitor_dispatch_children to its turn's request (a routed split,
+  // follow-v1, to "follow:<turn id>"); a card task's key is derived from its turn id, so it is recomputed per turn.
+  const parentOf = new Map(input.children.map(c => [c.child, c]));
+  const cardTurns = new Set(turns.map(t => childRequestId(t.id, "card", 1)));
   const link = (t: Facts["tasks"][number]): Link => {
+    const child = parentOf.get(t.requestId);
+    if (child) {
+      const routed = child.protocol === "follow-v1" ? /^follow:(.+)$/.exec(child.parent)?.[1] : undefined;
+      return (routed ? turnIds.has(routed) : turnRequests.has(child.parent)) ? "linked" : "missing";
+    }
+    if (t.requestId.startsWith("dispatch-v1#card#")) return cardTurns.has(t.requestId) ? "linked" : "missing";
+    // A derived key with no map row cannot be traced to any turn.
+    if (t.requestId.startsWith("dispatch-v1#")) return "missing";
     const split = /^(.*):t\d+$/.exec(t.requestId);
     if (split) return turnRequests.has(split[1]!) ? "linked" : "missing";
-    const card = /^(?:turn|follow):(.+)$/.exec(t.requestId);
+    // turn:<id> (an old card key), follow:<id> (a routed task) and follow:<id>:<i> (a routed split before 088).
+    const card = /^(?:turn|follow):([^:]+)(?::\d+)?$/.exec(t.requestId);
     if (card) return turnIds.has(card[1]!) ? "linked" : "missing";
-    // shortcut: E's dispatch-v1# child keys resolve through monitor_dispatch_children once that table is merged.
     return turnRequests.has(t.requestId) ? "linked" : "unknown";
   };
 
@@ -132,16 +161,18 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
       const passing = status === "DONE" ? rowsNow.filter(r => r.status !== "FAILED").map(r => r.createdAt.getTime()) : [];
       const deliveredAt = passing.length ? new Date(Math.min(...passing)) : null;
       const earlier = [...(ownResults.get(t.id) ?? []), ...(goalResults.get(t.goalId) ?? [])];
-      const reopened = (revisionsOf.get(t.id) ?? []).some(r => r.revision > 1 && r.revision <= revision &&
+      const reopened = (revisionsOf.get(t.id) ?? []).filter(r => r.revision > 1 && r.revision <= revision &&
         earlier.some(x => x.createdAt.getTime() <= r.createdAt.getTime() && (x.revision === null || x.revision < r.revision)));
+      // E (P0-01): only the owner's own words that name what they replace (a corrected proxy answer) make a correction.
+      // The owner's other words after a result cannot tell a correction from an addition, so they stay unknown, like
+      // moni's reject and a revision nobody registered: never counted as a mere addition (that could inflate S).
+      const corrected = reopened.some(r => (sourcesOf.get(`${t.id}:${r.revision}`) ?? []).some(s => s.speaker === "user" && s.supersedes.length > 0));
       const said = (reportsOf.get(`${t.id}:${revision}`) ?? []).sort((a, b) => a.attempt - b.attempt).at(-1)?.status;
       evidence.push({
         taskId: t.id, status, revision, acceptance,
         systemFailure: mineV.some(v => v.verdict === "FAILED") || evs.some(e => e.to === "FAILED" || e.to === "UNKNOWN"),
         result: rowsNow.length > 0, deliveredAt,
-        // shortcut: a revision's reason (correction / addition / moni's own reject) is not stored; every revision after a
-        // result is "unknown" until E's monitor_task_sources says who changed what.
-        revisedAfterResult: reopened ? "unknown" : "none",
+        revisedAfterResult: corrected ? "correction" : reopened.length ? "unknown" : "none",
         // shortcut: no delivery snapshot table yet (A's branch); identity stays unchecked.
         identity: "unchecked",
         cancel: status === "CANCELLED" ? "unknown" : null,
@@ -204,11 +235,16 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
 
   const currentOf = new Map(tasks.map(t => { const l = (eventsOf.get(t.id) ?? []).at(-1); return [t.id, `${l?.revision ?? 1}:${l?.attempt ?? 0}`]; }));
   const fallbackOf = new Map(tasks.map(t => [t.id, t.fallback]));
-  const reading = (r: Facts["runs"][number], i: number): UsageReading => ({
-    key: r.taskId ? `${r.taskId}:${r.revision}:${r.attempt}` : `${r.kind}:${i}`, thread: r.thread, at: r.at, input: r.input, output: r.output,
-    // Only the current attempt keeps native_run.fallback; earlier attempts' fallback is not recorded.
-    fallback: r.taskId && currentOf.get(r.taskId) === `${r.revision}:${r.attempt}` ? fallbackOf.get(r.taskId) ?? null : null,
-  });
+  // R2b (P1-03): an attempt with delivery rows says itself whether it was resent at the default thinking level.
+  const sentOf = by(known(input.deliveries, d => d.at), d => `${d.taskId}:${d.revision}:${d.attempt}`);
+  const reading = (r: Facts["runs"][number], i: number): UsageReading => {
+    const key = r.taskId ? `${r.taskId}:${r.revision}:${r.attempt}` : `${r.kind}:${i}`;
+    const sent = r.taskId ? sentOf.get(key) : undefined;
+    return { key, thread: r.thread, at: r.at, input: r.input, output: r.output,
+      // Without delivery rows (attempts before 088) only the current attempt keeps native_run.fallback.
+      fallback: sent ? sent.some(d => d.reason === "level_fallback")
+        : r.taskId && currentOf.get(r.taskId) === `${r.revision}:${r.attempt}` ? fallbackOf.get(r.taskId) ?? null : null };
+  };
   const estimates = input.estimates.map(e => ({ key: `${e.taskId}:${e.revision}:${e.attempt}`, tokens: e.tokens }));
 
   return {
@@ -234,18 +270,21 @@ export function reconcile(input: Facts, options: { policy?: Policy; previous?: r
       trials: usageTally(runs.filter(r => r.kind !== "task").map(reading), []),
       planningUnmetered: input.plans,
     },
+    learning: learningTally({ asOf, tasks, lessonHits: input.lessonHits, capabilities: input.capabilities, firstDrafts: input.firstDrafts,
+      deliveries: input.deliveries }),
   };
 }
 
 /** What the current tables cannot show; printed under every report. */
 export const LIMITS = [
-  "修订原因（本人纠正 / 新增要求 / moni 打回）现有表看不到：交付后又改过的一律记 U。",
+  "修订原因只认来源登记：交付后主人的话写明替代了哪一句（改正代答）记纠正（F）；主人别的改口分不清是纠正还是新增，和 moni 打回、没登记的一版一样记 U。",
   "本人接手（handled_by=owner）和重复打扰没有结构化记录：不能据此判 F，S 也没扣这两项。",
   "交付快照（验收时和交付时的产物摘要）现有表看不到：S 的交付文件身份未核对，单列件数。",
   "取消原因是自由文本：取消一律记 U；现有表没有可判 X 的依据。",
   "任务没有登记交付期限：统一按预登记值（受理后 1 天，再观察 7 天）。",
   "规划调用没有用量读数；监控调用表（035）不分成员，不进成员对账。",
-  "只有当前尝试保留思考强度回退标记：更早的尝试配置记「未知」。",
+  "有送达记录（088）的尝试按记录判思考强度回退；更早没有记录的尝试只有当前那次保留回退标记，其余配置记「未知」。",
+  "学习只看服务端验收记下的检查项（monitor_lesson_hits）；moni 自己写的教训不进分母。",
   "结果已读不等于业务采纳；客户端没送到服务端的请求现有表看不到。",
 ];
 
@@ -317,6 +356,17 @@ export function renderReconciliation(r: Reconciliation): string {
     usageRow("任务执行与返工", r.usage.tasks),
     usageRow("试跑与回归样本（共享）", r.usage.trials),
     `| 规划 | — | — | ${r.usage.planningUnmetered} 次无读数 | — |`,
+    "",
+    "## 学习",
+    "",
+    `首次适用时再犯：${r.learning.total.rate.text}（同一检查项学到以后，每件能查这一项的新任务看它第一次验收；后来修好仍算再犯）。`,
+    "",
+    ...(r.learning.items.length ? [
+      "| 能力 | 检查项 | 学到于 | 能查这一项的新任务 | 首次再犯 | 完整送达 | 继承或送达不明 | 没带上 | 截断 | 无送达记录 | 缺测 | 用错范围 | 原任务排除 |",
+      "|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+      ...r.learning.items.map(i => `| ${i.capability} | ${i.checkKey} | ${i.learnedAt.toISOString()} | ${i.applicable} | ${i.rate.text} | ${i.delivered.complete} | ` +
+        `${i.delivered.unclear} | ${i.delivered.notCarried} | ${i.delivered.clipped} | ${i.delivered.unknown} | ${i.untested} | ${i.outOfScope} | ${i.excluded} |`),
+    ] : ["还没有学到的检查项。"]),
     "",
     "## 逐件",
     "",
