@@ -913,7 +913,7 @@ export function ChatWorkspace({ scope, linkedChat, clearLinkedChat, citation, cl
   // ---- PA-03b: pause / resume / revise and confirmation cards ----------
   const doneText = (kind: TaskCommandKind, t: TaskView) => kind === "pause"
     ? (t.status === "PAUSED" ? "停了，已有产物保留。其他任务不变。" : "暂停中，停下了告诉你。其他任务不变。")
-    : kind === "resume" ? "已继续，会在同一个子会话里接着做。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
+    : kind === "resume" ? "已继续，接着做了。其他任务不变。" : `已提交修改，现在是第 ${t.revision} 版需求，旧版本结果仅归档。`;
   async function command(task: Pick<TaskView, "id" | "revision">, kind: TaskCommandKind, message?: string) {
     if (runner.busy(task.id)) return undefined;
     setFlying(f => ({ ...f, [task.id]: kind }));

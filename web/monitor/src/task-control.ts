@@ -38,14 +38,14 @@ export function taskControls(task: Pick<TaskView, "status"> & { monitor?: TaskVi
     note: "已取消，不能继续或修改；已有产物保留。要做就回主会话新交代一件事。" };
   if (s === "PAUSED")
     return { primary: { kind: "resume", enabled: idle, label: inFlight === "resume" ? "正在继续…" : "继续这件" }, revise,
-      note: "已暂停，已有产物保留。继续会在同一个子会话里接着做。" };
+      note: "已暂停，已有产物保留。继续就接着做。" };
   if (inFlight === "pause") return { primary: { kind: "pause", enabled: false, label: "暂停中…" }, revise };
   // O6/P8 (X26): no receipt yet, so 暂停中; never 执行端.
   if (s === "PAUSING") return { primary: { kind: "pause", enabled: false, label: "暂停中…" }, revise,
     note: "暂停中，停下了告诉你。" };
   if (s === "UNKNOWN") return { primary: { kind: "pause", enabled: false, label: "暂停这件" }, revise,
     note: last?.kind === "pause" && last.status === "UNKNOWN" || last?.kind === "revise" && last.status === "UNKNOWN"
-      ? UNCONFIRMED_STOP + "。执行端没有回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
+      ? UNCONFIRMED_STOP + "。还没收到回执，不会重发，也不能继续。可以修改需求，或回主会话问主 Bot。"
       : "执行状态待核对，核对前不能暂停或继续。" };
   // R6 P2-3: acceptance can be paused too; its result is then dropped and checked again after 继续.
   const pausable = s === "QUEUED" || s === "RUNNING" || s === "NEEDS_CONFIRM" || s === "CHECKING";
