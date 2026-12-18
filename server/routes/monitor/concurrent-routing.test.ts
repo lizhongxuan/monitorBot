@@ -224,6 +224,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("R2e main-session rou
       expect(selectionForTask(m.spec), m.spec.slice(0, 80)).toHaveProperty("rows");
       await setStatus(m.id, "DONE");
     }
+    // R3 P2-4 (r19g S7): the merged result was named by the message's first 120 characters (a table in it), and both
+    // receipts said 「按客户分组」. The goal is named by its items, and each receipt line has its number and own name.
+    const names = await tx(async t => (await t.query<{ title: string; goal: string }>(`SELECT t.title,g.title AS goal FROM monitor_tasks t
+      JOIN monitor_work_goals g ON g.id=t.goal_id WHERE t.request_id LIKE $1 ORDER BY t.request_id`, ["follow:" + both + ":%"])).rows);
+    expect(new Set(names.map(n => n.title)).size).toBe(2);
+    expect(names[0]!.goal).toBe(names.map(n => n.title).join("、"));
+    expect(names[0]!.goal).not.toMatch(/帮我同时做两件事|\|/);
+    expect((await turn(both)).answer!.split("\n")).toEqual(names.map((n, i) => `${i + 1}. 已接下「${n.title}」，做好后告诉你。`));
   });
 
   it("R3 P1-3 (design P0-02): a later hand-over names the earlier one in one line and carries none of its rows", async () => {
