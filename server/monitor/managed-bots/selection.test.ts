@@ -119,6 +119,23 @@ describe("frozen row selection", () => {
     expect(clashes.join("\n")).toContain('{"keep":[...],"review":[...],"ask":false}');
     expect(selectionContract("out/r.json")).toContain('{"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}');
   });
+  // Flywheel S9 (real base r10, r11, r12c): checks that the sub-Bot copied the request into a side file proved nothing
+  // about the rows and contradicted each other (a pasted line and CSV columns in one input.csv), withholding a right result.
+  it("a plan may not check that the request was copied into another file", () => {
+    const spec = revisedSpec(simpleTask, 2, "改成按下单时间取最新");
+    const header = simpleTask.split("\n")[1]!, line = simpleTask.split("\n")[2]!;
+    const plan = (checks: object[]) => ({ checks: checks as { kind: string; path?: string }[] });
+    const copies = selectionClashes(plan([
+      { kind: "csv_header", path: "input.csv", columns: header.split("|") },
+      { kind: "file_contains", path: "input.csv", text: line },
+      { kind: "file_contains", path: "核对说明.md", text: "改成按下单时间取最新" },
+    ]), "result.json", spec);
+    expect(copies).toHaveLength(3);
+    expect(copies.join("\n")).toContain("抄");
+    // Checks of what the sub-Bot made itself stay, and so does a short word that happens to be in the request.
+    expect(selectionClashes(plan([{ kind: "file_contains", path: "说明.md", text: "keep" }, { kind: "file_contains", path: "说明.md", text: "客户" },
+      { kind: "csv_header", path: "核对表.csv", columns: ["客户", "行标", "状态"] }, { kind: "file_exists", path: "input.csv" }]), "result.json", spec)).toEqual([]);
+  });
   // Flywheel P0-18 (holds since ccbb923; regression only): the verdict comes from the file in the task folder, never
   // from what the sub-Bot said or what the owner was shown, so a display note can neither pass nor fail it.
   it("P0-18: a row check judges the workspace file only, whatever the reply or its display text says", async () => {

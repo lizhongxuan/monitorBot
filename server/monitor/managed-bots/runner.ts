@@ -937,7 +937,7 @@ function rowCheckNote(kind: string, spec: string): string {
   const s = selectionForTask(spec);
   // Flywheel S1 (real base r08b): the planner's own check.mjs read "缺失单行核对" as "any empty cell"; it is told the rule the server judges.
   const words = selectionRuleWords(spec);
-  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你的检查不要再判断 ${s.path} 的格式或内容，也不要写读它的检查脚本；brief 里照这个规则和格式交代。` : "";
+  return s && "rows" in s ? `\n\n服务端会另加一项独立验收：${selectionContract(s.path)}${words ? "服务端按的规则：" + words : ""}你的检查不要再判断 ${s.path} 的格式或内容，也不要写读它的检查脚本；不要求子 Bot 把需求原文或原表抄进别的文件再去检查；brief 里照这个规则和格式交代。` : "";
 }
 
 /** Flywheel P0-19: the row check of this hand-over was installed, did not apply, or could not be read (and why). */
@@ -1009,7 +1009,7 @@ async function assign(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
         if (selection && "unread" in selection) selected = { unread: selection.unread };
         else if (selection) {
           if (parsed.plan.checks.length >= 16) return { problems: ["逐组去重需要预留一项服务端验收，其他检查最多 15 项"] };
-          const clashes = selectionClashes(parsed.plan, selection.path);
+          const clashes = selectionClashes(parsed.plan, selection.path, task.spec);
           if (clashes.length) return { problems: clashes };
           parsed.plan.checks.push(selection);
           selected = "row_selection";

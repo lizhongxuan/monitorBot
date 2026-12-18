@@ -2101,9 +2101,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       }
       expect(notes).toHaveLength(2);
       expect(notes.every(s => s.includes("误送核对"))).toBe(true);
-      let planner = "";
-      plans.set("输出行标到 result.json", text => (planner ||= text, { capability: "row-select", subBot: null,
-        acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false }], reworkBudget: 1 } }));
+      let planner = "", corrected = "";
+      // Flywheel S9 (real base r12c): the first plan also checks that the sub-Bot copied a pasted line into input.csv.
+      plans.set("输出行标到 result.json", text => {
+        planner ||= text;
+        if (text !== planner) corrected ||= text;
+        return { capability: "row-select", subBot: null, acceptance: { checks: [{ kind: "json_field", path: "result.json", field: "ask", equals: false },
+          ...(corrected ? [] : [{ kind: "file_contains", path: "input.csv", text: "A\t甲\t10\t2026-01-01T00:00Z" }])], reworkBudget: 1 } };
+      });
       let brief = "", repair = "";
       fake.hooks.sub = (_soul, text, _ws, latest) => {
         brief ||= text;
@@ -2121,6 +2126,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       const words = "只有「更新时间」为空的行算缺失，只把这一行放进 review；别的列为空不算缺失";
       expect(planner).toContain(words);
       expect(repair).toContain(words);
+      expect(corrected).toContain("抄进 input.csv");
+      expect((await q<{ status: string }>("SELECT status FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' ORDER BY seq", [simple.id])).map(r => r.status))
+        .toEqual(["INVALID", "DONE"]);
       // Flywheel P0-19: the plan records that the row check was installed (a plain task records "none").
       expect((await q<{ s: string }>("SELECT output->'value'->>'selection' AS s FROM monitor_task_plans WHERE task_id=$1 AND purpose='assign' AND status='DONE'",
         [simple.id]))[0]?.s).toBe("row_selection");

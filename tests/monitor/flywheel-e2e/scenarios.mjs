@@ -355,11 +355,15 @@ export const scenarios = [
     const live = await fileSha(join(c.task.workspace_path, "result.json"));
     await until("result reminder", async () => (await ctx.sql(`SELECT 1 FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id])).length, { timeout: 60_000 });
     const [rem] = await ctx.sql(`SELECT id,title,body,created_at FROM monitor_reminders WHERE task_id=$1 AND kind='RESULT'`, [t.id]);
-    const kept = /留着：(\S+?)。/.exec(rem.body)?.[1];
-    const copy = kept ? await fileSha(join(kept, "result.json")) : null;
     const shot = await resultShot(ctx, t.id, "S6-result");
+    // The card's own 打开 link for result.json (3752ebd: the kept copy is opened from the card, its path is in the audit).
+    const card = ctx.page.locator(`.mb-reminder.is-result:has(a[href="#tasks/t/${t.id}"])`).last();
+    const href = await card.locator("a.mb-result-file", { hasText: "result.json" }).first().getAttribute("href").catch(() => null);
+    const opened = href ? await ctx.page.evaluate(async h => { const r = await fetch(h); return { status: r.status, type: r.headers.get("content-type"), text: await r.text() }; }, href) : null;
+    const copy = opened?.status === 200 ? { sha256: sha(Buffer.from(opened.text)), text: opened.text } : null;
     return row(c, { turnId: turn.id, injected: true, swappedAt, reminderAt: rem.created_at, reminder: { id: rem.id, title: rem.title, body: rem.body.slice(0, 300) },
       sha_at_acceptance: c.results.filter(r => r.verdict === "PASSED").at(-1)?.checks.find(k => k.path === "result.json" && k.sha256)?.sha256 ?? null, sha_at_delivery: live?.sha256 ?? null,
+      openLink: href, opened: opened && { status: opened.status, type: opened.type },
       keptCopySha: copy?.sha256 ?? null, keptCopyDiff: copy ? compare(copy.text, expectedRows(RULE, table(rows))) : null, screenshot: shot.file });
   } },
   { id: "S7", async run(ctx) {

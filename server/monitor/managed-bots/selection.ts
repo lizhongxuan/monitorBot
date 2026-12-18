@@ -99,14 +99,23 @@ export const selectionContract = (path: string) =>
  * judges a file's rows, the plan's own checks may still ask that it exists or contains a text, but not judge its
  * shape or read it in a script. These are the plan's problems, sent back to the main Bot as a correction.
  */
-export function selectionClashes(plan: { checks: { kind: string; path?: string; field?: string; equals?: unknown }[]; files?: { name: string; content: string }[] }, path: string): string[] {
+type PlanCheck = { kind: string; path?: string; field?: string; equals?: unknown; text?: unknown; columns?: unknown };
+export function selectionClashes(plan: { checks: PlanCheck[]; files?: { name: string; content: string }[] }, path: string, spec = ""): string[] {
   const shape = `${path} 由服务端按 {"keep":[...],"review":[...],"ask":false} 独立核对`;
   // A check that agrees with that shape (ask is false) is harmless and kept.
-  const agrees = (c: { kind: string; field?: string; equals?: unknown }) => ["file_exists", "file_contains", "row_selection"].includes(c.kind)
+  const agrees = (c: PlanCheck) => ["file_exists", "file_contains", "row_selection"].includes(c.kind)
     || (c.kind === "json_field" && c.field === "ask" && c.equals === false);
+  // Flywheel S9 (real base r10, r11, r12c): checks that the sub-Bot copied the request into a side file (a pasted
+  // line, the pasted header as CSV columns, the owner's change words) prove nothing about the rows, and two of them on
+  // one input.csv could not both pass, so a right result was withheld. Only a copy of 6 or more characters counts.
+  const copied = (c: PlanCheck) => c.path !== path && (
+    (c.kind === "file_contains" && typeof c.text === "string" && c.text.trim().length >= 6 && spec.includes(c.text.trim()))
+    || (c.kind === "csv_header" && Array.isArray(c.columns) && c.columns.length > 1 && [c.columns.join("|"), c.columns.join("\t")].some(h => spec.includes(h))));
   const out: string[] = [];
-  for (const [i, c] of plan.checks.entries())
+  for (const [i, c] of plan.checks.entries()) {
     if (c.path === path && !agrees(c)) out.push(`acceptance.checks[${i}]: ${shape}，不要再用 ${c.kind} 检查它（可以删掉这条）`);
+    else if (copied(c)) out.push(`acceptance.checks[${i}]: 这条只看子 Bot 有没有把需求原文抄进 ${c.path}，证明不了选行对不对（${shape}），请删掉，也别在 brief 里要求抄`);
+  }
   const name = path.split("/").at(-1)!;
   for (const f of plan.files ?? [])
     if (f.content.includes(name)) out.push(`acceptance.files（${f.name}）读了 ${path}：${shape}，检查脚本里不要再读它（这条检查可以删掉），brief 里也照这个格式交代`);
