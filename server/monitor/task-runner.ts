@@ -21,7 +21,6 @@ import {
 } from "./managed-bots/runner.ts";
 import type { TaskStatus } from "../../web/monitor/src/task-contract.ts";
 import { parseReport, recordReport } from "./ledger/report.ts";
-import { selectionContract } from "./managed-bots/selection.ts";
 import { askAction, MAX_ASKS, openAsk, questionsAsked, respondAsk } from "./ledger/ask.ts";
 
 // PA-01 A2: task.dispatch sends a task's current revision once; task.refresh
@@ -200,15 +199,11 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     // Cheap early look; the send boundary below checks again under a lock.
     if (await runningSlots(tx, p.taskId) >= maxRunning) return { full: true as const };
     const brief = task.managed_bot_id ? await managedMessage(tx, p.taskId, p.revision, task.spec, task.receipt, !!config.ledger) : undefined;
-    // Flywheel S1: a revision the server judges by a row check tells the sub-Bot the exact shape it judges.
-    const rowCheck = task.managed_bot_id ? (await tx.query<{ path: string }>(`SELECT c->>'path' AS path FROM monitor_task_acceptance_criteria a,
-        jsonb_array_elements(a.checks) c WHERE a.task_id=$1 AND a.task_revision=$2 AND c->>'kind'='row_selection' LIMIT 1`, [p.taskId, p.revision])).rows[0] : undefined;
-    const contract = rowCheck ? "\n\n" + selectionContract(rowCheck.path) : "";
     // Per-task authorization: a sub-Bot version with its own gateway gets this attempt's task key in every message of it.
     const server = (profile as Binding).managed?.server;
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
       revision: p.revision, attempt: p.attempt })) : "";
-    return { task, profile, brief, keyLine: contract + keyLine };
+    return { task, profile, brief, keyLine };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This

@@ -87,8 +87,8 @@ export function selectionCheck(spec: string): SelectionCheck | { error: string }
 
 const format = "结果须为单个 JSON 对象，keep 和 review 是互不重复的行标字符串数组，ask 为 false。";
 /**
- * Flywheel S1 (real base): the owner's simple policy says only "输出行标到 result.json", so the sub-Bot wrote its own
- * shape and every first draft failed on format. The server judges exactly this shape, so the sub-Bot is told it.
+ * Flywheel S1 (real base r04): the owner's simple policy says only "输出行标到 result.json"; the main Bot planned its own
+ * shape for it (an array), so no draft could pass. The planner is told this exact shape up front (runner rowCheckNote).
  */
 export const selectionContract = (path: string) =>
   `服务端会独立核对 ${path}：写成一个 JSON 对象 {"keep":[要保留的行标],"review":[要单独核对的行标],"ask":false}，只有这三个字段；行标照原表写成字符串，keep 和 review 不重复。`;
