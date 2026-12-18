@@ -1,0 +1,5 @@
+{
+  "keep": ["R2", "R4", "R6"],
+  "review": ["R3"],
+  "ask": false
+}
