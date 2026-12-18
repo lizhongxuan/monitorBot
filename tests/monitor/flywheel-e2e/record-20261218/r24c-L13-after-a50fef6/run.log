@@ -1,0 +1,31 @@
+[2026-12-18T14:34:17.340Z] stack up http://127.0.0.1:61391 omb http://127.0.0.1:60922 model deepseek-flash
+[2026-12-18T14:34:19.663Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T14:34:19.661Z"}
+[2026-12-18T14:34:19.758Z] main bot 200 {"state":"ok"}
+[2026-12-18T14:34:19.806Z] scenario L13 start
+[2026-12-18T14:34:20.342Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn c6d58c67-e984-4cd5-ab6d-d1b7d6302b3c READY
+[2026-12-18T14:34:23.349Z] task T-000001 QUEUED/NONE/r1a0 主 Bot 正在安排怎么做
+[2026-12-18T14:34:38.369Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:34:42.873Z] task T-000001 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-18T14:34:44.375Z] task T-000001 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T14:35:09.901Z] task T-000001 CHECKING/FAILED/r1a2 子 Bot 报告完成，正在独立验收
+[2026-12-18T14:35:11.403Z] task T-000001 QUEUED/FAILED/r1a2 主 Bot 正在分析漏检并安排改进
+[2026-12-18T14:35:23.413Z] task T-000001 RUNNING/FAILED/r1a3 正在执行
+[2026-12-18T14:35:27.918Z] task T-000001 QUEUED/FAILED/r1a3 子 Bot 问了个问题，主 Bot 先看能不能从任务说明和对话里答
+[2026-12-18T14:35:30.922Z] task T-000001 NEEDS_CONFIRM/FAILED/r1a3 子 Bot 有问题要问你
+[2026-12-18T14:35:31.232Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 97fd19b2-0ee7-408d-84a8-0745e4ccc38b READY
+[2026-12-18T14:35:33.234Z] task T-000002 QUEUED/NONE/r1a0 主 Bot 正在安排怎么做
+[2026-12-18T14:35:37.741Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:35:48.255Z] task T-000002 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-18T14:35:49.760Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T14:35:50.081Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn c453b950-1c74-46e2-b12c-e5a7fbce1a51 READY
+[2026-12-18T14:35:52.085Z] task T-000003 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T14:35:59.591Z] task T-000003 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:36:04.096Z] task T-000003 CHECKING/NONE/r1a1 子 Bot 报告完成，正在独立验收
+[2026-12-18T14:36:05.598Z] task T-000003 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T14:36:13.109Z] task T-000003 DONE/PASSED/r1a2 独立验收通过（3 项检查）
+[2026-12-18T14:36:13.411Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 3af3c486-218d-4917-a0ef-6e15fd393423 READY
+[2026-12-18T14:36:15.413Z] task T-000004 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T14:36:24.425Z] task T-000004 QUEUED/NONE/r1a1 正在派发
+[2026-12-18T14:36:25.983Z] task T-000004 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:36:33.493Z] task T-000004 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T14:36:33.496Z] scenario L13 done
