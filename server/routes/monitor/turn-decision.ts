@@ -101,6 +101,10 @@ export function readChoice(raw: string): Choice | undefined {
   }
   if (size===1 && (action==="new" || action==="amend" || action==="chat" || action==="inspect" || action==="preference" ||
       action==="revoke" || action==="list" || action==="retry")) return {action};
+  // Memory L0 ① (R0a seg8, 9 of 28 dropped): the planner often sends a preference with its own words in text (sometimes
+  // reply). They are not the owner's words and are never shown; the main Bot saves from the message itself. Drop them.
+  if (action==="preference" && Object.entries(value).every(([k,v])=>k==="action" || v==null ||
+      ((k==="text" || k==="reply") && typeof v==="string" && v.length<=4000 && !v.includes("\0")))) return {action};
   if (size===2 && action==="work" && Array.isArray(items) && items.length>0 && items.length<=12) {
     const plan=items.map(workItem);
     if (plan.every((entry):entry is WorkItem=>!!entry)) return {action,items:plan};

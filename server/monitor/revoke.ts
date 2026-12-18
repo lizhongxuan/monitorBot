@@ -277,7 +277,8 @@ async function revokedKeys(tx: StoreTransaction): Promise<Map<string, Date>> {
  * object's last change can be revoked (定法 15); a revoke keeps the object's
  * change key, so it is neither listed again nor listed as a change (定法 13).
  */
-async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
+/** Every change the revoke card could take back now, newest first (memory L0 ③ reads it to pick a named preference). */
+export async function liveChanges(tx: StoreTransaction): Promise<Change[]> {
   const revoked = await revokedKeys(tx);
   return [...await preferenceChanges(tx), ...await combinationChanges(tx), ...await lessonChanges(tx), ...await proxyChanges(tx),
     ...await settingChanges(tx), ...await botChanges(tx)]
