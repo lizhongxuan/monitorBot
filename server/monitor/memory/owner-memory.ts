@@ -7,8 +7,8 @@ import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { assistantName } from "../tasks.ts";
 import { forgetSources } from "../proxy-answer.ts";
-import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameOf, PRIVATE_ITEMS, preferencesFor, refusalOf, useOf, view, writeItem,
-  type Refusal, type Row, type Source } from "./preferences.ts";
+import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameOf, PRIVATE_ITEMS, preferencesFor, refusalOf, SENSITIVE, useOf, view,
+  writeItem, type Refusal, type Row, type Sensitive, type Source } from "./preferences.ts";
 
 export { PRIVATE_ITEMS };
 
@@ -20,8 +20,11 @@ export type OwnerCard = {
   已忘掉: string[];
 };
 export type { MemoryCounts };
-/** One item as the planner names it (§5.1); the quote is the owner's own words in this turn's message. */
-export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string }
+/**
+ * One item as the planner names it (§5.1); the quote is the owner's own words in this turn's message. sensitive: the
+ * planner's reading that it is a private item (健康, 家庭, 钱; D6), kept only under A, refused under B.
+ */
+export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitive }
 /** A kept item, with the two lines the server says for it (prompt doc §6.6); key pins it on the revoke card (〔撤回〕). */
 export interface Saved { id: string; kind: MemoryKind; topic: string; value: string; project: string; replaced?: string; reply: string; receipt: string; key: string }
 /** quote: the words are not in the message; full: five focus items already; invalid: past three items, or a malformed one. */
@@ -74,10 +77,12 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
   const said = same(message);
   for (const [i, item] of items.entries()) {
     if (i >= MAX_ITEMS || !KINDS.has(item.kind) || !text(item.topic, 100) || !text(item.value, 500) || typeof item.quote !== "string"
-      || (item.project !== undefined && (typeof item.project !== "string" || item.project.length > 200))) { refused.push({ item, why: "invalid" }); continue; }
+      || (item.project !== undefined && (typeof item.project !== "string" || item.project.length > 200))
+      || (item.sensitive !== undefined && !SENSITIVE.includes(item.sensitive))) { refused.push({ item, why: "invalid" }); continue; }
     const topic = item.topic.normalize("NFC").trim(), value = item.value.normalize("NFC").trim(), quote = item.quote.normalize("NFC").trim();
     if (quote.length > QUOTE || (by === "chat" && (!quote || !said.includes(same(quote))))) { refused.push({ item, why: "quote" }); continue; }
-    const why = refusalOf(topic, value, by === "chat" ? quote : "");
+    // D6 B: the planner's tag (by meaning) refuses a private item the word list cannot see; the list is the backstop.
+    const why = item.sensitive && PRIVATE_ITEMS === "refuse" ? "private" : refusalOf(topic, value, by === "chat" ? quote : "");
     if (why) {
       refused.push({ item, why, ...(why === "private" ? { line: KEEP_LINES.private } : why === "secret" || why === "contact" ? { line: KEEP_LINES.secret } : {}) });
       continue;
@@ -91,7 +96,7 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
       continue;
     }
     const { row, created, before } = await writeItem(tx, { kind, topic: key, value, project: kind === "preference" ? (item.project ?? "").trim() : "",
-      use: kind === "preference" ? useOf(topic, value) : "说话", sensitive: isPrivate(topic, value + " " + quote), source: by,
+      use: kind === "preference" ? useOf(topic, value) : "说话", sensitive: !!item.sensitive || isPrivate(topic, value + " " + quote), source: by,
       ...(quote ? { quote } : {}), ...(chatId ? { chatId } : {}), ...(turnId ? { turnId } : {}) });
     // §7: ids and kinds in the audit trail, never the owner's words.
     await appendAudit(tx, { action: created ? "memory.preference.created" : "memory.preference.updated", objectType: "preference", objectId: row.id,
@@ -133,6 +138,15 @@ async function forgetRows(tx: StoreTransaction, rows: Row[], where: { chatId?: s
  * L2 hook: routing.planner of those turns is cleared here too once L2 stores it (§9).
  */
 export async function purgeForgotten(tx: StoreTransaction, now: Date = new Date()): Promise<number> {
+  // L1a second re-check §2.4: a 记住 taken back on the revoke card and not put back in 7 days keeps no value either.
+  const unrestored = (await tx.query<{ id: string; before_value: Record<string, unknown> }>(`SELECT r.id, r.before_value FROM monitor_revocations r
+    WHERE r.organization_id=$1 AND r.project_id=$2 AND r.user_id=$3 AND r.object_type='preference' AND r.status='REVOKED'
+      AND r.after_value->>'deleted'='true' AND r.created_at <= $4::timestamptz - make_interval(days => $5)
+      AND NOT EXISTS (SELECT 1 FROM monitor_preferences p WHERE p.organization_id=r.organization_id AND p.project_id=r.project_id
+        AND p.user_id=r.user_id AND p.id::text=r.object_id)`, [...owner(tx), now, FORGET_DAYS])).rows;
+  for (const r of unrestored) await tx.query(`UPDATE monitor_revocations SET what=$5, before_value='{}'::jsonb, after_value='{"purged":true}'::jsonb
+    WHERE ${scoped} AND id=$4`, [...owner(tx), r.id,
+    `已清掉的「${labelOf({ kind: (r.before_value.kind as Row["kind"]) ?? "preference", topic: String(r.before_value.topic ?? "") })}」`]);
   const gone = (await tx.query<Row>(`SELECT * FROM monitor_preferences WHERE ${scoped} AND status='forgotten'
     AND forgotten_at <= $4::timestamptz - make_interval(days => $5) FOR UPDATE`, [...owner(tx), now, FORGET_DAYS])).rows;
   if (!gone.length) return 0;

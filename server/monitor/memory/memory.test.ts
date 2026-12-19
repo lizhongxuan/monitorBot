@@ -314,6 +314,42 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
     expect((await app.inject({ method: "POST", url: "/api/monitor/my-settings/revoke", headers, payload: { key: mine.key } })).statusCode).toBe(200);
   });
 
+  it("L1a second re-check over HTTP (feat/memory-live e8fba8a http-recheck.mjs): private items, numbers and contacts, names, a 名字 topic", async () => {
+    const login = await app.inject({ method: "POST", url: "/api/monitor/fixture-login", payload: { identityId: "fixture-operator" } });
+    const h = { cookie: String(login.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": login.json().csrfToken as string };
+    const post = (payload: object) => app.inject({ method: "POST", url: "/api/monitor/memory/preferences", headers: h, payload });
+    const rows: Array<[object, number]> = [
+      // 1: private, said in words the list did not know; the work talk around them
+      [{ topic: "家人", value: "我爸得了癌症，在做化疗" }, 400], [{ topic: "近况", value: "我最近失业了，手头很紧" }, 400],
+      [{ topic: "家里", value: "我跟老婆分开住了" }, 400], [{ topic: "身体", value: "我有痛风，海鲜不能吃" }, 400],
+      [{ topic: "家里", value: "孩子在实验小学读书" }, 400], [{ topic: "房贷", value: "每月房贷 8000" }, 400],
+      [{ topic: "排班", value: "医院排班表用 Excel" }, 201], [{ topic: "工资条格式", value: "工资条按部门分 sheet" }, 201],
+      [{ topic: "工资表", value: "我们这个月的工资表格式用 Excel" }, 201], [{ topic: "药品库存表格式", value: "药品库存表用 Excel，表头用中文" }, 201],
+      // 2: numbers and contacts
+      [{ topic: "订单查询", value: "订单号 2024121912345678 的格式按这个来" }, 201], [{ topic: "快递", value: "快递单号 773012345678901 那种格式" }, 201],
+      [{ topic: "编号", value: "编号格式像 110101199003071234" }, 201], [{ topic: "备注", value: "110101199003071233" }, 400],
+      [{ topic: "银行卡", value: "卡号 6222 0212 3456 7890 123" }, 400], [{ topic: "手机", value: "13812345678" }, 201],
+      [{ topic: "小陈的手机", value: "小陈的手机 13812345678" }, 400], [{ topic: "小陈电话", value: "小陈电话 13812345678" }, 400],
+      [{ topic: "邮箱", value: "boss@example.com" }, 201], [{ topic: "小陈住址", value: "小陈住在朝阳区建国路 8 号" }, 400],
+    ];
+    for (const [payload, want] of rows) expect((await post(payload)).statusCode, JSON.stringify(payload)).toBe(want);
+    // 3: names said in more ways (the page's 称呼)
+    const name = async () => (await app.inject({ method: "GET", url: "/api/monitor/memory/items", headers: h })).json<MemoryPage>().name?.value;
+    for (const [value, want] of [["叫我老李", "老李"], ["主人叫王总", "王总"], ["叫主人李老板", "李老板"], ["称呼主人为「李老板」", "李老板"],
+      ["以后就叫我李老板吧。", "李老板"], ["希望被称为周老师", "周老师"], ["我叫张三", "张三"], ["李老板", "李老板"]]) {
+      expect([200, 201]).toContain((await post({ topic: "称呼", value })).statusCode);
+      expect(await name(), value).toBe(want);
+    }
+    // 4: a topic with 名字 in it is a preference; a second name-like topic by PATCH is refused
+    const file = await post({ topic: "文件名字", value: "文件名字都加上日期" });
+    expect([file.json().preference.kind, await name()]).toEqual(["preference", "李老板"]);
+    const other = (await post({ topic: "汇报顺序", value: "先说结论" })).json().preference.id;
+    expect((await app.inject({ method: "PATCH", url: "/api/monitor/memory/preferences/" + other, headers: h, payload: { topic: "叫法" } })).statusCode).toBe(409);
+    // The page's name field says kind=name outright.
+    expect((await post({ topic: "怎么叫我", value: "叫我王总", kind: "name" })).json().preference).toMatchObject({ kind: "name", value: "王总" });
+    expect((await post({ topic: "备注", value: "x", kind: "focus" })).statusCode).toBe(400);
+  });
+
   it("refuses bad input and other people's tasks", async () => {
     const p = { project: "orders", action: "question.x", impact: "task-folder" };
     expect((await decide({ ...p, secret: 1 }, "x", "y")).statusCode).toBe(400);

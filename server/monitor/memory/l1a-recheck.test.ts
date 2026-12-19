@@ -14,7 +14,7 @@ import { MonitorDatabase } from "../store/database.ts";
 import { applyMigrations } from "../store/migrations.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { preferencesFor, savePreference } from "./preferences.ts";
-import { forget, ownerCard, purgeForgotten, recall, remember, type MemoryItem } from "./owner-memory.ts";
+import { briefPreferences, forget, ownerCard, purgeForgotten, recall, remember, type MemoryItem } from "./owner-memory.ts";
 import { openRevokeCard, restoreRevocation, revokeChange } from "../revoke.ts";
 import { ensureMainSession } from "../tasks.ts";
 
@@ -182,5 +182,147 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a re-check: names,
     const left = (await pool.query<{ t: string }>(`SELECT what || before_value::text || after_value::text AS t FROM monitor_revocations WHERE object_id=$1
       UNION ALL SELECT details::text FROM audit_log WHERE object_id=$1 OR details::text LIKE '%' || $1 || '%'`, [item.id])).rows.map(r => r.t).join("\n");
     expect(left).not.toContain("列宽都调到");
+  });
+});
+
+// Second re-check (reports/memory-v1/L1a-recheck.md §2.2): the re-check's old-rows-variants.sql (feat/memory-live e8fba8a), as is.
+const v = (user: string, id: string, topic: string, value: string, source: string, previous: string | null, updatedHoursAgo: number) =>
+  [ORG, PROJECT, user, id, "", topic, value, source, previous, updatedHoursAgo];
+const VARIANT_PREFERENCES = [
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000001", "称呼", "称呼主人为「李老板」", "chat", null, 120),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000002", "叫法", "叫我老李", "chat", null, 72),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000003", "名字", "主人叫王总", "chat", null, 24),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000004", "家里", "孩子在实验小学读书", "chat", null, 96),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000005", "房贷", "每月房贷 8000", "chat", null, 96),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000006", "家人", "我爸得了癌症，在做化疗", "chat", null, 96),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000007", "医药报表", "医药行业的报表用 Excel", "settings", null, 96),
+  v("fixture-admin", "a1000000-0000-4000-8000-000000000008", "药品库存表格式", "药品库存表用 Excel，表头用中文", "settings", null, 96),
+  v("fixture-super-admin", "c1000000-0000-4000-8000-000000000001", "称呼", "叫主人李老板", "chat", null, 96),
+  v("fixture-operator", "d1000000-0000-4000-8000-000000000001", "称呼", "称呼我为“老陈”", "chat", "叫我小陈", 96),
+  v("fixture-load-0001", "e1000000-0000-4000-8000-000000000001", "称呼", "称呼主人为「赵总」", "chat", null, 48),
+  v("fixture-load-0001", "e1000000-0000-4000-8000-000000000002", "文件名字", "文件名字都加上日期", "chat", null, 1),
+  v("fixture-load-0002", "f1000000-0000-4000-8000-000000000001", "称呼", "希望被称为周老师", "chat", null, 96),
+  v("fixture-load-0003", "f1000000-0000-4000-8000-000000000002", "称呼", "以后就叫我李老板吧。", "chat", null, 96),
+];
+const va = (n: number, action: string, type: string, object: string, details: object) =>
+  [`c1000000-0000-4000-8000-00000000000${n}`, ORG, PROJECT, "fixture-admin", action, type, object, JSON.stringify(details)];
+const VARIANT_AUDIT = [
+  va(1, "memory.preference.updated", "preference", "a1000000-0000-4000-8000-000000000003", { topic: "名字", project: "" }),
+  va(2, "memory.preference.deleted", "preference", "a1000000-0000-4000-8000-000000000099", { topic: "饮食偏好-香菜" }),
+  va(3, "revoke.applied", "preference", "a1000000-0000-4000-8000-000000000003", { key: "preference:a1:1", before: { topic: "名字", value: "主人叫王总" }, after: { deleted: true } }),
+  va(4, "revoke.applied", "combination", "c1000000-0000-4000-8000-0000000000aa", { key: "combination:x:1", before: { enabled: true }, after: { enabled: false } }),
+  va(5, "notice.silent", "task", "d1000000-0000-4000-8000-0000000000a1",
+    { event: "MONI_ANSWERED", version: "v1", detail: "问：文件名？\n答：加日期。\n出处：偏好「文件名字」「文件名字：文件名字都加上日期」" }),
+  va(6, "notice.silent", "task", "d1000000-0000-4000-8000-0000000000a2",
+    { event: "MONI_ANSWERED", version: "v2", detail: "问：再返工吗？\n答：按现状结束。\n出处：以前的决定「返工用完」「按现状结束」" }),
+];
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check: the variant old rows upgraded by migration 101", () => {
+  const schema = "meml1v_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  const as = <T>(userId: string, work: (t: StoreTransaction) => Promise<T>) => database.transaction({ organizationId: ORG, projectId: PROJECT, userId }, work);
+  const row = async (id: string) => (await pool.query<{ kind: string; status: string; value: string; previous_value: string | null; sensitive: boolean; use: string }>(
+    "SELECT kind,status,value,previous_value,sensitive,use FROM monitor_preferences WHERE id=$1", [id])).rows[0]!;
+  let before = "";
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    before = await mkdtemp(join(tmpdir(), "meml1v-"));
+    for (const f of await readdir(MIGRATIONS)) if (/^\d{3,}_.*\.sql$/.test(f) && f < "101") await symlink(join(MIGRATIONS, f), join(before, f));
+    await applyMigrations(pool, before);
+    await seedLocalFixture(pool);
+    for (const r of VARIANT_PREFERENCES) await pool.query(`INSERT INTO monitor_preferences (organization_id,project_id,user_id,id,subject_project,topic,value,source,
+      previous_value,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()-interval '6 days',now()-make_interval(hours=>$10))`, r);
+    for (const r of VARIANT_AUDIT) await pool.query(`INSERT INTO audit_log (id,organization_id,project_id,user_id,action,object_type,object_id,outcome,details,occurred_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,'SUCCEEDED',$8::jsonb,now()-interval '1 day')`, r);
+    await applyMigrations(pool);
+  }, 60_000);
+  afterAll(async () => {
+    await rm(before, { recursive: true, force: true });
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("a work format with 名字 in its topic stays a preference (and reaches the brief); the real name 赵总 stays the active name", async () => {
+    expect(await row("e1000000-0000-4000-8000-000000000002")).toMatchObject({ kind: "preference", status: "active", use: "交付" });
+    expect(await row("e1000000-0000-4000-8000-000000000001")).toMatchObject({ kind: "name", status: "active", value: "赵总" });
+    expect((await as("fixture-load-0001", t => ownerCard(t, {}))).card).toMatchObject({ 主人的称呼: "赵总", 已忘掉: [] });
+    expect(await as("fixture-load-0001", t => briefPreferences(t, ""))).toEqual(["文件名字：文件名字都加上日期"]);
+  });
+
+  it("three name-like topics: the newest is the name, the older two are names forgotten; names read as said", async () => {
+    expect(await row("a1000000-0000-4000-8000-000000000003")).toMatchObject({ kind: "name", status: "active", value: "王总", previous_value: "老李" });
+    expect(await row("a1000000-0000-4000-8000-000000000002")).toMatchObject({ kind: "name", status: "forgotten", value: "老李" });
+    expect(await row("a1000000-0000-4000-8000-000000000001")).toMatchObject({ kind: "name", status: "forgotten", value: "李老板" });
+    expect(await row("c1000000-0000-4000-8000-000000000001")).toMatchObject({ kind: "name", status: "active", value: "李老板" });
+    expect(await row("d1000000-0000-4000-8000-000000000001")).toMatchObject({ value: "老陈", previous_value: "小陈" });
+    expect(await row("f1000000-0000-4000-8000-000000000001")).toMatchObject({ kind: "name", value: "周老师" });
+    expect(await row("f1000000-0000-4000-8000-000000000002")).toMatchObject({ kind: "name", value: "李老板" });
+  });
+
+  it("private rows are marked by the same rule as a save; work formats are not", async () => {
+    for (const id of ["a1000000-0000-4000-8000-000000000004", "a1000000-0000-4000-8000-000000000005", "a1000000-0000-4000-8000-000000000006"])
+      expect((await row(id)).sensitive, id).toBe(true);
+    for (const id of ["a1000000-0000-4000-8000-000000000007", "a1000000-0000-4000-8000-000000000008"]) expect(await row(id), id).toMatchObject({ sensitive: false, use: "交付" });
+  });
+
+  it("old audit rows: preference topics and values go, other kinds stay; a decision's notice keeps its label as written", async () => {
+    const d = Object.fromEntries((await pool.query<{ id: string; details: Record<string, unknown> }>("SELECT id,details FROM audit_log WHERE id::text LIKE 'c1000000%'"))
+      .rows.map(r => [r.id.slice(-1), r.details]));
+    expect([d["1"], d["2"], d["3"]]).toEqual([{ project: "" }, {}, { key: "preference:a1:1" }]);
+    expect(d["4"]).toEqual({ key: "combination:x:1", before: { enabled: true }, after: { enabled: false } });
+    expect(d["5"]!.detail).toBe("问：文件名？\n答：加日期。\n出处：偏好「文件名字」");
+    expect(d["6"]!.detail).toBe("问：再返工吗？\n答：按现状结束。\n出处：以前的决定「返工用完」");
+  });
+});
+
+describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("L1a second re-check: explicit kinds, the planner's private tag, the never-restored revoke", () => {
+  const schema = "meml1k_" + randomUUID().replaceAll("-", "");
+  const pool = new Pool({ connectionString: databaseUrl, options: "-c search_path=" + schema });
+  const database = new MonitorDatabase(pool);
+  const tx = <T>(work: (t: StoreTransaction) => Promise<T>) => database.transaction(A, work);
+  let chat = "";
+  const keep = (message: string, items: MemoryItem[], turnId = randomUUID()) => tx(t => remember(t, { items, chatId: chat, turnId, message, by: "chat" }));
+
+  beforeAll(async () => {
+    await pool.query("CREATE SCHEMA " + schema);
+    await applyMigrations(pool);
+    await seedLocalFixture(pool);
+    chat = await tx(ensureMainSession);
+  }, 30_000);
+  afterAll(async () => {
+    try { await pool.query("DROP SCHEMA IF EXISTS " + schema + " CASCADE"); } finally { await database.close(); }
+  });
+
+  it("a saved 文件名字 never replaces the name; the page's name field (kind name) does", async () => {
+    await tx(t => savePreference(t, { topic: "称呼", value: "李老板" }));
+    expect((await tx(t => savePreference(t, { topic: "文件名字", value: "文件名字都加上日期" }))).preference.kind).toBe("preference");
+    expect((await keep("文件名字都加日期", [{ kind: "preference", topic: "文件名字", value: "文件名字都加日期", quote: "文件名字都加日期" }])).saved[0]!.kind).toBe("preference");
+    expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBe("李老板");
+    await tx(t => savePreference(t, { topic: "怎么叫我", value: "叫我王总", kind: "name" }));
+    expect((await tx(t => ownerCard(t, {}))).card.主人的称呼).toBe("王总");
+  });
+
+  it("the planner's private tag is refused (D6 B) even when no word gives it away; a bad tag is invalid", async () => {
+    const said = "最近不太方便，周末别约我";
+    expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "健康" }])).refused)
+      .toMatchObject([{ why: "private", line: "这个我不记：健康、家庭和钱这类私事都不存。" }]);
+    expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said, sensitive: "别的" as "钱" }])).refused.map(r => r.why)).toEqual(["invalid"]);
+    expect((await keep(said, [{ kind: "preference", topic: "近况", value: said, quote: said }])).saved).toHaveLength(1);
+  });
+
+  it("a 记住 revoked and never put back loses its value from the revocations after 7 days", async () => {
+    const turn = randomUUID();
+    const item = (await keep("周报都用蓝色标题", [{ kind: "preference", topic: "周报标题", value: "周报都用蓝色标题", quote: "周报都用蓝色标题" }], turn)).saved[0]!;
+    const card = (await tx(t => openRevokeCard(t, { chatId: chat, turnId: turn, pin: item.key })))!;
+    const taken = await tx(t => revokeChange(t, card, item.key, false));
+    await tx(t => purgeForgotten(t));
+    expect(JSON.stringify((await pool.query("SELECT what,before_value FROM monitor_revocations WHERE id=$1", [taken.revocationId])).rows)).toContain("蓝色标题");
+    await tx(t => t.query("UPDATE monitor_revocations SET created_at=clock_timestamp()-interval '8 days' WHERE id=$1", [taken.revocationId]));
+    await tx(t => purgeForgotten(t));
+    const left = (await pool.query<{ what: string; before_value: object; after_value: object }>("SELECT what,before_value,after_value FROM monitor_revocations WHERE id=$1",
+      [taken.revocationId])).rows[0]!;
+    expect(left).toEqual({ what: "已清掉的「周报标题」", before_value: {}, after_value: { purged: true } });
+    await expect(tx(t => restoreRevocation(t, taken.revocationId, false))).rejects.toMatchObject({ statusCode: 409 });
   });
 });

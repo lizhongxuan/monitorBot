@@ -22,21 +22,38 @@ function clean(raw: unknown, max: number, what: string, optional = false): strin
 
 // ----- what an item is (design §2.2, §3) -----
 
-// shortcut: word lists guess the kind, use and privacy of an item at save time (the planner's items name only their
-// kind); the page can change use. A wrong guess of use only keeps an item from a sub-Bot (unsure is 说话).
-const NAME_TOPIC = /称呼|叫法|名字/;
-// D6: health, family and money (L1a re-check §3: 小学, 房贷 were missed). Words a work format also uses (药品, 医院, 收入,
-// 贷款) count only said of the owner or their family. Migration 101 marks old rows with the same list (keep them in step).
-const PRIVATE = new RegExp([
-  "过敏|生病|病了|病情|病史|患有|确诊|糖尿病|高血压|心脏病|抑郁症|焦虑症|怀孕|孕期|体检|住院|手术|看病|就医|吃药|服药|处方药|在吃.{0,6}药",
-  "(?:孩子|儿子|女儿|小孩|宝宝|老婆|老公|妻子|丈夫|爱人|父母|爸妈|爸爸|妈妈).{0,8}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|医院)",
-  "离婚|婚姻|分居|家暴",
-  "房贷|车贷|月供|(?:我|我们家|家里)(?:的)?.{0,2}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|欠债|负债|借款|余额)",
-].join("|"));
-// A name as it was said: 李老板 of 称呼主人为「李老板」 or 叫主人李老板, 王总 of 主人叫王总 (L1a re-check §3). Migration 101
-// reads old names with the same patterns in SQL (keep them in step).
+// The patterns below are written once as text: migration 101 runs the same text in SQL for old rows, and
+// memory-rules.test.ts checks the migration carries every one of them unchanged.
+
+// L1a second re-check §1: the name is never guessed from a word inside a topic (文件名字 is a work format). A name is a
+// name when it is said to be one (kind "name": the planner, the page's name field) or when its topic is the word itself.
+export const NAME_TOPIC_SOURCE = "^(?:主人|用户|我)?(?:的)?(?:称呼|名字|叫法|姓名|昵称)$";
+const NAME_TOPIC = new RegExp(NAME_TOPIC_SOURCE);
+// D6: health (illness and treatment, long-term conditions), family (marriage, partners, children's school) and money
+// (losing a job, debts, the owner's own income). The planner tags what these miss (MemoryItem.sensitive). Said with work
+// words (表, 报表, 模板, 排班, …) and of no person (我, 家人, 孩子, …), it is work talk: 手术室排班表, 失业率报表.
+// shortcut: a word list is a backstop and misses new ways of saying things; the settings page has only this.
+export const PRIVATE_SOURCES = {
+  health: "癌|肿瘤|化疗|放疗|透析|痛风|哮喘|过敏|糖尿病|高血压|高血脂|心脏病|中风|抑郁|焦虑症|失眠|怀孕|孕期|流产|住院|手术|看病|就医|看医生|复查|确诊|患有"
+    + "|得了.{0,6}(?:病|症|炎)|生病|病了|病情|病史|吃药|服药|处方药|在吃.{0,6}药|体检|胃炎|肠炎|肝炎|肺炎|关节炎|鼻炎",
+  family: "离婚|婚姻|分居|分开住|分手|出轨|家暴|再婚|前妻|前夫|相亲"
+    + "|(?:孩子|儿子|女儿|小孩|宝宝).{0,10}(?:学校|小学|中学|初中|高中|幼儿园|大学|年级|班|成绩|老师|生日|补习|考试|高考|中考)"
+    + "|(?:老婆|老公|妻子|丈夫|爱人|父母|爸妈|我爸|我妈|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|岳父|岳母|公公|婆婆).{0,10}(?:生日|工作|单位|吵架|关系|身体|去世|过世)",
+  money: "失业|下岗|被裁|裁员了|丢了工作|没了工作|手头.{0,2}紧|缺钱|没钱|欠钱|欠债|借钱|负债|破产|房贷|车贷|月供|网贷|月入"
+    + "|欠.{0,6}(?:信用卡|网贷|钱|债|万)|信用卡.{0,4}(?:欠|还|账单)|(?:我|我们家|家里)(?:的)?.{0,2}(?:工资|薪水|月薪|年薪|收入|奖金|存款|积蓄|贷款|欠款|借款|余额)",
+  work: "表|报表|模板|格式|文件|字段|sheet|excel|csv|排班|清单|名单|系统|数据",
+  person: "我|自己|本人|家里|家人|老婆|老公|妻子|丈夫|爱人|孩子|儿子|女儿|小孩|宝宝|爸|妈|父亲|母亲|爷爷|奶奶|外公|外婆|男朋友|女朋友",
+} as const;
+const PRIVATE = new RegExp([PRIVATE_SOURCES.health, PRIVATE_SOURCES.family, PRIVATE_SOURCES.money].join("|"));
+const WORK_TALK = new RegExp(PRIVATE_SOURCES.work, "i"), OF_A_PERSON = new RegExp(PRIVATE_SOURCES.person);
+/** The three kinds of private item the planner may tag an item with (D6). */
+export const SENSITIVE = ["健康", "家庭", "钱"] as const;
+export type Sensitive = typeof SENSITIVE[number];
+// A name as it was said: 李老板 of 称呼主人为「李老板」 or 叫主人李老板, 王总 of 主人叫王总, 周老师 of 希望被称为周老师.
+export const NAME_LEAD_SOURCE = "^(?:请|以后|今后|往后|希望|想要|想)?(?:你|大家)?(?:都|就|能|被)?(?:(?:称呼|叫|喊)(?:主人|用户|我|您)?(?:为|作|做)?"
+  + "|(?:称|管)(?:主人|用户|我|您)(?:为|作|做|叫)?|(?:主人|用户|我|您)(?:的)?(?:称呼|名字)?(?:就)?(?:是|为|叫)?|(?:称呼|名字)(?:是|为)?|(?:称为|称作|叫做|叫作))[:：\\s]*";
 const NAME_QUOTED = /[「“"『]([^」”"』]+)[」”"』]/;
-const NAME_LEAD = /^(?:请|以后|今后|往后)?(?:都|就)?(?:(?:称呼|叫|喊)(?:主人|用户|我|您)?(?:为|作|做)?|(?:主人|用户|我|您)(?:的)?(?:称呼|名字)?(?:就)?(?:是|为|叫)?|(?:称呼|名字)(?:是|为)?)[:：\s]*/;
+const NAME_LEAD = new RegExp(NAME_LEAD_SOURCE);
 const NAME_TAIL = /(?:吧|就行|就好|就可以)?[。．.!！~～\s]*$/;
 export function nameOf(value: string): string {
   const said = value.trim();
@@ -45,8 +62,11 @@ export function nameOf(value: string): string {
 const LIFE = /吃|喝|饮食|睡|运动|健身|作息/;
 const DELIVERY = /格式|文件|CSV|Excel|表格|表头|交付|结果|输出|产物|命名|目录|文件夹|语言|编码|模板/i;
 const text = (topic: string, value: string) => topic + " " + value;
-export const isName = (topic: string) => NAME_TOPIC.test(topic);
-export const isPrivate = (topic: string, value: string) => PRIVATE.test(text(topic, value));
+export const isName = (topic: string) => NAME_TOPIC.test(topic.trim());
+export const isPrivate = (topic: string, value: string) => {
+  const t = text(topic, value);
+  return PRIVATE.test(t) && !(WORK_TALK.test(t) && !OF_A_PERSON.test(t));
+};
 const USES: readonly MemoryUse[] = ["交付", "说话", "生活"];
 const useIn = (raw: unknown): MemoryUse | undefined => USES.find(u => u === raw);
 /** Where a preference applies (design §3 `use`): unsure is 说话, which never leaves the conversation. */
@@ -88,10 +108,13 @@ function secretNumber(all: string): boolean {
 }
 // A phone, an email or a street address of someone else (别人的数据, by the server, not the model). Said in chat it counts
 // unless the owner says it is theirs (我的…); typed on the settings page it counts only when it names someone (小陈的手机).
-const CONTACT = /(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|(?<!\d)0\d{2,3}-\d{7,8}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:住址|地址|住在|家住|家在)[^。，,；;\n]{0,20}?(?:路|街|号|区|市|省|县|村|小区|栋|单元|室)/;
+const CONTACT = /(?<!\d)(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)|(?<!\d)0\d{2,3}-\d{7,8}(?!\d)|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:住址|地址|住在|家住|家在)[^。，,；;]{0,20}?(?:路|街|号|区|市|省|县|村|小区|栋|单元|室)/;
 const OWN_CONTACT = /我(?:的|家)?(?:手机|电话|号码|邮箱|地址|住址)|我(?:住在|家住|家在)/;
-const WHOSE = /([\u4e00-\u9fa5A-Za-z]{1,6})的(?:手机|电话|号码|邮箱|地址|住址|微信)/;
-const someoneElse = (s: string) => { const who = s.match(WHOSE)?.[1]; return !!who && !/(?:我|我们|自己|本人)$/.test(who); };
+// L1a second re-check §3: whose a contact is, in any of the usual ways of saying it: 小陈的手机, 小陈手机, 小陈住在…, 同事小李
+// 家住…. The words just before it name the owner (我的, 我家), a role of theirs (公司, 工作, 收件, 常用) or someone else.
+const WHOSE = /([\u4e00-\u9fa5]{1,4})(?:手机|电话|号码|邮箱|地址|住址|微信|住在|家住|家在)/g;
+const OWN_WHO = /(?:我|我们|自己|本人|我家|家里|家庭|公司|单位|办公室?|工作|常用|默认|收件|发件|联系|通知|备用|手机|电话|号码|邮箱|微信|主人)的?$/;
+const someoneElse = (s: string) => [...s.matchAll(WHOSE)].some(m => !OWN_WHO.test(m[1]!));
 // Not a standing wish (the owner's words only): a guess, a question, this one time.
 const GUESS = /假如|假设|如果我是|要是我是|假装|比如说?我是|万一我是/;
 const QUESTION_END = /[?？]\s*$|[吗呢][。!！~\s]*$/;
@@ -108,7 +131,7 @@ const LASTING = /以后|今后|往后|每次|一直|一律|从今|开始|总是|
 export function refusalOf(topic: string, value: string, quote = "", onPage = false): Refusal | undefined {
   const all = [topic, value, quote].join("\n");
   if (SECRET.test(all) || secretNumber(all)) return "secret";
-  if (CONTACT.test(all) && (onPage && !quote ? someoneElse(all) : !OWN_CONTACT.test(all))) return "contact";
+  if (CONTACT.test(all) && (someoneElse(all) || (!(onPage && !quote) && !OWN_CONTACT.test(all)))) return "contact";
   if (PRIVATE_ITEMS === "refuse" && isPrivate(topic, value + " " + quote)) return "private";
   if (!quote) return undefined;
   if (GUESS.test(quote)) return "guess";
@@ -205,7 +228,8 @@ export async function savePreference(tx: StoreTransaction, body: PreferenceBody,
   const project = clean(body.project, 200, "适用项目", true);
   const why = refusalOf(topic, value, "", source === "settings");
   if (why) fail(400, why === "private" ? KEEP_LINES.private : KEEP_LINES.secret);
-  const kind = isName(topic) ? "name" : "preference";
+  // The page's 称呼 field says kind "name"; otherwise only a topic that is the word itself is the name (never 文件名字).
+  const kind = body.kind === "name" || isName(topic) ? "name" : "preference";
   const { row, created } = await writeItem(tx, { kind, topic, value, project, use: useIn(body.use) ?? useOf(topic, value), sensitive: isPrivate(topic, value), source });
   // §7: the audit trail keeps the item's id and kind, never the owner's words.
   await appendAudit(tx, { action: created ? "memory.preference.created" : "memory.preference.updated", objectType: "preference",
