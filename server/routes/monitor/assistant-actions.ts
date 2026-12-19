@@ -18,7 +18,7 @@ import type { ChatReference, MessageQuote } from "../../../web/monitor/src/chat-
 import { registerDemand } from "./requests.ts";
 import { redactSecrets, requestDigest, requireRoles, SECRET } from "./shared.ts";
 import { bindWork, monitorContext, type WorkItem } from "./turn-decision.ts";
-import { explicitUntil, linkHandOver, untilLabel } from "../../monitor/follow-links.ts";
+import { type ReuseWatch, explicitUntil, linkHandOver, untilLabel } from "../../monitor/follow-links.ts";
 import { forgottenTurns } from "../../monitor/memory/owner-memory.ts";
 
 export interface Candidate {
@@ -26,6 +26,7 @@ export interface Candidate {
   linked?:boolean;
   /** R2-test F7: a check still re-running though DONE (concurrent-messages.ts activeTargets); the planner sees WATCHING. */
   watching?:boolean|null;
+  minutes?:number|null;
   confirmation?:string;
   question?:{ title:string; options:string[] };
 }
@@ -175,7 +176,7 @@ async function resolveGrouping(tx:StoreTransaction, chat:string, item:Extract<Wo
 
 export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;chat_id:string;message:string;reply_to:MessageQuote|null;
     routing:{candidates:Pick<Candidate,"id"|"revision">[];files?:DeliveredFile[];viewedFile?:MessageQuote;tableTurns?:string[];usedTurns?:string[];needsGroup?:true|string[]}},
-    items:WorkItem[], botId:string) {
+    items:WorkItem[], botId:string, track?:ReuseWatch) {
   const {messages:history,turnIds}=await recentConversation(tx,row.chat_id,row.id);
   const selected=items.flatMap(item=>item.kind==="task" ? item.contextTurns ?? [] : []);
   if (selected.some(n=>!turnIds[n-1] || row.routing.tableTurns?.[n-1]!==turnIds[n-1] || history[n-1]?.said===FORGOTTEN_TURN)) return;
@@ -255,7 +256,7 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
   // R2e item 4 (r17b): "交办：" opened the owner's line, so the row rule there never read and the task ran without its
   // row check. The requirement drops the starter, and an item of a list its number (r19f: the planner copies
   // "1) 按客户分组…"), as splitDelegation does; the recorded source keeps the words as said.
-  const words=items.map(item=>items.length===1 ? row.message : item.quote);
+  const words=items.map(item=>items.length===1 && !track ? row.message : item.quote);
   const saids=words.map(w=>{
     const text=trimRequest(w);
     return (items.length>1 ? text.replace(ITEM_NUMBER,"") : text).replace(HAND_OVER_STARTER,"") || w;
@@ -396,8 +397,8 @@ export async function planWork(tx:StoreTransaction, actor:Actor, row:{id:string;
     }
   }
   // Liveliness v1: one task and one watch with a time the owner wrote: the result depends on the check until then.
-  const follow=await linkHandOver(tx,{turnId:row.id,chatId:row.chat_id,message:row.message,items,ids});
-  if (follow) lines[follow.index]=no(follow.index)+follow.line;
+  const follow=await linkHandOver(tx,{turnId:row.id,chatId:row.chat_id,items,ids});
+  if (follow===false) lines.push("本次没有保存结果与检查的关联，定时检查仍按上述安排执行。");
   if (selected.length) row.routing.usedTurns=[...new Set(selected.map(n=>turnIds[n-1]!))];
   return {answer:lines.join("\n"),refs,ids};
 }

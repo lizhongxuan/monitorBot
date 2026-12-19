@@ -1,5 +1,5 @@
 import { validRowPolicy, type RowPolicy } from "../../monitor/managed-bots/selection-input.ts";
-import { validDeadline, type Deadline } from "../../monitor/follow-links.ts";
+import { validDeadline, type Deadline, type FollowUse, type ReuseWatch } from "../../monitor/follow-links.ts";
 import { quotesRepository, validRepository } from "../../monitor/github-head.ts";
 import { canSwitch } from "../../monitor/tool-prefs.ts";
 import { UNREAD_FILE } from "./native-run.ts";
@@ -12,7 +12,7 @@ export type WorkItem =
   | { kind:"task"; quote:string; contextTurns?:number[]; rowPolicy?:RowPolicy; policyTurn?:number; inputs?:number[]; repeatOf?:number; groupBy?:string[]; tableTurn?:number; groupTurn?:number; title?:string; ack?:string }
   | { kind:"edit"; quote:string; source:number }
   | { kind:"update"; quote:string; target:number }
-  | { kind:"watch"; quote:string; minutes:number; until?:Deadline|null }
+  | { kind:"watch"; quote:string; minutes:number; depends?:boolean; until?:Deadline|null }
   | { kind:"monitor"; quote:string; object:string; githubRepo?:string; prior?:string; scope?:string; from?:string; to?:string };
 
 const string = (v:unknown, max:number): v is string =>
@@ -20,7 +20,7 @@ const string = (v:unknown, max:number): v is string =>
 
 function workItem(raw:unknown): WorkItem | undefined {
   if (!raw || typeof raw!=="object" || Array.isArray(raw)) return;
-  const {kind,quote,target,minutes,until,contextTurns,rowPolicy,policyTurn,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
+  const {kind,quote,target,minutes,until,depends,contextTurns,rowPolicy,policyTurn,object,scope,from,to,prior,githubRepo,inputs,source,title,ack,repeatOf,groupBy,tableTurn,groupTurn}=raw as Record<string,unknown>;
   if (!string(quote,20000)) return;
   const size=Object.values(raw).filter(v=>v!=null).length;
   if (kind==="task" && size===2+Number(rowPolicy!=null)+Number(policyTurn!=null)+Number(contextTurns!=null)+Number(inputs!=null)+Number(title!=null)+Number(ack!=null)+Number(repeatOf!=null)+Number(groupBy!=null)+Number(tableTurn!=null)+Number(groupTurn!=null)) {
@@ -46,8 +46,8 @@ function workItem(raw:unknown): WorkItem | undefined {
     return {kind,quote,source};
   if (kind==="update" && size===3 && typeof target==="number" && Number.isSafeInteger(target) && target>0)
     return {kind,quote,target};
-  if (kind==="watch" && (until===null || validDeadline(until)) && Object.keys(raw).length===4 && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
-    return {kind,quote,minutes,until};
+  if (kind==="watch" && (depends===undefined || typeof depends==="boolean") && (until===null && !depends || validDeadline(until)) && Object.keys(raw).length===4+Number(depends!==undefined) && typeof minutes==="number" && Number.isInteger(minutes) && minutes>=1 && minutes<=1440)
+    return {kind,quote,minutes,until,...(depends===true ? {depends:true} : {})};
   if (kind!=="monitor" || !string(object,120) || size!==3+Number(githubRepo!=null)+Number(prior!=null)+Number(scope!=null)+Number(from!=null)+Number(to!=null)) return;
   if (prior!=null && !string(prior,600)) return;
   if (scope!=null && !string(scope,240)) return;
@@ -137,11 +137,12 @@ export function bindWork(items:WorkItem[], message:string, previous?:string) {
   return true;
 }
 
-export type Choice =
+export type Choice = Decision & {follow?: FollowUse};
+type Decision =
   | { action:"superseded"; by:number }
   | { action:"file"; view:"preview" | "columns" | "count"; source?:number; start?:number; limit?:number }
   // Memory L2 (7.1, l2-probes): the forget part of a message that also hands work over; the server does it next to the work.
-  | { action:"work"; items:WorkItem[]; forget?:ForgetPart[] }
+  | { action:"work"; items:WorkItem[]; track?:ReuseWatch; invalidTrack?:true; forget?:ForgetPart[] }
   | { action:"chat" | "inspect" | "preference" | "revoke" | "retry" | "recall" }
   | { action:"list"; next?:true }
   // Memory L2 (design §5.1): the planner names what to remember or forget; the server does it (memory-shortcuts.ts).
@@ -168,6 +169,43 @@ export function readChoice(raw: string): Choice | undefined {
   let value:unknown;
   try { value=JSON.parse(source.slice(0,source.lastIndexOf("}")+1)); } catch { return; }
   if (!value || typeof value!=="object" || Array.isArray(value)) return;
+  const record=value as Record<string,unknown>;
+  // A decision has its own protocol action. Publish its response in the same
+  // transaction as the quoted change, using the normal answer path.
+  if (record.action==="choose" || record.action==="detach") {
+    const {action,target,quote,input,text}=record;
+    if (Object.keys(record).some(k=>!["action","target","quote","input","text"].includes(k)) ||
+        typeof target!=="number" || !Number.isSafeInteger(target) || target<1 || !string(quote,240) ||
+        (input!=null && (typeof input!=="number" || !Number.isSafeInteger(input) || input<1))) return;
+    const answer=readDecision({action:"answer",text},warning);
+    if (answer?.action!=="answer") return;
+    return {...answer,follow:{target,...(action==="choose" ? {choice:quote} : {detach:quote}),...(input ? {input}:{})}};
+  }
+  const {follow,track,...rawDecision}=record;
+  if (track!=null && rawDecision.action!=="work") return;
+  if (follow!=null && !["answer","chat","work"].includes(String(rawDecision.action))) return;
+  const decision=readDecision(rawDecision,warning);
+  if (track!=null && decision?.action==="work") {
+    // Never run two competing schedules or retry a model to repair optional metadata.
+    const invalid = {...decision,invalidTrack:true as const};
+    if (!track || typeof track!=="object" || Array.isArray(track) || Object.keys(track).length!==3 ||
+        decision.items.length!==1 || decision.items[0]?.kind!=="task" || decision.forget || follow!=null) return invalid;
+    const {target,quote,until}=track as Record<string,unknown>;
+    if (typeof target!=="number" || !Number.isSafeInteger(target) || target<1 || !string(quote,500) || !validDeadline(until)) return invalid;
+    return {...decision,track:{target,quote,until}};
+  }
+  if (!decision || !["answer","chat","work"].includes(decision.action) ||
+      !follow || typeof follow!=="object" || Array.isArray(follow)) return decision;
+  const {target,choice,detach,input}=follow as Record<string,unknown>;
+  // Invalid optional metadata never causes an extra routing call.
+  if (typeof target!=="number" || !Number.isSafeInteger(target) || target<1 ||
+      (input!=null && (typeof input!=="number" || !Number.isSafeInteger(input) || input<1)) ||
+      (choice!=null && !string(choice,240)) || (detach!=null && (!string(detach,240) || choice!=null || decision.action!=="answer")) ||
+      Object.keys(follow).some(k=>!["target","input","choice","detach"].includes(k))) return decision;
+  return {...decision, follow:{target,...(choice ? {choice}:{}),...(detach ? {detach}:{}),...(input ? {input}:{})}};
+}
+
+function readDecision(value:Record<string,unknown>,warning:string):Choice|undefined {
   const {action,target,text,delta,evidence,order,items,option,tool,view,start,limit,source:fileSource,consolidated}=value as Record<string,unknown>;
   // Some models include unused optional fields as null.
   const size=Object.values(value).filter(v=>v!=null).length;
@@ -255,17 +293,18 @@ export function readChoice(raw: string): Choice | undefined {
 
 // The fields each action may carry (besides action), to say which one was extra (design §9).
 const FIELDS: Record<string, readonly string[]> = {
-  superseded:["by"], file:["view","source","start","limit"], work:["items","forget"], chat:[], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
+  choose:["target","quote","text","input"], detach:["target","quote","text","input"],
+  superseded:["by"], file:["view","source","start","limit"], work:["items","forget","track","follow"], chat:["follow"], inspect:[], revoke:[], list:["next"], retry:[], recall:[], new:[], amend:[],
   preference:["text","reply","topic","value"], access:["tool"], pause:["target","evidence"], resume:["target","evidence"],
   cancel:["target","evidence"], clarify:["target","option"], lookup:["order"], refine:["order"], update:["target","delta","consolidated"],
-  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text","unverifiedFile"], remember:["items"], forget:["memory","topic","quote","items"],
+  same:["target","evidence"], progress:["target"], ask:["text"], answer:["text","unverifiedFile","follow"], remember:["items"], forget:["memory","topic","quote","items"],
 };
 /**
  * Memory L2 (design §9): why readChoice did not take an output, kept with the raw output on the turn. ok when it did;
  * otherwise not_json, several_actions, unknown_action, extra_field:<name> or bad_field (a field of the wrong shape).
  */
 export function verdictOf(raw: string, choice: Choice | undefined) {
-  if (choice) return "ok";
+  if (choice) return choice.action==="work" && choice.invalidTrack ? "invalid_track" : "ok";
   const source=raw.slice(raw.startsWith(UNREAD_FILE) ? UNREAD_FILE.length : 0).trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,"");
   if ((source.match(/"action"\s*:/g) ?? []).length>1) return "several_actions";
   let value:unknown;

@@ -1,3 +1,4 @@
+import { taskFollow, sameGuard, TASK_WITHHELD, type FollowBaseline } from "./follow-links.ts";
 import {stopRequest} from "../routes/monitor/stop-request.ts";
 import { taskInstruction } from "./task-handoff.ts";
 import { inputInstructions, stageInputs, type TaskInput } from "./task-inputs.ts";
@@ -76,6 +77,7 @@ const carry = (p: Partial<TaskJobPayload>) => ({
 const MAX_WAIT_CLAIMS = 720; // about an hour of 5 s waits before a dispatch gives up
 
 interface TaskRow {
+  follow_guard: FollowBaseline | null;
   workspace_id:string|null; file_inputs:TaskInput[];
   id: string; status: TaskStatus; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   lookup: boolean; lookup_order: string | null; thread_id: string | null; native_run: NativeRun | null; summary: string; spec: string; pending: number;
@@ -93,7 +95,7 @@ export { sendIdOf } from "./tasks.ts";
 import { sendIdOf } from "./tasks.ts";
 
 async function loadTask(tx: StoreTransaction, taskId: string,lock=false): Promise<TaskRow | undefined> {
-  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,r.spec,r.workspace_id,r.file_inputs,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
+  return (await tx.query<TaskRow>(`SELECT t.id,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,t.summary,t.follow_guard,r.spec,r.workspace_id,r.file_inputs,t.workspace_path,t.managed_bot_id,t.managed_version,t.receipt,
       c.id IS NOT NULL AS lookup, c.routing->>'order' AS lookup_order,
       (SELECT count(*)::int FROM monitor_tasks d WHERE d.organization_id=t.organization_id AND d.project_id=t.project_id
          AND d.user_id=t.user_id AND d.id=ANY(t.depends_on) AND d.status<>'DONE') AS pending
@@ -242,7 +244,9 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
     const keyLine = server && origin && config.sessionSecret ? toolKeyLine(await issueTaskKey(tx, config.sessionSecret, { origin, botId: profile.id, server, taskId: p.taskId,
       revision: p.revision, attempt: p.attempt })) : "";
     const assignment = built && "assignment" in built ? built.assignment : undefined;
-    return { task, profile, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine };
+    const follow = built && "follow" in built ? built.follow : await taskFollow(tx,p.taskId);
+    if (Object.values(follow.baseline).includes(null)) return {refuse:"写作依据已失效，未派发。请核对最新要求。"};
+    return { task, profile, follow, brief: built?.message, assignment, manifest: built?.manifest, assembledAt: new Date(), keyLine };
   });
   const key = { taskId: p.taskId, revision: p.revision, holderSeq: p.holderSeq, attempt: p.attempt };
   // Over the local limit the task stays QUEUED and looks again shortly. This
@@ -304,6 +308,12 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
         // 飞轮 P1-01 / design 5.4: a lesson in the brief was invalidated, retired or changed after it was assembled. The
         // owner's 作废 must not ride along on a message that was already written: send nothing, assemble it again.
         if (mode !== "same" && manifest && await manifestStale(tx, manifest)) stop("BRIEF_STALE");
+        const guard=ctx.follow!.baseline;
+        if (Object.keys(guard).length) {
+          if (!sameGuard((await taskFollow(tx,p.taskId,true)).baseline,guard)) stop("BRIEF_STALE");
+          await tx.query(`UPDATE monitor_tasks SET follow_guard=$5 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+            [user.organizationId,user.projectId,user.userId,p.taskId,guard]);
+        }
         // The irreversible boundary: from here a restart only checks, never resends blindly.
         if (!await beginExternalSubmission(tx, { jobId: job.id, leaseToken: token })) stop("LEASE_LOST");
         const taken = await tx.query<{ holder_seq: string }>(`UPDATE monitor_tasks SET holder=$5,holder_seq=holder_seq+1,attempt=$6,
@@ -375,9 +385,12 @@ async function dispatchTask({ database, config, managed }: Deps, scope: StoreSco
   let state: Awaited<ReturnType<typeof submit>>;
   try {
     const mode: ThreadMode = p.continueThread ? "same" : p.reason === "rework" || p.reason === "answer" || p.reason === "relay" ? "resume" : "fresh";
-    state = await submit(p.continueThread ?? null, (mode === "same" ? same : mode === "resume" ? resume : fresh) + keyLine, mode);
+    const note=ctx.follow!.line;
+    const extra=brief ? "" : note;
+    const body=mode==="same" ? same+note : (mode==="resume" ? resume : fresh)+extra;
+    state = await submit(p.continueThread ?? null, body + keyLine, mode);
     if (p.continueThread && !begun && !abort && state.status === "FAILED" && state.answer !== THREAD_BUSY)
-      state = await submit(null, resume + keyLine, "resume");
+      state = await submit(null, resume + extra + keyLine, "resume");
   } finally {
     clearInterval(touching);
     inFlight.delete(job.id);
@@ -590,6 +603,12 @@ async function refreshTask({ database, config }: Deps, scope: StoreScope, job: S
       await hasCriteria(tx, p.taskId, p.revision);
     if (unfinished) status = "CHECKING";
     if (ask) status = relay ? "QUEUED" : "NEEDS_CONFIRM";
+    // Tasks without an independent file check finish here, bypassing TASK_CHECK.
+    if (status==="DONE" && task.follow_guard && !sameGuard((await taskFollow(tx,p.taskId,true)).baseline,task.follow_guard)) {
+      if (!await completeJob(tx,{jobId:job.id,leaseToken:token,result:{stale:true}})) throw new Error("LEASE_LOST");
+      await writeBack(tx,key,{status:"PAUSED",summary:TASK_WITHHELD});
+      return;
+    }
     const lookupAnswer = task.lookup && status === "DONE" ? state.answer : undefined;
     const summary = lookupAnswer ? "查询结果已返回主对话"
       : relay ? RELAY_WAIT : ask ? "子 Bot 有问题要问你" : unfinished ? `子 Bot 这一轮没做完（${(state.answer ?? "").split("\n")[0]!.replace(/^这件事没有做完：/, "").slice(0, 80)}），正在独立验收已做出的部分`

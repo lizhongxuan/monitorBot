@@ -25,7 +25,7 @@ import { briefPreferences } from "../memory/owner-memory.ts";
 import { askCardId, blockedRoute, reportRule } from "../ledger/report.ts";
 import { openAsk } from "../ledger/ask.ts";
 import { reviewSnapshot } from "../review-history.ts";
-import { WATCH_ENDED, endWatchIfDue, followLimitLine, watchReminder } from "../follow-links.ts";
+import { TASK_WITHHELD, WATCH_ENDED, endWatchIfDue, taskFollow, sameGuard, watchReminder, type FollowBrief, type FollowBaseline } from "../follow-links.ts";
 import { CHOICE_CARD_PREFIX, plainFallback } from "../../../web/monitor/src/ledger-contract.ts";
 import type { DecisionPattern } from "../../../web/monitor/src/memory-contract.ts";
 import {
@@ -92,7 +92,7 @@ interface TaskRow {
   id: string; receipt: string; status: string; revision: number; holder_seq: string; attempt: number; bot_id: string | null;
   thread_id: string | null; native_run: NativeRun | null; workspace_path: string | null; managed_bot_id: string | null;
   managed_version: number | null; acceptance: string; spec: string; revision_at: Date; chat_id: string | null;
-  kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_until:Date|null; watch_state: WatchState | null; title: string;
+  follow_guard: FollowBaseline | null; kind: "task" | "monitor" | "triage.run"; watch_every_minutes: number | null; watch_until:Date|null; watch_state: WatchState | null; title: string;
 }
 /** D2: the capability every triage.run task is planned onto (a 核查助手 is built under it when there is none). */
 export const TRIAGE_CAPABILITY = "triage";
@@ -116,7 +116,7 @@ function payloadOf(job: StoredJob): TaskJobPayload {
 async function loadTask(tx: StoreTransaction, taskId: string, lock = false): Promise<TaskRow | undefined> {
   return (await tx.query<TaskRow>(`SELECT t.id,t.receipt,t.status,t.revision,t.holder_seq,t.attempt,t.bot_id,t.thread_id,t.native_run,
       t.workspace_path,t.managed_bot_id,t.managed_version,t.acceptance,t.chat_id,r.spec,r.file_inputs,r.created_at AS revision_at,
-      t.kind,t.watch_every_minutes,t.watch_until,t.watch_state,t.title
+      t.follow_guard,t.kind,t.watch_every_minutes,t.watch_until,t.watch_state,t.title
      FROM monitor_tasks t JOIN monitor_task_revisions r ON r.task_id=t.id AND r.revision=t.revision
     WHERE t.organization_id=$1 AND t.project_id=$2 AND t.user_id=$3 AND t.id=$4${lock ? " FOR UPDATE OF t" : ""}`, [...owner(tx), taskId])).rows[0];
 }
@@ -341,9 +341,16 @@ export async function threadTokens(origin: string, thread: string | null): Promi
     const at = (k: string) => head?.indexOf(k) ?? -1;
     const [t, i, o] = [at("thread"), at("input_tokens"), at("output_tokens")];
     if (t < 0 || i < 0 || o < 0) return null;
-    let input = 0, output = 0;
-    for (const r of rows) if (r[t] === thread) { input += Number(r[i]) || 0; output += Number(r[o]) || 0; }
-    return { input, output };
+    let input = 0, output = 0, found = false;
+    for (const r of rows) if (r[t] === thread) {
+      const a = r[i]?.trim(), b = r[o]?.trim();
+      if (!a || !b || !/^\d+$/.test(a) || !/^\d+$/.test(b)) return null;
+      input += Number(a);
+      output += Number(b);
+      if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output)) return null;
+      found = true;
+    }
+    return found ? { input, output } : null;
   } catch { return null; }
 }
 
@@ -903,7 +910,7 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const detail = watchDetail(verdict.checks);
   await database.transaction(user, async tx => {
     const locked = await loadTask(tx, p.taskId, true);
-    if (!live(locked) || await endWatchIfDue(tx,p.taskId)) {
+    if (!live(locked) || locked?.watch_state?.runs !== ctx.task.watch_state?.runs || await endWatchIfDue(tx,p.taskId)) {
       if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { stale: true } })) throw new Error("LEASE_LOST");
       return;
     }
@@ -914,7 +921,7 @@ async function watch(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
     if (!saved) throw new Error("LEASE_LOST");
     const prev = locked!.watch_state;
     const runs = (prev?.runs ?? 0) + 1;
-    const state: WatchState = { runs, lastRunAt: new Date().toISOString(), lastOk: ok, lastDetail: detail,
+    const state: WatchState = { runs, changeRun: prev?.lastOk===ok ? prev.changeRun ?? prev.runs : runs, lastRunAt: new Date().toISOString(), lastOk: ok, lastDetail: detail,
       ...(nextAt ? {nextAt} : {}) };
     await tx.query(`UPDATE monitor_tasks SET watch_state=$5::jsonb,summary=$6 WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
       [...owner(tx), p.taskId, JSON.stringify(state), ok ? `监控中：最近一次检查通过，每 ${every} 分钟检查一次` : `监控中：最近一次检查未通过。${detail}`.slice(0, 500)]);
@@ -1302,7 +1309,7 @@ export async function managedMessage(tx: StoreTransaction, taskId: string, revis
  * requirement and frozen checks (P0-02): never an old task's rework letter, field, path, remaining rounds or grant.
  */
 export async function managedBrief(tx: StoreTransaction, taskId: string, revision: number, spec: string, receipt: string,
-  { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; assignment: string; manifest: LessonManifest } | undefined> {
+  { ledger = false, learning }: { ledger?: boolean; learning: boolean }): Promise<{ message: string; assignment: string; manifest: LessonManifest; follow: FollowBrief } | undefined> {
   const c = (await tx.query<{ workspace_path: string; checks: Check[]; file_inputs: TaskInput[] }>(`SELECT a.workspace_path,a.checks,r.file_inputs
     FROM monitor_task_acceptance_criteria a JOIN monitor_task_revisions r ON r.task_id=a.task_id AND r.revision=a.task_revision
     WHERE a.task_id=$1 AND a.task_revision=$2`, [taskId, revision])).rows[0];
@@ -1331,6 +1338,7 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
   // Memory line L3 (design §4): the owner's delivery preferences for this task's business project, picked by the server
   // as for the plan; no name, focus, life habit or private item (D6).
   const standing = await briefPreferences(tx, subjectProjectOf(await taskSources(tx, taskId, revision)));
+  const follow = await taskFollow(tx,taskId);
   const message = `新任务 ${receipt}（第 ${revision} 版）。工作目录：${c.workspace_path}。所有产物写在这个目录里，完成后说明产物位置。` +
     inputInstructions(c.file_inputs) +
     (brief ? `\n\n${brief}\n` : "") + table +
@@ -1338,9 +1346,9 @@ export async function managedBrief(tx: StoreTransaction, taskId: string, revisio
     (standing.length ? `\n\n${OWNER_REQUIREMENTS_BRIEF}\n${standing.map(l => "- " + l).join("\n")}` : "") +
     (lessons.lines.length ? `\n\n交付前按这次的要求自检：\n${lessons.lines.map(l => "- " + l).join("\n")}` : "") +
     // Liveliness v1: only while a result of this chat depends on a check that is not passing; the spec text is unchanged.
-    await followLimitLine(tx, taskId) +
+    follow.line +
     (description ? amendment : `\n\n需求：\n${requirement}`);
-  return { message, assignment: assignmentNote(description, c.checks), manifest: lessons.manifest };
+  return { message, assignment: assignmentNote(description, c.checks), manifest: lessons.manifest, follow };
 }
 
 // ----- R6 P1-13: running sub-Bot code without the sandbox asks the owner -----
@@ -1456,9 +1464,21 @@ async function check(deps: ManagedDeps, scope: StoreScope, job: StoredJob) {
   const since = task.native_run?.since ?? Date.now();
   const sendId = sendIdOf({ taskId: p.taskId, revision: p.revision, attempt: task.attempt });
   await database.transaction(user, async tx => {
-    if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!, result: { verdict: verdict.verdict } })) throw new Error("LEASE_LOST");
     const locked = await loadTask(tx, p.taskId, true);
-    if (!current(locked, p, "CHECKING")) return;
+    const applicable = current(locked, p, "CHECKING");
+    // File checks alone cannot certify a draft whose business decision changed.
+    const stale = !applicable || !!locked!.follow_guard &&
+      !sameGuard((await taskFollow(tx,p.taskId,true)).baseline, locked!.follow_guard);
+    if (!await completeJob(tx, { jobId: job.id, leaseToken: job.lease_token!,
+      result: stale ? { stale:true } : { verdict: verdict.verdict } })) throw new Error("LEASE_LOST");
+    if (!applicable) return;
+    if (stale) {
+      await tx.query(`UPDATE monitor_tasks SET status='PAUSED',summary=$5
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,[...owner(tx),p.taskId,TASK_WITHHELD]);
+      await appendAudit(tx,{action:"follow.delivery.withheld",objectType:"task",objectId:p.taskId,outcome:"FAILED",
+        details:{revision:p.revision,attempt:p.attempt}});
+      return;
+    }
     if (inputs) await tx.query(`UPDATE monitor_task_acceptance_criteria SET frozen_inputs=coalesce(frozen_inputs,'{}'::jsonb)||$3::jsonb
       WHERE task_id=$1 AND task_revision=$2`, [p.taskId, p.revision, JSON.stringify(inputs)]);
     await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,managed_bot_id,managed_version,verdict,checks)

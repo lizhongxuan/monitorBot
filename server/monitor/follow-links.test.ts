@@ -1,12 +1,12 @@
 // Liveliness v1 (方案 §1.1, §3, §7.2; R1b and the R1 implementation review): one hand-over's result depends on the
 // watch handed over with it, until the time the owner wrote. Database tests through the real routing, the real task
 // commands and the real reminder reads. No model, no OpenMausBot: the planner's choices are given.
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Actor } from "./domain.ts";
 import { seedLocalFixture } from "./seed.ts";
 import { isDisposableTestDatabaseUrl } from "./test-database.ts";
@@ -17,9 +17,9 @@ import type { StoreTransaction } from "./store/types.ts";
 import { commandTask, createMainBotSession, enqueueWatch, getTask, TASK_WATCH } from "./tasks.ts";
 import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/review-fixture.ts";
-import type { Choice } from "../routes/monitor/turn-decision.ts";
-import { processManagedJob } from "./managed-bots/runner.ts";
-import { endWatchIfDue, excerptOf, explicitUntil, factLine, factOf, followLimitLine, followStates, FOLLOW_LIMIT, ONCE_LIMIT, TOLD_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
+import { readChoice, type Choice } from "../routes/monitor/turn-decision.ts";
+import { processManagedJob, threadTokens } from "./managed-bots/runner.ts";
+import { DRAFT_WITHHELD, CHECK_UNAVAILABLE, endWatchIfDue, excerptOf, explicitUntil, factLine, factOf, followLimitLine, followStates, FOLLOW_LIMIT, ONCE_LIMIT, TOLD_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -38,28 +38,37 @@ const WATCH = "开场前有变化告诉我，每 5 分钟看一次。";
 // line, the sub-Bot leaves no done report (none/missing), and the recommendation is only in the delivered file.
 const VERIFIER = "独立验收通过（2 项检查）";
 const RECOMMENDATION = "# 演示流程\n\n推荐：退款流程\n两条测试都通过；退款流程多一步主管审批，演示更完整。\n";
-const RESULT = "推荐：退款流程";
+const RESULT = excerptOf(RECOMMENDATION);
 
 // The deadline words, at a fixed time: Thursday 2026-12-17 16:20 (+08).
 const at = (s: string) => new Date(s + "+08:00");
 
-// R2-test F5, found by the round-5 self-check (R5-self/1a2ca65/full-1): the real pick's file has 推荐 in its title, and
-// the excerpt said 「明早十点演示：流程推荐」. The line that states the pick (推荐：…) comes first; a heading only last.
-describe("excerptOf: the line of a delivered text that says what it recommends", () => {
-  const REAL = "# 明早十点演示：流程推荐\n\n## 测试结果（2026-12-19 运行）\n\n| 流程 | 测试命令 | 退出码 | 结果 | 耗时 |\n|---|---|---|---|---|\n" +
-    "| 退款（含主管审批） | `node /tmp/lvt-demo/tests/refund-approval.test.mjs` | 0 | 3/3 通过 | 约 0.12 秒 |\n\n两条测试都通过，没有失败原因需要记录。\n\n" +
-    "## 对比\n\n| 维度 | 退款（含主管审批） | 查单 |\n|---|---|---|\n| 演示效果 | 多角色、有审批环节 | 单人操作 |\n\n## 推荐：退款流程（含主管审批）\n\n" +
-    "理由：测试 3/3 通过，与查单稳定性相同；它覆盖提交、审批、到账的完整链路，演示价值更高。\n\n## 备选：查单流程\n";
-  it.each([
-    [REAL, "推荐：退款流程（含主管审批）"],
-    // Baseline a50fef6 run2 and run3 (R2-prep README §2.1).
-    ["# 报告\n\n推荐流程：refund-approval\n", "推荐流程：refund-approval"],
-    ["# 演示流程推荐\n\n推荐：refund-approval\n", "推荐：refund-approval"],
-    // No 推荐： line: a sentence that recommends, before any heading that only names the topic.
-    ["# 流程推荐\n\n两条都通过，我建议演示退款。\n", "两条都通过，我建议演示退款。"],
-    ["# 流程推荐\n\n两条都通过。\n", "流程推荐"],
-    ["只有一行结果\n", "只有一行结果"],
-  ])("%#", (text, want) => expect(excerptOf(text)).toBe(want));
+it("validates a specific decision separately from a writing request",()=>{
+  const decision={action:"choose",target:2,quote:"查单",input:2,text:"改为查单。"};
+  expect(readChoice(JSON.stringify(decision))).toEqual({action:"answer",text:decision.text,follow:{target:2,input:2,choice:"查单"}});
+  expect(readChoice(JSON.stringify({...decision,action:"detach"}))?.follow).toEqual({target:2,input:2,detach:"查单"});
+  for (const patch of [{input:0},{target:0},{quote:""},{id:randomUUID()},{text:null}])
+    expect(readChoice(JSON.stringify({...decision,...patch}))).toBeUndefined();
+});
+
+it("distinguishes known zero usage from no matching thread or a partial ledger", async () => {
+  const fetch = vi.spyOn(globalThis,"fetch");
+  const total = (rows:string) => {
+    fetch.mockResolvedValueOnce(new Response("thread,input_tokens,output_tokens\n"+rows));
+    return threadTokens(origin,"one");
+  };
+  try {
+    expect(await total("two,10,3")).toBeNull();
+    expect(await total("one,1,2\none,,3")).toBeNull();
+    expect(await total("one,1,2\none,-1,3")).toBeNull();
+    expect(await total("one,0,0")).toEqual({input:0,output:0});
+    expect(await total("one,8,2\ntwo,100,20\none,1,3")).toEqual({input:9,output:5});
+  } finally { fetch.mockRestore(); }
+});
+
+it("uses a bounded verbatim excerpt without guessing the pick from recommendation keywords", () => {
+  expect(excerptOf("开头\n建议：甲\n最终选择：乙")).toBe("开头 建议：甲 最终选择：乙");
+  expect(excerptOf("例".repeat(300))).toHaveLength(200);
 });
 
 // Round 6 (design §1.1 :34-38, §4.1 :162, §5.3 :213, §3.3 :135): self-checks 1a2ca65 and 4d7cb22 had the main Bot ask
@@ -108,9 +117,9 @@ describe("factOf: the planner's limit once the owner was told", () => {
     lastRunAt: at("2026-12-18T09:12:00"), lastDetail: "退款审批测试：退出码 1" } satisfies FollowState;
   it("first: write without it and say why once at the end; told: no reason, only when asked or the evidence changes", () => {
     const now = at("2026-12-18T09:15:00");
-    expect(factOf(s, now).限制).toBe("这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，" +
+    expect(factOf(s, now).限制).toBe("这条结果现在未定。用户没另选时，正文不要点名、代选或合并候选方案，只写与选择无关的内容。连同失败环节和未经确认的操作步骤一起省去，不能承诺现场展示。先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，" +
       "不要先请用户选；用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过");
-    expect(factOf(s, now, true).限制).toBe("这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，不再说明原因，" +
+    expect(factOf(s, now, true).限制).toBe("这条结果现在未定。用户没另选时，正文不要点名、代选或合并候选方案，只写与选择无关的内容。连同失败环节和未经确认的操作步骤一起省去，不能承诺现场展示。先写不依赖它的版本，不承诺它当时推荐的做法，不再说明原因，" +
       "不要先请用户选；用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过；用户追问或证据变了再说");
   });
 });
@@ -154,7 +163,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await pool.query("CREATE SCHEMA " + schema);
     await applyMigrations(pool);
     await seedLocalFixture(pool);
-    workspaces = await mkdtemp(join(tmpdir(), "lv1-follow-ws-"));
+    workspaces = await realpath(await mkdtemp(join(tmpdir(), "lv1-follow-ws-")));
   }, 60_000);
   afterAll(async () => {
     await pool.query("DROP SCHEMA " + schema + " CASCADE");
@@ -170,12 +179,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       await t.query(`UPDATE monitor_chat_turns SET created_at=coalesce($2::timestamptz,
           CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5 THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai')
             AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes' ELSE clock_timestamp()-interval '1 minute' END) WHERE id=$1`, [routingId, saidAt ?? null]);
+      if (choice.follow) await planningMessage(t,(await readPending(t,routingId))!);
       await finishRouting(t, actor, origin, routingId, choice, true);
       const { answer } = (await t.query<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [routingId])).rows[0]!;
       return { id: routingId, answer };
     });
   }
-  const handOver = (message = SAID, items: {kind:string;quote:string;minutes?:number;until?:typeof morning|null}[] = [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5, until:morning }]) =>
+  const handOver = (message = SAID, items: {kind:string;quote:string;minutes?:number;depends?:boolean;until?:typeof morning|null}[] = [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5, depends:true, until:morning }]) =>
     say(message, { action: "work", items } as Choice);
   async function tasksOf(turn: string) {
     return q<{ id: string; kind: string; title: string; revision: number }>(
@@ -188,6 +198,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const ws = join(workspaces, result);
     await mkdir(ws, { recursive: true });
     await writeFile(join(ws, "recommendation.md"), file);
+    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+      VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, result,
+      JSON.stringify([{ kind: "file_exists", path: "recommendation.md" }]), ws]);
+    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
+      VALUES ($1,$2,$3,$4,$5,1,1,'PASSED',$6::jsonb)`, [ORG, PROJECT, USER, randomUUID(), result,
+      JSON.stringify([{ name: "recommendation.md 存在", ok:true, path:"recommendation.md",sha256:createHash("sha256").update(file).digest("hex") }])]);
     await q("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary=$2,workspace_path=$3 WHERE id=$1", [result, VERIFIER, ws]);
     await q(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
       VALUES ($1,$2,$3,$4,1,1,'none','missing','')`, [ORG, PROJECT, USER, result]);
@@ -228,7 +244,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect((await tx(t => getTask(t, watch!.id)))!.follow).toMatchObject({ role: "check", untilLabel: expect.stringMatching(/10:00$/) });
     expect((await tx(t => getTask(t, pick!.id)))!.follow).toMatchObject({ role: "result" });
     // 7.2 #4: the same turn applied again finds its link and says the same (review P1-4).
-    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5, until:morning }] }, true));
+    const again = await tx(t => finishRouting(t, actor, origin, turn.id, { action: "work", items: [{ kind: "task", quote: PICK }, { kind: "watch", quote: WATCH, minutes: 5, depends:true, until:morning }] }, true));
     expect(again).toBeUndefined();
     expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toHaveLength(1);
   });
@@ -267,7 +283,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       const turn = await handOver();
       const tasks = await tasksOf(turn.id);
       expect(tasks.map(t => t.kind)).toEqual(["task", "monitor"]);
-      expect(turn.answer.endsWith("跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
+      expect(turn.answer).toContain("跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。");
+      expect(turn.answer).toContain("本次没有保存结果与检查的关联");
       expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toEqual([]);
       expect(await q("SELECT details->>'turnId' AS turn FROM audit_log WHERE action='follow.link.failed'")).toEqual([{ turn: turn.id }]);
     } finally {
@@ -313,13 +330,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await tx(t => markReminderRead(t, first));
     const back = await run(watch!.id, true);
     let items = await reminders();
-    expect(items.find(r => r.id === first)!.impact).toBeUndefined();
+    expect(items.find(r => r.id === first)!.impact).toMatch(/已复验通过/);
     expect(items.find(r => r.id === back)).toMatchObject({ title: `${watch!.title} · 已恢复正常` });
     expect(items.find(r => r.id === back)!.problem).toBeUndefined();
     const again = await run(watch!.id, false);
     items = await reminders();
     expect(items.find(r => r.id === again)!.impact).toBeTruthy();
-    expect(items.find(r => r.id === first)!.impact).toBeUndefined();
+    expect(items.find(r => r.id === first)!.impact).toMatch(/已复验通过/);
   });
 
   it("review P0-1: an answer to the sub-Bot's question (revision 2) keeps the link; the owner's own change ends it", async () => {
@@ -376,10 +393,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect((await tx(t => activeTargets(t, chat, true))).some(t => t.id === watch!.id)).toBe(false);
     // Only this check stopped; the result task is untouched.
     expect((await tx(t => getTask(t, pick!.id)))!.status).toBe("DONE");
-    // Changing the interval cannot silently extend an expired watch.
-    await tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message: "改成每 10 分钟" }));
-    expect((await q<{ ended: string | null }>("SELECT watch_state->>'ended' AS ended FROM monitor_tasks WHERE id=$1", [watch!.id]))[0]!.ended).toBeNull();
-    expect(await tx(t => endWatchIfDue(t, watch!.id))).toBe(true);
+    await expect(tx(t => commandTask(t, watch!.id, { requestId: randomUUID(), kind: "revise", expectedRevision: 1, message:"改成每 10 分钟" }))).rejects.toMatchObject({statusCode:409});
   });
 
   it("R2-test F7: a watching check is a candidate, 「停掉吧」 stops it, and only an explicit model action can change a check", async () => {
@@ -390,7 +404,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const [own] = await tasksOf((await say("每 10 分钟跑一下 npm test", { action: "work", items: [{ kind: "watch", quote: "每 10 分钟跑一下 npm test", minutes: 10 }] })).id);
     await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,
       watch_state=jsonb_build_object('runs',1,'lastRunAt',clock_timestamp(),'lastOk',true,'lastDetail','通过') WHERE id=$1`, [own!.id]);
-    const [write] = await tasksOf((await say("帮我写一下十点的开场白，存成 f7.md。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成 f7.md。" }] })).id);
+    const [write] = await tasksOf((await say("帮我写一下十点的开场白，存成 f7.md。", { action: "work", follow:{target:1}, items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成 f7.md。" }] })).id);
     const writing = (await tx(t => getTask(t, write!.id)))!.status;
     const failed = await run(watch!.id, false);
     const number = async (id: string) => (await tx(t => activeTargets(t, chat, true))).findIndex(t => t.id === id) + 1;
@@ -448,14 +462,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     let id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
     expect((await q<{ facts: unknown }>("SELECT routing->'facts' AS facts FROM monitor_chat_turns WHERE id=$1", [id]))[0]!.facts)
-      .toEqual({ carried: { live: [] }, thread: "th-lv1", told: { live: [] }, baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: true } } });
+      .toEqual({ carried: { live: [] }, thread: "th-lv1", told: { live: [] }, baseline: { live: { [(await tx(t => followStates(t, { chatId: chat })))[0]!.id]: {ok:true,run:1,revision:1,result:1,choice:null} } } });
     await run(watch!.id, false);
     const planner = (await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "m" }))).planner;
     expect(planner.answer).toBe(true);
     // Round 6, self-check 8d2467d full-3: the planner itself asked which flow to write for (clarifying) before the main
     // Bot was told anything, so its fact carries the same one limit to write by, not 「未经用户确认，不要沿用」.
-    expect(planner.facts).toEqual({ 有效依据: [expect.objectContaining({ 当时结果: RESULT, 依赖的检查: `「${watch!.title}」`,
-      限制: "这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选；用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过" })] });
+    expect(planner.facts).toMatchObject({ 有效依据: [expect.objectContaining({ 当时结果: RESULT, 依赖的检查: `「${watch!.title}」`,
+      限制: "这条结果现在未定。用户没另选时，正文不要点名、代选或合并候选方案，只写与选择无关的内容。连同失败环节和未经确认的操作步骤一起省去，不能承诺现场展示。先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选；用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过" })] });
     expect(JSON.stringify(planner.facts)).not.toContain("不要沿用这条结果");
     id = await turn();
     const told = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
@@ -470,7 +484,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     // reason again): while it holds and the owner was told, a chat turn carries one short line, not the fact again.
     id = await turn();
     const next = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
-    expect(next).toContain(`- 「${pick!.title}」的依据还没恢复，已告诉过用户：照它写时不承诺它当时推荐的做法，不再说明原因；用户追问或证据变了再说。`);
+    expect(next).toContain(`- 「${pick!.title}」的依据还没恢复，已告诉过用户。正文不点名或合并候选方案，省略失败环节及未经证实的步骤，不再说明原因；用户追问或证据变了再说。`);
     expect(next).not.toMatch(/没通过|当时的结果是|这次回复/);
     expect(next.split("\n").filter(l => l.startsWith("- "))).toHaveLength(1);
     await run(watch!.id, true);
@@ -504,13 +518,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       await finishRouting(t, actor, origin, routingId, choice, true);
       return { id: routingId, fact: (data.答复资料?.有效依据 ?? data.有效依据)?.[0] };
     });
-    const answer = (text: string) => ({ action: "answer", text }) as Choice;
+    const answer = (text: string) => ({ action: "answer", text, follow:{target:1} }) as Choice;
     await run(watch!.id, false);
     // 1. First told: the whole fact, no mark. The round's answer reached the owner: it is recorded per provider.
     let r = await round("帮我写一下十点的开场白。", answer("开场白……退款审批测试没通过，我先没写死路线。"));
     expect(r.fact).toMatchObject({ 当时结果: RESULT, 限制: WRITE_LIMIT });
     expect(r.fact).not.toHaveProperty("提示");
-    expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [link] });
+    expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [expect.stringMatching(new RegExp("^"+link+":1:[0-9]+:false$"))] });
     // 2. The next versions: the same fact, marked as told (the limit still holds), so it is not explained again.
     for (const said of ["再短一点。", "开头加一句谢谢大家来。"]) {
       r = await round(said, answer("好的，改好了。"));
@@ -536,7 +550,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     r = await round("照这个再写一版。", { action: "chat" } as Choice);
     expect(r.fact).not.toHaveProperty("提示");
     await tx(t => withReplyFacts(t, { chatId: chat, turnId: r.id, message: "照这个再写一版。" }, "照这个再写一版。"));
-    expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [link] });
+    await q("UPDATE monitor_chat_turns SET status='READY',answer='开场白' WHERE id=$1",[r.id]);
+    expect((await q<{ told: unknown }>("SELECT routing->'facts'->'told' AS told FROM monitor_chat_turns WHERE id=$1", [r.id]))[0]!.told).toEqual({ live: [expect.stringMatching(new RegExp("^"+link+":1:[0-9]+:false$"))] });
     r = await round("短一点。", answer("好。"));
     expect(r.fact).toMatchObject({ 提示: TOLD });
     // P2-11 still holds: the words for the model name no server and no 主人.
@@ -556,13 +571,6 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
     await deliver(pick!.id, watch!.id);
-    // The pick's recommendation.md is a delivered file of this chat (its pass judged it).
-    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
-      VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, pick!.id,
-      JSON.stringify([{ kind: "file_exists", path: "recommendation.md" }]), join(workspaces, pick!.id)]);
-    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
-      VALUES ($1,$2,$3,$4,$5,1,1,'PASSED',$6::jsonb)`, [ORG, PROJECT, USER, randomUUID(), pick!.id,
-      JSON.stringify([{ name: "recommendation.md 存在", ok: true, path: "recommendation.md", sha256: "0".repeat(64) }])]);
     await run(watch!.id, false);
     const said = "照这个写一下十点的开场白。";
     const reply = { author: "moni", text: `第 2 版 · 「${pick!.title}」已完成，文件已生成。` };
@@ -616,7 +624,24 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     notAgain(await send());
   });
 
-  it("7.2 #8 / decision 5: a reply written while the check changed gets one fixed line, on the planner's answer and on the main thread's chat reply", async () => {
+  it("rejects an in-flight proposal even when the model also attempts to replace its own baseline", async () => {
+    await fresh();
+    const [pick,watch]=await tasksOf((await handOver()).id);
+    await deliver(pick!.id,watch!.id);
+    const id=await tx(async t=>{
+      const {routingId}=await beginRouting(t,actor,{chat,bot:"dev",message:"按这条建议写两句",semantic:true,primary:true,
+        targets:[],requestId:randomUUID(),digest:"a".repeat(64)});
+      await planningMessage(t,(await readPending(t,routingId))!);
+      return routingId;
+    });
+    await run(watch!.id,false);
+    await tx(t=>finishRouting(t,actor,origin,id,{action:"answer",text:"承诺旧路线",follow:{target:1,choice:"按这条建议写两句"}},true));
+    expect(await q("SELECT answer,routing->>'action' AS action FROM monitor_chat_turns WHERE id=$1",[id]))
+      .toEqual([{answer:DRAFT_WITHHELD,action:"unavailable"}]);
+    expect(await q("SELECT choice_turn_id FROM monitor_follow_links WHERE chat_id=$1",[chat])).toEqual([{choice_turn_id:null}]);
+  });
+
+  it("7.2 #8: a recovery gets a note, a newly unsafe draft is withheld", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
     await deliver(pick!.id, watch!.id);
@@ -630,7 +655,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       return routingId;
     });
     await run(watch!.id, true);
-    await tx(t => finishRouting(t, actor, origin, asked, { action: "answer", text: "“大家上午好。”" }, true));
+    await tx(t => finishRouting(t, actor, origin, asked, { action: "answer", follow:{target:1}, text: "“大家上午好。”" }, true));
     const answered = (await q<{ answer: string }>("SELECT answer FROM monitor_chat_turns WHERE id=$1", [asked]))[0]!.answer;
     expect(answered).toMatch(new RegExp(`^“大家上午好。”\\n\\n刚有新结果：「${watch!.title}」\\d\\d:\\d\\d 已通过，以最新结果为准。$`));
     // Main thread: the chat turn's baseline is what withReplyFacts recorded at send time; none recorded means no line.
@@ -641,7 +666,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await tx(t => withReplyFacts(t, { chatId: chat, turnId: chatTurn, message: "再写一版" }, "再写一版"));
     expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toBe("正文");
     await run(watch!.id, false);
-    expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toMatch(/^正文\n\n刚有新结果：「.+」\d\d:\d\d 没通过，以最新结果为准。$/);
+    expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toBe(DRAFT_WITHHELD);
     // Only a chat reply is checked (review P2-8): a saved preference turn is not.
     await q("UPDATE monitor_chat_turns SET routing=routing||'{\"action\":\"preference\"}'::jsonb WHERE id=$1", [chatTurn]);
     expect(await tx(t => staleChatReply(t, chatTurn, "正文"))).toBe("正文");
@@ -651,12 +676,12 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
     await deliver(pick!.id, watch!.id);
-    const opening = await say("帮我写一下十点的开场白，存成文件。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成文件。" }] });
+    const opening = await say("帮我写一下十点的开场白，存成文件。", { action: "work", follow:{target:1}, items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成文件。" }] });
     const [write] = await tasksOf(opening.id);
     expect(await tx(t => followLimitLine(t, write!.id))).toBe("");
     await run(watch!.id, false);
     const line = await tx(t => followLimitLine(t, write!.id));
-    expect(line).toContain(`「${pick!.title}」的结果依赖「${watch!.title}」`);
+    expect(line).toContain(`「${pick!.title}」原建议的依据未通过`);
     expect(line).toContain(FOLLOW_LIMIT);
     expect(await tx(t => followLimitLine(t, pick!.id))).toBe("");
     expect(await tx(t => followLimitLine(t, watch!.id))).toBe("");
@@ -688,22 +713,20 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const planned = async () => ((await tx(t => replyFacts(t, { chatId: chat, turnId: randomUUID(), message: "x" }))).planner.facts as
       { 有效依据?: Record<string, string>[] }).有效依据?.[0];
     // 3. The delivered file: the line that says what it recommends, as written (full-3 recommended 查单, not 退款).
-    expect(await impact()).toMatch(/结果依赖这项检查，当时的结果是：推荐：查单流程（退款审批测试还没跑过）$/);
-    expect(await planned()).toMatchObject({ 当时结果: "推荐：查单流程（退款审批测试还没跑过）" });
+    expect(await impact()).toContain("查单流程只有两步。 推荐：查单流程（退款审批测试还没跑过）");
+    expect((await planned())!.当时结果).toContain("推荐：查单流程（退款审批测试还没跑过）");
     // The copy kept at the pass comes before the folder (the folder may have changed since; flywheel S6).
     const passedAt = (await q<{ attempt: number }>("SELECT attempt FROM monitor_tasks WHERE id=$1", [pick!.id]))[0]!.attempt;
     const { acceptedDir } = await import("./managed-bots/acceptance.ts");
     const kept = acceptedDir(pick!.id, 1, passedAt);
     await mkdir(kept, { recursive: true });
-    await writeFile(join(kept, "recommendation.md"), "推荐：退款流程（通过验收的那份）\n");
-    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
-      VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, pick!.id,
-      JSON.stringify([{ kind: "file_exists", path: "recommendation.md" }]), join(workspaces, pick!.id)]);
-    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
-      VALUES ($1,$2,$3,$4,$5,1,$6,'PASSED',$7::jsonb)`, [ORG, PROJECT, USER, randomUUID(), pick!.id, passedAt,
-      JSON.stringify([{ name: "recommendation.md 存在", ok: true, path: "recommendation.md", sha256: "0".repeat(64) }])]);
+    await writeFile(join(kept, "recommendation.md"), "# 演示流程\n\n查单流程只有两步。\n推荐：查单流程（退款审批测试还没跑过）\n");
+    await writeFile(join(workspaces,pick!.id,"recommendation.md"),"未验收的替换内容");
     try {
-      expect(await impact()).toMatch(/当时的结果是：推荐：退款流程（通过验收的那份）$/);
+      expect(await impact()).toContain("推荐：查单流程");
+      await writeFile(join(kept,"recommendation.md"),"已被改过的归档");
+      expect(await impact()).not.toContain("当时的结果是");
+      expect(await planned()).not.toHaveProperty("当时结果");
     } finally { await rm(kept, { recursive: true, force: true }); }
     // 2. A summary that is not the verifier's line comes before the file.
     await q("UPDATE monitor_task_revisions SET result_summary='退款和查单都跑通了，建议演示退款。' WHERE task_id=$1", [pick!.id]);
@@ -726,9 +749,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
         primary: true, targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId, message: "m" }, "m"));
       expect(told).toContain("没通过");
       expect(told).not.toMatch(/没有摘要|当时的结果是/);
-      // A task with no folder of its own yet is looked for where runner.ts would make it (MONITOR_WORKSPACE_ROOT/<task id>).
+      // A directory full of unverified files still cannot supply the recommendation.
       process.env.MONITOR_WORKSPACE_ROOT = workspaces;
-      expect(await impact()).toMatch(/当时的结果是：推荐：查单流程（退款审批测试还没跑过）$/);
+      expect(await impact()).not.toContain("当时的结果是");
     } finally {
       if (root === undefined) delete process.env.MONITOR_WORKSPACE_ROOT; else process.env.MONITOR_WORKSPACE_ROOT = root;
     }
@@ -741,14 +764,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const [pick, watch] = await tasksOf((await handOver()).id);
     const long = RECOMMENDATION + "\n## 说明\n\n" + "两条测试都通过，退款流程多一步主管审批。".repeat(80);
     await deliver(pick!.id, watch!.id, long);
-    // The verifier's record of that delivery, under the real workspace root (readDelivery compares real paths).
-    const root = await realpath(workspaces);
-    await q(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
-      VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`, [ORG, PROJECT, USER, pick!.id,
-      JSON.stringify([{ kind: "file_exists", path: "recommendation.md" }]), join(root, pick!.id)]);
-    await q(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,id,task_id,task_revision,attempt,verdict,checks)
-      VALUES ($1,$2,$3,$4,$5,1,1,'PASSED',$6::jsonb)`, [ORG, PROJECT, USER, randomUUID(), pick!.id,
-      JSON.stringify([{ name: "recommendation.md 存在", ok: true, path: "recommendation.md", sha256: "0".repeat(64) }])]);
+    const root = workspaces;
     await run(watch!.id, false);
     // One quoted chat turn as the router runs it; what goes to the main Bot.
     const send = (said: string, text: string, workspaceRoot: string | undefined = root) => tx(async t => {
@@ -776,17 +792,105 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(await send("照这个写", done)).not.toContain("引用的是");
   });
 
-  it("review P0-4 / 7.2 #2 (known gap): saying 改演查单 as an ordinary turn leaves the link, so the line still shows; it only states facts", async () => {
+  it("does not execute or retry contradictory new and reused checks",async()=>{
+    await fresh();
+    const raw={action:"work",items:[{kind:"task",quote:PICK},{kind:"watch",minutes:5,quote:WATCH,depends:true,until:morning}],
+      track:{target:1,quote:WATCH,until:morning}};
+    const decision=readChoice(JSON.stringify(raw));
+    expect(decision).toMatchObject({action:"work",invalidTrack:true});
+    const turn=await say(SAID,decision!);
+    expect(turn.answer).toContain("没有派发");
+    expect(await tasksOf(turn.id)).toEqual([]);
+  });
+
+  it("reuses a live schedule only, then detaches without stopping or duplicating the original check", async () => {
+    await fresh();
+    const [check] = await tasksOf((await say(WATCH,{action:"work",items:[{kind:"watch",quote:WATCH,minutes:5,until:null}]})).id);
+    const [h]=await q<{holder_seq:string}>(`UPDATE monitor_tasks SET status='DONE',attempt=1,acceptance='PASSED',
+      watch_state=jsonb_build_object('runs',1,'lastOk',true,'lastRunAt',clock_timestamp()) WHERE id=$1 RETURNING holder_seq`,[check!.id]);
+    const take = () => say(SAID,{action:"work",items:[{kind:"task",quote:PICK}],track:{target:1,quote:WATCH,until:morning}});
+    const absent=await take();
+    expect(absent.answer).toContain("没有建立跟进");
+    const [prior]=await tasksOf(absent.id);
+    await q("UPDATE monitor_tasks SET status='CANCELLED' WHERE id=$1",[prior!.id]);
+    await tx(t=>enqueueWatch(t,{taskId:check!.id,revision:1,holderSeq:Number(h!.holder_seq),attempt:1},300000));
+    const receipt=await take();
+    expect(receipt.answer).toContain("沿用");
+    const [pick]=await tasksOf(receipt.id);
+    await deliver(pick!.id,check!.id);
+    expect((await tx(t=>getTask(t,pick!.id)))?.follow).toMatchObject({existing:true,role:"result"});
+    expect((await tx(t=>getTask(t,check!.id)))?.follow).toBeUndefined();
+    const cancel=await say("明早不演示了",{action:"answer",follow:{target:1,detach:"明早不演示了"},text:"取消这次演示跟进。"});
+    expect(cancel.answer).toContain("取消");
+    expect((await tx(t=>getTask(t,pick!.id)))?.follow).toMatchObject({ended:"stopped"});
+    await q("UPDATE monitor_follow_links SET until_at=now()-interval '1 minute' WHERE result_task_id=$1",[pick!.id]);
+    expect(await tx(t=>endWatchIfDue(t,check!.id))).toBe(false);
+    expect(await q("SELECT id FROM jobs WHERE kind='task.watch' AND status='QUEUED' AND aggregate_id=$1",[check!.id])).toHaveLength(1);
+    const event=await run(check!.id,false);
+    expect((await reminders()).find(r=>r.id===event)).not.toHaveProperty("impact");
+  });
+
+  it("binds a change to one candidate, with an exact current user quote", async () => {
+    await fresh();
+    for (const label of ["甲","乙"]) {
+      const task=label+PICK;
+      const [pick,watch]=await tasksOf((await handOver(task+WATCH,[{kind:"task",quote:task},
+        {kind:"watch",quote:WATCH,minutes:5,depends:true,until:morning}])).id);
+      await deliver(pick!.id,watch!.id);
+    }
+    const links=await tx(t=>followStates(t,{chatId:chat}));
+    const ids=links.map(l=>l.id).sort();
+    expect(ids).toHaveLength(2);
+    const change=(choice:string)=>say("第二场改演查单",{action:"answer",text:"行。",follow:{target:2,choice}});
+    expect((await change("改演签到")).answer).toBe(DRAFT_WITHHELD);
+    expect(await q("SELECT id FROM monitor_follow_links WHERE chat_id=$1 AND choice_turn_id IS NOT NULL",[chat])).toEqual([]);
+    const ok=await change("改演查单");
+    expect(await q("SELECT id FROM monitor_follow_links WHERE choice_turn_id=$1",[ok.id])).toEqual([{id:ids[1]}]);
+  });
+
+  it("keeps unrelated turns separate, marks old evidence uncertain and identifies a new incident even without a recovery turn",async()=>{
+    await fresh();
+    const [pick,watch]=await tasksOf((await handOver()).id);
+    await deliver(pick!.id,watch!.id);
+    const alert=await run(watch!.id,false);
+    const facts=()=>tx(t=>replyFacts(t,{chatId:chat,turnId:randomUUID(),message:"开场白"}));
+    const first=await facts();
+    const spoken=await say("开场白",{action:"answer",follow:{target:1},text:"演示稿"});
+    expect(spoken.answer).toBe("演示稿");
+    expect((await facts()).planner.facts).toMatchObject({有效依据:[{限制:TOLD_LIMIT}]});
+    await run(watch!.id,true);
+    await run(watch!.id,false);
+    expect((await facts()).planner.told).not.toEqual(first.planner.told);
+    expect((await facts()).planner.facts).toMatchObject({有效依据:[{限制:WRITE_LIMIT}]});
+    await q("UPDATE monitor_tasks SET watch_state=watch_state||jsonb_build_object('lastRunAt',now()-interval '2 days') WHERE id=$1",[watch!.id]);
+    expect((await facts()).main.lines.join("")).toContain("待核实");
+    expect((await reminders()).find(r=>r.id===alert)).not.toHaveProperty("impact");
+    await q("UPDATE monitor_tasks SET watch_state=watch_state||jsonb_build_object('lastRunAt',now()+interval '2 days') WHERE id=$1",[watch!.id]);
+    expect((await facts()).main.lines.join("")).toContain("待核实");
+  });
+
+  it("7.2 #2: an explicit choice supersedes the recommendation, never the original alert", async () => {
     await fresh();
     const [pick, watch] = await tasksOf((await handOver()).id);
     await deliver(pick!.id, watch!.id);
-    await say("改演查单吧", { action: "answer", text: "好，改演查单。" });
-    const failed = await run(watch!.id, false);
-    // Known gap (方案 §1.1 末段, 7.2 #2 前半): there is no record of the owner's new choice, so the line is still there.
-    // It stays true: it says what the result said then and that it depends on this check, never which way to go.
-    const impact = (await reminders()).find(r => r.id === failed)!.impact!;
-    expect(impact).toContain("当时的结果是：");
-    expect(impact).not.toMatch(/建议你|还是演示|改回/);
+    const turn = await say("改演查单吧", { action:"answer",text:"好，改演查单。",follow:{target:1,choice:"改演查单"} });
+    const failed = await run(watch!.id,false);
+    expect((await tx(t=>getTask(t,pick!.id)))?.follow?.chosen).toBe(true);
+    expect((await reminders()).find(r=>r.id===failed)).toMatchObject({problem:true});
+    expect((await reminders()).find(r=>r.id===failed)).not.toHaveProperty("impact");
+    const facts=()=>tx(t=>replyFacts(t,{chatId:chat,turnId:randomUUID(),message:"写开场白"}));
+    expect((await facts()).main.lines.join("")).toContain("改演查单");
+    await run(watch!.id,true);
+    await run(watch!.id,false);
+    expect((await facts()).planner.facts).toMatchObject({跟进结果:[{用户最新选择:"改演查单"}]});
+    expect((await facts()).planner.facts).not.toHaveProperty("有效依据");
+    expect(await q("SELECT status,revision FROM monitor_tasks WHERE id=$1",[pick!.id])).toEqual([{status:"DONE",revision:1}]);
+    await q("UPDATE monitor_chat_turns SET forgotten_at=now() WHERE id=$1",[turn.id]);
+    expect((await facts()).planner.facts).toEqual({});
+    // Purging the choice must neither block history deletion nor reinstate the old advice.
+    await q("DELETE FROM monitor_chat_turns WHERE id=$1",[turn.id]);
+    expect(await tx(t=>followStates(t,{chatId:chat}))).toEqual([]);
+    expect(await q("SELECT status FROM monitor_tasks WHERE id=$1",[watch!.id])).toEqual([{status:"DONE"}]);
   });
 
   it("review P1-3: when this line's own reads fail, the reminder, task page, watch, brief and reply go on as if there were no link", async () => {
@@ -795,7 +899,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     await deliver(pick!.id, watch!.id);
     const failed = await run(watch!.id, false);
     // Its own words: release (flywheel v4) answers the same words as an open task of another test with 「已经在做了」.
-    const opening = await say("帮我写一下十点的开场白，存成 opening.md。", { action: "work", items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成 opening.md。" }] });
+    const opening = await say("帮我写一下十点的开场白，存成 opening.md。", { action: "work", follow:{target:1}, items: [{ kind: "task", quote: "帮我写一下十点的开场白，存成 opening.md。" }] });
     const [write] = await tasksOf(opening.id);
     await q("UPDATE monitor_chats SET thread_id='th-p13' WHERE id=$1", [chat]);
     const audits = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_log WHERE action='follow.read.failed'"))[0]!.n;
@@ -823,8 +927,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
       targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
     await pool.query(`ALTER TABLE ${schema}.monitor_chat_turns RENAME TO lv1_hidden_turns`);
     try {
-      expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("没通过");
-      expect(await tx(t => staleChatReply(t, id, "正文"))).toBe("正文");
+      expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).not.toContain(RESULT);
+      expect(await tx(t => staleChatReply(t, id, "正文"))).toBe(CHECK_UNAVAILABLE);
     } finally {
       await pool.query(`ALTER TABLE ${schema}.lv1_hidden_turns RENAME TO monitor_chat_turns`);
     }
@@ -862,7 +966,8 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     try {
       const turn = await handOver();
       expect((await tasksOf(turn.id)).map(t => t.kind)).toEqual(["task", "monitor"]);
-      expect(turn.answer.endsWith("跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。")).toBe(true);
+      expect(turn.answer).toContain("跑通后到明天 10:00 为止每 5 分钟检查一次，有变化就提醒你。");
+      expect(turn.answer).toContain("本次没有保存结果与检查的关联");
       expect(await q("SELECT 1 FROM monitor_follow_links WHERE source_turn_id=$1", [turn.id])).toEqual([]);
     } finally {
       await pool.query(`DROP TRIGGER lv1_refuse_audit ON ${schema}.audit_log`);

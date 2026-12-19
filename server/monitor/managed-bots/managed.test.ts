@@ -2765,10 +2765,15 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
   // its summary, no done report (none/missing), the recommendation only in recommendation.md in its folder.
   const REAL_RECOMMENDATION = "# 演示流程\n\n推荐：退款流程\n两条测试都通过；退款流程多一步主管审批，演示更完整。\n";
   async function deliverReal(scope: typeof user, id: string, text = REAL_RECOMMENDATION) {
-    const ws = join(root, "lv1-delivered", id);
+    const ws = join(await realpath(root), "lv1-delivered", id);
     await mkdir(ws, { recursive: true });
     await writeFile(join(ws, "recommendation.md"), text);
     await database.transaction(scope, async tx => {
+      const keys=[scope.organizationId,scope.projectId,scope.userId,id];
+      await tx.query(`INSERT INTO monitor_task_acceptance_criteria (organization_id,project_id,user_id,task_id,task_revision,checks,rework_budget,workspace_path,check_files)
+        VALUES ($1,$2,$3,$4,1,$5::jsonb,0,$6,'{}'::jsonb)`,[...keys,JSON.stringify([{kind:"file_exists",path:"recommendation.md"}]),ws]);
+      await tx.query(`INSERT INTO monitor_task_acceptance_results (organization_id,project_id,user_id,task_id,id,task_revision,attempt,verdict,checks)
+        VALUES ($1,$2,$3,$4,$5,1,1,'PASSED',$6::jsonb)`,[...keys,randomUUID(),JSON.stringify([{name:"file",ok:true,path:"recommendation.md",sha256:createHash("sha256").update(text).digest("hex")}])]);
       await tx.query("UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',attempt=1,summary='独立验收通过（2 项检查）',workspace_path=$2 WHERE id=$1", [id, ws]);
       await tx.query(`INSERT INTO monitor_task_reports (organization_id,project_id,user_id,task_id,task_revision,attempt,status,source,summary)
         VALUES ($1,$2,$3,$4,1,1,'none','missing','')`, [scope.organizationId, scope.projectId, scope.userId, id]);
@@ -2800,6 +2805,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const plain = await promptOf("lv1 快照：今天天气怎么样");
     const sentence = plain.split("\n").find(l => l.startsWith('{"kind":"watch"'))!;
     expect(sentence).toContain('"until":null');
+    expect(sentence).toContain('"depends":');
     expect(sentence).toContain("afterMinutes");
     expect(sentence).toContain("多项交办把检查单列");
     expect(sentence).toContain("有歧义用 ask");
@@ -2812,7 +2818,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
         THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
         ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
-      await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5,until:{quote:"明早十点",days:1,hour:10,minute:0}}]},true);
+      await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5,depends:true,until:{quote:"明早十点",days:1,hour:10,minute:0}}]},true);
       const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
       await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
         'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
@@ -2822,7 +2828,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const told = await promptOf("lv1 快照：帮我写一下十点的开场白。");
     expect(told).toContain('"有效依据":[{');
     // R2-test F5: what the pick recommended, read from its delivered file (never 没有摘要).
-    expect(told).toContain('"当时结果":"推荐：退款流程"');
+    expect(told).toContain('"当时结果":"# 演示流程 推荐：退款流程');
     expect(told).not.toContain("没有摘要");
     // Round 6: the planner's one limit is the one it can write by (it asked which flow first with FOLLOW_LIMIT).
     const { WRITE_LIMIT } = await import("../follow-links.ts");
@@ -2852,7 +2858,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
     const me = { organizationId: actor.organizationId, projectId: actor.projectId, userId: actor.userId };
     const saved = new Map(plans);
     plans.clear();
-    plans.set("[lv1接线]", () => ({ action: "chat" }));
+    plans.set("[lv1接线]", () => ({ action: "chat", follow:{target:1} }));
     try {
       // The router's background pass (followChats, every 750 ms) starts on listen; requests still go through inject.
       await personal.listen({ port: 0, host: "127.0.0.1" });
@@ -2874,7 +2880,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         await tx.query(`UPDATE monitor_chat_turns SET created_at=CASE WHEN extract(hour FROM clock_timestamp() AT TIME ZONE 'Asia/Shanghai')<5
           THEN date_trunc('day',clock_timestamp() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'+interval '5 hours 30 minutes'
           ELSE clock_timestamp()-interval '1 minute' END WHERE id=$1`, [routingId]);
-        await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5,until:{quote:"明早十点",days:1,hour:10,minute:0}}]},true);
+        await finishRouting(tx,actor,origin,routingId,{action:"work",items:[{kind:"task",quote:"明早十点演示，帮我挑条流程。"},{kind:"watch",quote:"开场前有变化告诉我，每 5 分钟看一次。",minutes:5,depends:true,until:{quote:"明早十点",days:1,hour:10,minute:0}}]},true);
         const [link] = (await tx.query<{ r: string; c: string }>("SELECT result_task_id AS r,check_task_id AS c FROM monitor_follow_links WHERE source_turn_id=$1",[routingId])).rows;
         await tx.query(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
           'lastOk',false,'lastDetail','退款审批测试：退出码 1') WHERE id=$1`,[link!.c]);
@@ -2903,7 +2909,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // P1-5: a quoted message still gets the facts on the main thread.
       const quoted = await send("[lv1接线] 按这个写开场白", { replyTo: { author: "moni", text: "我建议演示退款。" } });
       // R2-test F5: what the pick said then, from its delivered file (the real chain leaves no done report).
-      expect(quoted.sent).toContain("当时的结果是：推荐：退款流程");
+      expect(quoted.sent).toContain("当时的结果是：# 演示流程 推荐：退款流程");
       expect(quoted.sent).not.toContain("没有摘要");
       // Round 6: on the main thread the one limit is the one it can write by, and the reason is said once.
       // R2-test F11: the reason is for this one reply (the line stays in the thread's history).
@@ -2939,10 +2945,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
         // inspect() kept the planner's baseline; complete() notes the change on the planner's own answer.
         // The planner reads the earlier turns too: only this tag may answer now.
         plans.clear();
-        plans.set("[lv1答]", () => ({ action: "answer", text: "可以照这个讲。" }));
-        const answered = await send("[lv1答] 开场白能用吗", {}, "answer");
-        expect(answered.answer).toContain("可以照这个讲。");
-        expect(answered.answer).toContain("没通过，以最新结果为准");
+        plans.set("[lv1答]", () => ({ action: "answer", follow:{target:1}, text: "可以照这个讲。" }));
+        const answered = await send("[lv1答] 开场白能用吗", {}, "unavailable");
+        expect(answered.answer).not.toContain("可以照这个讲。");
+        expect(answered.answer).toContain("旧稿未交付");
       } finally {
         await pool.query(`DROP TRIGGER lv1_flip ON ${schema}.monitor_chat_turns`);
       }
@@ -2996,7 +3002,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       plans.set("[lv1截止]", () => ({ capability: "lv1-watch", subBot: spec("lv1-watch"),
         acceptance: { checks: [{ kind: "exit_code", command: ["node", "-e", "process.exit(0)"] }] } }));
       const [pick, watch] = await hand("明早十点演示，帮我挑条流程。[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。",
-        [{ kind: "task", quote: "明早十点演示，帮我挑条流程。" }, { kind: "watch", quote: "[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。", minutes: 5,until:{quote:"明早十点",days:1,hour:10,minute:0} }]);
+        [{ kind: "task", quote: "明早十点演示，帮我挑条流程。" }, { kind: "watch", quote: "[lv1截止] 开场前有变化告诉我，每 5 分钟看一次。", minutes: 5,depends:true,until:{quote:"明早十点",days:1,hour:10,minute:0} }]);
       await deliverPick(pick!);
       expect(await q("SELECT 1 FROM monitor_follow_links WHERE check_task_id=$1", [watch])).toHaveLength(1);
       await q("UPDATE monitor_follow_links SET until_at=clock_timestamp()-interval '1 minute' WHERE check_task_id=$1", [watch]);
@@ -3008,7 +3014,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // 2. A second hand-over whose check now fails; then a third task of the same chat: its sub-Bot is told the limit.
       plans.clear();
       const [pick2, watch2] = await hand("后天下午3点再演示，帮我挑条流程。开场前有变化告诉我，每 5 分钟看一次。",
-        [{ kind: "task", quote: "后天下午3点再演示，帮我挑条流程。" }, { kind: "watch", quote: "开场前有变化告诉我，每 5 分钟看一次。", minutes: 5,until:{quote:"后天下午3点",days:2,hour:15,minute:0} }]);
+        [{ kind: "task", quote: "后天下午3点再演示，帮我挑条流程。" }, { kind: "watch", quote: "开场前有变化告诉我，每 5 分钟看一次。", minutes: 5,depends:true,until:{quote:"后天下午3点",days:2,hour:15,minute:0} }]);
       await deliverPick(pick2!);
       await pool.query(`DELETE FROM ${schema}.jobs WHERE aggregate_id=$1 AND status='QUEUED'`, [watch2]);
       await q(`UPDATE monitor_tasks SET status='DONE',acceptance='PASSED',watch_state=jsonb_build_object('runs',2,'lastRunAt',clock_timestamp(),
@@ -3025,13 +3031,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
           deliverable: "任务工作区里的 opening.md", done: "opening.md 含「开场」", limits: "只在任务工作区读写" },
         acceptance: { checks: [{ kind: "file_contains", path: "opening.md", text: "开场" }] } }));
       const [write] = await hand("[lv1开场白] 帮我写一下开场白，存成文件。", [{ kind: "task", quote: "[lv1开场白] 帮我写一下开场白，存成文件。" }]);
+      await q("UPDATE monitor_tasks SET follow_link_id=(SELECT id FROM monitor_follow_links WHERE check_task_id=$2) WHERE id=$1",[write,watch2]);
       const [written] = await settle([write!]);
       expect(written, written!.summary).toMatchObject({ status: "DONE", acceptance: "PASSED" });
-      expect(brief).toContain("已知限制");
+      expect(brief).toContain("本次交付限制");
       expect(brief).toContain(FOLLOW_LIMIT);
-      expect(brief).toContain("的结果依赖「开场前有变化告诉我，每 5 分钟看一次」");
-      // The ended link of step 1 is not told.
-      expect(brief.match(/的结果依赖/g)).toHaveLength(1);
+      expect(brief).not.toContain("退出码 1");
+      expect(brief.match(/原建议的依据未通过/g)).toHaveLength(1);
+
+      // The check recovers after dispatch and before file acceptance. Keep the
+      // workspace, with no result card, successful check receipt or paid rework.
+      const more="[lv1开场白] 另写一份内部演练用的开场白，存成文件。";
+      const [late]=await hand(more,[{kind:"task",quote:more}]);
+      await q("UPDATE monitor_tasks SET follow_link_id=(SELECT id FROM monitor_follow_links WHERE check_task_id=$2) WHERE id=$1",[late,watch2]);
+      const flip="lv1_before_check";
+      await pool.query(`CREATE FUNCTION ${schema}.${flip}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        UPDATE ${schema}.monitor_tasks SET watch_state=jsonb_build_object('runs',3,'lastRunAt',clock_timestamp(),'lastOk',true)
+        WHERE id='${watch2}'; RETURN NEW; END; $$`);
+      await pool.query(`CREATE TRIGGER ${flip} AFTER UPDATE ON ${schema}.monitor_tasks FOR EACH ROW
+        WHEN (NEW.id='${late}' AND NEW.status='CHECKING') EXECUTE FUNCTION ${schema}.${flip}()`);
+      try {
+        const [blocked]=await settle([late!]);
+        expect(blocked).toMatchObject({status:"PAUSED",summary:expect.stringContaining("旧稿未交付")});
+        expect(await q("SELECT 1 FROM monitor_task_acceptance_results WHERE task_id=$1",[late])).toEqual([]);
+        expect(await q("SELECT 1 FROM monitor_task_revisions WHERE task_id=$1 AND result_id IS NOT NULL",[late])).toEqual([]);
+        expect(await q("SELECT 1 FROM monitor_task_plans WHERE task_id=$1 AND purpose='improve'",[late])).toEqual([]);
+      } finally {
+        await pool.query(`DROP TRIGGER ${flip} ON ${schema}.monitor_tasks`);
+      }
     } finally {
       plans.clear();
       for (const [k, v] of savedPlans) plans.set(k, v);
