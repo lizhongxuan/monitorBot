@@ -1,0 +1,8 @@
+omb 22666 /tmp/flya-GoDY47/omb-home
+server 23525 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+worker 23526 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+kept results of 2 tasks
+reconciled reconcile
+reconciled reconcile-matured
+kept stopped cluster /tmp/flya-GoDY47/pg (database flya_e2e_test)
+stopped all 2026-12-18T12:43:15.517Z

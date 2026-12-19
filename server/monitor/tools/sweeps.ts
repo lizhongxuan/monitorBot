@@ -165,7 +165,7 @@ async function ageConfigs(tx: StoreTransaction, now: Date) {
 }
 
 /** One pass for every active member of a project. */
-export async function toolSweep(database: MonitorDatabase, projectScope: StoreScope, now = new Date()) {
+export async function toolSweep(database: MonitorDatabase, projectScope: StoreScope, { learning, now = new Date() }: { learning: boolean; now?: Date }) {
   const members = (await database.transaction(projectScope, tx => tx.query<{ userId: string }>(`SELECT user_id AS "userId" FROM project_memberships
     WHERE organization_id=$1 AND project_id=$2 AND status='ACTIVE' ORDER BY user_id`, [projectScope.organizationId, projectScope.projectId]))).rows;
   const out = { pauses: 0, approvals: 0, archived: 0, stale: 0, expired: 0, investigated: 0, fellBack: 0 };
@@ -173,7 +173,7 @@ export async function toolSweep(database: MonitorDatabase, projectScope: StoreSc
     await database.transaction({ ...projectScope, userId }, async tx => {
       out.pauses += await endPauses(tx, now);
       out.approvals += await expireApprovals(tx, now);
-      out.expired += await expireTemporaryBots(tx, now);
+      out.expired += await expireTemporaryBots(tx, now, learning);
       const inv = await sweepInvestigations(tx, now);
       out.investigated += inv.decided;
       out.fellBack += inv.fellBack;

@@ -50,8 +50,20 @@ try {
     body: "按你的决定结束，验收未通过", eventId: null, notificationId: null,
     task: { id: "00000000-0000-4000-8000-000000000001", receipt: "T-000001", revision: 1, title: "处理监控审批卡住" },
     createdAt: new Date(Date.now() - 60_000).toISOString(), shownAt: null, readAt: null, showAttempts: 1, lastShowError: null };
+  // R3 P2-3: later in this run a second result, whose file changed after the pass, asks which one to use.
+  const changed = { ...reminder, id: "00000000-0000-4000-8000-000000000951", title: "按客户取最新行 · 验收后被改过",
+    body: "result.json 在验收后被改过，现在这份没核对过，没按完成交给你。下面「打开」的是通过验收的那份。要用哪份跟我说一声。",
+    task: { id: "00000000-0000-4000-8000-000000000002", receipt: "T-000002", revision: 1, title: "按客户取最新行" },
+    files: [{ name: "result.json", href: "/api/monitor/tasks/00000000-0000-4000-8000-000000000002/result-file?revision=1&path=result.json" }],
+    choice: { revision: 1, options: ["用通过验收的那份", "用现在这份"] } };
+  let withChoice = false;
+  const picks = [];
+  await page.route(/\/api\/monitor\/tasks\/[^/]+\/result-choice$/, route => {
+    picks.push(route.request().postDataJSON());
+    return route.fulfill({ json: { task: null } });
+  });
   await page.route(/\/api\/monitor\/reminders(\/.*)?(\?.*)?$/, route => /\/(shown|read)$/.test(new URL(route.request().url()).pathname)
-    ? route.fulfill({ json: reminder }) : route.fulfill({ json: { items: [reminder], unread: 1 } }));
+    ? route.fulfill({ json: reminder }) : route.fulfill({ json: { items: withChoice ? [changed] : [reminder], unread: 1 } }));
   await page.goto(url);
   await page.locator("select").first().selectOption("fixture-super-admin");
   await page.getByRole("button", { name: "进入本地演示", exact: true }).click();
@@ -94,6 +106,18 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (shots) await page.screenshot({ path: `${shots}/${width}-card.png` });
   }
+  // R3 P2-3: changed after the pass, the card asks which one to use; a click picks it and the card says so.
+  withChoice = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.reload();
+  const asking = page.locator(".mb-reminder.is-result").filter({ hasText: "验收后被改过" });
+  await asking.waitFor();
+  assert.match(await asking.innerText(), /打开 result\.json/);
+  await asking.getByRole("button", { name: "用通过验收的那份", exact: true }).click();
+  await asking.getByText("你选了：用通过验收的那份").waitFor();
+  assert.deepEqual(picks, [{ revision: 1, use: "passed" }]);
+  assert.equal(await asking.getByRole("button", { name: "用现在这份", exact: true }).count(), 0);
+  if (shots) await page.screenshot({ path: `${shots}/1440-changed-picked.png` });
   // An actual file result survives opening, downloading, reading its reminder and switching chats.
   await page.unrouteAll();
   await page.setViewportSize({ width: 1055, height: 955 });
@@ -268,7 +292,7 @@ try {
   assert.equal(page.url(), home);
   console.log("PASS: persisted CSV, original bytes, no redirect, isolated members, blocked replacement and symlink");
   assert.deepEqual(errors, []);
-  console.log("PASS: result card stays in the time line after two messages, never pinned under the newest message, renamed task title, 1440/760/360");
+  console.log("PASS: result card stays in the time line after two messages, never pinned under the newest message, renamed task title, 1440/760/360; a result changed after its pass asks which one to use");
 } finally {
   await browser?.close();
   await app?.close();

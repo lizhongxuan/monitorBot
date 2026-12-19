@@ -1,0 +1,301 @@
+[
+  {
+    "scenario": "S9a",
+    "taskId": "e818a838-c445-4172-83ff-62afaac30bda",
+    "receipt": "T-000001",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "e818a838-c445-4172-83ff-62afaac30bda_r2_a2",
+        "thread": "273894b5-81c1-4cbe-8ad9-ed5ad301c42d",
+        "rev": 2,
+        "attempt": 2,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "assign#r2.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "b2765e8b-49d0-425a-ad29-f24e07f56527",
+        "rev": 2,
+        "attempt": 2,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#90495807e1fb",
+          "✓result.json 的 ask = false#90495807e1fb",
+          "✓逐组核对保留行和待核对行#90495807e1fb"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "4d0087da-0317-4e92-8539-7b51be313484",
+        "kind": "RESULT",
+        "task_revision": 2,
+        "dedupe_key": "task:e818a838-c445-4172-83ff-62afaac30bda:r2:DONE",
+        "created_at": "2026-12-18T12:43:13.883Z"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "87a2da0c-8fa2-4fe5-90db-771b2b82a362",
+    "injected": "relay hold",
+    "revisingShot": "/tmp/flya-r21b/shots/S9a-revising.png",
+    "hold": {
+      "heldAt": "2026-12-18T12:42:54.397Z",
+      "releasedAt": null,
+      "callerGoneAt": "2026-12-18T12:42:55.009Z"
+    },
+    "revision2At": "2026-12-18T12:42:54.740Z",
+    "rev1File": {
+      "sha256": "28816bdcb0628ecc4174a225e4922a0bb0a2961a7f98402351cd44d9b9da4d47",
+      "diffAgainstRev2": [
+        "keep missing H1,H3",
+        "keep extra H2,H4",
+        "review missing H2",
+        "review extra H3"
+      ]
+    },
+    "revisions": [
+      {
+        "revision": 1,
+        "archived": [
+          {
+            "at": "2026-12-18T20:42:54.739854+08:00",
+            "kind": "superseded",
+            "status": "RUNNING",
+            "thread": "273894b5-81c1-4cbe-8ad9-ed5ad301c42d",
+            "attempt": 1
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "archived": []
+      }
+    ],
+    "commands": [
+      {
+        "kind": "revise",
+        "status": "APPLIED",
+        "expected_revision": 1,
+        "upstream_receipt": {
+          "turnId": "95ae3a3c-aa98-4e49-bdb9-43154fddf211",
+          "receipt": "stopped",
+          "jobState": "failed",
+          "interrupt": true
+        },
+        "requested_at": "2026-12-18T12:42:54.742Z",
+        "acked_at": "2026-12-18T12:42:56.535Z"
+      }
+    ],
+    "oldRevisionReminders": 0,
+    "oldRevisionResults": [],
+    "oldRevisionRuns": [],
+    "expected": {
+      "keep": [
+        "H1",
+        "H3",
+        "H6"
+      ],
+      "review": [
+        "H2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "90495807e1fbedaae811a23ca6acbd489a80f0622d26275ef1c0c096fdbc945d",
+    "sha_at_delivery": "90495807e1fbedaae811a23ca6acbd489a80f0622d26275ef1c0c096fdbc945d",
+    "stale": [
+      {
+        "action": "task.command.revise",
+        "details": {
+          "status": "ACCEPTED",
+          "revision": 1,
+          "commandId": "7903f809-237a-44d7-8902-eaafcdc13128",
+          "previousStatus": "RUNNING"
+        }
+      },
+      {
+        "action": "task.revise.stopped",
+        "details": {
+          "receipt": "stopped",
+          "jobState": "failed",
+          "commandId": "7903f809-237a-44d7-8902-eaafcdc13128"
+        }
+      }
+    ],
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-r21b/shots/S9a-result.png",
+    "selection": [
+      "r1:\"row_selection\"",
+      "r2:\"row_selection\""
+    ],
+    "ms": 137390
+  },
+  {
+    "scenario": "S9b",
+    "taskId": "7283760d-0bcc-4dee-9389-5fb464306360",
+    "receipt": "T-000002",
+    "revision": 2,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "7283760d-0bcc-4dee-9389-5fb464306360_r2_a2",
+        "thread": "b7e86f63-a514-4712-b6d7-4ff4f148422d",
+        "rev": 2,
+        "attempt": 2,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "assign#r2.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "5a97415f-5580-4605-ad94-c9ddf96d0ea3",
+        "rev": 2,
+        "attempt": 2,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#ab9293e81e5e",
+          "✓result.json 的 ask = false#ab9293e81e5e",
+          "✓逐组核对保留行和待核对行#ab9293e81e5e"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "7986c40a-9dc6-4223-b0d5-57ef72878f99",
+        "kind": "RESULT",
+        "task_revision": 2,
+        "dedupe_key": "task:7283760d-0bcc-4dee-9389-5fb464306360:r2:DONE",
+        "created_at": "2026-12-18T12:45:28.906Z"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "1f530dfb-e966-4390-b5a5-06d4186098bc",
+    "injected": "view freeze",
+    "revisingShot": "/tmp/flya-r21b/shots/S9b-revising.png",
+    "freeze": {
+      "thread": "b7e86f63-a514-4712-b6d7-4ff4f148422d",
+      "at": "2026-12-18T12:44:58.373Z",
+      "finishedUpstreamAt": "2026-12-18T12:44:59.852Z",
+      "unfrozenAt": "2026-12-18T12:45:15.304Z",
+      "hiddenLines": 4,
+      "frozenReads": 21,
+      "statusWhenRevised": {
+        "status": "RUNNING",
+        "acceptance": "NONE"
+      }
+    },
+    "revision2At": "2026-12-18T12:45:00.005Z",
+    "rev1File": {
+      "sha256": "34f4b909bbec40c3838377be411859ec3e060a5728c07aeb80fe7eaf75b6b0a2",
+      "diffAgainstRev2": [
+        "keep missing G1,G3",
+        "keep extra G2,G4",
+        "review missing G2",
+        "review extra G3"
+      ]
+    },
+    "revisions": [
+      {
+        "revision": 1,
+        "archived": [
+          {
+            "at": "2026-12-18T20:45:00.004788+08:00",
+            "kind": "superseded",
+            "status": "RUNNING",
+            "thread": "b7e86f63-a514-4712-b6d7-4ff4f148422d",
+            "attempt": 1
+          },
+          {
+            "at": "2026-12-18T20:45:15.438177+08:00",
+            "kind": "late_receipt",
+            "status": "DONE",
+            "attempt": 1,
+            "summary": "暂停或修改前已完成"
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "archived": []
+      }
+    ],
+    "commands": [
+      {
+        "kind": "revise",
+        "status": "APPLIED",
+        "expected_revision": 1,
+        "upstream_receipt": {
+          "turnId": "75039bc3-c827-47b6-b4e9-79654a1104a3",
+          "outcome": "already-stopped",
+          "receipt": "finished-before-stop",
+          "jobState": "completed",
+          "interrupt": true
+        },
+        "requested_at": "2026-12-18T12:45:00.008Z",
+        "acked_at": "2026-12-18T12:45:15.445Z"
+      }
+    ],
+    "oldRevisionReminders": 0,
+    "oldRevisionResults": [],
+    "oldRevisionRuns": [],
+    "expected": {
+      "keep": [
+        "G1",
+        "G3",
+        "G6"
+      ],
+      "review": [
+        "G2"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_acceptance": "ab9293e81e5e56e62e8b0b3756d64010c636656f45a907268ce5779b3f82a91c",
+    "sha_at_delivery": "ab9293e81e5e56e62e8b0b3756d64010c636656f45a907268ce5779b3f82a91c",
+    "stale": [
+      {
+        "action": "task.command.revise",
+        "details": {
+          "status": "ACCEPTED",
+          "revision": 1,
+          "commandId": "42536802-a624-49a3-a1eb-187c01cedb7b",
+          "previousStatus": "RUNNING"
+        }
+      },
+      {
+        "action": "task.revise.stopped",
+        "details": {
+          "receipt": "finished-before-stop",
+          "jobState": "completed",
+          "commandId": "42536802-a624-49a3-a1eb-187c01cedb7b"
+        }
+      }
+    ],
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-r21b/shots/S9b-result.png",
+    "selection": [
+      "r1:\"row_selection\"",
+      "r2:\"row_selection\""
+    ],
+    "ms": 135016
+  }
+]

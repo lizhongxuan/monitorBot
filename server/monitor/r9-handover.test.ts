@@ -1,6 +1,8 @@
 import { taskInstruction } from "./task-handoff.ts";
 import { describe, expect, it } from "vitest";
-import { BARE_REPLY, handoverSpec, revisedSpec } from "./tasks.ts";
+import { BARE_REPLY, handoverSpec, ITEM_NUMBER, revisedSpec, TABLE_BACK } from "./tasks.ts";
+import { selectionForTask, UNREAD_RULE } from "./managed-bots/selection-input.ts";
+import { handoverPieces } from "./provenance.ts";
 import { delegationAnswer } from "../routes/monitor/chat.ts";
 import { mainInstruction } from "../routes/monitor/native-bots.ts";
 import { redactSecrets, SECRET, SECRET_REFUSED } from "../routes/monitor/shared.ts";
@@ -32,6 +34,53 @@ describe("R9: a hand-over carries the conversation, not just the last line", () 
     expect(ten.includes("第100句")).toBe(false);
     expect(ten.split("\n").find(l => l.startsWith("用户：第3句"))!.length).toBeLessThanOrEqual(603);
     expect(ten.split("\n").find(l => l.startsWith("moni：答3"))!.length).toBeLessThanOrEqual(605);
+    // R3 P1-3 (design P0-02): a turn that already became a task goes along as one line naming it, never its words
+    // (its table rows, paths, counts or grants); a turn that did not (X10's 「它」) still goes along as said.
+    const handed = handoverSpec("按同样的规则处理这张", [
+      { said: "按客户分组…\n客户|行标\n甲|LA1\n存到 ~/work/a.json，返工 2 次", answer: "已接下「按客户分组」，做好后告诉你。",
+        handed: [{ receipt: "T-000001", title: "按客户分组" }] },
+      { said: "帮我同时做两件事：1) 甲表 2) 乙表", answer: "已接下。", handed: [{ receipt: "T-000002", title: "甲表" }, { receipt: "T-000003", title: "乙表" }] },
+      { said: "订单表在 ~/work/orders.xlsx，先别动", answer: "好，记下了。" }], "小莫");
+    expect(handed.split("\n").slice(3)).toEqual(["（T-000001「按客户分组」已交办）", "（T-000002「甲表」、T-000003「乙表」已交办）",
+      "用户：订单表在 ~/work/orders.xlsx，先别动", "小莫：好，记下了。", "用户：按同样的规则处理这张"]);
+    for (const leaked of ["LA1", "~/work/a.json", "返工 2 次", "已接下"]) expect(handed).not.toContain(leaked);
+    // A title written from words with a password in them is masked like any other line; and the line after an answer
+    // that ends in 「密码」 is not read as a password (a bare "T-000005" there was, and the hand-over was refused).
+    const secret = handoverSpec("导出", [{ said: "x", answer: null, handed: [{ receipt: "T-000004", title: "密码是123456" }] },
+      { said: "我忘了", answer: "这句里有密码" }, { said: "y", answer: null, handed: [{ receipt: "T-000005", title: "写 hello.txt" }] }]);
+    expect(SECRET.test(secret)).toBe(false);
+    expect(secret).toContain("T-000004「（这句里有密码或密钥，已略去）」已交办");
+    // R3 P2-5: the number of a list item, however the owner wrote it, is not the requirement; a number that is part of
+    // it (1.5 万, -5 度, a.csv, 2026-12-03, 10:00) stays.
+    const rule = "按客户分组，按更新时间取最新";
+    for (const p of ["1) ", "1、", "（2）", "③", "10) ", "一、", "第一件：", "第二件，", "- ", "* ", "1：", "a) ", "#1 ", "#2：", "1. "])
+      expect((p + rule).replace(ITEM_NUMBER, ""), p).toBe(rule);
+    for (const s of ["1.5 万以上的", "-5 度以下", "a.csv 里的", "2026-12-03 的", "10:00 以后的", "一共三件", "第一季度的", "A>B 的"])
+      expect(s.replace(ITEM_NUMBER, ""), s).toBe(s);
+    // R3b P3-2: Roman numerals and lettered items too; a mark the words go straight on from is part of the words.
+    for (const p of ["Ⅰ. ", "Ⅱ、", "(a) ", "（b）", "A. ", "B、", "a)", "1)"])
+      expect((p + rule).replace(ITEM_NUMBER, ""), p).toBe(rule);
+    for (const s of ["* 号开头的行留下", "#1 号客户先做", "a)b 两列都要", "A.csv 和 B.csv", "e.g. 按客户", "Ⅰ型客户"])
+      expect(s.replace(ITEM_NUMBER, ""), s).toBe(s);
+    // R3b N1 (probe Pb): new words that point back at a table a done task pasted bring its rows, only its rows.
+    const table = ["客户|行标|序号|下单时间|更新时间", "甲|U1|12|2026-12-02T11:00Z|2026-12-03T02:00Z", "甲|U2|9||2026-12-03T10:00+08:00"];
+    const pasted = { said: "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 result.json。\n" + table.join("\n"),
+      answer: "已接下「客户最新记录筛选」，做好后告诉你。", id: "t1", handed: [{ receipt: "T-000001", title: "客户最新记录筛选" }] };
+    const pb = "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。";
+    const back = handoverSpec(pb, [pasted, { said: "好的", answer: null }]);
+    expect(back).toContain("（T-000001「客户最新记录筛选」已交办）\n" + TABLE_BACK + "\n" + table.join("\n"));
+    expect(back).not.toContain("按更新时间取最新");
+    expect(back).not.toContain("已接下");
+    expect(selectionForTask(back)).toEqual({ unread: UNREAD_RULE });
+    for (const w of ["这张表再按下单时间做一份", "上面那张表也这样做", "用刚才那张表", "同一份表，换个规则"])
+      expect(handoverSpec(w, [pasted]), w).toContain(TABLE_BACK);
+    // Without words pointing back, or with a table of its own, or when the table's turn became no task: nothing pulled.
+    for (const w of ["再做一份，改按下单时间", "这件做完了吗", "同一张表：\n" + table.join("\n").replace(/U/g, "W")])
+      expect(handoverSpec(w, [pasted]), w).not.toContain(TABLE_BACK);
+    expect(handoverSpec(pb, [{ said: pasted.said, answer: pasted.answer, id: pasted.id }])).not.toContain(TABLE_BACK);
+    // Its source: the owner's rows, from that turn, as this task's requirement.
+    expect(handoverPieces("t2", pb, [pasted]).filter(p => p.id === "t1")).toEqual([{ kind: "chat_turn", id: "t1", speaker: "user", role: "requirement", body: table.join("\n") }]);
+    expect(handoverPieces("t2", "再做一份", [pasted]).filter(p => p.id === "t1")).toEqual([]);
     // Short turns: at most HANDOVER_TURNS of them.
     const many = handoverSpec("可以", Array.from({ length: 25 }, (_, i) => ({ said: `第${i}句`, answer: null })));
     expect(many).not.toContain("第4句");

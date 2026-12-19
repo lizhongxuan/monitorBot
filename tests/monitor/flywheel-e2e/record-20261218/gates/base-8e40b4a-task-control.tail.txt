@@ -1,0 +1,3 @@
+  - waiting for locator('.mb-notice').getByText(/T-000002「消息筛选」：已继续/) to be visible
+    "  - waiting for locator('.mb-notice').getByText(/T-000002「消息筛选」：已继续/) to be visible"
+  name: 'TimeoutError'

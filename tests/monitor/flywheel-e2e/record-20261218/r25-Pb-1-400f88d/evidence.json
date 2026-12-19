@@ -1,0 +1,111 @@
+[
+  {
+    "scenario": "Pb",
+    "taskId": "e838b20b-0471-4d92-8413-342986fced58",
+    "receipt": "T-000002",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": false,
+    "sends": [
+      {
+        "send": "e838b20b-0471-4d92-8413-342986fced58_r1_a1",
+        "thread": "e7d9647e-190e-4902-8ff3-06b2b4c21bb0",
+        "rev": 1,
+        "attempt": 1,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "efada5fa-5131-4004-a068-2660cb76b905",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#59b238120d6e",
+          "✓node {checks}/check.mjs 退出码为 0"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "c72837d1-f2db-4be4-9f93-63e922c25504",
+        "kind": "RESULT",
+        "key": "task:e838b20b-0471-4d92-8413-342986fced58:r1:DONE",
+        "title": "按下单时间重选行标 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "0c17b918-3a80-4c72-9c37-1dba1cef45e5",
+    "reply": "已接下「同一张表」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。",
+    "expected": {
+      "keep": [
+        "U1",
+        "U3",
+        "U6"
+      ],
+      "review": [
+        "U2"
+      ]
+    },
+    "actualDiff": [
+      "ask is not false",
+      "keep missing",
+      "review missing"
+    ],
+    "sha_at_acceptance": "59b238120d6efa9e7be7d39488eb09613309f4df4a945c234bb45e15fcf84123",
+    "sha_at_delivery": "59b238120d6efa9e7be7d39488eb09613309f4df4a945c234bb45e15fcf84123",
+    "mainMessage": "",
+    "screenshot": "/tmp/flya-post-Pb-1/shots/Pb-result.png",
+    "injected": false,
+    "routes": [
+      {
+        "action": "work",
+        "taskId": "e92e349f-904f-4476-8ae3-9ec1789f5a13",
+        "status": "READY",
+        "answer": "已接下「按客户分组」，做好后告诉你。"
+      },
+      {
+        "action": "work",
+        "taskId": "e838b20b-0471-4d92-8413-342986fced58",
+        "status": "READY",
+        "answer": "已接下「同一张表」，做好后告诉你。这件没有逐行核对：选行规则那句没读懂（要写成「按…分组，按…取最新，时间相同时取序号最小，缺失单行核对。输出行标到 xxx.json」），做好后请自己核对一下。"
+      }
+    ],
+    "first": {
+      "status": "DONE",
+      "acceptance": "PASSED",
+      "actualDiff": []
+    },
+    "tableInRequirement": true,
+    "firstRuleInRequirement": false,
+    "pointedSource": [
+      {
+        "source_id": "76fb92e0-3041-431e-b0e9-cd5319083f7e",
+        "speaker": "user",
+        "role": "requirement",
+        "body": "客户|行标|序号|下单时间|更新时间\n甲|U1|12|2026-12-02T11:00Z|2026-12-03T02:00Z\n甲|U2|9||2026-12-03T10:00+08:00\n乙|U3|8|2026-12-01T10:00Z|\n"
+      }
+    ],
+    "titles": [
+      {
+        "receipt": "T-000001",
+        "title": "按客户挑选最新行标"
+      },
+      {
+        "receipt": "T-000002",
+        "title": "按下单时间重选行标"
+      }
+    ],
+    "specTail": "用户在主会话里最后说：「同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。」\n\n之前的对话（从早到晚，用来弄清这句话要做什么）：\n（T-000001「按客户挑选最新行标」已交办）\n用户在那一轮贴的表（这句指回的就是它）：\n客户|行标|序号|下单时间|更新时间\n甲|U1|12|2026-12-02T11:00Z|2026-12-03T02:00Z\n甲|U2|9||2026-12-03T10:00+08:00\n乙|U3|8|2026-12-01T10:00Z|\n乙|U4|3|2026-12-01T09:00Z|2026-12-02T09:00+08:00\n丙|U5|5|2026-12-05T10:00Z|2026-12-06T10:00Z\n丙|U6|4|2026-12-06T10:00Z|2026-12-06T18:00+08:00\n用户：同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出行标到 result.json。",
+    "ms": 272679
+  }
+]

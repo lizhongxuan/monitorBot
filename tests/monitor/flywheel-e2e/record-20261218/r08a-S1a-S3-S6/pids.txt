@@ -1,0 +1,5 @@
+omb 19416 /tmp/flya-k9ufBx/omb-home
+server 19749 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+worker 19750 /Users/zhongxuan_li/Desktop/workspace_lzx/monitorBot/.worktrees/final-polish
+dropped flya_e2e_test
+stopped all 2026-12-18T07:03:44.927Z

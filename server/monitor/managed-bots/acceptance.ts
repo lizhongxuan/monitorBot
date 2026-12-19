@@ -26,7 +26,9 @@ import { selectionName, selectionProblem } from "./selection.ts";
 // - vitest/jest write their JSON report to a file the server names
 //   (--outputFile), and only that file is read.
 
-export interface CheckResult { name: string; ok: boolean; detail?: string }
+// Flywheel P0-04 / S6: a file check names the file and the sha256 of exactly the bytes it judged, so the delivery
+// can tell whether the user gets that same file, and a later revision can reuse it only while it is unchanged.
+export interface CheckResult { name: string; ok: boolean; detail?: string; path?: string; sha256?: string }
 export interface Verdict { verdict: "PASSED" | "FAILED"; checks: CheckResult[] }
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -47,7 +49,8 @@ export function checkName(c: Check): string {
 }
 
 /** Read one regular file inside the workspace, refusing symlinks out of it and oversized files. */
-async function readInside(workspace: string, path: string, since: number): Promise<{ text: string } | { error: string }> {
+async function readInside(workspace: string, path: string, since: number, kept?: (sha256: string) => boolean)
+  : Promise<{ text: string; sha256: string; bytes: Buffer } | { error: string }> {
   const rel = safeRelative(path);
   if (!rel) return { error: "路径无效" };
   let root: string;
@@ -59,9 +62,72 @@ async function readInside(workspace: string, path: string, since: number): Promi
   const info = await lstat(real).catch(() => undefined);
   if (!info?.isFile()) return { error: "不是普通文件" };
   if (info.size > MAX_BYTES) return { error: "文件超过 5 MB" };
-  if (info.mtimeMs + CLOCK_SLACK_MS < since) return { error: "产物早于本版本需求，是旧结果" };
   const handle = await open(real, "r");
-  try { return { text: (await handle.readFile()).toString("utf8") }; } finally { await handle.close(); }
+  let bytes: Buffer;
+  try { bytes = await handle.readFile(); } finally { await handle.close(); }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (info.mtimeMs + CLOCK_SLACK_MS < since && !kept?.(sha256)) return { error: "产物早于本版本需求，是旧结果" };
+  // R3b P3-5: decoded only by a check that reads the words (fileDigest and keepAccepted need the bytes alone).
+  return { get text() { return bytes.toString("utf8"); }, sha256, bytes };
+}
+
+export const CHANGED_AFTER_CHECK = "产物在验收途中又被改动";
+/** Flywheel S6: the copy of exactly what one attempt's PASSED verdict judged, outside every task folder. */
+export const acceptedDir = (taskId: string, revision: number, attempt: number) => join(sandboxDir(), "accepted", taskId, `r${revision}a${attempt}`);
+
+/**
+ * Flywheel S6: before a result is told, the files its PASSED verdict judged are compared with the task folder.
+ * undefined: nothing to compare (no pass with digests). changed: files that are no longer those bytes; kept: the copy.
+ */
+export async function deliveryCheck(workspace: string | null, taskId: string, revision: number, passed: { attempt: number; checks: CheckResult[] } | undefined)
+  : Promise<{ files: string[]; changed: string[]; kept: string; digests: { path: string; accepted: string; delivered: string | null }[] } | undefined> {
+  if (!workspace || !passed) return;
+  const judged = new Map<string, string>();
+  for (const r of passed.checks) if (r.ok && r.path && r.sha256) judged.set(r.path, r.sha256);
+  if (!judged.size) return;
+  const changed: string[] = [], digests: { path: string; accepted: string; delivered: string | null }[] = [];
+  for (const [path, sum] of judged) {
+    const now = await fileDigest(workspace, path);
+    digests.push({ path, accepted: sum, delivered: now ?? null });
+    if (now !== sum) changed.push(path);
+  }
+  return { files: [...judged.keys()].map(p => join(workspace, p)), changed, kept: acceptedDir(taskId, revision, passed.attempt), digests };
+}
+/**
+ * Flywheel S6: right after a PASSED verdict, copy each judged file to `dir` (outside every task folder) when it is
+ * still byte for byte what was judged. Returns the files that changed in between (then nothing is delivered as a
+ * pass). The copy is what the owner can always get back, whatever happens to the task folder later.
+ */
+export async function keepAccepted(workspace: string, results: CheckResult[], dir: string): Promise<string[]> {
+  const changed: string[] = [];
+  const judged = new Map<string, string>();
+  for (const r of results) if (r.ok && r.path && r.sha256) judged.set(r.path, r.sha256);
+  for (const [path, sum] of judged) {
+    const file = await readInside(workspace, path, 0);
+    if (!("sha256" in file) || file.sha256 !== sum) { changed.push(path); continue; }
+    const to = join(dir, safeRelative(path)!);
+    await mkdir(dirname(to), { recursive: true, mode: 0o700 });
+    await writeFile(to, file.bytes, { mode: 0o400, flag: "wx" }).catch(async (e: NodeJS.ErrnoException) => { if (e.code !== "EEXIST") throw e; });
+  }
+  return changed;
+}
+
+/** The bytes of a kept copy (acceptedDir), only a regular file inside that folder. */
+export async function readKept(dir: string, path: string): Promise<Buffer | undefined> {
+  const file = await readInside(dir, path, 0);
+  return "bytes" in file ? file.bytes : undefined;
+}
+
+/** The sha256 of a workspace file as it is now (undefined: missing, outside, a link out of it, or too large). */
+export async function fileDigest(workspace: string, path: string): Promise<string | undefined> {
+  const file = await readInside(workspace, path, 0);
+  return "sha256" in file ? file.sha256 : undefined;
+}
+
+/** R3b N3: a workspace file's bytes as they are now, on the same terms as fileDigest. */
+export async function workspaceFile(workspace: string, path: string): Promise<Buffer | undefined> {
+  const file = await readInside(workspace, path, 0);
+  return "bytes" in file ? file.bytes : undefined;
 }
 
 /** The first CSV record (RFC 4180 quoting, CRLF or LF, optional BOM). */
@@ -235,8 +301,11 @@ export function withReportFile(argv: string[]): string[] {
 
 export interface VerifyOptions {
   signal?: AbortSignal;
-  /** R6 P1-6: checks an earlier revision already had; an older file still counts for them. */
-  carried?: (c: Check) => boolean;
+  /**
+   * R6 P1-6: checks an earlier revision already had; an older file still counts for them. Flywheel P0-04: only when
+   * it is byte for byte (sha256) the file that check passed on in an earlier PASSED verdict, never a stale or swapped one.
+   */
+  carried?: (c: Check, sha256: string) => boolean;
   /** R6 P0-2: the main Bot's check files ({checks}/name) and their hashes. */
   checkFiles?: { dir: string; hashes: Record<string, string> };
   /** R6 P1-11: epoch ms by which every command must be done; each one gets what is left. */
@@ -365,28 +434,30 @@ async function one(workspace: string, c: Check, since: number, reply: string | u
     const ok = typeof reply === "string" && sameText(reply).includes(sameText(c.text));
     return { name, ok, ...(ok ? {} : { detail: reply === undefined ? "没有试跑回复" : "回复里没有该内容" }) };
   }
-  const file = await readInside(workspace, c.path, options.carried?.(c) ? 0 : since);
-  if ("error" in file) return { name, ok: false, detail: file.error };
-  const fail = (detail: string) => ({ name, ok: false, detail });
+  const file = await readInside(workspace, c.path, since, options.carried ? sha256 => options.carried!(c, sha256) : undefined);
+  if ("error" in file) return { name, ok: false, detail: file.error, path: c.path };
+  const seen = { path: c.path, sha256: file.sha256 };
+  const fail = (detail: string) => ({ name, ok: false, detail, ...seen });
+  const pass = { name, ok: true, ...seen };
   switch (c.kind) {
     case "row_selection": {
       const problem = selectionProblem(c, file.text);
-      return problem ? fail(problem) : { name, ok: true };
+      return problem ? fail(problem) : pass;
     }
-    case "file_exists": return { name, ok: true };
+    case "file_exists": return pass;
     case "csv_header": {
       const header = csvHeader(file.text);
       if (!header.some(Boolean)) return fail("表头为空");
       const missing = c.columns.filter(col => !header.includes(col));
-      return missing.length ? fail("缺少列：" + missing.join("、") + "；实际表头：" + header.join(",").slice(0, 200)) : { name, ok: true };
+      return missing.length ? fail("缺少列：" + missing.join("、") + "；实际表头：" + header.join(",").slice(0, 200)) : pass;
     }
     // UI P1-5: full-width and half-width forms count as the same text (？ = ?, ： = :).
-    case "file_contains": return sameText(file.text).includes(sameText(c.text)) ? { name, ok: true } : fail("未找到该内容");
+    case "file_contains": return sameText(file.text).includes(sameText(c.text)) ? pass : fail("未找到该内容");
     case "json_field": {
       const value = parseJson(file.text);
       if (value === undefined) return fail("不是有效的 JSON");
       const actual = field(value, c.field);
-      return actual === c.equals ? { name, ok: true } : fail("实际值：" + JSON.stringify(actual ?? null).slice(0, 120));
+      return actual === c.equals ? pass : fail("实际值：" + JSON.stringify(actual ?? null).slice(0, 120));
     }
   }
 }

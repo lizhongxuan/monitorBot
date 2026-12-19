@@ -1,0 +1,21 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:50315
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:50314
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.checks[1]: file_contains 的 text「比较前统一换算为 UTC；更新时间" images=0 depth=0 card=false
+[omb-turn] bot=a08b5bec-99aa-4fae-bc34-d34ce73c7229 text="这是一次试跑。在 /private/tmp/flya-OR17JH/workspace/.moni-samples/4d1b57bb-0d0" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 161 ms, session new 236 ms, config 0 calls 0 ms, prompt to first update 483 ms, total 3011 ms, ended end_turn
+[omb-turn] bot=a08b5bec-99aa-4fae-bc34-d34ce73c7229 text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-OR17JH/workspace/495e90af-4" images=0 depth=0 card=false
+auto-recall: moni·表格核对助手·v1 (a08b5bec-99aa-4fae-bc34-d34ce73c7229) got 0 note and 3 conversation passage(s) in eb47d412-5722-44c5-a11c-b45ccdc5e34e
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 184 ms, session new 195 ms, config 0 calls 0 ms, prompt to first update 638 ms, total 4507 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in 82b4d9e0-6d1b-4eba-8b98-be4f823538bd
+[omb-turn] bot=a08b5bec-99aa-4fae-bc34-d34ce73c7229 text="新任务 T-000002（第 1 版）。工作目录：/private/tmp/flya-OR17JH/workspace/ee9715e7-d" images=0 depth=0 card=false
+auto-recall: moni·表格核对助手·v1 (a08b5bec-99aa-4fae-bc34-d34ce73c7229) got 0 note and 4 conversation passage(s) in f1f42ce0-bdae-41a5-906c-a67e9c6195cd
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 166 ms, session new 195 ms, config 0 calls 0 ms, prompt to first update 410 ms, total 6004 ms, ended end_turn
+
+[exit 0]

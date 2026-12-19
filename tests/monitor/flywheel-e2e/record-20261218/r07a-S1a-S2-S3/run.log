@@ -1,0 +1,28 @@
+[2026-12-18T06:50:19.943Z] stack up http://127.0.0.1:50836 omb http://127.0.0.1:50602 model deepseek-flash
+[2026-12-18T06:50:20.002Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T06:50:20.001Z"}
+[2026-12-18T06:50:20.043Z] main bot 200 {"state":"ok"}
+[2026-12-18T06:50:20.069Z] scenario S1a start
+[2026-12-18T06:50:20.391Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 1052532d-e01c-44e2-9f59-8c15184217b8 READY
+[2026-12-18T06:50:20.393Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:51:11.441Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:51:18.947Z] task T-000001 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T06:51:27.955Z] task T-000001 DONE/PASSED/r1a2 独立验收通过（2 项检查）
+[2026-12-18T06:51:35.328Z] scenario S1a done
+[2026-12-18T06:51:35.328Z] scenario S2 start
+[2026-12-18T06:51:35.619Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 83821202-2f98-4b5a-81ff-75700537bb9c READY
+[2026-12-18T06:51:35.623Z] task T-000002 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:51:50.630Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:52:02.640Z] task T-000002 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T06:52:10.144Z] task T-000002 CHECKING/FAILED/r1a2 子 Bot 报告完成，正在独立验收
+[2026-12-18T06:52:11.646Z] task T-000002 DONE/PASSED/r1a2 独立验收通过（7 项检查）
+[2026-12-18T06:52:20.287Z] scenario S2 done
+[2026-12-18T06:52:20.287Z] scenario S3 start
+[2026-12-18T06:52:20.568Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 4dcc6b6f-1be5-42d6-9db5-e65e83930605 READY
+[2026-12-18T06:52:20.571Z] task T-000003 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T06:52:38.579Z] task T-000003 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T06:52:49.090Z] task T-000003 RUNNING/FAILED/r1a2 正在执行
+[2026-12-18T06:52:58.099Z] task T-000003 RUNNING/FAILED/r1a3 正在执行
+[2026-12-18T06:53:22.113Z] task T-000003 NEEDS_CONFIRM/FAILED/r1a3 返工 2 次仍未通过验收
+[2026-12-18T06:53:22.124Z] scenario S3 error column "state" does not exist
+[2026-12-18T06:53:22.205Z] scenario S6 start
+[2026-12-18T06:53:22.499Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn 8c186f71-53c9-4515-9aba-ff0f6de3ff61 READY

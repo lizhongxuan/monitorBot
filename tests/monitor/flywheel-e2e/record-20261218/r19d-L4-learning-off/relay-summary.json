@@ -1,0 +1,8 @@
+{
+  "calls": 23,
+  "completions": 21,
+  "errors": 1,
+  "models": [
+    "deepseek-flash"
+  ]
+}

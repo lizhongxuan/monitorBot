@@ -15,6 +15,11 @@ export function checkedPaths(checks: FileCheck[]) {
   }))];
 }
 
+/** Flywheel P0-04 / R3 P2-3: a result whose judged file changed after the pass, after its title (also spliced into chat.ts SQL: no quotes). */
+export const CHANGED_RESULT = "的产物在验收后被改过，现在这份没核对过，没按完成交给你。要用哪份，在主会话的结果卡上选。";
+/** R3b N3: the same result once the owner picked (followed by RESULT_CHOICES' words, also spliced into chat.ts SQL). */
+export const CHANGED_PICKED = "的产物在验收后被改过，你选了";
+
 export function fileMessage(title: string, checks: FileCheck[], summary?: string | null) {
   const paths = checkedPaths(checks);
   if (!paths.length) return;

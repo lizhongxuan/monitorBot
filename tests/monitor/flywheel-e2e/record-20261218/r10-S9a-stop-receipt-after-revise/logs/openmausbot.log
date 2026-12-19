@@ -1,0 +1,32 @@
+[doctor] first start of 0.1.198: 10 checks, 0 fixed, 0 need a person.
+bot box: off (not-cloud)
+openmausbot webhook receiver on http://127.0.0.1:61566
+openmausbot open-source edition (enterprise layer present but there is no licence: neither license.key nor OMB_LICENSE_KEY is set)
+local requests: owner trust (self-hosted default)
+brand: default
+openmausbot server on http://127.0.0.1:61565
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+[omb-turn] bot=6781e3ee-a489-416a-b64a-2a7667219aea text="这是一次试跑。只在 /private/tmp/flya-NpM1Bm/workspace/.moni-samples/d4b1493f-2e" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 271 ms, session new 421 ms, config 0 calls 0 ms, prompt to first update 470 ms, total 5585 ms, ended end_turn
+[omb-turn] bot=6781e3ee-a489-416a-b64a-2a7667219aea text="新任务 T-000001（第 1 版）。工作目录：/private/tmp/flya-NpM1Bm/workspace/3abc6440-7" images=0 depth=0 card=false
+auto-recall: moni·表格核对助手·v1 (6781e3ee-a489-416a-b64a-2a7667219aea) got 0 note and 3 conversation passage(s) in e3214c82-3aaa-4281-b025-7820016c872f
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 182 ms, session new 208 ms, config 0 calls 0 ms, prompt to first update 377 ms, total 4479 ms, ended cancelled
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni，负责把任务分配给子 Bot。用户不能直接联系子 Bot，所有执行都由你安排、由服务端创建子 Bot。\n\n何时复用：" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 3 conversation passage(s) in 70ad0fcb-a4f9-40f9-9ab7-458dd818a7a0
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="上一条回复不能使用：acceptance.checks[2]: file_contains 的 text「核对规则：按客户分组，以下单时间取" images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 3 conversation passage(s) in 70ad0fcb-a4f9-40f9-9ab7-458dd818a7a0
+[omb-turn] bot=6781e3ee-a489-416a-b64a-2a7667219aea text="需求已更新为第 2 版（第 2 次尝试），旧版本的执行已停止。已完成且仍符合要求的部分不要重做。\n\n【第 2 版修改，与上文冲突时以此为准】" images=0 depth=0 card=false
+auto-recall: moni·表格核对助手·v1 (6781e3ee-a489-416a-b64a-2a7667219aea) got 0 note and 3 conversation passage(s) in e3214c82-3aaa-4281-b025-7820016c872f
+[perf] engine turn opencodeGo: kept process, models waited 0 ms, session load 9 ms, config 0 calls 0 ms, prompt to first update 366 ms, total 8137 ms, ended end_turn
+[omb-turn] bot=c3541e51-a677-4470-808e-24a8e2fbcb83 text="你是主 Bot moni。子 Bot「表格核对助手」（第 1 版配置）完成的任务没有通过服务端的独立验收。\n先判断原因：只是这次漏了，就写 " images=0 depth=0 card=false
+auto-recall: moni·规划 (c3541e51-a677-4470-808e-24a8e2fbcb83) got 0 note and 4 conversation passage(s) in f1192a4b-2198-4722-b30f-8030f3c12b9a
+[omb-turn] bot=ad864ff8-7742-4a68-804a-e735daf0b9c8 text="这是一次试跑。只在 /private/tmp/flya-NpM1Bm/workspace/.moni-samples/f456e5f0-d7" images=0 depth=0 card=false
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 182 ms, session new 234 ms, config 0 calls 0 ms, prompt to first update 481 ms, total 5128 ms, ended end_turn
+[omb-turn] bot=ad864ff8-7742-4a68-804a-e735daf0b9c8 text="这是一次试跑。完成下面的需求，产物写在 /private/tmp/flya-NpM1Bm/workspace/.moni-samples/9" images=0 depth=0 card=false
+auto-recall: moni·表格核对助手·v2 (ad864ff8-7742-4a68-804a-e735daf0b9c8) got 0 note and 3 conversation passage(s) in f9712dbc-75fc-4c3a-a256-80c4cf35e431
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 234 ms, session new 551 ms, config 0 calls 0 ms, prompt to first update 529 ms, total 12.4 s, ended end_turn
+[omb-turn] bot=ad864ff8-7742-4a68-804a-e735daf0b9c8 text="服务端独立验收没有通过，需要返工（第 3 次尝试）。子 Bot 已更新到 v2。上次验收证据：核对说明.md 含“改成按下单时间取最新”：未" images=0 depth=0 card=false
+auto-recall: moni·表格核对助手·v2 (ad864ff8-7742-4a68-804a-e735daf0b9c8) got 0 note and 4 conversation passage(s) in f9ac459f-759d-4a2a-861e-b088a7756ebe
+[perf] engine turn opencodeGo: new process, models waited 0 ms, spawn to initialize 183 ms, session new 419 ms, config 0 calls 0 ms, prompt to first update 379 ms, total 10.7 s, ended end_turn
+
+[exit 0]

@@ -14,7 +14,8 @@ const BODY_LIMIT = 1024 * 1024;
  * through on a Bearer header, as they do for a source's event push.
  */
 export async function registerToolGatewayRoutes(app: FastifyInstance, { config, database }: { config: AppConfig; database: MonitorDatabase }) {
-  const env: GatewayEnv = { app, secret: config.sessionSecret, root: config.managedRoot ?? null, origin: config.localTaskOrigin ?? null };
+  const env: GatewayEnv = { app, secret: config.sessionSecret, root: config.managedRoot ?? null, origin: config.localTaskOrigin ?? null,
+    learning: config.learning !== false };
   setGatewayEnv(database, env);
   const bearer = (header: unknown) => typeof header === "string" && header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   app.post<{ Body: { jsonrpc?: string; id?: string | number | null; method?: string; params?: unknown } }>(TOOL_GATEWAY_PATH, {

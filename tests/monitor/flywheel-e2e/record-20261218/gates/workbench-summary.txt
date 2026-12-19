@@ -1,0 +1,14 @@
+personal exit=0
+connection exit=0
+reuse-goals exit=1
+pages exit=0
+first-use exit=0
+assistant exit=0
+task-control exit=1
+token-detail exit=0
+ledger exit=0
+roles exit=0
+settings exit=0
+result-card exit=0
+task-page exit=0
+ALLDONE

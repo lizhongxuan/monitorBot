@@ -4495,7 +4495,8 @@ async function run(): Promise<void> {
       for (const scope of scopes) {
         await generateTaskResultReminders(database, scope, { ledger: !!config.ledger });
         // Tool final audit P1-9/P2-6/P2-7/P2-14: pause deadlines, expired cards, interrupted approvals, unused sub-Bots.
-        await toolSweep(database, scope).catch((e) => process.stderr.write("tool sweep failed: " + (e instanceof Error ? e.message : String(e)) + "\n"));
+        await toolSweep(database, scope, { learning: config.learning !== false })
+          .catch((e) => process.stderr.write("tool sweep failed: " + (e instanceof Error ? e.message : String(e)) + "\n"));
       }
     })()
       .catch((e) => process.stderr.write("task result reminders failed: " + (e instanceof Error ? e.message : String(e)) + "\n")).finally(() => { scanning = false; });

@@ -1,0 +1,14 @@
+[2026-12-18T14:53:00.129Z] stack up http://127.0.0.1:61088 omb http://127.0.0.1:60813 model deepseek-flash
+[2026-12-18T14:53:00.199Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T14:53:00.197Z"}
+[2026-12-18T14:53:00.268Z] main bot 200 {"state":"ok"}
+[2026-12-18T14:53:00.301Z] scenario Pb start
+[2026-12-18T14:53:00.627Z] said "按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标到 r" turn 00425931-f5f7-4b30-8a6b-157df7334b1a READY
+[2026-12-18T14:53:02.632Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T14:53:28.155Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:53:34.161Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T14:55:08.020Z] said "同一张表，改按下单时间取最新，时间相同时取序号最小，缺失单行核对，再做一份，输出" turn 95503235-c87f-4877-aea6-ad56f991a254 READY
+[2026-12-18T14:55:14.029Z] task T-000002 QUEUED/NONE/r1a0 主 Bot 正在安排怎么做
+[2026-12-18T14:55:24.537Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T14:55:30.547Z] task T-000002 CHECKING/NONE/r1a1 这台电脑没有可用沙箱：验收要在沙箱外、以你的权限运行子 Bot 写的命令，请在任务卡上同意一次（只对这一版需求有效）
+[2026-12-18T14:55:35.051Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（2 项检查）
+[2026-12-18T14:57:07.676Z] scenario Pb done

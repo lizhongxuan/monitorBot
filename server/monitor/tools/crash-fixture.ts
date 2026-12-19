@@ -14,4 +14,4 @@ const handlers = { ...HANDLERS, collector_generate: async () => {
   await new Promise(() => undefined);
   return { text: "never" };
 } };
-void callTool(database, { secret: "s", handlers }, token, "moni_call", { name: "collector_generate", arguments: { name: "crash", definition: { a: 1 } } });
+void callTool(database, { secret: "s", handlers, learning: true }, token, "moni_call", { name: "collector_generate", arguments: { name: "crash", definition: { a: 1 } } });

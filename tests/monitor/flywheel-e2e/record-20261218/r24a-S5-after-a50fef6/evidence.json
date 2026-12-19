@@ -1,0 +1,81 @@
+[
+  {
+    "scenario": "S5",
+    "taskId": "b1494547-22f3-4c15-80b0-d5b537f86d16",
+    "receipt": "T-000001",
+    "other": "52b0a1a0-49da-4226-b885-8eb1e555d28e",
+    "statusSeen": [
+      {
+        "at": "2026-12-18T14:34:27.850Z",
+        "status": "RUNNING",
+        "summary": "正在执行"
+      },
+      {
+        "at": "2026-12-18T14:34:28.163Z",
+        "status": "PAUSING",
+        "summary": "暂停中，停下了告诉你"
+      },
+      {
+        "at": "2026-12-18T14:34:28.464Z",
+        "status": "PAUSED",
+        "summary": "已暂停，产物已保留"
+      }
+    ],
+    "commands": [
+      {
+        "kind": "pause",
+        "status": "APPLIED",
+        "requested_at": "2026-12-18T14:34:27.832Z",
+        "acked_at": "2026-12-18T14:34:28.246Z"
+      }
+    ],
+    "afterTakeover": {
+      "status": "CANCELLED",
+      "summary": "已取消：「按更新时间取最新行标」我来办，你那边别管了",
+      "cancel_reason": "「按更新时间取最新行标」我来办，你那边别管了"
+    },
+    "cards": [],
+    "toolKeys": {
+      "live": 0,
+      "all": 0
+    },
+    "answers": [
+      {
+        "id": "6521ba14-3f97-450b-9413-7ca12d99c466",
+        "answer": "「按更新时间取最新行标」已经暂停了，做好的都留着。要接着做就说「继续」。",
+        "action": "pause"
+      },
+      {
+        "id": "00a45c22-529d-40bc-b22c-78004e526ed3",
+        "answer": "「按更新时间取最新行标」已取消。",
+        "action": "cancel"
+      }
+    ],
+    "rowSelection": [
+      true,
+      true
+    ],
+    "capabilities": [
+      "row-selection",
+      "row-selection"
+    ],
+    "otherTask": {
+      "status": "DONE",
+      "acceptance": "PASSED"
+    },
+    "merged": {
+      "dedupe_key": "goal:f28e14b4-d2a4-4966-b781-f04e5abdb4fc:report:1",
+      "title": "「按客户分组 · P1、按客户分组 · Q1」2 件都有结果：1 件完成，1 件已取消"
+    },
+    "audit": [
+      "task.accepted",
+      "task.managed.bound",
+      "task.command.pause",
+      "task.paused",
+      "task.cancelled"
+    ],
+    "screenshot": "/tmp/flya-r24a/shots/S5-paused.png",
+    "pausingShot": "/tmp/flya-r24a/shots/S5-pausing.png",
+    "ms": 41027
+  }
+]

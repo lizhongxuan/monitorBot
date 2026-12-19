@@ -1,9 +1,9 @@
-import { HISTORY_LABEL, REQUEST_START, scopedBrief, taskInstruction } from "./task-handoff.ts";
+import { HISTORY_LABEL, REQUEST_START, scopedBrief, TABLE_BACK, tableLines, taskInstruction } from "./task-handoff.ts";
 import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
-import { CONFIRMATION_CATEGORY, cardTarget } from "./authorization.ts";
+import { CONFIRMATION_CATEGORY, cardTarget, listGrants, revokeGrant } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
@@ -124,6 +124,7 @@ export function stepView(raw: unknown): TaskStepView | undefined {
 
 interface TaskRow {
   main_query: boolean;
+  changed_after_pass: boolean;
   steps: unknown[] | null; step_count: number; workspace_path: string | null; approval: TaskConfirmationExplain | null;
   id: string; receipt: string; title: string; status: TaskStatus; acceptance: TaskView["acceptance"];
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
@@ -182,6 +183,8 @@ const TASK_COLUMNS = `t.native_run->>'mainTurn' IS NOT NULL AS main_query,t.id,t
   t.chat_id,t.parent_chat_id,t.depends_on,t.summary,t.created_at,t.updated_at,t.native_run->'pending' AS pending,t.native_run->'approval' AS approval,
   t.kind,t.watch_every_minutes,t.watch_state,t.workspace_path,
   t.kind='triage.run' AS triage,
+  EXISTS (SELECT 1 FROM monitor_delivery_snapshots s WHERE s.organization_id=t.organization_id AND s.project_id=t.project_id AND s.user_id=t.user_id
+    AND s.task_id=t.id AND s.revision=t.revision AND s.changed AND s.choice IS NULL) AND t.status='DONE' AS changed_after_pass,
   (SELECT jsonb_build_object('askId',a.id,'tool',a.payload->>'tool') FROM monitor_setting_asks a WHERE a.organization_id=t.organization_id
      AND a.project_id=t.project_id AND a.user_id=t.user_id AND a.task_id=t.id AND a.kind='tool.blocked' AND a.status='OPEN'
     ORDER BY a.created_at LIMIT 1) AS tool_blocked,
@@ -242,7 +245,7 @@ function taskView(row: TaskRow, mainName: string): TaskView {
   const brief = scopedBrief(row.brief);
   const originalBrief = scopedBrief(row.original_brief);
   return {
-    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
+    id: row.id, ...(row.main_query ? { mainQuery: true } : {}), ...(row.changed_after_pass ? { changedAfterPass: true as const } : {}), ...(row.triage ? { triage: true as const } : {}), receipt: row.receipt, title: row.title, status: row.status, acceptance: row.acceptance,
     revision: row.revision, attempt: row.attempt,
     owner: row.owner_kind === "main" ? { kind: "main", botId: null, name: mainName }
       : { kind: "sub", botId: row.managed_bot_id, name: row.bot_name ?? "子 Bot" },
@@ -678,9 +681,21 @@ export async function enqueueWatch(tx: StoreTransaction, input: Omit<TaskJobPayl
  * and links are shortened to their last part, polite openers are dropped, and
  * the first clause is kept (at most 24 characters).
  */
+/** The words that open a single hand-over ("交办：…"): a marker of the main session, not part of the requirement. */
+export const HAND_OVER_STARTER = /^(?:帮我安排一件事|安排一件事|交办一件事|交代一件事|交办|新任务)\s*[:：]\s*/;
+/**
+ * One item's number in a list hand-over: "1) ", "（2）", "③", and since R3 P2-5 also "一、", "第一件：", "- ", "* ", "1：",
+ * "a) ", "#1", since R3b P3-2 "Ⅰ.", "(a)", "A.". A number that is part of the words ("1.5 万", "-5 度", "10:00", "第一季度")
+ * is not one, nor (R3b P3-2) a mark the words go on from: "* 号开头", "#1 号客户", "a)b 两列", "A.csv".
+ * shortcut: the written forms owners use most; one outside them leaves the row rule unread, which the receipt then says.
+ */
+export const ITEM_NUMBER = /^\s*(?:[(（]\s*(?:[1-9]\d?|[a-zA-Z])\s*[)）]|[1-9]\d?\s*(?:[)）.．、]|[:：](?!\d))(?!\d)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]|[一二三四五六七八九十]{1,3}\s*[、.．)）]|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]\s*[、.．)）]|第[一二三四五六七八九十\d]{1,3}\s*[件项个条]\s*[:：、，,]?|[-*•](?=\s)|[a-zA-Z]\s*[)）.．、]|#\s*[1-9]\d?\s*[:：.、)）]?)(?!\s*号)(?:\s+|(?![A-Za-z0-9]))/u;
+
 export function taskTitle(message: string): string {
   const line = message.split("\n").map(l => l.trim()).find(Boolean) ?? "";
   const plain = line
+    // R2e item 4: the routed hand-over kept its starter, so its task was named 「交办」.
+    .replace(HAND_OVER_STARTER, "")
     // R8: "链接" for every URL made sibling tasks indistinguishable ("从 链接 下载文件" three times); keep the
     // link's last part (a.csv) or its host instead.
     .replace(/https?:\/\/[^\s，。；、）)]+/g, u => { try { const url = new URL(u); return url.pathname.split("/").filter(Boolean).at(-1) || url.hostname; } catch { return "链接"; } })
@@ -702,17 +717,41 @@ export const PENDING_TITLE = "正在整理任务说明";
 export const UNNAMED_TITLE = "还没起好名字的任务";
 /** A title moni still has to write: the placeholders, or a bare reply left from before R9 (T-000001「可以」). */
 export const needsName = (title: string) => title === PENDING_TITLE || title === UNNAMED_TITLE || BARE_REPLY.test(title.trim());
-/** R9: the earlier main-session turns that go with a hand-over, oldest first. */
-export interface HandoverTurn { said: string; answer: string | null }
+/**
+ * R9: the earlier main-session turns that go with a hand-over, oldest first. P0-01: id, version and settled (the
+ * answer is final and not replaced) let the task record who said what (provenance.ts handoverPieces); handoverSpec
+ * reads said and answer only, so its text is the same with or without them.
+ */
+export interface HandoverTurn { said: string; answer: string | null; id?: string; version?: number; settled?: boolean;
+  /** R3 P1-3 (design P0-02): the tasks this turn already became (provenance.ts withHanded); named, never quoted. */
+  handed?: readonly { receipt: string; title: string }[] }
 const clipTurn = (s: string, max: number) => { const t = s.replace(/\0/g, "").trim(); return t.length > max ? t.slice(0, max - 1) + "…" : t; };
 /**
  * R9 (live 4170): the task was the user's last line only ("可以"), so the title was "可以" and the sub-Bot asked
  * what to do. The requirement now carries the recent main-session turns as data; the main Bot's plan turns them
  * into the brief (goal, context, the user's words, deliverable, done, limits) and the title.
  */
+export { TABLE_BACK, tableLines } from "./task-handoff.ts";
+// R3b N1 (probe Pb): words that point back at a table pasted earlier.
+const POINTS_TO_TABLE = /(?:同一|同样的?|这|那|上面(?:那|这)?|刚才(?:那|这)?|前面(?:那|这)?|之前(?:那|这)?)(?:一)?\s*(?:张|份|个)\s*(?:表格|表)/u;
+/**
+ * R3b N1 (probe Pb): 「同一张表，改按下单时间取最新…再做一份」 after that table became a task: the earlier turn is one
+ * line (R3 P1-3), so the new task had no table. When the owner's new words point back at a table and bring none, the
+ * newest earlier turn that both became a task and pasted one gives its table rows, only them (never that task's rule,
+ * paths, counts, grants or rework letters). Without such words nothing is pulled.
+ */
+export function pointedTable(said: string, history: readonly HandoverTurn[]): { turn: HandoverTurn; rows: string[] } | undefined {
+  if (!POINTS_TO_TABLE.test(said) || tableLines(said).length) return;
+  for (const t of [...history].reverse()) {
+    const rows = tableLines(t.said);
+    if (t.handed?.length && rows.length > 1) return { turn: t, rows };
+  }
+}
+
 export function handoverSpec(said: string, history: readonly HandoverTurn[], name = DEFAULT_ASSISTANT_NAME): string {
   const now = said.trim();
   if (!history.length) return now;
+  const back = pointedTable(now, history);
   // X11 (test cases E6, S5): six turns lost a proposal made eight or ten turns back. The newest turns go first until
   // HANDOVER_CHARS is used (each side clipped to 600), at most HANDOVER_TURNS; so ten turns always fit.
   const lines: string[] = [];
@@ -721,7 +760,13 @@ export function handoverSpec(said: string, history: readonly HandoverTurn[], nam
   // was refused ("请移除任务内容中的密码…"). Such a line is left out of the brief, and the secret never reaches a sub-Bot.
   const safe = (s: string) => SECRET.test(s) ? "（这句里有密码或密钥，已略去）" : s;
   for (const t of history.slice(-HANDOVER_TURNS).reverse()) {
-    const turn = [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
+    // R3 P1-3 (design P0-02, r19e L13): B's sub-Bot got A's whole table as context. A turn that already became a task
+    // is one line naming it; its rows, paths, counts and grants stay with that task. The line is the server's note,
+    // not anyone's words, so it is in （）; that also keeps a bare "T-…" from reading as the value of a 密码 just before.
+    const turn = t.handed?.length ? ["（" + t.handed.map(h => `${h.receipt}「${clipTurn(safe(h.title), 60)}」`).join("、") + "已交办）",
+        // R3b N1: the table that turn pasted, when the new words point back at it (the owner's own rows, as pasted).
+        ...(back?.turn === t ? [TABLE_BACK, ...back.rows.slice(0, 200).map(r => clipTurn(safe(r), 600))] : [])]
+      : [`用户：${clipTurn(safe(t.said), 600)}`, ...(t.answer ? [`${name}：${clipTurn(safe(t.answer), 600)}`] : [])];
     const size = turn.reduce((n, l) => n + l.length + 1, 0);
     if (lines.length && used + size > HANDOVER_CHARS) break;
     lines.unshift(...turn);
@@ -775,6 +820,13 @@ export const ANSWER_ROOM = 5 * 4_700;
 // It replaces the stored spec for the new revision (prior revisions stay in history); it must be checked non-empty
 // and within the cap first. The text format is unchanged — it is plain requirement text, same as a spec.
 export interface CommandOptions { sourceChat?: string; answer?: { note: string }; baseFile?:DeliveredFile; consolidated?: string }
+
+/** Revoke every key of one task (cancel, pause): its next call is refused. */
+export async function revokeTaskKeys(tx: StoreTransaction, taskId: string, reason: string) {
+  const r = await tx.query(`UPDATE monitor_tool_tokens SET revoked_at=clock_timestamp(),revoke_reason=$5
+    WHERE ${scoped} AND task_id=$4 AND kind='task' AND revoked_at IS NULL`, [...owner(tx), taskId, reason.slice(0, 80)]);
+  return r.rowCount ?? 0;
+}
 
 export async function commandTask(tx: StoreTransaction, taskId: string, body: TaskCommandBody, options: CommandOptions = {}) {
   const keys = owner(tx);
@@ -896,6 +948,10 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
       await set(`status='PAUSING',summary='暂停中，停下了告诉你'`, []);
       await enqueueTaskJob(tx, TASK_PAUSE, { taskId, revision: task.revision, holderSeq, attempt: task.attempt, commandId, then: "pause" });
     } else reject(409, "当前状态不能暂停。");
+    // Flywheel R2e item 3: every pause (the task page, a spoken one, moni's task_pause, a cancel's stop) takes back the
+    // task's tool key; 继续 dispatches a new attempt with a new key. A watching monitor's pause above keeps it: its
+    // 继续 re-runs the same attempt, and the gateway refuses the key while the task is not running anyway.
+    await revokeTaskKeys(tx, taskId, "paused");
   } else {
     if (task.status !== "PAUSED") reject(409, "只有已暂停的任务可以继续。");
     const attempt = task.attempt + 1;
@@ -919,16 +975,19 @@ export async function commandTask(tx: StoreTransaction, taskId: string, body: Ta
  * (task-runner pauseTask). No command works on a cancelled task afterwards. Done work is kept.
  * Returns whether the stop is still on its way (PAUSING).
  */
-export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string }) {
+export async function cancelTask(tx: StoreTransaction, taskId: string, input: { requestId: string; reason: string; learning: boolean }) {
   const keys = owner(tx);
   const t = (await tx.query<{ status: TaskStatus; revision: number; thread_id: string | null; native_run: unknown; kind: string; watch_state: { paused?: boolean } | null }>(
     `SELECT status,revision,thread_id,native_run,kind,watch_state FROM monitor_tasks WHERE ${scoped} AND id=$4 FOR UPDATE`, [...keys, taskId])).rows[0];
   if (!t) reject(404, "任务不存在或不可见。");
   if ((t.native_run as { mainTurn?: string } | null)?.mainTurn) reject(409, "请在主对话里补充查询要求。");
-  if (t.status === "CANCELLED") return { task: (await getTask(tx, taskId))!, stopping: false };
+  if (t.status === "CANCELLED") return { task: (await getTask(tx, taskId))!, stopping: false, grantsRevoked: 0 };
   if (t.status === "DONE" && !(t.kind === "monitor")) reject(409, "已完成的任务不能取消；要改结果就新交代一件事。");
   const reason = input.reason.trim().slice(0, 300) || "主人取消";
   await tx.query(`UPDATE monitor_tasks SET cancel_reason=$5 WHERE ${scoped} AND id=$4`, [...keys, taskId, reason]);
+  // Flywheel R2e item 3: however it is cancelled (said, moni's task_cancel, a temporary Bot's end), its tool key goes
+  // now, before the stop below (which would revoke it as only "paused"), and its live grants at the end.
+  await revokeTaskKeys(tx, taskId, "cancelled");
   // A task that may be running anywhere is stopped the way a pause stops it (that also covers a send in flight);
   // a card waiting for the owner that was never sent (a tool approval) has nothing to stop.
   const held = t.status === "NEEDS_CONFIRM" && !t.thread_id;
@@ -950,14 +1009,16 @@ export async function cancelTask(tx: StoreTransaction, taskId: string, input: { 
         watch_state=CASE WHEN watch_state IS NULL THEN NULL ELSE watch_state||'{"paused":true}'::jsonb END
       WHERE ${scoped} AND id=$4`, [...keys, taskId, ("已取消：" + reason).slice(0, 500)]);
     // D6: a task the owner ended still counts towards retiring the capability's lessons when it was accepted without the miss.
-    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId);
+    await (await import("./managed-bots/lessons.ts")).retireAfterEnd(tx, taskId, input.learning);
   }
   // Any card still open on it (an executor's, a grant request, a tool approval) can no longer be answered.
   await tx.query(`UPDATE monitor_confirmations SET state='REVOKED',void_reason='任务已取消' WHERE ${scoped} AND task_id=$4 AND state IN ('PENDING','APPROVED')`,
     [...keys, taskId]);
   await tx.query(`UPDATE monitor_tool_calls SET outcome='DENIED',error_code='CANCELLED',finished_at=clock_timestamp()
     WHERE ${scoped} AND approval_task_id=$4 AND outcome='NEEDS_APPROVAL'`, [...keys, taskId]);
+  const live = (await listGrants(tx, taskId)).items.filter(g => g.state === "active");
+  for (const g of live) await revokeGrant(tx, g.id, "任务已取消：" + reason);
   await appendAudit(tx, { action: "task.cancelled", objectType: "task", objectId: taskId, outcome: "SUCCEEDED",
     details: { previousStatus: t.status, stopping, reason } });
-  return { task: (await getTask(tx, taskId))!, stopping };
+  return { task: (await getTask(tx, taskId))!, stopping, grantsRevoked: live.length };
 }

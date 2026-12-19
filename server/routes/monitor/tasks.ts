@@ -23,7 +23,9 @@ import { denyRole, errorBody, redactSecrets, requestActor, requireRoles, storeSc
 import { workSources } from "../../../web/monitor/src/work-sources.ts";
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
+import { chooseResult, resultFile, type ResultChoice } from "../../monitor/local-reminders.ts";
 import type { WorkIoPart, WorkIoView } from "../../../web/monitor/src/task-contract.ts";
+import { recordSources } from "../../monitor/provenance.ts";
 
 /** How much of one step's tool input / output the work-item detail shows; the rest is said, and is in the sub-session. */
 export const IO_MAX = 4000;
@@ -151,7 +153,14 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       // R6 P1-3: only managed sub-Bots set up a monitor whose checks the server re-runs; without them it would never run.
       if (request.body.kind === "monitor" && !config.managedRoot)
         throw Object.assign(new Error("持续监控需要开启子 Bot 管理（MONITOR_MANAGED_BOTS=1），否则不会定时检查。可以先作为普通任务交代。"), { statusCode: 409 });
-      return tx(request, async (t, actor) => { await person(t); return acceptTask(t, request.body, await mainBot(t, config, actor)); });
+      return tx(request, async (t, actor) => {
+        await person(t);
+        const out = await acceptTask(t, request.body, await mainBot(t, config, actor));
+        // P0-01: the owner typed this task; moni's own task_dispatch (an in-process tool request) wrote it for them.
+        if (!out.replayed) await recordSources(t, out.task.id, 1, [{ kind: "task_request", id: request.body.requestId, body: request.body.message,
+          speaker: request.headers["x-monitor-internal"] === undefined ? "user" : "assistant", role: "requirement" }]);
+        return out;
+      });
     });
     routes.post<{ Params: { id: string }; Body: TaskCommandBody }>("/api/monitor/tasks/:id/commands", {
       preValidation: strictKeys(["requestId", "kind", "expectedRevision", "message"]),
@@ -160,7 +169,16 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
           requestId, kind: { enum: ["pause", "resume", "revise"] }, expectedRevision: { type: "integer", minimum: 1 },
           message: { type: "string", minLength: 1, maxLength: 20_000 },
         } } },
-    }, async request => tx(request, async t => { await person(t); return commandTask(t, request.params.id, request.body); }));
+    }, async request => tx(request, async t => {
+      await person(t);
+      const out = await commandTask(t, request.params.id, request.body);
+      // P0-01: the owner's own change is the newest of their words for the new revision.
+      // A replay returns the first command, so its revision is still expectedRevision + 1 (a replayed piece is a no-op).
+      if (request.body.kind === "revise" && request.body.message)
+        await recordSources(t, request.params.id, out.command.expectedRevision + 1, [{ kind: "task_change", id: request.body.requestId, body: request.body.message,
+          speaker: request.headers["x-monitor-internal"] === undefined ? "user" : "assistant", role: "requirement" }]);
+      return out;
+    }));
     // 2026-12-17: the task's work items, grouped by who did them (moni, then each sub-Bot).
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/work", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => taskWork(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
@@ -175,6 +193,27 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       if (!config.localTaskOrigin || !enabled(config, actor)) return { available: false, reason: "没连上执行端，参数和返回读不到。" };
       return stepIo(config.localTaskOrigin, rec.thread, rec.line);
     });
+    // Flywheel S1/S6: the result card's 「打开」: the file exactly as it passed (the kept copy), never the folder's current one,
+    // unless (R3b N3) the owner picked 用现在这份 for a result changed after its pass.
+    routes.get<{ Params: { id: string }; Querystring: { revision: number; path: string } }>("/api/monitor/tasks/:id/result-file", {
+      schema: { params, querystring: { type: "object", additionalProperties: false, required: ["revision", "path"], properties: {
+        revision: { type: "integer", minimum: 1 }, path: { type: "string", minLength: 1, maxLength: 300 } } } },
+    }, async (request, reply) => {
+      const file = await tx(request, t => resultFile(t, request.params.id, request.query.revision, request.query.path));
+      if (!file) return reply.code(404).send(errorBody("NOT_FOUND", "这份结果找不到了：任务不可见，或通过验收的那份已经不在了"));
+      return reply.header("Content-Type", file.type).header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("Content-Disposition", `${file.inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`).send(file.bytes);
+    });
+    // R3 P2-3: the owner's pick for a result whose file changed after the pass (moni's 要用哪份 card).
+    routes.post<{ Params: { id: string }; Body: { revision: number; use: ResultChoice } }>("/api/monitor/tasks/:id/result-choice", {
+      schema: { params, body: { type: "object", additionalProperties: false, required: ["revision", "use"], properties: {
+        revision: { type: "integer", minimum: 1 }, use: { enum: ["passed", "current"] } } } },
+    }, async request => tx(request, async t => {
+      await person(t);
+      await chooseResult(t, request.params.id, request.body.revision, request.body.use);
+      return { task: await getTask(t, request.params.id) };
+    }));
     routes.get<{ Params: { id: string } }>("/api/monitor/tasks/:id/commands", { schema: { params } }, async (request, reply) =>
       (await tx(request, t => listCommands(t, request.params.id))) ?? reply.code(404).send(errorBody("NOT_FOUND", "任务不存在或不可见")));
     routes.post<{ Params: { id: string; confirmationId: string }; Body: TaskConfirmationBody }>("/api/monitor/tasks/:id/confirmations/:confirmationId", {

@@ -1,0 +1,371 @@
+{
+  "asOf": "2026-12-26T14:29:39.851Z",
+  "policy": {
+    "dueMs": 86400000,
+    "observeMs": 604800000
+  },
+  "outcome": {
+    "matured": 5,
+    "pending": 0,
+    "pendingKnownF": 0,
+    "S": 3,
+    "F": 0,
+    "U": 2,
+    "X": 0,
+    "N": 5,
+    "confirmed": {
+      "num": 3,
+      "den": 5,
+      "value": 0.6,
+      "text": "3/5（60%）"
+    },
+    "coverage": {
+      "num": 3,
+      "den": 5,
+      "value": 0.6,
+      "text": "3/5（60%）"
+    },
+    "upper": {
+      "num": 5,
+      "den": 5,
+      "value": 1,
+      "text": "5/5（100%）"
+    },
+    "sIdentityUnchecked": 0
+  },
+  "rows": [
+    {
+      "key": "0b0efeee-2512-4d8b-a58e-c8567a5edd16",
+      "verdict": "S",
+      "reasons": [],
+      "matured": true,
+      "acceptedAt": "2026-12-18T14:27:56.477Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "0b0efeee-2512-4d8b-a58e-c8567a5edd16",
+          "requestId": "follow:9d65b9f7-0917-478f-b2a9-7bf7a91bc27f",
+          "link": "linked",
+          "turn": "9d65b9f7-0917-478f-b2a9-7bf7a91bc27f",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T14:28:35.907Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "22241d6e-60e3-4dcb-a138-78be7ef9f513",
+      "verdict": "S",
+      "reasons": [],
+      "matured": true,
+      "acceptedAt": "2026-12-18T14:28:36.274Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "22241d6e-60e3-4dcb-a138-78be7ef9f513",
+          "requestId": "follow:343abb05-08f5-4ca5-bb92-d377d2c09c14",
+          "link": "linked",
+          "turn": "343abb05-08f5-4ca5-bb92-d377d2c09c14",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T14:28:50.909Z",
+          "identity": "match"
+        }
+      ]
+    },
+    {
+      "key": "3a8e2c54-02de-42fe-96d2-d5442c499d90",
+      "verdict": "U",
+      "reasons": [
+        "3a8e2c54-02de-42fe-96d2-d5442c499d90 验收后产物变了"
+      ],
+      "matured": true,
+      "acceptedAt": "2026-12-18T14:27:12.926Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "3a8e2c54-02de-42fe-96d2-d5442c499d90",
+          "requestId": "follow:bfeb0c7c-0b98-4d0f-991f-50dbf93570c3",
+          "link": "linked",
+          "turn": "bfeb0c7c-0b98-4d0f-991f-50dbf93570c3",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T14:27:45.903Z",
+          "identity": "changed"
+        }
+      ]
+    },
+    {
+      "key": "d537bd49-5758-4164-a32c-37a0420674b0",
+      "verdict": "U",
+      "reasons": [
+        "d537bd49-5758-4164-a32c-37a0420674b0 没有给本人的结果记录"
+      ],
+      "matured": true,
+      "acceptedAt": "2026-12-18T14:29:25.123Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "d537bd49-5758-4164-a32c-37a0420674b0",
+          "requestId": "follow:35fb9142-6410-40c3-b2e2-9e9b315f72bf",
+          "link": "linked",
+          "turn": "35fb9142-6410-40c3-b2e2-9e9b315f72bf",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": null,
+          "identity": "unchecked"
+        }
+      ]
+    },
+    {
+      "key": "e5c917b3-9c0a-41b9-836e-cbc2ddcf23ee",
+      "verdict": "S",
+      "reasons": [],
+      "matured": true,
+      "acceptedAt": "2026-12-18T14:28:52.790Z",
+      "link": "linked",
+      "trace": [
+        {
+          "taskId": "e5c917b3-9c0a-41b9-836e-cbc2ddcf23ee",
+          "requestId": "follow:56670b80-6b93-4f5a-93ce-6c2bb90948e2",
+          "link": "linked",
+          "turn": "56670b80-6b93-4f5a-93ce-6c2bb90948e2",
+          "status": "DONE",
+          "revision": 1,
+          "verdict": "PASSED",
+          "resultAt": "2026-12-18T14:29:25.915Z",
+          "identity": "match"
+        }
+      ]
+    }
+  ],
+  "corrected": [],
+  "gates": {
+    "items": 5,
+    "drafts": {
+      "missing": 0,
+      "unchecked": 0,
+      "undecidable": 5
+    },
+    "firstDraftRecurrence": {
+      "num": 0,
+      "den": 0,
+      "value": null,
+      "text": "证据不足"
+    },
+    "blocked": 2,
+    "wrongCaught": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "correctBlocked": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "missed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "reworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "firstReworkFixed": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "passedAfterRework": 2,
+    "rework": {
+      "calls": 3,
+      "timeouts": 0,
+      "items": 2
+    },
+    "newErrors": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：返工前后没逐项比较"
+    },
+    "newErrorsAtDelivery": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：返工前后没逐项比较"
+    },
+    "correctToBad": {
+      "num": null,
+      "den": null,
+      "value": null,
+      "text": "未知：没有独立参考答案"
+    },
+    "wrongDelivered": {
+      "num": 0,
+      "den": 5,
+      "value": 0,
+      "text": "0/5（0%）"
+    },
+    "undelivered": {
+      "num": 1,
+      "den": 5,
+      "value": 0.2,
+      "text": "1/5（20%）"
+    },
+    "unknownDelivered": {
+      "num": 4,
+      "den": 5,
+      "value": 0.8,
+      "text": "4/5（80%）"
+    },
+    "correctDelivered": {
+      "num": 0,
+      "den": 5,
+      "value": 0,
+      "text": "0/5（0%）"
+    }
+  },
+  "pipeline": {
+    "accepted": 5,
+    "notTriggered": 0,
+    "structureOnly": 0,
+    "blocked": 2,
+    "repaired": 2,
+    "resultRecorded": 4,
+    "shown": 3,
+    "read": 2,
+    "late": 0,
+    "done": 3
+  },
+  "gaps": {
+    "noResult": {
+      "count": 1,
+      "oldestWaitMs": 691202625,
+      "items": [
+        {
+          "key": "d537bd49-5758-4164-a32c-37a0420674b0",
+          "since": "2026-12-18T14:29:37.226Z"
+        }
+      ]
+    },
+    "noAcceptance": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    },
+    "noTrial": {
+      "count": 0,
+      "oldestWaitMs": null,
+      "items": []
+    }
+  },
+  "denominator": {
+    "serverTasks": 0,
+    "monitorOnly": 0,
+    "links": {
+      "linked": 5,
+      "missing": 0,
+      "unknown": 0
+    },
+    "clientNotAccepted": 0,
+    "acceptedNoTask": 0,
+    "rejected": 0,
+    "cancelled": 0,
+    "longOpen": 0
+  },
+  "usage": {
+    "tasks": {
+      "measured": {
+        "tokens": 513476,
+        "readings": 8,
+        "threads": 5
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 0
+    },
+    "trials": {
+      "measured": {
+        "tokens": 47317,
+        "readings": 1,
+        "threads": 1
+      },
+      "estimated": {
+        "tokens": 0,
+        "attempts": 0
+      },
+      "unknown": {
+        "readings": 0,
+        "noReading": 0,
+        "noThread": 0,
+        "noRow": 0,
+        "crossDay": 0,
+        "nonMonotonic": 0,
+        "fallback": 0
+      },
+      "configUnknown": 1
+    },
+    "planningUnmetered": 8
+  },
+  "learning": {
+    "items": [
+      {
+        "capability": "row-selection",
+        "checkKey": "v1:row_selection.keep",
+        "learnedAt": "2026-12-18T14:28:10.440Z",
+        "sourceTask": "0b0efeee-2512-4d8b-a58e-c8567a5edd16",
+        "applicable": 3,
+        "recurred": 1,
+        "rate": {
+          "num": 1,
+          "den": 3,
+          "value": 0.3333333333333333,
+          "text": "1/3（33.33%）"
+        },
+        "delivered": {
+          "complete": 1,
+          "unclear": 0,
+          "notCarried": 2,
+          "unknown": 0
+        },
+        "untested": 0,
+        "outOfScope": 0,
+        "excluded": 1
+      }
+    ],
+    "total": {
+      "applicable": 3,
+      "recurred": 1,
+      "rate": {
+        "num": 1,
+        "den": 3,
+        "value": 0.3333333333333333,
+        "text": "1/3（33.33%）"
+      }
+    }
+  }
+}

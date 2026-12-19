@@ -1,0 +1,139 @@
+[
+  {
+    "scenario": "L4",
+    "taskId": "2c57d508-88ab-4b6d-9542-93c8b9c0aee7",
+    "receipt": "T-000001",
+    "revision": 1,
+    "status": "DONE",
+    "acceptance": "PASSED",
+    "rowSelection": true,
+    "sends": [
+      {
+        "send": "2c57d508-88ab-4b6d-9542-93c8b9c0aee7_r1_a1",
+        "thread": "823e28d9-a934-4642-b20f-8d90f2426190",
+        "rev": 1,
+        "attempt": 1,
+        "status": "FAILED"
+      },
+      {
+        "send": "2c57d508-88ab-4b6d-9542-93c8b9c0aee7_r1_a2",
+        "thread": "823e28d9-a934-4642-b20f-8d90f2426190",
+        "rev": 1,
+        "attempt": 2,
+        "status": "FAILED"
+      },
+      {
+        "send": "2c57d508-88ab-4b6d-9542-93c8b9c0aee7_r1_a3",
+        "thread": "823e28d9-a934-4642-b20f-8d90f2426190",
+        "rev": 1,
+        "attempt": 3,
+        "status": "PASSED"
+      }
+    ],
+    "plans": [
+      "assign#r1.0.1:DONE",
+      "improve#r1.1.1:DONE",
+      "improve#r1.2.1:DONE"
+    ],
+    "acceptance_results": [
+      {
+        "id": "e65fd3a1-97dd-406a-9658-51b6e3be5d05",
+        "rev": 1,
+        "attempt": 1,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#8bc1dbebfb82",
+          "✓result.json 的 ask = false#8bc1dbebfb82",
+          "✗逐组核对保留行和待核对行#8bc1dbebfb82：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "9a1f4d87-3e36-4c2e-8ff8-6fd1460b16e9",
+        "rev": 1,
+        "attempt": 2,
+        "verdict": "FAILED",
+        "checks": [
+          "✓文件存在 result.json#8bc1dbebfb82",
+          "✓result.json 的 ask = false#8bc1dbebfb82",
+          "✗逐组核对保留行和待核对行#8bc1dbebfb82：从数据表首条记录算起，第1行错选，第2行漏选。请按组复核。"
+        ]
+      },
+      {
+        "id": "3175e689-eb4b-4cfd-b860-07a9ffba07c8",
+        "rev": 1,
+        "attempt": 3,
+        "verdict": "PASSED",
+        "checks": [
+          "✓文件存在 result.json#84e848f0ff03",
+          "✓result.json 的 ask = false#84e848f0ff03",
+          "✓逐组核对保留行和待核对行#84e848f0ff03"
+        ]
+      }
+    ],
+    "reminders": [
+      {
+        "id": "92c262d9-1185-4bae-87ac-eeadfd90771d",
+        "kind": "RESULT",
+        "key": "task:2c57d508-88ab-4b6d-9542-93c8b9c0aee7:r1:DONE",
+        "title": "按客户筛选最新记录 · 已完成"
+      }
+    ],
+    "driveVersion": true,
+    "versionAudit": [
+      "managed_bot.version.frozen",
+      "managed_bot.version.promoted"
+    ],
+    "turnId": "863dcda9-2ee1-4053-9d27-3920b2b2ed49",
+    "injected": true,
+    "injections": [
+      {
+        "at": "2026-12-18T10:08:08.529Z",
+        "revision": 1,
+        "attempt": 1,
+        "finishedUpstreamAt": "2026-12-18T10:08:08.414Z",
+        "replaced": "84e848f0ff036adf34a7b881004186bfb22085f45e9bcf5d540284330ee64d1e",
+        "injected": "8bc1dbebfb82d6ffb8e613b6dc98930ea5850847d11628d0bf64382ebd7fc9bb",
+        "verdict": "FAILED",
+        "judgedInjected": true
+      }
+    ],
+    "learningOff": true,
+    "lessons": 0,
+    "hits": 0,
+    "briefs": [
+      {
+        "attempt": 1,
+        "carry": "new",
+        "learning": "false",
+        "carried": 0
+      },
+      {
+        "attempt": 2,
+        "carry": "inherited",
+        "learning": "false",
+        "carried": 0
+      },
+      {
+        "attempt": 3,
+        "carry": "inherited",
+        "learning": "false",
+        "carried": 0
+      }
+    ],
+    "expected": {
+      "keep": [
+        "LE2",
+        "LE4",
+        "LE6"
+      ],
+      "review": [
+        "LE3"
+      ]
+    },
+    "actualDiff": [],
+    "sha_at_delivery": "84e848f0ff036adf34a7b881004186bfb22085f45e9bcf5d540284330ee64d1e",
+    "mainMessage": "按客户筛选最新记录 · 已完成\n\n独立验收通过（3 项检查）\n产物在：/private/tmp/flya-GHO8Rv/workspace/2c57d508-88ab-4b6d-9542-93c8b9c0aee7\n\n打开 result.json\n18:08\n18:08",
+    "screenshot": "/tmp/flya-r19d/shots/L4-result.png",
+    "ms": 105102
+  }
+]

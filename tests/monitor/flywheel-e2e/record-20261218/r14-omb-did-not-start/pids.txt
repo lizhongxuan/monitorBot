@@ -1,0 +1,3 @@
+omb 59019 /tmp/flya-k0LViy/omb-home
+kept stopped cluster /tmp/flya-k0LViy/pg (database flya_e2e_test)
+stopped all 2026-12-18T08:07:06.587Z

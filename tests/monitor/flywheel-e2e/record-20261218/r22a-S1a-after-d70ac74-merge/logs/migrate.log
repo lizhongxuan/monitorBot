@@ -1,0 +1,6 @@
+$ /opt/homebrew/Cellar/node/26.13.0_2/bin/node --experimental-strip-types server/migrate.ts
+{"migrationsApplied":73,"alreadyApplied":0,"fixtureSeeded":false}
+
+$ /opt/homebrew/Cellar/node/26.13.0_2/bin/node --experimental-strip-types server/db-app-role.ts
+{"role":"monitor_app","superuser":false,"bypassRls":false,"grantedBy":"flya_owner"}
+

@@ -168,6 +168,9 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("tool gateway, full l
     expect(text(out)).toMatch(/T-\d{6}/);
     const [row] = await q<{ tool: string; via: string; outcome: string }>("SELECT tool,via,outcome FROM monitor_tool_calls WHERE tool='task_dispatch'");
     expect(row).toEqual({ tool: "task_dispatch", via: "moni_call", outcome: "OK" });
+    // Flywheel P0-01: moni wrote this task's words, so they are moni's in the task's sources, never the owner's.
+    expect(await q("SELECT speaker,role FROM monitor_task_sources s JOIN monitor_tasks t ON t.id=s.task_id WHERE t.request_id LIKE 'tool-%'"))
+      .toEqual([{ speaker: "assistant", role: "requirement" }]);
     // A sub-Bot tool or a mechanism through moni_call is refused like any tool the main Bot does not have.
     for (const name of ["sandbox_exec", "approval_decide", "ledger_append", "moni_find", "moni_call"]) {
       const r = await moni(name, {});

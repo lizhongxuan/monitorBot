@@ -1,0 +1,15 @@
+[2026-12-18T07:11:57.432Z] stack up http://127.0.0.1:50529 omb http://127.0.0.1:50314 model deepseek-flash
+[2026-12-18T07:11:57.718Z] assistant-status {"service":"online","mainBot":false,"canCreate":true,"services":2,"checkedAt":"2026-12-18T07:11:57.717Z"}
+[2026-12-18T07:11:57.748Z] main bot 200 {"state":"ok"}
+[2026-12-18T07:11:57.779Z] scenario S1a start
+[2026-12-18T07:11:58.115Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn cda72195-00dc-4756-b087-c0cdbc412a6b READY
+[2026-12-18T07:11:58.118Z] task T-000001 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T07:12:34.153Z] task T-000001 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T07:12:40.161Z] task T-000001 DONE/PASSED/r1a1 独立验收通过（3 项检查）
+[2026-12-18T07:12:43.036Z] scenario S1a done
+[2026-12-18T07:12:43.037Z] scenario S1c start
+[2026-12-18T07:12:43.326Z] said "交办：按客户分组，按更新时间取最新，时间相同时取序号最小，缺失单行核对。输出行标" turn cf65cbc1-daee-4d21-afac-fd8599fc38a4 READY
+[2026-12-18T07:12:43.328Z] task T-000002 QUEUED/NONE/r1a0 已受理，排队中
+[2026-12-18T07:12:52.332Z] task T-000002 RUNNING/NONE/r1a1 正在执行
+[2026-12-18T07:13:01.342Z] task T-000002 DONE/PASSED/r1a1 独立验收通过（4 项检查）
+[2026-12-18T07:13:13.019Z] scenario S1c done
