@@ -249,10 +249,13 @@
 .task-confirm header svg { width: 18px; height: 18px; color: var(--accent); }
 .task-confirm-of { color: var(--muted); font-size: 12.5px; }
 .task-confirm p { margin: 0; white-space: pre-wrap; }
-.task-confirm-facts { display: grid; gap: 7px; margin: 0; }
-.task-confirm-facts > div { display: grid; grid-template-columns: 4em minmax(0,1fr); gap: 8px; }
+.task-confirm-facts { margin: 0; font-size: 13px; }
+.task-confirm-facts > div { display: grid; grid-template-columns: 4em minmax(0,1fr); gap: 10px; padding: 9px 0; }
+.task-confirm-facts > div + div { border-top: 1px solid var(--edge); }
 .task-confirm-facts dt { color: var(--muted); }
-.task-confirm-facts dd { margin: 0; display: grid; gap: 6px; }
+.task-confirm-facts dd { min-width: 0; margin: 0; color: var(--ink); }
+.task-confirm-facts .mb-arguments { margin-top: 4px; padding: 0; }
+.task-confirm-facts .mb-arguments dl > div { grid-template-columns: 1fr; gap: 0; }
 .task-confirm-facts dd[data-expired=true] { color: var(--t-red); }
 .task-confirm footer { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .mb-workspace .task-confirm footer button:not(.mb-primary):not(.mb-danger), .mb-workspace .task-confirm .mb-options button { border: 1px solid var(--edge); padding-inline: 14px; }
@@ -262,6 +265,10 @@
 .task-confirm.critical header svg, .task-confirm.critical header strong { color: var(--t-red); }
 .task-critical-note { color: var(--t-red); font-size: 13px; font-weight: 600; }
 .mb-workspace button.mb-danger { background: var(--t-red); color: white; padding-inline: 15px; }
+:is(.mb-workspace, .task-main) .task-confirm.critical .card-actions button.mb-danger:enabled {
+  background: #b93242; color: white; border-color: transparent;
+}
+:is(.mb-workspace, .task-main) .task-confirm.critical .card-actions button.mb-danger:enabled:hover { background: #a82736; }
 .mb-workspace button.mb-danger:disabled { background: #f0f2f7; color: var(--subtle); }
 .task-confirm.ended { background: var(--soft); box-shadow: none; border-style: dashed; }
 .task-confirm.ended.critical { border-width: 1px; background: var(--soft); }
@@ -507,7 +514,7 @@
 .task-confirm .card-effect { color: var(--muted); font-size: 13px; line-height: 1.6; }
 .mb-stream > .task-confirm { min-width: 0; overflow-wrap: anywhere; }
 .mb-stream > .task-confirm .card-title { font-size: 16px; }
-.mb-stream > .task-confirm .card-actions { margin-top: 6px; }
+.mb-stream > .task-confirm :is(.review-decision, .card-choices) { margin-top: 6px; }
 @media (min-width: 720px) {
   .mb-stream > :is(.task-confirm, .task-confirm-detail) { margin-left: 36px; }
 }
@@ -523,7 +530,31 @@
 .card-write textarea { width: 100%; box-sizing: border-box; }
 .card-write-actions { justify-content: flex-end; gap: 8px; }
 :is(.mb-workspace, .task-main) .card-write-actions button:not(.mb-primary) { border: 1px solid var(--edge); padding-inline: 14px; }
-.card-raw .task-confirm-facts { margin-top: 4px; font-size: 13px; }
+.mb-workspace .card-meta .review-origin {
+  display: inline; min-height: 24px; padding: 0; color: var(--accent); font-weight: 550;
+  text-align: start; white-space: normal; overflow-wrap: anywhere;
+}
+.card-meta .review-origin svg { width: 13px; height: 13px; vertical-align: -2px; }
+/* The native summary sits beside the buttons when it fits. Its panel always clears them. */
+.review-decision { display: flow-root; min-width: 0; }
+.review-decision .card-actions { float: inline-start; max-width: 100%; margin-inline-end: 8px; }
+.review-decision > .card-raw > summary { margin-inline-start: auto; white-space: nowrap; min-width: max-content; }
+:is(.review-decision, .review-record) > details.source-details > summary {
+  min-height: 36px; padding: 4px 8px; gap: 5px; border-radius: 9px;
+  color: var(--accent); font-weight: 550;
+}
+:is(.review-decision, .review-record) > details.source-details > summary svg {
+  width: 18px; height: 18px; border-radius: 50%; padding: 2px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :is(.review-decision, .review-record) > details.source-details,
+  .mb-workspace .card-meta button.review-origin { --accent: #bcb6ff; --violet: var(--accent); }
+}
+:is(.review-decision, .review-record) > details.source-details > summary:is(:hover, :focus-visible),
+:is(.review-decision, .review-record) > details.source-details[open] > summary { background: color-mix(in srgb, currentColor 9%, transparent); }
+.review-decision > details.card-raw[open] > summary { margin-bottom: 10px; }
+:is(.card-raw, .review-record > details) > .source-body { clear: both; border-radius: 10px; padding: 3px 13px; }
 :is(.mb-workspace, .task-main) .task-confirm .card-actions button:not(.text-link):not(.mb-primary):not(.mb-danger) { border: 1px solid var(--edge); padding-inline: 14px; }
 .pick-actions { flex-direction: column; align-items: flex-start; }
 /* A long choice wraps inside the card instead of running out of it at 360 px. */

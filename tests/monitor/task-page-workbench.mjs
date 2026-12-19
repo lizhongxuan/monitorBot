@@ -20,7 +20,7 @@ import { seedLocalFixture } from "../../server/monitor/seed.ts";
 import { isDisposableTestDatabaseUrl } from "../../server/monitor/test-database.ts";
 import { MonitorDatabase, applyMigrations } from "../../server/monitor/store/index.ts";
 import { PLAN_FAILED } from "../../server/monitor/managed-bots/runner.ts";
-import { requestActionConfirmation } from "../../server/monitor/authorization.ts";
+import { requestActionConfirmation, requestGrant } from "../../server/monitor/authorization.ts";
 
 process.env.NODE_ENV ||= "test";
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL;
@@ -477,7 +477,7 @@ try {
 
   // The originating session and main feed share one pending record, including after a reload.
   const shared = await database.transaction(scope, tx =>
-    requestActionConfirmation(tx, { taskId: order.id, action: "code.merge", target: "合并 feat/orders 到 main" }));
+    requestGrant(tx, { taskId: order.id, kind: "path", scope: { access: "read", path: "/tmp/moni-card-test-" + order.id }, expiresInMs: 120000 }));
   const child = await context.newPage();
   child.on("pageerror", error => errors.push(error.message));
   await child.setViewportSize({width:360,height:800});
@@ -494,12 +494,62 @@ try {
   await page.reload();
   await cardIn(page).waitFor();
   assert.equal(await cardIn(page).locator(".card-title").innerText(),await cardIn(child).locator(".card-title").innerText());
+  for (const tab of [child, page]) {
+    const card = cardIn(tab);
+    const summary = card.locator(".card-raw > summary");
+    const facts = card.locator(".task-confirm-facts");
+    const label = tab === child ? "mobile" : "desktop";
+    assert.match(await card.innerText(), /只读 .*moni-card-test-.*，2 分钟/);
+    assert.doesNotMatch(await card.textContent(), /每次都要确认|只允许本次操作|拒绝后不执行这一步|不会自动放行|scope\.expand/);
+    assert.equal(await facts.isVisible(), false);
+    assert.equal(await summary.innerText(), "查看详情");
+    const aligned = () => card.evaluate(el => {
+      const action = el.querySelector("[data-answer=deny]").getBoundingClientRect();
+      const toggle = el.querySelector("summary").getBoundingClientRect();
+      return Math.abs(action.top - toggle.top) <= 3 && action.right < toggle.left;
+    });
+    assert(await aligned());
+    if (shots) await card.screenshot({path: shots + "/approval-" + label + ".png"});
+    await summary.press("Enter");
+    await facts.waitFor();
+    assert.equal(await summary.innerText(), "收起详情");
+    assert(await aligned());
+    assert.match(await facts.innerText(), /执行者[\s\S]*第 1 版[\s\S]*确认期限/);
+    assert.equal((await card.innerText()).split("moni-card-test-").length, 2);
+    assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (shots) await card.screenshot({path: shots + "/approval-open-" + label + ".png"});
+    await summary.press("Space");
+    await facts.waitFor({state:"hidden"});
+    assert.equal(await summary.innerText(), "查看详情");
+  }
   await cardIn(page).getByRole("button",{name:"拒绝",exact:true}).click();
   const receiptIn = tab => tab.locator('#chat-feed [data-reviewed="' + shared.id + '"]');
   await receiptIn(page).getByText("已拒绝").waitFor();
   await child.bringToFront();
   await receiptIn(child).getByText("已拒绝").waitFor({timeout:15000});
   assert.equal(await cardIn(child).count(),0);
+  // A 200-character audit preview must not hide the end of the actual grant scope.
+  await run(`UPDATE monitor_tasks SET native_run=jsonb_set(native_run,'{approval}',$5::jsonb)
+    WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4`,
+    [order.id, JSON.stringify({what:"另一项工具操作",why:"测试",impact:"测试",rollback:"测试"})]);
+  const longPath = "/tmp/" + "long-folder/".repeat(22) + "reports";
+  const wide = await database.transaction(scope, tx => requestGrant(tx, {
+    taskId: order.id, kind: "path", scope: { access: "read", path: longPath, branch: "release" }, expiresInMs: 120000
+  }));
+  await child.reload();
+  await cardIn(child).waitFor();
+  assert.doesNotMatch(await cardIn(child).textContent(), /另一项工具操作/);
+  assert.match(await cardIn(child).innerText(), /中间已省略.*reports.*release.*2 分钟/);
+  await cardIn(child).locator("summary").click();
+  const fullScope = cardIn(child).locator(".task-confirm-facts");
+  assert((await fullScope.innerText()).includes(longPath));
+  assert(await fullScope.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await cardIn(child).getByRole("button", {name:"拒绝",exact:true}).click();
+  const denied = child.locator('#chat-feed [data-reviewed="' + wide.id + '"]');
+  await denied.getByText("已拒绝").waitFor();
+  assert.doesNotMatch(await denied.textContent(), /另一项工具操作/);
+  await denied.locator("summary").click();
+  assert((await denied.locator(".source-body").innerText()).includes(longPath));
   await child.close();
   assert.deepEqual(errors, []);
   console.log("PASS: task page never shows the chat page under it (and 异常/监控/系统健康/我的设置 neither), moni's six plan tries with plain reasons, two sub-Bots with attempts counted as the sub-session, card in the asking item, keyboard, 360/760/1024 light and dark, reduced motion");

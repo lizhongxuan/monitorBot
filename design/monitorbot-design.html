@@ -1392,6 +1392,23 @@ main.frame :is(.tabs,.rail-tabs) [aria-current]:after,main.frame .rail-tabs [ari
 .inline-review .permission-scope,.review-pane .permission-scope{color:var(--muted);font-size:13px;font-weight:400}
 .inline-review .card-title{font-size:16px}
 .inline-review .said{font-weight:400}
+/* 点卡头的任务名进入来源子会话。操作行只放同意、拒绝和详情。
+   扩权沿用红色主动作，长路径在摘要标明省略，详情展示完整范围。
+   已写清操作、原因和影响的请求展开后只补充撤回方法、参数和有效期。 */
+.role-card .card-meta .review-origin{color:var(--violet);font-weight:550}
+.review-decision{display:flow-root;min-width:0}
+.review-decision>.row{float:inline-start;margin-inline-end:8px;max-width:100%}
+:is(.review-decision,.review-record)>details.source-details>summary{min-height:36px;padding:4px 8px;gap:5px;border-radius:9px;color:var(--violet);font-weight:550}
+.review-decision>details.source-details>summary{margin-inline-start:auto;white-space:nowrap;min-width:max-content}
+:is(.review-decision,.review-record)>details.source-details>summary svg{width:18px;height:18px;border-radius:50%;padding:2px;background:var(--lavender)}
+:is(.review-decision,.review-record)>details.source-details[open]>summary,:is(.review-decision,.review-record)>details.source-details>summary:is(:hover,:focus-visible){background:var(--lavender)}
+.review-decision .source-body{clear:both;border-radius:10px;padding:3px 13px}
+.review-decision .source-details[open]>summary{margin-bottom:10px}
+.review-facts{margin:0}
+.review-facts>div{display:grid;grid-template-columns:4em minmax(0,1fr);gap:10px;padding:9px 0}
+.review-facts>div+div{border-top:1px solid var(--line)}
+.review-facts dt{color:var(--muted)}
+.review-facts dd{color:var(--ink);margin:0}
 .chat-main .review-record{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:15px 17px}
 .review-record .card-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--muted)}
 .review-record .card-title{font-size:15px;color:var(--ink)}
@@ -3077,7 +3094,9 @@ function roleTell(id){
 // 所有卡同一个头：第一行「类型 · 时间 · 所属任务」，第二行标题。
 const roleCardShell=(id,cls,head,side,body)=>{
   const type=/blocked-card/.test(cls)?(['ask','subask','unknown'].includes(id)||id.startsWith('pk')?'澄清':'审核'):'已答',title=head.replace(/^(需要你决定|要你看)\s*·\s*/,'');
-  return `<section id="role-${id}" tabindex="-1" class="box stack tight role-card ${cls}" aria-label="${esc(type+' · '+title)}"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>${esc(type)} · ${esc(side)}</small><strong class="card-title">${esc(title)}</strong>${body}</section>`;
+  const job=type==='审核'&&roleTaskOfCard(id),origin=job&&db.chats.find(t=>t.ref===job&&t.id!==conversation()?.id);
+  const meta=origin?link(side+' ›','resumeChat:'+origin.id,'review-origin'):esc(side);
+  return `<section id="role-${id}" tabindex="-1" class="box stack tight role-card ${cls}" aria-label="${esc(type+' · '+title)}"><small class="card-meta"><span class="card-dot" aria-hidden="true"></span>${esc(type)} · ${meta}</small><strong class="card-title">${esc(title)}</strong>${body}</section>`;
 };
 function roleRepairCard(){
   const n=roleName(),done=db.roles.repair;
@@ -3170,13 +3189,25 @@ function roleBubble(kind,refs){
     if(c.done)return `<section class="review-record" id="role-imageCheck">
       <div class="card-meta"><span class="pill ${status==='已允许一次'?'green':'gray'}">${status}</span>随机生成一张图片 <time>${esc(c.time)}</time></div>
       ${c.outcome==='unavailable'||c.outcome==='unconfirmed'?`<small>你选择了${c.done==='yes'?'允许一次':'拒绝'}。</small>`:''}
-      ${sourceDetails('查看详情',`<strong>${roleCardTitle('imageCheck')}</strong><p>${esc(c.time)} 提出 · ${esc(c.doneAt||'处理时间未知')} · 网页助手</p><p>核对刚生成的图片。脚本运行时可能读写文件。</p><code>node checks/check.mjs</code>`,'收起详情')}
+      <strong class="card-title">${roleCardTitle('imageCheck')}</strong>
+      ${sourceDetails('查看详情',`<dl class="review-facts">
+        <div><dt>提出于</dt><dd>${esc(c.time)}</dd></div>
+        <div><dt>处理于</dt><dd>${esc(c.doneAt||'处理时间未知')}</dd></div>
+        <div><dt>命令</dt><dd><code>node checks/check.mjs</code></dd></div>
+      </dl>`,'收起详情')}
     </section>`;
     return roleCardShell('imageCheck','blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',
       `<p class="said">我想核对刚生成的图片。脚本运行时可能读写文件。</p>
-       <small>只允许这一次。拒绝后不会运行这条命令，可能无法完成检查。</small>
-       <div class="row tight">${btn('允许运行一次','roleImageCheck:yes','primary compact')}${btn('拒绝运行','roleImageCheck:no','compact')}</div>
-       ${sourceDetails('查看详情','<p>目标为生成一张图片，主题和画风随机。执行命令 <code>node checks/check.mjs</code></p>')}`);
+       <small>拒绝后可能无法完成检查。</small>
+       <div class="review-decision">
+         <div class="row tight">${btn('允许运行一次','roleImageCheck:yes','primary compact')}${btn('拒绝运行','roleImageCheck:no','compact')}</div>
+         ${sourceDetails('查看详情',`<dl class="review-facts">
+           <div><dt>命令</dt><dd><code>node checks/check.mjs</code></dd></div>
+           <div><dt>执行者</dt><dd>网页助手</dd></div>
+           <div><dt>任务</dt><dd>T-000018 · 第 1 版</dd></div>
+           <div><dt>有效期</dt><dd>12:02 前有效</dd></div>
+         </dl>`,'收起详情')}
+       </div>`);
   }
   if(kind==='roleCard'&&refs[0].startsWith('access')){
     const id=refs[0],c=db.roles.cards[id];

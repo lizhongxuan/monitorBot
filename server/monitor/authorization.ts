@@ -692,7 +692,19 @@ function grantTarget(scope: GrantScope, ttlMs: number): string {
   const what = "path" in scope ? (scope.access === "write" ? "读写 " : "只读 ") + scope.path
     : "project" in scope ? "项目 " + scope.project : (ACTION_TEXT[scope.action as ScopedAction] ?? "操作 " + scope.action)
       + (scope.action === "query" ? (scope.sources ? "（只限数据源 " + scope.sources.join("、") + "）" : "（全部数据源）") : "");
-  return (what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + (hours ? `，${hours} 小时` : `，${Math.round(ttlMs / 60_000)} 分钟`)).slice(0, 200);
+  return what + (scope.branch ? "（分支 " + scope.branch + "）" : "") + (hours ? `，${hours} 小时` : `，${Math.round(ttlMs / 60_000)} 分钟`);
+}
+
+export interface ConfirmationRequest {
+  target?: string;
+  grant?: { kind: GrantKind; scope: GrantScope; expiresInMs: number };
+}
+
+// The 200-character audit preview is part of the existing request binding.
+// For display, use the actual saved scope without resolving the path again.
+export function confirmationTarget(action: string, request: ConfirmationRequest): string {
+  const grant = action === "scope.expand" && request.grant;
+  return grant ? grantTarget(grant.scope, grant.expiresInMs) : request.target ?? "";
 }
 const bindingDigest = (task: TaskBinding, request: object) => requestDigest([task.id, task.revision, task.executor, request]);
 
@@ -717,7 +729,7 @@ export async function requestGrant(tx: StoreTransaction, input: { taskId: string
   const ttl = input.expiresInMs ?? GRANT_TTL_MS.default;
   if (!Number.isInteger(ttl) || ttl < GRANT_TTL_MS.min || ttl > GRANT_TTL_MS.max) reject(400, "有效期需在 1 分钟到 7 天之间。");
   const task = await lockTask(tx, input.taskId);
-  return openRequest(tx, task, "scope.expand", { category: "expand_scope", target: grantTarget(scope, ttl), grant: { kind, scope, expiresInMs: ttl } });
+  return openRequest(tx, task, "scope.expand", { category: "expand_scope", target: grantTarget(scope, ttl).slice(0, 200), grant: { kind, scope, expiresInMs: ttl } });
 }
 
 /** A per-use action (merge, release, alert criteria or recipient). Each use needs its own approval. */

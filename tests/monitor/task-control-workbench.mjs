@@ -179,8 +179,8 @@ try {
   await check.scrollIntoViewIfNeeded();
   assert(await check.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   if (shots) await page.screenshot({ path: shots + "/390-inline-check.png" });
-  // Only the first heading fits. An off-screen request remains unread until scrolled into view.
-  await page.setViewportSize({width:390,height:390});
+  // A compact decision now fits on a single row. Only the first heading should be visible here.
+  await page.setViewportSize({width:390,height:260});
   const reviewsTab = page.getByRole("button", {name:/^审核与提问/});
   await reviewsTab.getByTitle("5 条未读").waitFor();
   await reviewsTab.click();

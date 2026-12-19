@@ -1,3 +1,4 @@
+import { confirmationTarget, type ConfirmationRequest } from "./authorization.ts";
 import { describeAction, rawArgs } from "../../web/monitor/src/action-text.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import type { ReviewContent, TaskConfirmationBody, TaskConfirmationExplain, TaskReview } from "../../web/monitor/src/task-contract.ts";
@@ -43,7 +44,7 @@ export function reviewDelivery(outcome: string | undefined) {
 export interface ReviewRow {
   id: string; task_revision: number; action: string; state: string; content_digest: string | null;
   decision: (TaskConfirmationBody & { review?: ReviewContent; outcome?: string; grouped?: true; message?: string; answeredAt?: string }) | null;
-  request: { target?: string } | null; expires_at: Date; created_at: Date; decided_at: Date | null; void_reason: string | null;
+  request: ConfirmationRequest | null; expires_at: Date; created_at: Date; decided_at: Date | null; void_reason: string | null;
 }
 
 export function reviewedCard(c: ReviewRow, topic: string | undefined,
@@ -54,10 +55,12 @@ export function reviewedCard(c: ReviewRow, topic: string | undefined,
   const question = c.action === "question" || c.action === "rework.extend";
   const expired = c.state === "EXPIRED" || (c.state === "APPROVED" && c.expires_at.getTime() <= now);
   const note = c.state === "REVOKED" ? c.void_reason || "这次授权已作废" : expired ? "这次授权已过期" : "";
+  // A separate grant on a tool task has its own scope, independent of the tool's explanation.
+  const tool = c.request?.grant ? null : explain;
   const content: ReviewContent = d.review ?? (c.request ? {
-    headline: explain?.what ?? (topic ? `允许这次${topic}吗？` : "操作授权"),
-    ...(c.request.target ? { target: c.request.target } : {}),
-    ...(explain ? { detail: [explain.why, explain.impact, explain.rollback].join("\n") } : {}),
+    headline: tool?.what ?? (topic ? `允许这次${topic}吗？` : "操作授权"),
+    target: confirmationTarget(c.action, c.request),
+    ...(tool ? { detail: [tool.why, tool.impact, tool.rollback].join("\n") } : {}),
   } : {
     headline: question ? "任务提问" : "操作授权",
     detail: question ? "当时的问题原文未记录。" : "当时的操作参数未记录。",
@@ -68,7 +71,7 @@ export function reviewedCard(c: ReviewRow, topic: string | undefined,
     behavior: d.behavior, ...(question ? { question: true } : {}),
     ...(c.action === "scope.expand" ? { scopeGrant: true } : {}),
     ...(d.behavior === "answer" && d.message ? { answer: reviewAnswer(d.message, !!d.grouped) } : {}),
-    headline: preview(content.headline), ...(content.target ? { target: preview(content.target) } : {}),
+    headline: preview(content.headline), ...(content.target ? { target: preview(content.target, c.action === "scope.expand" ? 5000 : 1000) } : {}),
     ...(content.tool ? { tool: preview(content.tool, 120) } : {}), ...(content.detail ? { detail: preview(content.detail, 2200) } : {}),
     ...(!d.review && c.action === "tool.permission" && c.content_digest ? { lookup: true } : {}),
     ...(note ? { note: preview(note) } : {}) };

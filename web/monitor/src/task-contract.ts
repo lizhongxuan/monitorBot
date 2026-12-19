@@ -307,7 +307,7 @@ export interface TaskConfirmation {
   // permission/question: an executor card. The others are per-use actions
   // (ALWAYS_CONFIRM) that no grant can cover.
   category?: TaskConfirmationCategory;
-  // One short line naming what would be touched or changed.
+  // Includes the full stored scope on a grant. Only the collapsed card may shorten it.
   target?: string;
   // Tool final audit P1-4 (design 9.1): a tool approval in plain words; target is then the exact call, folded away.
   explain?: TaskConfirmationExplain;

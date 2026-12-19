@@ -84,7 +84,7 @@ export function describeAction(tool: string, input: string, who: string): Action
     if (check) return {
       headline: "允许在这台电脑上运行检查脚本吗？", target: check[1]!, checkScript: check[1]!,
       facts: where ? ["运行位置：" + where] : [],
-      after: "只允许这一次。拒绝后不会运行这条命令，可能无法完成检查。",
+      after: "拒绝后可能无法完成检查。",
     };
     // Retest I P1-17: a long command was cut at 200 characters with no mark, so what it does at the end was never
     // seen. It shows its start and its end, and says how much is left out.

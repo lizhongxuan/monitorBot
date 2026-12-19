@@ -109,12 +109,13 @@
   min-height: 30px; padding-block: 4px; font-size: 13px; line-height: 1.5; box-shadow: none;
 }
 .review-list details.source-details > summary { min-height: 24px; font-size: 12px; padding: 0; }
+.review-list :is(.review-decision, .review-record) > details.source-details > summary { min-height: 30px; padding-inline: 8px; }
 .review-list > li :is(.review-record,.card-unified) {
   display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px;
 }
 .review-list :is(.review-record,.card-unified) > * { flex: 1 0 100%; min-width: 0; }
 .review-list .review-record > :has(+ details:not([open])),
-.review-list .card-unified > .card-actions { flex: 1 1 12rem; }
+.review-list .card-unified > .card-choices { flex: 1 1 12rem; }
 .review-list :is(.review-record,.card-unified) > details[open] > summary { margin-left: auto; }
 .review-list :is(.review-record,.card-unified) > details:not([open]) { flex: 0 0 auto; margin-left: auto; }
 @media (max-width: 600px) {

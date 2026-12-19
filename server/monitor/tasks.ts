@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { StoreTransaction } from "./store/types.ts";
 import { appendAudit, enqueueJob } from "./store/repositories.ts";
 import { requestDigest, SECRET } from "../routes/monitor/shared.ts";
-import { CONFIRMATION_CATEGORY, cardTarget, listGrants, revokeGrant } from "./authorization.ts";
+import { CONFIRMATION_CATEGORY, cardTarget, confirmationTarget, type ConfirmationRequest, listGrants, revokeGrant } from "./authorization.ts";
 import type { ChatAction } from "../../web/monitor/src/chat-contract.ts";
 import {
   DEFAULT_ASSISTANT_NAME, REVISE_TOO_LONG, type AcceptTaskBody, type SessionList, type SessionView, type TaskChanges,
@@ -125,6 +125,9 @@ export function stepView(raw: unknown): TaskStepView | undefined {
   return out;
 }
 
+interface ConfirmationRow {
+  id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: ConfirmationRequest | null;
+}
 interface TaskRow {
   main_query: boolean;
   changed_after_pass: boolean;
@@ -133,8 +136,8 @@ interface TaskRow {
   revision: number; attempt: number; owner_kind: "main" | "sub"; managed_bot_id: string | null; bot_name: string | null;
   chat_id: string | null; parent_chat_id: string | null; depends_on: string[]; summary: string;
   created_at: Date; updated_at: Date;
-  confirmation: { id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: { target?: string } | null } | null;
-  confirmations: { id: string; revision: number; createdAt: string; expiresAt: string; action: string; request: { target?: string } | null }[] | null;
+  confirmation: ConfirmationRow | null;
+  confirmations: ConfirmationRow[] | null;
   pending: ChatAction | null;
   last_confirmation: { id: string; state: NonNullable<TaskView["lastConfirmation"]>["state"]; reason: string | null; at: string } | null;
   evidence: { revision: number; verdict: "PASSED" | "FAILED"; checks: AcceptanceCheckView[]; checkedAt: string } | null;
@@ -307,9 +310,9 @@ function oneConfirmation(c: NonNullable<TaskRow["confirmation"]>, pending: ChatA
     return { ...base, action: pending, category: CONFIRMATION_CATEGORY[c.action] ?? (pending.kind === "question" ? "question" : "permission"),
       target: cardTarget(pending) };
   }
-  const target = String(c.request.target ?? "");
+  const target = confirmationTarget(c.action, c.request);
   // Tool final audit P1-4: a tool approval's card says what, why, the effect and how to undo it in plain words.
-  return { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain ? { explain } : {}),
+  return { ...base, category: CONFIRMATION_CATEGORY[c.action]!, target, ...(explain && !c.request.grant ? { explain } : {}),
     action: { kind: "permission", id: c.id, turnId: "", tool: c.action, input: target, canAllow: true } };
 }
 function confirmationView(c: NonNullable<TaskRow["confirmation"]>, pending: ChatAction | null, explain: TaskConfirmationExplain | null = null): Pick<TaskView, "confirmation"> {

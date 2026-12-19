@@ -1,3 +1,4 @@
+import { Glyph } from "./Navigation";
 import { SourceDetails } from "./SourceDetails";
 import { useRef, useState } from "react";
 import { Questions, displayArgs, type QuestionRows } from "./ChatActionCard";
@@ -69,6 +70,12 @@ export function TokensBlock({ task }: { task: TaskView }) {
 
 const shield = <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v5q0 6 8 10 8-4 8-10V6Z" /><path d="m9 12 2 2 4-5" /></svg>;
 
+// The full scope stays available in the disclosure, including the end of a long path.
+function scopePreview(value: string) {
+  const chars = Array.from(value);
+  return chars.length > 140 ? chars.slice(0, 72).join("") + "…（中间已省略）…" + chars.slice(-48).join("") : value;
+}
+
 /** History never mounts an answer form, even if the task is waiting on another card. */
 export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, inList = false }: {
   review: TaskReview | ReviewReceipt; title: string; receipt?: string; taskId?: string; statusLabel?: string; inList?: boolean;
@@ -94,6 +101,7 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, i
     : "scopeGrant" in r && r.scopeGrant ? "已同意授权" : "已允许一次");
   const when = (at: string) => new Date(at).toLocaleString("zh-CN", { hour12: false });
   const at = inList ? r.createdAt : r.decidedAt;
+  const target = r.target && "scopeGrant" in r && r.scopeGrant ? scopePreview(r.target) : r.target;
   return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + r.headline}>
     <div className="card-meta">
       <span className="pill" data-tone={denied || issue || r.note ? "gray" : "green"}>{status}</span>
@@ -101,19 +109,23 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel, i
       {at && <time dateTime={at} title={(inList ? "提出于 " : "处理于 ") + when(at)}>{clock(at)}</time>}
     </div>
     <strong className="card-title">{r.headline}</strong>
-    {r.target && r.target !== r.headline && <p>{r.target}</p>}
+    {target && target !== r.headline && <p>{target}</p>}
     {r.answer && <p className="review-answer">你的回答 · {r.answer}</p>}
     {issue && !r.answer && <small>你选择了{denied ? (r.question ? "不回答" : "拒绝") : "允许一次"}。</small>}
     {r.note && <small>{r.note}</small>}
     <SourceDetails label="查看详情" openLabel="收起详情" scrollOnOpen={false} onOpen={showOriginal}>
-      {original && original.headline !== r.headline && <strong>{original.headline}</strong>}
-      {original?.target && original.target !== r.target && original.target !== original.headline &&
-        !original.detail?.includes(original.target) && <p>{original.target}</p>}
-      {(receipt || details.tool) && <p>{receipt && "revision" in r && <>{receipt} · 第 {r.revision} 版</>}
-        {details.tool && <>{receipt && " · "}<code>{details.tool}</code></>}</p>}
-      <p>提出于 {when(r.createdAt)}<br />{r.decidedAt ? "处理于 " + when(r.decidedAt) : "处理时间未记录"}</p>
-      {lookup ? <p role="status">{lookup}</p> : details.detail && (details.tool && /^(?:bash|shell|execute_bash|run_command|terminal)$/i.test(details.tool)
-        ? <div className="mb-arguments">{displayArgs(details.detail, details.tool)}</div> : <p>{details.detail}</p>)}
+      <dl className="task-confirm-facts">
+        {original && original.headline !== r.headline && <div><dt>原请求</dt><dd>{original.headline}</dd></div>}
+        {details.target && details.target !== target && details.target !== details.headline &&
+          !details.detail?.includes(details.target) && <div><dt>完整范围</dt><dd>{details.target}</dd></div>}
+        {receipt && "revision" in r && <div><dt>任务</dt><dd>{receipt} · 第 {r.revision} 版</dd></div>}
+        {details.tool && <div><dt>工具</dt><dd><code>{details.tool}</code></dd></div>}
+        <div><dt>提出于</dt><dd>{when(r.createdAt)}</dd></div>
+        <div><dt>处理于</dt><dd>{r.decidedAt ? when(r.decidedAt) : "未记录"}</dd></div>
+        {lookup ? <div><dt>原记录</dt><dd role="status">{lookup}</dd></div> : details.detail &&
+          <div><dt>内容</dt><dd>{details.tool && /^(?:bash|shell|execute_bash|run_command|terminal)$/i.test(details.tool)
+            ? <div className="mb-arguments">{displayArgs(details.detail, details.tool)}</div> : <p>{details.detail}</p>}</dd></div>}
+      </dl>
     </SourceDetails>
   </section>;
 }
@@ -141,28 +153,43 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
   const said = !question ? describeAction(a.tool, a.input, exec) : undefined;
   const check = !critical && !c.explain && said?.checkScript;
   const headline = question ? a.title : c.explain?.what ?? (critical ? `允许这次${critical}吗？` : said!.headline);
+  const scope = c.category === "expand_scope" && c.target ? scopePreview(c.target) : c.target;
   const sub = question ? (a.detail ?? "").split("\n")[0] : c.explain?.why ??
     (check ? `我想核对${/生成.*(?:图片|插画|图像)/.test(task.title) ? "刚生成的图片" : "「"+task.title+"」的结果"}。脚本运行时可能读写文件。`
-      : critical && c.target ? c.target : said!.target);
-  const effect = question ? "" : c.explain ? c.explain.impact + " 拒绝后不执行这一步。" :
-    critical ? "只允许本次操作。拒绝后不执行这一步。" : said!.after;
-  const facts = c.explain ? <dl className="task-confirm-facts" data-explained="">
-      {/* Tool final audit P1-4 (design 9.1): what, why, effect, undo in plain words; the exact call is folded away. */}
-      <div><dt>做什么</dt><dd><b>{c.explain.what}</b></dd></div>
-      <div><dt>为什么</dt><dd>{c.explain.why}</dd></div>
-      <div><dt>影响</dt><dd>{c.explain.impact}</dd></div>
-      <div><dt>怎么回滚</dt><dd>{c.explain.rollback}</dd></div>
-      <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅这一次</dd></div>
-      {c.target && <SourceDetails className="task-confirm-raw" label="原始参数"><code>{c.target}</code></SourceDetails>}
-    </dl> : <dl className="task-confirm-facts">
-      <div><dt>{question ? "问题" : "动作"}</dt><dd>{question ? <><b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}</>
-        : <><code>{a.tool}</code>{a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}
-          {said?.facts.map(f => <p key={f}>{f}</p>)}</>}</dd></div>
-      {!question && !c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
-      <div><dt>任务</dt><dd>{task.receipt} · {exec}</dd></div>
-      <div><dt>有效期</dt><dd data-expired={expired}>{left} · 仅第 {c.revision} 版、仅一次</dd></div>
-    </dl>;
+      : critical && scope ? scope : said!.target);
+  const effect = question ? "" : c.explain?.impact ?? (critical ? "" : said!.after);
+  function actionFacts() {
+    if (a.kind === "question") return <div><dt>问题</dt><dd>
+      <b>{a.title}</b>{a.detail && <p className="task-confirm-detail">{a.detail}</p>}
+    </dd></div>;
+    if (c.explain) return <>
+      {expired && <div><dt>影响</dt><dd>{c.explain.impact}</dd></div>}
+      <div><dt>如何撤回</dt><dd>{c.explain.rollback}</dd></div>
+      {c.target && <div><dt>原始参数</dt><dd><code>{c.target}</code></dd></div>}
+    </>;
+    // A server request uses its target as input. Keep distinct executor arguments visible.
+    if (critical && c.target && a.input === c.target) {
+      return scope !== c.target && <div><dt>完整范围</dt><dd>{c.target}</dd></div>;
+    }
+    return <>
+      <div><dt>动作</dt><dd><code>{a.tool}</code>
+        {a.input && <div className="mb-arguments">{displayArgs(rawArgs(a.input), a.tool)}</div>}
+        {said?.facts.map(f => <p key={f}>{f}</p>)}
+      </dd></div>
+      {!c.target?.startsWith(a.tool + "：") && <div><dt>目标</dt><dd>{c.target ?? <span className="task-none">{NOT_PROVIDED}</span>}</dd></div>}
+    </>;
+  }
+  const disclosure = <SourceDetails className="card-raw" label={question ? "看原话" : "查看详情"}
+    openLabel={question ? "收起原话" : "收起详情"}>
+    <dl className="task-confirm-facts">
+      {actionFacts()}
+      <div><dt>执行者</dt><dd>{exec}</dd></div>
+      <div><dt>任务</dt><dd>{task.receipt} · 第 {c.revision} 版</dd></div>
+      <div><dt>{c.category === "expand_scope" ? "确认期限" : "有效期"}</dt><dd data-expired={expired}>{left}</dd></div>
+    </dl>
+  </SourceDetails>;
   const at = c.createdAt ?? task.updatedAt;
+  const origin = task.owner.kind === "sub" && task.sessionId ? "查看子会话" : "查看任务";
   return <section className={"task-confirm card-unified" + (critical ? " critical" : "")} data-confirm={task.id}
     aria-label={(question ? "澄清 · " : "审核 · ") + headline}>
     <small className="card-meta">
@@ -170,29 +197,35 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
       {inList ? <span className="pill" data-tone={expired ? "gray" : critical ? "red" : "amber"}>
         {expired ? "已过期" : question ? "待回答" : critical ? "审核 · " + critical : "待审核"}
       </span> : <>{question ? "澄清" : critical ? "审核 · " + critical : "审核"} · {clock(at)} · </>}
-      <span>{task.title}</span>
-      {!inList && (expired ? <span className="pill" data-tone="gray">已过期</span> : critical && <span className="pill" data-tone="red">每次都要确认</span>)}
+      {openTask && !question && !expired
+        ? <button type="button" className="review-origin" title={origin} aria-label={origin + " · " + task.title}
+            onClick={openTask}>{task.title}<Glyph name="right" /></button>
+        : <span>{task.title}</span>}
+      {!inList && expired && <span className="pill" data-tone="gray">已过期</span>}
       {inList && <time dateTime={at} title={"提出于 " + new Date(at).toLocaleString("zh-CN")}>{clock(at)}</time>}
     </small>
     <strong className="card-title">{headline}</strong>
     {sub && sub !== headline && <p className="card-said">{sub}</p>}
     {effect && !expired && <p className="card-effect">{effect}</p>}
-    {critical && !expired && <p className="task-critical-note">这类操作每次都要你本人确认，不会自动放行。</p>}
+    {!question && !a.canAllow && <small>这一步的参数不完整，没法核对，只能拒绝。</small>}
     {expired ? <p>过期的确认不能再用。任务仍在等待，可以在这里告诉 {mainName}，让 {exec} 重新发起。</p>
-      : <div className="mb-options card-actions">
-        {question ? a.questions ? <Questions key={a.id} questions={a.questions} locked={locked} submit={value=>answer(true,value)}
-          initial={drafts.get(c.id)?.rows} onEdit={rows=>drafts.set(c.id,{rows})}/> : <>
-          {a.options.map((o, i) => <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} data-option={o} onClick={() => answer(true, o)}>{o}</button>)}
-          {/* The free answer stays: 「自己写」 opens the box on the card. */}
-          <button type="button" disabled={locked} aria-expanded={writing} data-answer="write" className={a.options.length ? undefined : "mb-primary"}
-            onClick={() => { setWriting(w => !w); requestAnimationFrame(() => box.current?.focus()); }}>自己写</button>
-        </> : <>
-          <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : check ? "允许运行一次" : "同意本次"}</button>
-          <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>{check ? "拒绝运行" : "拒绝"}</button>
-        </>}
-        {openTask && <button type="button" className="text-link" onClick={openTask}>{task.owner.kind === "sub" && task.sessionId ? "查看子会话" : "查看任务"}</button>}
-        {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
-        {question && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
+      : <div className={question ? "card-choices" : "review-decision"}>
+        <div className="mb-options card-actions">
+          {question ? a.questions ? <Questions key={a.id} questions={a.questions} locked={locked} submit={value=>answer(true,value)}
+            initial={drafts.get(c.id)?.rows} onEdit={rows=>drafts.set(c.id,{rows})}/> : <>
+            {a.options.map((o, i) => <button key={i} disabled={locked} className={i === 0 ? "mb-primary" : undefined} data-option={o} onClick={() => answer(true, o)}>{o}</button>)}
+            {/* The free answer stays: 「自己写」 opens the box on the card. */}
+            <button type="button" disabled={locked} aria-expanded={writing} data-answer="write" className={a.options.length ? undefined : "mb-primary"}
+              onClick={() => { setWriting(w => !w); requestAnimationFrame(() => box.current?.focus()); }}>自己写</button>
+          </> : <>
+            <button className={critical ? "mb-danger" : "mb-primary"} disabled={locked || !a.canAllow} data-answer="allow" onClick={() => answer(true)}>{busy ? "正在提交…" : check ? "允许运行一次" : "同意本次"}</button>
+            <button disabled={locked} data-answer="deny" onClick={() => answer(false)}>{check ? "拒绝运行" : "拒绝"}</button>
+          </>}
+          {question && openTask && <button type="button" className="text-link" onClick={openTask}>{origin}</button>}
+          {/* Final review P2-8: on a question, "deny" tells the sub-Bot to decide by itself (NO_ANSWER), so it says so. */}
+          {question && <button type="button" className="text-link" disabled={locked} data-answer="deny" onClick={() => answer(false)}>不回答，让它自己定</button>}
+        </div>
+        {!question && disclosure}
       </div>}
     {question && writing && !expired && <div className="card-write">
       <textarea ref={box} rows={2} aria-label="自己写回答" placeholder="写下你的回答…" maxLength={4000} value={text} disabled={locked}
@@ -202,7 +235,6 @@ export function TaskConfirmCard({ model, exec, mainName, busy, error, answer, di
     </div>}
     {error && <p className="mb-error" role="alert">{error}</p>}
     {expired && <footer><button onClick={dismiss}>知道了</button></footer>}
-    {!question && !a.canAllow && <small>这一步的参数不完整，没法核对，只能拒绝。</small>}
-    <SourceDetails className="card-raw" label={question ? "看原话" : "查看详情"}>{facts}</SourceDetails>
+    {(expired || question) && disclosure}
   </section>;
 }
