@@ -359,6 +359,12 @@ export function factLine(s: FollowState, now = new Date(), told = false): string
     `${s.lastDetail ? "：" + s.lastDetail : ""}。${s.resultSummary ? `当时的结果是：${sentence(s.resultSummary)}` : ""}${told ? TOLD_LIMIT : ONCE_LIMIT}。`;
 }
 export const recoveredLine = (s: FollowState, now = new Date()) => `「${s.checkTitle}」${lastRun(s, now)}已复验通过，之前附的这条依据不再成立。`;
+/**
+ * R2-test F11, after self-check dba7a29: the once-sent line is far back in the thread by a quoted turn, and the quote puts
+ * the result in front of the main Bot again, so it gave the reason once more. While the fact holds and the owner was
+ * told, each chat turn of the thread carries this one short limit instead of the fact (design §5.3 :213: one limit).
+ */
+export const stillLine = (s: FollowState) => `「${s.resultTitle}」的依据还没恢复，已告诉过用户：照它写时不承诺它当时推荐的做法，不再说明原因；用户追问或证据变了再说。`;
 
 /** The check state a reply was written against: link id → last result (null: none yet). */
 export type FollowBaseline = Record<string, boolean | null>;
@@ -392,6 +398,7 @@ export async function chatFacts(tx: StoreTransaction, chatId: string, carried: u
   // The main thread keeps what it was told: a failure goes once; when it recovers, that goes once too (review P1-6).
   const digest = told.map(s => s.id).sort();
   const main = [...told.filter(s => !before.includes(s.id)).map(s => factLine(s, now, seen.includes(s.id))),
+    ...told.filter(s => before.includes(s.id) && seen.includes(s.id)).map(stillLine),
     ...states.filter(s => before.includes(s.id) && !digest.includes(s.id) && s.active && s.ok === true).map(s => recoveredLine(s, now))];
   return {
     planner: told.length ? { 有效依据: told.map(s => seen.includes(s.id) ? { ...factOf(s, now, true), 提示: ALREADY_TOLD } : factOf(s, now)) } : {},

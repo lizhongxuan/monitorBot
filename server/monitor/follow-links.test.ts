@@ -508,9 +508,13 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     expect(told).not.toContain(FOLLOW_LIMIT);
     // Review P2-11: the words for the model name no server and no 主人.
     expect(told + JSON.stringify(planner.facts)).not.toMatch(/服务端|主人/);
-    // The same failure is not repeated on the next turn.
+    // The same failure is not repeated on the next turn. R2-test F11 (self-check dba7a29, the quoted turn still gave the
+    // reason again): while it holds and the owner was told, a chat turn carries one short line, not the fact again.
     id = await turn();
-    expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toBe("m");
+    const next = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
+    expect(next).toContain(`- 「${pick!.title}」的依据还没恢复，已告诉过用户：照它写时不承诺它当时推荐的做法，不再说明原因；用户追问或证据变了再说。`);
+    expect(next).not.toMatch(/没通过|当时的结果是|这次回复/);
+    expect(next.split("\n").filter(l => l.startsWith("- "))).toHaveLength(1);
     await run(watch!.id, true);
     id = await turn();
     expect(await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"))).toContain("已复验通过，之前附的这条依据不再成立");
@@ -637,19 +641,21 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     const turn = () => tx(async t => (await beginRouting(t, actor, { chat, bot: "dev", message: "帮我写一下十点的开场白。", semantic: true, primary: true,
       targets: [], requestId: randomUUID(), digest: "a".repeat(64) })).routingId);
     const send = async () => { const id = await turn(); return tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m")); };
+    // Not told again on its thread: only R2-test F11's one short line while it holds, never the fact.
+    const notAgain = (sent: string) => { expect(sent).not.toContain("没通过"); expect(sent).toContain("的依据还没恢复，已告诉过用户"); };
     await q("UPDATE monitor_chats SET thread_id='th-a' WHERE id=$1", [chat]);
     expect(await send()).toContain("没通过");
     expect((await q<{ thread: string }>("SELECT routing->'facts'->>'thread' AS thread FROM monitor_chat_turns WHERE chat_id=$1 AND routing->'facts' ? 'carried' ORDER BY seq DESC LIMIT 1", [chat]))[0]!.thread).toBe("th-a");
-    expect(await send()).toBe("m");
+    notAgain(await send());
     // The chat now talks on another thread, which was never told.
     await q("UPDATE monitor_chats SET thread_id='th-b' WHERE id=$1", [chat]);
     expect(await send()).toContain("没通过");
-    expect(await send()).toBe("m");
+    notAgain(await send());
     // The send that opens a thread (none yet) is kept as told in the thread it opened.
     await q("UPDATE monitor_chats SET thread_id=NULL WHERE id=$1", [chat]);
     expect(await send()).toContain("没通过");
     await q("UPDATE monitor_chats SET thread_id='th-c' WHERE id=$1", [chat]);
-    expect(await send()).toBe("m");
+    notAgain(await send());
   });
 
   it("7.2 #8 / decision 5: a reply written while the check changed gets one fixed line, on the planner's answer and on the main thread's chat reply", async () => {
