@@ -3,7 +3,7 @@
 // is asked and answered here with a template, no model call. The planner's remember / forget / recall are done here too:
 // the planner names the action, the server does it through L1 (server/monitor/memory/owner-memory.ts) and writes the reply.
 // Nothing here says 记住了 unless L1 wrote the row (R0a: 「记下了：你不吃香菜」 with nothing saved).
-import { forget, forgotReceipt, MEMORY_LINES, ownerCard, PRIVATE_ITEMS, recall, remember } from "../../monitor/memory/owner-memory.ts";
+import { forget, forgotReceipt, MEMORY_LINES, ownerCard, recall, remember } from "../../monitor/memory/owner-memory.ts";
 import type { StoreTransaction } from "../../monitor/store/types.ts";
 import type { PlannedItem } from "./turn-decision.ts";
 
@@ -127,11 +127,7 @@ export async function rememberItems(tx: StoreTransaction, row: { id: string; cha
   const said: string[] = [], receipts: string[] = [];
   let saved = 0, misquoted = false;
   for (const item of items.slice(0, 3)) {
-    // L1a recheck §2: the planner's private class decides as the word list does (D6 switch, L1's own line); L1 sees it too.
-    if (item.sensitive && PRIVATE_ITEMS === "refuse") {
-      if (!said.includes(MEMORY_LINES.private)) said.push(MEMORY_LINES.private);
-      continue;
-    }
+    // L1a recheck §2: the planner's sensitive class goes to L1, which refuses a marked item while D6 is refuse (0c1132d).
     const out = await saving(tx, () => remember(tx, { items: [item], chatId: row.chat_id, turnId: row.id, message: row.message, by: "chat" }));
     if (!out) return { answer: MEMORY_LINES.failed, saved, misquoted, failed: true };
     for (const s of out.saved) {
