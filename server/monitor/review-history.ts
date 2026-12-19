@@ -34,24 +34,19 @@ export function reviewSnapshot(action: ChatAction): ReviewContent {
     ...(said.target ? { target: preview(said.target) } : {}), ...(detail ? { detail: preview(detail, 2200) } : {}) };
 }
 
+export function reviewDelivery(outcome: string | undefined) {
+  if (outcome === "unavailable") return { deliveryIssue: "请求已失效" };
+  if (outcome === "unconfirmed") return { deliveryIssue: "未收到回执" };
+  return {};
+}
+
 export interface ReviewRow {
   id: string; task_revision: number; action: string; state: string; content_digest: string | null;
-  decision: (TaskConfirmationBody & { review?: ReviewContent; grouped?: true; message?: string; answeredAt?: string }) | null;
+  decision: (TaskConfirmationBody & { review?: ReviewContent; outcome?: string; grouped?: true; message?: string; answeredAt?: string }) | null;
   request: { target?: string } | null; expires_at: Date; created_at: Date; decided_at: Date | null; void_reason: string | null;
 }
 
-// Old executor receipts have no confirmation ID. Only recover the tool name
-// when all decisions and receipts in this run unambiguously name the same tool.
-export function legacyTool(cards: ReviewRow[], receipts: string[] | null, revision: number) {
-  if (!receipts?.length || new Set(receipts).size !== 1) return;
-  const match = /^(已允许一次|已拒绝) · (.+)$/.exec(receipts[0]!);
-  if (!match) return;
-  const permissions = cards.filter(c => c.action === "tool.permission" && c.task_revision === revision && c.decision);
-  if (permissions.length === receipts.length && permissions.every(c => c.decision?.behavior === (match[1] === "已拒绝" ? "deny" : "allow")))
-    return preview(match[2]!, 120);
-}
-
-export function reviewedCard(c: ReviewRow, topic: string | undefined, oldTool: string | undefined,
+export function reviewedCard(c: ReviewRow, topic: string | undefined,
   explain: TaskConfirmationExplain | null, now: number): TaskReview | undefined {
   const d = c.decision;
   // An expiry, replacement or internal report without an owner decision is not a receipt.
@@ -64,11 +59,12 @@ export function reviewedCard(c: ReviewRow, topic: string | undefined, oldTool: s
     ...(c.request.target ? { target: c.request.target } : {}),
     ...(explain ? { detail: [explain.why, explain.impact, explain.rollback].join("\n") } : {}),
   } : {
-    headline: question ? "任务提问" : oldTool ? describeAction(oldTool, "", "助手").headline.replace(/^助手 /, "助手") : "操作授权",
-    ...(oldTool ? { tool: oldTool } : {}), detail: question ? "当时的问题原文未记录。" : "当时的操作参数未记录。",
+    headline: question ? "任务提问" : "操作授权",
+    detail: question ? "当时的问题原文未记录。" : "当时的操作参数未记录。",
   });
   const decided = d.answeredAt ? new Date(d.answeredAt) : c.decided_at;
   return { id: c.id, revision: c.task_revision, createdAt: c.created_at.toISOString(), decidedAt: decided?.toISOString() ?? null,
+    ...reviewDelivery(d.outcome),
     behavior: d.behavior, ...(question ? { question: true } : {}),
     ...(c.action === "scope.expand" ? { scopeGrant: true } : {}),
     ...(d.behavior === "answer" && d.message ? { answer: reviewAnswer(d.message, !!d.grouped) } : {}),

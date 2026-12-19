@@ -162,6 +162,10 @@ function fakeOpenMausBot() {
       responds.push(input);
       const t = thread(m[1]!)!;
       const card = t.lines.findLast(l => l.kind === "options") as Line & { card: { answered?: string } };
+      if (input.requestId === "stale-review") {
+        Object.assign(card.card, { answered: "unavailable", dismissed: true });
+        return json({ ok: true, outcome: "unavailable" });
+      }
       card.card.answered = input.behavior;
       t.state = "running";
       return json({ ok: true, outcome: input.behavior === "allow" ? "allowed-once" : "rejected" });
@@ -1126,6 +1130,7 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     const review = ok.json<TaskView>().reviews?.[0];
     expect(review).toMatchObject({ id: cid, revision: 1, tool: "shell", target: "npm test", behavior: "allow",
       createdAt: waiting.confirmation!.createdAt, decidedAt: expect.any(String) });
+    expect(review).not.toHaveProperty("deliveryIssue");
     expect((await task(t.id)).reviews).toEqual([review]);
     expect(fake.responds.slice(before)).toEqual([{ requestId: "card-1", behavior: "allow" }]);
     expect((await answer({ behavior: "allow" })).statusCode).toBe(409); // replay
@@ -1143,8 +1148,34 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("personal-assistant t
     // Before snapshots, only the authorized thread and the matching digest identify this exact operation.
     await database.transaction(user, tx => tx.query("UPDATE monitor_confirmations SET decision=decision-'review' WHERE id=$1", [cid]));
     const lookup = (id: string) => api("GET", "/tasks/" + t.id + "/confirmations/" + id + "/review");
+    // Receipt wording is display-only. A second open request for the same command cannot stand in for the original.
+    await database.transaction(user, tx => tx.query("UPDATE monitor_tasks SET native_run=native_run-'receipts' WHERE id=$1", [t.id]));
     expect((await lookup(cid)).json()).toMatchObject({ content: { tool: "shell", target: "npm test" } });
     expect((await lookup(second.id)).json()).not.toHaveProperty("content");
+    const original = fake.threads.get(thread)!.lines.find(l => l.kind === "options")!;
+    const card = original.card!;
+    for (const change of [{ answered: "deny" }, { answered: "unavailable" }, { autoApplied: true },
+      { answeredBy: { kind: "bot" } }, { requestId: "foreign" }]) {
+      original.card = { ...card, ...change };
+      expect((await lookup(cid)).json()).not.toHaveProperty("content");
+    }
+    original.card = card;
+    original.requestMessageId = "unrelated";
+    expect((await lookup(cid)).json()).not.toHaveProperty("content");
+  });
+
+  it("keeps the owner's choice but shows when the original OpenMausBot request was already closed", async () => {
+    const t = await accept("处理期间失效的审核卡");
+    await tick();
+    fake.ask((await row(t.id)).thread_id, "stale-review");
+    await tick();
+    const cid = (await task(t.id)).confirmation!.id;
+    const url = "/tasks/" + t.id + "/confirmations/" + cid;
+    const response = await api("POST", url, { behavior: "allow" });
+    expect(response.statusCode).toBe(200);
+    expect((await task(t.id)).reviews).toMatchObject([{ id: cid, target: "npm test", behavior: "allow", deliveryIssue: "请求已失效" }]);
+    expect((await task(t.id)).confirmation).toBeUndefined();
+    expect((await api("POST", url, { behavior: "allow" })).statusCode).toBe(409);
   });
 
   it("records the main Bot once and never re-derives it from binding order", async () => {

@@ -208,6 +208,8 @@ try {
   await page.route(/\/api\/monitor\/chats\/upstream\/[a-f0-9]{32}$/, route => route.fulfill({ json: { session: { ...upItems[0], role: "上游会话" }, entries: [
     { id: "a".repeat(32), at: Date.now() - 90000, kind: "sent", text: "订单导出：导出格式（CSV 还是 JSON）必须先问我" },
     { id: "b".repeat(32), at: Date.now() - 80000, kind: "note", text: "本机助手服务自动重试了一次，已开始。第一次是因为没设上思考强度（Kiro 刚启动时还没列出这个模型的强度）" },
+    { id: "d".repeat(32), at: Date.now() - 75000, kind: "card", title: "导出格式？", permission: false, question: true,
+      answer: "answer", answerText: "用 CSV 格式", by: "monitorbot" },
     { id: "c".repeat(32), at: Date.now() - 70000, kind: "reply", text: "已安排订单导出。", final: true }] } }));
   // Design: 上游会话 lives in the head's ⋯ (会话设置), not as its own icon.
   await page.getByRole("button", { name: "会话设置", exact: true }).click();
@@ -225,6 +227,10 @@ try {
   await upDialog.locator(".up-list button").first().click();
   await upDialog.getByRole("heading", { name: "上游会话 · 第 1 版安排" }).waitFor();
   await upDialog.getByText("已安排订单导出。").waitFor();
+  await upDialog.getByText("提问 · 导出格式？ · 已回答（MonitorBot 回复）").waitFor();
+  await upDialog.getByText("查看回答", { exact: true }).click();
+  await upDialog.getByText("用 CSV 格式", { exact: true }).waitFor();
+  assert.equal(await upDialog.locator(".up-card button, .up-card textarea").count(), 0);
   assert.match(await upDialog.locator(".up-note").innerText(), /自动重试了一次，已开始/);
   assert.match(await upDialog.locator(".up-facts").innerText(), /moni·规划 · 现在用 Kiro · claude-sonnet-5\.5 · 高/);
   assert.doesNotMatch(await upDialog.innerText(), /没能开始/);

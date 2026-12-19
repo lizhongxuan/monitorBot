@@ -87,18 +87,20 @@ export function ReviewRecord({ review: r, title, receipt, taskId, statusLabel }:
     } catch { setLookup("暂时读不到原始记录，请收起后重新展开。"); }
   }
   const denied = r.behavior === "deny";
-  const status = statusLabel ?? (r.behavior === "answer" ? "已回答" : denied ? (r.question ? "已选择不回答" : "已拒绝")
+  const issue = r.deliveryIssue;
+  const status = issue ?? statusLabel ?? (r.behavior === "answer" ? "已回答" : denied ? (r.question ? "已选择不回答" : "已拒绝")
     : "scopeGrant" in r && r.scopeGrant ? "已同意授权" : "已允许一次");
   const when = (at: string) => new Date(at).toLocaleString("zh-CN", { hour12: false });
   return <section className="review-record" data-reviewed={r.id} aria-label={status + " · " + content.headline}>
     <div className="card-meta">
-      <span className="pill" data-tone={denied || r.note ? "gray" : "green"}>{status}</span>
+      <span className="pill" data-tone={denied || issue || r.note ? "gray" : "green"}>{status}</span>
       <span>{title}</span>
       {r.decidedAt && <time dateTime={r.decidedAt} title={when(r.decidedAt)}>{clock(r.decidedAt)}</time>}
     </div>
     <strong className="card-title">{content.headline}</strong>
     {content.target && content.target !== content.headline && <p>{content.target}</p>}
     {r.answer && <p className="review-answer">你的回答 · {r.answer}</p>}
+    {issue && !r.answer && <small>你选择了{denied ? (r.question ? "不回答" : "拒绝") : "允许一次"}。</small>}
     {r.note && <small>{r.note}</small>}
     <SourceDetails label="查看详情" onOpen={showOriginal}>
       {(receipt || content.tool) && <p>{receipt && "revision" in r && <>{receipt} · 第 {r.revision} 版</>}

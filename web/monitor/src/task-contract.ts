@@ -265,6 +265,8 @@ export interface ReviewReceipt extends ReviewContent {
   question?: true;
   answer?: string;
   note?: string;
+  /** The choice is recorded, but the executor did not confirm it. */
+  deliveryIssue?: string;
 }
 export interface TaskReview extends ReviewReceipt {
   revision: number;

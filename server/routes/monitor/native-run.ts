@@ -1,5 +1,5 @@
 import {stopRequest} from "./stop-request.ts";
-import { reviewAnswer, reviewSnapshot } from "../../monitor/review-history.ts";
+import { reviewAnswer, reviewDelivery, reviewSnapshot } from "../../monitor/review-history.ts";
 import {questionSet,answerSet} from "../../../web/monitor/src/question-set.ts";
 import { timelineFormat, orderTimeline, type TimelineOrder } from "./timeline.ts";
 import { appendItem, publicItem } from "./chat-text.ts";
@@ -777,9 +777,26 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       refused=e instanceof NativeHttpError && e.rejected;
       return null;
     });
-    if(!reply?.ok || reply.outcome!==expected){
+    // Reflect the executor's acknowledgement on the original step immediately.
+    // The next poll reads that same options message patched by OpenMausBot.
+    const acknowledged = reply?.ok && reply.outcome === expected;
+    if (open && (acknowledged || reply?.outcome === "unavailable")) {
+      const settled = activity({ ...open, card: { ...card, answered: acknowledged ? behavior : "unavailable" } })[0];
+      if (settled) run.steps = run.steps.map(s => s.id === settled.id ? settled : s);
+    }
+    // A task has a versioned owner decision of its own. Keep a chat
+    // decision on the same message, except when retrying the still-open card.
+    if (decision && out.claim && !out.task && open && (!refused || acknowledged)) {
+      run.reviews = [...run.reviews ?? [], { ...reviewSnapshot(action), id: action.id,
+        createdAt: new Date(open.at).toISOString(), decidedAt: new Date().toISOString(),
+        ...(acknowledged ? { receiptIndex: run.receipts?.length ?? 0 }
+          : reviewDelivery(reply?.outcome === "unavailable" ? "unavailable" : "unconfirmed")),
+        behavior: decision.behavior, ...(action.kind === "question" ? { question: true } : {}),
+        ...(decision.behavior === "answer" ? { answer: reviewAnswer(decision.message, action.kind === "question" && !!action.questions) } : {}) }];
+    }
+    if(!acknowledged){
       if(reply?.outcome==="unavailable")
-        return {...partial,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
+        return {...partial,cardOutcome:"unavailable" as const,status:"WAITING_APPROVAL",answer:"操作请求已失效，正在核对任务状态。"};
       // Retest E P1-10: the executor answered and refused the answer, so the card is not handled: the owner's card
       // is shown again (an automatic one is answered again on the next poll). A lost answer may have arrived and is
       // never replayed; a turn that then never moves ends after three minutes (chat refresh).
@@ -796,16 +813,8 @@ export async function nativeSettle(origin:string,out:Call,{run,thread,job,ordere
       const receipt=foreign?"不是这个 Bot 能用的工具，已自动拒绝":switchedOff?`${switchedOff}，已自动拒绝`:broken?"参数无法核对，已自动拒绝":behavior==="deny"?"已拒绝":behavior==="answer"?"已回答":"已允许一次";
       const note=outsideSearch ? "已拒绝超出公开查询范围的操作" : receipt+" · "+(action.kind==="permission"?action.tool:action.title);
       if(!outsideSearch || !run.receipts?.includes(note)) run.receipts=[...run.receipts??[],note];
-      // Only an acknowledged owner decision in a chat gets a receipt here.
-      // Tasks have their own versioned confirmation record. Automatic refusals stay plain notes.
-      if (decision && out.claim && !out.task && run.receipts && open) {
-        run.reviews = [...run.reviews ?? [], { ...reviewSnapshot(action), id: action.id,
-          createdAt: new Date(open.at).toISOString(), decidedAt: new Date().toISOString(), receiptIndex: run.receipts.length - 1,
-          behavior: decision.behavior, ...(action.kind === "question" ? { question: true } : {}),
-          ...(decision.behavior === "answer" ? { answer: reviewAnswer(decision.message, action.kind === "question" && !!action.questions) } : {}) }];
-      }
     }
-    return {...partial,status:"WORKING",answer:null};
+    return {...partial,...(decision ? { cardOutcome: expected } : {}),status:"WORKING",answer:null};
   }
   if(run.goal) {
     // Goal cards have no requestMessageId. Match the unique coordinator

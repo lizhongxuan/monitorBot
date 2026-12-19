@@ -13,6 +13,17 @@ const card={...ask,card:permission};
 
 describe("Kiro ACP integration",()=>{
   afterEach(()=>vi.restoreAllMocks());
+  it("never reopens a settled options message even when the request id and choices remain",()=>{
+    for(const flags of [{answered:"allow"},{answered:"deny"},{answered:"unavailable"},{dismissed:true},
+      {expired:true},{stopped:true},{autoApplied:true},{undone:true},{answeredText:"CSV"}]){
+      const settled={...card,card:{...permission,...flags}};
+      expect(currentAction([open,settled],"t","th",profile as never)).toBeUndefined();
+      expect(browserPermission([open,settled],true)).toBe(false);
+    }
+    const final={...parent,kind:"text",text:"已完成"};
+    const question={...ask,card:{requestType:"question",requestId:"q",title:"格式？",answered:"answer",answeredText:"CSV"}};
+    expect(unfinishedAfter([final,question],final)).toBeUndefined();
+  });
   it("R9 (real base, DeepSeek ask_user): a structured one-question card is a question with its choices; multiple questions keep their own choices",()=>{
     const q=(questions:object[])=>({...ask,card:{title:"Your bot has a question",subtitle:"任务文件夹是哪个路径？",options:[],requestId:"r9",requestType:"question",
       questionRequest:{version:1,questions}}});
@@ -313,8 +324,13 @@ describe("Kiro ACP integration",()=>{
     const pending=initial.run!.pending!;
     expect(pending).toMatchObject({kind:"permission",tool:"Fetch URL",canAllow:true,input:urlTool.input});
     const behavior=mode==="denied"?"deny":"allow";
-    const decided=await nativeTurn(origin,{...call,run:initial.run!,decision:{actionId:pending.id,behavior}});
+    const decided=await nativeTurn(origin,{...call,claim:async()=>{},run:initial.run!,decision:{actionId:pending.id,behavior}});
+    const review=decided.run!.reviews?.[0];
+    expect(review).toMatchObject({id:pending.id,behavior});
+    expect(review?.deliveryIssue).toBe(mode==="denied"?undefined:mode==="unavailable"?"请求已失效":"未收到回执");
+    expect(review?.receiptIndex).toBe(mode==="denied"?0:undefined);
     expect(decided.run!.receipts?.length??0).toBe(mode==="denied"?1:0);
+    expect(decided.run!.steps.at(-1)?.label).toBe(mode==="denied"?"工具请求未获授权":mode==="unavailable"?"授权请求已关闭":"请求工具授权");
     urlTool.input='{"url":"https://example.org/"}';
     const again=await nativeTurn(origin,{...call,run:decided.run!});
     expect(again.run!.pending).toBeUndefined();

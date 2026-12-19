@@ -675,7 +675,7 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
       WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND id=$4 AND task_id=$5 AND task_revision=$6
         AND action_digest=$7 AND target_digest=$8 AND state='PENDING' AND expires_at>clock_timestamp()`,
       [user.organizationId, user.projectId, user.userId, confirmationId, taskId, task.revision, pending.id,
-        requestDigest([task.thread_id, sendId, pending.id]), JSON.stringify({ ...body, review: reviewSnapshot(pending),
+        requestDigest([task.thread_id, sendId, pending.id]), JSON.stringify({ ...body, outcome: "unconfirmed", review: reviewSnapshot(pending),
           ...(pending.kind === "question" && pending.questions ? { grouped: true } : {}) })]);
     if (!used.rowCount) reject(409, "确认已失效、已使用或已过期。");
     const holderSeq = Number(task.holder_seq) + 1;
@@ -694,6 +694,14 @@ export async function respondTask(deps: Deps, user: StoreScope, taskId: string, 
   let status = FROM_TURN[state.status] ?? "UNKNOWN";
   const run = "run" in state && state.run ? state.run : undefined;
   await database.transaction(user, async tx => {
+    // Consuming the local decision prevents a replay. Only /respond can
+    // attest to delivery, independently of which task revision is now live.
+    if ("cardOutcome" in state && state.cardOutcome) {
+      await tx.query(`UPDATE monitor_confirmations SET decision=jsonb_set(decision,'{outcome}',to_jsonb($7::text))
+        WHERE organization_id=$1 AND project_id=$2 AND user_id=$3 AND task_id=$4 AND task_revision=$5 AND id=$6
+          AND state='CONSUMED' AND decision->>'outcome'='unconfirmed'`,
+        [user.organizationId, user.projectId, user.userId, taskId, task.revision, confirmationId, state.cardOutcome]);
+    }
     const key = { taskId, revision: task.revision, holderSeq, attempt: task.attempt };
     if (status === "DONE" && await hasCriteria(tx, taskId, task.revision)) status = "CHECKING";
     if (!await writeBack(tx, key, { status, summary: status === "CHECKING" ? "子 Bot 报告完成，正在独立验收" : status === "DONE" ? "已完成，待验收" : state.answer ?? "正在执行", ...(run ? { run } : {}) })) return;

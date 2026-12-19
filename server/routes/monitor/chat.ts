@@ -4,6 +4,7 @@ import { CHANGED_PICKED, CHANGED_RESULT, fileMessage, type FileCheck } from "../
 import { RESULT_CHOICES } from "../../monitor/local-reminders.ts";
 import { deliveryCheck, type CheckResult } from "../../monitor/managed-bots/acceptance.ts";
 import { quotedFile, viewDelivery } from "./quoted-file.ts";
+import { storeAttachment } from "../../monitor/conversation-files.ts";
 import { backfillMainQueries, delegateMainTurn, syncMainQuery } from "../../monitor/main-queries.ts";
 import { fixtureIdentities, hasRole } from "../../monitor/auth.ts";
 import { activeTargets, beginRouting, ConcurrentMessages, restoreLookup } from "./concurrent-messages.ts";
@@ -178,6 +179,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
     delivery: {title:string;checks:FileCheck[];summary:string|null;told:boolean;taskId:string;revision:number;attempt:number;
       workspace:string;passed:CheckResult[]|null} | null;
     filePreview: string | null;
+    attached: {id:string;name:string}|null;
     requestId: string | null; noticeKind: "RECOVERY" | "ALERT" | "RESULT";
     replyTo: ChatMessage["replyTo"] | null;
     quotedEvent: {id:string;title:string}|null; run: NativeRun|null; id: string; message: string|null; answer: string | null; refs: ChatReference[]; createdAt: string; updatedAt: string;
@@ -232,6 +234,9 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
         AND (v.result_chat_id=$4 OR (task.parent_chat_id=$4 AND v.reply_chat_id IS NULL AND (files.checks IS NOT NULL OR told.changed)))
     )
     SELECT request_id AS "requestId",native_run AS run,notice_kind AS "noticeKind",delivery,file_preview AS "filePreview",reply_to AS "replyTo",id,message,answer,refs,created_at AS "createdAt",updated_at AS "updatedAt",
+      (SELECT jsonb_build_object('id','a-'||f.id,'name',f.filename) FROM monitor_chat_turns ct
+        JOIN monitor_chat_files f ON f.organization_id=$1 AND f.project_id=$2 AND f.user_id=$3 AND f.id=ct.attached_file_id
+        WHERE ct.organization_id=$1 AND ct.project_id=$2 AND ct.user_id=$3 AND ct.chat_id=$4 AND ct.id=activity.id) AS attached,
       (SELECT jsonb_build_object('id',e.id,'title',e.title) FROM monitor_events e
         WHERE e.organization_id=$1 AND e.project_id=$2 AND e.id=activity.quoted_event_id) AS "quotedEvent"
     FROM activity WHERE $5::uuid IS NULL OR (created_at,id)<(SELECT created_at,id FROM activity WHERE id=$5)
@@ -256,7 +261,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       const moved = d && !d.told && d.passed ? (await deliveryCheck(d.workspace, d.taskId, d.revision, { attempt: d.attempt, checks: d.passed }))?.changed.length : 0;
       const message = moved ? { content: `「${d!.title}」${CHANGED_RESULT}` } : d && fileMessage(d.title, d.checks, d.summary);
       if (message && !moved && d!.revision>1) message.content="第 "+d!.revision+" 版 · "+message.content;
-      messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,...(message || {content:row.answer!})});
+      messages.push({id:row.id,role:"ASSISTANT",createdAt:row.createdAt,...(d&&message&&!moved?{fileRevision:d.revision}:{}),...(message || {content:row.answer!})});
       continue;
     }
     if (row.message===null) {
@@ -264,6 +269,7 @@ async function detail(tx: StoreTransaction, id: string, before?: string, pending
       continue;
     }
     messages.push({ id: row.id, role: "USER", ...(row.replyTo ? {replyTo: row.replyTo} : {}), ...(row.quotedEvent ? {quotedEvent:row.quotedEvent} : {}),
+      ...(row.attached ? {attachment:{...row.attached,missing:false}} : row.run?.filename ? {attachment:{id:"l-"+row.id,name:row.run.filename,missing:true}} : {}),
       content: (row.run?.filename ? "附件 · "+row.run.filename+"\n" : row.run?.goal ? "做到完成 · " : "") + row.message,
       ...(row.run?.receipts?.length?{receipts:row.run.receipts}:{}), ...(row.run?.reviews?.length ? { reviews: row.run.reviews } : {}),
       ...(row.run?.steps.length?{steps:row.run.steps}:{}), createdAt: row.createdAt });
@@ -628,6 +634,10 @@ async function prepare(tx: StoreTransaction, actor: Actor, config: AppConfig, bo
       (organization_id,project_id,user_id,chat_id,id,request_id,request_digest,message,status,answer,refs,quoted_event_id,reply_to)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13::jsonb)`,
     [...owner(tx), id, turnId, body.requestId, digest, message, local ? "READY" : "SUBMITTING", local?.content, JSON.stringify(local?.references ?? []),body.eventId ?? null, reply ? JSON.stringify(reply) : null]);
+  if(body.attachment){
+    const fileId=await storeAttachment(tx,id,"turn:"+turnId,body.attachment);
+    await tx.query(`UPDATE monitor_chat_turns SET attached_file_id=$5 WHERE ${scoped} AND id=$4`,[...owner(tx),turnId,fileId]);
+  }
   await appendAudit(tx, actor, {
     action: demand ? "chat.demand" : canned ? "chat.profile" : local ? "chat.lookup" : "chat.send", objectType: "chat", objectId: id,
     outcome: local ? "SUCCEEDED" : "ALLOWED", details: { turnId, references: local?.references.map(r => r.id) ?? [] }
@@ -1195,7 +1205,7 @@ export async function registerChatRoutes(app: FastifyInstance, appDeps: Deps) {
             mode:{type:"string",enum:["goal"]},
             attachment:{type:"object",required:["name","mime","data"],additionalProperties:false,properties:{
               name:{type:"string",minLength:1,maxLength:255},mime:{type:"string",maxLength:120,pattern:"^[a-zA-Z0-9./+_-]*$"},
-              data:{type:"string",minLength:4,maxLength:11184812},
+              data:{type:"string",minLength:4,maxLength:11184812},savedId:uuid,
             }},
             replyTo: { type: "object", additionalProperties: false, required: ["author", "text"], properties: {
               author: { type: "string", minLength: 1, maxLength: 128 }, text: { type: "string", minLength: 1, maxLength: 4000 },

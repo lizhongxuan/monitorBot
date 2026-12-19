@@ -3044,10 +3044,12 @@ function toolQuestion(tool){
 function roleBubble(kind,refs){
   if(kind==='roleCard'&&refs[0]==='imageCheck'){
     const c=db.roles.cards.imageCheck;
+    const status=c.outcome==='unavailable'?'请求已失效':c.outcome==='unconfirmed'?'未收到回执':c.done==='yes'?'已允许一次':'已拒绝';
     if(c.done)return `<section class="review-record" id="role-imageCheck">
-      <div class="card-meta"><span class="pill ${c.done==='yes'?'green':'gray'}">${c.done==='yes'?'已允许一次':'已拒绝'}</span>随机生成一张图片 · ${esc(c.doneAt||'处理时间未知')}</div>
+      <div class="card-meta"><span class="pill ${status==='已允许一次'?'green':'gray'}">${status}</span>随机生成一张图片 · ${esc(c.doneAt||'处理时间未知')}</div>
       <strong class="card-title">${roleCardTitle('imageCheck')}</strong>
       <p>check.mjs</p>
+      ${c.outcome==='unavailable'||c.outcome==='unconfirmed'?`<small>你选择了${c.done==='yes'?'允许一次':'拒绝'}。</small>`:''}
       ${sourceDetails('查看详情',`<p>${esc(c.time)} 提出 · 网页助手</p><p>核对刚生成的图片。脚本运行时可能读写文件。</p><code>node checks/check.mjs</code>`)}
     </section>`;
     return roleCardShell('imageCheck','blocked-card',roleCardTitle('imageCheck'),c.time+' · 随机生成一张图片',

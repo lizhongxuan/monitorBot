@@ -1,4 +1,5 @@
 import { deliveryFile, readDelivery } from "../../monitor/task-files.ts";
+import { fileRoutes } from "./files.ts";
 import type { FastifyInstance } from "fastify";
 import type { AppConfig } from "../../config.ts";
 import type { Actor } from "../../monitor/domain.ts";
@@ -17,10 +18,11 @@ import type { GoalState, GoalStopBody } from "../../../web/monitor/src/ledger-co
 // Review P2-2: task changes made by the owner's own command are recorded as actor "person" in task events.
 const person = (t: StoreTransaction) => t.query("SELECT set_config('app.actor','person',true)");
 import { alwaysConfirm, ANSWERED_ALREADY, answeredAlready, answerTaskConfirmation, cardContentDigest, confirmationAction } from "../../monitor/authorization.ts";
+import { cardSource, cardState, permissionContent } from "../../monitor/adapters/openmausbot/cards.ts";
 import { reviewSnapshot } from "../../monitor/review-history.ts";
 import type { TaskConfirmationBody } from "../../../web/monitor/src/task-contract.ts";
 import { enabled, native, prefix } from "./native-bots.ts";
-import { denyRole, errorBody, maskToolText as masked, requestActor, requireRoles, storeScope } from "./shared.ts";
+import { denyRole, errorBody, maskToolText as masked, requestActor, requestDigest, requireRoles, storeScope } from "./shared.ts";
 import { workSources } from "../../../web/monitor/src/work-sources.ts";
 import { activity, key, validId, type Line } from "./task-model.ts";
 import { stepRecord } from "../../monitor/work-items.ts";
@@ -43,17 +45,14 @@ export function ioView(line: Line): WorkIoView {
   return { available: true, ...(a.tool ? { tool: a.tool } : {}), ...(input ? { input } : {}), ...(output ? { output } : {}) };
 }
 /** Search just the member's own thread, newest first, at most 10 pages of 100. */
-async function findLine<T>(origin: string, thread: string, read: (l: Line) => T | undefined) {
+async function findLine<T>(origin: string, thread: string, read: (page: Line[]) => T | undefined) {
   let cursor = "";
   for (let page = 0; page < 10; page++) {
     let got: { messages: Line[]; hasMore?: boolean };
     try { got = await native(origin, "threads/" + thread + "/messages?limit=100" + (cursor ? "&before=" + cursor : "")); }
     catch { return { reason: "执行端暂时读不到，稍后再打开这一项。" }; }
-    for (const line of got.messages) {
-      if (!validId(line.id)) continue;
-      const hit = read(line);
-      if (hit !== undefined) return { hit };
-    }
+    const hit = read(got.messages.filter(l => validId(l.id)));
+    if (hit !== undefined) return { hit };
     const first = got.messages.reduce<Line | undefined>((a, l) => !a || l.at < a.at ? l : a, undefined);
     if (!got.hasMore || !validId(first?.id) || cursor === first.id) break;
     cursor = first.id;
@@ -62,7 +61,7 @@ async function findLine<T>(origin: string, thread: string, read: (l: Line) => T 
 }
 
 export async function stepIo(origin: string, thread: string, line: string): Promise<WorkIoView> {
-  const { hit, reason } = await findLine(origin, thread, l => key(l.id) === line ? l : undefined);
+  const { hit, reason } = await findLine(origin, thread, page => page.find(l => key(l.id) === line));
   if (!hit) return { available: false, reason };
   const preview = ioView(hit);
   if (!preview.available || preview.tool !== "web_search") return preview;
@@ -116,6 +115,7 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       const actor = requestActor(request);
       return database.transaction(storeScope(actor), t => work(t, actor));
     };
+    fileRoutes(routes,database,config);
     routes.get<{ Querystring: { since?: string } }>("/api/monitor/tasks", {
       schema: { querystring: { type: "object", additionalProperties: false, properties: { since: { type: "string", pattern: "^[0-9]{1,20}$" } } } },
     }, async request => tx(request, t => taskChanges(t, request.query.since, { ledger: !!config.ledger })));
@@ -227,8 +227,10 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
       schema: { params: { type: "object", required: ["id", "confirmationId"], properties: { id: uuid, confirmationId: uuid } } },
     }, async request => {
       if (!config.localTaskOrigin || !enabled(config, requestActor(request))) return { reason: "暂时无法连接本机助手。" };
-      const rec = await tx(request, async t => (await t.query<{ thread_id: string; digest: string; steps: { id: string }[]; receipts: string[] }>(
-        `SELECT a.thread_id,c.content_digest AS digest,a.native_run->'steps' AS steps,a.native_run->'receipts' AS receipts
+      const rec = await tx(request, async t => (await t.query<{ thread_id: string; digest: string; behavior: string;
+        steps: { id: string }[]; handled: string[]; send_id: string }>(
+        `SELECT a.thread_id,c.content_digest AS digest,c.decision->>'behavior' AS behavior,
+                a.native_run->'steps' AS steps,a.native_run->'handled' AS handled,a.native_run->>'sendId' AS send_id
            FROM monitor_tasks a JOIN monitor_confirmations c ON c.organization_id=a.organization_id AND c.project_id=a.project_id
              AND c.user_id=a.user_id AND c.task_id=a.id AND c.task_revision=a.revision
           WHERE a.organization_id=$1 AND a.project_id=$2 AND a.user_id=$3 AND a.id=$4 AND c.id=$5
@@ -236,14 +238,28 @@ export async function registerTaskRoutes(app: FastifyInstance, { config, databas
         [t.scope.organizationId, t.scope.projectId, t.scope.userId, request.params.id, request.params.confirmationId])).rows[0]);
       if (!rec || !validId(rec.thread_id)) return { reason: "没有找到这次操作的原始记录。" };
       const ids = new Set(rec.steps?.map(s => s.id));
-      const tools = new Set(rec.receipts?.flatMap(r => /^(?:已允许一次|已拒绝) · (.+)$/.exec(r)?.[1] ?? []));
-      if (!ids.size || !tools.size) return { reason: "当时的操作参数未记录。" };
-      const { hit, reason } = await findLine(config.localTaskOrigin, rec.thread_id, l => {
-        if (!ids.has(key(l.id))) return;
-        const input = activity(l)[0]?.input?.trim();
-        if (!input) return;
-        for (const tool of tools) {
-          if (cardContentDigest({ tool, input }) === rec.digest)
+      const handled = new Set(rec.handled);
+      if (!ids.size || !handled.size || !rec.send_id || !["allow", "deny"].includes(rec.behavior))
+        return { reason: "当时的操作参数未记录。" };
+      // OpenMausBot patches the options message in place. The activity it
+      // points to can be on the preceding page. Never infer a tool from the
+      // wording/order of a receipt or from an unrelated activity.
+      const parents = new Map<string, Line>();
+      const cards: Line[] = [];
+      const { hit, reason } = await findLine(config.localTaskOrigin, rec.thread_id, page => {
+        for (const l of page) {
+          if (l.role !== "bot" || !ids.has(key(l.id))) continue;
+          if (l.kind === "activity") parents.set(l.id, l);
+          const c = l.card;
+          if (l.kind === "options" && c?.requestType === "permission" && c.requestId && c.tool &&
+              cardState(c) === rec.behavior && cardSource(c) !== "automatic" &&
+              handled.has(requestDigest([rec.thread_id, rec.send_id, c.requestId]))) cards.push(l);
+        }
+        for (const l of cards) {
+          const parent = l.parentId && parents.get(l.parentId);
+          if (!parent || !parent.tool || !l.requestMessageId || parent.requestMessageId !== l.requestMessageId) continue;
+          const { tool, input } = permissionContent(l.card!, parent.tool);
+          if (input && cardContentDigest({ tool, input }) === rec.digest)
             return reviewSnapshot({ kind: "permission", id: request.params.confirmationId, turnId: "", tool, input, canAllow: false });
         }
       });

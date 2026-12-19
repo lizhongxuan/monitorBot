@@ -16,6 +16,8 @@ export interface MessageQuote { author: string; text: string; file?: { deliveryI
 export interface ChatMessage {
   /** Names in delivery order. The message id and index address the server-verified file. */
   files?: string[];
+  fileRevision?: number;
+  attachment?: { id:string; name:string; missing:boolean };
   /** Local, inert text. Never copied into the next model turn or a message quote. */
   filePreview?: string;
   startIssue?: { detail: string; retryable: boolean };
@@ -32,7 +34,7 @@ export interface ChatMessage {
   references?: ChatReference[];
 }
 export type ChatReview = import("./task-contract").ReviewReceipt & {
-  receiptIndex: number;
+  receiptIndex?: number;
 }
 export interface ChatSummary {
   pinned?: boolean;
@@ -60,7 +62,7 @@ export type ChatDecision = { actionId: string } & (
 export interface ChatDetail extends ChatSummary { acceptedRequestIds?: string[]; routing?: string[]; lookingUp?: boolean; superseded?: boolean; streams?:{id:string;queued:boolean;uncertain?:boolean;progress?:string}[]; liveTurn?: string; liveProgress?: string; acceptedRequestId?: string; toolsUnavailable?: string; pending?: ChatAction; messages: ChatMessage[]; nextCursor?: string }
 // POST /chats/messages -> ChatDetail. New chat: omit chatId. Keep requestId for retries.
 // POST /chats/:id/refresh body {} -> ChatDetail. Refresh WORKING and WAITING_APPROVAL by original thread.
-export interface ChatAttachment { name:string; mime:string; data:string }
+export interface ChatAttachment { name:string; mime:string; data:string; savedId?:string }
 export interface SendChatBody { replyTo?: MessageQuote; eventId?:string; mode?:"goal"; attachment?:ChatAttachment; nativeBot?:string; chatId?: string; localOnly?: boolean; requestId: string; message: string }
 // POST /chats/goals -> ChatTask, /chats/goals/:id/refresh {} or /stop {version} -> ChatTask
 export interface StartGoalBody { requestId: string; goal: string; chatId?: string }

@@ -1,11 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { planRole, upstreamEntries, upstreamEntry } from "./upstream-sessions.ts";
 import { EXECUTOR_RETRY } from "./native-run.ts";
+import { activity } from "./task-model.ts";
 import { modelLabel } from "./bot-tasks.ts";
 
 const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
 describe("upstream sessions (final review)", () => {
+  it("uses the settled options message for questions, stale requests and automatic decisions", () => {
+    const line = { id, at: 1, kind: "options", role: "bot" };
+    const question = { requestType: "question", title: "Question", subtitle: "导出格式？", answered: "answer",
+      answeredText: "CSV token=private", answeredBy: { kind: "bot" } };
+    expect(upstreamEntry({ ...line, card: question })).toMatchObject({
+      title: "导出格式？", question: true, answer: "answer", answerText: "CSV token=***", by: "automatic",
+    });
+    expect(activity({ ...line, card: question })[0]?.label).toBe("已回答提问");
+    const card = { requestType: "permission", answeredBy: { kind: "loopback" } };
+    for (const [flags, answer] of [
+      [{ answered: "unavailable", dismissed: true }, "dismissed"], [{ expired: true }, "expired"],
+      [{ stopped: true }, "stopped"], [{ answered: "allow", undone: true }, "undone"],
+      [{ answered: "unknown" }, "dismissed"],
+    ] as const) {
+      const message = { ...line, card: { ...card, ...flags } };
+      const entry = upstreamEntry(message);
+      expect(entry).toMatchObject({ kind: "card", answer });
+      expect(entry).not.toHaveProperty("by");
+      expect(activity(message)[0]?.label).not.toMatch(/请求工具授权|已授权本次调用/);
+    }
+    expect(upstreamEntry({ ...line, card: { ...card, autoApplied: true, answered: "allow" } }))
+      .toMatchObject({ answer: "allow", by: "automatic" });
+  });
   it("P1-2: a turn that could not start is said in plain Chinese", () => {
     const e = upstreamEntry({ id, at: 1, kind: "activity", role: "bot", tool: { name: "error: Kiro does not advertise variant low for this model", ok: false } });
     expect(e).toMatchObject({ kind: "note" });
