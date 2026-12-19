@@ -7,8 +7,8 @@ import { appendAudit } from "../store/repositories.ts";
 import type { StoreTransaction } from "../store/types.ts";
 import { assistantName } from "../tasks.ts";
 import { forgetSources } from "../proxy-answer.ts";
-import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameOf, PRIVATE_ITEMS, preferencesFor, refusalOf, SENSITIVE, useOf, view,
-  writeItem, type Refusal, type Row, type Sensitive, type Source } from "./preferences.ts";
+import { changeKey, FORGET_DAYS, isName, isPrivate, KEEP_LINES, labelOf, nameOf, PRIVATE_ITEMS, preferencesFor, refusalOf, SENSITIVITIES, useOf, view,
+  writeItem, type Refusal, type Row, type Sensitivity, type Source } from "./preferences.ts";
 
 export { PRIVATE_ITEMS };
 
@@ -22,9 +22,10 @@ export type OwnerCard = {
 export type { MemoryCounts };
 /**
  * One item as the planner names it (§5.1); the quote is the owner's own words in this turn's message. sensitive: the
- * planner's reading that it is a private item (健康, 家庭, 钱; D6), kept only under A, refused under B.
+ * planner's reading by meaning (D6), on every item it sends: 健康, 家庭 or 钱 is a private item (refused under B, kept
+ * main-only under A); 无 is not, whatever words it has. Left out (an old call), the server's word list decides.
  */
-export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitive }
+export interface MemoryItem { kind: MemoryKind; topic: string; value: string; quote: string; project?: string; sensitive?: Sensitivity }
 /** A kept item, with the two lines the server says for it (prompt doc §6.6); key pins it on the revoke card (〔撤回〕). */
 export interface Saved { id: string; kind: MemoryKind; topic: string; value: string; project: string; replaced?: string; reply: string; receipt: string; key: string }
 /** quote: the words are not in the message; full: five focus items already; invalid: past three items, or a malformed one. */
@@ -78,11 +79,11 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
   for (const [i, item] of items.entries()) {
     if (i >= MAX_ITEMS || !KINDS.has(item.kind) || !text(item.topic, 100) || !text(item.value, 500) || typeof item.quote !== "string"
       || (item.project !== undefined && (typeof item.project !== "string" || item.project.length > 200))
-      || (item.sensitive !== undefined && !SENSITIVE.includes(item.sensitive))) { refused.push({ item, why: "invalid" }); continue; }
+      || (item.sensitive !== undefined && !SENSITIVITIES.includes(item.sensitive))) { refused.push({ item, why: "invalid" }); continue; }
     const topic = item.topic.normalize("NFC").trim(), value = item.value.normalize("NFC").trim(), quote = item.quote.normalize("NFC").trim();
     if (quote.length > QUOTE || (by === "chat" && (!quote || !said.includes(same(quote))))) { refused.push({ item, why: "quote" }); continue; }
-    // D6 B: the planner's tag (by meaning) refuses a private item the word list cannot see; the list is the backstop.
-    const why = item.sensitive && PRIVATE_ITEMS === "refuse" ? "private" : refusalOf(topic, value, by === "chat" ? quote : "");
+    // D6: the planner's tag (by meaning) decides; the word list is the backstop for an item without one.
+    const why = refusalOf(topic, value, by === "chat" ? quote : "", false, item.sensitive);
     if (why) {
       refused.push({ item, why, ...(why === "private" ? { line: KEEP_LINES.private } : why === "secret" || why === "contact" ? { line: KEEP_LINES.secret } : {}) });
       continue;
@@ -96,11 +97,15 @@ export async function remember(tx: StoreTransaction, { items, chatId, turnId, me
       continue;
     }
     const { row, created, before } = await writeItem(tx, { kind, topic: key, value, project: kind === "preference" ? (item.project ?? "").trim() : "",
-      use: kind === "preference" ? useOf(topic, value) : "说话", sensitive: !!item.sensitive || isPrivate(topic, value + " " + quote), source: by,
+      use: kind === "preference" ? useOf(topic, value) : "说话", source: by,
+      sensitive: item.sensitive ? item.sensitive !== "无" : isPrivate(topic, value + " " + quote),
       ...(quote ? { quote } : {}), ...(chatId ? { chatId } : {}), ...(turnId ? { turnId } : {}) });
     // §7: ids and kinds in the audit trail, never the owner's words.
     await appendAudit(tx, { action: created ? "memory.preference.created" : "memory.preference.updated", objectType: "preference", objectId: row.id,
       outcome: "SUCCEEDED", details: { kind, project: row.subject_project, by } });
+    // The planner said 无 where the backstop's words are: kept as it said, and noted (ids only) so the list can be checked.
+    if (item.sensitive === "无" && isPrivate(topic, value + " " + quote)) await appendAudit(tx, { action: "memory.private.word_hit",
+      objectType: "preference", objectId: row.id, outcome: "SUCCEEDED", details: { kind, tag: "无" } });
     saved.push(savedOf(row, before));
   }
   return { saved, refused };

@@ -328,15 +328,23 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("PA-08 memory on the 
       // 2: numbers and contacts
       [{ topic: "订单查询", value: "订单号 2024121912345678 的格式按这个来" }, 201], [{ topic: "快递", value: "快递单号 773012345678901 那种格式" }, 201],
       [{ topic: "编号", value: "编号格式像 110101199003071234" }, 201], [{ topic: "备注", value: "110101199003071233" }, 400],
-      [{ topic: "银行卡", value: "卡号 6222 0212 3456 7890 123" }, 400], [{ topic: "手机", value: "13812345678" }, 201],
+      [{ topic: "银行卡", value: "卡号 6222 0212 3456 7890 123" }, 400],
       [{ topic: "小陈的手机", value: "小陈的手机 13812345678" }, 400], [{ topic: "小陈电话", value: "小陈电话 13812345678" }, 400],
-      [{ topic: "邮箱", value: "boss@example.com" }, 201], [{ topic: "小陈住址", value: "小陈住在朝阳区建国路 8 号" }, 400],
+      [{ topic: "小陈住址", value: "小陈住在朝阳区建国路 8 号" }, 400],
+      // Third re-check (L1a-recheck2.md §2.3): by shape, kept only when clearly the owner's.
+      [{ topic: "手机", value: "13812345678" }, 400], [{ topic: "邮箱", value: "boss@example.com" }, 400],
+      [{ topic: "联系51", value: "小陈 13812345678" }, 400], [{ topic: "联系", value: "老王住朝阳区建国路 8 号" }, 400],
+      [{ topic: "联系", value: "Tom's email: tom@abc.com" }, 400], [{ topic: "联系80", value: "发票邮箱 invoice@corp.com" }, 201],
+      [{ topic: "我的手机", value: "13812345678" }, 201],
+      // §2.1 untagged on the page: the backstop refuses
+      [{ topic: "条目6", value: "表哥得了白血病" }, 400], [{ topic: "家里", value: "老婆刚生了二胎" }, 400],
     ];
     for (const [payload, want] of rows) expect((await post(payload)).statusCode, JSON.stringify(payload)).toBe(want);
     // 3: names said in more ways (the page's 称呼)
     const name = async () => (await app.inject({ method: "GET", url: "/api/monitor/memory/items", headers: h })).json<MemoryPage>().name?.value;
     for (const [value, want] of [["叫我老李", "老李"], ["主人叫王总", "王总"], ["叫主人李老板", "李老板"], ["称呼主人为「李老板」", "李老板"],
-      ["以后就叫我李老板吧。", "李老板"], ["希望被称为周老师", "周老师"], ["我叫张三", "张三"], ["李老板", "李老板"]]) {
+      ["以后就叫我李老板吧。", "李老板"], ["希望被称为周老师", "周老师"], ["我叫张三", "张三"], ["主人希望被称为王总", "王总"],
+      ["你可以叫我小王", "小王"], ["主人让我叫他张总", "张总"], ["王总（本姓王，之前说的李老板作废）", "王总"], ["李老板", "李老板"]]) {
       expect([200, 201]).toContain((await post({ topic: "称呼", value })).statusCode);
       expect(await name(), value).toBe(want);
     }
