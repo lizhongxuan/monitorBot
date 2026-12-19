@@ -20,8 +20,17 @@ import type { TaskFollowView } from "../../web/monitor/src/task-contract.ts";
 export const FOLLOW_TIME_ZONE = "Asia/Shanghai";
 // shortcut: deadlines are read and shown at +08:00, like assistant-actions.ts localTime; use the member's zone once there is one.
 const OFFSET_MS = 8 * 3_600_000;
-/** What a sub-Bot or the main Bot must not do while the check a result depends on is not passing. */
+/** What a sub-Bot or the planner must not do while the check a result depends on is not passing. */
 export const FOLLOW_LIMIT = "未经用户确认，不要沿用这条结果，也不要说已经重新验证过";
+/**
+ * The main thread's one limit instead (round 6; design §1.1 :34-38, §4.1 :162, §5.3 :213), worded so it can be
+ * written by as it stands: with it the main Bot asked which flow to use before writing anything (self-checks 1a2ca65,
+ * 4d7cb22). The owner's own later choice (改演查单) stands.
+ */
+export const WRITE_LIMIT = "这条结果现在未定：要照它写东西时，先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选；" +
+  "用户已经另选的，照用户选的写，不再问；没有重新验证过，不说验证过";
+/** Design §3.3 :135: the main thread is told once per failure, and the reason is said once too. */
+export const SAY_ONCE = "原因说一次就够，之后改写不用再重述；用户追问或证据变了再说";
 /** At most this many links are told at once (one hand-over makes one link). */
 const MAX_FACTS = 3;
 
@@ -333,7 +342,7 @@ export function factOf(s: FollowState, now = new Date()) {
 const sentence = (t: string) => /[。！？!?]$/.test(t) ? t : t + "。";
 export function factLine(s: FollowState, now = new Date()): string {
   return `「${s.resultTitle}」${s.resultAt ? `（${pastLabel(s.resultAt, now)}交付）` : ""}的结果依赖「${s.checkTitle}」，这项检查${lastRun(s, now)}没通过` +
-    `${s.lastDetail ? "：" + s.lastDetail : ""}。${s.resultSummary ? `当时的结果是：${sentence(s.resultSummary)}` : ""}${FOLLOW_LIMIT}。`;
+    `${s.lastDetail ? "：" + s.lastDetail : ""}。${s.resultSummary ? `当时的结果是：${sentence(s.resultSummary)}` : ""}${WRITE_LIMIT}。${SAY_ONCE}。`;
 }
 export const recoveredLine = (s: FollowState, now = new Date()) => `「${s.checkTitle}」${lastRun(s, now)}已复验通过，之前附的这条依据不再成立。`;
 

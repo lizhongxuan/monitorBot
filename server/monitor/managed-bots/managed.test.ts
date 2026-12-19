@@ -2822,10 +2822,14 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("managed sub-Bots and
       // R2-test F5: what the pick said then, from its delivered file (the real chain leaves no done report).
       expect(quoted.sent).toContain("当时的结果是：推荐：退款流程");
       expect(quoted.sent).not.toContain("没有摘要");
-      expect(quoted.sent).toContain(FOLLOW_LIMIT);
+      // Round 6: on the main thread the one limit is the one it can write by, and the reason is said once.
+      const { SAY_ONCE, WRITE_LIMIT } = await import("../follow-links.ts");
+      expect(quoted.sent).toContain(WRITE_LIMIT);
+      expect(quoted.sent).toContain(SAY_ONCE);
+      expect(quoted.sent).not.toContain(FOLLOW_LIMIT);
       // The revise callback tells the thread only what changed: the same facts are not sent twice.
       const again = await send("[lv1接线] 再写短一点");
-      expect(again.sent).not.toContain(FOLLOW_LIMIT);
+      expect(again.sent).not.toContain(WRITE_LIMIT);
       // R2-test F8: the quoted reply told the owner, so the planner's next round has the fact marked as told.
       const { ALREADY_TOLD } = await import("../follow-links.ts");
       const plannerSaw = fake.messages.filter(m => m.text.includes('"新消息":"[lv1接线] 再写短一点"')).at(-1)!.text;

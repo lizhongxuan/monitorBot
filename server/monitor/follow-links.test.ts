@@ -19,7 +19,7 @@ import { listReminders, markReminderRead } from "./local-reminders.ts";
 import { activeTargets, beginRouting, finishRouting, planningMessage, readPending } from "../routes/monitor/concurrent-messages.ts";
 import type { Choice } from "../routes/monitor/turn-decision.ts";
 import { processManagedJob } from "./managed-bots/runner.ts";
-import { endWatchIfDue, excerptOf, explicitUntil, followLimitLine, followStates, FOLLOW_LIMIT, untilLabel, WATCH_ENDED, watchProblem, watchReminder } from "./follow-links.ts";
+import { endWatchIfDue, excerptOf, explicitUntil, factLine, followLimitLine, followStates, FOLLOW_LIMIT, SAY_ONCE, untilLabel, WATCH_ENDED, watchProblem, watchReminder, WRITE_LIMIT, type FollowState } from "./follow-links.ts";
 import { PROVIDERS, recordFacts, replyFacts, staleChatReply, withReplyFacts } from "./reply-facts.ts";
 
 const databaseUrl = process.env.MONITOR_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -60,6 +60,31 @@ describe("excerptOf: the line of a delivered text that says what it recommends",
     ["# 流程推荐\n\n两条都通过。\n", "流程推荐"],
     ["只有一行结果\n", "只有一行结果"],
   ])("%#", (text, want) => expect(excerptOf(text)).toBe(want));
+});
+
+// Round 6 (design §1.1 :34-38, §4.1 :162, §5.3 :213, §3.3 :135): self-checks 1a2ca65 and 4d7cb22 had the main Bot ask
+// which flow to write for before writing anything, and repeat the risk on the quoted turn. The one fact the main thread
+// is told (once per failure) carries one limit it can write by as it stands, and says the reason is said once.
+describe("factLine: the main thread's one fact can be followed as it stands", () => {
+  const now = at("2026-12-18T09:15:00");
+  const s = { id: "l", chatId: "c", resultTaskId: "r", checkTaskId: "k", untilAt: at("2026-12-18T10:00:00"), createdAt: at("2026-12-17T16:20:00"),
+    resultTitle: "挑选明早演示流程", resultSummary: "推荐：退款流程", resultAt: at("2026-12-17T16:24:00"), checkTitle: "检查退款和查单测试", checkRevision: 1,
+    delivered: { taskId: "r", revision: 1, workspace: null, attempt: 1, paths: [] }, active: true, ok: false,
+    lastRunAt: at("2026-12-18T09:12:00"), lastDetail: "退款审批测试：退出码 1" } satisfies FollowState;
+  it("one limit to write by: write without it, promise nothing it recommended, one sentence why, never ask first; the owner's own choice stands", () => {
+    const line = factLine(s, now);
+    expect(line).toContain("当时的结果是：推荐：退款流程。");
+    expect(line).toContain("先写不依赖它的版本，不承诺它当时推荐的做法，最后用一句话说明原因，不要先请用户选");
+    // Design :38: once the owner chose another way (改演查单), write that way and do not ask again.
+    expect(line).toContain("用户已经另选的，照用户选的写，不再问");
+    expect(line).toContain("没有重新验证过，不说验证过");
+    // Only one limit (:213): the old 「未经用户确认，不要沿用这条结果」 is not there next to it.
+    expect(line).not.toContain("不要沿用这条结果");
+    expect(line).not.toMatch(/服务端|主人|开场白|退款流程演示/);
+  });
+  it("said once: the reason is not restated in later rewrites, only when asked or when the evidence changes", () => {
+    expect(factLine(s, now)).toMatch(/原因说一次就够，之后改写不用再重述；用户追问或证据变了再说。$/);
+  });
 });
 
 describe("explicitUntil: only one time the owner wrote counts", () => {
@@ -445,7 +470,10 @@ describe.skipIf(!isDisposableTestDatabaseUrl(databaseUrl))("liveliness v1: a res
     id = await turn();
     const told = await tx(t => withReplyFacts(t, { chatId: chat, turnId: id, message: "m" }, "m"));
     expect(told).toContain("没通过");
-    expect(told).toContain(FOLLOW_LIMIT);
+    // Round 6: the main thread's one limit is the one it can write by, and the reason is said once.
+    expect(told).toContain(WRITE_LIMIT);
+    expect(told).toContain(SAY_ONCE);
+    expect(told).not.toContain(FOLLOW_LIMIT);
     // Review P2-11: the words for the model name no server and no 主人.
     expect(told + JSON.stringify(planner.facts)).not.toMatch(/服务端|主人/);
     // The same failure is not repeated on the next turn.
